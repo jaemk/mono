@@ -139,9 +139,6 @@
     #panel.sheet-peek {
       transform: translateY(calc(100% - 172px));
     }
-    #panel.sheet-half {
-      transform: translateY(34%);
-    }
     #panel.sheet-full {
       transform: translateY(0);
     }
@@ -2864,7 +2861,7 @@
       const toggleBtn = document.getElementById('btnMobileToggle');
       if (!panel) return;
       state.sheetState = nextState;
-      panel.classList.remove('sheet-peek', 'sheet-half', 'sheet-full');
+      panel.classList.remove('sheet-peek', 'sheet-full');
       panel.classList.add(`sheet-${nextState}`);
       if (icon) icon.style.transform = nextState === 'peek' ? 'rotate(0deg)' : 'rotate(180deg)';
       if (toggleBtn) toggleBtn.setAttribute('aria-expanded', nextState !== 'peek' ? 'true' : 'false');
@@ -2906,14 +2903,9 @@
       });
 
       // Mobile drawer handle & toggle
-      const cycleSheet = () => {
-        const next = state.sheetState === 'peek' ? 'half' : state.sheetState === 'half' ? 'full' : 'peek';
-        setSheetState(next);
-      };
-      document.getElementById('sheetHandle')?.addEventListener('click', cycleSheet);
-      document.getElementById('btnMobileToggle')?.addEventListener('click', () => {
-        setSheetState(state.sheetState === 'peek' ? 'half' : 'peek');
-      });
+      const toggleSheet = () => setSheetState(state.sheetState === 'peek' ? 'full' : 'peek');
+      document.getElementById('sheetHandle')?.addEventListener('click', toggleSheet);
+      document.getElementById('btnMobileToggle')?.addEventListener('click', toggleSheet);
 
       // Desktop & Landscape sidebar collapse/expand
       document.getElementById('btnDesktopCollapse')?.addEventListener('click', () => setDesktopCollapsed(true));

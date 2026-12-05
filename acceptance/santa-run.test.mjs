@@ -87,7 +87,7 @@ async function open(t, opts = {}) {
   const context = await browser.createBrowserContext();
   t.after(() => context.close());
   const page = await context.newPage();
-  await page.setViewport({ width: 1200, height: 900 });
+  await page.setViewport(opts.viewport || { width: 1200, height: 900 });
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await page.setRequestInterception(true);
@@ -149,6 +149,33 @@ test("santa-run draws the reviewed routes by default and credits OpenStreetMap",
   assert.match(got.attribution, /OpenStreetMap contributors/);
   const footer = await page.$eval('aside a[href="https://www.openstreetmap.org/copyright"]', (a) => a.closest("span").textContent);
   assert.match(footer, /Map data .* OpenStreetMap contributors/);
+  assert.deepEqual(errors, []);
+});
+
+test("santa-run phone drawer toggles between peek and fully open", async (t) => {
+  const { page, errors } = await open(t, { viewport: { width: 390, height: 844, isMobile: true, hasTouch: true } });
+  const sheet = () =>
+    page.evaluate(() => {
+      const panel = document.getElementById("panel");
+      return {
+        state: state.sheetState,
+        classes: ["sheet-peek", "sheet-half", "sheet-full"].filter((c) => panel.classList.contains(c)),
+        expanded: document.getElementById("btnMobileToggle").getAttribute("aria-expanded"),
+      };
+    });
+  const settle = () => new Promise((r) => setTimeout(r, 400));
+  assert.deepEqual(await sheet(), { state: "peek", classes: ["sheet-peek"], expanded: "false" });
+  for (const id of ["#sheetHandle", "#btnMobileToggle"]) {
+    await page.click(id);
+    await settle();
+    assert.deepEqual(await sheet(), { state: "full", classes: ["sheet-full"], expanded: "true" }, `${id} opens`);
+    const top = await page.$eval("#panel", (p) => p.getBoundingClientRect().top);
+    const height = await page.$eval("#panel", (p) => p.getBoundingClientRect().height);
+    assert.ok(top <= 844 - height + 1, `${id} opens the drawer fully (top ${top})`);
+    await page.click(id);
+    await settle();
+    assert.deepEqual(await sheet(), { state: "peek", classes: ["sheet-peek"], expanded: "false" }, `${id} closes`);
+  }
   assert.deepEqual(errors, []);
 });
 
