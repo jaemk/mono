@@ -368,6 +368,37 @@ async fn test_homepage_host() {
         .await;
     response.assert_status_ok();
     response.assert_header(header::CONTENT_TYPE, "text/html");
+    let text = response.text();
+    for section in [
+        "about",
+        "projects",
+        "sites",
+        "technology",
+        "experience",
+        "education",
+    ] {
+        assert!(text.contains(&format!("id=\"{section}\"")), "{section}");
+        assert!(
+            text.contains(&format!("href=\"#{section}\"")),
+            "{section} nav"
+        );
+    }
+    for site in [
+        "https://kominick.com/komino",
+        "https://kominick.com/tick",
+        "https://kominick.com/santa-run/2026",
+        "https://kominick.com/flip",
+        "https://paste.kominick.com",
+        "https://spotie.app",
+        "https://outside.kominick.com",
+        "https://ip.kominick.com",
+    ] {
+        assert!(text.contains(&format!("href=\"{site}\"")), "{site}");
+    }
+    // entries that pass an org and dates show them
+    assert!(text.contains("Senior Design"));
+    assert!(text.contains("2013 to 2015"));
+    assert!(text.contains("Magna Cum Laude"));
 }
 
 #[tokio::test]

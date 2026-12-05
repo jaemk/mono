@@ -109,6 +109,33 @@ test("homepage, robots, favicon, and the json 404", async () => {
 
 const hostTest = HOSTS ? test : test.skip;
 
+const SITES = [
+  "https://kominick.com/komino",
+  "https://kominick.com/tick",
+  "https://kominick.com/santa-run/2026",
+  "https://kominick.com/flip",
+  "https://paste.kominick.com",
+  "https://spotie.app",
+  "https://outside.kominick.com",
+  "https://ip.kominick.com",
+];
+
+test("the homepage links every site, and each one answers", async () => {
+  const home = await expectStatus(await new Client().get("/"), 200, "homepage");
+  const linked = [...home.matchAll(/<a href="([^"]+)" class="card link-card site-card">/g)].map((m) => m[1]);
+  assert.deepEqual(linked, SITES);
+  for (const url of SITES) {
+    const u = new URL(url);
+    if (u.host === "kominick.com") {
+      // a path on this deploy, so it also runs against a local base
+      await expectStatus(await new Client().get(u.pathname), 200, url);
+    } else if (HOSTS) {
+      const resp = await new Client(u.origin).get("/", { redirect: "follow" });
+      await expectStatus(resp, 200, url);
+    }
+  }
+});
+
 hostTest("every homepage host serves the homepage", async () => {
   for (const host of ["kominick.com", "james.kominick.com", "kominick.org"]) {
     const text = await expectStatus(await new Client(`https://${host}`).get("/"), 200, host);

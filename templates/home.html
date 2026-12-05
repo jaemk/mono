@@ -3,27 +3,30 @@
 
 {% block content %}
 
-<div id="-nav" class="nav">
-    <div class="table">
-        {{ macros::nav_link(id="-top-link",   hash="#top",        icon_class="icon-arrow-upward",      text="Top") }}
-        {{ macros::nav_link(id="-about-link", hash="#about",      icon_class="icon-account-circle",    text="About") }}
-        {{ macros::nav_link(id="-proj-link",  hash="#projects",   icon_class="icon-star",              text="Projects") }}
-        {{ macros::nav_link(id="-tech-link",  hash="#technology", icon_class="icon-laptop-chromebook", text="Technology") }}
-        {{ macros::nav_link(id="-exp-link",   hash="#experience", icon_class="icon-business",          text="Experience") }}
-        {{ macros::nav_link(id="-ed-link",    hash="#education",  icon_class="icon-book",              text="Education") }}
-    </div>
-</div>
+<nav id="nav" class="nav" aria-label="Sections">
+    <a href="#top" class="nav-brand">James Kominick</a>
+    {{ macros::nav_link(hash="#about",      icon="account_circle",    text="About") }}
+    {{ macros::nav_link(hash="#projects",   icon="star",              text="Projects") }}
+    {{ macros::nav_link(hash="#sites",      icon="language",          text="Sites") }}
+    {{ macros::nav_link(hash="#technology", icon="laptop_chromebook", text="Technology") }}
+    {{ macros::nav_link(hash="#experience", icon="business",          text="Experience") }}
+    {{ macros::nav_link(hash="#education",  icon="book",              text="Education") }}
+</nav>
+<div id="scrim" class="scrim" hidden></div>
 
-<div id="-content" class="content my-flow-text">
-    <div id="-header" class="header valign-wrapper">
-        <i id="-nav-toggle" class="material-icons clicky hamburgy">menu</i>
-    </div>
+<header class="header">
+    <button id="nav-toggle" class="nav-toggle" type="button" aria-label="Sections" aria-controls="nav" aria-expanded="false">
+        <i class="material-icons" aria-hidden="true">menu</i>
+    </button>
+    <a href="#top" class="header-name">James Kominick</a>
+</header>
 
-    <div id="-top" class="section mygrey">
-        <h2> James Kominick </h2>
-        <span> Software Engineer </span>
+<main class="content">
+    <section id="top" class="section hero mygrey">
+        <h1>James Kominick</h1>
+        <p class="hero-role">Software Engineer</p>
 
-        <div class="top-links">
+        <div class="hero-links">
             {{ macros::image_link(image_url="/static/assets/github.png", url="https://github.com/jaemk", text="github/jaemk") }}
             {{ macros::image_link(image_url="/static/assets/linkedin.png",
                                 url="https://www.linkedin.com/in/james-kominick/",
@@ -31,180 +34,192 @@
             {{ macros::icon_link(icon="camera", url="https://photo.kominick.com", text="photography") }}
             {{ macros::icon_link(icon="mail_outline", url="mailto:james@kominick.com", text="james@kominick.com") }}
         </div>
-    </div>
 
-    <div id="-about" class="section myblue">
-        <h4 class="section-title"> About </h4>
-        <div class="mugshot-container">
-            <img class="mugshot" src="/static/assets/mugshot3.jpg" alt="Photo of James Kominick"/>
+        <a href="#about" class="hero-next" aria-label="About">
+            <i class="material-icons" aria-hidden="true">expand_more</i>
+        </a>
+    </section>
+
+    <section id="about" class="section myblue">
+        <div class="inner about">
+            <img class="mugshot" src="/static/assets/mugshot3.jpg" alt="Photo of James Kominick" width="240" height="240"/>
+            <div>
+                <h2 class="section-title">About</h2>
+                <p class="about-text">
+                    Software engineer, mostly in Rust. I maintain
+                    <a href="https://github.com/jaemk/cached" target="_blank" rel="noopener">cached</a> and
+                    <a href="https://github.com/jaemk/self_update" target="_blank" rel="noopener">self_update</a>,
+                    and build tools for code review and working with coding agents.
+                    Mechanical engineering background (Drexel).
+                </p>
+            </div>
         </div>
-        <div class="about-text">
-            Software engineer, mostly in Rust. I maintain
-            <a href="https://github.com/jaemk/cached" target="_blank">cached</a> and
-            <a href="https://github.com/jaemk/self_update" target="_blank">self_update</a>,
-            and build tools for code review and working with coding agents.
-            Mechanical engineering background (Drexel).
+    </section>
+
+    <section id="projects" class="section mygrey">
+        <div class="inner">
+            <h2 class="section-title">Projects</h2>
+            <div class="card-grid">
+                {{ macros::proj(name="cached", link_url="https://github.com/jaemk/cached",
+                                desc="Rust cache structures and function memoization") }}
+                {{ macros::proj(name="self_update", link_url="https://github.com/jaemk/self_update",
+                                desc="Self updates for Rust executables") }}
+                {{ macros::proj(name="mind", link_url="https://github.com/jaemk/mind",
+                                desc="Package manager for agent tooling: meld git repos of skills, agents, rules, and tools into Claude Code, Gemini, and Codex") }}
+                {{ macros::proj(name="sirene", link_url="https://github.com/jaemk/sirene",
+                                desc="Local native Mermaid editor and renderer") }}
+                {{ macros::proj(name="migrant", link_url="https://github.com/jaemk/migrant",
+                                desc="Database migration management for PostgreSQL, SQLite, and MySQL") }}
+            </div>
         </div>
+    </section>
 
-    </div>
-
-    <div id="-projects" class="section mygrey">
-        <h4 class="section-title"> Projects </h4>
-
-        <div class="proj-group proj-grid">
-            {{ macros::proj(name="cached", link_url="https://github.com/jaemk/cached",
-                            desc="Rust cache structures and function memoization") }}
-            {{ macros::proj(name="self_update", link_url="https://github.com/jaemk/self_update",
-                            desc="Self updates for Rust executables") }}
-            {{ macros::proj(name="mind", link_url="https://github.com/jaemk/mind",
-                            desc="Package manager for agent tooling: meld git repos of skills, agents, rules, and tools into Claude Code, Gemini, and Codex") }}
-            {{ macros::proj(name="sirene", link_url="https://github.com/jaemk/sirene",
-                            desc="Local native Mermaid editor and renderer") }}
-            {{ macros::proj(name="migrant", link_url="https://github.com/jaemk/migrant",
-                            desc="Database migration management for PostgreSQL, SQLite, and MySQL") }}
+    <section id="sites" class="section myblue">
+        <div class="inner">
+            <h2 class="section-title">Sites</h2>
+            <div class="card-grid">
+                {{ macros::site(name="komino", url="https://kominick.com/komino", label="kominick.com/komino", icon="style",
+                                desc="Multiplayer memory card game played in shared rooms") }}
+                {{ macros::site(name="tick", url="https://kominick.com/tick", label="kominick.com/tick", icon="watch",
+                                desc="Mechanical watch timegrapher that listens through the microphone") }}
+                {{ macros::site(name="santa run", url="https://kominick.com/santa-run/2026", label="kominick.com/santa-run", icon="map",
+                                desc="Turn-by-turn map of the Charlestown-Richmond Fire Department Santa Runs") }}
+                {{ macros::site(name="flip", url="https://kominick.com/flip", label="kominick.com/flip", icon="toll",
+                                desc="Coin flip with adjustable odds") }}
+                {{ macros::site(name="paste", url="https://paste.kominick.com", label="paste.kominick.com", icon="content_paste",
+                                desc="Encrypted paste bin") }}
+                {{ macros::site(name="spotie", url="https://spotie.app", label="spotie.app", icon="music_note",
+                                desc="Spotify listening history") }}
+                {{ macros::site(name="outside", url="https://outside.kominick.com", label="outside.kominick.com", icon="wb_sunny",
+                                desc="Weather forecast") }}
+                {{ macros::site(name="ip", url="https://ip.kominick.com", label="ip.kominick.com", icon="public",
+                                desc="Your public IP address as plain text") }}
+            </div>
         </div>
-    </div>
+    </section>
 
-    <div id="-technology" class="section myblue">
-        <h4 class="section-title"> Technology </h4>
-
-        <div class="chip-block">
-            <div class="chip custom"> Rust </div>
-            <div class="chip custom"> Tokio </div>
-            <div class="chip custom"> Axum </div>
-            <div class="chip custom"> PostgreSQL </div>
-            <div class="chip custom"> Python </div>
-            <div class="chip custom"> Go </div>
-            <div class="chip custom"> TypeScript/JavaScript </div>
-            <div class="chip custom"> SQL </div>
-            <div class="chip custom"> Bash </div>
-            <div class="chip custom"> Docker </div>
-            <div class="chip custom"> Linux </div>
-            <div class="chip custom"> git </div>
-            <div class="chip custom"> Agent tooling (Claude Code, Codex, Gemini) </div>
+    <section id="technology" class="section mygrey">
+        <div class="inner">
+            <h2 class="section-title">Technology</h2>
+            <div class="chips">
+                <span class="chip">Rust</span>
+                <span class="chip">Tokio</span>
+                <span class="chip">Axum</span>
+                <span class="chip">PostgreSQL</span>
+                <span class="chip">Python</span>
+                <span class="chip">Go</span>
+                <span class="chip">TypeScript/JavaScript</span>
+                <span class="chip">SQL</span>
+                <span class="chip">Bash</span>
+                <span class="chip">Docker</span>
+                <span class="chip">Linux</span>
+                <span class="chip">git</span>
+                <span class="chip">Agent tooling (Claude Code, Codex, Gemini)</span>
+            </div>
         </div>
-    </div>
+    </section>
 
-    <div id="-experience" class="section mygrey">
-        <h4 class="section-title"> Experience </h4>
+    <section id="experience" class="section myblue">
+        <div class="inner narrow">
+            <h2 class="section-title">Experience</h2>
 
-        <div class="exp-entry card-panel z-depth-4">
-            {{ macros::exp_title(title="Lead Software Engineer") }}
-            {{ macros::exp_company(org="Capital One", time="2021 to Present") }}
+            <div class="card exp">
+                {{ macros::exp_head(title="Lead Software Engineer", org="Capital One", time="2021 to Present") }}
+            </div>
+
+            <div class="card exp">
+                <div class="exp-head">
+                    {{ macros::exp_title(title="Staff Software Engineer (2021)") }}
+                    {{ macros::exp_title(title="Senior Software Engineer (2019 to 2021)") }}
+                    {{ macros::exp_title(title="Software Engineer (2018 to 2019)") }}
+                    {{ macros::exp_company(org="Lola.com", time="2018 to 2021") }}
+                </div>
+                {{ macros::exp_bullet(t="Delivered a ground-up business expense management / budgeting / charge card product on a 3 month timeline after global pandemic wiped out travel spend") }}
+                {{ macros::exp_bullet(t="Integrated with banking providers to support card issuing, real time transaction authorization webhooks, and check/ACH payments") }}
+                {{ macros::exp_bullet(t="Redesigned and implemented new flight search process to allow streaming responses, resulting in search speeds faster than Kayak and Expedia") }}
+                {{ macros::exp_bullet(t="Evaluated and implemented integrations with travel content providers for searching and booking flights, hotels, and cars") }}
+                {{ macros::exp_bullet(t="Collaborated with external business partners to unlock exclusive flight and hotel rates") }}
+                {{ macros::exp_bullet(t="Developed and automated extensive reporting for in-house and external partners") }}
+                {{ macros::exp_bullet(t="Championed static analysis and strict type checking on Python code bases") }}
+                {{ macros::exp_bullet(t="Developed an extensive and reusable python utility library utilized across the organization") }}
+                {{ macros::exp_bullet(t="Jointly led an organization-wide upgrade from python 2 to 3") }}
+                {{ macros::exp_bullet(t="Participated regularly in the screening, interviewing, and hiring process") }}
+            </div>
+
+            <div class="card exp">
+                {{ macros::exp_head(title="Application Programmer Analyst", org="Communally", time="2016 to 2018") }}
+                {{ macros::exp_bullet(t="Led development of a responsive budgeting tool webapp (JavaScript/React)") }}
+                {{ macros::exp_sub_bullet(t="Participated in research and development of required features and overall UI design") }}
+                {{ macros::exp_sub_bullet(t="Designed and built a new REST API, integrating with the existing backend system") }}
+                {{ macros::exp_sub_bullet(t="Architected a new database schema and handled transformation and migration of legacy data") }}
+                {{ macros::exp_sub_bullet(t="Accommodated a myriad of unplanned feature requests") }}
+                {{ macros::exp_bullet(t="Led migration of backend services to Python 3 and upgrades of production systems (systemd, gunicorn)") }}
+                {{ macros::exp_bullet(t="Maintained and updated a comprehensive Django application (Python)") }}
+                {{ macros::exp_bullet(t="Re-architected core database (PostgreSQL) schemas to improve query performance and programming ergonomics") }}
+                {{ macros::exp_bullet(t="Developed a report generation framework to allow quickly defining complex reports as Python data structures,
+                                         enabling faster development and consistent, maintainable code") }}
+                {{ macros::exp_bullet(t="Collaborated with User Experience and Business Analysts in developing well-defined project specifications") }}
+                {{ macros::exp_bullet(t="Automated build/compilation and deployments of various production, training, and demo sites") }}
+            </div>
+
+            <div class="card exp">
+                {{ macros::exp_head(title="Hull Designer", org="Philly Shipyard", time="2015 to 2016") }}
+                {{ macros::exp_bullet(t="Developed and maintained purpose built Python modules utilized by designers across multiple companies") }}
+                {{ macros::exp_sub_bullet(t="Automated bill of materials reporting, eliminating physical archives and error-prone procedures") }}
+                {{ macros::exp_sub_bullet(t="Designed applications to automate raw material calculations, enabling crucial requisition timelines") }}
+                {{ macros::exp_sub_bullet(t="Developed TribonM3 (ship modeling software) Python plugins to help automate design processes") }}
+                {{ macros::exp_sub_bullet(t="Implemented centralized code repository to ensure seamless distribution to users") }}
+                {{ macros::exp_bullet(t="Consolidated disparate MS Access databases into a unified SQLite database using pyodbc and SQLAlchemy") }}
+                {{ macros::exp_sub_bullet(t="Provided user interface to query the aggregated info on ship-wide raw materials usage") }}
+                {{ macros::exp_bullet(t="Implemented ship-wide weight analysis to track unreported changes in ongoing container vessel design") }}
+            </div>
+
+            <div class="card exp">
+                {{ macros::exp_head(title="Moment Arm Propulsion System for Cube Satellites", org="Capstone / Senior Design", time="2014 to 2015") }}
+                {{ macros::exp_bullet(t="Designed and constructed attitude control system capable of momentum wheel recharge via deployed arm mounted thrusters") }}
+                {{ macros::exp_bullet(t="Developed real-time wireless communication system using on-board Raspberry Pi for remote control and data acquisition") }}
+                {{ macros::exp_bullet(t="Tested/integrated critical sensors and communication protocols into microprocessor control system") }}
+                {{ macros::exp_bullet(t="Characterized, tested, and modified off-the-shelf RC motor for integration in flywheel assembly") }}
+            </div>
+
+            <div class="card exp">
+                {{ macros::exp_head(title="Hull Design Engineering Intern", org="Philly Shipyard", time="2013 to 2015") }}
+                {{ macros::exp_bullet(t="Developed automated report generation system (Python), reducing preparation time from hours to minutes") }}
+                {{ macros::exp_bullet(t="Designed and analyzed hull support structures required for assembly and transportation
+                                         of various hull sections using AutoCAD, Autodesk Inventor, and Nastran") }}
+                {{ macros::exp_bullet(t="Created detailed frame fabrication drawings and itemized assembly and material reports using AutoCAD") }}
+                {{ macros::exp_bullet(t="Produced scaffolding plans and bill of materials for future ship construction using AutoCAD and Excel") }}
+            </div>
+
+            <div class="card exp">
+                {{ macros::exp_head(title="Engineering Intern", org="Philadelphia Department of Commerce, Division of Aviation", time="2012 to 2013") }}
+                {{ macros::exp_bullet(t="Oversaw and documented work completed for mechanical and electrical contracts
+                                         to ensure adherence to contract documents and plans") }}
+                {{ macros::exp_bullet(t="Produced daily construction reports detailing work completed and issues encountered") }}
+                {{ macros::exp_bullet(t="Created and interpreted detailed construction drawings for construction conflicts and necessary redesigns") }}
+            </div>
+
+            <div class="card exp">
+                {{ macros::exp_head(title="Product Development Co-op Engineer", org="SFS intec", time="2011 to 2012") }}
+                {{ macros::exp_bullet(t="Designed and conducted product performance tests for new and existing products") }}
+                {{ macros::exp_bullet(t="Quantified and delivered laboratory test results for product documentation and customer requests") }}
+                {{ macros::exp_bullet(t="Created, revised, and maintained 2-D and 3-D drawings using AutoCAD, Catia V5, and SAP PLM software") }}
+                {{ macros::exp_bullet(t="Assisted in and contributed to the design of new and innovative products") }}
+            </div>
         </div>
+    </section>
 
-        <div class="exp-entry card-panel z-depth-4">
-            {{ macros::exp_title(title="Staff Software Engineer (2021)") }}
-            {{ macros::exp_title(title="Senior Software Engineer (2019 to 2021)") }}
-            {{ macros::exp_title(title="Software Engineer (2018 to 2019)") }}
-            {{ macros::exp_company(org="Lola.com", time="2018 to 2021") }}
-            <hr class="exp-hr"/>
+    <section id="education" class="section mygrey">
+        <div class="inner narrow">
+            <h2 class="section-title">Education</h2>
 
-            {{ macros::exp_bullet(t="Delivered a ground-up business expense management / budgeting / charge card product on a 3 month timeline after global pandemic wiped out travel spend") }}
-            {{ macros::exp_bullet(t="Integrated with banking providers to support card issuing, real time transaction authorization webhooks, and check/ACH payments") }}
-            {{ macros::exp_bullet(t="Redesigned and implemented new flight search process to allow streaming responses, resulting in search speeds faster than Kayak and Expedia") }}
-            {{ macros::exp_bullet(t="Evaluated and implemented integrations with travel content providers for searching and booking flights, hotels, and cars") }}
-            {{ macros::exp_bullet(t="Collaborated with external business partners to unlock exclusive flight and hotel rates") }}
-            {{ macros::exp_bullet(t="Developed and automated extensive reporting for in-house and external partners") }}
-            {{ macros::exp_bullet(t="Championed static analysis and strict type checking on Python code bases") }}
-            {{ macros::exp_bullet(t="Developed an extensive and reusable python utility library utilized across the organization") }}
-            {{ macros::exp_bullet(t="Jointly led an organization-wide upgrade from python 2 to 3") }}
-            {{ macros::exp_bullet(t="Participated regularly in the screening, interviewing, and hiring process") }}
+            <div class="card exp light">
+                {{ macros::exp_head(title="Drexel University, Philadelphia, PA",
+                                    org="Mechanical Engineering (BSME), Magna Cum Laude, GPA 3.7/4.0", time="June 2015") }}
+                {{ macros::exp_bullet(t="Teaching Assistant / Grader, Mechanics of Materials II") }}
+            </div>
         </div>
-
-        <div class="exp-entry card-panel z-depth-4">
-            {{ macros::exp_title(title="Application Programmer Analyst") }}
-            {{ macros::exp_company(org="Communally", time="2016 to 2018") }}
-            <hr class="exp-hr"/>
-
-            {{ macros::exp_bullet(t="Led development of a responsive budgeting tool webapp (JavaScript/React)") }}
-            {{ macros::exp_sub_bullet(t="Participated in research and development of required features and overall UI design") }}
-            {{ macros::exp_sub_bullet(t="Designed and built a new REST API, integrating with the existing backend system") }}
-            {{ macros::exp_sub_bullet(t="Architected a new database schema and handled transformation and migration of legacy data") }}
-            {{ macros::exp_sub_bullet(t="Accommodated a myriad of unplanned feature requests") }}
-            {{ macros::exp_bullet(t="Led migration of backend services to Python 3 and upgrades of production systems (systemd, gunicorn)") }}
-            {{ macros::exp_bullet(t="Maintained and updated a comprehensive Django application (Python)") }}
-            {{ macros::exp_bullet(t="Re-architected core database (PostgreSQL) schemas to improve query performance and programming ergonomics") }}
-            {{ macros::exp_bullet(t="Developed a report generation framework to allow quickly defining complex reports as Python data structures,
-                                     enabling faster development and consistent, maintainable code") }}
-            {{ macros::exp_bullet(t="Collaborated with User Experience and Business Analysts in developing well-defined project specifications") }}
-            {{ macros::exp_bullet(t="Automated build/compilation and deployments of various production, training, and demo sites") }}
-        </div>
-
-        <div class="exp-entry card-panel z-depth-4">
-            {{ macros::exp_title(title="Hull Designer") }}
-            {{ macros::exp_company(org="Philly Shipyard", time="2015 to 2016") }}
-            <hr class="exp-hr"/>
-
-            {{ macros::exp_bullet(t="Developed and maintained purpose built Python modules utilized by designers across multiple companies") }}
-            {{ macros::exp_sub_bullet(t="Automated bill of materials reporting, eliminating physical archives and error-prone procedures") }}
-            {{ macros::exp_sub_bullet(t="Designed applications to automate raw material calculations, enabling crucial requisition timelines") }}
-            {{ macros::exp_sub_bullet(t="Developed TribonM3 (ship modeling software) Python plugins to help automate design processes") }}
-            {{ macros::exp_sub_bullet(t="Implemented centralized code repository to ensure seamless distribution to users") }}
-            {{ macros::exp_bullet(t="Consolidated disparate MS Access databases into a unified SQLite database using pyodbc and SQLAlchemy") }}
-            {{ macros::exp_sub_bullet(t="Provided user interface to query the aggregated info on ship-wide raw materials usage") }}
-            {{ macros::exp_bullet(t="Implemented ship-wide weight analysis to track unreported changes in ongoing container vessel design") }}
-        </div>
-
-        <div class="exp-entry card-panel z-depth-4">
-            {{ macros::exp_title(org="Capstone / Senior Design",
-                                 title="Moment Arm Propulsion System for Cube Satellites",
-                                 time="2014 to 2015") }}
-            <hr class="exp-hr"/>
-
-            {{ macros::exp_bullet(t="Designed and constructed attitude control system capable of momentum wheel recharge via deployed arm mounted thrusters") }}
-            {{ macros::exp_bullet(t="Developed real-time wireless communication system using on-board Raspberry Pi for remote control and data acquisition") }}
-            {{ macros::exp_bullet(t="Tested/integrated critical sensors and communication protocols into microprocessor control system") }}
-            {{ macros::exp_bullet(t="Characterized, tested, and modified off-the-shelf RC motor for integration in flywheel assembly") }}
-        </div>
-
-        <div class="exp-entry card-panel z-depth-4">
-            {{ macros::exp_title(org="Philly Shipyard", title="Hull Design Engineering Intern", time="2013 to 2015") }}
-            <hr class="exp-hr"/>
-
-            {{ macros::exp_bullet(t="Developed automated report generation system (Python), reducing preparation time from hours to minutes") }}
-            {{ macros::exp_bullet(t="Designed and analyzed hull support structures required for assembly and transportation
-                                     of various hull sections using AutoCAD, Autodesk Inventor, and Nastran") }}
-            {{ macros::exp_bullet(t="Created detailed frame fabrication drawings and itemized assembly and material reports using AutoCAD") }}
-            {{ macros::exp_bullet(t="Produced scaffolding plans and bill of materials for future ship construction using AutoCAD and Excel") }}
-        </div>
-
-        <div class="exp-entry card-panel z-depth-4">
-            {{ macros::exp_title(org="Philadelphia Department of Commerce, Division of Aviation",
-                                 title="Engineering Intern", time="2012 to 2013") }}
-            <hr class="exp-hr"/>
-
-            {{ macros::exp_bullet(t="Oversaw and documented work completed for mechanical and electrical contracts
-                                     to ensure adherence to contract documents and plans") }}
-            {{ macros::exp_bullet(t="Produced daily construction reports detailing work completed and issues encountered") }}
-            {{ macros::exp_bullet(t="Created and interpreted detailed construction drawings for construction conflicts and necessary redesigns") }}
-        </div>
-
-        <div class="exp-entry card-panel z-depth-4">
-            {{ macros::exp_title(org="SFS intec", title="Product Development Co-op Engineer", time="2011 to 2012") }}
-            <hr class="exp-hr"/>
-
-            {{ macros::exp_bullet(t="Designed and conducted product performance tests for new and existing products") }}
-            {{ macros::exp_bullet(t="Quantified and delivered laboratory test results for product documentation and customer requests") }}
-            {{ macros::exp_bullet(t="Created, revised, and maintained 2-D and 3-D drawings using AutoCAD, Catia V5, and SAP PLM software") }}
-            {{ macros::exp_bullet(t="Assisted in and contributed to the design of new and innovative products") }}
-        </div>
-
-    </div>
-
-    <div id="-education" class="section myblue">
-        <h4 class="section-title"> Education </h4>
-
-        <div class="exp-entry education card-panel z-depth-4 black-text">
-            {{ macros::exp_title(org="Mechanical Engineering (BSME): Magna Cum Laude, GPA: 3.7/4.0 -- June 2015",
-                                title="Drexel University -- Philadelphia, PA",
-                                time="") }}
-            <hr class="exp-hr"/>
-
-            {{ macros::exp_bullet(t="Teaching Assistant / Grader, Mechanics of Materials II") }}
-        </div>
-    </div>
-</div>
+    </section>
+</main>
 
 {% endblock content %}
-
