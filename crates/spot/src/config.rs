@@ -9,7 +9,6 @@ pub struct Config {
     pub spotify_secret_id: String,
     pub auth_expiration_seconds: u32,
     pub poll_interval_seconds: u64,
-    pub poll_lock_timeout_seconds: u64,
     pub real_hostname: Option<String>,
     pub real_domain: Option<String>,
     pub host: String,
@@ -42,9 +41,6 @@ impl Config {
             poll_interval_seconds: env_or("SPOT_POLL_INTERVAL_SECONDS", "10")
                 .parse()
                 .expect("invalid SPOT_POLL_INTERVAL_SECONDS"),
-            poll_lock_timeout_seconds: env_or("SPOT_POLL_LOCK_TIMEOUT_SECONDS", "60")
-                .parse()
-                .expect("invalid SPOT_POLL_LOCK_TIMEOUT_SECONDS"),
             real_hostname: std::env::var("SPOT_REAL_HOSTNAME").ok(),
             real_domain: std::env::var("SPOT_REAL_DOMAIN").ok(),
             host: env_or("SPOT_HOST", "0.0.0.0"),
