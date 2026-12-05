@@ -1036,19 +1036,7 @@ async fn _background_currently_playing_poll_inner(
             }
         };
 
-        // set lock timeout
-        // a u64 from config, so nothing but digits reaches the statement
-        if let Err(e) = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "set local lock_timeout = '{}s'",
-            config.poll_lock_timeout_seconds
-        )))
-        .execute(&mut *conn)
-        .await
-        {
-            tracing::error!(user_id = %user.id, error = ?e, "error setting lock timeout for user poll");
-            continue;
-        }
-
+        // pg_try_advisory_lock never waits, so no lock timeout is needed
         use sqlx::Row;
         let locked: bool = match sqlx::query("select pg_try_advisory_lock($1)")
             .bind(user.id)
