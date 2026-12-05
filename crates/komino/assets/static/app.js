@@ -199,11 +199,13 @@
   // ---------------------------------------------------------------- sealing
   //
   // Private card values arrive sealed to a short-lived client ECDH key
-  // (spec SEAL-*): AES-256-GCM under HKDF-SHA256 of the P-256 shared secret
+  // (spec SEAL-*): AES-256-GCM under HKDF-SHA256 of the P-521 shared secret
   // with the server's static key. Mirrors crates/komino/src/sealed.rs.
 
-  const CURVE = { name: "ECDH", namedCurve: "P-256" };
-  const INFO = new TextEncoder().encode("komino reveal v1");
+  const CURVE = { name: "ECDH", namedCurve: "P-521" };
+  const INFO = new TextEncoder().encode("komino reveal v2");
+  // the full 66 byte x coordinate of the shared point
+  const SHARED_BITS = 528;
   // how long one client key pair is used before a fresh one is made
   const KEY_MS = 5 * 60 * 1000;
 
@@ -219,7 +221,7 @@
   }
 
   async function openSealed(subtle, serverKey, privateKey, aad, sealed) {
-    const bits = await subtle.deriveBits({ name: "ECDH", public: serverKey }, privateKey, 256);
+    const bits = await subtle.deriveBits({ name: "ECDH", public: serverKey }, privateKey, SHARED_BITS);
     const hkdf = await subtle.importKey("raw", bits, "HKDF", false, ["deriveKey"]);
     const aes = await subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt: b64d(sealed.salt), info: INFO },
       hkdf, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);

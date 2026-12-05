@@ -31,7 +31,7 @@ Environment variables:
 | `KOMINO_DATABASE_URL` | `postgres://localhost/komino` |
 | `KOMINO_SIGNING_KEY` | a dev-only placeholder; startup fails when enabled with it or a key under 32 chars |
 | `KOMINO_REAL_HOSTNAME` | `http://localhost:3000` |
-| `KOMINO_ECDH_KEY` | a dev-only P-256 scalar; startup fails when enabled with it (SEAL-3) |
+| `KOMINO_ECDH_KEY` | a dev-only P-521 scalar; startup fails when enabled with it (SEAL-3) |
 | `KOMINO_DB_USER/NAME/HOST/PORT/PASS` | used by migrant |
 
 `fly.toml` gets the non-secret vars and lists the secrets in its required-secrets comment.

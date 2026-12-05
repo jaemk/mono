@@ -1,17 +1,19 @@
 //! Sealing private card values to a client's short-lived ECDH key (SEAL-*).
 //!
-//! The AES-256-GCM key is HKDF-SHA256 over the P-256 ECDH shared secret (its
-//! x coordinate, as WebCrypto `deriveBits` returns it) between the server's
-//! static key and the client's key, with a random salt per message. The
-//! browser side lives in `assets/static/app.js`.
+//! The AES-256-GCM key is HKDF-SHA256 over the P-521 ECDH shared secret (its
+//! 66 byte x coordinate, as WebCrypto `deriveBits` returns it) between the
+//! server's static key and the client's key, with a random salt per message.
+//! The browser side lives in `assets/static/app.js`.
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
-use p256::{ecdh::diffie_hellman, PublicKey, SecretKey};
+use p521::{ecdh::diffie_hellman, PublicKey, SecretKey};
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
 use ring::hkdf::{Salt, HKDF_SHA256};
 use serde::Serialize;
 
-pub const INFO: &[u8] = b"komino reveal v1";
+pub const INFO: &[u8] = b"komino reveal v2";
+/// Bytes in a P-521 scalar (132 hex chars).
+pub const SCALAR_LEN: usize = 66;
 const SALT_LEN: usize = 16;
 const IV_LEN: usize = 12;
 
@@ -65,11 +67,11 @@ impl ServerKey {
     pub fn from_hex(hex_scalar: &str) -> anyhow::Result<Self> {
         let bytes = hex::decode(hex_scalar.trim())?;
         // the parser would left-pad a short scalar; require the full width
-        if bytes.len() != 32 {
-            anyhow::bail!("expected 32 bytes, got {}", bytes.len());
+        if bytes.len() != SCALAR_LEN {
+            anyhow::bail!("expected {SCALAR_LEN} bytes, got {}", bytes.len());
         }
         let secret = SecretKey::from_slice(&bytes)
-            .map_err(|_| anyhow::anyhow!("not a valid P-256 scalar"))?;
+            .map_err(|_| anyhow::anyhow!("not a valid P-521 scalar"))?;
         let point = public_point(&secret.public_key());
         let kid = hex::encode(common::crypto::sha256(&point))[..16].to_string();
         Ok(Self {
@@ -139,8 +141,8 @@ mod tests {
 
     // shared with crates/komino/web/test/sealed.test.mjs, which decrypts the
     // same vector with WebCrypto
-    pub const SERVER_D: &str = "c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721";
-    pub const CLIENT_D: &str = "519b423d715f8b581f4fa8ee59f4771a5b44c8130b4e3eacca54a56dda72b464";
+    pub const SERVER_D: &str = "01c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f6721519b423d715f8b581f4fa8ee59f4771a5b44c8130b4e3eacca54a56dda72b46400";
+    pub const CLIENT_D: &str = "00519b423d715f8b581f4fa8ee59f4771a5b44c8130b4e3eacca54a56dda72b464c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f672101";
 
     fn client() -> SecretKey {
         SecretKey::from_slice(&hex::decode(CLIENT_D).unwrap()).unwrap()
@@ -160,7 +162,7 @@ mod tests {
         );
         // another room, another key, or a flipped bit all fail
         assert!(open(&c, &server.public_key, b"ZZZZZZ", &sealed).is_err());
-        let other = ServerKey::from_hex(&"11".repeat(32)).unwrap();
+        let other = ServerKey::from_hex(&format!("01{}", "11".repeat(65))).unwrap();
         assert!(open(&c, &other.public_key, b"ABCDEF", &sealed).is_err());
         let mut bad = sealed.clone();
         bad.ct
@@ -184,9 +186,18 @@ mod tests {
         let server = ServerKey::from_hex(SERVER_D).unwrap();
         assert!(parse_public(&server.public_key).is_some());
         assert!(parse_public("not base64!").is_none());
-        assert!(parse_public(&B64.encode([4u8; 65])).is_none());
+        assert!(parse_public(&B64.encode([4u8; 133])).is_none());
+        // a P-256 point is not a P-521 point
+        assert!(parse_public(
+            "BGD-1LolWp0xyWHrdMY1bWjASbiSO2H6bOZpYi5g8p-2eQP-EAi4vJmkGunpVii8ZPLxsgwtfp9Rd6PClNRGIpk"
+        )
+        .is_none());
         assert!(ServerKey::from_hex("zz").is_err());
-        assert!(ServerKey::from_hex(&"00".repeat(32)).is_err());
+        assert!(ServerKey::from_hex(&"00".repeat(66)).is_err());
+        // a P-256 sized scalar is rejected rather than left-padded
+        assert!(ServerKey::from_hex(&"a1".repeat(32)).is_err());
+        // at or above the group order
+        assert!(ServerKey::from_hex(&"ff".repeat(66)).is_err());
     }
 
     /// The same bytes WebCrypto opens in `web/test/sealed.test.mjs`.
@@ -195,9 +206,9 @@ mod tests {
         let server = ServerKey::from_hex(SERVER_D).unwrap();
         assert_eq!(
             server.public_key,
-            "BGD-1LolWp0xyWHrdMY1bWjASbiSO2H6bOZpYi5g8p-2eQP-EAi4vJmkGunpVii8ZPLxsgwtfp9Rd6PClNRGIpk"
+            "BAG7cNec_L-CPg1RXFz9h18hBvSgHUqL9cuhi-d-s3Sud3RnYmclfKzo0WaXl-rSp0cZdcpu5DDbebT-NVWWOa5irAFqOL3Y_YpcR0Lp7kJ4fpsQNUucM5Bxjsl52qTp2knMDYyNbsNZXCqiMdMwJYlQV5yT5G-VD_L48bxc80Qb2eZ0zQ"
         );
-        assert_eq!(server.kid, "b18b86ce1389e46d");
+        assert_eq!(server.kid, "96799c3268c4be0f");
         let sealed = server
             .seal_with(
                 &client().public_key(),
@@ -211,7 +222,7 @@ mod tests {
         assert_eq!(sealed.iv, "CQkJCQkJCQkJCQkJ");
         assert_eq!(
             sealed.ct,
-            "BOIuu3b34FzCYk9QlGtjjUQIf33O57vqUZnIEvrFGz7UQ-JHHxmKNDNTmK9k1DoEV9_BBYY"
+            "rYOSxM47UHOOTtzMfsnA0fdwRHwdw1V7sP2YC2D9egtOTHPORsOsP3kNEhggH_5IMCD2KFE"
         );
     }
 }

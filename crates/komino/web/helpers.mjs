@@ -10,7 +10,7 @@ const require = createRequire(import.meta.url);
 const html = readFileSync(new URL("../assets/index.html", import.meta.url), "utf8");
 export const komino = require("../assets/static/app.js");
 
-const CURVE = { name: "ECDH", namedCurve: "P-256" };
+const CURVE = { name: "ECDH", namedCurve: "P-521" };
 const { b64d, b64e } = komino;
 
 /** A server ECDH key pair, as `GET /komino/api/key` publishes it. */
@@ -24,11 +24,11 @@ export async function makeServerKey() {
 export async function seal(server, clientPub, aad, plain) {
   const subtle = webcrypto.subtle;
   const client = await subtle.importKey("raw", b64d(clientPub), CURVE, false, []);
-  const bits = await subtle.deriveBits({ name: "ECDH", public: client }, server.pair.privateKey, 256);
+  const bits = await subtle.deriveBits({ name: "ECDH", public: client }, server.pair.privateKey, 528);
   const hkdf = await subtle.importKey("raw", bits, "HKDF", false, ["deriveKey"]);
   const salt = webcrypto.getRandomValues(new Uint8Array(16));
   const iv = webcrypto.getRandomValues(new Uint8Array(12));
-  const aes = await subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt, info: new TextEncoder().encode("komino reveal v1") },
+  const aes = await subtle.deriveKey({ name: "HKDF", hash: "SHA-256", salt, info: new TextEncoder().encode("komino reveal v2") },
     hkdf, { name: "AES-GCM", length: 256 }, false, ["encrypt"]);
   const ct = await subtle.encrypt({ name: "AES-GCM", iv, additionalData: new TextEncoder().encode(aad) },
     aes, new TextEncoder().encode(JSON.stringify(plain)));

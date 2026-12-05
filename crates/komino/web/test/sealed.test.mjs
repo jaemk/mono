@@ -11,26 +11,28 @@ const KEY = "GET /komino/api/key";
 
 // the vector crates/komino/src/sealed.rs asserts it produces
 const VECTOR = {
-  serverPublic: "BGD-1LolWp0xyWHrdMY1bWjASbiSO2H6bOZpYi5g8p-2eQP-EAi4vJmkGunpVii8ZPLxsgwtfp9Rd6PClNRGIpk",
-  clientD: "519b423d715f8b581f4fa8ee59f4771a5b44c8130b4e3eacca54a56dda72b464",
+  serverPublic:
+    "BAG7cNec_L-CPg1RXFz9h18hBvSgHUqL9cuhi-d-s3Sud3RnYmclfKzo0WaXl-rSp0cZdcpu5DDbebT-NVWWOa5irAFqOL3Y_YpcR0Lp7kJ4fpsQNUucM5Bxjsl52qTp2knMDYyNbsNZXCqiMdMwJYlQV5yT5G-VD_L48bxc80Qb2eZ0zQ",
+  clientD:
+    "00519b423d715f8b581f4fa8ee59f4771a5b44c8130b4e3eacca54a56dda72b464c9afa9d845ba75166b5c215767b1d6934e50c3db36e89b127b8a622b120f672101",
   sealed: {
-    kid: "b18b86ce1389e46d",
+    kid: "96799c3268c4be0f",
     salt: "BwcHBwcHBwcHBwcHBwcHBw",
     iv: "CQkJCQkJCQkJCQkJ",
-    ct: "BOIuu3b34FzCYk9QlGtjjUQIf33O57vqUZnIEvrFGz7UQ-JHHxmKNDNTmK9k1DoEV9_BBYY",
+    ct: "rYOSxM47UHOOTtzMfsnA0fdwRHwdw1V7sP2YC2D9egtOTHPORsOsP3kNEhggH_5IMCD2KFE",
   },
 };
 
 async function vectorClientKey() {
   const d = Buffer.from(VECTOR.clientD, "hex");
-  const ecdh = createECDH("prime256v1");
+  const ecdh = createECDH("secp521r1");
   ecdh.setPrivateKey(d);
   const pub = ecdh.getPublicKey();
   const jwk = {
-    kty: "EC", crv: "P-256", d: d.toString("base64url"),
-    x: pub.subarray(1, 33).toString("base64url"), y: pub.subarray(33).toString("base64url"),
+    kty: "EC", crv: "P-521", d: d.toString("base64url"),
+    x: pub.subarray(1, 67).toString("base64url"), y: pub.subarray(67).toString("base64url"),
   };
-  return subtle.importKey("jwk", jwk, { name: "ECDH", namedCurve: "P-256" }, false, ["deriveBits"]);
+  return subtle.importKey("jwk", jwk, { name: "ECDH", namedCurve: "P-521" }, false, ["deriveBits"]);
 }
 
 test("the browser opens what the rust server seals", async () => {
@@ -124,7 +126,7 @@ test("client private keys are generated non-extractable", async (t) => {
   t.after(page.stop);
   await page.settle(() => made.length === 1);
   const [algorithm, extractable, usages] = made[0];
-  assert.deepEqual(algorithm, { name: "ECDH", namedCurve: "P-256" });
+  assert.deepEqual(algorithm, { name: "ECDH", namedCurve: "P-521" });
   assert.equal(extractable, false);
   assert.deepEqual(usages, ["deriveBits"]);
 });

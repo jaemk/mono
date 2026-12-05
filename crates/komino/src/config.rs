@@ -1,7 +1,7 @@
 // local/test fallbacks for KOMINO_SIGNING_KEY and KOMINO_ECDH_KEY; never valid
 // in a deployment
 const DEV_SIGNING_KEY: &str = "01234567890123456789012345678901";
-pub const DEV_ECDH_KEY: &str = "6b6f6d696e6f2d6465762d656364682d6b65792d6e6f742d666f722d70726f64";
+pub const DEV_ECDH_KEY: &str = "00006b6f6d696e6f2d6465762d656364682d6b65792d6e6f742d666f722d70726f646b6f6d696e6f2d6465762d656364682d6b65792d6e6f742d666f722d70726f64";
 
 #[derive(Clone)]
 pub struct Config {
@@ -12,7 +12,7 @@ pub struct Config {
     // key used to hmac the player id cookie
     pub signing_key: String,
 
-    // hex P-256 scalar of the static key that seals private card values
+    // hex P-521 scalar of the static key that seals private card values
     pub ecdh_key: String,
 
     pub database_url: String,
@@ -43,10 +43,10 @@ impl Config {
         }
         // compare the parsed scalar, so case or padding can't disguise the dev key
         let key = crate::sealed::ServerKey::from_hex(&self.ecdh_key).map_err(|e| {
-            anyhow::anyhow!("KOMINO_ECDH_KEY must be a P-256 scalar of 64 hex chars: {e}")
+            anyhow::anyhow!("KOMINO_ECDH_KEY must be a P-521 scalar of 132 hex chars: {e}")
         })?;
         if key.public_key == crate::sealed::ServerKey::from_hex(DEV_ECDH_KEY)?.public_key {
-            anyhow::bail!("KOMINO_ECDH_KEY must be set to a random P-256 scalar (64 hex chars)");
+            anyhow::bail!("KOMINO_ECDH_KEY must be set to a random P-521 scalar (132 hex chars)");
         }
         Ok(())
     }
@@ -66,9 +66,14 @@ mod tests {
         }
     }
 
+    // a valid P-521 scalar: the top byte holds only bit 520
+    fn ecdh_key() -> String {
+        format!("01{}", "a1".repeat(65))
+    }
+
     #[test]
     fn deploy_rejects_dev_or_short_signing_key() {
-        let ecdh = "a1".repeat(32);
+        let ecdh = ecdh_key();
         assert!(config(DEV_SIGNING_KEY, &ecdh)
             .validate_for_deploy()
             .is_err());
@@ -86,19 +91,21 @@ mod tests {
             .is_err());
         assert!(config(&signing, "not hex").validate_for_deploy().is_err());
         // zero is not a valid scalar
-        assert!(config(&signing, &"00".repeat(32))
+        assert!(config(&signing, &"00".repeat(66))
             .validate_for_deploy()
             .is_err());
         // the dev key in disguise is still the dev key
         for disguised in [DEV_ECDH_KEY.to_uppercase(), format!("  {DEV_ECDH_KEY}\n")] {
             assert!(config(&signing, &disguised).validate_for_deploy().is_err());
         }
-        // exactly 32 bytes, not a shorter scalar left-padded by the parser
-        assert!(config(&signing, &"a1".repeat(31))
+        // exactly 66 bytes, not a shorter scalar left-padded by the parser;
+        // an old P-256 key is rejected
+        assert!(config(&signing, &ecdh_key()[2..])
             .validate_for_deploy()
             .is_err());
         assert!(config(&signing, &"a1".repeat(32))
             .validate_for_deploy()
-            .is_ok());
+            .is_err());
+        assert!(config(&signing, &ecdh_key()).validate_for_deploy().is_ok());
     }
 }

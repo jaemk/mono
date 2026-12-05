@@ -310,21 +310,21 @@ test("mapour answers when enabled, and is not mounted otherwise", async () => {
 const b64d = (s) => Buffer.from(s, "base64url");
 const b64e = (b) => Buffer.from(b).toString("base64url");
 const subtle = globalThis.crypto.subtle;
-const P256 = { name: "ECDH", namedCurve: "P-256" };
+const CURVE = { name: "ECDH", namedCurve: "P-521" };
 
 /** A client key pair, as the browser makes one (SEAL-5). */
 async function clientKey() {
-  const pair = await subtle.generateKey(P256, false, ["deriveBits"]);
+  const pair = await subtle.generateKey(CURVE, false, ["deriveBits"]);
   const pub = b64e(await subtle.exportKey("raw", pair.publicKey));
   return { pair, pub };
 }
 
 async function openSealed(key, serverPublic, code, sealed) {
-  const server = await subtle.importKey("raw", b64d(serverPublic), P256, false, []);
-  const shared = await subtle.deriveBits({ name: "ECDH", public: server }, key.pair.privateKey, 256);
+  const server = await subtle.importKey("raw", b64d(serverPublic), CURVE, false, []);
+  const shared = await subtle.deriveBits({ name: "ECDH", public: server }, key.pair.privateKey, 528);
   const hkdf = await subtle.importKey("raw", shared, "HKDF", false, ["deriveKey"]);
   const aes = await subtle.deriveKey(
-    { name: "HKDF", hash: "SHA-256", salt: b64d(sealed.salt), info: Buffer.from("komino reveal v1") },
+    { name: "HKDF", hash: "SHA-256", salt: b64d(sealed.salt), info: Buffer.from("komino reveal v2") },
     hkdf,
     { name: "AES-GCM", length: 256 },
     false,
@@ -400,7 +400,7 @@ test("komino plays a sealed round with an observer watching", async (t) => {
 
   const server = await host.json("GET", "/komino/api/key");
   assert.match(server.kid, /^[0-9a-f]{16}$/);
-  assert.equal(b64d(server.public_key).length, 65);
+  assert.equal(b64d(server.public_key).length, 133);
 
   const hostMe = await host.json("POST", "/komino/api/me", { json: { name: "accept-host" } });
   await guest.json("POST", "/komino/api/me", { json: { name: "accept-guest" } });
