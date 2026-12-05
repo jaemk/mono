@@ -7,16 +7,28 @@ steps, street and address search, and a scrubber that plays a run back.
 ## Serving
 
 ### SANTA-1
-`GET /santa-run/2026` serves the 2026 page. `GET /santa-run/2026/` redirects (308) to
-`/santa-run/2026`. `GET /santa-run` and `GET /santa-run/` redirect (307) to the current
-year's page. No other route exists under `/santa-run`.
+`GET /santa-run/2026` serves the 2026 page and `GET /santa-run/2026/routes.json` its
+reviewed routes. `GET /santa-run/2026/` redirects (308) to `/santa-run/2026`.
+`GET /santa-run` and `GET /santa-run/` redirect (307) to the current year's page. No other
+route exists under `/santa-run`.
 
 ### SANTA-2
-The server keeps no state for santa-run: no database, no cookies, no config flag. The page
-builds its routes in the browser from OpenStreetMap data (Overpass, falling back to Photon
-geocoding) and OSRM routing, and keeps a clean result in `localStorage` for 7 days.
+The server keeps no state for santa-run: no database, no cookies, no config flag.
+`routes.json` is checked in: the page's own export (`exportSantaRoutes()`) of a clean live
+load, reviewed by hand. The page draws it by default.
 
-## Route loading (2026)
+### SANTA-7
+With `?source=live` (the `Load live` button sets it, `Use saved` clears it), or when
+`routes.json` can't be loaded or is missing a run, the page builds its routes in the
+browser from OpenStreetMap data (Overpass, falling back to Photon geocoding) and OSRM
+routing, and keeps a clean result in `localStorage` for 7 days. In live mode `Refresh`
+clears that cache and routes again.
+
+### SANTA-8
+The page credits OpenStreetMap contributors (linking the ODbL copyright page) in its footer
+and in the map's attribution.
+
+## Live route loading (2026)
 
 ### SANTA-3
 Each run ends its load in one of three states, shown as a badge on its row:

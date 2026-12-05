@@ -1,5 +1,5 @@
 //! santa-run: a static page per year's santa run. The server only serves the
-//! page (SANTA-1, SANTA-2).
+//! page and its reviewed routes (SANTA-1, SANTA-2).
 
 use axum::{response::Redirect, routing::get, Router};
 use tower_http::services::ServeFile;
@@ -19,6 +19,10 @@ where
         .route_service(
             "/2026",
             ServeFile::new("crates/santa-run/assets/2026/index.html"),
+        )
+        .route_service(
+            "/2026/routes.json",
+            ServeFile::new("crates/santa-run/assets/2026/routes.json"),
         )
         .route(
             "/2026/",

@@ -274,6 +274,12 @@ test("santa-run serves the 2026 page", async () => {
   for (const id of ["map", "panel", "runsContainer", "routeScrubber", "loadingOverlay"]) {
     assert.ok(page.includes(`id="${id}"`), `santa-run page has #${id}`);
   }
+  const routes = JSON.parse(
+    await expectStatus(await c.get("/santa-run/2026/routes.json"), 200, "santa-run 2026 routes"),
+  );
+  for (const run of ["1", "2", "3", "4", "5"]) {
+    assert.ok(routes.routes[run].coords.length >= 2, `santa-run route ${run} has points`);
+  }
   expectRedirect(await c.get("/santa-run/2026/"), "/santa-run/2026", "santa-run trailing slash");
   expectRedirect(await c.get("/santa-run"), "/santa-run/2026", "santa-run current year");
 });

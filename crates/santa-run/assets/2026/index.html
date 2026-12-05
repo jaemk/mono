@@ -599,12 +599,20 @@
           id="btnRefreshRoutes"
           type="button"
           class="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition shrink-0"
-          title="Abort in-flight requests, clear cache, and re-fetch live routes"
+          title="Route from the map services (Overpass, OSRM) instead of the saved routes"
         >
           <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
           </svg>
-          <span>Refresh</span>
+          <span id="btnRefreshLabel">Load live</span>
+        </button>
+        <button
+          id="btnSavedRoutes"
+          type="button"
+          class="hidden px-2 py-1 rounded-lg text-[11px] font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition shrink-0"
+          title="Go back to the saved routes"
+        >
+          Use saved
         </button>
       </div>
       <div class="flex items-center justify-between gap-2">
@@ -618,7 +626,7 @@
 
     <!-- Footer -->
     <div class="px-3 py-2 border-t border-slate-200 bg-white text-[11px] text-slate-500 flex items-center justify-between shrink-0">
-      <span>Data: OpenStreetMap &amp; OSRM</span>
+      <span>Map data &copy; <a class="underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a></span>
       <span class="font-medium text-slate-600">Charlestown, RI</span>
     </div>
   </aside>
@@ -630,7 +638,7 @@
      * Features:
      *  - Keyless Esri basemaps (Streets, Light Gray + Labels, Satellite) — zero 403/API-key blocks.
      *  - Targeted Overpass GET road graph + OSRM dual-mirror routing + Photon & MinHeap Dijkstra fallback.
-     *  - 7-day localStorage caching + manual Refresh + PRECOMPUTED_ROUTES / exportSantaRoutes() hook.
+     *  - Reviewed routes.json by default; ?source=live routes in the browser (7-day localStorage cache, exportSantaRoutes()).
      *  - Instant zero-API local street search + Nominatim address geocoding + GPS Use My Location.
      *  - Shareable URL state (?run= and ?street=), per-run mileage & parade drive-time estimates.
      *  - Interactive Santa Fire Truck turn-by-turn scrubber with always-centered visible-viewport camera.
@@ -716,11 +724,44 @@
     const MIN_RUN_MILES = 0.25;
 
     /**
-     * Hardcoded Precomputed Routes Hook:
-     * Once all 5 runs finish loading, run `exportSantaRoutes()` in DevTools Console
-     * and paste the copied JSON in place of `null` below for instant zero-API loads.
+     * Reviewed routes, served next to the page. To regenerate them, open the page with
+     * `?source=live`, wait for all 5 runs to load cleanly, run `exportSantaRoutes()` in the
+     * DevTools console, and save the copied JSON over crates/santa-run/assets/2026/routes.json.
      */
-    const PRECOMPUTED_ROUTES = null;
+    const ROUTES_URL = '/santa-run/2026/routes.json';
+
+    // `?source=live` (or the "Load live" button) routes from the map services instead
+    function isLiveSource() {
+      try {
+        return new URLSearchParams(window.location.search).get('source') === 'live';
+      } catch (e) {
+        return false;
+      }
+    }
+
+    // Reviewed mode offers "Load live"; live mode offers "Refresh" and "Use saved"
+    function updateLiveButton() {
+      const live = isLiveSource();
+      const label = document.getElementById('btnRefreshLabel');
+      const btn = document.getElementById('btnRefreshRoutes');
+      const saved = document.getElementById('btnSavedRoutes');
+      if (label) label.textContent = live ? 'Refresh' : 'Load live';
+      if (btn) {
+        btn.title = live
+          ? 'Clear the cache and route again from the map services'
+          : 'Route from the map services (Overpass, OSRM) instead of the saved routes';
+      }
+      if (saved) saved.classList.toggle('hidden', !live);
+    }
+
+    function setLiveSource(live) {
+      try {
+        const url = new URL(window.location.href);
+        if (live) url.searchParams.set('source', 'live');
+        else url.searchParams.delete('source');
+        safeReplaceUrl(url.toString());
+      } catch (e) {}
+    }
 
     const OVERPASS_BBOX = '41.36,-71.73,41.46,-71.59';
     const OVERPASS_ENDPOINTS = [
@@ -1212,6 +1253,10 @@
         }
       );
 
+      map.attributionControl.addAttribution(
+        'Routes &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>'
+      );
+
       state.basemaps = {
         streets: streetsLayer,
         light: lightLayer,
@@ -1361,9 +1406,15 @@
       const aliases = STREET_ALIASES[norm] || [norm];
       const out = new Set();
 
+      // exact names first: a substring match would fold "Old Post Road" into "Post Road"
+      for (const [key, set] of graph.streetNodes.entries()) {
+        if (aliases.includes(key)) for (const nid of set) out.add(nid);
+      }
+      if (out.size) return out;
+
       for (const [key, set] of graph.streetNodes.entries()) {
         for (const alias of aliases) {
-          if (key === alias || key.includes(alias) || alias.includes(key)) {
+          if (key.includes(alias) || alias.includes(key)) {
             for (const nid of set) out.add(nid);
             break;
           }
@@ -1372,12 +1423,39 @@
       return out;
     }
 
+    // Two streets can share a name (there are two Riverview Drives in the bbox), so keep
+    // only the connected stretch of the street closest to the previous turn
+    function nearestStreetStretch(graph, nodeSet, lastWp) {
+      if (!lastWp || nodeSet.size < 2) return nodeSet;
+      let startId = null;
+      let best = Infinity;
+      for (const nid of nodeSet) {
+        const n = graph.nodes.get(nid);
+        if (!n) continue;
+        const d = haversineMeters(lastWp.lat, lastWp.lon, n.lat, n.lon);
+        if (d < best) { best = d; startId = nid; }
+      }
+      if (startId == null) return nodeSet;
+      const stretch = new Set([startId]);
+      const queue = [startId];
+      while (queue.length) {
+        const cur = queue.pop();
+        for (const nb of graph.adj.get(cur) || []) {
+          if (nodeSet.has(nb.id) && !stretch.has(nb.id)) {
+            stretch.add(nb.id);
+            queue.push(nb.id);
+          }
+        }
+      }
+      return stretch;
+    }
+
     function resolveStepWaypoints(graph, wp, lastWp) {
       if (!wp) return [];
       if (wp.type === 'coord') return [{ lat: wp.lat, lon: wp.lon }];
 
       if (wp.type === 'intersect') {
-        const setA = findStreetNodeSet(graph, wp.a);
+        const setA = nearestStreetStretch(graph, findStreetNodeSet(graph, wp.a), lastWp);
         const setB = findStreetNodeSet(graph, wp.b);
         if (!setA.size && !setB.size) return [];
 
@@ -1427,7 +1505,7 @@
       }
 
       if (wp.type === 'streetEnd' || wp.type === 'streetLoop') {
-        const setA = findStreetNodeSet(graph, wp.a);
+        const setA = nearestStreetStretch(graph, findStreetNodeSet(graph, wp.a), lastWp);
         if (!setA.size) return [];
         const list = [];
         for (const nid of setA) {
@@ -2538,12 +2616,22 @@
     }
 
     // =========================================================================
-    // 13. Caching (localStorage + PRECOMPUTED_ROUTES + exportSantaRoutes)
+    // 13. Route sources (reviewed routes.json, localStorage cache, exportSantaRoutes)
     // =========================================================================
+    async function fetchReviewedRoutes(signal) {
+      const res = await fetchWithTimeout(ROUTES_URL, {}, 10000, signal);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    }
+
+    function routesPayloadIsComplete(payload) {
+      return !!(payload && payload.routes) && RUN_SPECS.every(spec => {
+        const entry = payload.routes[spec.id];
+        return entry && Array.isArray(entry.coords) && entry.coords.length >= 2;
+      });
+    }
+
     function loadCachedRoutes() {
-      if (PRECOMPUTED_ROUTES && typeof PRECOMPUTED_ROUTES === 'object') {
-        return { source: 'builtin', payload: PRECOMPUTED_ROUTES };
-      }
       const raw = safeStorageGet(CACHE_KEY);
       if (!raw) return null;
       try {
@@ -2599,45 +2687,48 @@
       state.activeAbortController = controller;
       const { signal } = controller;
 
-      if (forceRefresh) {
-        safeStorageRemove(CACHE_KEY);
-        state.loadedRuns.clear();
-        for (const spec of RUN_SPECS) setRunStatus(spec.id, 'loading');
-      } else {
-        const cached = loadCachedRoutes();
-        if (cached && cached.payload && cached.payload.routes) {
-          let allValid = true;
-          for (const spec of RUN_SPECS) {
-            const entry = cached.payload.routes[spec.id];
-            if (!entry || !Array.isArray(entry.coords) || entry.coords.length < 2) {
-              allValid = false;
-              break;
-            }
-          }
-          if (allValid) {
-            for (const spec of RUN_SPECS) {
-              const entry = cached.payload.routes[spec.id];
-              hydrateRunData(spec, entry.coords, entry.stepCoords, entry.stepRanges);
-              state.runStatus[spec.id] = { status: 'ok', reason: '' };
-              renderSingleRun(spec);
-            }
-            setLoadingProgress({ show: false });
-            if (cached.source === 'builtin') {
-              setCacheStatusText('Built-in routes (instant load)');
-            } else {
-              const dt = new Date(cached.payload.savedAt).toLocaleString([], {
-                month: 'short',
-                day: 'numeric',
-                hour: 'numeric',
-                minute: '2-digit'
-              });
-              setCacheStatusText(`Cached · Updated ${dt}`);
-            }
-            applyUrlStateOnLoad();
-            return;
-          }
+      const showPayload = payload => {
+        for (const spec of RUN_SPECS) {
+          const entry = payload.routes[spec.id];
+          hydrateRunData(spec, entry.coords, entry.stepCoords, entry.stepRanges);
+          state.runStatus[spec.id] = { status: 'ok', reason: '' };
+          renderSingleRun(spec);
+        }
+        setLoadingProgress({ show: false });
+        applyUrlStateOnLoad();
+      };
+      const fmtDate = ts =>
+        new Date(ts).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+      updateLiveButton();
+      let liveNote = '';
+      if (!isLiveSource()) {
+        try {
+          const payload = await fetchReviewedRoutes(signal);
+          if (!routesPayloadIsComplete(payload)) throw new Error('incomplete routes file');
+          if (signal.aborted) return;
+          showPayload(payload);
+          setCacheStatusText('Reviewed routes');
+          return;
+        } catch (err) {
+          if (err && err.name === 'AbortError' && signal.aborted) return;
+          console.warn('Reviewed routes unavailable, routing live:', err);
+          liveNote = 'Saved routes unavailable · ';
         }
       }
+
+      if (forceRefresh) {
+        safeStorageRemove(CACHE_KEY);
+      } else {
+        const cached = loadCachedRoutes();
+        if (cached && routesPayloadIsComplete(cached.payload)) {
+          showPayload(cached.payload);
+          setCacheStatusText(`${liveNote}Live routes · cached ${fmtDate(cached.payload.savedAt)}`);
+          return;
+        }
+      }
+      state.loadedRuns.clear();
+      for (const spec of RUN_SPECS) setRunStatus(spec.id, 'loading');
 
       state.isLoadingRoutes = true;
       setCacheStatusText('Fetching live Charlestown road geometry…');
@@ -2751,13 +2842,7 @@
           });
           setTimeout(() => setLoadingProgress({ show: false }), 1600);
 
-          const dt = new Date(saved ? saved.savedAt : Date.now()).toLocaleString([], {
-            month: 'short',
-            day: 'numeric',
-            hour: 'numeric',
-            minute: '2-digit'
-          });
-          setCacheStatusText(`Cached · Updated ${dt}`);
+          setCacheStatusText(`${liveNote}Live routes · cached ${fmtDate(saved ? saved.savedAt : Date.now())}`);
         } else {
           // only clean loads are cached, so the next visit tries again
           const names = list => list.map(r => r.shortName).join(', ');
@@ -2771,7 +2856,7 @@
             state: 'error',
             retryText: `${parts.join('; ')}.`
           });
-          setCacheStatusText(`${parts.join('; ')} · tap Refresh to retry`);
+          setCacheStatusText(`${liveNote}${parts.join('; ')} · tap Retry`);
         }
         applyUrlStateOnLoad();
       } catch (err) {
@@ -2938,7 +3023,16 @@
         syncUrlState();
       });
 
-      document.getElementById('btnRefreshRoutes')?.addEventListener('click', () => loadAllRoutes(true));
+      document.getElementById('btnRefreshRoutes')?.addEventListener('click', () => {
+        // first click from the saved routes switches to live and uses the live cache if any
+        const wasLive = isLiveSource();
+        setLiveSource(true);
+        loadAllRoutes(wasLive);
+      });
+      document.getElementById('btnSavedRoutes')?.addEventListener('click', () => {
+        setLiveSource(false);
+        loadAllRoutes(false);
+      });
       document.getElementById('btnRetryLoad')?.addEventListener('click', () => loadAllRoutes(true));
 
       // Runs list delegation (checkbox, focus, step hover/click)

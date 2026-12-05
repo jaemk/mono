@@ -30,6 +30,24 @@ async fn test_2026_serves_the_page() {
 }
 
 #[tokio::test]
+async fn test_2026_serves_the_reviewed_routes() {
+    let server = get_server();
+    let response = server.get("/santa-run/2026/routes.json").await;
+    response.assert_status_ok();
+    assert!(response
+        .header(header::CONTENT_TYPE)
+        .to_str()
+        .unwrap()
+        .starts_with("application/json"));
+    let body: serde_json::Value = response.json();
+    // the page only uses the file when every run has a drawable route
+    for run in ["1", "2", "3", "4", "5"] {
+        let coords = body["routes"][run]["coords"].as_array().unwrap();
+        assert!(coords.len() >= 2, "run {run} has {} points", coords.len());
+    }
+}
+
+#[tokio::test]
 async fn test_redirects() {
     let server = get_server();
     let response = server.get("/santa-run").await;
