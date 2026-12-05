@@ -172,6 +172,14 @@ test("santa-run draws the reviewed routes by default and credits OpenStreetMap",
   assert.equal(when.collapsed, "Sat, Dec 19 · ~9:00 AM");
   assert.match(when.title, /Sat Dec 19/);
   assert.match(when.og, /^Saturday, December 19, starting around 9:00 AM\./);
+  // the moving truck marker carries Santa on the truck
+  const truck = await page.evaluate(() => {
+    openScrubberForRun(1);
+    updateScrubberPosition(0.5, false);
+    const pin = document.querySelector(".santa-truck-pin");
+    return pin && [pin.querySelector(".truck")?.textContent, pin.querySelector(".santa")?.textContent];
+  });
+  assert.deepEqual(truck, ["\u{1F692}", "\u{1F385}"]);
   // SANTA-8: the map and the footer credit OpenStreetMap contributors
   assert.match(got.attribution, /OpenStreetMap contributors/);
   const footer = await page.$eval('aside a[href="https://www.openstreetmap.org/copyright"]', (a) => a.closest("span").textContent);

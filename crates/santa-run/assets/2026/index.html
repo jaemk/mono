@@ -103,16 +103,31 @@
       50% { box-shadow: 0 0 0 10px rgba(220, 38, 38, 0), 0 4px 14px rgba(0, 0, 0, 0.45); }
     }
     .santa-truck-pin {
+      position: relative;
       display: flex;
-      align-items: center;
+      align-items: flex-end;
       justify-content: center;
-      width: 40px;
-      height: 40px;
+      width: 46px;
+      height: 46px;
       border-radius: 9999px;
       background: linear-gradient(135deg, #dc2626, #991b1b);
       border: 3px solid #fef08a;
-      font-size: 20px;
       animation: truckPulse 1.5s infinite;
+    }
+    /* Santa rides on top of the truck */
+    .santa-truck-pin .truck {
+      font-size: 24px;
+      line-height: 1;
+      margin-bottom: 4px;
+    }
+    .santa-truck-pin .santa {
+      position: absolute;
+      top: 1px;
+      left: 50%;
+      transform: translateX(-30%);
+      font-size: 17px;
+      line-height: 1;
+      filter: drop-shadow(0 1px 1px rgba(0, 0, 0, 0.5));
     }
 
     .dir-arrow-icon {
@@ -2047,9 +2062,9 @@
           zIndexOffset: 900,
           icon: L.divIcon({
             className: '',
-            html: '<div class="santa-truck-pin" title="CRFD Santa Fire Truck">🚒</div>',
-            iconSize: [40, 40],
-            iconAnchor: [20, 20]
+            html: '<div class="santa-truck-pin" title="Santa on the CRFD fire truck"><span class="truck" aria-hidden="true">🚒</span><span class="santa" aria-hidden="true">🎅</span></div>',
+            iconSize: [46, 46],
+            iconAnchor: [23, 23]
           })
         }).addTo(state.map);
       } else {
