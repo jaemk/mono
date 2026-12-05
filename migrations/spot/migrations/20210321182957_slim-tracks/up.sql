@@ -1,4 +1,3 @@
-begin;
 alter table spot.tracks
     alter column raw drop not null,
     add column artist_ids text[],
@@ -39,4 +38,3 @@ alter table spot.tracks
     alter column album_name set not null,
     alter column album_id set not null,
     alter column album_images set not null;
-commit;

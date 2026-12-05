@@ -1,4 +1,3 @@
-begin;
 create table spot.tracks (
     id int8 primary key default spot.id_gen(),
     spotify_id text unique not null,
@@ -13,4 +12,3 @@ create index tracks_spotify_id on tracks(spotify_id);
 alter table spot.plays
     add column artist_names text[] not null default '{}',
     drop column raw;
-commit;

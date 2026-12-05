@@ -196,7 +196,7 @@ fi
 echo ""
 for svc in "${SERVICES[@]}"; do
     echo "==> Running ${svc} migrations on '$(db_var "${svc}" NAME)'..."
-    (builtin cd "${ROOT}/migrations/${svc}" && migrant setup && (migrant apply -a || echo "ok"))
+    (builtin cd "${ROOT}/migrations/${svc}" && migrant setup && migrant apply -a)
 done
 
 echo ""

@@ -42,12 +42,12 @@ run:
 
 # Ensure the migrant CLI is installed
 migrant:
-	@which migrant > /dev/null 2>&1 || cargo install migrant --features postgres
+	@which migrant > /dev/null 2>&1 || ./bin/install-migrant.sh
 
 db-migrate-spot: migrant
 	cd migrations/spot && \
 		migrant setup && \
-		(migrant apply -a || echo "ok")
+		migrant apply -a
 
 db-setup-spot-create:
 	DB_NAME=spot DB_USER=spot DB_PASS=spot DB_HOST=localhost DB_PORT=5432 ./bin/setup-dev-db.sh
@@ -57,7 +57,7 @@ db-setup-spot: db-setup-spot-create db-migrate-spot
 db-migrate-paste: migrant
 	cd migrations/paste && \
 		migrant setup && \
-		(migrant apply -a || echo "ok")
+		migrant apply -a
 
 db-setup-paste-create:
 	DB_NAME=paste DB_USER=paste DB_PASS=paste DB_HOST=localhost DB_PORT=5432 ./bin/setup-dev-db.sh
@@ -67,7 +67,7 @@ db-setup-paste: db-setup-paste-create db-migrate-paste
 db-migrate-mapour: migrant
 	cd migrations/mapour && \
 		migrant setup && \
-		(migrant apply -a || echo "ok")
+		migrant apply -a
 
 db-setup-mapour-create:
 	DB_NAME=mapour DB_USER=mapour DB_PASS=mapour DB_HOST=localhost DB_PORT=5432 ./bin/setup-dev-db.sh
@@ -77,7 +77,7 @@ db-setup-mapour: db-setup-mapour-create db-migrate-mapour
 db-migrate-komino: migrant
 	cd migrations/komino && \
 		migrant setup && \
-		(migrant apply -a || echo "ok")
+		migrant apply -a
 
 db-setup-komino-create:
 	DB_NAME=komino DB_USER=komino DB_PASS=komino DB_HOST=localhost DB_PORT=5432 ./bin/setup-dev-db.sh

@@ -98,7 +98,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cargo/bin/migrant
-          key: migrant-${{ runner.os }}-v2
+          key: migrant-${{ runner.os }}-1.0.0-rc.2
       - if: steps.migrant.outputs.cache-hit != 'true'
         run: ./bin/install-migrant.sh
       - name: create buckets

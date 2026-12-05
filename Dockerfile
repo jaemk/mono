@@ -1,7 +1,7 @@
 FROM rust:1.95.0-bookworm as builder
 
 RUN apt-get update && apt-get install --yes ca-certificates curl pkg-config libssl-dev libpq-dev
-RUN cargo install migrant --features postgres
+RUN cargo install migrant --version 1.0.0-rc.2 --features postgres --locked
 
 WORKDIR /app
 
