@@ -6,13 +6,13 @@ set -ex
 pushd migrations/spot
 migrant setup
 migrant list
-migrant apply -a
+migrant apply
 popd
 
 pushd migrations/paste
 migrant setup
 migrant list
-migrant apply -a
+migrant apply
 popd
 
 # mapour migrations only run once the site is enabled and its db exists
@@ -20,7 +20,7 @@ if [ "${MAPOUR_ENABLED:-false}" = "true" ]; then
     pushd migrations/mapour
     migrant setup
     migrant list
-    migrant apply -a
+    migrant apply
     popd
 fi
 
@@ -29,7 +29,7 @@ if [ "${KOMINO_ENABLED:-false}" = "true" ]; then
     pushd migrations/komino
     migrant setup
     migrant list
-    migrant apply -a
+    migrant apply
     popd
 fi
 

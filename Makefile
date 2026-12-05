@@ -47,7 +47,7 @@ migrant:
 db-migrate-spot: migrant
 	cd migrations/spot && \
 		migrant setup && \
-		migrant apply -a
+		migrant apply
 
 db-setup-spot-create:
 	DB_NAME=spot DB_USER=spot DB_PASS=spot DB_HOST=localhost DB_PORT=5432 ./bin/setup-dev-db.sh
@@ -57,7 +57,7 @@ db-setup-spot: db-setup-spot-create db-migrate-spot
 db-migrate-paste: migrant
 	cd migrations/paste && \
 		migrant setup && \
-		migrant apply -a
+		migrant apply
 
 db-setup-paste-create:
 	DB_NAME=paste DB_USER=paste DB_PASS=paste DB_HOST=localhost DB_PORT=5432 ./bin/setup-dev-db.sh
@@ -67,7 +67,7 @@ db-setup-paste: db-setup-paste-create db-migrate-paste
 db-migrate-mapour: migrant
 	cd migrations/mapour && \
 		migrant setup && \
-		migrant apply -a
+		migrant apply
 
 db-setup-mapour-create:
 	DB_NAME=mapour DB_USER=mapour DB_PASS=mapour DB_HOST=localhost DB_PORT=5432 ./bin/setup-dev-db.sh
@@ -77,7 +77,7 @@ db-setup-mapour: db-setup-mapour-create db-migrate-mapour
 db-migrate-komino: migrant
 	cd migrations/komino && \
 		migrant setup && \
-		migrant apply -a
+		migrant apply
 
 db-setup-komino-create:
 	DB_NAME=komino DB_USER=komino DB_PASS=komino DB_HOST=localhost DB_PORT=5432 ./bin/setup-dev-db.sh
