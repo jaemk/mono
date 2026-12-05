@@ -1813,9 +1813,7 @@
       }
 
       state.routeLayers[spec.id] = { group, casing, line, arrows };
-      if (state.visibleRuns.has(spec.id)) {
-        group.addTo(state.map);
-      }
+      group.addTo(state.map);
 
       applyFocusStyles();
       updateRunRowMeta(spec.id);
@@ -1823,35 +1821,37 @@
       if (state.userCoords) updateClosestRunForPin();
     }
 
+    // Checked runs are drawn in full color (the focused one a bit heavier, on top);
+    // unchecked runs stay on the map, dimmed, underneath the checked ones
     function applyFocusStyles() {
       const focused = state.focusedRunId;
+      const order = [];
       for (const spec of RUN_SPECS) {
         const layerObj = state.routeLayers[spec.id];
         if (!layerObj) continue;
-        const isVisible = state.visibleRuns.has(spec.id);
-        if (!isVisible) {
-          if (state.map.hasLayer(layerObj.group)) state.map.removeLayer(layerObj.group);
-          continue;
-        }
         if (!state.map.hasLayer(layerObj.group)) layerObj.group.addTo(state.map);
 
-        const isDimmed = focused != null && focused !== spec.id;
+        const isDimmed = !state.visibleRuns.has(spec.id);
+        const isFocused = focused === spec.id;
         layerObj.casing.setStyle({
-          opacity: isDimmed ? 0.16 : 0.92,
-          weight: focused === spec.id ? 9.5 : 8.5
+          opacity: isDimmed ? 0.3 : 0.92,
+          weight: isFocused ? 9.5 : 8.5
         });
         layerObj.line.setStyle({
-          opacity: isDimmed ? 0.18 : 0.95,
-          weight: focused === spec.id ? 5.8 : 5
+          opacity: isDimmed ? 0.3 : 0.95,
+          weight: isFocused ? 5.8 : 5
         });
         for (const arrow of layerObj.arrows) {
           const el = arrow.getElement();
-          if (el) el.style.opacity = isDimmed ? '0.15' : '0.95';
+          if (el) el.style.opacity = isDimmed ? '0.3' : '0.95';
         }
-        if (focused === spec.id) {
-          layerObj.casing.bringToFront();
-          layerObj.line.bringToFront();
-        }
+        order.push([isFocused ? 2 : isDimmed ? 0 : 1, layerObj]);
+      }
+      // stack dimmed, then checked, then focused
+      order.sort((a, b) => a[0] - b[0]);
+      for (const [, layerObj] of order) {
+        layerObj.casing.bringToFront();
+        layerObj.line.bringToFront();
       }
     }
 

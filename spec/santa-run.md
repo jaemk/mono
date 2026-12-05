@@ -51,6 +51,11 @@ failed and approximate runs, and offers a retry.
 Clicking an expanded run's header collapses its steps and unfocuses it. `All`, `None`, and
 unchecking the focused run collapse it too.
 
+### SANTA-10
+Every checked run is drawn in full color, including while another run is expanded; the
+expanded run is drawn slightly heavier and on top. Unchecked runs stay on the map, dimmed
+and underneath the checked runs.
+
 ### SANTA-6
 A run's time estimate is its routed length at a parade pace of 10-12 mph (5-6 min per mile),
 with no allowance for stops.
