@@ -159,6 +159,19 @@ test("santa-run draws the reviewed routes by default and credits OpenStreetMap",
   // the header names the department without a run count
   const subtitle = await page.$eval("aside h1", (h) => h.closest(".min-w-0").querySelector("p").textContent.trim());
   assert.equal(subtitle, "Charlestown-Richmond Fire Dept.");
+  // the event date and start time show in the header, the collapsed-panel button, and share previews
+  const when = await page.evaluate(() => ({
+    header: document.getElementById("eventWhen").textContent.trim(),
+    datetime: document.querySelector("#eventWhen time").getAttribute("datetime"),
+    collapsed: document.getElementById("eventWhenCollapsed").textContent.trim(),
+    title: document.title,
+    og: document.querySelector('meta[property="og:description"]').content,
+  }));
+  assert.equal(when.header, "Sat, Dec 19 · starts around 9:00 AM");
+  assert.equal(when.datetime, "2026-12-19T09:00");
+  assert.equal(when.collapsed, "Sat, Dec 19 · ~9:00 AM");
+  assert.match(when.title, /Sat Dec 19/);
+  assert.match(when.og, /^Saturday, December 19, starting around 9:00 AM\./);
   // SANTA-8: the map and the footer credit OpenStreetMap contributors
   assert.match(got.attribution, /OpenStreetMap contributors/);
   const footer = await page.$eval('aside a[href="https://www.openstreetmap.org/copyright"]', (a) => a.closest("span").textContent);

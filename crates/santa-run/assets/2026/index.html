@@ -3,17 +3,17 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>CRFD Santa Run Interactive Route Map — Charlestown, RI</title>
+  <title>CRFD Santa Run Interactive Route Map, Sat Dec 19 — Charlestown, RI</title>
 
   <!-- Open Graph & Twitter Card Link Preview Metadata -->
   <meta name="theme-color" content="#dc2626" />
-  <meta name="description" content="Interactive turn-by-turn map of all 5 Charlestown-Richmond Fire Department Santa Runs. Search your street or address to find your closest run." />
-  <meta property="og:title" content="CRFD Santa Run Interactive Route Map — Charlestown, RI" />
-  <meta property="og:description" content="Interactive turn-by-turn map of all 5 Charlestown-Richmond Fire Department Santa Runs. Search your street or address to find your closest run." />
+  <meta name="description" content="Saturday, December 19, starting around 9:00 AM. Interactive turn-by-turn map of all 5 Charlestown-Richmond Fire Department Santa Runs. Search your street or address to find your closest run." />
+  <meta property="og:title" content="CRFD Santa Run Interactive Route Map, Sat Dec 19 — Charlestown, RI" />
+  <meta property="og:description" content="Saturday, December 19, starting around 9:00 AM. Interactive turn-by-turn map of all 5 Charlestown-Richmond Fire Department Santa Runs. Search your street or address to find your closest run." />
   <meta property="og:type" content="website" />
   <meta name="twitter:card" content="summary" />
-  <meta name="twitter:title" content="CRFD Santa Run Interactive Route Map — Charlestown, RI" />
-  <meta name="twitter:description" content="Interactive turn-by-turn map of all 5 Charlestown-Richmond Fire Department Santa Runs. Search your street or address to find your closest run." />
+  <meta name="twitter:title" content="CRFD Santa Run Interactive Route Map, Sat Dec 19 — Charlestown, RI" />
+  <meta name="twitter:description" content="Saturday, December 19, starting around 9:00 AM. Interactive turn-by-turn map of all 5 Charlestown-Richmond Fire Department Santa Runs. Search your street or address to find your closest run." />
 
   <!-- Inter Font -->
   <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -137,7 +137,7 @@
       transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1);
     }
     #panel.sheet-peek {
-      transform: translateY(calc(100% - 172px));
+      transform: translateY(calc(100% - 190px));
     }
     #panel.sheet-full {
       transform: translateY(0);
@@ -145,7 +145,7 @@
 
     /* Keep Leaflet zoom controls clear of the bottom sheet on mobile */
     .leaflet-bottom.leaflet-right {
-      bottom: 184px !important;
+      bottom: 202px !important;
       right: 10px !important;
     }
 
@@ -246,6 +246,7 @@
   >
     <span aria-hidden="true">🎅</span>
     <span>Santa Runs</span>
+    <span id="eventWhenCollapsed" class="font-semibold text-red-700">Sat, Dec 19 &middot; ~9:00 AM</span>
   </button>
 
   <!-- Basemap Switcher (Top-Right) -->
@@ -342,6 +343,9 @@
           <h1 class="font-bold text-sm md:text-base leading-tight truncate">CRFD Santa Run Map</h1>
         </div>
         <p class="text-[11px] text-red-100 mt-0.5 truncate">Charlestown-Richmond Fire Dept.</p>
+        <p id="eventWhen" class="text-xs font-semibold text-white mt-0.5 truncate">
+          <time datetime="2026-12-19T09:00">Sat, Dec 19 &middot; starts around 9:00 AM</time>
+        </p>
       </div>
       <div class="flex items-center gap-1.5 shrink-0">
         <button
