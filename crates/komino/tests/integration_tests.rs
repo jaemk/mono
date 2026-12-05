@@ -1298,10 +1298,10 @@ async fn test_views_carry_the_server_clock() {
     let state = get_state().await;
     let host = client(&state);
     let code = create_room(&host).await;
-    let before = chrono::Utc::now().timestamp_millis();
+    let before = jiff::Timestamp::now().as_millisecond();
     let view: Value = host.get(&format!("/api/rooms/{code}")).await.json();
     let at = view["server_now"].as_i64().unwrap();
-    assert!(at >= before && at <= chrono::Utc::now().timestamp_millis());
+    assert!(at >= before && at <= jiff::Timestamp::now().as_millisecond());
 }
 
 #[tokio::test]
@@ -1473,7 +1473,7 @@ async fn game_with_a_peek(state: &State, host: &TestServer, code: &str) -> Strin
             seat: 1,
             slot: 1,
             value: 9,
-            until: Some(chrono::Utc::now().timestamp_millis() + 60_000),
+            until: Some(jiff::Timestamp::now().as_millisecond() + 60_000),
         }];
     })
     .await;

@@ -12,8 +12,10 @@ pub struct User {
     pub pw_salt: String,
     pub pw_hash: String,
     pub email_verified: bool,
-    pub created: chrono::DateTime<chrono::Utc>,
-    pub modified: chrono::DateTime<chrono::Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub created: jiff::Timestamp,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub modified: jiff::Timestamp,
 }
 
 impl User {
@@ -32,7 +34,8 @@ impl User {
 pub struct Anon {
     pub id: i64,
     pub token_hash: String,
-    pub created: chrono::DateTime<chrono::Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub created: jiff::Timestamp,
 }
 
 pub const ORG_KIND_STANDARD: &str = "standard";
@@ -46,10 +49,13 @@ pub struct Org {
     pub name: String,
     pub kind: String,
     pub allowed_email_domain: Option<String>,
-    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
-    pub created: chrono::DateTime<chrono::Utc>,
+    #[sqlx(try_from = "common::sql_time::NullableTimestamp")]
+    pub expires_at: Option<jiff::Timestamp>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub created: jiff::Timestamp,
     #[serde(skip)]
-    pub modified: chrono::DateTime<chrono::Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub modified: jiff::Timestamp,
 }
 
 pub const ROLE_ADMIN: &str = "admin";
@@ -67,7 +73,8 @@ pub struct Member {
     pub role: String,
     pub display_name: String,
     #[serde(skip)]
-    pub created: chrono::DateTime<chrono::Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub created: jiff::Timestamp,
 }
 
 impl Member {
@@ -98,8 +105,10 @@ pub struct Pin {
     pub lat: f64,
     pub lng: f64,
     pub description: Option<String>,
-    pub created: chrono::DateTime<chrono::Utc>,
-    pub modified: chrono::DateTime<chrono::Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub created: jiff::Timestamp,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub modified: jiff::Timestamp,
 }
 
 #[derive(sqlx::FromRow, Debug, Clone)]
@@ -110,7 +119,8 @@ pub struct Photo {
     pub content_type: String,
     pub approved: bool,
     pub approved_by: Option<i64>,
-    pub created: chrono::DateTime<chrono::Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub created: jiff::Timestamp,
 }
 
 #[derive(sqlx::FromRow, Debug, Clone)]
@@ -121,8 +131,10 @@ pub struct Invite {
     pub token_hash: String,
     pub created_by: Option<i64>,
     pub accepted_by: Option<i64>,
-    pub expires: chrono::DateTime<chrono::Utc>,
-    pub created: chrono::DateTime<chrono::Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub expires: jiff::Timestamp,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub created: jiff::Timestamp,
 }
 
 #[derive(sqlx::FromRow, Debug, Clone)]
@@ -131,8 +143,10 @@ pub struct JoinRequest {
     pub org_id: i64,
     pub user_id: i64,
     pub status: String,
-    pub created: chrono::DateTime<chrono::Utc>,
-    pub modified: chrono::DateTime<chrono::Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub created: jiff::Timestamp,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub modified: jiff::Timestamp,
 }
 
 // ---------------------------------------------------------------------------

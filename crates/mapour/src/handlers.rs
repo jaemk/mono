@@ -290,7 +290,8 @@ async fn actor_orgs(state: &AppState, actor: &Actor) -> ApiResult<Vec<Value>> {
         name: String,
         kind: String,
         role: String,
-        expires_at: Option<chrono::DateTime<chrono::Utc>>,
+        #[sqlx(try_from = "common::sql_time::NullableTimestamp")]
+        expires_at: Option<jiff::Timestamp>,
     }
     let rows = sqlx::query_as::<_, OrgRow>(
         "select o.public_id, o.name, o.kind, m.role, o.expires_at
@@ -461,8 +462,9 @@ pub async fn create_org(
     };
 
     let expires_at = if body.anonymous {
-        body.ttl_days
-            .map(|d| chrono::Utc::now() + chrono::Duration::days(d.clamp(1, 365)))
+        body.ttl_days.map(|d| {
+            jiff::Timestamp::now() + jiff::SignedDuration::from_hours(24 * d.clamp(1, 365))
+        })
     } else {
         None
     };
@@ -484,7 +486,7 @@ pub async fn create_org(
     .bind(&name)
     .bind(kind)
     .bind(&allowed_email_domain)
-    .bind(expires_at)
+    .bind(expires_at.map(jiff_sqlx::ToSqlx::to_sqlx))
     .fetch_one(&state.db)
     .await
     .map_err(internal)?;
@@ -871,8 +873,10 @@ pub async fn list_invites(
     struct InviteRow {
         id: i64,
         email: String,
-        expires: chrono::DateTime<chrono::Utc>,
-        created: chrono::DateTime<chrono::Utc>,
+        #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+        expires: jiff::Timestamp,
+        #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+        created: jiff::Timestamp,
     }
     let invites = sqlx::query_as::<_, InviteRow>(
         "select id, email, expires, created from invites
@@ -974,7 +978,8 @@ pub async fn list_join_requests(
         id: i64,
         name: String,
         email: String,
-        created: chrono::DateTime<chrono::Utc>,
+        #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+        created: jiff::Timestamp,
     }
     let requests = sqlx::query_as::<_, RequestRow>(
         "select r.id, u.name, u.email, r.created
@@ -1502,7 +1507,8 @@ pub async fn pending_photos(
         member_name: String,
         category_name: String,
         description: Option<String>,
-        created: chrono::DateTime<chrono::Utc>,
+        #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+        created: jiff::Timestamp,
     }
     let photos = sqlx::query_as::<_, PendingRow>(
         "select ph.id, ph.pin_id, m.display_name as member_name,

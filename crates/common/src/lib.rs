@@ -1,5 +1,6 @@
 pub mod crypto;
 pub mod db;
+pub mod sql_time;
 pub mod test_utils;
 pub mod utils;
 

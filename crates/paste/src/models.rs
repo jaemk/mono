@@ -1,4 +1,5 @@
-use chrono::{DateTime, Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
+use jiff_sqlx::ToSqlx;
 use rand::distr::Alphanumeric;
 use rand::RngExt;
 use sqlx::FromRow;
@@ -51,14 +52,18 @@ struct PasteRow {
     pub key: String,
     pub storage_uri: String,
     pub content_type: String,
-    pub date_created: DateTime<Utc>,
-    pub date_viewed: DateTime<Utc>,
-    pub exp_date: Option<DateTime<Utc>>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub date_created: jiff::Timestamp,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub date_viewed: jiff::Timestamp,
+    #[sqlx(try_from = "common::sql_time::NullableTimestamp")]
+    pub exp_date: Option<jiff::Timestamp>,
     /// Populated by the sweeper when a paste is enqueued for deletion.
     /// Only materialised here so that `FromRow` doesn't error on the column;
     /// the value is not used in application logic.
     #[allow(dead_code)]
-    pub date_queued: Option<DateTime<Utc>>,
+    #[sqlx(try_from = "common::sql_time::NullableTimestamp")]
+    pub date_queued: Option<jiff::Timestamp>,
 }
 
 // ---------------------------------------------------------------------------
@@ -91,11 +96,8 @@ impl NewPaste {
     ) -> anyhow::Result<Paste> {
         let key = get_new_key(pool).await?;
 
-        let now = Utc::now();
-        let exp_date = ttl_seconds.map(|secs| {
-            now.checked_add_signed(Duration::seconds(secs as i64))
-                .expect("invalid date operation")
-        });
+        let now = Timestamp::now();
+        let exp_date = ttl_seconds.map(|secs| now + SignedDuration::from_secs(secs.into()));
 
         // Open a transaction.  It auto-rolls back on drop if not committed.
         let mut tx = pool.begin().await?;
@@ -111,9 +113,9 @@ impl NewPaste {
         .bind(&key)
         .bind(&key) // storage_uri == paste key
         .bind(&self.content_type)
-        .bind(now)
-        .bind(now)
-        .bind(exp_date)
+        .bind(now.to_sqlx())
+        .bind(now.to_sqlx())
+        .bind(exp_date.map(ToSqlx::to_sqlx))
         .fetch_one(&mut *tx)
         .await?;
 
@@ -157,9 +159,9 @@ pub struct Paste {
     pub key: String,
     pub content: String,
     pub content_type: String,
-    pub date_created: DateTime<Utc>,
-    pub date_viewed: DateTime<Utc>,
-    pub exp_date: Option<DateTime<Utc>>,
+    pub date_created: Timestamp,
+    pub date_viewed: Timestamp,
+    pub exp_date: Option<Timestamp>,
 }
 
 /// Returns `true` if an S3 error indicates the object was not found.
@@ -178,7 +180,7 @@ pub struct DeletionRequest {
     pub storage_uri: String,
     /// When the paste was first created; used to decide whether the S3
     /// bucket lifecycle policy has already cleaned up the object.
-    pub date_created: DateTime<Utc>,
+    pub date_created: Timestamp,
 }
 
 impl Paste {
@@ -204,14 +206,15 @@ impl Paste {
     pub async fn queue_outdated_for_deletion(
         pool: &common::db::DbPool,
         deletion_tx: &mpsc::Sender<DeletionRequest>,
-        max_cutoff: DateTime<Utc>,
-        now: DateTime<Utc>,
+        max_cutoff: Timestamp,
+        now: Timestamp,
     ) -> anyhow::Result<u64> {
         #[derive(FromRow)]
         struct OutdatedRow {
             id: i32,
             storage_uri: String,
-            date_created: DateTime<Utc>,
+            #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+            date_created: jiff::Timestamp,
         }
 
         // Atomically stamp date_queued = now() on all qualifying rows and
@@ -229,9 +232,9 @@ impl Paste {
              )
              RETURNING id, storage_uri, date_created",
         )
-        .bind(now)
-        .bind(max_cutoff)
-        .bind(now)
+        .bind(now.to_sqlx())
+        .bind(max_cutoff.to_sqlx())
+        .bind(now.to_sqlx())
         .fetch_all(pool)
         .await?;
 
@@ -297,7 +300,7 @@ impl Paste {
                 Ok(())
             }
             Err(e) => {
-                let age_days = (Utc::now() - req.date_created).num_days();
+                let age_days = Timestamp::now().duration_since(req.date_created).as_hours() / 24;
                 if age_days >= S3_BUCKET_TTL_DAYS {
                     // The bucket lifecycle policy has already removed the
                     // object, so we can commit even without an S3 success.
@@ -339,7 +342,7 @@ impl Paste {
             "UPDATE pastes SET date_viewed = $1 WHERE key = $2
              RETURNING id, key, storage_uri, content_type, date_created, date_viewed, exp_date, date_queued",
         )
-        .bind(Utc::now())
+        .bind(Timestamp::now().to_sqlx())
         .bind(key)
         .fetch_optional(pool)
         .await?
@@ -347,7 +350,7 @@ impl Paste {
 
         // Expiry check — route through attempt_deletion for transactional cleanup.
         if let Some(exp_date) = row.exp_date {
-            if exp_date <= Utc::now() {
+            if exp_date <= Timestamp::now() {
                 let req = DeletionRequest {
                     id: row.id,
                     storage_uri: row.storage_uri.clone(),
