@@ -1,0 +1,3090 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>CRFD Santa Run Interactive Route Map — Charlestown, RI</title>
+
+  <!-- Open Graph & Twitter Card Link Preview Metadata -->
+  <meta name="theme-color" content="#dc2626" />
+  <meta name="description" content="Interactive turn-by-turn map of all 5 Charlestown-Richmond Fire Department Santa Runs. Search your street or address to find your closest run." />
+  <meta property="og:title" content="CRFD Santa Run Interactive Route Map — Charlestown, RI" />
+  <meta property="og:description" content="Interactive turn-by-turn map of all 5 Charlestown-Richmond Fire Department Santa Runs. Search your street or address to find your closest run." />
+  <meta property="og:type" content="website" />
+  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:title" content="CRFD Santa Run Interactive Route Map — Charlestown, RI" />
+  <meta name="twitter:description" content="Interactive turn-by-turn map of all 5 Charlestown-Richmond Fire Department Santa Runs. Search your street or address to find your closest run." />
+
+  <!-- Inter Font -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- Leaflet 1.9.4 CSS & JS (unpkg primary with cdnjs fallback) -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script>
+    if (typeof window.L === 'undefined') {
+      document.write('<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css" />');
+      document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"><\/script>');
+    }
+  </script>
+
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
+      overscroll-behavior: none;
+      background-color: #e2e8f0;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    /* Full-viewport responsive map */
+    #map {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      width: 100vw;
+      height: 100vh;
+      height: 100dvh;
+      z-index: 1;
+      background-color: #dbeafe;
+    }
+
+    .custom-scroll::-webkit-scrollbar {
+      width: 6px;
+    }
+    .custom-scroll::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    .custom-scroll::-webkit-scrollbar-thumb {
+      background: #cbd5e1;
+      border-radius: 9999px;
+    }
+    .custom-scroll::-webkit-scrollbar-thumb:hover {
+      background: #94a3b8;
+    }
+
+    .route-tooltip {
+      background: rgba(15, 23, 42, 0.94);
+      color: #f8fafc;
+      border: none;
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-family: 'Inter', sans-serif;
+      font-size: 12px;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+    }
+    .route-tooltip::before {
+      border-top-color: rgba(15, 23, 42, 0.94);
+    }
+
+    .custom-pin {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 9999px;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+      border: 2.5px solid #ffffff;
+    }
+
+    /* Animated Santa Fire Truck Scrubber Marker */
+    @keyframes truckPulse {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.65), 0 4px 14px rgba(0, 0, 0, 0.45); }
+      50% { box-shadow: 0 0 0 10px rgba(220, 38, 38, 0), 0 4px 14px rgba(0, 0, 0, 0.45); }
+    }
+    .santa-truck-pin {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 40px;
+      height: 40px;
+      border-radius: 9999px;
+      background: linear-gradient(135deg, #dc2626, #991b1b);
+      border: 3px solid #fef08a;
+      font-size: 20px;
+      animation: truckPulse 1.5s infinite;
+    }
+
+    .dir-arrow-icon {
+      pointer-events: none;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    /* Mobile Portrait: collapsible bottom sheet drawer with safe-area padding */
+    #panel {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      width: 100%;
+      height: 84dvh;
+      max-height: 84vh;
+      z-index: 30;
+      border-radius: 20px 20px 0 0;
+      padding-bottom: max(14px, env(safe-area-inset-bottom));
+      transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+    }
+    #panel.sheet-peek {
+      transform: translateY(calc(100% - 172px));
+    }
+    #panel.sheet-half {
+      transform: translateY(34%);
+    }
+    #panel.sheet-full {
+      transform: translateY(0);
+    }
+
+    /* Keep Leaflet zoom controls clear of the bottom sheet on mobile */
+    .leaflet-bottom.leaflet-right {
+      bottom: 184px !important;
+      right: 10px !important;
+    }
+
+    /* Mobile Landscape: dock collapsible drawer on the left side */
+    @media (orientation: landscape) and (max-height: 600px) {
+      #panel {
+        top: 8px;
+        left: 8px;
+        bottom: 8px;
+        right: auto;
+        width: min(340px, 42vw);
+        height: auto;
+        max-height: none;
+        border-radius: 14px;
+        padding-bottom: 0;
+        transform: none !important;
+        transition: transform 0.25s ease;
+      }
+      #panel.desktop-collapsed {
+        transform: translateX(calc(-100% - 20px)) !important;
+      }
+      #sheetHandle,
+      #btnMobileToggle {
+        display: none !important;
+      }
+      #btnDesktopCollapse {
+        display: flex !important;
+      }
+      .leaflet-bottom.leaflet-right {
+        bottom: 12px !important;
+        right: 10px !important;
+      }
+      #loadingOverlay {
+        left: auto !important;
+        right: 12px !important;
+        transform: none !important;
+      }
+    }
+
+    /* Desktop / Tablet sidebar layout */
+    @media (min-width: 768px) {
+      #panel {
+        top: 12px;
+        left: 12px;
+        bottom: 12px;
+        right: auto;
+        width: 386px;
+        height: auto;
+        max-height: none;
+        border-radius: 16px;
+        padding-bottom: 0;
+        transform: none !important;
+        transition: transform 0.25s ease;
+      }
+      #panel.desktop-collapsed {
+        transform: translateX(-410px) !important;
+      }
+      .leaflet-bottom.leaflet-right {
+        bottom: 16px !important;
+        right: 12px !important;
+      }
+      #loadingOverlay {
+        left: auto !important;
+        right: 12px !important;
+        transform: none !important;
+      }
+    }
+  </style>
+</head>
+<body class="text-slate-800">
+
+  <!-- Full-Viewport Leaflet Map -->
+  <div id="map" role="application" aria-label="CRFD Santa Run interactive map"></div>
+
+  <!-- Dismissible Non-Blocking Runtime / Network Error Banner -->
+  <div
+    id="errorBanner"
+    role="alert"
+    class="hidden fixed top-3 left-1/2 -translate-x-1/2 z-50 bg-red-900/95 text-white text-xs px-3.5 py-2.5 rounded-xl shadow-2xl border border-red-500/60 max-w-[92vw] flex items-center gap-2.5"
+  >
+    <span id="errorBannerText" class="truncate">An unexpected error occurred.</span>
+    <button
+      id="btnDismissError"
+      type="button"
+      aria-label="Dismiss error message"
+      class="px-2 py-0.5 rounded-md bg-white/15 hover:bg-white/25 text-[11px] font-semibold shrink-0"
+    >
+      Dismiss
+    </button>
+  </div>
+
+  <!-- Desktop / Landscape Expand Sidebar Button (when collapsed) -->
+  <button
+    id="btnDesktopExpand"
+    type="button"
+    aria-label="Expand Santa Runs panel"
+    class="hidden fixed top-3 left-3 z-20 px-3 py-2 rounded-xl bg-white/95 backdrop-blur-md text-slate-800 shadow-lg border border-slate-200 text-xs font-bold items-center gap-1.5 hover:bg-slate-50 transition"
+  >
+    <span aria-hidden="true">🎅</span>
+    <span>Santa Runs</span>
+  </button>
+
+  <!-- Basemap Switcher (Top-Right) -->
+  <div
+    class="fixed top-3 right-3 z-20 flex items-center bg-white/95 backdrop-blur-md p-1 rounded-full shadow-lg border border-slate-200/90"
+    role="group"
+    aria-label="Basemap style switcher"
+  >
+    <button
+      type="button"
+      data-basemap="streets"
+      aria-pressed="true"
+      class="basemap-btn px-3 py-1.5 rounded-full text-xs font-semibold transition bg-slate-900 text-white shadow-sm"
+    >
+      Streets
+    </button>
+    <button
+      type="button"
+      data-basemap="satellite"
+      aria-pressed="false"
+      class="basemap-btn px-3 py-1.5 rounded-full text-xs font-semibold transition text-slate-600 hover:text-slate-900"
+    >
+      Satellite
+    </button>
+  </div>
+
+  <!-- Non-Blocking Loading Progress Pill (Top-Center portrait, Top-Right desktop/landscape) -->
+  <div
+    id="loadingOverlay"
+    aria-live="polite"
+    class="hidden fixed top-16 left-1/2 -translate-x-1/2 z-20 bg-slate-900/95 backdrop-blur-md text-white px-4 py-3 rounded-2xl shadow-2xl border border-slate-700/80 w-[min(350px,90vw)] transition-opacity duration-300"
+  >
+    <div class="flex items-center justify-between gap-2.5">
+      <div class="flex items-center gap-2.5 min-w-0">
+        <svg id="loadingSpinner" class="w-4 h-4 animate-spin text-red-400 shrink-0" fill="none" viewBox="0 0 24 24" aria-hidden="true">
+          <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+          <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path>
+        </svg>
+        <svg id="loadingCheck" class="hidden w-4 h-4 text-emerald-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M5 13l4 4L19 7" />
+        </svg>
+        <svg id="loadingErrorIcon" class="hidden w-4 h-4 text-amber-400 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01M10.29 3.86L1.82 18a2 2 0 001.71 3h16.94a2 2 0 001.71-3L13.71 3.86a2 2 0 00-3.42 0z" />
+        </svg>
+        <span id="loadingText" class="text-xs font-semibold truncate">Step 1/6: Loading Charlestown road network…</span>
+      </div>
+      <span id="loadingPercent" class="text-[11px] font-bold text-slate-300 shrink-0">0%</span>
+    </div>
+    <div class="mt-2 h-1.5 w-full bg-slate-700 rounded-full overflow-hidden">
+      <div id="loadingBar" class="h-full bg-gradient-to-r from-red-500 to-amber-400 rounded-full transition-all duration-300" style="width: 8%;"></div>
+    </div>
+    <div id="loadingRetryRow" class="hidden mt-2.5 flex items-center justify-between gap-2">
+      <span id="loadingRetryText" class="text-[11px] text-amber-200">Could not load road data.</span>
+      <button
+        id="btnRetryLoad"
+        type="button"
+        class="px-2.5 py-1 rounded-lg bg-red-600 hover:bg-red-500 text-white text-[11px] font-semibold transition"
+      >
+        Retry
+      </button>
+    </div>
+  </div>
+
+  <!-- Toast Message Box -->
+  <div
+    id="toastBox"
+    role="status"
+    aria-live="polite"
+    class="pointer-events-none opacity-0 transition-opacity duration-300 fixed top-16 left-1/2 -translate-x-1/2 z-40 bg-slate-900/95 text-white text-xs font-medium px-4 py-2.5 rounded-xl shadow-xl text-center max-w-[88vw]"
+  ></div>
+
+  <!-- Collapsible Bottom Drawer (Mobile Portrait) / Floating Sidebar (Desktop & Landscape) -->
+  <aside
+    id="panel"
+    aria-label="CRFD Santa Run controls and directions"
+    class="bg-white/95 backdrop-blur-md border border-slate-200 shadow-2xl flex flex-col overflow-hidden sheet-peek"
+  >
+    <!-- Mobile Drag / Tap Handle -->
+    <div
+      id="sheetHandle"
+      role="button"
+      tabindex="0"
+      aria-label="Toggle drawer height"
+      class="md:hidden flex flex-col items-center pt-2 pb-1 cursor-pointer select-none touch-none shrink-0"
+    >
+      <div class="w-11 h-1.5 rounded-full bg-slate-300"></div>
+    </div>
+
+    <!-- Header -->
+    <div class="px-4 py-2.5 md:py-3.5 bg-gradient-to-r from-red-600 to-red-700 text-white flex items-center justify-between gap-2 shrink-0">
+      <div class="min-w-0">
+        <div class="flex items-center gap-2">
+          <span class="text-lg" aria-hidden="true">🎅</span>
+          <h1 class="font-bold text-sm md:text-base leading-tight truncate">CRFD Santa Run Map</h1>
+        </div>
+        <p class="text-[11px] text-red-100 mt-0.5 truncate">Charlestown-Richmond Fire Dept. • 5 Continuous Runs</p>
+      </div>
+      <div class="flex items-center gap-1.5 shrink-0">
+        <button
+          id="btnCopyShare"
+          type="button"
+          aria-label="Copy shareable map link"
+          class="px-2.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-semibold flex items-center gap-1.5 transition"
+          title="Copy shareable link (preserves focused run/street)"
+        >
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z" />
+          </svg>
+          <span class="hidden sm:inline">Share</span>
+        </button>
+        <!-- Desktop / Landscape Collapse -->
+        <button
+          id="btnDesktopCollapse"
+          type="button"
+          class="hidden md:flex p-1.5 rounded-lg hover:bg-white/15 text-white transition"
+          title="Collapse sidebar"
+          aria-label="Collapse sidebar"
+        >
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7" />
+          </svg>
+        </button>
+        <!-- Mobile Portrait Expand / Collapse -->
+        <button
+          id="btnMobileToggle"
+          type="button"
+          class="md:hidden p-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white transition"
+          title="Expand or collapse drawer"
+          aria-label="Expand or collapse drawer"
+          aria-expanded="false"
+        >
+          <svg id="mobileToggleIcon" class="w-4 h-4 transition-transform duration-200" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 15l7-7 7 7" />
+          </svg>
+        </button>
+      </div>
+    </div>
+
+    <!-- Instant Local Street Search + Address Geocoding & GPS Bar -->
+    <div class="p-3 border-b border-slate-200 bg-slate-50 shrink-0 relative">
+      <form id="addressForm" class="flex gap-1.5" autocomplete="off">
+        <div class="relative flex-1">
+          <input
+            id="addressInput"
+            type="text"
+            role="combobox"
+            aria-label="Search a street or enter your address"
+            aria-autocomplete="list"
+            aria-controls="streetSuggestions"
+            aria-expanded="false"
+            placeholder="Search street or enter address…"
+            class="w-full pl-8 pr-7 py-2 text-xs bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-red-500 focus:border-red-500 shadow-sm"
+          />
+          <svg class="w-4 h-4 text-slate-400 absolute left-2.5 top-2 pointer-events-none" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+          </svg>
+          <button
+            id="btnClearSearchInput"
+            type="button"
+            aria-label="Clear search text"
+            class="hidden absolute right-2 top-1.5 w-5 h-5 rounded-full text-slate-400 hover:text-slate-600 hover:bg-slate-100 flex items-center justify-center text-sm font-bold"
+          >
+            &times;
+          </button>
+        </div>
+        <button
+          id="btnSearchAddress"
+          type="submit"
+          class="px-3 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold shadow-sm transition shrink-0"
+        >
+          Find
+        </button>
+        <button
+          id="btnUseLocation"
+          type="button"
+          aria-label="Use my current GPS location"
+          class="px-2.5 py-2 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-xs font-semibold shadow-sm transition shrink-0 flex items-center gap-1"
+          title="Use my current GPS location"
+        >
+          <svg id="locIcon" class="w-4 h-4 text-red-600 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 8c-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4-1.79-4-4-4zm8.94 3A8.994 8.994 0 0013 3.06V1h-2v2.06A8.994 8.994 0 003.06 11H1v2h2.06A8.994 8.994 0 0011 20.94V23h2v-2.06A8.994 8.994 0 0020.94 13H23v-2h-2.06z" />
+          </svg>
+          <svg id="locSpinner" class="hidden w-4 h-4 animate-spin text-red-600 shrink-0" fill="none" viewBox="0 0 24 24" aria-hidden="true">
+            <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
+            <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v8H4z"></path>
+          </svg>
+          <span class="hidden sm:inline">GPS</span>
+        </button>
+      </form>
+
+      <!-- Instant Local Street Autocomplete Dropdown (Zero API calls) -->
+      <div
+        id="streetSuggestions"
+        role="listbox"
+        class="hidden absolute left-3 right-3 top-[52px] z-40 bg-white border border-slate-200 rounded-xl shadow-xl max-h-56 overflow-y-auto custom-scroll divide-y divide-slate-100"
+      ></div>
+
+      <!-- Inline Location / Share Feedback -->
+      <div id="locationFeedback" aria-live="polite" class="hidden mt-2 px-2.5 py-1.5 rounded-lg text-[11px] font-medium"></div>
+
+      <!-- Closest Santa Run Result Banner -->
+      <div id="addressResultCard" class="hidden mt-2.5 p-2.5 rounded-xl bg-white border border-slate-200 shadow-sm">
+        <div class="flex items-start justify-between gap-2">
+          <div class="min-w-0 flex-1">
+            <div class="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Closest Santa Run</div>
+            <div class="flex items-center gap-2 mt-1 flex-wrap">
+              <span id="resultRunBadge" class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold text-white shadow-sm">Run 2</span>
+              <span id="resultDistance" class="text-xs font-semibold text-slate-700">Calculating…</span>
+            </div>
+            <div id="resultAddressLabel" class="text-[11px] text-slate-500 mt-1 truncate"></div>
+          </div>
+          <div class="flex items-center gap-1 shrink-0">
+            <button
+              id="btnFocusClosest"
+              type="button"
+              class="hidden px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-700 text-white text-[11px] font-semibold transition"
+              title="Focus closest Santa Run"
+            >
+              Focus Run
+            </button>
+            <button
+              id="btnClearPin"
+              type="button"
+              aria-label="Clear location pin"
+              class="w-6 h-6 flex items-center justify-center rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 text-sm font-bold transition"
+              title="Clear location"
+            >
+              &times;
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Turn-by-Turn Route Scrubber (Shown when a Run is Focused) -->
+    <div id="routeScrubber" class="hidden px-3 py-2.5 border-b border-slate-200 bg-slate-900 text-white shrink-0">
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2 min-w-0">
+          <span id="scrubberRunDot" class="w-2.5 h-2.5 rounded-full shrink-0"></span>
+          <span id="scrubberTitle" class="text-xs font-bold truncate">Run 1 Scrubber</span>
+          <span id="scrubberRunMeta" class="text-[10px] text-slate-300 font-medium shrink-0"></span>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button
+            id="btnScrubFollow"
+            type="button"
+            aria-pressed="true"
+            aria-label="Follow Santa truck camera"
+            title="Keep Santa truck centered in visible map"
+            class="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 text-[10px] font-bold flex items-center gap-1 transition"
+          >
+            <span id="scrubFollowDot" class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
+            <span id="scrubFollowLabel">Follow</span>
+          </button>
+          <button
+            id="btnCloseScrubber"
+            type="button"
+            aria-label="Exit focused run"
+            class="px-2 py-0.5 rounded-md bg-white/10 hover:bg-white/20 text-[10px] font-semibold text-slate-200 transition shrink-0"
+          >
+            Show All
+          </button>
+        </div>
+      </div>
+
+      <div class="mt-2 flex items-center gap-1.5">
+        <button
+          id="btnScrubPrev"
+          type="button"
+          aria-label="Previous turn"
+          title="Previous turn"
+          class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition shrink-0"
+        >
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M15 19l-7-7 7-7" />
+          </svg>
+        </button>
+        <button
+          id="btnScrubPlay"
+          type="button"
+          aria-label="Play or pause Santa truck preview"
+          class="px-2.5 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-[11px] font-bold flex items-center gap-1 transition shrink-0"
+        >
+          <span id="scrubPlayIcon" aria-hidden="true">▶</span>
+          <span id="scrubPlayLabel">Play</span>
+        </button>
+        <button
+          id="btnScrubNext"
+          type="button"
+          aria-label="Next turn"
+          title="Next turn"
+          class="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 transition shrink-0"
+        >
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="M9 5l7 7-7 7" />
+          </svg>
+        </button>
+        <input
+          id="scrubberRange"
+          type="range"
+          min="0"
+          max="1000"
+          value="0"
+          aria-label="Scrub position along focused Santa Run"
+          class="flex-1 accent-red-500 cursor-pointer h-1.5 bg-slate-700 rounded-lg"
+        />
+      </div>
+
+      <div class="mt-1.5 flex items-center justify-between gap-2 text-[11px]">
+        <span id="scrubberStepLabel" class="text-amber-300 font-medium truncate">Start of run</span>
+        <span id="scrubberDistLabel" class="text-slate-300 font-semibold shrink-0">0.0 / 0.0 mi</span>
+      </div>
+    </div>
+
+    <!-- Run Controls, Total Mileage Summary & Cache Status -->
+    <div class="px-3 py-2 border-b border-slate-200 bg-white flex flex-col gap-1 shrink-0">
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex items-center gap-1.5 flex-wrap">
+          <span class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Santa Runs</span>
+          <span
+            id="totalMileageBadge"
+            class="hidden px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-bold"
+          ></span>
+          <button
+            id="btnShowAll"
+            type="button"
+            class="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold transition"
+          >
+            All
+          </button>
+          <button
+            id="btnShowNone"
+            type="button"
+            class="px-2 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-semibold transition"
+          >
+            None
+          </button>
+        </div>
+        <button
+          id="btnRefreshRoutes"
+          type="button"
+          class="flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition shrink-0"
+          title="Route from the map services (Overpass, OSRM) instead of the saved routes"
+        >
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+          </svg>
+          <span id="btnRefreshLabel">Load live</span>
+        </button>
+        <button
+          id="btnSavedRoutes"
+          type="button"
+          class="hidden px-2 py-1 rounded-lg text-[11px] font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition shrink-0"
+          title="Go back to the saved routes"
+        >
+          Use saved
+        </button>
+      </div>
+      <div class="flex items-center justify-between gap-2">
+        <div id="cacheStatusText" class="text-[11px] text-slate-400 truncate">Initializing map…</div>
+        <span class="text-[10px] text-slate-400 shrink-0">Tap run to focus &amp; scrub</span>
+      </div>
+    </div>
+
+    <!-- Scrollable Runs & Turn-by-Turn List -->
+    <div id="runsContainer" class="flex-1 overflow-y-auto custom-scroll p-3 space-y-2.5 bg-slate-50/50"></div>
+
+    <!-- Footer -->
+    <div class="px-3 py-2 border-t border-slate-200 bg-white text-[11px] text-slate-500 flex items-center justify-between shrink-0">
+      <span>Map data &copy; <a class="underline" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a></span>
+      <span class="font-medium text-slate-600">Charlestown, RI</span>
+    </div>
+  </aside>
+
+  <script>
+    /**
+     * CRFD Santa Run Route Map — Complete Single-File Interactive Leaflet App
+     *
+     * Features:
+     *  - Basemaps with no key: OSM standard tiles (Streets) and USGS imagery (Satellite).
+     *  - Targeted Overpass GET road graph + OSRM dual-mirror routing + Photon & MinHeap Dijkstra fallback.
+     *  - Reviewed routes.json by default; ?source=live routes in the browser (7-day localStorage cache, exportSantaRoutes()).
+     *  - Instant zero-API local street search + Nominatim address geocoding + GPS Use My Location.
+     *  - Shareable URL state (?run= and ?street=), per-run mileage & parade drive-time estimates.
+     *  - Interactive Santa Fire Truck turn-by-turn scrubber with always-centered visible-viewport camera.
+     *  - Responsive Portrait (bottom drawer) & Landscape/Desktop (left sidebar) viewport centering.
+     */
+
+    // =========================================================================
+    // 0. Global Error Guard (Non-blocking dismissible banner)
+    // =========================================================================
+    function showErrorBanner(msg) {
+      try {
+        const banner = document.getElementById('errorBanner');
+        const text = document.getElementById('errorBannerText');
+        if (banner && text) {
+          text.textContent = String(msg || 'An unexpected error occurred.');
+          banner.classList.remove('hidden');
+        }
+      } catch (e) {}
+    }
+
+    window.onerror = function (message, source, lineno) {
+      showErrorBanner(`Error: ${message} (line ${lineno})`);
+      return false;
+    };
+    window.addEventListener('unhandledrejection', function (event) {
+      const reason = event && event.reason ? (event.reason.message || event.reason) : 'Unhandled promise error';
+      if (String(reason).includes('AbortError') || (event.reason && event.reason.name === 'AbortError')) {
+        return;
+      }
+      showErrorBanner(`Async error: ${reason}`);
+    });
+
+    // =========================================================================
+    // 1. Sandbox-Safe Browser API Helpers
+    // =========================================================================
+    function safeStorageGet(key) {
+      try { return window.localStorage.getItem(key); } catch (e) { return null; }
+    }
+    function safeStorageSet(key, value) {
+      try { window.localStorage.setItem(key, value); return true; } catch (e) { return false; }
+    }
+    function safeStorageRemove(key) {
+      try { window.localStorage.removeItem(key); return true; } catch (e) { return false; }
+    }
+    function safeCopyText(text) {
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          navigator.clipboard.writeText(text).catch(() => {});
+          return true;
+        }
+      } catch (e) {}
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        return !!ok;
+      } catch (e) {
+        return false;
+      }
+    }
+    function safeReplaceUrl(url) {
+      try {
+        if (window.history && typeof window.history.replaceState === 'function') {
+          window.history.replaceState(null, '', url);
+        }
+      } catch (e) {}
+    }
+
+    // =========================================================================
+    // 2. Constants, Cache Config & Precomputed Routes Hook
+    // =========================================================================
+    // v4 drops caches written by earlier versions, which saved failed routes too
+    const CACHE_KEY = 'crfd_santa_routes_v4';
+    const CACHE_VERSION = 4;
+    const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+    // a run shorter than this did not route: every waypoint collapsed together
+    const MIN_RUN_MILES = 0.25;
+
+    /**
+     * Reviewed routes, served next to the page. To regenerate them, open the page with
+     * `?source=live`, wait for all 5 runs to load cleanly, run `exportSantaRoutes()` in the
+     * DevTools console, and save the copied JSON over crates/santa-run/assets/2026/routes.json.
+     */
+    const ROUTES_URL = '/santa-run/2026/routes.json';
+
+    // `?source=live` (or the "Load live" button) routes from the map services instead
+    function isLiveSource() {
+      try {
+        return new URLSearchParams(window.location.search).get('source') === 'live';
+      } catch (e) {
+        return false;
+      }
+    }
+
+    // Reviewed mode offers "Load live"; live mode offers "Refresh" and "Use saved"
+    function updateLiveButton() {
+      const live = isLiveSource();
+      const label = document.getElementById('btnRefreshLabel');
+      const btn = document.getElementById('btnRefreshRoutes');
+      const saved = document.getElementById('btnSavedRoutes');
+      if (label) label.textContent = live ? 'Refresh' : 'Load live';
+      if (btn) {
+        btn.title = live
+          ? 'Clear the cache and route again from the map services'
+          : 'Route from the map services (Overpass, OSRM) instead of the saved routes';
+      }
+      if (saved) saved.classList.toggle('hidden', !live);
+    }
+
+    function setLiveSource(live) {
+      try {
+        const url = new URL(window.location.href);
+        if (live) url.searchParams.set('source', 'live');
+        else url.searchParams.delete('source');
+        safeReplaceUrl(url.toString());
+      } catch (e) {}
+    }
+
+    const OVERPASS_BBOX = '41.36,-71.73,41.46,-71.59';
+    const OVERPASS_ENDPOINTS = [
+      'https://overpass-api.de/api/interpreter',
+      'https://overpass.kumi.systems/api/interpreter',
+      'https://overpass.private.coffee/api/interpreter',
+      'https://maps.mail.ru/osm/tools/overpass/api/interpreter'
+    ];
+    const OSRM_ENDPOINTS = [
+      'https://router.project-osrm.org/route/v1/driving',
+      'https://routing.openstreetmap.de/routed-car/route/v1/driving'
+    ];
+    const OVERPASS_STREET_REGEX =
+      'South County|Shannock|Columbia Heights|Sand Plain|Gardenia|Muratore|Rose|Carolina Back|Alton|Hill ?Top|Riverview|Skagerrak|Scapa Flow|Old Mill|Toadstool|Gooseberry|Foxtrot|Honey Locust|Narrow|Auburn|Old Coach|Lady Slipper|Arbutus|General Stanton|Post|Prosser|Woodcock|Quail Run|Tamanac|Tamanc|Liisa|Wildflower|Cove|Clearview|Willow|Foster';
+
+    const START_COORD = {
+      lat: 41.4254,
+      lon: -71.6373,
+      name: 'CRFD Station (Start)',
+      address: '4377 South County Trail, Charlestown, RI'
+    };
+    const END_COORD = {
+      lat: 41.3831,
+      lon: -71.6407,
+      name: 'Cross Mills Fire Station (End)',
+      address: '4258 Old Post Road, Charlestown, RI'
+    };
+
+    const STREET_ALIASES = {
+      'south county trail': ['south county trail', 'south county trl', 'route 2', 'ri 2'],
+      'shannock road': ['shannock road', 'shannock rd'],
+      'columbia heights road': ['columbia heights road', 'columbia heights rd'],
+      'columbia heights oval': ['columbia heights oval'],
+      'sand plain road': ['sand plain road', 'sand plain rd'],
+      'old shannock road': ['old shannock road', 'old shannock rd'],
+      'gardenia drive': ['gardenia drive', 'gardenia dr'],
+      'muratore lane': ['muratore lane', 'muratore ln'],
+      'rose court': ['rose court', 'rose ct'],
+      'carolina back road': ['carolina back road', 'carolina back rd', 'route 112', 'ri 112'],
+      'alton carolina road': ['alton carolina road', 'alton carolina rd', 'alton-carolina road', 'route 91', 'ri 91'],
+      'hill top drive': ['hill top drive', 'hilltop drive', 'hill top dr', 'hilltop dr'],
+      'riverview drive': ['riverview drive', 'riverview dr'],
+      'skagerrak road': ['skagerrak road', 'skagerrak rd'],
+      'scapa flow road': ['scapa flow road', 'scapa flow rd'],
+      'old mill road': ['old mill road', 'old mill rd'],
+      'toadstool knolls': ['toadstool knolls', 'toadstool knolls road', 'toadstool knolls rd'],
+      'gooseberry hill': ['gooseberry hill', 'gooseberry hill road', 'gooseberry hill rd'],
+      'foxtrot drive': ['foxtrot drive', 'foxtrot dr'],
+      'honey locust drive': ['honey locust drive', 'honey locust dr'],
+      'narrow lane': ['narrow lane', 'narrow ln'],
+      'auburn drive': ['auburn drive', 'auburn dr'],
+      'old coach road': ['old coach road', 'old coach rd'],
+      'lady slipper drive': ['lady slipper drive', 'lady slipper dr'],
+      'arbutus trail': ['arbutus trail', 'arbutus trl'],
+      'general stanton lane': ['general stanton lane', 'general stanton ln'],
+      'post road': ['post road', 'post rd', 'us 1', 'route 1'],
+      'prosser trail': ['prosser trail', 'prosser trl'],
+      'woodcock trail': ['woodcock trail', 'woodcock trl'],
+      'east quail run': ['east quail run', 'e quail run', 'quail run'],
+      'tamanaco drive': ['tamanaco drive', 'tamanaco dr', 'tamancao drive'],
+      'liisa drive': ['liisa drive', 'liisa dr'],
+      'wildflower road': ['wildflower road', 'wildflower rd', 'wildflower drive', 'wildflower'],
+      'cove drive': ['cove drive', 'cove dr'],
+      'clearview road': ['clearview road', 'clearview rd'],
+      'west willow lane': ['west willow lane', 'w willow lane', 'w willow ln', 'willow lane'],
+      'foster drive': ['foster drive', 'foster dr'],
+      'old post road': ['old post road', 'old post rd', 'route 1a', 'ri 1a']
+    };
+
+    // =========================================================================
+    // 3. Verified CRFD Santa Run Route Specifications (Runs 1–5)
+    // =========================================================================
+    const RUN_SPECS = [
+      {
+        id: 1,
+        name: 'CRFD Santa Run 1',
+        shortName: 'Run 1',
+        color: '#dc2626',
+        handoffFromPrev: false,
+        steps: [
+          { label: 'Start at CRFD', street: 'CRFD Station', wp: { type: 'coord', lat: START_COORD.lat, lon: START_COORD.lon } },
+          { label: 'LEFT onto South County Trail', street: 'South County Trail', wp: { type: 'intersect', a: 'South County Trail', b: 'Shannock Road' } },
+          { label: 'LEFT onto Shannock Road', street: 'Shannock Road', wp: { type: 'intersect', a: 'Shannock Road', b: 'Columbia Heights Road' } },
+          { label: 'LEFT onto Columbia Heights Road', street: 'Columbia Heights Road', wp: { type: 'intersect', a: 'Columbia Heights Road', b: 'Columbia Heights Oval' } },
+          { label: 'LEFT onto Columbia Heights Oval', street: 'Columbia Heights Oval', wp: { type: 'streetLoop', a: 'Columbia Heights Oval' } },
+          { label: 'LEFT onto Columbia Heights Road (Loop)', street: 'Columbia Heights Road', wp: { type: 'streetLoop', a: 'Columbia Heights Road' } },
+          { label: 'STAY LEFT back onto Columbia Heights Road toward Shannock', street: 'Columbia Heights Road', wp: { type: 'intersect', a: 'Columbia Heights Road', b: 'Shannock Road' } },
+          { label: 'RIGHT onto Shannock Road to South County Trail', street: 'Shannock Road', wp: { type: 'intersect', a: 'Shannock Road', b: 'South County Trail' } },
+          { label: 'RIGHT onto Sand Plain Road', street: 'Sand Plain Road', wp: { type: 'intersect', a: 'Sand Plain Road', b: 'Old Shannock Road' } },
+          { label: 'LEFT onto Old Shannock Road', street: 'Old Shannock Road', wp: { type: 'intersect', a: 'Old Shannock Road', b: 'Gardenia Drive' } },
+          { label: 'LEFT onto Gardenia Drive', street: 'Gardenia Drive', wp: { type: 'intersect', a: 'Gardenia Drive', b: 'Muratore Lane' } },
+          { label: 'LEFT onto Muratore Lane (circle)', street: 'Muratore Lane', wp: { type: 'streetEnd', a: 'Muratore Lane' } },
+          { label: 'RIGHT onto Rose Court (circle)', street: 'Rose Court', wp: { type: 'streetEnd', a: 'Rose Court' } },
+          { label: 'RIGHT onto Carolina Back Road', street: 'Carolina Back Road', wp: { type: 'intersect', a: 'Carolina Back Road', b: 'Alton Carolina Road' } }
+        ]
+      },
+      {
+        id: 2,
+        name: 'CRFD Santa Run 2',
+        shortName: 'Run 2',
+        color: '#16a34a',
+        handoffFromPrev: true,
+        steps: [
+          { label: 'LEFT onto Alton Carolina Road (91)', street: 'Alton Carolina Road', wp: { type: 'intersect', a: 'Alton Carolina Road', b: 'Hill Top Drive' } },
+          { label: 'RIGHT onto Hill Top Drive to end (circle)', street: 'Hill Top Drive', wp: { type: 'streetEnd', a: 'Hill Top Drive' } },
+          { label: 'RIGHT onto Riverview Drive (circle)', street: 'Riverview Drive', wp: { type: 'streetEnd', a: 'Riverview Drive' } },
+          { label: 'RIGHT back onto Hill Top Drive to 91', street: 'Hill Top Drive', wp: { type: 'intersect', a: 'Hill Top Drive', b: 'Alton Carolina Road' } },
+          { label: 'LEFT onto Alton Carolina Road (91)', street: 'Alton Carolina Road', wp: { type: 'intersect', a: 'Alton Carolina Road', b: 'Carolina Back Road' } },
+          { label: 'RIGHT onto Carolina Back Road', street: 'Carolina Back Road', wp: { type: 'intersect', a: 'Carolina Back Road', b: 'Skagerrak Road' } },
+          { label: 'RIGHT onto Skagerrak Road to bottom of hill', street: 'Skagerrak Road', wp: { type: 'intersect', a: 'Skagerrak Road', b: 'Scapa Flow Road' } },
+          { label: 'LEFT onto Scapa Flow Road loop around', street: 'Scapa Flow Road', wp: { type: 'streetLoop', a: 'Scapa Flow Road' } },
+          { label: 'RIGHT back onto Skagerrak Road exiting out to Carolina Back Rd', street: 'Skagerrak Road', wp: { type: 'intersect', a: 'Skagerrak Road', b: 'Carolina Back Road' } },
+          { label: 'LEFT onto Carolina Back Road', street: 'Carolina Back Road', wp: { type: 'intersect', a: 'Carolina Back Road', b: 'Old Mill Road' } },
+          { label: 'LEFT onto Old Mill Road', street: 'Old Mill Road', wp: { type: 'intersect', a: 'Old Mill Road', b: 'Toadstool Knolls' } },
+          { label: 'RIGHT onto Toadstool Knolls', street: 'Toadstool Knolls', wp: { type: 'intersect', a: 'Toadstool Knolls', b: 'Gooseberry Hill' } },
+          { label: 'RIGHT onto Gooseberry Hill (SANTA ONLY)', street: 'Gooseberry Hill', wp: { type: 'streetEnd', a: 'Gooseberry Hill' } }
+        ]
+      },
+      {
+        id: 3,
+        name: 'CRFD Santa Run 3',
+        shortName: 'Run 3',
+        color: '#2563eb',
+        handoffFromPrev: true,
+        steps: [
+          { label: 'STAY RIGHT onto Foxtrot Drive', street: 'Foxtrot Drive', wp: { type: 'streetEnd', a: 'Foxtrot Drive' } },
+          { label: 'RIGHT back onto Old Mill Road to South County Trail', street: 'Old Mill Road', wp: { type: 'intersect', a: 'Old Mill Road', b: 'South County Trail' } },
+          { label: 'RIGHT onto South County Trail', street: 'South County Trail', wp: { type: 'intersect', a: 'South County Trail', b: 'Honey Locust Drive' } },
+          { label: 'RIGHT onto Honey Locust Drive (circle)', street: 'Honey Locust Drive', wp: { type: 'streetEnd', a: 'Honey Locust Drive' } },
+          { label: 'RIGHT back onto South County Trail', street: 'South County Trail', wp: { type: 'intersect', a: 'South County Trail', b: 'Narrow Lane' } },
+          { label: 'LEFT onto Narrow Lane', street: 'Narrow Lane', wp: { type: 'intersect', a: 'Narrow Lane', b: 'Auburn Drive' } },
+          { label: 'LEFT onto Auburn Drive (circle)', street: 'Auburn Drive', wp: { type: 'streetEnd', a: 'Auburn Drive' } },
+          { label: 'LEFT back onto Narrow Lane', street: 'Narrow Lane', wp: { type: 'intersect', a: 'Narrow Lane', b: 'Old Coach Road' } },
+          { label: 'LEFT onto Old Coach Road', street: 'Old Coach Road', wp: { type: 'intersect', a: 'Old Coach Road', b: 'Lady Slipper Drive' } },
+          { label: 'LEFT onto Lady Slipper Drive', street: 'Lady Slipper Drive', wp: { type: 'intersect', a: 'Lady Slipper Drive', b: 'Arbutus Trail' } },
+          { label: 'STAY RIGHT onto Arbutus Trail (Loop) back out to Lady Slipper Drive', street: 'Arbutus Trail', wp: { type: 'streetLoop', a: 'Arbutus Trail' } },
+          { label: 'LEFT back onto Lady Slipper Drive out to Old Coach Rd', street: 'Lady Slipper Drive', wp: { type: 'intersect', a: 'Lady Slipper Drive', b: 'Old Coach Road' } },
+          { label: 'RIGHT onto Old Coach Road back to Narrow Lane', street: 'Old Coach Road', wp: { type: 'intersect', a: 'Old Coach Road', b: 'Narrow Lane' } }
+        ]
+      },
+      {
+        id: 4,
+        name: 'CRFD Santa Run 4',
+        shortName: 'Run 4',
+        color: '#ea580c',
+        handoffFromPrev: true,
+        steps: [
+          { label: 'LEFT onto Narrow Lane', street: 'Narrow Lane', wp: { type: 'intersect', a: 'Narrow Lane', b: 'General Stanton Lane' } },
+          { label: 'RIGHT onto General Stanton Lane to Rt 1S', street: 'General Stanton Lane', wp: { type: 'intersect', a: 'General Stanton Lane', b: 'Post Road' } },
+          { label: 'RIGHT onto Post Road (Rt 1S)', street: 'Post Road', wp: { type: 'intersect', a: 'Post Road', b: 'Prosser Trail' } },
+          { label: 'RIGHT onto Prosser Trail', street: 'Prosser Trail', wp: { type: 'intersect', a: 'Prosser Trail', b: 'Woodcock Trail' } },
+          { label: 'RIGHT onto Woodcock Trail', street: 'Woodcock Trail', wp: { type: 'intersect', a: 'Woodcock Trail', b: 'East Quail Run' } },
+          { label: 'LEFT onto E Quail Run', street: 'East Quail Run', wp: { type: 'streetLoop', a: 'East Quail Run' } },
+          { label: 'LEFT back onto Prosser Trail to Post Road (Rt 1S)', street: 'Prosser Trail', wp: { type: 'intersect', a: 'Prosser Trail', b: 'Post Road' } },
+          { label: 'RIGHT onto Tamanaco Drive (circle)', street: 'Tamanaco Drive', wp: { type: 'intersect', a: 'Tamanaco Drive', b: 'Liisa Drive' } },
+          { label: 'LEFT onto Liisa Drive', street: 'Liisa Drive', wp: { type: 'streetEnd', a: 'Liisa Drive' } },
+          { label: 'LEFT back onto Tamanaco Drive to Post Road (Rt 1S)', street: 'Tamanaco Drive', wp: { type: 'intersect', a: 'Tamanaco Drive', b: 'Post Road' } },
+          { label: 'LEFT onto Wildflower', street: 'Wildflower Road', wp: { type: 'intersect', a: 'Wildflower Road', b: 'Cove Drive' } },
+          { label: 'LEFT onto Cove Drive', street: 'Cove Drive', wp: { type: 'intersect', a: 'Cove Drive', b: 'Clearview Road' } },
+          { label: 'LEFT onto Clearview Road', street: 'Clearview Road', wp: { type: 'intersect', a: 'Clearview Road', b: 'West Willow Lane' } }
+        ]
+      },
+      {
+        id: 5,
+        name: 'CRFD Santa Run 5',
+        shortName: 'Run 5',
+        color: '#9333ea',
+        handoffFromPrev: true,
+        steps: [
+          { label: 'RIGHT onto W Willow Lane to Foster Drive', street: 'West Willow Lane', wp: { type: 'intersect', a: 'West Willow Lane', b: 'Foster Drive' } },
+          { label: 'RIGHT back onto Wildflower exiting to Post Road (Rt 1N)', street: 'Wildflower Road', wp: { type: 'intersect', a: 'Wildflower Road', b: 'Post Road' } },
+          { label: 'RIGHT onto Old Post Road (Rt 1A)', street: 'Old Post Road', wp: { type: 'intersect', a: 'Post Road', b: 'Old Post Road' } },
+          { label: 'END – BACK TO CROSSMILLS FIRE STATION', street: 'Cross Mills Fire Station', wp: { type: 'coord', lat: END_COORD.lat, lon: END_COORD.lon } }
+        ]
+      }
+    ];
+
+    // =========================================================================
+    // 4. Application State
+    // =========================================================================
+    const state = {
+      map: null,
+      canvasRenderer: null,
+      basemaps: {},
+      activeBasemap: 'streets',
+      routeLayers: {},       // { [runId]: { group, casing, line, arrows } }
+      routeCoords: {},       // { [runId]: [[lat, lon], ...] }
+      routeCumDist: {},      // { [runId]: [metersFromStart, ...] }
+      routeStats: {},        // { [runId]: { miles, minLow, minHigh } }
+      stepCoords: {},        // { [runId]: [{lat, lon} | null, ...] }
+      stepRanges: {},        // { [runId]: [[startIdx, endIdx], ...] }
+      visibleRuns: new Set([1, 2, 3, 4, 5]),
+      loadedRuns: new Set(),
+      runStatus: {},         // { [runId]: { status: 'loading'|'ok'|'approx'|'failed', reason } }
+      focusedRunId: null,
+      focusedStreetName: null,
+      highlightLayer: null,
+      userMarker: null,
+      userCoords: null,
+      closestRunId: null,
+      sheetState: 'peek',
+      desktopCollapsed: false,
+      activeAbortController: null,
+      isLoadingRoutes: false,
+      streetIndex: [],       // [{ street, norm, runs: [1, 2], firstStepByRun: {1: idx} }]
+      scrubber: {
+        runId: null,
+        progress: 0,         // 0..1
+        playing: false,
+        follow: true,
+        rafId: null,
+        lastTs: 0,
+        truckMarker: null,
+        currentStepIdx: 0
+      }
+    };
+
+    // =========================================================================
+    // 5. Geometry, Math & Binary Min-Heap Utilities
+    // =========================================================================
+    function roundCoord(v) {
+      return Math.round(v * 1e5) / 1e5;
+    }
+
+    function roundCoords(coords) {
+      return coords.map(([lat, lon]) => [roundCoord(lat), roundCoord(lon)]);
+    }
+
+    function haversineMeters(lat1, lon1, lat2, lon2) {
+      const R = 6371000;
+      const toRad = d => (d * Math.PI) / 180;
+      const dLat = toRad(lat2 - lat1);
+      const dLon = toRad(lon2 - lon1);
+      const a =
+        Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+        Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+      return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function pointToSegmentMeters(pLat, pLon, aLat, aLon, bLat, bLon) {
+      const cosLat = Math.cos((pLat * Math.PI) / 180);
+      const mPerDegLat = 111320;
+      const mPerDegLon = 111320 * cosLat;
+      const ax = (aLon - pLon) * mPerDegLon;
+      const ay = (aLat - pLat) * mPerDegLat;
+      const bx = (bLon - pLon) * mPerDegLon;
+      const by = (bLat - pLat) * mPerDegLat;
+      const dx = bx - ax;
+      const dy = by - ay;
+      const lenSq = dx * dx + dy * dy;
+      if (lenSq === 0) return Math.hypot(ax, ay);
+      const t = Math.max(0, Math.min(1, -(ax * dx + ay * dy) / lenSq));
+      const projX = ax + t * dx;
+      const projY = ay + t * dy;
+      return Math.hypot(projX, projY);
+    }
+
+    function simplifyDouglasPeucker(points, toleranceDeg) {
+      if (!points || points.length <= 2) return points || [];
+      const sqTol = toleranceDeg * toleranceDeg;
+
+      function getSqSegDist(p, p1, p2) {
+        let x = p1[0], y = p1[1];
+        let dx = p2[0] - x, dy = p2[1] - y;
+        if (dx !== 0 || dy !== 0) {
+          const t = ((p[0] - x) * dx + (p[1] - y) * dy) / (dx * dx + dy * dy);
+          if (t > 1) { x = p2[0]; y = p2[1]; }
+          else if (t > 0) { x += dx * t; y += dy * t; }
+        }
+        dx = p[0] - x;
+        dy = p[1] - y;
+        return dx * dx + dy * dy;
+      }
+
+      const keep = new Uint8Array(points.length);
+      keep[0] = 1;
+      keep[points.length - 1] = 1;
+      const stack = [[0, points.length - 1]];
+
+      while (stack.length) {
+        const [first, last] = stack.pop();
+        let maxSqDist = 0;
+        let idx = -1;
+        for (let i = first + 1; i < last; i++) {
+          const sqDist = getSqSegDist(points[i], points[first], points[last]);
+          if (sqDist > maxSqDist) {
+            maxSqDist = sqDist;
+            idx = i;
+          }
+        }
+        if (maxSqDist > sqTol && idx !== -1) {
+          keep[idx] = 1;
+          stack.push([first, idx], [idx, last]);
+        }
+      }
+
+      const out = [];
+      for (let i = 0; i < points.length; i++) {
+        if (keep[i]) out.push(points[i]);
+      }
+      return out;
+    }
+
+    function computePolylineCumDist(coords) {
+      const cum = [0];
+      let total = 0;
+      for (let i = 1; i < coords.length; i++) {
+        total += haversineMeters(coords[i - 1][0], coords[i - 1][1], coords[i][0], coords[i][1]);
+        cum.push(total);
+      }
+      return cum;
+    }
+
+    function computeRunStats(cumDist) {
+      const meters = cumDist.length ? cumDist[cumDist.length - 1] : 0;
+      const miles = meters / 1609.344;
+      // Parade speed ~10–12 mph (5–6 min/mile)
+      const minLow = Math.max(1, Math.round(miles * 5));
+      const minHigh = Math.max(minLow + 1, Math.round(miles * 6));
+      return { miles, minLow, minHigh };
+    }
+
+    function bearingDeg(lat1, lon1, lat2, lon2) {
+      const toRad = d => (d * Math.PI) / 180;
+      const toDeg = r => (r * 180) / Math.PI;
+      const dLon = toRad(lon2 - lon1);
+      const y = Math.sin(dLon) * Math.cos(toRad(lat2));
+      const x =
+        Math.cos(toRad(lat1)) * Math.sin(toRad(lat2)) -
+        Math.sin(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.cos(dLon);
+      return (toDeg(Math.atan2(y, x)) + 360) % 360;
+    }
+
+    class MinHeap {
+      constructor() { this.items = []; }
+      get size() { return this.items.length; }
+      push(item) {
+        this.items.push(item);
+        this._up(this.items.length - 1);
+      }
+      pop() {
+        if (!this.items.length) return null;
+        const top = this.items[0];
+        const end = this.items.pop();
+        if (this.items.length) {
+          this.items[0] = end;
+          this._down(0);
+        }
+        return top;
+      }
+      _up(i) {
+        while (i > 0) {
+          const p = (i - 1) >> 1;
+          if (this.items[p].d <= this.items[i].d) break;
+          [this.items[p], this.items[i]] = [this.items[i], this.items[p]];
+          i = p;
+        }
+      }
+      _down(i) {
+        const n = this.items.length;
+        while (true) {
+          let s = i;
+          const l = (i << 1) + 1;
+          const r = l + 1;
+          if (l < n && this.items[l].d < this.items[s].d) s = l;
+          if (r < n && this.items[r].d < this.items[s].d) s = r;
+          if (s === i) break;
+          [this.items[i], this.items[s]] = [this.items[s], this.items[i]];
+          i = s;
+        }
+      }
+    }
+
+    // =========================================================================
+    // 6. Visible-Viewport-Aware Camera & Drawer Inset Helpers
+    // =========================================================================
+    function isLeftDockedLayout() {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+      return w >= 768 || (w > h && h <= 600);
+    }
+
+    function getVisibleMapInsets() {
+      const insets = { top: 56, right: 16, bottom: 24, left: 16 };
+      const panel = document.getElementById('panel');
+      if (!panel) return insets;
+
+      const rect = panel.getBoundingClientRect();
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+
+      if (isLeftDockedLayout()) {
+        if (!state.desktopCollapsed && rect.right > 20) {
+          insets.left = Math.min(vw * 0.55, rect.right + 16);
+        }
+      } else {
+        // Mobile portrait bottom sheet
+        const coveredBottom = Math.max(0, vh - rect.top);
+        insets.bottom = Math.min(vh * 0.72, coveredBottom + 16);
+      }
+      return insets;
+    }
+
+    function getOffsetCenterLatLng(targetLatLng, zoom) {
+      if (!state.map) return targetLatLng;
+      const z = typeof zoom === 'number' ? zoom : state.map.getZoom();
+      const insets = getVisibleMapInsets();
+      const offsetX = (insets.right - insets.left) / 2;
+      const offsetY = (insets.bottom - insets.top) / 2;
+      const targetPt = state.map.project(targetLatLng, z);
+      const centerPt = L.point(targetPt.x + offsetX, targetPt.y + offsetY);
+      return state.map.unproject(centerPt, z);
+    }
+
+    function centerLatLngInVisibleMap(lat, lon, minZoom, animate = true) {
+      if (!state.map) return;
+      const targetZoom = typeof minZoom === 'number' ? Math.max(state.map.getZoom(), minZoom) : state.map.getZoom();
+      const offsetCenter = getOffsetCenterLatLng([lat, lon], targetZoom);
+      state.map.setView(offsetCenter, targetZoom, {
+        animate,
+        duration: animate ? 0.35 : 0
+      });
+    }
+
+    function fitBoundsInVisibleMap(bounds, maxZoom = 16) {
+      if (!state.map || !bounds || !bounds.isValid()) return;
+      const insets = getVisibleMapInsets();
+      state.map.fitBounds(bounds, {
+        paddingTopLeft: [Math.round(insets.left + 12), Math.round(insets.top + 12)],
+        paddingBottomRight: [Math.round(insets.right + 12), Math.round(insets.bottom + 12)],
+        maxZoom,
+        animate: true
+      });
+    }
+
+    // =========================================================================
+    // 7. Map Initialization (Basemaps + Fire Station Pins)
+    // =========================================================================
+    function createPinIcon(emoji, bgColor, size = 34) {
+      return L.divIcon({
+        className: '',
+        html: `<div class="custom-pin" style="width:${size}px;height:${size}px;background:${bgColor};font-size:${Math.round(size * 0.52)}px;">${emoji}</div>`,
+        iconSize: [size, size],
+        iconAnchor: [size / 2, size / 2],
+        popupAnchor: [0, -size / 2]
+      });
+    }
+
+    function initMap() {
+      if (typeof window.L === 'undefined') {
+        showErrorBanner('Leaflet failed to load. Check your internet connection.');
+        return false;
+      }
+
+      const map = L.map('map', {
+        center: [41.406, -71.652],
+        zoom: 13,
+        zoomControl: false
+      });
+
+      L.control.zoom({ position: 'bottomright' }).addTo(map);
+      state.canvasRenderer = L.canvas({ padding: 0.5 });
+
+      // Basemaps that need no key: OSM standard tiles (tile usage policy:
+      // https://operations.osmfoundation.org/policies/tiles/) and public domain USGS
+      // National Map imagery (cached to zoom 16).
+      const streetsLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 });
+      const satelliteLayer = L.tileLayer(
+        'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}',
+        {
+          attribution:
+            'Imagery: USDA, <a href="https://www.usgs.gov/programs/national-geospatial-program/national-map" target="_blank" rel="noopener">USGS The National Map</a>',
+          maxNativeZoom: 16,
+          maxZoom: 19
+        }
+      );
+
+      // the tiles and the routes are both OpenStreetMap data
+      map.attributionControl.addAttribution(
+        '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>'
+      );
+
+      state.basemaps = {
+        streets: streetsLayer,
+        satellite: satelliteLayer
+      };
+      streetsLayer.addTo(map);
+
+      // Start & End Fire Station Pins
+      L.marker([START_COORD.lat, START_COORD.lon], {
+        icon: createPinIcon('🚒', '#dc2626', 34),
+        zIndexOffset: 500
+      })
+        .addTo(map)
+        .bindPopup(
+          `<div class="text-xs"><div class="font-bold text-red-700">${START_COORD.name}</div><div class="text-slate-600 mt-0.5">${START_COORD.address}</div></div>`
+        );
+
+      L.marker([END_COORD.lat, END_COORD.lon], {
+        icon: createPinIcon('🏁', '#9333ea', 34),
+        zIndexOffset: 500
+      })
+        .addTo(map)
+        .bindPopup(
+          `<div class="text-xs"><div class="font-bold text-purple-700">${END_COORD.name}</div><div class="text-slate-600 mt-0.5">${END_COORD.address}</div></div>`
+        );
+
+      // Pause auto-follow if the user manually drags the map while scrubbing
+      map.on('dragstart', () => {
+        if (state.scrubber.runId && state.scrubber.follow) {
+          setScrubberFollow(false, false);
+        }
+      });
+
+      state.map = map;
+      setTimeout(() => map.invalidateSize(), 150);
+      return true;
+    }
+
+    function switchBasemap(key) {
+      if (!state.map || !state.basemaps[key] || state.activeBasemap === key) return;
+      state.map.removeLayer(state.basemaps[state.activeBasemap]);
+      state.basemaps[key].addTo(state.map);
+      state.activeBasemap = key;
+
+      document.querySelectorAll('.basemap-btn').forEach(btn => {
+        const active = btn.dataset.basemap === key;
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        btn.className = active
+          ? 'basemap-btn px-3 py-1.5 rounded-full text-xs font-semibold transition bg-slate-900 text-white shadow-sm'
+          : 'basemap-btn px-3 py-1.5 rounded-full text-xs font-semibold transition text-slate-600 hover:text-slate-900';
+      });
+    }
+
+    // =========================================================================
+    // 8. Overpass Road Graph + Waypoint Resolver + Dual-OSRM & Photon Fallback
+    // =========================================================================
+    async function fetchWithTimeout(url, options, timeoutMs, outerSignal) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+      const onOuterAbort = () => ctrl.abort();
+      if (outerSignal) {
+        if (outerSignal.aborted) {
+          clearTimeout(timer);
+          throw new DOMException('Aborted', 'AbortError');
+        }
+        outerSignal.addEventListener('abort', onOuterAbort, { once: true });
+      }
+      try {
+        return await fetch(url, { ...options, signal: ctrl.signal });
+      } finally {
+        clearTimeout(timer);
+        if (outerSignal) outerSignal.removeEventListener('abort', onOuterAbort);
+      }
+    }
+
+    async function fetchOverpassGraph(signal) {
+      // Targeted query for only the ~35 Santa Run streets with inline geometry (~20x smaller/faster)
+      const query = `[out:json][timeout:15];way["highway"]["name"~"${OVERPASS_STREET_REGEX}",i](${OVERPASS_BBOX});out geom;`;
+      let lastErr = null;
+
+      for (const endpoint of OVERPASS_ENDPOINTS) {
+        if (signal && signal.aborted) throw new DOMException('Aborted', 'AbortError');
+        try {
+          const url = `${endpoint}?data=${encodeURIComponent(query)}`;
+          const res = await fetchWithTimeout(url, { method: 'GET' }, 14000, signal);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const data = await res.json();
+          if (!data || !Array.isArray(data.elements) || data.elements.length === 0) {
+            throw new Error('Empty Overpass response');
+          }
+          return buildRoadGraph(data.elements);
+        } catch (err) {
+          if (err && err.name === 'AbortError' && signal && signal.aborted) throw err;
+          lastErr = err;
+        }
+      }
+      throw lastErr || new Error('All Overpass mirrors unavailable');
+    }
+
+    function buildRoadGraph(elements) {
+      const nodes = new Map();
+      const adj = new Map();
+      const streetNodes = new Map();
+
+      for (const el of elements) {
+        if (el.type === 'node') {
+          nodes.set(el.id, { id: el.id, lat: el.lat, lon: el.lon });
+        } else if (el.type === 'way' && Array.isArray(el.nodes) && Array.isArray(el.geometry)) {
+          for (let i = 0; i < el.nodes.length; i++) {
+            const g = el.geometry[i];
+            if (g && typeof g.lat === 'number' && typeof g.lon === 'number') {
+              nodes.set(el.nodes[i], { id: el.nodes[i], lat: g.lat, lon: g.lon });
+            }
+          }
+        }
+      }
+
+      for (const el of elements) {
+        if (el.type !== 'way' || !Array.isArray(el.nodes) || el.nodes.length < 2) continue;
+        const name = el.tags && el.tags.name ? el.tags.name.trim().toLowerCase() : '';
+        if (name) {
+          if (!streetNodes.has(name)) streetNodes.set(name, new Set());
+          const set = streetNodes.get(name);
+          for (const nid of el.nodes) set.add(nid);
+        }
+
+        for (let i = 0; i < el.nodes.length - 1; i++) {
+          const u = el.nodes[i];
+          const v = el.nodes[i + 1];
+          const nu = nodes.get(u);
+          const nv = nodes.get(v);
+          if (!nu || !nv) continue;
+          const dist = haversineMeters(nu.lat, nu.lon, nv.lat, nv.lon);
+          if (!adj.has(u)) adj.set(u, []);
+          if (!adj.has(v)) adj.set(v, []);
+          adj.get(u).push({ id: v, dist });
+          adj.get(v).push({ id: u, dist });
+        }
+      }
+
+      return { nodes, adj, streetNodes };
+    }
+
+    function findStreetNodeSet(graph, streetName) {
+      if (!streetName) return new Set();
+      const norm = streetName.trim().toLowerCase();
+      const aliases = STREET_ALIASES[norm] || [norm];
+      const out = new Set();
+
+      // exact names first: a substring match would fold "Old Post Road" into "Post Road"
+      for (const [key, set] of graph.streetNodes.entries()) {
+        if (aliases.includes(key)) for (const nid of set) out.add(nid);
+      }
+      if (out.size) return out;
+
+      for (const [key, set] of graph.streetNodes.entries()) {
+        for (const alias of aliases) {
+          if (key.includes(alias) || alias.includes(key)) {
+            for (const nid of set) out.add(nid);
+            break;
+          }
+        }
+      }
+      return out;
+    }
+
+    // Two streets can share a name (there are two Riverview Drives in the bbox), so keep
+    // only the connected stretch of the street closest to the previous turn
+    function nearestStreetStretch(graph, nodeSet, lastWp) {
+      if (!lastWp || nodeSet.size < 2) return nodeSet;
+      let startId = null;
+      let best = Infinity;
+      for (const nid of nodeSet) {
+        const n = graph.nodes.get(nid);
+        if (!n) continue;
+        const d = haversineMeters(lastWp.lat, lastWp.lon, n.lat, n.lon);
+        if (d < best) { best = d; startId = nid; }
+      }
+      if (startId == null) return nodeSet;
+      const stretch = new Set([startId]);
+      const queue = [startId];
+      while (queue.length) {
+        const cur = queue.pop();
+        for (const nb of graph.adj.get(cur) || []) {
+          if (nodeSet.has(nb.id) && !stretch.has(nb.id)) {
+            stretch.add(nb.id);
+            queue.push(nb.id);
+          }
+        }
+      }
+      return stretch;
+    }
+
+    function resolveStepWaypoints(graph, wp, lastWp) {
+      if (!wp) return [];
+      if (wp.type === 'coord') return [{ lat: wp.lat, lon: wp.lon }];
+
+      if (wp.type === 'intersect') {
+        const setA = nearestStreetStretch(graph, findStreetNodeSet(graph, wp.a), lastWp);
+        const setB = findStreetNodeSet(graph, wp.b);
+        if (!setA.size && !setB.size) return [];
+
+        // Exact shared intersection nodes first
+        const shared = [];
+        for (const nid of setA) {
+          if (setB.has(nid)) {
+            const n = graph.nodes.get(nid);
+            if (n) shared.push(n);
+          }
+        }
+        if (shared.length) {
+          if (lastWp) {
+            shared.sort(
+              (p, q) =>
+                haversineMeters(lastWp.lat, lastWp.lon, p.lat, p.lon) -
+                haversineMeters(lastWp.lat, lastWp.lon, q.lat, q.lon)
+            );
+          }
+          return [{ lat: shared[0].lat, lon: shared[0].lon }];
+        }
+
+        // Nearest pair between setA and setB
+        if (setA.size && setB.size) {
+          let bestDist = Infinity;
+          let bestNode = null;
+          for (const aId of setA) {
+            const na = graph.nodes.get(aId);
+            if (!na) continue;
+            for (const bId of setB) {
+              const nb = graph.nodes.get(bId);
+              if (!nb) continue;
+              const d = haversineMeters(na.lat, na.lon, nb.lat, nb.lon);
+              if (d < bestDist) {
+                bestDist = d;
+                bestNode = nb;
+              }
+            }
+          }
+          if (bestNode) return [{ lat: bestNode.lat, lon: bestNode.lon }];
+        }
+
+        const fallbackSet = setB.size ? setB : setA;
+        const firstId = fallbackSet.values().next().value;
+        const fn = graph.nodes.get(firstId);
+        return fn ? [{ lat: fn.lat, lon: fn.lon }] : [];
+      }
+
+      if (wp.type === 'streetEnd' || wp.type === 'streetLoop') {
+        const setA = nearestStreetStretch(graph, findStreetNodeSet(graph, wp.a), lastWp);
+        if (!setA.size) return [];
+        const list = [];
+        for (const nid of setA) {
+          const n = graph.nodes.get(nid);
+          if (n) list.push(n);
+        }
+        if (!list.length) return [];
+
+        // Pick entry node closest to lastWp, then farthest node from entry
+        let entry = list[0];
+        if (lastWp) {
+          let minD = Infinity;
+          for (const n of list) {
+            const d = haversineMeters(lastWp.lat, lastWp.lon, n.lat, n.lon);
+            if (d < minD) { minD = d; entry = n; }
+          }
+        }
+        let far = entry;
+        let maxD = -1;
+        for (const n of list) {
+          const d = haversineMeters(entry.lat, entry.lon, n.lat, n.lon);
+          if (d > maxD) { maxD = d; far = n; }
+        }
+
+        if (wp.type === 'streetEnd') {
+          return [{ lat: far.lat, lon: far.lon }];
+        }
+
+        // For loops, add entry -> farthest -> a side node farthest from entry-far line
+        let side = null;
+        let maxSideScore = -1;
+        for (const n of list) {
+          if (n.id === entry.id || n.id === far.id) continue;
+          const dSeg = pointToSegmentMeters(n.lat, n.lon, entry.lat, entry.lon, far.lat, far.lon);
+          if (dSeg > maxSideScore) {
+            maxSideScore = dSeg;
+            side = n;
+          }
+        }
+        const pts = [{ lat: far.lat, lon: far.lon }];
+        if (side && maxSideScore > 25) pts.push({ lat: side.lat, lon: side.lon });
+        return pts;
+      }
+
+      return [];
+    }
+
+    function findNearestGraphNode(graph, lat, lon) {
+      let bestId = null;
+      let bestDist = Infinity;
+      for (const [id, n] of graph.nodes.entries()) {
+        if (!graph.adj.has(id)) continue;
+        const d = haversineMeters(lat, lon, n.lat, n.lon);
+        if (d < bestDist) {
+          bestDist = d;
+          bestId = id;
+        }
+      }
+      return bestId;
+    }
+
+    function dijkstraPath(graph, lat1, lon1, lat2, lon2) {
+      // null when the graph has no path, so the caller can count the leg as a straight line
+      const startId = findNearestGraphNode(graph, lat1, lon1);
+      const endId = findNearestGraphNode(graph, lat2, lon2);
+      if (startId == null || endId == null) return null;
+      if (startId === endId) return [[lat1, lon1], [lat2, lon2]];
+
+      const dist = new Map([[startId, 0]]);
+      const prev = new Map();
+      const heap = new MinHeap();
+      heap.push({ id: startId, d: 0 });
+
+      while (heap.size) {
+        const cur = heap.pop();
+        if (cur.id === endId) break;
+        if (cur.d > (dist.get(cur.id) ?? Infinity)) continue;
+        const neighbors = graph.adj.get(cur.id) || [];
+        for (const nb of neighbors) {
+          const nd = cur.d + nb.dist;
+          if (nd < (dist.get(nb.id) ?? Infinity)) {
+            dist.set(nb.id, nd);
+            prev.set(nb.id, cur.id);
+            heap.push({ id: nb.id, d: nd });
+          }
+        }
+      }
+
+      if (!prev.has(endId)) return null;
+      const path = [];
+      let curId = endId;
+      while (curId != null) {
+        const n = graph.nodes.get(curId);
+        if (n) path.push([n.lat, n.lon]);
+        curId = prev.get(curId);
+      }
+      path.reverse();
+      return path;
+    }
+
+    // Returns { coords, method: 'none'|'osrm'|'graph'|'straight', straightLegs }
+    async function routeWaypointsOSRM(waypoints, graph, signal) {
+      if (!waypoints || waypoints.length < 2) return { coords: [], method: 'none', straightLegs: 0 };
+
+      const coordStr = waypoints.map(w => `${w.lon.toFixed(5)},${w.lat.toFixed(5)}`).join(';');
+      for (const base of OSRM_ENDPOINTS) {
+        if (signal && signal.aborted) throw new DOMException('Aborted', 'AbortError');
+        try {
+          const url = `${base}/${coordStr}?overview=full&geometries=geojson`;
+          const res = await fetchWithTimeout(url, {}, 10000, signal);
+          if (res.ok) {
+            const data = await res.json();
+            if (data.code === 'Ok' && data.routes && data.routes[0] && data.routes[0].geometry) {
+              const hasLargeJump =
+                Array.isArray(data.waypoints) &&
+                data.waypoints.some(wp => typeof wp.distance === 'number' && wp.distance > 350);
+              if (!hasLargeJump || !graph) {
+                return {
+                  coords: data.routes[0].geometry.coordinates.map(([lon, lat]) => [lat, lon]),
+                  method: 'osrm',
+                  straightLegs: 0
+                };
+              }
+            }
+          }
+        } catch (e) {
+          if (e && e.name === 'AbortError' && signal && signal.aborted) throw e;
+        }
+      }
+
+      if (!graph) {
+        return {
+          coords: waypoints.map(w => [w.lat, w.lon]),
+          method: 'straight',
+          straightLegs: waypoints.length - 1
+        };
+      }
+
+      const fullCoords = [];
+      let straightLegs = 0;
+      for (let i = 0; i < waypoints.length - 1; i++) {
+        const a = waypoints[i];
+        const b = waypoints[i + 1];
+        let seg = dijkstraPath(graph, a.lat, a.lon, b.lat, b.lon);
+        if (!seg) {
+          straightLegs++;
+          seg = [[a.lat, a.lon], [b.lat, b.lon]];
+        }
+        if (fullCoords.length && seg.length) seg.shift();
+        fullCoords.push(...seg);
+      }
+      return { coords: fullCoords, method: 'graph', straightLegs };
+    }
+
+    async function lookupPhotonPoint(queryStr, cache, signal) {
+      const key = queryStr.toLowerCase().trim();
+      if (cache.has(key)) return cache.get(key);
+      try {
+        const url = `https://photon.komoot.io/api/?q=${encodeURIComponent(queryStr)}&lat=41.41&lon=-71.65&limit=3`;
+        const res = await fetchWithTimeout(url, {}, 8000, signal);
+        if (!res.ok) return null;
+        const data = await res.json();
+        if (data && Array.isArray(data.features)) {
+          for (const f of data.features) {
+            const coords = f.geometry && f.geometry.coordinates;
+            if (!coords || coords.length < 2) continue;
+            const [lon, lat] = coords;
+            if (lat >= 41.34 && lat <= 41.48 && lon >= -71.76 && lon <= -71.56) {
+              const pt = { lat, lon };
+              cache.set(key, pt);
+              return pt;
+            }
+          }
+        }
+      } catch (e) {
+        if (e && e.name === 'AbortError' && signal && signal.aborted) throw e;
+      }
+      cache.set(key, null);
+      return null;
+    }
+
+    async function resolveStepWaypointsViaPhoton(wp, cache, signal) {
+      if (!wp) return [];
+      if (wp.type === 'coord') return [{ lat: wp.lat, lon: wp.lon }];
+      if (wp.type === 'intersect' && wp.a && wp.b) {
+        const pt =
+          (await lookupPhotonPoint(`${wp.b}, Charlestown, RI`, cache, signal)) ||
+          (await lookupPhotonPoint(`${wp.a}, Charlestown, RI`, cache, signal));
+        return pt ? [pt] : [];
+      }
+      if (wp.a) {
+        const pt = await lookupPhotonPoint(`${wp.a}, Charlestown, RI`, cache, signal);
+        return pt ? [pt] : [];
+      }
+      return [];
+    }
+
+    // =========================================================================
+    // 9. Step-to-Polyline Mapping, Hydration & Rendering
+    // =========================================================================
+    function computeStepRanges(coords, stepCoords) {
+      const n = coords.length;
+      if (!n || !Array.isArray(stepCoords) || !stepCoords.length) return [];
+
+      // Monotonically map each step coordinate onto the nearest forward vertex index
+      const anchorIndices = [];
+      let searchStart = 0;
+      for (let s = 0; s < stepCoords.length; s++) {
+        const pt = stepCoords[s];
+        if (!pt) {
+          anchorIndices.push(searchStart);
+          continue;
+        }
+        let bestIdx = searchStart;
+        let bestDist = Infinity;
+        for (let i = searchStart; i < n; i++) {
+          const d = haversineMeters(pt.lat, pt.lon, coords[i][0], coords[i][1]);
+          if (d < bestDist) {
+            bestDist = d;
+            bestIdx = i;
+          }
+        }
+        anchorIndices.push(bestIdx);
+        searchStart = bestIdx;
+      }
+
+      const ranges = [];
+      for (let s = 0; s < anchorIndices.length; s++) {
+        const startIdx = s === 0 ? 0 : anchorIndices[s - 1];
+        const endIdx = s === anchorIndices.length - 1 ? n - 1 : Math.max(startIdx + 1, anchorIndices[s]);
+        ranges.push([Math.min(startIdx, n - 1), Math.min(endIdx, n - 1)]);
+      }
+      return ranges;
+    }
+
+    function hydrateRunData(spec, coords, stepCoords, cachedRanges) {
+      state.routeCoords[spec.id] = coords;
+      state.stepCoords[spec.id] = stepCoords || [];
+      const cum = computePolylineCumDist(coords);
+      state.routeCumDist[spec.id] = cum;
+      state.routeStats[spec.id] = computeRunStats(cum);
+      state.stepRanges[spec.id] =
+        Array.isArray(cachedRanges) && cachedRanges.length === spec.steps.length
+          ? cachedRanges
+          : computeStepRanges(coords, stepCoords || []);
+      state.loadedRuns.add(spec.id);
+    }
+
+    function setRunStatus(runId, status, reason) {
+      state.runStatus[runId] = { status, reason: reason || '' };
+      updateRunRowMeta(runId);
+    }
+
+    // Drop whatever an earlier load drew for this run and show it as failed
+    function markRunFailed(spec, reason) {
+      if (state.routeLayers[spec.id] && state.map) {
+        state.map.removeLayer(state.routeLayers[spec.id].group);
+      }
+      delete state.routeLayers[spec.id];
+      delete state.routeCoords[spec.id];
+      delete state.routeCumDist[spec.id];
+      delete state.routeStats[spec.id];
+      delete state.stepCoords[spec.id];
+      delete state.stepRanges[spec.id];
+      state.loadedRuns.delete(spec.id);
+      if (state.scrubber.runId === spec.id) closeScrubber();
+      setRunStatus(spec.id, 'failed', reason);
+      updateTotalMileageBadge();
+    }
+
+    function renderSingleRun(spec) {
+      if (!state.map) return;
+      const coords = state.routeCoords[spec.id];
+      if (!coords || coords.length < 2) return;
+
+      if (state.routeLayers[spec.id]) {
+        state.map.removeLayer(state.routeLayers[spec.id].group);
+      }
+
+      const group = L.layerGroup();
+      const casing = L.polyline(coords, {
+        renderer: state.canvasRenderer,
+        color: '#ffffff',
+        weight: 8.5,
+        opacity: 0.92,
+        lineCap: 'round',
+        lineJoin: 'round',
+        interactive: false
+      }).addTo(group);
+
+      const line = L.polyline(coords, {
+        renderer: state.canvasRenderer,
+        color: spec.color,
+        weight: 5,
+        opacity: 0.95,
+        lineCap: 'round',
+        lineJoin: 'round'
+      }).addTo(group);
+
+      const stats = state.routeStats[spec.id];
+      const metaText = stats ? `${stats.miles.toFixed(1)} mi • ~${stats.minLow}–${stats.minHigh} min` : '';
+      line.bindTooltip(
+        `<div class="font-bold">${spec.name}</div><div class="text-[11px] text-slate-300">${metaText} • Click to focus</div>`,
+        { sticky: true, className: 'route-tooltip' }
+      );
+      line.on('click', () => focusRun(spec.id));
+
+      // Subtle directional arrow markers every ~550 meters
+      const arrows = [];
+      const cum = state.routeCumDist[spec.id] || [];
+      let nextArrowDist = 350;
+      for (let i = 1; i < coords.length; i++) {
+        if (cum[i] >= nextArrowDist) {
+          const deg = bearingDeg(coords[i - 1][0], coords[i - 1][1], coords[i][0], coords[i][1]);
+          const arrowMarker = L.marker(coords[i], {
+            interactive: false,
+            icon: L.divIcon({
+              className: 'dir-arrow-icon',
+              html: `<svg width="13" height="13" viewBox="0 0 24 24" style="transform:rotate(${deg.toFixed(1)}deg);filter:drop-shadow(0 1px 1px rgba(0,0,0,0.45));"><path d="M12 2L20 20L12 16L4 20Z" fill="${spec.color}" stroke="#ffffff" stroke-width="2.2" stroke-linejoin="round"/></svg>`,
+              iconSize: [13, 13],
+              iconAnchor: [6.5, 6.5]
+            })
+          }).addTo(group);
+          arrows.push(arrowMarker);
+          nextArrowDist = cum[i] + 550;
+        }
+      }
+
+      state.routeLayers[spec.id] = { group, casing, line, arrows };
+      group.addTo(state.map);
+
+      applyFocusStyles();
+      updateRunRowMeta(spec.id);
+      updateTotalMileageBadge();
+      if (state.userCoords) updateClosestRunForPin();
+    }
+
+    // Checked runs are drawn in full color (the focused one a bit heavier, on top);
+    // unchecked runs stay on the map, dimmed, underneath the checked ones
+    function applyFocusStyles() {
+      const focused = state.focusedRunId;
+      const order = [];
+      for (const spec of RUN_SPECS) {
+        const layerObj = state.routeLayers[spec.id];
+        if (!layerObj) continue;
+        if (!state.map.hasLayer(layerObj.group)) layerObj.group.addTo(state.map);
+
+        const isDimmed = !state.visibleRuns.has(spec.id);
+        const isFocused = focused === spec.id;
+        layerObj.casing.setStyle({
+          opacity: isDimmed ? 0.3 : 0.92,
+          weight: isFocused ? 9.5 : 8.5
+        });
+        layerObj.line.setStyle({
+          opacity: isDimmed ? 0.3 : 0.95,
+          weight: isFocused ? 5.8 : 5
+        });
+        for (const arrow of layerObj.arrows) {
+          const el = arrow.getElement();
+          if (el) el.style.opacity = isDimmed ? '0.3' : '0.95';
+        }
+        order.push([isFocused ? 2 : isDimmed ? 0 : 1, layerObj]);
+      }
+      // stack dimmed, then checked, then focused
+      order.sort((a, b) => a[0] - b[0]);
+      for (const [, layerObj] of order) {
+        layerObj.casing.bringToFront();
+        layerObj.line.bringToFront();
+      }
+    }
+
+    function highlightStepSegment(runId, stepIdx, panToSegment = false) {
+      clearStepHighlight();
+      const coords = state.routeCoords[runId];
+      const ranges = state.stepRanges[runId];
+      if (!coords || !ranges || !ranges[stepIdx] || !state.map) return;
+
+      const [startIdx, endIdx] = ranges[stepIdx];
+      const slice = coords.slice(startIdx, Math.max(startIdx + 2, endIdx + 1));
+      if (slice.length < 2) return;
+
+      const glow = L.polyline(slice, {
+        color: '#facc15',
+        weight: 12,
+        opacity: 0.78,
+        lineCap: 'round',
+        lineJoin: 'round',
+        interactive: false
+      });
+      const core = L.polyline(slice, {
+        color: '#0f172a',
+        weight: 5.5,
+        opacity: 0.95,
+        dashArray: '8 8',
+        lineCap: 'round',
+        interactive: false
+      });
+
+      state.highlightLayer = L.layerGroup([glow, core]).addTo(state.map);
+      if (panToSegment) {
+        fitBoundsInVisibleMap(L.latLngBounds(slice), 16);
+      }
+    }
+
+    function clearStepHighlight() {
+      if (state.highlightLayer && state.map) {
+        state.map.removeLayer(state.highlightLayer);
+      }
+      state.highlightLayer = null;
+    }
+
+    // =========================================================================
+    // 10. Focus / Solo Run & Turn-by-Turn Santa Fire Truck Scrubber
+    // =========================================================================
+    function focusRun(runId, preserveStreet = false) {
+      const spec = RUN_SPECS.find(r => r.id === runId);
+      if (!spec) return;
+
+      state.visibleRuns.add(runId);
+      const cb = document.getElementById(`runCheck_${runId}`);
+      if (cb) cb.checked = true;
+
+      state.focusedRunId = runId;
+      if (!preserveStreet) state.focusedStreetName = null;
+
+      applyFocusStyles();
+      expandRunAccordion(runId);
+      openScrubberForRun(runId);
+      syncUrlState();
+
+      const coords = state.routeCoords[runId];
+      if (coords && coords.length >= 2) {
+        fitBoundsInVisibleMap(L.latLngBounds(coords), 15);
+      }
+    }
+
+    function unfocusRun() {
+      state.focusedRunId = null;
+      state.focusedStreetName = null;
+      expandRunAccordion(null);
+      clearStepHighlight();
+      closeScrubber();
+      applyFocusStyles();
+      syncUrlState();
+
+      const allPts = [];
+      for (const id of state.visibleRuns) {
+        if (state.routeCoords[id]) allPts.push(...state.routeCoords[id]);
+      }
+      if (allPts.length) {
+        fitBoundsInVisibleMap(L.latLngBounds(allPts), 14);
+      }
+    }
+
+    function openScrubberForRun(runId) {
+      const spec = RUN_SPECS.find(r => r.id === runId);
+      const coords = state.routeCoords[runId];
+      if (!spec || !coords || coords.length < 2) return;
+
+      stopScrubPlay();
+      state.scrubber.runId = runId;
+      state.scrubber.progress = 0;
+
+      const box = document.getElementById('routeScrubber');
+      const dot = document.getElementById('scrubberRunDot');
+      const title = document.getElementById('scrubberTitle');
+      const meta = document.getElementById('scrubberRunMeta');
+      const range = document.getElementById('scrubberRange');
+
+      dot.style.backgroundColor = spec.color;
+      title.textContent = `${spec.shortName} Scrubber`;
+      const stats = state.routeStats[runId];
+      meta.textContent = stats ? `${stats.miles.toFixed(1)} mi` : '';
+      range.value = '0';
+      box.classList.remove('hidden');
+
+      setScrubberFollow(true, false);
+      updateScrubberPosition(0, false);
+    }
+
+    function closeScrubber() {
+      stopScrubPlay();
+      state.scrubber.runId = null;
+      if (state.scrubber.truckMarker && state.map) {
+        state.map.removeLayer(state.scrubber.truckMarker);
+        state.scrubber.truckMarker = null;
+      }
+      const box = document.getElementById('routeScrubber');
+      if (box) box.classList.add('hidden');
+    }
+
+    function setScrubberFollow(enabled, recenterNow = true) {
+      state.scrubber.follow = enabled;
+      const btn = document.getElementById('btnScrubFollow');
+      const dot = document.getElementById('scrubFollowDot');
+      const label = document.getElementById('scrubFollowLabel');
+      if (btn && dot && label) {
+        btn.setAttribute('aria-pressed', enabled ? 'true' : 'false');
+        if (enabled) {
+          btn.className = 'px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 text-[10px] font-bold flex items-center gap-1 transition';
+          dot.className = 'w-1.5 h-1.5 rounded-full bg-emerald-400';
+          label.textContent = 'Follow';
+        } else {
+          btn.className = 'px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-200 border border-amber-400/40 text-[10px] font-bold flex items-center gap-1 transition';
+          dot.className = 'w-1.5 h-1.5 rounded-full bg-amber-400';
+          label.textContent = 'Re-center';
+        }
+      }
+      if (enabled && recenterNow && state.scrubber.truckMarker) {
+        const ll = state.scrubber.truckMarker.getLatLng();
+        centerLatLngInVisibleMap(ll.lat, ll.lng, 15, true);
+      }
+    }
+
+    function findStepIndexForVertex(runId, vertexIdx) {
+      const ranges = state.stepRanges[runId] || [];
+      for (let i = 0; i < ranges.length; i++) {
+        if (vertexIdx >= ranges[i][0] && vertexIdx <= ranges[i][1]) return i;
+      }
+      for (let i = ranges.length - 1; i >= 0; i--) {
+        if (vertexIdx >= ranges[i][0]) return i;
+      }
+      return 0;
+    }
+
+    function updateScrubberPosition(progress, panCamera = true, animatePan = false) {
+      const runId = state.scrubber.runId;
+      if (!runId || !state.map) return;
+      const coords = state.routeCoords[runId];
+      const cum = state.routeCumDist[runId];
+      const spec = RUN_SPECS.find(r => r.id === runId);
+      if (!coords || !cum || coords.length < 2 || !spec) return;
+
+      const p = Math.max(0, Math.min(1, progress));
+      state.scrubber.progress = p;
+      const totalMeters = cum[cum.length - 1] || 1;
+      const targetMeters = p * totalMeters;
+
+      // Binary search for segment containing targetMeters
+      let lo = 0;
+      let hi = cum.length - 1;
+      while (lo < hi - 1) {
+        const mid = (lo + hi) >> 1;
+        if (cum[mid] <= targetMeters) lo = mid;
+        else hi = mid;
+      }
+
+      const segStart = cum[lo];
+      const segEnd = cum[hi];
+      const frac = segEnd > segStart ? (targetMeters - segStart) / (segEnd - segStart) : 0;
+      const lat = coords[lo][0] + (coords[hi][0] - coords[lo][0]) * frac;
+      const lon = coords[lo][1] + (coords[hi][1] - coords[lo][1]) * frac;
+
+      if (!state.scrubber.truckMarker) {
+        state.scrubber.truckMarker = L.marker([lat, lon], {
+          zIndexOffset: 900,
+          icon: L.divIcon({
+            className: '',
+            html: '<div class="santa-truck-pin" title="CRFD Santa Fire Truck">🚒</div>',
+            iconSize: [40, 40],
+            iconAnchor: [20, 20]
+          })
+        }).addTo(state.map);
+      } else {
+        state.scrubber.truckMarker.setLatLng([lat, lon]);
+      }
+
+      const stepIdx = findStepIndexForVertex(runId, lo);
+      state.scrubber.currentStepIdx = stepIdx;
+      const step = spec.steps[stepIdx];
+
+      const stepLabel = document.getElementById('scrubberStepLabel');
+      const distLabel = document.getElementById('scrubberDistLabel');
+      const range = document.getElementById('scrubberRange');
+
+      if (stepLabel && step) stepLabel.textContent = `${stepIdx + 1}/${spec.steps.length}: ${step.label}`;
+      if (distLabel) distLabel.textContent = `${(targetMeters / 1609.344).toFixed(1)} / ${(totalMeters / 1609.344).toFixed(1)} mi`;
+      if (range && document.activeElement !== range) range.value = String(Math.round(p * 1000));
+
+      highlightStepSegment(runId, stepIdx, false);
+
+      if (panCamera && state.scrubber.follow) {
+        centerLatLngInVisibleMap(lat, lon, 15, animatePan);
+      }
+    }
+
+    function toggleScrubPlay() {
+      if (state.scrubber.playing) {
+        stopScrubPlay();
+        return;
+      }
+      if (!state.scrubber.runId) return;
+      if (state.scrubber.progress >= 0.998) state.scrubber.progress = 0;
+
+      state.scrubber.playing = true;
+      state.scrubber.lastTs = performance.now();
+      setScrubberFollow(true, true);
+
+      const icon = document.getElementById('scrubPlayIcon');
+      const label = document.getElementById('scrubPlayLabel');
+      if (icon) icon.textContent = '⏸';
+      if (label) label.textContent = 'Pause';
+
+      const durationMs = 28000; // Full run playback in ~28 seconds
+      function tick(ts) {
+        if (!state.scrubber.playing) return;
+        const dt = Math.min(120, ts - state.scrubber.lastTs);
+        state.scrubber.lastTs = ts;
+        const nextP = state.scrubber.progress + dt / durationMs;
+        if (nextP >= 1) {
+          updateScrubberPosition(1, true, false);
+          stopScrubPlay();
+          return;
+        }
+        updateScrubberPosition(nextP, true, false);
+        state.scrubber.rafId = requestAnimationFrame(tick);
+      }
+      state.scrubber.rafId = requestAnimationFrame(tick);
+    }
+
+    function stopScrubPlay() {
+      state.scrubber.playing = false;
+      if (state.scrubber.rafId) {
+        cancelAnimationFrame(state.scrubber.rafId);
+        state.scrubber.rafId = null;
+      }
+      const icon = document.getElementById('scrubPlayIcon');
+      const label = document.getElementById('scrubPlayLabel');
+      if (icon) icon.textContent = '▶';
+      if (label) label.textContent = 'Play';
+    }
+
+    function stepScrubBy(delta) {
+      const runId = state.scrubber.runId;
+      if (!runId) return;
+      const spec = RUN_SPECS.find(r => r.id === runId);
+      const ranges = state.stepRanges[runId];
+      const cum = state.routeCumDist[runId];
+      if (!spec || !ranges || !cum) return;
+
+      stopScrubPlay();
+      const targetStep = Math.max(0, Math.min(spec.steps.length - 1, state.scrubber.currentStepIdx + delta));
+      const vIdx = ranges[targetStep] ? ranges[targetStep][0] : 0;
+      const total = cum[cum.length - 1] || 1;
+      const p = (cum[vIdx] || 0) / total;
+      setScrubberFollow(true, false);
+      updateScrubberPosition(p, true, true);
+    }
+
+    // =========================================================================
+    // 11. Local Street Search Index, Address Geocoding & GPS Location
+    // =========================================================================
+    function buildStreetIndex() {
+      const map = new Map();
+      for (const spec of RUN_SPECS) {
+        spec.steps.forEach((step, idx) => {
+          const name = step.street;
+          if (!name) return;
+          const norm = name.toLowerCase();
+          if (!map.has(norm)) {
+            map.set(norm, { street: name, norm, runs: [], firstStepByRun: {} });
+          }
+          const entry = map.get(norm);
+          if (!entry.runs.includes(spec.id)) {
+            entry.runs.push(spec.id);
+            entry.firstStepByRun[spec.id] = idx;
+          }
+        });
+      }
+      state.streetIndex = Array.from(map.values()).sort((a, b) => a.street.localeCompare(b.street));
+    }
+
+    function renderStreetSuggestions(query) {
+      const box = document.getElementById('streetSuggestions');
+      const input = document.getElementById('addressInput');
+      const clearBtn = document.getElementById('btnClearSearchInput');
+      if (!box || !input) return;
+
+      const trimmed = query.trim();
+      if (clearBtn) clearBtn.classList.toggle('hidden', !trimmed);
+
+      if (!trimmed || /^\d+\s/.test(trimmed)) {
+        box.classList.add('hidden');
+        input.setAttribute('aria-expanded', 'false');
+        return;
+      }
+
+      const q = trimmed.toLowerCase();
+      const matches = state.streetIndex.filter(item => item.norm.includes(q)).slice(0, 8);
+      if (!matches.length) {
+        box.classList.add('hidden');
+        input.setAttribute('aria-expanded', 'false');
+        return;
+      }
+
+      box.innerHTML = matches
+        .map(item => {
+          const badges = item.runs
+            .map(id => {
+              const spec = RUN_SPECS.find(r => r.id === id);
+              return `<span class="px-1.5 py-0.5 rounded-full text-[10px] font-bold text-white" style="background:${spec.color}">Run ${id}</span>`;
+            })
+            .join('');
+          return `
+            <button
+              type="button"
+              role="option"
+              data-street="${item.street.replace(/"/g, '&quot;')}"
+              class="street-suggestion-btn w-full px-3 py-2 text-left hover:bg-slate-50 flex items-center justify-between gap-2 transition"
+            >
+              <span class="text-xs font-medium text-slate-800 truncate">${item.street}</span>
+              <span class="flex items-center gap-1 shrink-0">${badges}</span>
+            </button>
+          `;
+        })
+        .join('');
+
+      box.classList.remove('hidden');
+      input.setAttribute('aria-expanded', 'true');
+    }
+
+    function selectLocalStreet(streetName) {
+      const entry = state.streetIndex.find(i => i.norm === streetName.toLowerCase());
+      const box = document.getElementById('streetSuggestions');
+      const input = document.getElementById('addressInput');
+      if (box) box.classList.add('hidden');
+      if (input) {
+        input.value = streetName;
+        input.setAttribute('aria-expanded', 'false');
+      }
+      if (!entry || !entry.runs.length) return;
+
+      const runId = entry.runs[0];
+      const stepIdx = entry.firstStepByRun[runId] || 0;
+      state.focusedStreetName = entry.street;
+      focusRun(runId, true);
+      highlightStepSegment(runId, stepIdx, true);
+
+      // Jump scrubber truck to the selected street
+      const ranges = state.stepRanges[runId];
+      const cum = state.routeCumDist[runId];
+      if (ranges && ranges[stepIdx] && cum && cum.length) {
+        const p = (cum[ranges[stepIdx][0]] || 0) / (cum[cum.length - 1] || 1);
+        updateScrubberPosition(p, false);
+      }
+
+      showToast(`${entry.street} is on Run ${entry.runs.join(' & ')}`);
+    }
+
+    function setLocationFeedback(msg, type = 'info') {
+      const el = document.getElementById('locationFeedback');
+      if (!el) return;
+      if (!msg) {
+        el.classList.add('hidden');
+        return;
+      }
+      const styles = {
+        info: 'bg-blue-50 text-blue-700 border border-blue-200',
+        error: 'bg-amber-50 text-amber-800 border border-amber-200',
+        success: 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+      };
+      el.className = `mt-2 px-2.5 py-1.5 rounded-lg text-[11px] font-medium ${styles[type] || styles.info}`;
+      el.textContent = msg;
+      el.classList.remove('hidden');
+    }
+
+    function placeUserPin(lat, lon, label) {
+      if (!state.map) return;
+      state.userCoords = { lat, lon, label };
+      if (state.userMarker) state.map.removeLayer(state.userMarker);
+
+      state.userMarker = L.marker([lat, lon], {
+        icon: createPinIcon('🏠', '#0f172a', 34),
+        zIndexOffset: 700
+      })
+        .addTo(state.map)
+        .bindPopup(`<div class="text-xs font-semibold text-slate-800">${label}</div>`);
+
+      centerLatLngInVisibleMap(lat, lon, 15, true);
+      updateClosestRunForPin();
+    }
+
+    function updateClosestRunForPin() {
+      const card = document.getElementById('addressResultCard');
+      const badge = document.getElementById('resultRunBadge');
+      const distEl = document.getElementById('resultDistance');
+      const addrEl = document.getElementById('resultAddressLabel');
+      const btnFocus = document.getElementById('btnFocusClosest');
+      if (!state.userCoords || !card) return;
+
+      card.classList.remove('hidden');
+      addrEl.textContent = state.userCoords.label || '';
+
+      let bestRun = null;
+      let bestDistMeters = Infinity;
+
+      for (const spec of RUN_SPECS) {
+        const coords = state.routeCoords[spec.id];
+        if (!coords || coords.length < 2) continue;
+        for (let i = 1; i < coords.length; i++) {
+          const d = pointToSegmentMeters(
+            state.userCoords.lat,
+            state.userCoords.lon,
+            coords[i - 1][0],
+            coords[i - 1][1],
+            coords[i][0],
+            coords[i][1]
+          );
+          if (d < bestDistMeters) {
+            bestDistMeters = d;
+            bestRun = spec;
+          }
+        }
+      }
+
+      if (!bestRun) {
+        badge.textContent = 'Loading…';
+        badge.style.backgroundColor = '#64748b';
+        distEl.textContent = 'Waiting for routes…';
+        if (btnFocus) btnFocus.classList.add('hidden');
+        return;
+      }
+
+      state.closestRunId = bestRun.id;
+      badge.textContent = bestRun.shortName;
+      badge.style.backgroundColor = bestRun.color;
+      const feet = bestDistMeters * 3.28084;
+      distEl.textContent =
+        feet < 150
+          ? 'Right on this route!'
+          : feet < 1000
+          ? `~${Math.round(feet)} ft away`
+          : `~${(bestDistMeters / 1609.344).toFixed(2)} mi away`;
+      if (btnFocus) btnFocus.classList.remove('hidden');
+    }
+
+    async function searchAddressOrStreet(rawQuery) {
+      const q = rawQuery.trim();
+      if (!q) return;
+
+      // Exact local street match first (zero API calls)
+      const exactStreet = state.streetIndex.find(i => i.norm === q.toLowerCase());
+      if (exactStreet) {
+        selectLocalStreet(exactStreet.street);
+        return;
+      }
+
+      setLocationFeedback('Looking up address in Charlestown, RI…', 'info');
+      try {
+        const fullQuery = /charlestown|ri|rhode island/i.test(q) ? q : `${q}, Charlestown, RI`;
+        const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(fullQuery)}`;
+        const res = await fetchWithTimeout(url, { headers: { Accept: 'application/json' } }, 10000);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const results = await res.json();
+        if (!results || !results.length) {
+          setLocationFeedback('Address not found. Try typing just your street name.', 'error');
+          return;
+        }
+        const hit = results[0];
+        const shortLabel = (hit.display_name || q).split(',').slice(0, 2).join(', ');
+        setLocationFeedback('', 'info');
+        placeUserPin(parseFloat(hit.lat), parseFloat(hit.lon), shortLabel);
+      } catch (err) {
+        setLocationFeedback('Address lookup timed out. Try searching your street name instead.', 'error');
+      }
+    }
+
+    function useMyLocation() {
+      if (!navigator.geolocation) {
+        setLocationFeedback('GPS location is not supported by this browser.', 'error');
+        return;
+      }
+      const icon = document.getElementById('locIcon');
+      const spinner = document.getElementById('locSpinner');
+      if (icon) icon.classList.add('hidden');
+      if (spinner) spinner.classList.remove('hidden');
+      setLocationFeedback('Getting your GPS location…', 'info');
+
+      try {
+        navigator.geolocation.getCurrentPosition(
+          async pos => {
+            if (icon) icon.classList.remove('hidden');
+            if (spinner) spinner.classList.add('hidden');
+            const { latitude, longitude } = pos.coords;
+            let label = `Your Location (${latitude.toFixed(4)}, ${longitude.toFixed(4)})`;
+            try {
+              const revUrl = `https://nominatim.openstreetmap.org/reverse?format=json&lat=${latitude}&lon=${longitude}`;
+              const r = await fetchWithTimeout(revUrl, { headers: { Accept: 'application/json' } }, 6000);
+              if (r.ok) {
+                const d = await r.json();
+                if (d && d.address) {
+                  const road = d.address.road || d.address.hamlet || '';
+                  const house = d.address.house_number || '';
+                  if (road) label = `${house ? house + ' ' : ''}${road}`;
+                }
+              }
+            } catch (e) {}
+            setLocationFeedback('', 'info');
+            placeUserPin(latitude, longitude, label);
+          },
+          err => {
+            if (icon) icon.classList.remove('hidden');
+            if (spinner) spinner.classList.add('hidden');
+            const msg =
+              err && err.code === 1
+                ? 'Location permission denied. Enter your street or address above.'
+                : 'Could not determine GPS location. Try entering your street name.';
+            setLocationFeedback(msg, 'error');
+          },
+          { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 }
+        );
+      } catch (e) {
+        if (icon) icon.classList.remove('hidden');
+        if (spinner) spinner.classList.add('hidden');
+        setLocationFeedback('Location access blocked in this frame. Enter your street above.', 'error');
+      }
+    }
+
+    // =========================================================================
+    // 12. Shareable URL State & UI Rendering
+    // =========================================================================
+    function syncUrlState() {
+      try {
+        const url = new URL(window.location.href);
+        if (state.focusedRunId) url.searchParams.set('run', String(state.focusedRunId));
+        else url.searchParams.delete('run');
+        if (state.focusedStreetName) url.searchParams.set('street', state.focusedStreetName);
+        else url.searchParams.delete('street');
+        safeReplaceUrl(url.toString());
+      } catch (e) {}
+    }
+
+    function applyUrlStateOnLoad() {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const streetParam = params.get('street');
+        const runParam = parseInt(params.get('run'), 10);
+        if (streetParam) {
+          selectLocalStreet(streetParam);
+        } else if (runParam >= 1 && runParam <= 5) {
+          focusRun(runParam);
+        }
+      } catch (e) {}
+    }
+
+    function showToast(msg) {
+      const box = document.getElementById('toastBox');
+      if (!box) return;
+      box.textContent = msg;
+      box.classList.remove('opacity-0');
+      clearTimeout(showToast._t);
+      showToast._t = setTimeout(() => box.classList.add('opacity-0'), 2600);
+    }
+
+    function setLoadingProgress({ show, text, percent, state: mode, retryText }) {
+      const el = document.getElementById('loadingOverlay');
+      const txt = document.getElementById('loadingText');
+      const pct = document.getElementById('loadingPercent');
+      const bar = document.getElementById('loadingBar');
+      const sp = document.getElementById('loadingSpinner');
+      const ck = document.getElementById('loadingCheck');
+      const er = document.getElementById('loadingErrorIcon');
+      const retryRow = document.getElementById('loadingRetryRow');
+      if (!el) return;
+
+      if (!show) {
+        el.classList.add('hidden');
+        return;
+      }
+      el.classList.remove('hidden');
+      if (text != null) txt.textContent = text;
+      if (percent != null) {
+        pct.textContent = `${percent}%`;
+        bar.style.width = `${Math.max(5, Math.min(100, percent))}%`;
+      }
+      sp.classList.toggle('hidden', mode !== 'loading');
+      ck.classList.toggle('hidden', mode !== 'done');
+      er.classList.toggle('hidden', mode !== 'error');
+      retryRow.classList.toggle('hidden', mode !== 'error');
+      const retryTxt = document.getElementById('loadingRetryText');
+      if (retryTxt) retryTxt.textContent = retryText || 'Could not load road data.';
+    }
+
+    function setCacheStatusText(text) {
+      const el = document.getElementById('cacheStatusText');
+      if (el) el.textContent = text;
+    }
+
+    function updateTotalMileageBadge() {
+      const badge = document.getElementById('totalMileageBadge');
+      if (!badge) return;
+      let totalMiles = 0;
+      let count = 0;
+      for (const spec of RUN_SPECS) {
+        if (state.routeStats[spec.id]) {
+          totalMiles += state.routeStats[spec.id].miles;
+          count++;
+        }
+      }
+      if (count > 0) {
+        const partial = count < RUN_SPECS.length ? ` (${count} of ${RUN_SPECS.length} runs)` : '';
+        badge.textContent = `${totalMiles.toFixed(1)} mi total${partial}`;
+        badge.classList.remove('hidden');
+      } else {
+        badge.classList.add('hidden');
+      }
+    }
+
+    const RUN_BADGES = {
+      loading: { text: 'Loading…', cls: 'bg-amber-100 text-amber-800 animate-pulse' },
+      approx: { text: 'Approximate', cls: 'bg-amber-100 text-amber-800' },
+      failed: { text: 'Failed', cls: 'bg-red-100 text-red-800' }
+    };
+
+    function updateRunRowMeta(runId) {
+      const spec = RUN_SPECS.find(r => r.id === runId);
+      const metaEl = document.getElementById(`runMeta_${runId}`);
+      const badgeEl = document.getElementById(`runLoadingBadge_${runId}`);
+      const st = state.runStatus[runId] || { status: 'loading', reason: '' };
+      const badge = RUN_BADGES[st.status];
+      if (badgeEl) {
+        badgeEl.classList.toggle('hidden', !badge);
+        if (badge) {
+          badgeEl.textContent = badge.text;
+          badgeEl.className = `px-1.5 py-0.5 rounded text-[10px] font-semibold ${badge.cls}`;
+          badgeEl.title = st.reason;
+        }
+      }
+      if (!metaEl) return;
+      if (st.status === 'failed') {
+        metaEl.textContent = `Could not load: ${st.reason}`;
+      } else if (state.routeStats[runId]) {
+        const s = state.routeStats[runId];
+        const note = st.status === 'approx' ? ` · ${st.reason}` : '';
+        metaEl.textContent = `${s.miles.toFixed(1)} mi · ~${s.minLow}–${s.minHigh} min${note}`;
+      } else if (spec) {
+        metaEl.textContent = `${spec.steps.length} turns`;
+      }
+    }
+
+    function expandRunAccordion(runId) {
+      for (const spec of RUN_SPECS) {
+        const list = document.getElementById(`runSteps_${spec.id}`);
+        const chev = document.getElementById(`runChev_${spec.id}`);
+        if (!list || !chev) continue;
+        const open = spec.id === runId;
+        list.classList.toggle('hidden', !open);
+        chev.style.transform = open ? 'rotate(180deg)' : 'rotate(0deg)';
+      }
+    }
+
+    function renderRunsList() {
+      const container = document.getElementById('runsContainer');
+      if (!container) return;
+
+      container.innerHTML = RUN_SPECS.map(spec => {
+        const stepsHtml = spec.steps
+          .map(
+            (st, idx) => `
+              <button
+                type="button"
+                data-run="${spec.id}"
+                data-step="${idx}"
+                class="step-item-btn w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-slate-100 text-[11px] text-slate-700 flex items-start gap-2 transition"
+              >
+                <span class="text-[10px] font-bold text-slate-400 mt-0.5 w-4 shrink-0">${idx + 1}.</span>
+                <span class="leading-snug">${st.label}</span>
+              </button>
+            `
+          )
+          .join('');
+
+        return `
+          <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+            <div class="px-3 py-2.5 flex items-center gap-2.5">
+              <input
+                id="runCheck_${spec.id}"
+                type="checkbox"
+                checked
+                data-run-toggle="${spec.id}"
+                aria-label="Toggle ${spec.name}"
+                class="w-4 h-4 rounded accent-red-600 cursor-pointer shrink-0"
+              />
+              <button
+                type="button"
+                data-run-focus="${spec.id}"
+                class="flex-1 text-left min-w-0 flex items-center justify-between gap-2 group"
+              >
+                <div class="min-w-0">
+                  <div class="flex items-center gap-1.5">
+                    <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${spec.color};"></span>
+                    <span class="text-xs font-bold text-slate-800 group-hover:text-red-700 truncate">${spec.name}</span>
+                    <span id="runLoadingBadge_${spec.id}" class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold animate-pulse">Loading…</span>
+                  </div>
+                  <div id="runMeta_${spec.id}" class="text-[11px] text-slate-500 mt-0.5">${spec.steps.length} turns</div>
+                </div>
+                <svg id="runChev_${spec.id}" class="w-4 h-4 text-slate-400 transition-transform duration-200 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
+                </svg>
+              </button>
+            </div>
+            <div id="runSteps_${spec.id}" class="hidden px-2 pb-2 pt-1 border-t border-slate-100 space-y-0.5 bg-slate-50/60">
+              ${stepsHtml}
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    // =========================================================================
+    // 13. Route sources (reviewed routes.json, localStorage cache, exportSantaRoutes)
+    // =========================================================================
+    async function fetchReviewedRoutes(signal) {
+      const res = await fetchWithTimeout(ROUTES_URL, {}, 10000, signal);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    }
+
+    function routesPayloadIsComplete(payload) {
+      return !!(payload && payload.routes) && RUN_SPECS.every(spec => {
+        const entry = payload.routes[spec.id];
+        return entry && Array.isArray(entry.coords) && entry.coords.length >= 2;
+      });
+    }
+
+    function loadCachedRoutes() {
+      const raw = safeStorageGet(CACHE_KEY);
+      if (!raw) return null;
+      try {
+        const parsed = JSON.parse(raw);
+        if (!parsed || parsed.version !== CACHE_VERSION || !parsed.routes) return null;
+        if (Date.now() - parsed.savedAt > CACHE_TTL_MS) return null;
+        return { source: 'cache', payload: parsed };
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function saveCachedRoutes() {
+      const routes = {};
+      for (const spec of RUN_SPECS) {
+        if (!state.routeCoords[spec.id] || state.routeCoords[spec.id].length < 2) return;
+        routes[spec.id] = {
+          coords: state.routeCoords[spec.id],
+          stepCoords: state.stepCoords[spec.id] || [],
+          stepRanges: state.stepRanges[spec.id] || []
+        };
+      }
+      const payload = { version: CACHE_VERSION, savedAt: Date.now(), routes };
+      safeStorageSet(CACHE_KEY, JSON.stringify(payload));
+      return payload;
+    }
+
+    window.exportSantaRoutes = function () {
+      const routes = {};
+      for (const spec of RUN_SPECS) {
+        routes[spec.id] = {
+          coords: roundCoords(state.routeCoords[spec.id] || []),
+          stepCoords: state.stepCoords[spec.id] || [],
+          stepRanges: state.stepRanges[spec.id] || []
+        };
+      }
+      const payload = { version: CACHE_VERSION, savedAt: Date.now(), routes };
+      const json = JSON.stringify(payload);
+      safeCopyText(json);
+      console.log('CRFD Santa Routes JSON (copied to clipboard):', json);
+      showToast('Exported precomputed routes JSON to clipboard & console!');
+      return payload;
+    };
+
+    // =========================================================================
+    // 14. Main Route Loader (Cache -> Overpass/Photon -> OSRM/Dijkstra)
+    // =========================================================================
+    async function loadAllRoutes(forceRefresh = false) {
+      if (state.activeAbortController) {
+        state.activeAbortController.abort();
+      }
+      const controller = new AbortController();
+      state.activeAbortController = controller;
+      const { signal } = controller;
+
+      const showPayload = payload => {
+        for (const spec of RUN_SPECS) {
+          const entry = payload.routes[spec.id];
+          hydrateRunData(spec, entry.coords, entry.stepCoords, entry.stepRanges);
+          state.runStatus[spec.id] = { status: 'ok', reason: '' };
+          renderSingleRun(spec);
+        }
+        setLoadingProgress({ show: false });
+        applyUrlStateOnLoad();
+      };
+      const fmtDate = ts =>
+        new Date(ts).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+      updateLiveButton();
+      let liveNote = '';
+      if (!isLiveSource()) {
+        try {
+          const payload = await fetchReviewedRoutes(signal);
+          if (!routesPayloadIsComplete(payload)) throw new Error('incomplete routes file');
+          if (signal.aborted) return;
+          showPayload(payload);
+          setCacheStatusText('Reviewed routes');
+          return;
+        } catch (err) {
+          if (err && err.name === 'AbortError' && signal.aborted) return;
+          console.warn('Reviewed routes unavailable, routing live:', err);
+          liveNote = 'Saved routes unavailable · ';
+        }
+      }
+
+      if (forceRefresh) {
+        safeStorageRemove(CACHE_KEY);
+      } else {
+        const cached = loadCachedRoutes();
+        if (cached && routesPayloadIsComplete(cached.payload)) {
+          showPayload(cached.payload);
+          setCacheStatusText(`${liveNote}Live routes · cached ${fmtDate(cached.payload.savedAt)}`);
+          return;
+        }
+      }
+      state.loadedRuns.clear();
+      for (const spec of RUN_SPECS) setRunStatus(spec.id, 'loading');
+
+      state.isLoadingRoutes = true;
+      setCacheStatusText('Fetching live Charlestown road geometry…');
+      setLoadingProgress({
+        show: true,
+        text: 'Step 1/6: Loading Charlestown road network…',
+        percent: 12,
+        state: 'loading'
+      });
+
+      try {
+        let graph = null;
+        const photonCache = new Map();
+        try {
+          graph = await fetchOverpassGraph(signal);
+        } catch (overpassErr) {
+          if (overpassErr && overpassErr.name === 'AbortError' && signal.aborted) return;
+          console.warn('Overpass unavailable, switching to Photon + OSRM fallback:', overpassErr);
+          setLoadingProgress({
+            show: true,
+            text: 'Step 1/6: Overpass busy — using fast backup resolver…',
+            percent: 16,
+            state: 'loading'
+          });
+        }
+
+        let prevRunLastWp = null;
+
+        for (let i = 0; i < RUN_SPECS.length; i++) {
+          if (signal.aborted) return;
+          const spec = RUN_SPECS[i];
+          const stepNum = i + 2;
+          const pct = Math.round(((i + 1) / (RUN_SPECS.length + 1)) * 100);
+          setLoadingProgress({
+            show: true,
+            text: `Step ${stepNum}/6: Routing ${spec.shortName} of ${RUN_SPECS.length}…`,
+            percent: pct,
+            state: 'loading'
+          });
+
+          try {
+            const resolvedWps = [];
+            const stepCoords = [];
+            let lastWp = null;
+
+            if (spec.handoffFromPrev && prevRunLastWp) {
+              resolvedWps.push(prevRunLastWp);
+              lastWp = prevRunLastWp;
+            }
+
+            for (const step of spec.steps) {
+              const pts = graph
+                ? resolveStepWaypoints(graph, step.wp, lastWp)
+                : await resolveStepWaypointsViaPhoton(step.wp, photonCache, signal);
+              if (pts.length) {
+                resolvedWps.push(...pts);
+                lastWp = pts[pts.length - 1];
+                stepCoords.push({ lat: roundCoord(pts[0].lat), lon: roundCoord(pts[0].lon) });
+              } else {
+                stepCoords.push(null);
+              }
+            }
+
+            if (resolvedWps.length) prevRunLastWp = resolvedWps[resolvedWps.length - 1];
+
+            const routed = await routeWaypointsOSRM(resolvedWps, graph, signal);
+            const simplified = roundCoords(simplifyDouglasPeucker(routed.coords, 0.00003));
+            const miles =
+              simplified.length >= 2 ? computePolylineCumDist(simplified).pop() / 1609.344 : 0;
+
+            if (simplified.length < 2) {
+              markRunFailed(spec, 'no turns could be placed on the map');
+            } else if (miles < MIN_RUN_MILES) {
+              markRunFailed(spec, `route came out ${miles.toFixed(2)} mi long`);
+            } else {
+              const issues = [];
+              const unresolved = stepCoords.filter(c => !c).length;
+              if (unresolved) issues.push(`${unresolved} of ${spec.steps.length} turns not found`);
+              if (!graph) issues.push('road data unavailable, turns placed by street name');
+              if (routed.method === 'straight') issues.push('no road routing, drawn as straight lines');
+              else if (routed.straightLegs) issues.push(`${routed.straightLegs} legs drawn as straight lines`);
+              hydrateRunData(spec, simplified, stepCoords, null);
+              state.runStatus[spec.id] = issues.length
+                ? { status: 'approx', reason: issues.join('; ') }
+                : { status: 'ok', reason: '' };
+              renderSingleRun(spec);
+            }
+          } catch (runErr) {
+            if (runErr && runErr.name === 'AbortError' && signal.aborted) return;
+            console.error(`${spec.shortName} failed:`, runErr);
+            markRunFailed(spec, (runErr && runErr.message) || 'routing error');
+          }
+
+          if (i < RUN_SPECS.length - 1 && !signal.aborted) {
+            await new Promise(r => setTimeout(r, 200));
+          }
+        }
+
+        if (signal.aborted) return;
+        const withStatus = s => RUN_SPECS.filter(r => (state.runStatus[r.id] || {}).status === s);
+        const failed = withStatus('failed');
+        const approx = withStatus('approx');
+
+        if (!failed.length && !approx.length) {
+          const saved = saveCachedRoutes();
+          setLoadingProgress({
+            show: true,
+            text: `All ${RUN_SPECS.length} CRFD Santa Runs ready!`,
+            percent: 100,
+            state: 'done'
+          });
+          setTimeout(() => setLoadingProgress({ show: false }), 1600);
+
+          setCacheStatusText(`${liveNote}Live routes · cached ${fmtDate(saved ? saved.savedAt : Date.now())}`);
+        } else {
+          // only clean loads are cached, so the next visit tries again
+          const names = list => list.map(r => r.shortName).join(', ');
+          const parts = [];
+          if (failed.length) parts.push(`${names(failed)} failed`);
+          if (approx.length) parts.push(`${names(approx)} approximate`);
+          setLoadingProgress({
+            show: true,
+            text: `${RUN_SPECS.length - failed.length} of ${RUN_SPECS.length} runs loaded`,
+            percent: 100,
+            state: 'error',
+            retryText: `${parts.join('; ')}.`
+          });
+          setCacheStatusText(`${liveNote}${parts.join('; ')} · tap Retry`);
+        }
+        applyUrlStateOnLoad();
+      } catch (err) {
+        if (err && err.name === 'AbortError' && signal.aborted) return;
+        console.error('Route loading failed:', err);
+        for (const spec of RUN_SPECS) {
+          if ((state.runStatus[spec.id] || {}).status === 'loading') markRunFailed(spec, 'network error');
+        }
+        setCacheStatusText('Route load failed — tap Retry');
+        setLoadingProgress({
+          show: true,
+          text: 'Network busy loading routes',
+          percent: 100,
+          state: 'error'
+        });
+      } finally {
+        state.isLoadingRoutes = false;
+      }
+    }
+
+    // =========================================================================
+    // 15. Drawer Controls & Event Wiring
+    // =========================================================================
+    function setSheetState(nextState) {
+      const panel = document.getElementById('panel');
+      const icon = document.getElementById('mobileToggleIcon');
+      const toggleBtn = document.getElementById('btnMobileToggle');
+      if (!panel) return;
+      state.sheetState = nextState;
+      panel.classList.remove('sheet-peek', 'sheet-half', 'sheet-full');
+      panel.classList.add(`sheet-${nextState}`);
+      if (icon) icon.style.transform = nextState === 'peek' ? 'rotate(0deg)' : 'rotate(180deg)';
+      if (toggleBtn) toggleBtn.setAttribute('aria-expanded', nextState !== 'peek' ? 'true' : 'false');
+
+      setTimeout(() => {
+        if (state.scrubber.runId && state.scrubber.follow && state.scrubber.truckMarker) {
+          const ll = state.scrubber.truckMarker.getLatLng();
+          centerLatLngInVisibleMap(ll.lat, ll.lng, 15, true);
+        }
+      }, 320);
+    }
+
+    function setDesktopCollapsed(collapsed) {
+      const panel = document.getElementById('panel');
+      const expandBtn = document.getElementById('btnDesktopExpand');
+      if (!panel || !expandBtn) return;
+      state.desktopCollapsed = collapsed;
+      panel.classList.toggle('desktop-collapsed', collapsed);
+      expandBtn.classList.toggle('hidden', !collapsed);
+      expandBtn.classList.toggle('flex', collapsed);
+
+      setTimeout(() => {
+        if (state.scrubber.runId && state.scrubber.follow && state.scrubber.truckMarker) {
+          const ll = state.scrubber.truckMarker.getLatLng();
+          centerLatLngInVisibleMap(ll.lat, ll.lng, 15, true);
+        }
+      }, 280);
+    }
+
+    function initEvents() {
+      // Dismiss error banner
+      document.getElementById('btnDismissError')?.addEventListener('click', () => {
+        document.getElementById('errorBanner')?.classList.add('hidden');
+      });
+
+      // Basemap switcher
+      document.querySelectorAll('.basemap-btn').forEach(btn => {
+        btn.addEventListener('click', () => switchBasemap(btn.dataset.basemap));
+      });
+
+      // Mobile drawer handle & toggle
+      const cycleSheet = () => {
+        const next = state.sheetState === 'peek' ? 'half' : state.sheetState === 'half' ? 'full' : 'peek';
+        setSheetState(next);
+      };
+      document.getElementById('sheetHandle')?.addEventListener('click', cycleSheet);
+      document.getElementById('btnMobileToggle')?.addEventListener('click', () => {
+        setSheetState(state.sheetState === 'peek' ? 'half' : 'peek');
+      });
+
+      // Desktop & Landscape sidebar collapse/expand
+      document.getElementById('btnDesktopCollapse')?.addEventListener('click', () => setDesktopCollapsed(true));
+      document.getElementById('btnDesktopExpand')?.addEventListener('click', () => setDesktopCollapsed(false));
+
+      // Share button
+      document.getElementById('btnCopyShare')?.addEventListener('click', () => {
+        const ok = safeCopyText(window.location.href);
+        showToast(ok ? 'Shareable map link copied!' : 'Copy the URL from your browser address bar.');
+      });
+
+      // Search input & local street autocomplete
+      const addressInput = document.getElementById('addressInput');
+      addressInput?.addEventListener('input', e => renderStreetSuggestions(e.target.value));
+      document.getElementById('btnClearSearchInput')?.addEventListener('click', () => {
+        addressInput.value = '';
+        renderStreetSuggestions('');
+        addressInput.focus();
+      });
+
+      document.getElementById('streetSuggestions')?.addEventListener('click', e => {
+        const btn = e.target.closest('.street-suggestion-btn');
+        if (btn && btn.dataset.street) selectLocalStreet(btn.dataset.street);
+      });
+
+      document.getElementById('addressForm')?.addEventListener('submit', e => {
+        e.preventDefault();
+        document.getElementById('streetSuggestions')?.classList.add('hidden');
+        searchAddressOrStreet(addressInput.value);
+      });
+
+      // GPS button & Closest-run actions
+      document.getElementById('btnUseLocation')?.addEventListener('click', useMyLocation);
+      document.getElementById('btnFocusClosest')?.addEventListener('click', () => {
+        if (state.closestRunId) focusRun(state.closestRunId);
+      });
+      document.getElementById('btnClearPin')?.addEventListener('click', () => {
+        if (state.userMarker && state.map) state.map.removeLayer(state.userMarker);
+        state.userMarker = null;
+        state.userCoords = null;
+        state.closestRunId = null;
+        document.getElementById('addressResultCard')?.classList.add('hidden');
+      });
+
+      // Scrubber controls
+      document.getElementById('btnScrubFollow')?.addEventListener('click', () => {
+        setScrubberFollow(!state.scrubber.follow, true);
+      });
+      document.getElementById('btnCloseScrubber')?.addEventListener('click', unfocusRun);
+      document.getElementById('btnScrubPlay')?.addEventListener('click', toggleScrubPlay);
+      document.getElementById('btnScrubPrev')?.addEventListener('click', () => stepScrubBy(-1));
+      document.getElementById('btnScrubNext')?.addEventListener('click', () => stepScrubBy(1));
+      document.getElementById('scrubberRange')?.addEventListener('input', e => {
+        stopScrubPlay();
+        setScrubberFollow(true, false);
+        updateScrubberPosition(Number(e.target.value) / 1000, true, false);
+      });
+
+      // Show All / None / Refresh / Retry
+      document.getElementById('btnShowAll')?.addEventListener('click', () => {
+        state.focusedRunId = null;
+        expandRunAccordion(null);
+        closeScrubber();
+        clearStepHighlight();
+        for (const spec of RUN_SPECS) {
+          state.visibleRuns.add(spec.id);
+          const cb = document.getElementById(`runCheck_${spec.id}`);
+          if (cb) cb.checked = true;
+        }
+        applyFocusStyles();
+        syncUrlState();
+      });
+
+      document.getElementById('btnShowNone')?.addEventListener('click', () => {
+        state.focusedRunId = null;
+        expandRunAccordion(null);
+        closeScrubber();
+        clearStepHighlight();
+        state.visibleRuns.clear();
+        for (const spec of RUN_SPECS) {
+          const cb = document.getElementById(`runCheck_${spec.id}`);
+          if (cb) cb.checked = false;
+        }
+        applyFocusStyles();
+        syncUrlState();
+      });
+
+      document.getElementById('btnRefreshRoutes')?.addEventListener('click', () => {
+        // first click from the saved routes switches to live and uses the live cache if any
+        const wasLive = isLiveSource();
+        setLiveSource(true);
+        loadAllRoutes(wasLive);
+      });
+      document.getElementById('btnSavedRoutes')?.addEventListener('click', () => {
+        setLiveSource(false);
+        loadAllRoutes(false);
+      });
+      document.getElementById('btnRetryLoad')?.addEventListener('click', () => loadAllRoutes(true));
+
+      // Runs list delegation (checkbox, focus, step hover/click)
+      const runsContainer = document.getElementById('runsContainer');
+      runsContainer?.addEventListener('change', e => {
+        const cb = e.target.closest('input[data-run-toggle]');
+        if (!cb) return;
+        const id = Number(cb.dataset.runToggle);
+        if (cb.checked) state.visibleRuns.add(id);
+        else {
+          state.visibleRuns.delete(id);
+          if (state.focusedRunId === id) {
+            state.focusedRunId = null;
+            expandRunAccordion(null);
+            closeScrubber();
+          }
+        }
+        applyFocusStyles();
+      });
+
+      runsContainer?.addEventListener('click', e => {
+        const focusBtn = e.target.closest('button[data-run-focus]');
+        if (focusBtn) {
+          const id = Number(focusBtn.dataset.runFocus);
+          if (state.focusedRunId === id) unfocusRun();
+          else focusRun(id);
+          return;
+        }
+
+        const stepBtn = e.target.closest('button.step-item-btn');
+        if (stepBtn) {
+          const runId = Number(stepBtn.dataset.run);
+          const stepIdx = Number(stepBtn.dataset.step);
+          if (state.focusedRunId !== runId) focusRun(runId);
+          highlightStepSegment(runId, stepIdx, true);
+          const ranges = state.stepRanges[runId];
+          const cum = state.routeCumDist[runId];
+          if (ranges && ranges[stepIdx] && cum && cum.length) {
+            const p = (cum[ranges[stepIdx][0]] || 0) / (cum[cum.length - 1] || 1);
+            stopScrubPlay();
+            updateScrubberPosition(p, false);
+          }
+        }
+      });
+
+      runsContainer?.addEventListener('mouseover', e => {
+        const stepBtn = e.target.closest('button.step-item-btn');
+        if (stepBtn) {
+          highlightStepSegment(Number(stepBtn.dataset.run), Number(stepBtn.dataset.step), false);
+        }
+      });
+
+      // Keep map & camera centered on window resize / orientation change
+      window.addEventListener('resize', () => {
+        if (!state.map) return;
+        state.map.invalidateSize();
+        if (state.scrubber.runId && state.scrubber.follow && state.scrubber.truckMarker) {
+          const ll = state.scrubber.truckMarker.getLatLng();
+          centerLatLngInVisibleMap(ll.lat, ll.lng, 15, false);
+        }
+      });
+    }
+
+    // =========================================================================
+    // 16. Boot Application
+    // =========================================================================
+    window.addEventListener('DOMContentLoaded', () => {
+      buildStreetIndex();
+      renderRunsList();
+      initEvents();
+      if (initMap()) {
+        loadAllRoutes(false);
+      }
+    });
+  </script>
+</body>
+</html>

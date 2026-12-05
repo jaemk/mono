@@ -4,7 +4,7 @@
 - `cd` is aliased in this shell — always use `builtin cd` instead
 
 ## Project
-- Rust workspace with seven crates: `crates/common`, `crates/spot`, `crates/mono`, `crates/paste`, `crates/mapour`, `crates/komino`, `crates/tick`
+- Rust workspace with eight crates: `crates/common`, `crates/spot`, `crates/mono`, `crates/paste`, `crates/mapour`, `crates/komino`, `crates/tick`, `crates/santa-run`
 - Feature specs live in `spec/`; see `spec/README.md` for status
 - Main binary is `mono` in `crates/mono`
 
@@ -37,11 +37,14 @@ from PATH or nvm, or in a `node:24` container. `make test-rust` and `make test-j
 `.github/workflows/ci.yml` runs on every PR and push to main: fmt and clippy, `cargo audit
 --deny warnings` (ignores in `.cargo/audit.toml`), the full `bin/test-db.sh` suite against
 postgres plus a RustFS S3 store (so S3-backed tests run), the komino and tick client tests
-with coverage thresholds, and a Docker image build. Deploys are still manual.
+with coverage thresholds, and a Docker image build. Fly deploys every push to main (the
+app's GitHub integration), so merging a PR is the release.
 
 After a deploy, `make acceptance` (or the manual `acceptance` workflow) runs
 `acceptance/live.test.mjs` against the live site: every mounted app, a paste round trip,
 and a full komino round with sealed reveals and an observer. Writes are short-lived.
+`acceptance/santa-run.test.mjs` drives the santa-run page in a headless chrome or firefox
+(puppeteer-core, installed by `npm ci` in `acceptance/`), with its routing services stubbed.
 Every feature or behavior change extends this suite as part of its test coverage, alongside the
 unit, integration, and client tests.
 

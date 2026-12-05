@@ -18,6 +18,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - run: node --test acceptance/live.test.mjs
+      - run: npm ci --no-audit --no-fund
+        working-directory: acceptance
+      # the runner's preinstalled chrome drives the browser checks
+      - run: node --test acceptance/live.test.mjs acceptance/santa-run.test.mjs
         env:
+          ACCEPTANCE_BROWSER: /usr/bin/google-chrome
           ACCEPTANCE_VERSION: ${{ inputs.version }}

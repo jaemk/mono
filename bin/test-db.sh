@@ -190,7 +190,7 @@ done
 
 if ! command -v migrant >/dev/null 2>&1; then
     echo "==> Installing migrant..."
-    cargo install migrant --features postgres
+    "${ROOT}/bin/install-migrant.sh"
 fi
 
 echo ""

@@ -304,7 +304,7 @@ pub async fn delete_object(
 /// Credentials are read from the standard AWS environment variables
 /// (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`).
 pub async fn create_client(endpoint_url: &str, region: &str) -> aws_sdk_s3::Client {
-    let sdk_config = aws_config::defaults(aws_config::BehaviorVersion::v2026_01_12())
+    let sdk_config = aws_config::defaults(aws_config::BehaviorVersion::v2026_11_17())
         .endpoint_url(endpoint_url)
         .load()
         .await;

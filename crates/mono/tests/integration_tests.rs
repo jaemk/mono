@@ -437,6 +437,26 @@ async fn test_tick_app_serves() {
     assert!(response.text().contains("createDetector"));
 }
 
+#[tokio::test]
+async fn test_santa_run_app_serves() {
+    let server = get_server().await;
+    let response = server.get("/santa-run/2026").await;
+    response.assert_status_ok();
+    assert!(response
+        .text()
+        .contains("<title>CRFD Santa Run Interactive Route Map"));
+
+    let response = server.get("/santa-run/2026/").await;
+    response.assert_status(StatusCode::PERMANENT_REDIRECT);
+    assert_eq!(response.header("location"), "/santa-run/2026");
+
+    for path in ["/santa-run", "/santa-run/"] {
+        let response = server.get(path).await;
+        response.assert_status(StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(response.header("location"), "/santa-run/2026");
+    }
+}
+
 /// With mapour disabled (state None) the router is not mounted and the rest
 /// of the app still works.
 #[tokio::test]

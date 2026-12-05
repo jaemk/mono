@@ -44,8 +44,7 @@ struct Period {
 }
 
 #[cached(
-    time = 3600,
-    result = true,
+    ttl_secs = 3600,
     key = "String",
     convert = r#"{ format!("{},{}", lat, long) }"#
 )]

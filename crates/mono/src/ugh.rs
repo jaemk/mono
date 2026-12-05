@@ -7,7 +7,7 @@ use bdays::HolidayCalendar;
 use cached::proc_macro::cached;
 use chrono::{DateTime, Datelike, Utc};
 
-#[cached(time = 60, size = 5)]
+#[cached(ttl_secs = 60, max_size = 5)]
 pub fn count_business_days(mut start: chrono::NaiveDate, end: chrono::NaiveDate) -> i64 {
     tracing::debug!("calculating business days");
     let cal = bdays::calendars::us::USSettlement;

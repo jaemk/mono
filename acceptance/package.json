@@ -1,0 +1,9 @@
+{
+  "name": "mono-acceptance",
+  "private": true,
+  "description": "Post-deploy acceptance checks; the browser checks drive a local chrome or firefox",
+  "type": "module",
+  "devDependencies": {
+    "puppeteer-core": "26.0.0"
+  }
+}

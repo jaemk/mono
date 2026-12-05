@@ -1,4 +1,9 @@
 [advisories]
-# rsa is only reachable through sqlx-mysql, which is in Cargo.lock but never
-# compiled (`cargo tree -i rsa --target all` is empty); no fixed rsa exists
-ignore = ["RUSTSEC-2023-0071"]
+ignore = [
+    # rsa is only reachable through sqlx-mysql, which is in Cargo.lock but never
+    # compiled (`cargo tree -i rsa --target all` is empty); no fixed rsa exists
+    "RUSTSEC-2023-0071",
+    # chrono is unmaintained with no successor release; it is used directly and
+    # through sqlx and bdays, so replacing it is its own migration
+    "RUSTSEC-2026-0543",
+]

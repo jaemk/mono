@@ -1037,10 +1037,11 @@ async fn _background_currently_playing_poll_inner(
         };
 
         // set lock timeout
-        if let Err(e) = sqlx::query(&format!(
+        // a u64 from config, so nothing but digits reaches the statement
+        if let Err(e) = sqlx::query(sqlx::AssertSqlSafe(format!(
             "set local lock_timeout = '{}s'",
             config.poll_lock_timeout_seconds
-        ))
+        )))
         .execute(&mut *conn)
         .await
         {
