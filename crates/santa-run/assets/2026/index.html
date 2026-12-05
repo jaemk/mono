@@ -365,6 +365,17 @@
       </div>
       <div class="flex items-center gap-1.5 shrink-0">
         <button
+          id="btnPlayAll"
+          type="button"
+          aria-pressed="false"
+          aria-label="Play all selected runs"
+          class="px-2.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-semibold flex items-center gap-1.5 transition"
+          title="Play Santa along every selected run, one after another"
+        >
+          <span id="playAllIcon" aria-hidden="true">▶</span>
+          <span id="playAllLabel" class="hidden sm:inline">Play</span>
+        </button>
+        <button
           id="btnCopyShare"
           type="button"
           aria-label="Copy shareable map link"
@@ -992,6 +1003,11 @@
         lastTs: 0,
         truckMarker: null,
         currentStepIdx: 0
+      },
+      // "Play all": plays the selected runs back to back, in list order
+      tour: {
+        queue: [],           // run ids still part of the tour
+        idx: 0               // index into queue of the run being played
       }
     };
 
@@ -1967,6 +1983,8 @@
       const coords = state.routeCoords[runId];
       if (!spec || !coords || coords.length < 2) return;
 
+      // Picking a different run by hand ends "Play all"
+      if (tourActive() && state.tour.queue[state.tour.idx] !== runId) endTour();
       stopScrubPlay();
       state.scrubber.runId = runId;
       state.scrubber.progress = 0;
@@ -1989,6 +2007,7 @@
     }
 
     function closeScrubber() {
+      endTour();
       stopScrubPlay();
       state.scrubber.runId = null;
       if (state.scrubber.truckMarker && state.map) {
@@ -2110,6 +2129,7 @@
       const label = document.getElementById('scrubPlayLabel');
       if (icon) icon.textContent = '⏸';
       if (label) label.textContent = 'Pause';
+      updatePlayAllButton();
 
       const durationMs = 28000; // Full run playback in ~28 seconds
       function tick(ts) {
@@ -2120,6 +2140,7 @@
         if (nextP >= 1) {
           updateScrubberPosition(1, true, false);
           stopScrubPlay();
+          advanceTour();
           return;
         }
         updateScrubberPosition(nextP, true, false);
@@ -2138,6 +2159,81 @@
       const label = document.getElementById('scrubPlayLabel');
       if (icon) icon.textContent = '▶';
       if (label) label.textContent = 'Play';
+      updatePlayAllButton();
+    }
+
+    // "Play all": focus each selected run in list order and play it, then move on
+    function tourActive() {
+      return state.tour.queue.length > 0;
+    }
+
+    function selectedRunsInListOrder() {
+      const cards = document.querySelectorAll('#runsContainer [data-run-card]');
+      const ids = cards.length ? Array.from(cards, c => Number(c.dataset.runCard)) : RUN_SPECS.map(r => r.id);
+      return ids.filter(id => {
+        const coords = state.routeCoords[id];
+        return state.visibleRuns.has(id) && coords && coords.length >= 2;
+      });
+    }
+
+    function updatePlayAllButton() {
+      const btn = document.getElementById('btnPlayAll');
+      const icon = document.getElementById('playAllIcon');
+      const label = document.getElementById('playAllLabel');
+      const playing = tourActive() && state.scrubber.playing;
+      if (btn) {
+        btn.setAttribute('aria-pressed', playing ? 'true' : 'false');
+        btn.setAttribute('aria-label', playing ? 'Pause playing all runs' : 'Play all selected runs');
+      }
+      if (icon) icon.textContent = playing ? '⏸' : '▶';
+      if (label) label.textContent = playing ? 'Pause' : 'Play';
+    }
+
+    function playTourRun() {
+      const runId = state.tour.queue[state.tour.idx];
+      focusRun(runId);
+      if (state.scrubber.runId !== runId) {
+        endTour();
+        return;
+      }
+      toggleScrubPlay();
+    }
+
+    function startTour() {
+      const queue = selectedRunsInListOrder();
+      if (!queue.length) {
+        showToast(state.isLoadingRoutes ? 'Routes are still loading.' : 'Select at least one run to play.');
+        return;
+      }
+      state.tour.queue = queue;
+      state.tour.idx = 0;
+      playTourRun();
+    }
+
+    function advanceTour() {
+      if (!tourActive() || state.scrubber.runId !== state.tour.queue[state.tour.idx]) return;
+      state.tour.idx += 1;
+      if (state.tour.idx < state.tour.queue.length) {
+        playTourRun();
+      } else {
+        unfocusRun();
+      }
+    }
+
+    function endTour() {
+      state.tour.queue = [];
+      state.tour.idx = 0;
+      updatePlayAllButton();
+    }
+
+    function togglePlayAll() {
+      if (tourActive() && state.scrubber.playing) {
+        stopScrubPlay();
+      } else if (tourActive() && state.scrubber.runId === state.tour.queue[state.tour.idx]) {
+        toggleScrubPlay();
+      } else {
+        startTour();
+      }
     }
 
     function stepScrubBy(delta) {
@@ -3042,6 +3138,8 @@
       // Desktop & Landscape sidebar collapse/expand
       document.getElementById('btnDesktopCollapse')?.addEventListener('click', () => setDesktopCollapsed(true));
       document.getElementById('btnDesktopExpand')?.addEventListener('click', () => setDesktopCollapsed(false));
+
+      document.getElementById('btnPlayAll')?.addEventListener('click', togglePlayAll);
 
       // Share button
       document.getElementById('btnCopyShare')?.addEventListener('click', () => {
