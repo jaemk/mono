@@ -1,4 +1,3 @@
-begin;
 create table spot.auth_tokens (
     id int8 primary key not null default spot.id_gen(),
     hash text unique not null,
@@ -10,4 +9,3 @@ create table spot.auth_tokens (
 create index auth_tokens_hash on spot.auth_tokens(hash);
 create index auth_tokens_user on spot.auth_tokens(user_id);
 create index auth_tokens_expires on spot.auth_tokens(expires);
-commit;
