@@ -1,6 +1,7 @@
-use chrono::{DateTime, Utc};
 use common::utils::env_or;
 use std::io::Read;
+use time::format_description::well_known::Rfc3339;
+use time::{OffsetDateTime, UtcOffset};
 
 lazy_static::lazy_static! {
     pub static ref CONFIG: Config = Config::load();
@@ -14,7 +15,7 @@ pub struct Config {
     pub log_json: bool,
     pub ssl: bool,
     // ugh
-    pub start_date: DateTime<Utc>,
+    pub start_date: OffsetDateTime,
 }
 
 impl Config {
@@ -30,10 +31,10 @@ impl Config {
         let start_date_str =
             std::env::var("UGH_START_DATE").unwrap_or_else(|_| "2021-01-01T00:00:00Z".to_string());
 
-        let start_date = DateTime::parse_from_rfc3339(&start_date_str)
+        let start_date = OffsetDateTime::parse(&start_date_str, &Rfc3339)
             .map_err(|e| format!("error parsing start date: {start_date_str}, {e}"))
             .unwrap()
-            .with_timezone(&Utc);
+            .to_offset(UtcOffset::UTC);
 
         Self {
             version,
@@ -53,7 +54,7 @@ impl Config {
             port = %self.port,
             log_level = %self.log_level,
             log_json = %self.log_json,
-            start_date = %self.start_date.to_rfc3339(),
+            start_date = %self.start_date.format(&Rfc3339).unwrap_or_default(),
             ssl = %self.ssl,
             "initialized config",
         );

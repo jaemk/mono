@@ -1,3 +1,6 @@
+use time::serde::rfc3339;
+use time::{Date, OffsetDateTime};
+
 #[derive(sqlx::FromRow, Debug, serde::Serialize)]
 pub struct Track {
     pub id: i64,
@@ -7,8 +10,10 @@ pub struct Track {
     pub album_id: String,
     pub album_name: String,
     pub album_images: serde_json::Value,
-    pub created: chrono::DateTime<chrono::Utc>,
-    pub modified: chrono::DateTime<chrono::Utc>,
+    #[serde(with = "rfc3339")]
+    pub created: OffsetDateTime,
+    #[serde(with = "rfc3339")]
+    pub modified: OffsetDateTime,
     // exists on old records,
     // but we don't really need it for anything right now/anymore
     pub raw: Option<serde_json::Value>,
@@ -19,25 +24,33 @@ pub struct Play {
     pub id: i64,
     pub user_id: i64,
     pub spotify_id: String,
-    pub played_at: chrono::DateTime<chrono::Utc>,
-    pub played_at_minute: chrono::DateTime<chrono::Utc>,
+    #[serde(with = "rfc3339")]
+    pub played_at: OffsetDateTime,
+    #[serde(with = "rfc3339")]
+    pub played_at_minute: OffsetDateTime,
     pub name: String,
     pub artist_names: Vec<String>,
-    pub last_known_listen: Option<chrono::DateTime<chrono::Utc>>,
-    pub created: chrono::DateTime<chrono::Utc>,
-    pub modified: chrono::DateTime<chrono::Utc>,
+    #[serde(with = "rfc3339::option")]
+    pub last_known_listen: Option<OffsetDateTime>,
+    #[serde(with = "rfc3339")]
+    pub created: OffsetDateTime,
+    #[serde(with = "rfc3339")]
+    pub modified: OffsetDateTime,
 }
 
 #[derive(sqlx::FromRow, Debug, serde::Serialize)]
 pub struct NewPlay {
     pub id: i64,
-    pub created: chrono::DateTime<chrono::Utc>,
-    pub modified: chrono::DateTime<chrono::Utc>,
+    #[serde(with = "rfc3339")]
+    pub created: OffsetDateTime,
+    #[serde(with = "rfc3339")]
+    pub modified: OffsetDateTime,
 }
 
 #[derive(sqlx::FromRow, Debug, serde::Serialize)]
 pub struct PlaySummary {
-    pub date: Option<chrono::NaiveDate>,
+    #[serde(with = "common::utils::iso_date::option")]
+    pub date: Option<Date>,
     pub count: Option<i64>,
 }
 
@@ -61,10 +74,14 @@ pub struct User {
     // timestamp in seconds from epoch when the current
     // spotify access_token expires
     pub access_expires: i64,
-    pub last_known_listen: Option<chrono::DateTime<chrono::Utc>>,
-    pub last_poll: Option<chrono::DateTime<chrono::Utc>>,
-    pub created: chrono::DateTime<chrono::Utc>,
-    pub modified: chrono::DateTime<chrono::Utc>,
+    #[serde(with = "rfc3339::option")]
+    pub last_known_listen: Option<OffsetDateTime>,
+    #[serde(with = "rfc3339::option")]
+    pub last_poll: Option<OffsetDateTime>,
+    #[serde(with = "rfc3339")]
+    pub created: OffsetDateTime,
+    #[serde(with = "rfc3339")]
+    pub modified: OffsetDateTime,
 
     // This has been deprecated in favor of multiple tokens
     // saved in the auth_tokens table.
@@ -77,8 +94,10 @@ pub struct User {
 #[derive(sqlx::FromRow, Debug, serde::Serialize)]
 pub struct OneTimeToken {
     pub token: String,
-    pub expires: chrono::DateTime<chrono::Utc>,
-    pub created: chrono::DateTime<chrono::Utc>,
+    #[serde(with = "rfc3339")]
+    pub expires: OffsetDateTime,
+    #[serde(with = "rfc3339")]
+    pub created: OffsetDateTime,
 }
 
 #[derive(sqlx::FromRow, Debug, serde::Serialize)]
@@ -90,7 +109,10 @@ pub struct AuthToken {
     // actual token returned to the user.
     pub hash: String,
     pub user_id: i64,
-    pub expires: chrono::DateTime<chrono::Utc>,
-    pub created: chrono::DateTime<chrono::Utc>,
-    pub modified: chrono::DateTime<chrono::Utc>,
+    #[serde(with = "rfc3339")]
+    pub expires: OffsetDateTime,
+    #[serde(with = "rfc3339")]
+    pub created: OffsetDateTime,
+    #[serde(with = "rfc3339")]
+    pub modified: OffsetDateTime,
 }

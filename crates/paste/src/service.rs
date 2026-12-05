@@ -117,16 +117,14 @@ pub fn init_sweeper(state: State) {
             }
 
             let result = async {
-                let cutoff = chrono::Utc::now()
-                    .checked_sub_signed(chrono::Duration::seconds(
-                        state.config.max_paste_age_seconds,
-                    ))
+                let cutoff = time::OffsetDateTime::now_utc()
+                    .checked_sub(time::Duration::seconds(state.config.max_paste_age_seconds))
                     .ok_or_else(|| anyhow::anyhow!("Error calculating stale cutoff date"))?;
                 models::Paste::queue_outdated_for_deletion(
                     &state.db,
                     &state.deletion_tx,
                     cutoff,
-                    chrono::Utc::now(),
+                    time::OffsetDateTime::now_utc(),
                 )
                 .await
             }

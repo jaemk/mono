@@ -290,7 +290,7 @@ async fn actor_orgs(state: &AppState, actor: &Actor) -> ApiResult<Vec<Value>> {
         name: String,
         kind: String,
         role: String,
-        expires_at: Option<chrono::DateTime<chrono::Utc>>,
+        expires_at: Option<time::OffsetDateTime>,
     }
     let rows = sqlx::query_as::<_, OrgRow>(
         "select o.public_id, o.name, o.kind, m.role, o.expires_at
@@ -313,7 +313,7 @@ async fn actor_orgs(state: &AppState, actor: &Actor) -> ApiResult<Vec<Value>> {
                 "name": r.name,
                 "kind": r.kind,
                 "role": r.role,
-                "expires_at": r.expires_at,
+                "expires_at": r.expires_at.and_then(|t| t.format(&time::format_description::well_known::Rfc3339).ok()),
             })
         })
         .collect())
@@ -462,7 +462,7 @@ pub async fn create_org(
 
     let expires_at = if body.anonymous {
         body.ttl_days
-            .map(|d| chrono::Utc::now() + chrono::Duration::days(d.clamp(1, 365)))
+            .map(|d| time::OffsetDateTime::now_utc() + time::Duration::days(d.clamp(1, 365)))
     } else {
         None
     };
@@ -871,8 +871,10 @@ pub async fn list_invites(
     struct InviteRow {
         id: i64,
         email: String,
-        expires: chrono::DateTime<chrono::Utc>,
-        created: chrono::DateTime<chrono::Utc>,
+        #[serde(with = "time::serde::rfc3339")]
+        expires: time::OffsetDateTime,
+        #[serde(with = "time::serde::rfc3339")]
+        created: time::OffsetDateTime,
     }
     let invites = sqlx::query_as::<_, InviteRow>(
         "select id, email, expires, created from invites
@@ -974,7 +976,8 @@ pub async fn list_join_requests(
         id: i64,
         name: String,
         email: String,
-        created: chrono::DateTime<chrono::Utc>,
+        #[serde(with = "time::serde::rfc3339")]
+        created: time::OffsetDateTime,
     }
     let requests = sqlx::query_as::<_, RequestRow>(
         "select r.id, u.name, u.email, r.created
@@ -1502,7 +1505,8 @@ pub async fn pending_photos(
         member_name: String,
         category_name: String,
         description: Option<String>,
-        created: chrono::DateTime<chrono::Utc>,
+        #[serde(with = "time::serde::rfc3339")]
+        created: time::OffsetDateTime,
     }
     let photos = sqlx::query_as::<_, PendingRow>(
         "select ph.id, ph.pin_id, m.display_name as member_name,

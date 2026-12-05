@@ -1,13 +1,15 @@
 use crate::Result;
-use chrono::offset::Utc;
-use chrono::{DateTime, Timelike};
+use time::OffsetDateTime;
 
-pub fn truncate_to_minute(dt: DateTime<Utc>) -> Result<DateTime<Utc>> {
+// serde for `time::Date` as `YYYY-MM-DD`
+time::serde::format_description!(pub iso_date, Date, "[year]-[month]-[day]");
+
+pub fn truncate_to_minute(dt: OffsetDateTime) -> Result<OffsetDateTime> {
     Ok(dt
-        .with_nanosecond(0)
-        .ok_or_else(|| format!("error setting nanoseconds to zero: {:?}", dt))?
-        .with_second(0)
-        .ok_or_else(|| format!("error setting seconds to zero: {:?}", dt))?)
+        .replace_nanosecond(0)
+        .map_err(|e| format!("error setting nanoseconds to zero: {dt:?}, {e}"))?
+        .replace_second(0)
+        .map_err(|e| format!("error setting seconds to zero: {dt:?}, {e}"))?)
 }
 
 pub fn now_seconds() -> Result<i64> {
@@ -24,11 +26,12 @@ pub fn env_or(k: &str, default: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{Datelike, TimeZone};
+    use time::macros::datetime;
+    use time::Month;
 
     #[test]
     fn truncate_to_minute_clears_seconds_and_nanos() {
-        let dt = Utc.with_ymd_and_hms(2024, 6, 15, 10, 30, 45).unwrap();
+        let dt = datetime!(2024-06-15 10:30:45.123 UTC);
         let truncated = truncate_to_minute(dt).expect("truncate_to_minute should succeed");
         assert_eq!(truncated.second(), 0);
         assert_eq!(truncated.nanosecond(), 0);
@@ -38,10 +41,10 @@ mod tests {
 
     #[test]
     fn truncate_to_minute_preserves_minute_and_above() {
-        let dt = Utc.with_ymd_and_hms(2024, 3, 1, 23, 59, 59).unwrap();
+        let dt = datetime!(2024-03-01 23:59:59 UTC);
         let truncated = truncate_to_minute(dt).unwrap();
         assert_eq!(truncated.year(), 2024);
-        assert_eq!(truncated.month(), 3);
+        assert_eq!(truncated.month(), Month::March);
         assert_eq!(truncated.day(), 1);
         assert_eq!(truncated.hour(), 23);
         assert_eq!(truncated.minute(), 59);
@@ -50,7 +53,7 @@ mod tests {
 
     #[test]
     fn truncate_to_minute_already_at_minute_boundary() {
-        let dt = Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap();
+        let dt = datetime!(2024-01-01 00:00:00 UTC);
         let truncated = truncate_to_minute(dt).unwrap();
         assert_eq!(truncated, dt);
     }

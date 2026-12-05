@@ -9,6 +9,6 @@ ring.workspace = true
 hex.workspace = true
 base64.workspace = true
 sqlx.workspace = true
-chrono.workspace = true
+time.workspace = true
 serde.workspace = true
 log.workspace = true

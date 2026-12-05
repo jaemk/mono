@@ -113,7 +113,7 @@ impl IntoResponse for ApiError {
 pub type Result<T> = std::result::Result<T, ApiError>;
 
 pub fn now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
+    (time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000) as i64
 }
 
 // ---------------------------------------------------------------------------

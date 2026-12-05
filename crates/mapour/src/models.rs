@@ -12,8 +12,8 @@ pub struct User {
     pub pw_salt: String,
     pub pw_hash: String,
     pub email_verified: bool,
-    pub created: chrono::DateTime<chrono::Utc>,
-    pub modified: chrono::DateTime<chrono::Utc>,
+    pub created: time::OffsetDateTime,
+    pub modified: time::OffsetDateTime,
 }
 
 impl User {
@@ -32,7 +32,7 @@ impl User {
 pub struct Anon {
     pub id: i64,
     pub token_hash: String,
-    pub created: chrono::DateTime<chrono::Utc>,
+    pub created: time::OffsetDateTime,
 }
 
 pub const ORG_KIND_STANDARD: &str = "standard";
@@ -46,10 +46,12 @@ pub struct Org {
     pub name: String,
     pub kind: String,
     pub allowed_email_domain: Option<String>,
-    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
-    pub created: chrono::DateTime<chrono::Utc>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub expires_at: Option<time::OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339")]
+    pub created: time::OffsetDateTime,
     #[serde(skip)]
-    pub modified: chrono::DateTime<chrono::Utc>,
+    pub modified: time::OffsetDateTime,
 }
 
 pub const ROLE_ADMIN: &str = "admin";
@@ -67,7 +69,7 @@ pub struct Member {
     pub role: String,
     pub display_name: String,
     #[serde(skip)]
-    pub created: chrono::DateTime<chrono::Utc>,
+    pub created: time::OffsetDateTime,
 }
 
 impl Member {
@@ -98,8 +100,8 @@ pub struct Pin {
     pub lat: f64,
     pub lng: f64,
     pub description: Option<String>,
-    pub created: chrono::DateTime<chrono::Utc>,
-    pub modified: chrono::DateTime<chrono::Utc>,
+    pub created: time::OffsetDateTime,
+    pub modified: time::OffsetDateTime,
 }
 
 #[derive(sqlx::FromRow, Debug, Clone)]
@@ -110,7 +112,7 @@ pub struct Photo {
     pub content_type: String,
     pub approved: bool,
     pub approved_by: Option<i64>,
-    pub created: chrono::DateTime<chrono::Utc>,
+    pub created: time::OffsetDateTime,
 }
 
 #[derive(sqlx::FromRow, Debug, Clone)]
@@ -121,8 +123,8 @@ pub struct Invite {
     pub token_hash: String,
     pub created_by: Option<i64>,
     pub accepted_by: Option<i64>,
-    pub expires: chrono::DateTime<chrono::Utc>,
-    pub created: chrono::DateTime<chrono::Utc>,
+    pub expires: time::OffsetDateTime,
+    pub created: time::OffsetDateTime,
 }
 
 #[derive(sqlx::FromRow, Debug, Clone)]
@@ -131,8 +133,8 @@ pub struct JoinRequest {
     pub org_id: i64,
     pub user_id: i64,
     pub status: String,
-    pub created: chrono::DateTime<chrono::Utc>,
-    pub modified: chrono::DateTime<chrono::Utc>,
+    pub created: time::OffsetDateTime,
+    pub modified: time::OffsetDateTime,
 }
 
 // ---------------------------------------------------------------------------

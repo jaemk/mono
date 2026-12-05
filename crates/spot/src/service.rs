@@ -7,8 +7,10 @@ use axum::{
 };
 use axum_extra::extract::cookie::{Cookie, CookieJar};
 use base64::Engine as _;
-use chrono::{DateTime, Duration, TimeZone, Utc};
 use sqlx::PgPool;
+use time::format_description::well_known::Rfc3339;
+use time::serde::rfc3339;
+use time::{Duration, OffsetDateTime};
 
 use crate::{models, spotify, SpotState};
 use common::crypto;
@@ -231,11 +233,14 @@ pub struct CurrentUser {
     pub user_id: i64,
     pub user_name: String,
     pub play_id: i64,
-    pub played_at: chrono::DateTime<chrono::Utc>,
-    pub played_at_minute: chrono::DateTime<chrono::Utc>,
+    #[serde(with = "rfc3339")]
+    pub played_at: OffsetDateTime,
+    #[serde(with = "rfc3339")]
+    pub played_at_minute: OffsetDateTime,
     pub track_name: String,
     pub track_artist_names: Vec<String>,
-    pub last_known_listen: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(with = "rfc3339::option")]
+    pub last_known_listen: Option<OffsetDateTime>,
     pub is_listening: Option<bool>,
 }
 
@@ -345,11 +350,10 @@ impl RecentParams {
     fn range_days(&self) -> i64 {
         self.days.unwrap_or(7) as i64
     }
-    fn range_start(&self) -> DateTime<Utc> {
-        Utc::now()
-            .checked_sub_signed(Duration::days(self.range_days()))
-            .or_else(|| Some("2021-03-01".parse::<DateTime<Utc>>().unwrap()))
-            .unwrap()
+    fn range_start(&self) -> OffsetDateTime {
+        OffsetDateTime::now_utc()
+            .checked_sub(Duration::days(self.range_days()))
+            .unwrap_or(time::macros::datetime!(2021-03-01 00:00 UTC))
     }
 }
 
@@ -453,8 +457,8 @@ async fn new_one_time_login_token(pool: &PgPool, redirect: Option<String>) -> Re
 }
 
 pub(crate) async fn insert_one_time_token(pool: &PgPool, token: &str) -> Result<()> {
-    let expires = chrono::Utc::now()
-        .checked_add_signed(chrono::Duration::seconds(120))
+    let expires = OffsetDateTime::now_utc()
+        .checked_add(Duration::seconds(120))
         .ok_or_else(|| crate::StringError("error computing token expiry".to_string()))?;
     sqlx::query("insert into spot.one_time_tokens (token, expires) values ($1, $2)")
         .bind(token)
@@ -552,8 +556,8 @@ async fn upsert_user(
     .fetch_one(&mut *tr)
     .await
     .map_err(|e| format!("error upserting user {:?}", e))?;
-    let expires = Utc::now()
-        .checked_add_signed(Duration::seconds(config.auth_expiration_seconds as i64))
+    let expires = OffsetDateTime::now_utc()
+        .checked_add(Duration::seconds(config.auth_expiration_seconds as i64))
         .ok_or("error creating expiration timestamp")?;
     sqlx::query(
         "insert into
@@ -631,10 +635,11 @@ async fn _recently_played_user(
     {
         let played_at = item["played_at"]
             .as_str()
-            .ok_or_else(|| format!("played_at: unexpected shape {:?}", item))?
-            .parse::<chrono::DateTime<chrono::Utc>>()
-            .map_err(|e| format!("invalid datetime {:?}", e))?;
-        let duration_ms = chrono::Duration::milliseconds(
+            .ok_or_else(|| format!("played_at: unexpected shape {:?}", item))?;
+        let played_at = OffsetDateTime::parse(played_at, &Rfc3339)
+            .map_err(|e| format!("invalid datetime {:?}", e))?
+            .to_offset(time::UtcOffset::UTC);
+        let duration_ms = Duration::milliseconds(
             item["track"]["duration_ms"]
                 .as_i64()
                 .ok_or_else(|| format!("duration: unexpected shape {:?}", item))?,
@@ -814,7 +819,8 @@ async fn _currently_playing_user(
                 current
             ))
         })?;
-        let played_at = chrono::Utc.timestamp_millis_opt(start_millis).unwrap();
+        let played_at = OffsetDateTime::from_unix_timestamp_nanos(start_millis as i128 * 1_000_000)
+            .map_err(|e| crate::StringError(format!("invalid timestamp {start_millis}: {e}")))?;
         let played_at_minute = utils::truncate_to_minute(played_at)?;
         let spotify_id = spotify_id.as_str().ok_or_else(|| {
             crate::StringError(format!(
@@ -972,15 +978,15 @@ async fn _background_currently_playing_poll_inner(
     pool: &PgPool,
     config: &crate::config::Config,
 ) -> Result<()> {
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let two_minutes_ago = now
-        .checked_sub_signed(Duration::seconds(120))
+        .checked_sub(Duration::seconds(120))
         .ok_or_else(|| crate::StringError("error subtracting 2mins from now".to_string()))?;
     let ten_seconds_ago = now
-        .checked_sub_signed(Duration::seconds(10))
+        .checked_sub(Duration::seconds(10))
         .ok_or_else(|| crate::StringError("error subtracting 10s from now".to_string()))?;
     let thirty_seconds_ago = now
-        .checked_sub_signed(Duration::seconds(30))
+        .checked_sub(Duration::seconds(30))
         .ok_or_else(|| crate::StringError("error subtracting 30s from now".to_string()))?;
 
     let active_users = sqlx::query_as::<_, models::User>(
@@ -1158,20 +1164,21 @@ mod tests {
     fn recent_params_range_start_is_in_the_past() {
         let params = RecentParams { days: Some(7) };
         let start = params.range_start();
-        assert!(start < Utc::now(), "range_start should be in the past");
+        assert!(
+            start < OffsetDateTime::now_utc(),
+            "range_start should be in the past"
+        );
     }
 
     #[test]
     fn recent_params_range_start_is_approximately_correct() {
         let params = RecentParams { days: Some(7) };
         let start = params.range_start();
-        let expected = Utc::now().checked_sub_signed(Duration::days(7)).unwrap();
-        let diff_secs = (Utc::now() - start).num_seconds();
+        let diff_secs = (OffsetDateTime::now_utc() - start).whole_seconds();
         assert!(
             (604_798..=604_802).contains(&diff_secs),
             "range_start should be approximately 7 days ago, diff={diff_secs}s"
         );
-        let _ = expected;
     }
 
     // ---------------------------------------------------------------------------
@@ -1300,8 +1307,8 @@ mod tests {
         clean_spot_db(&pool).await;
 
         let token = "test-expired-token";
-        let past = chrono::Utc::now()
-            .checked_sub_signed(chrono::Duration::seconds(10))
+        let past = OffsetDateTime::now_utc()
+            .checked_sub(Duration::seconds(10))
             .unwrap();
         sqlx::query("insert into spot.one_time_tokens (token, expires) values ($1, $2)")
             .bind(token)

@@ -1,7 +1,7 @@
-use chrono::{DateTime, Duration, Utc};
 use rand::distr::Alphanumeric;
 use rand::RngExt;
 use sqlx::FromRow;
+use time::{Duration, OffsetDateTime};
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
 
@@ -51,14 +51,14 @@ struct PasteRow {
     pub key: String,
     pub storage_uri: String,
     pub content_type: String,
-    pub date_created: DateTime<Utc>,
-    pub date_viewed: DateTime<Utc>,
-    pub exp_date: Option<DateTime<Utc>>,
+    pub date_created: OffsetDateTime,
+    pub date_viewed: OffsetDateTime,
+    pub exp_date: Option<OffsetDateTime>,
     /// Populated by the sweeper when a paste is enqueued for deletion.
     /// Only materialised here so that `FromRow` doesn't error on the column;
     /// the value is not used in application logic.
     #[allow(dead_code)]
-    pub date_queued: Option<DateTime<Utc>>,
+    pub date_queued: Option<OffsetDateTime>,
 }
 
 // ---------------------------------------------------------------------------
@@ -91,9 +91,9 @@ impl NewPaste {
     ) -> anyhow::Result<Paste> {
         let key = get_new_key(pool).await?;
 
-        let now = Utc::now();
+        let now = OffsetDateTime::now_utc();
         let exp_date = ttl_seconds.map(|secs| {
-            now.checked_add_signed(Duration::seconds(secs as i64))
+            now.checked_add(Duration::seconds(secs as i64))
                 .expect("invalid date operation")
         });
 
@@ -157,9 +157,9 @@ pub struct Paste {
     pub key: String,
     pub content: String,
     pub content_type: String,
-    pub date_created: DateTime<Utc>,
-    pub date_viewed: DateTime<Utc>,
-    pub exp_date: Option<DateTime<Utc>>,
+    pub date_created: OffsetDateTime,
+    pub date_viewed: OffsetDateTime,
+    pub exp_date: Option<OffsetDateTime>,
 }
 
 /// Returns `true` if an S3 error indicates the object was not found.
@@ -178,7 +178,7 @@ pub struct DeletionRequest {
     pub storage_uri: String,
     /// When the paste was first created; used to decide whether the S3
     /// bucket lifecycle policy has already cleaned up the object.
-    pub date_created: DateTime<Utc>,
+    pub date_created: OffsetDateTime,
 }
 
 impl Paste {
@@ -204,14 +204,14 @@ impl Paste {
     pub async fn queue_outdated_for_deletion(
         pool: &common::db::DbPool,
         deletion_tx: &mpsc::Sender<DeletionRequest>,
-        max_cutoff: DateTime<Utc>,
-        now: DateTime<Utc>,
+        max_cutoff: OffsetDateTime,
+        now: OffsetDateTime,
     ) -> anyhow::Result<u64> {
         #[derive(FromRow)]
         struct OutdatedRow {
             id: i32,
             storage_uri: String,
-            date_created: DateTime<Utc>,
+            date_created: OffsetDateTime,
         }
 
         // Atomically stamp date_queued = now() on all qualifying rows and
@@ -297,7 +297,7 @@ impl Paste {
                 Ok(())
             }
             Err(e) => {
-                let age_days = (Utc::now() - req.date_created).num_days();
+                let age_days = (OffsetDateTime::now_utc() - req.date_created).whole_days();
                 if age_days >= S3_BUCKET_TTL_DAYS {
                     // The bucket lifecycle policy has already removed the
                     // object, so we can commit even without an S3 success.
@@ -339,7 +339,7 @@ impl Paste {
             "UPDATE pastes SET date_viewed = $1 WHERE key = $2
              RETURNING id, key, storage_uri, content_type, date_created, date_viewed, exp_date, date_queued",
         )
-        .bind(Utc::now())
+        .bind(OffsetDateTime::now_utc())
         .bind(key)
         .fetch_optional(pool)
         .await?
@@ -347,7 +347,7 @@ impl Paste {
 
         // Expiry check — route through attempt_deletion for transactional cleanup.
         if let Some(exp_date) = row.exp_date {
-            if exp_date <= Utc::now() {
+            if exp_date <= OffsetDateTime::now_utc() {
                 let req = DeletionRequest {
                     id: row.id,
                     storage_uri: row.storage_uri.clone(),
