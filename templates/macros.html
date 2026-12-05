@@ -1,9 +1,9 @@
 
 
 {% macro nav_link(id, hash, icon_class, text) %}
-    <a id="{{id}}" href="{{hash}}" class="trow clicky nav-link highlighty" alt="{{text}}">
+    <a id="{{id}}" href="{{hash}}" class="trow clicky nav-link highlighty">
         <div class="nav-content valign-wrapper">
-            <i class="material-icons nav-icon {{icon_class}}" alt="{{text}}"></i>
+            <i class="material-icons nav-icon {{icon_class}}" aria-hidden="true"></i>
             {{text}}
         </div>
     </a>
@@ -13,7 +13,7 @@
 {% macro image_link(image_url, url, text) %}
     <a href="{{url}}" target="_blank" class="trow clicky nav-link highlighty">
         <div class="nav-content valign-wrapper">
-            <img style="width: 30px; margin-right: 10px;" src="{{image_url}}"/>
+            <img style="width: 30px; margin-right: 10px;" src="{{image_url}}" alt=""/>
             {{text}}
         </div>
     </a>
@@ -23,7 +23,7 @@
 {% macro icon_link(icon, url, text) %}
     <a href="{{url}}" target="_blank" class="trow clicky nav-link highlighty">
         <div class="nav-content valign-wrapper">
-            <i style="font-size: 30px; margin-right: 10px;" class="material-icons nav-icon">{{icon}}</i>
+            <i style="font-size: 30px; margin-right: 10px;" class="material-icons nav-icon" aria-hidden="true">{{icon}}</i>
             {{text}}
         </div>
     </a>
@@ -49,18 +49,16 @@
 
 
 {% macro proj(name, link_url, desc) %}
-    <div class="col s12 m6">
-        <a href="{{link_url}}" target="_blank" class="nav-link">
-            <div class="proj-item card-panel z-depth-4 clicky highlighty">
-                <div class="proj-title">
-                    {{name}}
-                </div>
-                <div class="proj-text">
-                    {{desc}}
-                </div>
+    <a href="{{link_url}}" target="_blank" class="nav-link">
+        <div class="proj-item card-panel z-depth-4 clicky highlighty">
+            <div class="proj-title">
+                {{name}}
             </div>
-        </a>
-    </div>
+            <div class="proj-text">
+                {{desc}}
+            </div>
+        </div>
+    </a>
 {% endmacro proj %}
 
 

@@ -36,7 +36,7 @@
     <div id="-about" class="section myblue">
         <h4 class="section-title"> About </h4>
         <div class="mugshot-container">
-            <img class="mugshot" src="/static/assets/mugshot3.jpg"/>
+            <img class="mugshot" src="/static/assets/mugshot3.jpg" alt="Photo of James Kominick"/>
         </div>
         <div class="about-text">
             Highly motivated, proactive, detail-oriented software engineer with a background in mechanical engineering.
@@ -48,37 +48,17 @@
     <div id="-projects" class="section mygrey">
         <h4 class="section-title"> Projects </h4>
 
-        <div class="proj-group">
-            <div class="row proj-row">
-                {{ macros::proj(name="cached", link_url="https://github.com/jaemk/cached",
-                                desc="Function memoization inspired by Python decorators") }}
-                {{ macros::proj(name="self_update", link_url="https://github.com/jaemk/self_update",
-                                desc="Self-update functionality for Rust executables") }}
-            </div>
-            <div class="row proj-row">
-                {{ macros::proj(name="migrant_lib", link_url="https://github.com/jaemk/migrant_lib",
-                                desc="Embeddable database configuration and migration management library") }}
-                {{ macros::proj(name="migrant", link_url="https://github.com/jaemk/migrant",
-                                desc="Database migration management") }}
-            </div>
-            <div class="row proj-row">
-                {{ macros::proj(name="transfer", link_url="https://github.com/jaemk/transfer",
-                                desc="Encrypted file sharing utility -- server, web client, & CLI client") }}
-                {{ macros::proj(name="proxy", link_url="https://github.com/jaemk/proxy",
-                                desc="Command-line proxy server") }}
-            </div>
-            <div class="row proj-row">
-                {{ macros::proj(name="upaste", link_url="https://github.com/jaemk/upaste-server",
-                                desc="Personal pastebin clone -- server, web client, & CLI client") }}
-                {{ macros::proj(name="notify-hook", link_url="https://github.com/jaemk/notify-hook",
-                                desc="GitHub PushEvent compatible post-receive git hook") }}
-            </div>
-            <div class="row proj-row">
-                {{ macros::proj(name="mini_http", link_url="https://github.com/jaemk/mini_http",
-                                desc="Barebones asynchronous HTTP server") }}
-                {{ macros::proj(name="badge-cache", link_url="https://github.com/jaemk/badge-cache",
-                                desc="Shields.io badge caching service for the Rustlang community cookbook") }}
-            </div>
+        <div class="proj-group proj-grid">
+            {{ macros::proj(name="cached", link_url="https://github.com/jaemk/cached",
+                            desc="Rust cache structures and function memoization") }}
+            {{ macros::proj(name="self_update", link_url="https://github.com/jaemk/self_update",
+                            desc="Self updates for Rust executables") }}
+            {{ macros::proj(name="mind", link_url="https://github.com/jaemk/mind",
+                            desc="Package manager for agent tooling: meld git repos of skills, agents, rules, and tools into Claude Code, Gemini, and Codex") }}
+            {{ macros::proj(name="sirene", link_url="https://github.com/jaemk/sirene",
+                            desc="Local native Mermaid editor and renderer") }}
+            {{ macros::proj(name="migrant", link_url="https://github.com/jaemk/migrant",
+                            desc="Database migration management for PostgreSQL, SQLite, and MySQL") }}
         </div>
     </div>
 
@@ -142,18 +122,18 @@
             {{ macros::exp_company(org="Communally", time="2016 to 2018") }}
             <hr class="exp-hr"/>
 
-            {{ macros::exp_bullet(t="Lead development of a responsive budgeting tool webapp (JavaScript/React)") }}
-            {{ macros::exp_sub_bullet(t="Participate in research and development of required features and overall UI design") }}
-            {{ macros::exp_sub_bullet(t="Design and build a new REST api, integrating with the existing backend system") }}
-            {{ macros::exp_sub_bullet(t="Architect new database schema and handle transformation and migration of legacy data") }}
-            {{ macros::exp_sub_bullet(t="Accommodate a myriad of unplanned feature requests") }}
-            {{ macros::exp_bullet(t="Lead migration of backend services to Python3 and upgrades of production systems (systemd, gunicorn)") }}
-            {{ macros::exp_bullet(t="Maintain and update a comprehensive Django application (Python)") }}
-            {{ macros::exp_bullet(t="Re-architect core database (PostgreSQL) schemas to improve query performance and programming ergonomics") }}
-            {{ macros::exp_bullet(t="Develop a report generation framework to allow quickly defining complex reports as Python data structures,
+            {{ macros::exp_bullet(t="Led development of a responsive budgeting tool webapp (JavaScript/React)") }}
+            {{ macros::exp_sub_bullet(t="Participated in research and development of required features and overall UI design") }}
+            {{ macros::exp_sub_bullet(t="Designed and built a new REST API, integrating with the existing backend system") }}
+            {{ macros::exp_sub_bullet(t="Architected a new database schema and handled transformation and migration of legacy data") }}
+            {{ macros::exp_sub_bullet(t="Accommodated a myriad of unplanned feature requests") }}
+            {{ macros::exp_bullet(t="Led migration of backend services to Python 3 and upgrades of production systems (systemd, gunicorn)") }}
+            {{ macros::exp_bullet(t="Maintained and updated a comprehensive Django application (Python)") }}
+            {{ macros::exp_bullet(t="Re-architected core database (PostgreSQL) schemas to improve query performance and programming ergonomics") }}
+            {{ macros::exp_bullet(t="Developed a report generation framework to allow quickly defining complex reports as Python data structures,
                                      enabling faster development and consistent, maintainable code") }}
-            {{ macros::exp_bullet(t="Collaborate with User Experience and Business Analysts in developing well-defined project specifications") }}
-            {{ macros::exp_bullet(t="Automate build/compilation and deployments of various production, training, and demo sites") }}
+            {{ macros::exp_bullet(t="Collaborated with User Experience and Business Analysts in developing well-defined project specifications") }}
+            {{ macros::exp_bullet(t="Automated build/compilation and deployments of various production, training, and demo sites") }}
         </div>
 
         <div class="exp-entry card-panel z-depth-4">
@@ -178,7 +158,7 @@
             <hr class="exp-hr"/>
 
             {{ macros::exp_bullet(t="Designed and constructed attitude control system capable of momentum wheel recharge via deployed arm mounted thrusters") }}
-            {{ macros::exp_bullet(t="Developed real-time wireless communcation system using on-board Raspberry Pi for remote control and data acquisition") }}
+            {{ macros::exp_bullet(t="Developed real-time wireless communication system using on-board Raspberry Pi for remote control and data acquisition") }}
             {{ macros::exp_bullet(t="Tested/integrated critical sensors and communication protocols into microprocessor control system") }}
             {{ macros::exp_bullet(t="Characterized, tested, and modified off-the-shelf RC motor for integration in flywheel assembly") }}
         </div>
@@ -187,7 +167,7 @@
             {{ macros::exp_title(org="Philly Shipyard", title="Hull Design Engineering Intern", time="2013 to 2015") }}
             <hr class="exp-hr"/>
 
-            {{ macros::exp_bullet(t="Developed automated report genration system (Python), reducing preparation time from hours to minutes") }}
+            {{ macros::exp_bullet(t="Developed automated report generation system (Python), reducing preparation time from hours to minutes") }}
             {{ macros::exp_bullet(t="Designed and analyzed hull support structures required for assembly and transportation
                                      of various hull sections using AutoCAD, Autodesk Inventor, and Nastran") }}
             {{ macros::exp_bullet(t="Created detailed frame fabrication drawings and itemized assembly and material reports using AutoCAD") }}
@@ -211,7 +191,7 @@
 
             {{ macros::exp_bullet(t="Designed and conducted product performance tests for new and existing products") }}
             {{ macros::exp_bullet(t="Quantified and delivered laboratory test results for product documentation and customer requests") }}
-            {{ macros::exp_bullet(t="Created, revised, and maintenanced 2-D and 3-D drawings using AutoCAD, Catia V5, and SAP PLM software") }}
+            {{ macros::exp_bullet(t="Created, revised, and maintained 2-D and 3-D drawings using AutoCAD, Catia V5, and SAP PLM software") }}
             {{ macros::exp_bullet(t="Assisted in and contributed to the design of new and innovative products") }}
         </div>
 
@@ -221,7 +201,7 @@
         <h4 class="section-title"> Education </h4>
 
         <div class="exp-entry education card-panel z-depth-4 black-text">
-            {{ macros::exp_title(org="Mechincal Engineering (BSME): Magna Cum Laude, GPA: 3.7/4.0 -- June 2015",
+            {{ macros::exp_title(org="Mechanical Engineering (BSME): Magna Cum Laude, GPA: 3.7/4.0 -- June 2015",
                                 title="Drexel University -- Philadelphia, PA",
                                 time="") }}
             <hr class="exp-hr"/>
