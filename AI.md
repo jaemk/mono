@@ -4,7 +4,7 @@
 - `cd` is aliased in this shell — always use `builtin cd` instead
 
 ## Project
-- Rust workspace with seven crates: `crates/common`, `crates/spot`, `crates/mono`, `crates/paste`, `crates/mapour`, `crates/komino`, `crates/tick`
+- Rust workspace with eight crates: `crates/common`, `crates/spot`, `crates/mono`, `crates/paste`, `crates/mapour`, `crates/komino`, `crates/tick`, `crates/santa-run`
 - Feature specs live in `spec/`; see `spec/README.md` for status
 - Main binary is `mono` in `crates/mono`
 

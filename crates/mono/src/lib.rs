@@ -93,6 +93,16 @@ pub fn app(
             "/tick/",
             get(|| async { axum::response::Redirect::permanent("/tick") }),
         )
+        .nest("/santa-run", santa_run::router())
+        .route(
+            "/santa-run/",
+            get(|| async {
+                axum::response::Redirect::temporary(&format!(
+                    "/santa-run/{}",
+                    santa_run::CURRENT_YEAR
+                ))
+            }),
+        )
         .merge(flip::router());
     if state.mapour_state.is_some() {
         router = router.nest("/mapour", mapour::service::router(state.clone()));

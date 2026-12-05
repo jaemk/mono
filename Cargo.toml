@@ -7,6 +7,7 @@ members = [
     "crates/mapour",
     "crates/komino",
     "crates/tick",
+    "crates/santa-run",
 ]
 resolver = "2"
 
@@ -61,3 +62,4 @@ paste = { path = "crates/paste" }
 mapour = { path = "crates/mapour" }
 komino = { path = "crates/komino" }
 tick = { path = "crates/tick" }
+santa-run = { path = "crates/santa-run" }

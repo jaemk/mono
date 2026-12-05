@@ -264,6 +264,21 @@ test("tick serves the page and its scripts", async () => {
 });
 
 // ---------------------------------------------------------------------------
+// santa-run (static: one page per year)
+// ---------------------------------------------------------------------------
+
+test("santa-run serves the 2026 page", async () => {
+  const c = new Client();
+  const page = await expectStatus(await c.get("/santa-run/2026"), 200, "santa-run 2026 page");
+  assert.match(page, /<title>CRFD Santa Run Interactive Route Map/);
+  for (const id of ["map", "panel", "runsContainer", "routeScrubber", "loadingOverlay"]) {
+    assert.ok(page.includes(`id="${id}"`), `santa-run page has #${id}`);
+  }
+  expectRedirect(await c.get("/santa-run/2026/"), "/santa-run/2026", "santa-run trailing slash");
+  expectRedirect(await c.get("/santa-run"), "/santa-run/2026", "santa-run current year");
+});
+
+// ---------------------------------------------------------------------------
 // mapour (mounted only when MAPOUR_ENABLED=true)
 // ---------------------------------------------------------------------------
 
