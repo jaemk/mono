@@ -1,0 +1,288 @@
+// Post-deploy browser checks for the santa-run page: the live page is driven
+// in a headless chrome or firefox (puppeteer-core, `npm ci` in acceptance/).
+// The routing services the page calls in live mode (Overpass, Photon, OSRM)
+// are always stubbed, so a run never loads them; only the basemap test lets
+// a few real tiles through.
+//
+//   make acceptance
+//   ACCEPTANCE_BASE=http://localhost:3000 node --test acceptance/santa-run.test.mjs
+//
+// ACCEPTANCE_BROWSER is the browser binary; by default the first of
+// google-chrome, chromium, and firefox found under /usr/bin. A path naming
+// firefox is driven as firefox, anything else as chrome.
+
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import puppeteer from "puppeteer-core";
+
+const BASE = (process.env.ACCEPTANCE_BASE || "https://kominick.com").replace(/\/$/, "");
+const PAGE = `${BASE}/santa-run/2026`;
+const TIMEOUT_MS = 60000;
+const RUNS = [1, 2, 3, 4, 5];
+const CORS = { "access-control-allow-origin": "*" };
+
+const BROWSER =
+  process.env.ACCEPTANCE_BROWSER ||
+  ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/firefox"].find((p) =>
+    fs.existsSync(p),
+  );
+
+let browser;
+let profile;
+
+before(async () => {
+  assert.ok(BROWSER, "no browser found; set ACCEPTANCE_BROWSER");
+  const firefox = /firefox/.test(BROWSER);
+  // a profile under the checkout, which a snap firefox can read (its /tmp is private)
+  const cache = new URL("./node_modules/.cache/", import.meta.url).pathname;
+  fs.mkdirSync(cache, { recursive: true });
+  profile = fs.mkdtempSync(`${cache}browser-`);
+  browser = await puppeteer.launch({
+    browser: firefox ? "firefox" : "chrome",
+    executablePath: BROWSER,
+    headless: true,
+    userDataDir: profile,
+    args: firefox ? [] : ["--no-sandbox"],
+  });
+});
+
+after(async () => {
+  await browser?.close();
+  if (profile) fs.rmSync(profile, { recursive: true, force: true });
+});
+
+// A deterministic stand-in for a geocoded point near Charlestown
+function fakePoint(q) {
+  let h = 0;
+  for (const ch of q) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return [-71.72 + (((h >>> 10) % 1000) / 1000) * 0.12, 41.37 + ((h % 1000) / 1000) * 0.08];
+}
+
+/**
+ * Answer the page's outside requests. Overpass is always busy, so live mode
+ * places turns through Photon (`photon`: "found" geocodes every street, "empty"
+ * finds none) and OSRM draws straight lines between them.
+ */
+function stub(req, { photon = "found", routes = true, tiles = false }) {
+  const url = req.url();
+  if (!routes && url.startsWith(`${PAGE}/routes.json`)) return req.respond({ status: 404, body: "" });
+  if (url.includes("/api/interpreter")) return req.respond({ headers: CORS, status: 504, body: "busy" });
+  if (url.includes("photon.komoot.io")) {
+    const q = new URL(url).searchParams.get("q") || "";
+    const features = photon === "found" ? [{ geometry: { coordinates: fakePoint(q) } }] : [];
+    return req.respond({ headers: CORS, status: 200, contentType: "application/json", body: JSON.stringify({ features }) });
+  }
+  if (url.includes("/route/v1/driving/")) {
+    const coords = new URL(url).pathname.split("/driving/")[1].split(";").map((p) => p.split(",").map(Number));
+    const body = { code: "Ok", routes: [{ geometry: { coordinates: coords } }], waypoints: coords.map(() => ({ distance: 1 })) };
+    return req.respond({ headers: CORS, status: 200, contentType: "application/json", body: JSON.stringify(body) });
+  }
+  if (!tiles && /tile\.openstreetmap\.org|nationalmap\.gov/.test(url)) return req.respond({ status: 404, body: "" });
+  return req.continue();
+}
+
+/** Open the page in a fresh context (no route cache) and wait for its routes. */
+async function open(t, opts = {}) {
+  const context = await browser.createBrowserContext();
+  t.after(() => context.close());
+  const page = await context.newPage();
+  await page.setViewport({ width: 1200, height: 900 });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.setRequestInterception(true);
+  page.on("request", (r) => stub(r, opts).catch(() => {}));
+  await page.goto(`${PAGE}${opts.query || ""}`, { waitUntil: "load" });
+  await settled(page);
+  return { page, errors };
+}
+
+/** Wait until no run is still loading. */
+function settled(page) {
+  return page.waitForFunction(
+    () => !state.isLoadingRoutes && RUN_SPECS.every((r) => state.runStatus[r.id] && state.runStatus[r.id].status !== "loading"),
+    { timeout: TIMEOUT_MS },
+  );
+}
+
+const ui = (page) =>
+  page.evaluate(() => {
+    const text = (id) => document.getElementById(id).textContent.trim();
+    const hidden = (id) => document.getElementById(id).classList.contains("hidden");
+    return {
+      search: location.search,
+      status: text("cacheStatusText"),
+      total: text("totalMileageBadge"),
+      pill: hidden("loadingOverlay") ? null : `${text("loadingText")} | ${text("loadingRetryText")}`,
+      liveLabel: text("btnRefreshLabel"),
+      useSavedShown: !hidden("btnSavedRoutes"),
+      runs: Object.fromEntries(RUN_SPECS.map((r) => [r.id, (state.runStatus[r.id] || {}).status])),
+      badges: Object.fromEntries(
+        RUN_SPECS.map((r) => [r.id, hidden(`runLoadingBadge_${r.id}`) ? "" : text(`runLoadingBadge_${r.id}`)]),
+      ),
+      drawn: RUN_SPECS.filter((r) => state.routeLayers[r.id] && state.map.hasLayer(state.routeLayers[r.id].group)).map(
+        (r) => r.id,
+      ),
+      attribution: document.querySelector(".leaflet-control-attribution").textContent,
+    };
+  });
+
+const everyRun = (value) => Object.fromEntries(RUNS.map((id) => [id, value]));
+
+test("santa-run draws the reviewed routes by default and credits OpenStreetMap", async (t) => {
+  const { page, errors } = await open(t);
+  const reviewed = await (await fetch(`${PAGE}/routes.json`)).json();
+  const got = await ui(page);
+  assert.equal(got.search, "");
+  assert.equal(got.status, "Reviewed routes");
+  assert.deepEqual(got.runs, everyRun("ok"));
+  assert.deepEqual(got.badges, everyRun(""));
+  assert.deepEqual(got.drawn, RUNS);
+  assert.equal(got.pill, null);
+  assert.match(got.total, /^\d+\.\d mi total$/);
+  // the page draws exactly the checked in routes
+  const lengths = await page.evaluate(() => Object.fromEntries(RUN_SPECS.map((r) => [r.id, state.routeCoords[r.id].length])));
+  for (const id of RUNS) assert.equal(lengths[id], reviewed.routes[id].coords.length, `run ${id} points`);
+  assert.equal(got.liveLabel, "Load live");
+  assert.equal(got.useSavedShown, false);
+  // SANTA-8: the map and the footer credit OpenStreetMap contributors
+  assert.match(got.attribution, /OpenStreetMap contributors/);
+  const footer = await page.$eval('aside a[href="https://www.openstreetmap.org/copyright"]', (a) => a.closest("span").textContent);
+  assert.match(footer, /Map data .* OpenStreetMap contributors/);
+  assert.deepEqual(errors, []);
+});
+
+test("santa-run collapses an expanded run from its header, None, and its checkbox", async (t) => {
+  const { page } = await open(t);
+  const expanded = () =>
+    page.evaluate(() => ({ steps: !document.getElementById("runSteps_2").classList.contains("hidden"), focused: state.focusedRunId }));
+  const header = 'button[data-run-focus="2"]';
+  await page.click(header);
+  assert.deepEqual(await expanded(), { steps: true, focused: 2 });
+  await page.click(header);
+  assert.deepEqual(await expanded(), { steps: false, focused: null });
+  await page.click(header);
+  await page.click("#btnShowNone");
+  assert.deepEqual(await expanded(), { steps: false, focused: null });
+  await page.click("#btnShowAll");
+  await page.click(header);
+  await page.click("#runCheck_2");
+  assert.deepEqual(await expanded(), { steps: false, focused: null });
+});
+
+test("santa-run keeps checked runs in full color while one is expanded, and dims unchecked runs", async (t) => {
+  const { page } = await open(t);
+  const styles = () =>
+    page.evaluate(() =>
+      Object.fromEntries(
+        RUN_SPECS.map((r) => {
+          const layer = state.routeLayers[r.id];
+          return [r.id, { opacity: layer.line.options.opacity, weight: layer.line.options.weight, drawn: state.map.hasLayer(layer.group) }];
+        }),
+      ),
+    );
+  const full = { opacity: 0.95, weight: 5, drawn: true };
+  const focused = { opacity: 0.95, weight: 5.8, drawn: true };
+  const dimmed = { opacity: 0.3, weight: 5, drawn: true };
+
+  await page.click('button[data-run-focus="2"]');
+  assert.deepEqual(await styles(), { 1: full, 2: focused, 3: full, 4: full, 5: full });
+  await page.click("#runCheck_1");
+  await page.click("#runCheck_3");
+  assert.deepEqual(await styles(), { 1: dimmed, 2: focused, 3: dimmed, 4: full, 5: full });
+  // the expanded run is drawn on top of the others
+  const top = await page.evaluate(() => {
+    // routes draw on one canvas, in the order of its draw list
+    const order = [];
+    for (let o = state.canvasRenderer._drawFirst; o; o = o.next) order.push(o.layer);
+    const at = (id) => order.indexOf(state.routeLayers[id].line);
+    return Object.fromEntries(RUN_SPECS.map((r) => [r.id, at(r.id)]));
+  });
+  assert.ok(RUNS.every((id) => id === 2 || top[id] < top[2]), `the expanded run should be drawn over the others: ${JSON.stringify(top)}`);
+  await page.click("#btnShowNone");
+  assert.deepEqual(await styles(), everyRun(dimmed));
+});
+
+test("santa-run basemaps load OpenStreetMap and USGS tiles with their credits", async (t) => {
+  const { page } = await open(t, { tiles: true });
+  const seen = [];
+  page.on("response", (r) => {
+    if (/tile\.openstreetmap\.org|nationalmap\.gov/.test(r.url())) seen.push({ status: r.status(), url: r.url() });
+  });
+  const buttons = await page.$$eval("button[data-basemap]", (bs) => bs.map((b) => b.dataset.basemap));
+  assert.deepEqual(buttons, ["streets", "satellite"]);
+  for (const [key, host, credit] of [
+    ["satellite", "basemap.nationalmap.gov", /USGS The National Map/],
+    ["streets", "tile.openstreetmap.org", /OpenStreetMap contributors/],
+  ]) {
+    seen.length = 0;
+    await page.click(`button[data-basemap="${key}"]`);
+    await page.waitForFunction(
+      (h) => [...document.querySelectorAll(".leaflet-tile-loaded")].some((img) => img.src.includes(h)),
+      { timeout: TIMEOUT_MS },
+      host,
+    );
+    const tiles = seen.filter((s) => s.url.includes(host));
+    assert.ok(tiles.length > 0, `${key}: no tiles from ${host}`);
+    assert.deepEqual(tiles.filter((s) => s.status !== 200), [], `${key}: tiles that failed`);
+    assert.match((await ui(page)).attribution, credit, `${key} credit`);
+  }
+  // the imagery is scaled up past its native zoom 16 instead of going blank
+  const zoom = await page.evaluate(() => {
+    document.querySelector('button[data-basemap="satellite"]').click();
+    state.map.setView([41.4515, -71.6703], 18, { animate: false });
+    return state.map.getZoom();
+  });
+  assert.equal(zoom, 18);
+  await page.waitForFunction(
+    () => [...document.querySelectorAll(".leaflet-tile-loaded")].some((img) => /\/tile\/16\//.test(img.src)),
+    { timeout: TIMEOUT_MS },
+  );
+});
+
+test("santa-run loads live routes on request and goes back to the saved ones", async (t) => {
+  const { page } = await open(t);
+  await page.click("#btnRefreshRoutes");
+  await page.waitForFunction(() => location.search === "?source=live", { timeout: TIMEOUT_MS });
+  await settled(page);
+  // turns are placed by street name with straight legs, so every run is approximate
+  let got = await ui(page);
+  assert.equal(got.search, "?source=live");
+  assert.equal(got.liveLabel, "Refresh");
+  assert.equal(got.useSavedShown, true);
+  assert.deepEqual(got.runs, everyRun("approx"));
+  assert.deepEqual(got.badges, everyRun("Approximate"));
+  assert.deepEqual(got.drawn, RUNS);
+  assert.equal(got.status, "Run 1, Run 2, Run 3, Run 4, Run 5 approximate · tap Retry");
+  assert.equal(got.pill, "5 of 5 runs loaded | Run 1, Run 2, Run 3, Run 4, Run 5 approximate.");
+  const reason = await page.$eval("#runLoadingBadge_1", (b) => b.title);
+  assert.match(reason, /road data unavailable, turns placed by street name/);
+  // only clean loads are cached
+  assert.equal(await page.evaluate(() => localStorage.getItem(CACHE_KEY)), null);
+
+  await page.click("#btnSavedRoutes");
+  await page.waitForFunction(() => document.getElementById("cacheStatusText").textContent === "Reviewed routes", {
+    timeout: TIMEOUT_MS,
+  });
+  got = await ui(page);
+  assert.equal(got.search, "");
+  assert.equal(got.liveLabel, "Load live");
+  assert.equal(got.useSavedShown, false);
+  assert.deepEqual(got.runs, everyRun("ok"));
+  assert.deepEqual(got.badges, everyRun(""));
+});
+
+// with no geocodes, runs 1-4 place no turns; run 5 still draws from its
+// fixed waypoints
+test("santa-run routes live when the saved routes are missing, and names the runs that failed", async (t) => {
+  const { page } = await open(t, { routes: false, photon: "empty" });
+  const got = await ui(page);
+  assert.equal(got.search, "");
+  assert.deepEqual(got.runs, { ...everyRun("failed"), 5: "approx" });
+  assert.deepEqual(got.badges, { ...everyRun("Failed"), 5: "Approximate" });
+  assert.deepEqual(got.drawn, [5]);
+  assert.equal(got.status, "Saved routes unavailable · Run 1, Run 2, Run 3, Run 4 failed; Run 5 approximate · tap Retry");
+  assert.equal(got.pill, "1 of 5 runs loaded | Run 1, Run 2, Run 3, Run 4 failed; Run 5 approximate.");
+  const meta = await page.$eval("#runMeta_1", (m) => m.textContent);
+  assert.equal(meta, "Could not load: no turns could be placed on the map");
+});

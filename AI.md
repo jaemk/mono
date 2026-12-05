@@ -42,6 +42,8 @@ with coverage thresholds, and a Docker image build. Deploys are still manual.
 After a deploy, `make acceptance` (or the manual `acceptance` workflow) runs
 `acceptance/live.test.mjs` against the live site: every mounted app, a paste round trip,
 and a full komino round with sealed reveals and an observer. Writes are short-lived.
+`acceptance/santa-run.test.mjs` drives the santa-run page in a headless chrome or firefox
+(puppeteer-core, installed by `npm ci` in `acceptance/`), with its routing services stubbed.
 Every feature or behavior change extends this suite as part of its test coverage, alongside the
 unit, integration, and client tests.
 

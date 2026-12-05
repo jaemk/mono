@@ -23,11 +23,14 @@ test-rust:
 test-js:
 	./bin/test-js.sh
 
-# post-deploy checks against the live site (node 22+ on PATH); see
-# acceptance/live.test.mjs for ACCEPTANCE_BASE and ACCEPTANCE_HOSTS
+# post-deploy checks against the live site (node 22+ on PATH, and chrome or
+# firefox for the browser checks); see acceptance/live.test.mjs for
+# ACCEPTANCE_BASE and ACCEPTANCE_HOSTS, acceptance/santa-run.test.mjs for
+# ACCEPTANCE_BROWSER
 acceptance: ACCEPTANCE_VERSION ?= $(shell git rev-parse --short=7 HEAD)
 acceptance:
-	ACCEPTANCE_VERSION=$(ACCEPTANCE_VERSION) node --test acceptance/live.test.mjs
+	npm ci --prefix acceptance --no-audit --no-fund --loglevel=error
+	ACCEPTANCE_VERSION=$(ACCEPTANCE_VERSION) node --test acceptance/live.test.mjs acceptance/santa-run.test.mjs
 
 lint:
 	cargo clippy --workspace --tests -- -D warnings
