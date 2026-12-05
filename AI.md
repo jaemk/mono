@@ -37,7 +37,8 @@ from PATH or nvm, or in a `node:24` container. `make test-rust` and `make test-j
 `.github/workflows/ci.yml` runs on every PR and push to main: fmt and clippy, `cargo audit
 --deny warnings` (ignores in `.cargo/audit.toml`), the full `bin/test-db.sh` suite against
 postgres plus a RustFS S3 store (so S3-backed tests run), the komino and tick client tests
-with coverage thresholds, and a Docker image build. Deploys are still manual.
+with coverage thresholds, and a Docker image build. Fly deploys every push to main (the
+app's GitHub integration), so merging a PR is the release.
 
 After a deploy, `make acceptance` (or the manual `acceptance` workflow) runs
 `acceptance/live.test.mjs` against the live site: every mounted app, a paste round trip,
