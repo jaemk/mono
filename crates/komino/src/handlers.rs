@@ -132,7 +132,7 @@ fn client_addr(headers: &HeaderMap) -> Option<&str> {
 /// who the client is for the per-address lock (ACCT-9) and its session's
 /// device (ACCT-19).
 fn limit(state: &State, headers: &HeaderMap) -> Result<accounts::Client> {
-    state.limiter.check(client_addr(headers))?;
+    accounts::check_limit(&state.limiter, client_addr(headers))?;
     let agent = headers
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok());

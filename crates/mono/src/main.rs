@@ -62,7 +62,25 @@ async fn main() {
         None
     };
 
-    let app = app(spot_state, paste_state, mapour_state, komino_state);
+    let tick_config = tick::Config::load();
+    let tick_state = if tick_config.accounts_enabled {
+        Some(
+            tick::service::init(tick_config)
+                .await
+                .expect("failed to initialize tick state"),
+        )
+    } else {
+        tracing::info!("tick accounts off (TICK_ACCOUNTS_ENABLED != true), serving the page only");
+        None
+    };
+
+    let app = app(
+        spot_state,
+        paste_state,
+        mapour_state,
+        komino_state,
+        tick_state,
+    );
     let addr = CONFIG.get_host_port();
     let listener = tokio::net::TcpListener::bind(&addr)
         .await

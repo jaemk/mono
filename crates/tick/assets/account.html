@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>tick account</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Ccircle%20cx%3D%2216%22%20cy%3D%2216%22%20r%3D%2214%22%20fill%3D%22%230b120e%22%20stroke%3D%22%237cfc9a%22%20stroke-width%3D%222%22%2F%3E%3Cpath%20d%3D%22M16%2016%20L16%206%20M16%2016%20L23%2019%22%20stroke%3D%22%237cfc9a%22%20stroke-width%3D%222.5%22%20stroke-linecap%3D%22round%22%2F%3E%3C%2Fsvg%3E">
+  <link rel="stylesheet" href="/tick/static/app.css">
+</head>
+<body>
+  <header class="bar">
+    <a class="brand" href="/tick">tick</a>
+    <span class="sub">account</span>
+    <span id="account-bar" class="account-bar" hidden>
+      <a id="account-user" class="account-user" href="/tick/account" hidden></a>
+      <button id="account-btn" class="small">sign in</button>
+    </span>
+  </header>
+
+  <main id="account-page" class="account-page">
+    <section class="panel">
+      <h1>account</h1>
+      <p id="acct-anon" hidden>You are not signed in, so tick keeps your settings and positions in
+        this browser only. <button type="button" id="acct-signin" class="link">Sign in or create an
+        account</button> to keep your settings, watches, and timings on any device.</p>
+      <p id="acct-error" class="account-error" role="alert"></p>
+      <div id="acct-body" hidden>
+        <p>signed in as <strong id="acct-username"></strong> <span id="acct-summary" class="hint"></span></p>
+
+        <section class="account-form">
+          <h2>devices</h2>
+          <p id="sessions-text"></p>
+          <ul id="acct-devices" class="device-list"></ul>
+          <p id="sessions-error" class="account-error" role="alert"></p>
+          <button type="button" id="sessions-submit">sign out other devices</button>
+        </section>
+
+        <form id="username-form" class="account-form">
+          <h2>change username</h2>
+          <label>new username
+            <input id="un-new" maxlength="24" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+          </label>
+          <label>password
+            <input id="un-password" type="password" maxlength="256" autocomplete="current-password" required>
+          </label>
+          <p id="un-error" class="account-error" role="alert"></p>
+          <button id="un-submit" class="primary">change username</button>
+        </form>
+
+        <form id="password-form" class="account-form">
+          <h2>change password</h2>
+          <input id="pw-username" type="text" autocomplete="username" hidden>
+          <label>current password
+            <input id="pw-current" type="password" maxlength="256" autocomplete="current-password" required>
+          </label>
+          <label>new password <span class="hint">at least 8 characters</span>
+            <input id="pw-new" type="password" maxlength="256" autocomplete="new-password" required>
+          </label>
+          <p id="pw-error" class="account-error" role="alert"></p>
+          <button id="pw-submit" class="primary">change password</button>
+          <p class="hint">This signs you out on every other device.</p>
+        </form>
+
+        <form id="recovery-form" class="account-form">
+          <h2>recovery code</h2>
+          <p id="recovery-status"></p>
+          <label>password
+            <input id="recovery-password" type="password" maxlength="256" autocomplete="current-password" required>
+          </label>
+          <p id="recovery-error" class="account-error" role="alert"></p>
+          <button id="recovery-submit">make a new recovery code</button>
+          <p class="hint">A new code replaces the old one.</p>
+        </form>
+
+        <form id="delete-form" class="account-form">
+          <h2>delete account</h2>
+          <p>Deletes your account with its settings, watches, timings, and recordings, for good.</p>
+          <label>password
+            <input id="delete-password" type="password" maxlength="256" autocomplete="current-password" required>
+          </label>
+          <p id="delete-error" class="account-error" role="alert"></p>
+          <button id="delete-submit" class="danger">delete account</button>
+        </form>
+      </div>
+    </section>
+  </main>
+
+  <dialog id="account" class="info-dialog" aria-labelledby="account-title">
+    <form id="account-form" class="info-content account-form">
+      <h3 id="account-title">sign in</h3>
+      <p id="account-about"></p>
+      <label>username
+        <input id="account-username" maxlength="24" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+      </label>
+      <label id="account-code-row" hidden>recovery code
+        <input id="account-code" maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false">
+      </label>
+      <label><span id="account-password-label">password</span>
+        <input id="account-password" type="password" maxlength="256" autocomplete="current-password" required>
+      </label>
+      <p id="account-error" class="account-error" role="alert"></p>
+      <div class="dialog-buttons">
+        <button id="account-submit" class="primary">sign in</button>
+        <button type="button" id="account-close">close</button>
+      </div>
+      <div class="dialog-links">
+        <button type="button" id="account-switch" class="link">new here? create an account</button>
+        <button type="button" id="account-forgot" class="link">forgot your password?</button>
+      </div>
+      <p class="hint">Signing in sets one cookie, which keeps this browser signed in; nothing else is kept in cookies.</p>
+    </form>
+  </dialog>
+
+  <dialog id="recovery" class="info-dialog" aria-labelledby="recovery-title">
+    <div class="info-content">
+      <h3 id="recovery-title">your recovery code</h3>
+      <p>Keep this somewhere safe. If you forget your password, it is the only way back into your
+        account. It is shown only now, and works once; using it gives you a new one.</p>
+      <p><code id="recovery-code" class="recovery-code"></code></p>
+      <div class="dialog-buttons">
+        <button type="button" id="recovery-copy">copy</button>
+        <button type="button" id="recovery-done" class="primary">I saved it</button>
+      </div>
+      <p id="recovery-copied" class="session-note" role="status"></p>
+    </div>
+  </dialog>
+
+  <script src="/tick/static/account.js"></script>
+</body>
+</html>

@@ -37,7 +37,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 # every service with a database; each reads <NAME>_DB_{USER,PASS,HOST,PORT,NAME}
-SERVICES=(spot paste mapour komino)
+SERVICES=(spot paste mapour komino tick)
 
 TEST_ID="$(openssl rand -hex 4)"
 

@@ -925,6 +925,7 @@ dependencies = [
  "ring",
  "serde",
  "sqlx",
+ "tokio",
 ]
 
 [[package]]
@@ -3822,10 +3823,22 @@ dependencies = [
 name = "tick"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "aws-config",
+ "aws-sdk-s3",
  "axum",
+ "axum-extra",
  "axum-test",
+ "chrono",
+ "common",
+ "hex",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
  "tokio",
  "tower-http",
+ "tracing",
 ]
 
 [[package]]

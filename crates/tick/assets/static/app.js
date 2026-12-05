@@ -148,6 +148,13 @@
         "average is the mean rate and beat error over the saved positions. delta is the fastest position less the slowest: under about 10 s/d is good for a mechanical watch, and a large delta points to a balance out of poise or a worn pivot rather than the regulator setting. copy puts the table on the clipboard as text.",
       ],
     },
+    watches: {
+      title: "Watches",
+      body: [
+        "Signed in, the positions table can be saved under a watch on your account as a timing, with a note if you like (after a service, fully wound, and so on). Timing the same watch again later shows how it has changed.",
+        "Pick a watch, or new watch... and a name, and press save positions. Each timing lists its positions, average rate and beat error, and delta; load puts its positions back in the table, and delete removes it. Your settings are kept on your account too.",
+      ],
+    },
     trace: {
       title: "Beat trace",
       body: [
@@ -407,6 +414,22 @@
     let cursor = null;
     // nested dragenter/dragleave pairs over the page (TICK-32)
     let dragDepth = 0;
+    // the finished recording behind the save link: { bytes, name, secs }
+    let lastRec = null;
+    // listeners for what an account keeps (library.js): settings,
+    // positions, and recording
+    const listeners = { settings: [], positions: [], recording: [] };
+    // true while settings from an account are applied, so they are not
+    // sent straight back
+    let quiet = false;
+
+    function on(event, fn) {
+      listeners[event].push(fn);
+    }
+
+    function emit(event, value) {
+      for (const fn of listeners[event]) fn(value);
+    }
 
     function loadSettings() {
       try {
@@ -674,6 +697,8 @@
       el.save.textContent = `save recording (${secs} s, ${(bytes.length / 1e6).toFixed(1)} MB)`;
       el.save.title = `download ${name}`;
       el.save.hidden = false;
+      lastRec = { bytes, name, secs };
+      emit("recording", lastRec);
     }
 
     function clearSave() {
@@ -682,6 +707,8 @@
       saveUrl = null;
       el.save.removeAttribute("href");
       el.save.hidden = true;
+      lastRec = null;
+      emit("recording", null);
     }
 
     /** Open the mic; the run button reads `starting...` until it opens or fails. */
@@ -1432,20 +1459,24 @@
       if (next) el.sessionPos.value = next;
       el.sessionNote.textContent = `saved ${POSITIONS[pos]}${full ? "" : " (before the averaging window filled)"}`;
       renderSession();
+      emit("positions", session);
     }
 
     function removePosition(pos) {
-      session = session.filter((r) => r.pos !== pos);
-      saveSession();
-      el.sessionNote.textContent = "";
-      renderSession();
+      setPositions(session.filter((r) => r.pos !== pos));
     }
 
     function clearSession() {
-      session = [];
+      setPositions([]);
+    }
+
+    /** Replace the positions table, as a saved timing loads it (TACCT-25). */
+    function setPositions(rows) {
+      session = sanitizeSession(rows.map((r) => ({ ...r })));
       saveSession();
       el.sessionNote.textContent = "";
       renderSession();
+      emit("positions", session);
     }
 
     async function copySession() {
@@ -1471,7 +1502,8 @@
         return;
       }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (el.info.hasAttribute("open") || el.bphDialog.hasAttribute("open")) return;
+      // any open dialog: the info dialog, the picker, or the account's
+      if (doc.querySelector("dialog[open]")) return;
       const t = e.target;
       if (t && t.closest && t.closest("input, select, textarea, summary")) return;
       if (e.key === " ") {
@@ -1517,6 +1549,7 @@
       settings[key] = value;
       settings = sanitize(settings);
       saveSettings();
+      if (!quiet) emit("settings", { ...settings });
       if (key === "span" || key === "target") {
         // display only: the readings stand
         if (key === "target") renderSession();
@@ -1545,6 +1578,23 @@
         }
       }
       render();
+    }
+
+    /**
+     * Take an account's settings (TACCT-18) as if each changed one were
+     * picked on the page, without sending them back.
+     */
+    function applySettings(s) {
+      const next = sanitize(s);
+      quiet = true;
+      try {
+        for (const key of Object.keys(DEFAULTS)) {
+          if (next[key] !== settings[key]) onSetting(key, next[key]);
+        }
+      } finally {
+        quiet = false;
+      }
+      showSettings();
     }
 
     function start() {
@@ -1625,6 +1675,12 @@
       record: startRecording,
       analyzeFile,
       feed,
+      // for what an account keeps (library.js)
+      on,
+      applySettings,
+      positions: () => session.map((r) => ({ ...r })),
+      setPositions,
+      recording: () => lastRec,
       // for tests
       state: () => ({ settings, readings, beats, waves, beatCount, locked, running: !!source, analysis, session, cursor, wake }),
     };
@@ -1649,6 +1705,8 @@
       INFO,
     };
   } else {
-    createTick(root).start();
+    // library.js picks it up for a signed in account
+    root.tickApp = createTick(root);
+    root.tickApp.start();
   }
 })(typeof window === "undefined" ? globalThis : window);

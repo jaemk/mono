@@ -50,7 +50,7 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
-      # s3-compatible store so the paste and mapour storage tests run instead of skipping
+      # s3-compatible store so the paste, mapour, and tick storage tests run instead of skipping
       s3:
         image: rustfs/rustfs@sha256:1803faef57627e2d9c2e7d89d655d712ddded5389040054987163043fecb6a3c
         env:
@@ -77,6 +77,10 @@ jobs:
       KOMINO_DB_PORT: "5432"
       KOMINO_DB_USER: komino
       KOMINO_DB_PASS: komino
+      TICK_DB_HOST: localhost
+      TICK_DB_PORT: "5432"
+      TICK_DB_USER: tick
+      TICK_DB_PASS: tick
       SPOT_ENC_KEY: "01234567890123456789012345678901"
       PASTE_ENCRYPTION_KEY: "01234567890123456789012345678901"
       PASTE_SIGNING_KEY: "01234567890123456789012345678901"
@@ -107,7 +111,7 @@ jobs:
             curl -s -o /dev/null http://localhost:9000/ && break
             sleep 1
           done
-          for bucket in kom-paste kom-mapour; do
+          for bucket in kom-paste kom-mapour kom-tick; do
             curl -sS -f --aws-sigv4 "aws:amz:us-east-1:s3" --user testkey:testsecret -X PUT "http://localhost:9000/$bucket"
           done
       - run: ./bin/test-db.sh

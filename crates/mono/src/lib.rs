@@ -41,6 +41,9 @@ pub struct AppState {
     pub mapour_state: Option<mapour::State>,
     // None when komino is disabled (KOMINO_ENABLED != true)
     pub komino_state: Option<komino::State>,
+    // None when tick accounts are off (TICK_ACCOUNTS_ENABLED != true); the
+    // tick page is served either way
+    pub tick_state: Option<tick::State>,
 }
 
 impl FromRef<AppState> for spot::SpotState {
@@ -73,22 +76,38 @@ impl FromRef<AppState> for komino::State {
     }
 }
 
+impl FromRef<AppState> for tick::State {
+    fn from_ref(state: &AppState) -> Self {
+        state
+            .tick_state
+            .clone()
+            .expect("tick account handlers are not mounted when tick accounts are off")
+    }
+}
+
 pub fn app(
     spot_state: spot::SpotState,
     paste_state: paste::State,
     mapour_state: Option<mapour::State>,
     komino_state: Option<komino::State>,
+    tick_state: Option<tick::State>,
 ) -> Router {
     let state = AppState {
         spot_state,
         paste_state,
         mapour_state,
         komino_state,
+        tick_state,
+    };
+    let tick = if state.tick_state.is_some() {
+        tick::service::router(state.clone())
+    } else {
+        tick::router()
     };
     let mut router = Router::new()
         .nest("/spot", spot::service::router(state.clone()))
         .nest("/paste", paste::service::router(state.clone()))
-        .nest("/tick", tick::router())
+        .nest("/tick", tick)
         .route(
             "/tick/",
             get(|| async { axum::response::Redirect::permanent("/tick") }),

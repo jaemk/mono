@@ -26,7 +26,13 @@ async fn test_index_serves_the_page() {
         .starts_with("text/html"));
     let body = response.text();
     assert!(body.contains("<title>tick</title>"));
-    for script in ["detector.js", "app.js", "app.css"] {
+    for script in [
+        "detector.js",
+        "app.js",
+        "account.js",
+        "library.js",
+        "app.css",
+    ] {
         assert!(
             body.contains(&format!("/tick/static/{script}")),
             "page links {script}"
@@ -41,6 +47,8 @@ async fn test_static_assets_serve() {
         ("/tick/static/app.js", "javascript"),
         ("/tick/static/detector.js", "javascript"),
         ("/tick/static/worklet.js", "javascript"),
+        ("/tick/static/account.js", "javascript"),
+        ("/tick/static/library.js", "javascript"),
         ("/tick/static/app.css", "text/css"),
     ] {
         let response = server.get(path).await;
@@ -53,7 +61,14 @@ async fn test_static_assets_serve() {
 #[tokio::test]
 async fn test_unknown_paths_are_not_found() {
     let server = get_server();
-    for path in ["/tick/api", "/tick/static/missing.js", "/tick/x"] {
+    // without accounts there is no account page or api (TACCT-1)
+    for path in [
+        "/tick/api",
+        "/tick/api/me",
+        "/tick/account",
+        "/tick/static/missing.js",
+        "/tick/x",
+    ] {
         let response = server.get(path).expect_failure().await;
         response.assert_status(StatusCode::NOT_FOUND);
     }

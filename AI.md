@@ -33,6 +33,15 @@ reachable without a password (as in CI) or starts a throwaway `postgres:16` cont
 `bin/test-js.sh` runs the komino and tick client tests (`crates/{komino,tick}/web`) with node
 from PATH or nvm, or in a `node:24` container. `make test-rust` and `make test-js` run either half.
 
+## Accounts
+- komino and tick have separate account tables, but share `common::accounts` (username and
+  password rules, the per-address limiter, recovery codes, and one pool of password hashing
+  slots per machine)
+- tick's database, account page, and api exist only with `TICK_ACCOUNTS_ENABLED=true`; the
+  page itself is always served
+- `bin/tick-recordings.sh allow|revoke <username>` and `list` set tick's recording upload
+  allowance by hand, over `fly proxy 15432:5432 -a kom-db` in production
+
 ## CI
 `.github/workflows/ci.yml` runs on every PR and push to main: fmt and clippy, `cargo audit
 --deny warnings` (ignores in `.cargo/audit.toml`), the full `bin/test-db.sh` suite against

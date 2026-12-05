@@ -1,7 +1,8 @@
 // Post-deploy acceptance checks against the live site. Every mounted app gets
 // at least one request that reaches its handlers, and the apps with storage
 // get a write and a read back. Writes are kept short-lived: pastes expire in
-// a minute and komino rooms are left at the end (idle ones are swept).
+// a minute, komino rooms are left at the end (idle ones are swept), and
+// accounts are deleted at the end.
 //
 //   make acceptance                 # against production
 //   ACCEPTANCE_BASE=http://localhost:3000 ACCEPTANCE_HOSTS=0 make acceptance
@@ -234,7 +235,7 @@ test("flip serves the page, flips, and keeps odds and coin per cookie", async ()
 });
 
 // ---------------------------------------------------------------------------
-// tick (static: the page and its client scripts)
+// tick: the page and its client scripts, and accounts
 // ---------------------------------------------------------------------------
 
 test("tick serves the page and its scripts", async () => {
@@ -261,6 +262,81 @@ test("tick serves the page and its scripts", async () => {
   const worklet = await c.get("/tick/static/worklet.js");
   await worklet.text();
   assert.match(worklet.headers.get("content-type"), /javascript/);
+});
+
+test("tick accounts keep settings, watches, and timings, and delete without a trace", async (t) => {
+  const phone = new Client();
+  const laptop = new Client();
+  const page = await expectStatus(await phone.get("/tick"), 200, "tick page");
+  for (const id of ["account-bar", "account-btn", "account", "account-form", "recovery", "watches-panel", "watch-pick", "watch-save", "timings-body", "recordings-panel", "upload"]) {
+    assert.ok(page.includes(`id="${id}"`), `tick page has #${id}`);
+  }
+  for (const [path, marker] of [
+    ["/tick/static/account.js", "/account/sign-out-device"],
+    ["/tick/static/library.js", "/watches"],
+  ]) {
+    assert.ok((await expectStatus(await phone.get(path), 200, path)).includes(marker), `${path} has ${marker}`);
+  }
+  const account = await expectStatus(await phone.get("/tick/account"), 200, "tick account page");
+  for (const id of ["account-page", "acct-devices", "username-form", "password-form", "recovery-form", "delete-form"]) {
+    assert.ok(account.includes(`id="${id}"`), `tick account page has #${id}`);
+  }
+  // without an account nothing is kept, not even a cookie (TACCT-2)
+  assert.deepEqual(await phone.json("GET", "/tick/api/me"), { username: null });
+  assert.equal(phone.cookies.size, 0, "no cookie without an account");
+  await phone.json("GET", "/tick/api/watches", {}, 401);
+
+  const username = `accept-${crypto.randomUUID().slice(0, 8)}`;
+  const password = "acceptance pw 1";
+  const made = await phone.json("POST", "/tick/api/signup", { json: { username, password } });
+  t.after(async () => {
+    await phone.post("/tick/api/account/delete", { json: { password } }).then((r) => r.text()).catch(() => {});
+  });
+  assert.equal(made.username, username);
+  assert.equal(made.recordings, false);
+  assert.match(made.recovery_code, /^[0-9a-z]{5}(-[0-9a-z]{5}){4}$/);
+  assert.ok(phone.cookies.has("tick_session"), "sign up sets the session cookie");
+
+  // settings follow the account to another browser, cleaned (TACCT-18)
+  const { settings } = await phone.json("POST", "/tick/api/settings", { json: { settings: { bph: 28800, average: 30, span: 7 } } });
+  assert.deepEqual(settings, { bph: 28800, average: 30, span: 60, correction: 0, sensitivity: "normal", target: "off" });
+  const signedIn = await laptop.json("POST", "/tick/api/login", { json: { username, password } });
+  assert.deepEqual(signedIn.settings, settings);
+
+  // a watch and a timing under it, seen from the other browser
+  const watch = await phone.json("POST", "/tick/api/watches", { json: { name: "acceptance watch" } });
+  await phone.json("POST", "/tick/api/watches", { json: { name: "ACCEPTANCE WATCH" } }, 409);
+  const positions = [
+    { pos: "DU", rate: 4.2, beatError: 0.3, bph: 28800 },
+    { pos: "CD", rate: -1.5, beatError: 0.5, bph: 28800 },
+  ];
+  const timing = await phone.json("POST", `/tick/api/watches/${watch.id}/timings`, { json: { positions, note: "acceptance" } });
+  assert.deepEqual(timing.positions, positions);
+  const { watches } = await laptop.json("GET", "/tick/api/watches");
+  assert.equal(watches.length, 1);
+  assert.equal(watches[0].timings, 1);
+  assert.equal(watches[0].last.id, timing.id);
+  const { timings } = await laptop.json("GET", `/tick/api/watches/${watch.id}/timings`);
+  assert.deepEqual(timings.map((x) => x.note), ["acceptance"]);
+
+  // recordings stay off until an operator allows them (TACCT-21)
+  const wav = Buffer.alloc(58);
+  const refused = await phone.json("POST", "/tick/api/recordings?name=a.wav", { body: wav, headers: { "content-type": "audio/wav" } }, 403);
+  assert.equal(refused.code, "not_allowed");
+  assert.deepEqual(await phone.json("GET", "/tick/api/recordings"), { allowed: false, recordings: [] });
+
+  const info = await phone.json("GET", "/tick/api/account");
+  assert.equal(info.sessions, 2);
+  assert.equal(info.watches, 1);
+  assert.equal(info.timings, 1);
+  assert.equal(info.uploads, 0);
+  assert.equal((await phone.json("POST", "/tick/api/account/sign-out-others")).ended, 1);
+  assert.deepEqual(await laptop.json("GET", "/tick/api/me"), { username: null }, "the other device is signed out");
+
+  await phone.json("POST", "/tick/api/account/delete", { json: { password: "not it" } }, 401);
+  await phone.json("POST", "/tick/api/account/delete", { json: { password } });
+  assert.deepEqual(await phone.json("GET", "/tick/api/me"), { username: null }, "a deleted account is signed out");
+  await laptop.json("POST", "/tick/api/login", { json: { username, password } }, 401);
 });
 
 // ---------------------------------------------------------------------------

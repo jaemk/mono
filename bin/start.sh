@@ -33,4 +33,13 @@ if [ "${KOMINO_ENABLED:-false}" = "true" ]; then
     popd
 fi
 
+# tick migrations only run once its accounts are on and its db exists
+if [ "${TICK_ACCOUNTS_ENABLED:-false}" = "true" ]; then
+    pushd migrations/tick
+    migrant setup
+    migrant list
+    migrant apply -a || true
+    popd
+fi
+
 exec "$@"

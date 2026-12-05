@@ -8,11 +8,13 @@ Everything runs in the browser; the server only serves the assets.
 
 ### TICK-1
 `GET /tick` serves the page. `GET /tick/` redirects (308) to `/tick`. The client scripts
-and stylesheet are served under `/tick/static/`. No other route exists under `/tick`.
+and stylesheet are served under `/tick/static/`. No other route exists under `/tick`, except
+`/tick/account` and `/tick/api/*` while accounts are on (TACCT-1).
 
 ### TICK-2
-The server keeps no state for tick: no database, no cookies, no config flag. Audio never
-leaves the browser.
+Without an account (tick-accounts.md), the server keeps no state for tick: no cookies, and
+nothing stored. Audio never leaves the browser except as a recording an allowed account
+uploads (TACCT-21).
 
 ## Capture
 

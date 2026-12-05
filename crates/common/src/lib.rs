@@ -1,3 +1,4 @@
+pub mod accounts;
 pub mod crypto;
 pub mod db;
 pub mod test_utils;

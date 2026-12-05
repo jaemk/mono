@@ -13,6 +13,10 @@
     <span class="sub">watch timegrapher</span>
     <span id="status" class="status" data-state="idle" role="status" aria-live="polite">idle</span>
     <button class="info" data-info="status" aria-label="about the status">i</button>
+    <span id="account-bar" class="account-bar" hidden>
+      <a id="account-user" class="account-user" href="/tick/account" hidden></a>
+      <button id="account-btn" class="small">sign in</button>
+    </span>
   </header>
 
   <main>
@@ -32,6 +36,7 @@
             <button id="open" title="analyze an audio file of a watch ticking; or drop one on the page">analyze file</button>
             <input id="file" type="file" accept="audio/*,.wav,.mp3,.m4a,.aac,.ogg,.flac" hidden>
             <a id="save" class="button" hidden>save recording</a>
+            <button id="upload" hidden>upload recording</button>
           </div>
         </div>
       </div>
@@ -171,6 +176,43 @@
           </tfoot>
         </table>
       </section>
+
+      <section id="watches-panel" class="panel watches-panel" aria-label="watches" hidden>
+        <h2>watches <span class="hint">positions saved to your account</span>
+          <button class="info" data-info="watches" aria-label="about watches">i</button></h2>
+        <div class="session-controls">
+          <select id="watch-pick" aria-label="watch"></select>
+          <input id="watch-name" maxlength="40" placeholder="new watch name" aria-label="new watch name" hidden>
+          <input id="timing-note" maxlength="200" placeholder="note (optional)" aria-label="note">
+          <button id="watch-save" disabled>save positions</button>
+          <span id="watch-note" class="session-note" role="status"></span>
+        </div>
+        <div class="scroll">
+          <table class="session timings">
+            <thead>
+              <tr><th>taken</th><th>positions</th><th>rate s/d</th><th>beat error ms</th><th>delta</th><th>note</th><th></th></tr>
+            </thead>
+            <tbody id="timings-body"></tbody>
+          </table>
+        </div>
+        <div id="watch-manage" class="session-controls watch-manage" hidden>
+          <button id="watch-rename">rename watch</button>
+          <button id="watch-delete">delete watch</button>
+        </div>
+      </section>
+
+      <section id="recordings-panel" class="panel recordings-panel" aria-label="recordings" hidden>
+        <h2>recordings <span class="hint">uploaded to your account</span></h2>
+        <p id="recordings-note" class="session-note" role="status"></p>
+        <div class="scroll">
+          <table class="session recordings">
+            <thead>
+              <tr><th>name</th><th>watch</th><th>length</th><th>size</th><th></th></tr>
+            </thead>
+            <tbody id="recordings-body"></tbody>
+          </table>
+        </div>
+      </section>
     </div>
 
     <p class="help">
@@ -232,7 +274,49 @@
     </div>
   </dialog>
 
+  <dialog id="account" class="info-dialog" aria-labelledby="account-title">
+    <form id="account-form" class="info-content account-form">
+      <h3 id="account-title">sign in</h3>
+      <p id="account-about"></p>
+      <label>username
+        <input id="account-username" maxlength="24" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+      </label>
+      <label id="account-code-row" hidden>recovery code
+        <input id="account-code" maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false">
+      </label>
+      <label><span id="account-password-label">password</span>
+        <input id="account-password" type="password" maxlength="256" autocomplete="current-password" required>
+      </label>
+      <p id="account-error" class="account-error" role="alert"></p>
+      <div class="dialog-buttons">
+        <button id="account-submit" class="primary">sign in</button>
+        <button type="button" id="account-close">close</button>
+      </div>
+      <div class="dialog-links">
+        <button type="button" id="account-switch" class="link">new here? create an account</button>
+        <button type="button" id="account-forgot" class="link">forgot your password?</button>
+      </div>
+      <p class="hint">Signing in sets one cookie, which keeps this browser signed in; nothing else is kept in cookies.</p>
+    </form>
+  </dialog>
+
+  <dialog id="recovery" class="info-dialog" aria-labelledby="recovery-title">
+    <div class="info-content">
+      <h3 id="recovery-title">your recovery code</h3>
+      <p>Keep this somewhere safe. If you forget your password, it is the only way back into your
+        account. It is shown only now, and works once; using it gives you a new one.</p>
+      <p><code id="recovery-code" class="recovery-code"></code></p>
+      <div class="dialog-buttons">
+        <button type="button" id="recovery-copy">copy</button>
+        <button type="button" id="recovery-done" class="primary">I saved it</button>
+      </div>
+      <p id="recovery-copied" class="session-note" role="status"></p>
+    </div>
+  </dialog>
+
   <script src="/tick/static/detector.js"></script>
   <script src="/tick/static/app.js"></script>
+  <script src="/tick/static/account.js"></script>
+  <script src="/tick/static/library.js"></script>
 </body>
 </html>

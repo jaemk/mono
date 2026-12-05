@@ -7,7 +7,7 @@ primary_region = "ewr"
   HOST = "0.0.0.0"
   PORT = "3000"
   LOG_JSON = "true"
-  LOG_LEVEL = "mono=info,komino=info,tracing=info,axum=info"
+  LOG_LEVEL = "mono=info,komino=info,tick=info,tracing=info,axum=info"
   UGH_START_DATE = "2021-10-07T00:00:00Z"
   SPOT_DB_USER = "spot"
   SPOT_DB_NAME = "spot"
@@ -34,6 +34,13 @@ primary_region = "ewr"
   KOMINO_DB_HOST = "kom-db.flycast"
   KOMINO_DB_PORT = "5432"
   KOMINO_REAL_HOSTNAME = "https://kominick.com"
+  # needs the tick db, its secrets, and the kom-tick bucket first
+  TICK_ACCOUNTS_ENABLED = "true"
+  TICK_DB_USER = "tick"
+  TICK_DB_NAME = "tick"
+  TICK_DB_HOST = "kom-db.flycast"
+  TICK_DB_PORT = "5432"
+  TICK_S3_BUCKET = "kom-tick"
   AWS_ENDPOINT_URL_S3 = "https://t3.storage.dev"
   AWS_ENDPOINT_URL_IAM = "https://iam.storage.dev"
   AWS_REGION = "auto"
@@ -79,6 +86,8 @@ primary_region = "ewr"
 #  - KOMINO_DATABASE_URL
 #  - KOMINO_SIGNING_KEY
 #  - KOMINO_ECDH_KEY (P-256 scalar, 64 hex chars: openssl rand -hex 32)
+#  - TICK_DB_PASS
+#  - TICK_DATABASE_URL
 #  - AWS_ACCESS_KEY_ID
 #  - AWS_SECRET_ACCESS_KEY
 

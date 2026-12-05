@@ -6,7 +6,9 @@ export
 .PHONY: fmt test test-rust test-js acceptance lint run push \
 	db-setup db-setup-spot db-setup-spot-create db-setup-paste db-setup-paste-create \
 	db-setup-mapour db-setup-mapour-create db-setup-komino db-setup-komino-create \
+	db-setup-tick db-setup-tick-create \
 	db-migrate db-migrate-spot db-migrate-paste db-migrate-mapour db-migrate-komino \
+	db-migrate-tick \
 	migrant db-shell f
 
 fmt:
@@ -81,8 +83,18 @@ db-setup-komino-create:
 
 db-setup-komino: db-setup-komino-create db-migrate-komino
 
-db-setup: db-setup-spot db-setup-paste db-setup-mapour db-setup-komino
-db-migrate: db-migrate-spot db-migrate-paste db-migrate-mapour db-migrate-komino
+db-migrate-tick: migrant
+	cd migrations/tick && \
+		migrant setup && \
+		(migrant apply -a || echo "ok")
+
+db-setup-tick-create:
+	DB_NAME=tick DB_USER=tick DB_PASS=tick DB_HOST=localhost DB_PORT=5432 ./bin/setup-dev-db.sh
+
+db-setup-tick: db-setup-tick-create db-migrate-tick
+
+db-setup: db-setup-spot db-setup-paste db-setup-mapour db-setup-komino db-setup-tick
+db-migrate: db-migrate-spot db-migrate-paste db-migrate-mapour db-migrate-komino db-migrate-tick
 
 db-shell:
 	LOG_LEVEL=info fly pg connect -a kom-db

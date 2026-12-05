@@ -12,3 +12,4 @@ sqlx.workspace = true
 chrono.workspace = true
 serde.workspace = true
 log.workspace = true
+tokio.workspace = true

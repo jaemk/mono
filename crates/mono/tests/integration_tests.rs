@@ -35,11 +35,16 @@ async fn get_server() -> TestServer {
         .await
         .expect("failed to initialize komino state");
 
+    let tick_state = tick::service::init(tick::Config::load())
+        .await
+        .expect("failed to initialize tick state");
+
     TestServer::new(app(
         spot_state,
         paste_state,
         Some(mapour_state),
         Some(komino_state),
+        Some(tick_state),
     ))
 }
 
@@ -435,6 +440,14 @@ async fn test_tick_app_serves() {
     let response = server.get("/tick/static/detector.js").await;
     response.assert_status_ok();
     assert!(response.text().contains("createDetector"));
+
+    // with accounts on, the account page and api are mounted (TACCT-1)
+    let response = server.get("/tick/api/me").await;
+    response.assert_status_ok();
+    response.assert_json(&serde_json::json!({ "username": null }));
+    let response = server.get("/tick/account").await;
+    response.assert_status_ok();
+    assert!(response.text().contains("id=\"account-page\""));
 }
 
 /// With mapour disabled (state None) the router is not mounted and the rest
@@ -459,7 +472,7 @@ async fn test_mapour_disabled() {
     let paste_state = paste::service::init(paste::Config::load())
         .await
         .expect("failed to initialize paste state");
-    let server = TestServer::new(app(spot_state, paste_state, None, None));
+    let server = TestServer::new(app(spot_state, paste_state, None, None, None));
 
     server
         .get("/mapour")
@@ -469,6 +482,11 @@ async fn test_mapour_disabled() {
         .get("/komino")
         .await
         .assert_status(StatusCode::NOT_FOUND);
+    // tick accounts off: the page stays, the account routes go (TACCT-1)
+    server.get("/tick").await.assert_status_ok();
+    for path in ["/tick/api/me", "/tick/account"] {
+        server.get(path).await.assert_status(StatusCode::NOT_FOUND);
+    }
     server.get("/status").await.assert_status_ok();
 }
 

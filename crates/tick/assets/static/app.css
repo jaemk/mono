@@ -277,12 +277,169 @@ input {
   grid-template-areas:
     "rate readout"
     "trace scope"
-    "session session";
+    "session session"
+    "watches watches"
+    "recordings recordings";
   gap: 12px;
 }
 
 .session-panel {
   grid-area: session;
+}
+
+.watches-panel {
+  grid-area: watches;
+}
+
+.recordings-panel {
+  grid-area: recordings;
+}
+
+.watches-panel[hidden],
+.recordings-panel[hidden] {
+  display: none;
+}
+
+.scroll {
+  overflow-x: auto;
+}
+
+.session td.empty {
+  text-align: left;
+  color: var(--dim);
+  font-family: system-ui, sans-serif;
+}
+
+.session.timings td:nth-child(6) {
+  text-align: left;
+  white-space: normal;
+  color: var(--dim);
+}
+
+.session td a.button {
+  display: inline-block;
+}
+
+.watch-manage {
+  margin: 8px 0 0;
+}
+
+/* accounts (TACCT-24, TACCT-27) */
+.account-bar {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin-left: 12px;
+}
+
+.account-bar[hidden],
+.account-user[hidden] {
+  display: none;
+}
+
+.account-user {
+  color: var(--dim);
+  font-size: 13px;
+}
+
+.account-user:hover {
+  color: var(--phosphor);
+}
+
+button.small {
+  padding: 4px 10px;
+  font-size: 13px;
+}
+
+button.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--phosphor);
+  font: inherit;
+  text-decoration: underline;
+}
+
+button.danger {
+  border-color: var(--bad);
+  color: var(--bad);
+}
+
+.account-form {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.account-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  color: var(--dim);
+}
+
+.account-form input {
+  width: min(22rem, 100%);
+}
+
+.account-error {
+  min-height: 1em;
+  margin: 0;
+  color: var(--bad);
+  font-size: 13px;
+}
+
+.account-error:empty {
+  min-height: 0;
+}
+
+.dialog-buttons,
+.dialog-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+}
+
+.recovery-code {
+  font: 600 18px var(--mono);
+  letter-spacing: 0.06em;
+  color: var(--phosphor);
+  word-break: break-all;
+}
+
+.account-page {
+  max-width: 44rem;
+}
+
+.account-page h1 {
+  margin: 0 0 10px;
+  color: var(--phosphor);
+  font: 600 18px var(--mono);
+}
+
+.account-page .account-form {
+  margin-top: 18px;
+  padding-top: 12px;
+  border-top: 1px solid var(--edge);
+}
+
+.account-page h2 {
+  margin: 0;
+  font: 600 12px var(--mono);
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: var(--dim);
+}
+
+.device-list {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.device-list li {
+  margin: 2px 0;
 }
 
 .session-controls {
@@ -706,7 +863,17 @@ button.info:focus-visible {
       "rate"
       "trace"
       "scope"
-      "session";
+      "session"
+      "watches"
+      "recordings";
+  }
+
+  .bar {
+    flex-wrap: wrap;
+  }
+
+  .account-bar {
+    margin-left: 0;
   }
 
   .settings-box summary {
