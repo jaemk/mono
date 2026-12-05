@@ -589,7 +589,7 @@ pub async fn reveal(
     let (player, jar) = identify(&state, jar).await?;
     let room = models::room_by_code(&state.db, &code).await?;
     let client = sealed::parse_public(&req.client_key)
-        .ok_or_else(|| ApiError::invalid("client_key must be a P-256 public key"))?;
+        .ok_or_else(|| ApiError::invalid("client_key must be a P-521 public key"))?;
     let what = match (req.what.as_str(), req.id) {
         ("opening", _) => Secret::Opening,
         ("drawn", _) => Secret::Drawn,

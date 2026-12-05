@@ -17,16 +17,17 @@ and websocket frames hold ciphertext that needs the client's in-memory private k
 ## Keys
 
 ### SEAL-3
-The server holds a static ECDH P-256 key pair. The private scalar is `KOMINO_ECDH_KEY` (64 hex
-characters); without it a dev-only key is used, and startup fails when komino is enabled with
-the dev key. `GET /komino/api/key` returns `{kid, public_key}`: the uncompressed SEC1 point,
-base64url, and `kid`, the first 16 hex characters of its sha256.
+The server holds a static ECDH P-521 key pair. The private scalar is `KOMINO_ECDH_KEY` (132
+hex characters, 66 bytes); without it a dev-only key is used, and startup fails when komino is
+enabled with the dev key or a key of another size. `GET /komino/api/key` returns
+`{kid, public_key}`: the uncompressed SEC1 point (133 bytes), base64url, and `kid`, the first 16
+hex characters of its sha256.
 
 ### SEAL-4
 The client fetches the server key once at startup and caches it for the page's lifetime.
 
 ### SEAL-5
-The client generates a non-extractable ECDH P-256 key pair in memory (WebCrypto) and uses it
+The client generates a non-extractable ECDH P-521 key pair in memory (WebCrypto) and uses it
 for at most 5 minutes, then generates a new pair and drops the old one. The server enforces
 the window: the first reveal request with a client public key binds that key to the cookie
 player with a timestamp. A key older than 5 minutes is rejected as `key_expired` (http 409),
@@ -51,8 +52,9 @@ Opening and drawn reveals can repeat while allowed, so a reload keeps working.
 
 ### SEAL-7
 The response is `{kid, salt, iv, ct}` (base64url). The AES-256-GCM key is HKDF-SHA256 over
-the ECDH shared secret (the x coordinate of server private x client public), with the
-response's random 16 byte `salt` and info `komino reveal v1`. The iv is 12 random bytes and
+the ECDH shared secret (the 66 byte x coordinate of server private x client public, 528 bits
+from WebCrypto `deriveBits`), with the response's random 16 byte `salt` and info
+`komino reveal v2`. The iv is 12 random bytes and
 the additional data is the room code. The plaintext is json:
 `{"cards":[{"seat","slot","v"}]}` or `{"card": v}`.
 

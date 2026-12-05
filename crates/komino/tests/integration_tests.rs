@@ -112,7 +112,7 @@ async fn observer_count(state: &State, code: &str) -> i64 {
 
 /// A client's ECDH key pair, as the browser makes one (SEAL-5).
 struct ClientKey {
-    secret: p256::SecretKey,
+    secret: p521::SecretKey,
     public_b64: String,
 }
 
@@ -120,8 +120,10 @@ impl ClientKey {
     fn new() -> Self {
         use base64::Engine;
         let secret = loop {
-            let bytes = common::crypto::rand_bytes(32).unwrap();
-            if let Ok(s) = p256::SecretKey::from_slice(&bytes) {
+            let mut bytes = common::crypto::rand_bytes(komino::sealed::SCALAR_LEN).unwrap();
+            // a scalar is 521 bits; keep the top byte in range
+            bytes[0] &= 0x01;
+            if let Ok(s) = p521::SecretKey::from_slice(&bytes) {
                 break s;
             }
         };

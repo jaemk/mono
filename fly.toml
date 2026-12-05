@@ -78,7 +78,9 @@ primary_region = "ewr"
 #  - KOMINO_DB_PASS
 #  - KOMINO_DATABASE_URL
 #  - KOMINO_SIGNING_KEY
-#  - KOMINO_ECDH_KEY (P-256 scalar, 64 hex chars: openssl rand -hex 32)
+#  - KOMINO_ECDH_KEY (P-521 scalar, 132 hex chars:
+#      openssl ecparam -name secp521r1 -genkey -noout -outform DER \
+#        | openssl asn1parse -inform DER | grep 'OCTET STRING' | cut -d: -f4)
 #  - AWS_ACCESS_KEY_ID
 #  - AWS_SECRET_ACCESS_KEY
 

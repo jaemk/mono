@@ -42,7 +42,7 @@ uuid = { version = "1", features = ["v4"] }
 base64 = "0.23"
 hex = "0.4"
 ring = "0.17"
-p256 = { version = "0.14", default-features = false, features = ["ecdh", "std"] }
+p521 = { version = "0.14", default-features = false, features = ["ecdh", "std"] }
 async-trait = "0.1"
 time = "0.3"
 aws-config = { version = "1", features = ["behavior-version-latest"] }
