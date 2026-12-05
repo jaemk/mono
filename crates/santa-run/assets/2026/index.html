@@ -309,7 +309,7 @@
       <div id="loadingBar" class="h-full bg-gradient-to-r from-red-500 to-amber-400 rounded-full transition-all duration-300" style="width: 8%;"></div>
     </div>
     <div id="loadingRetryRow" class="hidden mt-2.5 flex items-center justify-between gap-2">
-      <span class="text-[11px] text-amber-200">Could not load road data.</span>
+      <span id="loadingRetryText" class="text-[11px] text-amber-200">Could not load road data.</span>
       <button
         id="btnRetryLoad"
         type="button"
@@ -708,9 +708,12 @@
     // =========================================================================
     // 2. Constants, Cache Config & Precomputed Routes Hook
     // =========================================================================
-    const CACHE_KEY = 'crfd_santa_routes_v3';
-    const CACHE_VERSION = 3;
+    // v4 drops caches written by earlier versions, which saved failed routes too
+    const CACHE_KEY = 'crfd_santa_routes_v4';
+    const CACHE_VERSION = 4;
     const CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+    // a run shorter than this did not route: every waypoint collapsed together
+    const MIN_RUN_MILES = 0.25;
 
     /**
      * Hardcoded Precomputed Routes Hook:
@@ -911,6 +914,7 @@
       stepRanges: {},        // { [runId]: [[startIdx, endIdx], ...] }
       visibleRuns: new Set([1, 2, 3, 4, 5]),
       loadedRuns: new Set(),
+      runStatus: {},         // { [runId]: { status: 'loading'|'ok'|'approx'|'failed', reason } }
       focusedRunId: null,
       focusedStreetName: null,
       highlightLayer: null,
@@ -1486,9 +1490,10 @@
     }
 
     function dijkstraPath(graph, lat1, lon1, lat2, lon2) {
+      // null when the graph has no path, so the caller can count the leg as a straight line
       const startId = findNearestGraphNode(graph, lat1, lon1);
       const endId = findNearestGraphNode(graph, lat2, lon2);
-      if (startId == null || endId == null) return [[lat1, lon1], [lat2, lon2]];
+      if (startId == null || endId == null) return null;
       if (startId === endId) return [[lat1, lon1], [lat2, lon2]];
 
       const dist = new Map([[startId, 0]]);
@@ -1511,7 +1516,7 @@
         }
       }
 
-      if (!prev.has(endId)) return [[lat1, lon1], [lat2, lon2]];
+      if (!prev.has(endId)) return null;
       const path = [];
       let curId = endId;
       while (curId != null) {
@@ -1523,8 +1528,9 @@
       return path;
     }
 
+    // Returns { coords, method: 'none'|'osrm'|'graph'|'straight', straightLegs }
     async function routeWaypointsOSRM(waypoints, graph, signal) {
-      if (!waypoints || waypoints.length < 2) return [];
+      if (!waypoints || waypoints.length < 2) return { coords: [], method: 'none', straightLegs: 0 };
 
       const coordStr = waypoints.map(w => `${w.lon.toFixed(5)},${w.lat.toFixed(5)}`).join(';');
       for (const base of OSRM_ENDPOINTS) {
@@ -1539,7 +1545,11 @@
                 Array.isArray(data.waypoints) &&
                 data.waypoints.some(wp => typeof wp.distance === 'number' && wp.distance > 350);
               if (!hasLargeJump || !graph) {
-                return data.routes[0].geometry.coordinates.map(([lon, lat]) => [lat, lon]);
+                return {
+                  coords: data.routes[0].geometry.coordinates.map(([lon, lat]) => [lat, lon]),
+                  method: 'osrm',
+                  straightLegs: 0
+                };
               }
             }
           }
@@ -1549,22 +1559,27 @@
       }
 
       if (!graph) {
-        return waypoints.map(w => [w.lat, w.lon]);
+        return {
+          coords: waypoints.map(w => [w.lat, w.lon]),
+          method: 'straight',
+          straightLegs: waypoints.length - 1
+        };
       }
 
       const fullCoords = [];
+      let straightLegs = 0;
       for (let i = 0; i < waypoints.length - 1; i++) {
-        const seg = dijkstraPath(
-          graph,
-          waypoints[i].lat,
-          waypoints[i].lon,
-          waypoints[i + 1].lat,
-          waypoints[i + 1].lon
-        );
+        const a = waypoints[i];
+        const b = waypoints[i + 1];
+        let seg = dijkstraPath(graph, a.lat, a.lon, b.lat, b.lon);
+        if (!seg) {
+          straightLegs++;
+          seg = [[a.lat, a.lon], [b.lat, b.lon]];
+        }
         if (fullCoords.length && seg.length) seg.shift();
         fullCoords.push(...seg);
       }
-      return fullCoords;
+      return { coords: fullCoords, method: 'graph', straightLegs };
     }
 
     async function lookupPhotonPoint(queryStr, cache, signal) {
@@ -1659,6 +1674,28 @@
           ? cachedRanges
           : computeStepRanges(coords, stepCoords || []);
       state.loadedRuns.add(spec.id);
+    }
+
+    function setRunStatus(runId, status, reason) {
+      state.runStatus[runId] = { status, reason: reason || '' };
+      updateRunRowMeta(runId);
+    }
+
+    // Drop whatever an earlier load drew for this run and show it as failed
+    function markRunFailed(spec, reason) {
+      if (state.routeLayers[spec.id] && state.map) {
+        state.map.removeLayer(state.routeLayers[spec.id].group);
+      }
+      delete state.routeLayers[spec.id];
+      delete state.routeCoords[spec.id];
+      delete state.routeCumDist[spec.id];
+      delete state.routeStats[spec.id];
+      delete state.stepCoords[spec.id];
+      delete state.stepRanges[spec.id];
+      state.loadedRuns.delete(spec.id);
+      if (state.scrubber.runId === spec.id) closeScrubber();
+      setRunStatus(spec.id, 'failed', reason);
+      updateTotalMileageBadge();
     }
 
     function renderSingleRun(spec) {
@@ -1830,6 +1867,7 @@
     function unfocusRun() {
       state.focusedRunId = null;
       state.focusedStreetName = null;
+      expandRunAccordion(null);
       clearStepHighlight();
       closeScrubber();
       applyFocusStyles();
@@ -2344,7 +2382,7 @@
       showToast._t = setTimeout(() => box.classList.add('opacity-0'), 2600);
     }
 
-    function setLoadingProgress({ show, text, percent, state: mode }) {
+    function setLoadingProgress({ show, text, percent, state: mode, retryText }) {
       const el = document.getElementById('loadingOverlay');
       const txt = document.getElementById('loadingText');
       const pct = document.getElementById('loadingPercent');
@@ -2369,6 +2407,8 @@
       ck.classList.toggle('hidden', mode !== 'done');
       er.classList.toggle('hidden', mode !== 'error');
       retryRow.classList.toggle('hidden', mode !== 'error');
+      const retryTxt = document.getElementById('loadingRetryText');
+      if (retryTxt) retryTxt.textContent = retryText || 'Could not load road data.';
     }
 
     function setCacheStatusText(text) {
@@ -2388,18 +2428,43 @@
         }
       }
       if (count > 0) {
-        badge.textContent = `${totalMiles.toFixed(1)} mi total`;
+        const partial = count < RUN_SPECS.length ? ` (${count} of ${RUN_SPECS.length} runs)` : '';
+        badge.textContent = `${totalMiles.toFixed(1)} mi total${partial}`;
         badge.classList.remove('hidden');
+      } else {
+        badge.classList.add('hidden');
       }
     }
 
+    const RUN_BADGES = {
+      loading: { text: 'Loading…', cls: 'bg-amber-100 text-amber-800 animate-pulse' },
+      approx: { text: 'Approximate', cls: 'bg-amber-100 text-amber-800' },
+      failed: { text: 'Failed', cls: 'bg-red-100 text-red-800' }
+    };
+
     function updateRunRowMeta(runId) {
+      const spec = RUN_SPECS.find(r => r.id === runId);
       const metaEl = document.getElementById(`runMeta_${runId}`);
       const badgeEl = document.getElementById(`runLoadingBadge_${runId}`);
-      if (badgeEl) badgeEl.classList.toggle('hidden', state.loadedRuns.has(runId));
-      if (metaEl && state.routeStats[runId]) {
+      const st = state.runStatus[runId] || { status: 'loading', reason: '' };
+      const badge = RUN_BADGES[st.status];
+      if (badgeEl) {
+        badgeEl.classList.toggle('hidden', !badge);
+        if (badge) {
+          badgeEl.textContent = badge.text;
+          badgeEl.className = `px-1.5 py-0.5 rounded text-[10px] font-semibold ${badge.cls}`;
+          badgeEl.title = st.reason;
+        }
+      }
+      if (!metaEl) return;
+      if (st.status === 'failed') {
+        metaEl.textContent = `Could not load: ${st.reason}`;
+      } else if (state.routeStats[runId]) {
         const s = state.routeStats[runId];
-        metaEl.textContent = `${s.miles.toFixed(1)} mi · ~${s.minLow}–${s.minHigh} min`;
+        const note = st.status === 'approx' ? ` · ${st.reason}` : '';
+        metaEl.textContent = `${s.miles.toFixed(1)} mi · ~${s.minLow}–${s.minHigh} min${note}`;
+      } else if (spec) {
+        metaEl.textContent = `${spec.steps.length} turns`;
       }
     }
 
@@ -2537,7 +2602,7 @@
       if (forceRefresh) {
         safeStorageRemove(CACHE_KEY);
         state.loadedRuns.clear();
-        for (const spec of RUN_SPECS) updateRunRowMeta(spec.id);
+        for (const spec of RUN_SPECS) setRunStatus(spec.id, 'loading');
       } else {
         const cached = loadCachedRoutes();
         if (cached && cached.payload && cached.payload.routes) {
@@ -2553,6 +2618,7 @@
             for (const spec of RUN_SPECS) {
               const entry = cached.payload.routes[spec.id];
               hydrateRunData(spec, entry.coords, entry.stepCoords, entry.stepRanges);
+              state.runStatus[spec.id] = { status: 'ok', reason: '' };
               renderSingleRun(spec);
             }
             setLoadingProgress({ show: false });
@@ -2612,34 +2678,58 @@
             state: 'loading'
           });
 
-          const resolvedWps = [];
-          const stepCoords = [];
-          let lastWp = null;
+          try {
+            const resolvedWps = [];
+            const stepCoords = [];
+            let lastWp = null;
 
-          if (spec.handoffFromPrev && prevRunLastWp) {
-            resolvedWps.push(prevRunLastWp);
-            lastWp = prevRunLastWp;
-          }
-
-          for (const step of spec.steps) {
-            const pts = graph
-              ? resolveStepWaypoints(graph, step.wp, lastWp)
-              : await resolveStepWaypointsViaPhoton(step.wp, photonCache, signal);
-            if (pts.length) {
-              resolvedWps.push(...pts);
-              lastWp = pts[pts.length - 1];
-              stepCoords.push({ lat: roundCoord(pts[0].lat), lon: roundCoord(pts[0].lon) });
-            } else {
-              stepCoords.push(null);
+            if (spec.handoffFromPrev && prevRunLastWp) {
+              resolvedWps.push(prevRunLastWp);
+              lastWp = prevRunLastWp;
             }
+
+            for (const step of spec.steps) {
+              const pts = graph
+                ? resolveStepWaypoints(graph, step.wp, lastWp)
+                : await resolveStepWaypointsViaPhoton(step.wp, photonCache, signal);
+              if (pts.length) {
+                resolvedWps.push(...pts);
+                lastWp = pts[pts.length - 1];
+                stepCoords.push({ lat: roundCoord(pts[0].lat), lon: roundCoord(pts[0].lon) });
+              } else {
+                stepCoords.push(null);
+              }
+            }
+
+            if (resolvedWps.length) prevRunLastWp = resolvedWps[resolvedWps.length - 1];
+
+            const routed = await routeWaypointsOSRM(resolvedWps, graph, signal);
+            const simplified = roundCoords(simplifyDouglasPeucker(routed.coords, 0.00003));
+            const miles =
+              simplified.length >= 2 ? computePolylineCumDist(simplified).pop() / 1609.344 : 0;
+
+            if (simplified.length < 2) {
+              markRunFailed(spec, 'no turns could be placed on the map');
+            } else if (miles < MIN_RUN_MILES) {
+              markRunFailed(spec, `route came out ${miles.toFixed(2)} mi long`);
+            } else {
+              const issues = [];
+              const unresolved = stepCoords.filter(c => !c).length;
+              if (unresolved) issues.push(`${unresolved} of ${spec.steps.length} turns not found`);
+              if (!graph) issues.push('road data unavailable, turns placed by street name');
+              if (routed.method === 'straight') issues.push('no road routing, drawn as straight lines');
+              else if (routed.straightLegs) issues.push(`${routed.straightLegs} legs drawn as straight lines`);
+              hydrateRunData(spec, simplified, stepCoords, null);
+              state.runStatus[spec.id] = issues.length
+                ? { status: 'approx', reason: issues.join('; ') }
+                : { status: 'ok', reason: '' };
+              renderSingleRun(spec);
+            }
+          } catch (runErr) {
+            if (runErr && runErr.name === 'AbortError' && signal.aborted) return;
+            console.error(`${spec.shortName} failed:`, runErr);
+            markRunFailed(spec, (runErr && runErr.message) || 'routing error');
           }
-
-          if (resolvedWps.length) prevRunLastWp = resolvedWps[resolvedWps.length - 1];
-
-          const rawCoords = await routeWaypointsOSRM(resolvedWps, graph, signal);
-          const simplified = roundCoords(simplifyDouglasPeucker(rawCoords, 0.00003));
-          hydrateRunData(spec, simplified, stepCoords, null);
-          renderSingleRun(spec);
 
           if (i < RUN_SPECS.length - 1 && !signal.aborted) {
             await new Promise(r => setTimeout(r, 200));
@@ -2647,26 +2737,49 @@
         }
 
         if (signal.aborted) return;
-        const saved = saveCachedRoutes();
-        setLoadingProgress({
-          show: true,
-          text: 'All 5 CRFD Santa Runs ready!',
-          percent: 100,
-          state: 'done'
-        });
-        setTimeout(() => setLoadingProgress({ show: false }), 1600);
+        const withStatus = s => RUN_SPECS.filter(r => (state.runStatus[r.id] || {}).status === s);
+        const failed = withStatus('failed');
+        const approx = withStatus('approx');
 
-        const dt = new Date(saved ? saved.savedAt : Date.now()).toLocaleString([], {
-          month: 'short',
-          day: 'numeric',
-          hour: 'numeric',
-          minute: '2-digit'
-        });
-        setCacheStatusText(`Cached · Updated ${dt}`);
+        if (!failed.length && !approx.length) {
+          const saved = saveCachedRoutes();
+          setLoadingProgress({
+            show: true,
+            text: `All ${RUN_SPECS.length} CRFD Santa Runs ready!`,
+            percent: 100,
+            state: 'done'
+          });
+          setTimeout(() => setLoadingProgress({ show: false }), 1600);
+
+          const dt = new Date(saved ? saved.savedAt : Date.now()).toLocaleString([], {
+            month: 'short',
+            day: 'numeric',
+            hour: 'numeric',
+            minute: '2-digit'
+          });
+          setCacheStatusText(`Cached · Updated ${dt}`);
+        } else {
+          // only clean loads are cached, so the next visit tries again
+          const names = list => list.map(r => r.shortName).join(', ');
+          const parts = [];
+          if (failed.length) parts.push(`${names(failed)} failed`);
+          if (approx.length) parts.push(`${names(approx)} approximate`);
+          setLoadingProgress({
+            show: true,
+            text: `${RUN_SPECS.length - failed.length} of ${RUN_SPECS.length} runs loaded`,
+            percent: 100,
+            state: 'error',
+            retryText: `${parts.join('; ')}.`
+          });
+          setCacheStatusText(`${parts.join('; ')} · tap Refresh to retry`);
+        }
         applyUrlStateOnLoad();
       } catch (err) {
         if (err && err.name === 'AbortError' && signal.aborted) return;
         console.error('Route loading failed:', err);
+        for (const spec of RUN_SPECS) {
+          if ((state.runStatus[spec.id] || {}).status === 'loading') markRunFailed(spec, 'network error');
+        }
         setCacheStatusText('Route load failed — tap Retry');
         setLoadingProgress({
           show: true,
@@ -2799,6 +2912,7 @@
       // Show All / None / Refresh / Retry
       document.getElementById('btnShowAll')?.addEventListener('click', () => {
         state.focusedRunId = null;
+        expandRunAccordion(null);
         closeScrubber();
         clearStepHighlight();
         for (const spec of RUN_SPECS) {
@@ -2812,6 +2926,7 @@
 
       document.getElementById('btnShowNone')?.addEventListener('click', () => {
         state.focusedRunId = null;
+        expandRunAccordion(null);
         closeScrubber();
         clearStepHighlight();
         state.visibleRuns.clear();
@@ -2837,6 +2952,7 @@
           state.visibleRuns.delete(id);
           if (state.focusedRunId === id) {
             state.focusedRunId = null;
+            expandRunAccordion(null);
             closeScrubber();
           }
         }
