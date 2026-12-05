@@ -7,7 +7,8 @@
 pub async fn truncate_tables(pool: &crate::db::DbPool, tables: &[&str]) {
     for table in tables {
         let sql = format!("TRUNCATE {} RESTART IDENTITY CASCADE", table);
-        sqlx::query(&sql)
+        // table names come from test-code literals (see `clean_db!`)
+        sqlx::query(sqlx::AssertSqlSafe(sql))
             .execute(pool)
             .await
             .unwrap_or_else(|e| panic!("test_utils: truncate {} failed: {}", table, e));

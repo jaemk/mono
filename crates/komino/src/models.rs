@@ -426,9 +426,9 @@ pub async fn create_room(db: &DbPool, host: &str, settings: Settings) -> Result<
 
 pub async fn room_by_code(db: &DbPool, raw: &str) -> Result<Room> {
     let code = normalize_code(raw).ok_or_else(ApiError::not_found)?;
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {ROOM_COLUMNS} FROM rooms r WHERE r.code = $1"
-    ))
+    )))
     .bind(&code)
     .fetch_optional(db)
     .await?
@@ -437,9 +437,9 @@ pub async fn room_by_code(db: &DbPool, raw: &str) -> Result<Room> {
 }
 
 async fn lock_room(tx: &mut Tx<'_>, room_id: i64) -> Result<Room> {
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {ROOM_COLUMNS} FROM rooms r WHERE r.id = $1 FOR UPDATE"
-    ))
+    )))
     .bind(room_id)
     .fetch_optional(&mut **tx)
     .await?
@@ -450,11 +450,11 @@ async fn lock_room(tx: &mut Tx<'_>, room_id: i64) -> Result<Room> {
 /// Lock the room row and read `player`'s membership in the same round trip,
 /// then require them to be a current member.
 async fn lock_room_as(tx: &mut Tx<'_>, room_id: i64, player: &str) -> Result<Room> {
-    let row = sqlx::query(&format!(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {ROOM_COLUMNS}, m.removed, m.left_at IS NOT NULL AS gone
          FROM rooms r LEFT JOIN room_members m ON m.room_id = r.id AND m.player_id = $2
          WHERE r.id = $1 FOR UPDATE OF r"
-    ))
+    )))
     .bind(room_id)
     .bind(player)
     .fetch_optional(&mut **tx)
@@ -982,7 +982,7 @@ async fn save(
     } else {
         vec![]
     };
-    sqlx::query(&SAVE_SQL)
+    sqlx::query(sqlx::AssertSqlSafe(SAVE_SQL.as_str()))
         .bind(serde_json::to_value(game)?)
         .bind(game.status.as_str())
         .bind(game_id)
@@ -1363,7 +1363,7 @@ pub const UNPLAYED_DAYS: i32 = 7;
 /// past, waits for the room to be deleted first, so no game or host loses
 /// a player it refers to. Returns how many were forgotten.
 pub async fn forget_anonymous_players(db: &DbPool) -> Result<u64> {
-    let forgotten: i64 = sqlx::query_scalar(&format!(
+    let forgotten: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "WITH gone AS (
              DELETE FROM players p
              WHERE p.username IS NULL AND NOT p.bot
@@ -1375,7 +1375,7 @@ pub async fn forget_anonymous_players(db: &DbPool) -> Result<u64> {
              RETURNING p.id
          ), folded AS ({FOLD_PARTNERS_GONE})
          SELECT count(*) FROM gone"
-    ))
+    )))
     .bind(UNPLAYED_DAYS)
     .bind(ANONYMOUS_DAYS)
     .fetch_one(db)
@@ -1465,7 +1465,7 @@ fn json_array(v: Value) -> Vec<Value> {
 
 impl Snapshot {
     pub async fn load(db: &DbPool, room_id: i64) -> Result<Self> {
-        let row = sqlx::query(&SNAPSHOT_SQL)
+        let row = sqlx::query(sqlx::AssertSqlSafe(SNAPSHOT_SQL.as_str()))
             .bind(room_id)
             .fetch_optional(db)
             .await?

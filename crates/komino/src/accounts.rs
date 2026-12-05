@@ -528,10 +528,10 @@ pub async fn delete_account(
     }
     let mut tx = db.begin().await?;
     models::leave_everywhere(&mut tx, &player.id).await?;
-    sqlx::query(&format!(
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "WITH gone AS (SELECT $1::text AS id) {}",
         models::FOLD_PARTNERS_GONE
-    ))
+    )))
     .bind(&player.id)
     .execute(&mut *tx)
     .await?;
