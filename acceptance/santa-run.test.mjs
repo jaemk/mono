@@ -300,6 +300,50 @@ test("santa-run route player uses plain wording", async (t) => {
   assert.deepEqual(errors, []);
 });
 
+test("santa-run plays every selected run back to back from the header button", async (t) => {
+  const { page, errors } = await open(t);
+  const player = () =>
+    page.evaluate(() => ({
+      run: state.scrubber.runId,
+      playing: state.scrubber.playing,
+      button: document.getElementById("playAllLabel").textContent.trim(),
+      pressed: document.getElementById("btnPlayAll").getAttribute("aria-pressed"),
+    }));
+  // jump to the end of the current run so the next one starts
+  const finishRun = async (next) => {
+    await page.evaluate(() => {
+      state.scrubber.progress = 0.9999;
+    });
+    await page.waitForFunction((id) => state.scrubber.runId === id, { timeout: TIMEOUT_MS }, next);
+  };
+  // the button sits just left of Share
+  const nextToShare = await page.$eval("#btnPlayAll", (b) => b.nextElementSibling.id);
+  assert.equal(nextToShare, "btnCopyShare");
+  assert.deepEqual(await player(), { run: null, playing: false, button: "Play", pressed: "false" });
+  // only checked runs play, in list order
+  await page.click("#runCheck_2");
+  await page.click("#runCheck_4");
+  await page.click("#btnPlayAll");
+  assert.deepEqual(await player(), { run: 1, playing: true, button: "Pause", pressed: "true" });
+  // pause and resume keep the place in the tour
+  await page.click("#btnPlayAll");
+  assert.deepEqual(await player(), { run: 1, playing: false, button: "Play", pressed: "false" });
+  await page.click("#btnPlayAll");
+  assert.deepEqual(await player(), { run: 1, playing: true, button: "Pause", pressed: "true" });
+  await finishRun(3);
+  assert.deepEqual(await player(), { run: 3, playing: true, button: "Pause", pressed: "true" });
+  await finishRun(5);
+  // after the last run the map goes back to showing all runs
+  await finishRun(null);
+  assert.deepEqual(await player(), { run: null, playing: false, button: "Play", pressed: "false" });
+  // picking another run by hand ends the tour
+  await page.click("#btnPlayAll");
+  await page.click('button[data-run-focus="5"]');
+  assert.deepEqual(await player(), { run: 5, playing: false, button: "Play", pressed: "false" });
+  assert.equal(await page.evaluate(() => state.tour.queue.length), 0);
+  assert.deepEqual(errors, []);
+});
+
 test("santa-run collapses an expanded run from its header, None, and its checkbox", async (t) => {
   const { page } = await open(t);
   const expanded = () =>
