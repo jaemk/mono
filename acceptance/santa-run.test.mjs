@@ -156,6 +156,9 @@ test("santa-run draws the reviewed routes by default and credits OpenStreetMap",
   });
   assert.equal(source.belowList, true);
   assert.match(source.title, /does not show where Santa is/);
+  // the header names the department without a run count
+  const subtitle = await page.$eval("aside h1", (h) => h.closest(".min-w-0").querySelector("p").textContent.trim());
+  assert.equal(subtitle, "Charlestown-Richmond Fire Dept.");
   // SANTA-8: the map and the footer credit OpenStreetMap contributors
   assert.match(got.attribution, /OpenStreetMap contributors/);
   const footer = await page.$eval('aside a[href="https://www.openstreetmap.org/copyright"]', (a) => a.closest("span").textContent);
