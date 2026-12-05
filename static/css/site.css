@@ -83,9 +83,9 @@ img {
 }
 .chip {
     display: inline-block;
-    height: 32px;
-    line-height: 32px;
-    padding: 0 12px;
+    min-height: 32px;
+    line-height: 24px;
+    padding: 4px 12px;
     border-radius: 16px;
     background-color: #e4e4e4;
     color: rgba(0, 0, 0, 0.6);
@@ -300,7 +300,7 @@ hr.exp-hr {
 
 
 .chip-block {
-    width: 250px;
+    max-width: 440px;
     margin: auto;
     margin-bottom: 30px;
 }
