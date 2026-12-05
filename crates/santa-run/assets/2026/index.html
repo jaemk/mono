@@ -152,6 +152,7 @@
       transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1);
     }
     #panel.sheet-peek {
+      /* keep in sync with SHEET_PEEK_PX */
       transform: translateY(calc(100% - 190px));
     }
     #panel.sheet-full {
@@ -344,14 +345,14 @@
       id="sheetHandle"
       role="button"
       tabindex="0"
-      aria-label="Toggle drawer height"
-      class="md:hidden flex flex-col items-center pt-2 pb-1 cursor-pointer select-none touch-none shrink-0"
+      aria-label="Drag or tap to open or close the drawer"
+      class="md:hidden flex flex-col items-center pt-2.5 pb-2 cursor-grab select-none touch-none shrink-0"
     >
-      <div class="w-11 h-1.5 rounded-full bg-slate-300"></div>
+      <div class="w-12 h-1.5 rounded-full bg-slate-400"></div>
     </div>
 
-    <!-- Header -->
-    <div class="px-4 py-2.5 md:py-3.5 bg-gradient-to-r from-red-600 to-red-700 text-white flex items-center justify-between gap-2 shrink-0">
+    <!-- Header (also a drag area for the phone drawer) -->
+    <div id="panelHeader" class="px-4 py-2.5 md:py-3.5 bg-gradient-to-r from-red-600 to-red-700 text-white flex items-center justify-between gap-2 shrink-0 touch-none md:touch-auto select-none">
       <div class="min-w-0">
         <div class="flex items-center gap-2">
           <span class="text-lg" aria-hidden="true">🎅</span>
@@ -368,7 +369,7 @@
           type="button"
           aria-label="Copy shareable map link"
           class="px-2.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-semibold flex items-center gap-1.5 transition"
-          title="Copy shareable link (preserves focused run/street)"
+          title="Copy a link to this map (keeps the selected run and street)"
         >
           <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8.684 13.342C8.886 12.938 9 12.482 9 12c0-.482-.114-.938-.316-1.342m0 2.684a3 3 0 110-2.684m0 2.684l6.632 3.316m-6.632-6l6.632-3.316m0 0a3 3 0 105.367-2.684 3 3 0 00-5.367 2.684zm0 9.316a3 3 0 105.368 2.684 3 3 0 00-5.368-2.684z" />
@@ -469,7 +470,7 @@
       <div id="addressResultCard" class="hidden mt-2.5 p-2.5 rounded-xl bg-white border border-slate-200 shadow-sm">
         <div class="flex items-start justify-between gap-2">
           <div class="min-w-0 flex-1">
-            <div class="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Closest Santa Run</div>
+            <div class="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Your closest Santa Run</div>
             <div class="flex items-center gap-2 mt-1 flex-wrap">
               <span id="resultRunBadge" class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-bold text-white shadow-sm">Run 2</span>
               <span id="resultDistance" class="text-xs font-semibold text-slate-700">Calculating…</span>
@@ -481,9 +482,9 @@
               id="btnFocusClosest"
               type="button"
               class="hidden px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-700 text-white text-[11px] font-semibold transition"
-              title="Focus closest Santa Run"
+              title="Show only this run's route and its turns"
             >
-              Focus Run
+              Show route
             </button>
             <button
               id="btnClearPin"
@@ -499,12 +500,12 @@
       </div>
     </div>
 
-    <!-- Turn-by-Turn Route Scrubber (Shown when a Run is Focused) -->
+    <!-- Route player: the Santa truck along the selected run (shown when a run is selected) -->
     <div id="routeScrubber" class="hidden px-3 py-2.5 border-b border-slate-200 bg-slate-900 text-white shrink-0">
       <div class="flex items-center justify-between gap-2">
         <div class="flex items-center gap-2 min-w-0">
           <span id="scrubberRunDot" class="w-2.5 h-2.5 rounded-full shrink-0"></span>
-          <span id="scrubberTitle" class="text-xs font-bold truncate">Run 1 Scrubber</span>
+          <span id="scrubberTitle" class="text-xs font-bold truncate">Run 1 route</span>
           <span id="scrubberRunMeta" class="text-[10px] text-slate-300 font-medium shrink-0"></span>
         </div>
         <div class="flex items-center gap-1.5 shrink-0">
@@ -512,8 +513,8 @@
             id="btnScrubFollow"
             type="button"
             aria-pressed="true"
-            aria-label="Follow Santa truck camera"
-            title="Keep Santa truck centered in visible map"
+            aria-label="Keep the map centered on Santa"
+            title="Keep the map centered on Santa"
             class="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 text-[10px] font-bold flex items-center gap-1 transition"
           >
             <span id="scrubFollowDot" class="w-1.5 h-1.5 rounded-full bg-emerald-400"></span>
@@ -522,13 +523,16 @@
           <button
             id="btnCloseScrubber"
             type="button"
-            aria-label="Exit focused run"
+            aria-label="Close this route and show all runs"
             class="px-2 py-0.5 rounded-md bg-white/10 hover:bg-white/20 text-[10px] font-semibold text-slate-200 transition shrink-0"
           >
-            Show All
+            Show all runs
           </button>
         </div>
       </div>
+      <p id="routePlayerHint" class="mt-1 text-[11px] text-slate-300">
+        Press Play, or drag the slider, to move Santa along the route.
+      </p>
 
       <div class="mt-2 flex items-center gap-1.5">
         <button
@@ -568,7 +572,7 @@
           min="0"
           max="1000"
           value="0"
-          aria-label="Scrub position along focused Santa Run"
+          aria-label="Move Santa along the route"
           class="flex-1 accent-red-500 cursor-pointer h-1.5 bg-slate-700 rounded-lg"
         />
       </div>
@@ -603,7 +607,7 @@
             None
           </button>
         </div>
-        <span class="text-[10px] text-slate-400 shrink-0">Tap run to focus &amp; scrub</span>
+        <span class="text-[10px] text-slate-400 shrink-0">Tap a run to see its route</span>
       </div>
     </div>
 
@@ -1806,7 +1810,7 @@
       const stats = state.routeStats[spec.id];
       const metaText = stats ? `${stats.miles.toFixed(1)} mi • ~${stats.minLow}–${stats.minHigh} min` : '';
       line.bindTooltip(
-        `<div class="font-bold">${spec.name}</div><div class="text-[11px] text-slate-300">${metaText} • Click to focus</div>`,
+        `<div class="font-bold">${spec.name}</div><div class="text-[11px] text-slate-300">${metaText} • Tap to see this route</div>`,
         { sticky: true, className: 'route-tooltip' }
       );
       line.on('click', () => focusRun(spec.id));
@@ -1974,7 +1978,7 @@
       const range = document.getElementById('scrubberRange');
 
       dot.style.backgroundColor = spec.color;
-      title.textContent = `${spec.shortName} Scrubber`;
+      title.textContent = `${spec.shortName} route`;
       const stats = state.routeStats[runId];
       meta.textContent = stats ? `${stats.miles.toFixed(1)} mi` : '';
       range.value = '0';
@@ -2299,10 +2303,12 @@
 
       let bestRun = null;
       let bestDistMeters = Infinity;
+      const distances = {};
 
       for (const spec of RUN_SPECS) {
         const coords = state.routeCoords[spec.id];
         if (!coords || coords.length < 2) continue;
+        let runBest = Infinity;
         for (let i = 1; i < coords.length; i++) {
           const d = pointToSegmentMeters(
             state.userCoords.lat,
@@ -2312,12 +2318,16 @@
             coords[i][0],
             coords[i][1]
           );
-          if (d < bestDistMeters) {
-            bestDistMeters = d;
-            bestRun = spec;
-          }
+          if (d < runBest) runBest = d;
+        }
+        distances[spec.id] = runBest;
+        if (runBest < bestDistMeters) {
+          bestDistMeters = runBest;
+          bestRun = spec;
         }
       }
+
+      orderRunsByDistance(bestRun ? distances : null);
 
       if (!bestRun) {
         badge.textContent = 'Loading…';
@@ -2330,14 +2340,40 @@
       state.closestRunId = bestRun.id;
       badge.textContent = bestRun.shortName;
       badge.style.backgroundColor = bestRun.color;
-      const feet = bestDistMeters * 3.28084;
-      distEl.textContent =
-        feet < 150
-          ? 'Right on this route!'
-          : feet < 1000
-          ? `~${Math.round(feet)} ft away`
-          : `~${(bestDistMeters / 1609.344).toFixed(2)} mi away`;
+      distEl.textContent = describeDistance(bestDistMeters);
       if (btnFocus) btnFocus.classList.remove('hidden');
+    }
+
+    function describeDistance(meters) {
+      const feet = meters * 3.28084;
+      if (feet < 150) return 'Right on this route!';
+      if (feet < 1000) return `~${Math.round(feet)} ft away`;
+      return `~${(meters / 1609.344).toFixed(2)} mi away`;
+    }
+
+    // With a location set, list the runs nearest first, mark the closest, and
+    // show each run's distance; without one, restore the run-number order.
+    function orderRunsByDistance(distances) {
+      const container = document.getElementById('runsContainer');
+      if (!container) return;
+      const ids = RUN_SPECS.map(r => r.id);
+      const known = distances ? ids.filter(id => Number.isFinite(distances[id])) : [];
+      const closest = known.length ? known.reduce((a, b) => (distances[b] < distances[a] ? b : a)) : null;
+      const order = distances
+        ? [...ids].sort((a, b) => (distances[a] ?? Infinity) - (distances[b] ?? Infinity) || a - b)
+        : ids;
+      for (const id of order) {
+        const card = document.getElementById(`runCard_${id}`);
+        if (card) container.appendChild(card);
+        const tag = document.getElementById(`runClosestBadge_${id}`);
+        if (tag) tag.classList.toggle('hidden', id !== closest);
+        const dist = document.getElementById(`runDistance_${id}`);
+        if (dist) {
+          const d = distances ? distances[id] : undefined;
+          dist.textContent = Number.isFinite(d) ? describeDistance(d) : '';
+          dist.classList.toggle('hidden', !Number.isFinite(d));
+        }
+      }
     }
 
     async function searchAddressOrStreet(rawQuery) {
@@ -2577,7 +2613,7 @@
           .join('');
 
         return `
-          <div class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
+          <div id="runCard_${spec.id}" data-run-card="${spec.id}" class="bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden">
             <div class="px-3 py-2.5 flex items-center gap-2.5">
               <input
                 id="runCheck_${spec.id}"
@@ -2597,7 +2633,9 @@
                     <span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${spec.color};"></span>
                     <span class="text-xs font-bold text-slate-800 group-hover:text-red-700 truncate">${spec.name}</span>
                     <span id="runLoadingBadge_${spec.id}" class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] font-semibold animate-pulse">Loading…</span>
+                    <span id="runClosestBadge_${spec.id}" class="hidden px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-bold shrink-0">Closest to you</span>
                   </div>
+                  <div id="runDistance_${spec.id}" class="hidden text-[11px] font-semibold text-slate-700 mt-0.5"></div>
                   <div id="runMeta_${spec.id}" class="text-[11px] text-slate-500 mt-0.5">${spec.steps.length} turns</div>
                 </div>
                 <svg id="runChev_${spec.id}" class="w-4 h-4 text-slate-400 transition-transform duration-200 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
@@ -2897,6 +2935,69 @@
       }, 320);
     }
 
+    // Drag the phone drawer up or down by its handle or header. The drawer
+    // follows the finger, then snaps open or closed by drag direction.
+    const SHEET_PEEK_PX = 190;
+    const SHEET_DRAG_START_PX = 6;
+    const SHEET_SNAP_PX = 40;
+
+    function sheetDragEnabled() {
+      const handle = document.getElementById('sheetHandle');
+      return !!handle && getComputedStyle(handle).display !== 'none';
+    }
+
+    function initSheetDrag(el) {
+      const panel = document.getElementById('panel');
+      if (!el || !panel) return;
+      let drag = null;
+
+      el.addEventListener('pointerdown', e => {
+        if (!sheetDragEnabled() || e.button > 0) return;
+        if (el.id !== 'sheetHandle' && e.target.closest('button, a, input')) return;
+        const peekOffset = Math.max(0, panel.offsetHeight - SHEET_PEEK_PX);
+        drag = {
+          id: e.pointerId,
+          startY: e.clientY,
+          base: state.sheetState === 'peek' ? peekOffset : 0,
+          peekOffset,
+          moved: false
+        };
+        // keep receiving moves once the pointer leaves the handle
+        el.setPointerCapture?.(e.pointerId);
+      });
+
+      el.addEventListener('pointermove', e => {
+        if (!drag || e.pointerId !== drag.id) return;
+        const dy = e.clientY - drag.startY;
+        if (!drag.moved) {
+          if (Math.abs(dy) < SHEET_DRAG_START_PX) return;
+          drag.moved = true;
+          panel.style.transition = 'none';
+        }
+        const y = Math.min(drag.peekOffset, Math.max(0, drag.base + dy));
+        panel.style.transform = `translateY(${y}px)`;
+      });
+
+      const finish = e => {
+        if (!drag || e.pointerId !== drag.id) return;
+        const { moved, startY, base, peekOffset } = drag;
+        drag = null;
+        if (!moved) return;
+        const dy = e.clientY - startY;
+        panel.style.transition = '';
+        panel.style.transform = '';
+        state.sheetDragged = true;
+        setTimeout(() => (state.sheetDragged = false), 400);
+        let next;
+        if (dy <= -SHEET_SNAP_PX) next = 'full';
+        else if (dy >= SHEET_SNAP_PX) next = 'peek';
+        else next = base + dy < peekOffset / 2 ? 'full' : 'peek';
+        setSheetState(next);
+      };
+      el.addEventListener('pointerup', finish);
+      el.addEventListener('pointercancel', finish);
+    }
+
     function setDesktopCollapsed(collapsed) {
       const panel = document.getElementById('panel');
       const expandBtn = document.getElementById('btnDesktopExpand');
@@ -2925,10 +3026,18 @@
         btn.addEventListener('click', () => switchBasemap(btn.dataset.basemap));
       });
 
-      // Mobile drawer handle & toggle
-      const toggleSheet = () => setSheetState(state.sheetState === 'peek' ? 'full' : 'peek');
+      // Mobile drawer handle & toggle (tap toggles, drag follows the finger)
+      const toggleSheet = () => {
+        if (state.sheetDragged) {
+          state.sheetDragged = false;
+          return;
+        }
+        setSheetState(state.sheetState === 'peek' ? 'full' : 'peek');
+      };
       document.getElementById('sheetHandle')?.addEventListener('click', toggleSheet);
       document.getElementById('btnMobileToggle')?.addEventListener('click', toggleSheet);
+      initSheetDrag(document.getElementById('sheetHandle'));
+      initSheetDrag(document.getElementById('panelHeader'));
 
       // Desktop & Landscape sidebar collapse/expand
       document.getElementById('btnDesktopCollapse')?.addEventListener('click', () => setDesktopCollapsed(true));
@@ -2970,6 +3079,7 @@
         state.userMarker = null;
         state.userCoords = null;
         state.closestRunId = null;
+        orderRunsByDistance(null);
         document.getElementById('addressResultCard')?.classList.add('hidden');
       });
 

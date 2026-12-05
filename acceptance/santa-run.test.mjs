@@ -214,6 +214,92 @@ test("santa-run phone drawer toggles between peek and fully open", async (t) => 
   assert.deepEqual(errors, []);
 });
 
+test("santa-run phone drawer opens and closes by dragging its handle or header", async (t) => {
+  const { page, errors } = await open(t, { viewport: { width: 390, height: 844, isMobile: true, hasTouch: true } });
+  const settle = () => new Promise((r) => setTimeout(r, 400));
+  const center = (sel) =>
+    page.$eval(sel, (el) => {
+      const r = el.getBoundingClientRect();
+      // the header's left edge, clear of its buttons
+      return { x: el.id === "panelHeader" ? r.left + 20 : r.left + r.width / 2, y: r.top + r.height / 2 };
+    });
+  const drag = async (sel, dy) => {
+    const { x, y } = await center(sel);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    for (let i = 1; i <= 8; i++) await page.mouse.move(x, y + (dy * i) / 8);
+    await page.mouse.up();
+    await settle();
+    return page.evaluate(() => ({
+      state: state.sheetState,
+      inline: document.getElementById("panel").style.transform,
+    }));
+  };
+  for (const sel of ["#sheetHandle", "#panelHeader"]) {
+    assert.deepEqual(await drag(sel, -300), { state: "full", inline: "" }, `${sel} drags open`);
+    assert.deepEqual(await drag(sel, 300), { state: "peek", inline: "" }, `${sel} drags closed`);
+  }
+  // a short drag snaps back to where it started
+  assert.deepEqual(await drag("#sheetHandle", -20), { state: "peek", inline: "" });
+  assert.deepEqual(errors, []);
+});
+
+test("santa-run lists runs nearest first once a location is set, and marks the closest", async (t) => {
+  const { page, errors } = await open(t);
+  const list = () =>
+    page.evaluate(() => {
+      const cards = [...document.querySelectorAll("#runsContainer [data-run-card]")];
+      const shown = (id) => !document.getElementById(id).classList.contains("hidden");
+      return {
+        order: cards.map((c) => Number(c.dataset.runCard)),
+        closest: RUN_SPECS.filter((r) => shown(`runClosestBadge_${r.id}`)).map((r) => r.id),
+        distances: RUN_SPECS.filter((r) => shown(`runDistance_${r.id}`)).length,
+        card: shown("addressResultCard") ? document.getElementById("resultRunBadge").textContent.trim() : null,
+      };
+    });
+  assert.deepEqual(await list(), { order: RUNS, closest: [], distances: 0, card: null });
+  // a point on run 3's route
+  await page.evaluate(() => {
+    const coords = state.routeCoords[3];
+    const [lat, lon] = coords[Math.floor(coords.length / 2)];
+    placeUserPin(lat, lon, "On run 3");
+  });
+  const got = await list();
+  assert.equal(got.order[0], 3);
+  assert.deepEqual([...got.order].sort(), RUNS);
+  assert.deepEqual(got.closest, [3]);
+  assert.equal(got.distances, RUNS.length);
+  assert.equal(got.card, "Run 3");
+  const labels = await page.evaluate(() => ({
+    heading: document.querySelector("#addressResultCard .uppercase").textContent.trim(),
+    button: document.getElementById("btnFocusClosest").textContent.trim(),
+    distance: document.getElementById("runDistance_3").textContent.trim(),
+  }));
+  assert.deepEqual(labels, { heading: "Your closest Santa Run", button: "Show route", distance: "Right on this route!" });
+  // clearing the location restores the run-number order
+  await page.click("#btnClearPin");
+  assert.deepEqual(await list(), { order: RUNS, closest: [], distances: 0, card: null });
+  assert.deepEqual(errors, []);
+});
+
+test("santa-run route player uses plain wording", async (t) => {
+  const { page, errors } = await open(t);
+  await page.click('button[data-run-focus="2"]');
+  const got = await page.evaluate(() => ({
+    title: document.getElementById("scrubberTitle").textContent.trim(),
+    hint: document.getElementById("routePlayerHint").textContent.trim(),
+    close: document.getElementById("btnCloseScrubber").textContent.trim(),
+    slider: document.getElementById("scrubberRange").getAttribute("aria-label"),
+    panel: document.getElementById("panel").innerText,
+  }));
+  assert.equal(got.title, "Run 2 route");
+  assert.equal(got.hint, "Press Play, or drag the slider, to move Santa along the route.");
+  assert.equal(got.close, "Show all runs");
+  assert.equal(got.slider, "Move Santa along the route");
+  assert.doesNotMatch(got.panel, /scrub|focus/i);
+  assert.deepEqual(errors, []);
+});
+
 test("santa-run collapses an expanded run from its header, None, and its checkbox", async (t) => {
   const { page } = await open(t);
   const expanded = () =>
