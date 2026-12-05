@@ -143,8 +143,19 @@ test("santa-run draws the reviewed routes by default and credits OpenStreetMap",
   // the page draws exactly the checked in routes
   const lengths = await page.evaluate(() => Object.fromEntries(RUN_SPECS.map((r) => [r.id, state.routeCoords[r.id].length])));
   for (const id of RUNS) assert.equal(lengths[id], reviewed.routes[id].coords.length, `run ${id} points`);
-  assert.equal(got.liveLabel, "Load live");
+  assert.equal(got.liveLabel, "Reload map data");
   assert.equal(got.useSavedShown, false);
+  // the route source controls sit below the run list, and say they do not track Santa
+  const source = await page.evaluate(() => {
+    const btn = document.getElementById("btnRefreshRoutes");
+    const list = document.getElementById("runsContainer");
+    return {
+      belowList: !!(list.compareDocumentPosition(btn) & Node.DOCUMENT_POSITION_FOLLOWING),
+      title: btn.title,
+    };
+  });
+  assert.equal(source.belowList, true);
+  assert.match(source.title, /does not show where Santa is/);
   // SANTA-8: the map and the footer credit OpenStreetMap contributors
   assert.match(got.attribution, /OpenStreetMap contributors/);
   const footer = await page.$eval('aside a[href="https://www.openstreetmap.org/copyright"]', (a) => a.closest("span").textContent);
@@ -275,7 +286,7 @@ test("santa-run loads live routes on request and goes back to the saved ones", a
   // turns are placed by street name with straight legs, so every run is approximate
   let got = await ui(page);
   assert.equal(got.search, "?source=live");
-  assert.equal(got.liveLabel, "Refresh");
+  assert.equal(got.liveLabel, "Reload map data");
   assert.equal(got.useSavedShown, true);
   assert.deepEqual(got.runs, everyRun("approx"));
   assert.deepEqual(got.badges, everyRun("Approximate"));
@@ -293,7 +304,7 @@ test("santa-run loads live routes on request and goes back to the saved ones", a
   });
   got = await ui(page);
   assert.equal(got.search, "");
-  assert.equal(got.liveLabel, "Load live");
+  assert.equal(got.liveLabel, "Reload map data");
   assert.equal(got.useSavedShown, false);
   assert.deepEqual(got.runs, everyRun("ok"));
   assert.deepEqual(got.badges, everyRun(""));
