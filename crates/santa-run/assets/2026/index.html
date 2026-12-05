@@ -267,14 +267,6 @@
     </button>
     <button
       type="button"
-      data-basemap="light"
-      aria-pressed="false"
-      class="basemap-btn px-3 py-1.5 rounded-full text-xs font-semibold transition text-slate-600 hover:text-slate-900"
-    >
-      Light
-    </button>
-    <button
-      type="button"
       data-basemap="satellite"
       aria-pressed="false"
       class="basemap-btn px-3 py-1.5 rounded-full text-xs font-semibold transition text-slate-600 hover:text-slate-900"
@@ -636,7 +628,7 @@
      * CRFD Santa Run Route Map — Complete Single-File Interactive Leaflet App
      *
      * Features:
-     *  - Keyless Esri basemaps (Streets, Light Gray + Labels, Satellite) — zero 403/API-key blocks.
+     *  - Basemaps with no key: OSM standard tiles (Streets) and USGS imagery (Satellite).
      *  - Targeted Overpass GET road graph + OSRM dual-mirror routing + Photon & MinHeap Dijkstra fallback.
      *  - Reviewed routes.json by default; ?source=live routes in the browser (7-day localStorage cache, exportSantaRoutes()).
      *  - Instant zero-API local street search + Nominatim address geocoding + GPS Use My Location.
@@ -1198,7 +1190,7 @@
     }
 
     // =========================================================================
-    // 7. Map Initialization (Keyless Esri Basemaps + Fire Station Pins)
+    // 7. Map Initialization (Basemaps + Fire Station Pins)
     // =========================================================================
     function createPinIcon(emoji, bgColor, size = 34) {
       return L.divIcon({
@@ -1225,41 +1217,27 @@
       L.control.zoom({ position: 'bottomright' }).addTo(map);
       state.canvasRenderer = L.canvas({ padding: 0.5 });
 
-      // Keyless Esri basemaps (zero 403/API-key blocks in embedded previews or shared links)
-      const streetsLayer = L.tileLayer(
-        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
-        {
-          attribution: 'Tiles &copy; Esri',
-          maxZoom: 19
-        }
-      );
-
-      const lightLayer = L.layerGroup([
-        L.tileLayer(
-          'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}',
-          { attribution: 'Tiles &copy; Esri', maxZoom: 16 }
-        ),
-        L.tileLayer(
-          'https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}',
-          { maxZoom: 16 }
-        )
-      ]);
-
+      // Basemaps that need no key: OSM standard tiles (tile usage policy:
+      // https://operations.osmfoundation.org/policies/tiles/) and public domain USGS
+      // National Map imagery (cached to zoom 16).
+      const streetsLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 });
       const satelliteLayer = L.tileLayer(
-        'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+        'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}',
         {
-          attribution: 'Tiles &copy; Esri',
+          attribution:
+            'Imagery: USDA, <a href="https://www.usgs.gov/programs/national-geospatial-program/national-map" target="_blank" rel="noopener">USGS The National Map</a>',
+          maxNativeZoom: 16,
           maxZoom: 19
         }
       );
 
+      // the tiles and the routes are both OpenStreetMap data
       map.attributionControl.addAttribution(
-        'Routes &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>'
+        '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>'
       );
 
       state.basemaps = {
         streets: streetsLayer,
-        light: lightLayer,
         satellite: satelliteLayer
       };
       streetsLayer.addTo(map);

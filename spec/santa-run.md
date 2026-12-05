@@ -28,6 +28,11 @@ clears that cache and routes again.
 The page credits OpenStreetMap contributors (linking the ODbL copyright page) in its footer
 and in the map's attribution.
 
+### SANTA-9
+The basemaps need no API key: `Streets` is the OpenStreetMap standard tile layer and
+`Satellite` is the public domain USGS National Map imagery (cached to zoom 16, scaled up
+to 19), credited in the attribution.
+
 ## Live route loading (2026)
 
 ### SANTA-3
