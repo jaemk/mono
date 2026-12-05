@@ -7,7 +7,8 @@ use axum::{
 };
 use axum_extra::extract::cookie::{Cookie, CookieJar};
 use base64::Engine as _;
-use chrono::{DateTime, Duration, TimeZone, Utc};
+use jiff::{SignedDuration, Timestamp};
+use jiff_sqlx::ToSqlx;
 use sqlx::PgPool;
 
 use crate::{models, spotify, SpotState};
@@ -231,11 +232,14 @@ pub struct CurrentUser {
     pub user_id: i64,
     pub user_name: String,
     pub play_id: i64,
-    pub played_at: chrono::DateTime<chrono::Utc>,
-    pub played_at_minute: chrono::DateTime<chrono::Utc>,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub played_at: jiff::Timestamp,
+    #[sqlx(try_from = "jiff_sqlx::Timestamp")]
+    pub played_at_minute: jiff::Timestamp,
     pub track_name: String,
     pub track_artist_names: Vec<String>,
-    pub last_known_listen: Option<chrono::DateTime<chrono::Utc>>,
+    #[sqlx(try_from = "common::sql_time::NullableTimestamp")]
+    pub last_known_listen: Option<jiff::Timestamp>,
     pub is_listening: Option<bool>,
 }
 
@@ -345,11 +349,12 @@ impl RecentParams {
     fn range_days(&self) -> i64 {
         self.days.unwrap_or(7) as i64
     }
-    fn range_start(&self) -> DateTime<Utc> {
-        Utc::now()
-            .checked_sub_signed(Duration::days(self.range_days()))
-            .or_else(|| Some("2021-03-01".parse::<DateTime<Utc>>().unwrap()))
-            .unwrap()
+    fn range_start(&self) -> Timestamp {
+        SignedDuration::from_hours(24)
+            .checked_mul(self.range_days().try_into().unwrap_or(i32::MAX))
+            .and_then(|range| Timestamp::now().checked_sub(range).ok())
+            // 2021-03-01T00:00:00Z
+            .unwrap_or(Timestamp::constant(1_614_556_800, 0))
     }
 }
 
@@ -374,7 +379,7 @@ async fn recent(
         order by played_at desc",
     )
     .bind(user.id)
-    .bind(range_start)
+    .bind(range_start.to_sqlx())
     .fetch_all(&state.pool)
     .await;
 
@@ -419,7 +424,7 @@ async fn summary(
         order by played_at::date desc",
     )
     .bind(user.id)
-    .bind(range_start)
+    .bind(range_start.to_sqlx())
     .fetch_all(&state.pool)
     .await;
 
@@ -453,12 +458,12 @@ async fn new_one_time_login_token(pool: &PgPool, redirect: Option<String>) -> Re
 }
 
 pub(crate) async fn insert_one_time_token(pool: &PgPool, token: &str) -> Result<()> {
-    let expires = chrono::Utc::now()
-        .checked_add_signed(chrono::Duration::seconds(120))
-        .ok_or_else(|| crate::StringError("error computing token expiry".to_string()))?;
+    let expires = Timestamp::now()
+        .checked_add(SignedDuration::from_secs(120))
+        .map_err(|e| crate::StringError(format!("error computing token expiry: {e}")))?;
     sqlx::query("insert into spot.one_time_tokens (token, expires) values ($1, $2)")
         .bind(token)
-        .bind(expires)
+        .bind(expires.to_sqlx())
         .execute(pool)
         .await
         .map_err(|e| crate::StringError(format!("failed to insert one-time token: {:?}", e)))?;
@@ -552,9 +557,11 @@ async fn upsert_user(
     .fetch_one(&mut *tr)
     .await
     .map_err(|e| format!("error upserting user {:?}", e))?;
-    let expires = Utc::now()
-        .checked_add_signed(Duration::seconds(config.auth_expiration_seconds as i64))
-        .ok_or("error creating expiration timestamp")?;
+    let expires = Timestamp::now()
+        .checked_add(SignedDuration::from_secs(
+            config.auth_expiration_seconds as i64,
+        ))
+        .map_err(|e| format!("error creating expiration timestamp: {e}"))?;
     sqlx::query(
         "insert into
         spot.auth_tokens (
@@ -564,7 +571,7 @@ async fn upsert_user(
     )
     .bind(&auth_token)
     .bind(user.id)
-    .bind(expires)
+    .bind(expires.to_sqlx())
     .execute(&mut *tr)
     .await
     .map_err(|e| format!("failed to insert user auth token {:?}", e))?;
@@ -632,9 +639,9 @@ async fn _recently_played_user(
         let played_at = item["played_at"]
             .as_str()
             .ok_or_else(|| format!("played_at: unexpected shape {:?}", item))?
-            .parse::<chrono::DateTime<chrono::Utc>>()
+            .parse::<Timestamp>()
             .map_err(|e| format!("invalid datetime {:?}", e))?;
-        let duration_ms = chrono::Duration::milliseconds(
+        let duration_ms = SignedDuration::from_millis(
             item["track"]["duration_ms"]
                 .as_i64()
                 .ok_or_else(|| format!("duration: unexpected shape {:?}", item))?,
@@ -696,7 +703,7 @@ async fn _recently_played_user(
                     order by played_at asc limit 1) as after",
         )
         .bind(user.id)
-        .bind(played_at_minute)
+        .bind(played_at_minute.to_sqlx())
         .fetch_one(pool)
         .await
         .map_err(|e| format!("failed to query before and after plays {:?}", e))?;
@@ -736,8 +743,8 @@ async fn _recently_played_user(
             )
             .bind(user.id)
             .bind(spotify_id)
-            .bind(played_at)
-            .bind(played_at_minute)
+            .bind(played_at.to_sqlx())
+            .bind(played_at_minute.to_sqlx())
             .bind(name)
             .bind(artist_names.as_slice())
             .fetch_one(pool)
@@ -814,7 +821,11 @@ async fn _currently_playing_user(
                 current
             ))
         })?;
-        let played_at = chrono::Utc.timestamp_millis_opt(start_millis).unwrap();
+        let played_at = Timestamp::from_millisecond(start_millis).map_err(|e| {
+            crate::StringError(format!(
+                "currently playing timestamp out of range {start_millis}: {e}"
+            ))
+        })?;
         let played_at_minute = utils::truncate_to_minute(played_at)?;
         let spotify_id = spotify_id.as_str().ok_or_else(|| {
             crate::StringError(format!(
@@ -953,8 +964,8 @@ async fn _currently_playing_user(
             )
             .bind(user.id)
             .bind(spotify_id)
-            .bind(played_at)
-            .bind(played_at_minute)
+            .bind(played_at.to_sqlx())
+            .bind(played_at_minute.to_sqlx())
             .bind(name)
             .bind(artist_names.as_slice())
             .fetch_one(pool)
@@ -972,16 +983,15 @@ async fn _background_currently_playing_poll_inner(
     pool: &PgPool,
     config: &crate::config::Config,
 ) -> Result<()> {
-    let now = Utc::now();
-    let two_minutes_ago = now
-        .checked_sub_signed(Duration::seconds(120))
-        .ok_or_else(|| crate::StringError("error subtracting 2mins from now".to_string()))?;
-    let ten_seconds_ago = now
-        .checked_sub_signed(Duration::seconds(10))
-        .ok_or_else(|| crate::StringError("error subtracting 10s from now".to_string()))?;
-    let thirty_seconds_ago = now
-        .checked_sub_signed(Duration::seconds(30))
-        .ok_or_else(|| crate::StringError("error subtracting 30s from now".to_string()))?;
+    let now = Timestamp::now();
+    let ago = |secs: i64| {
+        now.checked_sub(SignedDuration::from_secs(secs))
+            .map(|t| t.to_sqlx())
+            .map_err(|e| crate::StringError(format!("error subtracting {secs}s from now: {e}")))
+    };
+    let two_minutes_ago = ago(120)?;
+    let ten_seconds_ago = ago(10)?;
+    let thirty_seconds_ago = ago(30)?;
 
     let active_users = sqlx::query_as::<_, models::User>(
         "select * from spot.users
@@ -1146,20 +1156,21 @@ mod tests {
     fn recent_params_range_start_is_in_the_past() {
         let params = RecentParams { days: Some(7) };
         let start = params.range_start();
-        assert!(start < Utc::now(), "range_start should be in the past");
+        assert!(
+            start < Timestamp::now(),
+            "range_start should be in the past"
+        );
     }
 
     #[test]
     fn recent_params_range_start_is_approximately_correct() {
         let params = RecentParams { days: Some(7) };
         let start = params.range_start();
-        let expected = Utc::now().checked_sub_signed(Duration::days(7)).unwrap();
-        let diff_secs = (Utc::now() - start).num_seconds();
+        let diff_secs = Timestamp::now().duration_since(start).as_secs();
         assert!(
             (604_798..=604_802).contains(&diff_secs),
             "range_start should be approximately 7 days ago, diff={diff_secs}s"
         );
-        let _ = expected;
     }
 
     // ---------------------------------------------------------------------------
@@ -1288,12 +1299,10 @@ mod tests {
         clean_spot_db(&pool).await;
 
         let token = "test-expired-token";
-        let past = chrono::Utc::now()
-            .checked_sub_signed(chrono::Duration::seconds(10))
-            .unwrap();
+        let past = Timestamp::now() - SignedDuration::from_secs(10);
         sqlx::query("insert into spot.one_time_tokens (token, expires) values ($1, $2)")
             .bind(token)
-            .bind(past)
+            .bind(past.to_sqlx())
             .execute(&pool)
             .await
             .expect("inserting expired token should succeed");

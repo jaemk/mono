@@ -2,6 +2,7 @@ pub mod config;
 pub mod dev;
 pub mod flip;
 pub mod handlers;
+pub mod holidays;
 pub mod homepage;
 pub mod middleware;
 pub mod outside;
