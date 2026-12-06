@@ -599,13 +599,21 @@ pub async fn reveal(
     };
     let key_hash = hex::encode(common::crypto::sha256(&sealed::public_point(&client)));
     let secret = models::reveal(&state.db, &room, &player.id, &what, &key_hash).await?;
-    let body = state
-        .server_key
-        .seal(&client, room.code.as_bytes(), secret.to_string().as_bytes())
-        .map_err(|e| {
-            tracing::error!("komino seal error: {e}");
-            ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "error", "could not seal")
-        })?;
+    // P-521 ECDH takes about a millisecond of CPU, so it runs off the async workers
+    let aad = room.code.clone().into_bytes();
+    let plain = secret.to_string().into_bytes();
+    let keys = state.clone();
+    let body = tokio::task::spawn_blocking(move || {
+        keys.server_key
+            .seal(&client, &aad, &plain)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()))
+    .map_err(|e| {
+        tracing::error!("komino seal error: {e}");
+        ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "error", "could not seal")
+    })?;
     Ok((jar, [(header::CACHE_CONTROL, "no-store")], Json(body)).into_response())
 }
 
