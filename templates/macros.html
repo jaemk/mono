@@ -1,86 +1,80 @@
-
-
-{% macro nav_link(id, hash, icon_class, text) %}
-    <a id="{{id}}" href="{{hash}}" class="trow clicky nav-link highlighty">
-        <div class="nav-content valign-wrapper">
-            <i class="material-icons nav-icon {{icon_class}}" aria-hidden="true"></i>
-            {{text}}
-        </div>
+{% macro nav_link(hash, icon, text) %}
+    <a href="{{hash}}" class="nav-link">
+        <i class="material-icons" aria-hidden="true">{{icon}}</i>
+        <span>{{text}}</span>
     </a>
 {% endmacro nav_link %}
 
 
 {% macro image_link(image_url, url, text) %}
-    <a href="{{url}}" target="_blank" class="trow clicky nav-link highlighty">
-        <div class="nav-content valign-wrapper">
-            <img style="width: 30px; margin-right: 10px;" src="{{image_url}}" alt=""/>
-            {{text}}
-        </div>
+    <a href="{{url}}" target="_blank" rel="noopener" class="pill">
+        <img src="{{image_url}}" alt="" width="20" height="20"/>
+        <span>{{text}}</span>
     </a>
 {% endmacro image_link %}
 
 
 {% macro icon_link(icon, url, text) %}
-    <a href="{{url}}" target="_blank" class="trow clicky nav-link highlighty">
-        <div class="nav-content valign-wrapper">
-            <i style="font-size: 30px; margin-right: 10px;" class="material-icons nav-icon" aria-hidden="true">{{icon}}</i>
-            {{text}}
-        </div>
+    <a href="{{url}}" target="_blank" rel="noopener" class="pill">
+        <i class="material-icons" aria-hidden="true">{{icon}}</i>
+        <span>{{text}}</span>
     </a>
 {% endmacro icon_link %}
 
 
-{% macro exp_title(title) %}
-    <div><span class="exp-title">{{title}}</span></div>
-{% endmacro exp_title %}
-
-
-{% macro exp_company(org, time) %}
-    <div>
-        {% if time|length > 0 %}
-            <span class="exp-company">{{org}}</span>
-            <span>&#124;</span>
-            <span class="exp-time-span">{{time}}</span>
-        {% else %}
-            <span class="exp-company">{{org}}</span>
-        {% endif %}
-    </div>
-{% endmacro exp_company %}
-
-
 {% macro proj(name, link_url, desc) %}
-    <a href="{{link_url}}" target="_blank" class="nav-link">
-        <div class="proj-item card-panel z-depth-4 clicky highlighty">
-            <div class="proj-title">
-                {{name}}
-            </div>
-            <div class="proj-text">
-                {{desc}}
-            </div>
+    <a href="{{link_url | safe}}" target="_blank" rel="noopener" class="card link-card">
+        <div class="card-head">
+            <span class="card-title">{{name}}</span>
+            <i class="material-icons card-arrow" aria-hidden="true">north_east</i>
         </div>
+        <div class="card-text">{{desc}}</div>
     </a>
 {% endmacro proj %}
 
 
-{% macro exp_bullet(t) %}
-    <div class="table exp-list">
-        <div class="trow exp-line">
-            <div class="cell bullet">&#8640;</div>
-            <div class="cell">
-                {{t}}
-            </div>
+{% macro site(name, url, label, icon, desc) %}
+    <a href="{{url | safe}}" class="card link-card site-card">
+        <div class="card-head">
+            <i class="material-icons card-icon" aria-hidden="true">{{icon}}</i>
+            <span class="card-title">{{name}}</span>
+            <i class="material-icons card-arrow" aria-hidden="true">north_east</i>
+        </div>
+        <div class="card-meta">{{label}}</div>
+        <div class="card-text">{{desc}}</div>
+    </a>
+{% endmacro site %}
+
+
+{% macro exp_head(title, org, time) %}
+    <div class="exp-head">
+        <div class="exp-title">{{title}}</div>
+        <div class="exp-org">
+            <span>{{org}}</span>
+            {% if time|length > 0 %}<span class="exp-time">{{time}}</span>{% endif %}
         </div>
     </div>
+{% endmacro exp_head %}
+
+
+{% macro exp_title(title) %}
+    <div class="exp-title">{{title}}</div>
+{% endmacro exp_title %}
+
+
+{% macro exp_company(org, time) %}
+    <div class="exp-org">
+        <span>{{org}}</span>
+        {% if time|length > 0 %}<span class="exp-time">{{time}}</span>{% endif %}
+    </div>
+{% endmacro exp_company %}
+
+
+{% macro exp_bullet(t) %}
+    <div class="bullet">{{t}}</div>
 {% endmacro exp_bullet %}
 
 
 {% macro exp_sub_bullet(t) %}
-    <div class="table exp-list">
-        <div class="trow exp-line">
-            <div class="cell bullet indent">&#8640;</div>
-            <div class="cell">
-                {{t}}
-            </div>
-        </div>
-    </div>
+    <div class="bullet sub">{{t}}</div>
 {% endmacro exp_sub_bullet %}
