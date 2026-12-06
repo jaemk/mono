@@ -31,12 +31,14 @@ where
         .allow_headers([
             header::CONTENT_TYPE,
             header::HeaderName::from_static("x-paste-encryption-key"),
+            header::HeaderName::from_static(handlers::WRITE_TOKEN_HEADER),
         ]);
 
     Router::new()
         .route("/", get(handlers::home))
         .route("/status", get(handlers::status))
         .route("/new", post(handlers::new_paste))
+        .route("/token", get(handlers::check_write_token))
         .route("/raw/{key}", get(handlers::view_paste_raw))
         .route("/json/{key}", get(handlers::view_paste_json))
         .route(

@@ -31,12 +31,47 @@ struct PasteContent {
     pub content_type: String,
 }
 
+pub const WRITE_TOKEN_HEADER: &str = "x-paste-token";
+
+fn write_token_ok(state: &AppState, headers: &HeaderMap) -> bool {
+    let given = headers
+        .get(WRITE_TOKEN_HEADER)
+        .and_then(|h| h.to_str().ok());
+    state.config.write_token_matches(given)
+}
+
+fn write_token_rejected() -> (StatusCode, Json<serde_json::Value>) {
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(json!({
+            "error": "write_token_required",
+            "message": "creating a paste needs the x-paste-token header"
+        })),
+    )
+}
+
+/// 204 when the `x-paste-token` header would allow creating a paste, so the
+/// page can check the phrase before anything is written.
+pub async fn check_write_token(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> std::result::Result<StatusCode, (StatusCode, Json<serde_json::Value>)> {
+    if write_token_ok(&state, &headers) {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(write_token_rejected())
+    }
+}
+
 pub async fn new_paste(
     State(state): State<AppState>,
     Query(params): Query<NewPasteQueryParams>,
     headers: HeaderMap,
     body: String,
 ) -> std::result::Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
+    if !write_token_ok(&state, &headers) {
+        return Err(write_token_rejected());
+    }
     let paste_type = params.type_.unwrap_or_else(|| "auto".to_string());
     let paste_ttl_seconds = params.ttl_seconds;
     let encryption_key = headers

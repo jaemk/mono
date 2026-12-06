@@ -72,6 +72,7 @@ primary_region = "ewr"
 #  - PASTE_DATABASE_URL
 #  - PASTE_ENCRYPTION_KEY
 #  - PASTE_SIGNING_KEY
+#  - PASTE_WRITE_TOKEN (phrase needed to create pastes; unset = nobody can)
 #  - MAPOUR_DB_PASS
 #  - MAPOUR_DATABASE_URL
 #  - MAPOUR_SIGNING_KEY
