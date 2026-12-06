@@ -212,7 +212,7 @@ test("paste creation needs the write token; reading does not", async () => {
 const PASTE_TOKEN = process.env.ACCEPTANCE_PASTE_TOKEN || "";
 const pasteWriteTest = PASTE_TOKEN ? test : test.skip;
 
-pasteWriteTest("paste stores, serves, and encrypts", async () => {
+pasteWriteTest("paste stores, serves, encrypts, and refuses expired pastes", async () => {
   const c = new Client();
   const auth = { "x-paste-token": PASTE_TOKEN };
   await expectStatus(await c.get("/paste/token", { headers: auth }), 204, "token check");
@@ -242,6 +242,13 @@ pasteWriteTest("paste stores, serves, and encrypts", async () => {
     headers: { "x-paste-encryption-key": key },
   });
   assert.equal(await expectStatus(opened, 200, "encrypted paste with its key"), content);
+
+  // the sweeper runs every 10 minutes; a read refuses an expired paste without it
+  const gone = await c.json("POST", "/paste/new?type=text&ttl_seconds=0", {
+    body: content,
+    headers: auth,
+  });
+  await expectStatus(await c.get(`/paste/raw/${gone.key}`), 404, "expired paste");
 
   await expectStatus(await c.get("/paste/json/doesnotexist0"), 404, "missing paste");
 });

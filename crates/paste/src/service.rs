@@ -80,11 +80,16 @@ pub fn init_deletion_worker(
 /// Stable numeric encoding of "paste_sw" (first 8 ASCII bytes, big-endian).
 const PASTE_SWEEP_LOCK_ID: i64 = 0x70617374655f7377_u64 as i64;
 
+/// How often the sweeper scans for expired / stale pastes. Reads refuse an
+/// expired paste on their own, so this only bounds how long one lingers in
+/// the db and S3.
+const PASTE_SWEEP_INTERVAL: Duration = Duration::from_secs(10 * 60);
+
 /// Spawns the background task that periodically scans for expired / stale
 /// pastes and enqueues them on the deletion channel.
 pub fn init_sweeper(state: State) {
     tokio::spawn(async move {
-        let mut interval = tokio::time::interval(Duration::from_secs(20));
+        let mut interval = tokio::time::interval(PASTE_SWEEP_INTERVAL);
         loop {
             interval.tick().await;
 
