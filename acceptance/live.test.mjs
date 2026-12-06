@@ -152,8 +152,17 @@ hostTest("ip, ugh, and outside are routed by host", async () => {
   assert.match(ip.trim(), /^[0-9a-f.:]+$/i, "ip page should be just the caller's address");
   const ugh = await expectStatus(await new Client("https://ugh.kominick.com").get("/"), 200, "ugh");
   assert.match(ugh, /business days left in year: \d+/);
-  const outside = await new Client("https://outside.kominick.com").get("/");
-  await expectStatus(outside, 200, "outside");
+  const weather = new Client("https://outside.kominick.com");
+  const text = await expectStatus(await weather.get("/"), 200, "outside text");
+  assert.doesNotMatch(text, /<html/i, "curl gets plain text");
+  assert.match(text, /^\S[^\n]*: -?\d+ [FC], /, "plain text opens with a period line");
+  const page = await expectStatus(
+    await weather.get("/", { headers: { accept: "text/html,application/xhtml+xml" } }),
+    200,
+    "outside page",
+  );
+  assert.match(page, /<html/i, "a browser gets the page");
+  assert.match(page, /class="week"/, "the page lists the week");
 });
 
 hostTest("git.jaemk.me redirects to github", async () => {

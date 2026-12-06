@@ -66,7 +66,7 @@ pub async fn root_handler(headers: HeaderMap) -> impl IntoResponse {
         return ip_index(headers).await.into_response();
     }
     if is_host(&host, &["outside.kominick.com"]) {
-        return outside::index().await.into_response();
+        return outside::index(headers).await.into_response();
     }
     if is_host(&host, &["git.jaemk.me"]) {
         return axum::response::Redirect::temporary("https://github.com/jaemk/").into_response();
