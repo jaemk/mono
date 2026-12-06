@@ -25,3 +25,5 @@ jobs:
         env:
           ACCEPTANCE_BROWSER: /usr/bin/google-chrome
           ACCEPTANCE_VERSION: ${{ inputs.version }}
+          # the paste write and read back are skipped while this secret is unset
+          ACCEPTANCE_PASTE_TOKEN: ${{ secrets.PASTE_WRITE_TOKEN }}

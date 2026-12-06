@@ -1,4 +1,4 @@
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use axum_test::TestServer;
 use paste::{service, Config, State};
 
@@ -11,11 +11,25 @@ fn set_workspace_root() {
     std::env::set_current_dir(workspace_root).ok();
 }
 
+const TOKEN_HEADER: &str = paste::handlers::WRITE_TOKEN_HEADER;
+const TEST_TOKEN: &str = "test write token";
+
 /// Initialise the paste service returning both the TestServer and the shared
 /// State (needed for DB/S3 cleanup between tests).
 async fn get_server() -> (TestServer, State) {
+    get_server_with_token(Some(TEST_TOKEN)).await
+}
+
+/// A create request carrying the write token.
+fn create(server: &TestServer) -> axum_test::TestRequest {
+    server.post("/new").add_header(TOKEN_HEADER, TEST_TOKEN)
+}
+
+async fn get_server_with_token(token: Option<&str>) -> (TestServer, State) {
     set_workspace_root();
-    let state = service::init(Config::load())
+    let mut config = Config::load();
+    config.write_token = token.map(String::from);
+    let state = service::init(config)
         .await
         .expect("failed to initialize paste state");
     let router = service::router(state.clone()).with_state(state.clone());
@@ -64,12 +78,106 @@ async fn test_new_paste_too_large_returns_413() {
     // This test never reaches S3 (size check happens first) — no guard needed.
     let (server, _state) = get_server().await;
     let big_body = "x".repeat(2 * 1_000_001);
-    let response = server.post("/new").text(big_body).await;
+    let response = create(&server).text(big_body).await;
     response.assert_status(StatusCode::PAYLOAD_TOO_LARGE);
     assert_eq!(
         response.json::<serde_json::Value>()["error"],
         "Upload too large"
     );
+}
+
+#[tokio::test]
+async fn test_new_paste_needs_the_write_token() {
+    // rejected before the body is stored, so no S3 guard needed
+    let (server, _state) = get_server().await;
+    for given in [None, Some("wrong phrase"), Some("")] {
+        let mut req = server.method(Method::POST, "/new");
+        if let Some(t) = given {
+            req = req.add_header(TOKEN_HEADER, t);
+        }
+        let response = req.text("hello").await;
+        response.assert_status(StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            response.json::<serde_json::Value>()["error"],
+            "write_token_required",
+            "{given:?}"
+        );
+    }
+    // even an oversized body is refused for the token first
+    let response = server
+        .method(Method::POST, "/new")
+        .text("x".repeat(2 * 1_000_001))
+        .await;
+    response.assert_status(StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn test_without_a_configured_token_nothing_can_be_created() {
+    let (server, _state) = get_server_with_token(None).await;
+    for given in ["", "test write token", "anything"] {
+        server
+            .method(Method::POST, "/new")
+            .add_header(TOKEN_HEADER, given)
+            .text("hello")
+            .await
+            .assert_status(StatusCode::UNAUTHORIZED);
+        server
+            .get("/token")
+            .add_header(TOKEN_HEADER, given)
+            .await
+            .assert_status(StatusCode::UNAUTHORIZED);
+    }
+}
+
+#[tokio::test]
+async fn test_token_check_answers_for_the_page() {
+    let (server, _state) = get_server().await;
+    server
+        .get("/token")
+        .add_header(TOKEN_HEADER, TEST_TOKEN)
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+    // surrounding whitespace from typing is ignored
+    server
+        .get("/token")
+        .add_header(TOKEN_HEADER, format!("  {TEST_TOKEN} "))
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+    server
+        .get("/token")
+        .add_header(TOKEN_HEADER, "test write")
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    server
+        .get("/token")
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn test_cors_allows_the_token_header() {
+    let (server, _state) = get_server().await;
+    let response = server
+        .method(Method::OPTIONS, "/new")
+        .add_header("origin", "https://example.com")
+        .add_header("access-control-request-method", "POST")
+        .add_header("access-control-request-headers", TOKEN_HEADER)
+        .await;
+    let allowed = response
+        .header("access-control-allow-headers")
+        .to_str()
+        .unwrap()
+        .to_lowercase();
+    assert!(allowed.contains(TOKEN_HEADER), "{allowed}");
+}
+
+#[tokio::test]
+async fn test_editor_page_has_the_token_prompt() {
+    let (server, _state) = get_server().await;
+    let text = server.get("/").await.text();
+    // a new paste asks for the token as soon as the page opens
+    assert!(text.contains("id=\"token-dialog\""));
+    assert!(text.contains("data-open-on-load"));
 }
 
 #[tokio::test]
@@ -114,7 +222,7 @@ async fn test_new_paste_returns_key() {
     }
     let (server, state) = get_server().await;
     setup(&state).await;
-    let response = server.post("/new").text("hello, world").await;
+    let response = create(&server).text("hello, world").await;
     response.assert_status_ok();
     let body: serde_json::Value = response.json();
     assert_eq!(body["message"], "success");
@@ -129,8 +237,7 @@ async fn test_new_paste_with_content_type_query() {
     }
     let (server, state) = get_server().await;
     setup(&state).await;
-    let response = server
-        .post("/new")
+    let response = create(&server)
         .add_query_params([("type", "rust")])
         .text("fn main() {}")
         .await;
@@ -155,7 +262,7 @@ async fn test_fetch_paste_json() {
     }
     let (server, state) = get_server().await;
     setup(&state).await;
-    let create = server.post("/new").text("test content").await;
+    let create = create(&server).text("test content").await;
     create.assert_status_ok();
     let key = create.json::<serde_json::Value>()["key"]
         .as_str()
@@ -176,7 +283,7 @@ async fn test_fetch_paste_raw() {
     }
     let (server, state) = get_server().await;
     setup(&state).await;
-    let create = server.post("/new").text("raw content here").await;
+    let create = create(&server).text("raw content here").await;
     create.assert_status_ok();
     let key = create.json::<serde_json::Value>()["key"]
         .as_str()
@@ -195,7 +302,7 @@ async fn test_view_paste_html() {
     }
     let (server, state) = get_server().await;
     setup(&state).await;
-    let create = server.post("/new").text("html test content").await;
+    let create = create(&server).text("html test content").await;
     create.assert_status_ok();
     let key = create.json::<serde_json::Value>()["key"]
         .as_str()
@@ -214,8 +321,7 @@ async fn test_encrypted_paste_fetch_json_with_correct_key() {
     }
     let (server, state) = get_server().await;
     setup(&state).await;
-    let create = server
-        .post("/new")
+    let create = create(&server)
         .add_header("x-paste-encryption-key", "my-secret-password")
         .text("secret content")
         .await;
@@ -243,8 +349,7 @@ async fn test_encrypted_paste_json_without_key_returns_404() {
     }
     let (server, state) = get_server().await;
     setup(&state).await;
-    let create = server
-        .post("/new")
+    let create = create(&server)
         .add_header("x-paste-encryption-key", "my-secret-password")
         .text("hidden content")
         .await;
@@ -267,8 +372,7 @@ async fn test_encrypted_paste_raw_without_key_returns_400() {
     }
     let (server, state) = get_server().await;
     setup(&state).await;
-    let create = server
-        .post("/new")
+    let create = create(&server)
         .add_header("x-paste-encryption-key", "my-secret-password")
         .text("hidden raw content")
         .await;
@@ -293,8 +397,7 @@ async fn test_encrypted_paste_raw_with_wrong_key_returns_404() {
     }
     let (server, state) = get_server().await;
     setup(&state).await;
-    let create = server
-        .post("/new")
+    let create = create(&server)
         .add_header("x-paste-encryption-key", "correct-password")
         .text("hidden raw content 2")
         .await;
@@ -318,8 +421,7 @@ async fn test_encrypted_paste_html_without_key_shows_placeholder() {
     }
     let (server, state) = get_server().await;
     setup(&state).await;
-    let create = server
-        .post("/new")
+    let create = create(&server)
         .add_header("x-paste-encryption-key", "my-html-password")
         .text("secret html content")
         .await;
@@ -349,8 +451,7 @@ async fn test_view_paste_html_post_with_enc_key_in_body() {
     }
     let (server, state) = get_server().await;
     setup(&state).await;
-    let create = server
-        .post("/new")
+    let create = create(&server)
         .add_header("x-paste-encryption-key", "body-key-password")
         .text("body key content")
         .await;
@@ -375,8 +476,7 @@ async fn test_paste_zero_ttl_expired_on_fetch() {
     }
     let (server, state) = get_server().await;
     setup(&state).await;
-    let create = server
-        .post("/new")
+    let create = create(&server)
         .add_query_params([("ttl_seconds", "0")])
         .text("ephemeral content")
         .await;
@@ -399,8 +499,7 @@ async fn test_paste_future_ttl_is_accessible() {
     }
     let (server, state) = get_server().await;
     setup(&state).await;
-    let create = server
-        .post("/new")
+    let create = create(&server)
         .add_query_params([("ttl_seconds", "3600")])
         .text("not yet expired")
         .await;
@@ -425,8 +524,7 @@ async fn test_fetch_paste_json_response_shape() {
     }
     let (server, state) = get_server().await;
     setup(&state).await;
-    let create = server
-        .post("/new")
+    let create = create(&server)
         .add_query_params([("type", "python")])
         .text("print(\"hi\")")
         .await;
@@ -468,7 +566,7 @@ async fn test_paste_exists_returns_true_after_insert() {
     }
     let (server, state) = get_server().await;
     setup(&state).await;
-    let create = server.post("/new").text("exists check").await;
+    let create = create(&server).text("exists check").await;
     create.assert_status_ok();
     let key = create.json::<serde_json::Value>()["key"]
         .as_str()

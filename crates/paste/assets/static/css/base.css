@@ -80,3 +80,42 @@ body {
 .tiny {
     font-size: 100%;
 }
+
+
+/* write token prompt */
+.token-dialog {
+    border: 1px solid #8d8d8d;
+    border-radius: 5px;
+    padding: 16px;
+    background-color: #272727;
+    color: #efdea9;
+    font-family: 'Ubuntu Mono', monospace;
+    min-width: 280px;
+}
+.token-dialog form {
+    margin: 0;
+}
+.token-dialog::backdrop {
+    background-color: rgba(0, 0, 0, 0.6);
+}
+.token-dialog label {
+    display: block;
+    margin-bottom: 8px;
+}
+.token-dialog .text-input {
+    width: 100%;
+    box-sizing: border-box;
+    font-family: 'Ubuntu Mono', monospace;
+    font-size: 16px;
+}
+.token-error {
+    margin-top: 8px;
+    color: #f2777a;
+}
+.token-actions {
+    margin-top: 12px;
+    text-align: right;
+}
+.token-actions .button {
+    margin: 0 0 0 8px;
+}

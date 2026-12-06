@@ -43,6 +43,9 @@ app's GitHub integration), so merging a PR is the release.
 After a deploy, `make acceptance` (or the manual `acceptance` workflow) runs
 `acceptance/live.test.mjs` against the live site: every mounted app, a paste round trip,
 and a full komino round with sealed reveals and an observer. Writes are short-lived.
+Creating a paste needs `PASTE_WRITE_TOKEN` in the `x-paste-token` header (reads don't), so
+the paste round trip runs only with `ACCEPTANCE_PASTE_TOKEN` set (a repo secret of the same
+name feeds the workflow).
 `acceptance/santa-run.test.mjs` drives the santa-run page in a headless chrome or firefox
 (puppeteer-core, installed by `npm ci` in `acceptance/`), with its routing services stubbed.
 Every feature or behavior change extends this suite as part of its test coverage, alongside the

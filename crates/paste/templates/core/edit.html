@@ -43,6 +43,17 @@
 
 
 {% block content %}
+<dialog id="token-dialog" class="token-dialog" {% if not content %}data-open-on-load{% endif %}>
+    <form id="token-form" method="dialog">
+        <label for="token-input">write token</label>
+        <input type="password" id="token-input" class="text-input" autocomplete="current-password" required>
+        <div id="token-error" class="token-error" hidden></div>
+        <div class="token-actions">
+            <button type="button" id="token-cancel" class="clickable button">Cancel</button>
+            <button type="submit" id="token-submit" class="clickable button">Continue</button>
+        </div>
+    </form>
+</dialog>
 <input type="hidden" id="paste-type" value="{% if content_type %}{{ content_type }}{% endif %}"/>
     <pre id="editor" style="{% if encrypted %} top: 100; {% else %} top: 70; {% endif %}">{% if content %}{{ content }}{% endif %}</pre>
 

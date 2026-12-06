@@ -8,6 +8,8 @@
 //
 // ACCEPTANCE_VERSION, when set, must match the 7-char commit /status reports.
 // ACCEPTANCE_HOSTS=0 skips the checks that route on a real hostname.
+// ACCEPTANCE_PASTE_TOKEN (the deployed PASTE_WRITE_TOKEN) enables the paste
+// write and read back.
 //
 // Needs node 22+ (global fetch, WebSocket with headers, and WebCrypto).
 
@@ -189,16 +191,37 @@ hostTest("paste.kominick.com lands on paste", async () => {
   expectRedirect(await new Client("https://paste.kominick.com").get("/"), "/paste", "paste root");
 });
 
-test("paste stores, serves, and encrypts", async () => {
+test("paste creation needs the write token; reading does not", async () => {
   const c = new Client();
   const status = await c.json("GET", "/paste/status");
   assert.match(status.hash, /^[0-9a-f]{7}$/);
   if (VERSION) assert.equal(status.hash, VERSION);
   const editor = await expectStatus(await c.get("/paste"), 200, "paste editor");
   assert.match(editor, /<html/i);
+  assert.match(editor, /id="token-dialog"/, "the editor asks for the write token");
+
+  const bare = await c.json("POST", "/paste/new?type=text&ttl_seconds=60", { body: "x" }, 401);
+  assert.equal(bare.error, "write_token_required");
+  const wrong = { body: "x", headers: { "x-paste-token": `wrong ${crypto.randomUUID()}` } };
+  await c.json("POST", "/paste/new?type=text&ttl_seconds=60", wrong, 401);
+  await expectStatus(await c.get("/paste/token"), 401, "token check without a token");
+});
+
+// ACCEPTANCE_PASTE_TOKEN is the deployed PASTE_WRITE_TOKEN; without it the
+// write and read back are skipped
+const PASTE_TOKEN = process.env.ACCEPTANCE_PASTE_TOKEN || "";
+const pasteWriteTest = PASTE_TOKEN ? test : test.skip;
+
+pasteWriteTest("paste stores, serves, and encrypts", async () => {
+  const c = new Client();
+  const auth = { "x-paste-token": PASTE_TOKEN };
+  await expectStatus(await c.get("/paste/token", { headers: auth }), 204, "token check");
 
   const content = `acceptance ${new Date().toISOString()} ${crypto.randomUUID()}`;
-  const made = await c.json("POST", "/paste/new?type=text&ttl_seconds=60", { body: content });
+  const made = await c.json("POST", "/paste/new?type=text&ttl_seconds=60", {
+    body: content,
+    headers: auth,
+  });
   assert.equal(made.message, "success");
   const raw = await expectStatus(await c.get(`/paste/raw/${made.key}`), 200, "raw paste");
   assert.equal(raw, content);
@@ -210,7 +233,7 @@ test("paste stores, serves, and encrypts", async () => {
   const key = crypto.randomUUID();
   const secret = await c.json("POST", "/paste/new?type=text&ttl_seconds=60", {
     body: content,
-    headers: { "x-paste-encryption-key": key },
+    headers: { ...auth, "x-paste-encryption-key": key },
   });
   const locked = await c.get(`/paste/raw/${secret.key}`);
   const err = JSON.parse(await expectStatus(locked, 400, "encrypted paste without a key"));

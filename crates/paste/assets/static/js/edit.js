@@ -24,6 +24,62 @@ document.addEventListener("DOMContentLoaded", function() {
         edit.style.display = "none";
     }
 
+    /** Write token
+     * - Creating a paste needs the write token (x-paste-token); reading does not.
+     * - It is asked for once per page load and kept only in this variable.
+     */
+    var writeToken = null;
+    var afterToken = null;      // run once a token is accepted
+    var tokenDialog = document.getElementById("token-dialog");
+    var tokenForm = document.getElementById("token-form");
+    var tokenInput = document.getElementById("token-input");
+    var tokenError = document.getElementById("token-error");
+    var tokenCancel = document.getElementById("token-cancel");
+    var tokenSubmit = document.getElementById("token-submit");
+
+    function askToken(message, then) {
+        afterToken = then || null;
+        tokenError.textContent = message || "";
+        tokenError.hidden = !message;
+        tokenInput.value = "";
+        if (!tokenDialog.open) { tokenDialog.showModal(); }
+        tokenInput.focus();
+    }
+    // run `then` with a token, asking for one first if there is none yet
+    function withToken(then) {
+        if (writeToken) { then(); } else { askToken("", then); }
+    }
+    tokenForm.addEventListener("submit", function(ev) {
+        ev.preventDefault();
+        var given = tokenInput.value.trim();
+        if (!given) { return; }
+        tokenSubmit.disabled = true;
+        fetch("/paste/token", { headers: { "x-paste-token": given } })
+            .then(function(resp) {
+                tokenSubmit.disabled = false;
+                if (resp.status !== 204) {
+                    askToken("That isn't the write token.", afterToken);
+                    return;
+                }
+                writeToken = given;
+                tokenDialog.close();
+                var then = afterToken;
+                afterToken = null;
+                if (then) { then(); }
+            })
+            .catch(function() {
+                tokenSubmit.disabled = false;
+                askToken("Couldn't check the token, try again.", afterToken);
+            });
+    });
+    tokenCancel.addEventListener("click", function() {
+        afterToken = null;
+        tokenDialog.close();
+    });
+    if (tokenDialog.hasAttribute("data-open-on-load")) {
+        askToken("");
+    }
+
     // initialize editor with theme
     var editor = ace.edit("editor");
     editor.setTheme("ace/theme/tomorrow_night_eighties");
@@ -99,6 +155,10 @@ document.addEventListener("DOMContentLoaded", function() {
     var didSave = false;
     function doSave() {
         if (didSave) { return; }
+        if (!writeToken) {
+            askToken("", doSave);
+            return;
+        }
         didSave = true;
         var content = editor.getValue();
         var contentType = typeSelector.value;
@@ -110,11 +170,19 @@ document.addEventListener("DOMContentLoaded", function() {
         var url  = "/paste/new?type="+contentType;
         http.open("POST", url, true);
         http.setRequestHeader("Content-Type", "text/plain");
+        http.setRequestHeader("x-paste-token", writeToken);
         if (hasKey) {
             http.setRequestHeader("x-paste-encryption-key", encryptionKey);
         }
         http.onreadystatechange = function() {
             if (http.readyState !== XMLHttpRequest.DONE) { return; }
+            if (http.status == 401) {
+                // the token changed on the server since it was checked
+                didSave = false;
+                writeToken = null;
+                askToken("The write token was rejected.", doSave);
+                return;
+            }
             if (http.status != 200) {
                 didSave = false;
                 alert("Error posting paste.");
@@ -152,7 +220,8 @@ document.addEventListener("DOMContentLoaded", function() {
      */
     if (edit) {
         editor.setReadOnly(true);
-        edit.addEventListener("click", function(){
+        edit.addEventListener("click", function(){ withToken(startEdit); });
+        function startEdit() {
             edit.style.display = "none";
             save.style.display = "";
             var key = document.getElementById("paste-id");
@@ -174,7 +243,7 @@ document.addEventListener("DOMContentLoaded", function() {
 
             copyLink.style.cssText = "display: none;";
             copyCode.style.cssText = "display: none;";
-        });
+        }
     }
 
     /** Copy links and codes
