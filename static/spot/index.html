@@ -485,6 +485,9 @@
                     throw new Error(msg || "Spotify answered " + res.status);
                 });
             }
+            // play, pause and seek can answer 200 with a non-json body (an
+            // opaque id); only reads carry data
+            if (method !== "GET") { return null; }
             return res.text().then(function (t) { return t ? JSON.parse(t) : null; });
         });
     }
