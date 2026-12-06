@@ -1,0 +1,312 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
+    <title>outside</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@500;600&family=Barlow:wght@400;500&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --sky: #dfe7eb;
+            --sky-deep: #cfdbe1;
+            --ink: #15293a;
+            --muted: #566b7a;
+            --rule: #b7c6ce;
+            --track: #c6d3da;
+            --focus: #15293a;
+            /* one color per ten degrees (band() in outside.rs): b1 is under
+               20, b9 is 90 and up */
+            --b1: #3d3f9c;
+            --b2: #2450a0;
+            --b3: #1c68a6;
+            --b4: #127485;
+            --b5: #2b7752;
+            --b6: #8f6300;
+            --b7: #b2540f;
+            --b8: #bb3a1c;
+            --b9: #ab1f3a;
+            --display: "Barlow Condensed", "Arial Narrow", sans-serif;
+            --text: "Barlow", system-ui, sans-serif;
+        }
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --sky: #0f1d27;
+                --sky-deep: #152733;
+                --ink: #e1eaef;
+                --muted: #8ea2b0;
+                --rule: #284050;
+                --track: #213846;
+                --focus: #e1eaef;
+                --b1: #a3a5ff;
+                --b2: #82a9ff;
+                --b3: #69b9f0;
+                --b4: #5ac6c8;
+                --b5: #80d39c;
+                --b6: #e3c15c;
+                --b7: #f59b55;
+                --b8: #ff7d5f;
+                --b9: #ff6d88;
+            }
+        }
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            background: var(--sky);
+            color: var(--ink);
+            font-family: var(--text);
+            font-size: 1.0625rem;
+            line-height: 1.5;
+            -webkit-font-smoothing: antialiased;
+        }
+        .b1 { color: var(--b1); } .b2 { color: var(--b2); } .b3 { color: var(--b3); }
+        .b4 { color: var(--b4); } .b5 { color: var(--b5); } .b6 { color: var(--b6); }
+        .b7 { color: var(--b7); } .b8 { color: var(--b8); } .b9 { color: var(--b9); }
+        main {
+            max-width: 46rem;
+            margin: 0 auto;
+            padding: 2.5rem 1rem 3rem;
+        }
+        .place {
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
+            gap: 1rem;
+            flex-wrap: wrap;
+            font-family: var(--display);
+            font-size: 1.15rem;
+            font-weight: 500;
+            color: var(--muted);
+            margin: 0 0 1.5rem;
+        }
+        .place h1 { font: inherit; color: var(--ink); margin: 0; }
+
+        /* now */
+        .now {
+            display: grid;
+            grid-template-columns: auto 1fr;
+            column-gap: 1.5rem;
+            align-items: end;
+            padding-bottom: 1.75rem;
+            border-bottom: 1px solid var(--rule);
+        }
+        .now .big {
+            font-family: var(--display);
+            font-weight: 600;
+            font-size: clamp(6rem, 24vw, 10.5rem);
+            line-height: 0.8;
+            letter-spacing: -0.02em;
+            font-variant-numeric: tabular-nums;
+        }
+        .now .big sup {
+            font-size: 0.4em;
+            vertical-align: 0.95em;
+            margin-left: 0.04em;
+        }
+        .now h2 {
+            font-family: var(--display);
+            font-weight: 600;
+            font-size: 1.6rem;
+            line-height: 1.1;
+            margin: 0;
+        }
+        .now .short {
+            font-size: 1.3rem;
+            line-height: 1.3;
+            margin: 0.2rem 0 0.35rem;
+        }
+        .now .facts {
+            font-family: var(--display);
+            font-size: 1.15rem;
+            font-weight: 500;
+            color: var(--muted);
+            margin: 0;
+        }
+        .now .detail {
+            grid-column: 1 / -1;
+            max-width: 38rem;
+            margin: 1.5rem 0 0;
+        }
+
+        /* the week */
+        .week { list-style: none; margin: 0; padding: 0; }
+        .week > li { border-bottom: 1px solid var(--rule); }
+        .week summary {
+            display: grid;
+            grid-template-columns: 4.25rem 2.25rem 1fr 2.25rem 3.25rem;
+            align-items: center;
+            column-gap: 0.75rem;
+            padding: 0.85rem 0.25rem;
+            cursor: pointer;
+            list-style: none;
+            font-family: var(--display);
+            font-weight: 500;
+            font-size: 1.35rem;
+            font-variant-numeric: tabular-nums;
+        }
+        .week summary::-webkit-details-marker { display: none; }
+        .week summary:hover { background: var(--sky-deep); }
+        .week summary:focus-visible {
+            outline: 2px solid var(--focus);
+            outline-offset: -2px;
+        }
+        .week .name { font-weight: 600; line-height: 1.1; }
+        .week .lo { text-align: right; }
+        .week .rain {
+            text-align: right;
+            font-size: 1.05rem;
+            color: var(--muted);
+        }
+        .week .rain svg {
+            width: 0.6em;
+            height: 0.8em;
+            margin-right: 0.15em;
+            vertical-align: -0.02em;
+            fill: currentColor;
+        }
+        .span { min-width: 0; }
+        .track {
+            display: block;
+            position: relative;
+            height: 0.55rem;
+            border-radius: 1rem;
+            background: var(--track);
+        }
+        .bar {
+            position: absolute;
+            top: 0;
+            bottom: 0;
+            min-width: 0.55rem;
+            border-radius: 1rem;
+            background: linear-gradient(90deg, var(--lo), var(--hi));
+        }
+        .span .what {
+            display: block;
+            font-family: var(--text);
+            font-size: 0.85rem;
+            font-weight: 400;
+            color: var(--muted);
+            margin-top: 0.3rem;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        .more {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 1.25rem 2rem;
+            padding: 0.25rem 0.25rem 1.4rem 5rem;
+        }
+        .more h3 {
+            font-family: var(--display);
+            font-weight: 600;
+            font-size: 1.1rem;
+            margin: 0;
+        }
+        .more .wind {
+            font-family: var(--display);
+            font-weight: 500;
+            color: var(--muted);
+            margin: 0 0 0.25rem;
+        }
+        .more p { margin: 0; font-size: 0.98rem; }
+        details[open] .more { animation: open 0.18s ease-out; }
+        @keyframes open {
+            from { opacity: 0; transform: translateY(-0.25rem); }
+            to { opacity: 1; transform: none; }
+        }
+
+        footer {
+            margin-top: 2rem;
+            font-size: 0.9rem;
+            color: var(--muted);
+        }
+        footer p { margin: 0 0 0.4rem; }
+        footer code { font-size: 0.85rem; }
+        a { color: inherit; }
+
+        .outage { max-width: 34rem; }
+        .outage h2 {
+            font-family: var(--display);
+            font-weight: 600;
+            font-size: 2.5rem;
+            line-height: 1.05;
+            margin: 2rem 0 0.75rem;
+        }
+
+        @media (max-width: 34rem) {
+            .now { column-gap: 1rem; }
+            .now .short { font-size: 1.1rem; }
+            .week summary {
+                grid-template-columns: 3.4rem 1.9rem 1fr 1.9rem 2.6rem;
+                column-gap: 0.5rem;
+                font-size: 1.2rem;
+            }
+            .more { grid-template-columns: 1fr; padding-left: 0.25rem; }
+        }
+        @media (prefers-reduced-motion: reduce) {
+            details[open] .more { animation: none; }
+        }
+    </style>
+</head>
+<body>
+<main>
+{% if view %}
+    <header class="place">
+        <h1>{{ view.place }}</h1>
+        {% if view.updated %}<span>Forecast issued {{ view.updated }}</span>{% endif %}
+    </header>
+
+    <section class="now" aria-label="Forecast for {{ view.now.name }}">
+        <div class="big b{{ view.now_band }}">{{ view.now.temperature }}<sup>&deg;{{ view.now.temperature_unit }}</sup></div>
+        <div>
+            <h2>{{ view.now.name }}</h2>
+            <p class="short">{{ view.now.short_forecast }}</p>
+            <p class="facts">Wind {{ view.now.wind_direction }} {{ view.now.wind_speed }}{% if view.now_precip %}, {{ view.now_precip }}% chance of precipitation{% endif %}</p>
+        </div>
+        <p class="detail">{{ view.now.detailed_forecast }}</p>
+    </section>
+
+    <ul class="week" aria-label="The week, lows and highs from {{ view.scale_min }} to {{ view.scale_max }}">
+    {% for d in view.days %}
+        <li>
+            <details>
+                <summary aria-label="{{ d.name }}: {% if d.low is number %}low {{ d.low }}{% endif %}{% if d.low is number and d.high is number %}, {% endif %}{% if d.high is number %}high {{ d.high }}{% endif %}. {{ d.short }}{% if d.precip %}. {{ d.precip }}% chance of precipitation{% endif %}">
+                    <span class="name">{{ d.name }}</span>
+                    <span class="lo b{{ d.lo_band }}">{% if d.low is number %}{{ d.low }}&deg;{% endif %}</span>
+                    <span class="span">
+                        <span class="track"><span class="bar" style="left: {{ d.bar_from }}%; right: {{ 100 - d.bar_to }}%; --lo: var(--b{{ d.lo_band }}); --hi: var(--b{{ d.hi_band }})"></span></span>
+                        <span class="what">{{ d.short }}</span>
+                    </span>
+                    <span class="hi b{{ d.hi_band }}">{% if d.high is number %}{{ d.high }}&deg;{% endif %}</span>
+                    <span class="rain">{% if d.precip %}<svg viewBox="0 0 6 8" aria-hidden="true"><path d="M3 0C3 0 0 3.6 0 5.1A3 3 0 0 0 6 5.1C6 3.6 3 0 3 0Z"/></svg>{{ d.precip }}%{% endif %}</span>
+                </summary>
+                <div class="more">
+                    {% for p in [d.day, d.night] %}{% if p %}
+                    <div>
+                        <h3>{{ p.name }}</h3>
+                        <p class="wind">Wind {{ p.wind_direction }} {{ p.wind_speed }}</p>
+                        <p>{{ p.detailed_forecast }}</p>
+                    </div>
+                    {% endif %}{% endfor %}
+                </div>
+            </details>
+        </li>
+    {% endfor %}
+    </ul>
+
+    <footer>
+        <p>Forecast from the <a href="https://www.weather.gov/box/">National Weather Service</a>, checked once an hour. Select a day for its full forecast.</p>
+        <p>For plain text: <code>curl outside.kominick.com</code></p>
+    </footer>
+{% else %}
+    <section class="outage">
+        <h2>No forecast right now</h2>
+        <p>The National Weather Service did not answer. Try again in a few minutes.</p>
+    </section>
+{% endif %}
+</main>
+</body>
+</html>

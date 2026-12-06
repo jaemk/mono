@@ -2,401 +2,918 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="color-scheme" content="light dark">
     <title>spotie</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@600;800&family=Red+Hat+Text:wght@400;500;600&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --ground: #f2f0f8;
+            --surface: #ffffff;
+            --ink: #221c3a;
+            --muted: #6b6585;
+            --line: #dcd8ea;
+            --groove: #e4e0f0;
+            --played: #d3cee6;
+            /* replaced by a color taken from the album cover when there is one */
+            --loop: #6a4cf5;
+            --loop-wash: rgba(106, 76, 245, 0.22);
+            --on-loop: #ffffff;
+            --error: #b3261e;
+            --display: "Red Hat Display", system-ui, sans-serif;
+            --text: "Red Hat Text", system-ui, sans-serif;
+        }
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --ground: #16132a;
+                --surface: #201c38;
+                --ink: #ece9fa;
+                --muted: #9d97b8;
+                --line: #332e52;
+                --groove: #2a2545;
+                --played: #3a3460;
+                --loop: #9b85ff;
+                --loop-wash: rgba(155, 133, 255, 0.28);
+                --on-loop: #16132a;
+                --error: #ff8a80;
+            }
+        }
+        * { box-sizing: border-box; }
+        [hidden] { display: none !important; }
+        body {
+            margin: 0;
+            background: var(--ground);
+            color: var(--ink);
+            font-family: var(--text);
+            font-size: 1rem;
+            line-height: 1.5;
+            font-variant-numeric: tabular-nums;
+            -webkit-font-smoothing: antialiased;
+        }
+        main {
+            max-width: 52rem;
+            margin: 0 auto;
+            padding: 1.75rem 1rem 3rem;
+        }
+        .top {
+            display: flex;
+            justify-content: space-between;
+            align-items: baseline;
+            gap: 1rem;
+            flex-wrap: wrap;
+            margin-bottom: 1.75rem;
+        }
+        .top h1 {
+            font-family: var(--display);
+            font-weight: 800;
+            font-size: 1.35rem;
+            margin: 0;
+        }
+        .device { color: var(--muted); font-size: 0.95rem; }
+        .device strong { color: var(--ink); font-weight: 600; }
+
+        button {
+            font: inherit;
+            font-weight: 600;
+            color: var(--ink);
+            background: var(--surface);
+            border: 1px solid var(--line);
+            border-radius: 0.6rem;
+            padding: 0.55rem 1rem;
+            cursor: pointer;
+        }
+        button:hover:not(:disabled) { border-color: var(--muted); }
+        button:disabled { opacity: 0.45; cursor: default; }
+        button:focus-visible, input:focus-visible, .handle:focus-visible, .scrub:focus-visible {
+            outline: 2px solid var(--loop);
+            outline-offset: 2px;
+        }
+        button.primary {
+            background: var(--loop);
+            border-color: var(--loop);
+            color: var(--on-loop);
+        }
+        a { color: inherit; }
+        button.link {
+            background: none;
+            border: none;
+            padding: 0 0 0 0.5rem;
+            color: var(--loop);
+            text-decoration: underline;
+            text-underline-offset: 0.2em;
+        }
+
+        /* now playing */
+        .track {
+            display: grid;
+            grid-template-columns: 6.5rem 1fr;
+            gap: 1.25rem;
+            align-items: center;
+        }
+        .art {
+            width: 6.5rem;
+            height: 6.5rem;
+            border-radius: 0.5rem;
+            background: var(--groove);
+            object-fit: cover;
+            display: block;
+        }
+        .title {
+            font-family: var(--display);
+            font-weight: 800;
+            font-size: clamp(1.5rem, 4.5vw, 2.25rem);
+            line-height: 1.1;
+            margin: 0 0 0.3rem;
+            overflow-wrap: anywhere;
+        }
+        .artists { color: var(--muted); font-size: 1.05rem; margin: 0; }
+
+        /* the song as one long band: what has played, the loop, and where
+           it is now */
+        .timeline { margin-top: 2rem; }
+        .scrub {
+            position: relative;
+            height: 5.5rem;
+            cursor: pointer;
+            touch-action: none;
+            border-radius: 0.75rem;
+            background: var(--groove);
+            overflow: hidden;
+        }
+        .played {
+            position: absolute;
+            left: 0;
+            top: 0;
+            bottom: 0;
+            background: var(--played);
+        }
+        .minute {
+            position: absolute;
+            bottom: 0;
+            height: 0.6rem;
+            width: 1px;
+            background: var(--muted);
+            opacity: 0.5;
+        }
+        .region {
+            position: absolute;
+            top: 0;
+            bottom: 0;
+            background: var(--loop-wash);
+            box-shadow: inset 3px 0 0 var(--loop), inset -3px 0 0 var(--loop);
+        }
+        .handle {
+            position: absolute;
+            top: 0;
+            bottom: 0;
+            width: 1.75rem;
+            margin-left: -0.875rem;
+            cursor: ew-resize;
+            touch-action: none;
+            z-index: 2;
+        }
+        .handle::after {
+            content: "";
+            position: absolute;
+            left: 50%;
+            top: 50%;
+            width: 0.5rem;
+            height: 2rem;
+            margin: -1rem 0 0 -0.25rem;
+            border-radius: 1rem;
+            background: var(--loop);
+            box-shadow: 0 0 0 2px var(--ground);
+        }
+        .playhead {
+            position: absolute;
+            top: 0;
+            bottom: 0;
+            width: 3px;
+            margin-left: -1.5px;
+            background: var(--ink);
+            pointer-events: none;
+            z-index: 1;
+        }
+        .times {
+            display: flex;
+            justify-content: space-between;
+            gap: 1rem;
+            color: var(--muted);
+            font-size: 0.95rem;
+            margin-top: 0.5rem;
+        }
+        .times .at { color: var(--ink); font-weight: 600; }
+        .times .span { color: var(--loop); font-weight: 600; }
+
+        .transport {
+            display: flex;
+            justify-content: center;
+            gap: 0.6rem;
+            margin-top: 1.25rem;
+        }
+        .transport .play { min-width: 7rem; }
+
+        .notice {
+            margin: 1rem 0 0;
+            padding: 0.75rem 1rem;
+            border-radius: 0.6rem;
+            background: var(--groove);
+        }
+        .notice.error { color: var(--error); }
+
+        /* loop */
+        .loop {
+            margin-top: 2.25rem;
+            padding-top: 1.5rem;
+            border-top: 1px solid var(--line);
+        }
+        h2 {
+            font-family: var(--display);
+            font-weight: 800;
+            font-size: 1.2rem;
+            margin: 0 0 0.9rem;
+        }
+        .fields {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 1rem 1.75rem;
+            align-items: end;
+        }
+        .field label {
+            display: block;
+            font-size: 0.9rem;
+            color: var(--muted);
+            margin-bottom: 0.3rem;
+        }
+        .field .row { display: flex; gap: 0.5rem; align-items: center; }
+        input[type="number"] {
+            font: inherit;
+            font-weight: 600;
+            width: 5.5rem;
+            padding: 0.5rem 0.6rem;
+            color: var(--ink);
+            background: var(--surface);
+            border: 1px solid var(--line);
+            border-radius: 0.6rem;
+        }
+        .field .hint { color: var(--muted); font-size: 0.9rem; min-width: 2.5rem; }
+        .go {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 1rem 1.25rem;
+            margin-top: 1.25rem;
+        }
+        .go .primary { min-width: 9rem; }
+        .pips { display: flex; gap: 0.3rem; }
+        .pip {
+            width: 0.7rem;
+            height: 0.7rem;
+            border-radius: 50%;
+            border: 2px solid var(--loop);
+        }
+        .pip.left { background: var(--loop); }
+        .count { color: var(--muted); }
+
+        /* history */
+        .history {
+            margin-top: 2.25rem;
+            padding-top: 1.5rem;
+            border-top: 1px solid var(--line);
+            display: grid;
+            grid-template-columns: 1.3fr 1fr;
+            gap: 2rem;
+        }
+        .days {
+            display: grid;
+            grid-template-columns: repeat(14, 1fr);
+            align-items: end;
+            gap: 0.3rem;
+            height: 7rem;
+        }
+        .day {
+            border-radius: 0.25rem 0.25rem 0 0;
+            background: var(--loop);
+            opacity: 0.85;
+            min-height: 2px;
+        }
+        .day.none { background: var(--groove); opacity: 1; }
+        .axis {
+            display: flex;
+            justify-content: space-between;
+            color: var(--muted);
+            font-size: 0.85rem;
+            margin-top: 0.4rem;
+            border-top: 1px solid var(--line);
+            padding-top: 0.3rem;
+        }
+        .artists-top { list-style: none; margin: 0; padding: 0; }
+        .artists-top li {
+            display: grid;
+            grid-template-columns: 1.5rem 1fr auto;
+            gap: 0.5rem;
+            padding: 0.35rem 0;
+            border-bottom: 1px solid var(--line);
+        }
+        .artists-top .rank { color: var(--muted); }
+        .artists-top .who { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .artists-top .n { color: var(--muted); }
+        .empty { color: var(--muted); margin: 0; }
+
+        @media (max-width: 40rem) {
+            .scrub { height: 4.5rem; }
+            .track { grid-template-columns: 4.5rem 1fr; gap: 1rem; }
+            .art { width: 4.5rem; height: 4.5rem; }
+            .history { grid-template-columns: 1fr; }
+            .transport button { padding: 0.55rem 0.8rem; }
+        }
+    </style>
 </head>
 <body>
+<main>
+    <header class="top">
+        <h1>spotie</h1>
+        <span class="device"><span id="device">Looking for a Spotify device...</span>
+            <button type="button" class="link" id="refresh">Refresh</button></span>
+    </header>
 
-<h3> spotify looper </h3>
+    <section class="player" aria-label="Now playing">
+        <div class="track">
+            <img class="art" id="art" alt="" width="104" height="104">
+            <div>
+                <p class="title" id="title">Nothing playing</p>
+                <p class="artists" id="artists">Start a song in Spotify on any device.</p>
+            </div>
+        </div>
 
-<code id="connected-device"></code>
-<br/>
-<br/>
-<code id="current-track">currently playing: n/a</code>
-<br/>
-<br/>
+        <div class="timeline">
+            <div class="scrub" id="scrub" role="slider" tabindex="0" aria-label="Song position"
+                 aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
+                <div class="played" id="played"></div>
+                <div id="minutes"></div>
+                <div class="region" id="region" hidden></div>
+                <div class="handle" id="handle-start" role="slider" tabindex="0" aria-label="Loop start" hidden></div>
+                <div class="handle" id="handle-end" role="slider" tabindex="0" aria-label="Loop end" hidden></div>
+                <div class="playhead" id="playhead"></div>
+            </div>
+            <div class="times">
+                <span class="at" id="at">0:00</span>
+                <span class="span" id="loop-span"></span>
+                <span id="total">0:00</span>
+            </div>
+        </div>
 
-<button id="refresh">refresh</button>
-<br/>
-<br/>
+        <div class="transport">
+            <button type="button" id="back" aria-label="Back 5 seconds">-5s</button>
+            <button type="button" class="play primary" id="toggle">Play</button>
+            <button type="button" id="fwd" aria-label="Forward 5 seconds">+5s</button>
+        </div>
+        <p class="notice" id="notice" role="status" hidden></p>
+    </section>
 
-<button id="seek-back-5"><< seek back 5s</button>
-<button id="pause">pause</button>
-<button id="play">play</button>
-<button id="seek-fwd-5">seek forward 5s >></button>
+    <section class="loop" aria-labelledby="loop-heading">
+        <h2 id="loop-heading">Loop a passage</h2>
+        <div class="fields">
+            <div class="field">
+                <label for="loop-head">Start (seconds)</label>
+                <div class="row">
+                    <input type="number" id="loop-head" min="0" step="1" inputmode="numeric">
+                    <span class="hint" id="head-hint"></span>
+                    <button type="button" id="set-start">Start here</button>
+                </div>
+            </div>
+            <div class="field">
+                <label for="loop-dur">Length (seconds)</label>
+                <div class="row">
+                    <input type="number" id="loop-dur" min="1" step="1" inputmode="numeric">
+                </div>
+            </div>
+        </div>
+        <div class="go">
+            <button type="button" class="primary" id="loop-toggle">Start looping</button>
+            <div class="pips" id="pips" aria-hidden="true"></div>
+            <span class="count" id="count" role="status"></span>
+        </div>
+    </section>
 
-<br/>
-<br/>
-<hr>
-<br/>
-
-<code id="loop-active"> is looping: false</code>
-<br/>
-<br/>
-<code id="loop-remaining"> loops remaining: 10</code>
-<br/>
-<br/>
-<button id="loop-start">start looping</button>
-<button id="loop-stop">end looping</button>
-<button id="set-loop-start">set start to now</button>
-<br/>
-<label for="loop-head">Loop start seconds:</label>
-<input type="number" id="loop-head" name="loop start seconds" min="0">
-
-<br/>
-<label for="loop-dur">Loop duration seconds:</label>
-<input type="number" id="loop-dur" name="loop duration seconds" min="0">
+    <section class="history" aria-label="Listening history">
+        <div>
+            <h2>Plays per day</h2>
+            <div class="days" id="days"></div>
+            <div class="axis"><span id="axis-from"></span><span>today</span></div>
+        </div>
+        <div>
+            <h2>Most played</h2>
+            <ol class="artists-top" id="top"></ol>
+        </div>
+    </section>
+</main>
 
 <script>
-    function request({method, uri, callback, headers}) {
-        const r = new XMLHttpRequest();
-        r.open(method, uri);
-        if (headers) {
-            for (const [key, value] of Object.entries(headers)) {
-                r.setRequestHeader(key, value);
-            }
-        }
-        r.send();
-        r.onerror = (e) => {
-            console.error("api error", e);
-        }
-        r.onload = () => {
-            callback(r.response)
-        }
+(function () {
+    "use strict";
+
+    var API = "https://api.spotify.com/v1/me/player";
+    var POLL_MS = 5000;
+    var MAX_LOOPS = 10;
+    var HISTORY_DAYS = 14;
+
+    var $ = function (id) { return document.getElementById(id); };
+    var el = {
+        device: $("device"), art: $("art"), title: $("title"), artists: $("artists"),
+        scrub: $("scrub"), played: $("played"), region: $("region"),
+        handleStart: $("handle-start"), handleEnd: $("handle-end"), playhead: $("playhead"),
+        at: $("at"), total: $("total"), loopSpan: $("loop-span"), toggle: $("toggle"), notice: $("notice"),
+        head: $("loop-head"), dur: $("loop-dur"), headHint: $("head-hint"),
+        loopToggle: $("loop-toggle"), pips: $("pips"), count: $("count")
+    };
+
+    var token = null;
+    // what spotify last told us, plus when, so the playhead can run between polls
+    var state = { device: null, playing: false, progressMs: 0, durationMs: 0, trackId: null, at: 0 };
+    var loop = { id: 0, active: false, done: 0, timer: null };
+
+    // ---- helpers ---------------------------------------------------------
+
+    function clock(seconds) {
+        var s = Math.max(0, Math.floor(seconds));
+        return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
     }
 
-    let device = null;
-    let token = null;
-    let looping = false;
-    const maxLoops = 10;
-    let loopCount = 0;
-    let loopId = crypto.randomUUID();
-
-    let trackSeconds = 0;
-    let trackTotal = 0;
-    let trackTitle = "";
-    let trackArtists = "";
-
-    const isLoopingPrefix = "is looping:";
-    const loopsRemainingPrefix = "loops remaining:";
-    const currentlyPlayingPrefix = "currently playing:";
-
-    const setInfo = (_seconds, _total, _track, _artists) => {
-        let seconds = _seconds || trackSeconds;
-        let total = _total || trackTotal;
-        let track = _track || trackTitle;
-        let artists = _artists || trackArtists;
-        document.getElementById("current-track").innerHTML = `${currentlyPlayingPrefix} ${track} by ${artists}, position: ${seconds}s / ${total}s`;
+    function notify(text, isError) {
+        el.notice.hidden = !text;
+        el.notice.textContent = text || "";
+        el.notice.classList.toggle("error", !!isError);
     }
 
-    const getPlaying = (token, after) => {
-        request({
-            method: 'GET',
-            uri: 'https://api.spotify.com/v1/me/player/currently-playing',
-            headers: {'Authorization': `Bearer ${token}`},
-            callback: (resp) => {
-                if (!resp) { return; }
-                const data = JSON.parse(resp);
-                const seconds = Math.trunc(data.progress_ms / 1000);
-                trackSeconds = seconds;
-
-                if (!data.item) { return; }
-                const total = Math.trunc(data.item.duration_ms / 1000);
-                const track = data.item.name;
-                let artists = "";
-                for (artist of data.item.artists) {
-                    if (artists) {
-                        artists += ` & ${artist.name}`;
-                    } else {
-                        artists = artist.name;
-                    }
-                }
-                console.log(`currently playing ${track} by ${artists}, position: ${seconds}s`);
-                const needsDeviceRefresh = trackTitle !== track;
-                trackTotal = total;
-                trackTitle = track;
-                trackArtists = artists;
-
-                if (needsDeviceRefresh) {
-                   getDevices(token, () => {
-                       setInfo();
-                       if (after) {
-                           after({seconds, track, artists, total});
-                       }
-                   });
-                } else {
-                    setInfo();
-                    if (after) {
-                        after({seconds, track, artists, total});
-                    }
-                }
-            }
-        })
+    function signedOut() {
+        el.notice.hidden = false;
+        el.notice.classList.add("error");
+        el.notice.innerHTML = "";
+        el.notice.append("Your Spotify sign-in ran out. ");
+        var a = document.createElement("a");
+        a.href = "/spot/login?redirect=/spot";
+        a.textContent = "Sign in again";
+        el.notice.append(a);
     }
 
-    const getDevices = (token, after) => {
-        request({
-            method: 'GET', uri: 'https://api.spotify.com/v1/me/player/devices',
-            headers: {'Authorization': `Bearer ${token}`},
-            callback: (resp) => {
-                const devices = JSON.parse(resp).devices;
-                for (d of devices) {
-                    if (d.is_active) {
-                        device = d;
-                        break;
-                    }
-                }
-                if (device) {
-                    console.log(`listening on device ${device.id} ${device.name}`);
-                    document.getElementById("connected-device").innerHTML = `Listening on device: ${device.name}`;
-                } else {
-                    console.log("no devices found");
-                    document.getElementById("connected-device").innerHTML = `No listening on device found`;
-                    return;
-                }
-                if (after) {
-                    after(device);
-                }
+    function getToken() {
+        return fetch("/spot/api/token", { credentials: "same-origin", redirect: "manual" })
+            .then(function (res) {
+                if (!res.ok) { throw new Error("signed out"); }
+                return res.json();
+            })
+            .then(function (body) { token = body.token; return token; });
+    }
+
+    // a spotify call that fetches a fresh token once if the current one is refused
+    function spotify(method, path, retried) {
+        var go = token ? Promise.resolve(token) : getToken();
+        return go.then(function (t) {
+            return fetch(API + path, { method: method, headers: { Authorization: "Bearer " + t } });
+        }).then(function (res) {
+            if (res.status === 401 && !retried) {
+                token = null;
+                return spotify(method, path, true);
             }
+            if (res.status === 204) { return null; }
+            if (!res.ok) {
+                return res.json().catch(function () { return {}; }).then(function (body) {
+                    var msg = body.error && body.error.message;
+                    throw new Error(msg || "Spotify answered " + res.status);
+                });
+            }
+            return res.text().then(function (t) { return t ? JSON.parse(t) : null; });
         });
     }
 
-    const getToken = (after) => {
-        request({
-            method: 'GET',
-            uri: '/spot/api/token',
-            callback: (resp) => {
-                const data = JSON.parse(resp);
-                token = data.token;
-                if (after) {
-                    after(token);
+    function deviceQuery() {
+        return state.device ? "?device_id=" + encodeURIComponent(state.device.id) : "";
+    }
+
+    function positionMs() {
+        if (!state.playing) { return state.progressMs; }
+        return Math.min(state.durationMs, state.progressMs + (Date.now() - state.at));
+    }
+
+    function failed(e) {
+        if (e && e.message === "signed out") { signedOut(); return; }
+        notify(e && e.message ? e.message : "Spotify did not answer. Press Refresh.", true);
+    }
+
+    // ---- now playing -----------------------------------------------------
+
+    function paintTrack(item) {
+        if (!item) {
+            el.title.textContent = "Nothing playing";
+            el.artists.textContent = "Start a song in Spotify on any device.";
+            el.art.removeAttribute("src");
+            return;
+        }
+        el.title.textContent = item.name;
+        el.artists.textContent = (item.artists || []).map(function (a) { return a.name; }).join(", ");
+        var images = (item.album && item.album.images) || [];
+        var pick = images.filter(function (i) { return i.width && i.width >= 200; }).pop() || images[0];
+        if (pick) { el.art.src = pick.url; } else { el.art.removeAttribute("src"); accent(null); }
+        el.art.alt = item.album ? "Cover of " + item.album.name : "";
+    }
+
+    function paintMinutes() {
+        var box = $("minutes");
+        box.innerHTML = "";
+        for (var m = 60000; m < state.durationMs; m += 60000) {
+            var tick = document.createElement("div");
+            tick.className = "minute";
+            tick.style.left = pct(m) + "%";
+            box.append(tick);
+        }
+    }
+
+    // The loop color follows the album cover: its most colorful pixels,
+    // pinned to a lightness that reads against the page.
+    var dark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+    function hslToRgb(h, s, l) {
+        var k = function (n) { return (n + h / 30) % 12; };
+        var a = s * Math.min(l, 1 - l);
+        var f = function (n) { return l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1)); };
+        return [f(0), f(8), f(4)];
+    }
+    function luminance(r, g, b) {
+        var lin = function (c) { return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+        return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
+    }
+    function accent(img) {
+        var root = document.documentElement.style;
+        var reset = function () {
+            ["--loop", "--loop-wash"].forEach(function (p) { root.removeProperty(p); });
+        };
+        if (!img) { reset(); return; }
+        try {
+            var c = document.createElement("canvas");
+            c.width = c.height = 24;
+            var ctx = c.getContext("2d");
+            ctx.drawImage(img, 0, 0, 24, 24);
+            var px = ctx.getImageData(0, 0, 24, 24).data;
+            var best = null;
+            for (var i = 0; i < px.length; i += 4) {
+                var r = px[i] / 255, g = px[i + 1] / 255, b = px[i + 2] / 255;
+                var max = Math.max(r, g, b), min = Math.min(r, g, b);
+                var l = (max + min) / 2;
+                var s = max === min ? 0 : (max - min) / (1 - Math.abs(2 * l - 1));
+                // favor saturated pixels that are neither near black nor near white
+                var score = s * (1 - Math.abs(l - 0.5) * 1.6);
+                if (!best || score > best.score) {
+                    var h = 0;
+                    if (max !== min) {
+                        var d = max - min;
+                        h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+                        h = (h * 60 + 360) % 360;
+                    }
+                    best = { score: score, h: h, s: s };
                 }
             }
+            if (!best || best.s < 0.25) { reset(); return; }
+            var sat = Math.round(Math.min(0.8, Math.max(0.5, best.s)) * 100);
+            // step lightness until button text (--on-loop) reads at 4.5:1;
+            // yellows need to go much darker than blues to get there
+            var on = dark ? luminance(0x16 / 255, 0x13 / 255, 0x2a / 255) : 1;
+            var light = dark ? 60 : 50;
+            for (var n = 0; n < 40; n++) {
+                var rgb = hslToRgb(best.h, sat / 100, light / 100);
+                var lum = luminance(rgb[0], rgb[1], rgb[2]);
+                var ratio = (Math.max(lum, on) + 0.05) / (Math.min(lum, on) + 0.05);
+                if (ratio >= 4.5) break;
+                light += dark ? 1 : -1;
+            }
+            root.setProperty("--loop", "hsl(" + Math.round(best.h) + " " + sat + "% " + light + "%)");
+            root.setProperty("--loop-wash", "hsl(" + Math.round(best.h) + " " + sat + "% " + light + "% / 0.26)");
+        } catch (e) {
+            // a cover served without cors leaves the canvas unreadable
+            reset();
+        }
+    }
+    el.art.crossOrigin = "anonymous";
+    el.art.addEventListener("load", function () { accent(el.art); });
+    el.art.addEventListener("error", function () { accent(null); });
+
+    function refresh() {
+        return spotify("GET", "").then(function (body) {
+            if (!body || !body.device) {
+                state.device = null;
+                state.playing = false;
+                el.device.textContent = "No active Spotify device. Start playing in Spotify, then press Refresh.";
+                paintTrack(null);
+                paintTransport();
+                return;
+            }
+            state.device = body.device;
+            state.playing = !!body.is_playing;
+            state.progressMs = body.progress_ms || 0;
+            state.durationMs = body.item ? body.item.duration_ms : 0;
+            state.at = Date.now();
+            var id = body.item ? body.item.id : null;
+            if (id !== state.trackId) {
+                state.trackId = id;
+                paintTrack(body.item);
+                paintMinutes();
+                if (!loop.active) { suggestLoop(); }
+            }
+            el.device.innerHTML = "";
+            el.device.append("Listening on ");
+            var strong = document.createElement("strong");
+            strong.textContent = body.device.name;
+            el.device.append(strong);
+            el.scrub.setAttribute("aria-valuemax", String(Math.floor(state.durationMs / 1000)));
+            notify("");
+            paintTransport();
+        }).catch(failed);
+    }
+
+    function paintTransport() {
+        var ready = !!state.device;
+        el.toggle.textContent = state.playing ? "Pause" : "Play";
+        el.toggle.disabled = !ready;
+        $("back").disabled = !ready;
+        $("fwd").disabled = !ready;
+        $("set-start").disabled = !ready;
+        el.loopToggle.disabled = !ready && !loop.active;
+    }
+
+    function seek(ms) {
+        var target = Math.max(0, Math.min(state.durationMs, Math.round(ms)));
+        state.progressMs = target;
+        state.at = Date.now();
+        paintTimeline();
+        var q = deviceQuery();
+        return spotify("PUT", "/seek" + (q ? q + "&" : "?") + "position_ms=" + target);
+    }
+
+    function play() {
+        state.playing = true;
+        state.progressMs = positionMs();
+        state.at = Date.now();
+        paintTransport();
+        return spotify("PUT", "/play" + deviceQuery());
+    }
+
+    function pause() {
+        state.progressMs = positionMs();
+        state.playing = false;
+        paintTransport();
+        return spotify("PUT", "/pause" + deviceQuery());
+    }
+
+    // ---- timeline ----------------------------------------------------------
+
+    function pct(ms) {
+        return state.durationMs ? (ms / state.durationMs) * 100 : 0;
+    }
+
+    function loopBounds() {
+        var head = Number(el.head.value);
+        var dur = Number(el.dur.value);
+        if (!(head >= 0) || !(dur > 0) || el.head.value === "" || el.dur.value === "") { return null; }
+        return { startMs: head * 1000, endMs: Math.min(state.durationMs || Infinity, (head + dur) * 1000) };
+    }
+
+    function paintTimeline() {
+        var now = positionMs();
+        el.played.style.width = pct(now) + "%";
+        el.playhead.style.left = pct(now) + "%";
+        el.at.textContent = clock(now / 1000);
+        el.total.textContent = clock(state.durationMs / 1000);
+        el.scrub.setAttribute("aria-valuenow", String(Math.floor(now / 1000)));
+        el.scrub.setAttribute("aria-valuetext", clock(now / 1000) + " of " + clock(state.durationMs / 1000));
+
+        var b = loopBounds();
+        var show = !!(b && state.durationMs);
+        el.region.hidden = !show;
+        el.handleStart.hidden = !show;
+        el.handleEnd.hidden = !show;
+        el.headHint.textContent = el.head.value === "" ? "" : clock(Number(el.head.value));
+        el.loopSpan.textContent = show
+            ? "Loop " + clock(b.startMs / 1000) + " to " + clock(b.endMs / 1000)
+            : "";
+        if (!show) { return; }
+        el.region.style.left = pct(b.startMs) + "%";
+        el.region.style.width = (pct(b.endMs) - pct(b.startMs)) + "%";
+        el.handleStart.style.left = pct(b.startMs) + "%";
+        el.handleEnd.style.left = pct(b.endMs) + "%";
+        el.handleStart.setAttribute("aria-valuetext", clock(b.startMs / 1000));
+        el.handleEnd.setAttribute("aria-valuetext", clock(b.endMs / 1000));
+    }
+
+    function frame() {
+        paintTimeline();
+        window.requestAnimationFrame(frame);
+    }
+
+    function msAt(clientX) {
+        var r = el.scrub.getBoundingClientRect();
+        var f = Math.max(0, Math.min(1, (clientX - r.left) / r.width));
+        return f * state.durationMs;
+    }
+
+    // a new song gets a starting loop of 10 seconds from where it is now
+    function suggestLoop() {
+        if (!state.durationMs) { return; }
+        el.head.value = String(Math.floor(state.progressMs / 1000));
+        if (!el.dur.value) { el.dur.value = "10"; }
+    }
+
+    function setBounds(startS, endS) {
+        var total = Math.floor(state.durationMs / 1000);
+        startS = Math.max(0, Math.min(total - 1, Math.round(startS)));
+        endS = Math.max(startS + 1, Math.min(total, Math.round(endS)));
+        el.head.value = String(startS);
+        el.dur.value = String(endS - startS);
+    }
+
+    function dragHandle(handle, which) {
+        handle.addEventListener("pointerdown", function (e) {
+            e.stopPropagation();
+            handle.setPointerCapture(e.pointerId);
+            var move = function (ev) {
+                var b = loopBounds();
+                if (!b) { return; }
+                var s = msAt(ev.clientX) / 1000;
+                if (which === "start") { setBounds(s, b.endMs / 1000); }
+                else { setBounds(b.startMs / 1000, s); }
+            };
+            var up = function () {
+                handle.removeEventListener("pointermove", move);
+                handle.removeEventListener("pointerup", up);
+            };
+            handle.addEventListener("pointermove", move);
+            handle.addEventListener("pointerup", up);
+        });
+        handle.addEventListener("keydown", function (e) {
+            var step = e.key === "ArrowLeft" ? -1 : e.key === "ArrowRight" ? 1 : 0;
+            var b = loopBounds();
+            if (!step || !b) { return; }
+            e.preventDefault();
+            e.stopPropagation();
+            if (which === "start") { setBounds(b.startMs / 1000 + step, b.endMs / 1000); }
+            else { setBounds(b.startMs / 1000, b.endMs / 1000 + step); }
         });
     }
 
-    let interval = null;
-    document.addEventListener("DOMContentLoaded", () => {
-        const refresh = () => {
-            getToken((token) => {
-                getPlaying(token)
-            });
-        };
-
-        let lastRefresh = 0;
-        const debouncedRefresh = () => {
-            const now = Date.now()
-            const diff = now - lastRefresh;
-            if (diff >= 5000) {
-                refresh();
-                lastRefresh = now;
-            }
-        }
-
-        interval = setInterval(() => {
-            debouncedRefresh();
-        }, 5000);
-
-        document.addEventListener("visibilitychange", () => {
-            if (interval) {
-                clearInterval(interval);
-            }
-            if (document.hidden) {
-                console.log("tab inactive, stopping poll");
-            } else {
-                console.log("tab active, resuming poll");
-                interval = setInterval(() => {
-                    debouncedRefresh();
-                }, 5000);
-                debouncedRefresh();
-            }
-        });
-
-        getToken((token) => {
-            getDevices(token, (device) => { if (!device) { return } getPlaying(token) });
-        })
-
-        document.getElementById("refresh").onclick = () => {
-            console.log(`refreshing token and status, device, and playback status`);
-            getToken(() => {
-                getDevices(token, (device) => { if (!device) { return } getPlaying(token) });
-            })
-        };
-
-        document.getElementById("pause").onclick = () => {
-            if (!device) {
-                console.log("no current device");
-                return;
-            }
-            console.log(`pausing play on device ${device?.id}, and cancelling loop ${loopId}`);
-            looping = false;
-            document.getElementById("loop-remaining").innerHTML = `${loopsRemainingPrefix} ${maxLoops}`;
-            document.getElementById("loop-active").innerHTML = `${isLoopingPrefix} false`;
-            request({
-                method: 'PUT',
-                uri: `https://api.spotify.com/v1/me/player/pause?device_id=${device.id}`,
-                headers: {'Authorization': `Bearer ${token}`},
-                callback: () => {
-                    console.log("paused");
-                }
-            });
-        };
-
-        document.getElementById("play").onclick = () => {
-            if (!device) {
-                console.log("no current device");
-                return;
-            }
-            console.log("starting play on device", device.id, device.name);
-            request({
-                method: 'PUT',
-                uri: `https://api.spotify.com/v1/me/player/play?device_id=${device.id}`,
-                headers: {'Authorization': `Bearer ${token}`},
-                callback: () => {
-                    console.log("resumed");
-                }
-            });
-        };
-
-        document.getElementById("seek-back-5").onclick = () => {
-            if (!device) {
-                console.log("no current device");
-                return;
-            }
-            getPlaying(token, ({seconds}) => {
-                console.log(`seeking back 5s from ${seconds} on device ${device.id}, ${device.name}`);
-                const newSeconds = Math.max(0, seconds - 5);
-                const ms = newSeconds * 1000;
-                request({
-                    method: 'PUT',
-                    uri: `https://api.spotify.com/v1/me/player/seek?device_id=${device.id}&position_ms=${ms}`,
-                    headers: {'Authorization': `Bearer ${token}`},
-                    callback: () => {
-                        trackSeconds = newSeconds;
-                        setInfo();
-                        console.log("seek complete");
-                    }
-                });
-            })
-        };
-        document.getElementById("seek-fwd-5").onclick = () => {
-            if (!device) {
-                console.log("no current device");
-                return;
-            }
-            getPlaying(token, ({seconds, total}) => {
-                console.log(`seeking forward 5s from ${seconds} on device ${device.id}, ${device.name}`);
-                const newSeconds = Math.min(total, seconds + 5);
-                const ms = newSeconds * 1000;
-                request({
-                    method: 'PUT',
-                    uri: `https://api.spotify.com/v1/me/player/seek?device_id=${device.id}&position_ms=${ms}`,
-                    headers: {'Authorization': `Bearer ${token}`},
-                    callback: () => {
-                        trackSeconds = newSeconds;
-                        setInfo();
-                        console.log("seek complete");
-                    }
-                });
-            })
-        };
-
-        document.getElementById("set-loop-start").onclick = () => {
-            if (!device) {
-                console.log("no current device");
-                return;
-            }
-            console.log("refreshing current song", device.id, device.name);
-            getDevices(token, (device) => {
-                if (!device) { return }
-                getPlaying(token, ({seconds}) => {
-                    document.getElementById("loop-head").value = Math.trunc(seconds);
-                });
-            });
-        };
-
-        document.getElementById("loop-stop").onclick = () => {
-            looping = false;
-            document.getElementById("loop-remaining").innerHTML = `${loopsRemainingPrefix} ${maxLoops}`;
-            document.getElementById("loop-active").innerHTML = `${isLoopingPrefix} false`;
-        };
-
-        const doLoop = (thisLoopId, begin, seconds) => {
-            const ms = begin * 1000;
-            request({
-                method: 'PUT',
-                uri: `https://api.spotify.com/v1/me/player/seek?device_id=${device.id}&position_ms=${ms}`,
-                headers: {'Authorization': `Bearer ${token}`},
-                callback: () => {
-                    console.log(`seeked to start of loop: ${begin}s`);
-                    request({
-                        method: 'PUT',
-                        uri: `https://api.spotify.com/v1/me/player/play?device_id=${device.id}`,
-                        headers: {'Authorization': `Bearer ${token}`},
-                        callback: () => {
-                            trackSeconds = begin;
-                            setInfo();
-
-                            console.log("resumed");
-                            console.log(`loop initiated ${thisLoopId}`);
-                            loopCount += 1;
-                            document.getElementById("loop-remaining").innerHTML = `${loopsRemainingPrefix} ${maxLoops - loopCount}`;
-                            document.getElementById("loop-active").innerHTML = `${isLoopingPrefix} true`;
-                            onloop = (thisLoopId) => {
-                                console.log(`${thisLoopId} in loop ${loopCount}/${loopId}, remaining loops: ${maxLoops - loopCount}`);
-                                if (!looping || thisLoopId !== loopId) {
-                                    console.log("looping cancelled");
-                                    document.getElementById("loop-active").innerHTML = `${isLoopingPrefix} false`;
-                                    document.getElementById("loop-remaining").innerHTML = `${loopsRemainingPrefix} ${maxLoops}`;
-                                    return;
-                                }
-                                loopCount += 1;
-                                document.getElementById("loop-remaining").innerHTML = `${loopsRemainingPrefix} ${maxLoops - loopCount}`;
-                                if (loopCount >= maxLoops) {
-                                    console.log("hit max loops");
-                                    looping = false;
-                                    document.getElementById("loop-active").innerHTML = `${isLoopingPrefix} false`;
-                                    document.getElementById("loop-remaining").innerHTML = `${loopsRemainingPrefix} ${maxLoops}`;
-                                }
-                                request({
-                                    method: 'PUT',
-                                    uri: `https://api.spotify.com/v1/me/player/seek?device_id=${device.id}&position_ms=${ms}`,
-                                    headers: {'Authorization': `Bearer ${token}`},
-                                    callback: () => {
-                                        trackSeconds = begin;
-                                        setInfo();
-                                        console.log("seeked to loop start");
-                                        setTimeout(() => onloop(thisLoopId), seconds * 1000);
-                                    }
-                                });
-                            };
-                            setTimeout(() => onloop(thisLoopId), seconds * 1000);
-                        }
-                    });
-                }
-            });
-        };
-
-        document.getElementById("loop-start").onclick = () => {
-            if (!device) {
-                console.log("no current device");
-                return;
-            }
-            looping = true;
-            loopCount = 0;
-            loopId = crypto.randomUUID();
-            thisLoopId = `${loopId}`;
-            const begin = document.getElementById("loop-head").value;
-            const seconds = document.getElementById("loop-dur").value;
-            if (!begin || !seconds) {
-                alert("must specify loop start and duration");
-                return;
-            }
-            const ms = begin * 1000;
-            console.log(`${thisLoopId} start looping from ${begin}s(${ms}ms) for ${seconds}s`)
-            doLoop(thisLoopId, begin, seconds);
-        }
+    el.scrub.addEventListener("pointerdown", function (e) {
+        if (!state.durationMs || e.target.classList.contains("handle")) { return; }
+        seek(msAt(e.clientX)).catch(failed);
     });
-</script>
+    el.scrub.addEventListener("keydown", function (e) {
+        var step = e.key === "ArrowLeft" ? -5000 : e.key === "ArrowRight" ? 5000 : 0;
+        if (!step || !state.durationMs) { return; }
+        e.preventDefault();
+        seek(positionMs() + step).catch(failed);
+    });
+    dragHandle(el.handleStart, "start");
+    dragHandle(el.handleEnd, "end");
 
+    // ---- looping ---------------------------------------------------------
+
+    function paintLoop() {
+        el.loopToggle.textContent = loop.active ? "Stop looping" : "Start looping";
+        el.pips.innerHTML = "";
+        var left = loop.active ? MAX_LOOPS - loop.done : MAX_LOOPS;
+        for (var i = 0; i < MAX_LOOPS; i++) {
+            var pip = document.createElement("span");
+            pip.className = "pip" + (i < left ? " left" : "");
+            el.pips.append(pip);
+        }
+        el.count.textContent = loop.active
+            ? left + " of " + MAX_LOOPS + " passes left"
+            : "Plays the passage " + MAX_LOOPS + " times";
+        paintTransport();
+    }
+
+    function stopLoop() {
+        loop.active = false;
+        loop.done = 0;
+        window.clearTimeout(loop.timer);
+        paintLoop();
+    }
+
+    function pass(id, b) {
+        if (!loop.active || id !== loop.id) { return; }
+        if (loop.done >= MAX_LOOPS) { stopLoop(); return; }
+        loop.done += 1;
+        paintLoop();
+        seek(b.startMs)
+            .then(function () { return state.playing ? null : play(); })
+            .then(function () {
+                loop.timer = window.setTimeout(function () { pass(id, b); }, b.endMs - b.startMs);
+            })
+            .catch(function (e) { stopLoop(); failed(e); });
+    }
+
+    function startLoop() {
+        var b = loopBounds();
+        if (!b || b.endMs <= b.startMs) {
+            notify("Set a start and a length of at least one second.", true);
+            return;
+        }
+        loop.id += 1;
+        loop.active = true;
+        loop.done = 0;
+        notify("");
+        pass(loop.id, b);
+    }
+
+    // ---- wiring ----------------------------------------------------------
+
+    el.toggle.addEventListener("click", function () {
+        if (state.playing) { stopLoop(); pause().catch(failed); }
+        else { play().catch(failed); }
+    });
+    $("back").addEventListener("click", function () { seek(positionMs() - 5000).catch(failed); });
+    $("fwd").addEventListener("click", function () { seek(positionMs() + 5000).catch(failed); });
+    $("refresh").addEventListener("click", function () { token = null; refresh(); });
+    $("set-start").addEventListener("click", function () {
+        el.head.value = String(Math.floor(positionMs() / 1000));
+        if (!el.dur.value) { el.dur.value = "10"; }
+    });
+    el.loopToggle.addEventListener("click", function () {
+        if (loop.active) { stopLoop(); } else { startLoop(); }
+    });
+
+    var poll = null;
+    function startPolling() {
+        window.clearInterval(poll);
+        poll = window.setInterval(refresh, POLL_MS);
+    }
+    document.addEventListener("visibilitychange", function () {
+        if (document.hidden) { window.clearInterval(poll); return; }
+        refresh();
+        startPolling();
+    });
+
+    // ---- history ---------------------------------------------------------
+
+    function history() {
+        fetch("/spot/api/summary?days=" + HISTORY_DAYS, { credentials: "same-origin", redirect: "manual" })
+            .then(function (res) { if (!res.ok) { throw new Error(); } return res.json(); })
+            .then(function (body) {
+                var counts = {};
+                (body.summary || []).forEach(function (s) { if (s.date) { counts[s.date] = s.count || 0; } });
+                var days = [];
+                var d = new Date();
+                for (var i = HISTORY_DAYS - 1; i >= 0; i--) {
+                    var day = new Date(d.getFullYear(), d.getMonth(), d.getDate() - i);
+                    var key = day.getFullYear() + "-" + String(day.getMonth() + 1).padStart(2, "0")
+                        + "-" + String(day.getDate()).padStart(2, "0");
+                    days.push({ day: day, n: counts[key] || 0 });
+                }
+                var max = Math.max.apply(null, days.map(function (x) { return x.n; }).concat([1]));
+                var box = $("days");
+                box.innerHTML = "";
+                days.forEach(function (x) {
+                    var bar = document.createElement("div");
+                    bar.className = "day" + (x.n ? "" : " none");
+                    bar.style.height = (x.n / max) * 100 + "%";
+                    bar.title = x.day.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })
+                        + ": " + x.n + (x.n === 1 ? " play" : " plays");
+                    box.append(bar);
+                });
+                box.setAttribute("role", "img");
+                box.setAttribute("aria-label", "Plays per day over the last " + HISTORY_DAYS + " days: "
+                    + days.map(function (x) { return x.n; }).join(", "));
+                $("axis-from").textContent = days[0].day.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+            })
+            .catch(function () { $("days").innerHTML = '<p class="empty">No history yet.</p>'; });
+
+        fetch("/spot/api/top", { credentials: "same-origin", redirect: "manual" })
+            .then(function (res) { if (!res.ok) { throw new Error(); } return res.json(); })
+            .then(function (body) {
+                var list = $("top");
+                list.innerHTML = "";
+                (body.top || []).forEach(function (t, i) {
+                    var li = document.createElement("li");
+                    var rank = document.createElement("span");
+                    rank.className = "rank";
+                    rank.textContent = String(i + 1);
+                    var who = document.createElement("span");
+                    who.className = "who";
+                    who.textContent = (t.artist_names || []).join(", ");
+                    var n = document.createElement("span");
+                    n.className = "n";
+                    n.textContent = (t.count || 0) + " plays";
+                    li.append(rank, who, n);
+                    list.append(li);
+                });
+                if (!list.children.length) { list.outerHTML = '<p class="empty">No plays recorded yet.</p>'; }
+            })
+            .catch(function () { $("top").outerHTML = '<p class="empty">No plays recorded yet.</p>'; });
+    }
+
+    paintLoop();
+    refresh().then(startPolling);
+    history();
+    window.requestAnimationFrame(frame);
+})();
+</script>
 </body>
 </html>
