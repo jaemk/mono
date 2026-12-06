@@ -114,7 +114,6 @@ const SITES = [
   "https://kominick.com/tick",
   "https://kominick.com/santa-run/2026",
   "https://kominick.com/flip",
-  "https://paste.kominick.com",
   "https://spotie.app",
   "https://outside.kominick.com",
   "https://ip.kominick.com",

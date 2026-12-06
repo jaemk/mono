@@ -388,13 +388,14 @@ async fn test_homepage_host() {
         "https://kominick.com/tick",
         "https://kominick.com/santa-run/2026",
         "https://kominick.com/flip",
-        "https://paste.kominick.com",
         "https://spotie.app",
         "https://outside.kominick.com",
         "https://ip.kominick.com",
     ] {
         assert!(text.contains(&format!("href=\"{site}\"")), "{site}");
     }
+    // paste is private, so the homepage does not advertise it
+    assert!(!text.contains("paste.kominick.com"));
     // entries that pass an org and dates show them
     assert!(text.contains("Senior Design"));
     assert!(text.contains("2013 to 2015"));
