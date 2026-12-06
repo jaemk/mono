@@ -196,9 +196,13 @@ export async function flush() {
   for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
 }
 
-/** Spin the event loop until `ready()` holds; WebCrypto finishes off-thread. */
-export async function settle(ready) {
-  for (let i = 0; i < 2000; i++) {
+/**
+ * Spin the event loop until `ready()` holds; WebCrypto finishes off-thread,
+ * so the limit is wall time (P-521 work is slow on shared CI runners).
+ */
+export async function settle(ready, ms = 5000) {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
     if (ready()) return;
     await new Promise((r) => setImmediate(r));
   }
