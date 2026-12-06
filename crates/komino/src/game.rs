@@ -1588,6 +1588,65 @@ impl Game {
         out
     }
 
+    /// The earliest time a tick could change this game, given that a tick at
+    /// `after` already ran on it; `None` when only an action or a presence
+    /// change can (RT-14). Presence is no timer: see [`Game::turn_watch`].
+    /// Bot choices depend only on the table and their memory, so a bot that
+    /// has waited out its reaction is asked here whether it would match.
+    pub fn next_due(&self, after: i64) -> Option<i64> {
+        let mut due: Vec<i64> = vec![];
+        due.extend(self.claim_deadline);
+        due.extend(self.owed.iter().map(|o| o.deadline));
+        match self.status {
+            Status::Peeking => due.extend(self.ready_deadline),
+            Status::Playing | Status::Final => {
+                due.extend(self.turn_deadline);
+                due.extend(self.away_since.map(|t| t + self.settings.away_grace_ms()));
+            }
+            Status::Scoring => due.extend(self.score_at),
+            Status::Scored => return None,
+        }
+        for mind in &self.minds {
+            if self.seats[mind.seat].forfeited {
+                continue;
+            }
+            // what a bot would do on the next tick (BOT-4)
+            let ready = self.status == Status::Peeking && !self.seats[mind.seat].ready;
+            let owes = self.owed.iter().any(|o| o.player == mind.player);
+            if ready || (owes && bot::give_action(self, mind).is_some()) {
+                due.push(after);
+            }
+            let claimed = self.claims.iter().any(|c| c.player == mind.player);
+            if let Some(at) = self.discard_at.filter(|_| !claimed) {
+                let looks = at + mind.level.reaction_ms();
+                if looks > after {
+                    due.push(looks);
+                } else if bot::match_action(self, mind).is_some() {
+                    due.push(after);
+                }
+            }
+        }
+        if !self.minds.is_empty() && self.status.in_play() && self.seats[self.turn].bot {
+            due.push(match self.bot_clock {
+                Some((seq, since)) if seq == self.turn_seq => since + BOT_STEP_MS,
+                _ => after,
+            });
+        }
+        due.into_iter().min()
+    }
+
+    /// The turn player whose presence a tick watches, and whether the game
+    /// has them away. A tick changes the game once their presence differs
+    /// from that, so the sweep picks it up then (RT-14).
+    pub fn turn_watch(&self) -> Option<(&str, bool)> {
+        self.status.in_play().then(|| {
+            (
+                self.seats[self.turn].player.as_str(),
+                self.away_since.is_some(),
+            )
+        })
+    }
+
     fn tick_inner(
         &mut self,
         now: i64,
@@ -3274,6 +3333,51 @@ mod tests {
             assert_eq!(g.status, Status::Scored, "seed {seed} never finished");
             assert!(g.caller.is_some(), "seed {seed} ended without a call");
             assert!(!g.winners().is_empty());
+        }
+    }
+
+    /// Before `next_due`, a tick changes nothing unless the turn player's
+    /// presence moved off what the game has them as, so the sweep can pass
+    /// a game over until then (RT-14). Bots fill every seat but one, held
+    /// by a player who comes and goes and never acts, under a turn limit
+    /// and with a sweep once a second.
+    #[test]
+    fn a_tick_before_next_due_changes_nothing() {
+        for seed in 0..20 {
+            let mut deck = deck_for(4, 4);
+            use rand::seq::SliceRandom;
+            let mut r = rand::rngs::StdRng::seed_from_u64(seed);
+            deck.shuffle(&mut r);
+            let settings = Settings {
+                turn_limit_secs: (seed % 2 == 0).then_some(20),
+                away_grace_secs: 5,
+                ..Settings::default()
+            };
+            let mut g = Game::new(players(4), deck, 0, 0, settings);
+            let levels = [bot::Level::Easy, bot::Level::Normal, bot::Level::Hard];
+            g.seat_bots(|p| (p != "p0").then(|| levels[p[1..].parse::<usize>().unwrap() % 3]));
+            // p0 is around for 14 seconds of every 21
+            let here = |p: &str, now: i64| p != "p0" || (now / 7_000) % 3 != 0;
+            let watched =
+                |g: &Game, now: i64| g.turn_watch().is_some_and(|(p, away)| here(p, now) == away);
+            // a new game is due at once, as after any action
+            let mut due = Some(0);
+            let mut now = 0;
+            while g.status != Status::Scored && now < 3_600_000 {
+                now += 100;
+                let is_due = due.is_some_and(|d| d <= now) || watched(&g, now);
+                if now % 1_000 == 0 && is_due {
+                    g.tick(now, &|p| here(p, now), &mut r);
+                    due = g.next_due(now);
+                } else if !is_due {
+                    let out = g.clone().tick(now, &|p| here(p, now), &mut r);
+                    assert!(
+                        !out.changed,
+                        "seed {seed}: a tick at {now} before {due:?} changed"
+                    );
+                }
+            }
+            assert_eq!(g.status, Status::Scored, "seed {seed} never finished");
         }
     }
 

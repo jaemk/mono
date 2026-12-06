@@ -198,8 +198,9 @@ async fn set_game(state: &State, code: &str, f: impl FnOnce(&mut Game)) {
     .unwrap();
     let mut game: Game = serde_json::from_value(row).unwrap();
     f(&mut game);
+    // written outside a save, so due at once for the sweep (RT-14)
     sqlx::query(
-        "UPDATE games g SET state = $1, status = $2 FROM rooms r
+        "UPDATE games g SET state = $1, status = $2, next_due = 0 FROM rooms r
          WHERE r.id = g.room_id AND r.code = $3 AND g.status <> 'scored'",
     )
     .bind(serde_json::to_value(&game).unwrap())
@@ -638,6 +639,116 @@ async fn test_tick_saves_only_games_with_something_due() {
     komino::models::tick_all(&state.db).await.unwrap();
     assert_eq!(game_version(&state, &code).await, before + 1);
     assert_eq!(game_state(&state, &code).await.status, Status::Playing);
+}
+
+/// A game's sweep columns: when a tick is next due, and whose presence the
+/// tick watches and whether the game has them away (RT-14).
+async fn sweep_columns(state: &State, code: &str) -> (Option<i64>, Option<String>, bool) {
+    sqlx::query_as(
+        "SELECT g.next_due, g.turn_player, g.turn_away FROM games g JOIN rooms r ON r.id = g.room_id
+         WHERE r.code = $1 ORDER BY g.id DESC LIMIT 1",
+    )
+    .bind(code)
+    .fetch_one(&state.db)
+    .await
+    .unwrap()
+}
+
+/// An action leaves its game due at once; the sweep then stores when it is
+/// next due and does not read it again until then (RT-14).
+#[tokio::test]
+async fn test_tick_passes_over_a_game_until_it_is_due() {
+    let state = get_state().await;
+    let (host, _guest, code) = room_of_two(&state).await;
+    act(&host, &code, json!({ "type": "start" }))
+        .await
+        .assert_status_ok();
+    let (due, player, away) = sweep_columns(&state, &code).await;
+    assert!(due.unwrap() <= komino::models::now_ms());
+    // nobody's presence matters while peeking
+    assert_eq!((player, away), (None, false));
+
+    komino::models::tick_all(&state.db).await.unwrap();
+    let ready_deadline = game_state(&state, &code).await.ready_deadline;
+    assert!(ready_deadline.is_some());
+    assert_eq!(sweep_columns(&state, &code).await.0, ready_deadline);
+
+    // a deadline moved behind the sweep's back is not read before then
+    sqlx::query(
+        "UPDATE games g SET state = jsonb_set(g.state, '{ready_deadline}', '0') FROM rooms r
+         WHERE r.id = g.room_id AND r.code = $1 AND g.status <> 'scored'",
+    )
+    .bind(&code)
+    .execute(&state.db)
+    .await
+    .unwrap();
+    let before = game_version(&state, &code).await;
+    komino::models::tick_all(&state.db).await.unwrap();
+    assert_eq!(game_version(&state, &code).await, before);
+    assert_eq!(game_state(&state, &code).await.status, Status::Peeking);
+
+    // a save that leaves the sweep columns alone (a build from before them)
+    // makes the game due at once
+    sqlx::query(
+        "UPDATE games g SET version = g.version + 1 FROM rooms r
+         WHERE r.id = g.room_id AND r.code = $1 AND g.status <> 'scored'",
+    )
+    .bind(&code)
+    .execute(&state.db)
+    .await
+    .unwrap();
+    komino::models::tick_all(&state.db).await.unwrap();
+    assert_eq!(game_state(&state, &code).await.status, Status::Playing);
+}
+
+/// The sweep picks up a game whose turn player goes away or comes back,
+/// though none of its timers is due (RT-14, ROOM-14).
+#[tokio::test]
+async fn test_tick_notices_the_turn_player_go_and_come_back() {
+    let state = get_state().await;
+    let (host, _guest, code) = room_of_two(&state).await;
+    act(&host, &code, json!({ "type": "start" }))
+        .await
+        .assert_status_ok();
+    set_game(&state, &code, |g| {
+        g.status = Status::Playing;
+        g.ready_deadline = None;
+    })
+    .await;
+    komino::models::tick_all(&state.db).await.unwrap();
+    let g = game_state(&state, &code).await;
+    let turn = g.seats[g.turn].player.clone();
+    assert_eq!(g.away_since, None);
+    // no timers: only presence can move it
+    assert_eq!(
+        sweep_columns(&state, &code).await,
+        (None, Some(turn.clone()), false)
+    );
+
+    let room = komino::models::room_by_code(&state.db, &code)
+        .await
+        .unwrap();
+    komino::models::set_presence(&state.db, room.id, &turn, false)
+        .await
+        .unwrap();
+    komino::models::tick_all(&state.db).await.unwrap();
+    let g = game_state(&state, &code).await;
+    let since = g.away_since.expect("the turn player is away");
+    let grace = g.settings.away_grace_secs * 1000;
+    assert_eq!(
+        sweep_columns(&state, &code).await,
+        (Some(since + grace), Some(turn.clone()), true)
+    );
+
+    komino::models::set_presence(&state.db, room.id, &turn, true)
+        .await
+        .unwrap();
+    komino::models::tick_all(&state.db).await.unwrap();
+    assert_eq!(game_state(&state, &code).await.away_since, None);
+    assert_eq!(
+        sweep_columns(&state, &code).await,
+        (None, Some(turn), false)
+    );
 }
 
 /// After a ping, a room's sockets on one machine share one snapshot load;

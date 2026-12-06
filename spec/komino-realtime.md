@@ -87,9 +87,14 @@ Ready (RULE-7), turn grace (ROOM-14), and scoring delay (RT-12) deadlines are st
 game row. Any machine handling the room can fire them; firing re-checks the deadline under the
 row lock so a timer applies once. One machine sweeps at a time: it takes a postgres advisory
 lock once, on a connection of its own, and keeps it while that connection lives; the others
-retry every 5 seconds. Each second the sweep reads every unfinished game with its present
-players in one query, without locks, runs each game's tick on a copy, and locks and ticks for
-real only the games whose copy changed.
+retry every 5 seconds. Every save also stores when a tick could next change the game
+(`next_due`: its earliest deadline, away grace, match window, owed card, or bot step, or now
+after a player's action) and whose presence its tick watches (the turn player, and whether the
+game has them away). Each second the sweep reads, in one query and without locks, only the
+unfinished games that are due or whose turn player's presence no longer matches, with their
+present players. It runs each one's tick on a copy, locks and ticks for real only the games
+whose copy changed, and stores the next due time of the rest. The sweep columns carry the
+version they were worked out for; a game saved without them (by an older build) is due at once.
 
 ## Turn token
 

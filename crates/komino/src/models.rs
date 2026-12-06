@@ -631,7 +631,7 @@ async fn forfeit(tx: &mut Tx<'_>, room: &Room, player: &str) -> Result<()> {
     if let Some((game_id, mut game)) = lock_game(tx, room.id).await? {
         let out = game.forfeit(player, now_ms());
         if out.changed {
-            save(tx, room, game_id, &game, &out).await?;
+            save(tx, room, game_id, &game, &out, None).await?;
         }
     }
     Ok(())
@@ -887,7 +887,8 @@ static SAVE_SQL: LazyLock<String> = LazyLock::new(|| {
     format!(
         "WITH g AS (
              UPDATE games SET state = $1, status = $2, version = version + 1,
-                 ended = CASE WHEN $2 = 'scored' THEN now() ELSE ended END
+                 ended = CASE WHEN $2 = 'scored' THEN now() ELSE ended END,
+                 next_due = $12, turn_player = $13, turn_away = $14, due_version = version + 1
              WHERE id = $3 RETURNING version
          ), ev AS (
              INSERT INTO game_events (game_id, version, player_id, kind, payload)
@@ -958,15 +959,28 @@ fn stat_rows(stats: &[(String, Stat, i32)]) -> Value {
     )
 }
 
-/// Persist a game change: state, events, stats, and a notify, in one
-/// statement inside the caller's transaction.
+/// When the sweep should next tick `game` (RT-14). After a tick at
+/// `ticked_at` that is [`Game::next_due`]; after anything else the game is
+/// due at once, so bots answer an action on the next sweep.
+fn next_due(game: &Game, ticked_at: Option<i64>) -> Option<i64> {
+    match ticked_at {
+        Some(at) => game.next_due(at),
+        None => (game.status != game::Status::Scored).then(now_ms),
+    }
+}
+
+/// Persist a game change: state, events, stats, its sweep columns, and a
+/// notify, in one statement inside the caller's transaction. `ticked_at` is
+/// when the tick that made the change ran, if one did.
 async fn save(
     tx: &mut Tx<'_>,
     room: &Room,
     game_id: i64,
     game: &Game,
     out: &Outcome,
+    ticked_at: Option<i64>,
 ) -> Result<()> {
+    let watch = game.turn_watch();
     let events: Vec<Value> = out
         .events
         .iter()
@@ -994,6 +1008,9 @@ async fn save(
         .bind(history)
         .bind(stats::band_rows(&out.match_times))
         .bind(json!(partners))
+        .bind(next_due(game, ticked_at))
+        .bind(watch.map(|(player, _)| player))
+        .bind(watch.is_some_and(|(_, away)| away))
         .fetch_one(&mut **tx)
         .await?;
     Ok(())
@@ -1061,7 +1078,7 @@ async fn start_game(tx: &mut Tx<'_>, room: &Room, player: &str) -> Result<()> {
     .bind(serde_json::to_value(&game)?)
     .fetch_one(&mut **tx)
     .await?;
-    save(tx, room, game_id, &game, &out).await
+    save(tx, room, game_id, &game, &out, None).await
 }
 
 /// What a client can send: starting a game, or a move in it with the
@@ -1148,7 +1165,7 @@ pub async fn act(
                     deadline: *deadline,
                 };
             }
-            save(&mut tx, &room, game_id, &game, &out).await?;
+            save(&mut tx, &room, game_id, &game, &out, None).await?;
         }
     }
     tx.commit().await?;
@@ -1183,21 +1200,34 @@ pub async fn claim_result(db: &DbPool, room_id: i64, id: &str, deadline: i64) ->
     }
 }
 
-/// Advance timers on every unfinished game that has something due. One
-/// read, without locks, tries each game's tick on a copy; only the games it
-/// would change are locked and ticked for real (RT-14).
+/// Advance timers on every unfinished game that has something due: its
+/// `next_due` has passed, its turn player's presence moved off what the
+/// game has them as, or it was saved without its sweep columns. One read,
+/// without locks, tries each such game's tick on a copy; only the games it
+/// would change are locked and ticked for real, and the rest get their
+/// sweep columns without a lock (RT-14).
 pub async fn tick_all(db: &DbPool) -> Result<()> {
+    let now = now_ms();
     let rows = sqlx::query(
-        "SELECT g.room_id, g.state,
+        "SELECT g.id, g.room_id, g.version, g.due_version, g.next_due, g.turn_player,
+                g.turn_away, g.state,
                 coalesce(array(SELECT m.player_id FROM room_members m
                                WHERE m.room_id = g.room_id AND m.present_until > now()),
                          '{}') AS present
-         FROM games g WHERE g.status <> 'scored'",
+         FROM games g
+         WHERE g.status <> 'scored'
+           AND (g.next_due <= $1
+                OR g.due_version IS DISTINCT FROM g.version
+                OR (g.turn_player IS NOT NULL AND g.turn_away = EXISTS (
+                        SELECT 1 FROM room_members m
+                        WHERE m.room_id = g.room_id AND m.player_id = g.turn_player
+                          AND m.present_until > now())))",
     )
+    .bind(now)
     .fetch_all(db)
     .await?;
-    let now = now_ms();
     let mut due = vec![];
+    let mut passed = Passed::default();
     for row in rows {
         let mut game: Game = serde_json::from_value(row.get::<Value, _>("state"))?;
         let present: Vec<String> = row.get("present");
@@ -1208,12 +1238,60 @@ pub async fn tick_all(db: &DbPool) -> Result<()> {
         };
         if changed {
             due.push(row.get::<i64, _>("room_id"));
+            continue;
         }
+        let next = game.next_due(now);
+        let watch = game.turn_watch();
+        let turn_player = watch.map(|(p, _)| p.to_string());
+        let turn_away = watch.is_some_and(|(_, away)| away);
+        let version: i64 = row.get("version");
+        let stored = (
+            row.get::<Option<i64>, _>("due_version"),
+            row.get::<Option<i64>, _>("next_due"),
+            row.get::<Option<String>, _>("turn_player"),
+            row.get::<bool, _>("turn_away"),
+        );
+        // one still due right after its tick is read again next sweep
+        let settled = next.is_none_or(|t| t > now);
+        if settled && stored != (Some(version), next, turn_player.clone(), turn_away) {
+            passed.ids.push(row.get("id"));
+            passed.versions.push(version);
+            passed.next_due.push(next);
+            passed.turn_player.push(turn_player);
+            passed.turn_away.push(turn_away);
+        }
+    }
+    if !passed.ids.is_empty() {
+        // a save since the read bumped the version and set its own
+        sqlx::query(
+            "UPDATE games g SET next_due = u.next_due, turn_player = u.turn_player,
+                 turn_away = u.turn_away, due_version = u.version
+             FROM unnest($1::bigint[], $2::bigint[], $3::bigint[], $4::text[], $5::bool[])
+                 AS u(id, version, next_due, turn_player, turn_away)
+             WHERE g.id = u.id AND g.version = u.version",
+        )
+        .bind(&passed.ids)
+        .bind(&passed.versions)
+        .bind(&passed.next_due)
+        .bind(&passed.turn_player)
+        .bind(&passed.turn_away)
+        .execute(db)
+        .await?;
     }
     for room_id in due {
         tick_room(db, room_id).await?;
     }
     Ok(())
+}
+
+/// Games a sweep ticked without a change, with their new sweep columns.
+#[derive(Default)]
+struct Passed {
+    ids: Vec<i64>,
+    versions: Vec<i64>,
+    next_due: Vec<Option<i64>>,
+    turn_player: Vec<Option<String>>,
+    turn_away: Vec<bool>,
 }
 
 /// Advance the timers of one room's unfinished game, if it has one, and
@@ -1238,12 +1316,13 @@ pub async fn tick_room(db: &DbPool, room_id: i64) -> Result<Option<Game>> {
     let game_id: i64 = row.get("id");
     let mut game: Game = serde_json::from_value(row.get::<Value, _>("state"))?;
     let present: Vec<String> = row.get("present");
+    let now = now_ms();
     let out = {
         let mut rng = rand::rng();
-        game.tick(now_ms(), &|p| present.iter().any(|x| x == p), &mut rng)
+        game.tick(now, &|p| present.iter().any(|x| x == p), &mut rng)
     };
     if out.changed {
-        save(&mut tx, &room, game_id, &game, &out).await?;
+        save(&mut tx, &room, game_id, &game, &out, Some(now)).await?;
         tx.commit().await?;
     }
     Ok(Some(game))

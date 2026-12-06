@@ -748,6 +748,45 @@ test("komino holds a discarded special move for matches and takes komino mid tur
   assert.ok(ids.every((id, i) => i === 0 || ids[i - 1] > id), "events come newest first by id");
 });
 
+test("komino bots ready and take their turns on the timer sweep", async (t) => {
+  const host = new Client();
+  await expectStatus(await host.get("/komino"), 200, "komino page");
+  const hostMe = await host.json("POST", "/komino/api/me", { json: { name: "accept-host" } });
+  // a long away grace, since the host holds no socket
+  const room = await host.json("POST", "/komino/api/rooms", { json: { away_grace_secs: 600 } });
+  const code = room.room.code;
+  t.after(async () => {
+    await host.post(`/komino/api/rooms/${code}/leave`).then((r) => r.text());
+  });
+  await host.json("POST", `/komino/api/rooms/${code}/bots`, { json: { level: "hard" } });
+  const act = (body) => host.json("POST", `/komino/api/rooms/${code}/action`, { json: body });
+  // nothing but the sweep moves a bot, so wait for it (RT-14, BOT-4)
+  const until = async (f, what) => {
+    for (let i = 0; i < 100; i++) {
+      const view = await host.json("GET", `/komino/api/rooms/${code}`);
+      if (f(view)) return view;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    assert.fail(`timed out waiting for ${what}`);
+  };
+  const hostsTurn = (v) => v.game.seats[v.game.turn].player === hostMe.id;
+
+  await act({ type: "start" });
+  await act({ type: "ready" });
+  let view = await until((v) => v.game.status === "playing", "the bot to ready");
+  if (hostsTurn(view)) {
+    view = await act({ type: "draw", turn_seq: view.game.turn_seq });
+    view = await act({ type: "swap", slot: 0, turn_seq: view.game.turn_seq });
+    assert.ok(!hostsTurn(view), "the turn should pass to the bot");
+  }
+  const seq = view.game.turn_seq;
+  view = await until(
+    (v) => v.game.status !== "playing" || (hostsTurn(v) && v.game.turn_seq > seq),
+    "the bot to take its turn",
+  );
+  assert.ok(view.events.some((e) => e.player !== hostMe.id), "the bot should have acted");
+});
+
 test("komino hands an emptied room to the next joiner", async (t) => {
   const host = new Client();
   const guest = new Client();

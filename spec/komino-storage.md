@@ -52,7 +52,9 @@ Tables:
   present_until (presence heartbeat, ROOM-12), primary key (room_id, player_id).
 - `games`: id, room_id, status (`peeking`, `playing`, `final`, `scoring`, `scored`), version,
   state (jsonb: deck, discard pile, discard sequence number, seats with hands and scores, turn,
-  caller, reveals, deadlines, settings), created, ended.
+  caller, reveals, deadlines, settings), created, ended, and for the timer sweep (RT-14)
+  next_due (ms on the game clock, null when no timer is pending), turn_player (nullable),
+  turn_away, and due_version (the version those were worked out for; nullable).
 - `room_stats`: room_id, player_id, one integer column per STAT-2 counter.
 - `game_events`: game_id, version, player_id, kind, public payload (jsonb), created. Used for
   the event log (UI-8).
