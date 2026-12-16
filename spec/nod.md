@@ -1,0 +1,260 @@
+# Nod
+
+Purchase approval for two people at `/nod`. Each partner asks the other before buying something
+for themselves, and each sets the rules the other asks under: the amount that needs asking, how
+long a request waits before it can be approved, and a monthly allowance. Requests carry a reason,
+wait out a cooling-off period, and end bought, refused, withdrawn, or expired; what was not spent
+is counted as kept.
+
+## Serving and storage
+
+### NOD-1
+`GET /nod` serves the app. `GET /nod/` redirects (308) to `/nod`. The client scripts, stylesheet,
+web app manifest, and service worker are served under `/nod/static/`, except the service worker
+itself, served at `/nod/sw.js` so its scope covers `/nod/`. The json api is under `/nod/api/`.
+
+### NOD-2
+Nod is mounted only when `NOD_ENABLED` is `true`. Its tables live in the `nod` schema with
+migrations in `migrations/nod`.
+
+### NOD-3
+Every page and api response except sign in, the invite page (NOD-7), and the static assets needs
+a session (NOD-8). Responses are `Cache-Control: private, no-store`, and every page has `<meta
+name="robots" content="noindex">`.
+
+### NOD-4
+Amounts are US dollars, stored as integer cents. A price is from $0.01 to $100,000.00.
+
+## Households and accounts
+
+### NOD-5
+A household is exactly two members, each the other's approver. Each household has a time zone
+(IANA name, set from the browser when the household is created, changeable by either member),
+which sets month boundaries (NOD-22) and the dates shown.
+
+### NOD-6
+Creating a household needs `NOD_SIGNUP_CODE`, compared in constant time; with it unset, no
+household can be created. The creator picks a username, password, and display name, and becomes
+the first member. Requests can't be made until the second member joins.
+
+### NOD-7
+The first member makes an invite link (`/nod/join/<token>`), a random 256-bit token of which only
+the SHA-256 is stored. It works once, lasts 7 days, and a new one replaces the old. The invitee
+picks a username, password, and display name and joins as the second member. A household with two
+members makes no more invites.
+
+### NOD-8
+Usernames, passwords, password storage, sign in, sessions, lockout, and rate limits follow komino
+ACCT-3 to ACCT-6, ACCT-8 to ACCT-10, ACCT-15, ACCT-22, and ACCT-23, with nod's own tables, the
+`nod_session` cookie (path `/nod`), and `/nod/api/` endpoints. A nod account is separate from any
+komino account. There is no anonymous use.
+
+### NOD-9
+A member can change their display name and password and see and sign out their devices (as komino
+ACCT-19). Leaving or deleting a household is out of scope for now.
+
+## Rules
+
+### NOD-10
+Each member has rules for their own purchases, set only by their partner. A member sees their own
+rules but can't change them. The rules are:
+
+| Rule | Default | Meaning |
+|------|---------|---------|
+| ask over | $10.00 | a purchase over this needs a request; at or under it, none |
+| cooling off | see NOD-11 | how long a request waits before it can be approved |
+| allowance | off | a monthly amount, or off (NOD-22) |
+| price slack | 10% | how far over the approved amount the actual price may be (NOD-18) |
+| approval lasts | 14 days | how long an approval stays open to buy (NOD-19) |
+
+### NOD-11
+Cooling off is a list of tiers, each a price floor and a wait: by default under $50 none, $50 and
+up 24 hours, $200 and up 3 days, $1000 and up 7 days. The approver can edit, add, and remove tiers;
+waits are whole hours from 0 to 30 days. The wait for a price is that of the highest tier whose
+floor it reaches.
+
+### NOD-12
+A rule change takes effect at once for new requests and for allowance math, and does not change
+the wait of a request already asked. The member whose rules changed is notified (NOD-27) and the
+change is listed on their rules page with who changed it and when.
+
+## Requests
+
+### NOD-13
+A request has a title (1-120 characters), price, category, optional link (http or https, at most
+2000 characters, shown as text and opened in a new tab, never fetched by the server), and
+answers to: why now (required, 1-500 characters), what it replaces (optional, at most 200),
+how often it will be used (daily, weekly, monthly, rarely), and whether a used or borrowed one was
+checked (yes, no, didn't check). Categories are a fixed list: clothes, tech, hobby, home, books,
+media, food and drink, health, other.
+
+### NOD-14
+A request moves through these states:
+
+| State | Meaning | Next |
+|-------|---------|------|
+| cooling | asked, waiting out its cooling off | waiting, refused, withdrawn |
+| waiting | the approver can decide | approved, refused, parked, withdrawn |
+| parked | "not now", until a date | waiting, withdrawn |
+| approved | may be bought | bought, expired, withdrawn, waiting (NOD-18) |
+| bought | done | |
+| refused | the approver said no | |
+| withdrawn | the requester took it back | |
+| expired | approved but not bought in time | |
+
+`decide_after` is the asked time plus the wait (NOD-11); a request whose `decide_after` has passed
+moves from cooling to waiting within a minute, and one with no wait starts in waiting.
+
+### NOD-15
+While cooling or waiting, the requester can edit every field. A price edit sets `decide_after`
+from the original asked time and the new price's wait. Edits are listed in the request's history
+with the old and new values. Withdrawing is allowed from any state before bought and can't be
+undone.
+
+### NOD-16
+A request may be asked again from a refused, withdrawn, expired, or parked one. The new request
+copies its fields, links to the earlier one, and gets a fresh wait. Asking again from a parked
+request withdraws the parked one.
+
+## Decisions
+
+### NOD-17
+Only the requester's partner decides, and only on a waiting request, except that refusing is also
+allowed while cooling. The decisions are:
+
+- `yes`: approved for the request's price
+- `yes, up to <amount>`: approved for up to an amount, which may be under or over the price
+- `not now`: parked until a date (1 week, 1 month, 3 months, or a picked date up to a year out);
+  on that date it moves back to waiting and both members are notified
+- `no`: refused
+- `skip the wait`: on a cooling request, moves it to waiting at once; it says so in the history
+
+Each takes an optional note. A question is a comment (NOD-21), not a decision.
+
+### NOD-18
+An approved request is marked bought by the requester with the actual price, which defaults to the
+approved amount. A price over the approved amount by more than the price slack can't be marked
+bought; instead the requester sends it back with the new price, which moves it to waiting with no
+new wait, and the approver decides again.
+
+### NOD-19
+An approval lasts for the requester's `approval lasts` rule as it was when approved. Two days
+before it ends the requester is notified; once it ends the request moves to expired.
+
+## Small buys
+
+### NOD-20
+A purchase at or under the `ask over` rule needs no request. The requester can log one (title,
+price, category) so it counts toward the allowance; logging is optional, and the partner sees
+logged small buys in the history. A small buy over `ask over` is refused with "over <amount>, ask
+for it".
+
+## Comments and history
+
+### NOD-21
+Either member can comment on any request, in any state, at most 1000 characters. Every state
+change, edit, decision, and comment is kept in the request's history in order, with who and when.
+History is never edited or deleted.
+
+## Allowance and kept money
+
+### NOD-22
+With an allowance set, a month's spend is the actual price of requests bought that month plus the
+small buys logged that month, by the household's time zone. Going over the allowance is allowed;
+the request, the decision card, and the home page show spend against the allowance and what this
+request would make it.
+
+### NOD-23
+Kept money is the price of refused, withdrawn, and expired requests (for an expired one, its
+approved amount). Requests linked by asking again (NOD-16) count once, by the last one in the
+chain: kept if it ended refused, withdrawn, or expired, nothing if it was bought or is still open.
+Parked requests count as nothing until they end.
+
+## After buying
+
+### NOD-24
+30 days after a request is bought the requester is asked "worth it?" with a 1-5 rating and an
+optional note. The prompt stays on the home page until answered or dismissed; the answer shows on
+the request and in stats.
+
+### NOD-25
+The approver can mark a partner's refused, withdrawn, expired, or parked request `got it as a
+gift`. The requester never sees the mark, and it changes nothing they see. The approver's gift
+ideas page lists the partner's requests in those states, with the marked ones last.
+
+## Notifications
+
+### NOD-26
+Notifications are Web Push. Each device opts in from the settings page; the subscription belongs to
+that device's session, and signing the session out removes it. A subscription the push service
+reports gone (404 or 410) is removed.
+
+### NOD-27
+A member is notified when:
+
+- a partner's request moves to waiting (asked with no wait, cooling off ended, back from parked,
+  or sent back over price)
+- their own request is decided
+- their parked request comes back (both members)
+- a comment is added by their partner
+- their approval ends in 2 days
+- a request of theirs is due for "worth it?"
+- their rules changed
+
+### NOD-28
+Push messages carry no payload. The service worker, on a push, fetches `GET
+/nod/api/notifications` with the device's session cookie and shows each unseen notification, then
+marks them seen. A tap opens the request (or the rules page for a rule change). The push service
+never sees request contents. Server pushes are signed with VAPID (ES256), keys from
+`NOD_VAPID_PRIVATE_KEY` and `NOD_VAPID_PUBLIC_KEY`.
+
+### NOD-29
+The app has a web app manifest (name `nod`, start url `/nod`, standalone display) so it can be
+installed to the home screen.
+
+## Interface
+
+### NOD-30
+The app is built for phone screens first and stays one column at most 480px wide on larger ones.
+The header has the app name, the member's display name, and two tabs: `mine` and `to decide`, the
+latter with a count of the partner's waiting requests.
+
+### NOD-31
+`mine` shows, in order: a "worth it?" prompt if one is due; a line with kept money this year and,
+with an allowance, this month's spend against it; and the member's requests grouped as approved (go
+buy, with time left), waiting on <partner>, sleeping on it (cooling, with time left and a bar
+filling toward `decide_after`), and later (parked, with the date). Each group hides when empty.
+Below them are links to history, stats, and gift ideas. A fixed bottom button reads `ask for
+something`.
+
+### NOD-32
+`to decide` shows the partner's waiting requests oldest first as full cards: title, price, link,
+category, the answers (NOD-13), how long ago it was asked, the partner's allowance line with this
+request added, and the decision buttons (NOD-17). Under them, the partner's cooling requests are
+listed with time left and a `no` and `skip the wait` on each. An empty list says "nothing to
+decide".
+
+### NOD-33
+The ask form shows, as the price is typed, the wait it will get and, under `ask over`, that it
+needs no request with a `log as a small buy` button instead.
+
+### NOD-34
+A request page shows its card, its state, and its history and comments, with the actions its state
+allows for the viewing member.
+
+### NOD-35
+Settings has: rules for <partner> (editable), my rules (read only, with the change list from
+NOD-12), notifications for this device, the household time zone, and the account (NOD-9).
+
+### NOD-36
+Stats show, per month for the last 12 months: bought, kept, and small buys for each member; the
+share of requests approved, refused, and withdrawn; spend by category; and the average "worth it?"
+rating by category.
+
+## Background work
+
+### NOD-37
+A sweep every minute moves cooling requests to waiting, parked requests back to waiting, and
+approved requests to expired when due, sends the notifications those changes call for and the
+approval-ending and "worth it?" ones, and deletes expired sessions and invites. Each change is made
+once even with more than one machine running the sweep.
