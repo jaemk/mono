@@ -895,6 +895,7 @@ dependencies = [
  "ring",
  "serde",
  "sqlx",
+ "tokio",
 ]
 
 [[package]]

@@ -120,9 +120,7 @@ fn me_json(player: &Player) -> Value {
     json!({ "id": player.id, "name": player.name, "username": player.username })
 }
 
-/// The client's address as the fly proxy saw it, which it sets on every
-/// request it forwards.
-pub const CLIENT_IP_HEADER: &str = "fly-client-ip";
+pub use common::auth::CLIENT_IP_HEADER;
 
 fn client_addr(headers: &HeaderMap) -> Option<&str> {
     headers.get(CLIENT_IP_HEADER).and_then(|v| v.to_str().ok())
@@ -132,7 +130,7 @@ fn client_addr(headers: &HeaderMap) -> Option<&str> {
 /// who the client is for the per-address lock (ACCT-9) and its session's
 /// device (ACCT-19).
 fn limit(state: &State, headers: &HeaderMap) -> Result<accounts::Client> {
-    state.limiter.check(client_addr(headers))?;
+    accounts::check_limit(&state.limiter, client_addr(headers))?;
     let agent = headers
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok());

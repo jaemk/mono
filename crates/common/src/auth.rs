@@ -1,0 +1,268 @@
+//! Pieces shared by the sites with password accounts: hashing off the async
+//! workers with a bounded number of slots, a per-address limit on password
+//! checks, and the client details a session records.
+
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::Semaphore;
+
+/// The client's address as the fly proxy saw it, which it sets on every
+/// request it forwards.
+pub const CLIENT_IP_HEADER: &str = "fly-client-ip";
+
+/// The most of a user agent a session keeps.
+pub const MAX_AGENT_CHARS: usize = 200;
+
+/// Password checks one address may start at once, and how fast it gets
+/// more after.
+pub const AUTH_BURST: f64 = 30.0;
+pub const AUTH_REFILL_SECS: f64 = 2.0;
+/// Addresses the limiter remembers before it forgets the ones back to full.
+const LIMITER_KEYS: usize = 10_000;
+/// How long a password check waits for a free hashing slot.
+const HASH_WAIT: Duration = Duration::from_secs(10);
+
+/// Hashing slots for the whole machine: half its cores, so password checks
+/// can't take every core from everything else.
+static HASHING: LazyLock<Semaphore> = LazyLock::new(|| {
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    Semaphore::new(cores.div_ceil(2))
+});
+
+/// Hashed once, so an unknown username costs a sign in as much as a wrong
+/// password and the two can't be told apart by timing.
+static DUMMY_HASH: LazyLock<String> = LazyLock::new(|| {
+    crate::crypto::hash_password(b"no-such-account").expect("a dummy password hash")
+});
+
+/// Why a password hash or check did not run.
+#[derive(Debug, PartialEq, Eq)]
+pub enum HashError {
+    /// No hashing slot came free in time.
+    Busy,
+    /// The hash itself failed.
+    Failed,
+}
+
+/// Hashing is slow on purpose, so it runs off the async workers, and only a
+/// few at a time.
+async fn hashing<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, HashError> {
+    let _slot = tokio::time::timeout(HASH_WAIT, HASHING.acquire())
+        .await
+        .map_err(|_| HashError::Busy)?
+        .map_err(|_| HashError::Failed)?;
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|_| HashError::Failed)
+}
+
+/// [`crate::crypto::hash_password`] in a hashing slot.
+pub async fn hash_password(pw: String) -> Result<String, HashError> {
+    hashing(move || crate::crypto::hash_password(pw.as_bytes()))
+        .await?
+        .map_err(|_| HashError::Failed)
+}
+
+/// [`crate::crypto::verify_password`] in a hashing slot.
+pub async fn verify_password(pw: String, hash: String) -> Result<bool, HashError> {
+    hashing(move || crate::crypto::verify_password(pw.as_bytes(), &hash)).await
+}
+
+/// Spend what a password check costs without an account to check against.
+/// The dummy hash is first made inside the slot too, never on a worker.
+pub async fn verify_nothing(pw: String) -> Result<(), HashError> {
+    hashing(move || crate::crypto::verify_password(pw.as_bytes(), &DUMMY_HASH))
+        .await
+        .map(|_| ())
+}
+
+/// A random 256-bit token in hex, for a cookie or a link.
+pub fn new_token() -> crate::Result<String> {
+    Ok(hex::encode(crate::crypto::rand_bytes(32)?))
+}
+
+/// What a table stores for a token: its SHA-256, so a read of the table
+/// can't use it.
+pub fn token_hash(token: &str) -> String {
+    hex::encode(crate::crypto::sha256(token.as_bytes()))
+}
+
+/// Password checks per client address: a bucket of [`AUTH_BURST`] that
+/// refills one every [`AUTH_REFILL_SECS`]. Each machine keeps its own.
+#[derive(Default)]
+pub struct Limiter {
+    buckets: Mutex<HashMap<String, (f64, Instant)>>,
+}
+
+impl Limiter {
+    /// Take one check for `key` at `now`, false when its bucket is empty.
+    pub fn take(&self, key: &str, now: Instant) -> bool {
+        let mut buckets = self.buckets.lock().unwrap();
+        let level = |(left, at): (f64, Instant)| {
+            (left + now.saturating_duration_since(at).as_secs_f64() / AUTH_REFILL_SECS)
+                .min(AUTH_BURST)
+        };
+        if buckets.len() >= LIMITER_KEYS {
+            // a full bucket is the same as a forgotten one
+            buckets.retain(|_, b| level(*b) < AUTH_BURST);
+        }
+        let left = buckets.get(key).map_or(AUTH_BURST, |b| level(*b));
+        if left < 1.0 {
+            return false;
+        }
+        buckets.insert(key.to_string(), (left - 1.0, now));
+        true
+    }
+
+    /// [`Limiter::take`] for a request from `addr`, false when it is
+    /// refused. A request without an address (not through the proxy) is
+    /// left to the hashing slots.
+    pub fn allow(&self, addr: Option<&str>) -> bool {
+        match addr.map(limit_key) {
+            Some(key) => self.take(&key, Instant::now()),
+            None => true,
+        }
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.buckets.lock().unwrap().len()
+    }
+}
+
+/// The bucket a client address draws from. An IPv6 client usually holds a
+/// whole /64, so the /64 shares one bucket.
+pub fn limit_key(addr: &str) -> String {
+    use std::net::IpAddr;
+    match addr.trim().parse::<IpAddr>() {
+        Ok(IpAddr::V6(v6)) => match v6.to_ipv4_mapped() {
+            Some(v4) => v4.to_string(),
+            None => {
+                let s = v6.segments();
+                format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
+            }
+        },
+        Ok(IpAddr::V4(v4)) => v4.to_string(),
+        Err(_) => addr.trim().to_string(),
+    }
+}
+
+/// Who is asking: the address a wrong password locks an account for, and
+/// the device a new session is shown as.
+#[derive(Clone, Debug, Default)]
+pub struct Client {
+    /// The client address as [`limit_key`] gives it, empty without one.
+    pub addr: String,
+    /// The user agent, without control characters, cut to
+    /// [`MAX_AGENT_CHARS`].
+    pub agent: String,
+}
+
+impl Client {
+    pub fn new(addr: Option<&str>, agent: Option<&str>) -> Client {
+        Client {
+            addr: addr.map(limit_key).unwrap_or_default(),
+            agent: agent
+                .unwrap_or("")
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(MAX_AGENT_CHARS)
+                .collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_limiter_allows_a_burst_then_refills() {
+        let limiter = Limiter::default();
+        let start = Instant::now();
+        for _ in 0..AUTH_BURST as usize {
+            assert!(limiter.take("a", start));
+        }
+        assert!(!limiter.take("a", start));
+        // another address has its own bucket
+        assert!(limiter.take("b", start));
+        let refill = Duration::from_secs_f64(AUTH_REFILL_SECS);
+        assert!(!limiter.take("a", start + refill / 2));
+        assert!(limiter.take("a", start + refill));
+        assert!(!limiter.take("a", start + refill));
+        // a long wait refills only up to the burst
+        let later = start + refill * 100;
+        for _ in 0..AUTH_BURST as usize {
+            assert!(limiter.take("a", later));
+        }
+        assert!(!limiter.take("a", later));
+    }
+
+    #[test]
+    fn an_ipv6_slash_64_shares_one_bucket() {
+        assert_eq!(limit_key("1.2.3.4"), "1.2.3.4");
+        assert_eq!(limit_key(" 1.2.3.4 "), "1.2.3.4");
+        assert_eq!(limit_key("::ffff:1.2.3.4"), "1.2.3.4");
+        assert_eq!(
+            limit_key("2001:db8:1:2:aaaa::1"),
+            limit_key("2001:db8:1:2:bbbb:cccc:dddd:eeee")
+        );
+        assert_eq!(limit_key("2001:db8:1:2::1"), "2001:db8:1:2::/64");
+        assert_ne!(limit_key("2001:db8:1:2::1"), limit_key("2001:db8:1:3::1"));
+        assert_eq!(limit_key("not an address"), "not an address");
+        let limiter = Limiter::default();
+        for i in 0..AUTH_BURST as usize {
+            assert!(limiter.allow(Some(&format!("2001:db8::{i:x}"))));
+        }
+        assert!(!limiter.allow(Some("2001:db8::ffff")));
+    }
+
+    #[test]
+    fn the_limiter_forgets_full_buckets_when_crowded() {
+        let limiter = Limiter::default();
+        let start = Instant::now();
+        assert!(limiter.take("busy", start));
+        for i in 0..LIMITER_KEYS {
+            assert!(limiter.take(&format!("k{i}"), start));
+        }
+        let later = start + Duration::from_secs_f64(AUTH_REFILL_SECS * 2.0);
+        assert!(limiter.take("new", later));
+        // every bucket refilled by then, so all were forgotten
+        assert_eq!(limiter.len(), 1);
+        assert!(limiter.allow(None));
+    }
+
+    #[test]
+    fn tokens_are_random_and_stored_hashed() {
+        let t = new_token().unwrap();
+        assert_eq!(t.len(), 64);
+        assert_ne!(t, new_token().unwrap());
+        let h = token_hash(&t);
+        assert_eq!(h.len(), 64);
+        assert_ne!(h, t);
+        assert_eq!(h, token_hash(&t));
+    }
+
+    #[test]
+    fn a_client_keeps_a_plain_short_agent() {
+        let long = format!("a\u{7}b{}", "x".repeat(300));
+        let client = Client::new(Some("::ffff:1.2.3.4"), Some(&long));
+        assert_eq!(client.addr, "1.2.3.4");
+        assert_eq!(client.agent.chars().count(), MAX_AGENT_CHARS);
+        assert!(client.agent.starts_with("abx"));
+        assert_eq!(Client::new(None, None).addr, "");
+    }
+
+    #[tokio::test]
+    async fn hashing_runs_in_a_slot() {
+        let hash = hash_password("hunter22".into()).await.unwrap();
+        assert!(verify_password("hunter22".into(), hash.clone())
+            .await
+            .unwrap());
+        assert!(!verify_password("hunter23".into(), hash).await.unwrap());
+        assert_eq!(verify_nothing("x".into()).await, Ok(()));
+    }
+}

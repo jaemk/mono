@@ -4,13 +4,12 @@
 
 use crate::models::{self, ApiError, Player, Result};
 use axum::http::StatusCode;
+use common::auth::HashError;
 use common::db::DbPool;
 use serde_json::{json, Value};
 use sqlx::Row;
-use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant};
-use tokio::sync::Semaphore;
+
+pub use common::auth::{token_hash, Client, Limiter, AUTH_BURST, MAX_AGENT_CHARS};
 
 pub const MIN_USERNAME_CHARS: usize = 3;
 pub const MAX_USERNAME_CHARS: usize = 24;
@@ -29,19 +28,8 @@ pub const LOCK_SECS: i64 = 300;
 /// How long an address's wrong password count is kept without a new one.
 const LOCK_KEPT_HOURS: i32 = 24;
 
-/// The most of a user agent a session keeps (ACCT-19).
-pub const MAX_AGENT_CHARS: usize = 200;
 /// A session's last use is written at most this often.
 const LAST_USED_SECS: f64 = 3_600.0;
-
-/// Password checks one address may start at once, and how fast it gets
-/// more after (ACCT-22).
-pub const AUTH_BURST: f64 = 30.0;
-pub const AUTH_REFILL_SECS: f64 = 2.0;
-/// Addresses the limiter remembers before it forgets the ones back to full.
-const LIMITER_KEYS: usize = 10_000;
-/// How long a password check waits for a free hashing slot (ACCT-22).
-const HASH_WAIT: Duration = Duration::from_secs(10);
 
 /// Characters in a recovery code, 5 bits each (ACCT-18).
 pub const RECOVERY_CHARS: usize = 25;
@@ -50,19 +38,6 @@ const RECOVERY_ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
 
 /// Rooms the account page lists (ACCT-17).
 pub const ROOMS_SHOWN: i64 = 50;
-
-/// Hashing slots for the whole machine: half its cores, so password checks
-/// can't take every core from the games (ACCT-22).
-static HASHING: LazyLock<Semaphore> = LazyLock::new(|| {
-    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    Semaphore::new(cores.div_ceil(2))
-});
-
-/// Hashed once, so an unknown username costs a login as much as a wrong
-/// password and the two can't be told apart by timing.
-static DUMMY_HASH: LazyLock<String> = LazyLock::new(|| {
-    common::crypto::hash_password(b"komino-no-such-account").expect("a dummy password hash")
-});
 
 fn unauthorized() -> ApiError {
     ApiError::new(
@@ -118,11 +93,6 @@ pub fn validate_password(pw: &str) -> Result<()> {
     Ok(())
 }
 
-/// What the session table stores for a cookie token.
-pub fn token_hash(token: &str) -> String {
-    hex::encode(common::crypto::sha256(token.as_bytes()))
-}
-
 fn internal(what: &str) -> ApiError {
     tracing::error!("komino {what} error");
     ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "error", what.to_string())
@@ -136,109 +106,36 @@ fn busy() -> ApiError {
     )
 }
 
-/// Hashing is slow on purpose, so it runs off the async workers, and only a
-/// few at a time (ACCT-22).
-async fn hashing<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T> {
-    let _slot = tokio::time::timeout(HASH_WAIT, HASHING.acquire())
-        .await
-        .map_err(|_| busy())?
-        .map_err(|_| internal("password hash"))?;
-    tokio::task::spawn_blocking(f)
-        .await
-        .map_err(|_| internal("password hash"))
+/// A hashing slot that did not come free, or a hash that failed, as the
+/// error the client sees (ACCT-22).
+fn hash_error(e: HashError) -> ApiError {
+    match e {
+        HashError::Busy => busy(),
+        HashError::Failed => internal("password hash"),
+    }
 }
 
 async fn hash_password(pw: String) -> Result<String> {
-    hashing(move || common::crypto::hash_password(pw.as_bytes()))
-        .await?
-        .map_err(|_| internal("password hash"))
+    common::auth::hash_password(pw).await.map_err(hash_error)
 }
 
 async fn verify_password(pw: String, hash: String) -> Result<bool> {
-    hashing(move || common::crypto::verify_password(pw.as_bytes(), &hash)).await
+    common::auth::verify_password(pw, hash)
+        .await
+        .map_err(hash_error)
 }
 
-/// Password checks per client address (ACCT-22): a bucket of
-/// [`AUTH_BURST`] that refills one every [`AUTH_REFILL_SECS`]. Each machine
-/// keeps its own.
-#[derive(Default)]
-pub struct Limiter {
-    buckets: Mutex<HashMap<String, (f64, Instant)>>,
-}
-
-impl Limiter {
-    /// Take one check for `key` at `now`, false when its bucket is empty.
-    pub fn take(&self, key: &str, now: Instant) -> bool {
-        let mut buckets = self.buckets.lock().unwrap();
-        let level = |(left, at): (f64, Instant)| {
-            (left + now.saturating_duration_since(at).as_secs_f64() / AUTH_REFILL_SECS)
-                .min(AUTH_BURST)
-        };
-        if buckets.len() >= LIMITER_KEYS {
-            // a full bucket is the same as a forgotten one
-            buckets.retain(|_, b| level(*b) < AUTH_BURST);
-        }
-        let left = buckets.get(key).map_or(AUTH_BURST, |b| level(*b));
-        if left < 1.0 {
-            return false;
-        }
-        buckets.insert(key.to_string(), (left - 1.0, now));
-        true
-    }
-
-    /// [`Limiter::take`] for a request from `addr`, as an error when it is
-    /// refused. A request without an address (not through the proxy) is
-    /// left to the hashing slots.
-    pub fn check(&self, addr: Option<&str>) -> Result<()> {
-        match addr.map(limit_key) {
-            Some(key) if !self.take(&key, Instant::now()) => Err(ApiError::new(
-                StatusCode::TOO_MANY_REQUESTS,
-                "slow_down",
-                "too many attempts, try again in a minute",
-            )),
-            _ => Ok(()),
-        }
-    }
-}
-
-/// The bucket a client address draws from (ACCT-22). An IPv6 client
-/// usually holds a whole /64, so the /64 shares one bucket.
-pub fn limit_key(addr: &str) -> String {
-    use std::net::IpAddr;
-    match addr.trim().parse::<IpAddr>() {
-        Ok(IpAddr::V6(v6)) => match v6.to_ipv4_mapped() {
-            Some(v4) => v4.to_string(),
-            None => {
-                let s = v6.segments();
-                format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3])
-            }
-        },
-        Ok(IpAddr::V4(v4)) => v4.to_string(),
-        Err(_) => addr.trim().to_string(),
-    }
-}
-
-/// Who is asking: the address a wrong password locks the account for
-/// (ACCT-9), and the device a new session is shown as (ACCT-19).
-#[derive(Clone, Debug, Default)]
-pub struct Client {
-    /// The client address as [`limit_key`] gives it, empty without one.
-    pub addr: String,
-    /// The user agent, cut to [`MAX_AGENT_CHARS`].
-    pub agent: String,
-}
-
-impl Client {
-    pub fn new(addr: Option<&str>, agent: Option<&str>) -> Client {
-        Client {
-            addr: addr.map(limit_key).unwrap_or_default(),
-            agent: agent
-                .unwrap_or("")
-                .chars()
-                .filter(|c| !c.is_control())
-                .take(MAX_AGENT_CHARS)
-                .collect(),
-        }
+/// Count a password check against `addr` (ACCT-22), as an error when its
+/// bucket is empty.
+pub fn check_limit(limiter: &Limiter, addr: Option<&str>) -> Result<()> {
+    if limiter.allow(addr) {
+        Ok(())
+    } else {
+        Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "slow_down",
+            "too many attempts, try again in a minute",
+        ))
     }
 }
 
@@ -286,7 +183,7 @@ async fn new_session<'e, E>(db: E, player: &str, client: &Client) -> Result<Stri
 where
     E: sqlx::PgExecutor<'e>,
 {
-    let token = hex::encode(common::crypto::rand_bytes(32).map_err(|_| internal("session"))?);
+    let token = common::auth::new_token().map_err(|_| internal("session"))?;
     sqlx::query(
         "INSERT INTO sessions (token_hash, player_id, expires, agent)
          VALUES ($1, $2, now() + make_interval(days => $3), $4)",
@@ -452,9 +349,9 @@ pub async fn login(
         .fetch_optional(db)
         .await?;
     let Some(row) = row else {
-        // the dummy hash is first made inside the slot too, never on a worker
-        let pw = password.to_string();
-        hashing(move || common::crypto::verify_password(pw.as_bytes(), &DUMMY_HASH)).await?;
+        common::auth::verify_nothing(password.to_string())
+            .await
+            .map_err(hash_error)?;
         return Err(unauthorized());
     };
     let id: String = row.get("id");
@@ -878,69 +775,15 @@ mod tests {
     }
 
     #[test]
-    fn the_limiter_allows_a_burst_then_refills() {
+    fn an_empty_bucket_is_slow_down() {
         let limiter = Limiter::default();
-        let start = Instant::now();
         for _ in 0..AUTH_BURST as usize {
-            assert!(limiter.take("a", start));
-        }
-        assert!(!limiter.take("a", start));
-        // another address has its own bucket
-        assert!(limiter.take("b", start));
-        let refill = Duration::from_secs_f64(AUTH_REFILL_SECS);
-        assert!(!limiter.take("a", start + refill / 2));
-        assert!(limiter.take("a", start + refill));
-        assert!(!limiter.take("a", start + refill));
-        // a long wait refills only up to the burst
-        let later = start + refill * 100;
-        for _ in 0..AUTH_BURST as usize {
-            assert!(limiter.take("a", later));
-        }
-        assert!(!limiter.take("a", later));
-    }
-
-    #[test]
-    fn an_ipv6_slash_64_shares_one_bucket() {
-        assert_eq!(limit_key("1.2.3.4"), "1.2.3.4");
-        assert_eq!(limit_key(" 1.2.3.4 "), "1.2.3.4");
-        assert_eq!(limit_key("::ffff:1.2.3.4"), "1.2.3.4");
-        assert_eq!(
-            limit_key("2001:db8:1:2:aaaa::1"),
-            limit_key("2001:db8:1:2:bbbb:cccc:dddd:eeee")
-        );
-        assert_eq!(limit_key("2001:db8:1:2::1"), "2001:db8:1:2::/64");
-        assert_ne!(limit_key("2001:db8:1:2::1"), limit_key("2001:db8:1:3::1"));
-        assert_eq!(limit_key("not an address"), "not an address");
-        let limiter = Limiter::default();
-        for i in 0..AUTH_BURST as usize {
-            assert!(limiter.check(Some(&format!("2001:db8::{i:x}"))).is_ok());
+            assert!(check_limit(&limiter, Some("1.2.3.4")).is_ok());
         }
         assert_eq!(
-            limiter.check(Some("2001:db8::ffff")).unwrap_err().code,
+            check_limit(&limiter, Some("1.2.3.4")).unwrap_err().code,
             "slow_down"
         );
-    }
-
-    #[test]
-    fn the_limiter_forgets_full_buckets_when_crowded() {
-        let limiter = Limiter::default();
-        let start = Instant::now();
-        assert!(limiter.take("busy", start));
-        for i in 0..LIMITER_KEYS {
-            assert!(limiter.take(&format!("k{i}"), start));
-        }
-        let later = start + Duration::from_secs_f64(AUTH_REFILL_SECS * 2.0);
-        assert!(limiter.take("new", later));
-        // every bucket refilled by then, so all were forgotten
-        assert_eq!(limiter.buckets.lock().unwrap().len(), 1);
-        assert!(limiter.check(None).is_ok());
-    }
-
-    #[test]
-    fn tokens_are_stored_hashed() {
-        let h = token_hash("abc");
-        assert_eq!(h.len(), 64);
-        assert_ne!(h, "abc");
-        assert_eq!(h, token_hash("abc"));
+        assert!(check_limit(&limiter, None).is_ok());
     }
 }
