@@ -1,0 +1,36 @@
+//! nod: purchase approval for two people at `/nod`. See `spec/nod.md`.
+
+pub mod accounts;
+pub mod config;
+pub mod error;
+pub mod handlers;
+pub mod money;
+pub mod notify;
+pub mod requests;
+pub mod rules;
+pub mod service;
+pub mod summary;
+pub mod sweep;
+pub mod test_utils;
+
+pub use config::Config;
+use std::sync::Arc;
+use tokio::sync::Notify;
+
+pub type State = Arc<Resources>;
+
+pub struct Resources {
+    pub db: common::db::DbPool,
+    pub config: Config,
+    /// Password checks per client address.
+    pub limiter: common::auth::Limiter,
+    /// Woken when notifications were written, so they are pushed soon.
+    pub pushes: Notify,
+}
+
+impl Resources {
+    /// Say that notifications may be waiting to be pushed.
+    pub fn kick(&self) {
+        self.pushes.notify_one();
+    }
+}

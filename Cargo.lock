@@ -2318,6 +2318,7 @@ dependencies = [
  "komino",
  "lazy_static",
  "mapour",
+ "nod",
  "paste",
  "rand 0.10.4",
  "reqwest",
@@ -2333,6 +2334,26 @@ dependencies = [
  "tower-http 0.7.1",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "nod"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "axum-extra",
+ "axum-test",
+ "common",
+ "jiff",
+ "jiff-sqlx",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "tokio",
+ "tower-http 0.7.1",
+ "tracing",
 ]
 
 [[package]]

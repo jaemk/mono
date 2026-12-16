@@ -1,0 +1,787 @@
+//! Households, members, sessions, and the one-time invite and reset links
+//! (NOD-5 to NOD-9, NOD-38). Password storage, lockout, and rate limits
+//! follow komino's accounts (ACCT-3 to ACCT-6, ACCT-9, ACCT-22, ACCT-23).
+
+use crate::error::{ApiError, Result};
+use crate::rules::{self, Rules};
+use axum::http::StatusCode;
+use common::auth::{Client, HashError, Limiter};
+use common::db::DbPool;
+use serde::Serialize;
+use serde_json::{json, Value};
+use sqlx::{PgConnection, Row};
+
+pub const MIN_USERNAME_CHARS: usize = 3;
+pub const MAX_USERNAME_CHARS: usize = 24;
+pub const MIN_PASSWORD_CHARS: usize = 8;
+pub const MAX_PASSWORD_BYTES: usize = 256;
+pub const MAX_NAME_CHARS: usize = 40;
+
+/// How long a session lasts since it was last extended.
+pub const SESSION_DAYS: i64 = 30;
+/// A session is extended at most once a day: when less than this is left.
+const SESSION_REFRESH_DAYS: i64 = 29;
+/// A session's last use is written at most this often.
+const LAST_USED_SECS: f64 = 3_600.0;
+
+/// Wrong passwords in a row from one address before the account locks for
+/// that address.
+pub const MAX_FAILED_LOGINS: i32 = 5;
+pub const LOCK_SECS: i64 = 300;
+/// How long an address's wrong password count is kept without a new one.
+const LOCK_KEPT_HOURS: i32 = 24;
+
+/// How long an invite link works (NOD-7).
+pub const INVITE_DAYS: i32 = 7;
+/// How long a reset link works (NOD-38).
+pub const RESET_HOURS: i32 = 24;
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Member {
+    pub id: i64,
+    pub household_id: i64,
+    pub name: String,
+    pub username: String,
+}
+
+/// The signed in member, their partner once one has joined, and the
+/// household's time zone.
+#[derive(Clone, Debug)]
+pub struct Me {
+    pub member: Member,
+    pub partner: Option<Member>,
+    pub tz: String,
+}
+
+impl Me {
+    pub fn id(&self) -> i64 {
+        self.member.id
+    }
+
+    pub fn household(&self) -> i64 {
+        self.member.household_id
+    }
+
+    /// The partner, or `409` when none has joined yet (NOD-6).
+    pub fn partner(&self) -> Result<&Member> {
+        self.partner.as_ref().ok_or_else(|| {
+            ApiError::conflict("your partner hasn't joined yet; send them the invite link")
+        })
+    }
+
+    pub fn time_zone(&self) -> jiff::tz::TimeZone {
+        jiff::tz::TimeZone::get(&self.tz).unwrap_or(jiff::tz::TimeZone::UTC)
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!({
+            "member": { "id": self.member.id, "name": self.member.name,
+                        "username": self.member.username },
+            "partner": self.partner.as_ref().map(|p| json!({ "id": p.id, "name": p.name })),
+            "tz": self.tz,
+        })
+    }
+}
+
+fn wrong_login() -> ApiError {
+    ApiError::unauthorized("wrong username or password")
+}
+
+fn wrong_password() -> ApiError {
+    ApiError::unauthorized("wrong password")
+}
+
+fn locked() -> ApiError {
+    ApiError::new(
+        StatusCode::TOO_MANY_REQUESTS,
+        "locked",
+        "too many wrong passwords, try again in a few minutes",
+    )
+}
+
+fn hash_error(e: HashError) -> ApiError {
+    match e {
+        HashError::Busy => ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "busy",
+            "too many sign ins right now, try again in a moment",
+        ),
+        HashError::Failed => ApiError::internal("password hash"),
+    }
+}
+
+async fn hash_password(pw: &str) -> Result<String> {
+    common::auth::hash_password(pw.to_string())
+        .await
+        .map_err(hash_error)
+}
+
+/// Count a password check against the client's address, as `429
+/// slow_down` when its bucket is empty.
+pub fn check_limit(limiter: &Limiter, addr: Option<&str>) -> Result<()> {
+    if limiter.allow(addr) {
+        Ok(())
+    } else {
+        Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "slow_down",
+            "too many attempts, try again in a minute",
+        ))
+    }
+}
+
+/// Usernames are case-insensitive, so they are kept lower case.
+pub fn normalize_username(raw: &str) -> String {
+    raw.trim().to_lowercase()
+}
+
+pub fn validate_username(raw: &str) -> Result<String> {
+    let name = normalize_username(raw);
+    let n = name.chars().count();
+    if !(MIN_USERNAME_CHARS..=MAX_USERNAME_CHARS).contains(&n) {
+        return Err(ApiError::invalid(format!(
+            "username must be {MIN_USERNAME_CHARS}-{MAX_USERNAME_CHARS} characters"
+        )));
+    }
+    if !name
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "_-.".contains(c))
+    {
+        return Err(ApiError::invalid(
+            "username may only use letters, digits, '_', '-', and '.'",
+        ));
+    }
+    Ok(name)
+}
+
+pub fn validate_password(pw: &str) -> Result<()> {
+    if pw.chars().count() < MIN_PASSWORD_CHARS {
+        return Err(ApiError::invalid(format!(
+            "password must be at least {MIN_PASSWORD_CHARS} characters"
+        )));
+    }
+    if pw.len() > MAX_PASSWORD_BYTES {
+        return Err(ApiError::invalid(format!(
+            "password must be at most {MAX_PASSWORD_BYTES} bytes"
+        )));
+    }
+    Ok(())
+}
+
+/// A display name: 1 to [`MAX_NAME_CHARS`] characters, trimmed, without
+/// control characters.
+pub fn validate_name(raw: &str) -> Result<String> {
+    let name = raw.trim();
+    let n = name.chars().count();
+    if !(1..=MAX_NAME_CHARS).contains(&n) {
+        return Err(ApiError::invalid(format!(
+            "name must be 1-{MAX_NAME_CHARS} characters"
+        )));
+    }
+    if name.chars().any(char::is_control) {
+        return Err(ApiError::invalid("name can't hold control characters"));
+    }
+    Ok(name.to_string())
+}
+
+/// An IANA time zone name jiff knows (NOD-5).
+pub fn validate_tz(raw: &str) -> Result<String> {
+    let tz = raw.trim();
+    if tz.is_empty() || tz.len() > 64 || jiff::tz::TimeZone::get(tz).is_err() {
+        return Err(ApiError::invalid("unknown time zone"));
+    }
+    Ok(tz.to_string())
+}
+
+/// Whether `given` is the sign up code, compared in constant time over
+/// their SHA-256 digests (NOD-6). An empty code matches nothing.
+pub fn signup_code_matches(given: &str, code: &str) -> bool {
+    if code.is_empty() {
+        return false;
+    }
+    let a = common::crypto::sha256(given.as_bytes());
+    let b = common::crypto::sha256(code.as_bytes());
+    a.iter().zip(&b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+fn taken_or(e: sqlx::Error) -> ApiError {
+    match e {
+        sqlx::Error::Database(e) if e.is_unique_violation() => {
+            ApiError::new(StatusCode::CONFLICT, "taken", "that username is taken")
+        }
+        e => e.into(),
+    }
+}
+
+/// Start a session for `member`, returning the cookie token.
+async fn new_session(conn: &mut PgConnection, member: i64, client: &Client) -> Result<String> {
+    let token = common::auth::new_token().map_err(|_| ApiError::internal("session"))?;
+    sqlx::query(
+        "INSERT INTO sessions (token_hash, member_id, expires, agent)
+         VALUES ($1, $2, now() + make_interval(days => $3), $4)",
+    )
+    .bind(common::auth::token_hash(&token))
+    .bind(member)
+    .bind(SESSION_DAYS as i32)
+    .bind(&client.agent)
+    .execute(&mut *conn)
+    .await?;
+    Ok(token)
+}
+
+/// A new member's fields, as given at household creation or joining.
+pub struct NewMember<'a> {
+    pub username: &'a str,
+    pub password: &'a str,
+    pub name: &'a str,
+}
+
+struct CheckedMember {
+    username: String,
+    hash: String,
+    name: String,
+}
+
+async fn check_new_member(m: &NewMember<'_>) -> Result<CheckedMember> {
+    let username = validate_username(m.username)?;
+    validate_password(m.password)?;
+    let name = validate_name(m.name)?;
+    let hash = hash_password(m.password).await?;
+    Ok(CheckedMember {
+        username,
+        hash,
+        name,
+    })
+}
+
+async fn insert_member(conn: &mut PgConnection, household: i64, m: &CheckedMember) -> Result<i64> {
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO members (household_id, username, password_hash, name)
+         VALUES ($1, $2, $3, $4) RETURNING id",
+    )
+    .bind(household)
+    .bind(&m.username)
+    .bind(&m.hash)
+    .bind(&m.name)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(taken_or)?;
+    rules::save(conn, id, &Rules::default()).await?;
+    Ok(id)
+}
+
+/// Create a household with its first member, given the sign up code
+/// (NOD-6), and sign them in. Returns the session token.
+pub async fn create_household(
+    db: &DbPool,
+    signup_code: &str,
+    given_code: &str,
+    tz: &str,
+    m: NewMember<'_>,
+    client: &Client,
+) -> Result<String> {
+    if signup_code.is_empty() {
+        return Err(ApiError::forbidden("sign up is closed"));
+    }
+    if !signup_code_matches(given_code, signup_code) {
+        return Err(ApiError::forbidden("wrong sign up code"));
+    }
+    let tz = validate_tz(tz)?;
+    let m = check_new_member(&m).await?;
+    let mut tx = db.begin().await?;
+    let household: i64 = sqlx::query_scalar("INSERT INTO households (tz) VALUES ($1) RETURNING id")
+        .bind(&tz)
+        .fetch_one(&mut *tx)
+        .await?;
+    let id = insert_member(&mut tx, household, &m).await?;
+    let token = new_session(&mut tx, id, client).await?;
+    tx.commit().await?;
+    Ok(token)
+}
+
+/// A one-time link: a fresh token whose hash replaces the household's
+/// invite, or the member's reset.
+async fn make_link(
+    db: &DbPool,
+    kind: &str,
+    household: i64,
+    member: Option<i64>,
+    made_by: i64,
+    hours: i32,
+) -> Result<String> {
+    let token = common::auth::new_token().map_err(|_| ApiError::internal("link"))?;
+    let mut tx = db.begin().await?;
+    match member {
+        Some(m) => sqlx::query("DELETE FROM links WHERE kind = $1 AND member_id = $2")
+            .bind(kind)
+            .bind(m),
+        None => sqlx::query("DELETE FROM links WHERE kind = $1 AND household_id = $2")
+            .bind(kind)
+            .bind(household),
+    }
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO links (token_hash, kind, household_id, member_id, made_by, expires)
+         VALUES ($1, $2, $3, $4, $5, now() + make_interval(hours => $6))",
+    )
+    .bind(common::auth::token_hash(&token))
+    .bind(kind)
+    .bind(household)
+    .bind(member)
+    .bind(made_by)
+    .bind(hours)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(token)
+}
+
+/// Make the household's invite link token, replacing an earlier one
+/// (NOD-7). A household that already has two members makes none.
+pub async fn make_invite(db: &DbPool, me: &Me) -> Result<String> {
+    if me.partner.is_some() {
+        return Err(ApiError::conflict("your household already has two members"));
+    }
+    make_link(
+        db,
+        "invite",
+        me.household(),
+        None,
+        me.id(),
+        INVITE_DAYS * 24,
+    )
+    .await
+}
+
+/// Make a reset link token for the partner's password (NOD-38).
+pub async fn make_reset(db: &DbPool, me: &Me) -> Result<String> {
+    let partner = me.partner()?.id;
+    make_link(
+        db,
+        "reset",
+        me.household(),
+        Some(partner),
+        me.id(),
+        RESET_HOURS,
+    )
+    .await
+}
+
+/// The live link behind `token`: its household, the member a reset is for,
+/// and who made it.
+async fn live_link(
+    conn: &mut PgConnection,
+    kind: &str,
+    token: &str,
+    lock: bool,
+) -> Result<Option<(i64, Option<i64>, String)>> {
+    let sql = format!(
+        "SELECT l.household_id, l.member_id, m.name AS made_by
+         FROM links l JOIN members m ON m.id = l.made_by
+         WHERE l.token_hash = $1 AND l.kind = $2 AND l.expires > now() {}",
+        if lock { "FOR UPDATE OF l" } else { "" }
+    );
+    let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(common::auth::token_hash(token))
+        .bind(kind)
+        .fetch_optional(&mut *conn)
+        .await?;
+    Ok(row.map(|r| (r.get("household_id"), r.get("member_id"), r.get("made_by"))))
+}
+
+fn dead_link(kind: &str) -> ApiError {
+    ApiError::new(
+        StatusCode::NOT_FOUND,
+        "not_found",
+        format!("this {kind} link has expired or was already used; ask for a new one"),
+    )
+}
+
+/// What the join page shows: who sent the invite (NOD-7).
+pub async fn invite_info(db: &DbPool, token: &str) -> Result<Value> {
+    let mut conn = db.acquire().await?;
+    let (_, _, made_by) = live_link(&mut conn, "invite", token, false)
+        .await?
+        .ok_or_else(|| dead_link("invite"))?;
+    Ok(json!({ "from": made_by }))
+}
+
+/// Join the household behind an invite as its second member, and sign in
+/// (NOD-7). The link is used up.
+pub async fn join(db: &DbPool, token: &str, m: NewMember<'_>, client: &Client) -> Result<String> {
+    let m = check_new_member(&m).await?;
+    let mut tx = db.begin().await?;
+    let (household, _, _) = live_link(&mut tx, "invite", token, true)
+        .await?
+        .ok_or_else(|| dead_link("invite"))?;
+    sqlx::query("SELECT id FROM households WHERE id = $1 FOR UPDATE")
+        .bind(household)
+        .execute(&mut *tx)
+        .await?;
+    let members: i64 = sqlx::query_scalar("SELECT count(*) FROM members WHERE household_id = $1")
+        .bind(household)
+        .fetch_one(&mut *tx)
+        .await?;
+    if members >= 2 {
+        return Err(ApiError::conflict("this household already has two members"));
+    }
+    let id = insert_member(&mut tx, household, &m).await?;
+    sqlx::query("DELETE FROM links WHERE kind = 'invite' AND household_id = $1")
+        .bind(household)
+        .execute(&mut *tx)
+        .await?;
+    let token = new_session(&mut tx, id, client).await?;
+    tx.commit().await?;
+    Ok(token)
+}
+
+/// What the reset page shows: whose password it sets, and who made the
+/// link (NOD-38).
+pub async fn reset_info(db: &DbPool, token: &str) -> Result<Value> {
+    let mut conn = db.acquire().await?;
+    let (_, member, made_by) = live_link(&mut conn, "reset", token, false)
+        .await?
+        .ok_or_else(|| dead_link("reset"))?;
+    let (name, username): (String, String) =
+        sqlx::query_as("SELECT name, username FROM members WHERE id = $1")
+            .bind(member)
+            .fetch_one(&mut *conn)
+            .await?;
+    Ok(json!({ "name": name, "username": username, "from": made_by }))
+}
+
+/// Set a new password with a reset link (NOD-38): every session of that
+/// member ends, every lock lifts, the link is used up, and this browser
+/// signs in.
+pub async fn use_reset(
+    db: &DbPool,
+    token: &str,
+    password: &str,
+    client: &Client,
+) -> Result<String> {
+    validate_password(password)?;
+    let hash = hash_password(password).await?;
+    let mut tx = db.begin().await?;
+    let (_, member, _) = live_link(&mut tx, "reset", token, true)
+        .await?
+        .ok_or_else(|| dead_link("reset"))?;
+    let member = member.ok_or_else(|| ApiError::internal("reset link"))?;
+    sqlx::query("UPDATE members SET password_hash = $2, last_seen = now() WHERE id = $1")
+        .bind(member)
+        .bind(&hash)
+        .execute(&mut *tx)
+        .await?;
+    for sql in [
+        "DELETE FROM sessions WHERE member_id = $1",
+        "DELETE FROM login_locks WHERE member_id = $1",
+        "DELETE FROM links WHERE kind = 'reset' AND member_id = $1",
+    ] {
+        sqlx::query(sql).bind(member).execute(&mut *tx).await?;
+    }
+    let token = new_session(&mut tx, member, client).await?;
+    tx.commit().await?;
+    Ok(token)
+}
+
+/// Check `password` against member `id` from `client`. A wrong one counts
+/// toward locking the account for the client's address; a right one resets
+/// that address's count and moves a stale hash to today's rounds.
+async fn check_password(db: &DbPool, id: i64, password: &str, client: &Client) -> Result<bool> {
+    let row = sqlx::query(
+        "SELECT m.password_hash, EXISTS (
+             SELECT 1 FROM login_locks l
+             WHERE l.member_id = m.id AND l.addr = $2 AND l.locked_until > now()
+         ) AS locked
+         FROM members m WHERE m.id = $1",
+    )
+    .bind(id)
+    .bind(&client.addr)
+    .fetch_optional(db)
+    .await?;
+    let Some(row) = row else {
+        return Ok(false);
+    };
+    if row.get::<bool, _>("locked") {
+        return Err(locked());
+    }
+    let hash: String = row.get("password_hash");
+    let stale = common::crypto::password_needs_rehash(&hash);
+    let ok = common::auth::verify_password(password.to_string(), hash)
+        .await
+        .map_err(hash_error)?;
+    if !ok {
+        sqlx::query(
+            "INSERT INTO login_locks (member_id, addr, failures) VALUES ($1, $2, 1)
+             ON CONFLICT (member_id, addr) DO UPDATE SET
+                 failures = CASE WHEN login_locks.failures + 1 >= $3
+                     THEN 0 ELSE login_locks.failures + 1 END,
+                 locked_until = CASE WHEN login_locks.failures + 1 >= $3
+                     THEN now() + make_interval(secs => $4) ELSE login_locks.locked_until END,
+                 updated = now()",
+        )
+        .bind(id)
+        .bind(&client.addr)
+        .bind(MAX_FAILED_LOGINS)
+        .bind(LOCK_SECS as f64)
+        .execute(db)
+        .await?;
+        return Ok(false);
+    }
+    sqlx::query("DELETE FROM login_locks WHERE member_id = $1 AND addr = $2")
+        .bind(id)
+        .bind(&client.addr)
+        .execute(db)
+        .await?;
+    sqlx::query("UPDATE members SET last_seen = now() WHERE id = $1")
+        .bind(id)
+        .execute(db)
+        .await?;
+    if stale {
+        let hash = hash_password(password).await?;
+        sqlx::query("UPDATE members SET password_hash = $2 WHERE id = $1")
+            .bind(id)
+            .bind(&hash)
+            .execute(db)
+            .await?;
+    }
+    Ok(true)
+}
+
+/// Check a username and password and start a session. An unknown username
+/// costs a hash too, so the two failures look alike.
+pub async fn login(db: &DbPool, username: &str, password: &str, client: &Client) -> Result<String> {
+    let id: Option<i64> = sqlx::query_scalar("SELECT id FROM members WHERE username = $1")
+        .bind(normalize_username(username))
+        .fetch_optional(db)
+        .await?;
+    let Some(id) = id else {
+        common::auth::verify_nothing(password.to_string())
+            .await
+            .map_err(hash_error)?;
+        return Err(wrong_login());
+    };
+    if !check_password(db, id, password, client).await? {
+        return Err(wrong_login());
+    }
+    let mut conn = db.acquire().await?;
+    new_session(&mut conn, id, client).await
+}
+
+/// End one session.
+pub async fn logout(db: &DbPool, token: &str) -> Result<()> {
+    sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
+        .bind(common::auth::token_hash(token))
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// Change the password given the current one. Every session ends, and the
+/// one returned replaces this browser's.
+pub async fn change_password(
+    db: &DbPool,
+    me: &Me,
+    current: &str,
+    new: &str,
+    client: &Client,
+) -> Result<String> {
+    validate_password(new)?;
+    if !check_password(db, me.id(), current, client).await? {
+        return Err(wrong_password());
+    }
+    let hash = hash_password(new).await?;
+    let mut tx = db.begin().await?;
+    sqlx::query("UPDATE members SET password_hash = $2 WHERE id = $1")
+        .bind(me.id())
+        .bind(&hash)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM sessions WHERE member_id = $1")
+        .bind(me.id())
+        .execute(&mut *tx)
+        .await?;
+    let token = new_session(&mut tx, me.id(), client).await?;
+    tx.commit().await?;
+    Ok(token)
+}
+
+pub async fn rename(db: &DbPool, me: &Me, name: &str) -> Result<String> {
+    let name = validate_name(name)?;
+    sqlx::query("UPDATE members SET name = $2 WHERE id = $1")
+        .bind(me.id())
+        .bind(&name)
+        .execute(db)
+        .await?;
+    Ok(name)
+}
+
+pub async fn set_tz(db: &DbPool, me: &Me, tz: &str) -> Result<String> {
+    let tz = validate_tz(tz)?;
+    sqlx::query("UPDATE households SET tz = $2 WHERE id = $1")
+        .bind(me.household())
+        .bind(&tz)
+        .execute(db)
+        .await?;
+    Ok(tz)
+}
+
+/// The live sessions of the member, `token`'s first, then by last use.
+pub async fn devices(db: &DbPool, me: &Me, token: &str) -> Result<Value> {
+    let v: Value = sqlx::query_scalar(
+        "SELECT coalesce(jsonb_agg(jsonb_build_object(
+             'id', s.id, 'agent', s.agent, 'created', s.created,
+             'last_used', s.last_used, 'current', s.token_hash = $2
+         ) ORDER BY s.token_hash = $2 DESC, s.last_used DESC), '[]')
+         FROM sessions s WHERE s.member_id = $1 AND s.expires > now()",
+    )
+    .bind(me.id())
+    .bind(common::auth::token_hash(token))
+    .fetch_one(db)
+    .await?;
+    Ok(v)
+}
+
+/// End one other session of the member; this browser's own ends by
+/// signing out.
+pub async fn end_session(db: &DbPool, me: &Me, id: i64, token: &str) -> Result<()> {
+    let ended =
+        sqlx::query("DELETE FROM sessions WHERE member_id = $1 AND id = $2 AND token_hash <> $3")
+            .bind(me.id())
+            .bind(id)
+            .bind(common::auth::token_hash(token))
+            .execute(db)
+            .await?
+            .rows_affected();
+    if ended == 0 {
+        return Err(ApiError::not_found("device"));
+    }
+    Ok(())
+}
+
+/// End every session of the member but `token`'s, returning how many.
+pub async fn end_other_sessions(db: &DbPool, me: &Me, token: &str) -> Result<u64> {
+    Ok(
+        sqlx::query("DELETE FROM sessions WHERE member_id = $1 AND token_hash <> $2")
+            .bind(me.id())
+            .bind(common::auth::token_hash(token))
+            .execute(db)
+            .await?
+            .rows_affected(),
+    )
+}
+
+/// The member behind a live session token, with their partner and time
+/// zone, and whether the session was just extended so its cookie should be
+/// sent again.
+pub async fn session_me(db: &DbPool, token: &str) -> Result<Option<(Me, bool)>> {
+    let row = sqlx::query(
+        "WITH s AS (
+             SELECT member_id, expires < now() + make_interval(days => $2) AS stale,
+                 last_used < now() - make_interval(secs => $4) AS idle
+             FROM sessions WHERE token_hash = $1 AND expires > now()
+         ), u AS (
+             UPDATE sessions SET last_used = now(),
+                 expires = CASE WHEN (SELECT stale FROM s)
+                     THEN now() + make_interval(days => $3) ELSE expires END
+             WHERE token_hash = $1 AND ((SELECT stale FROM s) OR (SELECT idle FROM s))
+         )
+         SELECT m.id, m.household_id, m.name, m.username, h.tz, s.stale,
+             p.id AS p_id, p.name AS p_name, p.username AS p_username
+         FROM s JOIN members m ON m.id = s.member_id
+             JOIN households h ON h.id = m.household_id
+             LEFT JOIN members p ON p.household_id = m.household_id AND p.id <> m.id",
+    )
+    .bind(common::auth::token_hash(token))
+    .bind(SESSION_REFRESH_DAYS as i32)
+    .bind(SESSION_DAYS as i32)
+    .bind(LAST_USED_SECS)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map(|row| {
+        let household_id: i64 = row.get("household_id");
+        let partner = row.get::<Option<i64>, _>("p_id").map(|id| Member {
+            id,
+            household_id,
+            name: row.get("p_name"),
+            username: row.get("p_username"),
+        });
+        (
+            Me {
+                member: Member {
+                    id: row.get("id"),
+                    household_id,
+                    name: row.get("name"),
+                    username: row.get("username"),
+                },
+                partner,
+                tz: row.get("tz"),
+            },
+            row.get("stale"),
+        )
+    }))
+}
+
+/// Delete expired sessions and links, and wrong password counts gone quiet,
+/// with the hourly cleanup (NOD-37).
+pub async fn sweep(db: &DbPool) -> Result<u64> {
+    let mut n = 0;
+    for sql in [
+        "DELETE FROM sessions WHERE expires <= now()",
+        "DELETE FROM links WHERE expires <= now()",
+    ] {
+        n += sqlx::query(sql).execute(db).await?.rows_affected();
+    }
+    n += sqlx::query(
+        "DELETE FROM login_locks
+         WHERE updated < now() - make_interval(hours => $1)
+             AND (locked_until IS NULL OR locked_until <= now())",
+    )
+    .bind(LOCK_KEPT_HOURS)
+    .execute(db)
+    .await?
+    .rows_affected();
+    Ok(n)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usernames_are_lower_case_and_plain() {
+        assert_eq!(validate_username("  Ada_L ").unwrap(), "ada_l");
+        for bad in ["ab", &"a".repeat(25), "a b", "ädä", "a!", ""] {
+            assert_eq!(validate_username(bad).unwrap_err().code, "invalid");
+        }
+    }
+
+    #[test]
+    fn names_are_trimmed_plain_and_short() {
+        assert_eq!(validate_name("  James ").unwrap(), "James");
+        assert!(validate_name("").is_err());
+        assert!(validate_name("   ").is_err());
+        assert!(validate_name("a\u{7}b").is_err());
+        assert!(validate_name(&"x".repeat(MAX_NAME_CHARS)).is_ok());
+        assert!(validate_name(&"x".repeat(MAX_NAME_CHARS + 1)).is_err());
+    }
+
+    #[test]
+    fn time_zones_must_be_known() {
+        assert_eq!(
+            validate_tz(" America/New_York ").unwrap(),
+            "America/New_York"
+        );
+        assert_eq!(validate_tz("UTC").unwrap(), "UTC");
+        assert!(validate_tz("Mars/Olympus").is_err());
+        assert!(validate_tz("").is_err());
+    }
+
+    #[test]
+    fn the_signup_code_must_match_and_be_set() {
+        assert!(signup_code_matches("open sesame", "open sesame"));
+        assert!(!signup_code_matches("open sesam", "open sesame"));
+        assert!(!signup_code_matches("", ""));
+        assert!(!signup_code_matches("anything", ""));
+    }
+}

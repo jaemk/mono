@@ -1,0 +1,633 @@
+use crate::accounts::{self, Me, NewMember};
+use crate::error::{ApiError, Result};
+use crate::requests::{self, Decision, Draft, SmallBuy, Worth};
+use crate::rules::{self, Rules};
+use crate::{notify, summary, State};
+use axum::{
+    extract::{Path, Query, State as AxumState},
+    http::{header, HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
+use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+pub const SESSION_COOKIE: &str = "nod_session";
+pub use common::auth::CLIENT_IP_HEADER;
+
+/// The session cookie: http-only, secure, `SameSite=Lax`, path `/nod`
+/// (NOD-8).
+pub fn session_cookie(token: &str) -> Cookie<'static> {
+    Cookie::build((SESSION_COOKIE, token.to_string()))
+        .secure(true)
+        .http_only(true)
+        .same_site(SameSite::Lax)
+        .max_age(time::Duration::days(accounts::SESSION_DAYS))
+        .path("/nod")
+        .build()
+}
+
+fn expired_cookie() -> Cookie<'static> {
+    Cookie::build(SESSION_COOKIE).path("/nod").build()
+}
+
+fn session_token(jar: &CookieJar) -> Option<String> {
+    jar.get(SESSION_COOKIE).map(|c| c.value().to_string())
+}
+
+/// The signed in member, or `401`. A dead session cookie is cleared; a
+/// session near its end is extended and its cookie sent again.
+async fn signed_in(state: &State, jar: CookieJar) -> Result<(Me, CookieJar)> {
+    let Some(token) = session_token(&jar) else {
+        return Err(ApiError::unauthorized("sign in first"));
+    };
+    match accounts::session_me(&state.db, &token).await? {
+        Some((me, true)) => Ok((me, jar.add(session_cookie(&token)))),
+        Some((me, false)) => Ok((me, jar)),
+        None => Err(ApiError::unauthorized("sign in first")),
+    }
+}
+
+fn client_addr(headers: &HeaderMap) -> Option<&str> {
+    headers.get(CLIENT_IP_HEADER).and_then(|v| v.to_str().ok())
+}
+
+/// Count a password check against the client's address, and say who the
+/// client is for the lock and the session's device.
+fn limit(state: &State, headers: &HeaderMap) -> Result<common::auth::Client> {
+    accounts::check_limit(&state.limiter, client_addr(headers))?;
+    let agent = headers
+        .get(header::USER_AGENT)
+        .and_then(|v| v.to_str().ok());
+    Ok(common::auth::Client::new(client_addr(headers), agent))
+}
+
+/// Replace this browser's session with `token`'s, ending the old one.
+async fn sign_in(state: &State, jar: CookieJar, token: &str) -> Result<CookieJar> {
+    if let Some(old) = session_token(&jar) {
+        accounts::logout(&state.db, &old).await?;
+    }
+    Ok(jar.add(session_cookie(token)))
+}
+
+fn ok() -> Json<Value> {
+    Json(json!({ "ok": true }))
+}
+
+/// A body that must be json, even when empty, so a cross-site form can't
+/// send it.
+#[derive(Deserialize)]
+pub struct Empty {}
+
+// ---------------------------------------------------------------------------
+// Pages
+// ---------------------------------------------------------------------------
+
+/// The app shell for every page; the api decides what it shows.
+pub async fn index() -> Response {
+    match tokio::fs::read_to_string("crates/nod/assets/index.html").await {
+        Ok(html) => ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response(),
+        Err(e) => {
+            tracing::error!("nod index read error: {e:?}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "content error").into_response()
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Accounts
+// ---------------------------------------------------------------------------
+
+pub async fn me(AxumState(state): AxumState<State>, jar: CookieJar) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    Ok((jar, Json(me.to_json())).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct HouseholdRequest {
+    pub code: String,
+    pub username: String,
+    pub password: String,
+    pub name: String,
+    pub tz: String,
+}
+
+pub async fn create_household(
+    AxumState(state): AxumState<State>,
+    headers: HeaderMap,
+    jar: CookieJar,
+    Json(req): Json<HouseholdRequest>,
+) -> Result<Response> {
+    let client = limit(&state, &headers)?;
+    let token = accounts::create_household(
+        &state.db,
+        &state.config.signup_code,
+        &req.code,
+        &req.tz,
+        NewMember {
+            username: &req.username,
+            password: &req.password,
+            name: &req.name,
+        },
+        &client,
+    )
+    .await?;
+    let jar = sign_in(&state, jar, &token).await?;
+    Ok((jar, ok()).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct LoginRequest {
+    pub username: String,
+    pub password: String,
+}
+
+pub async fn login(
+    AxumState(state): AxumState<State>,
+    headers: HeaderMap,
+    jar: CookieJar,
+    Json(req): Json<LoginRequest>,
+) -> Result<Response> {
+    let client = limit(&state, &headers)?;
+    let token = accounts::login(&state.db, &req.username, &req.password, &client).await?;
+    let jar = sign_in(&state, jar, &token).await?;
+    Ok((jar, ok()).into_response())
+}
+
+pub async fn logout(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Json(_): Json<Empty>,
+) -> Result<Response> {
+    if let Some(token) = session_token(&jar) {
+        accounts::logout(&state.db, &token).await?;
+    }
+    Ok((jar.remove(expired_cookie()), ok()).into_response())
+}
+
+fn link_url(state: &State, kind: &str, token: &str) -> String {
+    format!(
+        "{}/nod/{kind}/{token}",
+        state.config.real_hostname.trim_end_matches('/')
+    )
+}
+
+/// A response that holds a secret link, so no cache keeps it.
+fn no_store() -> [(header::HeaderName, &'static str); 1] {
+    [(header::CACHE_CONTROL, "no-store")]
+}
+
+pub async fn make_invite(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Json(_): Json<Empty>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    let token = accounts::make_invite(&state.db, &me).await?;
+    let body = json!({ "url": link_url(&state, "join", &token), "days": accounts::INVITE_DAYS });
+    Ok((jar, no_store(), Json(body)).into_response())
+}
+
+pub async fn invite_info(
+    AxumState(state): AxumState<State>,
+    Path(token): Path<String>,
+) -> Result<Json<Value>> {
+    Ok(Json(accounts::invite_info(&state.db, &token).await?))
+}
+
+#[derive(Deserialize)]
+pub struct JoinRequest {
+    pub token: String,
+    pub username: String,
+    pub password: String,
+    pub name: String,
+}
+
+pub async fn join(
+    AxumState(state): AxumState<State>,
+    headers: HeaderMap,
+    jar: CookieJar,
+    Json(req): Json<JoinRequest>,
+) -> Result<Response> {
+    let client = limit(&state, &headers)?;
+    let token = accounts::join(
+        &state.db,
+        &req.token,
+        NewMember {
+            username: &req.username,
+            password: &req.password,
+            name: &req.name,
+        },
+        &client,
+    )
+    .await?;
+    let jar = sign_in(&state, jar, &token).await?;
+    Ok((jar, ok()).into_response())
+}
+
+pub async fn make_reset(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Json(_): Json<Empty>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    let token = accounts::make_reset(&state.db, &me).await?;
+    let body = json!({ "url": link_url(&state, "reset", &token), "hours": accounts::RESET_HOURS });
+    Ok((jar, no_store(), Json(body)).into_response())
+}
+
+pub async fn reset_info(
+    AxumState(state): AxumState<State>,
+    Path(token): Path<String>,
+) -> Result<Json<Value>> {
+    Ok(Json(accounts::reset_info(&state.db, &token).await?))
+}
+
+#[derive(Deserialize)]
+pub struct UseResetRequest {
+    pub token: String,
+    pub password: String,
+}
+
+pub async fn use_reset(
+    AxumState(state): AxumState<State>,
+    headers: HeaderMap,
+    jar: CookieJar,
+    Json(req): Json<UseResetRequest>,
+) -> Result<Response> {
+    let client = limit(&state, &headers)?;
+    let token = accounts::use_reset(&state.db, &req.token, &req.password, &client).await?;
+    let jar = sign_in(&state, jar, &token).await?;
+    Ok((jar, ok()).into_response())
+}
+
+pub async fn account(AxumState(state): AxumState<State>, jar: CookieJar) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    let token = session_token(&jar).unwrap_or_default();
+    let mut body = me.to_json();
+    body["devices"] = accounts::devices(&state.db, &me, &token).await?;
+    Ok((jar, Json(body)).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct PasswordRequest {
+    pub current: String,
+    pub new: String,
+}
+
+pub async fn change_password(
+    AxumState(state): AxumState<State>,
+    headers: HeaderMap,
+    jar: CookieJar,
+    Json(req): Json<PasswordRequest>,
+) -> Result<Response> {
+    let client = limit(&state, &headers)?;
+    let (me, jar) = signed_in(&state, jar).await?;
+    let token = accounts::change_password(&state.db, &me, &req.current, &req.new, &client).await?;
+    Ok((jar.add(session_cookie(&token)), ok()).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct NameRequest {
+    pub name: String,
+}
+
+pub async fn rename(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Json(req): Json<NameRequest>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    let name = accounts::rename(&state.db, &me, &req.name).await?;
+    Ok((jar, Json(json!({ "name": name }))).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct TzRequest {
+    pub tz: String,
+}
+
+pub async fn set_tz(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Json(req): Json<TzRequest>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    let tz = accounts::set_tz(&state.db, &me, &req.tz).await?;
+    Ok((jar, Json(json!({ "tz": tz }))).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct DeviceRequest {
+    pub id: i64,
+}
+
+pub async fn sign_out_device(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Json(req): Json<DeviceRequest>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    let token = session_token(&jar).unwrap_or_default();
+    accounts::end_session(&state.db, &me, req.id, &token).await?;
+    Ok((jar, ok()).into_response())
+}
+
+pub async fn sign_out_others(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Json(_): Json<Empty>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    let token = session_token(&jar).unwrap_or_default();
+    let ended = accounts::end_other_sessions(&state.db, &me, &token).await?;
+    Ok((jar, Json(json!({ "ended": ended }))).into_response())
+}
+
+// ---------------------------------------------------------------------------
+// Rules
+// ---------------------------------------------------------------------------
+
+pub async fn get_rules(AxumState(state): AxumState<State>, jar: CookieJar) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    let mut conn = state.db.acquire().await?;
+    let mine = rules::load(&mut conn, me.id()).await?;
+    let partner = match &me.partner {
+        Some(p) => rules::to_json(&rules::load(&mut conn, p.id).await?),
+        None => Value::Null,
+    };
+    let body = json!({
+        "mine": rules::to_json(&mine),
+        "mine_text": { "tiers": mine.tiers_text() },
+        "changes": rules::changes(&mut conn, me.id()).await?,
+        "partner": partner,
+    });
+    Ok((jar, Json(body)).into_response())
+}
+
+pub async fn set_partner_rules(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Json(req): Json<Rules>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    let changes = rules::set_for_partner(&state.db, &me, req).await?;
+    Ok((jar, Json(json!({ "changes": changes }))).into_response())
+}
+
+// ---------------------------------------------------------------------------
+// Requests
+// ---------------------------------------------------------------------------
+
+pub async fn home(AxumState(state): AxumState<State>, jar: CookieJar) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    let body = summary::home(&state.db, &me).await?;
+    Ok((jar, Json(body)).into_response())
+}
+
+async fn request_response(state: &State, me: &Me, jar: CookieJar, id: i64) -> Result<Response> {
+    let body = requests::view(&state.db, me, id).await?;
+    Ok((jar, Json(body)).into_response())
+}
+
+pub async fn create_request(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Json(req): Json<Draft>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    let id = requests::create(&state.db, &me, &req).await?;
+    state.kick();
+    request_response(&state, &me, jar, id).await
+}
+
+pub async fn get_request(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Path(id): Path<i64>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    request_response(&state, &me, jar, id).await
+}
+
+pub async fn edit_request(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Path(id): Path<i64>,
+    Json(req): Json<Draft>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    requests::edit(&state.db, &me, id, &req).await?;
+    state.kick();
+    request_response(&state, &me, jar, id).await
+}
+
+pub async fn withdraw(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Path(id): Path<i64>,
+    Json(_): Json<Empty>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    requests::withdraw(&state.db, &me, id).await?;
+    request_response(&state, &me, jar, id).await
+}
+
+pub async fn decide(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Path(id): Path<i64>,
+    Json(req): Json<Decision>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    requests::decide(&state.db, &me, id, &req).await?;
+    state.kick();
+    request_response(&state, &me, jar, id).await
+}
+
+pub async fn skip_wait(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Path(id): Path<i64>,
+    Json(_): Json<Empty>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    requests::skip_wait(&state.db, &me, id).await?;
+    state.kick();
+    request_response(&state, &me, jar, id).await
+}
+
+#[derive(Deserialize)]
+pub struct BoughtRequest {
+    #[serde(default)]
+    pub actual_cents: Option<i64>,
+}
+
+pub async fn bought(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Path(id): Path<i64>,
+    Json(req): Json<BoughtRequest>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    requests::bought(&state.db, &me, id, req.actual_cents).await?;
+    request_response(&state, &me, jar, id).await
+}
+
+#[derive(Deserialize)]
+pub struct PriceRequest {
+    pub price_cents: i64,
+}
+
+pub async fn send_back(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Path(id): Path<i64>,
+    Json(req): Json<PriceRequest>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    requests::send_back(&state.db, &me, id, req.price_cents).await?;
+    state.kick();
+    request_response(&state, &me, jar, id).await
+}
+
+pub async fn again(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Path(id): Path<i64>,
+    Json(_): Json<Empty>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    let new = requests::again(&state.db, &me, id).await?;
+    state.kick();
+    request_response(&state, &me, jar, new).await
+}
+
+#[derive(Deserialize)]
+pub struct CommentRequest {
+    pub text: String,
+}
+
+pub async fn comment(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Path(id): Path<i64>,
+    Json(req): Json<CommentRequest>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    requests::comment(&state.db, &me, id, &req.text).await?;
+    state.kick();
+    request_response(&state, &me, jar, id).await
+}
+
+pub async fn worth(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Path(id): Path<i64>,
+    Json(req): Json<Worth>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    requests::worth(&state.db, &me, id, &req).await?;
+    request_response(&state, &me, jar, id).await
+}
+
+#[derive(Deserialize)]
+pub struct GiftRequest {
+    pub gift: bool,
+}
+
+pub async fn gift(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Path(id): Path<i64>,
+    Json(req): Json<GiftRequest>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    requests::gift(&state.db, &me, id, req.gift).await?;
+    request_response(&state, &me, jar, id).await
+}
+
+pub async fn log_small(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Json(req): Json<SmallBuy>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    let id = requests::log_small(&state.db, &me, &req).await?;
+    Ok((jar, Json(json!({ "id": id }))).into_response())
+}
+
+pub async fn remove_small(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Path(id): Path<i64>,
+    Json(_): Json<Empty>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    requests::remove_small(&state.db, &me, id).await?;
+    Ok((jar, ok()).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct WhoQuery {
+    #[serde(default)]
+    pub who: Option<String>,
+}
+
+pub async fn history(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Query(q): Query<WhoQuery>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    let member = match q.who.as_deref() {
+        None | Some("me") => me.id(),
+        Some("partner") => me.partner()?.id,
+        Some(_) => return Err(ApiError::invalid("who must be me or partner")),
+    };
+    let body = summary::history(&state.db, &me, member).await?;
+    Ok((jar, Json(body)).into_response())
+}
+
+pub async fn stats(AxumState(state): AxumState<State>, jar: CookieJar) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    let body = summary::stats(&state.db, &me).await?;
+    Ok((jar, Json(body)).into_response())
+}
+
+pub async fn gifts(AxumState(state): AxumState<State>, jar: CookieJar) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    let body = summary::gifts(&state.db, &me).await?;
+    Ok((jar, Json(json!({ "requests": body }))).into_response())
+}
+
+// ---------------------------------------------------------------------------
+// Notifications
+// ---------------------------------------------------------------------------
+
+/// The unseen notifications, marked seen as they are handed over (NOD-28).
+pub async fn notifications(AxumState(state): AxumState<State>, jar: CookieJar) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    let body = notify::take_unseen(&state.db, me.id()).await?;
+    Ok((jar, Json(json!({ "notifications": body }))).into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_cookie_attributes() {
+        let c = session_cookie("t");
+        assert_eq!(c.name(), SESSION_COOKIE);
+        assert_eq!(c.path(), Some("/nod"));
+        assert_eq!(c.http_only(), Some(true));
+        assert_eq!(c.secure(), Some(true));
+        assert_eq!(c.same_site(), Some(SameSite::Lax));
+        assert_eq!(
+            c.max_age(),
+            Some(time::Duration::days(accounts::SESSION_DAYS))
+        );
+    }
+}

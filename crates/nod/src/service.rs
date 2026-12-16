@@ -1,0 +1,177 @@
+use axum::{
+    http::{header, HeaderValue},
+    routing::{get, post},
+    Router,
+};
+use sqlx::postgres::PgConnection;
+use sqlx::Connection;
+use std::sync::Arc;
+use std::time::Duration;
+use tower_http::services::ServeDir;
+use tower_http::set_header::SetResponseHeaderLayer;
+use tracing::{debug, error, info};
+
+use crate::{handlers, sweep, State};
+
+/// Pages of the app, all served the same shell (NOD-1).
+const PAGES: [&str; 11] = [
+    "/",
+    "/ask",
+    "/decide",
+    "/settings",
+    "/history",
+    "/stats",
+    "/gifts",
+    "/account",
+    "/r/{id}",
+    "/join/{token}",
+    "/reset/{token}",
+];
+
+pub fn router<S>(_state: S) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    State: axum::extract::FromRef<S>,
+{
+    let mut pages = Router::new();
+    for page in PAGES {
+        pages = pages.route(page, get(handlers::index));
+    }
+    let api = Router::new()
+        .route("/api/me", get(handlers::me))
+        .route("/api/household", post(handlers::create_household))
+        .route("/api/household/tz", post(handlers::set_tz))
+        .route("/api/login", post(handlers::login))
+        .route("/api/logout", post(handlers::logout))
+        .route("/api/invite", post(handlers::make_invite))
+        .route("/api/invite/{token}", get(handlers::invite_info))
+        .route("/api/join", post(handlers::join))
+        .route("/api/reset", post(handlers::make_reset))
+        .route("/api/reset/{token}", get(handlers::reset_info))
+        .route("/api/reset/use", post(handlers::use_reset))
+        .route("/api/account", get(handlers::account))
+        .route("/api/account/password", post(handlers::change_password))
+        .route("/api/account/name", post(handlers::rename))
+        .route(
+            "/api/account/sign-out-device",
+            post(handlers::sign_out_device),
+        )
+        .route(
+            "/api/account/sign-out-others",
+            post(handlers::sign_out_others),
+        )
+        .route(
+            "/api/rules",
+            get(handlers::get_rules).post(handlers::set_partner_rules),
+        )
+        .route("/api/home", get(handlers::home))
+        .route("/api/requests", post(handlers::create_request))
+        .route("/api/requests/{id}", get(handlers::get_request))
+        .route("/api/requests/{id}/edit", post(handlers::edit_request))
+        .route("/api/requests/{id}/withdraw", post(handlers::withdraw))
+        .route("/api/requests/{id}/decide", post(handlers::decide))
+        .route("/api/requests/{id}/skip-wait", post(handlers::skip_wait))
+        .route("/api/requests/{id}/bought", post(handlers::bought))
+        .route("/api/requests/{id}/send-back", post(handlers::send_back))
+        .route("/api/requests/{id}/again", post(handlers::again))
+        .route("/api/requests/{id}/comment", post(handlers::comment))
+        .route("/api/requests/{id}/worth", post(handlers::worth))
+        .route("/api/requests/{id}/gift", post(handlers::gift))
+        .route("/api/small-buys", post(handlers::log_small))
+        .route("/api/small-buys/{id}/remove", post(handlers::remove_small))
+        .route("/api/history", get(handlers::history))
+        .route("/api/stats", get(handlers::stats))
+        .route("/api/gifts", get(handlers::gifts))
+        .route("/api/notifications", get(handlers::notifications));
+    // nothing nod serves is for caches or search engines (NOD-3)
+    pages
+        .merge(api)
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("private, no-store"),
+        ))
+        .nest_service("/static", ServeDir::new("crates/nod/assets/static"))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::HeaderName::from_static("x-robots-tag"),
+            HeaderValue::from_static("noindex"),
+        ))
+}
+
+/// Advisory-lock id for the sweeper: "nod_swep" as big-endian bytes.
+const NOD_SWEEP_LOCK_ID: i64 = 0x6e6f645f73776570_u64 as i64;
+/// How often a machine that isn't the sweeper tries to become it.
+const LEADER_RETRY: Duration = Duration::from_secs(5);
+/// How often the sweeper sweeps; a due change lands within a minute
+/// (NOD-37).
+const SWEEP_EVERY: Duration = Duration::from_secs(15);
+/// Sweeps between hourly cleanups.
+const CLEANUP_SWEEPS: u64 = 240;
+
+/// Sweep due requests, one machine at a time: it takes the advisory lock
+/// on a dedicated connection and keeps it while that connection lives.
+pub fn init_sweeper(state: State) {
+    tokio::spawn(async move {
+        loop {
+            if let Err(e) = lead(&state).await {
+                error!("nod sweeper error: {e}");
+            }
+            tokio::time::sleep(LEADER_RETRY).await;
+        }
+    });
+}
+
+async fn lead(state: &State) -> Result<(), sqlx::Error> {
+    let opts = common::db::connect_options(&state.config.database_url)?;
+    let mut conn = PgConnection::connect_with(&opts).await?;
+    loop {
+        let locked: bool = sqlx::query_scalar("select pg_try_advisory_lock($1)")
+            .bind(NOD_SWEEP_LOCK_ID)
+            .fetch_one(&mut conn)
+            .await?;
+        if locked {
+            break;
+        }
+        debug!("nod sweeper lock held elsewhere");
+        tokio::time::sleep(LEADER_RETRY).await;
+    }
+    info!("nod sweeper lock taken");
+    let mut interval = tokio::time::interval(SWEEP_EVERY);
+    let mut sweeps: u64 = 0;
+    loop {
+        interval.tick().await;
+        sweeps += 1;
+        // the lock dies with its connection; stop sweeping if it did
+        sqlx::query("select 1").execute(&mut conn).await?;
+        match sweep::run(&state.db).await {
+            Ok(s) if s.total() > 0 => {
+                info!("nod sweep: {s:?}");
+                state.kick();
+            }
+            Ok(_) => {}
+            Err(e) => error!("nod sweep error: {e:?}"),
+        }
+        if sweeps % CLEANUP_SWEEPS == 1 {
+            match sweep::cleanup(&state.db).await {
+                Ok(0) => {}
+                Ok(n) => info!("nod cleanup removed {n} rows"),
+                Err(e) => error!("nod cleanup error: {e:?}"),
+            }
+        }
+    }
+}
+
+/// Pool size: two people use this.
+const POOL_SIZE: u32 = 5;
+
+pub async fn init(config: crate::Config) -> anyhow::Result<State> {
+    let db = common::db::init_pool_sized(&config.database_url, POOL_SIZE).await?;
+    info!(" ** Established nod database connection pool **");
+    let state = Arc::new(crate::Resources {
+        db,
+        config,
+        limiter: Default::default(),
+        pushes: Default::default(),
+    });
+    init_sweeper(state.clone());
+    Ok(state)
+}

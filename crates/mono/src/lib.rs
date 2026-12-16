@@ -42,6 +42,8 @@ pub struct AppState {
     pub mapour_state: Option<mapour::State>,
     // None when komino is disabled (KOMINO_ENABLED != true)
     pub komino_state: Option<komino::State>,
+    // None when nod is disabled (NOD_ENABLED != true)
+    pub nod_state: Option<nod::State>,
 }
 
 impl FromRef<AppState> for spot::SpotState {
@@ -74,17 +76,28 @@ impl FromRef<AppState> for komino::State {
     }
 }
 
+impl FromRef<AppState> for nod::State {
+    fn from_ref(state: &AppState) -> Self {
+        state
+            .nod_state
+            .clone()
+            .expect("nod handlers are not mounted when nod is disabled")
+    }
+}
+
 pub fn app(
     spot_state: spot::SpotState,
     paste_state: paste::State,
     mapour_state: Option<mapour::State>,
     komino_state: Option<komino::State>,
+    nod_state: Option<nod::State>,
 ) -> Router {
     let state = AppState {
         spot_state,
         paste_state,
         mapour_state,
         komino_state,
+        nod_state,
     };
     let mut router = Router::new()
         .nest("/spot", spot::service::router(state.clone()))
@@ -114,6 +127,14 @@ pub fn app(
             .route(
                 "/komino/",
                 get(|| async { axum::response::Redirect::permanent("/komino") }),
+            );
+    }
+    if state.nod_state.is_some() {
+        router = router
+            .nest("/nod", nod::service::router(state.clone()))
+            .route(
+                "/nod/",
+                get(|| async { axum::response::Redirect::permanent("/nod") }),
             );
     }
     router

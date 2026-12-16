@@ -33,4 +33,13 @@ if [ "${KOMINO_ENABLED:-false}" = "true" ]; then
     popd
 fi
 
+# nod migrations only run once the site is enabled and its db exists
+if [ "${NOD_ENABLED:-false}" = "true" ]; then
+    pushd migrations/nod
+    migrant setup
+    migrant list
+    migrant apply
+    popd
+fi
+
 exec "$@"

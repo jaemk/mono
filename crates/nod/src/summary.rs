@@ -1,0 +1,342 @@
+//! What the pages show: the home tabs, history, stats, and gift ideas, with
+//! the allowance and kept money (NOD-22, NOD-23, NOD-25, NOD-31, NOD-32,
+//! NOD-36).
+
+use crate::accounts::Me;
+use crate::error::Result;
+use crate::requests::REQUEST_JSON;
+use crate::rules;
+use common::db::DbPool;
+use jiff::{civil::Date, tz::TimeZone, Timestamp, ToSpan};
+use jiff_sqlx::ToSqlx;
+use serde_json::{json, Value};
+use sqlx::PgConnection;
+
+/// Days after buying that "worth it?" is asked (NOD-24).
+pub const WORTH_DAYS: i32 = 30;
+/// Rows the history page lists of each kind.
+pub const HISTORY_ROWS: i64 = 100;
+/// Months the stats page covers (NOD-36).
+pub const STATS_MONTHS: i32 = 12;
+
+/// The start of the month holding `now` in `tz`, and of the month after.
+pub fn month_bounds(now: Timestamp, tz: &TimeZone) -> Result<(Timestamp, Timestamp)> {
+    let first = now.to_zoned_datetime(tz.clone()).date().first_of_month();
+    let start = first.to_zoned_datetime(tz.clone())?.timestamp();
+    let end = first
+        .checked_add(1.month())?
+        .to_zoned_datetime(tz.clone())?
+        .timestamp();
+    Ok((start, end))
+}
+
+/// The start of the year holding `now` in `tz`, and of the year after.
+pub fn year_bounds(now: Timestamp, tz: &TimeZone) -> Result<(Timestamp, Timestamp)> {
+    let year = now.to_zoned_datetime(tz.clone()).date().year();
+    let start = Date::new(year, 1, 1)?
+        .to_zoned_datetime(tz.clone())?
+        .timestamp();
+    let end = Date::new(year + 1, 1, 1)?
+        .to_zoned_datetime(tz.clone())?
+        .timestamp();
+    Ok((start, end))
+}
+
+/// What `member` spent from `start` to `end`: bought requests at their
+/// actual price, and logged small buys (NOD-22).
+pub async fn spent(
+    conn: &mut PgConnection,
+    member: i64,
+    start: Timestamp,
+    end: Timestamp,
+) -> Result<i64> {
+    let cents: i64 = sqlx::query_scalar(
+        "SELECT (
+             SELECT coalesce(sum(actual_cents), 0) FROM requests
+             WHERE requester_id = $1 AND state = 'bought' AND bought_at >= $2 AND bought_at < $3
+         )::bigint + (
+             SELECT coalesce(sum(price_cents), 0) FROM small_buys
+             WHERE member_id = $1 AND at >= $2 AND at < $3
+         )::bigint",
+    )
+    .bind(member)
+    .bind(start.to_sqlx())
+    .bind(end.to_sqlx())
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(cents)
+}
+
+/// The SQL for kept money (NOD-23): ended refused, withdrawn, and expired
+/// requests that are the last of their chain, an expired one at its
+/// approved amount. `$1` is the member, `$2` and `$3` the span of ending.
+const KEPT_SQL: &str = "SELECT coalesce(sum(CASE WHEN r.state = 'expired'
+         THEN coalesce(r.approved_cents, r.price_cents) ELSE r.price_cents END), 0)::bigint
+     FROM requests r
+     WHERE r.requester_id = $1 AND r.state IN ('refused', 'withdrawn', 'expired')
+         AND r.ended_at >= $2 AND r.ended_at < $3
+         AND NOT EXISTS (SELECT 1 FROM requests n WHERE n.prior_id = r.id)";
+
+pub async fn kept(
+    conn: &mut PgConnection,
+    member: i64,
+    start: Timestamp,
+    end: Timestamp,
+) -> Result<i64> {
+    Ok(sqlx::query_scalar(KEPT_SQL)
+        .bind(member)
+        .bind(start.to_sqlx())
+        .bind(end.to_sqlx())
+        .fetch_one(&mut *conn)
+        .await?)
+}
+
+/// A member's allowance line for this month, or null with none set.
+async fn allowance(conn: &mut PgConnection, member: i64, me: &Me) -> Result<Value> {
+    let rules = rules::load(conn, member).await?;
+    let Some(cents) = rules.allowance_cents else {
+        return Ok(Value::Null);
+    };
+    let tz = me.time_zone();
+    let now = Timestamp::now();
+    let (start, end) = month_bounds(now, &tz)?;
+    let spent = spent(conn, member, start, end).await?;
+    Ok(json!({
+        "cents": cents,
+        "spent_cents": spent,
+        "month": now.to_zoned_datetime(tz).strftime("%B").to_string(),
+    }))
+}
+
+/// Requests of the household for `$1`, the viewer, filtered by `cond` over
+/// `r`, in `order`.
+async fn list(
+    conn: &mut PgConnection,
+    me: &Me,
+    cond: &str,
+    order: &str,
+    member: i64,
+) -> Result<Value> {
+    let sql = format!(
+        "SELECT coalesce(jsonb_agg({REQUEST_JSON} ORDER BY {order}), '[]')
+         FROM requests r WHERE r.household_id = $2 AND r.requester_id = $3 AND {cond}"
+    );
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(me.id())
+        .bind(me.household())
+        .bind(member)
+        .fetch_one(&mut *conn)
+        .await?)
+}
+
+/// Everything the `mine` and `to decide` tabs show (NOD-31, NOD-32).
+pub async fn home(db: &DbPool, me: &Me) -> Result<Value> {
+    let mut conn = db.acquire().await?;
+    let tz = me.time_zone();
+    let (ys, ye) = year_bounds(Timestamp::now(), &tz)?;
+    let mine = list(
+        &mut conn,
+        me,
+        "r.state IN ('cooling', 'waiting', 'parked', 'approved')",
+        "r.id",
+        me.id(),
+    )
+    .await?;
+    let worth_due = list(
+        &mut conn,
+        me,
+        &format!(
+            "r.state = 'bought' AND r.worth_rating IS NULL AND NOT r.worth_dismissed
+             AND r.bought_at <= now() - make_interval(days => {WORTH_DAYS})"
+        ),
+        "r.bought_at",
+        me.id(),
+    )
+    .await?;
+    let kept_year = kept(&mut conn, me.id(), ys, ye).await?;
+    let my_allowance = allowance(&mut conn, me.id(), me).await?;
+    let (decide, sleeping, partner_allowance) = match &me.partner {
+        Some(p) => (
+            list(
+                &mut conn,
+                me,
+                "r.state = 'waiting'",
+                "r.decide_after, r.id",
+                p.id,
+            )
+            .await?,
+            list(
+                &mut conn,
+                me,
+                "r.state = 'cooling'",
+                "r.decide_after, r.id",
+                p.id,
+            )
+            .await?,
+            allowance(&mut conn, p.id, me).await?,
+        ),
+        None => (json!([]), json!([]), Value::Null),
+    };
+    let mut body = me.to_json();
+    body["mine"] = mine;
+    body["worth_due"] = worth_due;
+    body["kept_year_cents"] = json!(kept_year);
+    body["allowance"] = my_allowance;
+    body["decide"] = decide;
+    body["sleeping"] = sleeping;
+    body["partner_allowance"] = partner_allowance;
+    Ok(body)
+}
+
+/// A member's ended requests and small buys, newest first.
+pub async fn history(db: &DbPool, me: &Me, member: i64) -> Result<Value> {
+    let mut conn = db.acquire().await?;
+    let requests = list(
+        &mut conn,
+        me,
+        &format!(
+            "r.state IN ('bought', 'refused', 'withdrawn', 'expired')
+             AND r.id IN (SELECT id FROM requests WHERE requester_id = $3
+                          AND ended_at IS NOT NULL ORDER BY ended_at DESC LIMIT {HISTORY_ROWS})"
+        ),
+        "r.ended_at DESC",
+        member,
+    )
+    .await?;
+    let small: Value = sqlx::query_scalar(
+        "SELECT coalesce(jsonb_agg(jsonb_build_object(
+             'id', s.id, 'title', s.title, 'price_cents', s.price_cents,
+             'category', s.category, 'at', s.at) ORDER BY s.at DESC), '[]')
+         FROM (SELECT * FROM small_buys WHERE member_id = $1
+               ORDER BY at DESC LIMIT $2) s",
+    )
+    .bind(member)
+    .bind(HISTORY_ROWS)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(json!({ "requests": requests, "small_buys": small }))
+}
+
+/// The partner's requests that could make gifts: refused, withdrawn,
+/// expired, or parked, last of their chain, marked ones last (NOD-25).
+pub async fn gifts(db: &DbPool, me: &Me) -> Result<Value> {
+    let Some(p) = &me.partner else {
+        return Ok(json!([]));
+    };
+    let mut conn = db.acquire().await?;
+    list(
+        &mut conn,
+        me,
+        "r.state IN ('refused', 'withdrawn', 'expired', 'parked')
+         AND NOT EXISTS (SELECT 1 FROM requests n WHERE n.prior_id = r.id)",
+        "r.gift, coalesce(r.ended_at, r.updated) DESC",
+        p.id,
+    )
+    .await
+}
+
+/// One member's stats over the last [`STATS_MONTHS`] months (NOD-36).
+async fn member_stats(conn: &mut PgConnection, me: &Me, member: i64) -> Result<Value> {
+    let tz = me.time_zone();
+    let now = Timestamp::now();
+    let (_, end) = month_bounds(now, &tz)?;
+    let first = now.to_zoned_datetime(tz.clone()).date().first_of_month();
+    let mut months = vec![];
+    for back in (0..STATS_MONTHS).rev() {
+        let m = first.checked_sub(back.months())?;
+        let start = m.to_zoned_datetime(tz.clone())?.timestamp();
+        let stop = m
+            .checked_add(1.month())?
+            .to_zoned_datetime(tz.clone())?
+            .timestamp();
+        let row: (i64, i64, i64, i64, i64, i64) = sqlx::query_as(
+            "SELECT
+                 (SELECT coalesce(sum(actual_cents), 0) FROM requests
+                  WHERE requester_id = $1 AND state = 'bought'
+                      AND bought_at >= $2 AND bought_at < $3)::bigint,
+                 (SELECT coalesce(sum(price_cents), 0) FROM small_buys
+                  WHERE member_id = $1 AND at >= $2 AND at < $3)::bigint,
+                 (SELECT count(*) FROM requests WHERE requester_id = $1
+                      AND state IN ('bought', 'expired') AND ended_at >= $2 AND ended_at < $3),
+                 (SELECT count(*) FROM requests WHERE requester_id = $1
+                      AND state = 'refused' AND ended_at >= $2 AND ended_at < $3),
+                 (SELECT count(*) FROM requests WHERE requester_id = $1
+                      AND state = 'withdrawn' AND ended_at >= $2 AND ended_at < $3),
+                 (SELECT count(*) FROM requests WHERE requester_id = $1
+                      AND state = 'expired' AND ended_at >= $2 AND ended_at < $3)",
+        )
+        .bind(member)
+        .bind(start.to_sqlx())
+        .bind(stop.to_sqlx())
+        .fetch_one(&mut *conn)
+        .await?;
+        let kept = kept(conn, member, start, stop).await?;
+        months.push(json!({
+            "month": m.strftime("%Y-%m").to_string(),
+            "bought_cents": row.0,
+            "small_cents": row.1,
+            "kept_cents": kept,
+            "approved": row.2,
+            "refused": row.3,
+            "withdrawn": row.4,
+            "expired": row.5,
+        }));
+    }
+    let start = first
+        .checked_sub((STATS_MONTHS - 1).months())?
+        .to_zoned_datetime(tz.clone())?
+        .timestamp();
+    let categories: Value = sqlx::query_scalar(
+        "SELECT coalesce(jsonb_agg(jsonb_build_object(
+             'category', c.category, 'spent_cents', c.spent, 'worth_avg', c.worth_avg,
+             'worth_n', c.worth_n) ORDER BY c.spent DESC, c.category), '[]')
+         FROM (
+             SELECT category, sum(cents)::bigint AS spent,
+                 round(avg(rating), 1)::float8 AS worth_avg, count(rating) AS worth_n
+             FROM (
+                 SELECT category, actual_cents AS cents, worth_rating AS rating
+                 FROM requests WHERE requester_id = $1 AND state = 'bought'
+                     AND bought_at >= $2 AND bought_at < $3
+                 UNION ALL
+                 SELECT category, price_cents, NULL FROM small_buys
+                 WHERE member_id = $1 AND at >= $2 AND at < $3
+             ) x GROUP BY category
+         ) c",
+    )
+    .bind(member)
+    .bind(start.to_sqlx())
+    .bind(end.to_sqlx())
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(json!({ "months": months, "categories": categories }))
+}
+
+pub async fn stats(db: &DbPool, me: &Me) -> Result<Value> {
+    let mut conn = db.acquire().await?;
+    let mine = member_stats(&mut conn, me, me.id()).await?;
+    let partner = match &me.partner {
+        Some(p) => member_stats(&mut conn, me, p.id).await?,
+        None => Value::Null,
+    };
+    Ok(json!({ "mine": mine, "partner": partner }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn months_and_years_start_where_the_household_is() {
+        let tz = TimeZone::get("America/New_York").unwrap();
+        // 03:00 UTC on Jan 1 is still Dec 31 in New York
+        let now: Timestamp = "2027-01-01T03:00:00Z".parse().unwrap();
+        let (s, e) = month_bounds(now, &tz).unwrap();
+        assert_eq!(s, "2026-12-01T05:00:00Z".parse().unwrap());
+        assert_eq!(e, "2027-01-01T05:00:00Z".parse().unwrap());
+        let (s, e) = year_bounds(now, &tz).unwrap();
+        assert_eq!(s, "2026-01-01T05:00:00Z".parse().unwrap());
+        assert_eq!(e, "2027-01-01T05:00:00Z".parse().unwrap());
+        let (s, _) = month_bounds(now, &TimeZone::UTC).unwrap();
+        assert_eq!(s, "2027-01-01T00:00:00Z".parse().unwrap());
+    }
+}

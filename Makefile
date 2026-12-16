@@ -6,7 +6,9 @@ export
 .PHONY: fmt test test-rust test-js acceptance lint run push \
 	db-setup db-setup-spot db-setup-spot-create db-setup-paste db-setup-paste-create \
 	db-setup-mapour db-setup-mapour-create db-setup-komino db-setup-komino-create \
+	db-setup-nod db-setup-nod-create \
 	db-migrate db-migrate-spot db-migrate-paste db-migrate-mapour db-migrate-komino \
+	db-migrate-nod \
 	migrant db-shell f
 
 fmt:
@@ -84,8 +86,18 @@ db-setup-komino-create:
 
 db-setup-komino: db-setup-komino-create db-migrate-komino
 
-db-setup: db-setup-spot db-setup-paste db-setup-mapour db-setup-komino
-db-migrate: db-migrate-spot db-migrate-paste db-migrate-mapour db-migrate-komino
+db-migrate-nod: migrant
+	cd migrations/nod && \
+		migrant setup && \
+		migrant apply
+
+db-setup-nod-create:
+	DB_NAME=nod DB_USER=nod DB_PASS=nod DB_HOST=localhost DB_PORT=5432 ./bin/setup-dev-db.sh
+
+db-setup-nod: db-setup-nod-create db-migrate-nod
+
+db-setup: db-setup-spot db-setup-paste db-setup-mapour db-setup-komino db-setup-nod
+db-migrate: db-migrate-spot db-migrate-paste db-migrate-mapour db-migrate-komino db-migrate-nod
 
 db-shell:
 	LOG_LEVEL=info fly pg connect -a kom-db

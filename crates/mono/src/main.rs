@@ -62,7 +62,25 @@ async fn main() {
         None
     };
 
-    let app = app(spot_state, paste_state, mapour_state, komino_state);
+    let nod_config = nod::Config::load();
+    let nod_state = if nod_config.enabled {
+        Some(
+            nod::service::init(nod_config)
+                .await
+                .expect("failed to initialize nod state"),
+        )
+    } else {
+        tracing::info!("nod disabled (NOD_ENABLED != true), skipping initialization");
+        None
+    };
+
+    let app = app(
+        spot_state,
+        paste_state,
+        mapour_state,
+        komino_state,
+        nod_state,
+    );
     let addr = CONFIG.get_host_port();
     let listener = tokio::net::TcpListener::bind(&addr)
         .await

@@ -19,6 +19,7 @@ COPY crates/mapour/Cargo.toml crates/mapour/Cargo.toml
 COPY crates/komino/Cargo.toml crates/komino/Cargo.toml
 COPY crates/tick/Cargo.toml crates/tick/Cargo.toml
 COPY crates/santa-run/Cargo.toml crates/santa-run/Cargo.toml
+COPY crates/nod/Cargo.toml crates/nod/Cargo.toml
 
 # Generate stub source files for every workspace member so cargo can
 # compile and cache all third-party dependencies without the real source.
@@ -31,7 +32,7 @@ RUN rm -f target/release/deps/mono* target/release/mono \
           target/release/deps/libcommon* target/release/deps/libspot* \
           target/release/deps/libpaste* target/release/deps/libmapour* \
           target/release/deps/libkomino* target/release/deps/libtick* \
-          target/release/deps/libsanta_run*
+          target/release/deps/libsanta_run* target/release/deps/libnod*
 
 # Now copy the real source code and build
 COPY . .
@@ -56,6 +57,7 @@ COPY --from=builder /app/crates/mapour/assets ./crates/mapour/assets
 COPY --from=builder /app/crates/komino/assets ./crates/komino/assets
 COPY --from=builder /app/crates/tick/assets ./crates/tick/assets
 COPY --from=builder /app/crates/santa-run/assets ./crates/santa-run/assets
+COPY --from=builder /app/crates/nod/assets ./crates/nod/assets
 COPY --from=builder /app/commit_hash.txt ./commit_hash.txt
 COPY --from=builder /app/migrations ./migrations
 COPY --from=builder /app/bin ./bin
