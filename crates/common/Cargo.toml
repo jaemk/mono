@@ -13,3 +13,4 @@ jiff.workspace = true
 jiff-sqlx.workspace = true
 serde.workspace = true
 log.workspace = true
+tokio.workspace = true
