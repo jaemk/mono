@@ -1,0 +1,90 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { nod, H, D, MIN, RULES } from "../helpers.mjs";
+
+const { dollars, parseDollars, priceInput, waitText, waitHours, left, ago, deviceName, linkHost, parseRoute } = nod;
+
+test("dollars group thousands and drop zero cents, as money.rs", () => {
+  assert.equal(dollars(0), "$0");
+  assert.equal(dollars(5), "$0.05");
+  assert.equal(dollars(3200), "$32");
+  assert.equal(dollars(123450), "$1,234.50");
+  assert.equal(dollars(10000000), "$100,000");
+  assert.equal(dollars(-1050), "-$10.50");
+});
+
+test("typed prices become cents within range", () => {
+  assert.equal(parseDollars("12"), 1200);
+  assert.equal(parseDollars("12.5"), 1250);
+  assert.equal(parseDollars(" $1,200.05 "), 120005);
+  assert.equal(parseDollars(".99"), 99);
+  assert.equal(parseDollars("12."), 1200);
+  assert.equal(parseDollars("100000"), 10000000);
+  for (const bad of ["", "0", "0.00", "abc", "1.234", "-5", "100000.01", "1e3"]) {
+    assert.equal(parseDollars(bad), null, bad);
+  }
+});
+
+test("price fields show whole dollars bare and cents to two places", () => {
+  assert.equal(priceInput(3200), "32");
+  assert.equal(priceInput(3250), "32.50");
+});
+
+test("waits read in days when whole, as money.rs", () => {
+  assert.equal(waitText(0), "no wait");
+  assert.equal(waitText(24), "1 day");
+  assert.equal(waitText(72), "3 days");
+  assert.equal(waitText(12), "12 h");
+});
+
+test("the wait is the highest tier reached", () => {
+  assert.equal(waitHours(RULES, 4999), 0);
+  assert.equal(waitHours(RULES, 5000), 24);
+  assert.equal(waitHours(RULES, 25000), 72);
+  assert.equal(waitHours(RULES, 100000), 168);
+});
+
+test("time left rounds up to the minute and the hour", () => {
+  assert.equal(left(-5), "a minute");
+  assert.equal(left(MIN), "a minute");
+  assert.equal(left(20 * MIN), "20 min");
+  assert.equal(left(3 * H), "3 h");
+  assert.equal(left(D), "1 day");
+  assert.equal(left(D + 4 * H - 1), "1 day 4 h");
+  assert.equal(left(3 * D), "3 days");
+});
+
+test("time since reads like speech", () => {
+  assert.equal(ago(10000), "just now");
+  assert.equal(ago(5 * MIN), "5 min ago");
+  assert.equal(ago(H), "an hour ago");
+  assert.equal(ago(5 * H), "5 hours ago");
+  assert.equal(ago(D + H), "yesterday");
+  assert.equal(ago(4 * D), "4 days ago");
+});
+
+test("devices are named by browser and system", () => {
+  assert.equal(deviceName("Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36"), "Chrome on Android");
+  assert.equal(deviceName("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0) AppleWebKit/605.1.15 Version/17.0 Mobile Safari/604.1"), "Safari on iPhone");
+  assert.equal(deviceName("Mozilla/5.0 (Windows NT 10.0) AppleWebKit/537.36 Chrome/131.0 Safari/537.36 Edg/131.0"), "Edge on Windows");
+  assert.equal(deviceName("Mozilla/5.0 (Macintosh; Intel Mac OS X 14.0; rv:133.0) Gecko/20100101 Firefox/133.0"), "Firefox on Mac");
+  assert.equal(deviceName("Mozilla/5.0 (X11; Linux x86_64)"), "Linux");
+  assert.equal(deviceName("curl/8.0"), "a browser");
+  assert.equal(deviceName(null), "a browser");
+});
+
+test("links show their host", () => {
+  assert.equal(linkHost("https://www.keychron.com/k2?x=1"), "keychron.com");
+  assert.equal(linkHost("not a url"), "not a url");
+});
+
+test("paths name their page", () => {
+  assert.equal(parseRoute("/nod", "").name, "mine");
+  assert.equal(parseRoute("/nod/", "").name, "mine");
+  assert.equal(parseRoute("/nod/decide", "").name, "decide");
+  assert.equal(parseRoute("/nod/r/42", "").id, 42);
+  assert.deepEqual([parseRoute("/nod/join/abc", "").name, parseRoute("/nod/join/abc", "").token], ["join", "abc"]);
+  assert.equal(parseRoute("/nod/reset/xyz", "").name, "reset");
+  assert.equal(parseRoute("/nod/history", "?who=partner").params.get("who"), "partner");
+  assert.equal(parseRoute("/nod/nowhere", "").name, "mine");
+});

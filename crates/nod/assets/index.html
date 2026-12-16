@@ -1,12 +1,30 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="robots" content="noindex">
-<title>nod</title>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#E6EAE1">
+  <title>nod</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Cpath%20d%3D%22M10%203H29V29H10L3%2022V10Z%22%20fill%3D%22%232E7A57%22%2F%3E%3Ccircle%20cx%3D%229.5%22%20cy%3D%2216%22%20r%3D%223%22%20fill%3D%22%23E6EAE1%22%2F%3E%3C%2Fsvg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Recursive:wght,CASL@300..1000,0..1&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/nod/static/app.css">
 </head>
 <body>
-<main id="app">nod</main>
+  <div class="app">
+    <header class="top">
+      <a class="brand" href="/nod" data-nav>nod</a>
+      <div class="who" id="who" hidden><span id="who-name"></span><a href="/nod/settings" data-nav>settings</a></div>
+    </header>
+    <nav class="tabs" id="tabs" aria-label="Views" hidden>
+      <a class="tab" href="/nod" data-nav data-tab="mine">mine</a>
+      <a class="tab" href="/nod/decide" data-nav data-tab="decide">to decide<span class="count" id="decide-count"></span></a>
+    </nav>
+    <main id="view"><noscript><p class="empty">nod needs JavaScript.</p></noscript></main>
+  </div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/nod/static/app.js"></script>
 </body>
 </html>

@@ -21,7 +21,7 @@ test: test-rust test-js
 test-rust:
 	./bin/test-db.sh
 
-# komino and tick client tests (jsdom) with CI's coverage thresholds
+# komino, tick, and nod client tests (jsdom) with CI's coverage thresholds
 test-js:
 	./bin/test-js.sh
 

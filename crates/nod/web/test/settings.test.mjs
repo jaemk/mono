@@ -1,0 +1,213 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { boot, rules, req, theirs, JAMES, RULES, at, D } from "../helpers.mjs";
+
+test("settings edit the partner's rules and show mine read only", async (t) => {
+  const page = await boot({ path: "/nod/settings", routes: {
+    "GET /nod/api/rules": [200, rules({
+      mine: { ...RULES, allowance_cents: 20000 },
+      changes: [{ what: "allowance $250 -> $200", at: "2026-12-01T17:00:00Z", by: "Alex" }],
+    })],
+    "POST /nod/api/rules": [200, { changes: ["ask over $10 -> $20"] }],
+  } });
+  t.after(page.stop);
+  assert.match(page.text(), /Rules for Alex you set these/);
+  assert.equal(page.text("#my-rules"), "Ask over $10 Cooling off 1 day from $50, 3 days from $200, 7 days from $1,000 Monthly allowance $200 Price slack 10% Approval lasts 14 days");
+  assert.equal(page.text(".changes"), "Dec 1, Alex: allowance $250 -> $200");
+  const f = page.$("rules-form");
+  assert.equal(f.elements.ask_over.value, "10");
+  assert.equal(f.elements.allowance.value, "");
+  assert.deepEqual(page.qa("#rules-form .floor").map((i) => i.value), ["50", "200", "1000"]);
+  f.elements.ask_over.value = "20";
+  f.elements.allowance.value = "150";
+  f.elements.slack.value = "15";
+  f.elements.approval.value = "30";
+  page.qa("#rules-form select[aria-label=Wait]")[0].value = "12";
+  await page.submit("#rules-form");
+  assert.deepEqual(page.last("POST /nod/api/rules").body, {
+    ask_over_cents: 2000,
+    tiers: [{ floor_cents: 5000, wait_hours: 12 }, { floor_cents: 20000, wait_hours: 72 }, { floor_cents: 100000, wait_hours: 168 }],
+    allowance_cents: 15000,
+    slack_pct: 15,
+    approval_days: 30,
+  });
+  assert.equal(page.toast(), "Saved. Alex will be told.");
+});
+
+test("tiers are added and removed", async (t) => {
+  const page = await boot({ path: "/nod/settings", routes: { "POST /nod/api/rules": [200, { changes: [] }] } });
+  t.after(page.stop);
+  await page.click("add tier");
+  assert.deepEqual(page.qa("#rules-form .floor").map((i) => i.value), ["50", "200", "1000", "2000"]);
+  for (const b of page.qa("#rules-form [aria-label='Remove tier']")) b.click();
+  await page.click("add tier");
+  assert.deepEqual(page.qa("#rules-form .floor").map((i) => i.value), ["50"]);
+  await page.submit("#rules-form");
+  assert.deepEqual(page.last("POST /nod/api/rules").body.tiers, [{ floor_cents: 5000, wait_hours: 24 }]);
+  assert.equal(page.toast(), "Nothing changed.");
+});
+
+test("rules that aren't amounts are caught before saving", async (t) => {
+  const page = await boot({ path: "/nod/settings" });
+  t.after(page.stop);
+  const f = page.$("rules-form");
+  const tries = [
+    [() => (f.elements.ask_over.value = "ten"), "Type an ask-over amount, like 10."],
+    [() => {
+      f.elements.ask_over.value = "10";
+      page.q("#rules-form .floor").value = "";
+    }, "Each tier needs an amount, like 50."],
+    [() => {
+      page.q("#rules-form .floor").value = "50";
+      f.elements.allowance.value = "lots";
+    }, "Type an allowance, like 200, or leave it blank."],
+    [() => {
+      f.elements.allowance.value = "";
+      f.elements.slack.value = "5.5";
+    }, "Type the price slack as a whole percent, like 10."],
+  ];
+  for (const [change, message] of tries) {
+    change();
+    await page.submit("#rules-form");
+    assert.equal(page.toast(), message);
+  }
+  assert.equal(page.callsTo("POST /nod/api/rules").length, 0);
+});
+
+test("unusual rule values still show in the pickers", async (t) => {
+  const odd = { ...RULES, tiers: [{ floor_cents: 5050, wait_hours: 30 }], approval_days: 10, allowance_cents: 12345 };
+  const page = await boot({ path: "/nod/settings", routes: { "GET /nod/api/rules": [200, rules({ partner: odd })] } });
+  t.after(page.stop);
+  const f = page.$("rules-form");
+  assert.equal(page.q("#rules-form .floor").value, "50.50");
+  assert.equal(page.q("#rules-form select[aria-label=Wait]").value, "30");
+  assert.equal(f.elements.approval.value, "10");
+  assert.equal(f.elements.allowance.value, "123.45");
+});
+
+test("the household time zone can follow this device", async (t) => {
+  const page = await boot({ path: "/nod/settings", me: { ...JAMES, tz: "Pacific/Chatham" }, routes: {
+    "POST /nod/api/household/tz": (body) => {
+      page.route("GET /nod/api/me", [200, { ...JAMES, tz: body.tz }]);
+      return [200, { tz: body.tz }];
+    },
+  } });
+  t.after(page.stop);
+  assert.equal(page.text("#tz"), "Pacific/Chatham");
+  await page.click(page.$("tz-btn"));
+  const tz = page.last("POST /nod/api/household/tz").body.tz;
+  assert.notEqual(tz, "Pacific/Chatham");
+  assert.equal(page.toast(), `Time zone set to ${tz}.`);
+  assert.equal(page.text("#tz"), tz);
+  assert.equal(page.$("tz-btn"), null);
+});
+
+test("an unknown time zone falls back to the browser's", async (t) => {
+  const page = await boot({ path: "/nod/r/10", me: { ...JAMES, tz: "Not/AZone" }, routes: { "GET /nod/api/requests/10": [200, req({ state: "parked", parked_until: at(30 * D) })] } });
+  t.after(page.stop);
+  assert.match(page.text(".state"), /^not now, back \w{3} \d+/);
+});
+
+test("history lists my ended requests and small buys", async (t) => {
+  const page = await boot({ path: "/nod/history", routes: {
+    "GET /nod/api/history?who=me": [200, {
+      requests: [
+        req({ id: 1, state: "bought", actual_cents: 17500, ended_at: "2026-12-10T17:00:00Z" }),
+        req({ id: 2, title: "Lens", state: "refused", ended_at: "2026-12-09T17:00:00Z" }),
+        req({ id: 3, title: "Hat", state: "withdrawn", ended_at: "2026-12-08T17:00:00Z" }),
+        req({ id: 4, title: "Boots", state: "expired", ended_at: "2026-12-07T17:00:00Z", approved_cents: 9000 }),
+      ],
+      small_buys: [{ id: 5, title: "Coffee beans", price_cents: 850, category: "food and drink", at: "2026-12-11T17:00:00Z" }],
+    }],
+    "POST /nod/api/small-buys/5/remove": [200, { ok: true }],
+  } });
+  t.after(page.stop);
+  assert.equal(page.q(".sub-tabs [aria-current=page]").textContent, "mine");
+  const tags = page.qa(".tag-wrap").map((w) => page.text(`.tag-wrap[data-id="${w.dataset.id}"]`));
+  assert.deepEqual(tags, [
+    "Mechanical keyboard bought Dec 10 $175",
+    "Lens no, Dec 9 $180",
+    "Hat withdrawn Dec 8 $180",
+    "Boots approval ended Dec 7 $180",
+  ]);
+  assert.equal(page.text(".smalls"), "Coffee beans food and drink, Dec 11 $8.50 remove");
+  await page.click("remove", ".smalls");
+  assert.equal(page.callsTo("POST /nod/api/small-buys/5/remove").length, 1);
+  assert.equal(page.toast(), "Removed Coffee beans.");
+});
+
+test("the partner's history can be read but not changed", async (t) => {
+  const page = await boot({ path: "/nod/history?who=partner", routes: {
+    "GET /nod/api/history?who=partner": [200, {
+      requests: [],
+      small_buys: [{ id: 6, title: "Gum", price_cents: 300, category: "food and drink", at: "2026-12-11T17:00:00Z" }],
+    }],
+  } });
+  t.after(page.stop);
+  assert.equal(page.q(".sub-tabs [aria-current=page]").textContent, "Alex's");
+  assert.equal(page.qa(".smalls button").length, 0);
+});
+
+test("empty history says so", async (t) => {
+  const page = await boot({ path: "/nod/history", routes: { "GET /nod/api/history?who=me": [200, { requests: [], small_buys: [] }] } });
+  t.after(page.stop);
+  assert.match(page.text(), /Nothing here yet/);
+});
+
+function months(fill) {
+  const out = [];
+  for (let m = 1; m <= 12; m++) {
+    out.push({ month: `2026-${String(m).padStart(2, "0")}`, bought_cents: 0, small_cents: 0, kept_cents: 0,
+      approved: 0, refused: 0, withdrawn: 0, expired: 0, ...(fill[m] || {}) });
+  }
+  return out;
+}
+
+test("stats show each month and category for both of us", async (t) => {
+  const page = await boot({ path: "/nod/stats", routes: { "GET /nod/api/stats": [200, {
+    mine: {
+      months: months({ 12: { bought_cents: 17500, small_cents: 850, kept_cents: 40000, approved: 1, refused: 2, withdrawn: 1 } }),
+      categories: [{ category: "tech", spent_cents: 17500, worth_avg: 4.5, worth_n: 2 }, { category: "food and drink", spent_cents: 850, worth_avg: null, worth_n: 0 }],
+    },
+    partner: { months: months({}), categories: [] },
+  }] } });
+  t.after(page.stop);
+  const [mine, partner] = page.qa(".group");
+  assert.equal(mine.querySelector("h2").textContent, "You");
+  assert.match(mine.textContent, /Of 4 ended requests: 25% approved, 50% no, 25% withdrawn./);
+  const first = mine.querySelector("tbody tr");
+  assert.deepEqual([...first.children].map((c) => c.textContent), ["Dec 26", "$175", "$8.50", "$400"]);
+  assert.equal(mine.querySelectorAll("table")[0].querySelectorAll("tbody tr").length, 12);
+  assert.deepEqual([...mine.querySelectorAll("table")[1].querySelectorAll("tbody tr")].map((r) => r.textContent),
+    ["tech$1754.5 of 5", "food and drink$8.50-"]);
+  assert.equal(partner.querySelector("h2").textContent, "Alex");
+  assert.match(partner.textContent, /No ended requests in the last year/);
+  assert.equal(partner.querySelectorAll("table").length, 1);
+});
+
+test("gift ideas list the partner's unbought asks with their marks", async (t) => {
+  let list = [
+    theirs({ id: 21, title: "Pasta roller", state: "refused", ended_at: "2026-12-01T17:00:00Z", gift: false }),
+    theirs({ id: 22, title: "Lens", state: "parked", parked_until: at(30 * D), gift: true }),
+  ];
+  const page = await boot({ path: "/nod/gifts", routes: {
+    "GET /nod/api/gifts": () => [200, { requests: list }],
+    "POST /nod/api/requests/21/gift": (body) => {
+      list = list.map((r) => (r.id === 21 ? { ...r, gift: body.gift } : r));
+      return [200, list[0]];
+    },
+  } });
+  t.after(page.stop);
+  assert.match(page.text(), /Gift ideas for Alex/);
+  assert.match(page.text(), /Alex never sees these marks/);
+  assert.deepEqual(page.qa(".gift-item").map((i) => i.querySelector(".meta").textContent), ["no, Dec 1", "not now"]);
+  assert.deepEqual(page.qa(".gift").map((b) => b.getAttribute("aria-pressed")), ["false", "true"]);
+  await page.click(page.q(".gift"));
+  assert.deepEqual(page.qa(".gift").map((b) => b.getAttribute("aria-pressed")), ["true", "true"]);
+});
+
+test("no gift ideas says so", async (t) => {
+  const page = await boot({ path: "/nod/gifts", routes: { "GET /nod/api/gifts": [200, { requests: [] }] } });
+  t.after(page.stop);
+  assert.match(page.text(), /Nothing yet/);
+});
