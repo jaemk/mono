@@ -369,6 +369,38 @@ test("mapour answers when enabled, and is not mounted otherwise", async () => {
 });
 
 // ---------------------------------------------------------------------------
+// nod (mounted only when NOD_ENABLED=true; read only, households are private)
+// ---------------------------------------------------------------------------
+
+test("nod answers when enabled, and is not mounted otherwise", async () => {
+  const c = new Client();
+  const me = await c.get("/nod/api/me");
+  if (me.status === 404) {
+    await me.text();
+    await expectStatus(await c.get("/nod"), 404, "disabled nod");
+    return;
+  }
+  const err = JSON.parse(await expectStatus(me, 401, "anonymous nod me"));
+  assert.equal(err.code, "unauthorized");
+  const pageResp = await c.get("/nod");
+  assert.equal(pageResp.headers.get("x-robots-tag"), "noindex");
+  const page = await expectStatus(pageResp, 200, "nod page");
+  assert.match(page, /<title>nod<\/title>/);
+  for (const id of ["view", "tabs", "toast"]) assert.ok(page.includes(`id="${id}"`), `nod page has #${id}`);
+  expectRedirect(await c.get("/nod/"), "/nod", "nod trailing slash");
+  const sw = await c.get("/nod/sw.js");
+  assert.equal(sw.headers.get("service-worker-allowed"), "/nod");
+  assert.match(sw.headers.get("content-type"), /javascript/);
+  assert.match(await expectStatus(sw, 200, "nod service worker"), /showNotification/);
+  const manifest = JSON.parse(await expectStatus(await c.get("/nod/static/manifest.webmanifest"), 200, "nod manifest"));
+  assert.equal(manifest.start_url, "/nod");
+  for (const icon of manifest.icons) await expectStatus(await c.get(icon.src), 200, icon.src);
+  const script = await expectStatus(await c.get("/nod/static/app.js"), 200, "nod app.js");
+  for (const word of ["/push/subscribe", "createNod"]) assert.ok(script.includes(word), `nod app.js ${word}`);
+  await c.json("GET", "/nod/api/push/key", {}, 401);
+});
+
+// ---------------------------------------------------------------------------
 // komino: rooms, sealed reveals, observers
 // ---------------------------------------------------------------------------
 
