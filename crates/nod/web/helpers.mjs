@@ -98,6 +98,58 @@ function readable(node) {
   return BLOCKS.has(node.tagName) || cell ? ` ${inner} ` : inner;
 }
 
+/**
+ * A browser's service worker and Push API. `permission` is where the site's
+ * notification permission stands and `answer` what the prompt gets; a
+ * device already subscribed has an `endpoint`.
+ */
+export function fakePush({ permission = "default", answer = "granted", endpoint = null, registerFails = false,
+  lookupFails = false, subscribeFails = false } = {}) {
+  const state = { permission, registered: [], subscribed: [], unsubscribed: [], sub: null, prompts: 0 };
+  const makeSub = (ep) => ({
+    endpoint: ep,
+    unsubscribe: async () => {
+      state.unsubscribed.push(ep);
+      if (state.sub && state.sub.endpoint === ep) state.sub = null;
+      return true;
+    },
+  });
+  if (endpoint) state.sub = makeSub(endpoint);
+  const reg = {
+    pushManager: {
+      getSubscription: async () => state.sub,
+      subscribe: async (options) => {
+        if (subscribeFails) throw new Error("Registration failed - push service error");
+        state.subscribed.push(options);
+        state.sub = makeSub(`https://fcm.googleapis.com/fcm/send/device-${state.subscribed.length}`);
+        return state.sub;
+      },
+    },
+  };
+  state.serviceWorker = {
+    register: async (url, options) => {
+      if (registerFails) throw new Error("no service worker here");
+      state.registered.push([url, options.scope]);
+    },
+    ready: Promise.resolve(reg),
+    getRegistration: async () => {
+      if (lookupFails) throw new Error("lookup failed");
+      return state.registered.length || state.sub ? reg : undefined;
+    },
+  };
+  state.Notification = {
+    get permission() {
+      return state.permission;
+    },
+    requestPermission: async () => {
+      state.prompts += 1;
+      state.permission = answer;
+      return answer;
+    },
+  };
+  return state;
+}
+
 /** Let pending promise callbacks run. */
 export async function flush() {
   for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
@@ -116,6 +168,7 @@ export async function boot({
   share = null,
   clipboardFails = false,
   reducedMotion = true,
+  push = null,
 } = {}) {
   const dom = new JSDOM(html, { url: "https://kominick.com" + path });
   const w = dom.window;
@@ -172,7 +225,11 @@ export async function boot({
       confirms.push(msg);
       return confirmAnswer;
     },
+    PushManager: push ? function PushManager() {} : undefined,
+    Notification: push ? push.Notification : undefined,
+    atob: (s) => globalThis.atob(s),
     navigator: {
+      serviceWorker: push ? push.serviceWorker : undefined,
       clipboard: {
         writeText: async (text) => {
           if (clipboardFails) throw new Error("denied");
@@ -202,6 +259,7 @@ export async function boot({
     shared,
     confirms,
     table,
+    push,
     /** Change what the fake server answers. */
     route(key, value) {
       table[key] = value;

@@ -92,6 +92,8 @@ primary_region = "ewr"
 #  - NOD_DB_PASS
 #  - NOD_DATABASE_URL
 #  - NOD_SIGNUP_CODE (phrase needed to create a household; unset = nobody can)
+#  - NOD_VAPID_PRIVATE_KEY, NOD_VAPID_PUBLIC_KEY (web push key pair, base64url;
+#      npx web-push generate-vapid-keys; both unset = notifications off)
 #  - AWS_ACCESS_KEY_ID
 #  - AWS_SECRET_ACCESS_KEY
 

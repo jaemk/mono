@@ -116,6 +116,12 @@
     }
   }
 
+  /** A base64url key as bytes, for `pushManager.subscribe`. */
+  function keyBytes(b64, atob) {
+    const text = atob(b64.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (b64.length % 4)) % 4));
+    return Uint8Array.from(text, (c) => c.charCodeAt(0));
+  }
+
   /** Which page a path is, and its parameter. */
   function parseRoute(pathname, search) {
     const rest = pathname.slice(BASE.length).replace(/\/+$/, "") || "/";
@@ -138,6 +144,8 @@
     let me = null;
     // bumped on every render, so a slow load for a page already left is dropped
     let seq = 0;
+    // whether this device's push subscription was sent since the page loaded
+    let pushSynced = false;
     let ticker = null;
     let toastTimer = null;
     const listeners = [];
@@ -355,6 +363,10 @@
         }
         chrome(true);
         setTab(route.name);
+        if (!pushSynced) {
+          pushSynced = true;
+          syncPush();
+        }
         if (!me.partner && route.name !== "account") return await invitePage();
         return await PAGES[route.name](route);
       } catch (e) {
@@ -1153,10 +1165,99 @@
         row("Approval lasts", rules.approval_days + " days"));
     }
 
+    // -----------------------------------------------------------------------
+    // notifications on this device (NOD-26)
+    // -----------------------------------------------------------------------
+
+    function pushSupported() {
+      return Boolean(win.navigator.serviceWorker && win.PushManager && win.Notification);
+    }
+
+    /** The service worker's registration, once it is active. */
+    async function registration() {
+      await win.navigator.serviceWorker.register(BASE + "/sw.js", { scope: BASE });
+      return win.navigator.serviceWorker.ready;
+    }
+
+    async function currentSubscription() {
+      const reg = await win.navigator.serviceWorker.getRegistration(BASE);
+      return reg ? reg.pushManager.getSubscription() : null;
+    }
+
+    /** Register the worker, and tell the server this device's subscription
+     *  again: a new session (a password change, say) drops the old one. */
+    async function syncPush() {
+      if (!pushSupported()) return;
+      try {
+        await registration();
+        if (win.Notification.permission !== "granted") return;
+        const sub = await currentSubscription();
+        if (sub) await api("POST", "/push/subscribe", { endpoint: sub.endpoint });
+      } catch (e) {
+        // the settings page shows where notifications stand
+      }
+    }
+
+    async function pushStatus() {
+      if (!pushSupported()) return "unsupported";
+      if (win.Notification.permission === "denied") return "blocked";
+      try {
+        return (await currentSubscription()) ? "on" : "off";
+      } catch (e) {
+        return "off";
+      }
+    }
+
+    async function turnOnPush() {
+      const permission = await win.Notification.requestPermission();
+      if (permission !== "granted") {
+        say("The browser said no, so notifications stay off.");
+        return render();
+      }
+      const { key } = await api("GET", "/push/key");
+      const reg = await registration();
+      // a subscription made with an old key has to go first
+      const old = await reg.pushManager.getSubscription();
+      if (old) await old.unsubscribe();
+      const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key, win.atob) });
+      try {
+        await api("POST", "/push/subscribe", { endpoint: sub.endpoint });
+      } catch (e) {
+        await sub.unsubscribe();
+        throw e;
+      }
+      say("Notifications are on for this device.");
+      return render();
+    }
+
+    async function turnOffPush() {
+      const sub = await currentSubscription();
+      if (sub) {
+        await api("POST", "/push/unsubscribe", { endpoint: sub.endpoint });
+        await sub.unsubscribe();
+      }
+      say("Notifications are off for this device.");
+      return render();
+    }
+
+    function pushRow(status) {
+      const notes = {
+        unsupported: "this browser can't get them",
+        blocked: "blocked for this site in the browser's settings",
+        on: "new requests, decisions, and comments",
+        off: "new requests, decisions, and comments",
+      };
+      const b = status === "on" || status === "off"
+        ? el("button", { class: "btn small", type: "button", id: "push-btn" }, status === "on" ? "turn off" : "turn on") : null;
+      if (b) b.addEventListener("click", () => act(status === "on" ? turnOffPush : turnOnPush, b));
+      return el("div", { class: "setting", id: "push" }, el("span", { class: "k" }, "Notifications", el("small", {}, notes[status])), b);
+    }
+
     async function settingsPage() {
       setTab("");
       const rr = await load("/rules");
       if (!rr) return undefined;
+      const push = await pushStatus();
       const p = partnerName();
       const here = deviceTz();
       const useHere = el("button", { class: "btn small", type: "button", id: "tz-btn" }, `use ${here}`);
@@ -1171,6 +1272,7 @@
         el("section", { class: "group" }, el("h2", {}, "My rules", el("small", {}, `${p} sets these`)),
           readonlyRules(rr.mine, rr.mine_text),
           rr.changes.length ? el("ul", { class: "changes" }, rr.changes.map((c) => el("li", {}, `${dateText(c.at)}, ${c.by}: ${c.what}`))) : null),
+        el("section", { class: "group" }, el("h2", {}, "This device"), el("div", { class: "panel" }, pushRow(push))),
         el("section", { class: "group" }, el("h2", {}, "Household"), el("div", { class: "panel" },
           el("div", { class: "setting" }, el("span", { class: "k" }, "Time zone", el("small", {}, "sets months and dates for both of you")),
             el("span", { id: "tz" }, me.tz)),
@@ -1383,7 +1485,7 @@
   }
 
   if (typeof module === "object" && module.exports) {
-    module.exports = { createNod, dollars, parseDollars, priceInput, waitText, waitHours, left, ago, deviceName, linkHost, parseRoute };
+    module.exports = { createNod, dollars, parseDollars, priceInput, waitText, waitHours, left, ago, deviceName, linkHost, parseRoute, keyBytes };
   } else {
     createNod(root).start();
   }

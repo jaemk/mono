@@ -6,6 +6,7 @@ pub mod error;
 pub mod handlers;
 pub mod money;
 pub mod notify;
+pub mod push;
 pub mod requests;
 pub mod rules;
 pub mod service;
@@ -26,6 +27,7 @@ pub struct Resources {
     pub limiter: common::auth::Limiter,
     /// Woken when notifications were written, so they are pushed soon.
     pub pushes: Notify,
+    pub push: push::Pusher,
 }
 
 impl Resources {

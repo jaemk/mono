@@ -2,7 +2,7 @@ use crate::accounts::{self, Me, NewMember};
 use crate::error::{ApiError, Result};
 use crate::requests::{self, Decision, Draft, SmallBuy, Worth};
 use crate::rules::{self, Rules};
-use crate::{notify, summary, State};
+use crate::{push, summary, State};
 use axum::{
     extract::{Path, Query, State as AxumState},
     http::{header, HeaderMap, StatusCode},
@@ -606,11 +606,78 @@ pub async fn gifts(AxumState(state): AxumState<State>, jar: CookieJar) -> Result
 // Notifications
 // ---------------------------------------------------------------------------
 
-/// The unseen notifications, marked seen as they are handed over (NOD-28).
+/// The signed in member and the id of this browser's session.
+async fn signed_in_session(state: &State, jar: CookieJar) -> Result<(Me, i64, CookieJar)> {
+    let (me, jar) = signed_in(state, jar).await?;
+    let token = session_token(&jar).unwrap_or_default();
+    let id: Option<i64> = sqlx::query_scalar("SELECT id FROM sessions WHERE token_hash = $1")
+        .bind(common::auth::token_hash(&token))
+        .fetch_optional(&state.db)
+        .await?;
+    let id = id.ok_or_else(|| ApiError::unauthorized("sign in first"))?;
+    Ok((me, id, jar))
+}
+
+/// What this device hasn't shown yet, marked seen as it is handed over
+/// (NOD-28).
 pub async fn notifications(AxumState(state): AxumState<State>, jar: CookieJar) -> Result<Response> {
-    let (me, jar) = signed_in(&state, jar).await?;
-    let body = notify::take_unseen(&state.db, me.id()).await?;
+    let (me, session, jar) = signed_in_session(&state, jar).await?;
+    let body = push::take_for_session(&state, &me, session).await?;
     Ok((jar, Json(json!({ "notifications": body }))).into_response())
+}
+
+pub async fn push_key(AxumState(state): AxumState<State>, jar: CookieJar) -> Result<Response> {
+    let (_, jar) = signed_in(&state, jar).await?;
+    let key = state.push.public_key()?;
+    Ok((jar, Json(json!({ "key": key }))).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct EndpointRequest {
+    pub endpoint: String,
+}
+
+pub async fn push_subscribe(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Json(req): Json<EndpointRequest>,
+) -> Result<Response> {
+    let (me, session, jar) = signed_in_session(&state, jar).await?;
+    push::subscribe(&state, &me, session, &req.endpoint).await?;
+    Ok((jar, ok()).into_response())
+}
+
+pub async fn push_unsubscribe(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Json(req): Json<EndpointRequest>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    push::unsubscribe(&state, &me, &req.endpoint).await?;
+    Ok((jar, ok()).into_response())
+}
+
+/// The service worker, at `/nod/sw.js` and allowed to control all of `/nod`
+/// (NOD-1).
+pub async fn service_worker() -> Response {
+    match tokio::fs::read_to_string("crates/nod/assets/sw.js").await {
+        Ok(js) => (
+            [
+                (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+                (
+                    header::HeaderName::from_static("service-worker-allowed"),
+                    "/nod",
+                ),
+                (header::CACHE_CONTROL, "no-cache"),
+            ],
+            js,
+        )
+            .into_response(),
+        Err(e) => {
+            tracing::error!("nod service worker read error: {e:?}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "content error").into_response()
+        }
+    }
 }
 
 #[cfg(test)]
