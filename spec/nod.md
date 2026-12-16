@@ -14,13 +14,15 @@ web app manifest, and service worker are served under `/nod/static/`, except the
 itself, served at `/nod/sw.js` so its scope covers `/nod/`. The json api is under `/nod/api/`.
 
 ### NOD-2
-Nod is mounted only when `NOD_ENABLED` is `true`. Its tables live in the `nod` schema with
-migrations in `migrations/nod`.
+Nod is mounted only when `NOD_ENABLED` is `true`. It has its own postgres database
+(`NOD_DATABASE_URL`) with migrations in `migrations/nod`, run at start only when nod is enabled.
 
 ### NOD-3
-Every page and api response except sign in, the invite page (NOD-7), and the static assets needs
-a session (NOD-8). Responses are `Cache-Control: private, no-store`, and every page has `<meta
-name="robots" content="noindex">`.
+Pages are one client shell, served to anyone; the shell shows sign in when the api says there is
+no session. Every api endpoint except sign in, creating a household (NOD-6), and the invite and
+reset links (NOD-7, NOD-38) needs a session (NOD-8) and answers 401 without one. Responses are
+`Cache-Control: private, no-store` unless they set their own, every response has `X-Robots-Tag:
+noindex`, and every page has `<meta name="robots" content="noindex">`.
 
 ### NOD-4
 Amounts are US dollars, stored as integer cents. A price is from $0.01 to $100,000.00.
@@ -33,7 +35,8 @@ A household is exactly two members, each the other's approver. Each household ha
 which sets month boundaries (NOD-22) and the dates shown.
 
 ### NOD-6
-Creating a household needs `NOD_SIGNUP_CODE`, compared in constant time; with it unset, no
+Creating a household needs `NOD_SIGNUP_CODE`, compared as SHA-256 digests in constant time; with
+it unset, no
 household can be created. The creator picks a username, password, and display name, and becomes
 the first member. Requests can't be made until the second member joins.
 
@@ -200,6 +203,7 @@ A member is notified when:
 - their approval ends in 2 days
 - a request of theirs is due for "worth it?"
 - their rules changed
+- their partner skipped the wait on their request
 
 ### NOD-28
 Push messages carry no payload. The service worker, on a push, fetches `GET
@@ -254,7 +258,16 @@ rating by category.
 ## Background work
 
 ### NOD-37
-A sweep every minute moves cooling requests to waiting, parked requests back to waiting, and
-approved requests to expired when due, sends the notifications those changes call for and the
-approval-ending and "worth it?" ones, and deletes expired sessions and invites. Each change is made
-once even with more than one machine running the sweep.
+A sweep every 15 seconds moves cooling requests to waiting, parked requests back to waiting, and
+approved requests to expired when due, and sends the notifications those changes call for and the
+approval-ending and "worth it?" ones. About once an hour it also deletes expired sessions, invite
+and reset links, and lockouts, and notifications seen more than 30 days ago. The sweep holds a
+postgres advisory lock, so each change is made once even with more than one machine running it.
+
+## Recovery
+
+### NOD-38
+A member can make a password reset link for their partner (`/nod/reset/<token>`), stored and
+expiring like an invite (NOD-7) but lasting 24 hours. A new one replaces the old. Using it sets a
+new password, clears any lockout, and signs out all of that member's sessions. There is no email
+reset.

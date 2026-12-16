@@ -35,11 +35,16 @@ async fn get_server() -> TestServer {
         .await
         .expect("failed to initialize komino state");
 
+    let nod_state = nod::service::init(nod::Config::load())
+        .await
+        .expect("failed to initialize nod state");
+
     TestServer::new(app(
         spot_state,
         paste_state,
         Some(mapour_state),
         Some(komino_state),
+        Some(nod_state),
     ))
 }
 
@@ -454,6 +459,24 @@ async fn test_komino_app_serves() {
 }
 
 #[tokio::test]
+async fn test_nod_app_serves() {
+    let server = get_server().await;
+    let response = server.get("/nod").await;
+    response.assert_status_ok();
+    assert!(response.text().contains("nod"));
+    response.assert_header("x-robots-tag", "noindex");
+
+    let response = server.get("/nod/").await;
+    response.assert_status(StatusCode::PERMANENT_REDIRECT);
+    assert_eq!(response.header("location"), "/nod");
+
+    server
+        .get("/nod/api/me")
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
 async fn test_tick_app_serves() {
     let server = get_server().await;
     let response = server.get("/tick").await;
@@ -511,7 +534,7 @@ async fn test_mapour_disabled() {
     let paste_state = paste::service::init(paste::Config::load())
         .await
         .expect("failed to initialize paste state");
-    let server = TestServer::new(app(spot_state, paste_state, None, None));
+    let server = TestServer::new(app(spot_state, paste_state, None, None, None));
 
     server
         .get("/mapour")
@@ -519,6 +542,10 @@ async fn test_mapour_disabled() {
         .assert_status(StatusCode::NOT_FOUND);
     server
         .get("/komino")
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    server
+        .get("/nod")
         .await
         .assert_status(StatusCode::NOT_FOUND);
     server.get("/status").await.assert_status_ok();

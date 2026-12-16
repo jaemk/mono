@@ -1,0 +1,1097 @@
+//! Requests and their life: asking, editing, deciding, buying, asking
+//! again, comments, "worth it?", gift marks, and small buys (NOD-13 to
+//! NOD-21, NOD-24, NOD-25).
+
+use crate::accounts::Me;
+use crate::error::{ApiError, Result};
+use crate::money::{check_price, dollars};
+use crate::notify::{self, Note};
+use crate::rules;
+use axum::http::StatusCode;
+use common::db::DbPool;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use sqlx::{PgConnection, Row};
+
+pub const CATEGORIES: [&str; 9] = [
+    "clothes",
+    "tech",
+    "hobby",
+    "home",
+    "books",
+    "media",
+    "food and drink",
+    "health",
+    "other",
+];
+pub const USES: [&str; 4] = ["daily", "weekly", "monthly", "rarely"];
+pub const CHECKED: [&str; 3] = ["yes", "no", "didn't check"];
+
+pub const MAX_TITLE_CHARS: usize = 120;
+pub const MAX_WHY_CHARS: usize = 500;
+pub const MAX_REPLACES_CHARS: usize = 200;
+pub const MAX_LINK_CHARS: usize = 2000;
+pub const MAX_COMMENT_CHARS: usize = 1000;
+pub const MAX_NOTE_CHARS: usize = 500;
+/// The furthest out "not now" may park a request (NOD-17).
+pub const MAX_PARK_DAYS: i64 = 366;
+/// The "not now" choices besides a picked date, in days (NOD-17).
+pub const PARK_DAYS: [i32; 3] = [7, 30, 90];
+
+/// The fields of a request, as asked or edited (NOD-13).
+#[derive(Debug, Deserialize)]
+pub struct Draft {
+    pub title: String,
+    pub price_cents: i64,
+    pub category: String,
+    #[serde(default)]
+    pub link: Option<String>,
+    pub why: String,
+    #[serde(default)]
+    pub replaces: Option<String>,
+    #[serde(rename = "use")]
+    pub use_freq: String,
+    pub checked: String,
+}
+
+/// A [`Draft`] that passed its checks.
+#[derive(Debug, PartialEq)]
+pub struct Clean {
+    pub title: String,
+    pub price_cents: i64,
+    pub category: String,
+    pub link: Option<String>,
+    pub why: String,
+    pub replaces: Option<String>,
+    pub use_freq: String,
+    pub checked: String,
+}
+
+/// Trimmed text of `min..=max` characters. Line breaks are kept where
+/// `lines` allows them; other control characters are refused.
+fn text(raw: &str, what: &str, min: usize, max: usize, lines: bool) -> Result<String> {
+    let s = raw.trim();
+    let n = s.chars().count();
+    if n < min || n > max {
+        return Err(ApiError::invalid(if min == 0 {
+            format!("{what} must be at most {max} characters")
+        } else {
+            format!("{what} must be {min}-{max} characters")
+        }));
+    }
+    if s.chars().any(|c| c.is_control() && !(lines && c == '\n')) {
+        return Err(ApiError::invalid(format!(
+            "{what} can't hold control characters"
+        )));
+    }
+    Ok(s.to_string())
+}
+
+/// Optional text: blank is none.
+fn optional(raw: Option<&str>, what: &str, max: usize, lines: bool) -> Result<Option<String>> {
+    let s = text(raw.unwrap_or(""), what, 0, max, lines)?;
+    Ok((!s.is_empty()).then_some(s))
+}
+
+fn one_of(raw: &str, options: &[&str], what: &str) -> Result<String> {
+    let s = raw.trim();
+    options
+        .iter()
+        .find(|o| **o == s)
+        .map(|o| o.to_string())
+        .ok_or_else(|| ApiError::invalid(format!("{what} must be one of: {}", options.join(", "))))
+}
+
+/// An http or https link, kept as text and never fetched (NOD-13).
+pub fn check_link(raw: Option<&str>) -> Result<Option<String>> {
+    let Some(s) = optional(raw, "link", MAX_LINK_CHARS, false)? else {
+        return Ok(None);
+    };
+    let lower = s.to_ascii_lowercase();
+    if !(lower.starts_with("https://") || lower.starts_with("http://")) || s.contains(' ') {
+        return Err(ApiError::invalid(
+            "link must be a web address starting with https://",
+        ));
+    }
+    Ok(Some(s))
+}
+
+impl Draft {
+    pub fn clean(&self) -> Result<Clean> {
+        Ok(Clean {
+            title: text(&self.title, "title", 1, MAX_TITLE_CHARS, false)?,
+            price_cents: check_price(self.price_cents, "price")?,
+            category: one_of(&self.category, &CATEGORIES, "category")?,
+            link: check_link(self.link.as_deref())?,
+            why: text(&self.why, "why now", 1, MAX_WHY_CHARS, true)?,
+            replaces: optional(
+                self.replaces.as_deref(),
+                "what it replaces",
+                MAX_REPLACES_CHARS,
+                false,
+            )?,
+            use_freq: one_of(&self.use_freq, &USES, "use")?,
+            checked: one_of(&self.checked, &CHECKED, "checked")?,
+        })
+    }
+}
+
+/// A request's json for `$1`, the viewing member. The gift mark shows only
+/// to the requester's partner (NOD-25).
+pub const REQUEST_JSON: &str = "jsonb_build_object(
+    'id', r.id, 'requester_id', r.requester_id,
+    'requester', (SELECT name FROM members WHERE id = r.requester_id),
+    'mine', r.requester_id = $1,
+    'title', r.title, 'price_cents', r.price_cents, 'category', r.category,
+    'link', r.link, 'why', r.why, 'replaces', r.replaces, 'use', r.use_freq,
+    'checked', r.checked_used, 'state', r.state, 'asked_at', r.asked_at,
+    'decide_after', r.decide_after, 'approved_cents', r.approved_cents,
+    'approval_ends', r.approval_ends, 'parked_until', r.parked_until,
+    'bought_at', r.bought_at, 'actual_cents', r.actual_cents, 'ended_at', r.ended_at,
+    'worth_rating', r.worth_rating, 'worth_note', r.worth_note,
+    'worth_dismissed', r.worth_dismissed, 'prior_id', r.prior_id,
+    'next_id', (SELECT n.id FROM requests n WHERE n.prior_id = r.id),
+    'gift', CASE WHEN r.requester_id <> $1 THEN r.gift END)";
+
+/// The states a request ends in (NOD-14).
+pub const FINAL_STATES: [&str; 4] = ["bought", "refused", "withdrawn", "expired"];
+
+/// A locked request row, as an action needs it.
+struct Req {
+    id: i64,
+    requester_id: i64,
+    title: String,
+    price_cents: i64,
+    category: String,
+    link: Option<String>,
+    why: String,
+    replaces: Option<String>,
+    use_freq: String,
+    checked: String,
+    state: String,
+    approved_cents: Option<i64>,
+    worth_rating: Option<i32>,
+    worth_dismissed: bool,
+    has_next: bool,
+}
+
+impl Req {
+    fn clean(&self) -> Clean {
+        Clean {
+            title: self.title.clone(),
+            price_cents: self.price_cents,
+            category: self.category.clone(),
+            link: self.link.clone(),
+            why: self.why.clone(),
+            replaces: self.replaces.clone(),
+            use_freq: self.use_freq.clone(),
+            checked: self.checked.clone(),
+        }
+    }
+
+    fn is(&self, states: &[&str]) -> bool {
+        states.contains(&self.state.as_str())
+    }
+}
+
+/// Lock request `id` of `me`'s household for an action.
+async fn lock(conn: &mut PgConnection, me: &Me, id: i64) -> Result<Req> {
+    let row = sqlx::query(
+        "SELECT r.*, EXISTS (SELECT 1 FROM requests n WHERE n.prior_id = r.id) AS has_next
+         FROM requests r WHERE r.id = $1 AND r.household_id = $2 FOR UPDATE OF r",
+    )
+    .bind(id)
+    .bind(me.household())
+    .fetch_optional(&mut *conn)
+    .await?
+    .ok_or_else(|| ApiError::not_found("request"))?;
+    Ok(Req {
+        id: row.get("id"),
+        requester_id: row.get("requester_id"),
+        title: row.get("title"),
+        price_cents: row.get("price_cents"),
+        category: row.get("category"),
+        link: row.get("link"),
+        why: row.get("why"),
+        replaces: row.get("replaces"),
+        use_freq: row.get("use_freq"),
+        checked: row.get("checked_used"),
+        state: row.get("state"),
+        approved_cents: row.get("approved_cents"),
+        worth_rating: row.get("worth_rating"),
+        worth_dismissed: row.get("worth_dismissed"),
+        has_next: row.get("has_next"),
+    })
+}
+
+fn state_words(state: &str) -> &'static str {
+    match state {
+        "cooling" => "still sleeping on it",
+        "waiting" => "waiting for a decision",
+        "parked" => "parked for later",
+        "approved" => "approved",
+        "bought" => "bought",
+        "refused" => "refused",
+        "withdrawn" => "withdrawn",
+        "expired" => "expired",
+        _ => "in another state",
+    }
+}
+
+/// `409` for an action the request's state doesn't allow.
+fn not_now(r: &Req) -> ApiError {
+    ApiError::conflict(format!("this request is {}", state_words(&r.state)))
+}
+
+fn own_only(r: &Req, me: &Me) -> Result<()> {
+    if r.requester_id != me.id() {
+        return Err(ApiError::forbidden("only the person who asked can do that"));
+    }
+    Ok(())
+}
+
+fn partner_only(r: &Req, me: &Me) -> Result<()> {
+    if r.requester_id == me.id() {
+        return Err(ApiError::forbidden(
+            "only your partner can decide on your requests",
+        ));
+    }
+    Ok(())
+}
+
+/// `400 small` for a price that needs no request (NOD-20).
+fn too_small(ask_over: i64) -> ApiError {
+    ApiError::new(
+        StatusCode::BAD_REQUEST,
+        "small",
+        format!(
+            "{} or under needs no request; log it as a small buy",
+            dollars(ask_over)
+        ),
+    )
+}
+
+pub async fn event(
+    conn: &mut PgConnection,
+    request: i64,
+    member: Option<i64>,
+    kind: &str,
+    data: Value,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO request_events (request_id, member_id, kind, data) VALUES ($1, $2, $3, $4)",
+    )
+    .bind(request)
+    .bind(member)
+    .bind(kind)
+    .bind(data)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query("UPDATE requests SET updated = now() WHERE id = $1")
+        .bind(request)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
+/// Tell `to` that a request of `requester` can be decided on (NOD-27).
+pub async fn notify_waiting(
+    conn: &mut PgConnection,
+    to: i64,
+    requester: &str,
+    request: i64,
+    title: &str,
+    body: String,
+) -> Result<()> {
+    notify::add(
+        conn,
+        Note {
+            member: to,
+            kind: "waiting",
+            request: Some(request),
+            title: format!("{requester} asked for {title}"),
+            body,
+        },
+    )
+    .await
+}
+
+/// Insert a request from `me` with `wait_hours` of cooling off, returning
+/// its id and whether it starts waiting.
+async fn insert(
+    conn: &mut PgConnection,
+    me: &Me,
+    d: &Clean,
+    wait_hours: i32,
+    prior: Option<i64>,
+) -> Result<(i64, bool)> {
+    let row = sqlx::query(
+        "INSERT INTO requests (household_id, requester_id, title, price_cents, category, link,
+             why, replaces, use_freq, checked_used, state, decide_after, prior_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+             CASE WHEN $11 > 0 THEN 'cooling' ELSE 'waiting' END,
+             now() + make_interval(hours => $11), $12)
+         RETURNING id, state",
+    )
+    .bind(me.household())
+    .bind(me.id())
+    .bind(&d.title)
+    .bind(d.price_cents)
+    .bind(&d.category)
+    .bind(&d.link)
+    .bind(&d.why)
+    .bind(&d.replaces)
+    .bind(&d.use_freq)
+    .bind(&d.checked)
+    .bind(wait_hours)
+    .bind(prior)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(|e| match e {
+        sqlx::Error::Database(e) if e.is_unique_violation() => {
+            ApiError::conflict("that request was already asked again")
+        }
+        e => e.into(),
+    })?;
+    let id: i64 = row.get("id");
+    let waiting = row.get::<String, _>("state") == "waiting";
+    event(
+        conn,
+        id,
+        Some(me.id()),
+        "asked",
+        json!({ "price_cents": d.price_cents, "wait_hours": wait_hours, "again_from": prior }),
+    )
+    .await?;
+    if waiting {
+        let partner = me.partner()?;
+        notify_waiting(
+            conn,
+            partner.id,
+            &me.member.name,
+            id,
+            &d.title,
+            dollars(d.price_cents),
+        )
+        .await?;
+    }
+    Ok((id, waiting))
+}
+
+/// Ask for something (NOD-13, NOD-14). Returns the new request's id.
+pub async fn create(db: &DbPool, me: &Me, draft: &Draft) -> Result<i64> {
+    me.partner()?;
+    let d = draft.clean()?;
+    let mut tx = db.begin().await?;
+    let rules = rules::load(&mut tx, me.id()).await?;
+    if d.price_cents <= rules.ask_over_cents {
+        return Err(too_small(rules.ask_over_cents));
+    }
+    let (id, _) = insert(&mut tx, me, &d, rules.wait_hours(d.price_cents), None).await?;
+    tx.commit().await?;
+    Ok(id)
+}
+
+/// The fields that differ between `old` and `new`, for the history.
+fn diff(old: &Clean, new: &Clean) -> Vec<Value> {
+    let mut out = vec![];
+    let mut field = |name: &str, a: Value, b: Value| {
+        if a != b {
+            out.push(json!({ "field": name, "from": a, "to": b }));
+        }
+    };
+    field("title", json!(old.title), json!(new.title));
+    field(
+        "price_cents",
+        json!(old.price_cents),
+        json!(new.price_cents),
+    );
+    field("category", json!(old.category), json!(new.category));
+    field("link", json!(old.link), json!(new.link));
+    field("why", json!(old.why), json!(new.why));
+    field("replaces", json!(old.replaces), json!(new.replaces));
+    field("use", json!(old.use_freq), json!(new.use_freq));
+    field("checked", json!(old.checked), json!(new.checked));
+    out
+}
+
+/// Edit a request still cooling or waiting (NOD-15). A new price sets the
+/// wait again from when it was asked, under the current rules.
+pub async fn edit(db: &DbPool, me: &Me, id: i64, draft: &Draft) -> Result<()> {
+    let d = draft.clean()?;
+    let mut tx = db.begin().await?;
+    let r = lock(&mut tx, me, id).await?;
+    own_only(&r, me)?;
+    if !r.is(&["cooling", "waiting"]) {
+        return Err(not_now(&r));
+    }
+    let changes = diff(&r.clean(), &d);
+    if changes.is_empty() {
+        return Ok(());
+    }
+    let rules = rules::load(&mut tx, me.id()).await?;
+    if d.price_cents <= rules.ask_over_cents {
+        return Err(too_small(rules.ask_over_cents));
+    }
+    let state: String = sqlx::query_scalar(
+        "UPDATE requests SET title = $2, price_cents = $3, category = $4, link = $5, why = $6,
+             replaces = $7, use_freq = $8, checked_used = $9,
+             decide_after = asked_at + make_interval(hours => $10),
+             state = CASE WHEN asked_at + make_interval(hours => $10) > now()
+                 THEN 'cooling' ELSE 'waiting' END
+         WHERE id = $1 RETURNING state",
+    )
+    .bind(id)
+    .bind(&d.title)
+    .bind(d.price_cents)
+    .bind(&d.category)
+    .bind(&d.link)
+    .bind(&d.why)
+    .bind(&d.replaces)
+    .bind(&d.use_freq)
+    .bind(&d.checked)
+    .bind(rules.wait_hours(d.price_cents))
+    .fetch_one(&mut *tx)
+    .await?;
+    event(
+        &mut tx,
+        id,
+        Some(me.id()),
+        "edited",
+        json!({ "changes": changes, "state": state }),
+    )
+    .await?;
+    if r.state == "cooling" && state == "waiting" {
+        let partner = me.partner()?;
+        notify_waiting(
+            &mut tx,
+            partner.id,
+            &me.member.name,
+            id,
+            &d.title,
+            dollars(d.price_cents),
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Take a request back, from any state before bought (NOD-15).
+pub async fn withdraw(db: &DbPool, me: &Me, id: i64) -> Result<()> {
+    let mut tx = db.begin().await?;
+    let r = lock(&mut tx, me, id).await?;
+    own_only(&r, me)?;
+    if !r.is(&["cooling", "waiting", "parked", "approved"]) {
+        return Err(not_now(&r));
+    }
+    sqlx::query("UPDATE requests SET state = 'withdrawn', ended_at = now() WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    event(&mut tx, id, Some(me.id()), "withdrawn", json!({})).await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// A decision on a partner's request (NOD-17).
+#[derive(Debug, Deserialize)]
+pub struct Decision {
+    /// `yes`, `up_to`, `later`, or `no`.
+    pub decision: String,
+    /// For `up_to`: the most that is approved.
+    #[serde(default)]
+    pub amount_cents: Option<i64>,
+    /// For `later`: 7, 30, or 90 days.
+    #[serde(default)]
+    pub days: Option<i32>,
+    /// For `later`: a date (`YYYY-MM-DD`) instead of `days`.
+    #[serde(default)]
+    pub until: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// When a "not now" ends: `days` from now, or the start of `until` in the
+/// household's time zone, which must be after now and within
+/// [`MAX_PARK_DAYS`].
+pub fn park_until(
+    days: Option<i32>,
+    until: Option<&str>,
+    tz: &jiff::tz::TimeZone,
+    now: jiff::Timestamp,
+) -> Result<jiff::Timestamp> {
+    let at = match (days, until) {
+        (Some(d), None) if PARK_DAYS.contains(&d) => {
+            now + jiff::SignedDuration::from_hours(24 * i64::from(d))
+        }
+        (None, Some(date)) => {
+            let date: jiff::civil::Date = date
+                .trim()
+                .parse()
+                .map_err(|_| ApiError::invalid("until must be a date like 2027-01-31"))?;
+            date.to_zoned_datetime(tz.clone())?.timestamp()
+        }
+        _ => {
+            return Err(ApiError::invalid(
+                "not now needs days (7, 30, or 90) or a date",
+            ))
+        }
+    };
+    if at <= now || at > now + jiff::SignedDuration::from_hours(24 * MAX_PARK_DAYS) {
+        return Err(ApiError::invalid(
+            "pick a date after today and within a year",
+        ));
+    }
+    Ok(at)
+}
+
+/// A day for people, in the household's time zone: `Jan 16`.
+pub fn day_text(at: jiff::Timestamp, tz: &jiff::tz::TimeZone) -> String {
+    at.to_zoned_datetime(tz.clone())
+        .strftime("%b %-d")
+        .to_string()
+}
+
+pub async fn decide(db: &DbPool, me: &Me, id: i64, d: &Decision) -> Result<()> {
+    let note = optional(d.note.as_deref(), "note", MAX_NOTE_CHARS, true)?;
+    let mut tx = db.begin().await?;
+    let r = lock(&mut tx, me, id).await?;
+    partner_only(&r, me)?;
+    let (kind, title, body) = match d.decision.as_str() {
+        "yes" | "up_to" => {
+            if !r.is(&["waiting"]) {
+                return Err(not_now(&r));
+            }
+            let amount = if d.decision == "up_to" {
+                check_price(
+                    d.amount_cents
+                        .ok_or_else(|| ApiError::invalid("yes, up to needs an amount"))?,
+                    "amount",
+                )?
+            } else {
+                r.price_cents
+            };
+            let rules = rules::load(&mut tx, r.requester_id).await?;
+            sqlx::query(
+                "UPDATE requests SET state = 'approved', approved_cents = $2,
+                     approval_ends = now() + make_interval(days => $3), ending_notified = false
+                 WHERE id = $1",
+            )
+            .bind(id)
+            .bind(amount)
+            .bind(rules.approval_days)
+            .execute(&mut *tx)
+            .await?;
+            event(
+                &mut tx,
+                id,
+                Some(me.id()),
+                "approved",
+                json!({ "amount_cents": amount, "up_to": d.decision == "up_to",
+                        "days": rules.approval_days, "note": note }),
+            )
+            .await?;
+            let yes = if d.decision == "up_to" {
+                format!("yes, up to {},", dollars(amount))
+            } else {
+                "yes".to_string()
+            };
+            (
+                "approved",
+                format!("{} said {yes} to {}", me.member.name, r.title),
+                format!("{} days to buy it.", rules.approval_days),
+            )
+        }
+        "later" => {
+            if !r.is(&["waiting"]) {
+                return Err(not_now(&r));
+            }
+            let tz = me.time_zone();
+            let until = park_until(d.days, d.until.as_deref(), &tz, jiff::Timestamp::now())?;
+            sqlx::query("UPDATE requests SET state = 'parked', parked_until = $2 WHERE id = $1")
+                .bind(id)
+                .bind(jiff_sqlx::Timestamp::from(until))
+                .execute(&mut *tx)
+                .await?;
+            event(
+                &mut tx,
+                id,
+                Some(me.id()),
+                "parked",
+                json!({ "until": until, "note": note }),
+            )
+            .await?;
+            (
+                "parked",
+                format!("{} said not now to {}", me.member.name, r.title),
+                format!("It comes back {}.", day_text(until, &tz)),
+            )
+        }
+        "no" => {
+            if !r.is(&["waiting", "cooling"]) {
+                return Err(not_now(&r));
+            }
+            sqlx::query("UPDATE requests SET state = 'refused', ended_at = now() WHERE id = $1")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+            event(
+                &mut tx,
+                id,
+                Some(me.id()),
+                "refused",
+                json!({ "note": note }),
+            )
+            .await?;
+            (
+                "refused",
+                format!("{} said no to {}", me.member.name, r.title),
+                String::new(),
+            )
+        }
+        _ => {
+            return Err(ApiError::invalid(
+                "decision must be yes, up_to, later, or no",
+            ))
+        }
+    };
+    let body = match &note {
+        Some(n) if body.is_empty() => n.clone(),
+        Some(n) => format!("{body} {n}"),
+        None => body,
+    };
+    notify::add(
+        &mut tx,
+        Note {
+            member: r.requester_id,
+            kind,
+            request: Some(id),
+            title,
+            body,
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Move a partner's cooling request to waiting at once (NOD-17).
+pub async fn skip_wait(db: &DbPool, me: &Me, id: i64) -> Result<()> {
+    let mut tx = db.begin().await?;
+    let r = lock(&mut tx, me, id).await?;
+    partner_only(&r, me)?;
+    if !r.is(&["cooling"]) {
+        return Err(not_now(&r));
+    }
+    sqlx::query("UPDATE requests SET state = 'waiting', decide_after = now() WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    event(&mut tx, id, Some(me.id()), "skipped", json!({})).await?;
+    notify::add(
+        &mut tx,
+        Note {
+            member: r.requester_id,
+            kind: "skipped",
+            request: Some(id),
+            title: format!("{} skipped the wait on {}", me.member.name, r.title),
+            body: dollars(r.price_cents),
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Mark an approved request bought (NOD-18). The actual price defaults to
+/// the approved amount and must be within the price slack of it.
+pub async fn bought(db: &DbPool, me: &Me, id: i64, actual_cents: Option<i64>) -> Result<()> {
+    let mut tx = db.begin().await?;
+    let r = lock(&mut tx, me, id).await?;
+    own_only(&r, me)?;
+    if !r.is(&["approved"]) {
+        return Err(not_now(&r));
+    }
+    let approved = r.approved_cents.unwrap_or(r.price_cents);
+    let actual = check_price(actual_cents.unwrap_or(approved), "actual price")?;
+    let rules = rules::load(&mut tx, me.id()).await?;
+    if !rules.within_slack(approved, actual) {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "over_slack",
+            format!(
+                "{} is more than {}% over the approved {}; send it back with the new price",
+                dollars(actual),
+                rules.slack_pct,
+                dollars(approved)
+            ),
+        ));
+    }
+    sqlx::query(
+        "UPDATE requests SET state = 'bought', bought_at = now(), ended_at = now(),
+             actual_cents = $2
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(actual)
+    .execute(&mut *tx)
+    .await?;
+    event(
+        &mut tx,
+        id,
+        Some(me.id()),
+        "bought",
+        json!({ "actual_cents": actual }),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Send an approved request back at a new price, to be decided again with
+/// no new wait (NOD-18).
+pub async fn send_back(db: &DbPool, me: &Me, id: i64, price_cents: i64) -> Result<()> {
+    let price = check_price(price_cents, "price")?;
+    let mut tx = db.begin().await?;
+    let r = lock(&mut tx, me, id).await?;
+    own_only(&r, me)?;
+    if !r.is(&["approved"]) {
+        return Err(not_now(&r));
+    }
+    sqlx::query(
+        "UPDATE requests SET state = 'waiting', price_cents = $2, approved_cents = NULL,
+             approval_ends = NULL, ending_notified = false
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(price)
+    .execute(&mut *tx)
+    .await?;
+    event(
+        &mut tx,
+        id,
+        Some(me.id()),
+        "sent_back",
+        json!({ "from_cents": r.price_cents, "approved_cents": r.approved_cents,
+                "price_cents": price }),
+    )
+    .await?;
+    let partner = me.partner()?;
+    notify_waiting(
+        &mut tx,
+        partner.id,
+        &me.member.name,
+        id,
+        &r.title,
+        format!("Sent back at {}.", dollars(price)),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Ask again from an ended or parked request (NOD-16): the new request
+/// copies its fields, links to it, and gets a fresh wait. A parked one is
+/// withdrawn. Returns the new request's id.
+pub async fn again(db: &DbPool, me: &Me, id: i64) -> Result<i64> {
+    me.partner()?;
+    let mut tx = db.begin().await?;
+    let r = lock(&mut tx, me, id).await?;
+    own_only(&r, me)?;
+    if !r.is(&["refused", "withdrawn", "expired", "parked"]) {
+        return Err(not_now(&r));
+    }
+    if r.has_next {
+        return Err(ApiError::conflict("that request was already asked again"));
+    }
+    let rules = rules::load(&mut tx, me.id()).await?;
+    if r.price_cents <= rules.ask_over_cents {
+        return Err(too_small(rules.ask_over_cents));
+    }
+    if r.state == "parked" {
+        sqlx::query("UPDATE requests SET state = 'withdrawn', ended_at = now() WHERE id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        event(
+            &mut tx,
+            id,
+            Some(me.id()),
+            "withdrawn",
+            json!({ "asked_again": true }),
+        )
+        .await?;
+    }
+    let (new, _) = insert(
+        &mut tx,
+        me,
+        &r.clean(),
+        rules.wait_hours(r.price_cents),
+        Some(r.id),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(new)
+}
+
+/// Comment on any request of the household (NOD-21).
+pub async fn comment(db: &DbPool, me: &Me, id: i64, raw: &str) -> Result<()> {
+    let body = text(raw, "comment", 1, MAX_COMMENT_CHARS, true)?;
+    let mut tx = db.begin().await?;
+    let r = lock(&mut tx, me, id).await?;
+    event(
+        &mut tx,
+        id,
+        Some(me.id()),
+        "comment",
+        json!({ "text": body }),
+    )
+    .await?;
+    let to = if r.requester_id == me.id() {
+        me.partner.as_ref().map(|p| p.id)
+    } else {
+        Some(r.requester_id)
+    };
+    if let Some(to) = to {
+        let preview: String = body.chars().take(140).collect();
+        notify::add(
+            &mut tx,
+            Note {
+                member: to,
+                kind: "comment",
+                request: Some(id),
+                title: format!("{} on {}", me.member.name, r.title),
+                body: preview,
+            },
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// A "worth it?" answer, or dismissing the prompt (NOD-24).
+#[derive(Debug, Deserialize)]
+pub struct Worth {
+    #[serde(default)]
+    pub rating: Option<i32>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub dismiss: bool,
+}
+
+pub async fn worth(db: &DbPool, me: &Me, id: i64, w: &Worth) -> Result<()> {
+    let mut tx = db.begin().await?;
+    let r = lock(&mut tx, me, id).await?;
+    own_only(&r, me)?;
+    if !r.is(&["bought"]) {
+        return Err(not_now(&r));
+    }
+    if r.worth_rating.is_some() || r.worth_dismissed {
+        return Err(ApiError::conflict("this was already answered"));
+    }
+    if w.dismiss {
+        sqlx::query("UPDATE requests SET worth_dismissed = true WHERE id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    } else {
+        let rating = w
+            .rating
+            .filter(|r| (1..=5).contains(r))
+            .ok_or_else(|| ApiError::invalid("rating must be 1 to 5"))?;
+        let note = optional(w.note.as_deref(), "note", MAX_NOTE_CHARS, true)?;
+        sqlx::query("UPDATE requests SET worth_rating = $2, worth_note = $3 WHERE id = $1")
+            .bind(id)
+            .bind(rating)
+            .bind(&note)
+            .execute(&mut *tx)
+            .await?;
+        event(
+            &mut tx,
+            id,
+            Some(me.id()),
+            "worth",
+            json!({ "rating": rating, "note": note }),
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Mark or unmark a partner's ended or parked request as given as a gift
+/// (NOD-25). No history entry: the requester never sees it.
+pub async fn gift(db: &DbPool, me: &Me, id: i64, gift: bool) -> Result<()> {
+    let mut tx = db.begin().await?;
+    let r = lock(&mut tx, me, id).await?;
+    partner_only(&r, me)?;
+    if !r.is(&["refused", "withdrawn", "expired", "parked"]) {
+        return Err(not_now(&r));
+    }
+    sqlx::query("UPDATE requests SET gift = $2 WHERE id = $1")
+        .bind(id)
+        .bind(gift)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// A small buy as logged (NOD-20).
+#[derive(Debug, Deserialize)]
+pub struct SmallBuy {
+    pub title: String,
+    pub price_cents: i64,
+    pub category: String,
+}
+
+pub async fn log_small(db: &DbPool, me: &Me, s: &SmallBuy) -> Result<i64> {
+    let title = text(&s.title, "title", 1, MAX_TITLE_CHARS, false)?;
+    let price = check_price(s.price_cents, "price")?;
+    let category = one_of(&s.category, &CATEGORIES, "category")?;
+    let mut conn = db.acquire().await?;
+    let rules = rules::load(&mut conn, me.id()).await?;
+    if price > rules.ask_over_cents {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "over",
+            format!("over {}, ask for it", dollars(rules.ask_over_cents)),
+        ));
+    }
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO small_buys (member_id, title, price_cents, category)
+         VALUES ($1, $2, $3, $4) RETURNING id",
+    )
+    .bind(me.id())
+    .bind(&title)
+    .bind(price)
+    .bind(&category)
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(id)
+}
+
+pub async fn remove_small(db: &DbPool, me: &Me, id: i64) -> Result<()> {
+    let n = sqlx::query("DELETE FROM small_buys WHERE id = $1 AND member_id = $2")
+        .bind(id)
+        .bind(me.id())
+        .execute(db)
+        .await?
+        .rows_affected();
+    if n == 0 {
+        return Err(ApiError::not_found("small buy"));
+    }
+    Ok(())
+}
+
+/// A request with its history, for its page (NOD-34).
+pub async fn view(db: &DbPool, me: &Me, id: i64) -> Result<Value> {
+    let sql = format!(
+        "SELECT {REQUEST_JSON} || jsonb_build_object('events', (
+             SELECT coalesce(jsonb_agg(jsonb_build_object(
+                 'id', e.id, 'kind', e.kind, 'by', m.name, 'by_id', e.member_id,
+                 'data', e.data, 'at', e.at) ORDER BY e.id), '[]')
+             FROM request_events e LEFT JOIN members m ON m.id = e.member_id
+             WHERE e.request_id = r.id))
+         FROM requests r WHERE r.id = $2 AND r.household_id = $3"
+    );
+    let v: Option<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(me.id())
+        .bind(id)
+        .bind(me.household())
+        .fetch_optional(db)
+        .await?;
+    v.ok_or_else(|| ApiError::not_found("request"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn draft() -> Draft {
+        Draft {
+            title: " Mechanical keyboard ".into(),
+            price_cents: 18_000,
+            category: "tech".into(),
+            link: Some("https://keychron.com/k2".into()),
+            why: "Spacebar sticks.\nEvery few words.".into(),
+            replaces: Some("  ".into()),
+            use_freq: "daily".into(),
+            checked: "didn't check".into(),
+        }
+    }
+
+    #[test]
+    fn a_draft_is_trimmed_and_blank_optionals_are_none() {
+        let c = draft().clean().unwrap();
+        assert_eq!(c.title, "Mechanical keyboard");
+        assert_eq!(c.why, "Spacebar sticks.\nEvery few words.");
+        assert_eq!(c.replaces, None);
+        assert_eq!(c.link.as_deref(), Some("https://keychron.com/k2"));
+    }
+
+    #[test]
+    fn a_draft_checks_each_field() {
+        let bad: &[fn(&mut Draft)] = &[
+            |d| d.title = " ".into(),
+            |d| d.title = "x".repeat(MAX_TITLE_CHARS + 1),
+            |d| d.title = "a\nb".into(),
+            |d| d.price_cents = 0,
+            |d| d.category = "cars".into(),
+            |d| d.link = Some("javascript:alert(1)".into()),
+            |d| d.link = Some("https://a b".into()),
+            |d| d.link = Some(format!("https://{}", "a".repeat(MAX_LINK_CHARS))),
+            |d| d.why = "".into(),
+            |d| d.why = "x".repeat(MAX_WHY_CHARS + 1),
+            |d| d.replaces = Some("x".repeat(MAX_REPLACES_CHARS + 1)),
+            |d| d.use_freq = "hourly".into(),
+            |d| d.checked = "maybe".into(),
+        ];
+        for (i, f) in bad.iter().enumerate() {
+            let mut d = draft();
+            f(&mut d);
+            assert_eq!(d.clean().unwrap_err().code, "invalid", "case {i}");
+        }
+        let mut d = draft();
+        d.link = Some("HTTP://example.com".into());
+        assert!(d.clean().is_ok());
+    }
+
+    #[test]
+    fn diffs_name_each_changed_field() {
+        let a = draft().clean().unwrap();
+        let mut d = draft();
+        d.price_cents = 15_000;
+        d.replaces = Some("old one".into());
+        let changes = diff(&a, &d.clean().unwrap());
+        assert_eq!(
+            changes,
+            vec![
+                json!({ "field": "price_cents", "from": 18000, "to": 15000 }),
+                json!({ "field": "replaces", "from": null, "to": "old one" }),
+            ]
+        );
+        assert!(diff(&a, &a).is_empty());
+    }
+
+    #[test]
+    fn not_now_takes_set_days_or_a_date_within_a_year() {
+        let tz = jiff::tz::TimeZone::get("America/New_York").unwrap();
+        let now: jiff::Timestamp = "2026-12-16T15:00:00Z".parse().unwrap();
+        let week = park_until(Some(7), None, &tz, now).unwrap();
+        assert_eq!(week, "2026-12-23T15:00:00Z".parse().unwrap());
+        assert!(park_until(Some(8), None, &tz, now).is_err());
+        assert!(park_until(None, None, &tz, now).is_err());
+        assert!(park_until(Some(7), Some("2027-01-01"), &tz, now).is_err());
+        // a date starts at midnight where the household is
+        let jan = park_until(None, Some("2027-01-16"), &tz, now).unwrap();
+        assert_eq!(jan, "2027-01-16T05:00:00Z".parse().unwrap());
+        assert_eq!(day_text(jan, &tz), "Jan 16");
+        assert!(park_until(None, Some("2026-12-16"), &tz, now).is_err());
+        assert!(park_until(None, Some("2028-01-01"), &tz, now).is_err());
+        assert!(park_until(None, Some("soon"), &tz, now).is_err());
+    }
+}

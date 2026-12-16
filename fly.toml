@@ -34,6 +34,13 @@ primary_region = "ewr"
   KOMINO_DB_HOST = "kom-db.flycast"
   KOMINO_DB_PORT = "5432"
   KOMINO_REAL_HOSTNAME = "https://kominick.com"
+  # flip to "true" once the nod db and secrets exist
+  NOD_ENABLED = "false"
+  NOD_DB_USER = "nod"
+  NOD_DB_NAME = "nod"
+  NOD_DB_HOST = "kom-db.flycast"
+  NOD_DB_PORT = "5432"
+  NOD_REAL_HOSTNAME = "https://kominick.com"
   AWS_ENDPOINT_URL_S3 = "https://t3.storage.dev"
   AWS_ENDPOINT_URL_IAM = "https://iam.storage.dev"
   AWS_REGION = "auto"
@@ -82,6 +89,9 @@ primary_region = "ewr"
 #  - KOMINO_ECDH_KEY (P-521 scalar, 132 hex chars:
 #      openssl ecparam -name secp521r1 -genkey -noout -outform DER \
 #        | openssl asn1parse -inform DER | grep 'OCTET STRING' | cut -d: -f4)
+#  - NOD_DB_PASS
+#  - NOD_DATABASE_URL
+#  - NOD_SIGNUP_CODE (phrase needed to create a household; unset = nobody can)
 #  - AWS_ACCESS_KEY_ID
 #  - AWS_SECRET_ACCESS_KEY
 

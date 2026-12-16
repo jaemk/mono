@@ -1,0 +1,11 @@
+DROP TABLE notifications;
+DROP TABLE small_buys;
+DROP TABLE request_events;
+DROP TABLE requests;
+DROP TABLE rule_changes;
+DROP TABLE rules;
+DROP TABLE links;
+DROP TABLE login_locks;
+DROP TABLE sessions;
+DROP TABLE members;
+DROP TABLE households;
