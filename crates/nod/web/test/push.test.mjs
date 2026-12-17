@@ -111,13 +111,63 @@ test("turning off with nothing subscribed just says so", async (t) => {
   assert.equal(page.toast(), "Notifications are off for this device.");
 });
 
+const SYNC = { "GET /nod/api/push/key": [200, { key: KEY }], "POST /nod/api/push/subscribe": [200, {}] };
+const OLD = "https://fcm.googleapis.com/fcm/send/old";
+
+test("a subscription's key is compared byte for byte", () => {
+  const sub = (used) => ({ options: { applicationServerKey: used && Uint8Array.from(used).buffer } });
+  const bytes = nod.keyBytes(KEY, atob);
+  assert.equal(nod.sameKey(sub([1, 2, 3, 255, 239]), bytes), true);
+  assert.equal(nod.sameKey(sub([1, 2, 3, 255, 238]), bytes), false);
+  assert.equal(nod.sameKey(sub([1, 2, 3]), bytes), false);
+  // a browser that doesn't say is taken at its word
+  assert.equal(nod.sameKey(sub(null), bytes), true);
+  assert.equal(nod.sameKey({}, bytes), true);
+});
+
 test("a subscribed device tells the server again once per load", async (t) => {
-  const push = fakePush({ permission: "granted", endpoint: ON });
-  const page = await boot({ push, routes: { "POST /nod/api/push/subscribe": [200, {}] } });
+  const push = fakePush({ permission: "granted", endpoint: ON, key: [1, 2, 3, 255, 239] });
+  const page = await boot({ push, routes: SYNC });
   t.after(page.stop);
   assert.deepEqual(page.callsTo("POST /nod/api/push/subscribe").map((c) => c.body), [{ endpoint: ON }]);
+  assert.deepEqual(push.unsubscribed, []);
+  assert.equal(push.subscribed.length, 0);
   await page.click("settings", "header");
   assert.equal(page.callsTo("POST /nod/api/push/subscribe").length, 1);
+});
+
+test("a subscription made with an old key is made again with the new one", async (t) => {
+  const push = fakePush({ permission: "granted", endpoint: OLD, key: [9, 9, 9] });
+  const page = await boot({ push, routes: SYNC });
+  t.after(page.stop);
+  assert.deepEqual(push.unsubscribed, [OLD]);
+  assert.equal(push.prompts, 0, "the permission is already granted");
+  assert.deepEqual([...push.subscribed[0].applicationServerKey], [1, 2, 3, 255, 239]);
+  assert.deepEqual(page.callsTo("POST /nod/api/push/subscribe").map((c) => c.body), [{ endpoint: ON }]);
+  assert.equal(page.toast(), null);
+});
+
+test("a new subscription the server refuses on load is dropped quietly", async (t) => {
+  const push = fakePush({ permission: "granted", endpoint: OLD, key: [9, 9, 9] });
+  const page = await boot({ path: "/nod/settings", push, routes: {
+    "GET /nod/api/push/key": [200, { key: KEY }],
+    "POST /nod/api/push/subscribe": [403, { code: "forbidden", message: "no" }],
+  } });
+  t.after(page.stop);
+  assert.deepEqual(push.unsubscribed, [OLD, ON]);
+  assert.equal(push.sub, null);
+  assert.equal(page.toast(), null);
+});
+
+test("without a key from the server the subscription is left alone", async (t) => {
+  for (const route of [[404, { code: "push_off", message: "notifications aren't set up on this server" }], "offline"]) {
+    const push = fakePush({ permission: "granted", endpoint: OLD, key: [9, 9, 9] });
+    const page = await boot({ push, routes: { "GET /nod/api/push/key": route } });
+    t.after(page.stop);
+    assert.deepEqual(push.unsubscribed, []);
+    assert.equal(page.callsTo("POST /nod/api/push/subscribe").length, 0);
+    assert.equal(page.toast(), null);
+  }
 });
 
 test("a device without a subscription, or a worker, tells the server nothing", async (t) => {
@@ -132,7 +182,7 @@ test("a device without a subscription, or a worker, tells the server nothing", a
 
 test("a sync the server refuses is let go", async (t) => {
   const push = fakePush({ permission: "granted", endpoint: ON });
-  const page = await boot({ push, routes: { "POST /nod/api/push/subscribe": "offline" } });
+  const page = await boot({ push, routes: { ...SYNC, "POST /nod/api/push/subscribe": "offline" } });
   t.after(page.stop);
   assert.equal(page.callsTo("POST /nod/api/push/subscribe").length, 1);
   assert.equal(page.toast(), null);

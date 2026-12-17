@@ -191,7 +191,9 @@ ideas page lists the partner's requests in those states, with the marked ones la
 ### NOD-26
 Notifications are Web Push. Each device opts in from the settings page; the subscription belongs to
 that device's session, and signing the session out removes it. A device that is subscribed tells
-the server its subscription again on each load, so a new session keeps it. A subscription the push
+the server its subscription again on each load, so a new session keeps it; a subscription made
+with a key other than the server's current VAPID public key is replaced with one made with the
+current key. A subscription the push
 service reports gone (404 or 410) is removed. Endpoints must be https on an allowed push service
 host (`NOD_PUSH_HOSTS`, comma separated, `*.` for subdomains; defaults to the Chrome, Firefox,
 Apple, and Windows push services). Without VAPID keys pushes are off and the push api answers 404
