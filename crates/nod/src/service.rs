@@ -82,7 +82,11 @@ where
         .route("/api/history", get(handlers::history))
         .route("/api/stats", get(handlers::stats))
         .route("/api/gifts", get(handlers::gifts))
-        .route("/api/notifications", get(handlers::notifications));
+        .route("/api/notifications", get(handlers::notifications))
+        .route("/api/push/key", get(handlers::push_key))
+        .route("/api/push/subscribe", post(handlers::push_subscribe))
+        .route("/api/push/unsubscribe", post(handlers::push_unsubscribe))
+        .route("/sw.js", get(handlers::service_worker));
     // nothing nod serves is for caches or search engines (NOD-3)
     pages
         .merge(api)
@@ -164,6 +168,7 @@ async fn lead(state: &State) -> Result<(), sqlx::Error> {
 const POOL_SIZE: u32 = 5;
 
 pub async fn init(config: crate::Config) -> anyhow::Result<State> {
+    let push = crate::push::Pusher::new(&config)?;
     let db = common::db::init_pool_sized(&config.database_url, POOL_SIZE).await?;
     info!(" ** Established nod database connection pool **");
     let state = Arc::new(crate::Resources {
@@ -171,7 +176,9 @@ pub async fn init(config: crate::Config) -> anyhow::Result<State> {
         config,
         limiter: Default::default(),
         pushes: Default::default(),
+        push,
     });
     init_sweeper(state.clone());
+    crate::push::init_pusher(state.clone());
     Ok(state)
 }

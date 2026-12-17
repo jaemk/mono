@@ -1008,3 +1008,317 @@ async fn test_mutations_need_a_json_body() {
         .await
         .assert_status(StatusCode::UNSUPPORTED_MEDIA_TYPE);
 }
+
+// ---------------------------------------------------------------------------
+// Web Push (NOD-26, NOD-28)
+// ---------------------------------------------------------------------------
+
+/// The P-256 key pair of RFC 6979 A.2.5, base64url.
+fn vapid_keys() -> (String, String) {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
+    let hex = |s: &str| -> Vec<u8> {
+        (0..s.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap())
+            .collect()
+    };
+    let private = hex("C9AFA9D845BA75166B5C215767B1D6934E50C3DB36E89B127B8A622B120F6721");
+    let public = hex(concat!(
+        "04",
+        "60FED4BA255A9D31C961EB74C6356D68C049B8923B61FA6CE669622E60F29FB6",
+        "7903FE1008B8BC99A41AE9E95628BC64F2F1B20C2D7E9F5177A3C294D4462299"
+    ));
+    (B64.encode(private), B64.encode(public))
+}
+
+fn push_config() -> Config {
+    let (private, public) = vapid_keys();
+    Config {
+        vapid_private_key: private,
+        vapid_public_key: public,
+        push_hosts: vec!["127.0.0.1".to_string()],
+        push_allow_http: true,
+        ..config()
+    }
+}
+
+/// What a push service was sent: the path's last part, the headers, and the
+/// body's length.
+type Hit = (String, axum::http::HeaderMap, usize);
+
+#[derive(Clone)]
+struct PushService {
+    origin: String,
+    hits: std::sync::Arc<std::sync::Mutex<Vec<Hit>>>,
+    status: std::sync::Arc<std::sync::atomic::AtomicU16>,
+}
+
+impl PushService {
+    async fn start() -> Self {
+        use axum::{body::Bytes, extract::Path, http::HeaderMap, routing::post};
+        let service = PushService {
+            origin: String::new(),
+            hits: Default::default(),
+            status: std::sync::Arc::new(std::sync::atomic::AtomicU16::new(201)),
+        };
+        let s = service.clone();
+        let app = axum::Router::new().route(
+            "/push/{id}",
+            post(
+                move |Path(id): Path<String>, headers: HeaderMap, body: Bytes| {
+                    let s = s.clone();
+                    async move {
+                        s.hits.lock().unwrap().push((id, headers, body.len()));
+                        StatusCode::from_u16(s.status.load(std::sync::atomic::Ordering::SeqCst))
+                            .unwrap()
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        PushService {
+            origin: format!("http://{addr}"),
+            ..service
+        }
+    }
+
+    fn endpoint(&self, id: &str) -> String {
+        format!("{}/push/{id}", self.origin)
+    }
+
+    fn answer(&self, status: u16) {
+        self.status
+            .store(status, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn hits(&self) -> Vec<Hit> {
+        self.hits.lock().unwrap().clone()
+    }
+
+    /// Wait for at least `n` pushes in all.
+    async fn wait_for(&self, n: usize) -> Vec<Hit> {
+        for _ in 0..100 {
+            if self.hits().len() >= n {
+                return self.hits();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("expected {n} pushes, got {}", self.hits().len());
+    }
+}
+
+async fn subscribe(server: &TestServer, endpoint: &str) -> TestResponse {
+    post(
+        server,
+        "/api/push/subscribe",
+        json!({ "endpoint": endpoint }),
+    )
+    .await
+}
+
+/// Wait until the pusher has claimed every notification written so far.
+async fn settled(state: &State) {
+    for _ in 0..100 {
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM notifications WHERE NOT pushed")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        if left == 0 {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("notifications were never pushed");
+}
+
+async fn subs(state: &State) -> Vec<String> {
+    sqlx::query_scalar("SELECT endpoint FROM push_subs ORDER BY endpoint")
+        .fetch_all(&state.db)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn test_pushes_are_off_without_keys() {
+    let state = get_state().await;
+    let (james, _) = household(&state).await;
+    let resp = james.get("/api/push/key").await;
+    resp.assert_status(StatusCode::NOT_FOUND);
+    assert_eq!(code(&resp), "push_off");
+    let resp = subscribe(&james, "https://fcm.googleapis.com/fcm/send/x").await;
+    resp.assert_status(StatusCode::NOT_FOUND);
+    assert_eq!(nod::push::run(&state).await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn test_the_service_worker_may_control_all_of_nod() {
+    let state = get_state().await;
+    let resp = client(&state).get("/sw.js").await;
+    resp.assert_status_ok();
+    assert_eq!(
+        resp.header("content-type").to_str().unwrap(),
+        "text/javascript; charset=utf-8"
+    );
+    assert_eq!(resp.header("service-worker-allowed"), "/nod");
+    assert_eq!(resp.header("cache-control"), "no-cache");
+    assert!(resp.text().contains("showNotification"));
+    let manifest = client(&state).get("/static/manifest.webmanifest").await;
+    manifest.assert_status_ok();
+    assert_eq!(manifest.json::<Value>()["start_url"], "/nod");
+}
+
+#[tokio::test]
+async fn test_subscriptions_must_point_at_a_push_service() {
+    let push = PushService::start().await;
+    let state = get_state_with(push_config()).await;
+    let (james, _) = household(&state).await;
+    let resp = james.get("/api/push/key").await;
+    resp.assert_status_ok();
+    assert_eq!(resp.json::<Value>()["key"], vapid_keys().1);
+    for bad in [
+        "https://example.com/push/a",
+        "http://localhost/push/a",
+        "file:///etc/passwd",
+        "nonsense",
+    ] {
+        subscribe(&james, bad)
+            .await
+            .assert_status(StatusCode::BAD_REQUEST);
+    }
+    // only a signed in member subscribes
+    subscribe(&client(&state), &push.endpoint("a"))
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    subscribe(&james, &push.endpoint("a"))
+        .await
+        .assert_status_ok();
+    assert_eq!(subs(&state).await, vec![push.endpoint("a")]);
+}
+
+#[tokio::test]
+async fn test_a_push_wakes_each_device_which_shows_each_notification_once() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
+    let push = PushService::start().await;
+    let state = get_state_with(push_config()).await;
+    let (james, alex) = household(&state).await;
+    // a second device of Alex's
+    let phone = client(&state);
+    post(
+        &phone,
+        "/api/login",
+        json!({ "username": "alex", "password": "password2" }),
+    )
+    .await
+    .assert_status_ok();
+    // what was written before a device subscribed isn't shown on it
+    ask(&james, "socks", 3_200).await;
+    settled(&state).await;
+    subscribe(&alex, &push.endpoint("laptop"))
+        .await
+        .assert_status_ok();
+    subscribe(&phone, &push.endpoint("phone"))
+        .await
+        .assert_status_ok();
+    assert!(notes(&alex).await.is_empty());
+    assert!(push.hits().is_empty());
+
+    ask(&james, "hat", 4_000).await;
+    let hits = push.wait_for(2).await;
+    let mut ids: Vec<&str> = hits.iter().map(|h| h.0.as_str()).collect();
+    ids.sort();
+    assert_eq!(ids, vec!["laptop", "phone"]);
+    for (_, headers, len) in &hits {
+        assert_eq!(*len, 0, "a push carries nothing");
+        assert_eq!(headers["ttl"], "172800");
+        let auth = headers["authorization"].to_str().unwrap();
+        let (token, k) = auth
+            .strip_prefix("vapid t=")
+            .unwrap()
+            .split_once(", k=")
+            .unwrap();
+        assert_eq!(k, vapid_keys().1);
+        let parts: Vec<&str> = token.split('.').collect();
+        let claims: Value = serde_json::from_slice(&B64.decode(parts[1]).unwrap()).unwrap();
+        assert_eq!(claims["aud"], push.origin);
+        assert_eq!(claims["sub"], "https://nod.test/nod");
+        ring::signature::UnparsedPublicKey::new(
+            &ring::signature::ECDSA_P256_SHA256_FIXED,
+            B64.decode(k).unwrap(),
+        )
+        .verify(
+            format!("{}.{}", parts[0], parts[1]).as_bytes(),
+            &B64.decode(parts[2]).unwrap(),
+        )
+        .expect("the push is signed with the vapid key");
+    }
+
+    // each device fetches the new notification once
+    let laptop = notes(&alex).await;
+    assert_eq!(laptop.len(), 1);
+    assert_eq!(laptop[0]["title"], "James asked for hat");
+    assert_eq!(
+        laptop[0]["url"],
+        format!("/nod/r/{}", laptop[0]["request_id"])
+    );
+    assert!(notes(&alex).await.is_empty());
+    assert_eq!(notes(&phone).await.len(), 1);
+    assert!(notes(&phone).await.is_empty());
+    // James has no device, so nothing went to him
+    settled(&state).await;
+    assert_eq!(push.hits().len(), 2);
+
+    // subscribing again keeps the device's place
+    subscribe(&alex, &push.endpoint("laptop"))
+        .await
+        .assert_status_ok();
+    assert!(notes(&alex).await.is_empty());
+}
+
+#[tokio::test]
+async fn test_gone_subscriptions_and_signed_out_devices_are_forgotten() {
+    let push = PushService::start().await;
+    let state = get_state_with(push_config()).await;
+    let (james, alex) = household(&state).await;
+    subscribe(&alex, &push.endpoint("old"))
+        .await
+        .assert_status_ok();
+    // a new endpoint from the same session replaces the old one
+    subscribe(&alex, &push.endpoint("new"))
+        .await
+        .assert_status_ok();
+    assert_eq!(subs(&state).await, vec![push.endpoint("new")]);
+
+    push.answer(410);
+    ask(&james, "socks", 3_200).await;
+    push.wait_for(1).await;
+    for _ in 0..50 {
+        if subs(&state).await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(subs(&state).await.is_empty());
+
+    push.answer(201);
+    subscribe(&alex, &push.endpoint("again"))
+        .await
+        .assert_status_ok();
+    post(
+        &alex,
+        "/api/push/unsubscribe",
+        json!({ "endpoint": push.endpoint("again") }),
+    )
+    .await
+    .assert_status_ok();
+    assert!(subs(&state).await.is_empty());
+
+    subscribe(&alex, &push.endpoint("again"))
+        .await
+        .assert_status_ok();
+    post(&alex, "/api/logout", json!({}))
+        .await
+        .assert_status_ok();
+    assert!(subs(&state).await.is_empty());
+}

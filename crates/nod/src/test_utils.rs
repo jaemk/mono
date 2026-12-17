@@ -2,7 +2,7 @@
 pub async fn clean_nod_db(pool: &common::db::DbPool) {
     sqlx::query(
         "TRUNCATE households, members, sessions, login_locks, links, rules, rule_changes,
-         requests, request_events, small_buys, notifications RESTART IDENTITY CASCADE",
+         requests, request_events, small_buys, notifications, push_subs RESTART IDENTITY CASCADE",
     )
     .execute(pool)
     .await

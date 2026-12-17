@@ -12,7 +12,28 @@ pub struct Config {
 
     /// External origin used to build invite and reset links.
     pub real_hostname: String,
+
+    /// The VAPID key pair that signs pushes, base64url: the P-256 private
+    /// scalar and the uncompressed public point. Both empty turns pushes off
+    /// (NOD-28).
+    pub vapid_private_key: String,
+    pub vapid_public_key: String,
+
+    /// Who the push services can reach about this sender: an https or
+    /// mailto url. Empty means `<real_hostname>/nod`.
+    pub vapid_subject: String,
+
+    /// Hosts a push subscription may point at; `*.` matches any subdomain
+    /// (NOD-26).
+    pub push_hosts: Vec<String>,
+
+    /// Let subscriptions use plain http, for a local push server in tests.
+    pub push_allow_http: bool,
 }
+
+/// The push services of Chrome, Firefox, Safari, and Edge.
+pub const DEFAULT_PUSH_HOSTS: &str =
+    "fcm.googleapis.com,updates.push.services.mozilla.com,*.push.apple.com,*.notify.windows.com";
 
 impl Config {
     pub fn load() -> Self {
@@ -21,6 +42,15 @@ impl Config {
             database_url: common::utils::env_or("NOD_DATABASE_URL", "postgres://localhost/nod"),
             signup_code: common::utils::env_or("NOD_SIGNUP_CODE", ""),
             real_hostname: common::utils::env_or("NOD_REAL_HOSTNAME", "http://localhost:3000"),
+            vapid_private_key: common::utils::env_or("NOD_VAPID_PRIVATE_KEY", ""),
+            vapid_public_key: common::utils::env_or("NOD_VAPID_PUBLIC_KEY", ""),
+            vapid_subject: common::utils::env_or("NOD_VAPID_SUBJECT", ""),
+            push_hosts: common::utils::env_or("NOD_PUSH_HOSTS", DEFAULT_PUSH_HOSTS)
+                .split(',')
+                .map(|h| h.trim().to_ascii_lowercase())
+                .filter(|h| !h.is_empty())
+                .collect(),
+            push_allow_http: false,
         }
     }
 }

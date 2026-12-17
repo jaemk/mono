@@ -11,7 +11,8 @@ is counted as kept.
 ### NOD-1
 `GET /nod` serves the app. `GET /nod/` redirects (308) to `/nod`. The client scripts, stylesheet,
 web app manifest, and service worker are served under `/nod/static/`, except the service worker
-itself, served at `/nod/sw.js` so its scope covers `/nod/`. The json api is under `/nod/api/`.
+itself, served at `/nod/sw.js` with `Service-Worker-Allowed: /nod` so its scope `/nod` covers the
+app page too. The json api is under `/nod/api/`.
 
 ### NOD-2
 Nod is mounted only when `NOD_ENABLED` is `true`. It has its own postgres database
@@ -189,8 +190,12 @@ ideas page lists the partner's requests in those states, with the marked ones la
 
 ### NOD-26
 Notifications are Web Push. Each device opts in from the settings page; the subscription belongs to
-that device's session, and signing the session out removes it. A subscription the push service
-reports gone (404 or 410) is removed.
+that device's session, and signing the session out removes it. A device that is subscribed tells
+the server its subscription again on each load, so a new session keeps it. A subscription the push
+service reports gone (404 or 410) is removed. Endpoints must be https on an allowed push service
+host (`NOD_PUSH_HOSTS`, comma separated, `*.` for subdomains; defaults to the Chrome, Firefox,
+Apple, and Windows push services). Without VAPID keys pushes are off and the push api answers 404
+`push_off`.
 
 ### NOD-27
 A member is notified when:
@@ -207,14 +212,20 @@ A member is notified when:
 
 ### NOD-28
 Push messages carry no payload. The service worker, on a push, fetches `GET
-/nod/api/notifications` with the device's session cookie and shows each unseen notification, then
-marks them seen. A tap opens the request (or the rules page for a rule change). The push service
-never sees request contents. Server pushes are signed with VAPID (ES256), keys from
-`NOD_VAPID_PRIVATE_KEY` and `NOD_VAPID_PUBLIC_KEY`.
+/nod/api/notifications` with the device's session cookie and shows each notification that device
+hasn't shown (each subscription keeps its own place, starting after the newest notification when
+it subscribes), and marks them seen. If the fetch fails it shows one notification saying to open
+nod. A tap opens the request (or the rules page for a rule change) in an open nod window, or a new
+one. The push service never sees request contents. Each notification is pushed once to every
+device of its member subscribed when it is claimed. Server pushes are signed with VAPID (ES256),
+keys from `NOD_VAPID_PRIVATE_KEY` and `NOD_VAPID_PUBLIC_KEY` (base64url, as `web-push
+generate-vapid-keys` prints them), subject `NOD_VAPID_SUBJECT` (default `NOD_REAL_HOSTNAME` +
+`/nod`).
 
 ### NOD-29
-The app has a web app manifest (name `nod`, start url `/nod`, standalone display) so it can be
-installed to the home screen.
+The app has a web app manifest (name `nod`, start url `/nod`, scope `/nod`, standalone display) with
+192px, 512px, and maskable 512px icons so it can be installed to the home screen. Notifications use
+the 192px icon and a monochrome 96px badge.
 
 ## Interface
 
