@@ -1,0 +1,1390 @@
+// nod client. The server holds every request, rule, and account; this page
+// renders the api's json and posts actions back. Pages are paths under
+// /nod, all served the same shell, and links between them change the path
+// without a reload.
+//
+// `createNod(win)` takes the window (document, location, history, fetch,
+// timers, navigator) so tests drive it under jsdom; a browser starts it at
+// the bottom of this file.
+(function (root) {
+  "use strict";
+
+  const BASE = "/nod";
+  const API = BASE + "/api";
+  // NOD-13
+  const CATEGORIES = ["clothes", "tech", "hobby", "home", "books", "media", "food and drink", "health", "other"];
+  const USES = ["daily", "weekly", "monthly", "rarely"];
+  const CHECKED = ["yes", "no", "didn't check"];
+  // "not now" choices in days (NOD-17)
+  const PARK = [
+    [7, "1 week"],
+    [30, "1 month"],
+    [90, "3 months"],
+  ];
+  // the waits offered for a cooling-off tier, in hours (NOD-11)
+  const WAITS = [12, 24, 48, 72, 120, 168, 336, 720];
+  const APPROVAL_DAYS = [3, 7, 14, 30];
+  const MAX_CENTS = 10000000;
+  const REFRESH_MS = 60000;
+  const TOAST_MS = 2600;
+  const NOD_MS = 900;
+  const MIN = 60000;
+  const HOUR = 60 * MIN;
+  const DAY = 24 * HOUR;
+  // a request's fields as the edit history names them (requests.rs diff)
+  const FIELDS = { title: "the title", category: "the category", link: "the link", why: "why now",
+    replaces: "what it replaces", use: "how often", checked: "the used or borrowed answer" };
+  const GIFTABLE = ["refused", "withdrawn", "expired", "parked"];
+
+  /** Cents as dollars: "$32", "$1,234.50" (as money.rs). */
+  function dollars(cents) {
+    const sign = cents < 0 ? "-" : "";
+    const c = Math.abs(Math.round(cents));
+    const whole = String(Math.floor(c / 100)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+    const frac = c % 100;
+    return sign + "$" + whole + (frac ? "." + String(frac).padStart(2, "0") : "");
+  }
+
+  /** A typed price ("12", "12.5", "$1,200.00") in cents, or null. */
+  function parseDollars(text) {
+    const t = String(text).trim().replace(/^\$/, "").replace(/,/g, "");
+    if (!/^(\d+(\.\d{0,2})?|\.\d{1,2})$/.test(t)) return null;
+    const [whole, frac = ""] = t.split(".");
+    const cents = Number(whole || "0") * 100 + Number((frac + "00").slice(0, 2));
+    return cents >= 1 && cents <= MAX_CENTS ? cents : null;
+  }
+
+  /** Cents as a price field's text: "32", "1234.50". */
+  function priceInput(cents) {
+    return cents % 100 ? (cents / 100).toFixed(2) : String(cents / 100);
+  }
+
+  /** A wait in hours (as money.rs wait_text). */
+  function waitText(hours) {
+    if (hours === 0) return "no wait";
+    if (hours === 24) return "1 day";
+    if (hours % 24 === 0) return hours / 24 + " days";
+    return hours + " h";
+  }
+
+  /** The wait a price gets under `rules`: the highest tier reached. */
+  function waitHours(rules, cents) {
+    let wait = 0;
+    for (const t of rules.tiers) if (cents >= t.floor_cents) wait = t.wait_hours;
+    return wait;
+  }
+
+  /** Time left: "1 day 4 h", "3 h", "20 min". */
+  function left(ms) {
+    if (ms <= MIN) return "a minute";
+    if (ms < HOUR) return Math.ceil(ms / MIN) + " min";
+    const hours = Math.ceil(ms / HOUR);
+    const days = Math.floor(hours / 24);
+    const rest = hours % 24;
+    if (!days) return hours + " h";
+    return (days === 1 ? "1 day" : days + " days") + (rest ? " " + rest + " h" : "");
+  }
+
+  /** Time since: "just now", "5 min ago", "2 hours ago", "yesterday". */
+  function ago(ms) {
+    const mins = Math.floor(ms / MIN);
+    if (mins < 1) return "just now";
+    if (mins < 60) return mins + " min ago";
+    const hours = Math.floor(mins / 60);
+    if (hours < 24) return hours === 1 ? "an hour ago" : hours + " hours ago";
+    const days = Math.floor(hours / 24);
+    return days === 1 ? "yesterday" : days + " days ago";
+  }
+
+  /** A browser's user agent as a device: "Chrome on Android". */
+  function deviceName(agent) {
+    const a = agent || "";
+    const os = /Android/.test(a) ? "Android" : /iPhone|iPad/.test(a) ? "iPhone" : /Windows/.test(a) ? "Windows"
+      : /Mac OS/.test(a) ? "Mac" : /Linux/.test(a) ? "Linux" : null;
+    const browser = /Edg\//.test(a) ? "Edge" : /Firefox\//.test(a) ? "Firefox" : /Chrome\//.test(a) ? "Chrome"
+      : /Safari\//.test(a) ? "Safari" : null;
+    if (browser && os) return browser + " on " + os;
+    return browser || os || "a browser";
+  }
+
+  /** The host of a link, for showing it: "keychron.com". */
+  function linkHost(url) {
+    try {
+      return new URL(url).host.replace(/^www\./, "");
+    } catch (e) {
+      return url;
+    }
+  }
+
+  /** Which page a path is, and its parameter. */
+  function parseRoute(pathname, search) {
+    const rest = pathname.slice(BASE.length).replace(/\/+$/, "") || "/";
+    const params = new URLSearchParams(search || "");
+    const pages = { "/": "mine", "/decide": "decide", "/ask": "ask", "/settings": "settings", "/account": "account",
+      "/history": "history", "/stats": "stats", "/gifts": "gifts" };
+    if (pages[rest]) return { name: pages[rest], params };
+    let m = /^\/r\/(\d+)$/.exec(rest);
+    if (m) return { name: "request", id: Number(m[1]), params };
+    m = /^\/(join|reset)\/([^/]+)$/.exec(rest);
+    if (m) return { name: m[1], token: m[2], params };
+    return { name: "mine", params };
+  }
+
+  function createNod(win) {
+    const doc = win.document;
+    const $ = (id) => doc.getElementById(id);
+    const now = () => (win.now ? win.now() : Date.now());
+
+    let me = null;
+    // bumped on every render, so a slow load for a page already left is dropped
+    let seq = 0;
+    let ticker = null;
+    let toastTimer = null;
+    const listeners = [];
+
+    function on(target, type, fn) {
+      target.addEventListener(type, fn);
+      listeners.push([target, type, fn]);
+    }
+
+    // -----------------------------------------------------------------------
+    // DOM
+    // -----------------------------------------------------------------------
+
+    /** Build an element; text is always set as text, never parsed. */
+    function el(tag, attrs, ...kids) {
+      const n = doc.createElement(tag);
+      for (const [k, v] of Object.entries(attrs || {})) {
+        if (v === null || v === undefined || v === false) continue;
+        if (k === "class") n.className = v;
+        else if (k === "text") n.textContent = v;
+        else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+        else if (k === "value") n.value = v;
+        else n.setAttribute(k, v === true ? "" : v);
+      }
+      for (const kid of kids.flat(Infinity)) {
+        if (kid === null || kid === undefined || kid === false) continue;
+        n.append(typeof kid === "string" ? doc.createTextNode(kid) : kid);
+      }
+      return n;
+    }
+
+    function nav(href, text, attrs) {
+      return el("a", { href, "data-nav": true, ...attrs }, text);
+    }
+
+    /** A price as the tags show it: a small "$", the dollars, small cents. */
+    function price(cents, cls) {
+      const text = dollars(cents).slice(1);
+      const [whole, frac] = text.split(".");
+      return el("span", { class: cls, "aria-label": dollars(cents) }, el("span", { class: "d" }, "$"), whole,
+        frac ? el("span", { class: "c" }, frac) : null);
+    }
+
+    function show(...kids) {
+      const main = $("view");
+      main.replaceChildren(...kids.flat(Infinity).filter((k) => k !== null && k !== undefined && k !== false));
+      win.scrollTo && win.scrollTo(0, 0);
+    }
+
+    function say(msg) {
+      const t = $("toast");
+      t.textContent = msg;
+      t.classList.add("show");
+      win.clearTimeout(toastTimer);
+      toastTimer = win.setTimeout(() => t.classList.remove("show"), TOAST_MS);
+    }
+
+    function field(label, input, hint) {
+      return el("label", { class: "field" }, el("span", {}, label), input, hint ? el("small", { class: "hint" }, hint) : null);
+    }
+
+    function input(attrs) {
+      return el("input", { autocomplete: "off", ...attrs });
+    }
+
+    /** A row of pill radios; `name` must be unique on the page. */
+    function seg(legend, name, options, checked) {
+      return el("fieldset", { class: "field" }, el("legend", {}, legend),
+        el("div", { class: "seg" }, options.map((o) =>
+          el("label", {}, el("input", { type: "radio", name, value: o, checked: o === checked }), el("span", {}, o)))));
+    }
+
+    function picked(form, name) {
+      const c = form.querySelector(`input[name="${name}"]:checked`);
+      return c ? c.value : "";
+    }
+
+    function dateText(iso, withYear) {
+      const d = new Date(iso);
+      const opts = { month: "short", day: "numeric", timeZone: me && me.tz };
+      if (withYear || d.getUTCFullYear() !== new Date(now()).getUTCFullYear()) opts.year = "numeric";
+      return fmt(d, opts);
+    }
+
+    function whenText(iso) {
+      // newer ICU puts a narrow no-break space before AM and PM
+      return fmt(new Date(iso), { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: me && me.tz })
+        .replace(/[\s ]*([AP])M$/, (_, x) => ` ${x.toLowerCase()}m`);
+    }
+
+    function fmt(d, opts) {
+      try {
+        return new Intl.DateTimeFormat("en-US", opts).format(d);
+      } catch (e) {
+        delete opts.timeZone;
+        return new Intl.DateTimeFormat("en-US", opts).format(d);
+      }
+    }
+
+    function partnerName() {
+      return me && me.partner ? me.partner.name : "your partner";
+    }
+
+    // -----------------------------------------------------------------------
+    // Api
+    // -----------------------------------------------------------------------
+
+    /** Call the api; a failure throws an error with `status` and `code`. */
+    async function api(method, path, body) {
+      const init = { method, headers: { Accept: "application/json" }, credentials: "same-origin" };
+      if (method !== "GET") {
+        // every post is json, even with nothing to say (handlers.rs Empty)
+        init.headers["Content-Type"] = "application/json";
+        init.body = JSON.stringify(body || {});
+      }
+      let res;
+      try {
+        res = await win.fetch(API + path, init);
+      } catch (e) {
+        throw failure(0, "offline", "can't reach nod, check the connection");
+      }
+      let data = null;
+      try {
+        data = await res.json();
+      } catch (e) {
+        data = null;
+      }
+      if (!res.ok) {
+        throw failure(res.status, data && data.code, (data && data.message) || `something went wrong (${res.status})`);
+      }
+      return data;
+    }
+
+    function failure(status, code, message) {
+      const e = new Error(message);
+      e.status = status;
+      e.code = code;
+      return e;
+    }
+
+    /** Load a page's data; null if the page changed while it loaded. */
+    async function load(path) {
+      const mine = seq;
+      const data = await api("GET", path);
+      return mine === seq ? data : null;
+    }
+
+    /** Run an action, showing a failure as a toast; a lost session signs out. */
+    async function act(fn, button) {
+      if (button) button.disabled = true;
+      try {
+        return await fn();
+      } catch (e) {
+        if (e.status === 401) {
+          me = null;
+          render();
+          return undefined;
+        }
+        say(e.message);
+        return undefined;
+      } finally {
+        if (button) button.disabled = false;
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // Routing
+    // -----------------------------------------------------------------------
+
+    function go(path) {
+      win.history.pushState(null, "", path);
+      return render();
+    }
+
+    function onClick(e) {
+      const a = e.target.closest && e.target.closest("a[data-nav]");
+      if (!a || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      go(a.getAttribute("href"));
+    }
+
+    function chrome(signedIn) {
+      $("who").hidden = !signedIn;
+      $("tabs").hidden = !signedIn || !me.partner;
+      if (signedIn) $("who-name").textContent = me.member.name;
+    }
+
+    function setTab(name) {
+      for (const t of doc.querySelectorAll(".tab")) {
+        if (t.dataset.tab === name) t.setAttribute("aria-current", "page");
+        else t.removeAttribute("aria-current");
+      }
+    }
+
+    function setCount(n) {
+      $("decide-count").textContent = n ? String(n) : "";
+    }
+
+    async function render() {
+      seq++;
+      const route = parseRoute(win.location.pathname, win.location.search);
+      try {
+        if (route.name === "join") return await joinPage(route.token);
+        if (route.name === "reset") return await resetPage(route.token);
+        if (!me) {
+          const mine = seq;
+          try {
+            const m = await api("GET", "/me");
+            if (mine !== seq) return undefined;
+            me = m;
+          } catch (e) {
+            if (e.status === 401) return signInPage();
+            throw e;
+          }
+        }
+        chrome(true);
+        setTab(route.name);
+        if (!me.partner && route.name !== "account") return await invitePage();
+        return await PAGES[route.name](route);
+      } catch (e) {
+        if (e.status === 401) {
+          me = null;
+          return signInPage();
+        }
+        return show(el("p", { class: "empty" }, e.message), el("p", { class: "center" },
+          el("button", { class: "btn quiet", onclick: () => render() }, "try again")));
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // Signing in, households, invites, resets (NOD-6, NOD-7, NOD-8, NOD-38)
+    // -----------------------------------------------------------------------
+
+    function deviceTz() {
+      try {
+        return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+      } catch (e) {
+        return "UTC";
+      }
+    }
+
+    function accountFields(kind) {
+      return [
+        kind === "new" ? field("Your name", input({ name: "name", maxlength: "40", autocomplete: "nickname", required: true }), "what your partner sees") : null,
+        field("Username", input({ name: "username", maxlength: "24", autocomplete: "username", autocapitalize: "none", required: true })),
+        field("Password", input({ name: "password", type: "password", minlength: "8",
+          autocomplete: kind === "new" ? "new-password" : "current-password", required: true })),
+      ];
+    }
+
+    function values(form, names) {
+      const out = {};
+      for (const n of names) out[n] = form.elements[n].value;
+      return out;
+    }
+
+    function signedInAgain() {
+      me = null;
+      return go(BASE);
+    }
+
+    function signInPage() {
+      chrome(false);
+      const signIn = el("form", { class: "form", id: "signin-form" }, accountFields("old"),
+        el("div", { class: "form-actions" }, el("button", { class: "btn yes", type: "submit" }, "sign in")));
+      signIn.addEventListener("submit", (e) => {
+        e.preventDefault();
+        act(async () => {
+          await api("POST", "/login", values(signIn, ["username", "password"]));
+          me = null;
+          await render();
+        }, signIn.querySelector("button"));
+      });
+      const create = el("form", { class: "form", id: "household-form", hidden: true },
+        el("p", {}, "Start a household, then invite your partner. Each of you asks the other before buying."),
+        field("Sign-up code", input({ name: "code", required: true })),
+        accountFields("new"),
+        el("div", { class: "form-actions" }, el("button", { class: "btn yes", type: "submit" }, "start a household")));
+      create.addEventListener("submit", (e) => {
+        e.preventDefault();
+        act(async () => {
+          await api("POST", "/household", { ...values(create, ["code", "name", "username", "password"]), tz: deviceTz() });
+          await signedInAgain();
+        }, create.querySelector("button"));
+      });
+      const toggle = el("button", { class: "link-btn", type: "button", id: "household-toggle" }, "start a household");
+      toggle.addEventListener("click", () => {
+        create.hidden = !create.hidden;
+        signIn.hidden = !create.hidden;
+        toggle.textContent = create.hidden ? "start a household" : "sign in instead";
+      });
+      show(el("h1", { class: "lede" }, "Ask before you buy."), signIn, create, el("p", { class: "center" }, toggle));
+    }
+
+    async function joinPage(token) {
+      chrome(false);
+      let info;
+      try {
+        info = await load("/invite/" + encodeURIComponent(token));
+      } catch (e) {
+        return show(el("p", { class: "empty" }, e.message));
+      }
+      if (!info) return undefined;
+      const form = el("form", { class: "form", id: "join-form" }, accountFields("new"),
+        el("div", { class: "form-actions" }, el("button", { class: "btn yes", type: "submit" }, "join")));
+      form.addEventListener("submit", (e) => {
+        e.preventDefault();
+        act(async () => {
+          await api("POST", "/join", { token, ...values(form, ["name", "username", "password"]) });
+          await signedInAgain();
+        }, form.querySelector("button"));
+      });
+      return show(el("h1", { class: "lede" }, `${info.from} invited you to nod.`),
+        el("p", {}, `You each ask the other before buying something for yourself. ${info.from} sets the rules you ask under, and you set theirs.`),
+        form);
+    }
+
+    async function resetPage(token) {
+      chrome(false);
+      let info;
+      try {
+        info = await load("/reset/" + encodeURIComponent(token));
+      } catch (e) {
+        return show(el("p", { class: "empty" }, e.message));
+      }
+      if (!info) return undefined;
+      const form = el("form", { class: "form", id: "reset-form" },
+        field("New password", input({ name: "password", type: "password", minlength: "8", autocomplete: "new-password", required: true })),
+        el("div", { class: "form-actions" }, el("button", { class: "btn yes", type: "submit" }, "set password")));
+      form.addEventListener("submit", (e) => {
+        e.preventDefault();
+        act(async () => {
+          await api("POST", "/reset/use", { token, password: form.elements.password.value });
+          await signedInAgain();
+          say("Password set.");
+        }, form.querySelector("button"));
+      });
+      return show(el("h1", { class: "lede" }, `New password for ${info.name}`),
+        el("p", {}, `${info.from} made this link for ${info.username}. It signs out every other device.`), form);
+    }
+
+    /** Show a link to pass on, with a share or copy button. */
+    function linkBox(url, note) {
+      const box = el("input", { class: "link-out", readonly: true, value: url, "aria-label": "link" });
+      const share = el("button", { class: "btn", type: "button" }, win.navigator.share ? "share" : "copy");
+      share.addEventListener("click", () => act(async () => {
+        if (win.navigator.share) {
+          try {
+            await win.navigator.share({ url });
+          } catch (e) {
+            // a closed share sheet is not a failure
+          }
+          return;
+        }
+        try {
+          await win.navigator.clipboard.writeText(url);
+          say("Copied.");
+        } catch (e) {
+          box.select();
+          say("Copy the link from the box.");
+        }
+      }));
+      return el("div", { class: "link-box" }, el("div", { class: "row" }, box, share), el("p", { class: "hint" }, note));
+    }
+
+    async function invitePage() {
+      setTab("");
+      const out = el("div", {});
+      const make = el("button", { class: "btn yes", id: "invite-btn" }, "make an invite link");
+      make.addEventListener("click", () => act(async () => {
+        const r = await api("POST", "/invite");
+        out.replaceChildren(linkBox(r.url, `It works once, for ${r.days} days. A new link replaces this one.`));
+        make.textContent = "make a new link";
+      }, make));
+      return show(el("h1", { class: "lede" }, "Invite your partner."),
+        el("p", {}, "nod is for two. Once they join, each of you asks the other before buying something for yourself, under rules the other sets."),
+        el("p", {}, make), out,
+        el("nav", { class: "links" }, nav(BASE + "/account", "account")));
+    }
+
+    // -----------------------------------------------------------------------
+    // mine (NOD-31)
+    // -----------------------------------------------------------------------
+
+    function tag(r, meta, extra) {
+      const cls = "tag " + r.state;
+      const inner = [el("span", { class: "title" }, r.title), el("span", { class: "meta" }, meta),
+        price(r.state === "approved" ? r.approved_cents : r.state === "bought" ? r.actual_cents : r.price_cents, "price"),
+        extra];
+      return el("div", { class: "tag-wrap", "data-id": String(r.id) },
+        el("a", { class: cls, href: `${BASE}/r/${r.id}`, "data-nav": true }, inner));
+    }
+
+    function coolingBar(r) {
+      const start = Date.parse(r.asked_at);
+      const end = Date.parse(r.decide_after);
+      const pct = end > start ? Math.min(100, Math.max(0, ((now() - start) / (end - start)) * 100)) : 100;
+      return el("span", { class: "bar" }, el("span", { style: `width:${pct.toFixed(1)}%` }));
+    }
+
+    function untilText(iso) {
+      return left(Date.parse(iso) - now());
+    }
+
+    function group(title, small, kids) {
+      if (!kids.length) return null;
+      return el("section", { class: "group" }, el("h2", {}, title, small ? el("small", {}, small) : null),
+        el("div", { class: "tags" }, kids));
+    }
+
+    function allowanceLine(a, extra) {
+      if (!a) return null;
+      const spent = a.spent_cents + (extra || 0);
+      const over = spent > a.cents;
+      const pct = a.cents ? Math.min(100, (spent / a.cents) * 100) : 100;
+      return el("div", { class: "allow" },
+        el("div", { class: "allow-row" }, el("span", {}, a.month), el("span", {}, el("b", {}, dollars(spent)), ` of ${dollars(a.cents)}`)),
+        el("div", { class: "allow-bar" }, el("span", { class: over ? "over" : null, style: `width:${pct.toFixed(1)}%` })));
+    }
+
+    /** Stars for "worth it?" (NOD-24); `done` runs after saving. */
+    function worthPicker(r, withNote, done) {
+      const note = withNote ? input({ class: "note", maxlength: "500", placeholder: "a note (optional)", "aria-label": "Note" }) : null;
+      let rating = 0;
+      const save = async (body, button) => act(async () => {
+        await api("POST", `/requests/${r.id}/worth`, body);
+        await done(body);
+      }, button);
+      const stars = [1, 2, 3, 4, 5].map((n) => el("button", { type: "button", "aria-pressed": "false", "aria-label": `${n} of 5` }, String(n)));
+      const send = withNote ? el("button", { class: "btn small", type: "button", disabled: true }, "save") : null;
+      stars.forEach((b, i) => b.addEventListener("click", () => {
+        rating = i + 1;
+        stars.forEach((o, j) => o.setAttribute("aria-pressed", String(j <= i)));
+        if (withNote) send.disabled = false;
+        else save({ rating }, b);
+      }));
+      if (send) send.addEventListener("click", () => save({ rating, note: note.value }, send));
+      const skip = el("button", { type: "button", class: "link-btn" }, "skip");
+      skip.addEventListener("click", () => save({ dismiss: true }, skip));
+      return el("div", { class: "worth-pick" }, el("div", { class: "stars", role: "group", "aria-label": "Rating" }, stars, skip),
+        note ? el("div", { class: "reply" }, note, send) : null);
+    }
+
+    async function minePage() {
+      const d = await load("/home");
+      if (!d) return undefined;
+      me = { member: d.member, partner: d.partner, tz: d.tz };
+      chrome(true);
+      setCount(d.decide.length);
+      const p = partnerName();
+      const worth = d.worth_due.map((r) => el("section", { class: "worth", "aria-label": "Worth it" },
+        el("p", {}, el("b", {}, r.title), `, bought ${dateText(r.bought_at)} for ${dollars(r.actual_cents)}. Worth it?`),
+        worthPicker(r, false, (body) => {
+          say(body.dismiss ? "Skipped." : `Saved: ${r.title}, ${body.rating} of 5.`);
+          return render();
+        })));
+      const by = (s) => d.mine.filter((r) => r.state === s);
+      const approved = by("approved").map((r) => tag(r, [el("span", { class: "go" }, untilText(r.approval_ends) + " left"), " to buy",
+        r.approved_cents !== r.price_cents ? `, up to ${dollars(r.approved_cents)}` : ""]));
+      const waiting = by("waiting").map((r) => tag(r, "asked " + ago(now() - Date.parse(r.asked_at))));
+      const cooling = by("cooling").map((r) => tag(r, [el("span", { class: "sleep" }, untilText(r.decide_after)), ` until ${p} can say yes`], coolingBar(r)));
+      const parked = by("parked").map((r) => tag(r, "back " + dateText(r.parked_until)));
+      const open = approved.length + waiting.length + cooling.length + parked.length;
+      return show(
+        worth,
+        el("section", { class: "group summary" },
+          el("p", { class: "kept" }, d.kept_year_cents ? ["You've kept ", el("b", {}, dollars(d.kept_year_cents)), " this year."] : "Nothing kept yet this year."),
+          allowanceLine(d.allowance)),
+        group("Go buy it", "approved", approved),
+        group(`Waiting on ${p}`, null, waiting),
+        group("Sleeping on it", null, cooling),
+        group("Later", "not now", parked),
+        open ? null : el("p", { class: "empty" }, "Nothing open. Ask before you buy something."),
+        el("nav", { class: "links", "aria-label": "More" }, nav(BASE + "/history", "history"), nav(BASE + "/stats", "stats"),
+          nav(BASE + "/gifts", `gift ideas for ${p}`)),
+        nav(BASE + "/ask", "ask for something", { class: "ask-fab" }));
+    }
+
+    // -----------------------------------------------------------------------
+    // to decide (NOD-17, NOD-32)
+    // -----------------------------------------------------------------------
+
+    function answers(r) {
+      return el("dl", { class: "qa" },
+        el("dt", {}, "why now"), el("dd", {}, r.why),
+        el("dt", {}, "replaces"), el("dd", {}, r.replaces || "nothing"),
+        el("dt", {}, "use"), el("dd", {}, r.use),
+        el("dt", {}, "used/borrow"), el("dd", {}, r.checked === "yes" ? "checked" : r.checked === "no" ? "didn't find one" : "didn't check"));
+    }
+
+    function sub(r) {
+      return el("p", { class: "sub" }, `${r.category}, asked ${ago(now() - Date.parse(r.asked_at))}`,
+        r.link ? [", ", el("a", { href: r.link, target: "_blank", rel: "noopener noreferrer" }, linkHost(r.link))] : null);
+    }
+
+    /** Wait for a card's animation, or not at all when motion is reduced. */
+    function animate(node, cls) {
+      const reduced = !win.matchMedia || win.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      if (reduced) return Promise.resolve();
+      node.classList.add(cls);
+      return new Promise((resolve) => win.setTimeout(resolve, NOD_MS));
+    }
+
+    /** The decision buttons and their drawers (NOD-17). */
+    function decisionControls(r, wrap, after) {
+      const p = r.requester;
+      const drawers = {};
+      const choices = el("div", { class: "choices" });
+      const toggle = (name) => {
+        for (const [k, d] of Object.entries(drawers)) d.hidden = k !== name || !d.hidden;
+        const d = drawers[name];
+        if (d && !d.hidden) {
+          const first = d.querySelector("input");
+          if (first) first.focus();
+        }
+      };
+      const decide = (body, button, cls, msg) => act(async () => {
+        const v = await api("POST", `/requests/${r.id}/decide`, body);
+        await animate(wrap, cls);
+        say(msg(v));
+        await after();
+      }, button);
+      const note = (placeholder) => input({ class: "note", maxlength: "500", placeholder, "aria-label": "Note" });
+
+      const yes = el("button", { class: "btn yes", "data-act": "yes" }, "yes");
+      yes.addEventListener("click", () => decide({ decision: "yes" }, yes, "nodding",
+        (v) => `Approved. ${p} has until ${dateText(v.approval_ends)} to buy it.`));
+      const upTo = el("button", { class: "btn", "data-act": "up_to" }, "yes, up to...");
+      upTo.addEventListener("click", () => toggle("up_to"));
+      const later = el("button", { class: "btn quiet", "data-act": "later" }, "not now");
+      later.addEventListener("click", () => toggle("later"));
+      const no = el("button", { class: "btn no", "data-act": "no" }, "no");
+      no.addEventListener("click", () => toggle("no"));
+      const ask = el("button", { class: "btn quiet", "data-act": "ask" }, "ask");
+      ask.addEventListener("click", () => toggle("ask"));
+
+      const amount = input({ inputmode: "decimal", value: priceInput(r.price_cents), "aria-label": "Approve up to" });
+      const upToNote = note(`note for ${p} (optional)`);
+      const approve = el("button", { class: "btn yes", "data-act": "up_to-send" }, "approve");
+      approve.addEventListener("click", () => {
+        const cents = parseDollars(amount.value);
+        if (cents === null) return say("Type an amount, like 150 or 149.99.");
+        return decide({ decision: "up_to", amount_cents: cents, note: upToNote.value }, approve, "nodding",
+          () => `Approved up to ${dollars(cents)}.`);
+      });
+      drawers.up_to = el("div", { class: "drawer", hidden: true, "data-drawer": "up_to" },
+        el("div", { class: "row" }, el("span", { class: "price-in grow" }, amount), approve), upToNote);
+
+      const laterNote = note(`note for ${p} (optional)`);
+      const parks = PARK.map(([days, label]) => {
+        const b = el("button", { class: "btn small dusk", "data-days": String(days) }, label);
+        b.addEventListener("click", () => decide({ decision: "later", days, note: laterNote.value }, b, "leaving",
+          (v) => `Not now. It comes back ${dateText(v.parked_until)}.`));
+        return b;
+      });
+      const date = input({ type: "date", "aria-label": "Back on" });
+      const pick = el("button", { class: "btn small quiet", "data-act": "park-date" }, "on this date");
+      pick.addEventListener("click", () => {
+        if (!date.value) return say("Pick a date first.");
+        return decide({ decision: "later", until: date.value, note: laterNote.value }, pick, "leaving",
+          (v) => `Not now. It comes back ${dateText(v.parked_until)}.`);
+      });
+      drawers.later = el("div", { class: "drawer", hidden: true, "data-drawer": "later" },
+        el("div", { class: "row" }, parks), el("div", { class: "row" }, date, pick), laterNote);
+
+      const noNote = note(`note for ${p} (optional)`);
+      const sayNo = el("button", { class: "btn no", "data-act": "no-send" }, "say no");
+      sayNo.addEventListener("click", () => decide({ decision: "no", note: noNote.value }, sayNo, "leaving",
+        () => `Said no. ${p} will see your note.`));
+      drawers.no = el("div", { class: "drawer", hidden: true, "data-drawer": "no" }, noNote, el("div", { class: "row" }, sayNo));
+
+      const question = input({ class: "note", maxlength: "1000", placeholder: `question for ${p}`, "aria-label": "Question" });
+      const sendQ = el("button", { class: "btn", "data-act": "ask-send" }, "send question");
+      sendQ.addEventListener("click", () => act(async () => {
+        if (!question.value.trim()) return say("Type a question first.");
+        await api("POST", `/requests/${r.id}/comment`, { text: question.value });
+        question.value = "";
+        toggle("");
+        say("Question sent. It stays here until you decide.");
+        return after();
+      }, sendQ));
+      drawers.ask = el("div", { class: "drawer", hidden: true, "data-drawer": "ask" }, question, el("div", { class: "row" }, sendQ));
+
+      choices.append(yes, upTo, drawers.up_to, el("div", { class: "three" }, later, no, ask), drawers.later, drawers.no, drawers.ask);
+      return choices;
+    }
+
+    /** `no` and `skip the wait` on a partner's cooling request. */
+    function coolingControls(r, after) {
+      const no = el("button", { class: "btn small no", "data-act": "no" }, "no");
+      no.addEventListener("click", () => act(async () => {
+        await api("POST", `/requests/${r.id}/decide`, { decision: "no" });
+        say(`Said no to ${r.title}.`);
+        await after();
+      }, no));
+      const skip = el("button", { class: "btn small dusk", "data-act": "skip" }, "skip the wait");
+      skip.addEventListener("click", () => act(async () => {
+        await api("POST", `/requests/${r.id}/skip-wait`);
+        say(`${r.title} is ready to decide.`);
+        await after();
+      }, skip));
+      return el("span", { class: "actions" }, no, skip);
+    }
+
+    function decideCard(r, allowance) {
+      const wrap = el("div", { class: "card-wrap", "data-id": String(r.id) });
+      const money = allowance ? el("div", { class: "money" },
+        `${r.requester} in ${allowance.month}: ${dollars(allowance.spent_cents)} of ${dollars(allowance.cents)}. With this: `,
+        el("span", { class: allowance.spent_cents + r.price_cents > allowance.cents ? "over" : null },
+          `${dollars(allowance.spent_cents + r.price_cents)} of ${dollars(allowance.cents)}`)) : null;
+      wrap.append(el("article", { class: "card" },
+        el("p", { class: "big" }, price(r.price_cents)),
+        el("h3", {}, nav(`${BASE}/r/${r.id}`, r.title)),
+        sub(r), answers(r), money,
+        decisionControls(r, wrap, () => render())));
+      return wrap;
+    }
+
+    async function decidePage() {
+      const d = await load("/home");
+      if (!d) return undefined;
+      setCount(d.decide.length);
+      const p = partnerName();
+      const sleeping = d.sleeping.map((r) => el("div", { class: "tag-wrap", "data-id": String(r.id) },
+        el("div", { class: "tag cooling" }, el("span", { class: "title" }, nav(`${BASE}/r/${r.id}`, r.title)),
+          el("span", { class: "meta" }, el("span", { class: "sleep" }, untilText(r.decide_after)), " until you can say yes"),
+          price(r.price_cents, "price"), coolingBar(r), coolingControls(r, () => render()))));
+      return show(
+        d.decide.length ? el("div", { class: "decide" }, d.decide.map((r) => decideCard(r, d.partner_allowance)))
+          : el("p", { class: "empty" }, "Nothing to decide."),
+        group(`${p} is sleeping on`, null, sleeping));
+    }
+
+    // -----------------------------------------------------------------------
+    // asking and editing (NOD-13, NOD-15, NOD-20, NOD-33)
+    // -----------------------------------------------------------------------
+
+    /** The ask form, or the edit form for request `r`. */
+    function askForm(rules, r) {
+      const p = partnerName();
+      const editing = Boolean(r);
+      const f = el("form", { class: "form", id: "ask-form", novalidate: true });
+      const title = input({ name: "title", maxlength: "120", placeholder: "e.g. mechanical keyboard", value: r && r.title });
+      const priceBox = input({ name: "price", inputmode: "decimal", placeholder: "0", value: r && priceInput(r.price_cents) });
+      const wait = el("div", { class: "wait none", id: "wait", "aria-live": "polite" });
+      const full = el("div", { class: "form", id: "full-form" },
+        field("Link", input({ name: "link", inputmode: "url", maxlength: "2000", placeholder: "optional", value: r && r.link })),
+        field("Why now?", el("textarea", { name: "why", maxlength: "500", placeholder: "what changed, or why it can't wait" })),
+        field("What does it replace?", input({ name: "replaces", maxlength: "200", placeholder: "optional", value: r && r.replaces })),
+        seg("How often will you use it?", "use", USES, r && r.use),
+        seg("Checked for a used or borrowed one?", "checked", CHECKED, r && r.checked),
+        el("div", { class: "form-actions" }, nav(editing ? `${BASE}/r/${r.id}` : BASE, "cancel", { class: "btn quiet" }),
+          el("button", { class: "btn yes", type: "submit", id: "ask-send" }, editing ? "save" : `ask ${p}`)));
+      if (r) full.querySelector("textarea").value = r.why;
+      const logSmall = el("button", { class: "btn", type: "button", id: "log-small" }, "log as a small buy");
+      const small = el("div", { class: "form-actions", id: "small-actions", hidden: true }, nav(BASE, "cancel", { class: "btn quiet" }), logSmall);
+      const update = () => {
+        const cents = parseDollars(priceBox.value);
+        const isSmall = cents !== null && cents <= rules.ask_over_cents && !editing;
+        full.hidden = isSmall;
+        small.hidden = !isSmall;
+        if (cents === null) {
+          wait.className = "wait none";
+          wait.textContent = "Type a price to see how long it waits.";
+        } else if (cents <= rules.ask_over_cents) {
+          wait.className = "wait small";
+          wait.replaceChildren(el("b", {}, `${dollars(rules.ask_over_cents)} or under`),
+            editing ? " doesn't need asking. Withdraw this and log it as a small buy." : " doesn't need asking. Log it so it counts toward your spending.");
+        } else {
+          const hours = waitHours(rules, cents);
+          if (hours === 0) {
+            wait.className = "wait none";
+            wait.replaceChildren(el("b", {}, "No wait."), ` ${p} can decide as soon as you ask.`);
+          } else {
+            wait.className = "wait";
+            wait.replaceChildren(editing ? "It waits " : "You'll sleep on it for ", el("b", {}, waitText(hours)),
+              editing ? ` from when you asked, before ${p} can say yes.` : ` before ${p} can say yes.`);
+          }
+        }
+      };
+      priceBox.addEventListener("input", update);
+      update();
+      f.append(field("What do you want?", title), field("Price", el("span", { class: "price-in" }, priceBox)), wait,
+        seg("Category", "category", CATEGORIES, r && r.category), full, small);
+      const draft = () => ({
+        title: title.value,
+        price_cents: parseDollars(priceBox.value),
+        category: picked(f, "category"),
+        link: f.elements.link.value,
+        why: f.elements.why.value,
+        replaces: f.elements.replaces.value,
+        use: picked(f, "use"),
+        checked: picked(f, "checked"),
+      });
+      const missing = (d) => {
+        if (!d.title.trim()) return "Say what you want.";
+        if (d.price_cents === null) return "Type a price, like 32 or 31.99.";
+        if (!d.category) return "Pick a category.";
+        return null;
+      };
+      f.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const d = draft();
+        const problem = missing(d) || (!d.why.trim() ? "Say why now." : !d.use ? "Say how often you'll use it."
+          : !d.checked ? "Say whether you checked for a used or borrowed one." : null);
+        if (problem) return say(problem);
+        const send = f.querySelector("#ask-send");
+        return act(async () => {
+          const v = await api("POST", editing ? `/requests/${r.id}/edit` : "/requests", d);
+          say(editing ? "Saved." : v.state === "waiting" ? `Asked. ${p} can decide now.` : `Asked. You'll sleep on it first.`);
+          await go(`${BASE}/r/${v.id}`);
+        }, send);
+      });
+      logSmall.addEventListener("click", () => {
+        const d = draft();
+        const problem = missing(d);
+        if (problem) return say(problem);
+        return act(async () => {
+          await api("POST", "/small-buys", { title: d.title, price_cents: d.price_cents, category: d.category });
+          say(`Logged ${d.title}.`);
+          await go(BASE);
+        }, logSmall);
+      });
+      return f;
+    }
+
+    async function askPage() {
+      setTab("");
+      const rr = await load("/rules");
+      if (!rr) return undefined;
+      return show(nav(BASE, "back", { class: "back" }), askForm(rr.mine, null));
+    }
+
+    // -----------------------------------------------------------------------
+    // a request (NOD-14 to NOD-21, NOD-24, NOD-25, NOD-34)
+    // -----------------------------------------------------------------------
+
+    function stateText(r) {
+      const p = r.mine ? partnerName() : "you";
+      switch (r.state) {
+        case "cooling":
+          return `sleeping on it, ${untilText(r.decide_after)} left`;
+        case "waiting":
+          return `waiting on ${p}`;
+        case "parked":
+          return `not now, back ${dateText(r.parked_until)}`;
+        case "approved":
+          return (r.approved_cents !== r.price_cents ? `approved up to ${dollars(r.approved_cents)}` : "approved")
+            + `, ${untilText(r.approval_ends)} left to buy`;
+        case "bought":
+          return `bought for ${dollars(r.actual_cents)}, ${dateText(r.bought_at)}`;
+        case "refused":
+          return "no";
+        case "withdrawn":
+          return "withdrawn";
+        default:
+          return "approval ended";
+      }
+    }
+
+    /** One history line: its text, and a quoted part if any. */
+    function eventText(e) {
+      const who = e.by_id === me.member.id ? "You" : e.by;
+      const d = e.data || {};
+      const withNote = (text) => [text, d.note || null];
+      switch (e.kind) {
+        case "asked":
+          return [`${who} asked${d.again_from ? " again" : ""} for ${dollars(d.price_cents)}, ${d.wait_hours ? waitText(d.wait_hours) + " wait" : "no wait"}`];
+        case "edited": {
+          const parts = (d.changes || []).map((c) => c.field === "price_cents"
+            ? `the price from ${dollars(c.from)} to ${dollars(c.to)}` : FIELDS[c.field] || c.field);
+          return [`${who} changed ${parts.join(", ") || "it"}`];
+        }
+        case "approved":
+          return withNote(`${who} said yes${d.up_to ? `, up to ${dollars(d.amount_cents)}` : ""}`);
+        case "parked":
+          return withNote(`${who} said not now, until ${dateText(d.until)}`);
+        case "refused":
+          return withNote(`${who} said no`);
+        case "skipped":
+          return [`${who} skipped the wait`];
+        case "ready":
+          return ["Done sleeping on it"];
+        case "back":
+          return ["Back from later"];
+        case "expired":
+          return ["The approval ended"];
+        case "bought":
+          return [`${who} bought it for ${dollars(d.actual_cents)}`];
+        case "sent_back":
+          return [`${who} sent it back at ${dollars(d.price_cents)}`];
+        case "withdrawn":
+          return [d.asked_again ? `${who} asked again` : `${who} withdrew it`];
+        case "comment":
+          return [who, d.text];
+        case "worth":
+          return [`${who} rated it ${d.rating} of 5`, d.note || null];
+        default:
+          return [e.kind.replace(/_/g, " ")];
+      }
+    }
+
+    function historyList(r) {
+      return el("ol", { class: "history" }, r.events.map((e) => {
+        const [text, quote] = eventText(e);
+        return el("li", { class: e.kind === "comment" ? "comment" : null }, text, quote ? el("q", {}, quote) : null,
+          el("span", { class: "when" }, whenText(e.at)));
+      }));
+    }
+
+    function requestActions(r, wrap, reload) {
+      const out = el("div", { class: "choices" });
+      const post = (path, body, button, msg, next) => act(async () => {
+        const v = await api("POST", `/requests/${r.id}/${path}`, body);
+        if (msg) say(msg);
+        if (next) return go(`${BASE}/r/${v.id}`);
+        return reload();
+      }, button);
+      const button = (text, cls, fn) => {
+        const b = el("button", { class: "btn " + (cls || ""), type: "button" }, text);
+        b.addEventListener("click", () => fn(b));
+        return b;
+      };
+      const withdraw = button("withdraw", "no", (b) => {
+        if (win.confirm && !win.confirm("Withdraw this request? It can't be undone, but you can ask again.")) return undefined;
+        return post("withdraw", {}, b, "Withdrawn.");
+      });
+      const again = button("ask again", "", (b) => post("again", {}, b, "Asked again.", true));
+      if (r.mine) {
+        if (r.state === "cooling" || r.state === "waiting") {
+          const edit = button("edit", "quiet", () => act(async () => {
+            const rr = await api("GET", "/rules");
+            wrap.replaceChildren(askForm(rr.mine, r));
+          }));
+          out.append(edit, withdraw);
+        } else if (r.state === "parked") {
+          out.append(again, withdraw);
+        } else if (r.state === "approved") {
+          const amount = input({ inputmode: "decimal", value: priceInput(r.approved_cents), "aria-label": "What it cost" });
+          const problem = el("p", { class: "hint", hidden: true, id: "slack-problem" });
+          const sendBack = button("send it back", "dusk", (b) => {
+            const cents = parseDollars(amount.value);
+            return post("send-back", { price_cents: cents }, b, `Sent back at ${dollars(cents)}.`);
+          });
+          sendBack.hidden = true;
+          const save = button("save", "yes", (b) => {
+            const cents = parseDollars(amount.value);
+            if (cents === null) return say("Type what it cost, like 32 or 31.99.");
+            return act(async () => {
+              try {
+                await api("POST", `/requests/${r.id}/bought`, { actual_cents: cents });
+              } catch (e) {
+                if (e.code !== "over_slack") throw e;
+                problem.textContent = e.message;
+                problem.hidden = false;
+                sendBack.hidden = false;
+                return undefined;
+              }
+              say("Bought.");
+              return reload();
+            }, b);
+          });
+          const drawer = el("div", { class: "drawer", hidden: true, "data-drawer": "bought" },
+            el("div", { class: "row" }, el("span", { class: "price-in grow" }, amount), save), problem, sendBack);
+          const bought = button("I bought it", "yes", () => {
+            drawer.hidden = !drawer.hidden;
+            if (!drawer.hidden) amount.focus();
+          });
+          out.append(bought, withdraw, drawer);
+        } else if (["refused", "withdrawn", "expired"].includes(r.state) && !r.next_id) {
+          out.append(again);
+        }
+      } else if (r.state === "waiting") {
+        return decisionControls(r, wrap, reload);
+      } else if (r.state === "cooling") {
+        out.append(coolingControls(r, reload));
+      }
+      if (!r.mine && GIFTABLE.includes(r.state) && !r.next_id) {
+        out.append(giftButton(r, reload));
+      }
+      return out.childNodes.length ? out : null;
+    }
+
+    function giftButton(r, after) {
+      const b = el("button", { class: "btn small gift", type: "button", "aria-pressed": String(Boolean(r.gift)) },
+        r.gift ? "got it as a gift" : "mark as a gift");
+      b.addEventListener("click", () => act(async () => {
+        await api("POST", `/requests/${r.id}/gift`, { gift: !r.gift });
+        say(r.gift ? "Unmarked." : `Marked. ${r.requester} won't see this.`);
+        await after();
+      }, b));
+      return b;
+    }
+
+    async function requestPage(route) {
+      setTab("");
+      const r = await load(`/requests/${route.id}`);
+      if (!r) return undefined;
+      const reload = () => render();
+      const wrap = el("div", { class: "card-wrap" });
+      const chain = [
+        r.prior_id ? nav(`${BASE}/r/${r.prior_id}`, "the earlier ask") : null,
+        r.next_id ? nav(`${BASE}/r/${r.next_id}`, "asked again") : null,
+      ].filter(Boolean);
+      const worth = r.worth_rating ? el("p", { class: "sub" }, `Worth it: ${r.worth_rating} of 5`, r.worth_note ? `. ${r.worth_note}` : "")
+        : r.mine && r.state === "bought" && !r.worth_dismissed
+          ? el("div", { class: "money" }, el("p", {}, "Worth it?"), worthPicker(r, true, (body) => {
+            say(body.dismiss ? "Skipped." : "Saved.");
+            return reload();
+          }))
+          : null;
+      wrap.append(el("article", { class: "card" },
+        el("span", { class: "state " + r.state }, stateText(r)),
+        el("p", { class: "big" }, price(r.price_cents)),
+        el("h3", {}, r.title),
+        r.mine ? null : el("p", { class: "sub" }, `${r.requester} asked`),
+        sub(r), answers(r),
+        chain.length ? el("p", { class: "sub chain" }, chain.flatMap((a, i) => (i ? [", ", a] : [a]))) : null,
+        worth,
+        requestActions(r, wrap, reload)));
+      const text = input({ maxlength: "1000", placeholder: "comment", "aria-label": "Comment" });
+      const send = el("button", { class: "btn small", type: "submit" }, "send");
+      const reply = el("form", { class: "reply" }, text, send);
+      reply.addEventListener("submit", (e) => {
+        e.preventDefault();
+        if (!text.value.trim()) return undefined;
+        return act(async () => {
+          await api("POST", `/requests/${r.id}/comment`, { text: text.value });
+          await reload();
+        }, send);
+      });
+      const back = !r.mine && (r.state === "waiting" || r.state === "cooling") ? BASE + "/decide" : BASE;
+      return show(nav(back, "back", { class: "back" }), wrap,
+        el("section", { class: "group" }, el("h2", {}, "History"), historyList(r), reply));
+    }
+
+    // -----------------------------------------------------------------------
+    // settings (NOD-10, NOD-11, NOD-12, NOD-35)
+    // -----------------------------------------------------------------------
+
+    function waitSelect(hours) {
+      const opts = WAITS.includes(hours) ? WAITS : [...WAITS, hours].sort((a, b) => a - b);
+      return el("select", { "aria-label": "Wait" }, opts.map((h) => el("option", { value: String(h), selected: h === hours }, waitText(h))));
+    }
+
+    function rulesForm(rules) {
+      const p = partnerName();
+      const askOver = input({ name: "ask_over", inputmode: "decimal", value: priceInput(rules.ask_over_cents), "aria-label": "Ask over" });
+      const body = el("tbody", {});
+      const addTier = (t) => {
+        const floor = input({ class: "floor", inputmode: "decimal", value: priceInput(t.floor_cents), "aria-label": "From" });
+        const rm = el("button", { class: "link-btn", type: "button", "aria-label": "Remove tier" }, "remove");
+        const row = el("tr", {}, el("td", {}, "$", floor, " and up"), el("td", {}, waitSelect(t.wait_hours)), el("td", {}, rm));
+        rm.addEventListener("click", () => row.remove());
+        body.append(row);
+      };
+      rules.tiers.forEach(addTier);
+      const add = el("button", { class: "btn small quiet", type: "button" }, "add tier");
+      add.addEventListener("click", () => {
+        const floors = [...body.querySelectorAll(".floor")].map((i) => parseDollars(i.value) || 0);
+        addTier({ floor_cents: floors.length ? Math.max(...floors) * 2 : 5000, wait_hours: 24 });
+      });
+      const allowance = input({ name: "allowance", inputmode: "decimal", placeholder: "off", "aria-label": "Monthly allowance",
+        value: rules.allowance_cents === null ? "" : priceInput(rules.allowance_cents) });
+      const slack = input({ name: "slack", inputmode: "numeric", value: String(rules.slack_pct), "aria-label": "Price slack" });
+      const days = APPROVAL_DAYS.includes(rules.approval_days) ? APPROVAL_DAYS : [...APPROVAL_DAYS, rules.approval_days].sort((a, b) => a - b);
+      const approval = el("select", { name: "approval", "aria-label": "Approval lasts" },
+        days.map((d) => el("option", { value: String(d), selected: d === rules.approval_days }, d + " days")));
+      const save = el("button", { class: "btn yes", type: "submit" }, "save");
+      const f = el("form", { id: "rules-form" }, el("div", { class: "panel" },
+        el("div", { class: "setting" }, el("span", { class: "k" }, "Ask over", el("small", {}, "at or under this, no request needed")),
+          el("span", { class: "price-in" }, askOver)),
+        el("div", { class: "setting block" }, el("span", { class: "k" }, "Cooling off", el("small", {}, "how long a request waits before you can say yes; under the lowest tier, no wait")),
+          el("table", { class: "tiers" }, body), add),
+        el("div", { class: "setting" }, el("span", { class: "k" }, "Monthly allowance", el("small", {}, "blank for none")),
+          el("span", { class: "price-in" }, allowance)),
+        el("div", { class: "setting" }, el("span", { class: "k" }, "Price slack", el("small", {}, "how far over the approved amount is fine, in percent")), slack),
+        el("div", { class: "setting" }, el("span", { class: "k" }, "Approval lasts"), approval)),
+        el("div", { class: "form-actions" }, save));
+      f.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const ask = parseDollars(askOver.value);
+        if (ask === null) return say("Type an ask-over amount, like 10.");
+        const tiers = [];
+        for (const row of body.querySelectorAll("tr")) {
+          const floor = parseDollars(row.querySelector(".floor").value);
+          if (floor === null) return say("Each tier needs an amount, like 50.");
+          tiers.push({ floor_cents: floor, wait_hours: Number(row.querySelector("select").value) });
+        }
+        let allow = null;
+        if (allowance.value.trim()) {
+          allow = parseDollars(allowance.value);
+          if (allow === null) return say("Type an allowance, like 200, or leave it blank.");
+        }
+        if (!/^\d+$/.test(slack.value.trim())) return say("Type the price slack as a whole percent, like 10.");
+        return act(async () => {
+          const v = await api("POST", "/rules", { ask_over_cents: ask, tiers, allowance_cents: allow,
+            slack_pct: Number(slack.value), approval_days: Number(approval.value) });
+          say(v.changes.length ? `Saved. ${p} will be told.` : "Nothing changed.");
+          await render();
+        }, save);
+      });
+      return f;
+    }
+
+    function readonlyRules(rules, text) {
+      const row = (k, v) => el("div", { class: "setting" }, el("span", { class: "k" }, k), el("span", { class: "v" }, v));
+      return el("div", { class: "panel readonly", id: "my-rules" },
+        row("Ask over", dollars(rules.ask_over_cents)),
+        row("Cooling off", text.tiers),
+        row("Monthly allowance", rules.allowance_cents === null ? "none" : dollars(rules.allowance_cents)),
+        row("Price slack", rules.slack_pct + "%"),
+        row("Approval lasts", rules.approval_days + " days"));
+    }
+
+    async function settingsPage() {
+      setTab("");
+      const rr = await load("/rules");
+      if (!rr) return undefined;
+      const p = partnerName();
+      const here = deviceTz();
+      const useHere = el("button", { class: "btn small", type: "button", id: "tz-btn" }, `use ${here}`);
+      useHere.addEventListener("click", () => act(async () => {
+        await api("POST", "/household/tz", { tz: here });
+        me = null;
+        say(`Time zone set to ${here}.`);
+        await render();
+      }, useHere));
+      return show(nav(BASE, "back", { class: "back" }),
+        el("section", { class: "group first" }, el("h2", {}, `Rules for ${p}`, el("small", {}, "you set these")), rulesForm(rr.partner)),
+        el("section", { class: "group" }, el("h2", {}, "My rules", el("small", {}, `${p} sets these`)),
+          readonlyRules(rr.mine, rr.mine_text),
+          rr.changes.length ? el("ul", { class: "changes" }, rr.changes.map((c) => el("li", {}, `${dateText(c.at)}, ${c.by}: ${c.what}`))) : null),
+        el("section", { class: "group" }, el("h2", {}, "Household"), el("div", { class: "panel" },
+          el("div", { class: "setting" }, el("span", { class: "k" }, "Time zone", el("small", {}, "sets months and dates for both of you")),
+            el("span", { id: "tz" }, me.tz)),
+          here !== me.tz ? el("div", { class: "setting" }, el("span", { class: "k" }, "This device is in", el("small", {}, here)), useHere) : null)),
+        el("nav", { class: "links" }, nav(BASE + "/account", "account and devices")));
+    }
+
+    // -----------------------------------------------------------------------
+    // account (NOD-9, NOD-38)
+    // -----------------------------------------------------------------------
+
+    async function accountPage() {
+      setTab("");
+      const a = await load("/account");
+      if (!a) return undefined;
+      const name = input({ name: "name", maxlength: "40", value: a.member.name, "aria-label": "Name" });
+      const nameForm = el("form", { class: "reply", id: "name-form" }, name, el("button", { class: "btn small", type: "submit" }, "save"));
+      nameForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        act(async () => {
+          const v = await api("POST", "/account/name", { name: name.value });
+          me = null;
+          say(`You're ${v.name}.`);
+          await render();
+        }, nameForm.querySelector("button"));
+      });
+      const pw = el("form", { class: "form", id: "password-form" },
+        field("Current password", input({ name: "current", type: "password", autocomplete: "current-password" })),
+        field("New password", input({ name: "new", type: "password", minlength: "8", autocomplete: "new-password" })),
+        el("div", { class: "form-actions" }, el("button", { class: "btn", type: "submit" }, "change password")));
+      pw.addEventListener("submit", (e) => {
+        e.preventDefault();
+        act(async () => {
+          await api("POST", "/account/password", values(pw, ["current", "new"]));
+          say("Password changed. Other devices are signed out.");
+          await render();
+        }, pw.querySelector("button"));
+      });
+      const devices = el("div", { class: "panel", id: "devices" }, a.devices.map((d) => {
+        const end = d.current ? el("span", { class: "hint" }, "this device") : el("button", { class: "btn small quiet", type: "button" }, "sign out");
+        if (!d.current) end.addEventListener("click", () => act(async () => {
+          await api("POST", "/account/sign-out-device", { id: d.id });
+          say("Signed out.");
+          await render();
+        }, end));
+        return el("div", { class: "setting" }, el("span", { class: "k" }, deviceName(d.agent), el("small", {}, "used " + ago(now() - Date.parse(d.last_used)))), end);
+      }));
+      const others = el("button", { class: "btn small quiet", type: "button", hidden: a.devices.length < 2 }, "sign out everywhere else");
+      others.addEventListener("click", () => act(async () => {
+        const v = await api("POST", "/account/sign-out-others");
+        say(v.ended === 1 ? "Signed out 1 device." : `Signed out ${v.ended} devices.`);
+        await render();
+      }, others));
+      const signOut = el("button", { class: "btn no", type: "button", id: "sign-out" }, "sign out");
+      signOut.addEventListener("click", () => act(async () => {
+        await api("POST", "/logout");
+        me = null;
+        await go(BASE);
+      }, signOut));
+      const resetOut = el("div", {});
+      const reset = a.partner ? el("button", { class: "btn small", type: "button", id: "reset-btn" }, `make a reset link for ${a.partner.name}`) : null;
+      if (reset) reset.addEventListener("click", () => act(async () => {
+        const v = await api("POST", "/reset");
+        resetOut.replaceChildren(linkBox(v.url, `It sets a new password for ${a.partner.name} and works once, for ${v.hours} hours.`));
+      }, reset));
+      return show(nav(a.partner ? BASE + "/settings" : BASE, "back", { class: "back" }),
+        el("section", { class: "group first" }, el("h2", {}, "Name", el("small", {}, `signed in as ${a.member.username}`)), nameForm),
+        el("section", { class: "group" }, el("h2", {}, "Password"), pw),
+        reset ? el("section", { class: "group" }, el("h2", {}, `${a.partner.name} forgot their password?`), el("p", {}, reset), resetOut) : null,
+        el("section", { class: "group" }, el("h2", {}, "Devices"), devices, el("p", {}, others)),
+        el("p", { class: "center" }, signOut));
+    }
+
+    // -----------------------------------------------------------------------
+    // history, stats, gift ideas (NOD-23, NOD-25, NOD-36)
+    // -----------------------------------------------------------------------
+
+    function endedMeta(r) {
+      const day = dateText(r.ended_at);
+      switch (r.state) {
+        case "bought":
+          return `bought ${day}`;
+        case "refused":
+          return `no, ${day}`;
+        case "withdrawn":
+          return `withdrawn ${day}`;
+        default:
+          return `approval ended ${day}`;
+      }
+    }
+
+    async function historyPage(route) {
+      setTab("");
+      const who = route.params.get("who") === "partner" ? "partner" : "me";
+      const d = await load(`/history?who=${who}`);
+      if (!d) return undefined;
+      const p = partnerName();
+      const switcher = el("nav", { class: "tabs sub-tabs", "aria-label": "Whose history" },
+        nav(BASE + "/history", "mine", { class: "tab", "aria-current": who === "me" ? "page" : null }),
+        nav(BASE + "/history?who=partner", `${p}'s`, { class: "tab", "aria-current": who === "partner" ? "page" : null }));
+      const small = d.small_buys.map((s) => {
+        const rm = who === "me" ? el("button", { class: "link-btn", type: "button" }, "remove") : null;
+        if (rm) rm.addEventListener("click", () => act(async () => {
+          await api("POST", `/small-buys/${s.id}/remove`);
+          say(`Removed ${s.title}.`);
+          await render();
+        }, rm));
+        return el("li", {}, el("span", { class: "title" }, s.title), el("span", { class: "meta" }, `${s.category}, ${dateText(s.at)}`),
+          el("span", { class: "amt" }, dollars(s.price_cents)), rm);
+      });
+      return show(nav(BASE, "back", { class: "back" }), switcher,
+        group("Asked", null, d.requests.map((r) => tag(r, endedMeta(r)))),
+        small.length ? el("section", { class: "group" }, el("h2", {}, "Small buys", el("small", {}, "under the ask-over amount")),
+          el("ul", { class: "smalls" }, small)) : null,
+        d.requests.length || small.length ? null : el("p", { class: "empty" }, "Nothing here yet."));
+    }
+
+    function statsFor(name, s) {
+      const months = s.months.slice().reverse();
+      const label = (m) => {
+        const [y, mo] = m.split("-").map(Number);
+        return fmt(new Date(Date.UTC(y, mo - 1, 15)), { month: "short", year: "2-digit", timeZone: "UTC" });
+      };
+      const decided = s.months.reduce((t, m) => {
+        t.approved += m.approved;
+        t.refused += m.refused;
+        t.withdrawn += m.withdrawn;
+        return t;
+      }, { approved: 0, refused: 0, withdrawn: 0 });
+      const total = decided.approved + decided.refused + decided.withdrawn;
+      const share = (n) => (total ? Math.round((n / total) * 100) + "%" : "-");
+      return el("section", { class: "group" }, el("h2", {}, name),
+        el("p", { class: "sub" }, total ? `Of ${total} ended requests: ${share(decided.approved)} approved, ${share(decided.refused)} no, ${share(decided.withdrawn)} withdrawn.`
+          : "No ended requests in the last year."),
+        el("table", { class: "stats" },
+          el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "month"), el("th", { scope: "col" }, "bought"),
+            el("th", { scope: "col" }, "small"), el("th", { scope: "col" }, "kept"))),
+          el("tbody", {}, months.map((m) => el("tr", {}, el("th", { scope: "row" }, label(m.month)),
+            el("td", {}, m.bought_cents ? dollars(m.bought_cents) : "-"), el("td", {}, m.small_cents ? dollars(m.small_cents) : "-"),
+            el("td", {}, m.kept_cents ? dollars(m.kept_cents) : "-"))))),
+        s.categories.length ? el("table", { class: "stats" },
+          el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "category"), el("th", { scope: "col" }, "spent"), el("th", { scope: "col" }, "worth it"))),
+          el("tbody", {}, s.categories.map((c) => el("tr", {}, el("th", { scope: "row" }, c.category), el("td", {}, dollars(c.spent_cents)),
+            el("td", {}, c.worth_n ? `${c.worth_avg} of 5` : "-"))))) : null);
+    }
+
+    async function statsPage() {
+      setTab("");
+      const s = await load("/stats");
+      if (!s) return undefined;
+      return show(nav(BASE, "back", { class: "back" }), statsFor("You", s.mine), s.partner ? statsFor(partnerName(), s.partner) : null);
+    }
+
+    async function giftsPage() {
+      setTab("");
+      const g = await load("/gifts");
+      if (!g) return undefined;
+      const p = partnerName();
+      // the gift button sits under the tag, outside its link
+      const rows = g.requests.map((r) => el("div", { class: "gift-item" }, tag(r, r.state === "parked" ? "not now" : endedMeta(r)),
+        el("div", { class: "gift-row" }, giftButton(r, () => render()))));
+      return show(nav(BASE, "back", { class: "back" }),
+        el("h1", { class: "lede" }, `Gift ideas for ${p}`),
+        el("p", { class: "hint" }, `What ${p} asked for and didn't buy. ${p} never sees these marks.`),
+        rows.length ? el("div", { class: "tags" }, rows) : el("p", { class: "empty" }, "Nothing yet."));
+    }
+
+    const PAGES = {
+      mine: minePage,
+      decide: decidePage,
+      ask: askPage,
+      request: requestPage,
+      settings: settingsPage,
+      account: accountPage,
+      history: historyPage,
+      stats: statsPage,
+      gifts: giftsPage,
+    };
+
+    // -----------------------------------------------------------------------
+    // Life cycle
+    // -----------------------------------------------------------------------
+
+    /** Refresh the home tabs while visible and untouched. */
+    function refresh() {
+      if (!me || doc.visibilityState === "hidden") return;
+      const route = parseRoute(win.location.pathname, win.location.search);
+      if (route.name !== "mine" && route.name !== "decide") return;
+      const active = doc.activeElement;
+      if (active && active !== doc.body && $("view").contains(active)) return;
+      if ($("view").querySelector(".drawer:not([hidden])")) return;
+      render();
+    }
+
+    async function start() {
+      on(doc, "click", onClick);
+      on(win, "popstate", () => render());
+      on(doc, "visibilitychange", refresh);
+      ticker = win.setInterval(refresh, REFRESH_MS);
+      await render();
+    }
+
+    function stop() {
+      win.clearInterval(ticker);
+      win.clearTimeout(toastTimer);
+      for (const [t, type, fn] of listeners) t.removeEventListener(type, fn);
+    }
+
+    return { start, stop, render, go, refresh };
+  }
+
+  if (typeof module === "object" && module.exports) {
+    module.exports = { createNod, dollars, parseDollars, priceInput, waitText, waitHours, left, ago, deviceName, linkHost, parseRoute };
+  } else {
+    createNod(root).start();
+  }
+})(typeof window === "undefined" ? globalThis : window);

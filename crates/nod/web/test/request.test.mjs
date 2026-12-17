@@ -1,0 +1,422 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { boot, req, theirs, at, H, D } from "../helpers.mjs";
+
+function fill(page, fields) {
+  const f = page.$("ask-form");
+  for (const [k, v] of Object.entries(fields)) {
+    if (["category", "use", "checked"].includes(k)) f.querySelector(`input[name="${k}"][value="${v}"]`).checked = true;
+    else f.elements[k].value = v;
+  }
+}
+
+test("the ask form says how long a price waits as it is typed", async (t) => {
+  const page = await boot({ path: "/nod/ask" });
+  t.after(page.stop);
+  const wait = () => page.text("#wait");
+  assert.equal(wait(), "Type a price to see how long it waits.");
+  await page.type("[name=price]", "30");
+  assert.equal(wait(), "No wait. Alex can decide as soon as you ask.");
+  await page.type("[name=price]", "180");
+  assert.equal(wait(), "You'll sleep on it for 1 day before Alex can say yes.");
+  assert.equal(page.$("wait").className, "wait");
+  await page.type("[name=price]", "1,500");
+  assert.equal(wait(), "You'll sleep on it for 7 days before Alex can say yes.");
+  assert.equal(page.$("small-actions").hidden, true);
+  assert.equal(page.$("full-form").hidden, false);
+  await page.type("[name=price]", "8.50");
+  assert.equal(wait(), "$10 or under doesn't need asking. Log it so it counts toward your spending.");
+  assert.equal(page.$("small-actions").hidden, false);
+  assert.equal(page.$("full-form").hidden, true);
+});
+
+test("a small buy is logged instead of asked", async (t) => {
+  const page = await boot({ path: "/nod/ask", routes: { "POST /nod/api/small-buys": [200, { id: 3 }] } });
+  t.after(page.stop);
+  await page.type("[name=price]", "8.50");
+  await page.click(page.$("log-small"));
+  assert.equal(page.toast(), "Say what you want.");
+  fill(page, { title: "Coffee beans" });
+  await page.click(page.$("log-small"));
+  assert.equal(page.toast(), "Pick a category.");
+  fill(page, { category: "food and drink" });
+  await page.click(page.$("log-small"));
+  assert.deepEqual(page.last("POST /nod/api/small-buys").body, { title: "Coffee beans", price_cents: 850, category: "food and drink" });
+  assert.equal(page.toast(), "Logged Coffee beans.");
+  assert.equal(page.path(), "/nod");
+});
+
+test("asking checks each answer, posts the draft, and opens the request", async (t) => {
+  const page = await boot({ path: "/nod/ask", routes: {
+    "POST /nod/api/requests": [200, req({ id: 31, state: "cooling", decide_after: at(D) })],
+    "GET /nod/api/requests/31": [200, req({ id: 31, state: "cooling", decide_after: at(D) })],
+  } });
+  t.after(page.stop);
+  assert.equal(page.$("ask-send").textContent, "ask Alex");
+  const tries = [
+    [{}, "Say what you want."],
+    [{ title: "Keyboard" }, "Type a price, like 32 or 31.99."],
+    [{ price: "180" }, "Pick a category."],
+    [{ category: "tech" }, "Say why now."],
+    [{ why: "Spacebar sticks." }, "Say how often you'll use it."],
+    [{ use: "daily" }, "Say whether you checked for a used or borrowed one."],
+  ];
+  for (const [fields, message] of tries) {
+    fill(page, fields);
+    await page.submit("#ask-form");
+    assert.equal(page.toast(), message);
+  }
+  assert.equal(page.callsTo("POST /nod/api/requests").length, 0);
+  fill(page, { checked: "didn't check", link: "https://keychron.com", replaces: "old one" });
+  await page.submit("#ask-form");
+  assert.deepEqual(page.last("POST /nod/api/requests").body, {
+    title: "Keyboard", price_cents: 18000, category: "tech", link: "https://keychron.com", why: "Spacebar sticks.",
+    replaces: "old one", use: "daily", checked: "didn't check",
+  });
+  assert.equal(page.toast(), "Asked. You'll sleep on it first.");
+  assert.equal(page.path(), "/nod/r/31");
+});
+
+test("a request with no wait says the partner can decide now", async (t) => {
+  const page = await boot({ path: "/nod/ask", routes: {
+    "POST /nod/api/requests": [200, req({ id: 32, state: "waiting" })],
+    "GET /nod/api/requests/32": [200, req({ id: 32 })],
+  } });
+  t.after(page.stop);
+  fill(page, { title: "Socks", price: "32", category: "clothes", why: "holes", use: "daily", checked: "no" });
+  await page.submit("#ask-form");
+  assert.equal(page.toast(), "Asked. Alex can decide now.");
+});
+
+test("the server's refusal shows", async (t) => {
+  const page = await boot({ path: "/nod/ask", routes: { "POST /nod/api/requests": [400, { code: "invalid", message: "link must be http or https" }] } });
+  t.after(page.stop);
+  fill(page, { title: "Socks", price: "32", category: "clothes", why: "holes", use: "daily", checked: "no", link: "ftp://x" });
+  await page.submit("#ask-form");
+  assert.equal(page.toast(), "link must be http or https");
+  assert.equal(page.$("ask-send").disabled, false);
+});
+
+function event(kind, data, by = "James", by_id = 1, at_ = "2026-12-14T02:12:00Z") {
+  return { id: Math.random(), kind, by, by_id, data, at: at_ };
+}
+
+test("a request shows its card and its history in words", async (t) => {
+  const r = req({
+    state: "cooling",
+    asked_at: at(-12 * H),
+    decide_after: at(12 * H),
+    prior_id: 4,
+    replaces: "the old keyboard",
+    events: [
+      event("asked", { price_cents: 21000, wait_hours: 24, again_from: 4 }),
+      event("edited", { changes: [{ field: "price_cents", from: 21000, to: 18000 }, { field: "replaces", from: null, to: "the old keyboard" }, { field: "use", from: "weekly", to: "daily" }, { field: "future", from: 1, to: 2 }] }),
+      event("comment", { text: "Could you fix the spacebar?" }, "Alex", 2),
+      event("comment", { text: "It's soldered." }),
+      event("edited", {}),
+      event("mystery_kind", {}),
+    ],
+  });
+  const page = await boot({ path: "/nod/r/10", routes: { "GET /nod/api/requests/10": [200, r] } });
+  t.after(page.stop);
+  assert.equal(page.text(".state"), "sleeping on it, 12 h left");
+  assert.equal(page.q(".state").className, "state cooling");
+  assert.match(page.text(".card"), /\$180 Mechanical keyboard tech, asked 12 hours ago, keychron.com/);
+  assert.match(page.text(".card"), /replaces the old keyboard/);
+  assert.equal(page.button("the earlier ask").getAttribute("href"), "/nod/r/4");
+  const lines = page.qa(".history li").map((li) => page.text(`.history li:nth-child(${page.qa(".history li").indexOf(li) + 1})`));
+  assert.deepEqual(lines, [
+    "You asked again for $210, 1 day wait Dec 13, 9:12 pm",
+    "You changed the price from $210 to $180, what it replaces, how often, future Dec 13, 9:12 pm",
+    "Alex Could you fix the spacebar? Dec 13, 9:12 pm",
+    "You It's soldered. Dec 13, 9:12 pm",
+    "You changed it Dec 13, 9:12 pm",
+    "mystery kind Dec 13, 9:12 pm",
+  ]);
+  assert.equal(page.qa(".history li.comment").length, 2);
+  assert.equal(page.q(".back").getAttribute("href"), "/nod");
+});
+
+test("decisions and endings read in the history", async (t) => {
+  const r = req({
+    state: "bought",
+    actual_cents: 17500,
+    bought_at: at(-D),
+    worth_rating: 4,
+    worth_note: "dry",
+    events: [
+      event("asked", { price_cents: 18000, wait_hours: 0 }),
+      event("skipped", {}, "Alex", 2),
+      event("ready", {}, null, null),
+      event("parked", { until: "2027-01-15T05:00:00Z", note: "after the holidays" }, "Alex", 2),
+      event("back", {}, null, null),
+      event("approved", { amount_cents: 18000, up_to: false, days: 14, note: null }, "Alex", 2),
+      event("sent_back", { from_cents: 18000, approved_cents: 18000, price_cents: 19900 }),
+      event("approved", { amount_cents: 20000, up_to: true, days: 14, note: "fine" }, "Alex", 2),
+      event("bought", { actual_cents: 17500 }),
+      event("worth", { rating: 4, note: "dry" }),
+    ],
+  });
+  const page = await boot({ path: "/nod/r/10", routes: { "GET /nod/api/requests/10": [200, r] } });
+  t.after(page.stop);
+  const text = page.text(".history").replace(/ Dec 13, 9:12 pm/g, " |");
+  assert.equal(text, [
+    "You asked for $180, no wait |",
+    "Alex skipped the wait |",
+    "Done sleeping on it |",
+    "Alex said not now, until Jan 15, 2027 after the holidays |",
+    "Back from later |",
+    "Alex said yes |",
+    "You sent it back at $199 |",
+    "Alex said yes, up to $200 fine |",
+    "You bought it for $175 |",
+    "You rated it 4 of 5 dry |",
+  ].join(" "));
+  assert.equal(page.text(".state"), "bought for $175, Dec 15");
+  assert.match(page.text(".card"), /Worth it: 4 of 5. dry/);
+  assert.equal(page.q(".card .choices"), null);
+});
+
+test("refusals, withdrawals, and expiries read in the history", async (t) => {
+  const r = req({
+    state: "expired",
+    approved_cents: 18000,
+    events: [
+      event("refused", { note: null }, "Alex", 2),
+      event("withdrawn", {}),
+      event("withdrawn", { asked_again: true }),
+      event("expired", {}, null, null),
+    ],
+  });
+  const page = await boot({ path: "/nod/r/10", routes: { "GET /nod/api/requests/10": [200, r] } });
+  t.after(page.stop);
+  const text = page.text(".history").replace(/ Dec 13, 9:12 pm/g, " |");
+  assert.equal(text, "Alex said no | You withdrew it | You asked again | The approval ended |");
+  assert.equal(page.text(".state"), "approval ended");
+});
+
+test("each state has its words", async (t) => {
+  const cases = [
+    [req({ state: "waiting" }), "waiting on Alex"],
+    [theirs({ state: "waiting" }), "waiting on you"],
+    [req({ state: "parked", parked_until: "2027-02-01T05:00:00Z" }), "not now, back Feb 1, 2027"],
+    [req({ state: "approved", approved_cents: 18000, approval_ends: at(3 * D) }), "approved, 3 days left to buy"],
+    [req({ state: "approved", approved_cents: 15000, approval_ends: at(5 * H) }), "approved up to $150, 5 h left to buy"],
+    [req({ state: "refused" }), "no"],
+    [req({ state: "withdrawn" }), "withdrawn"],
+  ];
+  for (const [r, words] of cases) {
+    const page = await boot({ path: `/nod/r/${r.id}`, routes: { [`GET /nod/api/requests/${r.id}`]: [200, r] } });
+    assert.equal(page.text(".state"), words);
+    page.stop();
+  }
+});
+
+test("an open request of mine is edited in place", async (t) => {
+  const r = req({ state: "cooling", decide_after: at(D), why: "Spacebar\nsticks.", use: "weekly", checked: "no" });
+  const page = await boot({ path: "/nod/r/10", routes: {
+    "GET /nod/api/requests/10": [200, r],
+    "POST /nod/api/requests/10/edit": [200, r],
+  } });
+  t.after(page.stop);
+  await page.click("edit");
+  const f = page.$("ask-form");
+  assert.equal(f.elements.title.value, "Mechanical keyboard");
+  assert.equal(f.elements.price.value, "180");
+  assert.equal(f.elements.why.value, "Spacebar\nsticks.");
+  assert.equal(f.querySelector("input[name=use]:checked").value, "weekly");
+  assert.equal(page.$("ask-send").textContent, "save");
+  assert.equal(page.text("#wait"), "It waits 1 day from when you asked, before Alex can say yes.");
+  await page.type("[name=price]", "5");
+  assert.equal(page.text("#wait"), "$10 or under doesn't need asking. Withdraw this and log it as a small buy.");
+  assert.equal(page.$("small-actions").hidden, true);
+  assert.equal(page.button("cancel", "#full-form").getAttribute("href"), "/nod/r/10");
+  await page.type("[name=price]", "170");
+  await page.submit("#ask-form");
+  assert.equal(page.last("POST /nod/api/requests/10/edit").body.price_cents, 17000);
+  assert.equal(page.toast(), "Saved.");
+});
+
+test("withdrawing asks first", async (t) => {
+  const r = req({ state: "waiting" });
+  const page = await boot({ path: "/nod/r/10", confirmAnswer: false, routes: {
+    "GET /nod/api/requests/10": [200, r],
+    "POST /nod/api/requests/10/withdraw": [200, { ...r, state: "withdrawn" }],
+  } });
+  t.after(page.stop);
+  await page.click("withdraw");
+  assert.equal(page.confirms.length, 1);
+  assert.equal(page.callsTo("POST /nod/api/requests/10/withdraw").length, 0);
+});
+
+test("withdrawing withdraws once confirmed", async (t) => {
+  const r = req({ state: "waiting" });
+  const page = await boot({ path: "/nod/r/10", routes: {
+    "GET /nod/api/requests/10": [200, r],
+    "POST /nod/api/requests/10/withdraw": [200, { ...r, state: "withdrawn" }],
+  } });
+  t.after(page.stop);
+  await page.click("withdraw");
+  assert.equal(page.callsTo("POST /nod/api/requests/10/withdraw").length, 1);
+  assert.equal(page.toast(), "Withdrawn.");
+});
+
+test("an approved request is marked bought at what it cost", async (t) => {
+  const r = req({ state: "approved", approved_cents: 18000, approval_ends: at(D) });
+  const page = await boot({ path: "/nod/r/10", routes: {
+    "GET /nod/api/requests/10": [200, r],
+    "POST /nod/api/requests/10/bought": [200, r],
+  } });
+  t.after(page.stop);
+  await page.click("I bought it");
+  const drawer = page.q('[data-drawer="bought"]');
+  assert.equal(drawer.hidden, false);
+  assert.equal(drawer.querySelector("input").value, "180");
+  drawer.querySelector("input").value = "nope";
+  await page.click("save", drawer);
+  assert.equal(page.toast(), "Type what it cost, like 32 or 31.99.");
+  drawer.querySelector("input").value = "175.50";
+  await page.click("save", drawer);
+  assert.deepEqual(page.last("POST /nod/api/requests/10/bought").body, { actual_cents: 17550 });
+  assert.equal(page.toast(), "Bought.");
+});
+
+test("over the price slack offers to send it back", async (t) => {
+  const r = req({ state: "approved", approved_cents: 18000, approval_ends: at(D) });
+  const message = "$250 is more than 10% over the approved $180; send it back with the new price";
+  const page = await boot({ path: "/nod/r/10", routes: {
+    "GET /nod/api/requests/10": [200, r],
+    "POST /nod/api/requests/10/bought": [409, { code: "over_slack", message }],
+    "POST /nod/api/requests/10/send-back": [200, { ...r, state: "waiting" }],
+  } });
+  t.after(page.stop);
+  await page.click("I bought it");
+  const drawer = page.q('[data-drawer="bought"]');
+  drawer.querySelector("input").value = "250";
+  await page.click("save", drawer);
+  assert.equal(page.text("#slack-problem"), message);
+  await page.click("send it back", drawer);
+  assert.deepEqual(page.last("POST /nod/api/requests/10/send-back").body, { price_cents: 25000 });
+  assert.equal(page.toast(), "Sent back at $250.");
+});
+
+test("other failures marking bought show as a toast", async (t) => {
+  const r = req({ state: "approved", approved_cents: 18000, approval_ends: at(D) });
+  const page = await boot({ path: "/nod/r/10", routes: {
+    "GET /nod/api/requests/10": [200, r],
+    "POST /nod/api/requests/10/bought": [409, { code: "conflict", message: "this approval has ended" }],
+  } });
+  t.after(page.stop);
+  await page.click("I bought it");
+  await page.click("I bought it");
+  assert.equal(page.q('[data-drawer="bought"]').hidden, true);
+  await page.click("I bought it");
+  await page.click("save", page.q('[data-drawer="bought"]'));
+  assert.equal(page.toast(), "this approval has ended");
+});
+
+test("an ended or parked request is asked again", async (t) => {
+  for (const state of ["refused", "parked"]) {
+    const r = req({ state, parked_until: at(30 * D) });
+    const page = await boot({ path: "/nod/r/10", routes: {
+      "GET /nod/api/requests/10": [200, r],
+      "POST /nod/api/requests/10/again": [200, req({ id: 11, state: "cooling", decide_after: at(D) })],
+      "GET /nod/api/requests/11": [200, req({ id: 11, state: "cooling", decide_after: at(D), prior_id: 10 })],
+    } });
+    await page.click("ask again");
+    assert.equal(page.path(), "/nod/r/11", state);
+    assert.equal(page.toast(), "Asked again.");
+    page.stop();
+  }
+});
+
+test("a request already asked again links forward and offers nothing", async (t) => {
+  const page = await boot({ path: "/nod/r/10", routes: { "GET /nod/api/requests/10": [200, req({ state: "refused", next_id: 11 })] } });
+  t.after(page.stop);
+  assert.equal(page.button("asked again").getAttribute("href"), "/nod/r/11");
+  assert.equal(page.q(".card .choices"), null);
+});
+
+test("the partner decides from the request page and comes back to it", async (t) => {
+  const r = theirs({ state: "waiting" });
+  const page = await boot({ path: "/nod/r/20", routes: {
+    "GET /nod/api/requests/20": [200, r],
+    "POST /nod/api/requests/20/decide": [200, { ...r, state: "refused" }],
+  } });
+  t.after(page.stop);
+  assert.match(page.text(".card"), /Alex asked/);
+  assert.equal(page.q(".back").getAttribute("href"), "/nod/decide");
+  await page.click("no", ".card .three");
+  await page.click("say no");
+  assert.equal(page.callsTo("GET /nod/api/requests/20").length, 2);
+});
+
+test("the partner's cooling request offers no and skip the wait", async (t) => {
+  const r = theirs({ state: "cooling", decide_after: at(D) });
+  const page = await boot({ path: "/nod/r/20", routes: { "GET /nod/api/requests/20": [200, r] } });
+  t.after(page.stop);
+  assert.ok(page.button("skip the wait"));
+  assert.ok(page.button("no"));
+});
+
+test("the partner marks an ended request as a gift, and unmarks it", async (t) => {
+  let r = theirs({ state: "refused", gift: false });
+  const page = await boot({ path: "/nod/r/20", routes: {
+    "GET /nod/api/requests/20": () => [200, r],
+    "POST /nod/api/requests/20/gift": (body) => {
+      r = { ...r, gift: body.gift };
+      return [200, r];
+    },
+  } });
+  t.after(page.stop);
+  const b = page.q(".gift");
+  assert.equal(b.getAttribute("aria-pressed"), "false");
+  assert.equal(b.textContent, "mark as a gift");
+  await page.click(b);
+  assert.deepEqual(page.last("POST /nod/api/requests/20/gift").body, { gift: true });
+  assert.equal(page.toast(), "Marked. Alex won't see this.");
+  assert.equal(page.q(".gift").textContent, "got it as a gift");
+  await page.click(page.q(".gift"));
+  assert.deepEqual(page.last("POST /nod/api/requests/20/gift").body, { gift: false });
+  assert.equal(page.toast(), "Unmarked.");
+});
+
+test("worth it? on a bought request takes a note", async (t) => {
+  const r = req({ state: "bought", actual_cents: 18000, bought_at: at(-31 * D) });
+  const page = await boot({ path: "/nod/r/10", routes: {
+    "GET /nod/api/requests/10": [200, r],
+    "POST /nod/api/requests/10/worth": [200, r],
+  } });
+  t.after(page.stop);
+  const save = page.button("save", ".worth-pick");
+  assert.equal(save.disabled, true);
+  await page.click("3", ".worth-pick");
+  assert.equal(save.disabled, false);
+  assert.deepEqual(page.qa(".stars [aria-pressed]").map((b) => b.getAttribute("aria-pressed")), ["true", "true", "true", "false", "false"]);
+  page.q(".worth-pick .note").value = "too loud";
+  await page.click(save);
+  assert.deepEqual(page.last("POST /nod/api/requests/10/worth").body, { rating: 3, note: "too loud" });
+  assert.equal(page.toast(), "Saved.");
+  await page.click("skip", ".worth-pick");
+  assert.equal(page.toast(), "Skipped.");
+});
+
+test("comments are sent from the request page", async (t) => {
+  const page = await boot({ path: "/nod/r/10", routes: {
+    "GET /nod/api/requests/10": [200, req()],
+    "POST /nod/api/requests/10/comment": [200, req()],
+  } });
+  t.after(page.stop);
+  await page.submit(".reply");
+  assert.equal(page.callsTo("POST /nod/api/requests/10/comment").length, 0);
+  page.q(".reply input").value = "found it cheaper";
+  await page.submit(".reply");
+  assert.deepEqual(page.last("POST /nod/api/requests/10/comment").body, { text: "found it cheaper" });
+  assert.equal(page.callsTo("GET /nod/api/requests/10").length, 2);
+});
+
+test("a missing request says so", async (t) => {
+  const page = await boot({ path: "/nod/r/99", routes: { "GET /nod/api/requests/99": [404, { code: "not_found", message: "no such request" }] } });
+  t.after(page.stop);
+  assert.match(page.text(), /no such request/);
+});

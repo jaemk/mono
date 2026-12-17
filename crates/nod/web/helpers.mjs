@@ -1,0 +1,253 @@
+// Boots the nod client against jsdom with a fake fetch, clipboard, share
+// sheet, and clock, so tests drive the real page script.
+import { JSDOM } from "jsdom";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const html = readFileSync(new URL("../assets/index.html", import.meta.url), "utf8");
+export const nod = require("../assets/static/app.js");
+
+export const MIN = 60000;
+export const H = 60 * MIN;
+export const D = 24 * H;
+/** The page's now: 1 pm on Dec 16 2026 in New York. */
+export const NOW = Date.parse("2026-12-16T18:00:00Z");
+export const at = (ms) => new Date(NOW + ms).toISOString();
+
+export const JAMES = {
+  member: { id: 1, name: "James", username: "james" },
+  partner: { id: 2, name: "Alex" },
+  tz: "America/New_York",
+};
+
+export const RULES = {
+  ask_over_cents: 1000,
+  tiers: [
+    { floor_cents: 5000, wait_hours: 24 },
+    { floor_cents: 20000, wait_hours: 72 },
+    { floor_cents: 100000, wait_hours: 168 },
+  ],
+  allowance_cents: null,
+  slack_pct: 10,
+  approval_days: 14,
+};
+
+/** A request of James's, as the api sends it. */
+export function req(extra = {}) {
+  return {
+    id: 10,
+    requester_id: 1,
+    requester: "James",
+    mine: true,
+    title: "Mechanical keyboard",
+    price_cents: 18000,
+    category: "tech",
+    link: "https://www.keychron.com/k2",
+    why: "Spacebar sticks.",
+    replaces: null,
+    use: "daily",
+    checked: "yes",
+    state: "waiting",
+    asked_at: at(-2 * H),
+    decide_after: at(-1 * H),
+    approved_cents: null,
+    approval_ends: null,
+    parked_until: null,
+    bought_at: null,
+    actual_cents: null,
+    ended_at: null,
+    worth_rating: null,
+    worth_note: null,
+    worth_dismissed: false,
+    prior_id: null,
+    next_id: null,
+    gift: null,
+    events: [],
+    ...extra,
+  };
+}
+
+/** A request of Alex's, as James sees it. */
+export function theirs(extra = {}) {
+  return req({ id: 20, requester_id: 2, requester: "Alex", mine: false, title: "Stand mixer", price_cents: 43000,
+    category: "home", link: null, gift: false, ...extra });
+}
+
+export function home(extra = {}) {
+  return { ...JAMES, mine: [], worth_due: [], kept_year_cents: 0, allowance: null, decide: [], sleeping: [],
+    partner_allowance: null, ...extra };
+}
+
+export function rules(extra = {}) {
+  return { mine: RULES, mine_text: { tiers: "1 day from $50, 3 days from $200, 7 days from $1,000" }, changes: [],
+    partner: RULES, ...extra };
+}
+
+const BLOCKS = new Set(["P", "DIV", "LI", "DT", "DD", "H1", "H2", "H3", "SECTION", "NAV", "FORM", "BUTTON", "SMALL",
+  "LABEL", "TD", "TH", "Q", "TR", "LEGEND", "INPUT", "SELECT", "TEXTAREA"]);
+
+// spans laid out as cells of a grid or flex row
+const CELLS = new Set(["title", "meta", "price", "amt", "k", "v", "state", "actions", "when"]);
+
+function readable(node) {
+  if (node.nodeType === 3) return node.data;
+  if (node.nodeType !== 1 || node.hidden) return "";
+  const inner = [...node.childNodes].map(readable).join("");
+  const cell = CELLS.has(node.className) || (node.parentNode && node.parentNode.className === "allow-row");
+  return BLOCKS.has(node.tagName) || cell ? ` ${inner} ` : inner;
+}
+
+/** Let pending promise callbacks run. */
+export async function flush() {
+  for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
+}
+
+/**
+ * Start the page at `path`. `routes` maps `"METHOD /url"` to `[status, body]`
+ * or a function of the json body returning one; `"offline"` makes the fetch
+ * fail. Unrouted requests get a 404.
+ */
+export async function boot({
+  path = "/nod",
+  me = JAMES,
+  routes = {},
+  confirmAnswer = true,
+  share = null,
+  clipboardFails = false,
+  reducedMotion = true,
+} = {}) {
+  const dom = new JSDOM(html, { url: "https://kominick.com" + path });
+  const w = dom.window;
+  const calls = [];
+  const table = {
+    "GET /nod/api/me": me ? [200, me] : [401, { code: "unauthorized", message: "sign in first" }],
+    "GET /nod/api/home": [200, home()],
+    "GET /nod/api/rules": [200, rules()],
+    ...routes,
+  };
+  const fetch = async (url, init) => {
+    const key = `${init.method} ${url}`;
+    const body = init.body ? JSON.parse(init.body) : undefined;
+    calls.push({ key, body, headers: init.headers });
+    const route = table[key];
+    const out = typeof route === "function" ? await route(body) : route || [404, { code: "not_found", message: "not found" }];
+    if (out === "offline") throw new TypeError("failed to fetch");
+    const [status, data] = out;
+    return {
+      ok: status < 400,
+      status,
+      json: async () => {
+        if (data === undefined) throw new SyntaxError("no json");
+        return data;
+      },
+    };
+  };
+  const clipboard = [];
+  const shared = [];
+  const confirms = [];
+  const env = {
+    document: w.document,
+    location: w.location,
+    history: w.history,
+    fetch,
+    now: () => NOW,
+    setTimeout: (fn, ms) => {
+      const t = globalThis.setTimeout(fn, ms);
+      if (t.unref) t.unref();
+      return t;
+    },
+    clearTimeout: (t) => globalThis.clearTimeout(t),
+    setInterval: (fn, ms) => {
+      const t = globalThis.setInterval(fn, ms);
+      if (t.unref) t.unref();
+      return t;
+    },
+    clearInterval: (t) => globalThis.clearInterval(t),
+    addEventListener: w.addEventListener.bind(w),
+    removeEventListener: w.removeEventListener.bind(w),
+    scrollTo: () => {},
+    matchMedia: reducedMotion ? undefined : () => ({ matches: false }),
+    confirm: (msg) => {
+      confirms.push(msg);
+      return confirmAnswer;
+    },
+    navigator: {
+      clipboard: {
+        writeText: async (text) => {
+          if (clipboardFails) throw new Error("denied");
+          clipboard.push(text);
+        },
+      },
+      share: share ? async (data) => {
+        shared.push(data);
+        if (share === "cancel") throw new Error("AbortError");
+      } : undefined,
+    },
+  };
+  const app = nod.createNod(env);
+  await app.start();
+  await flush();
+  const $ = (id) => w.document.getElementById(id);
+  const q = (sel) => w.document.querySelector(sel);
+  const page = {
+    app,
+    w,
+    doc: w.document,
+    $,
+    q,
+    qa: (sel) => [...w.document.querySelectorAll(sel)],
+    calls,
+    clipboard,
+    shared,
+    confirms,
+    table,
+    /** Change what the fake server answers. */
+    route(key, value) {
+      table[key] = value;
+    },
+    callsTo(key) {
+      return calls.filter((c) => c.key === key);
+    },
+    last(key) {
+      return page.callsTo(key).at(-1);
+    },
+    toast() {
+      return $("toast").classList.contains("show") ? $("toast").textContent : null;
+    },
+    /** The text under `sel`, with a space between blocks, as it reads. */
+    text(sel = "#view") {
+      return readable(q(sel)).replace(/\s+/g, " ").trim();
+    },
+    /** The button (or link) in `scope` whose text is `label`. */
+    button(label, scope = "#view") {
+      const root = typeof scope === "string" ? q(scope) : scope;
+      const b = [...root.querySelectorAll("button, a")].find((x) => x.textContent.trim() === label);
+      if (!b) throw new Error(`no "${label}" in ${typeof scope === "string" ? scope : scope.className}`);
+      return b;
+    },
+    async click(label, scope) {
+      const b = typeof label === "string" ? page.button(label, scope) : label;
+      b.click();
+      await flush();
+    },
+    async type(target, value) {
+      const i = typeof target === "string" ? q(target) : target;
+      i.value = value;
+      i.dispatchEvent(new w.Event("input", { bubbles: true }));
+      await flush();
+    },
+    async submit(sel) {
+      q(sel).dispatchEvent(new w.Event("submit", { cancelable: true, bubbles: true }));
+      await flush();
+    },
+    path() {
+      return w.location.pathname + w.location.search;
+    },
+    stop() {
+      app.stop();
+      w.close();
+    },
+  };
+  return page;
+}

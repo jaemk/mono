@@ -1,0 +1,288 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { boot, JAMES, at, H, D } from "../helpers.mjs";
+
+const ALONE = { ...JAMES, partner: null };
+
+test("without a session the page offers sign in and hides the tabs", async (t) => {
+  const page = await boot({ me: null });
+  t.after(page.stop);
+  assert.ok(page.$("signin-form"));
+  assert.equal(page.$("tabs").hidden, true);
+  assert.equal(page.$("who").hidden, true);
+  assert.equal(page.$("household-form").hidden, true);
+});
+
+test("signing in posts the username and password, then shows home", async (t) => {
+  const page = await boot({ me: null, routes: { "POST /nod/api/login": () => {
+    page.route("GET /nod/api/me", [200, JAMES]);
+    return [200, { ok: true }];
+  } } });
+  t.after(page.stop);
+  page.q("#signin-form [name=username]").value = "james";
+  page.q("#signin-form [name=password]").value = "correct horse";
+  await page.submit("#signin-form");
+  assert.deepEqual(page.last("POST /nod/api/login").body, { username: "james", password: "correct horse" });
+  assert.equal(page.last("POST /nod/api/login").headers["Content-Type"], "application/json");
+  assert.equal(page.$("who-name").textContent, "James");
+  assert.equal(page.$("tabs").hidden, false);
+  assert.equal(page.q(".tab[aria-current=page]").dataset.tab, "mine");
+});
+
+test("a wrong password says why and stays on sign in", async (t) => {
+  const page = await boot({ me: null, routes: { "POST /nod/api/login": [401, { code: "unauthorized", message: "wrong username or password" }] } });
+  t.after(page.stop);
+  await page.submit("#signin-form");
+  // a 401 from sign in itself is a sign in page again, not a toast
+  assert.ok(page.$("signin-form"));
+});
+
+test("a locked account shows the server's message", async (t) => {
+  const page = await boot({ me: null, routes: { "POST /nod/api/login": [429, { code: "locked", message: "too many wrong passwords, try again in a few minutes" }] } });
+  t.after(page.stop);
+  await page.submit("#signin-form");
+  assert.equal(page.toast(), "too many wrong passwords, try again in a few minutes");
+});
+
+test("starting a household sends the code and this device's time zone", async (t) => {
+  const page = await boot({ me: null, routes: { "POST /nod/api/household": () => {
+    page.route("GET /nod/api/me", [200, ALONE]);
+    return [200, { ok: true }];
+  } } });
+  t.after(page.stop);
+  await page.click(page.$("household-toggle"));
+  assert.equal(page.$("household-form").hidden, false);
+  assert.equal(page.$("signin-form").hidden, true);
+  assert.equal(page.$("household-toggle").textContent, "sign in instead");
+  const f = page.$("household-form");
+  f.elements.code.value = "letmein";
+  f.elements.name.value = "James";
+  f.elements.username.value = "james";
+  f.elements.password.value = "correct horse";
+  await page.submit("#household-form");
+  const body = page.last("POST /nod/api/household").body;
+  assert.equal(body.code, "letmein");
+  assert.equal(body.name, "James");
+  assert.equal(typeof body.tz, "string");
+  assert.ok(body.tz.length > 0);
+  // with nobody to ask yet, the page is the invite
+  assert.ok(page.$("invite-btn"));
+  assert.equal(page.$("tabs").hidden, true);
+});
+
+test("the toggle goes back to sign in", async (t) => {
+  const page = await boot({ me: null });
+  t.after(page.stop);
+  await page.click(page.$("household-toggle"));
+  await page.click(page.$("household-toggle"));
+  assert.equal(page.$("signin-form").hidden, false);
+  assert.equal(page.$("household-toggle").textContent, "start a household");
+});
+
+test("an invite makes a link to share or copy", async (t) => {
+  const page = await boot({ me: ALONE, routes: { "POST /nod/api/invite": [200, { url: "https://kominick.com/nod/join/tok", days: 7 }] } });
+  t.after(page.stop);
+  assert.match(page.text(), /Invite your partner/);
+  await page.click(page.$("invite-btn"));
+  assert.equal(page.q(".link-out").value, "https://kominick.com/nod/join/tok");
+  assert.match(page.text(), /works once, for 7 days/);
+  assert.equal(page.$("invite-btn").textContent, "make a new link");
+  await page.click("copy");
+  assert.deepEqual(page.clipboard, ["https://kominick.com/nod/join/tok"]);
+  assert.equal(page.toast(), "Copied.");
+});
+
+test("a failed copy points at the box", async (t) => {
+  const page = await boot({ me: ALONE, clipboardFails: true, routes: { "POST /nod/api/invite": [200, { url: "https://x/nod/join/t", days: 7 }] } });
+  t.after(page.stop);
+  await page.click(page.$("invite-btn"));
+  await page.click("copy");
+  assert.equal(page.toast(), "Copy the link from the box.");
+});
+
+test("phones share the link instead, and a closed share sheet is quiet", async (t) => {
+  const page = await boot({ me: ALONE, share: "cancel", routes: { "POST /nod/api/invite": [200, { url: "https://x/nod/join/t", days: 7 }] } });
+  t.after(page.stop);
+  await page.click(page.$("invite-btn"));
+  await page.click("share");
+  assert.deepEqual(page.shared, [{ url: "https://x/nod/join/t" }]);
+  assert.equal(page.toast(), null);
+});
+
+test("an invite link shows who sent it and joins", async (t) => {
+  const page = await boot({
+    path: "/nod/join/tok",
+    me: null,
+    routes: {
+      "GET /nod/api/invite/tok": [200, { from: "Alex" }],
+      "POST /nod/api/join": () => {
+        page.route("GET /nod/api/me", [200, JAMES]);
+        return [200, { ok: true }];
+      },
+    },
+  });
+  t.after(page.stop);
+  assert.match(page.text(), /Alex invited you to nod/);
+  const f = page.$("join-form");
+  f.elements.name.value = "James";
+  f.elements.username.value = "james";
+  f.elements.password.value = "correct horse";
+  await page.submit("#join-form");
+  assert.deepEqual(page.last("POST /nod/api/join").body, { token: "tok", name: "James", username: "james", password: "correct horse" });
+  assert.equal(page.path(), "/nod");
+  assert.equal(page.$("tabs").hidden, false);
+});
+
+test("a used invite link says so", async (t) => {
+  const message = "this invite link has expired or was already used; ask for a new one";
+  const page = await boot({ path: "/nod/join/old", me: null, routes: { "GET /nod/api/invite/old": [404, { code: "not_found", message }] } });
+  t.after(page.stop);
+  assert.equal(page.text(), message);
+});
+
+test("a reset link sets a new password and signs in", async (t) => {
+  const page = await boot({
+    path: "/nod/reset/tok",
+    me: null,
+    routes: {
+      "GET /nod/api/reset/tok": [200, { name: "James", username: "james", from: "Alex" }],
+      "POST /nod/api/reset/use": () => {
+        page.route("GET /nod/api/me", [200, JAMES]);
+        return [200, { ok: true }];
+      },
+    },
+  });
+  t.after(page.stop);
+  assert.match(page.text(), /New password for James/);
+  assert.match(page.text(), /Alex made this link for james/);
+  page.$("reset-form").elements.password.value = "new horse battery";
+  await page.submit("#reset-form");
+  assert.deepEqual(page.last("POST /nod/api/reset/use").body, { token: "tok", password: "new horse battery" });
+  assert.equal(page.path(), "/nod");
+  assert.equal(page.toast(), "Password set.");
+});
+
+test("a dead reset link says so", async (t) => {
+  const message = "this reset link has expired or was already used; ask for a new one";
+  const page = await boot({ path: "/nod/reset/old", me: null, routes: { "GET /nod/api/reset/old": [404, { code: "not_found", message }] } });
+  t.after(page.stop);
+  assert.equal(page.text(), message);
+});
+
+function account(extra = {}) {
+  return {
+    ...JAMES,
+    devices: [
+      { id: 1, agent: "Mozilla/5.0 (Linux; Android 14) Chrome/131.0 Mobile Safari/537.36", created: at(-D), last_used: at(-5 * 60000), current: true },
+      { id: 2, agent: "Mozilla/5.0 (X11; Linux x86_64; rv:133.0) Firefox/133.0", created: at(-9 * D), last_used: at(-3 * H), current: false },
+    ],
+    ...extra,
+  };
+}
+
+test("the account page renames", async (t) => {
+  const page = await boot({ path: "/nod/account", routes: {
+    "GET /nod/api/account": [200, account()],
+    "POST /nod/api/account/name": [200, { name: "Jim" }],
+  } });
+  t.after(page.stop);
+  assert.match(page.text(), /signed in as james/);
+  page.q("#name-form input").value = "Jim";
+  await page.submit("#name-form");
+  assert.deepEqual(page.last("POST /nod/api/account/name").body, { name: "Jim" });
+  assert.equal(page.toast(), "You're Jim.");
+  // who is signed in is asked again
+  assert.equal(page.callsTo("GET /nod/api/me").length, 2);
+});
+
+test("the account page changes the password", async (t) => {
+  const page = await boot({ path: "/nod/account", routes: {
+    "GET /nod/api/account": [200, account()],
+    "POST /nod/api/account/password": [200, { ok: true }],
+  } });
+  t.after(page.stop);
+  page.$("password-form").elements.current.value = "old one!";
+  page.$("password-form").elements.new.value = "new one!!";
+  await page.submit("#password-form");
+  assert.deepEqual(page.last("POST /nod/api/account/password").body, { current: "old one!", new: "new one!!" });
+  assert.equal(page.toast(), "Password changed. Other devices are signed out.");
+});
+
+test("devices are listed and signed out one at a time or all at once", async (t) => {
+  const page = await boot({ path: "/nod/account", routes: {
+    "GET /nod/api/account": [200, account()],
+    "POST /nod/api/account/sign-out-device": [200, { ok: true }],
+    "POST /nod/api/account/sign-out-others": [200, { ended: 1 }],
+  } });
+  t.after(page.stop);
+  const text = page.text("#devices");
+  assert.match(text, /Chrome on Android used 5 min ago this device/);
+  assert.match(text, /Firefox on Linux used 3 hours ago/);
+  await page.click("sign out", "#devices");
+  assert.deepEqual(page.last("POST /nod/api/account/sign-out-device").body, { id: 2 });
+  assert.equal(page.toast(), "Signed out.");
+  await page.click("sign out everywhere else");
+  assert.equal(page.toast(), "Signed out 1 device.");
+  page.route("POST /nod/api/account/sign-out-others", [200, { ended: 3 }]);
+  await page.click("sign out everywhere else");
+  assert.equal(page.toast(), "Signed out 3 devices.");
+});
+
+test("one device hides sign out everywhere else", async (t) => {
+  const page = await boot({ path: "/nod/account", routes: { "GET /nod/api/account": [200, account({ devices: account().devices.slice(0, 1) })] } });
+  t.after(page.stop);
+  assert.equal(page.button("sign out everywhere else").hidden, true);
+});
+
+test("a partner reset link is made from the account page", async (t) => {
+  const page = await boot({ path: "/nod/account", routes: {
+    "GET /nod/api/account": [200, account()],
+    "POST /nod/api/reset": [200, { url: "https://kominick.com/nod/reset/r1", hours: 24 }],
+  } });
+  t.after(page.stop);
+  await page.click(page.$("reset-btn"));
+  assert.equal(page.q(".link-out").value, "https://kominick.com/nod/reset/r1");
+  assert.match(page.text(), /new password for Alex and works once, for 24 hours/);
+});
+
+test("the account page works before the partner joins", async (t) => {
+  const page = await boot({ path: "/nod/account", me: ALONE, routes: { "GET /nod/api/account": [200, account({ partner: null })] } });
+  t.after(page.stop);
+  assert.equal(page.$("reset-btn"), null);
+  assert.equal(page.q(".back").getAttribute("href"), "/nod");
+});
+
+test("signing out ends the session and shows sign in", async (t) => {
+  const page = await boot({ path: "/nod/account", routes: {
+    "GET /nod/api/account": [200, account()],
+    "POST /nod/api/logout": () => {
+      page.route("GET /nod/api/me", [401, { code: "unauthorized", message: "sign in first" }]);
+      return [200, { ok: true }];
+    },
+  } });
+  t.after(page.stop);
+  await page.click(page.$("sign-out"));
+  assert.equal(page.callsTo("POST /nod/api/logout").length, 1);
+  assert.deepEqual(page.last("POST /nod/api/logout").body, {});
+  assert.equal(page.path(), "/nod");
+  assert.ok(page.$("signin-form"));
+});
+
+test("a session that ends mid action goes back to sign in", async (t) => {
+  const page = await boot({ path: "/nod/account", routes: {
+    "GET /nod/api/account": [200, account()],
+    "POST /nod/api/account/name": () => {
+      page.route("GET /nod/api/me", [401, { code: "unauthorized", message: "sign in first" }]);
+      return [401, { code: "unauthorized", message: "sign in first" }];
+    },
+  } });
+  t.after(page.stop);
+  await page.submit("#name-form");
+  assert.ok(page.$("signin-form"));
+});
+
+test("a session that ends between pages goes back to sign in", async (t) => {
+  const page = await boot({ routes: { "GET /nod/api/home": [401, { code: "unauthorized", message: "sign in first" }] } });
+  t.after(page.stop);
+  assert.ok(page.$("signin-form"));
+});
