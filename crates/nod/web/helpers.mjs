@@ -103,25 +103,28 @@ function readable(node) {
  * notification permission stands and `answer` what the prompt gets; a
  * device already subscribed has an `endpoint`.
  */
-export function fakePush({ permission = "default", answer = "granted", endpoint = null, registerFails = false,
+export function fakePush({ permission = "default", answer = "granted", endpoint = null, key = null, registerFails = false,
   lookupFails = false, subscribeFails = false } = {}) {
   const state = { permission, registered: [], subscribed: [], unsubscribed: [], sub: null, prompts: 0 };
-  const makeSub = (ep) => ({
+  // as a browser reports it: the key the subscription was made with, or null
+  // where the browser doesn't say
+  const makeSub = (ep, used) => ({
     endpoint: ep,
+    options: { userVisibleOnly: true, applicationServerKey: used ? Uint8Array.from(used).buffer : null },
     unsubscribe: async () => {
       state.unsubscribed.push(ep);
       if (state.sub && state.sub.endpoint === ep) state.sub = null;
       return true;
     },
   });
-  if (endpoint) state.sub = makeSub(endpoint);
+  if (endpoint) state.sub = makeSub(endpoint, key);
   const reg = {
     pushManager: {
       getSubscription: async () => state.sub,
       subscribe: async (options) => {
         if (subscribeFails) throw new Error("Registration failed - push service error");
         state.subscribed.push(options);
-        state.sub = makeSub(`https://fcm.googleapis.com/fcm/send/device-${state.subscribed.length}`);
+        state.sub = makeSub(`https://fcm.googleapis.com/fcm/send/device-${state.subscribed.length}`, options.applicationServerKey);
         return state.sub;
       },
     },

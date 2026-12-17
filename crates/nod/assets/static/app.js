@@ -122,6 +122,15 @@
     return Uint8Array.from(text, (c) => c.charCodeAt(0));
   }
 
+  /** Whether a subscription was made with `bytes`. A browser that doesn't
+   *  say which key it used counts as a match. */
+  function sameKey(sub, bytes) {
+    const used = sub.options && sub.options.applicationServerKey;
+    if (!used) return true;
+    const have = new Uint8Array(used);
+    return have.length === bytes.length && have.every((b, i) => b === bytes[i]);
+  }
+
   /** Which page a path is, and its parameter. */
   function parseRoute(pathname, search) {
     const rest = pathname.slice(BASE.length).replace(/\/+$/, "") || "/";
@@ -1184,15 +1193,34 @@
       return reg ? reg.pushManager.getSubscription() : null;
     }
 
+    /** Subscribe with the server's key and tell the server, replacing any
+     *  subscription made with an older key. */
+    async function subscribeWith(reg, key) {
+      const old = await reg.pushManager.getSubscription();
+      if (old) await old.unsubscribe();
+      const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key, win.atob) });
+      try {
+        await api("POST", "/push/subscribe", { endpoint: sub.endpoint });
+      } catch (e) {
+        await sub.unsubscribe();
+        throw e;
+      }
+    }
+
     /** Register the worker, and tell the server this device's subscription
-     *  again: a new session (a password change, say) drops the old one. */
+     *  again: a new session (a password change, say) drops the old one. A
+     *  subscription made with a key the server no longer has can't be pushed
+     *  to, so it is made again with the current one. */
     async function syncPush() {
       if (!pushSupported()) return;
       try {
-        await registration();
+        const reg = await registration();
         if (win.Notification.permission !== "granted") return;
-        const sub = await currentSubscription();
-        if (sub) await api("POST", "/push/subscribe", { endpoint: sub.endpoint });
+        const sub = await reg.pushManager.getSubscription();
+        if (!sub) return;
+        const { key } = await api("GET", "/push/key");
+        if (sameKey(sub, keyBytes(key, win.atob))) await api("POST", "/push/subscribe", { endpoint: sub.endpoint });
+        else await subscribeWith(reg, key);
       } catch (e) {
         // the settings page shows where notifications stand
       }
@@ -1215,17 +1243,7 @@
         return render();
       }
       const { key } = await api("GET", "/push/key");
-      const reg = await registration();
-      // a subscription made with an old key has to go first
-      const old = await reg.pushManager.getSubscription();
-      if (old) await old.unsubscribe();
-      const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(key, win.atob) });
-      try {
-        await api("POST", "/push/subscribe", { endpoint: sub.endpoint });
-      } catch (e) {
-        await sub.unsubscribe();
-        throw e;
-      }
+      await subscribeWith(await registration(), key);
       say("Notifications are on for this device.");
       return render();
     }
@@ -1485,7 +1503,7 @@
   }
 
   if (typeof module === "object" && module.exports) {
-    module.exports = { createNod, dollars, parseDollars, priceInput, waitText, waitHours, left, ago, deviceName, linkHost, parseRoute, keyBytes };
+    module.exports = { createNod, dollars, parseDollars, priceInput, waitText, waitHours, left, ago, deviceName, linkHost, parseRoute, keyBytes, sameKey };
   } else {
     createNod(root).start();
   }
