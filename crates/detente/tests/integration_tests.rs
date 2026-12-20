@@ -636,3 +636,22 @@ async fn threads_are_replied_to_and_resolved_and_files_marked_viewed() {
     empty.assert_status_bad_request();
     assert_eq!(asked(&github, "mutation").len(), 6);
 }
+
+/// DWEB-21
+#[tokio::test]
+async fn a_github_link_with_this_host_opens_its_pull_request() {
+    let (server, _) = site(ORIGIN).await;
+    for path in [
+        "/jaemk/mono/pull/39",
+        "/jaemk/mono/pull/39/files",
+        "/jaemk/mono/pull/39/changes/abc",
+    ] {
+        let response = server.get(path).await;
+        response.assert_status(StatusCode::SEE_OTHER);
+        assert_eq!(location(&response), "/pr/jaemk/mono/39", "{path}");
+    }
+    for path in ["/jaemk/mono/pull/x", "/a/../pull/1"] {
+        let refused = server.get(path).await;
+        assert!(refused.status_code().is_client_error(), "{path}");
+    }
+}

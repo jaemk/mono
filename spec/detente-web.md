@@ -96,3 +96,7 @@ Both are of the commit the page was loaded with, so a newer push is not approved
 
 ### DWEB-20
 The end of an open file marks it viewed on GitHub, which closes it, or not viewed.
+
+### DWEB-21
+A pull request's GitHub path on the site's host (`/<owner>/<repo>/pull/<number>`, with anything
+after it) redirects to its page, so changing only the host of a GitHub link opens it here.

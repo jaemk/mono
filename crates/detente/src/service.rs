@@ -55,6 +55,8 @@ pub fn router(state: State) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/pr/{owner}/{repo}/{number}", get(index))
+        .route("/{owner}/{repo}/pull/{number}", get(github_path))
+        .route("/{owner}/{repo}/pull/{number}/{*rest}", get(github_path))
         .route("/app.js", get(script))
         .route("/app.css", get(styles))
         .route("/login", get(login))
@@ -95,6 +97,18 @@ pub fn by_host(others: Router, host: String, site: Router) -> Router {
 async fn index() -> impl IntoResponse {
     let html = [(header::CONTENT_TYPE, "text/html; charset=utf-8")];
     (html, include_str!("../assets/index.html"))
+}
+
+/// A pull request's GitHub path, as when only the host of its link is changed (DWEB-21).
+async fn github_path(Path(named): Path<Named>) -> Response {
+    match named.ok() {
+        true => Redirect::to(&format!(
+            "/pr/{}/{}/{}",
+            named.owner, named.repo, named.number
+        ))
+        .into_response(),
+        false => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 async fn script() -> impl IntoResponse {
