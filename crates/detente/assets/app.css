@@ -66,8 +66,9 @@ details.card > .body { padding: 0 16px 12px; }
 .diff { font: 12px/1.5 ui-monospace, Menlo, Consolas, monospace; }
 .ln { display: flex; }
 .ln .n {
-  flex: none; width: 4.5ch; padding-right: 1ch; text-align: right;
+  flex: none; width: 4.5ch; padding: 0 1ch 0 0; text-align: right;
   color: var(--muted); user-select: none;
+  min-height: 0; border: 0; border-radius: 0; background: none; cursor: pointer;
 }
 .ln .c { flex: 1; min-width: 0; white-space: pre-wrap; word-break: break-all; padding-right: 8px; tab-size: 4; }
 .add { background: var(--add); }
@@ -79,10 +80,20 @@ details.card > .body { padding: 0 16px 12px; }
 }
 .thread.done { opacity: .7; }
 .thread > summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-size: 13px; }
+button:disabled { opacity: .5; }
+textarea {
+  display: block; width: 100%; min-height: 88px; padding: 8px 10px; resize: vertical;
+  font: 16px/1.4 system-ui, sans-serif; color: inherit;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--bg);
+}
+.compose { padding: 8px 0; }
+.thread textarea:placeholder-shown:not(:focus) { min-height: 44px; height: 44px; }
+.buttons { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
+.diff .buttons { font: 15px/1.45 system-ui, sans-serif; }
 #bar {
   position: fixed; inset: auto 0 0 0; display: flex; gap: 8px; z-index: 2;
   padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
   background: var(--bg); border-top: 1px solid var(--line);
 }
 #bar[hidden] { display: none; }
-#bar button { flex: 1; }
+#bar button { flex: 1; padding: 8px 4px; }

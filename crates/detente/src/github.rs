@@ -101,10 +101,14 @@ pub async fn revoke(state: &Resources, token: &str) -> Result<(), Error> {
     }
 }
 
-async fn read(sent: reqwest::RequestBuilder, token: &str) -> Result<Value, Error> {
+/// Asks for comments' HTML, rendered from their Markdown.
+const HTML: &str = "application/vnd.github.html+json";
+const JSON: &str = "application/vnd.github+json";
+
+async fn read(sent: reqwest::RequestBuilder, token: &str, accept: &str) -> Result<Value, Error> {
     let sent = sent
         .bearer_auth(token)
-        .header("accept", "application/vnd.github+json")
+        .header("accept", accept)
         .header("x-github-api-version", "2022-11-28");
     let answer = sent.send().await?;
     let status = answer.status();
@@ -114,7 +118,9 @@ async fn read(sent: reqwest::RequestBuilder, token: &str) -> Result<Value, Error
         401 => Err(Error::SignedOut),
         404 => Err(Error::NotFound),
         _ => {
-            let said = body["message"].as_str().unwrap_or("nothing more");
+            // What was wrong, when GitHub says, else that it was refused.
+            let wrong = body["errors"][0]["message"].as_str();
+            let said = wrong.or(body["message"].as_str()).unwrap_or("nothing more");
             Err(Error::Failed(format!("GitHub said {status}: {said}")))
         }
     }
@@ -122,7 +128,23 @@ async fn read(sent: reqwest::RequestBuilder, token: &str) -> Result<Value, Error
 
 pub async fn get(state: &Resources, token: &str, path: &str) -> Result<Value, Error> {
     let url = format!("{}{path}", state.config.api_url);
-    read(state.http.get(url), token).await
+    read(state.http.get(url), token, JSON).await
+}
+
+pub async fn post(state: &Resources, token: &str, path: &str, body: Value) -> Result<Value, Error> {
+    let url = format!("{}{path}", state.config.api_url);
+    read(state.http.post(url).json(&body), token, HTML).await
+}
+
+async fn ask(
+    state: &Resources,
+    token: &str,
+    query: &str,
+    variables: Value,
+) -> Result<Value, Error> {
+    let url = format!("{}/graphql", state.config.api_url);
+    let body = json!({ "query": query, "variables": variables });
+    read(state.http.post(url).json(&body), token, JSON).await
 }
 
 /// `query`'s data. Parts GitHub refuses (checks the app may not read, say) are null in it.
@@ -132,9 +154,7 @@ pub async fn graphql(
     query: &str,
     variables: Value,
 ) -> Result<Value, Error> {
-    let url = format!("{}/graphql", state.config.api_url);
-    let body = json!({ "query": query, "variables": variables });
-    let mut answer = read(state.http.post(url).json(&body), token).await?;
+    let mut answer = ask(state, token, query, variables).await?;
     let data = answer["data"].take();
     if data.is_null() {
         let said = answer["errors"][0]["message"].as_str();
@@ -142,6 +162,20 @@ pub async fn graphql(
         return Err(Error::Failed(format!("GitHub refused: {said}")));
     }
     Ok(data)
+}
+
+/// `mutation`'s data, when all of it was done.
+pub async fn mutate(
+    state: &Resources,
+    token: &str,
+    mutation: &str,
+    variables: Value,
+) -> Result<Value, Error> {
+    let mut answer = ask(state, token, mutation, variables).await?;
+    if let Some(said) = answer["errors"][0]["message"].as_str() {
+        return Err(Error::Failed(format!("GitHub refused: {said}")));
+    }
+    Ok(answer["data"].take())
 }
 
 pub const PULLS: &str = r#"
@@ -161,7 +195,7 @@ pub const PULL: &str = r#"
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      number title url state isDraft createdAt bodyHTML
+      id number title url state isDraft createdAt bodyHTML
       author { login avatarUrl }
       baseRefName headRefName headRefOid additions deletions changedFiles
       reviewDecision mergeable
@@ -186,7 +220,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       reviewThreads(first: 100) {
         totalCount
         nodes {
-          isResolved isOutdated path line startLine diffSide subjectType
+          id isResolved isOutdated path line startLine diffSide subjectType
           comments(first: 50) {
             totalCount nodes { createdAt bodyHTML author { login avatarUrl } }
           }
@@ -206,4 +240,27 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
       }
     }
   }
+}"#;
+
+pub const REPLY: &str = r#"
+mutation($id: ID!, $body: String!) {
+  addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $id, body: $body }) {
+    comment { createdAt bodyHTML author { login } }
+  }
+}"#;
+
+pub const RESOLVE: &str = r#"
+mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { isResolved } } }"#;
+
+pub const UNRESOLVE: &str = r#"
+mutation($id: ID!) { unresolveReviewThread(input: { threadId: $id }) { thread { isResolved } } }"#;
+
+pub const MARK_VIEWED: &str = r#"
+mutation($id: ID!, $path: String!) {
+  markFileAsViewed(input: { pullRequestId: $id, path: $path }) { clientMutationId }
+}"#;
+
+pub const UNMARK_VIEWED: &str = r#"
+mutation($id: ID!, $path: String!) {
+  unmarkFileAsViewed(input: { pullRequestId: $id, path: $path }) { clientMutationId }
 }"#;

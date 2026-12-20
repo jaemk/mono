@@ -14,8 +14,8 @@
 #   Homepage URL    https://detente.kominick.com
 #   Callback URL    https://detente.kominick.com/callback
 #   Expire user authorization tokens: on    Webhook active: off
-#   Repository permissions, all read-only: Checks, Commit statuses, Contents,
-#     Pull requests (Metadata is added by GitHub)
+#   Repository permissions: Pull requests read and write; read-only Checks,
+#     Commit statuses, Contents (Metadata is added by GitHub)
 #   Where can it be installed: only on this account
 # Then generate a client secret, and install the app on the repositories to review.
 #
