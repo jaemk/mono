@@ -106,3 +106,8 @@ Signing in goes to the GitHub App's install page instead of `next` when the app 
 installation the user can use. Until it has one, the first page starts with a box saying so, with
 a button to install it. When GitHub refuses as the app is not installed on a repository, the
 error says that.
+
+### DWEB-23
+`/pr/<owner>/<repo>` lists the repository's open pull requests, most recently updated first.
+GitHub's `/<owner>/<repo>/pulls` on the site's host redirects there, and the first page's box
+also opens `owner/repo`.

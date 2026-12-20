@@ -96,6 +96,8 @@ async fn graphql(
             true => json!({ "repository": { "pullRequest": { "title": "Seven" } } }),
             false => json!({ "repository": { "pullRequest": null } }),
         }
+    } else if query.contains("$open") {
+        json!({ "open": { "issueCount": 0, "nodes": [] } })
     } else {
         json!({ "requested": { "issueCount": 0, "nodes": [] } })
     };
@@ -695,4 +697,25 @@ async fn without_an_installation_signing_in_goes_to_install_it() {
     assert!(refused
         .text()
         .contains("The GitHub App is not installed on this repository"));
+}
+
+/// DWEB-23
+#[tokio::test]
+async fn a_repository_lists_its_open_pull_requests() {
+    let (server, github) = site(ORIGIN).await;
+    assert!(server.get("/pr/o/r.rs").await.text().contains("/app.js"));
+    let moved = server.get("/o/r.rs/pulls").await;
+    assert_eq!(location(&moved), "/pr/o/r.rs");
+    sign_in(&server).await;
+    let open = server.get("/api/repo/o/r.rs/pulls").await;
+    open.assert_json(&json!({ "open": { "issueCount": 0, "nodes": [] } }));
+    let searched = &asked(&github, "variables")[0]["open"];
+    assert_eq!(
+        searched,
+        "repo:o/r.rs is:pr is:open archived:false sort:updated-desc"
+    );
+    server
+        .get("/api/repo/o/r%20x/pulls")
+        .await
+        .assert_status_not_found();
 }

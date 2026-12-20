@@ -203,7 +203,15 @@ query($requested: String!, $mine: String!, $reviewed: String!) {
   requested: search(type: ISSUE, query: $requested, first: 50) { issueCount nodes { ...row } }
   mine: search(type: ISSUE, query: $mine, first: 30) { issueCount nodes { ...row } }
   reviewed: search(type: ISSUE, query: $reviewed, first: 30) { issueCount nodes { ...row } }
-}
+}"#;
+
+pub const REPO_PULLS: &str = r#"
+query($open: String!) {
+  open: search(type: ISSUE, query: $open, first: 100) { issueCount nodes { ...row } }
+}"#;
+
+/// What a list shows of each pull request, added to the queries listing them.
+pub const ROW: &str = r#"
 fragment row on PullRequest {
   number title isDraft updatedAt additions deletions changedFiles reviewDecision
   repository { nameWithOwner }
