@@ -25,6 +25,8 @@ struct Fake {
     /// How long the token of a sign in works.
     expires_in: i64,
     refuse: Option<StatusCode>,
+    /// Installations of the app the user can use.
+    installations: u64,
 }
 type GitHub = Arc<Mutex<Fake>>;
 
@@ -48,6 +50,10 @@ async fn token(
 
 async fn user(AxumState(fake): AxumState<GitHub>) -> Json<Value> {
     Json(json!({ "login": fake.lock().unwrap().login }))
+}
+
+async fn installations(AxumState(fake): AxumState<GitHub>) -> Json<Value> {
+    Json(json!({ "total_count": fake.lock().unwrap().installations }))
 }
 
 async fn revoke(AxumState(fake): AxumState<GitHub>, Json(body): Json<Value>) -> StatusCode {
@@ -90,6 +96,8 @@ async fn graphql(
             true => json!({ "repository": { "pullRequest": { "title": "Seven" } } }),
             false => json!({ "repository": { "pullRequest": null } }),
         }
+    } else if query.contains("$open") {
+        json!({ "open": { "issueCount": 0, "nodes": [] } })
     } else {
         json!({ "requested": { "issueCount": 0, "nodes": [] } })
     };
@@ -108,6 +116,11 @@ fn mutation(fake: &mut Fake, query: &str, variables: &Value) -> axum::response::
     let name = *MUTATIONS.iter().find(|m| query.contains(*m)).unwrap();
     fake.asked
         .push(("mutation".into(), json!([name, variables])));
+    if variables["id"] == "app" {
+        let said = "Resource not accessible by integration";
+        let answer = json!({ "data": { name: null }, "errors": [{ "message": said }] });
+        return Json(answer).into_response();
+    }
     if variables["id"] == "gone" {
         let said = "Could not resolve to a node with the global id of 'gone'";
         let answer = json!({ "data": { name: null }, "errors": [{ "message": said }] });
@@ -161,11 +174,13 @@ async fn site(origin: &str) -> (TestServer, GitHub) {
     let github: GitHub = Arc::new(Mutex::new(Fake {
         login: "Ann".into(),
         expires_in: 28800,
+        installations: 1,
         ..Fake::default()
     }));
     let fake = Router::new()
         .route("/login/oauth/access_token", post(token))
         .route("/user", get(user))
+        .route("/user/installations", get(installations))
         .route("/applications/{id}/token", delete(revoke))
         .route("/graphql", post(graphql))
         .route("/repos/{owner}/{repo}/pulls/{number}/files", get(files))
@@ -654,4 +669,53 @@ async fn a_github_link_with_this_host_opens_its_pull_request() {
         let refused = server.get(path).await;
         assert!(refused.status_code().is_client_error(), "{path}");
     }
+}
+
+/// DWEB-22
+#[tokio::test]
+async fn without_an_installation_signing_in_goes_to_install_it() {
+    let (server, github) = site(ORIGIN).await;
+    github.lock().unwrap().installations = 0;
+    let sent = login(&server, "/pr/o/r/7").await;
+    let back = callback(&server, "good", &sent["state"]).await;
+    let to = location(&back);
+    assert!(to.ends_with("/apps/detente-test/installations/new"), "{to}");
+    let me: Value = server.get("/api/me").await.json();
+    assert_eq!(me["installed"], false);
+
+    github.lock().unwrap().installations = 2;
+    let me: Value = server.get("/api/me").await.json();
+    assert_eq!(me["installed"], true);
+
+    let refused = write(
+        &server,
+        "/api/thread/app/resolve",
+        json!({ "resolved": true }),
+    )
+    .await;
+    refused.assert_status(StatusCode::BAD_GATEWAY);
+    assert!(refused
+        .text()
+        .contains("The GitHub App is not installed on this repository"));
+}
+
+/// DWEB-23
+#[tokio::test]
+async fn a_repository_lists_its_open_pull_requests() {
+    let (server, github) = site(ORIGIN).await;
+    assert!(server.get("/pr/o/r.rs").await.text().contains("/app.js"));
+    let moved = server.get("/o/r.rs/pulls").await;
+    assert_eq!(location(&moved), "/pr/o/r.rs");
+    sign_in(&server).await;
+    let open = server.get("/api/repo/o/r.rs/pulls").await;
+    open.assert_json(&json!({ "open": { "issueCount": 0, "nodes": [] } }));
+    let searched = &asked(&github, "variables")[0]["open"];
+    assert_eq!(
+        searched,
+        "repo:o/r.rs is:pr is:open archived:false sort:updated-desc"
+    );
+    server
+        .get("/api/repo/o/r%20x/pulls")
+        .await
+        .assert_status_not_found();
 }

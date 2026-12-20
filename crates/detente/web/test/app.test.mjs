@@ -109,9 +109,12 @@ test("the first page lists what waits for review, and opens any other", async ()
   const links = [...view.querySelectorAll("a.row")].map((a) => a.getAttribute("href"));
   assert.deepEqual(links, ["/pr/o/r/1", "/pr/o/r/2", "/pr/o/r/3"]);
   assert.match(view.textContent, /Waiting for your review \(3\).*checks failed.*1 more on GitHub.*Yours \(1\)/s);
-  assert.doesNotMatch(view.textContent, /Reviewed by you/);
+  assert.doesNotMatch(view.textContent, /Reviewed by you|Install the GitHub App/);
   assert.equal(made.named("https://github.com/o/r.rs/pull/12/files"), "/pr/o/r.rs/12");
   assert.equal(made.named(" o/r#12 "), "/pr/o/r/12");
+  assert.equal(made.named("o/r.rs"), "/pr/o/r.rs");
+  assert.equal(made.named("https://github.com/o/r/pulls?q=is%3Aopen"), "/pr/o/r");
+  assert.equal(made.named("https://github.com/o/r"), "/pr/o/r");
   assert.equal(made.named("https://evil.example/o/r/pull/1"), null);
   const input = view.querySelector("input");
   input.value = "nonsense";
@@ -122,6 +125,28 @@ test("the first page lists what waits for review, and opens any other", async ()
   view.querySelector("header button").click();
   await new Promise((r) => window.setTimeout(r, 5));
   assert.ok(asked.includes("POST /logout"));
+});
+
+test("the first page asks to install the app until it is", async () => {
+  const pulls = { requested: none, mine: none, reviewed: none };
+  const install = "https://github.com/apps/x/installations/new";
+  const { view } = await page("/", { "/api/me": { login: "me", repositories: install, installed: false }, "/api/pulls": pulls });
+  const card = view.querySelector(".install");
+  assert.equal(view.firstChild.nextSibling, card, "right under the title");
+  assert.equal(card.querySelector("a.primary").getAttribute("href"), install);
+  const unknown = await page("/", { "/api/me": { login: "me", repositories: install, installed: null }, "/api/pulls": pulls });
+  assert.equal(unknown.view.querySelector(".install"), null);
+});
+
+test("a repository's page lists its open pull requests", async () => {
+  const open = { issueCount: 101, nodes: [row(4), row(5)] };
+  const { view, window } = await page("/pr/o/r", { "/api/repo/o/r/pulls": { open } });
+  assert.equal(window.document.title, "o/r");
+  assert.equal(view.querySelector("h1").textContent, "o/r");
+  assert.deepEqual([...view.querySelectorAll("a.row")].map((a) => a.getAttribute("href")), ["/pr/o/r/4", "/pr/o/r/5"]);
+  assert.match(view.textContent, /Open \(101\).*99 more on GitHub/s);
+  const empty = await page("/pr/o/r", { "/api/repo/o/r/pulls": { open: none } });
+  assert.match(empty.view.textContent, /No open pull requests/);
 });
 
 test("a pull request shows its facts, checks, and conversation", async () => {

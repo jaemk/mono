@@ -124,11 +124,15 @@
   // The pull requests
   // -------------------------------------------------------------------------
 
-  /** The page of the pull request `text` names: its URL or `owner/name#12`. */
+  /**
+   * The page of the pull request or repository `text` names: a GitHub URL, `owner/name#12`, or
+   * `owner/name`.
+   */
   function named(text) {
-    const name = /^(?:https:\/\/github\.com\/)?([\w.-]+)\/([\w.-]+)(?:#|\/pull\/)(\d+)(?:[/?#].*)?$/
+    const name = /^(?:https:\/\/github\.com\/)?([\w.-]+)\/([\w.-]+?)(?:(?:#|\/pull\/)(\d+)|\/pulls)?(?:[/?#].*)?$/
       .exec(text.trim());
-    return name && `/pr/${name[1]}/${name[2]}/${name[3]}`;
+    if (!name) return null;
+    return name[3] ? `/pr/${name[1]}/${name[2]}/${name[3]}` : `/pr/${name[1]}/${name[2]}`;
   }
 
   function pullRow(pull) {
@@ -155,17 +159,28 @@
     ];
   }
 
+  async function repoPage(owner, repo) {
+    const found = await ask(`/api/repo/${owner}/${repo}/pulls`);
+    document.title = `${owner}/${repo}`;
+    show(
+      el("header", { class: "pad" },
+        el("div", { class: "top small" }, el("a", { href: "/" }, "All pull requests"),
+          el("a", { href: `https://github.com/${owner}/${repo}/pulls`, target: "_blank", rel: "noopener noreferrer" }, "GitHub")),
+        el("h1", {}, `${owner}/${repo}`)),
+      section("Open", found.open, "No open pull requests."));
+  }
+
   async function home() {
     const [me, pulls] = await Promise.all([ask("/api/me"), ask("/api/pulls")]);
     const input = el("input", {
-      name: "pull", placeholder: "PR URL or owner/repo#12", "aria-label": "Pull request",
+      name: "pull", placeholder: "PR URL, owner/repo#12, or owner/repo", "aria-label": "Pull request",
       autocapitalize: "off", autocorrect: "off", spellcheck: "false",
     });
     const open = (event) => {
       event.preventDefault();
       const page = named(input.value);
       if (page) location.assign(page);
-      else input.setCustomValidity("Not a pull request's URL or owner/repo#12");
+      else input.setCustomValidity("Not a pull request or repository");
       input.reportValidity();
     };
     input.addEventListener("input", () => input.setCustomValidity(""));
@@ -177,6 +192,11 @@
       el("header", { class: "pad top" },
         el("h1", {}, "detente"),
         el("button", { on: { click: signOut } }, `Sign out ${me.login}`)),
+      me.installed === false && me.repositories && el("section", { class: "install", role: "alert" },
+        el("h2", {}, "Install the GitHub App"),
+        el("p", {}, "It is not installed on any repository yet. Until it is, private repositories "
+          + "do not show, and commenting and reviewing fail."),
+        el("a", { class: "button primary", href: me.repositories }, "Choose repositories on GitHub")),
       el("form", { class: "open", on: { submit: open } }, input, el("button", {}, "Open")),
       section("Waiting for your review", pulls.requested, "Nothing is waiting for you."),
       section("Yours", pulls.mine),
@@ -569,7 +589,9 @@
   function start() {
     show(el("p", { class: "center muted", role: "status" }, "Loading..."));
     const pull = /^\/pr\/([^/]+\/[^/]+\/\d+)$/.exec(location.pathname);
-    return (pull ? pullPage(pull[1]) : home()).catch(fail);
+    const repo = /^\/pr\/([^/]+)\/([^/]+)$/.exec(location.pathname);
+    const page = pull ? pullPage(pull[1]) : repo ? repoPage(repo[1], repo[2]) : home();
+    return page.catch(fail);
   }
 
   const started = start();

@@ -55,6 +55,9 @@ pub fn router(state: State) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/pr/{owner}/{repo}/{number}", get(index))
+        .route("/pr/{owner}/{repo}", get(index))
+        .route("/{owner}/{repo}/pulls", get(github_repo_path))
+        .route("/api/repo/{owner}/{repo}/pulls", get(repo_pulls))
         .route("/{owner}/{repo}/pull/{number}", get(github_path))
         .route("/{owner}/{repo}/pull/{number}/{*rest}", get(github_path))
         .route("/app.js", get(script))
@@ -97,6 +100,14 @@ pub fn by_host(others: Router, host: String, site: Router) -> Router {
 async fn index() -> impl IntoResponse {
     let html = [(header::CONTENT_TYPE, "text/html; charset=utf-8")];
     (html, include_str!("../assets/index.html"))
+}
+
+/// A repository's pull requests on GitHub, as when only the host of their link is changed.
+async fn github_repo_path(Path(repo): Path<Repo>) -> Response {
+    match repo.named().ok() {
+        true => Redirect::to(&format!("/pr/{}/{}", repo.owner, repo.repo)).into_response(),
+        false => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 /// A pull request's GitHub path, as when only the host of its link is changed (DWEB-21).
@@ -222,7 +233,17 @@ async fn callback(
         return (jar, page_error(StatusCode::FORBIDDEN, said)).into_response();
     }
     match session::put_session(&state, jar, &session) {
-        Ok(jar) => (jar, Redirect::to(&signing_in.next)).into_response(),
+        Ok(jar) => {
+            // Without an installation, nothing private shows and nothing can be changed (DWEB-22).
+            let next = match (
+                install_url(&state.config),
+                github::installations(&state, &session.token).await,
+            ) {
+                (Some(install), Ok(0)) => install,
+                _ => signing_in.next,
+            };
+            (jar, Redirect::to(&next)).into_response()
+        }
         Err(e) => {
             tracing::error!("detente session cookie: {e}");
             page_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not sign in.")
@@ -310,11 +331,22 @@ fn answer(state: &State, jar: CookieJar, read: Result<Value, github::Error>) -> 
     }
 }
 
+/// Where the app is installed on repositories, when its name is known.
+fn install_url(config: &Config) -> Option<String> {
+    let slug = &config.app_slug;
+    (!slug.is_empty()).then(|| format!("{}/apps/{slug}/installations/new", config.github_url))
+}
+
 async fn me(AxumState(state): AxumState<State>, signed_in: SignedIn) -> Response {
-    let slug = &state.config.app_slug;
-    let repositories = (!slug.is_empty())
-        .then(|| format!("{}/apps/{slug}/installations/new", state.config.github_url));
-    let me = json!({ "login": signed_in.session.login, "repositories": repositories });
+    let token = &signed_in.session.token;
+    let installed = github::installations(&state, token)
+        .await
+        .ok()
+        .map(|n| n > 0);
+    let repositories = install_url(&state.config);
+    let me = json!({
+        "login": signed_in.session.login, "repositories": repositories, "installed": installed,
+    });
     (signed_in.jar, Json(me)).into_response()
 }
 
@@ -327,7 +359,44 @@ async fn pulls(AxumState(state): AxumState<State>, signed_in: SignedIn) -> Respo
         "mine": format!("{open} author:{login}"),
         "reviewed": format!("{open} reviewed-by:{login} -author:{login} -review-requested:{login}"),
     });
-    let read = github::graphql(&state, &session.token, github::PULLS, variables).await;
+    let query = format!("{}{}", github::PULLS, github::ROW);
+    let read = github::graphql(&state, &session.token, &query, variables).await;
+    answer(&state, jar, read)
+}
+
+/// A repository named in a path.
+#[derive(Deserialize)]
+struct Repo {
+    owner: String,
+    repo: String,
+}
+
+impl Repo {
+    fn named(&self) -> Named {
+        let (owner, repo) = (self.owner.clone(), self.repo.clone());
+        Named {
+            owner,
+            repo,
+            number: 0,
+        }
+    }
+}
+
+/// The open pull requests of a repository (DWEB-23).
+async fn repo_pulls(
+    AxumState(state): AxumState<State>,
+    Path(repo): Path<Repo>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    if !repo.named().ok() {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    let open = format!(
+        "repo:{}/{} is:pr is:open archived:false sort:updated-desc",
+        repo.owner, repo.repo
+    );
+    let query = format!("{}{}", github::REPO_PULLS, github::ROW);
+    let read = github::graphql(&state, &session.token, &query, json!({ "open": open })).await;
     answer(&state, jar, read)
 }
 

@@ -35,6 +35,10 @@ button, .button, input {
   border: 1px solid var(--line); border-radius: 8px; background: var(--panel);
 }
 .button { display: inline-block; text-decoration: none; }
+.button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.install { margin: 4px 16px 12px; padding: 4px 16px 16px; border: 2px solid var(--wait); border-radius: 10px; }
+.install h2 { margin: 12px 0 4px; }
+.install p { margin: 0 0 12px; }
 .top { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
 form.open { display: flex; gap: 8px; padding: 4px 16px; }
 form.open input { flex: 1; min-width: 0; }
