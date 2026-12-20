@@ -1,0 +1,424 @@
+//! Drives the site against a fake GitHub (spec/detente-web.md).
+
+use axum::{
+    extract::{Form, Path, Query, State as AxumState},
+    http::{header, HeaderMap, StatusCode},
+    response::IntoResponse,
+    routing::{delete, get, post},
+    Json, Router,
+};
+use axum_test::{TestResponse, TestServer};
+use detente::{service, Config};
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
+
+const ORIGIN: &str = "http://detente.example";
+
+/// What the fake was asked, and how it answers.
+#[derive(Default)]
+struct Fake {
+    asked: Vec<(String, Value)>,
+    login: String,
+    /// How long the token of a sign in works.
+    expires_in: i64,
+    refuse: Option<StatusCode>,
+}
+type GitHub = Arc<Mutex<Fake>>;
+
+async fn token(
+    AxumState(fake): AxumState<GitHub>,
+    Form(form): Form<HashMap<String, String>>,
+) -> Json<Value> {
+    let mut fake = fake.lock().unwrap();
+    let refreshed = form.contains_key("refresh_token");
+    fake.asked.push(("token".into(), json!(form)));
+    Json(match (form.get("code").map(String::as_str), refreshed) {
+        (_, true) => {
+            json!({ "access_token": "second", "expires_in": 28800, "refresh_token": "r2" })
+        }
+        (Some("good"), _) => {
+            json!({ "access_token": "first", "expires_in": fake.expires_in, "refresh_token": "r1" })
+        }
+        _ => json!({ "error": "bad_verification_code" }),
+    })
+}
+
+async fn user(AxumState(fake): AxumState<GitHub>) -> Json<Value> {
+    Json(json!({ "login": fake.lock().unwrap().login }))
+}
+
+async fn revoke(AxumState(fake): AxumState<GitHub>, Json(body): Json<Value>) -> StatusCode {
+    fake.lock().unwrap().asked.push(("revoke".into(), body));
+    StatusCode::NO_CONTENT
+}
+
+fn bearer(headers: &HeaderMap) -> Value {
+    json!(headers[header::AUTHORIZATION].to_str().unwrap())
+}
+
+async fn graphql(
+    AxumState(fake): AxumState<GitHub>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> axum::response::Response {
+    let mut fake = fake.lock().unwrap();
+    fake.asked.push(("graphql".into(), bearer(&headers)));
+    fake.asked
+        .push(("variables".into(), body["variables"].clone()));
+    if let Some(status) = fake.refuse {
+        return (status, Json(json!({ "message": "no" }))).into_response();
+    }
+    let query = body["query"].as_str().unwrap();
+    let data = if query.contains("viewerViewedState") {
+        let last = !body["variables"]["after"].is_null();
+        let (a, b) = if last { ("c", "d") } else { ("a", "b") };
+        json!({ "repository": { "pullRequest": { "files": {
+            "pageInfo": { "hasNextPage": !last, "endCursor": "next" },
+            "nodes": [
+                { "path": a, "viewerViewedState": "VIEWED" },
+                { "path": b, "viewerViewedState": "UNVIEWED" },
+            ],
+        } } } })
+    } else if query.contains("pullRequest(") {
+        match body["variables"]["number"] == 7 {
+            true => json!({ "repository": { "pullRequest": { "title": "Seven" } } }),
+            false => json!({ "repository": { "pullRequest": null } }),
+        }
+    } else {
+        json!({ "requested": { "issueCount": 0, "nodes": [] } })
+    };
+    Json(json!({ "data": data })).into_response()
+}
+
+async fn files(
+    AxumState(fake): AxumState<GitHub>,
+    Path(path): Path<(String, String, u32)>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Json<Value> {
+    (fake.lock().unwrap().asked).push(("files".into(), json!([path, query])));
+    Json(json!([{
+        "filename": "new.rs", "previous_filename": "old.rs", "status": "renamed",
+        "additions": 1, "deletions": 0, "patch": "@@ -1 +1 @@", "sha": "left out",
+    }]))
+}
+
+/// The site at `origin` with a GitHub of its own, in a browser keeping its cookies.
+async fn site(origin: &str) -> (TestServer, GitHub) {
+    let github: GitHub = Arc::new(Mutex::new(Fake {
+        login: "Ann".into(),
+        expires_in: 28800,
+        ..Fake::default()
+    }));
+    let fake = Router::new()
+        .route("/login/oauth/access_token", post(token))
+        .route("/user", get(user))
+        .route("/applications/{id}/token", delete(revoke))
+        .route("/graphql", post(graphql))
+        .route("/repos/{owner}/{repo}/pulls/{number}/files", get(files))
+        .with_state(github.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
+
+    let state = service::init(Config {
+        github_url: url.clone(),
+        api_url: url,
+        ..config(origin)
+    });
+    let router = service::router(state.unwrap());
+    (TestServer::builder().save_cookies().build(router), github)
+}
+
+fn config(origin: &str) -> Config {
+    Config {
+        enabled: true,
+        origin: origin.into(),
+        client_id: "Iv1.test".into(),
+        client_secret: "secret".into(),
+        app_slug: "detente-test".into(),
+        session_key: "k".repeat(32),
+        allowed_users: vec!["ann".into()],
+        github_url: String::new(),
+        api_url: String::new(),
+    }
+}
+
+fn location(response: &TestResponse) -> String {
+    response.header("location").to_str().unwrap().to_owned()
+}
+
+/// The query of the GitHub page `/login` goes to.
+async fn login(server: &TestServer, next: &str) -> HashMap<String, String> {
+    let response = server.get("/login").add_query_param("next", next).await;
+    response.assert_status(StatusCode::SEE_OTHER);
+    let url = reqwest::Url::parse(&location(&response)).unwrap();
+    assert_eq!(url.path(), "/login/oauth/authorize");
+    url.query_pairs().into_owned().collect()
+}
+
+async fn callback(server: &TestServer, code: &str, state: &str) -> TestResponse {
+    let back = server.get("/callback").add_query_param("code", code);
+    back.add_query_param("state", state).await
+}
+
+async fn sign_in(server: &TestServer) {
+    let sent = login(server, "/").await;
+    let back = callback(server, "good", &sent["state"]).await;
+    back.assert_status(StatusCode::SEE_OTHER);
+}
+
+fn asked(github: &GitHub, what: &str) -> Vec<Value> {
+    let fake = github.lock().unwrap();
+    let of = fake.asked.iter().filter(|(asked, _)| asked == what);
+    of.map(|(_, with)| with.clone()).collect()
+}
+
+/// DWEB-1
+#[test]
+fn a_site_missing_a_setting_does_not_start() {
+    assert!(service::init(config(ORIGIN)).is_ok());
+    type Change = fn(&mut Config);
+    let without: [(&str, Change); 4] = [
+        ("CLIENT_ID", |c| c.client_id.clear()),
+        ("CLIENT_SECRET", |c| c.client_secret.clear()),
+        ("SESSION_KEY", |c| c.session_key = "short".into()),
+        ("ALLOWED_USERS", |c| c.allowed_users.clear()),
+    ];
+    for (name, change) in without {
+        let mut config = config(ORIGIN);
+        change(&mut config);
+        let said = service::init(config).err().unwrap();
+        assert!(said.contains(name), "{said}");
+    }
+}
+
+/// DWEB-2
+#[tokio::test]
+async fn the_site_is_on_its_own_host_and_nothing_else_is() {
+    let others = Router::new().fallback(|| async { "others" });
+    let site = service::router(
+        service::init(config("https://detente.example"))
+            .ok()
+            .unwrap(),
+    );
+    let server = TestServer::new(service::by_host(others, "detente.example".into(), site));
+    for host in ["detente.example", "Detente.Example:443"] {
+        let page = server.get("/").add_header("host", host).await;
+        assert!(page.text().contains("/app.js"), "{host}");
+        let other = server.get("/nod").add_header("host", host).await;
+        other.assert_status_not_found();
+    }
+    for host in ["kominick.com", "detente.example.evil.com"] {
+        let page = server.get("/").add_header("host", host).await;
+        assert_eq!(page.text(), "others", "{host}");
+    }
+}
+
+/// DWEB-3
+#[tokio::test]
+async fn pages_run_only_their_own_script() {
+    let (server, _) = site(ORIGIN).await;
+    for path in ["/", "/pr/o/r/7", "/app.js", "/app.css", "/api/me"] {
+        let response = server.get(path).await;
+        let policy = response.header("content-security-policy");
+        let policy = policy.to_str().unwrap();
+        assert!(policy.contains("default-src 'none'; script-src 'self';"));
+        assert_eq!(response.header("referrer-policy"), "no-referrer");
+        assert_eq!(response.header("x-robots-tag"), "noindex");
+    }
+    assert_eq!(
+        server.get("/").await.header("cache-control"),
+        "private, no-store"
+    );
+}
+
+/// DWEB-4, DWEB-5
+#[tokio::test]
+async fn signing_in_goes_to_github_and_back_to_the_page() {
+    let (server, github) = site(ORIGIN).await;
+    server.get("/api/me").await.assert_status_unauthorized();
+    let sent = login(&server, "/pr/o/r/7").await;
+    assert_eq!(sent["client_id"], "Iv1.test");
+    assert_eq!(sent["redirect_uri"], format!("{ORIGIN}/callback"));
+    assert_eq!(sent["code_challenge_method"], "S256");
+
+    let back = callback(&server, "good", &sent["state"]).await;
+    back.assert_status(StatusCode::SEE_OTHER);
+    assert_eq!(location(&back), "/pr/o/r/7");
+    let exchanged = &asked(&github, "token")[0];
+    assert_eq!(exchanged["client_secret"], "secret");
+    let verifier = exchanged["code_verifier"].as_str().unwrap();
+    let challenge = {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+        URL_SAFE_NO_PAD.encode(common::crypto::sha256(verifier.as_bytes()))
+    };
+    assert_eq!(sent["code_challenge"], challenge);
+
+    let me: Value = server.get("/api/me").await.json();
+    assert_eq!(me["login"], "Ann");
+    let choose = me["repositories"].as_str().unwrap();
+    assert!(choose.ends_with("/apps/detente-test/installations/new"));
+
+    // Used once.
+    let again = callback(&server, "good", &sent["state"]).await;
+    again.assert_status_bad_request();
+}
+
+/// DWEB-4
+#[tokio::test]
+async fn an_answer_to_another_sign_in_is_refused() {
+    let (server, github) = site(ORIGIN).await;
+    callback(&server, "good", "x")
+        .await
+        .assert_status_bad_request();
+    login(&server, "/").await;
+    callback(&server, "good", "x")
+        .await
+        .assert_status_bad_request();
+    assert!(asked(&github, "token").is_empty());
+
+    let sent = login(&server, "/").await;
+    let refused = callback(&server, "bad", &sent["state"]).await;
+    refused.assert_status(StatusCode::BAD_GATEWAY);
+    server.get("/api/me").await.assert_status_unauthorized();
+}
+
+/// DWEB-5
+#[tokio::test]
+async fn session_cookies_are_the_hosts_own_and_hold_no_readable_token() {
+    let (server, _) = site("https://detente.example").await;
+    let sent = login(&server, "/").await;
+    let back = callback(&server, "good", &sent["state"]).await;
+    let cookies: Vec<_> = back.iter_headers_by_name("set-cookie").collect();
+    let mut cookies = cookies.iter().map(|c| c.to_str().unwrap());
+    let session = cookies.find(|c| c.starts_with("__Host-detente="));
+    let session = session.unwrap();
+    for part in ["HttpOnly", "Secure", "SameSite=Lax", "Path=/"] {
+        assert!(session.contains(part), "{part}: {session}");
+    }
+    assert!(!session.contains("first") && !session.contains("Ann"));
+
+    let tampered = session
+        .split(';')
+        .next()
+        .unwrap()
+        .replace("detente=", "detente=A");
+    let (other, _) = site("https://detente.example").await;
+    let me = other.get("/api/me").add_header("cookie", tampered).await;
+    me.assert_status_unauthorized();
+}
+
+/// DWEB-6
+#[tokio::test]
+async fn only_allowed_users_sign_in() {
+    let (server, github) = site(ORIGIN).await;
+    github.lock().unwrap().login = "mallory".into();
+    let sent = login(&server, "/").await;
+    let back = callback(&server, "good", &sent["state"]).await;
+    back.assert_status_forbidden();
+    assert_eq!(
+        asked(&github, "revoke"),
+        [json!({ "access_token": "first" })]
+    );
+    server.get("/api/me").await.assert_status_unauthorized();
+}
+
+/// DWEB-7
+#[tokio::test]
+async fn an_expired_token_is_refreshed_once_for_requests_sent_together() {
+    let (server, github) = site(ORIGIN).await;
+    github.lock().unwrap().expires_in = 1;
+    let sent = login(&server, "/").await;
+    let back = callback(&server, "good", &sent["state"]).await;
+    let old = back.cookie("detente");
+    let ask = || async { server.get("/api/pulls").add_cookie(old.clone()).await };
+    let (a, b) = tokio::join!(ask(), ask());
+    a.assert_status_ok();
+    b.assert_status_ok();
+    assert_eq!(
+        asked(&github, "token").len(),
+        2,
+        "the sign in and one refresh"
+    );
+    assert_eq!(
+        asked(&github, "graphql"),
+        ["Bearer second", "Bearer second"]
+    );
+    assert_ne!(a.cookie("detente").value(), old.value());
+}
+
+/// DWEB-7
+#[tokio::test]
+async fn a_token_github_no_longer_takes_signs_out() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    github.lock().unwrap().refuse = Some(StatusCode::UNAUTHORIZED);
+    let pulls = server.get("/api/pulls").await;
+    pulls.assert_status_unauthorized();
+    pulls.assert_json(&json!({ "error": "signed out" }));
+    server.get("/api/me").await.assert_status_unauthorized();
+}
+
+/// DWEB-8
+#[tokio::test]
+async fn pull_requests_are_read_as_the_user() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    server.get("/api/pulls").await.assert_status_ok();
+    assert_eq!(asked(&github, "graphql"), ["Bearer first"]);
+    let searched = &asked(&github, "variables")[0]["requested"];
+    assert!(searched.as_str().unwrap().ends_with("review-requested:Ann"));
+
+    let pull = server.get("/api/pull/o/r/7").await;
+    pull.assert_json(&json!({ "title": "Seven" }));
+    server
+        .get("/api/pull/o/r/8")
+        .await
+        .assert_status_not_found();
+
+    let files = server.get("/api/pull/o/r/7/files?page=2").await;
+    files.assert_json(&json!([{
+        "path": "new.rs", "from": "old.rs", "status": "renamed",
+        "additions": 1, "deletions": 0, "patch": "@@ -1 +1 @@",
+    }]));
+    let of = json!([["o", "r", 7], { "per_page": "100", "page": "2" }]);
+    assert_eq!(asked(&github, "files"), [of]);
+    for path in [
+        "o/r/7/files?page=0",
+        "o/r/7/files?page=31",
+        "o/r%3Fx/7/files?page=1",
+    ] {
+        let refused = server.get(&format!("/api/pull/{path}")).await;
+        refused.assert_status_not_found();
+    }
+
+    let viewed = server.get("/api/pull/o/r/7/viewed").await;
+    viewed.assert_json(&json!(["a", "c"]));
+
+    github.lock().unwrap().refuse = Some(StatusCode::INTERNAL_SERVER_ERROR);
+    let failed = server.get("/api/pull/o/r/7").await;
+    failed.assert_status(StatusCode::BAD_GATEWAY);
+    assert!(failed.text().contains("GitHub said 500"));
+}
+
+/// DWEB-9
+#[tokio::test]
+async fn signing_out_ends_the_token_and_only_from_the_site() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    for origin in ["https://evil.example", "null"] {
+        let out = server.post("/logout").add_header("origin", origin).await;
+        out.assert_status_forbidden();
+    }
+    server.get("/api/me").await.assert_status_ok();
+    let out = server.post("/logout").add_header("origin", ORIGIN).await;
+    out.assert_status(StatusCode::NO_CONTENT);
+    assert_eq!(
+        asked(&github, "revoke"),
+        [json!({ "access_token": "first" })]
+    );
+    server.get("/api/me").await.assert_status_unauthorized();
+}

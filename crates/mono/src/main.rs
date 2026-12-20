@@ -81,6 +81,20 @@ async fn main() {
         komino_state,
         nod_state,
     );
+    // A site that cannot start is left out, as it is no reason to stop the others.
+    let detente_config = detente::Config::load();
+    let app = if detente_config.enabled {
+        match detente::service::init(detente_config) {
+            Ok(state) => mono::with_detente(app, state),
+            Err(e) => {
+                tracing::error!("detente is not served: {e}");
+                app
+            }
+        }
+    } else {
+        tracing::info!("detente disabled (DETENTE_ENABLED != true), skipping initialization");
+        app
+    };
     let addr = CONFIG.get_host_port();
     let listener = tokio::net::TcpListener::bind(&addr)
         .await

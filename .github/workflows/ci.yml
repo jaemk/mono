@@ -120,7 +120,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        crate: [komino, tick, nod]
+        crate: [komino, tick, nod, detente]
     defaults:
       run:
         working-directory: crates/${{ matrix.crate }}/web

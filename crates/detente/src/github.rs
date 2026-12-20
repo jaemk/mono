@@ -1,0 +1,209 @@
+//! What is asked of GitHub, as the signed in user (DWEB-8).
+
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::{
+    session::{now, Session},
+    Resources,
+};
+
+#[derive(Debug)]
+pub enum Error {
+    /// GitHub no longer takes the token.
+    SignedOut,
+    NotFound,
+    /// GitHub could not be reached or refused, and what it said.
+    Failed(String),
+}
+
+impl From<reqwest::Error> for Error {
+    fn from(e: reqwest::Error) -> Self {
+        // Without the URL, whose query can hold what should not be logged.
+        Error::Failed(format!("GitHub could not be reached: {}", e.without_url()))
+    }
+}
+
+/// The tokens GitHub gives for a code or a refresh token.
+#[derive(Deserialize)]
+pub struct Grant {
+    access_token: String,
+    expires_in: Option<i64>,
+    refresh_token: Option<String>,
+}
+
+impl Grant {
+    pub fn token(&self) -> &str {
+        &self.access_token
+    }
+
+    pub fn session(self, login: String, since: i64) -> Session {
+        Session {
+            login,
+            token: self.access_token,
+            expires: self.expires_in.map(|secs| now() + secs),
+            refresh: self.refresh_token,
+            since,
+        }
+    }
+}
+
+async fn grant(state: &Resources, with: &[(&str, &str)]) -> Result<Grant, Error> {
+    let mut form = vec![
+        ("client_id", state.config.client_id.as_str()),
+        ("client_secret", state.config.client_secret.as_str()),
+    ];
+    form.extend_from_slice(with);
+    let url = format!("{}/login/oauth/access_token", state.config.github_url);
+    let sent = state.http.post(url).header("accept", "application/json");
+    let answer: Value = sent.form(&form).send().await?.json().await?;
+    // A refused code or token is answered 200 with an error.
+    if let Some(error) = answer["error"].as_str() {
+        return Err(match error {
+            "bad_refresh_token" | "bad_verification_code" => Error::SignedOut,
+            _ => Error::Failed(format!("GitHub refused the sign in: {error}")),
+        });
+    }
+    serde_json::from_value(answer)
+        .map_err(|_| Error::Failed("GitHub's answer to the sign in was not understood".into()))
+}
+
+pub async fn exchange(state: &Resources, code: &str, verifier: &str) -> Result<Grant, Error> {
+    let redirect = format!("{}/callback", state.config.origin);
+    grant(
+        state,
+        &[
+            ("code", code),
+            ("code_verifier", verifier),
+            ("redirect_uri", &redirect),
+        ],
+    )
+    .await
+}
+
+pub async fn refresh(state: &Resources, token: &str) -> Result<Grant, Error> {
+    grant(
+        state,
+        &[("grant_type", "refresh_token"), ("refresh_token", token)],
+    )
+    .await
+}
+
+/// Ends `token` at GitHub.
+pub async fn revoke(state: &Resources, token: &str) -> Result<(), Error> {
+    let config = &state.config;
+    let url = format!("{}/applications/{}/token", config.api_url, config.client_id);
+    let sent = (state.http.delete(url)).basic_auth(&config.client_id, Some(&config.client_secret));
+    let answer = sent.json(&json!({ "access_token": token })).send().await?;
+    match answer.status().is_success() {
+        true => Ok(()),
+        false => Err(Error::Failed(format!("GitHub said {}", answer.status()))),
+    }
+}
+
+async fn read(sent: reqwest::RequestBuilder, token: &str) -> Result<Value, Error> {
+    let sent = sent
+        .bearer_auth(token)
+        .header("accept", "application/vnd.github+json")
+        .header("x-github-api-version", "2022-11-28");
+    let answer = sent.send().await?;
+    let status = answer.status();
+    let body: Value = answer.json().await.unwrap_or_default();
+    match status.as_u16() {
+        200..=299 => Ok(body),
+        401 => Err(Error::SignedOut),
+        404 => Err(Error::NotFound),
+        _ => {
+            let said = body["message"].as_str().unwrap_or("nothing more");
+            Err(Error::Failed(format!("GitHub said {status}: {said}")))
+        }
+    }
+}
+
+pub async fn get(state: &Resources, token: &str, path: &str) -> Result<Value, Error> {
+    let url = format!("{}{path}", state.config.api_url);
+    read(state.http.get(url), token).await
+}
+
+/// `query`'s data. Parts GitHub refuses (checks the app may not read, say) are null in it.
+pub async fn graphql(
+    state: &Resources,
+    token: &str,
+    query: &str,
+    variables: Value,
+) -> Result<Value, Error> {
+    let url = format!("{}/graphql", state.config.api_url);
+    let body = json!({ "query": query, "variables": variables });
+    let mut answer = read(state.http.post(url).json(&body), token).await?;
+    let data = answer["data"].take();
+    if data.is_null() {
+        let said = answer["errors"][0]["message"].as_str();
+        let said = said.unwrap_or("nothing more");
+        return Err(Error::Failed(format!("GitHub refused: {said}")));
+    }
+    Ok(data)
+}
+
+pub const PULLS: &str = r#"
+query($requested: String!, $mine: String!, $reviewed: String!) {
+  requested: search(type: ISSUE, query: $requested, first: 50) { issueCount nodes { ...row } }
+  mine: search(type: ISSUE, query: $mine, first: 30) { issueCount nodes { ...row } }
+  reviewed: search(type: ISSUE, query: $reviewed, first: 30) { issueCount nodes { ...row } }
+}
+fragment row on PullRequest {
+  number title isDraft updatedAt additions deletions changedFiles reviewDecision
+  repository { nameWithOwner }
+  author { login }
+  commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+}"#;
+
+pub const PULL: &str = r#"
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      number title url state isDraft createdAt bodyHTML
+      author { login avatarUrl }
+      baseRefName headRefName headRefOid additions deletions changedFiles
+      reviewDecision mergeable
+      reviewRequests(first: 30) {
+        nodes { requestedReviewer { ... on User { login } ... on Team { name } } }
+      }
+      latestReviews(first: 30) { nodes { state author { login } } }
+      commits(last: 1) { nodes { commit { statusCheckRollup {
+        state
+        contexts(first: 100) { nodes {
+          __typename
+          ... on CheckRun { name status conclusion detailsUrl }
+          ... on StatusContext { context state targetUrl }
+        } }
+      } } } }
+      comments(last: 50) {
+        totalCount nodes { createdAt bodyHTML author { login avatarUrl } }
+      }
+      reviews(last: 50) {
+        totalCount nodes { submittedAt state bodyHTML author { login avatarUrl } }
+      }
+      reviewThreads(first: 100) {
+        totalCount
+        nodes {
+          isResolved isOutdated path line startLine diffSide subjectType
+          comments(first: 50) {
+            totalCount nodes { createdAt bodyHTML author { login avatarUrl } }
+          }
+        }
+      }
+    }
+  }
+}"#;
+
+pub const VIEWED: &str = r#"
+query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      files(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { path viewerViewedState }
+      }
+    }
+  }
+}"#;

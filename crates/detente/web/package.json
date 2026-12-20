@@ -1,0 +1,12 @@
+{
+  "name": "detente-web-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test",
+    "coverage": "node --test --experimental-test-coverage --test-coverage-include=../assets/app.js --test-coverage-lines=95 --test-coverage-branches=85 --test-coverage-functions=90"
+  },
+  "devDependencies": {
+    "jsdom": "31.0.1"
+  }
+}
