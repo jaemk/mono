@@ -55,6 +55,8 @@ pub fn router(state: State) -> Router {
     Router::new()
         .route("/", get(index))
         .route("/pr/{owner}/{repo}/{number}", get(index))
+        .route("/{owner}/{repo}/pull/{number}", get(github_path))
+        .route("/{owner}/{repo}/pull/{number}/{*rest}", get(github_path))
         .route("/app.js", get(script))
         .route("/app.css", get(styles))
         .route("/login", get(login))
@@ -65,6 +67,12 @@ pub fn router(state: State) -> Router {
         .route("/api/pull/{owner}/{repo}/{number}", get(pull))
         .route("/api/pull/{owner}/{repo}/{number}/files", get(files))
         .route("/api/pull/{owner}/{repo}/{number}/viewed", get(viewed))
+        .route("/api/pull/{owner}/{repo}/{number}/comment", post(comment))
+        .route("/api/pull/{owner}/{repo}/{number}/review", post(review))
+        .route("/api/pull/{owner}/{repo}/{number}/line", post(line))
+        .route("/api/thread/{id}/reply", post(reply))
+        .route("/api/thread/{id}/resolve", post(resolve))
+        .route("/api/viewed", post(mark_viewed))
         .layer(set(header::CACHE_CONTROL, "private, no-store"))
         .layer(set(header::CONTENT_SECURITY_POLICY, POLICY))
         .layer(set(header::REFERRER_POLICY, "no-referrer"))
@@ -89,6 +97,18 @@ pub fn by_host(others: Router, host: String, site: Router) -> Router {
 async fn index() -> impl IntoResponse {
     let html = [(header::CONTENT_TYPE, "text/html; charset=utf-8")];
     (html, include_str!("../assets/index.html"))
+}
+
+/// A pull request's GitHub path, as when only the host of its link is changed (DWEB-21).
+async fn github_path(Path(named): Path<Named>) -> Response {
+    match named.ok() {
+        true => Redirect::to(&format!(
+            "/pr/{}/{}/{}",
+            named.owner, named.repo, named.number
+        ))
+        .into_response(),
+        false => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 async fn script() -> impl IntoResponse {
@@ -221,8 +241,7 @@ async fn logout(
     headers: HeaderMap,
     jar: CookieJar,
 ) -> Response {
-    let origin = headers.get(header::ORIGIN).and_then(|o| o.to_str().ok());
-    if origin != Some(state.config.origin.as_str()) {
+    if !own_origin(&state, &headers) {
         return StatusCode::FORBIDDEN.into_response();
     }
     if let Some(session) = session::session(&state, &jar) {
@@ -329,6 +348,10 @@ impl Named {
         })
     }
 
+    fn repo_path(&self) -> String {
+        format!("/repos/{}/{}", self.owner, self.repo)
+    }
+
     fn variables(&self) -> Value {
         json!({ "owner": self.owner, "name": self.repo, "number": self.number })
     }
@@ -409,6 +432,228 @@ async fn viewed(
         variables["after"] = files["pageInfo"]["endCursor"].clone();
     }
     (jar, Json(Value::Array(paths))).into_response()
+}
+
+// ---------------------------------------------------------------------------
+// Writing
+// ---------------------------------------------------------------------------
+
+/// Whether a request was sent by the site's own pages.
+fn own_origin(state: &State, headers: &HeaderMap) -> bool {
+    let origin = headers.get(header::ORIGIN).and_then(|o| o.to_str().ok());
+    origin == Some(state.config.origin.as_str())
+}
+
+/// The session of a request changing something on GitHub, which only the site's own pages may
+/// send (DWEB-16).
+struct Writer(SignedIn);
+
+impl FromRequestParts<State> for Writer {
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &State) -> Result<Self, Response> {
+        if !own_origin(state, &parts.headers) {
+            let said = json!({ "error": "Not sent from this site." });
+            return Err((StatusCode::FORBIDDEN, Json(said)).into_response());
+        }
+        SignedIn::from_request_parts(parts, state).await.map(Writer)
+    }
+}
+
+fn bad(jar: CookieJar, said: &str) -> Response {
+    (StatusCode::BAD_REQUEST, jar, Json(json!({ "error": said }))).into_response()
+}
+
+/// The most GitHub takes in a comment.
+const LONGEST: usize = 65536;
+
+fn text_ok(text: &str) -> bool {
+    !text.trim().is_empty() && text.chars().count() <= LONGEST
+}
+
+fn commit_ok(commit: &str) -> bool {
+    commit.len() == 40 && commit.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// Whether `id` could be one of GitHub's node ids.
+fn id_ok(id: &str) -> bool {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_-=".contains(c);
+    !id.is_empty() && id.len() <= 100 && id.chars().all(plain)
+}
+
+/// A comment as GitHub's REST api gives it, in the shape of its GraphQL one.
+fn comment_of(c: Value) -> Value {
+    let author = json!({ "login": c["user"]["login"] });
+    json!({ "createdAt": c["created_at"], "bodyHTML": c["body_html"], "author": author })
+}
+
+#[derive(Deserialize)]
+struct Text {
+    body: String,
+}
+
+/// A comment on the whole pull request (DWEB-17).
+async fn comment(
+    AxumState(state): AxumState<State>,
+    Path(named): Path<Named>,
+    Writer(SignedIn { session, jar }): Writer,
+    Json(text): Json<Text>,
+) -> Response {
+    if !named.ok() {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    if !text_ok(&text.body) {
+        return bad(jar, "Write something first.");
+    }
+    let path = format!("{}/issues/{}/comments", named.repo_path(), named.number);
+    let sent = json!({ "body": text.body });
+    let posted = github::post(&state, &session.token, &path, sent).await;
+    answer(&state, jar, posted.map(comment_of))
+}
+
+#[derive(Deserialize)]
+struct Review {
+    event: String,
+    #[serde(default)]
+    body: String,
+    commit: String,
+}
+
+/// Approving or requesting changes, of the commit that was read (DWEB-19).
+async fn review(
+    AxumState(state): AxumState<State>,
+    Path(named): Path<Named>,
+    Writer(SignedIn { session, jar }): Writer,
+    Json(review): Json<Review>,
+) -> Response {
+    if !named.ok() {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    let needs_text = match review.event.as_str() {
+        "APPROVE" => false,
+        "REQUEST_CHANGES" => true,
+        _ => return bad(jar, "Not a kind of review."),
+    };
+    let empty = review.body.trim().is_empty();
+    if (needs_text || !empty) && !text_ok(&review.body) {
+        return bad(jar, "Write something first.");
+    }
+    if !commit_ok(&review.commit) {
+        return bad(jar, "Not a commit.");
+    }
+    let path = format!("{}/pulls/{}/reviews", named.repo_path(), named.number);
+    let mut sent = json!({ "event": review.event, "commit_id": review.commit });
+    if !empty {
+        sent["body"] = review.body.into();
+    }
+    let posted = github::post(&state, &session.token, &path, sent).await;
+    answer(&state, jar, posted.map(|r| json!({ "state": r["state"] })))
+}
+
+#[derive(Deserialize)]
+struct Line {
+    body: String,
+    path: String,
+    line: u32,
+    side: String,
+    commit: String,
+}
+
+/// A comment on a line of the diff, starting a thread (DWEB-18).
+async fn line(
+    AxumState(state): AxumState<State>,
+    Path(named): Path<Named>,
+    Writer(SignedIn { session, jar }): Writer,
+    Json(line): Json<Line>,
+) -> Response {
+    if !named.ok() {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    if !text_ok(&line.body) {
+        return bad(jar, "Write something first.");
+    }
+    let side_ok = ["LEFT", "RIGHT"].contains(&line.side.as_str());
+    if !side_ok || line.line == 0 || line.path.is_empty() || !commit_ok(&line.commit) {
+        return bad(jar, "Not a line of this pull request.");
+    }
+    let path = format!("{}/pulls/{}/comments", named.repo_path(), named.number);
+    let sent = json!({
+        "body": line.body, "path": line.path, "line": line.line, "side": line.side,
+        "commit_id": line.commit,
+    });
+    let posted = github::post(&state, &session.token, &path, sent).await;
+    answer(&state, jar, posted.map(comment_of))
+}
+
+/// A reply to a review thread (DWEB-17).
+async fn reply(
+    AxumState(state): AxumState<State>,
+    Path(id): Path<String>,
+    Writer(SignedIn { session, jar }): Writer,
+    Json(text): Json<Text>,
+) -> Response {
+    if !id_ok(&id) {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    if !text_ok(&text.body) {
+        return bad(jar, "Write something first.");
+    }
+    let variables = json!({ "id": id, "body": text.body });
+    let done = github::mutate(&state, &session.token, github::REPLY, variables).await;
+    let comment = done.map(|mut d| d["addPullRequestReviewThreadReply"]["comment"].take());
+    answer(&state, jar, comment)
+}
+
+#[derive(Deserialize)]
+struct Resolve {
+    resolved: bool,
+}
+
+/// Resolving a review thread, or opening it again (DWEB-17).
+async fn resolve(
+    AxumState(state): AxumState<State>,
+    Path(id): Path<String>,
+    Writer(SignedIn { session, jar }): Writer,
+    Json(Resolve { resolved }): Json<Resolve>,
+) -> Response {
+    if !id_ok(&id) {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    let (mutation, field) = match resolved {
+        true => (github::RESOLVE, "resolveReviewThread"),
+        false => (github::UNRESOLVE, "unresolveReviewThread"),
+    };
+    let done = github::mutate(&state, &session.token, mutation, json!({ "id": id })).await;
+    answer(&state, jar, done.map(|mut d| d[field]["thread"].take()))
+}
+
+#[derive(Deserialize)]
+struct Viewed {
+    pull: String,
+    path: String,
+    viewed: bool,
+}
+
+/// Marking a file viewed, or not (DWEB-20).
+async fn mark_viewed(
+    AxumState(state): AxumState<State>,
+    Writer(SignedIn { session, jar }): Writer,
+    Json(marked): Json<Viewed>,
+) -> Response {
+    if !id_ok(&marked.pull) || marked.path.is_empty() {
+        return bad(jar, "Not a file of a pull request.");
+    }
+    let mutation = match marked.viewed {
+        true => github::MARK_VIEWED,
+        false => github::UNMARK_VIEWED,
+    };
+    let variables = json!({ "id": marked.pull, "path": marked.path });
+    let done = github::mutate(&state, &session.token, mutation, variables).await;
+    answer(
+        &state,
+        jar,
+        done.map(|_| json!({ "viewed": marked.viewed })),
+    )
 }
 
 #[cfg(test)]

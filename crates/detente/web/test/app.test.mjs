@@ -12,8 +12,10 @@ const html = readFileSync(new URL("../../assets/index.html", import.meta.url), "
 async function page(path, answers, prepare = () => {}) {
   const { window } = new JSDOM(html, { url: `https://detente.example${path}` });
   const asked = [];
+  const sent = [];
   window.fetch = async (url, options = {}) => {
     asked.push(`${options.method || "GET"} ${url}`);
+    if (options.body) sent.push({ url, body: JSON.parse(options.body) });
     const answer = answers[url] ?? [404, { error: `no ${url}` }];
     const [status, body] = Array.isArray(answer) && typeof answer[0] === "number" ? answer : [200, answer];
     return { ok: status < 300, status, json: async () => body };
@@ -25,7 +27,7 @@ async function page(path, answers, prepare = () => {}) {
   await made.started;
   const view = window.document.getElementById("view");
   const bar = window.document.getElementById("bar");
-  return { window, made, view, bar, asked, scrolled };
+  return { window, made, view, bar, asked, sent, scrolled };
 }
 
 const when = new Date(Date.now() - 3 * 3600e3).toISOString();
@@ -159,7 +161,7 @@ test("files show in one scroll with their threads, viewed ones closed", async ()
 
   // The bar goes through the open comments, around, and to the files not viewed.
   const [comment, next] = bar.querySelectorAll("button");
-  assert.deepEqual([comment.textContent, next.textContent], ["Next comment (2)", "Next file (2)"]);
+  assert.deepEqual([comment.textContent, next.textContent], ["Comment (2)", "File (2)"]);
   comment.click(); comment.click(); comment.click();
   assert.deepEqual(scrolled.map((s) => s.closest(".file")), [a, b, a]);
   assert.deepEqual([closed(a), closed(b)], [false, false]);
@@ -181,7 +183,7 @@ test("files come a hundred at a time, and their rows as they come near", async (
   });
   const files = view.querySelectorAll(".file");
   assert.equal(files.length, 101);
-  assert.equal(view.querySelector("[role=status]"), null);
+  assert.doesNotMatch(view.textContent, /Loading files/);
   assert.equal(files[100].querySelector(".diff").hidden, true, "a large file waits to be opened");
   assert.equal(files[3].querySelectorAll(".ln").length, 0);
   seen([{ target: files[3], isIntersecting: true }, { target: files[4], isIntersecting: false }]);
@@ -196,4 +198,103 @@ test("files come a hundred at a time, and their rows as they come near", async (
   assert.equal(scrolled.at(-1), files[50]);
   assert.equal(files[49].querySelectorAll(".ln").length, 6);
   assert.equal(files[51].querySelectorAll(".ln").length, 0);
+});
+
+const settle = (window) => new Promise((r) => window.setTimeout(r, 5));
+const COMMIT = "c".repeat(40);
+
+test("threads are replied to and resolved, and files marked viewed", async () => {
+  const given = answers(pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 1, nodes: [thread({ id: "T1" })] } }), [file("a.rs"), file("b.rs")]);
+  given["/api/thread/T1/reply"] = said("<p>done</p>", { author: { login: "me" } });
+  given["/api/viewed"] = { viewed: true };
+  const { view, bar, sent, window, scrolled } = await page("/pr/o/r/7", given);
+  const box = view.querySelector(".thread");
+  const [reply, resolve] = box.querySelectorAll(".buttons button");
+  const status = box.querySelector("[role=status]");
+  reply.click();
+  assert.equal(status.textContent, "Write something first.");
+  assert.deepEqual(sent, []);
+
+  box.querySelector("textarea").value = "  done ";
+  reply.click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1), { url: "/api/thread/T1/reply", body: { body: "done" } });
+  assert.match(box.textContent, /me, 3h ago\s*done/);
+  assert.equal(box.querySelector("textarea").value, "");
+  assert.match(box.querySelector("summary").textContent, /open, 2 comments/);
+
+  given["/api/thread/T1/resolve"] = [502, { error: "GitHub refused: no" }];
+  resolve.click();
+  await settle(window);
+  assert.equal(status.textContent, "GitHub refused: no");
+  given["/api/thread/T1/resolve"] = { isResolved: true };
+  resolve.click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1), { url: "/api/thread/T1/resolve", body: { resolved: true } });
+  assert.deepEqual([box.open, resolve.textContent, status.textContent], [false, "Unresolve", ""]);
+  assert.match(box.querySelector("summary").textContent, /resolved/);
+  const [comment, next] = bar.querySelectorAll("button");
+  assert.deepEqual([comment.textContent, comment.disabled], ["Comment (0)", true]);
+  assert.equal(view.querySelector(".file .wait").textContent, "");
+
+  const a = view.querySelector(".file");
+  const mark = a.querySelector(".mark");
+  mark.click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1), { url: "/api/viewed", body: { pull: "P1", path: "a.rs", viewed: true } });
+  assert.deepEqual([a.querySelector(".diff").hidden, a.querySelector(".good").hidden], [true, false]);
+  assert.equal(scrolled.at(-1), a);
+  assert.equal(next.textContent, "File (1)");
+  mark.click();
+  await settle(window);
+  assert.deepEqual([sent.at(-1).body.viewed, mark.textContent, next.textContent], [false, "Mark viewed", "File (2)"]);
+});
+
+test("lines are commented on, and the pull request reviewed", async () => {
+  const given = answers(pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 0, nodes: [] } }), [file("a.rs")]);
+  given["/api/pull/o/r/7/line"] = said("<p>here</p>");
+  given["/api/pull/o/r/7/comment"] = said("<p>overall</p>");
+  given["/api/pull/o/r/7/review"] = [502, { error: "Can not approve your own pull request" }];
+  const { view, bar, sent, window, scrolled } = await page("/pr/o/r/7", given);
+  const a = view.querySelector(".file");
+  a.querySelector(".ln .n").click();
+  a.querySelector(".thread button:nth-child(2)").click();
+  assert.equal(a.querySelector(".thread"), null, "cancelled");
+
+  a.querySelector(".ln.del .n").click();
+  const holder = a.querySelector(".thread");
+  assert.equal(holder.previousSibling.textContent, "2two");
+  holder.querySelector("textarea").value = "why";
+  holder.querySelector("button").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1), {
+    url: "/api/pull/o/r/7/line", body: { body: "why", path: "a.rs", line: 2, side: "LEFT", commit: COMMIT },
+  });
+  const posted = a.querySelector(".thread");
+  assert.match(posted.textContent, /line 2, open, 1 comment.*here.*Reload the page to reply/s);
+
+  const review = view.querySelector("#review");
+  bar.querySelectorAll("button")[2].click();
+  assert.equal(scrolled.at(-1), review);
+  const [comment, approve, changes] = review.querySelectorAll("button");
+  const text = review.querySelector("textarea");
+  text.value = "looks good";
+  comment.click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1), { url: "/api/pull/o/r/7/comment", body: { body: "looks good" } });
+  assert.match(review.textContent, /overall/);
+
+  changes.click();
+  assert.equal(review.querySelector("[role=status]").textContent, "Write something first.");
+  text.value = "ship it";
+  approve.click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { event: "APPROVE", body: "ship it", commit: COMMIT });
+  assert.equal(review.querySelector("[role=status]").textContent, "Can not approve your own pull request");
+  assert.equal(text.value, "ship it", "kept to send again");
+  given["/api/pull/o/r/7/review"] = { state: "CHANGES_REQUESTED" };
+  changes.click();
+  await settle(window);
+  assert.match(review.textContent, /You requested changes\./);
+  assert.equal(text.value, "");
 });

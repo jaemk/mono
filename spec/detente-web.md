@@ -1,8 +1,9 @@
 # Detente for phones
 
 GitHub pull request review on a phone, at `https://detente.kominick.com`: the pull requests
-waiting for the user, and each one's description, checks, conversation, and files in one scroll.
-It reads only; nothing on GitHub is changed.
+waiting for the user, and each one's description, checks, conversation, and files in one scroll,
+with comments, replies, resolving threads, marking files viewed, and approving or requesting
+changes.
 
 ## Serving
 
@@ -68,8 +69,34 @@ Files marked viewed on GitHub, with more than 600 changed lines, or without a di
 A file's lines are made when it is first near the screen.
 
 ### DWEB-14
-Two buttons at the bottom go to the next open comment and the next file not viewed. The files before it get their lines first, so it
+Buttons at the bottom go to the next open comment, the next file not viewed, and the review box. The files before it get their lines first, so it
 stays where it was scrolled to.
 
 ### DWEB-15
 Where GitHub has more than is shown (files past 3000, older comments), the page says so.
+
+## Writing
+
+### DWEB-16
+Changes are `POST` json requests with the site's own `Origin`, refused with 403 otherwise. Text
+is refused with 400 before GitHub is asked when it is empty or over 65536 characters. Text that
+could not be sent stays in its box, with what went wrong under it.
+
+### DWEB-17
+The page comments on the whole pull request, replies to a review thread, and resolves a thread or
+opens it again. A reply shows under the thread once GitHub has it.
+
+### DWEB-18
+Tapping a line's number opens a box to comment on that line, on the side it is on. The new
+thread shows under the line; replying to it needs the page reloaded.
+
+### DWEB-19
+The review box approves the pull request, with or without text, or requests changes, with text.
+Both are of the commit the page was loaded with, so a newer push is not approved unread.
+
+### DWEB-20
+The end of an open file marks it viewed on GitHub, which closes it, or not viewed.
+
+### DWEB-21
+A pull request's GitHub path on the site's host (`/<owner>/<repo>/pull/<number>`, with anything
+after it) redirects to its page, so changing only the host of a GitHub link opens it here.

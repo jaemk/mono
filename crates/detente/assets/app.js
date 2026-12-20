@@ -60,8 +60,14 @@
     return rows.findIndex((row) => row[side] === thread.line);
   }
 
-  async function ask(path) {
-    const answer = await window.fetch(path, { headers: { accept: "application/json" } });
+  const ask = (path) => window.fetch(path, { headers: { accept: "application/json" } }).then(result);
+  const send = (path, body) => window.fetch(path, {
+    method: "POST",
+    headers: { accept: "application/json", "content-type": "application/json" },
+    body: JSON.stringify(body),
+  }).then(result);
+
+  async function result(answer) {
     const body = await answer.json().catch(() => ({}));
     if (answer.ok) return body;
     const error = new Error(body.error || `the server said ${answer.status}`);
@@ -246,24 +252,89 @@
       ...all.map((comment) => said(comment, now)));
   }
 
+  /** Runs `f` for `buttons`, saying in `status` that it is under way, or what went wrong. */
+  async function act(buttons, status, f) {
+    for (const button of buttons) button.disabled = true;
+    status.className = "small muted";
+    status.textContent = "Sending...";
+    try {
+      await f();
+      status.textContent = "";
+    } catch (error) {
+      status.className = "small bad";
+      status.textContent = error.message;
+    } finally {
+      for (const button of buttons) button.disabled = false;
+    }
+  }
+
+  /**
+   * A text box with a button for each `[label, f(text), optional]`, where `f` sends the text. The
+   * text is kept until it is sent, and must be there unless `optional`.
+   */
+  function composer(placeholder, actions, extra = []) {
+    const text = el("textarea", { placeholder, "aria-label": placeholder, rows: 3 });
+    const status = el("span", { class: "small", role: "status" });
+    const buttons = actions.map(([label, f, optional]) => el("button", { type: "button", on: { click: () => {
+      const body = text.value.trim();
+      if (!body && !optional) {
+        status.className = "small bad";
+        status.textContent = "Write something first.";
+        return null;
+      }
+      return act(buttons, status, async () => {
+        await f(body);
+        text.value = "";
+      });
+    } } }, label));
+    const element = el("div", { class: "compose" }, text, el("div", { class: "buttons" }, buttons, extra, status));
+    return { element, text, status };
+  }
+
+  /** What the bottom bar counts changed. */
+  let refresh = () => {};
+
   function threadBox(thread, now) {
     const found = thread.comments.nodes;
     const more = thread.comments.totalCount - found.length;
-    const at = thread.line ? `line ${thread.line}` : thread.subjectType === "FILE" ? "file" : "";
-    const about = [at, thread.isOutdated && "outdated", thread.isResolved ? "resolved" : "open",
-      plural(thread.comments.totalCount, "comment")].filter(Boolean).join(", ");
-    return el("details", { class: thread.isResolved ? "thread done" : "thread", open: !thread.isResolved },
-      el("summary", {}, about),
-      ...found.map((comment) => said(comment, now)),
+    const summary = el("summary", {});
+    const comments = el("div", {}, found.map((comment) => said(comment, now)));
+    const box = el("details", { class: "thread", open: !thread.isResolved }, summary, comments,
       more > 0 && el("p", { class: "muted small" }, `${more} more on GitHub`));
+    const resolve = el("button", { type: "button" });
+    const update = () => {
+      const at = thread.line ? `line ${thread.line}` : thread.subjectType === "FILE" ? "file" : "";
+      summary.textContent = [at, thread.isOutdated && "outdated", thread.isResolved ? "resolved" : "open",
+        plural(thread.comments.totalCount, "comment")].filter(Boolean).join(", ");
+      box.classList.toggle("done", thread.isResolved);
+      resolve.textContent = thread.isResolved ? "Unresolve" : "Resolve";
+    };
+    update();
+    if (!thread.id) {
+      box.append(el("p", { class: "muted small" }, "Reload the page to reply."));
+      return box;
+    }
+    const reply = composer("Reply", [["Reply", async (body) => {
+      comments.append(said(await send(`/api/thread/${thread.id}/reply`, { body }), Date.now()));
+      thread.comments.totalCount += 1;
+      update();
+    }]], [resolve]);
+    resolve.addEventListener("click", () => act([resolve], reply.status, async () => {
+      const done = await send(`/api/thread/${thread.id}/resolve`, { resolved: !thread.isResolved });
+      thread.isResolved = done.isResolved;
+      box.open = !thread.isResolved;
+      update();
+      refresh();
+    }));
+    box.append(reply.element);
+    return box;
   }
 
   /** A file's section, whose rows are made when it is first near the screen or opened. */
-  function fileSection(file, threads, viewed, now) {
+  function fileSection(file, threads, viewed, now, page) {
     const boxes = new Map();
     const body = el("div", { class: "diff" });
     const lines = file.additions + file.deletions;
-    const unresolved = threads.filter((t) => !t.isResolved).length;
     const rows = file.patch ? parsePatch(file.patch) : [];
     let open = !viewed && Boolean(file.patch) && lines <= LARGE;
     let made = false;
@@ -292,19 +363,58 @@
           if (skipped || row.text) body.append(el("div", { class: "gap" }, skipped + row.text));
         } else {
           const kind = { "+": "ln add", "-": "ln del", " ": "ln" }[row.kind];
-          body.append(el("div", { class: kind },
-            el("span", { class: "n" }, String(row.now || row.was)),
-            el("span", { class: "c" }, row.text || " ")));
+          const number = row.now || row.was;
+          const line = el("div", { class: kind },
+            el("button", {
+              class: "n", type: "button", "aria-label": `Comment on line ${number}`,
+              on: { click: () => comment(row, line) },
+            }, String(number)),
+            el("span", { class: "c" }, row.text || " "));
+          body.append(line);
         }
         body.append(...(under.get(i) || []));
       });
+      if (page.pull.id) {
+        const status = el("span", { class: "small", role: "status" });
+        const mark = el("button", { type: "button", class: "mark" });
+        mark.textContent = viewed ? "Mark not viewed" : "Mark viewed";
+        mark.addEventListener("click", () => act([mark], status, async () => {
+          await send("/api/viewed", { pull: page.pull.id, path: file.path, viewed: !viewed });
+          viewed = !viewed;
+          mark.textContent = viewed ? "Mark not viewed" : "Mark viewed";
+          tag.hidden = !viewed;
+          if (viewed) {
+            set(false);
+            element.scrollIntoView({ block: "start" });
+          }
+          refresh();
+        }));
+        body.append(el("div", { class: "buttons pad" }, mark, status));
+      }
       body.style.minHeight = "";
     }
 
+    /** A box under `after` to comment on `row`'s line, starting a thread. */
+    function comment(row, after) {
+      const side = row.kind === "-" ? "LEFT" : "RIGHT";
+      const line = side === "LEFT" ? row.was : row.now;
+      const cancel = el("button", { type: "button", on: { click: () => holder.remove() } }, "Cancel");
+      const write = composer(`Comment on line ${line}`, [["Comment", async (body) => {
+        const commit = page.pull.headRefOid;
+        const posted = await send(`${page.api}/line`, { body, path: file.path, line, side, commit });
+        const thread = { line, isResolved: false, comments: { totalCount: 1, nodes: [posted] } };
+        holder.replaceWith(threadBox(thread, Date.now()));
+      }]], [cancel]);
+      const holder = el("div", { class: "thread" }, write.element);
+      after.after(holder);
+      write.text.focus();
+    }
+
+    const tag = el("span", { class: "good", hidden: !viewed }, "viewed");
+    const unresolved = el("span", { class: "wait small" });
     const button = el("button", { "aria-expanded": String(open), on: { click: () => set(!open) } },
       el("span", { class: "path" }, file.from ? `${file.from} -> ${file.path}` : file.path),
-      unresolved > 0 && el("span", { class: "wait small" }, plural(unresolved, "open comment")),
-      el("span", { class: "facts small" }, counts(file), viewed && el("span", { class: "good" }, "viewed")));
+      unresolved, el("span", { class: "facts small" }, counts(file), tag));
     const element = el("section", { class: "file" }, button, body);
 
     function set(to) {
@@ -319,7 +429,18 @@
       body.style.minHeight = `${rows.length * 18}px`;
       near(element, make);
     }
-    return { file, viewed, threads, element, settle: () => open && make(), open: () => set(true), box: (t) => boxes.get(t) };
+    const count = () => {
+      const open = threads.filter((t) => !t.isResolved).length;
+      unresolved.textContent = open ? plural(open, "open comment") : "";
+    };
+    count();
+    return {
+      file, threads, element, count,
+      get viewed() { return viewed; },
+      settle: () => open && make(),
+      open: () => set(true),
+      box: (t) => boxes.get(t),
+    };
   }
 
   let watcher;
@@ -339,31 +460,62 @@
     watcher.observe(element);
   }
 
-  /** The buttons going to the next open comment and the next file not viewed. */
-  function bar(sections) {
-    const open = sections.flatMap((s) => s.threads.filter((t) => !t.isResolved).map((thread) => ({ s, thread })));
-    const files = sections.filter((s) => !s.viewed);
+  /** The buttons going to the next open comment, the next file not viewed, and the review. */
+  function bar(sections, review) {
+    const open = () => sections.flatMap((s) => s.threads.filter((t) => !t.isResolved).map((thread) => ({ s, thread })));
+    const files = () => sections.filter((s) => !s.viewed);
     // The files before it get their rows first, as growing later they would move it away.
     const go = (s, to) => {
       for (const before of sections.slice(0, sections.indexOf(s))) before.settle();
       s.open();
       to().scrollIntoView({ block: "start" });
     };
-    let comment = -1;
+    let last;
     const nextComment = () => {
-      comment = (comment + 1) % open.length;
-      const { s, thread } = open[comment];
+      const all = open();
+      const { s, thread } = all[(all.findIndex((o) => o.thread === last) + 1) % all.length];
+      last = thread;
       go(s, () => s.box(thread));
     };
     const nextFile = () => {
       // The first below the one at the top of the screen, else around to the first.
-      const next = files.find((s) => s.element.getBoundingClientRect().top > 8) || files[0];
+      const all = files();
+      const next = all.find((s) => s.element.getBoundingClientRect().top > 8) || all[0];
       go(next, () => next.element);
     };
-    $("bar").replaceChildren(
-      el("button", { disabled: !open.length, on: { click: nextComment } }, `Next comment (${open.length})`),
-      el("button", { disabled: !files.length, on: { click: nextFile } }, `Next file (${files.length})`));
+    const toReview = () => {
+      for (const s of sections) s.settle();
+      review.scrollIntoView({ block: "start" });
+    };
+    const comment = el("button", { on: { click: nextComment } });
+    const file = el("button", { on: { click: nextFile } });
+    refresh = () => {
+      const [comments, unviewed] = [open().length, files().length];
+      for (const s of sections) s.count();
+      comment.textContent = `Comment (${comments})`;
+      comment.disabled = !comments;
+      file.textContent = `File (${unviewed})`;
+      file.disabled = !unviewed;
+    };
+    refresh();
+    $("bar").replaceChildren(comment, file, el("button", { on: { click: toReview } }, "Review"));
     $("bar").hidden = false;
+  }
+
+  /** The box to comment on the whole pull request, approve it, or request changes. */
+  function reviewForm(api, pull) {
+    const posted = el("div", {});
+    const review = (event) => async (body) => {
+      const done = await send(`${api}/review`, { event, body, commit: pull.headRefOid });
+      const said = { APPROVED: "You approved this.", CHANGES_REQUESTED: "You requested changes." };
+      posted.append(el("p", { class: "small" }, said[done.state] || done.state));
+    };
+    const write = composer("Comment, or say why", [
+      ["Comment", async (body) => posted.append(said(await send(`${api}/comment`, { body }), Date.now()))],
+      ["Approve", review("APPROVE"), true],
+      ["Request changes", review("REQUEST_CHANGES")],
+    ]);
+    return el("section", { id: "review" }, el("h2", {}, "Your review"), el("div", { class: "pad" }, posted, write.element));
   }
 
   async function pullPage(path) {
@@ -378,6 +530,8 @@
     const status = pull.state === "OPEN" ? (pull.isDraft ? "draft" : "open") : pull.state.toLowerCase();
     const list = el("div", {});
     const progress = el("p", { class: "pad muted", role: "status" }, "Loading files...");
+    const review = reviewForm(api, pull);
+    const page = { api, pull };
     const missing = pull.reviewThreads.totalCount - pull.reviewThreads.nodes.length;
     show(
       el("header", { class: "pad" },
@@ -393,18 +547,18 @@
       pull.bodyHTML && card("Description", true, text(pull.bodyHTML)),
       checks(pull), reviewers(pull), conversation(pull, now),
       missing > 0 && el("p", { class: "pad muted small" }, `${missing} more review threads are on GitHub.`),
-      list, progress);
+      list, progress, review);
 
     const viewed = new Set(await marks);
     const sections = [];
-    for (let page = 1; page <= 30; page++) {
-      const files = await (page === 1 ? first : ask(`${api}/files?page=${page}`));
+    for (let n = 1; n <= 30; n++) {
+      const files = await (n === 1 ? first : ask(`${api}/files?page=${n}`));
       for (const file of files) {
         const threads = pull.reviewThreads.nodes.filter((t) => t.path === file.path);
-        sections.push(fileSection(file, threads, viewed.has(file.path), now));
+        sections.push(fileSection(file, threads, viewed.has(file.path), now, page));
         list.append(sections.at(-1).element);
       }
-      bar(sections);
+      bar(sections, review);
       if (files.length < 100) break;
     }
     const left = pull.changedFiles - sections.length;

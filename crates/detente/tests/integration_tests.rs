@@ -2,7 +2,7 @@
 
 use axum::{
     extract::{Form, Path, Query, State as AxumState},
-    http::{header, HeaderMap, StatusCode},
+    http::{header, HeaderMap, StatusCode, Uri},
     response::IntoResponse,
     routing::{delete, get, post},
     Json, Router,
@@ -72,6 +72,9 @@ async fn graphql(
         return (status, Json(json!({ "message": "no" }))).into_response();
     }
     let query = body["query"].as_str().unwrap();
+    if query.trim_start().starts_with("mutation") {
+        return mutation(&mut fake, query, &body["variables"]);
+    }
     let data = if query.contains("viewerViewedState") {
         let last = !body["variables"]["after"].is_null();
         let (a, b) = if last { ("c", "d") } else { ("a", "b") };
@@ -91,6 +94,54 @@ async fn graphql(
         json!({ "requested": { "issueCount": 0, "nodes": [] } })
     };
     Json(json!({ "data": data })).into_response()
+}
+
+const MUTATIONS: [&str; 5] = [
+    "addPullRequestReviewThreadReply",
+    "unresolveReviewThread",
+    "resolveReviewThread",
+    "unmarkFileAsViewed",
+    "markFileAsViewed",
+];
+
+fn mutation(fake: &mut Fake, query: &str, variables: &Value) -> axum::response::Response {
+    let name = *MUTATIONS.iter().find(|m| query.contains(*m)).unwrap();
+    fake.asked
+        .push(("mutation".into(), json!([name, variables])));
+    if variables["id"] == "gone" {
+        let said = "Could not resolve to a node with the global id of 'gone'";
+        let answer = json!({ "data": { name: null }, "errors": [{ "message": said }] });
+        return Json(answer).into_response();
+    }
+    let done = match name {
+        "addPullRequestReviewThreadReply" => json!({ "comment": { "bodyHTML": "<p>ok</p>" } }),
+        "resolveReviewThread" => json!({ "thread": { "isResolved": true } }),
+        "unresolveReviewThread" => json!({ "thread": { "isResolved": false } }),
+        _ => json!({ "clientMutationId": null }),
+    };
+    Json(json!({ "data": { name: done } })).into_response()
+}
+
+/// Comments and reviews sent to the REST api.
+async fn posted(
+    AxumState(fake): AxumState<GitHub>,
+    headers: HeaderMap,
+    uri: Uri,
+    Json(body): Json<Value>,
+) -> axum::response::Response {
+    let accept = headers[header::ACCEPT].to_str().unwrap();
+    let asked = json!([uri.path(), body, accept]);
+    fake.lock().unwrap().asked.push(("post".into(), asked));
+    if body["line"] == 999 {
+        let errors = [json!({ "message": "line must be part of the diff" })];
+        let said = json!({ "message": "Validation Failed", "errors": errors });
+        return (StatusCode::UNPROCESSABLE_ENTITY, Json(said)).into_response();
+    }
+    Json(json!({
+        "created_at": "2026-12-20T00:00:00Z", "body_html": "<p>posted</p>",
+        "user": { "login": "Ann" }, "state": "APPROVED",
+    }))
+    .into_response()
 }
 
 async fn files(
@@ -118,6 +169,15 @@ async fn site(origin: &str) -> (TestServer, GitHub) {
         .route("/applications/{id}/token", delete(revoke))
         .route("/graphql", post(graphql))
         .route("/repos/{owner}/{repo}/pulls/{number}/files", get(files))
+        .route(
+            "/repos/{owner}/{repo}/issues/{number}/comments",
+            post(posted),
+        )
+        .route(
+            "/repos/{owner}/{repo}/pulls/{number}/comments",
+            post(posted),
+        )
+        .route("/repos/{owner}/{repo}/pulls/{number}/reviews", post(posted))
         .with_state(github.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -421,4 +481,177 @@ async fn signing_out_ends_the_token_and_only_from_the_site() {
         [json!({ "access_token": "first" })]
     );
     server.get("/api/me").await.assert_status_unauthorized();
+}
+
+/// A change sent by the site's own page.
+async fn write(server: &TestServer, path: &str, body: Value) -> TestResponse {
+    server
+        .post(path)
+        .add_header("origin", ORIGIN)
+        .json(&body)
+        .await
+}
+
+const HTML: &str = "application/vnd.github.html+json";
+
+/// DWEB-16
+#[tokio::test]
+async fn changes_are_taken_only_from_the_site() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let body = json!({ "body": "hi" });
+    let without = server.post("/api/pull/o/r/7/comment").json(&body).await;
+    without.assert_status_forbidden();
+    let other = server
+        .post("/api/thread/T1/reply")
+        .add_header("origin", "https://evil.example");
+    other.json(&body).await.assert_status_forbidden();
+    assert!(asked(&github, "post").is_empty());
+    assert!(asked(&github, "mutation").is_empty());
+
+    let (signed_out, _) = site(ORIGIN).await;
+    let refused = write(&signed_out, "/api/pull/o/r/7/comment", body).await;
+    refused.assert_status_unauthorized();
+}
+
+/// DWEB-17, DWEB-18, DWEB-19
+#[tokio::test]
+async fn comments_and_reviews_are_posted_as_the_user() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let commit = "a1".repeat(20);
+    let comment = write(&server, "/api/pull/o/r/7/comment", json!({ "body": "hi" })).await;
+    comment.assert_json(&json!({
+        "createdAt": "2026-12-20T00:00:00Z", "bodyHTML": "<p>posted</p>", "author": { "login": "Ann" },
+    }));
+    let approve = json!({ "event": "APPROVE", "body": " ", "commit": commit });
+    let approved = write(&server, "/api/pull/o/r/7/review", approve).await;
+    approved.assert_json(&json!({ "state": "APPROVED" }));
+    let change = json!({ "event": "REQUEST_CHANGES", "body": "why", "commit": commit });
+    write(&server, "/api/pull/o/r/7/review", change)
+        .await
+        .assert_status_ok();
+    let line =
+        json!({ "body": "here", "path": "src/a.rs", "line": 3, "side": "LEFT", "commit": commit });
+    write(&server, "/api/pull/o/r/7/line", line)
+        .await
+        .assert_status_ok();
+    assert_eq!(
+        asked(&github, "post"),
+        [
+            json!(["/repos/o/r/issues/7/comments", { "body": "hi" }, HTML]),
+            json!(["/repos/o/r/pulls/7/reviews", { "event": "APPROVE", "commit_id": commit }, HTML]),
+            json!(["/repos/o/r/pulls/7/reviews", { "event": "REQUEST_CHANGES", "commit_id": commit, "body": "why" }, HTML]),
+            json!(["/repos/o/r/pulls/7/comments", {
+            "body": "here", "path": "src/a.rs", "line": 3, "side": "LEFT", "commit_id": commit,
+        }, HTML]),
+        ]
+    );
+
+    let long = "x".repeat(65537);
+    for (path, body) in [
+        ("comment", json!({ "body": "  " })),
+        ("comment", json!({ "body": long })),
+        (
+            "review",
+            json!({ "event": "REQUEST_CHANGES", "body": "", "commit": commit }),
+        ),
+        (
+            "review",
+            json!({ "event": "MERGE", "body": "x", "commit": commit }),
+        ),
+        ("review", json!({ "event": "APPROVE", "commit": "main" })),
+        (
+            "line",
+            json!({ "body": "x", "path": "a", "line": 1, "side": "UP", "commit": commit }),
+        ),
+        (
+            "line",
+            json!({ "body": "x", "path": "a", "line": 0, "side": "LEFT", "commit": commit }),
+        ),
+    ] {
+        let refused = write(&server, &format!("/api/pull/o/r/7/{path}"), body.clone()).await;
+        refused.assert_status_bad_request();
+    }
+    assert_eq!(asked(&github, "post").len(), 4, "the refused were not sent");
+
+    let off = json!({ "body": "x", "path": "a", "line": 999, "side": "RIGHT", "commit": commit });
+    let failed = write(&server, "/api/pull/o/r/7/line", off).await;
+    failed.assert_status(StatusCode::BAD_GATEWAY);
+    assert!(failed.text().contains("line must be part of the diff"));
+}
+
+/// DWEB-17, DWEB-20
+#[tokio::test]
+async fn threads_are_replied_to_and_resolved_and_files_marked_viewed() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let reply = write(&server, "/api/thread/T_1/reply", json!({ "body": "ok" })).await;
+    reply.assert_json(&json!({ "bodyHTML": "<p>ok</p>" }));
+    let resolve = |resolved| {
+        write(
+            &server,
+            "/api/thread/T_1/resolve",
+            json!({ "resolved": resolved }),
+        )
+    };
+    resolve(true)
+        .await
+        .assert_json(&json!({ "isResolved": true }));
+    resolve(false)
+        .await
+        .assert_json(&json!({ "isResolved": false }));
+    let mark = |viewed| {
+        write(
+            &server,
+            "/api/viewed",
+            json!({ "pull": "P_1", "path": "a.rs", "viewed": viewed }),
+        )
+    };
+    mark(true).await.assert_json(&json!({ "viewed": true }));
+    mark(false).await.assert_json(&json!({ "viewed": false }));
+    let file = json!({ "id": "P_1", "path": "a.rs" });
+    assert_eq!(
+        asked(&github, "mutation"),
+        [
+            json!(["addPullRequestReviewThreadReply", { "id": "T_1", "body": "ok" }]),
+            json!(["resolveReviewThread", { "id": "T_1" }]),
+            json!(["unresolveReviewThread", { "id": "T_1" }]),
+            json!(["markFileAsViewed", file]),
+            json!(["unmarkFileAsViewed", file]),
+        ]
+    );
+
+    let gone = write(
+        &server,
+        "/api/thread/gone/resolve",
+        json!({ "resolved": true }),
+    )
+    .await;
+    gone.assert_status(StatusCode::BAD_GATEWAY);
+    assert!(gone.text().contains("Could not resolve to a node"));
+    let odd = write(&server, "/api/thread/a%20b/reply", json!({ "body": "ok" })).await;
+    odd.assert_status_not_found();
+    let empty = write(&server, "/api/thread/T_1/reply", json!({ "body": "" })).await;
+    empty.assert_status_bad_request();
+    assert_eq!(asked(&github, "mutation").len(), 6);
+}
+
+/// DWEB-21
+#[tokio::test]
+async fn a_github_link_with_this_host_opens_its_pull_request() {
+    let (server, _) = site(ORIGIN).await;
+    for path in [
+        "/jaemk/mono/pull/39",
+        "/jaemk/mono/pull/39/files",
+        "/jaemk/mono/pull/39/changes/abc",
+    ] {
+        let response = server.get(path).await;
+        response.assert_status(StatusCode::SEE_OTHER);
+        assert_eq!(location(&response), "/pr/jaemk/mono/39", "{path}");
+    }
+    for path in ["/jaemk/mono/pull/x", "/a/../pull/1"] {
+        let refused = server.get(path).await;
+        assert!(refused.status_code().is_client_error(), "{path}");
+    }
 }
