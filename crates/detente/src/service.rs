@@ -222,7 +222,17 @@ async fn callback(
         return (jar, page_error(StatusCode::FORBIDDEN, said)).into_response();
     }
     match session::put_session(&state, jar, &session) {
-        Ok(jar) => (jar, Redirect::to(&signing_in.next)).into_response(),
+        Ok(jar) => {
+            // Without an installation, nothing private shows and nothing can be changed (DWEB-22).
+            let next = match (
+                install_url(&state.config),
+                github::installations(&state, &session.token).await,
+            ) {
+                (Some(install), Ok(0)) => install,
+                _ => signing_in.next,
+            };
+            (jar, Redirect::to(&next)).into_response()
+        }
         Err(e) => {
             tracing::error!("detente session cookie: {e}");
             page_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not sign in.")
@@ -310,11 +320,22 @@ fn answer(state: &State, jar: CookieJar, read: Result<Value, github::Error>) -> 
     }
 }
 
+/// Where the app is installed on repositories, when its name is known.
+fn install_url(config: &Config) -> Option<String> {
+    let slug = &config.app_slug;
+    (!slug.is_empty()).then(|| format!("{}/apps/{slug}/installations/new", config.github_url))
+}
+
 async fn me(AxumState(state): AxumState<State>, signed_in: SignedIn) -> Response {
-    let slug = &state.config.app_slug;
-    let repositories = (!slug.is_empty())
-        .then(|| format!("{}/apps/{slug}/installations/new", state.config.github_url));
-    let me = json!({ "login": signed_in.session.login, "repositories": repositories });
+    let token = &signed_in.session.token;
+    let installed = github::installations(&state, token)
+        .await
+        .ok()
+        .map(|n| n > 0);
+    let repositories = install_url(&state.config);
+    let me = json!({
+        "login": signed_in.session.login, "repositories": repositories, "installed": installed,
+    });
     (signed_in.jar, Json(me)).into_response()
 }
 

@@ -24,6 +24,26 @@ impl From<reqwest::Error> for Error {
     }
 }
 
+/// What GitHub says when the app is not installed where it is asked about (DWEB-22).
+const NOT_INSTALLED: &str = "Resource not accessible by integration";
+
+fn refused(said: &str, how: &str) -> Error {
+    match said.contains(NOT_INSTALLED) {
+        true => Error::Failed(
+            "The GitHub App is not installed on this repository, or lacks the permission. \
+             Install it from the first page."
+                .into(),
+        ),
+        false => Error::Failed(format!("{how}: {said}")),
+    }
+}
+
+/// How many installations of the app the user can use.
+pub async fn installations(state: &Resources, token: &str) -> Result<u64, Error> {
+    let found = get(state, token, "/user/installations?per_page=1").await?;
+    Ok(found["total_count"].as_u64().unwrap_or(0))
+}
+
 /// The tokens GitHub gives for a code or a refresh token.
 #[derive(Deserialize)]
 pub struct Grant {
@@ -121,7 +141,7 @@ async fn read(sent: reqwest::RequestBuilder, token: &str, accept: &str) -> Resul
             // What was wrong, when GitHub says, else that it was refused.
             let wrong = body["errors"][0]["message"].as_str();
             let said = wrong.or(body["message"].as_str()).unwrap_or("nothing more");
-            Err(Error::Failed(format!("GitHub said {status}: {said}")))
+            Err(refused(said, &format!("GitHub said {status}")))
         }
     }
 }
@@ -159,7 +179,7 @@ pub async fn graphql(
     if data.is_null() {
         let said = answer["errors"][0]["message"].as_str();
         let said = said.unwrap_or("nothing more");
-        return Err(Error::Failed(format!("GitHub refused: {said}")));
+        return Err(refused(said, "GitHub refused"));
     }
     Ok(data)
 }
@@ -173,7 +193,7 @@ pub async fn mutate(
 ) -> Result<Value, Error> {
     let mut answer = ask(state, token, mutation, variables).await?;
     if let Some(said) = answer["errors"][0]["message"].as_str() {
-        return Err(Error::Failed(format!("GitHub refused: {said}")));
+        return Err(refused(said, "GitHub refused"));
     }
     Ok(answer["data"].take())
 }

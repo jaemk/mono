@@ -177,6 +177,11 @@
       el("header", { class: "pad top" },
         el("h1", {}, "detente"),
         el("button", { on: { click: signOut } }, `Sign out ${me.login}`)),
+      me.installed === false && me.repositories && el("section", { class: "install", role: "alert" },
+        el("h2", {}, "Install the GitHub App"),
+        el("p", {}, "It is not installed on any repository yet. Until it is, private repositories "
+          + "do not show, and commenting and reviewing fail."),
+        el("a", { class: "button primary", href: me.repositories }, "Choose repositories on GitHub")),
       el("form", { class: "open", on: { submit: open } }, input, el("button", {}, "Open")),
       section("Waiting for your review", pulls.requested, "Nothing is waiting for you."),
       section("Yours", pulls.mine),
