@@ -24,6 +24,7 @@ can be built). Keep each row's status current with `spec.py set`.
 | Tick | done | [tick.md](tick.md) |
 | Santa Run | pending | [santa-run.md](santa-run.md) |
 | Nod | pending | [nod.md](nod.md) |
+| Detente for phones | done | [detente-web.md](detente-web.md) |
 
 ## Conventions
 

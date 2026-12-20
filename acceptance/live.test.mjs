@@ -401,6 +401,36 @@ test("nod answers when enabled, and is not mounted otherwise", async () => {
 });
 
 // ---------------------------------------------------------------------------
+// detente for phones (on its own host, only when DETENTE_ENABLED=true; reading
+// needs a GitHub sign in, so this stops at the redirect to it)
+// ---------------------------------------------------------------------------
+
+test("detente answers on its host when enabled", { skip: !HOSTS }, async (t) => {
+  const c = new Client("https://detente.kominick.com");
+  let me;
+  try {
+    me = await c.get("/api/me");
+  } catch (e) {
+    return t.skip(`no such host yet: ${e.cause?.code || e.message}`);
+  }
+  if (me.status === 404) {
+    await me.text();
+    return t.skip("disabled");
+  }
+  await expectStatus(me, 401, "anonymous detente me");
+  const pageResp = await c.get("/");
+  assert.match(pageResp.headers.get("content-security-policy"), /script-src 'self'/);
+  assert.match(await expectStatus(pageResp, 200, "detente page"), /id="view"/);
+  assert.match(await expectStatus(await c.get("/app.js"), 200, "detente app.js"), /parsePatch/);
+  const login = await c.get("/login?next=/pr/a/b/1");
+  assert.equal(login.status, 303);
+  const to = new URL(login.headers.get("location"));
+  assert.equal(to.origin + to.pathname, "https://github.com/login/oauth/authorize");
+  assert.equal(to.searchParams.get("redirect_uri"), "https://detente.kominick.com/callback");
+  await expectStatus(await c.get("/status"), 404, "other sites on detente's host");
+});
+
+// ---------------------------------------------------------------------------
 // komino: rooms, sealed reveals, observers
 // ---------------------------------------------------------------------------
 
