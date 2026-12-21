@@ -610,6 +610,32 @@
     };
     // What finds each list again, to read more of it.
     const listed = "is:open sort:updated-desc";
+    // One list shows at a time, the one last chosen or else the first with anything in it,
+    // so the page stays short (DWEB-59).
+    const lists = [
+      ["requested", "To review", section("Waiting for your review", pulls.requested, "Nothing is waiting for you.", { q: `${listed} review-requested:${me.login}` })],
+      ["mine", "Yours", section("Yours", pulls.mine, null, { q: `${listed} author:${me.login}` })],
+      ["mentioned", "Mentions", section("Mentioning you", pulls.mentioned, null, { q: `${listed} mentions:${me.login} -author:${me.login}` })],
+      ["assigned", "Assigned", section("Assigned to you", pulls.assigned, null, { q: `${listed} assignee:${me.login}` })],
+      ["reviewed", "Reviewed", section("Reviewed by you", pulls.reviewed, null, { q: `${listed} reviewed-by:${me.login} -author:${me.login} -review-requested:${me.login}` })],
+    ].filter(([, , made]) => made.length).map(([name, label, made]) => {
+      const count = pulls[name]?.issueCount || 0;
+      const panel = el("div", { role: "tabpanel", id: `list-${name}`, "aria-label": label }, made);
+      const tab = el("button", { type: "button", role: "tab", "aria-controls": panel.id, on: { click: () => choose(name) } },
+        count ? `${label} (${count})` : label);
+      return { name, count, panel, tab };
+    });
+    function choose(name, keep = true) {
+      for (const list of lists) {
+        list.panel.hidden = list.name !== name;
+        list.tab.setAttribute("aria-selected", String(list.name === name));
+      }
+      if (keep) try { window.localStorage.setItem(own(me.login, "list"), name); } catch { /* not kept */ }
+    }
+    let last = null;
+    try { last = window.localStorage.getItem(own(me.login, "list")); } catch { /* the first */ }
+    const first = lists.find((l) => l.name === last) || lists.find((l) => l.count) || lists[0];
+    choose(first.name, false);
     show(
       el("header", { class: "pad" }, top(el("h1", {}, "detente"))),
       me.installed === false && me.repositories && el("section", { class: "install", role: "alert" },
@@ -619,11 +645,8 @@
         el("a", { class: "button primary", href: me.repositories }, "Choose repositories on GitHub"),
         me.wider && el("p", { class: "small" }, el("a", { href: widerPath() }, "Or sign in with wider access"), `. ${WIDER}`)),
       el("form", { class: "open", role: "search", on: { submit: open } }, input, el("button", {}, "Go")),
-      section("Waiting for your review", pulls.requested, "Nothing is waiting for you.", { q: `${listed} review-requested:${me.login}` }),
-      section("Yours", pulls.mine, null, { q: `${listed} author:${me.login}` }),
-      section("Mentioning you", pulls.mentioned, null, { q: `${listed} mentions:${me.login} -author:${me.login}` }),
-      section("Assigned to you", pulls.assigned, null, { q: `${listed} assignee:${me.login}` }),
-      section("Reviewed by you", pulls.reviewed, null, { q: `${listed} reviewed-by:${me.login} -author:${me.login} -review-requested:${me.login}` }),
+      lists.length > 1 && el("div", { class: "tabs", role: "tablist", "aria-label": "Lists" }, lists.map((l) => l.tab)),
+      lists.map((l) => l.panel),
       opened.length > 0 && card(`Recently viewed (${opened.length})`, false, ...opened.map((seen) => el("a", { class: "row", href: seen.path },
         el("span", { class: "muted small" }, `${seen.repo} #${seen.number}`),
         el("b", {}, titled(seen.title)),

@@ -479,6 +479,23 @@ test("a comment is previewed as GitHub draws it, and the first page lists mentio
   const lists = { requested: none, mine: none, reviewed: none, mentioned: { issueCount: 1, nodes: [row(4)] }, assigned: { issueCount: 1, nodes: [row(5)] } };
   const home = await page("/", { "/api/me": { login: "me", installed: true }, "/api/pulls": lists });
   assert.match(home.view.textContent, /Mentioning you.*Change 4.*Assigned to you.*Change 5/s);
+  // One list shows at a time: the first with anything in it, then the one last chosen.
+  const tabs = () => [...home.view.querySelectorAll("[role=tab]")];
+  const shown = (view) => [...view.querySelectorAll("[role=tabpanel]")].filter((p) => !p.hidden).map((p) => p.id);
+  assert.deepEqual(tabs().map((t) => [t.textContent, t.getAttribute("aria-selected")]),
+    [["To review", "false"], ["Mentions (1)", "true"], ["Assigned (1)", "false"]]);
+  assert.deepEqual(shown(home.view), ["list-mentioned"]);
+  tabs()[2].click();
+  assert.deepEqual(shown(home.view), ["list-assigned"]);
+  const kept = home.window.localStorage.getItem("me/list");
+  assert.equal(kept, "assigned");
+  const again = await page("/", { "/api/me": { login: "me", installed: true }, "/api/pulls": lists },
+    (window) => window.localStorage.setItem("me/list", "assigned"));
+  assert.deepEqual(shown(again.view), ["list-assigned"]);
+  // A single list has no tabs.
+  const one = await page("/", { "/api/me": { login: "me", installed: true }, "/api/pulls": { requested: none } });
+  assert.equal(one.view.querySelector("[role=tablist]"), null);
+  assert.deepEqual(shown(one.view), ["list-requested"]);
 });
 
 test("a run under way is cancelled, and one waiting for leave is approved", async () => {
