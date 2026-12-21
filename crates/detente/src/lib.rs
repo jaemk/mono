@@ -13,10 +13,14 @@ pub type State = Arc<Resources>;
 
 pub struct Resources {
     pub config: Config,
-    pub key: common::crypto::Key,
+    /// What the session cookies are encrypted with: the first seals, any of them opens, so
+    /// the key can change without signing everyone out (DWEB-50).
+    pub keys: Vec<common::crypto::Key>,
     pub http: reqwest::Client,
     /// Sessions refreshed lately, by the hash of the refresh token they used up (DWEB-7).
     pub refreshed: tokio::sync::Mutex<HashMap<String, (std::time::Instant, session::Session)>>,
     /// How many of the larger reads each login made in the minute under way (DWEB-38).
     pub reads: std::sync::Mutex<HashMap<String, (std::time::Instant, u32)>>,
+    /// How many reports of errors in the page were logged in the minute under way (DWEB-51).
+    pub reports: std::sync::Mutex<(std::time::Instant, u32)>,
 }

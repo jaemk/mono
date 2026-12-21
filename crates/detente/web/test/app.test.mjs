@@ -264,6 +264,27 @@ test("many passed checks are a line, long comments are cut, and authors have the
   assert.deepEqual([...view.querySelectorAll("details.thread")].map((t) => t.open), [false, false]);
 });
 
+test("errors nothing caught are reported, a few at most and without what was read", async () => {
+  const { window, sent } = await page("/pr/o/r/7", answers(pull(), [file("a.rs")]));
+  const before = sent.length;
+  const failed = new Error("could not read /api/pull/o/r/7/files?page=2 of /pr/o/r/7");
+  failed.stack = "Error: x\n    at load (https://detente.example/app.js:12:34)";
+  window.dispatchEvent(new window.ErrorEvent("error", { error: failed, message: failed.message }));
+  window.dispatchEvent(new window.ErrorEvent("error", { message: "Script error." }));
+  const rejected = new window.Event("unhandledrejection");
+  rejected.reason = "plain words";
+  window.dispatchEvent(rejected);
+  window.dispatchEvent(new window.ErrorEvent("error", { message: "one too many" }));
+  assert.deepEqual(sent.slice(before), [
+    { url: "/api/report", body: { message: "could not read /api... of /pr...", page: "pr", at: "app.js:12:34" } },
+    { url: "/api/report", body: { message: "Script error.", page: "pr", at: "" } },
+    { url: "/api/report", body: { message: "plain words", page: "pr", at: "" } },
+  ]);
+  const home = await page("/", {});
+  home.window.dispatchEvent(new home.window.ErrorEvent("error", { message: "x".repeat(300) }));
+  assert.deepEqual([home.sent.at(-1).body.page, home.sent.at(-1).body.message.length], ["home", 200]);
+});
+
 test("an error says what went wrong and is tried again", async () => {
   const given = { "/api/me": { login: "me" }, "/api/pulls": [502, { error: "GitHub said 500" }] };
   const { view, window } = await page("/", given);

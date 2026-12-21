@@ -1586,3 +1586,82 @@ async fn signing_in_with_wider_access_uses_the_oauth_app() {
     let me: Value = plain.get("/api/me").await.json();
     assert_eq!((&me["wide"], &me["wider"]), (&json!(false), &json!(false)));
 }
+
+/// DWEB-50
+#[tokio::test]
+async fn assets_are_tagged_and_compressed_and_the_session_key_can_change() {
+    let (server, _) = site(ORIGIN).await;
+    for path in ["/app.js", "/app.css", "/sw.js"] {
+        let first = server.get(path).await;
+        first.assert_status_ok();
+        let tag = first.header("etag").to_str().unwrap().to_owned();
+        assert!(tag.starts_with('"') && tag.len() == 18, "{tag}");
+        assert_eq!(first.header("cache-control"), "no-cache");
+        // Held already, it is not sent again; another tag, or a list holding it, is told apart.
+        for held in [tag.clone(), format!("W/{tag}"), format!("\"x\", {tag}")] {
+            let again = server.get(path).add_header("if-none-match", held).await;
+            again.assert_status(StatusCode::NOT_MODIFIED);
+            assert_eq!(again.header("etag"), tag.as_str());
+            assert!(again.as_bytes().is_empty());
+        }
+        let other = server.get(path).add_header("if-none-match", "\"x\"").await;
+        other.assert_status_ok();
+        let packed = server.get(path).add_header("accept-encoding", "gzip").await;
+        assert_eq!(packed.header("content-encoding"), "gzip", "{path}");
+        assert!(packed.as_bytes().len() < first.as_bytes().len() / 2);
+    }
+    // A picture is sent as it is.
+    let icon = server
+        .get("/icon-512.png")
+        .add_header("accept-encoding", "gzip")
+        .await;
+    assert!(icon.maybe_header("content-encoding").is_none());
+
+    // A cookie sealed with the old key opens where it is listed after the new one, which
+    // seals from then on; where it is not listed, it does not.
+    let keyed = |key: String| Config {
+        session_key: key,
+        ..config("https://detente.example")
+    };
+    let (old, new) = ("o".repeat(32), "n".repeat(32));
+    let (before, _) = site_with(keyed(old.clone())).await;
+    let sent = login(&before, "/").await;
+    let back = callback(&before, "good", &sent["state"]).await;
+    let cookies: Vec<_> = back.iter_headers_by_name("set-cookie").collect();
+    let mut cookies = cookies.iter().map(|c| c.to_str().unwrap());
+    let session = cookies.find(|c| c.starts_with("__Host-detente=")).unwrap();
+    let session = session.split(';').next().unwrap().to_owned();
+    let (both, _) = site_with(keyed(format!("{new}, {old}"))).await;
+    let who = both
+        .get("/api/who")
+        .add_header("cookie", session.clone())
+        .await;
+    assert_eq!(who.json::<Value>()["login"], "Ann");
+    let (only_new, _) = site_with(keyed(new.clone())).await;
+    let refused = only_new.get("/api/who").add_header("cookie", session).await;
+    refused.assert_status_unauthorized();
+    assert!(service::init(keyed(format!("{new},short"))).is_err());
+}
+
+/// DWEB-51
+#[tokio::test]
+async fn errors_in_the_page_are_reported_a_few_at_a_time() {
+    let (server, _) = site(ORIGIN).await;
+    let report =
+        json!({ "message": "x is undefined\nsecond line", "page": "pr", "at": "app.js:1:2" });
+    let sent = |origin: &'static str| {
+        let post = server.post("/api/report").add_header("origin", origin);
+        post.json(&report)
+    };
+    sent("https://evil.example").await.assert_status_forbidden();
+    for _ in 0..30 {
+        sent(ORIGIN).await.assert_status(StatusCode::NO_CONTENT);
+    }
+    sent(ORIGIN)
+        .await
+        .assert_status(StatusCode::TOO_MANY_REQUESTS);
+    let bare = server.post("/api/report").add_header("origin", ORIGIN);
+    bare.json(&json!({ "page": "pr" }))
+        .await
+        .assert_status_unprocessable_entity();
+}

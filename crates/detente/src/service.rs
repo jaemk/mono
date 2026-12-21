@@ -43,8 +43,10 @@ pub fn init(config: Config) -> Result<State, String> {
         .build()
         .map_err(|e| e.to_string())?;
     Ok(Arc::new(Resources {
-        // The whole value is the secret, whatever it holds.
-        key: common::crypto::Key::parse(&format!("detente:{}", config.session_key)),
+        keys: (config.session_keys())
+            .map(|key| common::crypto::Key::parse(&format!("detente:{key}")))
+            .collect(),
+        reports: std::sync::Mutex::new((std::time::Instant::now(), 0)),
         config,
         http,
         refreshed: Default::default(),
@@ -68,6 +70,7 @@ pub fn router(state: State) -> Router {
             get(|| png(include_bytes!("../assets/shot-files.png"))),
         )
         .route("/api/who", get(who))
+        .route("/api/report", post(report))
         .route("/pr/{owner}/{repo}/{number}", get(index))
         .route("/pr/{owner}/{repo}", get(index))
         .route("/issue/{owner}/{repo}/{number}", get(index))
@@ -131,6 +134,7 @@ pub fn router(state: State) -> Router {
         .route("/api/comment/{id}/edit", post(edit))
         .route("/api/comment/{id}/delete", post(delete))
         .route("/api/comment/{id}/react", post(react))
+        .layer(tower_http::compression::CompressionLayer::new())
         .layer(set(header::CACHE_CONTROL, "private, no-store"))
         .layer(set(header::CONTENT_SECURITY_POLICY, POLICY))
         .layer(set(header::REFERRER_POLICY, "no-referrer"))
@@ -215,12 +219,30 @@ async fn github_issue_path(Path(named): Path<Named>) -> Response {
     }
 }
 
-async fn script() -> impl IntoResponse {
-    let js = [
-        (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
-        (header::CACHE_CONTROL, "no-cache"),
+/// A text asset, asked for anew each time and answered 304 while it is what the browser
+/// holds: its tag is of its content (DWEB-50).
+fn asset(headers: &HeaderMap, kind: &'static str, body: &'static str) -> Response {
+    let digest = common::crypto::sha256(body.as_bytes());
+    let tag: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    let tag = format!("\"{tag}\"");
+    let held = headers.get(header::IF_NONE_MATCH);
+    let held = held.and_then(|h| h.to_str().ok()).unwrap_or_default();
+    let same = (held.split(',')).any(|t| t.trim().trim_start_matches("W/") == tag);
+    let about = [
+        (header::CONTENT_TYPE, kind.to_owned()),
+        (header::CACHE_CONTROL, "no-cache".to_owned()),
+        (header::ETAG, tag),
     ];
-    (js, include_str!("../assets/app.js"))
+    match same {
+        true => (StatusCode::NOT_MODIFIED, about).into_response(),
+        false => (about, body).into_response(),
+    }
+}
+
+const SCRIPT: &str = "text/javascript; charset=utf-8";
+
+async fn script(headers: HeaderMap) -> Response {
+    asset(&headers, SCRIPT, include_str!("../assets/app.js"))
 }
 
 /// The web app manifest and icon, to add the site to a home screen (DWEB-37).
@@ -246,20 +268,60 @@ async fn png(bytes: &'static [u8]) -> impl IntoResponse {
 }
 
 /// The service worker keeping the shell for when the network is away (DWEB-41).
-async fn worker() -> impl IntoResponse {
-    let js = [
-        (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
-        (header::CACHE_CONTROL, "no-cache"),
-    ];
-    (js, include_str!("../assets/sw.js"))
+async fn worker(headers: HeaderMap) -> Response {
+    asset(&headers, SCRIPT, include_str!("../assets/sw.js"))
 }
 
-async fn styles() -> impl IntoResponse {
-    let css = [
-        (header::CONTENT_TYPE, "text/css; charset=utf-8"),
-        (header::CACHE_CONTROL, "no-cache"),
-    ];
-    (css, include_str!("../assets/app.css"))
+async fn styles(headers: HeaderMap) -> Response {
+    let css = "text/css; charset=utf-8";
+    asset(&headers, css, include_str!("../assets/app.css"))
+}
+
+/// An error in the page, as the page tells it: what it said and where in the script.
+#[derive(Deserialize)]
+struct Report {
+    message: String,
+    #[serde(default)]
+    page: String,
+    #[serde(default)]
+    at: String,
+}
+
+/// How many reports are logged in a minute, from everyone.
+const REPORTS_A_MINUTE: u32 = 30;
+
+/// Logs an error the page ran into, so breakage on phones shows (DWEB-51). Anyone can send
+/// one: they are cut short, kept to one line, and counted.
+async fn report(
+    AxumState(state): AxumState<State>,
+    headers: HeaderMap,
+    Json(report): Json<Report>,
+) -> StatusCode {
+    if !own_origin(&state, &headers) {
+        return StatusCode::FORBIDDEN;
+    }
+    let now = std::time::Instant::now();
+    {
+        let mut reports = state.reports.lock().unwrap_or_else(|e| e.into_inner());
+        if now.saturating_duration_since(reports.0) >= Duration::from_secs(60) {
+            *reports = (now, 0);
+        }
+        reports.1 += 1;
+        if reports.1 > REPORTS_A_MINUTE {
+            return StatusCode::TOO_MANY_REQUESTS;
+        }
+    }
+    let line = |text: &str, most: usize| -> String {
+        let plain = text.chars().filter(|c| !c.is_control());
+        plain.take(most).collect()
+    };
+    tracing::warn!(
+        page = %line(&report.page, 16),
+        at = %line(&report.at, 40),
+        "detente page error: {}",
+        line(&report.message, 200)
+    );
+    StatusCode::NO_CONTENT
 }
 
 // ---------------------------------------------------------------------------

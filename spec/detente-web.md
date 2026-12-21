@@ -299,3 +299,14 @@ The Checks card shows the checks that failed or are running; more than five that
 were skipped are one line counting them, which opens. A long comment is cut until it is asked
 for, as a long description is. A thread that is resolved, or on code that is gone, is closed
 to a line. Authors have their picture beside their name where GitHub gives one.
+
+### DWEB-50
+`app.js`, `app.css`, and `sw.js` carry an `ETag` of their content and are answered 304 while
+the browser holds them; text is sent gzipped to browsers that take it. `DETENTE_SESSION_KEY`
+may hold several keys separated by commas: the first seals cookies and each opens them, so
+`new,old` changes the key without signing anyone out.
+
+### DWEB-51
+An error in the page that nothing caught is posted to `/api/report` (three a page at most):
+its message with paths cut out, the kind of page, and the place in the script. The server
+logs them, 30 a minute at most, cut short and on one line.

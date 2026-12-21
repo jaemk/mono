@@ -15,7 +15,9 @@ pub struct Config {
     pub oauth_client_secret: String,
     /// The GitHub App's name in its URL, to link to where its repositories are chosen.
     pub app_slug: String,
-    /// What the session cookies are encrypted with, 32 characters or more.
+    /// What the session cookies are encrypted with, 32 characters or more. With several
+    /// separated by commas, the first seals and each opens: `new,old` changes the key
+    /// without signing anyone out (DWEB-50).
     pub session_key: String,
     /// The GitHub logins that may sign in, lowercase. Anyone may when empty (DWEB-6).
     pub allowed_users: Vec<String>,
@@ -51,11 +53,16 @@ impl Config {
             Some("DETENTE_GITHUB_CLIENT_ID")
         } else if self.client_secret.is_empty() {
             Some("DETENTE_GITHUB_CLIENT_SECRET")
-        } else if self.session_key.len() < 32 {
+        } else if self.session_keys().any(|key| key.len() < 32) {
             Some("DETENTE_SESSION_KEY")
         } else {
             None
         }
+    }
+
+    /// The session keys, the one that seals first.
+    pub fn session_keys(&self) -> impl Iterator<Item = &str> {
+        self.session_key.split(',').map(str::trim)
     }
 
     /// Whether signing in with wider access is offered: the OAuth app is set.
