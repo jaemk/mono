@@ -13,7 +13,7 @@ pub struct Config {
     pub app_slug: String,
     /// What the session cookies are encrypted with, 32 characters or more.
     pub session_key: String,
-    /// The GitHub logins that may sign in, lowercase. None may when empty.
+    /// The GitHub logins that may sign in, lowercase. Anyone may when empty (DWEB-6).
     pub allowed_users: Vec<String>,
     /// Where GitHub's pages and API are; changed by tests.
     pub github_url: String,
@@ -47,8 +47,6 @@ impl Config {
             Some("DETENTE_GITHUB_CLIENT_SECRET")
         } else if self.session_key.len() < 32 {
             Some("DETENTE_SESSION_KEY")
-        } else if self.allowed_users.is_empty() {
-            Some("DETENTE_ALLOWED_USERS")
         } else {
             None
         }
@@ -66,7 +64,7 @@ impl Config {
 
     pub fn allows(&self, login: &str) -> bool {
         let login = login.to_ascii_lowercase();
-        self.allowed_users.contains(&login)
+        self.allowed_users.is_empty() || self.allowed_users.contains(&login)
     }
 }
 

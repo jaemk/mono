@@ -257,8 +257,15 @@ async fn rest(
     Json(answer).into_response()
 }
 
-async fn raw_log() -> &'static str {
-    "2026-12-20T01:02:03.0000000Z first\nerror: second"
+async fn raw_log(AxumState(fake): AxumState<GitHub>, headers: HeaderMap) -> String {
+    let range = headers.get("range").and_then(|r| r.to_str().ok());
+    let held = headers.contains_key("authorization");
+    (fake.lock().unwrap().asked).push(("log".into(), json!([range, held])));
+    // More than is kept, sent whole as when the range is not honored.
+    let filler = "x".repeat(1023);
+    let mut log: String = (0..600).map(|_| format!("{filler}\n")).collect();
+    log.push_str("2026-12-20T01:02:03.0000000Z ##[group]first\n\u{1b}[31m##[error]second\u{1b}[0m");
+    log
 }
 
 async fn head(Path(path): Path<(String, String, u32)>) -> Json<Value> {
@@ -270,10 +277,13 @@ async fn head(Path(path): Path<(String, String, u32)>) -> Json<Value> {
     Json(json!({ "head": { "sha": sha, "ref": "fix", "repo": { "full_name": "fork/r" } } }))
 }
 
-async fn contents(AxumState(fake): AxumState<GitHub>, uri: Uri) -> Json<Value> {
+async fn contents(AxumState(fake): AxumState<GitHub>, uri: Uri) -> axum::response::Response {
     (fake.lock().unwrap().asked).push(("contents".into(), json!(uri.to_string())));
+    if uri.path().ends_with("big.bin") {
+        return vec![0u8; detente::github::RAW_LIMIT + 1].into_response();
+    }
     // GitHub wraps its base64 in lines.
-    Json(json!({ "content": "YQpi\nCmMK\n", "sha": "blob" }))
+    Json(json!({ "content": "YQpi\nCmMK\n", "sha": "blob" })).into_response()
 }
 
 async fn put_contents(
@@ -287,6 +297,11 @@ async fn put_contents(
 
 /// The site at `origin` with a GitHub of its own, in a browser keeping its cookies.
 async fn site(origin: &str) -> (TestServer, GitHub) {
+    site_with(config(origin)).await
+}
+
+/// The site `config` describes, as [`site`] makes it.
+async fn site_with(config: Config) -> (TestServer, GitHub) {
     let github: GitHub = Arc::new(Mutex::new(Fake {
         login: "Ann".into(),
         expires_in: 28800,
@@ -308,7 +323,11 @@ async fn site(origin: &str) -> (TestServer, GitHub) {
             "/repos/{owner}/{repo}/pulls/{number}/requested_reviewers",
             post(rest),
         )
-        .route("/repos/{owner}/{repo}/issues/{number}/labels", put(rest))
+        .route("/repos/{owner}/{repo}/issues/{number}/labels", post(rest))
+        .route(
+            "/repos/{owner}/{repo}/issues/{number}/labels/{name}",
+            delete(rest),
+        )
         .route("/repos/{owner}/{repo}/labels", get(rest))
         .route("/repos/{owner}/{repo}/actions/jobs/{job}/logs", get(rest))
         .route(
@@ -338,7 +357,7 @@ async fn site(origin: &str) -> (TestServer, GitHub) {
     let state = service::init(Config {
         github_url: url.clone(),
         api_url: url,
-        ..config(origin)
+        ..config
     });
     let router = service::router(state.unwrap());
     (TestServer::builder().save_cookies().build(router), github)
@@ -393,11 +412,10 @@ fn asked(github: &GitHub, what: &str) -> Vec<Value> {
 fn a_site_missing_a_setting_does_not_start() {
     assert!(service::init(config(ORIGIN)).is_ok());
     type Change = fn(&mut Config);
-    let without: [(&str, Change); 4] = [
+    let without: [(&str, Change); 3] = [
         ("CLIENT_ID", |c| c.client_id.clear()),
         ("CLIENT_SECRET", |c| c.client_secret.clear()),
         ("SESSION_KEY", |c| c.session_key = "short".into()),
-        ("ALLOWED_USERS", |c| c.allowed_users.clear()),
     ];
     for (name, change) in without {
         let mut config = config(ORIGIN);
@@ -536,6 +554,52 @@ async fn only_allowed_users_sign_in() {
         [json!({ "access_token": "first" })]
     );
     server.get("/api/me").await.assert_status_unauthorized();
+}
+
+/// DWEB-6
+#[tokio::test]
+async fn anyone_signs_in_when_no_logins_are_listed() {
+    let mut open = config(ORIGIN);
+    open.allowed_users.clear();
+    let (server, github) = site_with(open).await;
+    github.lock().unwrap().login = "mallory".into();
+    sign_in(&server).await;
+    assert!(asked(&github, "revoke").is_empty());
+    let me = server.get("/api/me").await;
+    assert_eq!(me.json::<Value>()["login"], "mallory");
+}
+
+/// DWEB-38
+#[tokio::test]
+async fn large_files_are_refused_and_the_larger_reads_are_counted() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let commit = "c".repeat(40);
+    let big = server
+        .get(&format!("/api/pull/o/r/7/raw?path=big.bin&ref={commit}"))
+        .await;
+    big.assert_status(StatusCode::PAYLOAD_TOO_LARGE);
+    big.assert_json(&json!({ "error": "Too large to show here." }));
+
+    // 120 a minute for each login: one was made above.
+    for _ in 0..119 {
+        server.get("/api/search?q=x").await.assert_status_ok();
+    }
+    let over = server.get("/api/search?q=x").await;
+    over.assert_status(StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(over.header("retry-after"), "60");
+    for path in [
+        format!("/api/pull/o/r/7/raw?path=a.rs&ref={commit}"),
+        "/api/pull/o/r/7/log/11".to_owned(),
+    ] {
+        server
+            .get(&path)
+            .await
+            .assert_status(StatusCode::TOO_MANY_REQUESTS);
+    }
+    assert_eq!(asked(&github, "variables").len(), 119, "none sent on");
+    // Other reads go on.
+    server.get("/api/pulls").await.assert_status_ok();
 }
 
 /// DWEB-7
@@ -1033,9 +1097,15 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
     act(json!({ "action": "reviewers", "reviewers": ["../x"] }))
         .await
         .assert_status_bad_request();
-    act(json!({ "action": "labels", "labels": ["bug"] }))
+    act(json!({ "action": "label", "name": "bug", "on": true }))
         .await
-        .assert_json(&json!([{ "name": "bug", "color": "fff" }]));
+        .assert_json(&json!({ "name": "bug", "on": true }));
+    act(json!({ "action": "label", "name": "needs review/2", "on": false }))
+        .await
+        .assert_json(&json!({ "name": "needs review/2", "on": false }));
+    act(json!({ "action": "label", "name": " ", "on": true }))
+        .await
+        .assert_status_bad_request();
     act(json!({ "action": "delete_branch", "id": "R1" }))
         .await
         .assert_json(&json!({ "deleted": true }));
@@ -1052,11 +1122,20 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
         json!(["PUT", "/repos/o/r/pulls/7/merge", { "merge_method": "squash", "sha": commit }])
     );
     assert_eq!(sent[1][1], "/repos/o/r/pulls/7/requested_reviewers");
+    // A label is added or removed alone, so the others stay whatever was read of them.
     assert_eq!(
         sent[2],
-        json!(["PUT", "/repos/o/r/issues/7/labels", { "labels": ["bug"] }])
+        json!(["POST", "/repos/o/r/issues/7/labels", { "labels": ["bug"] }])
     );
-    assert_eq!(sent[3][1], "/repos/o/r/actions/runs/5/rerun-failed-jobs");
+    assert_eq!(
+        sent[3],
+        json!([
+            "DELETE",
+            "/repos/o/r/issues/7/labels/needs%20review%2F2",
+            null
+        ])
+    );
+    assert_eq!(sent[4][1], "/repos/o/r/actions/runs/5/rerun-failed-jobs");
     let names: Vec<Value> = asked(&github, "mutation")
         .iter()
         .map(|m| m[0].clone())
@@ -1076,7 +1155,11 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
         &json!([{ "name": "bug", "color": "fff" }, { "name": "docs", "color": "fff" }]),
     );
     let log = server.get("/api/pull/o/r/7/log/11").await;
-    log.assert_json(&json!({ "lines": ["first", "error: second"] }));
+    let lines = log.json::<Value>()["lines"].as_array().unwrap().clone();
+    assert_eq!(lines.len(), 80);
+    assert_eq!(lines[78..], [json!("first"), json!("error: second")]);
+    // Only the end is asked for, and without the token: the log is kept elsewhere.
+    assert_eq!(asked(&github, "log"), [json!(["bytes=-262144", false])]);
     let head = server.get("/api/pull/o/r/7/head").await;
     head.assert_json(&json!({ "headRefOid": "c", "state": "OPEN" }));
 }
@@ -1157,4 +1240,6 @@ async fn searches_go_to_github_and_the_site_can_be_added_to_a_home_screen() {
     let page = server.get("/").await;
     let policy = page.header("content-security-policy");
     assert!(policy.to_str().unwrap().contains("manifest-src 'self'"));
+    // A video in a comment plays from where GitHub keeps it.
+    assert!(policy.to_str().unwrap().contains("media-src https:"));
 }

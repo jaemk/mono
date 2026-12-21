@@ -17,4 +17,6 @@ pub struct Resources {
     pub http: reqwest::Client,
     /// Sessions refreshed lately, by the hash of the refresh token they used up (DWEB-7).
     pub refreshed: tokio::sync::Mutex<HashMap<String, (std::time::Instant, session::Session)>>,
+    /// How many of the larger reads each login made in the minute under way (DWEB-38).
+    pub reads: std::sync::Mutex<HashMap<String, (std::time::Instant, u32)>>,
 }

@@ -111,7 +111,7 @@
     throw error;
   }
 
-  const signIn = () => `/login?next=${encodeURIComponent(location.pathname)}`;
+  const signIn = () => `/login?next=${encodeURIComponent(location.pathname + location.search)}`;
 
   function show(...children) {
     $("view").replaceChildren(...present(children));
@@ -474,29 +474,35 @@
     const chips = el("div", { class: "labels" });
     const status = el("span", { class: "small", role: "status" });
     const title = el("span", {});
-    const pick = el("select", { "aria-label": "Label to add" }, el("option", { value: "" }, "Add a label"));
-    const save = (to) => act([pick], status, async () => {
-      names = (await send(`${page.api}/act`, { action: "labels", labels: to })).map((l) => l.name);
+    const pick = el("select", { "aria-label": "Label to add" });
+    let all = [];
+    // One label at a time, so those not read here (past the first 30) stay.
+    const save = (name, on) => act([pick], status, async () => {
+      await send(`${page.api}/act`, { action: "label", name, on });
+      names = on ? [...names, name] : names.filter((n) => n !== name);
       draw();
     });
     function draw() {
       title.textContent = `Labels (${names.length})`;
       chips.replaceChildren(...names.map((name) => el("span", { class: "label" }, name,
-        el("button", { type: "button", "aria-label": `Remove ${name}`, on: { click: () => save(names.filter((n) => n !== name)) } }, "x"))));
-      for (const option of pick.options) option.hidden = names.includes(option.value);
+        el("button", { type: "button", "aria-label": `Remove ${name}`, on: { click: () => save(name, false) } }, "x"))));
+      // Rebuilt, as a phone's picker lists hidden options too.
+      const left = all.filter((name) => !names.includes(name));
+      pick.replaceChildren(el("option", { value: "" }, "Add a label"),
+        ...left.map((name) => el("option", { value: name }, name)));
     }
     pick.addEventListener("change", () => {
       const name = pick.value;
       pick.value = "";
-      if (name) save([...names, name]);
+      if (name) save(name, true);
     });
     let loaded = false;
     const box = card(title, false, chips, el("div", { class: "buttons" }, pick, status));
     box.addEventListener("toggle", () => {
       if (!box.open || loaded) return;
       loaded = true;
-      ask(`${page.api}/labels`).then((all) => {
-        pick.append(...all.map((l) => el("option", { value: l.name }, l.name)));
+      ask(`${page.api}/labels`).then((listed) => {
+        all = listed.map((l) => l.name);
         draw();
       }).catch((error) => { status.textContent = error.message; });
     });
