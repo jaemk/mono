@@ -8,6 +8,8 @@
   "use strict";
   const { document, location } = window;
   const LARGE = 600;
+  /** The most lines of a whole file shown. */
+  const WHOLE = 5000;
   const $ = (id) => document.getElementById(id);
 
   /** An element: `el("a", { href }, ...children)`. Children are nodes, text, or nothing. */
@@ -470,7 +472,8 @@
         el("h1", {}, `${owner}/${repo}`),
         el("div", { class: "facts small" },
           el("a", { href: searchPath(`repo:${owner}/${repo} `) }, "Search pull requests"),
-          el("a", { href: searchPath(`repo:${owner}/${repo} is:open`, true) }, "Issues"))),
+          el("a", { href: searchPath(`repo:${owner}/${repo} is:open`, true) }, "Issues"),
+          el("a", { href: `/code/${owner}/${repo}` }, "Code"))),
       section("Open", found.open, "No open pull requests.", { q: `repo:${owner}/${repo} is:open sort:updated-desc` }));
   }
 
@@ -1502,8 +1505,6 @@
     /** How many unchanged lines are shown at a time. */
     const STEP = 20;
     /** How many lines of a whole file are shown. */
-    const WHOLE = 5000;
-
     /**
      * The row standing for the head's lines from `from` that the diff leaves out: `count` of
      * them, or with null all to the end of the file. They are shown 20 at a time, after the
@@ -2135,7 +2136,8 @@
         live(page, () => el("div", { class: "facts small" },
           chip(pull),
           by(pull.author, pull.createdAt, now),
-          el("span", { class: "muted" }, `${pull.headRefName} -> ${pull.baseRefName}`),
+          el("span", { class: "muted" }, el("a", { href: `/code/${path.split("/").slice(0, 2).join("/")}?ref=${pull.headRefOid}`, title: "Browse the code" },
+            pull.headRefName), ` -> ${pull.baseRefName}`),
           el("span", {}, plural(pull.changedFiles, "file")), counts(pull),
           pull.state === "OPEN" && pull.mergeable === "CONFLICTING" && el("span", { class: "bad" }, "conflicts"))),
         pull.viewerCanUpdate && editPull(page)),
@@ -2192,7 +2194,7 @@
   }
 
   /** Whether long lines of code wrap or scroll sideways, kept for the next visit. */
-  function wrapToggle(list) {
+  function wrapToggle(list, plain = false) {
     const kept = () => {
       try { return window.localStorage.getItem("detente:wrap") !== "off"; } catch { return true; }
     };
@@ -2209,10 +2211,92 @@
     // Resolved threads can be left out, to read what is still open.
     const hide = el("input", { type: "checkbox" });
     hide.addEventListener("change", () => list.classList.toggle("hide-done", hide.checked));
+    if (plain) return el("div", { class: "wrap small muted" }, el("label", {}, box, " Wrap long lines"));
     return el("div", { class: "wrap small muted" },
       el("label", {}, box, " Wrap long lines"), " ",
       el("label", {}, hide, " Hide resolved threads"),
       el("p", { class: "keys" }, "Keys: j and k files, n and p open threads, v viewed."));
+  }
+
+  /** A commit's changes, or those from one ref to another, without a pull request (DWEB-57). */
+  async function changesPage(owner, repo, range) {
+    const api = `/api/repo/${owner}/${repo}`;
+    const found = await ask(`${api}/changes?${new URLSearchParams(range.from ? range : { to: range.to })}`);
+    const now = Date.now();
+    const home = `https://github.com/${owner}/${repo}`;
+    document.title = `${found.title} - ${owner}/${repo}`;
+    // Read as a range of a pull request is: no threads, marks, or comments.
+    const page = { api, read: true, parts: [], pull: { url: home, headRefOid: found.head, baseRefOid: found.base } };
+    const sections = found.files.map((file) => fileSection(file, [], false, now, page));
+    const list = el("div", {}, sections.map((s) => s.element));
+    const go = (s) => el("button", { type: "button", class: "plain", on: { click: () => {
+      for (const before of sections.slice(0, sections.indexOf(s))) before.settle();
+      s.open();
+      s.element.scrollIntoView({ block: "start" });
+    } } }, s.file.path);
+    show(
+      el("header", { class: "pad" },
+        top(el("a", { href: `/pr/${owner}/${repo}` }, `${owner}/${repo}`), outside(found.url || home, "GitHub")),
+        el("h1", {}, titled(found.title)),
+        el("div", { class: "facts small" },
+          found.author && by({ login: found.author }, found.date, now),
+          range.from ? el("span", {}, plural(found.commits.length, "commit")) : el("code", {}, String(found.head).slice(0, 7)),
+          el("span", {}, plural(found.files.length, "file")),
+          el("a", { href: `/code/${owner}/${repo}?ref=${found.head}` }, "Browse code"))),
+      found.body && card("Message", true, el("pre", { class: "message pad" }, found.body)),
+      found.diverged && el("p", { class: "pad small wait" }, "The two have diverged: these are the changes since their common commit."),
+      found.commits.length > 0 && card(`Commits (${found.commits.length})`, false, found.commits.map((c) =>
+        el("a", { class: "row", href: `/commit/${owner}/${repo}/${c.sha}` }, el("b", {}, titled(c.message)),
+          el("span", { class: "facts small muted" }, el("code", {}, c.sha.slice(0, 7)), c.author)))),
+      sections.length > 1 && card(`Files (${sections.length})`, false, sections.map((s) => el("div", { class: "check" }, go(s)))),
+      wrapToggle(list, true), list,
+      !sections.length ? el("p", { class: "pad muted" }, "No files changed.")
+        : sections.length >= 300 && el("p", { class: "pad muted" }, outside(found.url || home, "GitHub lists 300 files at most; the rest are there.")));
+  }
+
+  /** A repository's directories and files at a ref, to read code a review did not change (DWEB-58). */
+  async function codePage(owner, repo) {
+    const query = new URLSearchParams(location.search);
+    const at = query.get("ref") || "";
+    const path = (query.get("path") || "").replace(/^\/+|\/+$/g, "");
+    const named = (p) => new URLSearchParams({ ...(at && { ref: at }), ...(p && { path: p }) });
+    const to = (p) => `/code/${owner}/${repo}${String(named(p)) && `?${named(p)}`}`;
+    const found = await ask(`/api/repo/${owner}/${repo}/tree?${named(path)}`);
+    const home = `https://github.com/${owner}/${repo}`;
+    const github = found.file?.url || (at ? `${home}/tree/${at}/${path}` : home);
+    const parts = path ? path.split("/") : [];
+    document.title = `${path || repo} - ${owner}/${repo}`;
+    const size = (n) => (n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);
+    let body;
+    if (found.entries) {
+      body = found.entries.length ? found.entries.map((e) => el("a", { class: "row entry", href: to(e.path) },
+        el("b", {}, e.dir ? `${e.name}/` : e.name), !e.dir && el("span", { class: "muted small" }, size(e.size))))
+        : el("p", { class: "pad muted" }, "Nothing here.");
+    } else if (typeof found.file.text !== "string") {
+      body = el("p", { class: "pad muted" }, outside(github, "This file is large or not text: view it on GitHub."));
+    } else {
+      const lines = found.file.text.split("\n");
+      // A last line break leaves an empty last entry, which is no line.
+      const last = lines.length - (lines.at(-1) === "" ? 1 : 0);
+      const shown = Math.min(last, WHOLE);
+      const marked = /^#L(\d+)$/.exec(location.hash)?.[1];
+      const [grammarOf, carry] = [grammar(path), {}];
+      body = el("div", { class: "diff whole" },
+        lines.slice(0, shown).map((line, n) => el("div", { class: String(n + 1) === marked ? "ln add" : "ln", id: `L${n + 1}` },
+          el("a", { class: "n", href: `#L${n + 1}` }, String(n + 1)), el("span", { class: "s" }), code(line, grammarOf, carry))),
+        last > shown && el("div", { class: "gap note" }, outside(github, `${plural(last - shown, "more line")} on GitHub`)));
+      body.style.setProperty("--digits", String(String(shown).length));
+    }
+    show(
+      el("header", { class: "pad" },
+        top(el("a", { href: `/pr/${owner}/${repo}` }, `${owner}/${repo}`), outside(github, "GitHub")),
+        el("h1", { class: "crumbs" }, el("a", { href: to("") }, repo),
+          parts.flatMap((part, i) => [" / ", i === parts.length - 1 ? part : el("a", { href: to(parts.slice(0, i + 1).join("/")) }, part)])),
+        el("div", { class: "facts small muted" }, at ? `at ${/^[0-9a-f]{40}$/.test(at) ? at.slice(0, 7) : at}` : "default branch",
+          found.file && el("span", {}, size(found.file.size)))),
+      found.file && typeof found.file.text === "string" && wrapToggle(body, true),
+      body);
+    if (found.file) $(`L${/^#L(\d+)$/.exec(location.hash)?.[1]}`)?.scrollIntoView({ block: "center" });
   }
 
   /** Which changes the files show: all, those since the user's last review, or a commit's. */
@@ -2307,8 +2391,14 @@
     const pull = /^\/pr\/([^/]+\/[^/]+\/\d+)$/.exec(location.pathname);
     const repo = /^\/pr\/([^/]+)\/([^/]+)$/.exec(location.pathname);
     const issue = /^\/issue\/([^/]+\/[^/]+\/\d+)$/.exec(location.pathname);
-    listed = !pull && !issue;
+    const commit = /^\/commit\/([^/]+)\/([^/]+)\/([0-9a-f]{7,40})$/.exec(location.pathname);
+    const compare = /^\/compare\/([^/]+)\/([^/]+)\/(.+?)\.\.\.(.+)$/.exec(location.pathname);
+    const browse = /^\/code\/([^/]+)\/([^/]+)$/.exec(location.pathname);
+    listed = !pull && !issue && !commit && !compare && !browse;
     const page = pull ? pullPage(pull[1]) : repo ? repoPage(repo[1], repo[2]) : issue ? issuePage(issue[1])
+      : commit ? changesPage(commit[1], commit[2], { to: commit[3] })
+      : compare ? changesPage(compare[1], compare[2], { from: decodeURIComponent(compare[3]), to: decodeURIComponent(compare[4]) })
+      : browse ? codePage(browse[1], browse[2])
       : location.pathname === "/search" ? searchPage() : home();
     return page.catch(fail);
   }

@@ -344,3 +344,13 @@ write access. `/status` counts sign ins since the server started: those that wen
 were refused by the allowlist, and failed at GitHub. A thin line shows at the top of the
 page while anything is asked of the site, and rows made above the screen do not move what
 is being read.
+
+### DWEB-57
+`/commit/OWNER/NAME/SHA` shows a commit's changes and `/compare/OWNER/NAME/A...B` those from
+one ref to another, without a pull request: files as a range's are, read only, with the
+commit's message or the comparison's commits. GitHub's own paths for both lead there.
+
+### DWEB-58
+`/code/OWNER/NAME?ref=REF&path=PATH` lists a directory or shows a file with highlighting and
+line links (`#L12`), at the default branch without a ref. Files over 512 KB or not text get a
+link to GitHub. A pull request's head branch and a repository's page link there.

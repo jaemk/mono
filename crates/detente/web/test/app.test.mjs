@@ -2002,5 +2002,81 @@ test("pull requests and issues are searched for", async () => {
 
   const repo = await page("/pr/o/r", { "/api/repo/o/r/pulls": { open: none } });
   const links = [...repo.view.querySelectorAll("header .facts a")].map((a) => a.getAttribute("href"));
-  assert.deepEqual(links, ["/search?q=repo%3Ao%2Fr+", "/search?q=repo%3Ao%2Fr+is%3Aopen&issues=true"]);
+  assert.deepEqual(links, ["/search?q=repo%3Ao%2Fr+", "/search?q=repo%3Ao%2Fr+is%3Aopen&issues=true", "/code/o/r"]);
 });
+
+test("a commit and a comparison show their files without a pull request", async () => {
+  const one = {
+    title: "fix `it`", body: "and why", author: "ann", date: when, head: COMMIT, base: "b".repeat(40),
+    url: "https://github.com/o/r/commit/c", commits: [], files: [file("a.rs"), file("b.rs")],
+  };
+  const { view, scrolled } = await page("/commit/o/r/abc1234", { "/api/repo/o/r/changes?to=abc1234": one });
+  assert.equal(view.querySelector("h1").textContent, "fix it");
+  assert.equal(view.querySelector("h1 code").textContent, "it");
+  assert.match(view.querySelector(".facts").textContent, /ann.*ccccccc.*2 files/);
+  assert.equal(view.querySelector("pre.message").textContent, "and why");
+  assert.equal(view.querySelector(".facts a").getAttribute("href"), `/code/o/r?ref=${COMMIT}`);
+  assert.equal(view.querySelectorAll(".file, section").length >= 2, true);
+  assert.equal(view.querySelector("input[type=checkbox][aria-label^='Viewed']"), null, "nothing is marked");
+  // The files are gone to by name.
+  const files = [...view.querySelectorAll("details.card")].find((c) => /^Files \(2\)/.test(c.textContent));
+  button(files, "b.rs").click();
+  assert.equal(scrolled.at(-1).textContent.includes("b.rs"), true);
+
+  const range = {
+    title: "main...feat/x", diverged: true, head: COMMIT, base: "b".repeat(40), url: null,
+    commits: [{ sha: COMMIT, message: "second", author: "ann" }, { sha: "d".repeat(40), message: "first", author: null }],
+    files: [],
+  };
+  const compared = await page("/compare/o/r/main...feat/x", { "/api/repo/o/r/changes?from=main&to=feat%2Fx": range });
+  assert.match(compared.view.textContent, /2 commits/);
+  assert.match(compared.view.textContent, /have diverged/);
+  assert.match(compared.view.textContent, /No files changed\./);
+  const rows = [...compared.view.querySelectorAll("a.row")];
+  assert.deepEqual(rows.map((r) => r.getAttribute("href")), [`/commit/o/r/${COMMIT}`, `/commit/o/r/${"d".repeat(40)}`]);
+  assert.equal(compared.view.querySelector(".top a[target]").href, "https://github.com/o/r");
+
+  const many = { ...range, files: Array.from({ length: 300 }, (_, n) => file(`f${n}.rs`, { patch: "" })) };
+  const full = await page("/compare/o/r/a...b", { "/api/repo/o/r/changes?from=a&to=b": many });
+  assert.match(full.view.textContent, /GitHub lists 300 files at most/);
+});
+
+test("a repository's code is browsed at a ref", async () => {
+  const entries = [{ name: "src", path: "lib/src", dir: true, size: 0 }, { name: "a.rs", path: "lib/a.rs", dir: false, size: 2048 },
+    { name: "b", path: "lib/b", dir: false, size: 12 }];
+  const dir = await page("/code/o/r?ref=main&path=/lib/", { "/api/repo/o/r/tree?ref=main&path=lib": { entries } });
+  const rows = [...dir.view.querySelectorAll("a.row")];
+  assert.deepEqual(rows.map((r) => [r.getAttribute("href"), r.textContent]), [
+    ["/code/o/r?ref=main&path=lib%2Fsrc", "src/"], ["/code/o/r?ref=main&path=lib%2Fa.rs", "a.rs2 KB"], ["/code/o/r?ref=main&path=lib%2Fb", "b12 B"],
+  ]);
+  assert.equal(dir.view.querySelector("h1").textContent, "r / lib");
+  assert.equal(dir.view.querySelector("h1 a").getAttribute("href"), "/code/o/r?ref=main");
+  assert.equal(dir.view.querySelector(".top a[target]").href, "https://github.com/o/r/tree/main/lib");
+  assert.match(dir.view.querySelector(".facts").textContent, /at main/);
+
+  const root = await page("/code/o/r", { "/api/repo/o/r/tree?": { entries: [] } });
+  assert.match(root.view.textContent, /default branch/);
+  assert.match(root.view.textContent, /Nothing here\./);
+  assert.equal(root.view.querySelector("h1 a").getAttribute("href"), "/code/o/r");
+
+  const text = "fn a() {}\nlet b = 1;\n";
+  const shown = { file: { path: "lib/a.rs", size: 21, text, url: "https://github.com/o/r/blob/x/lib/a.rs" } };
+  const read = await page(`/code/o/r?ref=${COMMIT}&path=lib/a.rs#L2`, { [`/api/repo/o/r/tree?ref=${COMMIT}&path=lib%2Fa.rs`]: shown });
+  const lines = [...read.view.querySelectorAll(".ln")];
+  assert.deepEqual(lines.map((l) => [l.id, l.className, l.querySelector(".c").textContent]),
+    [["L1", "ln", "fn a() {}"], ["L2", "ln add", "let b = 1;"]]);
+  assert.equal(read.scrolled.at(-1).id, "L2", "the line named is gone to");
+  assert.match(read.view.querySelector(".facts").textContent, /at ccccccc21 B/);
+  assert.equal(read.view.querySelector("h1").textContent, "r / lib / a.rs");
+  assert.equal(read.view.querySelectorAll("h1 a").length, 2);
+  assert.equal(read.view.querySelector(".top a[target]").href, shown.file.url);
+  assert.equal(read.view.querySelector(".wrap input") !== null, true);
+
+  const binary = await page("/code/o/r?path=a.png", { "/api/repo/o/r/tree?path=a.png": { file: { path: "a.png", size: 9000, text: null } } });
+  assert.match(binary.view.textContent, /large or not text/);
+  const long = { file: { path: "big.txt", size: 9000, text: "x\n".repeat(5002).trimEnd() } };
+  const cut = await page("/code/o/r?path=big.txt", { "/api/repo/o/r/tree?path=big.txt": long });
+  assert.equal(cut.view.querySelectorAll(".ln").length, 5000);
+  assert.match(cut.view.textContent, /2 more lines on GitHub/);
+});
+

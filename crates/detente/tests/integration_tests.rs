@@ -272,9 +272,12 @@ async fn compared(
     Path(path): Path<(String, String, String)>,
 ) -> Json<Value> {
     (fake.lock().unwrap().asked).push(("compare".into(), json!(path.2)));
-    Json(
-        json!({ "status": "diverged", "files": [{ "filename": "a.rs", "status": "added", "additions": 2, "deletions": 0 }] }),
-    )
+    let commit = |n: usize| json!({ "sha": format!("{n:040}"), "commit": { "message": format!("change {n}"), "author": { "name": "Ann" } } });
+    Json(json!({
+        "status": "diverged", "html_url": "https://github.com/o/r/compare/x",
+        "merge_base_commit": { "sha": "b".repeat(40) }, "commits": [commit(1), commit(2)],
+        "files": [{ "filename": "a.rs", "status": "added", "additions": 2, "deletions": 0 }],
+    }))
 }
 
 async fn commit(
@@ -282,7 +285,12 @@ async fn commit(
     Path(path): Path<(String, String, String)>,
 ) -> Json<Value> {
     (fake.lock().unwrap().asked).push(("commit".into(), json!(path.2)));
-    Json(json!({ "files": [] }))
+    Json(json!({
+        "sha": "c".repeat(40), "parents": [{ "sha": "b".repeat(40) }], "author": { "login": "ann" },
+        "html_url": "https://github.com/o/r/commit/c",
+        "commit": { "message": "fix it\n\nand why\n", "author": { "name": "Ann", "date": "2026-12-20" } },
+        "files": [],
+    }))
 }
 
 /// What the pull request's actions send to the REST api.
@@ -340,8 +348,29 @@ async fn contents(AxumState(fake): AxumState<GitHub>, uri: Uri) -> axum::respons
     if uri.path().ends_with("big.bin") {
         return vec![0u8; detente::github::RAW_LIMIT + 1].into_response();
     }
+    if uri.path().ends_with("/contents/") || uri.path().ends_with("/src") {
+        let entry =
+            |name: &str, kind: &str| json!({ "name": name, "path": name, "type": kind, "size": 3 });
+        return Json(json!([
+            entry("b.rs", "file"),
+            entry("Zed", "dir"),
+            entry("a.rs", "file"),
+            entry("lib", "dir")
+        ]))
+        .into_response();
+    }
+    if uri.path().ends_with("huge.rs") {
+        return Json(
+            json!({ "content": "", "encoding": "none", "size": 2_000_000, "path": "huge.rs" }),
+        )
+        .into_response();
+    }
     // GitHub wraps its base64 in lines.
-    Json(json!({ "content": "YQpi\nCmMK\n", "sha": "blob" })).into_response()
+    Json(json!({
+        "content": "YQpi\nCmMK\n", "encoding": "base64", "sha": "blob", "size": 6, "path": "a.rs",
+        "html_url": "https://github.com/o/r/blob/main/a.rs",
+    }))
+    .into_response()
 }
 
 async fn put_contents(
@@ -426,6 +455,7 @@ async fn site_with(config: Config) -> (TestServer, GitHub) {
             get(contents).put(put_contents),
         )
         .route("/repos/{owner}/{repo}/commits/{sha}", get(commit))
+        .route("/repos/{owner}/{repo}/contents/", get(contents))
         .route(
             "/repos/{owner}/{repo}/issues/{number}/comments",
             post(posted),
@@ -614,6 +644,99 @@ async fn an_answer_to_another_sign_in_is_refused() {
         .get("/status")
         .await
         .assert_json(&json!({ "signed_in": 1, "refused": 0, "failed": 1 }));
+}
+
+/// DWEB-57, DWEB-58
+#[tokio::test]
+async fn a_commit_a_comparison_and_code_are_read_without_a_pull_request() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let one = server
+        .get("/api/repo/o/r/changes?to=abc1234")
+        .await
+        .json::<Value>();
+    assert_eq!(one["title"], "fix it");
+    assert_eq!(one["body"], "and why");
+    assert_eq!(one["author"], "ann");
+    assert_eq!(one["head"], "c".repeat(40));
+    assert_eq!(one["base"], "b".repeat(40));
+    assert_eq!(asked(&github, "commit"), [json!("abc1234")]);
+
+    let range = server
+        .get("/api/repo/o/r/changes?from=main&to=fix-it")
+        .await
+        .json::<Value>();
+    assert_eq!(range["title"], "main...fix-it");
+    assert_eq!(range["diverged"], true);
+    assert_eq!(range["files"][0]["path"], "a.rs");
+    assert_eq!(range["head"], format!("{:040}", 2), "the last commit");
+    assert_eq!(range["commits"][0]["message"], "change 2", "newest first");
+    assert_eq!(asked(&github, "compare"), [json!("main...fix-it")]);
+
+    let listed = server
+        .get("/api/repo/o/r/tree?ref=v1.0")
+        .await
+        .json::<Value>();
+    let names: Vec<&str> = listed["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["lib", "Zed", "a.rs", "b.rs"], "directories first");
+    let file = server
+        .get("/api/repo/o/r/tree?path=/src/a.rs")
+        .await
+        .json::<Value>();
+    assert_eq!(file["file"]["text"], "a\nb\nc\n");
+    let huge = server
+        .get("/api/repo/o/r/tree?path=huge.rs")
+        .await
+        .json::<Value>();
+    assert_eq!(huge["file"]["text"], Value::Null);
+    let read = asked(&github, "contents");
+    assert_eq!(read[0], "/repos/o/r/contents/?ref=v1.0");
+    assert_eq!(read[1], "/repos/o/r/contents/src/a.rs");
+
+    let commit = "c".repeat(40);
+    let raw = server
+        .get(&format!("/api/repo/o/r/raw?path=a.rs&ref={commit}"))
+        .await;
+    raw.assert_status_ok();
+
+    for path in [
+        "/api/repo/o/r/changes?to=a..b",
+        "/api/repo/o/r/changes?from=/x&to=main",
+        "/api/repo/o/r/changes?to=a%20b",
+        "/api/repo/o/r/tree?ref=a%3Fb",
+        "/api/repo/o/r/tree?path=a/../b",
+    ] {
+        let refused = server.get(path).await;
+        refused.assert_status_not_found();
+    }
+
+    // GitHub's own paths lead to the pages, and the pages are the app's.
+    let moved = server.get("/o/r/commit/abc1234").await;
+    assert_eq!(moved.header("location"), "/commit/o/r/abc1234");
+    let moved = server.get("/o/r/compare/main...feat/x").await;
+    assert_eq!(moved.header("location"), "/compare/o/r/main...feat/x");
+    server
+        .get("/o/r/compare/main")
+        .await
+        .assert_status_not_found();
+    server
+        .get("/o/r/commit/xyz")
+        .await
+        .assert_status_not_found();
+    for page in [
+        "/commit/o/r/abc1234",
+        "/compare/o/r/main...feat/x",
+        "/code/o/r",
+    ] {
+        let shell = server.get(page).await;
+        shell.assert_status_ok();
+        assert!(shell.text().contains("app.js"), "{page}");
+    }
 }
 
 /// DWEB-5
