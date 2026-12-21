@@ -756,7 +756,7 @@ async fn changes_are_taken_only_from_the_site() {
     refused.assert_status_unauthorized();
 }
 
-/// DWEB-17, DWEB-18, DWEB-19
+/// DWEB-17, DWEB-18, DWEB-19, DWEB-39
 #[tokio::test]
 async fn comments_and_reviews_are_posted_as_the_user() {
     let (server, github) = site(ORIGIN).await;
@@ -790,8 +790,18 @@ async fn comments_and_reviews_are_posted_as_the_user() {
     write(&server, "/api/pull/o/r/7/line", line)
         .await
         .assert_status_ok();
+    let on_file = json!({ "body": "whole", "path": "src/a.rs", "commit": commit });
+    write(&server, "/api/pull/o/r/7/file", on_file)
+        .await
+        .assert_status_ok();
     assert_eq!(
-        asked(&github, "post"),
+        asked(&github, "post").pop(),
+        Some(json!(["/repos/o/r/pulls/7/comments", {
+            "body": "whole", "path": "src/a.rs", "commit_id": commit, "subject_type": "file",
+        }, HTML]))
+    );
+    assert_eq!(
+        asked(&github, "post")[..4],
         [
             json!(["/repos/o/r/issues/7/comments", { "body": "hi" }, HTML]),
             json!(["/repos/o/r/pulls/7/reviews", { "event": "APPROVE", "commit_id": commit }, HTML]),
@@ -823,11 +833,20 @@ async fn comments_and_reviews_are_posted_as_the_user() {
             "line",
             json!({ "body": "x", "path": "a", "line": 0, "side": "LEFT", "commit": commit }),
         ),
+        (
+            "file",
+            json!({ "body": " ", "path": "a", "commit": commit }),
+        ),
+        ("file", json!({ "body": "x", "path": "", "commit": commit })),
+        (
+            "file",
+            json!({ "body": "x", "path": "a", "commit": "main" }),
+        ),
     ] {
         let refused = write(&server, &format!("/api/pull/o/r/7/{path}"), body.clone()).await;
         refused.assert_status_bad_request();
     }
-    assert_eq!(asked(&github, "post").len(), 4, "the refused were not sent");
+    assert_eq!(asked(&github, "post").len(), 5, "the refused were not sent");
 
     let off = json!({ "body": "x", "path": "a", "line": 999, "side": "RIGHT", "commit": commit });
     let failed = write(&server, "/api/pull/o/r/7/line", off).await;

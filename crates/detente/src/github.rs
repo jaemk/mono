@@ -381,6 +381,37 @@ query($owner: String!, $name: String!, $number: Int!) {
       } } } }
       comments(last: 50) { totalCount nodes { ...said } }
       reviews(last: 50) { totalCount nodes { submittedAt state ...said } }
+      timelineItems(last: 80, itemTypes: [
+        PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT, REVIEW_REQUESTED_EVENT, LABELED_EVENT,
+        UNLABELED_EVENT, MERGED_EVENT, CLOSED_EVENT, REOPENED_EVENT, READY_FOR_REVIEW_EVENT,
+        CONVERT_TO_DRAFT_EVENT, RENAMED_TITLE_EVENT
+      ]) {
+        nodes {
+          __typename
+          ... on PullRequestCommit {
+            commit { oid abbreviatedOid messageHeadline committedDate author { name user { login } } }
+          }
+          ... on HeadRefForcePushedEvent {
+            createdAt actor { login }
+            beforeCommit { oid abbreviatedOid } afterCommit { oid abbreviatedOid }
+          }
+          ... on ReviewRequestedEvent {
+            createdAt actor { login }
+            requestedReviewer {
+              ... on User { login } ... on Bot { login } ... on Mannequin { login }
+              ... on Team { name }
+            }
+          }
+          ... on LabeledEvent { createdAt actor { login } label { name } }
+          ... on UnlabeledEvent { createdAt actor { login } label { name } }
+          ... on MergedEvent { createdAt actor { login } mergeRefName }
+          ... on ClosedEvent { createdAt actor { login } }
+          ... on ReopenedEvent { createdAt actor { login } }
+          ... on ReadyForReviewEvent { createdAt actor { login } }
+          ... on ConvertToDraftEvent { createdAt actor { login } }
+          ... on RenamedTitleEvent { createdAt actor { login } previousTitle currentTitle }
+        }
+      }
       reviewThreads(first: 100) {
         totalCount
         nodes {
