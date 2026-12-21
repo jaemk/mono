@@ -384,7 +384,7 @@
         } else {
           const kind = { "+": "ln add", "-": "ln del", " ": "ln" }[row.kind];
           const number = row.now || row.was;
-          const line = el("div", { class: kind },
+          const line = el("div", { class: kind }, page.read ? el("span", { class: "n" }, String(number)) :
             el("button", {
               class: "n", type: "button", "aria-label": `Comment on line ${number}`,
               on: { click: () => comment(row, line) },
@@ -394,7 +394,7 @@
         }
         body.append(...(under.get(i) || []));
       });
-      if (page.pull.id) {
+      if (page.pull.id && !page.read) {
         const status = el("span", { class: "small", role: "status" });
         const mark = el("button", { type: "button", class: "mark" });
         mark.textContent = viewed ? "Mark not viewed" : "Mark viewed";
@@ -542,7 +542,7 @@
     const api = `/api/pull/${path}`;
     // Marks are no reason to show nothing.
     const marks = ask(`${api}/viewed`).catch(() => []);
-    const first = ask(`${api}/files?page=1`);
+    let first = ask(`${api}/files?page=1`);
     first.catch(() => {});
     const pull = await ask(api);
     const now = Date.now();
@@ -567,23 +567,70 @@
       pull.bodyHTML && card("Description", true, text(pull.bodyHTML)),
       checks(pull), reviewers(pull), conversation(pull, now),
       missing > 0 && el("p", { class: "pad muted small" }, `${missing} more review threads are on GitHub.`),
-      list, progress, review);
+      rangePicker(api, pull, (range) => load(range)), list, progress, review);
 
     const viewed = new Set(await marks);
-    const sections = [];
-    for (let n = 1; n <= 30; n++) {
-      const files = await (n === 1 ? first : ask(`${api}/files?page=${n}`));
-      for (const file of files) {
-        const threads = pull.reviewThreads.nodes.filter((t) => t.path === file.path);
-        sections.push(fileSection(file, threads, viewed.has(file.path), now, page));
-        list.append(sections.at(-1).element);
+    let sections = [];
+    let shown = 0;
+    // A range's files are only read: their threads, marks, and lines are of all the changes.
+    const add = (file, range) => {
+      const threads = range ? [] : pull.reviewThreads.nodes.filter((t) => t.path === file.path);
+      const of = range ? { ...page, read: true } : page;
+      sections.push(fileSection(file, threads, !range && viewed.has(file.path), now, of));
+      list.append(sections.at(-1).element);
+    };
+    async function load(range) {
+      const loading = ++shown;
+      sections = [];
+      list.replaceChildren();
+      progress.textContent = "Loading files...";
+      list.after(progress);
+      if (range) {
+        const from = range.from ? `from=${range.from}&` : "";
+        const files = await ask(`${api}/range?${from}to=${range.to}`);
+        if (loading !== shown) return;
+        for (const file of files) add(file, range);
+        bar(sections, review);
+        if (files.length >= 300) progress.textContent = "GitHub lists 300 files of a range at most.";
+        else if (!files.length) progress.textContent = "No files changed.";
+        else progress.remove();
+        return;
       }
-      bar(sections, review);
-      if (files.length < 100) break;
+      for (let n = 1; n <= 30; n++) {
+        const files = await (n === 1 && first ? first : ask(`${api}/files?page=${n}`));
+        first = null;
+        if (loading !== shown) return;
+        for (const file of files) add(file, null);
+        bar(sections, review);
+        if (files.length < 100) break;
+      }
+      const left = pull.changedFiles - sections.length;
+      if (left > 0) progress.textContent = `${left} more files are on GitHub.`;
+      else progress.remove();
     }
-    const left = pull.changedFiles - sections.length;
-    if (left > 0) progress.textContent = `${left} more files are on GitHub.`;
-    else progress.remove();
+    await load(null);
+  }
+
+  /** Which changes the files show: all, those since the user's last review, or a commit's. */
+  function rangePicker(api, pull, load) {
+    const reviewed = pull.viewerLatestReview?.commit?.oid;
+    const head = pull.headRefOid;
+    const since = reviewed && reviewed !== head && el("option", { value: "since" }, "Since your last review");
+    const select = el("select", { "aria-label": "Changes shown" },
+      el("option", { value: "" }, "All changes"), since);
+    ask(`${api}/commits`).then((found) => {
+      const group = el("optgroup", { label: `Commits (${found.length})` });
+      for (const c of found) group.append(el("option", { value: c.sha }, `${c.sha.slice(0, 7)} ${c.message}`));
+      select.append(group);
+      // Newest first, so the reviewed one's place is how many came after.
+      const after = found.findIndex((c) => c.sha === reviewed);
+      if (since && after > 0) since.textContent = `Since your last review (${after} new commit${after === 1 ? "" : "s"})`;
+    }).catch(() => {});
+    select.addEventListener("change", () => {
+      const to = select.value;
+      load(to === "" ? null : to === "since" ? { from: reviewed, to: head } : { to });
+    });
+    return el("div", { class: "pad range" }, select);
   }
 
   function start() {

@@ -169,6 +169,43 @@ async fn files(
     }]))
 }
 
+async fn commits(
+    AxumState(fake): AxumState<GitHub>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Json<Value> {
+    (fake.lock().unwrap().asked).push(("commits".into(), json!(query["page"])));
+    let commit = |n: usize| {
+        json!({
+            "sha": format!("{n:040}"), "author": { "login": "ann" },
+            "commit": { "message": format!("change {n}\n\nmore"), "author": { "name": "Ann", "date": "2026-12-20" } },
+        })
+    };
+    Json(match query["page"].as_str() {
+        "1" => (0..100).map(commit).collect(),
+        _ => {
+            json!([{ "sha": "f".repeat(40), "author": null, "commit": { "message": "last", "author": { "name": "Bo" } } }])
+        }
+    })
+}
+
+async fn compared(
+    AxumState(fake): AxumState<GitHub>,
+    Path(path): Path<(String, String, String)>,
+) -> Json<Value> {
+    (fake.lock().unwrap().asked).push(("compare".into(), json!(path.2)));
+    Json(
+        json!({ "files": [{ "filename": "a.rs", "status": "added", "additions": 2, "deletions": 0 }] }),
+    )
+}
+
+async fn commit(
+    AxumState(fake): AxumState<GitHub>,
+    Path(path): Path<(String, String, String)>,
+) -> Json<Value> {
+    (fake.lock().unwrap().asked).push(("commit".into(), json!(path.2)));
+    Json(json!({ "files": [] }))
+}
+
 /// The site at `origin` with a GitHub of its own, in a browser keeping its cookies.
 async fn site(origin: &str) -> (TestServer, GitHub) {
     let github: GitHub = Arc::new(Mutex::new(Fake {
@@ -184,6 +221,9 @@ async fn site(origin: &str) -> (TestServer, GitHub) {
         .route("/applications/{id}/token", delete(revoke))
         .route("/graphql", post(graphql))
         .route("/repos/{owner}/{repo}/pulls/{number}/files", get(files))
+        .route("/repos/{owner}/{repo}/pulls/{number}/commits", get(commits))
+        .route("/repos/{owner}/{repo}/compare/{spec}", get(compared))
+        .route("/repos/{owner}/{repo}/commits/{sha}", get(commit))
         .route(
             "/repos/{owner}/{repo}/issues/{number}/comments",
             post(posted),
@@ -718,4 +758,45 @@ async fn a_repository_lists_its_open_pull_requests() {
         .get("/api/repo/o/r%20x/pulls")
         .await
         .assert_status_not_found();
+}
+
+/// DWEB-24
+#[tokio::test]
+async fn commits_and_the_files_of_a_range_are_read() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let listed = server.get("/api/pull/o/r/7/commits").await.json::<Value>();
+    let listed = listed.as_array().unwrap();
+    assert_eq!(listed.len(), 101);
+    assert_eq!(asked(&github, "commits"), [json!("1"), json!("2")]);
+    assert_eq!(
+        listed[0],
+        json!({ "sha": "f".repeat(40), "message": "last", "author": "Bo", "date": null })
+    );
+    assert_eq!(
+        listed[1]["message"], "change 99",
+        "newest first, first lines"
+    );
+    assert_eq!(listed[1]["author"], "ann");
+
+    let (a, b) = ("a".repeat(40), "b".repeat(7));
+    let since = server
+        .get(&format!("/api/pull/o/r/7/range?from={a}&to={b}"))
+        .await;
+    since.assert_json(&json!([{
+        "path": "a.rs", "from": null, "status": "added", "additions": 2, "deletions": 0, "patch": null,
+    }]));
+    assert_eq!(asked(&github, "compare"), [json!(format!("{a}...{b}"))]);
+    let one = server.get(&format!("/api/pull/o/r/7/range?to={a}")).await;
+    one.assert_json(&json!([]));
+    assert_eq!(asked(&github, "commit"), [json!(a)]);
+    for query in [
+        "to=abc",
+        "to=zzzzzzz",
+        "from=..%2F..&to=bbbbbbb",
+        "to=bbbbbbb&from=",
+    ] {
+        let refused = server.get(&format!("/api/pull/o/r/7/range?{query}")).await;
+        refused.assert_status_not_found();
+    }
 }
