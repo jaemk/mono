@@ -1431,6 +1431,20 @@ enum Act {
     Merge {
         method: String,
         commit: String,
+        /// The merge or squash commit's title and message, when not GitHub's own.
+        title: Option<String>,
+        message: Option<String>,
+    },
+    Edit {
+        title: String,
+        body: String,
+    },
+    State {
+        open: bool,
+    },
+    Assignee {
+        login: String,
+        on: bool,
     },
     AutoMerge {
         id: String,
@@ -1482,11 +1496,37 @@ async fn act(
         github::mutate(&state, token, mutation, variables)
     };
     let done = match act {
-        Act::Merge { method, commit } => {
+        Act::Merge {
+            method,
+            commit,
+            title,
+            message,
+        } => {
             if !METHODS.contains(&method.as_str()) || !commit_ok(&commit) {
                 return bad(jar, "Not a way to merge.");
             }
-            let sent = json!({ "merge_method": method.to_lowercase(), "sha": commit });
+            let written = |text: &Option<String>| {
+                let text = text.as_deref().map(str::trim).filter(|t| !t.is_empty());
+                text.map(str::to_owned)
+            };
+            let (title, message) = (written(&title), written(&message));
+            let long = |text: &Option<String>, most: usize| {
+                text.as_ref().is_some_and(|t| t.chars().count() > most)
+            };
+            let lines = title.as_ref().is_some_and(|t| t.contains('\n'));
+            if long(&title, 256) || long(&message, LONGEST) || lines {
+                return bad(jar, "Not a commit message.");
+            }
+            let mut sent = json!({ "merge_method": method.to_lowercase(), "sha": commit });
+            // A rebase keeps each commit's own message.
+            if method != "REBASE" {
+                if let Some(title) = title {
+                    sent["commit_title"] = title.into();
+                }
+                if let Some(message) = message {
+                    sent["commit_message"] = message.into();
+                }
+            }
             let done = github::put(&state, token, &format!("{repo}/pulls/{n}/merge"), sent).await;
             done.map(|d| json!({ "merged": d["merged"] }))
         }
@@ -1559,6 +1599,41 @@ async fn act(
             }
             let done = mutate(github::DELETE_REF, json!({ "id": id })).await;
             done.map(|_| json!({ "deleted": true }))
+        }
+        Act::Edit { title, body } => {
+            let title = title.trim();
+            if title.is_empty() || title.chars().count() > 256 || title.contains('\n') {
+                return bad(jar, "A title is one line.");
+            }
+            if body.chars().count() > LONGEST {
+                return bad(jar, "The description is too long.");
+            }
+            let sent = json!({ "title": title, "body": body });
+            let done = github::patch(&state, token, &format!("{repo}/pulls/{n}"), sent).await;
+            done.map(
+                |d| json!({ "title": d["title"], "body": d["body"], "bodyHTML": d["body_html"] }),
+            )
+        }
+        Act::State { open } => {
+            let sent = json!({ "state": if open { "open" } else { "closed" } });
+            let done = github::patch(&state, token, &format!("{repo}/pulls/{n}"), sent).await;
+            done.map(|d| json!({ "state": d["state"] }))
+        }
+        Act::Assignee { login, on } => {
+            if !login_ok(&login) {
+                return bad(jar, "Not a GitHub user.");
+            }
+            let path = format!("{repo}/issues/{n}/assignees");
+            let sent = json!({ "assignees": [login] });
+            let done = match on {
+                true => github::post(&state, token, &path, sent).await,
+                false => github::delete_with(&state, token, &path, sent).await,
+            };
+            // The users on it now: GitHub leaves off one who cannot be assigned.
+            done.map(|d| {
+                let all = d["assignees"].as_array().cloned().unwrap_or_default();
+                json!(all.iter().map(|u| u["login"].clone()).collect::<Vec<_>>())
+            })
         }
         // Merges the base into the branch, when it is still at the commit that was read.
         Act::UpdateBranch { commit } => {

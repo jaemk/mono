@@ -91,6 +91,9 @@ input[type=checkbox] { min-height: 0; width: 18px; height: 18px; padding: 0; ver
 .wrap { display: block; padding: 4px 16px 8px; }
 .react[aria-pressed=true] { border-color: var(--accent); }
 .sure > span { font-weight: 600; }
+.sure > input[type=text], .sure > textarea, .edit > input { display: block; width: 100%; margin: 8px 0; }
+.sure > label { display: block; margin: 8px 0; }
+.edit { margin-top: 8px; }
 .pending { border-style: dashed; }
 .banner {
   position: fixed; top: 0; left: 0; right: 0; z-index: 5; display: flex; gap: 8px; align-items: center;
