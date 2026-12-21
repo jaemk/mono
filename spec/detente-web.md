@@ -241,3 +241,9 @@ added lines marked) in place of the diff until "View changes".
 The conversation tells what happened between what was said: commits, force pushes, review
 requests, labels, renames, and the pull request being made a draft, readied, closed, reopened,
 or merged (the last 80).
+
+### DWEB-41
+A service worker keeps the shell (the document, `app.js`, `app.css`, the icon) and nothing
+GitHub says. The network is asked first; what is kept is used when it fails or takes over 3
+seconds, so the home screen app opens offline and says "You are offline." where a page would
+have loaded.

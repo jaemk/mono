@@ -24,6 +24,7 @@ use crate::{
 /// Only the site's own script runs, so one in a comment would not (DWEB-3).
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
     img-src 'self' https: data:; media-src https:; connect-src 'self'; manifest-src 'self'; \
+    worker-src 'self'; \
     base-uri 'none'; \
     form-action 'self'; \
     frame-ancestors 'none'";
@@ -63,7 +64,23 @@ pub fn router(state: State) -> Router {
         .route("/api/search", get(search))
         .route("/manifest.webmanifest", get(manifest))
         .route("/icon.svg", get(icon_svg))
-        .route("/icon.png", get(icon_png))
+        .route(
+            "/icon.png",
+            get(|| png(include_bytes!("../assets/icon.png"))),
+        )
+        .route(
+            "/icon-192.png",
+            get(|| png(include_bytes!("../assets/icon-192.png"))),
+        )
+        .route(
+            "/icon-512.png",
+            get(|| png(include_bytes!("../assets/icon-512.png"))),
+        )
+        .route(
+            "/icon-maskable.png",
+            get(|| png(include_bytes!("../assets/icon-maskable.png"))),
+        )
+        .route("/sw.js", get(worker))
         .route("/{owner}/{repo}/pulls", get(github_repo_path))
         .route("/api/repo/{owner}/{repo}/pulls", get(repo_pulls))
         .route("/{owner}/{repo}/pull/{number}", get(github_path))
@@ -169,12 +186,21 @@ async fn icon_svg() -> impl IntoResponse {
     (kind, include_str!("../assets/icon.svg"))
 }
 
-async fn icon_png() -> impl IntoResponse {
+async fn png(bytes: &'static [u8]) -> impl IntoResponse {
     let kind = [
         (header::CONTENT_TYPE, "image/png"),
         (header::CACHE_CONTROL, "max-age=86400"),
     ];
-    (kind, include_bytes!("../assets/icon.png").as_slice())
+    (kind, bytes)
+}
+
+/// The service worker keeping the shell for when the network is away (DWEB-41).
+async fn worker() -> impl IntoResponse {
+    let js = [
+        (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+        (header::CACHE_CONTROL, "no-cache"),
+    ];
+    (js, include_str!("../assets/sw.js"))
 }
 
 async fn styles() -> impl IntoResponse {

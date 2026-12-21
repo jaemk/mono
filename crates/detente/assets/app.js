@@ -223,8 +223,12 @@
     return rows.findIndex((row) => row[side] === thread.line);
   }
 
-  const ask = (path) => window.fetch(path, { headers: { accept: "application/json" } }).then(result);
-  const send = (path, body) => window.fetch(path, {
+  /** `window.fetch`, saying in words when the site is not reached. */
+  const reach = (path, options) => window.fetch(path, options).catch(() => {
+    throw new Error(window.navigator.onLine === false ? "You are offline." : "The site could not be reached.");
+  });
+  const ask = (path) => reach(path, { headers: { accept: "application/json" } }).then(result);
+  const send = (path, body) => reach(path, {
     method: "POST",
     headers: { accept: "application/json", "content-type": "application/json" },
     body: JSON.stringify(body),
@@ -1911,5 +1915,7 @@
   }
 
   const started = start();
+  // A worker keeps the shell, so the app opens when the network is slow or away.
+  window.navigator.serviceWorker?.register("/sw.js").catch(() => {});
   return { started, parsePatch, rowOf, named, ago, grammar, highlight, code, resumed, wordChanges };
 });
