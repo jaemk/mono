@@ -186,6 +186,22 @@ pub async fn get_text(state: &Resources, token: &str, path: &str) -> Result<Stri
     }
 }
 
+/// A file's bytes as GitHub keeps them.
+pub async fn get_raw(state: &Resources, token: &str, path: &str) -> Result<Vec<u8>, Error> {
+    let url = format!("{}{path}", state.config.api_url);
+    let sent = state.http.get(url).bearer_auth(token);
+    let answer = sent
+        .header("accept", "application/vnd.github.raw")
+        .send()
+        .await?;
+    match answer.status().as_u16() {
+        200..=299 => Ok(answer.bytes().await?.to_vec()),
+        401 => Err(Error::SignedOut),
+        404 => Err(Error::NotFound),
+        status => Err(refused("nothing more", &format!("GitHub said {status}"))),
+    }
+}
+
 pub async fn put(state: &Resources, token: &str, path: &str, body: Value) -> Result<Value, Error> {
     let url = format!("{}{path}", state.config.api_url);
     read(state.http.put(url).json(&body), token, JSON).await
@@ -260,7 +276,7 @@ query($owner: String!, $name: String!, $number: Int!) {
     pullRequest(number: $number) {
       id number title url state isDraft createdAt bodyHTML
       author { login avatarUrl }
-      baseRefName headRefName headRefOid additions deletions changedFiles
+      baseRefName baseRefOid headRefName headRefOid additions deletions changedFiles
       reviewDecision mergeable mergeStateStatus isCrossRepository
       viewerLatestReview { commit { oid } }
       headRef { id }

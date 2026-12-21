@@ -41,7 +41,7 @@
       if (hunk) {
         const start = Number(hunk[2]);
         // A side without lines starts at the line before it.
-        rows.push({ kind: "@", skipped: Math.max(start - newLine, 0), text: hunk[3] });
+        rows.push({ kind: "@", skipped: Math.max(start - newLine, 0), text: hunk[3], after: newLine });
         [oldLine, newLine] = [Number(hunk[1]), start];
         continue;
       }
@@ -52,6 +52,42 @@
     }
     return rows;
   }
+
+  const KEYWORDS = new Set(("as async await break case catch class const continue crate def default defer del do dyn elif "
+    + "else end enum except export extends false finally fn for from func function go if impl import in interface is "
+    + "lambda let loop match mod module mut new nil none None not null of or and package pass pub raise ref return "
+    + "select self Self static struct super switch then this throw trait true True False try type typeof use var "
+    + "void where while with yield").split(" "));
+  const LINE_COMMENT = { "//": /\.(rs|js|mjs|cjs|ts|tsx|jsx|go|java|kt|kts|swift|c|h|cc|cpp|hpp|cs|scala|dart|php|scss|zig|proto)$/,
+    "#": /(\.(py|rb|sh|bash|zsh|ya?ml|toml|pl|r|nix|tf|conf|ex|exs)|(^|\/)(Makefile|Dockerfile|\.gitignore))$/,
+    "--": /\.(sql|lua|hs)$/ };
+
+  /** How to find a file's comments, strings, numbers, and words, or null for plain text. */
+  function grammar(path) {
+    const comment = Object.keys(LINE_COMMENT).find((c) => LINE_COMMENT[c].test(path));
+    if (!comment && !/\.(css|json|html|xml|md)$/.test(path)) return null;
+    const line = comment ? `${comment.replace(/[/]/g, "\\/")}.*|` : "";
+    const quote = /\.rs$/.test(path) ? "'(?:\\\\.|[^'\\\\])'" : "'(?:\\\\.|[^'\\\\])*'?";
+    return new RegExp(`(${line}\\/\\*.*?(?:\\*\\/|$))|("(?:\\\\.|[^"\\\\])*"?|${quote}|\`[^\`]*\`?)|(\\b(?:0x[\\da-fA-F_]+|\\d[\\d_]*(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b)|([A-Za-z_]\\w*)`, "g");
+  }
+
+  /** `text` as spans of its comments, strings, numbers, and keywords. */
+  function highlight(text, found) {
+    if (!found || text.length > 2000) return [text];
+    const parts = [];
+    let at = 0;
+    for (const m of text.matchAll(found)) {
+      const kind = m[1] ? "tc" : m[2] ? "ts" : m[3] ? "tn" : KEYWORDS.has(m[4]) ? "tk" : null;
+      if (!kind) continue;
+      if (m.index > at) parts.push(text.slice(at, m.index));
+      parts.push(el("span", { class: kind }, m[0]));
+      at = m.index + m[0].length;
+    }
+    if (at < text.length) parts.push(text.slice(at));
+    return parts;
+  }
+
+  const IMAGE = /\.(png|jpe?g|gif|webp|avif|bmp|ico|svg)$/i;
 
   /** The index of the row `thread` is under, or -1. */
   function rowOf(thread, rows) {
@@ -642,7 +678,20 @@
     const body = el("div", { class: "diff" });
     const lines = file.additions + file.deletions;
     const rows = file.patch ? parsePatch(file.patch) : [];
-    let open = !viewed && Boolean(file.patch) && lines <= LARGE;
+    const image = IMAGE.test(file.path) && !file.patch && !page.read;
+    let open = !viewed && (Boolean(file.patch) || image) && lines <= LARGE;
+    const found = grammar(file.path);
+    const raw = (path, ref) => `${page.api}/raw?path=${encodeURIComponent(path)}&ref=${ref}`;
+    let source = null;
+    /** The head's lines of the file, asked for once. */
+    const headLines = () => {
+      source = source || window.fetch(raw(file.path, page.pull.headRefOid)).then(async (answer) => {
+        if (!answer.ok) throw new Error((await answer.json().catch(() => ({}))).error || `GitHub said ${answer.status}`);
+        return (await answer.text()).split("\n");
+      });
+      source.catch(() => { source = null; });
+      return source;
+    };
     let made = false;
 
     function make() {
@@ -664,7 +713,13 @@
         else under.set(row, [...(under.get(row) || []), box]);
       }
       body.append(...apart);
-      if (!file.patch) {
+      if (image) {
+        const side = (label, path, ref) => el("figure", {}, el("figcaption", { class: "small muted" }, label),
+          el("img", { src: raw(path, ref), alt: `${label}: ${path}`, loading: "lazy" }));
+        body.append(el("div", { class: "images" },
+          file.status !== "added" && side("Before", file.from || file.path, page.pull.baseRefOid),
+          file.status !== "removed" && side("After", file.path, page.pull.headRefOid)));
+      } else if (!file.patch) {
         const why = file.status === "renamed" && !lines
           ? "Renamed without changes." : "GitHub gives no diff: the file is binary or too large.";
         body.append(el("div", { class: "gap" }, why));
@@ -672,7 +727,19 @@
       rows.forEach((row, i) => {
         if (row.kind === "@") {
           const skipped = row.skipped ? `${plural(row.skipped, "unchanged line")} ` : "";
-          if (skipped || row.text) body.append(el("div", { class: "gap" }, skipped + row.text));
+          if (skipped && !page.read && file.status !== "removed") {
+            const status = el("span", { class: "small", role: "status" });
+            const more = el("button", { type: "button", class: "more", on: { click: () => act([more], status, async () => {
+              const all = await headLines();
+              const shown = Array.from({ length: row.skipped }, (_, k) => el("div", { class: "ln" },
+                el("span", { class: "n" }, String(row.after + k)),
+                el("span", { class: "c" }, ...highlight(all[row.after + k - 1] ?? "", found))));
+              gap.before(...shown);
+              more.remove();
+            }) } }, skipped);
+            const gap = el("div", { class: "gap" }, more, row.text, status);
+            body.append(gap);
+          } else if (skipped || row.text) body.append(el("div", { class: "gap" }, skipped + row.text));
         } else {
           const kind = { "+": "ln add", "-": "ln del", " ": "ln" }[row.kind];
           const number = row.now || row.was;
@@ -681,7 +748,7 @@
               class: "n", type: "button", "aria-label": `Comment on line ${number}`,
               on: { click: () => comment(i, line) },
             }, String(number)),
-            el("span", { class: "c" }, row.text || " "));
+            el("span", { class: "c" }, ...(row.text ? highlight(row.text, found) : [" "])));
           body.append(line);
           lineAt.set(i, line);
         }
@@ -996,5 +1063,5 @@
   }
 
   const started = start();
-  return { started, parsePatch, rowOf, named, ago };
+  return { started, parsePatch, rowOf, named, ago, grammar, highlight };
 });

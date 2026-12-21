@@ -173,7 +173,7 @@ test("files show in one scroll with their threads, viewed ones closed", async ()
     thread({ path: "b.rs", line: 2, isResolved: true }),
     thread({ path: "b.rs", line: null, isOutdated: true, comments: { totalCount: 3, nodes: [said("<p>old</p>")] } }),
   ];
-  const files = [file("a.rs"), file("b.rs", { from: "c.rs" }), file("logo.png", { patch: undefined })];
+  const files = [file("a.rs"), file("b.rs", { from: "c.rs" }), file("logo.bin", { patch: undefined })];
   const { view, bar, scrolled } = await page("/pr/o/r/7",
     answers(pull({ reviewThreads: { totalCount: 5, nodes: threads } }), files, ["b.rs"]));
   const [a, b, logo] = view.querySelectorAll(".file");
@@ -625,4 +625,56 @@ test("a banner says when the pull request changes while it is open", async () =>
   visible();
   await settle(window);
   assert.equal(fresh.hidden, true);
+});
+
+test("code is highlighted by the file's kind", async () => {
+  const { made } = await page("/", { "/api/me": [401, {}], "/api/pulls": [401, {}] });
+  const marks = (text, path) => made.highlight(text, made.grammar(path))
+    .map((p) => (typeof p === "string" ? p : `[${p.className}:${p.textContent}]`)).join("");
+  assert.equal(marks('let x = "a\\"b" + 0x1F; // done', "a.rs"), '[tk:let] x = [ts:"a\\"b"] + [tn:0x1F]; [tc:// done]');
+  assert.equal(marks("fn f<'a>(c: char) -> u8 { 'x' as u8 }", "a.rs"), "[tk:fn] f<'a>(c: char) -> u8 { [ts:'x'] [tk:as] u8 }");
+  assert.equal(marks("def f(): return 'it''s' # no", "a.py"), "[tk:def] f(): [tk:return] [ts:'it'][ts:'s'] [tc:# no]");
+  assert.equal(marks("select 1 -- why", "q.sql"), "[tk:select] [tn:1] [tc:-- why]");
+  assert.equal(marks("a /* b */ c", "x.css"), "a [tc:/* b */] c");
+  assert.equal(made.grammar("README"), null);
+  assert.equal(marks("let", "README"), "let");
+  assert.equal(marks("x".repeat(2001), "a.rs").length, 2001, "long lines are left plain");
+});
+
+test("unchanged lines are shown, and images before and after", async () => {
+  const p = pull({ id: "P1", headRefOid: COMMIT, baseRefOid: "b".repeat(40), reviewThreads: { totalCount: 0, nodes: [] } });
+  const files = [file("a.rs"), file("logo.png", { patch: undefined, from: "old.png", status: "renamed" }), file("new.svg", { patch: undefined, status: "added" })];
+  const given = answers(p, files);
+  const { view, window } = await page("/pr/o/r/7", given, (w) => {
+    const fetch = w.fetch;
+    w.fetch = async (url, options) => {
+      if (url === `/api/pull/o/r/7/raw?path=a.rs&ref=${COMMIT}`) {
+        w.rawAsked = (w.rawAsked || 0) + 1;
+        if (w.rawAsked === 1) return { ok: false, status: 502, json: async () => ({ error: "GitHub said 502" }) };
+        const lines = Array.from({ length: 25 }, (_, k) => `line ${k + 1}`).join("\n");
+        return { ok: true, status: 200, text: async () => lines };
+      }
+      return fetch(url, options);
+    };
+  });
+  const a = view.querySelector(".file");
+  const more = a.querySelector(".gap .more");
+  assert.equal(more.textContent, "17 unchanged lines ");
+  more.click();
+  await settle(window);
+  assert.match(a.textContent, /GitHub said 502/);
+  more.click();
+  await settle(window);
+  assert.equal(a.querySelector(".gap .more"), null);
+  const shown = [...a.querySelectorAll(".ln")].map((l) => l.textContent);
+  assert.ok(shown.includes("4line 4") && shown.includes("20line 20") && !shown.includes("21line 21"), shown.join("|"));
+  assert.equal(window.rawAsked, 2);
+
+  const [, logo, svg] = view.querySelectorAll(".file");
+  const images = (f) => [...f.querySelectorAll("img")].map((i) => [i.alt, i.getAttribute("src")]);
+  assert.deepEqual(images(logo), [
+    ["Before: old.png", `/api/pull/o/r/7/raw?path=old.png&ref=${"b".repeat(40)}`],
+    ["After: logo.png", `/api/pull/o/r/7/raw?path=logo.png&ref=${COMMIT}`],
+  ]);
+  assert.deepEqual(images(svg).map((i) => i[0]), ["After: new.svg"]);
 });

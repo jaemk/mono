@@ -148,3 +148,14 @@ Reviewers can be requested by login, and labels added from the repository's or r
 ### DWEB-31
 While a pull request is shown, it is checked every minute, and when the page is shown again, for
 new commits or a change of state; a banner then offers to reload it.
+
+### DWEB-32
+The "N unchanged lines" before a hunk can be tapped to show those lines of the head's file.
+
+### DWEB-33
+Code is highlighted (comments, strings, numbers, keywords) by the file's extension, by the page's
+own tokenizer.
+
+### DWEB-34
+An image file shows its base and head versions side by side, served by the site from GitHub
+in a sandbox.
