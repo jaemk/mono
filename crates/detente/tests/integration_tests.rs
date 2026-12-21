@@ -144,6 +144,11 @@ async fn graphql(
         }
     } else if query.contains("pullRequest(") {
         match body["variables"]["number"] == 7 {
+            true if query.contains("reviewThreads(first: 100)") => {
+                json!({ "repository": { "pullRequest": {
+                "reviewThreads": { "nodes": [{ "hunk": { "nodes": [{ "diffHunk": "@@\n1\n2\n3\n4\n5" }] } }] },
+            } } })
+            }
             true => json!({ "repository": { "pullRequest": { "title": "Seven" } } }),
             false => json!({ "repository": { "pullRequest": null } }),
         }
@@ -873,6 +878,12 @@ async fn pull_requests_are_read_as_the_user() {
 
     let pull = server.get("/api/pull/o/r/7").await;
     pull.assert_json(&json!({ "title": "Seven" }));
+    // DWEB-61: what was said is read apart, a thread's code cut to the lines it is on.
+    let said = server.get("/api/pull/o/r/7/said").await.json::<Value>();
+    let hunk = &said["reviewThreads"]["nodes"][0]["hunk"]["nodes"][0]["diffHunk"];
+    assert_eq!(hunk, "2\n3\n4\n5");
+    let gone = server.get("/api/pull/o/r/8/said").await;
+    gone.assert_status_not_found();
     server
         .get("/api/pull/o/r/8")
         .await

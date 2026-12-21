@@ -2168,6 +2168,9 @@
     const marks = ask(`${api}/viewed`).catch(() => []);
     let first = ask(`${api}/files?page=1`);
     first.catch(() => {});
+    // The larger part, not waited for to show the rest (DWEB-61).
+    const saying = ask(`${api}/said`);
+    saying.catch(() => {});
     const [pull, user] = await Promise.all([ask(api), login()]);
     const now = Date.now();
     document.title = `${pull.title} #${pull.number}`;
@@ -2192,7 +2195,7 @@
     const banner = el("div", { class: "banner", role: "status", hidden: true }, el("span", {}),
       el("button", { type: "button", on: { click: () => page.reload() } }, "Reload"));
     page.check = watch(page, banner);
-    const missing = pull.reviewThreads.totalCount - pull.reviewThreads.nodes.length;
+    const talk = el("div", {}, el("p", { class: "pad muted" }, "Loading the conversation..."));
     show(
       el("header", { class: "pad" },
         top(el("a", { href: "/" }, "All pull requests"),
@@ -2207,13 +2210,17 @@
           pull.state === "OPEN" && pull.mergeable === "CONFLICTING" && el("span", { class: "bad" }, "conflicts"))),
         pull.viewerCanUpdate && editPull(page)),
       live(page, () => pull.bodyHTML && card("Description", true, clamped(text(pull.bodyHTML)))),
-      live(page, () => checks(pull, page)), live(page, () => reviewers(pull, page)), assignees(pull, page), labels(pull, page), conversation(pull, now, page),
-      missing > 0 && el("p", { class: "pad muted small" }, outside(`${pull.url}/files`, `${missing} more review threads are on GitHub.`)),
+      live(page, () => checks(pull, page)), live(page, () => reviewers(pull, page)), assignees(pull, page), labels(pull, page), talk,
       rangePicker(api, pull, (range) => load(range)),
       el("div", { class: "columns" }, index, el("div", {}, wrapToggle(list), list, progress)),
       review, mergeBox(page), banner);
     if (wasReadOnly()) readOnly();
 
+    // The files hold the threads, so they are made once those are here.
+    Object.assign(pull, await saying);
+    const missing = pull.reviewThreads.totalCount - pull.reviewThreads.nodes.length;
+    talk.replaceChildren(...present([conversation(pull, now, page),
+      missing > 0 && el("p", { class: "pad muted small" }, outside(`${pull.url}/files`, `${missing} more review threads are on GitHub.`))]));
     const viewed = new Set(await marks);
     let sections = [];
     let shown = 0;

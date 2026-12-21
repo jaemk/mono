@@ -21,7 +21,9 @@ async function page(path, answers, prepare = () => {}) {
   window.fetch = async (url, options = {}) => {
     asked.push(`${options.method || "GET"} ${url}`);
     if (options.body) sent.push({ url, body: JSON.parse(options.body) });
-    const answer = answers[url] ?? [404, { error: `no ${url}` }];
+    // What was said on a pull request is in the fixture of the pull request.
+    const whole = answers[url] ?? answers[String(url).replace(/\/said$/, "")];
+    const answer = await (whole ?? [404, { error: `no ${url}` }]);
     const [status, body] = Array.isArray(answer) && typeof answer[0] === "number" ? answer : [200, answer];
     return { ok: status < 300, status, json: async () => body };
   };
@@ -2126,4 +2128,23 @@ test("a wide window has the files beside the code, and the two sides beside each
   const narrow = await page("/pr/o/r/7", given, (w) => w.localStorage.setItem("detente:split", "on"));
   assert.equal(narrow.view.querySelector(".pair"), null);
   assert.equal(narrow.view.querySelector("details.files").open, false);
+});
+
+test("a pull request's header shows before what was said on it", async () => {
+  let answered;
+  const given = { ...answers(pull(), [file("a.rs")]), "/api/pull/o/r/7/said": new Promise((r) => { answered = r; }) };
+  const opened = page("/pr/o/r/7", given, (window) => { given.window = window; });
+  await new Promise((r) => setTimeout(r, 20));
+  const view = given.window.document.getElementById("view");
+  assert.match(view.querySelector("h1").textContent, /Fix <b>it<\/b> #7/);
+  assert.match(view.textContent, /Loading the conversation\.\.\./);
+  assert.equal(view.querySelector(".file"), null, "the files wait for their threads");
+  answered(pull());
+  await opened;
+  assert.doesNotMatch(view.textContent, /Loading the conversation/);
+  assert.ok([...view.querySelectorAll("summary")].some((c) => /^Conversation/.test(c.textContent)));
+  assert.ok(view.querySelector(".file"));
+  // Refused, the page says so.
+  const failed = await page("/pr/o/r/7", { ...answers(pull(), [file("a.rs")]), "/api/pull/o/r/7/said": [502, { error: "GitHub said 502" }] });
+  assert.match(failed.view.textContent, /GitHub said 502/);
 });

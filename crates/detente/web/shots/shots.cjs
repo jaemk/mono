@@ -16,7 +16,7 @@ function answer(url) {
   if (at === "/api/me") return { login: "me", installed: true };
   if (at === "/api/who") return { login: "me" };
   if (at === "/api/pulls") return fixture.pulls;
-  if (/^\/api\/pull\/[^/]+\/[^/]+\/\d+$/.test(at)) return fixture.pull;
+  if (/^\/api\/pull\/[^/]+\/[^/]+\/\d+(\/said)?$/.test(at)) return fixture.pull;
   if (at.endsWith("/files")) return fixture.files;
   if (at.endsWith("/viewed")) return [fixture.files[1].path];
   if (at.endsWith("/commits")) return [{ sha: "a".repeat(40), message: "Speed up skill install" }];

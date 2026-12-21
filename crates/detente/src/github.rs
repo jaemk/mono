@@ -443,6 +443,16 @@ query($owner: String!, $name: String!, $number: Int!) {
           ... on StatusContext { context state targetUrl }
         } }
       } } } }
+    }
+  }
+}"#;
+
+/// What was said on a pull request and happened to it, read beside `PULL` so its header does
+/// not wait for this, the larger part (DWEB-61).
+pub const PULL_SAID: &str = r#"
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
       comments(last: 50) { totalCount nodes { ...said } }
       reviews(last: 50) { totalCount nodes { submittedAt state ...said } }
       timelineItems(last: 80, itemTypes: [
