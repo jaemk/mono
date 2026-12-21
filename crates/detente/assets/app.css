@@ -30,7 +30,7 @@ main { max-width: 860px; margin: 0 auto; }
 .wait { color: var(--wait); }
 h1 { font-size: 20px; line-height: 1.3; margin: 0; overflow-wrap: anywhere; }
 h2 { font-size: 15px; margin: 20px 16px 4px; }
-button, .button, input {
+button, .button, input, select {
   font: inherit; color: inherit; min-height: 44px; padding: 8px 14px;
   border: 1px solid var(--line); border-radius: 8px; background: var(--panel);
 }
@@ -40,6 +40,7 @@ button, .button, input {
 .install h2 { margin: 12px 0 4px; }
 .install p { margin: 0 0 12px; }
 .top { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+.range select { width: 100%; }
 form.open { display: flex; gap: 8px; padding: 4px 16px; }
 form.open input { flex: 1; min-width: 0; }
 .row {

@@ -111,3 +111,8 @@ error says that.
 `/pr/<owner>/<repo>` lists the repository's open pull requests, most recently updated first.
 GitHub's `/<owner>/<repo>/pulls` on the site's host redirects there, and the first page's box
 also opens `owner/repo`.
+
+### DWEB-24
+A menu above the files shows all changes, the changes since the user's last review (when the
+head has moved since), or one commit's (the commits listed newest first). Changes since a review
+or of a commit are only read: no threads, viewed marks, or line comments.

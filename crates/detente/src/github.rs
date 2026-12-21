@@ -227,6 +227,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       author { login avatarUrl }
       baseRefName headRefName headRefOid additions deletions changedFiles
       reviewDecision mergeable
+      viewerLatestReview { commit { oid } }
       reviewRequests(first: 30) {
         nodes { requestedReviewer { ... on User { login } ... on Team { name } } }
       }

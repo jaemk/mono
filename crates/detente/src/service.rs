@@ -70,6 +70,8 @@ pub fn router(state: State) -> Router {
         .route("/api/pull/{owner}/{repo}/{number}", get(pull))
         .route("/api/pull/{owner}/{repo}/{number}/files", get(files))
         .route("/api/pull/{owner}/{repo}/{number}/viewed", get(viewed))
+        .route("/api/pull/{owner}/{repo}/{number}/commits", get(commits))
+        .route("/api/pull/{owner}/{repo}/{number}/range", get(range))
         .route("/api/pull/{owner}/{repo}/{number}/comment", post(comment))
         .route("/api/pull/{owner}/{repo}/{number}/review", post(review))
         .route("/api/pull/{owner}/{repo}/{number}/line", post(line))
@@ -460,19 +462,89 @@ async fn files(
     } = named;
     let path = format!("/repos/{owner}/{repo}/pulls/{number}/files?per_page=100&page={page}");
     let read = github::get(&state, &session.token, &path).await;
-    let files = read.map(|files| {
-        let none = Vec::new();
-        let files = files.as_array().unwrap_or(&none).iter();
-        files
-            .map(|f| {
-                json!({
-                    "path": f["filename"], "from": f["previous_filename"], "status": f["status"],
-                    "additions": f["additions"], "deletions": f["deletions"], "patch": f["patch"],
-                })
+    answer(&state, jar, read.map(|files| files_of(&files)))
+}
+
+/// The changed files GitHub lists, as the page shows them.
+fn files_of(files: &Value) -> Value {
+    let none = Vec::new();
+    let files = files.as_array().unwrap_or(&none).iter();
+    let file = |f: &Value| {
+        json!({
+            "path": f["filename"], "from": f["previous_filename"], "status": f["status"],
+            "additions": f["additions"], "deletions": f["deletions"], "patch": f["patch"],
+        })
+    };
+    files.map(file).collect()
+}
+
+/// A commit named in a query: 7 to 40 hex digits.
+fn sha_ok(sha: &str) -> bool {
+    (7..=40).contains(&sha.len()) && sha.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// The pull request's commits, newest first (DWEB-24).
+async fn commits(
+    AxumState(state): AxumState<State>,
+    Path(named): Path<Named>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    if !named.ok() {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    let mut found = Vec::new();
+    // GitHub lists 250 at most.
+    for page in 1..=3 {
+        let path = format!(
+            "{}/pulls/{}/commits?per_page=100&page={page}",
+            named.repo_path(),
+            named.number
+        );
+        let read = match github::get(&state, &session.token, &path).await {
+            Ok(read) => read,
+            Err(e) => return refused(&state, jar, e),
+        };
+        let listed = read.as_array().cloned().unwrap_or_default();
+        let last = listed.len() < 100;
+        found.extend(listed.into_iter().map(|c| {
+            let message = c["commit"]["message"].as_str().unwrap_or_default();
+            let author = c["author"]["login"].as_str();
+            let author = author.or(c["commit"]["author"]["name"].as_str());
+            json!({
+                "sha": c["sha"], "message": message.lines().next().unwrap_or_default(),
+                "author": author, "date": c["commit"]["author"]["date"],
             })
-            .collect()
-    });
-    answer(&state, jar, files)
+        }));
+        if last {
+            break;
+        }
+    }
+    found.reverse();
+    (jar, Json(Value::Array(found))).into_response()
+}
+
+#[derive(Deserialize)]
+struct Range {
+    from: Option<String>,
+    to: String,
+}
+
+/// The files changed from one commit to another, or by one commit (DWEB-24).
+async fn range(
+    AxumState(state): AxumState<State>,
+    Path(named): Path<Named>,
+    Query(Range { from, to }): Query<Range>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    if !named.ok() || !sha_ok(&to) || from.as_deref().is_some_and(|f| !sha_ok(f)) {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    let path = match &from {
+        Some(from) => format!("{}/compare/{from}...{to}", named.repo_path()),
+        None => format!("{}/commits/{to}", named.repo_path()),
+    };
+    let read = github::get(&state, &session.token, &path).await;
+    answer(&state, jar, read.map(|r| files_of(&r["files"])))
 }
 
 /// The paths of the files marked viewed.

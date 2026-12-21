@@ -323,3 +323,36 @@ test("lines are commented on, and the pull request reviewed", async () => {
   assert.match(review.textContent, /You requested changes\./);
   assert.equal(text.value, "");
 });
+
+test("the files show all changes, those since your last review, or one commit's", async () => {
+  const [c3, c2] = ["c3".padEnd(40, "0"), "c2".padEnd(40, "0")];
+  const given = answers(pull({ headRefOid: c3, viewerLatestReview: { commit: { oid: "c1" } } }), [file("a.rs")]);
+  given["/api/pull/o/r/7/commits"] = [{ sha: c3, message: "third" }, { sha: c2, message: "second" }, { sha: "c1", message: "first" }];
+  given[`/api/pull/o/r/7/range?from=c1&to=${c3}`] = [file("b.rs")];
+  given[`/api/pull/o/r/7/range?to=${c2}`] = [];
+  const { view, window } = await page("/pr/o/r/7", given);
+  await settle(window);
+  const select = view.querySelector(".range select");
+  assert.deepEqual([...select.options].map((o) => o.textContent),
+    ["All changes", "Since your last review (2 new commits)", "c300000 third", "c200000 second", "c1 first"]);
+  const pick = async (value) => {
+    select.value = value;
+    select.dispatchEvent(new window.Event("change"));
+    await settle(window);
+  };
+  const files = () => [...view.querySelectorAll(".file")].map((f) => f.querySelector("button").textContent.match(/^[a-z.]+/)[0]);
+  await pick("since");
+  assert.deepEqual(files(), ["b.rs"]);
+  const b = view.querySelector(".file");
+  assert.equal(b.querySelector("button.n"), null, "lines are only read");
+  assert.doesNotMatch(b.textContent, /Mark viewed/);
+  await pick(c2);
+  assert.match(view.textContent, /No files changed/);
+  await pick("");
+  assert.deepEqual(files(), ["a.rs"]);
+  assert.ok(view.querySelector(".file button.n"));
+
+  const reviewed = pull({ headRefOid: c3, viewerLatestReview: { commit: { oid: c3 } } });
+  const same = await page("/pr/o/r/7", answers(reviewed, [file("a.rs")]));
+  assert.deepEqual([...same.view.querySelectorAll(".range option")].map((o) => o.value), [""]);
+});
