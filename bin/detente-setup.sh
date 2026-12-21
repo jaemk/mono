@@ -22,7 +22,8 @@
 # Inputs, from the environment or prompted for (the secret hidden):
 #   DETENTE_GITHUB_CLIENT_ID, DETENTE_GITHUB_CLIENT_SECRET
 #   DETENTE_GITHUB_APP_SLUG   the app's name in its URL, github.com/apps/<slug>
-#   DETENTE_ALLOWED_USERS     GitHub logins that may sign in, comma separated
+#   DETENTE_ALLOWED_USERS     GitHub logins that may sign in, comma separated;
+#                             empty for anyone with a GitHub account
 # The session key is generated, so running this again signs everyone out. Values
 # are never printed, passed as arguments, or written to disk.
 
@@ -72,7 +73,7 @@ ask() {
 ask DETENTE_GITHUB_CLIENT_ID "Client ID (not the App ID)" '[A-Za-z0-9.]{12,}'
 ask DETENTE_GITHUB_CLIENT_SECRET "Client secret" '[A-Za-z0-9_]{20,}' hidden
 ask DETENTE_GITHUB_APP_SLUG "App slug (github.com/apps/<slug>)" '[a-z0-9-]+'
-ask DETENTE_ALLOWED_USERS "GitHub logins that may sign in" '[A-Za-z0-9-]+(,[A-Za-z0-9-]+)*'
+ask DETENTE_ALLOWED_USERS "GitHub logins that may sign in (empty for anyone)" '([A-Za-z0-9-]+(,[A-Za-z0-9-]+)*)?'
 
 # Asked about a token that is not one, GitHub says 401 to a wrong id or secret,
 # and 404 or 422 to the right ones.
@@ -101,9 +102,13 @@ printf '%s=%s\n' \
     DETENTE_GITHUB_CLIENT_ID "$DETENTE_GITHUB_CLIENT_ID" \
     DETENTE_GITHUB_CLIENT_SECRET "$DETENTE_GITHUB_CLIENT_SECRET" \
     DETENTE_GITHUB_APP_SLUG "$DETENTE_GITHUB_APP_SLUG" \
-    DETENTE_ALLOWED_USERS "$DETENTE_ALLOWED_USERS" \
     DETENTE_SESSION_KEY "$SESSION_KEY" \
     | fly secrets import -a "$APP"
+if [ -n "$DETENTE_ALLOWED_USERS" ]; then
+    printf 'DETENTE_ALLOWED_USERS=%s\n' "$DETENTE_ALLOWED_USERS" | fly secrets import -a "$APP"
+else
+    fly secrets unset DETENTE_ALLOWED_USERS -a "$APP" || echo "(no list of logins was set)"
+fi
 unset SESSION_KEY DETENTE_GITHUB_CLIENT_SECRET
 
 echo "==> adding the certificate for $HOST"

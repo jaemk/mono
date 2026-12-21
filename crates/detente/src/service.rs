@@ -23,7 +23,8 @@ use crate::{
 
 /// Only the site's own script runs, so one in a comment would not (DWEB-3).
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
-    img-src 'self' https: data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; \
+    img-src 'self' https: data:; media-src https:; connect-src 'self'; manifest-src 'self'; \
+    base-uri 'none'; \
     form-action 'self'; \
     frame-ancestors 'none'";
 
@@ -46,6 +47,7 @@ pub fn init(config: Config) -> Result<State, String> {
         config,
         http,
         refreshed: Default::default(),
+        reads: Default::default(),
     }))
 }
 
@@ -358,6 +360,10 @@ fn refused(state: &State, jar: CookieJar, error: github::Error) -> Response {
             StatusCode::NOT_FOUND,
             "Not found, or the GitHub App is not installed on its repository.".to_owned(),
         ),
+        github::Error::TooLarge => (
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Too large to show here.".to_owned(),
+        ),
         github::Error::Failed(said) => {
             tracing::warn!("detente: {said}");
             (StatusCode::BAD_GATEWAY, said)
@@ -371,6 +377,26 @@ fn answer(state: &State, jar: CookieJar, read: Result<Value, github::Error>) -> 
         Ok(value) => (jar, Json(value)).into_response(),
         Err(e) => refused(state, jar, e),
     }
+}
+
+/// How many of the larger reads (files, logs, searches) a login may make in a minute.
+const READS_A_MINUTE: u32 = 120;
+
+/// Counts one of `login`'s larger reads at `now`; the refusal when it is one too many in the
+/// minute under way. The site is open to anyone with a GitHub account, and each of these
+/// makes the server fetch for them (DWEB-38).
+fn counted(state: &State, login: &str, now: std::time::Instant) -> Result<(), Response> {
+    let mut reads = state.reads.lock().unwrap_or_else(|e| e.into_inner());
+    let minute = Duration::from_secs(60);
+    reads.retain(|_, (since, _)| now.saturating_duration_since(*since) < minute);
+    let (_, count) = reads.entry(login.to_ascii_lowercase()).or_insert((now, 0));
+    *count += 1;
+    if *count <= READS_A_MINUTE {
+        return Ok(());
+    }
+    let said = json!({ "error": "Too many requests. Try again in a minute." });
+    let wait = [(header::RETRY_AFTER, "60")];
+    Err((StatusCode::TOO_MANY_REQUESTS, wait, Json(said)).into_response())
 }
 
 /// Where the app is installed on repositories, when its name is known.
@@ -421,6 +447,9 @@ async fn search(
 ) -> Response {
     if q.trim().is_empty() || q.chars().count() > 256 {
         return bad(jar, "Search for something.");
+    }
+    if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
+        return refusal;
     }
     let kind = if issues { "is:issue" } else { "is:pr" };
     let found = format!("{kind} archived:false {q}");
@@ -911,6 +940,18 @@ struct Suggestion {
     commit: String,
 }
 
+/// `part` encoded as one segment of a url's path.
+fn segment(part: &str) -> String {
+    part.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'~' => (b as char).to_string(),
+            // A segment of dots alone would name another path.
+            b'.' if part.bytes().any(|b| b != b'.') => ".".into(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
 /// `path` encoded for a url, or none when a part of it would go elsewhere.
 fn url_path(path: &str) -> Option<String> {
     let parts: Vec<&str> = path.split('/').collect();
@@ -920,17 +961,7 @@ fn url_path(path: &str) -> Option<String> {
     {
         return None;
     }
-    let encode = |part: &str| {
-        part.bytes()
-            .map(|b| match b {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                    (b as char).to_string()
-                }
-                _ => format!("%{b:02X}"),
-            })
-            .collect::<String>()
-    };
-    Some(parts.into_iter().map(encode).collect::<Vec<_>>().join("/"))
+    Some(parts.into_iter().map(segment).collect::<Vec<_>>().join("/"))
 }
 
 /// `content` with its lines `start` to `end` (from 1) put in place of by `text`'s, keeping
@@ -1163,6 +1194,9 @@ async fn raw(
     if !named.ok() || !commit_ok(&at) {
         return refused(&state, jar, github::Error::NotFound);
     }
+    if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
+        return refusal;
+    }
     let at = format!("{}/contents/{file}?ref={at}", named.repo_path());
     match github::get_raw(&state, &session.token, &at).await {
         Ok(bytes) => (
@@ -1251,8 +1285,11 @@ async fn log(
     if !named.ok() {
         return refused(&state, jar, github::Error::NotFound);
     }
+    if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
+        return refusal;
+    }
     let path = format!("{}/actions/jobs/{job}/logs", named.repo_path());
-    let read = github::get_text(&state, &session.token, &path).await;
+    let read = github::get_tail(&state, &session.token, &path).await;
     answer(
         &state,
         jar,
@@ -1260,16 +1297,50 @@ async fn log(
     )
 }
 
+/// The last lines of a log, as text to read: without timestamps, the terminal's color codes,
+/// and the runner's group markers; an `##[error]` line starts with `error:`.
 fn log_tail(text: &str) -> Vec<String> {
-    let lines: Vec<&str> = text.lines().collect();
-    let tail = &lines[lines.len().saturating_sub(LOG_LINES)..];
     fn stamped(l: &str) -> Option<&str> {
         let (stamp, rest) = l.split_once(' ')?;
-        (stamp.len() >= 20 && stamp.ends_with('Z') && stamp.as_bytes()[4] == b'-').then_some(rest)
+        (stamp.len() >= 20 && stamp.ends_with('Z') && stamp.as_bytes().get(4) == Some(&b'-'))
+            .then_some(rest)
     }
-    tail.iter()
-        .map(|l| stamped(l).unwrap_or(l).to_owned())
-        .collect()
+    /// `line` without escape sequences: `ESC [ ... letter`.
+    fn plain(line: &str) -> String {
+        let mut out = String::with_capacity(line.len());
+        let mut chars = line.chars();
+        while let Some(c) = chars.next() {
+            if c != '\u{1b}' {
+                out.push(c);
+            } else if chars.next() == Some('[') {
+                for c in chars.by_ref() {
+                    if c.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+        }
+        out
+    }
+    let lines = text.lines().filter_map(|line| {
+        let line = line.trim_start_matches('\u{feff}');
+        let line = plain(stamped(line).unwrap_or(line));
+        if line.starts_with("##[endgroup]") {
+            return None;
+        }
+        Some(
+            match (
+                line.strip_prefix("##[group]"),
+                line.strip_prefix("##[error]"),
+            ) {
+                (Some(name), _) => name.to_owned(),
+                (_, Some(error)) => format!("error: {error}"),
+                _ => line.to_owned(),
+            },
+        )
+    });
+    let lines: Vec<String> = lines.collect();
+    lines[lines.len().saturating_sub(LOG_LINES)..].to_vec()
 }
 
 /// What can be done to a pull request (DWEB-28, DWEB-29, DWEB-30).
@@ -1280,7 +1351,7 @@ enum Act {
     AutoMerge { id: String, method: Option<String> },
     Draft { id: String, draft: bool },
     Reviewers { reviewers: Vec<String> },
-    Labels { labels: Vec<String> },
+    Label { name: String, on: bool },
     DeleteBranch { id: String },
     Rerun { run: u64 },
 }
@@ -1359,20 +1430,20 @@ async fn act(
                 json!(asked.iter().map(|u| u["login"].clone()).collect::<Vec<_>>())
             })
         }
-        Act::Labels { labels } => {
-            let fine = |l: &String| !l.trim().is_empty() && l.chars().count() <= 100;
-            if labels.len() > 100 || !labels.iter().all(fine) {
+        // One label at a time: sending the whole list would drop those not read (DWEB-30).
+        Act::Label { name, on } => {
+            if name.trim().is_empty() || name.chars().count() > 100 {
                 return bad(jar, "Not a label.");
             }
             let path = format!("{repo}/issues/{n}/labels");
-            let done = github::put(&state, token, &path, json!({ "labels": labels })).await;
-            done.map(|d| {
-                let all = d.as_array().cloned().unwrap_or_default();
-                json!(all
-                    .iter()
-                    .map(|l| json!({ "name": l["name"], "color": l["color"] }))
-                    .collect::<Vec<_>>())
-            })
+            let done = match on {
+                true => github::post(&state, token, &path, json!({ "labels": [name] })).await,
+                false => {
+                    let named = segment(&name);
+                    github::delete(&state, token, &format!("{path}/{named}")).await
+                }
+            };
+            done.map(|_| json!({ "name": name, "on": on }))
         }
         Act::DeleteBranch { id } => {
             if !id_ok(&id) {
@@ -1417,6 +1488,29 @@ mod tests {
         assert_eq!(log_tail(text), ["one", "plain two", " three"]);
         let long: String = (0..100).map(|n| format!("{n}\n")).collect();
         assert_eq!(log_tail(&long).first().map(String::as_str), Some("20"));
+        let marked = "\u{feff}2026-12-20T01:02:03.4567890Z ##[group]Run tests\n\
+                      2026-12-20T01:02:03.4567890Z \u{1b}[36;1mcargo test\u{1b}[0m\n\
+                      ##[endgroup]\n\
+                      2026-12-20T01:02:04.0000000Z ##[error]Process completed with exit code 1.\n\
+                      a \u{1b}";
+        assert_eq!(
+            log_tail(marked),
+            [
+                "Run tests",
+                "cargo test",
+                "error: Process completed with exit code 1.",
+                "a "
+            ]
+        );
+        assert_eq!(log_tail("short Z\n"), ["short Z"]);
+    }
+
+    #[test]
+    fn label_names_are_one_segment_of_a_path() {
+        assert_eq!(segment("good first issue"), "good%20first%20issue");
+        assert_eq!(segment("a/b?c#d"), "a%2Fb%3Fc%23d");
+        assert_eq!(segment("v1.2"), "v1.2");
+        assert_eq!(segment(".."), "%2E%2E");
     }
 
     #[test]

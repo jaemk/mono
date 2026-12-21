@@ -13,6 +13,8 @@ pub enum Error {
     /// GitHub no longer takes the token.
     SignedOut,
     NotFound,
+    /// More than the site reads into memory.
+    TooLarge,
     /// GitHub could not be reached or refused, and what it said.
     Failed(String),
 }
@@ -64,6 +66,7 @@ impl Grant {
             expires: self.expires_in.map(|secs| now() + secs),
             refresh: self.refresh_token,
             since,
+            first: Some(since),
         }
     }
 }
@@ -156,9 +159,15 @@ pub async fn post(state: &Resources, token: &str, path: &str, body: Value) -> Re
     read(state.http.post(url).json(&body), token, HTML).await
 }
 
-/// A text GitHub gives, such as a job's log, following its redirect to where it is kept,
-/// without the token.
-pub async fn get_text(state: &Resources, token: &str, path: &str) -> Result<String, Error> {
+/// The most of a file that is read (DWEB-38).
+pub const RAW_LIMIT: usize = 10 * 1024 * 1024;
+/// How much of the end of a job's log is read.
+pub const LOG_TAIL: usize = 256 * 1024;
+
+/// The end of a text GitHub gives, such as a job's log: its last `LOG_TAIL` bytes. Its
+/// redirect to where the text is kept is followed without the token, asking for the end
+/// alone; when all of it is sent anyway, only the end is kept.
+pub async fn get_tail(state: &Resources, token: &str, path: &str) -> Result<String, Error> {
     let url = format!("{}{path}", state.config.api_url);
     let sent = state
         .http
@@ -176,30 +185,62 @@ pub async fn get_text(state: &Resources, token: &str, path: &str) -> Result<Stri
             Some(to) if to.starts_with('/') => format!("{}{to}", state.config.api_url),
             _ => return Err(Error::NotFound),
         };
-        answer = state.http.get(to).send().await?;
+        let end = format!("bytes=-{LOG_TAIL}");
+        answer = state.http.get(to).header("range", end).send().await?;
     }
     match answer.status().as_u16() {
-        200..=299 => Ok(answer.text().await?),
+        200..=299 => {
+            let mut tail: Vec<u8> = Vec::new();
+            while let Some(chunk) = answer.chunk().await? {
+                tail.extend_from_slice(&chunk);
+                if tail.len() > 2 * LOG_TAIL {
+                    tail.drain(..tail.len() - LOG_TAIL);
+                }
+            }
+            let from = tail.len().saturating_sub(LOG_TAIL);
+            Ok(String::from_utf8_lossy(&tail[from..]).into_owned())
+        }
         401 => Err(Error::SignedOut),
         404 | 410 => Err(Error::NotFound),
         status => Err(refused("nothing more", &format!("GitHub said {status}"))),
     }
 }
 
-/// A file's bytes as GitHub keeps them.
+/// A file's bytes as GitHub keeps them, when it is no more than `RAW_LIMIT`.
 pub async fn get_raw(state: &Resources, token: &str, path: &str) -> Result<Vec<u8>, Error> {
     let url = format!("{}{path}", state.config.api_url);
     let sent = state.http.get(url).bearer_auth(token);
-    let answer = sent
+    let mut answer = sent
         .header("accept", "application/vnd.github.raw")
         .send()
         .await?;
     match answer.status().as_u16() {
-        200..=299 => Ok(answer.bytes().await?.to_vec()),
+        200..=299 => {
+            if answer
+                .content_length()
+                .is_some_and(|n| n > RAW_LIMIT as u64)
+            {
+                return Err(Error::TooLarge);
+            }
+            // The length may be unsaid, or wrong.
+            let mut bytes = Vec::new();
+            while let Some(chunk) = answer.chunk().await? {
+                bytes.extend_from_slice(&chunk);
+                if bytes.len() > RAW_LIMIT {
+                    return Err(Error::TooLarge);
+                }
+            }
+            Ok(bytes)
+        }
         401 => Err(Error::SignedOut),
         404 => Err(Error::NotFound),
         status => Err(refused("nothing more", &format!("GitHub said {status}"))),
     }
+}
+
+pub async fn delete(state: &Resources, token: &str, path: &str) -> Result<Value, Error> {
+    let url = format!("{}{path}", state.config.api_url);
+    read(state.http.delete(url), token, JSON).await
 }
 
 pub async fn put(state: &Resources, token: &str, path: &str, body: Value) -> Result<Value, Error> {

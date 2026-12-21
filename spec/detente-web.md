@@ -10,7 +10,7 @@ changes.
 ### DWEB-1
 The site is served only when `DETENTE_ENABLED` is `true`. With a required setting missing
 (`DETENTE_GITHUB_CLIENT_ID`, `DETENTE_GITHUB_CLIENT_SECRET`, `DETENTE_SESSION_KEY` of 32 or more
-characters, `DETENTE_ALLOWED_USERS`), the error is logged and the other sites start without it.
+characters), the error is logged and the other sites start without it.
 
 ### DWEB-2
 The site answers every request to the host of `DETENTE_ORIGIN`, and no request to another host.
@@ -30,11 +30,13 @@ After signing in the user is at `next`, when it is a path of the site.
 
 ### DWEB-5
 There is no database. The session (login, tokens, and when it began) is in an encrypted
-`HttpOnly`, `SameSite=Lax` cookie, `__Host-` prefixed and `Secure` with https, and lasts 30 days.
+`HttpOnly`, `SameSite=Lax` cookie, `__Host-` prefixed and `Secure` with https. It lasts 30 days from its last new token (a
+token lasts 8 hours, so from about its last use), and at most 180 days from the sign in.
 
 ### DWEB-6
-Only the GitHub logins in `DETENTE_ALLOWED_USERS` (comma separated) may sign in. The token of
-anyone else is revoked. A login taken off the list is signed out.
+Anyone with a GitHub account may sign in. When `DETENTE_ALLOWED_USERS` (comma separated) lists
+logins, only they may: the token of anyone else is revoked, and a login taken off the list is
+signed out.
 
 ### DWEB-7
 An expired token is refreshed when next needed. Requests sent together share one refresh, as a
@@ -140,10 +142,13 @@ for review. A merged or closed one's branch, when in the same repository, can be
 
 ### DWEB-29
 A failed GitHub Actions check shows the last 80 lines of its job's log, and re-runs the failed
-jobs of its workflow run.
+jobs of its workflow run. The lines are shown without timestamps, terminal color codes, and the
+runner's `##[group]` markers; an `##[error]` line starts with `error:`.
 
 ### DWEB-30
-Reviewers can be requested by login, and labels added from the repository's or removed.
+Reviewers can be requested by login, and labels added from the repository's or removed, one
+label at a time, so labels the page did not read stay. The picker lists only labels not on the
+pull request.
 
 ### DWEB-31
 While a pull request is shown, it is checked every minute, and when the page is shown again, for
@@ -170,3 +175,8 @@ links to its open issues.
 
 ### DWEB-37
 The site has a web app manifest and icons, so it can be added to a phone's home screen.
+
+### DWEB-38
+The server reads no more than it shows: a file over 10 MiB is answered 413, and only the last
+256 KiB of a job's log is asked for and kept. Each login may make 120 of the larger reads
+(files, logs, searches) a minute; more are answered 429 with `Retry-After`.

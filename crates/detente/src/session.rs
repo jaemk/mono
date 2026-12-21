@@ -10,8 +10,10 @@ use crate::{github, Config, Resources};
 const SESSION: &str = "detente";
 const SIGNING_IN: &str = "detente-signing-in";
 
-/// How long a session cookie lasts, and one of signing in.
+/// How long a session cookie lasts unused, how long a sign in lasts however much it is used
+/// (a refresh token's life), and how long one of signing in lasts.
 const SESSION_SECS: i64 = 30 * 24 * 60 * 60;
+const SIGNED_IN_SECS: i64 = 180 * 24 * 60 * 60;
 const SIGNING_IN_SECS: i64 = 10 * 60;
 
 /// How long a refreshed session is given to requests still holding the old one.
@@ -24,8 +26,20 @@ pub struct Session {
     /// When the token stops working, in unix seconds. `None` when it does not expire.
     pub expires: Option<i64>,
     pub refresh: Option<String>,
-    /// When the user signed in, in unix seconds.
+    /// When the session was last renewed, in unix seconds: at sign in, then with each new
+    /// token.
     pub since: i64,
+    /// When the user signed in, in unix seconds; `since` in cookies from before it was kept.
+    #[serde(default)]
+    pub first: Option<i64>,
+}
+
+impl Session {
+    /// Whether the session still stands at `now`: used in the last 30 days, and signed in
+    /// within 180.
+    fn stands(&self, now: i64) -> bool {
+        now - self.since < SESSION_SECS && now - self.first.unwrap_or(self.since) < SIGNED_IN_SECS
+    }
 }
 
 /// A sign in sent to GitHub and not back yet (DWEB-4).
@@ -109,8 +123,7 @@ pub fn end(state: &Resources, jar: CookieJar) -> CookieJar {
 /// The session of the request's cookies, when its user may still sign in.
 pub fn session(state: &Resources, jar: &CookieJar) -> Option<Session> {
     let session: Session = read(state, jar, SESSION)?;
-    let fresh = now() - session.since < SESSION_SECS;
-    (fresh && state.config.allows(&session.login)).then_some(session)
+    (session.stands(now()) && state.config.allows(&session.login)).then_some(session)
 }
 
 /// `session`, or when its token has expired or is about to, the one its refresh token gives. A
@@ -129,7 +142,35 @@ pub async fn fresh(state: &Resources, session: Session) -> Result<Session, githu
         return Ok(session.clone());
     }
     let grant = github::refresh(state, refresh).await?;
-    let session = grant.session(session.login, session.since);
+    // A session in use lasts on from here (DWEB-5).
+    let first = session.first.unwrap_or(session.since);
+    let mut session = grant.session(session.login, now());
+    session.first = Some(first);
     refreshed.insert(used, (Instant::now(), session.clone()));
     Ok(session)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_session_lasts_30_days_unused_and_180_in_all() {
+        let day = 24 * 60 * 60;
+        let session = |since: i64, first: Option<i64>| Session {
+            login: "ann".into(),
+            token: "t".into(),
+            expires: None,
+            refresh: None,
+            since: since * day,
+            first: first.map(|f| f * day),
+        };
+        assert!(session(0, None).stands(29 * day));
+        assert!(!session(0, None).stands(30 * day), "unused for 30 days");
+        assert!(session(170, Some(0)).stands(179 * day), "renewed by use");
+        assert!(
+            !session(170, Some(0)).stands(180 * day),
+            "signed in 180 days ago"
+        );
+    }
 }

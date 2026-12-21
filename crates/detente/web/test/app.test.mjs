@@ -93,6 +93,9 @@ test("patches are read into numbered rows", async () => {
 test("signed out, every page offers to sign in and come back", async () => {
   const { view } = await page("/pr/o/r/7", { "/api/pull/o/r/7": [401, { error: "signed out" }] });
   assert.equal(view.querySelector("a.button").getAttribute("href"), "/login?next=%2Fpr%2Fo%2Fr%2F7");
+  // A search comes back as it was asked.
+  const search = await page("/search?q=is%3Aopen", { "/api/me": [401, { error: "signed out" }], "/api/search?q=is%3Aopen": [401, { error: "signed out" }] });
+  assert.equal(search.view.querySelector("a.button").getAttribute("href"), "/login?next=%2Fsearch%3Fq%3Dis%253Aopen");
 });
 
 test("an error says what went wrong and is tried again", async () => {
@@ -530,17 +533,21 @@ test("reviewers are requested and labels changed", async () => {
   box.dispatchEvent(new window.Event("toggle"));
   await settle(window);
   const pick = box.querySelector("select");
-  assert.deepEqual([...pick.options].filter((o) => !o.hidden).map((o) => o.value), ["", "docs"]);
-  given["/api/pull/o/r/7/act"] = [{ name: "bug" }, { name: "docs" }];
+  // Only what can be added is listed: a phone's picker shows hidden options too.
+  const options = () => [...pick.options].map((o) => o.value);
+  assert.deepEqual(options(), ["", "docs"]);
+  given["/api/pull/o/r/7/act"] = { name: "docs", on: true };
   pick.value = "docs";
   pick.dispatchEvent(new window.Event("change"));
   await settle(window);
-  assert.deepEqual(sent.at(-1).body, { action: "labels", labels: ["bug", "docs"] });
-  given["/api/pull/o/r/7/act"] = [{ name: "docs" }];
+  assert.deepEqual(sent.at(-1).body, { action: "label", name: "docs", on: true });
+  assert.deepEqual(options(), [""]);
+  given["/api/pull/o/r/7/act"] = { name: "bug", on: false };
   box.querySelector("[aria-label='Remove bug']").click();
   await settle(window);
-  assert.deepEqual(sent.at(-1).body, { action: "labels", labels: ["docs"] });
+  assert.deepEqual(sent.at(-1).body, { action: "label", name: "bug", on: false });
   assert.match(box.querySelector("summary").textContent, /Labels \(1\)/);
+  assert.deepEqual(options(), ["", "bug"]);
 
   const closed = await page("/pr/o/r/7", answers(pull({ state: "CLOSED", latestReviews: { nodes: [] }, reviewRequests: { nodes: [] } }), [file("a.rs")]));
   assert.ok(![...closed.view.querySelectorAll("summary")].some((s) => /Reviewers/.test(s.textContent)));
