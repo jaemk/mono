@@ -649,6 +649,11 @@ test("comments are reacted to, edited, deleted, and their suggestions committed"
   assert.match(box.textContent, /changed/);
 
   button(box, "Delete").click();
+  assert.equal(box.querySelector(".sure span").textContent, "Delete this comment?");
+  button(box.querySelector(".sure"), "Cancel").click();
+  assert.equal(box.querySelector(".sure"), null);
+  button(box, "Delete").click();
+  button(box.querySelector(".sure"), "Delete").click();
   await settle(window);
   assert.equal(sent.at(-1).url, "/api/comment/PRRC_1/delete");
   assert.equal(view.querySelector(".thread .said"), null);
@@ -731,8 +736,7 @@ test("pull requests are merged, auto-merged, made drafts, and their branches del
   const repository = { mergeCommitAllowed: false, squashMergeAllowed: true, rebaseMergeAllowed: true, autoMergeAllowed: true, viewerPermission: "WRITE" };
   const p = pull({ id: "P1", headRefOid: COMMIT, mergeStateStatus: "BLOCKED", headRef: { id: "R1" }, isCrossRepository: false, repository, autoMergeRequest: null });
   const given = answers(p, [file("a.rs")]);
-  let confirmed = false;
-  const { view, sent, window } = await page("/pr/o/r/7", given, (w) => { w.confirm = () => confirmed; });
+  const { view, sent, window } = await page("/pr/o/r/7", given);
   const merge = view.querySelector("#merge");
   assert.match(merge.textContent, /Merging is blocked/);
   assert.deepEqual([...merge.querySelectorAll("select option")].map((o) => o.value), ["SQUASH", "REBASE"]);
@@ -752,23 +756,42 @@ test("pull requests are merged, auto-merged, made drafts, and their branches del
   button(merge, "Ready for review").click();
   await settle(window);
 
+  // Merging asks first, in the page: Cancel puts the buttons back.
   const count = sent.length;
-  button(merge, "Merge").click();
-  assert.equal(sent.length, count, "asked first");
-  confirmed = true;
   merge.querySelector("select").value = "REBASE";
+  button(merge, "Merge").click();
+  const asked = merge.querySelector(".sure");
+  assert.deepEqual([asked.firstChild.textContent, sent.length, merge.querySelector("select")], ["Rebase into main?", count, null]);
+  button(asked, "Cancel").click();
+  assert.deepEqual([merge.querySelector(".sure"), merge.querySelector("select").value], [null, "REBASE"]);
   given["/api/pull/o/r/7/act"] = { merged: true };
   button(merge, "Merge").click();
+  button(merge.querySelector(".sure"), "Merge").click();
   await settle(window);
   assert.deepEqual(sent.at(-1).body, { action: "merge", method: "REBASE", commit: COMMIT });
   assert.match(merge.textContent, /is merged\..*Merged\./s);
+  // What was done shows where the pull request's state does.
+  assert.equal(view.querySelector("header .chip").textContent, "merged");
   given["/api/pull/o/r/7/act"] = { deleted: true };
   button(merge, "Delete branch").click();
+  assert.equal(merge.querySelector(".sure span").textContent, "Delete the branch fix?");
+  button(merge.querySelector(".sure"), "Delete").click();
   await settle(window);
   assert.deepEqual(sent.at(-1).body, { action: "delete_branch", id: "R1" });
   assert.equal(button(merge, "Delete branch"), undefined);
 
+  // Behind its base, the branch is brought up to date, and the new commit looked for.
+  const behind = pull({ id: "P1", headRefOid: COMMIT, mergeStateStatus: "BEHIND", viewerCanUpdateBranch: true, repository: { ...repository, viewerPermission: "READ" } });
+  const late = answers(behind, [file("a.rs")]);
+  late["/api/pull/o/r/7/act"] = { updating: true };
+  const stale = await page("/pr/o/r/7", late);
+  button(stale.view.querySelector("#merge"), "Update branch").click();
+  await settle(stale.window);
+  assert.deepEqual(stale.sent.at(-1).body, { action: "update_branch", commit: COMMIT });
+  assert.match(stale.view.querySelector("#merge").textContent, /Updating the branch\./);
+
   const reader = await page("/pr/o/r/7", answers(pull({ repository: { ...repository, viewerPermission: "READ" }, mergeStateStatus: "CLEAN" }), [file("a.rs")]));
+  assert.equal(button(reader.view.querySelector("#merge"), "Update branch"), undefined);
   assert.equal(reader.view.querySelector("#merge select"), null);
   assert.match(reader.view.querySelector("#merge").textContent, /Ready to merge/);
 });
@@ -800,6 +823,48 @@ test("a banner says when the pull request changes while it is open", async () =>
   visible();
   await settle(window);
   assert.equal(fresh.hidden, true);
+
+  // Checks that finish show without a reload, the card staying open; reviews with them.
+  const running = { nodes: [{ commit: { statusCheckRollup: { state: "PENDING", contexts: { nodes: [{ __typename: "CheckRun", name: "lint", status: "IN_PROGRESS" }] } } } }] };
+  const passed = { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS", contexts: { nodes: [{ __typename: "CheckRun", name: "lint", status: "COMPLETED", conclusion: "SUCCESS" }] } } } }] };
+  const waits = answers(pull({ headRefOid: COMMIT, commits: running }), [file("a.rs")]);
+  waits["/api/pull/o/r/7/head"] = { headRefOid: COMMIT, state: "OPEN", commits: running };
+  const live = await page("/pr/o/r/7", waits);
+  const card = () => [...live.view.querySelectorAll("details.card")].find((c) => /Checks/.test(c.textContent));
+  card().open = true;
+  const again = () => live.window.document.dispatchEvent(new live.window.Event("visibilitychange"));
+  again();
+  await settle(live.window);
+  assert.match(card().textContent, /Checks running.*lint running/s);
+  waits["/api/pull/o/r/7/head"] = { headRefOid: COMMIT, state: "OPEN", commits: passed };
+  waits["/api/pull/o/r/7"] = pull({ headRefOid: COMMIT, commits: passed, reviewDecision: "APPROVED", latestReviews: { nodes: [{ state: "APPROVED", author: { login: "cy" } }] } });
+  again();
+  await settle(live.window);
+  assert.match(card().textContent, /Checks passed.*lint passed/s);
+  assert.equal(card().open, true);
+  assert.match(live.view.textContent, /Reviewers approved.*cy approved/s);
+  // Read again and failing, the page stays as it was.
+  waits["/api/pull/o/r/7/head"] = { headRefOid: COMMIT, state: "OPEN", commits: running };
+  waits["/api/pull/o/r/7"] = [502, { error: "down" }];
+  again();
+  await settle(live.window);
+  assert.match(card().textContent, /Checks passed/);
+});
+
+test("a page not found offers to install the app", async () => {
+  const install = "https://github.com/apps/x/installations/new";
+  const lost = await page("/pr/o/r/7", { "/api/me": { login: "me", repositories: install } });
+  await settle(lost.window);
+  assert.match(lost.view.querySelector("[role=alert]").textContent, /no \/api\/pull\/o\/r\/7/);
+  const link = lost.view.querySelector("a.button");
+  assert.deepEqual([link.textContent, link.getAttribute("href")], ["Install the app on this repository", install]);
+  // Without the app's address, or for another failure, only trying again.
+  const unknown = await page("/pr/o/r/7", { "/api/me": { login: "me" } });
+  await settle(unknown.window);
+  assert.equal(unknown.view.querySelector("a.button"), null);
+  const down = await page("/pr/o/r/7", { "/api/pull/o/r/7": [502, { error: "down" }], "/api/me": { login: "me", repositories: install } });
+  await settle(down.window);
+  assert.equal(down.view.querySelector("a.button"), null);
 });
 
 test("code is highlighted by the file's kind", async () => {

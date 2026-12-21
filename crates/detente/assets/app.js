@@ -112,6 +112,7 @@
     if (answer.ok) return body;
     const error = new Error(body.error || `the server said ${answer.status}`);
     error.signedOut = answer.status === 401;
+    error.status = answer.status;
     throw error;
   }
 
@@ -130,10 +131,50 @@
         el("p", {}, el("a", { class: "button", href: signIn() }, "Sign in with GitHub"))));
       return;
     }
+    // Not found is most often a repository the app is not installed on: where to change that.
+    const install = el("p", {});
+    if (error.status === 404 && location.pathname.startsWith("/pr/")) {
+      ask("/api/me").then((me) => {
+        if (me.repositories) install.append(el("a", { class: "button", href: me.repositories }, "Install the app on this repository"));
+      }).catch(() => {});
+    }
     show(el("div", { class: "center" },
       el("p", { role: "alert" }, error.message),
       el("p", {}, el("button", { on: { click: start } }, "Try again")),
+      install,
       location.pathname !== "/" && el("p", {}, el("a", { href: "/" }, "All pull requests"))));
+  }
+
+  /**
+   * Asks `question` in place of the buttons of `row`, with `yes` and Cancel, and runs `run`
+   * when it is `yes`. In the page, as a dialog may be suppressed.
+   */
+  function sure(row, question, yes, run) {
+    const back = () => asked.replaceWith(row);
+    const asked = el("div", { class: "buttons sure", role: "group", "aria-label": question }, el("span", {}, question),
+      el("button", { type: "button", class: "primary", on: { click: () => {
+        back();
+        run();
+      } } }, yes),
+      el("button", { type: "button", class: "plain", on: { click: back } }, "Cancel"));
+    row.replaceWith(asked);
+  }
+
+  /**
+   * What `make` makes of the pull request, made again when it changes (`page.changed`): a
+   * card stays open or closed as it was.
+   */
+  function live(page, make) {
+    const holder = el("div", {});
+    const draw = () => {
+      const open = holder.querySelector("details")?.open;
+      holder.replaceChildren(...present([make()]));
+      const card = holder.querySelector("details");
+      if (card && open !== undefined) card.open = open;
+    };
+    draw();
+    page.parts.push(draw);
+    return holder;
   }
 
   const STATES = {
@@ -383,11 +424,11 @@
     }
     if (comment.viewerCanDelete && !comment.id.startsWith("PRR_")) {
       const remove = el("button", { type: "button", on: { click: () => {
-        if (!window.confirm("Delete this comment?")) return null;
-        return act([remove], status, async () => {
+        more.open = false;
+        sure(acts, "Delete this comment?", "Delete", () => act([remove], status, async () => {
           await send(`${of}/delete`, {});
           element.remove();
-        });
+        }));
       } } }, "Delete");
       menu.append(remove);
     }
@@ -471,6 +512,7 @@
       runs.add(run);
       again = el("button", { type: "button", on: { click: () => act([again], status, async () => {
         await send(`${page.api}/act`, { action: "rerun", run });
+        page.changed();
         return "Started again.";
       }) } }, "Re-run failed jobs");
     }
@@ -495,6 +537,7 @@
         const asked = await send(`${page.api}/act`, { action: "reviewers", reviewers: [name] });
         login.value = "";
         if (asked.includes(name)) list.append(requested(name));
+        await page.changed();
       });
     } } }, "Request");
     const open = page && pull.state === "OPEN";
@@ -555,13 +598,12 @@
     const repo = pull.repository || {};
     const writer = ["WRITE", "MAINTAIN", "ADMIN"].includes(repo.viewerPermission);
     const branch = () => pull.headRef?.id && !pull.isCrossRepository && writer && el("button", { type: "button", on: { click: function () {
-      if (!window.confirm(`Delete the branch ${pull.headRefName}?`)) return null;
-      return act([this], status, async () => {
+      sure(this.parentElement, `Delete the branch ${pull.headRefName}?`, "Delete", () => act([this], status, async () => {
         await send(`${page.api}/act`, { action: "delete_branch", id: pull.headRef.id });
         pull.headRef = null;
         draw();
         return "Branch deleted.";
-      });
+      }));
     } } }, "Delete branch");
     function draw() {
       if (pull.state !== "OPEN") {
@@ -573,40 +615,50 @@
       const methods = Object.keys(MERGE).filter((m) => repo[`${m === "MERGE" ? "mergeCommit" : m.toLowerCase() + "Merge"}Allowed`]);
       const how = el("select", { "aria-label": "How to merge" }, methods.map((m) => el("option", { value: m }, MERGE[m])));
       const merge = el("button", { type: "button", class: "primary", on: { click: () => {
-        if (!window.confirm(`${MERGE[how.value]} into ${pull.baseRefName}?`)) return null;
-        return act([merge], status, async () => {
+        sure(merge.parentElement, `${MERGE[how.value]} into ${pull.baseRefName}?`, "Merge", () => act([merge], status, async () => {
           await send(`${page.api}/act`, { action: "merge", method: how.value, commit: pull.headRefOid });
           pull.state = "MERGED";
-          draw();
+          await page.changed();
           return "Merged.";
-        });
+        }));
       } } }, "Merge");
       const auto = pull.autoMergeRequest;
       const toggleAuto = repo.autoMergeAllowed && el("button", { type: "button", on: { click: () => act([toggleAuto], status, async () => {
         const done = await send(`${page.api}/act`, { action: "auto_merge", id: pull.id, method: auto ? null : how.value });
         pull.autoMergeRequest = done.autoMergeRequest;
-        draw();
+        await page.changed();
       }) } }, auto ? `Disable auto-merge (${MERGE[auto.mergeMethod] || auto.mergeMethod})` : "Enable auto-merge");
       const draft = el("button", { type: "button", on: { click: () => act([draft], status, async () => {
         const done = await send(`${page.api}/act`, { action: "draft", id: pull.id, draft: !pull.isDraft });
         pull.isDraft = done.isDraft;
-        draw();
+        await page.changed();
       }) } }, pull.isDraft ? "Ready for review" : "Convert to draft");
+      const behind = pull.mergeStateStatus === "BEHIND" && (pull.viewerCanUpdateBranch ?? writer);
+      const update = behind && el("button", { type: "button", on: { click: () => act([update], status, async () => {
+        await send(`${page.api}/act`, { action: "update_branch", commit: pull.headRefOid });
+        // The new commit shows as the banner's, once GitHub has made it.
+        window.setTimeout(() => page.check(), 3000);
+        return "Updating the branch.";
+      }) } }, "Update branch");
       const said = { CLEAN: "Ready to merge.", BLOCKED: "Merging is blocked (reviews or checks).", BEHIND: "The branch is behind its base.",
         DIRTY: "The branch has conflicts.", UNSTABLE: "Some checks failed.", DRAFT: "Drafts can not be merged.", HAS_HOOKS: "Ready to merge." };
       body.replaceChildren(
         el("p", { class: "small muted" }, said[pull.mergeStateStatus] || ""),
         writer && methods.length && !pull.isDraft ? el("div", { class: "buttons" }, how, merge, toggleAuto) : null,
-        el("div", { class: "buttons" }, draft, status));
+        el("div", { class: "buttons" }, update, draft, status));
     }
     draw();
+    page.parts.push(draw);
     return el("section", { id: "merge" }, el("h2", {}, "Merge"), body);
   }
 
   /** Stops watching the pull request shown before. */
   let unwatch = () => {};
 
-  /** Says when the pull request gets new commits or is merged or closed while it is shown. */
+  /**
+   * Says when the pull request gets new commits or is merged or closed while it is shown, and
+   * shows its checks as they change: asked every minute, and every half while checks run.
+   */
   function watch(page, banner) {
     unwatch();
     let asking = false;
@@ -619,12 +671,16 @@
         if (moved || now.state !== page.pull.state) {
           banner.firstChild.textContent = moved ? "New commits were pushed. " : `It was ${now.state.toLowerCase()}. `;
           banner.hidden = false;
-        }
+        } else if (rollup(now)?.state !== rollup(page.pull)?.state) await page.changed();
       } catch { /* tried again later */ } finally {
         asking = false;
       }
     };
-    const every = window.setInterval(check, 60000);
+    let ticks = 0;
+    const every = window.setInterval(() => {
+      ticks += 1;
+      if (ticks % 2 === 0 || rollup(page.pull)?.state === "PENDING") check();
+    }, 30000);
     document.addEventListener("visibilitychange", check);
     unwatch = () => {
       window.clearInterval(every);
@@ -1269,6 +1325,7 @@
       const done = await send(`${api}/review`, { event, body, commit: pull.headRefOid, comments });
       const said = { APPROVED: "You approved this.", CHANGES_REQUESTED: "You requested changes.", COMMENTED: "You reviewed this." };
       posted.append(el("p", { class: "small" }, said[done.state] || done.state));
+      if (!comments.length) await page.changed();
       if (comments.length) {
         pending.clear();
         await page.reload();
@@ -1297,7 +1354,18 @@
     const list = el("div", {});
     const index = el("div", {});
     const progress = el("p", { class: "pad muted", role: "status" }, "Loading files...");
-    const page = { api, pull, pending: pendingStore(path, () => page.pull.headRefOid), writing: writingStore(path), reload: () => pullPage(path) };
+    const page = { api, pull, pending: pendingStore(path, () => page.pull.headRefOid), writing: writingStore(path), reload: () => pullPage(path), parts: [] };
+    // What others see of the pull request after something was done to it: read again, but
+    // for its commit, which the files shown are of.
+    page.changed = async () => {
+      try {
+        const now = await ask(api);
+        for (const name of ["state", "isDraft", "mergeable", "mergeStateStatus", "reviewDecision", "latestReviews",
+          "reviewRequests", "autoMergeRequest", "viewerCanUpdateBranch"]) pull[name] = now[name];
+        if (now.headRefOid === pull.headRefOid) pull.commits = now.commits;
+      } catch { /* shown as it was */ }
+      for (const draw of page.parts) draw();
+    };
     page.pending.watch(() => refresh());
     const review = reviewForm(page);
     const banner = el("div", { class: "banner", role: "status", hidden: true }, el("span", {}),
@@ -1309,14 +1377,14 @@
         top(el("a", { href: "/" }, "All pull requests"),
           el("a", { href: pull.url, target: "_blank", rel: "noopener noreferrer" }, "GitHub")),
         el("h1", {}, titled(pull.title), " ", el("span", { class: "muted" }, `#${pull.number}`)),
-        el("div", { class: "facts small" },
+        live(page, () => el("div", { class: "facts small" },
           chip(pull),
           by(pull.author, pull.createdAt, now),
           el("span", { class: "muted" }, `${pull.headRefName} -> ${pull.baseRefName}`),
           el("span", {}, plural(pull.changedFiles, "file")), counts(pull),
-          pull.state === "OPEN" && pull.mergeable === "CONFLICTING" && el("span", { class: "bad" }, "conflicts"))),
+          pull.state === "OPEN" && pull.mergeable === "CONFLICTING" && el("span", { class: "bad" }, "conflicts")))),
       pull.bodyHTML && card("Description", true, clamped(text(pull.bodyHTML))),
-      checks(pull, page), reviewers(pull, page), labels(pull, page), conversation(pull, now, page),
+      live(page, () => checks(pull, page)), live(page, () => reviewers(pull, page)), labels(pull, page), conversation(pull, now, page),
       missing > 0 && el("p", { class: "pad muted small" }, `${missing} more review threads are on GitHub.`),
       rangePicker(api, pull, (range) => load(range)), index, wrapToggle(list), list, progress, review, mergeBox(page), banner);
 

@@ -1375,6 +1375,7 @@ enum Act {
     Reviewers { reviewers: Vec<String> },
     Label { name: String, on: bool },
     DeleteBranch { id: String },
+    UpdateBranch { commit: String },
     Rerun { run: u64 },
 }
 
@@ -1473,6 +1474,16 @@ async fn act(
             }
             let done = mutate(github::DELETE_REF, json!({ "id": id })).await;
             done.map(|_| json!({ "deleted": true }))
+        }
+        // Merges the base into the branch, when it is still at the commit that was read.
+        Act::UpdateBranch { commit } => {
+            if !commit_ok(&commit) {
+                return bad(jar, "Not a commit.");
+            }
+            let path = format!("{repo}/pulls/{n}/update-branch");
+            let sent = json!({ "expected_head_sha": commit });
+            let done = github::put(&state, token, &path, sent).await;
+            done.map(|_| json!({ "updating": true }))
         }
         Act::Rerun { run } => {
             let path = format!("{repo}/actions/runs/{run}/rerun-failed-jobs");
