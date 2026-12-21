@@ -4,7 +4,7 @@ use axum::{
     extract::{Form, Path, Query, State as AxumState},
     http::{header, HeaderMap, StatusCode, Uri},
     response::IntoResponse,
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
     Json, Router,
 };
 use axum_test::{TestResponse, TestServer};
@@ -91,6 +91,8 @@ async fn graphql(
                 { "path": b, "viewerViewedState": "UNVIEWED" },
             ],
         } } } })
+    } else if query.contains("pullRequest(number: $number) { headRefOid state }") {
+        json!({ "repository": { "pullRequest": { "headRefOid": "c", "state": "OPEN" } } })
     } else if query.contains("pullRequest(") {
         match body["variables"]["number"] == 7 {
             true => json!({ "repository": { "pullRequest": { "title": "Seven" } } }),
@@ -104,7 +106,12 @@ async fn graphql(
     Json(json!({ "data": data })).into_response()
 }
 
-const MUTATIONS: [&str; 12] = [
+const MUTATIONS: [&str; 17] = [
+    "enablePullRequestAutoMerge",
+    "disablePullRequestAutoMerge",
+    "markPullRequestReadyForReview",
+    "convertPullRequestToDraft",
+    "deleteRef",
     "addPullRequestReviewThreadReply",
     "updateIssueComment",
     "updatePullRequestReviewComment",
@@ -141,6 +148,11 @@ fn mutation(fake: &mut Fake, query: &str, variables: &Value) -> axum::response::
         "updatePullRequestReviewComment" => {
             json!({ "pullRequestReviewComment": { "bodyHTML": "<p>edited</p>" } })
         }
+        "enablePullRequestAutoMerge" => {
+            json!({ "pullRequest": { "autoMergeRequest": { "mergeMethod": variables["method"] } } })
+        }
+        "disablePullRequestAutoMerge" => json!({ "pullRequest": { "autoMergeRequest": null } }),
+        "convertPullRequestToDraft" => json!({ "pullRequest": { "isDraft": true } }),
         "addReaction" | "removeReaction" => json!({ "subject": { "reactionGroups": [
             { "content": variables["content"], "viewerHasReacted": name == "addReaction" },
         ] } }),
@@ -221,6 +233,32 @@ async fn commit(
     Json(json!({ "files": [] }))
 }
 
+/// What the pull request's actions send to the REST api.
+async fn rest(
+    AxumState(fake): AxumState<GitHub>,
+    method: axum::http::Method,
+    uri: Uri,
+    body: Option<Json<Value>>,
+) -> axum::response::Response {
+    let body = body.map(|Json(b)| b).unwrap_or_default();
+    let path = uri.path().to_owned();
+    (fake.lock().unwrap().asked).push(("rest".into(), json!([method.as_str(), path, body])));
+    let label = |name: &str| json!({ "name": name, "color": "fff", "id": 1 });
+    let answer = match path.rsplit('/').next().unwrap() {
+        "merge" => json!({ "merged": true, "sha": "x" }),
+        "requested_reviewers" => json!({ "requested_reviewers": [{ "login": "cy", "id": 1 }] }),
+        "labels" if method == "PUT" => json!([label("bug")]),
+        "labels" => json!([label("bug"), label("docs")]),
+        "logs" => return axum::response::Redirect::to("/raw-log").into_response(),
+        _ => json!({}),
+    };
+    Json(answer).into_response()
+}
+
+async fn raw_log() -> &'static str {
+    "2026-12-20T01:02:03.0000000Z first\nerror: second"
+}
+
 async fn head(Path(path): Path<(String, String, u32)>) -> Json<Value> {
     let sha = if path.2 == 7 {
         "c".repeat(40)
@@ -263,6 +301,19 @@ async fn site(origin: &str) -> (TestServer, GitHub) {
         .route("/repos/{owner}/{repo}/pulls/{number}/commits", get(commits))
         .route("/repos/{owner}/{repo}/compare/{spec}", get(compared))
         .route("/repos/{owner}/{repo}/pulls/{number}", get(head))
+        .route("/repos/{owner}/{repo}/pulls/{number}/merge", put(rest))
+        .route(
+            "/repos/{owner}/{repo}/pulls/{number}/requested_reviewers",
+            post(rest),
+        )
+        .route("/repos/{owner}/{repo}/issues/{number}/labels", put(rest))
+        .route("/repos/{owner}/{repo}/labels", get(rest))
+        .route("/repos/{owner}/{repo}/actions/jobs/{job}/logs", get(rest))
+        .route(
+            "/repos/{owner}/{repo}/actions/runs/{run}/rerun-failed-jobs",
+            post(rest),
+        )
+        .route("/raw-log", get(raw_log))
         .route(
             "/repos/{owner}/{repo}/contents/{*path}",
             get(contents).put(put_contents),
@@ -950,4 +1001,80 @@ async fn suggestions_ranges_reviews_and_comments_are_changed_as_the_user() {
             "removeReaction"
         ]
     );
+}
+
+/// DWEB-28, DWEB-29, DWEB-30, DWEB-31
+#[tokio::test]
+async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let act = |body: Value| write(&server, "/api/pull/o/r/7/act", body);
+    let commit = "c".repeat(40);
+    act(json!({ "action": "merge", "method": "SQUASH", "commit": commit }))
+        .await
+        .assert_json(&json!({ "merged": true }));
+    act(json!({ "action": "merge", "method": "FAST", "commit": commit }))
+        .await
+        .assert_status_bad_request();
+    act(json!({ "action": "auto_merge", "id": "P1", "method": "REBASE" }))
+        .await
+        .assert_json(&json!({ "autoMergeRequest": { "mergeMethod": "REBASE" } }));
+    act(json!({ "action": "auto_merge", "id": "P1", "method": null }))
+        .await
+        .assert_json(&json!({ "autoMergeRequest": null }));
+    act(json!({ "action": "draft", "id": "P1", "draft": true }))
+        .await
+        .assert_json(&json!({ "isDraft": true }));
+    act(json!({ "action": "reviewers", "reviewers": ["cy"] }))
+        .await
+        .assert_json(&json!(["cy"]));
+    act(json!({ "action": "reviewers", "reviewers": ["../x"] }))
+        .await
+        .assert_status_bad_request();
+    act(json!({ "action": "labels", "labels": ["bug"] }))
+        .await
+        .assert_json(&json!([{ "name": "bug", "color": "fff" }]));
+    act(json!({ "action": "delete_branch", "id": "R1" }))
+        .await
+        .assert_json(&json!({ "deleted": true }));
+    act(json!({ "action": "rerun", "run": 5 }))
+        .await
+        .assert_json(&json!({ "rerun": true }));
+    act(json!({ "action": "explode" }))
+        .await
+        .assert_status_unprocessable_entity();
+
+    let sent: Vec<Value> = asked(&github, "rest");
+    assert_eq!(
+        sent[0],
+        json!(["PUT", "/repos/o/r/pulls/7/merge", { "merge_method": "squash", "sha": commit }])
+    );
+    assert_eq!(sent[1][1], "/repos/o/r/pulls/7/requested_reviewers");
+    assert_eq!(
+        sent[2],
+        json!(["PUT", "/repos/o/r/issues/7/labels", { "labels": ["bug"] }])
+    );
+    assert_eq!(sent[3][1], "/repos/o/r/actions/runs/5/rerun-failed-jobs");
+    let names: Vec<Value> = asked(&github, "mutation")
+        .iter()
+        .map(|m| m[0].clone())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "enablePullRequestAutoMerge",
+            "disablePullRequestAutoMerge",
+            "convertPullRequestToDraft",
+            "deleteRef"
+        ]
+    );
+
+    let labels = server.get("/api/pull/o/r/7/labels").await;
+    labels.assert_json(
+        &json!([{ "name": "bug", "color": "fff" }, { "name": "docs", "color": "fff" }]),
+    );
+    let log = server.get("/api/pull/o/r/7/log/11").await;
+    log.assert_json(&json!({ "lines": ["first", "error: second"] }));
+    let head = server.get("/api/pull/o/r/7/head").await;
+    head.assert_json(&json!({ "headRefOid": "c", "state": "OPEN" }));
 }

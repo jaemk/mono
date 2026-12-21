@@ -156,6 +156,36 @@ pub async fn post(state: &Resources, token: &str, path: &str, body: Value) -> Re
     read(state.http.post(url).json(&body), token, HTML).await
 }
 
+/// A text GitHub gives, such as a job's log, following its redirect to where it is kept,
+/// without the token.
+pub async fn get_text(state: &Resources, token: &str, path: &str) -> Result<String, Error> {
+    let url = format!("{}{path}", state.config.api_url);
+    let sent = state
+        .http
+        .get(url)
+        .bearer_auth(token)
+        .header("accept", JSON);
+    let mut answer = sent.send().await?;
+    if answer.status().is_redirection() {
+        let to = answer
+            .headers()
+            .get("location")
+            .and_then(|l| l.to_str().ok());
+        let to = match to {
+            Some(to) if to.starts_with("https://") => to.to_owned(),
+            Some(to) if to.starts_with('/') => format!("{}{to}", state.config.api_url),
+            _ => return Err(Error::NotFound),
+        };
+        answer = state.http.get(to).send().await?;
+    }
+    match answer.status().as_u16() {
+        200..=299 => Ok(answer.text().await?),
+        401 => Err(Error::SignedOut),
+        404 | 410 => Err(Error::NotFound),
+        status => Err(refused("nothing more", &format!("GitHub said {status}"))),
+    }
+}
+
 pub async fn put(state: &Resources, token: &str, path: &str, body: Value) -> Result<Value, Error> {
     let url = format!("{}{path}", state.config.api_url);
     read(state.http.put(url).json(&body), token, JSON).await
@@ -231,8 +261,14 @@ query($owner: String!, $name: String!, $number: Int!) {
       id number title url state isDraft createdAt bodyHTML
       author { login avatarUrl }
       baseRefName headRefName headRefOid additions deletions changedFiles
-      reviewDecision mergeable
+      reviewDecision mergeable mergeStateStatus isCrossRepository
       viewerLatestReview { commit { oid } }
+      headRef { id }
+      autoMergeRequest { mergeMethod }
+      labels(first: 30) { nodes { name color } }
+      repository {
+        mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed autoMergeAllowed viewerPermission
+      }
       reviewRequests(first: 30) {
         nodes { requestedReviewer { ... on User { login } ... on Team { name } } }
       }
@@ -241,7 +277,10 @@ query($owner: String!, $name: String!, $number: Int!) {
         state
         contexts(first: 100) { nodes {
           __typename
-          ... on CheckRun { name status conclusion detailsUrl }
+          ... on CheckRun {
+            name status conclusion detailsUrl databaseId
+            checkSuite { workflowRun { databaseId } }
+          }
           ... on StatusContext { context state targetUrl }
         } }
       } } } }
@@ -336,3 +375,35 @@ pub fn react(add: bool) -> String {
          {{ subject {{ {GROUPS} }} }} }}"
     )
 }
+
+pub const HEAD: &str = r#"
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefOid state } }
+}"#;
+
+pub const AUTO_MERGE: &str = r#"
+mutation($id: ID!, $method: PullRequestMergeMethod!) {
+  enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: $method }) {
+    pullRequest { autoMergeRequest { mergeMethod } }
+  }
+}"#;
+
+pub const NO_AUTO_MERGE: &str = r#"
+mutation($id: ID!) {
+  disablePullRequestAutoMerge(input: { pullRequestId: $id }) {
+    pullRequest { autoMergeRequest { mergeMethod } }
+  }
+}"#;
+
+pub const READY: &str = r#"
+mutation($id: ID!) {
+  markPullRequestReadyForReview(input: { pullRequestId: $id }) { pullRequest { isDraft } }
+}"#;
+
+pub const TO_DRAFT: &str = r#"
+mutation($id: ID!) {
+  convertPullRequestToDraft(input: { pullRequestId: $id }) { pullRequest { isDraft } }
+}"#;
+
+pub const DELETE_REF: &str = r#"
+mutation($id: ID!) { deleteRef(input: { refId: $id }) { clientMutationId } }"#;

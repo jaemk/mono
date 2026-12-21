@@ -312,31 +312,201 @@
       el("summary", {}, title), el("div", { class: "body" }, ...body));
   }
 
-  function checks(pull) {
+  function checks(pull, page) {
     const found = rollup(pull);
     if (!found) return null;
     const order = { bad: 0, wait: 1, good: 2, muted: 3 };
+    const runs = new Set();
     const rows = (found.contexts?.nodes || []).filter(Boolean).map((check) => {
       const done = check.__typename !== "CheckRun" || check.status === "COMPLETED";
       const name = check.name || check.context;
       const how = state(done ? check.conclusion || check.state : "PENDING") || state("NEUTRAL");
       const url = check.detailsUrl || check.targetUrl;
       const link = url && el("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, name);
-      return { order: order[how.className], row: el("div", { class: "check" }, link || name, " ", how) };
+      const row = el("div", { class: "check" }, link || name, " ", how);
+      if (how.className === "bad" && check.databaseId && page) row.append(failed(check, runs, page));
+      return { order: order[how.className], row };
     });
     rows.sort((a, b) => a.order - b.order);
     return card(el("span", {}, "Checks ", state(found.state)), false, ...rows.map((r) => r.row));
   }
 
-  function reviewers(pull) {
+  /** A failed job's log tail, and re-running the failed jobs of its run (once per run). */
+  function failed(check, runs, page) {
+    const status = el("span", { class: "small", role: "status" });
+    const log = el("pre", { class: "log", hidden: true });
+    const show = el("button", { type: "button", on: { click: () => {
+      if (!log.hidden) {
+        log.hidden = true;
+        return null;
+      }
+      return act([show], status, async () => {
+        const { lines } = await ask(`${page.api}/log/${check.databaseId}`);
+        log.textContent = lines.join("\n") || "The log is empty.";
+        log.hidden = false;
+        log.scrollTop = log.scrollHeight;
+      });
+    } } }, "Log");
+    const run = check.checkSuite?.workflowRun?.databaseId;
+    let again = null;
+    if (run && !runs.has(run)) {
+      runs.add(run);
+      again = el("button", { type: "button", on: { click: () => act([again], status, async () => {
+        await send(`${page.api}/act`, { action: "rerun", run });
+        return "Started again.";
+      }) } }, "Re-run failed jobs");
+    }
+    return el("div", { class: "buttons" }, show, again, status, log);
+  }
+
+  function reviewers(pull, page) {
+    const requested = (login) => el("div", { class: "check" }, `${login} `, el("span", { class: "wait" }, "requested"));
     const rows = (pull.latestReviews?.nodes || [])
       .map((review) => el("div", { class: "check" }, `${who(review.author)} `, state(review.state)));
     for (const request of pull.reviewRequests?.nodes || []) {
       const asked = request.requestedReviewer;
-      if (asked) rows.push(el("div", { class: "check" }, `${asked.login || asked.name} `, el("span", { class: "wait" }, "requested")));
+      if (asked) rows.push(requested(asked.login || asked.name));
     }
-    if (!rows.length) return null;
-    return card(el("span", {}, "Reviewers ", state(pull.reviewDecision)), false, ...rows);
+    const list = el("div", {}, rows);
+    const login = el("input", { type: "text", placeholder: "GitHub user", "aria-label": "Reviewer to request", autocapitalize: "none" });
+    const status = el("span", { class: "small", role: "status" });
+    const ask = el("button", { type: "button", on: { click: () => {
+      const name = login.value.trim().replace(/^@/, "");
+      if (!name) return null;
+      return act([ask], status, async () => {
+        const asked = await send(`${page.api}/act`, { action: "reviewers", reviewers: [name] });
+        login.value = "";
+        if (asked.includes(name)) list.append(requested(name));
+      });
+    } } }, "Request");
+    const open = page && pull.state === "OPEN";
+    if (!rows.length && !open) return null;
+    return card(el("span", {}, "Reviewers ", state(pull.reviewDecision)), false, list,
+      open && el("div", { class: "buttons" }, login, ask, status));
+  }
+
+  /** The pull request's labels, and changing them. */
+  function labels(pull, page) {
+    let names = (pull.labels?.nodes || []).map((l) => l.name);
+    const chips = el("div", { class: "labels" });
+    const status = el("span", { class: "small", role: "status" });
+    const title = el("span", {});
+    const pick = el("select", { "aria-label": "Label to add" }, el("option", { value: "" }, "Add a label"));
+    const save = (to) => act([pick], status, async () => {
+      names = (await send(`${page.api}/act`, { action: "labels", labels: to })).map((l) => l.name);
+      draw();
+    });
+    function draw() {
+      title.textContent = `Labels (${names.length})`;
+      chips.replaceChildren(...names.map((name) => el("span", { class: "label" }, name,
+        el("button", { type: "button", "aria-label": `Remove ${name}`, on: { click: () => save(names.filter((n) => n !== name)) } }, "x"))));
+      for (const option of pick.options) option.hidden = names.includes(option.value);
+    }
+    pick.addEventListener("change", () => {
+      const name = pick.value;
+      pick.value = "";
+      if (name) save([...names, name]);
+    });
+    let loaded = false;
+    const box = card(title, false, chips, el("div", { class: "buttons" }, pick, status));
+    box.addEventListener("toggle", () => {
+      if (!box.open || loaded) return;
+      loaded = true;
+      ask(`${page.api}/labels`).then((all) => {
+        pick.append(...all.map((l) => el("option", { value: l.name }, l.name)));
+        draw();
+      }).catch((error) => { status.textContent = error.message; });
+    });
+    draw();
+    return box;
+  }
+
+  const MERGE = { MERGE: "Merge commit", SQUASH: "Squash", REBASE: "Rebase" };
+
+  /** Merging, auto-merge, draft or ready, and deleting the branch once merged or closed. */
+  function mergeBox(page) {
+    const { pull } = page;
+    const status = el("span", { class: "small", role: "status" });
+    const body = el("div", { class: "pad" });
+    const repo = pull.repository || {};
+    const writer = ["WRITE", "MAINTAIN", "ADMIN"].includes(repo.viewerPermission);
+    const branch = () => pull.headRef?.id && !pull.isCrossRepository && writer && el("button", { type: "button", on: { click: function () {
+      if (!window.confirm(`Delete the branch ${pull.headRefName}?`)) return null;
+      return act([this], status, async () => {
+        await send(`${page.api}/act`, { action: "delete_branch", id: pull.headRef.id });
+        pull.headRef = null;
+        draw();
+        return "Branch deleted.";
+      });
+    } } }, "Delete branch");
+    function draw() {
+      if (pull.state !== "OPEN") {
+        const gone = branch();
+        body.replaceChildren(el("p", { class: "small" }, `This pull request is ${pull.state.toLowerCase()}.`),
+          el("div", { class: "buttons" }, gone, status));
+        return;
+      }
+      const methods = Object.keys(MERGE).filter((m) => repo[`${m === "MERGE" ? "mergeCommit" : m.toLowerCase() + "Merge"}Allowed`]);
+      const how = el("select", { "aria-label": "How to merge" }, methods.map((m) => el("option", { value: m }, MERGE[m])));
+      const merge = el("button", { type: "button", class: "primary", on: { click: () => {
+        if (!window.confirm(`${MERGE[how.value]} into ${pull.baseRefName}?`)) return null;
+        return act([merge], status, async () => {
+          await send(`${page.api}/act`, { action: "merge", method: how.value, commit: pull.headRefOid });
+          pull.state = "MERGED";
+          draw();
+          return "Merged.";
+        });
+      } } }, "Merge");
+      const auto = pull.autoMergeRequest;
+      const toggleAuto = repo.autoMergeAllowed && el("button", { type: "button", on: { click: () => act([toggleAuto], status, async () => {
+        const done = await send(`${page.api}/act`, { action: "auto_merge", id: pull.id, method: auto ? null : how.value });
+        pull.autoMergeRequest = done.autoMergeRequest;
+        draw();
+      }) } }, auto ? `Disable auto-merge (${MERGE[auto.mergeMethod] || auto.mergeMethod})` : "Enable auto-merge");
+      const draft = el("button", { type: "button", on: { click: () => act([draft], status, async () => {
+        const done = await send(`${page.api}/act`, { action: "draft", id: pull.id, draft: !pull.isDraft });
+        pull.isDraft = done.isDraft;
+        draw();
+      }) } }, pull.isDraft ? "Ready for review" : "Convert to draft");
+      const said = { CLEAN: "Ready to merge.", BLOCKED: "Merging is blocked (reviews or checks).", BEHIND: "The branch is behind its base.",
+        DIRTY: "The branch has conflicts.", UNSTABLE: "Some checks failed.", DRAFT: "Drafts can not be merged.", HAS_HOOKS: "Ready to merge." };
+      body.replaceChildren(
+        el("p", { class: "small muted" }, said[pull.mergeStateStatus] || ""),
+        writer && methods.length && !pull.isDraft ? el("div", { class: "buttons" }, how, merge, toggleAuto) : null,
+        el("div", { class: "buttons" }, draft, status));
+    }
+    draw();
+    return el("section", { id: "merge" }, el("h2", {}, "Merge"), body);
+  }
+
+  /** Stops watching the pull request shown before. */
+  let unwatch = () => {};
+
+  /** Says when the pull request gets new commits or is merged or closed while it is shown. */
+  function watch(page, banner) {
+    unwatch();
+    let asking = false;
+    const check = async () => {
+      if (document.visibilityState === "hidden" || asking || !banner.hidden) return;
+      asking = true;
+      try {
+        const now = await ask(`${page.api}/head`);
+        const moved = now.headRefOid !== page.pull.headRefOid;
+        if (moved || now.state !== page.pull.state) {
+          banner.firstChild.textContent = moved ? "New commits were pushed. " : `It was ${now.state.toLowerCase()}. `;
+          banner.hidden = false;
+        }
+      } catch { /* tried again later */ } finally {
+        asking = false;
+      }
+    };
+    const every = window.setInterval(check, 60000);
+    document.addEventListener("visibilitychange", check);
+    unwatch = () => {
+      window.clearInterval(every);
+      document.removeEventListener("visibilitychange", check);
+    };
+    return check;
   }
 
   function conversation(pull, now, page) {
@@ -352,14 +522,17 @@
       ...all.map((comment) => said(comment, now, { page })));
   }
 
-  /** Runs `f` for `buttons`, saying in `status` that it is under way, or what went wrong. */
+  /**
+   * Runs `f` for `buttons`, saying in `status` that it is under way, then what went wrong or the
+   * text `f` gives.
+   */
   async function act(buttons, status, f) {
     for (const button of buttons) button.disabled = true;
     status.className = "small muted";
     status.textContent = "Sending...";
     try {
-      await f();
-      status.textContent = "";
+      const said = await f();
+      status.textContent = typeof said === "string" ? said : "";
     } catch (error) {
       status.className = "small bad";
       status.textContent = error.message;
@@ -730,6 +903,9 @@
     const progress = el("p", { class: "pad muted", role: "status" }, "Loading files...");
     const page = { api, pull, pending: pendingStore(path), reload: () => pullPage(path) };
     const review = reviewForm(page);
+    const banner = el("div", { class: "banner", role: "status", hidden: true }, el("span", {}),
+      el("button", { type: "button", on: { click: () => page.reload() } }, "Reload"));
+    page.check = watch(page, banner);
     const missing = pull.reviewThreads.totalCount - pull.reviewThreads.nodes.length;
     show(
       el("header", { class: "pad" },
@@ -743,9 +919,9 @@
           el("span", {}, plural(pull.changedFiles, "file")), counts(pull),
           pull.state === "OPEN" && pull.mergeable === "CONFLICTING" && el("span", { class: "bad" }, "conflicts"))),
       pull.bodyHTML && card("Description", true, text(pull.bodyHTML)),
-      checks(pull), reviewers(pull), conversation(pull, now, page),
+      checks(pull, page), reviewers(pull, page), labels(pull, page), conversation(pull, now, page),
       missing > 0 && el("p", { class: "pad muted small" }, `${missing} more review threads are on GitHub.`),
-      rangePicker(api, pull, (range) => load(range)), list, progress, review);
+      rangePicker(api, pull, (range) => load(range)), list, progress, review, mergeBox(page), banner);
 
     const viewed = new Set(await marks);
     let sections = [];
@@ -802,7 +978,7 @@
       select.append(group);
       // Newest first, so the reviewed one's place is how many came after.
       const after = found.findIndex((c) => c.sha === reviewed);
-      if (since && after > 0) since.textContent = `Since your last review (${after} new commit${after === 1 ? "" : "s"})`;
+      if (since && after > 0) since.textContent = `Since your last review (${plural(after, "new commit")})`;
     }).catch(() => {});
     select.addEventListener("change", () => {
       const to = select.value;
