@@ -310,3 +310,11 @@ may hold several keys separated by commas: the first seals cookies and each open
 An error in the page that nothing caught is posted to `/api/report` (three a page at most):
 its message with paths cut out, the kind of page, and the place in the script. The server
 logs them, 30 a minute at most, cut short and on one line.
+
+### DWEB-52
+The first page lists the pull requests and issues opened lately in this browser (the last 30,
+kept for the login), and in a card read when it is opened, the repositories the sign in
+reaches, the ones pushed to last first (`/api/repos`: those of the GitHub App's installations,
+or with wider access the user's own), each leading to its pull requests. Once the page has
+seen the app installed, `/api/me?installed=true` does not ask GitHub about it again during
+the visit.

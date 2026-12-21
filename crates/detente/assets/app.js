@@ -493,8 +493,47 @@
       section("Found", found.found, issues ? "No issues found." : "No pull requests found.", { q, issues }));
   }
 
+  /** The pull requests and issues `user` opened here lately, the last first. */
+  function recent(user) {
+    try { return JSON.parse(window.localStorage.getItem(own(user, "recent"))) || []; } catch { return []; }
+  }
+
+  /** Keeps `seen` (a pull request or issue, by its `path` here) as the last one `user` opened. */
+  function remember(user, seen) {
+    const kept = [{ ...seen, at: Date.now() }, ...recent(user).filter((r) => r.path !== seen.path)].slice(0, 30);
+    try { window.localStorage.setItem(own(user, "recent"), JSON.stringify(kept)); } catch { /* not kept */ }
+  }
+
+  /** The repositories the sign in reaches, read when the card is opened. */
+  function repositories() {
+    const list = el("div", {});
+    const status = el("p", { class: "muted small", role: "status" });
+    const box = card("Repositories", false, list, status);
+    let asked = false;
+    box.addEventListener("toggle", () => {
+      if (!box.open || asked) return;
+      asked = true;
+      status.textContent = "Loading...";
+      ask("/api/repos").then((found) => {
+        status.textContent = found.length ? "" : "None yet.";
+        list.replaceChildren(...found.map((repo) => el("a", { class: "row", href: `/pr/${repo.name}` },
+          el("b", {}, repo.name),
+          el("span", { class: "facts small muted" }, repo.private && "private", repo.pushedAt && `pushed ${ago(repo.pushedAt, Date.now())}`))));
+      }).catch((error) => {
+        asked = false;
+        status.textContent = error.message;
+      });
+    });
+    return box;
+  }
+
   async function home() {
-    const [me, pulls] = await Promise.all([ask("/api/me"), ask("/api/pulls")]);
+    // Once the app is seen installed it is not asked about again: one call to GitHub fewer.
+    let seen = false;
+    try { seen = window.sessionStorage.getItem("installed") === "1"; } catch { /* asked again */ }
+    const [me, pulls] = await Promise.all([ask(seen ? "/api/me?installed=true" : "/api/me"), ask("/api/pulls")]);
+    if (me.installed) try { window.sessionStorage.setItem("installed", "1"); } catch { /* asked again */ }
+    const opened = recent(me.login);
     // One box: what names a pull request or a repository opens it, anything else is searched.
     const input = el("input", {
       type: "search", name: "q", placeholder: "Search, or owner/repo#12", "aria-label": "Search or open a pull request",
@@ -529,6 +568,11 @@
       section("Waiting for your review", pulls.requested, "Nothing is waiting for you.", { q: `${listed} review-requested:${me.login}` }),
       section("Yours", pulls.mine, null, { q: `${listed} author:${me.login}` }),
       section("Reviewed by you", pulls.reviewed, null, { q: `${listed} reviewed-by:${me.login} -author:${me.login} -review-requested:${me.login}` }),
+      opened.length > 0 && card(`Recently viewed (${opened.length})`, false, ...opened.map((seen) => el("a", { class: "row", href: seen.path },
+        el("span", { class: "muted small" }, `${seen.repo} #${seen.number}`),
+        el("b", {}, titled(seen.title)),
+        el("span", { class: "facts small muted" }, ago(new Date(seen.at).toISOString(), Date.now()))))),
+      repositories(),
       el("footer", { class: "pad small muted" },
         el("span", {}, `Signed in as ${me.login}${me.wide ? ", with wider access" : ""}`),
         me.wider && !me.wide && el("a", { href: widerPath(), title: WIDER }, "Sign in with wider access"),
@@ -1888,6 +1932,7 @@
     const [pull, user] = await Promise.all([ask(api), login()]);
     const now = Date.now();
     document.title = `${pull.title} #${pull.number}`;
+    remember(user, { path: `/pr/${path}`, repo: repoShown(), number: pull.number, title: pull.title });
     const list = el("div", {});
     const index = el("div", {});
     const progress = el("p", { class: "pad muted", role: "status" }, "Loading files...");
@@ -2039,6 +2084,7 @@
   async function issuePage(path) {
     const [issue, user] = await Promise.all([ask(`/api/issue/${path}`), login()]);
     document.title = `${issue.title} #${issue.number}`;
+    remember(user, { path: `/issue/${path}`, repo: repoShown(), number: issue.number, title: issue.title });
     const page = { api: `/api/pull/${path}`, pull: issue, issue: true, writing: writingStore(`issue/${path}`, user), parts: [] };
     const redraw = () => { for (const draw of page.parts) draw(); };
     /** Closes the issue as `reason`, or opens it again. */

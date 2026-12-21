@@ -70,6 +70,7 @@ pub fn router(state: State) -> Router {
             get(|| png(include_bytes!("../assets/shot-files.png"))),
         )
         .route("/api/who", get(who))
+        .route("/api/repos", get(repos))
         .route("/api/report", post(report))
         .route("/pr/{owner}/{repo}/{number}", get(index))
         .route("/pr/{owner}/{repo}", get(index))
@@ -590,10 +591,21 @@ fn install_url(config: &Config) -> Option<String> {
     (!slug.is_empty()).then(|| format!("{}/apps/{slug}/installations/new", config.github_url))
 }
 
-async fn me(AxumState(state): AxumState<State>, signed_in: SignedIn) -> Response {
+#[derive(Deserialize)]
+struct Me {
+    /// Set once the page has seen the app installed: it is not asked about again (DWEB-52).
+    #[serde(default)]
+    installed: bool,
+}
+
+async fn me(
+    AxumState(state): AxumState<State>,
+    Query(known): Query<Me>,
+    signed_in: SignedIn,
+) -> Response {
     let session = &signed_in.session;
     // With wider access the app need not be installed anywhere.
-    let installed = match session.wide {
+    let installed = match session.wide || known.installed {
         true => Some(true),
         false => (github::installations(&state, &session.token).await.ok()).map(|n| n > 0),
     };
@@ -613,6 +625,52 @@ async fn who(AxumState(state): AxumState<State>, signed_in: SignedIn) -> Respons
         "repositories": install_url(&state.config),
     });
     (jar, Json(who)).into_response()
+}
+
+/// How many installations' repositories are read, and how many repositories are listed.
+const INSTALLATIONS: usize = 5;
+const REPOS: usize = 30;
+
+/// The repositories the sign in reaches, the ones pushed to last first (DWEB-52): those the
+/// GitHub App is installed on, or with wider access the user's own.
+async fn repos(AxumState(state): AxumState<State>, signed_in: SignedIn) -> Response {
+    let SignedIn { session, jar } = signed_in;
+    if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
+        return refusal;
+    }
+    let token = &session.token;
+    let read = async {
+        let mut found: Vec<Value> = Vec::new();
+        if session.wide {
+            let path = format!("/user/repos?sort=pushed&per_page={REPOS}");
+            let listed = github::get(&state, token, &path).await?;
+            found.extend(listed.as_array().cloned().unwrap_or_default());
+        } else {
+            let installed = github::get(&state, token, "/user/installations?per_page=100").await?;
+            let installations = installed["installations"].as_array();
+            for installation in installations.into_iter().flatten().take(INSTALLATIONS) {
+                let Some(id) = installation["id"].as_u64() else {
+                    continue;
+                };
+                let path = format!("/user/installations/{id}/repositories?per_page=100");
+                let listed = github::get(&state, token, &path).await?;
+                let listed = listed["repositories"].as_array().cloned();
+                found.extend(listed.unwrap_or_default());
+            }
+        }
+        // Dates in GitHub's form sort as text.
+        found.sort_by(|a, b| b["pushed_at"].as_str().cmp(&a["pushed_at"].as_str()));
+        found.truncate(REPOS);
+        let rows = found.iter().map(|repo| {
+            json!({
+                "name": repo["full_name"], "private": repo["private"],
+                "pushedAt": repo["pushed_at"], "description": repo["description"],
+            })
+        });
+        Ok(Value::Array(rows.collect()))
+    };
+    let listed = read.await;
+    answer(&state, jar, listed)
 }
 
 async fn pulls(AxumState(state): AxumState<State>, signed_in: SignedIn) -> Response {

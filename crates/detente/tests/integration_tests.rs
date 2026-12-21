@@ -57,7 +57,30 @@ async fn user(AxumState(fake): AxumState<GitHub>) -> Json<Value> {
 }
 
 async fn installations(AxumState(fake): AxumState<GitHub>) -> Json<Value> {
-    Json(json!({ "total_count": fake.lock().unwrap().installations }))
+    let mut fake = fake.lock().unwrap();
+    fake.asked.push(("installations".into(), Value::Null));
+    let ids: Vec<Value> = (1..=fake.installations)
+        .map(|id| json!({ "id": id }))
+        .collect();
+    Json(json!({ "total_count": fake.installations, "installations": ids }))
+}
+
+/// The repositories of an installation, or with `/user/repos` the user's own.
+async fn repositories(AxumState(fake): AxumState<GitHub>, uri: Uri) -> Json<Value> {
+    (fake.lock().unwrap().asked).push(("repositories".into(), json!(uri.to_string())));
+    let repo = |name: &str, pushed: &str| {
+        json!({
+            "full_name": name, "private": name.ends_with("secret"), "pushed_at": pushed,
+            "description": null, "id": 1,
+        })
+    };
+    match uri.path() {
+        "/user/repos" => Json(json!([repo("ann/own", "2026-12-01T00:00:00Z")])),
+        "/user/installations/1/repositories" => Json(json!({ "repositories": [
+            repo("o/old", "2026-01-01T00:00:00Z"), repo("o/secret", "2026-12-20T00:00:00Z"),
+        ] })),
+        _ => Json(json!({ "repositories": [repo("p/mid", "2026-06-01T00:00:00Z")] })),
+    }
 }
 
 async fn revoke(
@@ -341,6 +364,8 @@ async fn site_with(config: Config) -> (TestServer, GitHub) {
         .route("/login/oauth/access_token", post(token))
         .route("/user", get(user))
         .route("/user/installations", get(installations))
+        .route("/user/installations/{id}/repositories", get(repositories))
+        .route("/user/repos", get(repositories))
         .route("/applications/{id}/token", delete(revoke))
         .route("/graphql", post(graphql))
         .route("/repos/{owner}/{repo}/pulls/{number}/files", get(files))
@@ -1664,4 +1689,60 @@ async fn errors_in_the_page_are_reported_a_few_at_a_time() {
     bare.json(&json!({ "page": "pr" }))
         .await
         .assert_status_unprocessable_entity();
+}
+
+/// DWEB-52
+#[tokio::test]
+async fn the_repositories_reached_are_listed_and_installing_is_asked_about_once() {
+    let (server, github) = site(ORIGIN).await;
+    server.get("/api/repos").await.assert_status_unauthorized();
+    github.lock().unwrap().installations = 2;
+    sign_in(&server).await;
+    // Those of each installation, the ones pushed to last first.
+    let listed: Value = server.get("/api/repos").await.json();
+    let names: Vec<&str> = (listed.as_array().unwrap().iter())
+        .map(|repo| repo["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["o/secret", "p/mid", "o/old"]);
+    assert_eq!(listed[0]["private"], true);
+    assert_eq!(listed[0]["pushedAt"], "2026-12-20T00:00:00Z");
+    assert_eq!(
+        asked(&github, "repositories"),
+        [
+            "/user/installations/1/repositories?per_page=100",
+            "/user/installations/2/repositories?per_page=100"
+        ]
+    );
+
+    // Once the page has seen the app installed, it is not asked about again.
+    let before = asked(&github, "installations").len();
+    let me: Value = server.get("/api/me?installed=true").await.json();
+    assert_eq!(me["installed"], true);
+    assert_eq!(asked(&github, "installations").len(), before);
+    let me: Value = server.get("/api/me").await.json();
+    assert_eq!(me["installed"], true);
+    assert_eq!(asked(&github, "installations").len(), before + 1);
+
+    // With wider access they are the user's own.
+    let wide = Config {
+        oauth_client_id: "Ov1.wide".into(),
+        oauth_client_secret: "wsecret".into(),
+        ..config(ORIGIN)
+    };
+    let (server, github) = site_with(wide).await;
+    let response = server.get("/login?with=oauth").await;
+    let url = reqwest::Url::parse(&location(&response)).unwrap();
+    let sent: HashMap<String, String> = url.query_pairs().into_owned().collect();
+    callback(&server, "good", &sent["state"]).await;
+    let listed: Value = server.get("/api/repos").await.json();
+    assert_eq!(
+        listed,
+        json!([{
+            "name": "ann/own", "private": false, "pushedAt": "2026-12-01T00:00:00Z", "description": null,
+        }])
+    );
+    assert_eq!(
+        asked(&github, "repositories"),
+        ["/user/repos?sort=pushed&per_page=30"]
+    );
 }
