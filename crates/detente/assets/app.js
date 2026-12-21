@@ -2084,6 +2084,23 @@
     return page.catch(fail);
   }
 
+  // An error nothing caught is told to the server, a few at most and without what was being
+  // read, so breakage on a phone shows somewhere (DWEB-51).
+  let reported = 0;
+  const report = (error) => {
+    if (reported >= 3) return;
+    reported += 1;
+    const message = String(error?.message || error).replace(/\/(pr|issue|api|search)\S*/g, "/$1...").slice(0, 200);
+    const at = /app\.js:\d+:\d+/.exec(String(error?.stack || ""))?.[0] || "";
+    window.fetch("/api/report", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ message, page: location.pathname.split("/")[1] || "home", at }),
+    }).catch(() => {});
+  };
+  window.addEventListener("error", (event) => report(event.error || event.message));
+  window.addEventListener("unhandledrejection", (event) => report(event.reason));
+
   const started = start();
   // A worker keeps the shell, so the app opens when the network is slow or away.
   window.navigator.serviceWorker?.register("/sw.js").catch(() => {});

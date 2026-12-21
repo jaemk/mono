@@ -89,7 +89,7 @@ fn put<T: Serialize>(
 ) -> Result<CookieJar, String> {
     let json = serde_json::to_vec(value).map_err(|e| e.to_string())?;
     // Bound to the cookie's name, so one cannot stand in for the other.
-    let sealed = encrypt_with_aad(&json, state.key.as_key_ref(), of.as_bytes())
+    let sealed = encrypt_with_aad(&json, state.keys[0].as_key_ref(), of.as_bytes())
         .map_err(|e| e.to_string())?;
     let sealed = sealed.encode().replace('+', "-").replace('/', "_");
     Ok(jar.add(cookie(&state.config, of, sealed, secs)))
@@ -98,7 +98,11 @@ fn put<T: Serialize>(
 fn read<T: DeserializeOwned>(state: &Resources, jar: &CookieJar, of: &'static str) -> Option<T> {
     let value = jar.get(&name(&state.config, of))?.value();
     let sealed = Encrypted::decode(&value.replace('-', "+").replace('_', "/")).ok()?;
-    let json = decrypt_with_aad(&sealed, &[state.key.as_key_ref()], of.as_bytes()).ok()?;
+    // The keys share a name, so each is tried: the one that sealed it opens it.
+    let opened = |key: &common::crypto::Key| {
+        decrypt_with_aad(&sealed, &[key.as_key_ref()], of.as_bytes()).ok()
+    };
+    let json = state.keys.iter().find_map(opened)?;
     serde_json::from_slice(&json).ok()
 }
 
