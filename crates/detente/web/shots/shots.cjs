@@ -61,6 +61,12 @@ function answer(url) {
   await shot("files");
   await page.locator(".thread").first().evaluate((e) => e.scrollIntoView({ block: "center" }));
   await shot("thread");
+  if (size === "wide") {
+    await page.evaluate(() => window.localStorage.setItem("detente:split", "on"));
+    await open(`/pr/cli/cli/${number}`, ".pair");
+    await page.locator(".file").nth(3).evaluate((e) => e.scrollIntoView());
+    await shot("split");
+  }
   await page.locator("#review").evaluate((e) => e.scrollIntoView());
   await shot("review");
   await open("/commit/cli/cli/ccccccc", ".ln");
