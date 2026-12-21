@@ -393,6 +393,10 @@ async fn site_with(config: Config) -> (TestServer, GitHub) {
             put(rest),
         )
         .route(
+            "/repos/{owner}/{repo}/pulls/{number}/reviews/{review}/dismissals",
+            put(rest),
+        )
+        .route(
             "/repos/{owner}/{repo}/pulls/{number}/requested_reviewers",
             post(rest).delete(rest),
         )
@@ -604,6 +608,12 @@ async fn an_answer_to_another_sign_in_is_refused() {
     let refused = callback(&server, "bad", &sent["state"]).await;
     refused.assert_status(StatusCode::BAD_GATEWAY);
     server.get("/api/me").await.assert_status_unauthorized();
+    // DWEB-56: sign ins are counted.
+    sign_in(&server).await;
+    server
+        .get("/status")
+        .await
+        .assert_json(&json!({ "signed_in": 1, "refused": 0, "failed": 1 }));
 }
 
 /// DWEB-5
@@ -1247,6 +1257,12 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
     act(json!({ "action": "rerun", "run": 5 }))
         .await
         .assert_json(&json!({ "rerun": true }));
+    act(json!({ "action": "dismiss", "review": 9, "message": " stale " }))
+        .await
+        .assert_json(&json!({ "dismissed": true }));
+    act(json!({ "action": "dismiss", "review": 9, "message": " " }))
+        .await
+        .assert_status_bad_request();
     act(json!({ "action": "cancel_run", "run": 5 }))
         .await
         .assert_json(&json!({ "cancelled": true }));
@@ -1316,10 +1332,14 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
         ])
     );
     assert_eq!(sent[4][1], "/repos/o/r/actions/runs/5/rerun-failed-jobs");
-    assert_eq!(sent[5][1], "/repos/o/r/actions/runs/5/cancel");
-    assert_eq!(sent[6][1], "/repos/o/r/actions/runs/6/approve");
     assert_eq!(
-        sent[7],
+        sent[5],
+        json!(["PUT", "/repos/o/r/pulls/7/reviews/9/dismissals", { "message": "stale", "event": "DISMISS" }])
+    );
+    assert_eq!(sent[6][1], "/repos/o/r/actions/runs/5/cancel");
+    assert_eq!(sent[7][1], "/repos/o/r/actions/runs/6/approve");
+    assert_eq!(
+        sent[8],
         json!(["PUT", "/repos/o/r/pulls/7/update-branch", { "expected_head_sha": commit }])
     );
     let names: Vec<Value> = asked(&github, "mutation")

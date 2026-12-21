@@ -1112,7 +1112,7 @@ test("reviewers are requested and labels changed", async () => {
   given["/api/pull/o/r/7/act"] = ["me", "cy"];
   // What GitHub then says of the pull request is what shows.
   const asked = (...logins) => ({ nodes: logins.map((login) => ({ requestedReviewer: { login } })) });
-  const reviewed = { nodes: [{ state: "CHANGES_REQUESTED", author: { login: "bo" } }, { state: "APPROVED", author: null }] };
+  const reviewed = { nodes: [{ databaseId: 9, state: "CHANGES_REQUESTED", author: { login: "bo" } }, { state: "APPROVED", author: null }] };
   given["/api/pull/o/r/7"] = pull({ labels: { nodes: [{ name: "bug" }] }, reviewRequests: asked("me", "cy"), latestReviews: reviewed });
   button(people, "Request").click();
   await settle(window);
@@ -1130,6 +1130,19 @@ test("reviewers are requested and labels changed", async () => {
   await settle(window);
   assert.deepEqual(sent.at(-1).body, { action: "reviewers", reviewers: ["cy"], remove: true });
   assert.doesNotMatch(card().textContent, /cy requested/);
+  // A review that stands is dismissed with why, and not without.
+  const count = sent.length;
+  window.prompt = () => " ";
+  card().querySelector("[aria-label='Dismiss the review of bo']").click();
+  await settle(window);
+  assert.equal(sent.length, count, "nothing is sent without a reason");
+  window.prompt = () => "stale";
+  card().querySelector("[aria-label='Dismiss the review of bo']").click();
+  assert.equal(window.document.getElementById("progress").hidden, false, "a line shows while it is sent");
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { action: "dismiss", review: 9, message: "stale" });
+  assert.equal(window.document.getElementById("progress").hidden, true);
+  assert.equal(card().querySelectorAll("[aria-label^='Dismiss']").length, 1, "only of a review that stands");
   // Who can be asked is offered once the card opens, without the author.
   given["/api/pull/o/r/7/people"] = ["ann", "cy", "dee"];
   card().open = true;

@@ -337,3 +337,10 @@ also lists the open pull requests mentioning the user and those assigned to them
 ### DWEB-55
 In the Checks card one with write access can cancel a workflow run that is under way, and
 approve one waiting for leave to run (a first-time contributor's), once for each run.
+
+### DWEB-56
+A review that approved or requested changes can be dismissed, with a reason, by one with
+write access. `/status` counts sign ins since the server started: those that went through,
+were refused by the allowlist, and failed at GitHub. A thin line shows at the top of the
+page while anything is asked of the site, and rows made above the screen do not move what
+is being read.
