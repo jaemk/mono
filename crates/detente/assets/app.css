@@ -237,6 +237,11 @@ mark.w { color: inherit; border-radius: 2px; }
   font: inherit; line-height: inherit; cursor: pointer;
 }
 .ln { position: relative; }
+.ln a.n { color: var(--muted); text-decoration: none; }
+pre.message { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace; }
+h1.crumbs { font-size: 18px; overflow-wrap: anywhere; }
+.row.entry { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+.row.entry b { font-weight: 500; }
 .ln.picked { box-shadow: inset 3px 0 0 var(--accent); filter: brightness(0.96); }
 .ln .pick {
   position: absolute; right: 6px; top: -4px; z-index: 1; min-height: 30px; padding: 2px 12px;

@@ -106,6 +106,14 @@ pub fn router(state: State) -> Router {
         .route("/sw.js", get(worker))
         .route("/{owner}/{repo}/pulls", get(github_repo_path))
         .route("/api/repo/{owner}/{repo}/pulls", get(repo_pulls))
+        .route("/api/repo/{owner}/{repo}/changes", get(changes))
+        .route("/api/repo/{owner}/{repo}/tree", get(tree))
+        .route("/api/repo/{owner}/{repo}/raw", get(repo_raw))
+        .route("/commit/{owner}/{repo}/{sha}", get(index))
+        .route("/compare/{owner}/{repo}/{*range}", get(index))
+        .route("/code/{owner}/{repo}", get(index))
+        .route("/{owner}/{repo}/commit/{sha}", get(github_commit_path))
+        .route("/{owner}/{repo}/compare/{*range}", get(github_compare_path))
         .route("/{owner}/{repo}/pull/{number}", get(github_path))
         .route("/{owner}/{repo}/pull/{number}/{*rest}", get(github_path))
         .route("/app.js", get(script))
@@ -210,6 +218,30 @@ async fn github_path(Path(named): Path<Named>) -> Response {
             named.owner, named.repo, named.number
         ))
         .into_response(),
+        false => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// A commit's GitHub path, as when only the host of its link is changed (DWEB-57).
+async fn github_commit_path(Path((owner, repo, sha)): Path<(String, String, String)>) -> Response {
+    let named = Repo { owner, repo }.named();
+    match named.ok() && sha_ok(&sha) {
+        true => {
+            Redirect::to(&format!("/commit/{}/{}/{sha}", named.owner, named.repo)).into_response()
+        }
+        false => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// A comparison's GitHub path (DWEB-57).
+async fn github_compare_path(
+    Path((owner, repo, range)): Path<(String, String, String)>,
+) -> Response {
+    let named = Repo { owner, repo }.named();
+    let ends = range.split_once("...");
+    match named.ok() && ends.is_some_and(|(a, b)| ref_ok(a) && ref_ok(b)) {
+        true => Redirect::to(&format!("/compare/{}/{}/{range}", named.owner, named.repo))
+            .into_response(),
         false => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -929,21 +961,140 @@ async fn commits(
         };
         let listed = read.as_array().cloned().unwrap_or_default();
         let last = listed.len() < 100;
-        found.extend(listed.into_iter().map(|c| {
-            let message = c["commit"]["message"].as_str().unwrap_or_default();
-            let author = c["author"]["login"].as_str();
-            let author = author.or(c["commit"]["author"]["name"].as_str());
-            json!({
-                "sha": c["sha"], "message": message.lines().next().unwrap_or_default(),
-                "author": author, "date": c["commit"]["author"]["date"],
-            })
-        }));
+        found.extend(listed.iter().map(commit_row));
         if last {
             break;
         }
     }
     found.reverse();
     (jar, Json(Value::Array(found))).into_response()
+}
+
+/// A commit GitHub lists, as the page shows it.
+fn commit_row(c: &Value) -> Value {
+    let message = c["commit"]["message"].as_str().unwrap_or_default();
+    let author = c["author"]["login"].as_str();
+    let author = author.or(c["commit"]["author"]["name"].as_str());
+    json!({
+        "sha": c["sha"], "message": message.lines().next().unwrap_or_default(),
+        "author": author, "date": c["commit"]["author"]["date"],
+    })
+}
+
+/// A commit, branch, or tag named in a query: it goes in GitHub's URLs.
+fn ref_ok(name: &str) -> bool {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./".contains(c);
+    let whole = !name.is_empty() && name.len() <= 200 && name.chars().all(plain);
+    whole && !name.contains("..") && !name.starts_with('/') && !name.ends_with('/')
+}
+
+/// A commit's changes, or those from one ref to another, without a pull request (DWEB-57).
+async fn changes(
+    AxumState(state): AxumState<State>,
+    Path(repo): Path<Repo>,
+    Query(Range { from, to }): Query<Range>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    let named = repo.named();
+    if !named.ok() || !ref_ok(&to) || from.as_deref().is_some_and(|f| !ref_ok(f)) {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
+        return refusal;
+    }
+    let path = match &from {
+        Some(from) => format!("{}/compare/{from}...{to}", named.repo_path()),
+        None => format!("{}/commits/{to}", named.repo_path()),
+    };
+    let read = github::get(&state, &session.token, &path).await;
+    let found = read.map(|r| match &from {
+        Some(from) => {
+            let none = Vec::new();
+            let commits = r["commits"].as_array().unwrap_or(&none);
+            let base = &r["merge_base_commit"]["sha"];
+            let head = commits.last().map_or(base, |c| &c["sha"]);
+            let commits: Vec<Value> = commits.iter().rev().map(commit_row).collect();
+            json!({
+                "title": format!("{from}...{to}"), "files": files_of(&r["files"]),
+                "diverged": r["status"] == "diverged", "url": r["html_url"],
+                "base": base, "head": head, "commits": commits,
+            })
+        }
+        None => {
+            let message = r["commit"]["message"].as_str().unwrap_or_default();
+            let (title, body) = message.split_once('\n').unwrap_or((message, ""));
+            let row = commit_row(&r);
+            json!({
+                "title": title, "body": body.trim(), "files": files_of(&r["files"]),
+                "url": r["html_url"], "base": r["parents"][0]["sha"], "head": r["sha"],
+                "author": row["author"], "date": row["date"], "commits": [],
+            })
+        }
+    });
+    answer(&state, jar, found)
+}
+
+#[derive(Deserialize)]
+struct Tree {
+    #[serde(rename = "ref")]
+    at: Option<String>,
+    #[serde(default)]
+    path: String,
+}
+
+/// The largest file whose text is sent to be read.
+const SHOWN: u64 = 512 * 1024;
+
+/// A directory's entries or a file's text at a ref, the default branch without one (DWEB-58).
+async fn tree(
+    AxumState(state): AxumState<State>,
+    Path(repo): Path<Repo>,
+    Query(Tree { at, path }): Query<Tree>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    let named = repo.named();
+    let file = match path.trim_matches('/') {
+        "" => Some(String::new()),
+        path => url_path(path),
+    };
+    let (Some(file), true) = (file, named.ok() && at.as_deref().is_none_or(ref_ok)) else {
+        return refused(&state, jar, github::Error::NotFound);
+    };
+    if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
+        return refusal;
+    }
+    let at = at.map(|at| format!("?ref={at}")).unwrap_or_default();
+    let path = format!("{}/contents/{file}{at}", named.repo_path());
+    let read = github::get(&state, &session.token, &path).await;
+    let found = read.map(|r| match r.as_array() {
+        Some(entries) => {
+            let entry = |e: &Value| {
+                json!({ "name": e["name"], "path": e["path"], "dir": e["type"] == "dir", "size": e["size"] })
+            };
+            let mut entries: Vec<Value> = entries.iter().map(entry).collect();
+            // Directories first, each kind by name.
+            entries.sort_by_key(|e| {
+                let name = e["name"].as_str().unwrap_or_default().to_lowercase();
+                (e["dir"] != true, name)
+            });
+            json!({ "entries": entries })
+        }
+        None => {
+            let packed: String = r["content"]
+                .as_str()
+                .unwrap_or_default()
+                .split_whitespace()
+                .collect();
+            let size = r["size"].as_u64().unwrap_or(0);
+            let read = || base64::engine::general_purpose::STANDARD.decode(packed).ok();
+            let text = (size <= SHOWN && r["encoding"] == "base64")
+                .then(read)
+                .flatten()
+                .and_then(|c| String::from_utf8(c).ok());
+            json!({ "file": { "path": r["path"], "size": size, "text": text, "url": r["html_url"] } })
+        }
+    });
+    answer(&state, jar, found)
 }
 
 #[derive(Deserialize)]
@@ -1599,9 +1750,24 @@ fn kind_of(path: &str) -> &'static str {
 async fn raw(
     AxumState(state): AxumState<State>,
     Path(named): Path<Named>,
-    Query(Raw { path, at }): Query<Raw>,
-    SignedIn { session, jar }: SignedIn,
+    Query(raw): Query<Raw>,
+    signed_in: SignedIn,
 ) -> Response {
+    raw_of(state, named, raw, signed_in).await
+}
+
+/// The same of a repository, for a commit shown without a pull request (DWEB-57).
+async fn repo_raw(
+    AxumState(state): AxumState<State>,
+    Path(repo): Path<Repo>,
+    Query(raw): Query<Raw>,
+    signed_in: SignedIn,
+) -> Response {
+    raw_of(state, repo.named(), raw, signed_in).await
+}
+
+async fn raw_of(state: State, named: Named, raw: Raw, signed_in: SignedIn) -> Response {
+    let (Raw { path, at }, SignedIn { session, jar }) = (raw, signed_in);
     let Some(file) = url_path(&path) else {
         return refused(&state, jar, github::Error::NotFound);
     };
