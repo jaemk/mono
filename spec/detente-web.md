@@ -55,11 +55,17 @@ other errors.
 
 ### DWEB-10
 The first page lists the open pull requests waiting for the user's review, their own, and the
-ones they reviewed, and opens any other by its URL or `owner/repo#number`.
+ones they reviewed. Its one box opens what names a pull request or a repository (a URL,
+`owner/repo#number`, `owner/repo`) and searches for anything else (DWEB-35). Who is signed in,
+the repositories link, and signing out are at the foot. Every page has Refresh, as a home screen
+app has no reload, and a list is read again when the page shows after 5 minutes hidden. Times are
+relative (`3h ago`, `2w ago`, `5mo ago`, `2y ago`) with the date as their title, a state is a
+colored chip (open, draft, merged, closed), and what a title has between backticks is code.
 
 ### DWEB-11
 A pull request's page shows its title, state, branches, checks (failed first), reviewers,
-description, and conversation, then its files in one scroll. A file's name stays
+description, and conversation, then its files in one scroll. A description of more than about 12
+lines is cut until "Show all". A file's name stays
 at the top of the screen while its lines are scrolled. Each line has its number (the column as
 wide as the file's largest), a `+` or `-` sign, and its code. Long lines wrap where a word ends
 when they can, the rest set in from where the line's code starts; "Wrap long lines" turns that
@@ -75,7 +81,8 @@ Files marked viewed on GitHub, with more than 600 changed lines, or without a di
 A file's lines are made when it is first near the screen.
 
 ### DWEB-14
-Buttons at the bottom go to the next open comment, the next file not viewed, and the review box. The files before it get their lines first, so it
+Buttons at the bottom go to the next open thread ("Threads (n)"), the next file not viewed, and
+the review box ("Review (n)" with n comments pending). The files before it get their lines first, so it
 stays where it was scrolled to.
 
 ### DWEB-15

@@ -28,7 +28,11 @@
     if (!(minutes >= 1)) return "now";
     if (minutes < 60) return `${minutes}m ago`;
     if (minutes < 60 * 24) return `${Math.floor(minutes / 60)}h ago`;
-    return `${Math.floor(minutes / 60 / 24)}d ago`;
+    const days = Math.floor(minutes / 60 / 24);
+    if (days < 14) return `${days}d ago`;
+    if (days < 63) return `${Math.floor(days / 7)}w ago`;
+    if (days < 730) return `${Math.floor(days / 30.44)}mo ago`;
+    return `${Math.floor(days / 365.25)}y ago`;
   }
 
   /** A patch's rows: `@` between hunks with the unchanged lines `skipped`, else the lines. */
@@ -154,6 +158,21 @@
   ];
   const plural = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
   const who = (user) => (user && user.login) || "ghost";
+  /** Who did something and how long ago, with the date when pointed at or held. */
+  const by = (user, when, now) => el("span", { class: "muted", title: new Date(when).toLocaleString() },
+    `${who(user)}, ${ago(when, now)}`);
+  /** A title, with what it has between backticks as code. */
+  const titled = (text) => text.split(/(`[^`]+`)/).filter(Boolean)
+    .map((part) => (/^`[^`]+`$/.test(part) ? el("code", {}, part.slice(1, -1)) : part));
+  /** A pull request's or issue's state, as a colored word. */
+  function chip(of) {
+    const state = of.state || "OPEN";
+    const word = state === "OPEN" ? (of.isDraft ? "draft" : "open") : state.toLowerCase();
+    return el("span", { class: `chip ${word}` }, word);
+  }
+  /** The links at the top of a page, and reading it again: a home screen app has no reload. */
+  const top = (...links) => el("div", { class: "top small" }, ...links,
+    el("button", { type: "button", class: "plain", on: { click: () => start() } }, "Refresh"));
   const rollup = (pull) => pull.commits?.nodes?.[0]?.commit?.statusCheckRollup;
 
   // -------------------------------------------------------------------------
@@ -175,10 +194,10 @@
     const repo = pull.repository.nameWithOwner;
     return el("a", { class: "row", href: `/pr/${repo}/${pull.number}` },
       el("span", { class: "muted small" }, `${repo} #${pull.number}`),
-      el("b", {}, pull.title),
+      el("b", {}, titled(pull.title)),
       el("span", { class: "facts small" },
-        el("span", { class: "muted" }, `${who(pull.author)}, ${ago(pull.updatedAt, Date.now())}`),
-        pull.isDraft && el("span", { class: "muted" }, "draft"),
+        by(pull.author, pull.updatedAt, Date.now()),
+        (pull.isDraft || (pull.state && pull.state !== "OPEN")) && chip(pull),
         counts(pull),
         state(rollup(pull)?.state, "checks "),
         state(pull.reviewDecision)));
@@ -189,10 +208,10 @@
     const repo = issue.repository.nameWithOwner;
     return el("a", { class: "row", href: issue.url, target: "_blank", rel: "noopener noreferrer" },
       el("span", { class: "muted small" }, `${repo} #${issue.number}`),
-      el("b", {}, issue.title),
+      el("b", {}, titled(issue.title)),
       el("span", { class: "facts small" },
-        el("span", { class: "muted" }, `${who(issue.author)}, ${ago(issue.updatedAt, Date.now())}`),
-        el("span", { class: issue.state === "OPEN" ? "good" : "muted" }, issue.state.toLowerCase()),
+        by(issue.author, issue.updatedAt, Date.now()),
+        chip(issue),
         el("span", { class: "muted" }, plural(issue.comments.totalCount, "comment"))));
   }
 
@@ -212,7 +231,7 @@
     document.title = `${owner}/${repo}`;
     show(
       el("header", { class: "pad" },
-        el("div", { class: "top small" }, el("a", { href: "/" }, "All pull requests"),
+        top(el("a", { href: "/" }, "All pull requests"),
           el("a", { href: `https://github.com/${owner}/${repo}/pulls`, target: "_blank", rel: "noopener noreferrer" }, "GitHub")),
         el("h1", {}, `${owner}/${repo}`),
         el("div", { class: "facts small" },
@@ -244,7 +263,7 @@
     const issues = params.get("issues") === "true";
     document.title = q ? `${q} - search` : "Search";
     const header = el("header", { class: "pad" },
-      el("div", { class: "top small" }, el("a", { href: "/" }, "All pull requests")),
+      top(el("a", { href: "/" }, "All pull requests")),
       el("h1", {}, "Search"));
     if (!q.trim()) return show(header, searchForm("", issues));
     const found = await ask(`/api/search?${new URLSearchParams(issues ? { q, issues: "true" } : { q })}`);
@@ -254,38 +273,35 @@
 
   async function home() {
     const [me, pulls] = await Promise.all([ask("/api/me"), ask("/api/pulls")]);
+    // One box: what names a pull request or a repository opens it, anything else is searched.
     const input = el("input", {
-      name: "pull", placeholder: "PR URL, owner/repo#12, or owner/repo", "aria-label": "Pull request",
+      type: "search", name: "q", placeholder: "Search, or owner/repo#12", "aria-label": "Search or open a pull request",
       autocapitalize: "off", autocorrect: "off", spellcheck: "false",
     });
     const open = (event) => {
       event.preventDefault();
-      const page = named(input.value);
-      if (page) location.assign(page);
-      else input.setCustomValidity("Not a pull request or repository");
-      input.reportValidity();
+      const wanted = input.value.trim();
+      if (wanted) location.assign(named(wanted) || searchPath(wanted));
     };
-    input.addEventListener("input", () => input.setCustomValidity(""));
     const signOut = async () => {
       await window.fetch("/logout", { method: "POST" });
       start();
     };
     show(
-      el("header", { class: "pad top" },
-        el("h1", {}, "detente"),
-        el("button", { on: { click: signOut } }, `Sign out ${me.login}`)),
+      el("header", { class: "pad" }, top(el("h1", {}, "detente"))),
       me.installed === false && me.repositories && el("section", { class: "install", role: "alert" },
         el("h2", {}, "Install the GitHub App"),
         el("p", {}, "It is not installed on any repository yet. Until it is, private repositories "
           + "do not show, and commenting and reviewing fail."),
         el("a", { class: "button primary", href: me.repositories }, "Choose repositories on GitHub")),
-      el("form", { class: "open", on: { submit: open } }, input, el("button", {}, "Open")),
-      searchForm(),
+      el("form", { class: "open", role: "search", on: { submit: open } }, input, el("button", {}, "Go")),
       section("Waiting for your review", pulls.requested, "Nothing is waiting for you."),
       section("Yours", pulls.mine),
       section("Reviewed by you", pulls.reviewed),
-      me.repositories && el("p", { class: "pad small" },
-        el("a", { href: me.repositories, rel: "noopener" }, "Choose the repositories shown")));
+      el("footer", { class: "pad small muted" },
+        el("span", {}, `Signed in as ${me.login}`),
+        me.repositories && el("a", { href: me.repositories, rel: "noopener" }, "Choose the repositories shown"),
+        el("button", { type: "button", class: "plain", on: { click: signOut } }, "Sign out")));
   }
 
   // -------------------------------------------------------------------------
@@ -322,7 +338,7 @@
     const status = el("span", { class: "small", role: "status" });
     const element = el("div", { class: "said" },
       el("div", { class: "small muted" },
-        `${who(comment.author)}, ${ago(comment.createdAt || comment.submittedAt, now)} `,
+        by(comment.author, comment.createdAt || comment.submittedAt, now), " ",
         comment.state && comment.state !== "COMMENTED" && state(comment.state)),
       body);
     if (!comment.id) return element;
@@ -389,6 +405,19 @@
     return element;
   }
 
+
+  /** A long description, cut to about 12 lines until "Show all" (text and blocks counted). */
+  function clamped(body) {
+    const long = body.textContent.length > 900 || body.querySelectorAll("p, li, pre, tr, img, br, h1, h2, h3").length > 12;
+    if (!long) return body;
+    body.classList.add("clamp");
+    const all = el("button", { type: "button", class: "plain", "aria-expanded": "false", on: { click: () => {
+      const cut = body.classList.toggle("clamp");
+      all.textContent = cut ? "Show all" : "Show less";
+      all.setAttribute("aria-expanded", String(!cut));
+    } } }, "Show all");
+    return [body, all];
+  }
 
   function card(title, open, ...body) {
     return el("details", { class: "card", open },
@@ -957,7 +986,7 @@
   }
 
   /** The buttons going to the next open comment, the next file not viewed, and the review. */
-  function bar(sections, review) {
+  function bar(sections, review, page) {
     const open = () => sections.flatMap((s) => s.threads.filter((t) => !t.isResolved).map((thread) => ({ s, thread })));
     const files = () => sections.filter((s) => !s.viewed);
     // The files before it get their rows first, as growing later they would move it away.
@@ -985,16 +1014,19 @@
     };
     const comment = el("button", { on: { click: nextComment } });
     const file = el("button", { on: { click: nextFile } });
+    const reviewing = el("button", { on: { click: toReview } });
     refresh = () => {
-      const [comments, unviewed] = [open().length, files().length];
+      const [comments, unviewed, pending] = [open().length, files().length, page.pending.all.length];
       for (const s of sections) s.count();
-      comment.textContent = `Comment (${comments})`;
+      comment.textContent = `Threads (${comments})`;
+      comment.setAttribute("aria-label", `Next open thread (${comments})`);
       comment.disabled = !comments;
       file.textContent = `File (${unviewed})`;
       file.disabled = !unviewed;
+      reviewing.textContent = pending ? `Review (${pending})` : "Review";
     };
     refresh();
-    $("bar").replaceChildren(comment, file, el("button", { on: { click: toReview } }, "Review"));
+    $("bar").replaceChildren(comment, file, reviewing);
     $("bar").hidden = false;
   }
 
@@ -1039,10 +1071,10 @@
     const pull = await ask(api);
     const now = Date.now();
     document.title = `${pull.title} #${pull.number}`;
-    const status = pull.state === "OPEN" ? (pull.isDraft ? "draft" : "open") : pull.state.toLowerCase();
     const list = el("div", {});
     const progress = el("p", { class: "pad muted", role: "status" }, "Loading files...");
     const page = { api, pull, pending: pendingStore(path), reload: () => pullPage(path) };
+    page.pending.watch(() => refresh());
     const review = reviewForm(page);
     const banner = el("div", { class: "banner", role: "status", hidden: true }, el("span", {}),
       el("button", { type: "button", on: { click: () => page.reload() } }, "Reload"));
@@ -1050,16 +1082,16 @@
     const missing = pull.reviewThreads.totalCount - pull.reviewThreads.nodes.length;
     show(
       el("header", { class: "pad" },
-        el("div", { class: "top small" }, el("a", { href: "/" }, "All pull requests"),
+        top(el("a", { href: "/" }, "All pull requests"),
           el("a", { href: pull.url, target: "_blank", rel: "noopener noreferrer" }, "GitHub")),
-        el("h1", {}, `${pull.title} `, el("span", { class: "muted" }, `#${pull.number}`)),
+        el("h1", {}, titled(pull.title), " ", el("span", { class: "muted" }, `#${pull.number}`)),
         el("div", { class: "facts small" },
-          el("span", {}, status),
-          el("span", { class: "muted" }, `${who(pull.author)}, ${ago(pull.createdAt, now)}`),
+          chip(pull),
+          by(pull.author, pull.createdAt, now),
           el("span", { class: "muted" }, `${pull.headRefName} -> ${pull.baseRefName}`),
           el("span", {}, plural(pull.changedFiles, "file")), counts(pull),
           pull.state === "OPEN" && pull.mergeable === "CONFLICTING" && el("span", { class: "bad" }, "conflicts"))),
-      pull.bodyHTML && card("Description", true, text(pull.bodyHTML)),
+      pull.bodyHTML && card("Description", true, clamped(text(pull.bodyHTML))),
       checks(pull, page), reviewers(pull, page), labels(pull, page), conversation(pull, now, page),
       missing > 0 && el("p", { class: "pad muted small" }, `${missing} more review threads are on GitHub.`),
       rangePicker(api, pull, (range) => load(range)), wrapToggle(list), list, progress, review, mergeBox(page), banner);
@@ -1085,7 +1117,7 @@
         const files = await ask(`${api}/range?${from}to=${range.to}`);
         if (loading !== shown) return;
         for (const file of files) add(file, range);
-        bar(sections, review);
+        bar(sections, review, page);
         if (files.length >= 300) progress.textContent = "GitHub lists 300 files of a range at most.";
         else if (!files.length) progress.textContent = "No files changed.";
         else progress.remove();
@@ -1096,7 +1128,7 @@
         first = null;
         if (loading !== shown) return;
         for (const file of files) add(file, null);
-        bar(sections, review);
+        bar(sections, review, page);
         if (files.length < 100) break;
       }
       const left = pull.changedFiles - sections.length;
@@ -1146,9 +1178,25 @@
     return el("div", { class: "pad range" }, select);
   }
 
+  /** Whether the page shown is a list, which is read again when come back to. */
+  let listed = false;
+  let hiddenAt = null;
+  /** Reads a list again when the page shows after `away` ms: it has likely changed. */
+  function resumed(away) {
+    if (listed && away > 5 * 60000) start();
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") hiddenAt = Date.now();
+    else if (hiddenAt !== null) {
+      resumed(Date.now() - hiddenAt);
+      hiddenAt = null;
+    }
+  });
+
   function start() {
     show(el("p", { class: "center muted", role: "status" }, "Loading..."));
     const pull = /^\/pr\/([^/]+\/[^/]+\/\d+)$/.exec(location.pathname);
+    listed = !pull;
     const repo = /^\/pr\/([^/]+)\/([^/]+)$/.exec(location.pathname);
     const page = pull ? pullPage(pull[1]) : repo ? repoPage(repo[1], repo[2])
       : location.pathname === "/search" ? searchPage() : home();
@@ -1156,5 +1204,5 @@
   }
 
   const started = start();
-  return { started, parsePatch, rowOf, named, ago, grammar, highlight, code };
+  return { started, parsePatch, rowOf, named, ago, grammar, highlight, code, resumed };
 });
