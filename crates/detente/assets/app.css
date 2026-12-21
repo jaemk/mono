@@ -17,8 +17,10 @@ html { -webkit-text-size-adjust: 100%; }
 body {
   margin: 0; background: var(--bg); color: var(--text);
   font: 16px/1.45 system-ui, sans-serif;
-  padding-bottom: calc(64px + env(safe-area-inset-bottom));
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) calc(64px + env(safe-area-inset-bottom)) env(safe-area-inset-left);
 }
+/* A second tap is not a zoom. */
+button, summary, a.row, a.button, select, label { touch-action: manipulation; }
 a { color: var(--accent); }
 main { max-width: 860px; margin: 0 auto; }
 .center { text-align: center; padding: 20vh 24px 0; }
@@ -87,6 +89,9 @@ details.card > .body { padding: 0 16px 12px; }
 .acts .more[open] { flex-basis: 100%; }
 .acts .more .buttons { margin-top: 6px; }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+button.good, button.bad { border-color: currentColor; font-weight: 600; }
+button.good.primary { background: var(--good); border-color: var(--good); color: var(--bg); }
+.label.only { padding-right: 10px; }
 /* A phone zooms the page when a field under 16px takes focus. */
 .acts select { padding: 4px 8px; }
 select, input, textarea { font-size: 16px; }
@@ -100,7 +105,8 @@ input[type=checkbox] { min-height: 0; width: 18px; height: 18px; padding: 0; ver
 .pending { border-style: dashed; }
 .banner {
   position: fixed; top: 0; left: 0; right: 0; z-index: 5; display: flex; gap: 8px; align-items: center;
-  justify-content: center; padding: 8px 16px; background: var(--panel); border-bottom: 2px solid var(--wait);
+  justify-content: center; padding: calc(8px + env(safe-area-inset-top)) 16px 8px; background: var(--panel);
+  border-bottom: 2px solid var(--wait);
 }
 .banner[hidden] { display: none; }
 .labels { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
@@ -154,7 +160,7 @@ input[type=checkbox] { min-height: 0; width: 18px; height: 18px; padding: 0; ver
 .text .pl-c1, .text .pl-en { color: light-dark(#0b62c4, #79c0ff); }
 .file { border-top: 1px solid var(--line); }
 .file > button {
-  position: sticky; top: 0; z-index: 1; display: flex; gap: 8px; align-items: center;
+  position: sticky; top: env(safe-area-inset-top); z-index: 1; display: flex; gap: 8px; align-items: center;
   width: 100%; text-align: left; border: 0; border-bottom: 1px solid var(--line);
   border-radius: 0; font-size: 14px;
 }

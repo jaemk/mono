@@ -324,6 +324,9 @@
     el("span", { class: "good" }, `+${of.additions}`),
     el("span", { class: "bad" }, `-${of.deletions}`),
   ];
+  const LEVELS = ["READ", "TRIAGE", "WRITE", "MAINTAIN", "ADMIN"];
+  /** Whether the reader may do in the repository of `of` what takes `level` there. */
+  const may = (of, level) => LEVELS.indexOf(of.repository?.viewerPermission) >= LEVELS.indexOf(level);
   const plural = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
   const who = (user) => (user && user.login) || "ghost";
   /** Who did something and how long ago, with the date when pointed at or held. */
@@ -666,7 +669,7 @@
     } } }, "Log");
     const run = check.checkSuite?.workflowRun?.databaseId;
     let again = null;
-    if (run && !runs.has(run)) {
+    if (run && !runs.has(run) && may(page.pull, "WRITE")) {
       runs.add(run);
       again = el("button", { type: "button", on: { click: () => act([again], status, async () => {
         await send(`${page.api}/act`, { action: "rerun", run });
@@ -706,7 +709,7 @@
   /** Who the pull request is assigned to, and changing that. */
   function assignees(pull, page) {
     let names = (pull.assignees?.nodes || []).map((a) => a.login);
-    const can = page && pull.viewerCanUpdate;
+    const can = page && may(pull, "TRIAGE");
     if (!names.length && !can) return null;
     const chips = el("div", { class: "labels" });
     const status = el("span", { class: "small", role: "status" });
@@ -743,7 +746,7 @@
   }
 
   function reviewers(pull, page) {
-    const open = page && pull.state === "OPEN";
+    const open = page && pull.state === "OPEN" && may(pull, "TRIAGE");
     const status = el("span", { class: "small", role: "status" });
     /** Asks `name` to review, or with `remove` takes the request back. */
     const request = (buttons, name, remove = false) => act(buttons, status, async () => {
@@ -801,10 +804,12 @@
       names = on ? [...names, name] : names.filter((n) => n !== name);
       draw();
     });
+    const can = may(pull, "TRIAGE");
+    if (!names.length && !can) return null;
     function draw() {
       title.textContent = `Labels (${names.length})`;
-      chips.replaceChildren(...names.map((name) => el("span", { class: "label" }, name,
-        el("button", { type: "button", "aria-label": `Remove ${name}`, on: { click: () => save(name, false) } }, "x"))));
+      chips.replaceChildren(...names.map((name) => el("span", { class: can ? "label" : "label only" }, name,
+        can && el("button", { type: "button", "aria-label": `Remove ${name}`, on: { click: () => save(name, false) } }, "x"))));
       // Rebuilt, as a phone's picker lists hidden options too.
       const left = all.filter((name) => !names.includes(name));
       pick.replaceChildren(el("option", { value: "" }, "Add a label"),
@@ -816,9 +821,9 @@
       if (name) save(name, true);
     });
     let loaded = false;
-    const box = card(title, false, chips, el("div", { class: "buttons" }, pick, status));
+    const box = card(title, false, chips, can && el("div", { class: "buttons" }, pick, status));
     box.addEventListener("toggle", () => {
-      if (!box.open || loaded) return;
+      if (!box.open || loaded || !can) return;
       loaded = true;
       ask(`${page.api}/labels`).then((listed) => {
         all = listed.map((l) => l.name);
@@ -896,13 +901,18 @@
           el("div", { class: "buttons" }, go, el("button", { type: "button", class: "plain", on: { click: back } }, "Cancel")));
         row.replaceWith(asked);
       } } }, "Merge");
+      const held = ["BLOCKED", "BEHIND"].includes(pull.mergeStateStatus);
+      // An admin may merge past what the branch's rules ask for; no one past conflicts or a draft.
+      const admin = repo.viewerPermission === "ADMIN";
+      merge.disabled = ["DIRTY", "DRAFT"].includes(pull.mergeStateStatus) || (held && !admin);
+      if (held && admin) merge.textContent = "Merge anyway";
       const auto = pull.autoMergeRequest;
       const toggleAuto = repo.autoMergeAllowed && el("button", { type: "button", on: { click: () => act([toggleAuto], status, async () => {
         const done = await send(`${page.api}/act`, { action: "auto_merge", id: pull.id, method: auto ? null : how.value });
         pull.autoMergeRequest = done.autoMergeRequest;
         await page.changed();
       }) } }, auto ? `Disable auto-merge (${MERGE[auto.mergeMethod] || auto.mergeMethod})` : "Enable auto-merge");
-      const draft = el("button", { type: "button", on: { click: () => act([draft], status, async () => {
+      const draft = pull.viewerCanUpdate && el("button", { type: "button", on: { click: () => act([draft], status, async () => {
         const done = await send(`${page.api}/act`, { action: "draft", id: pull.id, draft: !pull.isDraft });
         pull.isDraft = done.isDraft;
         await page.changed();
@@ -914,7 +924,17 @@
         window.setTimeout(() => page.check(), 3000);
         return "Updating the branch.";
       }) } }, "Update branch");
-      const said = { CLEAN: "Ready to merge.", BLOCKED: "Merging is blocked (reviews or checks).", BEHIND: "The branch is behind its base.",
+      // What leads is what can be done now: not a merge that is held.
+      if (held) {
+        merge.classList.remove("primary");
+        (update || (!auto && toggleAuto) || merge).classList.add("primary");
+      }
+      const missing = [
+        { REVIEW_REQUIRED: "a review is required", CHANGES_REQUESTED: "changes were requested" }[pull.reviewDecision],
+        { FAILURE: "checks failed", ERROR: "checks failed", PENDING: "checks are running", EXPECTED: "checks are awaited" }[rollup(pull)?.state],
+      ].filter(Boolean);
+      const blocked = missing.length ? `Merging is blocked: ${missing.join(", ")}.` : "Merging is blocked by the branch's rules.";
+      const said = { CLEAN: "Ready to merge.", BLOCKED: blocked, BEHIND: "The branch is behind its base.",
         DIRTY: "The branch has conflicts.", UNSTABLE: "Some checks failed.", DRAFT: "Drafts can not be merged.", HAS_HOOKS: "Ready to merge." };
       body.replaceChildren(
         el("p", { class: "small muted" }, said[pull.mergeStateStatus] || ""),
@@ -1059,7 +1079,7 @@
       text.addEventListener("input", () => kept.set(text.value));
     }
     const status = el("span", { class: "small", role: "status" });
-    const buttons = actions.map(([label, f, optional]) => el("button", { type: "button", on: { click: () => {
+    const buttons = actions.map(([label, f, optional, kind]) => el("button", { type: "button", class: kind, on: { click: () => {
       const body = text.value.trim();
       if (!body && !(typeof optional === "function" ? optional() : optional)) {
         status.className = "small bad";
@@ -1622,8 +1642,10 @@
       near(element, make);
     }
     const count = () => {
-      const open = threads.filter((t) => !t.isResolved).length;
-      unresolved.textContent = open ? plural(open, "open comment") : "";
+      const waiting = threads.filter((t) => !t.isResolved);
+      const old = waiting.filter((t) => t.isOutdated).length;
+      const open = waiting.length - old;
+      unresolved.textContent = [open && plural(open, "open comment"), old && `${old} outdated`].filter(Boolean).join(", ");
     };
     count();
     return {
@@ -1657,7 +1679,8 @@
 
   /** The buttons going to the next open comment, the next file not viewed, and the review. */
   function bar(sections, review, page, index) {
-    const open = () => sections.flatMap((s) => s.threads.filter((t) => !t.isResolved).map((thread) => ({ s, thread })));
+    // An outdated thread is on code that is gone: it is told apart, and not gone to.
+    const open = () => sections.flatMap((s) => s.threads.filter((t) => !t.isResolved && !t.isOutdated).map((thread) => ({ s, thread })));
     const files = () => sections.filter((s) => !s.viewed);
     // The files before it get their rows first, as growing later they would move it away.
     const go = (s, to) => {
@@ -1705,7 +1728,7 @@
       fold.textContent = sections.some((s) => s.isOpen) ? "Collapse all" : "Expand all";
       markAll.disabled = !files().length;
       all.replaceChildren(...sections.map((s) => {
-        const waiting = s.threads.filter((t) => !t.isResolved).length;
+        const waiting = s.threads.filter((t) => !t.isResolved && !t.isOutdated).length;
         return el("button", { type: "button", class: "to", on: { click: () => go(s, () => s.element) } },
           el("span", { class: "path" }, s.file.path),
           el("span", { class: "facts small" }, waiting > 0 && el("span", { class: "wait" }, `${waiting} open`), counts(s.file),
@@ -1759,9 +1782,10 @@
         if (pending.ready.length) return review("COMMENT")(body);
         return posted.append(said(await send(`${api}/comment`, { body }), Date.now(), { page }));
       }, () => pending.ready.length > 0],
-      ["Approve", review("APPROVE"), true],
-      ["Request changes", review("REQUEST_CHANGES")],
-    ], [], page.writing.of("review"));
+      // GitHub takes neither on one's own pull request.
+      !pull.viewerDidAuthor && ["Approve", review("APPROVE"), true, "good"],
+      !pull.viewerDidAuthor && ["Request changes", review("REQUEST_CHANGES"), false, "bad"],
+    ].filter(Boolean), [], page.writing.of("review"));
     return el("section", { id: "review" }, el("h2", {}, "Your review"), el("div", { class: "pad" }, posted, waiting, write.element));
   }
 
@@ -1905,6 +1929,10 @@
   function resumed(away) {
     if (listed && away > 5 * 60000) start();
   }
+  // A page the browser kept and shows again on going back is as old as when it was left.
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted) resumed(Infinity);
+  });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") hiddenAt = Date.now();
     else if (hiddenAt !== null) {

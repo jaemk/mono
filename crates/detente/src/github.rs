@@ -357,6 +357,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       author { login avatarUrl }
       baseRefName baseRefOid headRefName headRefOid additions deletions changedFiles
       reviewDecision mergeable mergeStateStatus isCrossRepository viewerCanUpdateBranch
+      viewerDidAuthor
       viewerLatestReview { commit { oid } }
       headRef { id }
       autoMergeRequest { mergeMethod }
@@ -430,6 +431,7 @@ query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     issue(number: $number) {
       id number title url state stateReason createdAt body bodyHTML viewerCanUpdate
+      repository { viewerPermission }
       author { login avatarUrl }
       assignees(first: 20) { nodes { login } }
       labels(first: 30) { nodes { name color } }

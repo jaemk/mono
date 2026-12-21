@@ -1398,6 +1398,7 @@ async fn searches_go_to_github_and_the_site_can_be_added_to_a_home_screen() {
     let policy = page.header("content-security-policy");
     assert!(policy.to_str().unwrap().contains("manifest-src 'self'"));
     assert!(policy.to_str().unwrap().contains("worker-src 'self'"));
+    assert_eq!(page.header("strict-transport-security"), "max-age=31536000");
     // A video in a comment plays from where GitHub keeps it.
     assert!(policy.to_str().unwrap().contains("media-src https:"));
 }
