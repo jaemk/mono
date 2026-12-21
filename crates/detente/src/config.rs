@@ -9,6 +9,10 @@ pub struct Config {
     /// The GitHub App's client id and secret.
     pub client_id: String,
     pub client_secret: String,
+    /// A GitHub OAuth app's client id and secret, for signing in with wider access: it acts
+    /// wherever the user can, without the GitHub App being installed. Optional (DWEB-48).
+    pub oauth_client_id: String,
+    pub oauth_client_secret: String,
     /// The GitHub App's name in its URL, to link to where its repositories are chosen.
     pub app_slug: String,
     /// What the session cookies are encrypted with, 32 characters or more.
@@ -27,6 +31,8 @@ impl Config {
             origin: env_or("DETENTE_ORIGIN", "http://localhost:3000"),
             client_id: env_or("DETENTE_GITHUB_CLIENT_ID", ""),
             client_secret: env_or("DETENTE_GITHUB_CLIENT_SECRET", ""),
+            oauth_client_id: env_or("DETENTE_OAUTH_CLIENT_ID", ""),
+            oauth_client_secret: env_or("DETENTE_OAUTH_CLIENT_SECRET", ""),
             app_slug: env_or("DETENTE_GITHUB_APP_SLUG", ""),
             session_key: env_or("DETENTE_SESSION_KEY", ""),
             allowed_users: env_or("DETENTE_ALLOWED_USERS", "")
@@ -49,6 +55,19 @@ impl Config {
             Some("DETENTE_SESSION_KEY")
         } else {
             None
+        }
+    }
+
+    /// Whether signing in with wider access is offered: the OAuth app is set.
+    pub fn wider(&self) -> bool {
+        !self.oauth_client_id.is_empty() && !self.oauth_client_secret.is_empty()
+    }
+
+    /// The client id and secret a sign in is made with: the OAuth app's for a `wide` one.
+    pub fn client(&self, wide: bool) -> (&str, &str) {
+        match wide {
+            true => (&self.oauth_client_id, &self.oauth_client_secret),
+            false => (&self.client_id, &self.client_secret),
         }
     }
 

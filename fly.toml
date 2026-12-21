@@ -98,7 +98,8 @@ primary_region = "ewr"
 #      npx web-push generate-vapid-keys; both unset = notifications off)
 #  - DETENTE_ENABLED, DETENTE_GITHUB_CLIENT_ID, DETENTE_GITHUB_CLIENT_SECRET,
 #      DETENTE_GITHUB_APP_SLUG, DETENTE_SESSION_KEY, DETENTE_ALLOWED_USERS (optional)
-#      (all set by bin/detente-setup.sh)
+#      (all set by bin/detente-setup.sh), and DETENTE_OAUTH_CLIENT_ID,
+#      DETENTE_OAUTH_CLIENT_SECRET (optional; bin/detente-setup.sh wider)
 #  - AWS_ACCESS_KEY_ID
 #  - AWS_SECRET_ACCESS_KEY
 

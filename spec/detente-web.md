@@ -283,3 +283,13 @@ seconds, from GitHub's `Retry-After` or the reset time of a spent limit), or `fa
 that fails to load links to the same thing on GitHub, as do a file's lines and a job's log
 that could not be read; where the app is not installed, installing it is offered. The head of
 a pull request is not asked for while the limit is used up.
+
+### DWEB-48
+With `DETENTE_OAUTH_CLIENT_ID` and `DETENTE_OAUTH_CLIENT_SECRET` set, `/login?with=oauth`
+signs in through a GitHub OAuth app with the `repo` scope, which acts wherever the user can
+without the GitHub App being installed. The session records which it holds: such a token is
+not refreshed, skips the step of installing the app, and is revoked as the OAuth app's on
+sign out. Without them the site offers only the app. When GitHub refuses a write because the
+app is not installed, the page says so at its top, for the rest of the visit to that
+repository, with the links to install the app and (where offered) to sign in with wider
+access.

@@ -277,6 +277,8 @@ fn own_path(next: Option<String>) -> String {
 #[derive(Deserialize)]
 struct Login {
     next: Option<String>,
+    /// `oauth` to sign in with wider access, where that is offered (DWEB-48).
+    with: Option<String>,
 }
 
 async fn login(
@@ -293,19 +295,25 @@ async fn login(
     };
     let challenge = URL_SAFE_NO_PAD.encode(common::crypto::sha256(verifier.as_bytes()));
     let config = &state.config;
+    let wide = query.with.as_deref() == Some("oauth") && config.wider();
     let mut url = reqwest::Url::parse(&config.github_url).expect("GitHub's url");
     url.set_path("/login/oauth/authorize");
     url.query_pairs_mut()
-        .append_pair("client_id", &config.client_id)
+        .append_pair("client_id", config.client(wide).0)
         .append_pair("redirect_uri", &format!("{}/callback", config.origin))
         .append_pair("state", &nonce)
         .append_pair("code_challenge", &challenge)
         .append_pair("code_challenge_method", "S256");
+    if wide {
+        // An OAuth app asks for what it may do; a GitHub App's permissions are its own.
+        url.query_pairs_mut().append_pair("scope", "repo");
+    }
     let signing_in = SigningIn {
         state: nonce,
         verifier,
         next: own_path(query.next),
         since: session::now(),
+        wide,
     };
     match session::put_signing_in(&state, jar, &signing_in) {
         Ok(jar) => (jar, Redirect::to(url.as_str())).into_response(),
@@ -337,10 +345,13 @@ async fn callback(
         return (jar, page_error(StatusCode::BAD_REQUEST, said)).into_response();
     };
     let signed_in = async {
-        let grant = github::exchange(&state, &code, &signing_in.verifier).await?;
+        let wide = signing_in.wide;
+        let grant = github::exchange(&state, wide, &code, &signing_in.verifier).await?;
         let user = github::get(&state, grant.token(), "/user").await?;
         let login = user["login"].as_str().unwrap_or_default().to_owned();
-        Ok::<_, github::Error>(grant.session(login, session::now()))
+        let mut session = grant.session(login, session::now());
+        session.wide = wide;
+        Ok::<_, github::Error>(session)
     };
     let session = match signed_in.await {
         Ok(session) => session,
@@ -352,17 +363,19 @@ async fn callback(
     };
     if !state.config.allows(&session.login) {
         tracing::warn!("detente refused {}", session.login);
-        let _ = github::revoke(&state, &session.token).await;
+        let _ = github::revoke(&state, session.wide, &session.token).await;
         let said = "This GitHub account may not use this site.";
         return (jar, page_error(StatusCode::FORBIDDEN, said)).into_response();
     }
     match session::put_session(&state, jar, &session) {
         Ok(jar) => {
-            // Without an installation, nothing private shows and nothing can be changed (DWEB-22).
-            let next = match (
-                install_url(&state.config),
-                github::installations(&state, &session.token).await,
-            ) {
+            // Without an installation, nothing private shows and nothing can be changed
+            // (DWEB-22); with wider access there is nothing to install.
+            let installed = match session.wide {
+                true => Ok(1),
+                false => github::installations(&state, &session.token).await,
+            };
+            let next = match (install_url(&state.config), installed) {
                 (Some(install), Ok(0)) => install,
                 _ => signing_in.next,
             };
@@ -390,7 +403,7 @@ async fn logout(
         return StatusCode::FORBIDDEN.into_response();
     }
     if let Some(session) = session::session(&state, &jar) {
-        if let Err(e) = github::revoke(&state, &session.token).await {
+        if let Err(e) = github::revoke(&state, session.wide, &session.token).await {
             tracing::warn!("detente sign out: {e:?}");
         }
     }
@@ -516,21 +529,28 @@ fn install_url(config: &Config) -> Option<String> {
 }
 
 async fn me(AxumState(state): AxumState<State>, signed_in: SignedIn) -> Response {
-    let token = &signed_in.session.token;
-    let installed = github::installations(&state, token)
-        .await
-        .ok()
-        .map(|n| n > 0);
+    let session = &signed_in.session;
+    // With wider access the app need not be installed anywhere.
+    let installed = match session.wide {
+        true => Some(true),
+        false => (github::installations(&state, &session.token).await.ok()).map(|n| n > 0),
+    };
     let repositories = install_url(&state.config);
     let me = json!({
-        "login": signed_in.session.login, "repositories": repositories, "installed": installed,
+        "login": session.login, "repositories": repositories, "installed": installed,
+        "wide": session.wide, "wider": state.config.wider(),
     });
     (signed_in.jar, Json(me)).into_response()
 }
 
 /// Who is signed in, without asking GitHub: what the browser keeps is kept for each login.
-async fn who(SignedIn { session, jar }: SignedIn) -> Response {
-    (jar, Json(json!({ "login": session.login }))).into_response()
+async fn who(AxumState(state): AxumState<State>, signed_in: SignedIn) -> Response {
+    let SignedIn { session, jar } = signed_in;
+    let who = json!({
+        "login": session.login, "wide": session.wide, "wider": state.config.wider(),
+        "repositories": install_url(&state.config),
+    });
+    (jar, Json(who)).into_response()
 }
 
 async fn pulls(AxumState(state): AxumState<State>, signed_in: SignedIn) -> Response {
