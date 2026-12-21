@@ -172,6 +172,9 @@ input[type=checkbox] { min-height: 0; width: 18px; height: 18px; padding: 0; ver
 .nowrap .diff { overflow-x: auto; }
 .nowrap .ln { width: max-content; min-width: 100%; }
 .nowrap .ln .c { white-space: pre; overflow-wrap: normal; padding-left: 0; text-indent: 0; }
+mark.w { color: inherit; border-radius: 2px; }
+.add mark.w { background: light-dark(#a6e9b8, #1f6f3b); }
+.del mark.w { background: light-dark(#f7b3b0, #8a2a2e); }
 .add { background: var(--add); }
 .del { background: var(--del); }
 .gap {
