@@ -293,3 +293,9 @@ sign out. Without them the site offers only the app. When GitHub refuses a write
 app is not installed, the page says so at its top, for the rest of the visit to that
 repository, with the links to install the app and (where offered) to sign in with wider
 access.
+
+### DWEB-49
+The Checks card shows the checks that failed or are running; more than five that passed or
+were skipped are one line counting them, which opens. A long comment is cut until it is asked
+for, as a long description is. A thread that is resolved, or on code that is gone, is closed
+to a line. Authors have their picture beside their name where GitHub gives one.

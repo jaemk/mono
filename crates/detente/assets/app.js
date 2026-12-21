@@ -347,8 +347,13 @@
   const plural = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
   const who = (user) => (user && user.login) || "ghost";
   /** Who did something and how long ago, with the date when pointed at or held. */
+  /** A user's picture, small: GitHub sizes it by the address. */
+  const avatar = (user) => user?.avatarUrl && el("img", { class: "avatar", alt: "", width: 20, height: 20, loading: "lazy",
+    src: `${user.avatarUrl}${user.avatarUrl.includes("?") ? "&" : "?"}s=40`,
+    // One that does not load is not missed.
+    on: { error: (event) => event.target.remove() } });
   const by = (user, when, now) => el("span", { class: "muted", title: new Date(when).toLocaleString() },
-    `${who(user)}, ${ago(when, now)}`);
+    avatar(user), `${who(user)}, ${ago(when, now)}`);
   /** A title, with what it has between backticks as code. */
   const titled = (text) => text.split(/(`[^`]+`)/).filter(Boolean)
     .map((part) => (/^`[^`]+`$/.test(part) ? el("code", {}, part.slice(1, -1)) : part));
@@ -562,7 +567,9 @@
    * when it is on a `thread` of the head's lines.
    */
   function said(comment, now, { page, thread } = {}) {
-    let body = comment.bodyHTML ? text(comment.bodyHTML) : el("div", {});
+    // A long comment is cut until it is asked for, so the ones after it are in reach.
+    const shown = (html) => el("div", {}, clamped(html ? text(html) : el("div", {})));
+    let body = shown(comment.bodyHTML);
     const status = el("span", { class: "small", role: "status" });
     const element = el("div", { class: "said" },
       el("div", { class: "small muted" },
@@ -598,7 +605,7 @@
         const box = composer("Edit", [["Save", async (written) => {
           const done = await send(`${of}/edit`, { body: written });
           comment.body = written;
-          const made = done.bodyHTML ? text(done.bodyHTML) : el("div", {});
+          const made = shown(done.bodyHTML);
           box.element.replaceWith(made);
           body = made;
         }]], [cancel]);
@@ -671,10 +678,18 @@
       const link = url && el("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, name);
       const row = el("div", { class: "check" }, link || name, " ", how);
       if (how.className === "bad" && check.databaseId && page) row.append(failed(check, runs, page));
-      return { order: order[how.className], row };
+      return { order: order[how.className], row, word: how.textContent };
     });
     rows.sort((a, b) => a.order - b.order);
-    return card(el("span", {}, "Checks ", state(found.state)), false, ...rows.map((r) => r.row));
+    // What failed or runs is what is looked for: many that passed or were skipped are a line.
+    const quiet = rows.filter((r) => r.order >= order.good);
+    const loud = rows.filter((r) => r.order < order.good).map((r) => r.row);
+    if (quiet.length <= 5) return card(el("span", {}, "Checks ", state(found.state)), false, ...rows.map((r) => r.row));
+    const words = new Map();
+    for (const r of quiet) words.set(r.word, (words.get(r.word) || 0) + 1);
+    const tally = [...words].map(([word, count]) => `${count} ${word}`).join(", ");
+    return card(el("span", {}, "Checks ", state(found.state)), false, ...loud,
+      el("details", { class: "quiet" }, el("summary", { class: "small muted" }, tally), ...quiet.map((r) => r.row)));
   }
 
   /** A failed job's log tail, and re-running the failed jobs of its run (once per run). */
@@ -1256,7 +1271,8 @@
     const lines = hunk && hunk.split("\n").filter((l) => !l.startsWith("@@")).slice(-4);
     const code = lines && el("div", { class: "diff was" }, lines.map((l) => el("div", { class: { "+": "ln add", "-": "ln del" }[l[0]] || "ln" },
       el("span", { class: "s" }, l[0] === " " ? "" : l[0]), el("span", { class: "c" }, l.slice(1) || " "))));
-    const box = el("details", { class: "thread", open: !thread.isResolved }, summary, code, comments,
+    // One resolved, or on code that is gone, is a line until it is opened.
+    const box = el("details", { class: "thread", open: !thread.isResolved && !thread.isOutdated }, summary, code, comments,
       more > 0 && el("p", { class: "muted small" }, found[0]?.url ? outside(found[0].url, `${more} more on GitHub`) : `${more} more on GitHub`));
     const resolve = el("button", { type: "button" });
     const update = () => {
