@@ -84,6 +84,7 @@ pub fn router(state: State) -> Router {
         )
         .route("/api/pull/{owner}/{repo}/{number}/act", post(act))
         .route("/api/pull/{owner}/{repo}/{number}/head", get(head))
+        .route("/api/pull/{owner}/{repo}/{number}/raw", get(raw))
         .route("/api/pull/{owner}/{repo}/{number}/labels", get(labels))
         .route("/api/pull/{owner}/{repo}/{number}/log/{job}", get(log))
         .route("/api/comment/{id}/edit", post(edit))
@@ -1069,6 +1070,65 @@ async fn react(
         jar,
         done.map(|mut d| d[field]["subject"]["reactionGroups"].take()),
     )
+}
+
+#[derive(Deserialize)]
+struct Raw {
+    path: String,
+    #[serde(rename = "ref")]
+    at: String,
+}
+
+/// What a file is served as: images as themselves, all else as text.
+fn kind_of(path: &str) -> &'static str {
+    let ext = path
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "avif" => "image/avif",
+        "bmp" => "image/bmp",
+        "ico" => "image/x-icon",
+        "svg" => "image/svg+xml",
+        _ => "text/plain; charset=utf-8",
+    }
+}
+
+/// A file of the pull request at a commit, for unchanged lines and images (DWEB-32, DWEB-34).
+/// It is sandboxed, as an svg opened alone could run scripts.
+async fn raw(
+    AxumState(state): AxumState<State>,
+    Path(named): Path<Named>,
+    Query(Raw { path, at }): Query<Raw>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    let Some(file) = url_path(&path) else {
+        return refused(&state, jar, github::Error::NotFound);
+    };
+    if !named.ok() || !commit_ok(&at) {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    let at = format!("{}/contents/{file}?ref={at}", named.repo_path());
+    match github::get_raw(&state, &session.token, &at).await {
+        Ok(bytes) => (
+            jar,
+            [
+                (header::CONTENT_TYPE, kind_of(&path)),
+                (
+                    header::CONTENT_SECURITY_POLICY,
+                    "sandbox; default-src 'none'",
+                ),
+                (header::CACHE_CONTROL, "private, max-age=86400"),
+            ],
+            bytes,
+        )
+            .into_response(),
+        Err(e) => refused(&state, jar, e),
+    }
 }
 
 /// The head commit and state of a pull request, to see whether it changed (DWEB-31).

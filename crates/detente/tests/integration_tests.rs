@@ -1078,3 +1078,35 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
     let head = server.get("/api/pull/o/r/7/head").await;
     head.assert_json(&json!({ "headRefOid": "c", "state": "OPEN" }));
 }
+
+/// DWEB-32, DWEB-34
+#[tokio::test]
+async fn files_are_read_at_a_commit_and_images_sandboxed() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let commit = "c".repeat(40);
+    let svg = server
+        .get(&format!(
+            "/api/pull/o/r/7/raw?path=img/a%20b.svg&ref={commit}"
+        ))
+        .await;
+    svg.assert_status_ok();
+    assert_eq!(svg.header("content-type"), "image/svg+xml");
+    assert_eq!(
+        svg.header("content-security-policy"),
+        "sandbox; default-src 'none'"
+    );
+    assert_eq!(svg.header("x-content-type-options"), "nosniff");
+    let text = server
+        .get(&format!("/api/pull/o/r/7/raw?path=src/a.rs&ref={commit}"))
+        .await;
+    assert_eq!(text.header("content-type"), "text/plain; charset=utf-8");
+    let read = format!("/repos/o/r/contents/img/a%20b.svg?ref={commit}");
+    assert_eq!(asked(&github, "contents")[0], json!(read));
+    for query in ["path=../x&ref=", "path=a.rs&ref=main"] {
+        let refused = server
+            .get(&format!("/api/pull/o/r/7/raw?{query}{commit}"))
+            .await;
+        refused.assert_status_not_found();
+    }
+}
