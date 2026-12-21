@@ -180,7 +180,7 @@ test("files show in one scroll with their threads, viewed ones closed", async ()
   const { view, bar, scrolled } = await page("/pr/o/r/7",
     answers(pull({ reviewThreads: { totalCount: 5, nodes: threads } }), files, ["b.rs"]));
   const [a, b, logo] = view.querySelectorAll(".file");
-  assert.equal(a.querySelector(".thread").previousSibling.textContent, "2TWO");
+  assert.equal(a.querySelector(".thread").previousSibling.textContent, "2+TWO");
   assert.equal(a.querySelector("script"), null, "code is text");
   assert.match(a.textContent, /17 unchanged lines fn f\(\) \{/);
   assert.match(b.querySelector("button").textContent, /c\.rs -> b\.rs.*viewed/);
@@ -297,7 +297,7 @@ test("lines are commented on, and the pull request reviewed", async () => {
 
   a.querySelector(".ln.del .n").click();
   const holder = a.querySelector(".thread");
-  assert.equal(holder.previousSibling.textContent, "2two");
+  assert.equal(holder.previousSibling.textContent, "2-two");
   holder.querySelector("textarea").value = "why";
   holder.querySelector("button").click();
   await settle(window);
@@ -378,7 +378,7 @@ test("lines are commented on in ranges, with suggestions, or kept for the review
   numbers()[3].click();
   const holder = a.querySelector(".thread");
   assert.equal(holder.querySelector("textarea").placeholder, "Comment on lines 1-3");
-  assert.equal(holder.previousSibling.textContent, "3new");
+  assert.equal(holder.previousSibling.textContent, "3+new");
   button(holder, "Suggest a change").click();
   assert.equal(holder.querySelector("textarea").value, "```suggestion\none\ntwo\nnew\n```");
   numbers()[5].click();
@@ -416,7 +416,7 @@ test("lines are commented on in ranges, with suggestions, or kept for the review
   // A reload keeps it, and the review sends it.
   const again = await page("/pr/o/r/7", given, (w) => w.localStorage.setItem("pending:o/r/7", window.localStorage.getItem("pending:o/r/7")));
   const kept = again.view.querySelector(".pending");
-  assert.equal(kept.previousSibling.textContent, "3old");
+  assert.equal(kept.previousSibling.textContent, "3-old");
   const before = again.asked.length;
   button(again.view.querySelector("#review"), "Comment").click();
   await settle(again.window);
@@ -652,7 +652,7 @@ test("unchanged lines are shown, and images before and after", async () => {
   const p = pull({ id: "P1", headRefOid: COMMIT, baseRefOid: "b".repeat(40), reviewThreads: { totalCount: 0, nodes: [] } });
   const files = [file("a.rs"), file("logo.png", { patch: undefined, from: "old.png", status: "renamed" }), file("new.svg", { patch: undefined, status: "added" })];
   const given = answers(p, files);
-  const { view, window } = await page("/pr/o/r/7", given, (w) => {
+  const { view, window, made } = await page("/pr/o/r/7", given, (w) => {
     const fetch = w.fetch;
     w.fetch = async (url, options) => {
       if (url === `/api/pull/o/r/7/raw?path=a.rs&ref=${COMMIT}`) {
@@ -665,14 +665,39 @@ test("unchanged lines are shown, and images before and after", async () => {
     };
   });
   const a = view.querySelector(".file");
-  const more = a.querySelector(".gap .more");
-  assert.equal(more.textContent, "17 unchanged lines ");
+  // The whole row is the button, and the column fits the largest line number.
+  const more = a.querySelector("button.gap.more");
+  assert.equal(more.textContent, "17 unchanged lines fn f() {");
+  const digits = () => a.querySelector(".diff").style.getPropertyValue("--digits");
+  assert.equal(digits(), "2");
   more.click();
   await settle(window);
   assert.match(a.textContent, /GitHub said 502/);
   more.click();
   await settle(window);
-  assert.equal(a.querySelector(".gap .more"), null);
+  assert.equal(a.querySelector(".gap.more"), null);
+  assert.ok([...a.querySelectorAll("div.gap")].some((g) => g.textContent === "fn f() {"));
+  // Added and removed lines are told by a sign as well as a color.
+  const signs = [...a.querySelectorAll(".ln")].map((l) => l.querySelector(".s").textContent);
+  assert.ok(signs.includes("+") && signs.includes("-") && signs.includes(""), signs.join("|"));
+
+  // A line's indent is kept, so the rest of it wraps under where its code starts.
+  const indents = (text) => {
+    const cell = made.code(text, null);
+    return [cell.style.getPropertyValue("--tabs"), cell.style.getPropertyValue("--spaces"), cell.textContent];
+  };
+  assert.deepEqual(indents("\t\t  x y"), ["2", "2", "\t\t  x y"]);
+  assert.deepEqual(indents("x"), ["", "", "x"]);
+  assert.deepEqual(indents(""), ["", "", " "]);
+
+  // Long lines wrap unless that is turned off, which the next visit keeps.
+  const wrap = view.querySelector(".wrap input");
+  const list = a.parentElement;
+  assert.ok(wrap.checked && !list.classList.contains("nowrap"));
+  wrap.checked = false;
+  wrap.dispatchEvent(new window.Event("change"));
+  assert.ok(list.classList.contains("nowrap"));
+  assert.equal(window.localStorage.getItem("detente:wrap"), "off");
   const shown = [...a.querySelectorAll(".ln")].map((l) => l.textContent);
   assert.ok(shown.includes("4line 4") && shown.includes("20line 20") && !shown.includes("21line 21"), shown.join("|"));
   assert.equal(window.rawAsked, 2);

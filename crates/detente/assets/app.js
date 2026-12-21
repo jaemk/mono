@@ -725,6 +725,19 @@
     return box;
   }
 
+  /**
+   * A line of code. Its indent is kept in `--tabs` and `--spaces`, so the rest of a wrapped
+   * line is set in from where its code starts.
+   */
+  function code(text, found) {
+    const cell = el("span", { class: "c" }, ...(text ? highlight(text, found) : [" "]));
+    const indent = /^[\t ]*/.exec(text)[0];
+    const tabs = indent.split("\t").length - 1;
+    if (tabs) cell.style.setProperty("--tabs", String(tabs));
+    if (indent.length > tabs) cell.style.setProperty("--spaces", String(indent.length - tabs));
+    return cell;
+  }
+
   /** A file's section, whose rows are made when it is first near the screen or opened. */
   function fileSection(file, threads, viewed, now, page) {
     const boxes = new Map();
@@ -775,22 +788,29 @@
       } else if (!file.patch) {
         const why = file.status === "renamed" && !lines
           ? "Renamed without changes." : "GitHub gives no diff: the file is binary or too large.";
-        body.append(el("div", { class: "gap" }, why));
+        body.append(el("div", { class: "gap note" }, why));
       }
+      // The number column is as wide as the file's largest line number.
+      const widest = (number) => {
+        const digits = String(number).length;
+        if (digits > Number(body.style.getPropertyValue("--digits") || 0)) body.style.setProperty("--digits", String(digits));
+      };
+      widest(Math.max(1, ...rows.map((r) => Math.max(r.now || 0, r.was || 0))));
       rows.forEach((row, i) => {
         if (row.kind === "@") {
           const skipped = row.skipped ? `${plural(row.skipped, "unchanged line")} ` : "";
           if (skipped && !page.read && file.status !== "removed") {
             const status = el("span", { class: "small", role: "status" });
-            const more = el("button", { type: "button", class: "more", on: { click: () => act([more], status, async () => {
+            // The whole row opens the lines, one line high.
+            const gap = el("button", { type: "button", class: "gap more", on: { click: () => act([gap], status, async () => {
               const all = await headLines();
+              widest(row.after + row.skipped - 1);
               const shown = Array.from({ length: row.skipped }, (_, k) => el("div", { class: "ln" },
-                el("span", { class: "n" }, String(row.after + k)),
-                el("span", { class: "c" }, ...highlight(all[row.after + k - 1] ?? "", found))));
+                el("span", { class: "n" }, String(row.after + k)), el("span", { class: "s" }),
+                code(all[row.after + k - 1] ?? "", found)));
               gap.before(...shown);
-              more.remove();
-            }) } }, skipped);
-            const gap = el("div", { class: "gap" }, more, row.text, status);
+              gap.replaceWith(el("div", { class: "gap" }, row.text));
+            }) } }, el("span", { class: "show" }, skipped), row.text, status);
             body.append(gap);
           } else if (skipped || row.text) body.append(el("div", { class: "gap" }, skipped + row.text));
         } else {
@@ -801,7 +821,8 @@
               class: "n", type: "button", "aria-label": `Comment on line ${number}`,
               on: { click: () => comment(i, line) },
             }, String(number)),
-            el("span", { class: "c" }, ...(row.text ? highlight(row.text, found) : [" "])));
+            el("span", { class: "s", "aria-hidden": "true" }, row.kind.trim()),
+            code(row.text, found));
           body.append(line);
           lineAt.set(i, line);
         }
@@ -1041,7 +1062,7 @@
       pull.bodyHTML && card("Description", true, text(pull.bodyHTML)),
       checks(pull, page), reviewers(pull, page), labels(pull, page), conversation(pull, now, page),
       missing > 0 && el("p", { class: "pad muted small" }, `${missing} more review threads are on GitHub.`),
-      rangePicker(api, pull, (range) => load(range)), list, progress, review, mergeBox(page), banner);
+      rangePicker(api, pull, (range) => load(range)), wrapToggle(list), list, progress, review, mergeBox(page), banner);
 
     const viewed = new Set(await marks);
     let sections = [];
@@ -1085,6 +1106,24 @@
     await load(null);
   }
 
+  /** Whether long lines of code wrap or scroll sideways, kept for the next visit. */
+  function wrapToggle(list) {
+    const kept = () => {
+      try { return window.localStorage.getItem("detente:wrap") !== "off"; } catch { return true; }
+    };
+    const box = el("input", { type: "checkbox" });
+    const set = (wrap) => {
+      box.checked = wrap;
+      list.classList.toggle("nowrap", !wrap);
+    };
+    box.addEventListener("change", () => {
+      set(box.checked);
+      try { window.localStorage.setItem("detente:wrap", box.checked ? "on" : "off"); } catch { /* not kept */ }
+    });
+    set(kept());
+    return el("label", { class: "wrap small muted" }, box, " Wrap long lines");
+  }
+
   /** Which changes the files show: all, those since the user's last review, or a commit's. */
   function rangePicker(api, pull, load) {
     const reviewed = pull.viewerLatestReview?.commit?.oid;
@@ -1117,5 +1156,5 @@
   }
 
   const started = start();
-  return { started, parsePatch, rowOf, named, ago, grammar, highlight };
+  return { started, parsePatch, rowOf, named, ago, grammar, highlight, code };
 });
