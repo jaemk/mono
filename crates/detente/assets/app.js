@@ -493,6 +493,45 @@
       section("Found", found.found, issues ? "No issues found." : "No pull requests found.", { q, issues }));
   }
 
+  /** What the reader set for this browser (DWEB-53), each with the values it takes; the first is the default. */
+  const SETTINGS = {
+    theme: ["system", "light", "dark"],
+    size: ["12", "13", "14", "16"],
+    tab: ["", "2", "4", "8"],
+  };
+  const setting = (name) => {
+    let kept = null;
+    try { kept = window.localStorage.getItem(`detente:${name}`); } catch { /* the default */ }
+    return SETTINGS[name].includes(kept) ? kept : SETTINGS[name][0];
+  };
+  /** Makes the page look as the settings say. */
+  function applySettings() {
+    const root = document.documentElement.style;
+    const theme = setting("theme");
+    root.setProperty("color-scheme", theme === "system" ? "light dark" : theme);
+    root.setProperty("--code-size", `${setting("size")}px`);
+    if (setting("tab")) root.setProperty("--tab-width", setting("tab"));
+    else root.removeProperty("--tab-width");
+  }
+  applySettings();
+
+  /** The settings, to change. */
+  function settings() {
+    const choice = (name, label, words) => {
+      const pick = el("select", { "aria-label": label }, SETTINGS[name].map((value) => el("option", { value }, words(value))));
+      pick.value = setting(name);
+      pick.addEventListener("change", () => {
+        try { window.localStorage.setItem(`detente:${name}`, pick.value); } catch { /* until the page is left */ }
+        applySettings();
+      });
+      return el("label", { class: "small" }, `${label} `, pick);
+    };
+    return card("Settings", false, el("div", { class: "settings" },
+      choice("theme", "Theme", (v) => v),
+      choice("size", "Code size", (v) => `${v}px`),
+      choice("tab", "Tab width", (v) => v || "by screen")));
+  }
+
   /** The pull requests and issues `user` opened here lately, the last first. */
   function recent(user) {
     try { return JSON.parse(window.localStorage.getItem(own(user, "recent"))) || []; } catch { return []; }
@@ -572,7 +611,7 @@
         el("span", { class: "muted small" }, `${seen.repo} #${seen.number}`),
         el("b", {}, titled(seen.title)),
         el("span", { class: "facts small muted" }, ago(new Date(seen.at).toISOString(), Date.now()))))),
-      repositories(),
+      repositories(), settings(),
       el("footer", { class: "pad small muted" },
         el("span", {}, `Signed in as ${me.login}${me.wide ? ", with wider access" : ""}`),
         me.wider && !me.wide && el("a", { href: widerPath(), title: WIDER }, "Sign in with wider access"),
@@ -1362,6 +1401,9 @@
   }
 
   /** A file's section, whose rows are made when it is first near the screen or opened. */
+  /** How many file sections were made, to name each one's body. */
+  let made_files = 0;
+
   function fileSection(file, threads, viewed, now, page) {
     const boxes = new Map();
     const body = el("div", { class: "diff" });
@@ -1513,7 +1555,9 @@
       } } }, "Cancel");
       const write = composer("Comment on the file", [["Comment", async (text) => {
         const posted = await send(`${page.api}/file`, { body: text, path: file.path, commit: page.pull.headRefOid });
-        onFile.replaceWith(await started(posted, { subjectType: "FILE" }));
+        const box = await started(posted, { subjectType: "FILE" });
+        onFile.replaceWith(box);
+        box.querySelector("summary").focus();
         refresh();
       }]], [cancel], kept);
       onFile = el("div", { class: "thread" }, write.element);
@@ -1655,11 +1699,18 @@
           refresh();
         }));
         const about = el("button", { type: "button", on: { click: () => commentOnFile() } }, "Comment on file");
+        // Several open threads are resolved together, then the page read again.
+        const waiting = threads.filter((t) => !t.isResolved && t.id);
+        const settle = waiting.length > 1 && el("button", { type: "button", on: { click: () => act([settle], status, async () => {
+          for (const thread of waiting) await send(`/api/thread/${thread.id}/resolve`, { resolved: true });
+          await page.reload();
+        }) } }, `Resolve all ${waiting.length} threads`);
         const view = el("button", { type: "button", on: { click: () => act([view], status, viewFile) } }, "View file");
         body.append(el("div", { class: "buttons pad" }, page.pull.id && marker, about,
-          file.status !== "removed" && !image && view, status));
+          file.status !== "removed" && !image && view, settle, status));
       }
       body.style.minHeight = "";
+      body.classList.remove("pending");
       // The boxes that were being written in open again with their text.
       for (const name of page.read ? [] : page.writing?.names() || []) {
         const [path, side, start, line] = name.split("\n");
@@ -1720,7 +1771,10 @@
         const { line, start_line } = lines();
         const commit = page.pull.headRefOid;
         const posted = await send(`${page.api}/line`, { body, path: file.path, line, start_line, side, commit });
-        holder.replaceWith(await started(posted, { line, startLine: start_line, diffSide: side }));
+        const box = await started(posted, { line, startLine: start_line, diffSide: side });
+        holder.replaceWith(box);
+        // The keys stay where the comment now is.
+        box.querySelector("summary").focus();
         refresh();
       }], ["Add to review", async (body) => {
         const made = page.pending.add({ path: file.path, side, body, text: rows[d.to].text, ...lines() });
@@ -1757,7 +1811,9 @@
       if (viewed) set(false);
     }
     const unresolved = el("span", { class: "wait small" });
-    const button = el("button", { "aria-expanded": String(open), on: { click: () => set(!open) } },
+    made_files += 1;
+    body.id = `file-${made_files}`;
+    const button = el("button", { "aria-expanded": String(open), "aria-controls": body.id, on: { click: () => set(!open) } },
       el("span", { class: "path" }, file.from ? `${file.from} -> ${file.path}` : file.path),
       unresolved, el("span", { class: "facts small" }, counts(file), tag));
     const element = el("section", { class: "file" }, button, body);
@@ -1773,6 +1829,7 @@
     if (open) {
       // Until its rows are made, about their height, so the scroll stays put.
       body.style.minHeight = `${rows.length * 18}px`;
+      body.classList.add("pending");
       near(element, make);
     }
     const count = () => {
@@ -1823,9 +1880,10 @@
       to().scrollIntoView({ block: "start" });
     };
     let last;
-    const nextComment = () => {
+    const nextComment = (step = 1) => {
       const all = open();
-      const { s, thread } = all[(all.findIndex((o) => o.thread === last) + 1) % all.length];
+      const from = all.findIndex((o) => o.thread === last);
+      const { s, thread } = all[(Math.max(from, step > 0 ? -1 : 0) + step + all.length) % all.length];
       last = thread;
       go(s, () => s.box(thread));
     };
@@ -1839,7 +1897,7 @@
       for (const s of sections) s.settle();
       review.scrollIntoView({ block: "start" });
     };
-    const comment = el("button", { on: { click: nextComment } });
+    const comment = el("button", { on: { click: () => nextComment() } });
     const file = el("button", { on: { click: nextFile } });
     const reviewing = el("button", { on: { click: toReview } });
     // The files, to see how far along the review is and to go to any of them.
@@ -1881,9 +1939,58 @@
       reviewing.textContent = pending ? `Review (${pending})` : "Review";
     };
     refresh();
-    $("bar").replaceChildren(comment, file, reviewing);
+    // The rest of the page, a tap away from anywhere in it.
+    const said = el("span", { class: "small", role: "status" });
+    const to = (label, where) => el("button", { type: "button", on: { click: () => {
+      sheet.hidden = true;
+      for (const s of sections) s.settle();
+      where()?.scrollIntoView({ block: "start" });
+    } } }, label);
+    const share = el("button", { type: "button", on: { click: () => act([share], said, async () => {
+      const link = { title: document.title, url: location.href };
+      if (window.navigator.share) return window.navigator.share(link).then(() => "");
+      await window.navigator.clipboard.writeText(link.url);
+      return "Link copied.";
+    }) } }, "Share");
+    const sheet = el("div", { class: "sheet", hidden: true },
+      to("Top", () => $("view")), to("Files", () => index), to("Checks", () => {
+        const checks = [...$("view").querySelectorAll("details.card")].find((c) => c.querySelector("summary")?.textContent.startsWith("Checks"));
+        if (checks) checks.open = true;
+        return checks;
+      }), to("Merge", () => $("view").querySelector("#merge")), share,
+      el("button", { type: "button", on: { click: () => page.reload() } }, "Refresh"),
+      page.pull.url && outside(page.pull.url, "GitHub"), said);
+    const more = el("button", { "aria-expanded": "false", "aria-label": "More places in the page", on: { click: () => {
+      sheet.hidden = !sheet.hidden;
+      more.setAttribute("aria-expanded", String(!sheet.hidden));
+    } } }, "More");
+    $("bar").replaceChildren(comment, file, reviewing, more, sheet);
     $("bar").hidden = false;
+
+    // With a keyboard: j and k go through the files, n and p the open threads, v marks the
+    // file gone to as viewed, or not.
+    let at = -1;
+    unkey();
+    const keyed = (event) => {
+      const typing = event.target.closest?.("input, textarea, select, [contenteditable]");
+      if (typing || event.ctrlKey || event.metaKey || event.altKey || !sections.length) return;
+      const step = { j: 1, k: -1 }[event.key];
+      if (step) {
+        at = Math.max(0, Math.min(sections.length - 1, at + step));
+        go(sections[at], () => sections[at].element);
+      } else if (event.key === "n" && open().length) nextComment();
+      else if (event.key === "p" && open().length) nextComment(-1);
+      else if (event.key === "v" && at >= 0 && !page.read && page.pull.id) {
+        sections[at].mark(!sections[at].viewed).then(() => refresh(), () => {});
+      } else return;
+      event.preventDefault();
+    };
+    document.addEventListener("keydown", keyed);
+    unkey = () => document.removeEventListener("keydown", keyed);
   }
+
+  /** Stops the keys of the page shown before. */
+  let unkey = () => {};
 
   /** The box to comment on the whole pull request, approve it, or request changes. */
   function reviewForm(page) {
@@ -2033,7 +2140,13 @@
       try { window.localStorage.setItem("detente:wrap", box.checked ? "on" : "off"); } catch { /* not kept */ }
     });
     set(kept());
-    return el("label", { class: "wrap small muted" }, box, " Wrap long lines");
+    // Resolved threads can be left out, to read what is still open.
+    const hide = el("input", { type: "checkbox" });
+    hide.addEventListener("change", () => list.classList.toggle("hide-done", hide.checked));
+    return el("div", { class: "wrap small muted" },
+      el("label", {}, box, " Wrap long lines"), " ",
+      el("label", {}, hide, " Hide resolved threads"),
+      el("p", { class: "keys" }, "Keys: j and k files, n and p open threads, v viewed."));
   }
 
   /** Which changes the files show: all, those since the user's last review, or a commit's. */
@@ -2120,7 +2233,11 @@
   }
 
   function start() {
-    show(el("p", { class: "center muted", role: "status" }, "Loading..."));
+    unkey();
+    // Where the page will be, until it is read.
+    show(el("div", { class: "skeleton pad", role: "status", "aria-label": "Loading" },
+      el("div", { class: "bone wide" }), el("div", { class: "bone" }), el("div", { class: "bone short" }),
+      el("div", { class: "bone" }), el("div", { class: "bone short" })));
     const pull = /^\/pr\/([^/]+\/[^/]+\/\d+)$/.exec(location.pathname);
     const repo = /^\/pr\/([^/]+)\/([^/]+)$/.exec(location.pathname);
     const issue = /^\/issue\/([^/]+\/[^/]+\/\d+)$/.exec(location.pathname);

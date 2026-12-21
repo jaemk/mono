@@ -346,6 +346,113 @@ test("the first page lists what was opened lately and the repositories reached",
   assert.match(empty.textContent, /None yet\./);
 });
 
+test("settings, keys, and the bar's other places", async () => {
+  // Settings are kept in the browser and change the page at once.
+  const lists = { requested: none, mine: none, reviewed: none };
+  const home = await page("/", { "/api/me": { login: "me", installed: true }, "/api/pulls": lists },
+    (w) => { w.localStorage.setItem("detente:theme", "dark"); w.localStorage.setItem("detente:size", "99"); });
+  const root = home.window.document.documentElement.style;
+  assert.deepEqual([root.getPropertyValue("color-scheme"), root.getPropertyValue("--code-size"), root.getPropertyValue("--tab-width")], ["dark", "12px", ""]);
+  const card = [...home.view.querySelectorAll("details.card")].find((c) => /Settings/.test(c.querySelector("summary").textContent));
+  const [theme, size, tab] = card.querySelectorAll("select");
+  assert.deepEqual([theme.value, size.value, tab.value], ["dark", "12", ""]);
+  const pick = (select, value) => {
+    select.value = value;
+    select.dispatchEvent(new home.window.Event("change"));
+  };
+  pick(theme, "system"); pick(size, "14"); pick(tab, "8");
+  assert.deepEqual([root.getPropertyValue("color-scheme"), root.getPropertyValue("--code-size"), root.getPropertyValue("--tab-width")], ["light dark", "14px", "8"]);
+  assert.deepEqual(["theme", "size", "tab"].map((n) => home.window.localStorage.getItem(`detente:${n}`)), ["system", "14", "8"]);
+  pick(tab, "");
+  assert.equal(root.getPropertyValue("--tab-width"), "");
+
+  const threads = [thread({ id: "T1" }), thread({ id: "T2", line: 3 }), thread({ id: "T3", path: "b.rs", isResolved: true })];
+  const p = pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 3, nodes: threads } });
+  const given = { ...answers(p, [file("a.rs"), file("b.rs")]), "/api/viewed": {}, "/api/thread/T1/resolve": { isResolved: true }, "/api/thread/T2/resolve": { isResolved: true } };
+  const shared = [];
+  const { view, bar, window, scrolled, sent, asked } = await page("/pr/o/r/7", given, (w) => {
+    Object.defineProperty(w.navigator, "clipboard", { value: { writeText: async (text) => { shared.push(text); } } });
+  });
+  const [a, b] = view.querySelectorAll(".file");
+  // A file's header names the body it opens.
+  assert.equal(a.querySelector("button").getAttribute("aria-controls"), a.querySelector(".diff").id);
+  assert.notEqual(a.querySelector(".diff").id, b.querySelector(".diff").id);
+
+  // The keys go through the files and the open threads, and mark the file gone to.
+  const key = (k, target = window.document.body, more = {}) => target.dispatchEvent(new window.KeyboardEvent("keydown", { key: k, bubbles: true, ...more }));
+  key("j");
+  assert.equal(scrolled.at(-1), a);
+  key("j"); key("j");
+  assert.equal(scrolled.at(-1), b);
+  key("k"); key("k");
+  assert.equal(scrolled.at(-1), a);
+  key("n");
+  const first = scrolled.at(-1);
+  key("n");
+  assert.notEqual(scrolled.at(-1), first);
+  key("p");
+  assert.equal(scrolled.at(-1), first);
+  const before = [scrolled.length, sent.length];
+  key("j", view.querySelector("#review textarea"));
+  key("j", window.document.body, { ctrlKey: true });
+  key("x");
+  assert.deepEqual([scrolled.length, sent.length], before, "not while writing, with a modifier, or for other keys");
+  key("v");
+  await settle(window);
+  assert.deepEqual(sent.at(-1), { url: "/api/viewed", body: { pull: "P1", path: "a.rs", viewed: true } });
+
+  // More leads to the rest of the page, and shares its link.
+  const more = button(bar, "More");
+  const sheet = bar.querySelector(".sheet");
+  assert.equal(sheet.hidden, true);
+  more.click();
+  assert.deepEqual([sheet.hidden, more.getAttribute("aria-expanded")], [false, "true"]);
+  button(sheet, "Top").click();
+  assert.deepEqual([scrolled.at(-1), sheet.hidden], [view, true]);
+  button(sheet, "Merge").click();
+  assert.equal(scrolled.at(-1).id, "merge");
+  button(sheet, "Checks").click();
+  assert.ok(scrolled.at(-1).open && /^Checks/.test(scrolled.at(-1).textContent));
+  button(sheet, "Files").click();
+  assert.match(scrolled.at(-1).textContent, /Files \(2\)/);
+  button(sheet, "Share").click();
+  await settle(window);
+  assert.deepEqual(shared, ["https://detente.example/pr/o/r/7"]);
+  assert.match(sheet.textContent, /Link copied\./);
+  assert.equal([...sheet.querySelectorAll("a")].find((l) => l.textContent === "GitHub").href, "https://github.com/o/r/pull/7");
+
+  // Resolved threads can be left out; a file's open threads are resolved together.
+  const hide = [...view.querySelectorAll(".wrap input")][1];
+  hide.checked = true;
+  hide.dispatchEvent(new window.Event("change"));
+  assert.ok(a.parentElement.classList.contains("hide-done"));
+  assert.equal(button(b, "Resolve all 2 threads"), undefined);
+  const reads = asked.length;
+  button(a, "Resolve all 2 threads").click();
+  await settle(window);
+  await settle(window);
+  assert.deepEqual(sent.slice(-2).map((x) => x.url), ["/api/thread/T1/resolve", "/api/thread/T2/resolve"]);
+  assert.ok(asked.slice(reads).includes("GET /api/pull/o/r/7"), "read again");
+
+  // Where the system shares, it does; and the page is a skeleton until it is read.
+  const phone = await page("/pr/o/r/7", given, (w) => {
+    Object.defineProperty(w.navigator, "share", { value: async (link) => { shared.push(link.title); } });
+  });
+  button(phone.bar, "Share").click();
+  await settle(phone.window);
+  assert.equal(shared.at(-1), "Fix <b>it</b> #7");
+  let waiting;
+  const slow = await page("/", { "/api/me": { login: "me" }, "/api/pulls": lists }, (w) => {
+    const fetch = w.fetch;
+    w.fetch = async (...args) => {
+      waiting = waiting || w.document.querySelector(".skeleton")?.getAttribute("aria-label");
+      return fetch(...args);
+    };
+  });
+  assert.equal(waiting, "Loading");
+  assert.equal(slow.view.querySelector(".skeleton"), null);
+});
+
 test("an error says what went wrong and is tried again", async () => {
   const given = { "/api/me": { login: "me" }, "/api/pulls": [502, { error: "GitHub said 500" }] };
   const { view, window } = await page("/", given);

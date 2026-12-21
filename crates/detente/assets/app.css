@@ -175,7 +175,24 @@ input[type=checkbox] { min-height: 0; width: 18px; height: 18px; padding: 0; ver
   border-radius: 0; font-size: 14px;
 }
 .file .path { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.diff { font: 12px/1.5 ui-monospace, Menlo, Consolas, monospace; }
+.diff { font: var(--code-size, 12px)/1.5 ui-monospace, Menlo, Consolas, monospace; }
+.diff.pending { background: repeating-linear-gradient(var(--bg) 0 12px, var(--panel) 12px 24px, var(--bg) 24px 36px) 16px 12px / 60% 108px no-repeat; }
+.hide-done .thread.done { display: none; }
+.keys { display: none; margin: 4px 0 0; }
+@media (hover: hover) and (min-width: 1000px) {
+  .keys { display: block; }
+  main { max-width: 1100px; }
+}
+.settings { display: flex; flex-wrap: wrap; gap: 12px; }
+.skeleton .bone { height: 14px; margin: 14px 0; border-radius: 4px; background: var(--panel); }
+.skeleton .bone.wide { height: 24px; width: 80%; }
+.skeleton .bone.short { width: 45%; }
+.sheet {
+  position: absolute; right: 12px; bottom: 100%; display: flex; flex-direction: column; gap: 6px;
+  padding: 10px; background: var(--bg); border: 1px solid var(--line); border-radius: 10px 10px 0 0;
+}
+.sheet[hidden] { display: none; }
+.sheet a { padding: 8px; text-align: center; }
 .ln { display: flex; align-items: flex-start; }
 .ln .n {
   flex: none; width: calc(var(--digits, 3) * 1ch + 1.5ch); padding: 0 0.5ch 0 0; text-align: right;
@@ -186,11 +203,11 @@ input[type=checkbox] { min-height: 0; width: 18px; height: 18px; padding: 0; ver
 .ln .s { flex: none; width: 1.5ch; text-align: center; color: var(--muted); user-select: none; }
 /* Wrapped where a word ends when it can, the rest of a line set in from its start. */
 .ln .c {
-  --tab: 4; --in: min((var(--tabs, 0) * var(--tab) + var(--spaces, 0)) * 1ch + 2ch, 45%);
+  --tab: var(--tab-width, 4); --in: min((var(--tabs, 0) * var(--tab) + var(--spaces, 0)) * 1ch + 2ch, 45%);
   flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: var(--tab);
   padding: 0 8px 0 var(--in); text-indent: calc(var(--in) * -1);
 }
-@media (max-width: 600px) { .ln .c { --tab: 2; } }
+@media (max-width: 600px) { .ln .c { --tab: var(--tab-width, 2); } }
 .nowrap .diff { overflow-x: auto; }
 .nowrap .ln { width: max-content; min-width: 100%; }
 .nowrap .ln .c { white-space: pre; overflow-wrap: normal; padding-left: 0; text-indent: 0; }
@@ -250,4 +267,4 @@ textarea {
   background: var(--bg); border-top: 1px solid var(--line);
 }
 #bar[hidden] { display: none; }
-#bar button { flex: 1; padding: 8px 4px; }
+#bar > button { flex: 1 1 auto; padding: 8px 2px; white-space: nowrap; font-size: 15px; }
