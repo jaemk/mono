@@ -73,7 +73,17 @@ details.card > .body { padding: 0 16px 12px; }
 .said { padding: 10px 0; border-top: 1px solid var(--line); }
 .said:first-child { border-top: 0; }
 .acts { margin-top: 6px; }
-.acts button { padding: 4px 8px; font-size: 0.85em; }
+.acts button, .acts .button { padding: 4px 8px; font-size: 0.85em; }
+.acts .button { min-height: 44px; display: inline-flex; align-items: center; }
+.acts .more > summary {
+  list-style: none; min-width: 44px; min-height: 32px; display: inline-flex; align-items: center;
+  justify-content: center; border: 1px solid var(--line); border-radius: 8px; color: var(--muted);
+  cursor: pointer; font-weight: 700; letter-spacing: 1px;
+}
+.acts .more > summary::-webkit-details-marker { display: none; }
+.acts .more[open] { flex-basis: 100%; }
+.acts .more .buttons { margin-top: 6px; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
 /* A phone zooms the page when a field under 16px takes focus. */
 .acts select { padding: 4px 8px; }
 select, input, textarea { font-size: 16px; }
@@ -107,9 +117,34 @@ input[type=checkbox] { min-height: 0; width: 18px; height: 18px; padding: 0; ver
 .text { overflow-wrap: anywhere; }
 .text > :first-child { margin-top: 4px; }
 .text > :last-child { margin-bottom: 4px; }
-.text img { max-width: 100%; height: auto; }
+.text img, .text video { max-width: 100%; height: auto; }
 .text pre { overflow-x: auto; padding: 8px; background: var(--panel); border-radius: 6px; font-size: 13px; }
-.text table { display: block; overflow-x: auto; }
+.text code { font: 0.9em ui-monospace, Menlo, Consolas, monospace; padding: 1px 4px; border-radius: 4px; background: var(--panel); }
+.text pre code { padding: 0; background: none; font-size: inherit; }
+.text h1, .text h2, .text h3, .text h4, .text h5, .text h6 { margin: 16px 0 6px; line-height: 1.3; }
+.text h1 { font-size: 1.3em; } .text h2 { font-size: 1.2em; } .text h3 { font-size: 1.1em; }
+.text h4, .text h5, .text h6 { font-size: 1em; }
+.text p, .text ul, .text ol, .text blockquote, .text pre, .text table { margin: 8px 0; }
+.text ul, .text ol { padding-left: 24px; }
+.text li.task-list-item { list-style: none; margin-left: -20px; }
+.text li.task-list-item input { margin-right: 6px; }
+.text blockquote { padding: 0 12px; border-left: 3px solid var(--line); color: var(--muted); }
+.text hr { border: 0; border-top: 1px solid var(--line); margin: 16px 0; }
+.text table { display: block; overflow-x: auto; border-collapse: collapse; }
+.text th, .text td { padding: 4px 10px; border: 1px solid var(--line); }
+.text th { background: var(--panel); }
+.text kbd { padding: 1px 5px; border: 1px solid var(--line); border-radius: 4px; font-size: 0.85em; }
+.text details > summary { cursor: pointer; }
+/* GitHub's suggestion and diff blocks, and the code it highlights. */
+.text .blob-code-addition, .text .pl-mi1 { background: var(--add); }
+.text .blob-code-deletion, .text .pl-md { background: var(--del); }
+.text .blob-num { display: none; }
+.text .blob-code { padding: 0 8px; font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.text .js-suggested-changes-blob { border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.text .pl-k, .text .pl-kos { color: light-dark(#a0287a, #ff7bce); }
+.text .pl-s, .text .pl-pds { color: light-dark(#0a6b3a, #7ee2a8); }
+.text .pl-c { color: var(--muted); font-style: italic; }
+.text .pl-c1, .text .pl-en { color: light-dark(#0b62c4, #79c0ff); }
 .file { border-top: 1px solid var(--line); }
 .file > button {
   position: sticky; top: 0; z-index: 1; display: flex; gap: 8px; align-items: center;

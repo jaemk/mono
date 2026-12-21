@@ -374,6 +374,9 @@ fragment said on Comment {
   ... on Updatable { viewerCanUpdate }
   ... on Deletable { viewerCanDelete }
   ... on Reactable { reactionGroups { content viewerHasReacted reactors { totalCount } } }
+  ... on IssueComment { url }
+  ... on PullRequestReviewComment { url }
+  ... on PullRequestReview { url }
 }"#;
 
 pub const VIEWED: &str = r#"
