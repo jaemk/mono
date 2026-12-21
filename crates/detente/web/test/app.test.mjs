@@ -1186,6 +1186,128 @@ test("unchanged lines are shown, and images before and after", async () => {
   assert.deepEqual(images(svg).map((i) => i[0]), ["After: new.svg"]);
 });
 
+test("a file is commented on and viewed whole, and the conversation says what happened", async () => {
+  const at = (day) => `2019-01-${String(day).padStart(2, "0")}T00:00:00Z`;
+  const ann = { login: "ann" };
+  const b = { oid: "b".repeat(40), abbreviatedOid: "bbbbbbb" };
+  const timelineItems = { nodes: [
+    { __typename: "PullRequestCommit", commit: { oid: "a".repeat(40), abbreviatedOid: "aaaaaaa", messageHeadline: "add `f`", committedDate: at(1), author: { name: "Ann", user: null } } },
+    { __typename: "PullRequestCommit", commit: { ...b, messageHeadline: "more", committedDate: at(2), author: { name: "Ann", user: ann } } },
+    { __typename: "PullRequestCommit", commit: { ...b, messageHeadline: "less", committedDate: at(2), author: null } },
+    { __typename: "HeadRefForcePushedEvent", createdAt: at(3), actor: ann, beforeCommit: null, afterCommit: b },
+    { __typename: "ReviewRequestedEvent", createdAt: at(4), actor: ann, requestedReviewer: { name: "core" } },
+    { __typename: "ReviewRequestedEvent", createdAt: at(5), actor: null, requestedReviewer: null },
+    { __typename: "ReviewRequestedEvent", createdAt: at(6), actor: ann, requestedReviewer: { login: "bo" } },
+    { __typename: "LabeledEvent", createdAt: at(7), actor: ann, label: { name: "bug" } },
+    { __typename: "UnlabeledEvent", createdAt: at(8), actor: ann, label: { name: "bug" } },
+    { __typename: "ReadyForReviewEvent", createdAt: at(9), actor: ann },
+    { __typename: "ConvertToDraftEvent", createdAt: at(10), actor: ann },
+    { __typename: "RenamedTitleEvent", createdAt: at(11), actor: ann, previousTitle: "a", currentTitle: "`b`" },
+    { __typename: "ClosedEvent", createdAt: at(12), actor: ann },
+    { __typename: "ReopenedEvent", createdAt: at(13), actor: ann },
+    { __typename: "MergedEvent", createdAt: at(14), actor: ann, mergeRefName: "main" },
+    { __typename: "SomethingNew", createdAt: at(15) },
+  ] };
+  const p = pull({ id: "P1", headRefOid: COMMIT, timelineItems, reviewThreads: { totalCount: 0, nodes: [] } });
+  const files = [file("a.rs"), file("dir/gone it.rs", { status: "removed" })];
+  const given = { ...answers(p, files),
+    "/api/pull/o/r/7/file": said("<p>whole</p>", { id: "C9" }),
+    "/api/pull/o/r/7/threads": [{ id: "T9", comment: "C9" }] };
+  const raws = (w) => {
+    const fetch = w.fetch;
+    w.fetch = async (url, options) => {
+      if (!url.startsWith("/api/pull/o/r/7/raw?")) return fetch(url, options);
+      const lines = Array.from({ length: w.long ? 5002 : 4 }, (_, k) => (k === 1 ? "let s = \"x\";" : `l${k + 1}`)).join("\n");
+      return { ok: true, status: 200, text: async () => `${lines}\n` };
+    };
+  };
+  const { view, window, sent, scrolled } = await page("/pr/o/r/7", given, raws);
+
+  // What happened is told between what was said, in order.
+  const talk = [...view.querySelectorAll("details.card")].find((c) => /Conversation/.test(c.textContent));
+  assert.match(talk.querySelector("summary").textContent, /Conversation \(2\)/);
+  const events = [...talk.querySelectorAll(".event")].map((e) => e.textContent.replace(/ \d+\w+ ago$/, ""));
+  assert.deepEqual(events, [
+    "aaaaaaa add f by Ann", "bbbbbbb more by ann", "bbbbbbb less by ghost",
+    "ann force-pushed a commit -> bbbbbbb", "ann asked core to review", "ghost asked for a review",
+    "ann asked bo to review", "ann added the label bug", "ann removed the label bug",
+    "ann marked this ready for review", "ann made this a draft", "ann changed the title from a to b",
+    "ann closed this", "ann reopened this", "ann merged this into main",
+  ]);
+  const first = talk.querySelector(".event");
+  assert.equal(first.querySelector("a").href, `https://github.com/o/r/pull/7/commits/${"a".repeat(40)}`);
+  assert.equal(first.querySelector("a").target, "_blank");
+  assert.ok(talk.querySelector(".event ~ .said"), "what was said later comes after");
+  // A merge closes as well, which is not said twice.
+  const merged = await page("/pr/o/r/7", answers({ ...p, state: "MERGED" }, files));
+  assert.ok(!/closed this/.test(merged.view.textContent) && /merged this into main/.test(merged.view.textContent));
+
+  // A comment on the file as a whole starts a thread at its top.
+  const [a, gone] = view.querySelectorAll(".file");
+  button(a, "Comment on file").click();
+  button(a, "Comment on file").click();
+  const boxes = () => [...a.querySelectorAll("textarea")].filter((t) => t.placeholder === "Comment on the file");
+  assert.equal(boxes().length, 1);
+  assert.equal(a.querySelector(".diff").firstElementChild, boxes()[0].closest(".thread"));
+  const write = (text) => {
+    boxes()[0].value = text;
+    boxes()[0].dispatchEvent(new window.Event("input"));
+  };
+  write("not this");
+  assert.deepEqual(JSON.parse(window.localStorage.getItem("writing:o/r/7")), { "a.rs\nFILE": "not this" });
+  button(a, "Cancel").click();
+  assert.equal(boxes().length, 0);
+  assert.equal(window.localStorage.getItem("writing:o/r/7"), "{}");
+  button(a, "Comment on file").click();
+  write("whole");
+  button(boxes()[0].closest(".thread"), "Comment").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1), { url: "/api/pull/o/r/7/file", body: { body: "whole", path: "a.rs", commit: COMMIT } });
+  const started = a.querySelector(".diff").firstElementChild;
+  assert.equal(started.querySelector("summary").textContent, "file, open, 1 comment");
+  assert.ok(button(started, "Reply") && button(started, "Resolve"));
+  assert.equal(boxes().length, 0);
+  assert.match(a.querySelector(".wait").textContent, /1 open comment/);
+
+  // The whole file takes the diff's place, its added lines marked, until the changes are asked for.
+  assert.equal(button(gone, "View file"), undefined, "a removed file has no head");
+  button(a, "View file").click();
+  await settle(window);
+  const whole = a.querySelector(".diff.whole");
+  const diff = a.querySelector(".diff:not(.whole)");
+  assert.ok(diff.hidden && !whole.hidden);
+  assert.deepEqual([...whole.querySelectorAll(".ln")].map((l) => [l.className, l.textContent]),
+    [["ln", "1l1"], ["ln add", "2let s = \"x\";"], ["ln add", "3l3"], ["ln", "4l4"]]);
+  assert.equal(whole.querySelector(".ln.add .ts").textContent, "\"x\"", "it is highlighted");
+  assert.equal(whole.querySelector(".ln.add .tk").textContent, "let");
+  assert.equal(scrolled.at(-1), a);
+  // Closing the file hides it too, and opening shows it again.
+  a.querySelector("button").click();
+  assert.ok(diff.hidden && whole.hidden);
+  a.querySelector("button").click();
+  assert.ok(diff.hidden && !whole.hidden);
+  button(whole, "View changes").click();
+  assert.ok(!diff.hidden && !a.querySelector(".diff.whole"));
+
+  // A long file stops at 5000 lines, with the rest on GitHub.
+  window.long = true;
+  const again = await page("/pr/o/r/7", { ...answers(p, [file("dir/a b.rs")]) }, (w) => { raws(w); w.long = true; });
+  const f = again.view.querySelector(".file");
+  button(f, "View file").click();
+  await settle(again.window);
+  await settle(again.window);
+  const rest = f.querySelector(".diff.whole .gap a");
+  assert.equal(rest.textContent, "2 more lines on GitHub");
+  assert.equal(rest.href, `https://github.com/o/r/blob/${COMMIT}/dir/a%20b.rs`);
+  assert.equal(f.querySelectorAll(".diff.whole .ln").length, 5000);
+  assert.equal(f.querySelector(".diff.whole").style.getPropertyValue("--digits"), "4");
+
+  // What was being written about a file is there after a reload.
+  const kept = await page("/pr/o/r/7", given, (w) => w.localStorage.setItem("writing:o/r/7", JSON.stringify({ "a.rs\nFILE": "half" })));
+  const half = kept.view.querySelector(".file .diff").firstElementChild.querySelector("textarea");
+  assert.deepEqual([half.placeholder, half.value], ["Comment on the file", "half"]);
+});
+
 test("long gaps open 20 lines at a time, and the files are listed to go to", async () => {
   const LONG = "@@ -1,1 +1,1 @@\n-a\n+b\n@@ -80,1 +80,1 @@ fn far() {\n-x\n+y";
   const p = pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 1, nodes: [thread({ path: "b.rs" })] } });

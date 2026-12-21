@@ -957,17 +957,57 @@
     return check;
   }
 
+  /**
+   * What happened to a pull request besides what was said (a commit, a force push, a label):
+   * `[when, ...what]`, or null for what is not shown.
+   */
+  function happened(item, pull) {
+    const actor = who(item.actor);
+    const commit = (c) => (c ? outside(`${pull.url}/commits/${c.oid}`, el("code", {}, c.abbreviatedOid)) : "a commit");
+    const at = item.createdAt;
+    switch (item.__typename) {
+      case "PullRequestCommit": {
+        const c = item.commit;
+        return [c.committedDate, commit(c), " ", titled(c.messageHeadline), ` by ${c.author?.user?.login || c.author?.name || "ghost"}`];
+      }
+      case "HeadRefForcePushedEvent":
+        return [at, `${actor} force-pushed `, commit(item.beforeCommit), " -> ", commit(item.afterCommit)];
+      case "ReviewRequestedEvent": {
+        // A team the reader may not see has no name here.
+        const asked = item.requestedReviewer?.login || item.requestedReviewer?.name;
+        return [at, asked ? `${actor} asked ${asked} to review` : `${actor} asked for a review`];
+      }
+      case "LabeledEvent": return [at, `${actor} added the label ${item.label.name}`];
+      case "UnlabeledEvent": return [at, `${actor} removed the label ${item.label.name}`];
+      case "MergedEvent": return [at, `${actor} merged this into ${item.mergeRefName}`];
+      case "ClosedEvent": return [at, `${actor} closed this`];
+      case "ReopenedEvent": return [at, `${actor} reopened this`];
+      case "ReadyForReviewEvent": return [at, `${actor} marked this ready for review`];
+      case "ConvertToDraftEvent": return [at, `${actor} made this a draft`];
+      case "RenamedTitleEvent":
+        return [at, `${actor} changed the title from `, el("q", {}, titled(item.previousTitle)), " to ", el("q", {}, titled(item.currentTitle))];
+      default: return null;
+    }
+  }
+
   function conversation(pull, now, page) {
     // A review without text says nothing its threads or state do not.
     const reviews = pull.reviews.nodes.filter((r) => r.bodyHTML || r.state !== "COMMENTED");
-    const all = [...pull.comments.nodes, ...reviews]
-      .sort((a, b) => Date.parse(a.createdAt || a.submittedAt) - Date.parse(b.createdAt || b.submittedAt));
+    const comments = [...pull.comments.nodes, ...reviews]
+      .map((comment) => [Date.parse(comment.createdAt || comment.submittedAt), () => said(comment, now, { page })]);
+    const events = (pull.timelineItems?.nodes || [])
+      // A merge closes too, at the same moment: the merge says it.
+      .filter((item) => !(pull.state === "MERGED" && item.__typename === "ClosedEvent"))
+      .map((item) => happened(item, pull)).filter(Boolean)
+      .map(([when, ...what]) => [Date.parse(when), () => el("div", { class: "event small" }, ...what, " ",
+        el("span", { class: "muted", title: new Date(when).toLocaleString() }, ago(when, now)))]);
+    const all = [...comments, ...events].sort((a, b) => a[0] - b[0]).map(([, make]) => make());
     const older = pull.comments.totalCount > pull.comments.nodes.length
       || pull.reviews.totalCount > pull.reviews.nodes.length;
     if (!all.length) return null;
-    return card(`Conversation (${all.length})`, false,
+    return card(`Conversation (${comments.length})`, false,
       older && el("p", { class: "muted small" }, outside(pull.url, "Older comments are on GitHub.")),
-      ...all.map((comment) => said(comment, now, { page })));
+      ...all);
   }
 
   /**
@@ -1189,6 +1229,8 @@
     };
     /** How many unchanged lines are shown at a time. */
     const STEP = 20;
+    /** How many lines of a whole file are shown. */
+    const WHOLE = 5000;
 
     /**
      * The row standing for the head's lines from `from` that the diff leaves out: `count` of
@@ -1278,6 +1320,64 @@
         && rows[rowAt(d.side, d.line)]?.text === d.text);
       for (const d of moved) d.commit = page.pull.headRefOid;
       if (moved.length) page.pending.keep();
+    }
+
+    /** The box of the thread the comment `posted` started, which is `at` a line or the file. */
+    async function started(posted, at) {
+      // Its thread is asked for, to reply to and resolve it; without it, a reload gives them.
+      const found = await ask(`${page.api}/threads`).catch(() => []);
+      const id = found.find((t) => t.comment === posted.id)?.id;
+      const thread = { id, path: file.path, isResolved: false, comments: { totalCount: 1, nodes: [posted] }, ...at };
+      threads.push(thread);
+      const box = threadBox(thread, Date.now(), page);
+      boxes.set(thread, box);
+      return box;
+    }
+
+    /** The open box commenting on the file as a whole, if any. */
+    let onFile = null;
+    function commentOnFile(quiet = false) {
+      if (onFile?.parentNode) return onFile.querySelector("textarea").focus();
+      const kept = page.writing.of([file.path, "FILE"].join("\n"));
+      const cancel = el("button", { type: "button", class: "plain", on: { click: () => {
+        kept.set("");
+        onFile.remove();
+      } } }, "Cancel");
+      const write = composer("Comment on the file", [["Comment", async (text) => {
+        const posted = await send(`${page.api}/file`, { body: text, path: file.path, commit: page.pull.headRefOid });
+        onFile.replaceWith(await started(posted, { subjectType: "FILE" }));
+        refresh();
+      }]], [cancel], kept);
+      onFile = el("div", { class: "thread" }, write.element);
+      body.prepend(onFile);
+      return quiet || write.text.focus();
+    }
+
+    /** The head's whole file, shown in place of the diff. */
+    let whole = null;
+    async function viewFile() {
+      const all = await headLines();
+      // A last line break leaves an empty last entry, which is no line.
+      const last = all.length - (all.at(-1) === "" ? 1 : 0);
+      const shown = Math.min(last, WHOLE);
+      const added = new Set(rows.filter((r) => r.kind === "+").map((r) => r.now));
+      const back = () => el("div", { class: "buttons pad" }, el("button", { type: "button", on: { click: () => {
+        whole.remove();
+        whole = null;
+        body.hidden = !open;
+        element.scrollIntoView({ block: "start" });
+      } } }, "View changes"));
+      const carry = {};
+      const blob = `${page.pull.url.replace(/\/pull\/\d+$/, "")}/blob/${page.pull.headRefOid}/${file.path.split("/").map(encodeURIComponent).join("/")}`;
+      whole = el("div", { class: "diff whole" }, back(),
+        all.slice(0, shown).map((line, n) => el("div", { class: added.has(n + 1) ? "ln add" : "ln" },
+          el("span", { class: "n" }, String(n + 1)), el("span", { class: "s" }), code(line, found, carry))),
+        last > shown && el("div", { class: "gap note" }, outside(blob, `${plural(last - shown, "more line")} on GitHub`)),
+        back());
+      whole.style.setProperty("--digits", String(String(shown).length));
+      body.hidden = true;
+      body.after(whole);
+      element.scrollIntoView({ block: "start" });
     }
 
     function make() {
@@ -1379,7 +1479,7 @@
       // What follows the last hunk, of unknown length until it is read.
       const below = Math.max(0, ...rows.map((r) => r.now || 0)) + 1;
       if (below > 1 && !page.read && file.status !== "removed") body.append(gap(below, null, ""));
-      if (page.pull.id && !page.read) {
+      if (!page.read) {
         const status = el("span", { class: "small", role: "status" });
         marker.textContent = viewed ? "Mark not viewed" : "Mark viewed";
         marker.addEventListener("click", () => act([marker], status, async () => {
@@ -1387,12 +1487,19 @@
           if (viewed) element.scrollIntoView({ block: "start" });
           refresh();
         }));
-        body.append(el("div", { class: "buttons pad" }, marker, status));
+        const about = el("button", { type: "button", on: { click: () => commentOnFile() } }, "Comment on file");
+        const view = el("button", { type: "button", on: { click: () => act([view], status, viewFile) } }, "View file");
+        body.append(el("div", { class: "buttons pad" }, page.pull.id && marker, about,
+          file.status !== "removed" && !image && view, status));
       }
       body.style.minHeight = "";
       // The boxes that were being written in open again with their text.
       for (const name of page.read ? [] : page.writing?.names() || []) {
         const [path, side, start, line] = name.split("\n");
+        if (path === file.path && side === "FILE") {
+          commentOnFile(true);
+          continue;
+        }
         const [from, to] = [rowAt(side, Number(start)), rowAt(side, Number(line))];
         if (path !== file.path || from < 0 || to < 0) continue;
         const text = page.writing.of(name).get();
@@ -1446,15 +1553,7 @@
         const { line, start_line } = lines();
         const commit = page.pull.headRefOid;
         const posted = await send(`${page.api}/line`, { body, path: file.path, line, start_line, side, commit });
-        // Its thread is asked for, to reply to and resolve it; without it, a reload gives them.
-        const found = await ask(`${page.api}/threads`).catch(() => []);
-        const id = found.find((t) => t.comment === posted.id)?.id;
-        const thread = { id, line, startLine: start_line, path: file.path, diffSide: side, isResolved: false,
-          comments: { totalCount: 1, nodes: [posted] } };
-        threads.push(thread);
-        const box = threadBox(thread, Date.now(), page);
-        boxes.set(thread, box);
-        holder.replaceWith(box);
+        holder.replaceWith(await started(posted, { line, startLine: start_line, diffSide: side }));
         refresh();
       }], ["Add to review", async (body) => {
         const made = page.pending.add({ path: file.path, side, body, text: rows[d.to].text, ...lines() });
@@ -1499,7 +1598,8 @@
     function set(to) {
       open = to;
       if (open) make();
-      body.hidden = !open;
+      body.hidden = !open || Boolean(whole);
+      if (whole) whole.hidden = !open;
       button.setAttribute("aria-expanded", String(open));
     }
     body.hidden = !open;

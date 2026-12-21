@@ -84,6 +84,7 @@ pub fn router(state: State) -> Router {
         .route("/api/pull/{owner}/{repo}/{number}/comment", post(comment))
         .route("/api/pull/{owner}/{repo}/{number}/review", post(review))
         .route("/api/pull/{owner}/{repo}/{number}/line", post(line))
+        .route("/api/pull/{owner}/{repo}/{number}/file", post(file))
         .route("/api/thread/{id}/reply", post(reply))
         .route("/api/thread/{id}/resolve", post(resolve))
         .route("/api/viewed", post(mark_viewed))
@@ -917,6 +918,37 @@ async fn line(
     let path = format!("{}/pulls/{}/comments", named.repo_path(), named.number);
     let mut sent = line.draft.sent();
     sent["commit_id"] = line.commit.into();
+    let posted = github::post(&state, &session.token, &path, sent).await;
+    answer(&state, jar, posted.map(comment_of))
+}
+
+#[derive(Deserialize)]
+struct OnFile {
+    body: String,
+    path: String,
+    commit: String,
+}
+
+/// A comment on a file of the diff as a whole, starting a thread (DWEB-39).
+async fn file(
+    AxumState(state): AxumState<State>,
+    Path(named): Path<Named>,
+    Writer(SignedIn { session, jar }): Writer,
+    Json(on): Json<OnFile>,
+) -> Response {
+    if !named.ok() {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    if !text_ok(&on.body) {
+        return bad(jar, "Write something first.");
+    }
+    if on.path.is_empty() || on.path.len() > 4096 || !commit_ok(&on.commit) {
+        return bad(jar, "Not a file of this pull request.");
+    }
+    let path = format!("{}/pulls/{}/comments", named.repo_path(), named.number);
+    let sent = json!({
+        "body": on.body, "path": on.path, "commit_id": on.commit, "subject_type": "file",
+    });
     let posted = github::post(&state, &session.token, &path, sent).await;
     answer(&state, jar, posted.map(comment_of))
 }

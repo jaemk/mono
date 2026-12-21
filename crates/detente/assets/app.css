@@ -203,6 +203,10 @@ mark.w { color: inherit; border-radius: 2px; }
   padding: 6px 0; font-size: 14px;
 }
 .files .to .path { flex: 1 1 60%; min-width: 0; overflow-wrap: anywhere; }
+.event { padding: 6px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.event:first-child { border-top: 0; }
+.event code { font-size: 12px; }
+
 .thread {
   margin: 8px; padding: 4px 12px; border: 1px solid var(--line); border-radius: 8px;
   background: var(--bg); font: 15px/1.45 system-ui, sans-serif; scroll-margin-top: 60px;
