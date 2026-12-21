@@ -10,7 +10,10 @@ use axum_extra::extract::cookie::CookieJar;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{atomic::Ordering, Arc},
+    time::Duration,
+};
 use tower::ServiceExt;
 use tower_http::set_header::SetResponseHeaderLayer;
 
@@ -50,6 +53,7 @@ pub fn init(config: Config) -> Result<State, String> {
         config,
         http,
         refreshed: Default::default(),
+        counts: Default::default(),
         reads: Default::default(),
     }))
 }
@@ -70,6 +74,7 @@ pub fn router(state: State) -> Router {
             get(|| png(include_bytes!("../assets/shot-files.png"))),
         )
         .route("/api/who", get(who))
+        .route("/status", get(status))
         .route("/api/repos", get(repos))
         .route("/api/report", post(report))
         .route("/api/preview", post(preview))
@@ -420,12 +425,14 @@ async fn callback(
     let session = match signed_in.await {
         Ok(session) => session,
         Err(e) => {
+            state.counts.failed.fetch_add(1, Ordering::Relaxed);
             tracing::warn!("detente sign in: {e:?}");
             let said = "GitHub did not complete the sign in.";
             return (jar, page_error(StatusCode::BAD_GATEWAY, said)).into_response();
         }
     };
     if !state.config.allows(&session.login) {
+        state.counts.refused.fetch_add(1, Ordering::Relaxed);
         tracing::warn!("detente refused {}", session.login);
         let _ = github::revoke(&state, session.wide, &session.token).await;
         let said = "This GitHub account may not use this site.";
@@ -433,6 +440,7 @@ async fn callback(
     }
     match session::put_session(&state, jar, &session) {
         Ok(jar) => {
+            state.counts.signed_in.fetch_add(1, Ordering::Relaxed);
             // Without an installation, nothing private shows and nothing can be changed
             // (DWEB-22); with wider access there is nothing to install.
             let installed = match session.wide {
@@ -616,6 +624,17 @@ async fn me(
         "wide": session.wide, "wider": state.config.wider(),
     });
     (signed_in.jar, Json(me)).into_response()
+}
+
+/// How many sign ins there were since the server started, so use and abuse show (DWEB-56).
+async fn status(AxumState(state): AxumState<State>) -> Json<Value> {
+    let count = |n: &std::sync::atomic::AtomicU64| n.load(Ordering::Relaxed);
+    let counts = &state.counts;
+    Json(json!({
+        "signed_in": count(&counts.signed_in),
+        "refused": count(&counts.refused),
+        "failed": count(&counts.failed),
+    }))
 }
 
 /// Who is signed in, without asking GitHub: what the browser keeps is kept for each login.
@@ -1812,6 +1831,11 @@ enum Act {
     Rerun {
         run: u64,
     },
+    /// Dismisses a review, with why (DWEB-56).
+    Dismiss {
+        review: u64,
+        message: String,
+    },
     /// Stops a workflow run that is under way (DWEB-55).
     CancelRun {
         run: u64,
@@ -2009,6 +2033,15 @@ async fn act(
             let path = format!("{repo}/actions/runs/{run}/rerun-failed-jobs");
             let done = github::post(&state, token, &path, json!({})).await;
             done.map(|_| json!({ "rerun": true }))
+        }
+        Act::Dismiss { review, message } => {
+            if message.trim().is_empty() {
+                return bad(jar, "Say why the review is dismissed.");
+            }
+            let path = format!("{repo}/pulls/{n}/reviews/{review}/dismissals");
+            let body = json!({ "message": message.trim(), "event": "DISMISS" });
+            let done = github::put(&state, token, &path, body).await;
+            done.map(|_| json!({ "dismissed": true }))
         }
         Act::CancelRun { run } => {
             let path = format!("{repo}/actions/runs/{run}/cancel");

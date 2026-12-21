@@ -431,7 +431,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       reviewRequests(first: 30) {
         nodes { requestedReviewer { ... on User { login } ... on Team { name } } }
       }
-      latestReviews(first: 30) { nodes { state author { login } } }
+      latestReviews(first: 30) { nodes { databaseId state author { login } } }
       commits(last: 1) { nodes { commit { statusCheckRollup {
         state
         contexts(first: 100) { nodes {

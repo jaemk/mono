@@ -224,9 +224,20 @@
   }
 
   /** `window.fetch`, saying in words when the site is not reached. */
-  const reach = (path, options) => window.fetch(path, options).catch(() => {
-    throw new Error(window.navigator.onLine === false ? "You are offline." : "The site could not be reached.");
-  });
+  // A thin line at the top of the page while anything is asked of the site.
+  const under = el("div", { id: "progress", hidden: true });
+  let asking = 0;
+  const asks = (by) => {
+    asking += by;
+    if (!under.isConnected) document.body.append(under);
+    under.hidden = asking === 0;
+  };
+  const reach = (path, options) => {
+    asks(1);
+    return window.fetch(path, options).catch(() => {
+      throw new Error(window.navigator.onLine === false ? "You are offline." : "The site could not be reached.");
+    }).finally(() => asks(-1));
+  };
   const ask = (path) => reach(path, { headers: { accept: "application/json" } }).then(result);
   const send = (path, body) => reach(path, {
     method: "POST",
@@ -901,7 +912,16 @@
     const asked = (pull.reviewRequests?.nodes || []).map((r) => r.requestedReviewer).filter(Boolean);
     const rows = (pull.latestReviews?.nodes || []).map((review) => {
       const again = open && review.author && !asked.some((a) => a.login === review.author.login);
+      const stands = open && may(pull, "WRITE") && review.databaseId && ["APPROVED", "CHANGES_REQUESTED"].includes(review.state);
       return el("div", { class: "check" }, `${who(review.author)} `, state(review.state),
+        stands && el("button", { type: "button", class: "plain", "aria-label": `Dismiss the review of ${who(review.author)}`,
+          on: { click: function () {
+            const message = (window.prompt("Why is this review dismissed?") || "").trim();
+            if (message) act([this], status, async () => {
+              await send(`${page.api}/act`, { action: "dismiss", review: review.databaseId, message });
+              await page.changed();
+            });
+          } } }, "Dismiss"),
         again && el("button", { type: "button", class: "plain", "aria-label": `Ask ${review.author.login} to review again`,
           on: { click: function () { request([this], review.author.login); } } }, "Re-request"));
     });
@@ -1636,6 +1656,7 @@
     function make() {
       if (made) return;
       made = true;
+      const was = body.getBoundingClientRect();
       const under = new Map();
       const apart = [];
       for (const thread of threads) {
@@ -1753,6 +1774,9 @@
       }
       body.style.minHeight = "";
       body.classList.remove("pending");
+      // Rows made above the screen move what is read, where the browser does not hold it.
+      const grew = body.getBoundingClientRect().height - was.height;
+      if (grew && was.bottom < 0 && !window.CSS?.supports?.("overflow-anchor", "auto")) window.scrollBy(0, grew);
       // The boxes that were being written in open again with their text.
       for (const name of page.read ? [] : page.writing?.names() || []) {
         const [path, side, start, line] = name.split("\n");
