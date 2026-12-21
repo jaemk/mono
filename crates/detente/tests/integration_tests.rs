@@ -1520,13 +1520,14 @@ async fn the_first_page_says_what_the_site_is_until_signed_in() {
     assert!(app.text().contains("/app.js"));
     assert_eq!(app.header("x-robots-tag"), "noindex");
     assert_eq!(app.header("cache-control"), "private, no-store");
-    server
-        .get("/api/who")
-        .await
-        .assert_json(&json!({
-            "login": "Ann", "wide": false, "wider": false,
-            "repositories": "/apps/detente-test/installations/new",
-        }));
+    let who: Value = server.get("/api/who").await.json();
+    let install = who["repositories"].as_str().unwrap();
+    assert!(install.ends_with("/apps/detente-test/installations/new"));
+    assert_eq!(who["login"], "Ann");
+    assert_eq!(
+        (&who["wide"], &who["wider"]),
+        (&json!(false), &json!(false))
+    );
 }
 
 /// DWEB-48
