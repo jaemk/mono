@@ -935,6 +935,59 @@ test("lists read more, outdated threads show their code, and what is on GitHub i
   assert.equal(people.querySelectorAll("datalist option").length, 0);
 });
 
+test("changed words are marked, and comments and strings go on over lines", async () => {
+  const PATCHW = [
+    "@@ -1,6 +1,6 @@",
+    " /* a comment",
+    "-   let total = count(items); */",
+    "+   let total = count(things, 2); */",
+    "-fn old() { /* gone",
+    "+entirely different words here",
+    " still */ let x = 1;",
+    "@@ -20,2 +20,2 @@",
+    " in a comment? no: a hunk starts anew",
+  ].join("\n");
+  const p = pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 0, nodes: [] } });
+  const { view, made } = await page("/pr/o/r/7", answers(p, [file("a.rs", { patch: PATCHW })]));
+  const lines = [...view.querySelectorAll(".file .ln")];
+  const shown = (line) => [...line.querySelector(".c").childNodes].map((n) => (n.nodeType === 3 ? n.textContent
+    : `[${n.className || n.localName}:${[...n.childNodes].map((c) => (c.nodeType === 3 ? c.textContent : `<${c.textContent}>`)).join("")}]`)).join("");
+  // The comment begun on the first line goes on through the lines of both sides.
+  assert.equal(shown(lines[0]), "[tc:/* a comment]");
+  assert.equal(shown(lines[1]), "[tc:   let total = count(<items>); */]");
+  assert.equal(shown(lines[2]), "[tc:   let total = count(<things, 2>); */]");
+  // Lines that share too little are not one line changed: no words are marked.
+  assert.equal(shown(lines[3]), "[tk:fn] old() { [tc:/* gone]");
+  assert.equal(shown(lines[4]), "entirely different words here");
+  // The line after is read as the new side's, which is in no comment.
+  assert.equal(shown(lines[5]), "still */ [tk:let] x = [tn:1];");
+  assert.equal(shown(lines[6]), "[tk:in] a comment? no: a hunk starts anew");
+
+  assert.deepEqual(made.wordChanges("let a = one(x);", "let a = two(x, y);"), [[[8, 11]], [[8, 11], [13, 16]]]);
+  assert.deepEqual(made.wordChanges("same", "same"), [[], []]);
+  assert.deepEqual(made.wordChanges("", "x"), [[], []]);
+  const long = "x ".repeat(150);
+  assert.deepEqual(made.wordChanges(long, `${long}y`), [[], []], "too long to compare");
+
+  // Strings of three quotes go on over lines; keywords are the file's language's.
+  const run = (lines, path) => {
+    const carry = {};
+    return lines.map((text) => made.highlight(text, made.grammar(path), carry)
+      .map((part) => (typeof part === "string" ? part : `[${part.className}:${part.textContent}]`)).join(""));
+  };
+  assert.deepEqual(run(['x = """one', "two", 'three""" + 1', "", "y = '''z'''"], "a.py"),
+    ['x = [ts:"""one]', "[ts:two]", '[ts:three"""] + [tn:1]', "", "y = [ts:'''z''']"]);
+  assert.deepEqual(run(["/* a", "", "b */ end"], "a.go"), ["[tc:/* a]", "", "[tc:b */] end"]);
+  assert.deepEqual(run(["type end in fn"], "a.rs"), ["[tk:type] end [tk:in] [tk:fn]"]);
+  assert.deepEqual(run(["type end in fn"], "a.rb"), ["type [tk:end] [tk:in] [tk:fn]"]);
+  assert.deepEqual(run(["SELECT a FROM t"], "q.sql"), ["[tk:SELECT] a [tk:FROM] t"]);
+  assert.deepEqual(run(["if true then null"], "a.json"), ["if [tk:true] then [tk:null]"]);
+  assert.deepEqual(run(["func main() { defer f() }"], "main.go"), ["[tk:func] main() { [tk:defer] f() }"]);
+  assert.deepEqual(run(["public void run() {}"], "A.java"), ["[tk:public] [tk:void] run() {}"]);
+  assert.deepEqual(run(["if x; then echo; fi"], "run.sh"), ["[tk:if] x; [tk:then] echo; [tk:fi]"]);
+  assert.deepEqual(run(["const f = async () => null"], "a.ts"), ["[tk:const] f = [tk:async] () => [tk:null]"]);
+});
+
 test("a page not found offers to install the app", async () => {
   const install = "https://github.com/apps/x/installations/new";
   const lost = await page("/pr/o/r/7", { "/api/me": { login: "me", repositories: install } });

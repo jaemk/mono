@@ -57,38 +57,161 @@
     return rows;
   }
 
-  const KEYWORDS = new Set(("as async await break case catch class const continue crate def default defer del do dyn elif "
-    + "else end enum except export extends false finally fn for from func function go if impl import in interface is "
-    + "lambda let loop match mod module mut new nil none None not null of or and package pass pub raise ref return "
-    + "select self Self static struct super switch then this throw trait true True False try type typeof use var "
-    + "void where while with yield").split(" "));
+  const words = (list) => new Set(list.split(" "));
+  /** Each family of languages' keywords, by the extensions written in it. */
+  const KEYWORDS = [
+    [/\.rs$/, words("as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod "
+      + "move mut pub ref return self Self static struct super trait true type unsafe use where while")],
+    [/\.(js|mjs|cjs|ts|tsx|jsx)$/, words("as async await break case catch class const continue debugger default delete do else "
+      + "enum export extends false finally for from function if implements import in instanceof interface let new null of "
+      + "return static super switch this throw true try type typeof undefined var void while with yield")],
+    [/\.go$/, words("break case chan const continue default defer else fallthrough false for func go goto if import interface "
+      + "map nil package range return select struct switch true type var")],
+    [/\.py$/, words("and as assert async await break class continue def del elif else except False finally for from global if "
+      + "import in is lambda None nonlocal not or pass raise return True try while with yield")],
+    [/\.(rb|ex|exs)$/, words("alias and begin break case class def defmodule defp do else elsif end ensure false fn for if in "
+      + "module next nil not or redo rescue retry return self super then true undef unless until when while yield")],
+    [/(\.(sh|bash|zsh)|(^|\/)(Makefile|Dockerfile))$/, words("case do done elif else esac export fi for function if in local return then while")],
+    [/\.sql$/, words("alter and as by create delete drop from group having inner insert into join left limit not null on or "
+      + "order outer right select set table update values where")],
+    [/\.(java|kt|kts|swift|c|h|cc|cpp|hpp|cs|scala|dart|php|zig|proto|lua|hs|pl|r|nix|tf)$/, words("abstract break case catch "
+      + "class const continue default do else enum extends false final finally for fun func if implements import in interface "
+      + "let namespace new nil null override package private protected public return static struct super switch template this "
+      + "throw throws true try typename using val var virtual void when where while")],
+  ];
+  /** What the other kinds of file (data, markup) have of keywords. */
+  const CONSTANTS = words("true false null");
   const LINE_COMMENT = { "//": /\.(rs|js|mjs|cjs|ts|tsx|jsx|go|java|kt|kts|swift|c|h|cc|cpp|hpp|cs|scala|dart|php|scss|zig|proto)$/,
     "#": /(\.(py|rb|sh|bash|zsh|ya?ml|toml|pl|r|nix|tf|conf|ex|exs)|(^|\/)(Makefile|Dockerfile|\.gitignore))$/,
     "--": /\.(sql|lua|hs)$/ };
 
-  /** How to find a file's comments, strings, numbers, and words, or null for plain text. */
+  /**
+   * How to find a file's comments, strings, numbers, and words, or null for plain text: a
+   * pattern, with the file's keywords as its `words` (compared in lowercase when `lower`).
+   */
   function grammar(path) {
     const comment = Object.keys(LINE_COMMENT).find((c) => LINE_COMMENT[c].test(path));
     if (!comment && !/\.(css|json|html|xml|md)$/.test(path)) return null;
     const line = comment ? `${comment.replace(/[/]/g, "\\/")}.*|` : "";
     const quote = /\.rs$/.test(path) ? "'(?:\\\\.|[^'\\\\])'" : "'(?:\\\\.|[^'\\\\])*'?";
-    return new RegExp(`(${line}\\/\\*.*?(?:\\*\\/|$))|("(?:\\\\.|[^"\\\\])*"?|${quote}|\`[^\`]*\`?)|(\\b(?:0x[\\da-fA-F_]+|\\d[\\d_]*(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b)|([A-Za-z_]\\w*)`, "g");
+    // A string of three quotes can go on over lines.
+    const triple = /\.py$/.test(path) ? `"""[\\s\\S]*?(?:"""|$)|'''[\\s\\S]*?(?:'''|$)|` : "";
+    const found = new RegExp(`(${line}\\/\\*.*?(?:\\*\\/|$))|(${triple}"(?:\\\\.|[^"\\\\])*"?|${quote}|\`[^\`]*\`?)|(\\b(?:0x[\\da-fA-F_]+|\\d[\\d_]*(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b)|([A-Za-z_]\\w*)`, "g");
+    found.words = (KEYWORDS.find(([paths]) => paths.test(path)) || [null, CONSTANTS])[1];
+    found.lower = /\.sql$/.test(path);
+    return found;
   }
 
-  /** `text` as spans of its comments, strings, numbers, and keywords. */
-  function highlight(text, found) {
+  /** What ends a comment or string `match` (of `kind`) left open at its line's end, if it did. */
+  function leftOpen(match, kind) {
+    for (const [start, end, of] of [["/*", "*/", "tc"], ['"""', '"""', "ts"], ["'''", "'''", "ts"]]) {
+      if (kind === of && match.startsWith(start) && !(match.length >= start.length + end.length && match.endsWith(end))) return [end, of];
+    }
+    return null;
+  }
+
+  /**
+   * `text` as spans of its comments, strings, numbers, and keywords. `carry.open` is what
+   * ends a comment or string begun on a line before, and is set to this line's.
+   */
+  function highlight(text, found, carry = {}) {
     if (!found || text.length > 2000) return [text];
     const parts = [];
     let at = 0;
-    for (const m of text.matchAll(found)) {
-      const kind = m[1] ? "tc" : m[2] ? "ts" : m[3] ? "tn" : KEYWORDS.has(m[4]) ? "tk" : null;
+    if (carry.open) {
+      const [end, kind] = carry.open;
+      const closed = text.indexOf(end);
+      if (closed < 0) return text ? [el("span", { class: kind }, text)] : [];
+      at = closed + end.length;
+      parts.push(el("span", { class: kind }, text.slice(0, at)));
+      carry.open = null;
+    }
+    found.lastIndex = at;
+    for (let m = found.exec(text); m; m = found.exec(text)) {
+      const word = m[4] && (found.lower ? m[4].toLowerCase() : m[4]);
+      const kind = m[1] ? "tc" : m[2] ? "ts" : m[3] ? "tn" : found.words.has(word) ? "tk" : null;
       if (!kind) continue;
       if (m.index > at) parts.push(text.slice(at, m.index));
       parts.push(el("span", { class: kind }, m[0]));
       at = m.index + m[0].length;
+      if (at === text.length) carry.open = leftOpen(m[0], kind);
     }
     if (at < text.length) parts.push(text.slice(at));
     return parts;
+  }
+
+  /** `text` cut into words, runs of spaces, and single other characters. */
+  const tokens = (text) => text.match(/\w+|\s+|[^\w\s]/g) || [];
+
+  /**
+   * The parts of a removed line and of the added line in its place that differ, as `[start,
+   * end)` ranges of characters: `[removed, added]`. None when the lines share too little to
+   * be one line changed, or are too long to compare.
+   */
+  function wordChanges(was, now) {
+    const [a, b] = [tokens(was), tokens(now)];
+    if (!a.length || !b.length || a.length * b.length > 40000) return [[], []];
+    // The longest run of tokens both keep, in order.
+    const kept = Array.from({ length: a.length + 1 }, () => new Uint16Array(b.length + 1));
+    for (let i = a.length - 1; i >= 0; i--) {
+      for (let j = b.length - 1; j >= 0; j--) {
+        kept[i][j] = a[i] === b[j] ? kept[i + 1][j + 1] + 1 : Math.max(kept[i + 1][j], kept[i][j + 1]);
+      }
+    }
+    const solid = (list) => list.filter((t) => /\S/.test(t)).length;
+    let [i, j, shared] = [0, 0, 0];
+    const [same, other] = [new Set(), new Set()];
+    while (i < a.length && j < b.length) {
+      if (a[i] === b[j]) {
+        same.add(i);
+        other.add(j);
+        if (/\S/.test(a[i])) shared += 1;
+        i += 1;
+        j += 1;
+      } else if (kept[i + 1][j] >= kept[i][j + 1]) i += 1;
+      else j += 1;
+    }
+    if (shared * 3 < Math.max(solid(a), solid(b))) return [[], []];
+    const ranges = (list, keep) => {
+      const found = [];
+      let at = 0;
+      list.forEach((token, n) => {
+        if (!keep.has(n)) {
+          const last = found.at(-1);
+          if (last && last[1] === at) last[1] += token.length;
+          else found.push([at, at + token.length]);
+        }
+        at += token.length;
+      });
+      return found;
+    };
+    return [ranges(a, same), ranges(b, other)];
+  }
+
+  /** `parts` (text and spans) with the characters in `ranges` marked as changed. */
+  function marked(parts, ranges) {
+    if (!ranges.length) return parts;
+    const made = [];
+    let at = 0;
+    for (const part of parts) {
+      const text = typeof part === "string" ? part : part.textContent;
+      const pieces = [];
+      let from = 0;
+      for (const [start, end] of ranges) {
+        const [a, b] = [Math.max(start - at, from), Math.min(end - at, text.length)];
+        if (a >= b) continue;
+        if (a > from) pieces.push(text.slice(from, a));
+        pieces.push(el("mark", { class: "w" }, text.slice(a, b)));
+        from = b;
+      }
+      if (!pieces.length) made.push(part);
+      else {
+        if (from < text.length) pieces.push(text.slice(from));
+        made.push(...(typeof part === "string" ? pieces : [el("span", { class: part.className }, ...pieces)]));
+      }
+      at += text.length;
+    }
+    return made;
   }
 
   const IMAGE = /\.(png|jpe?g|gif|webp|avif|bmp|ico|svg)$/i;
@@ -930,8 +1053,8 @@
    * A line of code. Its indent is kept in `--tabs` and `--spaces`, so the rest of a wrapped
    * line is set in from where its code starts.
    */
-  function code(text, found) {
-    const cell = el("span", { class: "c" }, ...(text ? highlight(text, found) : [" "]));
+  function code(text, found, carry, changed = []) {
+    const cell = el("span", { class: "c" }, ...(text ? marked(highlight(text, found, carry), changed) : [" "]));
     const indent = /^[\t ]*/.exec(text)[0];
     const tabs = indent.split("\t").length - 1;
     if (tabs) cell.style.setProperty("--tabs", String(tabs));
@@ -1107,8 +1230,29 @@
         body.append(el("div", { class: "gap note" }, why));
       }
       widest(Math.max(1, ...rows.map((r) => Math.max(r.now || 0, r.was || 0))));
+      // What a line of the old file and of the new one are in the middle of (a comment, a
+      // string), within a hunk: a line both have moves both on.
+      const open = { old: {}, now: {} };
+      const carried = (kind) => (kind === "-" ? open.old : open.now);
+      // The words changed in each removed line whose place an added line takes.
+      const changes = new Map();
+      for (let i = 0; i < rows.length; i++) {
+        if (rows[i].kind !== "-") continue;
+        const removed = i;
+        while (rows[i + 1]?.kind === "-") i += 1;
+        const added = i + 1;
+        let adds = 0;
+        while (rows[added + adds]?.kind === "+") adds += 1;
+        for (let k = 0; k < Math.min(added - removed, adds, 50); k++) {
+          const [was, now] = wordChanges(rows[removed + k].text, rows[added + k].text);
+          changes.set(removed + k, was);
+          changes.set(added + k, now);
+        }
+      }
       rows.forEach((row, i) => {
         if (row.kind === "@") {
+          open.old = {};
+          open.now = {};
           const hidden = page.read || file.status === "removed" ? 0 : row.skipped;
           if (hidden) body.append(gap(row.after, hidden, row.text));
           else if (row.skipped || row.text) {
@@ -1124,13 +1268,14 @@
               on: { click: () => comment(i, line) },
             }, String(number)),
             el("span", { class: "s", "aria-hidden": "true" }, row.kind.trim()),
-            code(row.text, found));
+            code(row.text, found, carried(row.kind), changes.get(i)));
           // A tap anywhere on the line picks it; text being selected is not a tap.
           if (!page.read) {
             line.addEventListener("click", (event) => {
               if (!event.target.closest("button, a") && !String(window.getSelection?.() || "")) tap(i);
             });
           }
+          if (row.kind === " ") open.old = { open: open.now.open };
           body.append(line);
           lineAt.set(i, line);
         }
@@ -1570,5 +1715,5 @@
   }
 
   const started = start();
-  return { started, parsePatch, rowOf, named, ago, grammar, highlight, code, resumed };
+  return { started, parsePatch, rowOf, named, ago, grammar, highlight, code, resumed, wordChanges };
 });
