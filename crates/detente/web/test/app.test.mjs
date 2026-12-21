@@ -1431,6 +1431,91 @@ test("a tap on a line picks it to comment on, alone or with the lines to another
   assert.deepEqual(picked(), [5]);
 });
 
+test("an issue is read, commented on, edited, labeled, assigned, closed, and reopened", async () => {
+  const at = (day) => `2019-01-${String(day).padStart(2, "0")}T00:00:00Z`;
+  const ann = { login: "ann" };
+  const issue = (extra = {}) => ({
+    id: "I1", number: 8, title: "Broken `x`", url: "https://github.com/o/r/issues/8", state: "OPEN", stateReason: null,
+    createdAt: when, body: "It broke", bodyHTML: "<p>It broke</p>", viewerCanUpdate: true, author: ann,
+    assignees: { nodes: [{ login: "bo" }] }, labels: { nodes: [{ name: "bug", color: "ff0000" }] },
+    comments: { totalCount: 1, nodes: [said("<p>same here</p>", { id: "IC_1" })] },
+    timelineItems: { nodes: [
+      { __typename: "LabeledEvent", createdAt: at(1), actor: ann, label: { name: "bug" } },
+      { __typename: "CrossReferencedEvent", createdAt: at(2), actor: ann, source: { __typename: "PullRequest", number: 7, title: "Fix `x`", repository: { nameWithOwner: "o/r" } } },
+      { __typename: "CrossReferencedEvent", createdAt: at(3), actor: ann, source: { __typename: "Issue", number: 3, title: "Same", repository: { nameWithOwner: "o/other" } } },
+      { __typename: "CrossReferencedEvent", createdAt: at(4), actor: ann, source: { __typename: "Commit" } },
+    ] },
+    ...extra,
+  });
+  const given = {
+    "/api/issue/o/r/8": issue(),
+    "/api/pull/o/r/8/comment": said("<p>me too</p>", { id: "IC_2" }),
+    "/api/pull/o/r/8/act": { state: "closed", stateReason: "not_planned" },
+  };
+  const { view, window, sent, asked } = await page("/issue/o/r/8", given);
+  assert.equal(window.document.title, "Broken `x` #8");
+  assert.equal(view.querySelector("h1").textContent, "Broken x #8");
+  assert.equal(view.querySelector(".chip").textContent, "open");
+  assert.match(view.textContent, /It broke/);
+  assert.ok(!asked.some((a) => /files|viewed/.test(a)), "an issue has no files");
+  // What was said is open, with what happened: mentions lead to the page in the app.
+  const talk = [...view.querySelectorAll("details.card")].find((c) => /Conversation/.test(c.textContent));
+  assert.ok(talk.open);
+  assert.match(talk.querySelector("summary").textContent, /Conversation \(1\)/);
+  const events = [...talk.querySelectorAll(".event")];
+  assert.deepEqual(events.map((e) => e.textContent.replace(/ \d+\w+ ago$/, "")),
+    ["ann added the label bug", "ann mentioned this in o/r#7 Fix x", "ann mentioned this in o/other#3 Same"]);
+  assert.deepEqual(events.slice(1).map((e) => e.querySelector("a").getAttribute("href")), ["/pr/o/r/7", "/issue/o/other/3"]);
+
+  // A comment is sent as to a pull request, and shows.
+  const box = [...view.querySelectorAll("textarea")].find((t) => t.placeholder === "Comment");
+  box.value = "me too";
+  box.dispatchEvent(new window.Event("input"));
+  assert.deepEqual(JSON.parse(window.localStorage.getItem("writing:issue/o/r/8")), { comment: "me too" });
+  button(view, "Comment").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1), { url: "/api/pull/o/r/8/comment", body: { body: "me too" } });
+  assert.match(view.textContent, /Conversation \(2\).*same here.*me too/s);
+
+  // It is closed for a reason, and opened again.
+  assert.deepEqual([button(view, "Close"), button(view, "Reopen")].map(Boolean), [true, false]);
+  button(view, "Close as not planned").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { action: "state", open: false, issue: true, reason: "not_planned" });
+  assert.deepEqual([view.querySelector(".chip").textContent, view.querySelector(".chip").className], ["closed, not planned", "chip not-planned"]);
+  assert.deepEqual([button(view, "Close"), button(view, "Reopen")].map(Boolean), [false, true]);
+  given["/api/pull/o/r/8/act"] = { state: "open", stateReason: null };
+  button(view, "Reopen").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { action: "state", open: true, issue: true });
+  assert.equal(view.querySelector(".chip").textContent, "open");
+  given["/api/pull/o/r/8/act"] = { state: "closed", stateReason: "completed" };
+  button(view, "Close").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { action: "state", open: false, issue: true, reason: "completed" });
+  assert.deepEqual([view.querySelector(".chip").textContent, view.querySelector(".chip").className], ["closed, done", "chip done"]);
+
+  // Its title and description are edited as an issue's.
+  given["/api/pull/o/r/8/act"] = { title: "Fixed", body: "now", bodyHTML: "<p>now</p>" };
+  button(view, "Edit title and description").click();
+  view.querySelector("input[aria-label=Title]").value = "Fixed";
+  button(view, "Save").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { action: "edit", title: "Fixed", body: "It broke", issue: true });
+  assert.equal(view.querySelector("h1").textContent, "Fixed #8");
+  assert.match(view.textContent, /Assignees.*bo/s);
+  assert.match(view.textContent, /Labels.*bug/s);
+
+  // One who may not change it only comments; one closed without a reason is just closed.
+  const read = await page("/issue/o/r/8", { "/api/issue/o/r/8": issue({ viewerCanUpdate: false, state: "CLOSED", bodyHTML: "", comments: { totalCount: 0, nodes: [] }, timelineItems: { nodes: [] } }) });
+  assert.deepEqual([button(read.view, "Reopen"), button(read.view, "Edit title and description")], [undefined, undefined]);
+  assert.equal(read.view.querySelector(".chip").textContent, "closed");
+  assert.ok(button(read.view, "Comment"));
+  assert.ok(!/Conversation|Description/.test(read.view.textContent));
+  const gone = await page("/issue/o/r/9", {});
+  assert.match(gone.view.querySelector("[role=alert]").textContent, /no \/api\/issue\/o\/r\/9/);
+});
+
 test("pull requests and issues are searched for", async () => {
   const issue = { __typename: "Issue", number: 9, title: "Broken", url: "https://github.com/o/r/issues/9", state: "OPEN",
     updatedAt: when, repository: { nameWithOwner: "o/r" }, author: { login: "bo" }, comments: { totalCount: 1 } };
@@ -1438,7 +1523,7 @@ test("pull requests and issues are searched for", async () => {
   const { view, window } = await page("/search?q=repo%3Ao%2Fr+is%3Aopen&issues=true", given);
   assert.equal(window.document.title, "repo:o/r is:open - search");
   const link = view.querySelector("a.row");
-  assert.deepEqual([link.getAttribute("href"), link.target], [issue.url, "_blank"]);
+  assert.deepEqual([link.getAttribute("href"), link.target], ["/issue/o/r/9", ""]);
   assert.match(link.textContent, /o\/r #9Brokenbo, 3h agoopen1 comment/);
   const form = view.querySelector("form[role=search]");
   assert.deepEqual([form.querySelector("input").value, form.querySelector("select").value], ["repo:o/r is:open", "true"]);

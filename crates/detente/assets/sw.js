@@ -9,7 +9,7 @@
   const WAIT = 3000;
 
   /** Whether `url` is a page of the app: all of them are the one document. */
-  const isPage = (url) => url.pathname === "/" || url.pathname === "/search" || url.pathname.startsWith("/pr/");
+  const isPage = (url) => url.pathname === "/" || url.pathname === "/search" || url.pathname.startsWith("/pr/") || url.pathname.startsWith("/issue/");
 
   /** What `request` is kept as, or null for one that is not kept. */
   function kept(request) {

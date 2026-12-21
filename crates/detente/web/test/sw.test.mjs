@@ -72,6 +72,7 @@ test("the network is asked first, and what is kept answers when it fails or is s
   assert.deepEqual([...w.stores.get("detente-shell-1").keys()], ["/app.js", "/"]);
   // The network fails: what was kept answers.
   net = async () => { throw new TypeError("offline"); };
+  assert.equal((await w.asks("/issue/o/r/8", { mode: "navigate" })).body, "net /pr/o/r/7");
   assert.equal((await w.asks("/search", { mode: "navigate" })).body, "net /pr/o/r/7");
   assert.equal((await w.asks("/app.js")).body, "net /app.js");
   // With nothing kept the failure is the browser's to show.

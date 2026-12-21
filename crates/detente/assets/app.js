@@ -336,7 +336,9 @@
   function chip(of) {
     const state = of.state || "OPEN";
     const word = state === "OPEN" ? (of.isDraft ? "draft" : "open") : state.toLowerCase();
-    return el("span", { class: `chip ${word}` }, word);
+    // An issue closed as done is not one refused.
+    const how = { COMPLETED: "done", NOT_PLANNED: "not planned" }[state === "CLOSED" && of.stateReason];
+    return el("span", { class: `chip ${how ? how.replace(" ", "-") : word}` }, how ? `closed, ${how}` : word);
   }
   /** The links at the top of a page, and reading it again: a home screen app has no reload. */
   const top = (...links) => el("div", { class: "top small" }, ...links,
@@ -374,7 +376,7 @@
   /** An issue, which opens on GitHub as this site shows only pull requests. */
   function issueRow(issue) {
     const repo = issue.repository.nameWithOwner;
-    return el("a", { class: "row", href: issue.url, target: "_blank", rel: "noopener noreferrer" },
+    return el("a", { class: "row", href: `/issue/${repo}/${issue.number}` },
       el("span", { class: "muted small" }, `${repo} #${issue.number}`),
       el("b", {}, titled(issue.title)),
       el("span", { class: "facts small" },
@@ -686,7 +688,7 @@
       const title = el("input", { type: "text", "aria-label": "Title", value: pull.title });
       const cancel = el("button", { type: "button", class: "plain", on: { click: () => holder.replaceChildren(open) } }, "Cancel");
       const write = composer("Description", [["Save", async (body) => {
-        const done = await send(`${page.api}/act`, { action: "edit", title: title.value, body });
+        const done = await send(`${page.api}/act`, { action: "edit", title: title.value, body, issue: page.issue });
         Object.assign(pull, done);
         document.title = `${pull.title} #${pull.number}`;
         for (const draw of page.parts) draw();
@@ -988,15 +990,22 @@
       case "ReopenedEvent": return [at, `${actor} reopened this`];
       case "ReadyForReviewEvent": return [at, `${actor} marked this ready for review`];
       case "ConvertToDraftEvent": return [at, `${actor} made this a draft`];
+      case "CrossReferencedEvent": {
+        const from = item.source;
+        if (!from?.number) return null;
+        const repo = from.repository.nameWithOwner;
+        const kind = from.__typename === "PullRequest" ? "pr" : "issue";
+        return [at, `${actor} mentioned this in `, el("a", { href: `/${kind}/${repo}/${from.number}` }, `${repo}#${from.number}`), " ", titled(from.title)];
+      }
       case "RenamedTitleEvent":
         return [at, `${actor} changed the title from `, el("q", {}, titled(item.previousTitle)), " to ", el("q", {}, titled(item.currentTitle))];
       default: return null;
     }
   }
 
-  function conversation(pull, now, page) {
+  function conversation(pull, now, page, open = false) {
     // A review without text says nothing its threads or state do not.
-    const reviews = pull.reviews.nodes.filter((r) => r.bodyHTML || r.state !== "COMMENTED");
+    const reviews = (pull.reviews?.nodes || []).filter((r) => r.bodyHTML || r.state !== "COMMENTED");
     const comments = [...pull.comments.nodes, ...reviews]
       .map((comment) => [Date.parse(comment.createdAt || comment.submittedAt), () => said(comment, now, { page })]);
     const events = (pull.timelineItems?.nodes || [])
@@ -1007,9 +1016,9 @@
         el("span", { class: "muted", title: new Date(when).toLocaleString() }, ago(when, now)))]);
     const all = [...comments, ...events].sort((a, b) => a[0] - b[0]).map(([, make]) => make());
     const older = pull.comments.totalCount > pull.comments.nodes.length
-      || pull.reviews.totalCount > pull.reviews.nodes.length;
+      || pull.reviews?.totalCount > pull.reviews?.nodes.length;
     if (!all.length) return null;
-    return card(`Conversation (${comments.length})`, false,
+    return card(`Conversation (${comments.length})`, open,
       older && el("p", { class: "muted small" }, outside(pull.url, "Older comments are on GitHub.")),
       ...all);
   }
@@ -1904,12 +1913,53 @@
     }
   });
 
+  /**
+   * An issue: what it says, what was said and happened, and what may be done to it (DWEB-42).
+   * What is done to an issue is sent as for a pull request, which GitHub takes it to be one of.
+   */
+  async function issuePage(path) {
+    const issue = await ask(`/api/issue/${path}`);
+    document.title = `${issue.title} #${issue.number}`;
+    const page = { api: `/api/pull/${path}`, pull: issue, issue: true, writing: writingStore(`issue/${path}`), parts: [] };
+    const redraw = () => { for (const draw of page.parts) draw(); };
+    /** Closes the issue as `reason`, or opens it again. */
+    const turn = (label, open, reason) => el("button", { type: "button", on: { click: function () {
+      act([this], write.status, async () => {
+        const done = await send(`${page.api}/act`, { action: "state", open, issue: true, reason });
+        issue.state = done.state.toUpperCase();
+        issue.stateReason = done.stateReason?.toUpperCase();
+        redraw();
+      });
+    } } }, label);
+    const turns = el("span", { class: "turns" });
+    const write = composer("Comment", [["Comment", async (body) => {
+      issue.comments.nodes.push(await send(`${page.api}/comment`, { body }));
+      issue.comments.totalCount += 1;
+      redraw();
+    }]], [turns], page.writing.of("comment"));
+    page.parts.push(() => turns.replaceChildren(...present(!issue.viewerCanUpdate ? [] : issue.state === "OPEN"
+      ? [turn("Close", false, "completed"), turn("Close as not planned", false, "not_planned")]
+      : [turn("Reopen", true)])));
+    show(
+      el("header", { class: "pad" },
+        top(el("a", { href: "/" }, "All pull requests"), outside(issue.url, "GitHub")),
+        live(page, () => el("h1", {}, titled(issue.title), " ", el("span", { class: "muted" }, `#${issue.number}`))),
+        live(page, () => el("div", { class: "facts small" }, chip(issue), by(issue.author, issue.createdAt, Date.now()))),
+        issue.viewerCanUpdate && editPull(page)),
+      live(page, () => issue.bodyHTML && card("Description", true, clamped(text(issue.bodyHTML)))),
+      assignees(issue, page), labels(issue, page),
+      live(page, () => conversation(issue, Date.now(), page, true)),
+      el("div", { class: "pad" }, write.element));
+    redraw();
+  }
+
   function start() {
     show(el("p", { class: "center muted", role: "status" }, "Loading..."));
     const pull = /^\/pr\/([^/]+\/[^/]+\/\d+)$/.exec(location.pathname);
-    listed = !pull;
     const repo = /^\/pr\/([^/]+)\/([^/]+)$/.exec(location.pathname);
-    const page = pull ? pullPage(pull[1]) : repo ? repoPage(repo[1], repo[2])
+    const issue = /^\/issue\/([^/]+\/[^/]+\/\d+)$/.exec(location.pathname);
+    listed = !pull && !issue;
+    const page = pull ? pullPage(pull[1]) : repo ? repoPage(repo[1], repo[2]) : issue ? issuePage(issue[1])
       : location.pathname === "/search" ? searchPage() : home();
     return page.catch(fail);
   }

@@ -247,3 +247,9 @@ A service worker keeps the shell (the document, `app.js`, `app.css`, the icon) a
 GitHub says. The network is asked first; what is kept is used when it fails or takes over 3
 seconds, so the home screen app opens offline and says "You are offline." where a page would
 have loaded.
+
+### DWEB-42
+`/issue/OWNER/NAME/N` shows an issue: its description, assignees, labels, comments, and what
+happened to it (labels, renames, mentions, closing). It can be commented on, and by one who
+may change it: edited, labeled, assigned, closed as completed or as not planned, and reopened.
+GitHub's own path (`/OWNER/NAME/issues/N`) leads to it, as do issues in a search.

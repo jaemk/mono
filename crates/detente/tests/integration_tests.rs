@@ -4,7 +4,7 @@ use axum::{
     extract::{Form, Path, Query, State as AxumState},
     http::{header, HeaderMap, StatusCode, Uri},
     response::IntoResponse,
-    routing::{delete, get, post, put},
+    routing::{delete, get, patch, post, put},
     Json, Router,
 };
 use axum_test::{TestResponse, TestServer};
@@ -98,6 +98,11 @@ async fn graphql(
         ] } } } })
     } else if query.contains("headRefOid state") {
         json!({ "repository": { "pullRequest": { "headRefOid": "c", "state": "OPEN" } } })
+    } else if query.contains("issue(number") {
+        match body["variables"]["number"] == 8 {
+            true => json!({ "repository": { "issue": { "title": "Eight" } } }),
+            false => json!({ "repository": { "issue": null } }),
+        }
     } else if query.contains("pullRequest(") {
         match body["variables"]["number"] == 7 {
             true => json!({ "repository": { "pullRequest": { "title": "Seven" } } }),
@@ -263,7 +268,7 @@ async fn rest(
         "assignees" => json!({ "assignees": [{ "login": "bo", "id": 3 }] }),
         _ if method == "PATCH" => json!({
             "title": body["title"], "body": body["body"], "body_html": "<p>made</p>",
-            "state": body["state"],
+            "state": body["state"], "state_reason": body["state_reason"],
         }),
         "logs" => return axum::response::Redirect::to("/raw-log").into_response(),
         _ => json!({}),
@@ -339,6 +344,7 @@ async fn site_with(config: Config) -> (TestServer, GitHub) {
             "/repos/{owner}/{repo}/issues/{number}/assignees",
             post(rest).delete(rest),
         )
+        .route("/repos/{owner}/{repo}/issues/{number}", patch(rest))
         .route("/repos/{owner}/{repo}/pulls/{number}/merge", put(rest))
         .route(
             "/repos/{owner}/{repo}/pulls/{number}/update-branch",
@@ -1191,7 +1197,7 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
     }
     act(json!({ "action": "state", "open": false }))
         .await
-        .assert_json(&json!({ "state": "closed" }));
+        .assert_json(&json!({ "state": "closed", "stateReason": null }));
     act(json!({ "action": "assignee", "login": "bo", "on": true }))
         .await
         .assert_json(&json!(["bo"]));
@@ -1394,4 +1400,66 @@ async fn searches_go_to_github_and_the_site_can_be_added_to_a_home_screen() {
     assert!(policy.to_str().unwrap().contains("worker-src 'self'"));
     // A video in a comment plays from where GitHub keeps it.
     assert!(policy.to_str().unwrap().contains("media-src https:"));
+}
+
+/// DWEB-42
+#[tokio::test]
+async fn issues_are_read_edited_and_closed() {
+    let (server, github) = site(ORIGIN).await;
+    server
+        .get("/api/issue/o/r/8")
+        .await
+        .assert_status_unauthorized();
+    sign_in(&server).await;
+    let issue = server.get("/api/issue/o/r/8").await;
+    issue.assert_json(&json!({ "title": "Eight" }));
+    let asked_for: Vec<Value> = asked(&github, "variables");
+    assert_eq!(
+        asked_for.last(),
+        Some(&json!({ "owner": "o", "name": "r", "number": 8 }))
+    );
+    server
+        .get("/api/issue/o/r/9")
+        .await
+        .assert_status_not_found();
+    server
+        .get("/api/issue/o/..%2Fx/8")
+        .await
+        .assert_status_not_found();
+    // Its page is the one document, and GitHub's path leads to it.
+    server.get("/issue/o/r/8").await.assert_status_ok();
+    let moved = server.get("/o/r/issues/8").await;
+    assert_eq!(moved.header("location"), "/issue/o/r/8");
+    server
+        .get("/o/..%2Fx/issues/8")
+        .await
+        .assert_status_not_found();
+
+    let act = |body: Value| write(&server, "/api/pull/o/r/8/act", body);
+    act(json!({ "action": "edit", "title": "New", "body": "text", "issue": true }))
+        .await
+        .assert_json(&json!({ "title": "New", "body": "text", "bodyHTML": "<p>made</p>" }));
+    let closed =
+        json!({ "action": "state", "open": false, "issue": true, "reason": "not_planned" });
+    act(closed)
+        .await
+        .assert_json(&json!({ "state": "closed", "stateReason": "not_planned" }));
+    act(json!({ "action": "state", "open": true, "issue": true }))
+        .await
+        .assert_json(&json!({ "state": "open", "stateReason": null }));
+    for refused in [
+        json!({ "action": "state", "open": false, "issue": true, "reason": "bored" }),
+        json!({ "action": "state", "open": true, "issue": true, "reason": "completed" }),
+        json!({ "action": "state", "open": false, "reason": "completed" }),
+    ] {
+        act(refused).await.assert_status_bad_request();
+    }
+    assert_eq!(
+        asked(&github, "rest"),
+        [
+            json!(["PATCH", "/repos/o/r/issues/8", { "title": "New", "body": "text" }]),
+            json!(["PATCH", "/repos/o/r/issues/8", { "state": "closed", "state_reason": "not_planned" }]),
+            json!(["PATCH", "/repos/o/r/issues/8", { "state": "open" }]),
+        ]
+    );
 }
