@@ -225,6 +225,7 @@ test("files come a hundred at a time, and their rows as they come near", async (
   assert.equal(files[51].querySelectorAll(".ln").length, 0);
 });
 
+const button = (root, label) => [...root.querySelectorAll("button")].find((b) => b.textContent === label);
 const settle = (window) => new Promise((r) => window.setTimeout(r, 5));
 const COMMIT = "c".repeat(40);
 
@@ -283,7 +284,7 @@ test("lines are commented on, and the pull request reviewed", async () => {
   const { view, bar, sent, window, scrolled } = await page("/pr/o/r/7", given);
   const a = view.querySelector(".file");
   a.querySelector(".ln .n").click();
-  a.querySelector(".thread button:nth-child(2)").click();
+  button(a.querySelector(".thread"), "Cancel").click();
   assert.equal(a.querySelector(".thread"), null, "cancelled");
 
   a.querySelector(".ln.del .n").click();
@@ -314,7 +315,7 @@ test("lines are commented on, and the pull request reviewed", async () => {
   text.value = "ship it";
   approve.click();
   await settle(window);
-  assert.deepEqual(sent.at(-1).body, { event: "APPROVE", body: "ship it", commit: COMMIT });
+  assert.deepEqual(sent.at(-1).body, { event: "APPROVE", body: "ship it", commit: COMMIT, comments: [] });
   assert.equal(review.querySelector("[role=status]").textContent, "Can not approve your own pull request");
   assert.equal(text.value, "ship it", "kept to send again");
   given["/api/pull/o/r/7/review"] = { state: "CHANGES_REQUESTED" };
@@ -355,4 +356,125 @@ test("the files show all changes, those since your last review, or one commit's"
   const reviewed = pull({ headRefOid: c3, viewerLatestReview: { commit: { oid: c3 } } });
   const same = await page("/pr/o/r/7", answers(reviewed, [file("a.rs")]));
   assert.deepEqual([...same.view.querySelectorAll(".range option")].map((o) => o.value), [""]);
+});
+
+test("lines are commented on in ranges, with suggestions, or kept for the review", async () => {
+  const PATCH3 = "@@ -1,3 +1,3 @@\n one\n two\n-old\n+new\n@@ -9,1 +9,1 @@\n-x\n+y";
+  const given = answers(pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 0, nodes: [] } }), [file("a.rs", { patch: PATCH3 })]);
+  given["/api/pull/o/r/7/line"] = said("<p>here</p>");
+  given["/api/pull/o/r/7/review"] = { state: "COMMENTED" };
+  const { view, sent, window } = await page("/pr/o/r/7", given);
+  const a = view.querySelector(".file");
+  const numbers = () => [...a.querySelectorAll(".ln .n")];
+  numbers()[0].click();
+  numbers()[3].click();
+  const holder = a.querySelector(".thread");
+  assert.equal(holder.querySelector("textarea").placeholder, "Comment on lines 1-3");
+  assert.equal(holder.previousSibling.textContent, "3new");
+  button(holder, "Suggest a change").click();
+  assert.equal(holder.querySelector("textarea").value, "```suggestion\none\ntwo\nnew\n```");
+  numbers()[5].click();
+  assert.equal(a.querySelectorAll(".thread").length, 1, "another hunk starts again");
+  assert.equal(a.querySelector(".thread textarea").placeholder, "Comment on line 9");
+  numbers()[2].click();
+  const left = a.querySelector(".thread");
+  assert.equal(button(left, "Suggest a change"), undefined, "only of the head's lines");
+  left.querySelector("textarea").value = "gone";
+  button(left, "Add to review").click();
+  await settle(window);
+  assert.match(a.textContent, /Pending on line 3, sent with your review\s*gone/);
+  numbers()[4].click();
+  button(a.querySelector(".pending"), "Remove").click();
+  assert.equal(a.querySelector(".pending"), null);
+  button(a.querySelector(".thread"), "Cancel").click();
+  a.querySelector(".ln.del .n").click();
+  a.querySelector(".thread textarea").value = "gone";
+  button(a.querySelector(".thread"), "Add to review").click();
+  await settle(window);
+  const review = view.querySelector("#review");
+  assert.match(review.textContent, /1 pending comment will be sent with it/);
+  assert.deepEqual(JSON.parse(window.localStorage.getItem("pending:o/r/7")),
+    [{ path: "a.rs", side: "LEFT", body: "gone", line: 3 }]);
+
+  numbers()[0].click();
+  numbers()[1].click();
+  const range = a.querySelector(".thread:not(.pending)");
+  range.querySelector("textarea").value = "both";
+  button(range, "Comment").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { body: "both", path: "a.rs", line: 2, start_line: 1, side: "RIGHT", commit: COMMIT });
+  assert.match(a.textContent, /lines 1-2, open/);
+
+  // A reload keeps it, and the review sends it.
+  const again = await page("/pr/o/r/7", given, (w) => w.localStorage.setItem("pending:o/r/7", window.localStorage.getItem("pending:o/r/7")));
+  const kept = again.view.querySelector(".pending");
+  assert.equal(kept.previousSibling.textContent, "3old");
+  const before = again.asked.length;
+  button(again.view.querySelector("#review"), "Comment").click();
+  await settle(again.window);
+  assert.deepEqual(again.sent.at(-1).body, { event: "COMMENT", body: "", commit: COMMIT, comments: [{ path: "a.rs", line: 3, side: "LEFT", body: "gone" }] });
+  assert.equal(again.window.localStorage.getItem("pending:o/r/7"), "[]");
+  assert.ok(again.asked.slice(before).includes("GET /api/pull/o/r/7"), "read again");
+  assert.equal(again.view.querySelector(".pending"), null);
+
+  const broken = await page("/pr/o/r/7", given, (w) => w.localStorage.setItem("pending:o/r/7", "{"));
+  assert.equal(broken.view.querySelector(".pending"), null);
+});
+
+test("comments are reacted to, edited, deleted, and their suggestions committed", async () => {
+  const groups = [{ content: "THUMBS_UP", viewerHasReacted: false, reactors: { totalCount: 2 } }, { content: "EYES", viewerHasReacted: false, reactors: { totalCount: 0 } }];
+  const mine = said("<p>use this</p>", {
+    id: "PRRC_1", body: "use this\r\n```suggestion\r\nfixed\r\n```", viewerCanUpdate: true, viewerCanDelete: true, reactionGroups: groups,
+  });
+  const t = thread({ id: "T1", startLine: 1, line: 2, comments: { totalCount: 1, nodes: [mine] } });
+  const p = pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 1, nodes: [t] },
+    comments: { totalCount: 1, nodes: [said("<p>top</p>", { id: "IC_1", reactionGroups: [] })] }, reviews: { totalCount: 0, nodes: [] } });
+  const given = answers(p, [file("a.rs")]);
+  given["/api/comment/PRRC_1/react"] = [{ ...groups[0], viewerHasReacted: true, reactors: { totalCount: 3 } }];
+  given["/api/comment/PRRC_1/edit"] = { bodyHTML: "<p>changed</p>" };
+  given["/api/comment/PRRC_1/delete"] = { deleted: true };
+  given["/api/pull/o/r/7/suggestion"] = [400, { error: "The branch has new commits. Reload to see them." }];
+  const { view, sent, window } = await page("/pr/o/r/7", given, (w) => { w.confirm = () => true; });
+  const box = view.querySelector(".thread .said");
+  assert.equal(box.querySelector(".react").textContent, "\u{1F44D} 2");
+  box.querySelector(".react").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1), { url: "/api/comment/PRRC_1/react", body: { content: "THUMBS_UP", on: true } });
+  assert.equal(box.querySelector(".react").getAttribute("aria-pressed"), "true");
+  const pick = box.querySelector("select");
+  pick.value = "EYES";
+  pick.dispatchEvent(new window.Event("change"));
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { content: "EYES", on: true });
+  assert.equal(pick.value, "");
+
+  const apply = button(box, "Commit suggestion");
+  apply.click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { path: "a.rs", start: 1, end: 2, text: "fixed", commit: COMMIT });
+  assert.match(box.textContent, /The branch has new commits/);
+  assert.equal(apply.disabled, false);
+  given["/api/pull/o/r/7/suggestion"] = { commit: "d".repeat(40) };
+  apply.click();
+  await settle(window);
+  assert.deepEqual([apply.textContent, apply.disabled], ["Committed", true]);
+
+  button(box, "Edit").click();
+  const edit = box.querySelector("textarea");
+  assert.match(edit.value, /^use this/);
+  button(box, "Cancel").click();
+  assert.equal(box.querySelector("textarea"), null);
+  assert.match(box.textContent, /use this/);
+  button(box, "Edit").click();
+  box.querySelector("textarea").value = "changed";
+  button(box, "Save").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1), { url: "/api/comment/PRRC_1/edit", body: { body: "changed" } });
+  assert.match(box.textContent, /changed/);
+
+  button(box, "Delete").click();
+  await settle(window);
+  assert.equal(sent.at(-1).url, "/api/comment/PRRC_1/delete");
+  assert.equal(view.querySelector(".thread .said"), null);
+  assert.equal(button(view.querySelector("details.card .said"), "Edit"), undefined, "not the user's");
 });

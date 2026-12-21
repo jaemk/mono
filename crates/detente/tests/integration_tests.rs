@@ -104,8 +104,15 @@ async fn graphql(
     Json(json!({ "data": data })).into_response()
 }
 
-const MUTATIONS: [&str; 5] = [
+const MUTATIONS: [&str; 12] = [
     "addPullRequestReviewThreadReply",
+    "updateIssueComment",
+    "updatePullRequestReviewComment",
+    "updatePullRequestReview",
+    "deleteIssueComment",
+    "deletePullRequestReviewComment",
+    "addReaction",
+    "removeReaction",
     "unresolveReviewThread",
     "resolveReviewThread",
     "unmarkFileAsViewed",
@@ -130,6 +137,13 @@ fn mutation(fake: &mut Fake, query: &str, variables: &Value) -> axum::response::
         "addPullRequestReviewThreadReply" => json!({ "comment": { "bodyHTML": "<p>ok</p>" } }),
         "resolveReviewThread" => json!({ "thread": { "isResolved": true } }),
         "unresolveReviewThread" => json!({ "thread": { "isResolved": false } }),
+        "updateIssueComment" => json!({ "issueComment": { "bodyHTML": "<p>edited</p>" } }),
+        "updatePullRequestReviewComment" => {
+            json!({ "pullRequestReviewComment": { "bodyHTML": "<p>edited</p>" } })
+        }
+        "addReaction" | "removeReaction" => json!({ "subject": { "reactionGroups": [
+            { "content": variables["content"], "viewerHasReacted": name == "addReaction" },
+        ] } }),
         _ => json!({ "clientMutationId": null }),
     };
     Json(json!({ "data": { name: done } })).into_response()
@@ -151,6 +165,7 @@ async fn posted(
         return (StatusCode::UNPROCESSABLE_ENTITY, Json(said)).into_response();
     }
     Json(json!({
+        "node_id": "IC_9", "body": body["body"],
         "created_at": "2026-12-20T00:00:00Z", "body_html": "<p>posted</p>",
         "user": { "login": "Ann" }, "state": "APPROVED",
     }))
@@ -206,6 +221,30 @@ async fn commit(
     Json(json!({ "files": [] }))
 }
 
+async fn head(Path(path): Path<(String, String, u32)>) -> Json<Value> {
+    let sha = if path.2 == 7 {
+        "c".repeat(40)
+    } else {
+        "e".repeat(40)
+    };
+    Json(json!({ "head": { "sha": sha, "ref": "fix", "repo": { "full_name": "fork/r" } } }))
+}
+
+async fn contents(AxumState(fake): AxumState<GitHub>, uri: Uri) -> Json<Value> {
+    (fake.lock().unwrap().asked).push(("contents".into(), json!(uri.to_string())));
+    // GitHub wraps its base64 in lines.
+    Json(json!({ "content": "YQpi\nCmMK\n", "sha": "blob" }))
+}
+
+async fn put_contents(
+    AxumState(fake): AxumState<GitHub>,
+    uri: Uri,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    (fake.lock().unwrap().asked).push(("put".into(), json!([uri.path(), body])));
+    Json(json!({ "commit": { "sha": "d".repeat(40) } }))
+}
+
 /// The site at `origin` with a GitHub of its own, in a browser keeping its cookies.
 async fn site(origin: &str) -> (TestServer, GitHub) {
     let github: GitHub = Arc::new(Mutex::new(Fake {
@@ -223,6 +262,11 @@ async fn site(origin: &str) -> (TestServer, GitHub) {
         .route("/repos/{owner}/{repo}/pulls/{number}/files", get(files))
         .route("/repos/{owner}/{repo}/pulls/{number}/commits", get(commits))
         .route("/repos/{owner}/{repo}/compare/{spec}", get(compared))
+        .route("/repos/{owner}/{repo}/pulls/{number}", get(head))
+        .route(
+            "/repos/{owner}/{repo}/contents/{*path}",
+            get(contents).put(put_contents),
+        )
         .route("/repos/{owner}/{repo}/commits/{sha}", get(commit))
         .route(
             "/repos/{owner}/{repo}/issues/{number}/comments",
@@ -577,7 +621,9 @@ async fn comments_and_reviews_are_posted_as_the_user() {
     let commit = "a1".repeat(20);
     let comment = write(&server, "/api/pull/o/r/7/comment", json!({ "body": "hi" })).await;
     comment.assert_json(&json!({
-        "createdAt": "2026-12-20T00:00:00Z", "bodyHTML": "<p>posted</p>", "author": { "login": "Ann" },
+        "id": "IC_9", "createdAt": "2026-12-20T00:00:00Z", "body": "hi", "bodyHTML": "<p>posted</p>",
+        "author": { "login": "Ann" }, "viewerCanUpdate": true, "viewerCanDelete": true,
+        "reactionGroups": [],
     }));
     let approve = json!({ "event": "APPROVE", "body": " ", "commit": commit });
     let approved = write(&server, "/api/pull/o/r/7/review", approve).await;
@@ -799,4 +845,109 @@ async fn commits_and_the_files_of_a_range_are_read() {
         let refused = server.get(&format!("/api/pull/o/r/7/range?{query}")).await;
         refused.assert_status_not_found();
     }
+}
+
+/// DWEB-25, DWEB-26, DWEB-27
+#[tokio::test]
+async fn suggestions_ranges_reviews_and_comments_are_changed_as_the_user() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let commit = "c".repeat(40);
+    let sent = json!({ "path": "src/a b.rs", "start": 2, "end": 2, "text": "B", "commit": commit });
+    let done = write(&server, "/api/pull/o/r/7/suggestion", sent.clone()).await;
+    done.assert_json(&json!({ "commit": "d".repeat(40) }));
+    let read = format!("/repos/fork/r/contents/src/a%20b.rs?ref={commit}");
+    assert_eq!(asked(&github, "contents"), [json!(read)]);
+    let put = &asked(&github, "put")[0];
+    assert_eq!(put[0], "/repos/fork/r/contents/src/a%20b.rs");
+    assert_eq!(put[1]["content"], "YQpCCmMK", "a, B, c");
+    assert_eq!(
+        (&put[1]["sha"], &put[1]["branch"]),
+        (&json!("blob"), &json!("fix"))
+    );
+
+    let moved = write(&server, "/api/pull/o/r/8/suggestion", sent.clone()).await;
+    moved.assert_status_bad_request();
+    assert!(moved.text().contains("new commits"));
+    let mut outside = sent.clone();
+    outside["end"] = 9.into();
+    write(&server, "/api/pull/o/r/7/suggestion", outside)
+        .await
+        .assert_status_bad_request();
+    let mut away = sent;
+    away["path"] = "../x".into();
+    write(&server, "/api/pull/o/r/7/suggestion", away)
+        .await
+        .assert_status_bad_request();
+    assert_eq!(asked(&github, "put").len(), 1);
+
+    let range = json!({
+        "body": "both", "path": "a.rs", "line": 4, "start_line": 2, "side": "RIGHT", "commit": commit,
+    });
+    write(&server, "/api/pull/o/r/7/line", range.clone())
+        .await
+        .assert_status_ok();
+    let posted = asked(&github, "post");
+    assert_eq!(posted[0][1]["start_line"], 2);
+    assert_eq!(posted[0][1]["start_side"], "RIGHT");
+    let mut backwards = range;
+    backwards["start_line"] = 4.into();
+    write(&server, "/api/pull/o/r/7/line", backwards)
+        .await
+        .assert_status_bad_request();
+
+    let draft = json!({ "body": "x", "path": "a.rs", "line": 3, "side": "LEFT" });
+    let review = json!({ "event": "COMMENT", "commit": commit, "comments": [draft] });
+    write(&server, "/api/pull/o/r/7/review", review)
+        .await
+        .assert_status_ok();
+    let sent = &asked(&github, "post")[1][1];
+    assert_eq!(sent["comments"], json!([draft]));
+    let empty = json!({ "event": "COMMENT", "commit": commit });
+    write(&server, "/api/pull/o/r/7/review", empty)
+        .await
+        .assert_status_bad_request();
+    let bad = json!({ "event": "APPROVE", "commit": commit, "comments": [{ "body": "", "path": "a", "line": 1, "side": "LEFT" }] });
+    write(&server, "/api/pull/o/r/7/review", bad)
+        .await
+        .assert_status_bad_request();
+
+    let edited = write(
+        &server,
+        "/api/comment/PRRC_1/edit",
+        json!({ "body": "new" }),
+    )
+    .await;
+    edited.assert_json(&json!({ "bodyHTML": "<p>edited</p>" }));
+    write(&server, "/api/comment/IC_1/delete", json!({}))
+        .await
+        .assert_json(&json!({ "deleted": true }));
+    let refused = write(&server, "/api/comment/PRR_1/delete", json!({})).await;
+    refused.assert_status_not_found();
+    let reacted = write(
+        &server,
+        "/api/comment/IC_1/react",
+        json!({ "content": "HEART", "on": false }),
+    )
+    .await;
+    reacted.assert_json(&json!([{ "content": "HEART", "viewerHasReacted": false }]));
+    let odd = write(
+        &server,
+        "/api/comment/IC_1/react",
+        json!({ "content": "x", "on": true }),
+    )
+    .await;
+    odd.assert_status_bad_request();
+    let names: Vec<Value> = asked(&github, "mutation")
+        .iter()
+        .map(|m| m[0].clone())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "updatePullRequestReviewComment",
+            "deleteIssueComment",
+            "removeReaction"
+        ]
+    );
 }

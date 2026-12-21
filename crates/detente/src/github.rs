@@ -156,6 +156,11 @@ pub async fn post(state: &Resources, token: &str, path: &str, body: Value) -> Re
     read(state.http.post(url).json(&body), token, HTML).await
 }
 
+pub async fn put(state: &Resources, token: &str, path: &str, body: Value) -> Result<Value, Error> {
+    let url = format!("{}{path}", state.config.api_url);
+    read(state.http.put(url).json(&body), token, JSON).await
+}
+
 async fn ask(
     state: &Resources,
     token: &str,
@@ -240,23 +245,26 @@ query($owner: String!, $name: String!, $number: Int!) {
           ... on StatusContext { context state targetUrl }
         } }
       } } } }
-      comments(last: 50) {
-        totalCount nodes { createdAt bodyHTML author { login avatarUrl } }
-      }
-      reviews(last: 50) {
-        totalCount nodes { submittedAt state bodyHTML author { login avatarUrl } }
-      }
+      comments(last: 50) { totalCount nodes { ...said } }
+      reviews(last: 50) { totalCount nodes { submittedAt state ...said } }
       reviewThreads(first: 100) {
         totalCount
         nodes {
           id isResolved isOutdated path line startLine diffSide subjectType
-          comments(first: 50) {
-            totalCount nodes { createdAt bodyHTML author { login avatarUrl } }
-          }
+          comments(first: 50) { totalCount nodes { ...said } }
         }
       }
     }
   }
+}"#;
+
+/// What a page shows of a comment, and may do to it, added to the queries giving them.
+pub const SAID: &str = r#"
+fragment said on Comment {
+  id createdAt body bodyHTML author { login avatarUrl }
+  ... on Updatable { viewerCanUpdate }
+  ... on Deletable { viewerCanDelete }
+  ... on Reactable { reactionGroups { content viewerHasReacted reactors { totalCount } } }
 }"#;
 
 pub const VIEWED: &str = r#"
@@ -274,7 +282,7 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
 pub const REPLY: &str = r#"
 mutation($id: ID!, $body: String!) {
   addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $id, body: $body }) {
-    comment { createdAt bodyHTML author { login } }
+    comment { ...said }
   }
 }"#;
 
@@ -293,3 +301,38 @@ pub const UNMARK_VIEWED: &str = r#"
 mutation($id: ID!, $path: String!) {
   unmarkFileAsViewed(input: { pullRequestId: $id, path: $path }) { clientMutationId }
 }"#;
+
+pub const EDIT_ISSUE_COMMENT: &str = r#"
+mutation($id: ID!, $body: String!) {
+  updateIssueComment(input: { id: $id, body: $body }) { issueComment { bodyHTML } }
+}"#;
+
+pub const EDIT_REVIEW_COMMENT: &str = r#"
+mutation($id: ID!, $body: String!) {
+  updatePullRequestReviewComment(input: { pullRequestReviewCommentId: $id, body: $body }) {
+    pullRequestReviewComment { bodyHTML }
+  }
+}"#;
+
+pub const EDIT_REVIEW: &str = r#"
+mutation($id: ID!, $body: String!) {
+  updatePullRequestReview(input: { pullRequestReviewId: $id, body: $body }) {
+    pullRequestReview { bodyHTML }
+  }
+}"#;
+
+pub const DELETE_ISSUE_COMMENT: &str = r#"
+mutation($id: ID!) { deleteIssueComment(input: { id: $id }) { clientMutationId } }"#;
+
+pub const DELETE_REVIEW_COMMENT: &str = r#"
+mutation($id: ID!) { deletePullRequestReviewComment(input: { id: $id }) { clientMutationId } }"#;
+
+const GROUPS: &str = "reactionGroups { content viewerHasReacted reactors { totalCount } }";
+
+pub fn react(add: bool) -> String {
+    let field = if add { "addReaction" } else { "removeReaction" };
+    format!(
+        "mutation($id: ID!, $content: ReactionContent!) {{ {field}(input: {{ subjectId: $id, content: $content }}) \
+         {{ subject {{ {GROUPS} }} }} }}"
+    )
+}
