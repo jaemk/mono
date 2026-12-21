@@ -424,6 +424,41 @@ query($owner: String!, $name: String!, $number: Int!) {
   }
 }"#;
 
+/// An issue with its comments and what happened to it (DWEB-42).
+pub const ISSUE: &str = r#"
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      id number title url state stateReason createdAt body bodyHTML viewerCanUpdate
+      author { login avatarUrl }
+      assignees(first: 20) { nodes { login } }
+      labels(first: 30) { nodes { name color } }
+      comments(last: 50) { totalCount nodes { ...said } }
+      timelineItems(last: 60, itemTypes: [
+        CLOSED_EVENT, REOPENED_EVENT, LABELED_EVENT, UNLABELED_EVENT, RENAMED_TITLE_EVENT,
+        CROSS_REFERENCED_EVENT
+      ]) {
+        nodes {
+          __typename
+          ... on ClosedEvent { createdAt actor { login } }
+          ... on ReopenedEvent { createdAt actor { login } }
+          ... on LabeledEvent { createdAt actor { login } label { name } }
+          ... on UnlabeledEvent { createdAt actor { login } label { name } }
+          ... on RenamedTitleEvent { createdAt actor { login } previousTitle currentTitle }
+          ... on CrossReferencedEvent {
+            createdAt actor { login }
+            source {
+              __typename
+              ... on PullRequest { number title url repository { nameWithOwner } }
+              ... on Issue { number title url repository { nameWithOwner } }
+            }
+          }
+        }
+      }
+    }
+  }
+}"#;
+
 /// What a page shows of a comment, and may do to it, added to the queries giving them.
 pub const SAID: &str = r#"
 fragment said on Comment {

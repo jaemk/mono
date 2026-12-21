@@ -60,6 +60,9 @@ pub fn router(state: State) -> Router {
         .route("/", get(index))
         .route("/pr/{owner}/{repo}/{number}", get(index))
         .route("/pr/{owner}/{repo}", get(index))
+        .route("/issue/{owner}/{repo}/{number}", get(index))
+        .route("/{owner}/{repo}/issues/{number}", get(github_issue_path))
+        .route("/api/issue/{owner}/{repo}/{number}", get(issue))
         .route("/search", get(index))
         .route("/api/search", get(search))
         .route("/manifest.webmanifest", get(manifest))
@@ -157,6 +160,18 @@ async fn github_path(Path(named): Path<Named>) -> Response {
     match named.ok() {
         true => Redirect::to(&format!(
             "/pr/{}/{}/{}",
+            named.owner, named.repo, named.number
+        ))
+        .into_response(),
+        false => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// An issue's GitHub path, as when only the host of its link is changed (DWEB-42).
+async fn github_issue_path(Path(named): Path<Named>) -> Response {
+    match named.ok() {
+        true => Redirect::to(&format!(
+            "/issue/{}/{}/{}",
             named.owner, named.repo, named.number
         ))
         .into_response(),
@@ -575,6 +590,24 @@ async fn pull(
         }
     });
     answer(&state, jar, pull)
+}
+
+/// An issue with its comments (DWEB-42).
+async fn issue(
+    AxumState(state): AxumState<State>,
+    Path(named): Path<Named>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    if !named.ok() {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    let query = format!("{}{}", github::ISSUE, github::SAID);
+    let read = github::graphql(&state, &session.token, &query, named.variables()).await;
+    let issue = read.and_then(|mut data| match data["repository"]["issue"].take() {
+        Value::Null => Err(github::Error::NotFound),
+        issue => Ok(issue),
+    });
+    answer(&state, jar, issue)
 }
 
 /// How many lines of the code a thread was on are sent, for an outdated one to show (DWEB-12).
@@ -1496,9 +1529,16 @@ enum Act {
     Edit {
         title: String,
         body: String,
+        /// Whether it is an issue, not a pull request, that is edited.
+        #[serde(default)]
+        issue: bool,
     },
     State {
         open: bool,
+        #[serde(default)]
+        issue: bool,
+        /// Why an issue is closed: `completed` or `not_planned`.
+        reason: Option<String>,
     },
     Assignee {
         login: String,
@@ -1658,7 +1698,7 @@ async fn act(
             let done = mutate(github::DELETE_REF, json!({ "id": id })).await;
             done.map(|_| json!({ "deleted": true }))
         }
-        Act::Edit { title, body } => {
+        Act::Edit { title, body, issue } => {
             let title = title.trim();
             if title.is_empty() || title.chars().count() > 256 || title.contains('\n') {
                 return bad(jar, "A title is one line.");
@@ -1667,15 +1707,27 @@ async fn act(
                 return bad(jar, "The description is too long.");
             }
             let sent = json!({ "title": title, "body": body });
-            let done = github::patch(&state, token, &format!("{repo}/pulls/{n}"), sent).await;
+            let kind = if issue { "issues" } else { "pulls" };
+            let done = github::patch(&state, token, &format!("{repo}/{kind}/{n}"), sent).await;
             done.map(
                 |d| json!({ "title": d["title"], "body": d["body"], "bodyHTML": d["body_html"] }),
             )
         }
-        Act::State { open } => {
-            let sent = json!({ "state": if open { "open" } else { "closed" } });
-            let done = github::patch(&state, token, &format!("{repo}/pulls/{n}"), sent).await;
-            done.map(|d| json!({ "state": d["state"] }))
+        Act::State {
+            open,
+            issue,
+            reason,
+        } => {
+            let mut sent = json!({ "state": if open { "open" } else { "closed" } });
+            if let Some(reason) = reason {
+                if !issue || open || !["completed", "not_planned"].contains(&reason.as_str()) {
+                    return bad(jar, "Not a reason to close.");
+                }
+                sent["state_reason"] = reason.into();
+            }
+            let kind = if issue { "issues" } else { "pulls" };
+            let done = github::patch(&state, token, &format!("{repo}/{kind}/{n}"), sent).await;
+            done.map(|d| json!({ "state": d["state"], "stateReason": d["state_reason"] }))
         }
         Act::Assignee { login, on } => {
             if !login_ok(&login) {

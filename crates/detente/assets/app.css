@@ -51,6 +51,9 @@ footer { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; mar
 .chip.draft { color: var(--muted); }
 .chip.merged { color: light-dark(#7a3cc4, #b083f0); }
 .chip.closed { color: var(--bad); }
+.chip.done { color: light-dark(#7a3cc4, #b083f0); }
+.chip.not-planned { color: var(--muted); }
+.turns { display: contents; }
 h1 code, .row code {
   font: 0.9em ui-monospace, Menlo, Consolas, monospace; padding: 1px 4px; border-radius: 4px;
   background: var(--panel);
