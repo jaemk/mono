@@ -418,7 +418,14 @@ test("detente answers on its host when enabled", { skip: !HOSTS }, async (t) => 
     return t.skip("disabled");
   }
   await expectStatus(me, 401, "anonymous detente me");
-  const pageResp = await c.get("/");
+  // Signed out, the first page says what the site is and may be listed; the app's pages may not.
+  const first = await c.get("/");
+  assert.equal(first.headers.get("x-robots-tag"), "all");
+  assert.match(await expectStatus(first, 200, "detente first page"), /Sign in with GitHub/);
+  assert.match(await expectStatus(await c.get("/about"), 200, "detente about"), /What is stored/);
+  await expectStatus(await c.get("/api/who"), 401, "anonymous detente who");
+  const pageResp = await c.get("/search");
+  assert.equal(pageResp.headers.get("x-robots-tag"), "noindex");
   assert.match(pageResp.headers.get("content-security-policy"), /script-src 'self'/);
   assert.match(await expectStatus(pageResp, 200, "detente page"), /id="view"/);
   assert.match(await expectStatus(await c.get("/app.js"), 200, "detente app.js"), /parsePatch/);

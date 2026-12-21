@@ -255,7 +255,8 @@
       show(el("div", { class: "center" },
         el("h1", {}, "detente"),
         el("p", { class: "muted" }, "Review pull requests on your phone."),
-        el("p", {}, el("a", { class: "button", href: signIn() }, "Sign in with GitHub"))));
+        el("p", {}, el("a", { class: "button", href: signIn() }, "Sign in with GitHub")),
+        el("p", { class: "small" }, el("a", { href: "/about" }, "About and privacy"))));
       return;
     }
     // Not found is most often a repository the app is not installed on: where to change that.
@@ -484,7 +485,13 @@
       if (wanted) location.assign(named(wanted) || searchPath(wanted));
     };
     const signOut = async () => {
+      const user = await login();
       await window.fetch("/logout", { method: "POST" });
+      // What the browser kept for them goes with the sign in.
+      for (const key of user ? Object.keys(window.localStorage) : []) {
+        if (key.startsWith(`${user}/`)) window.localStorage.removeItem(key);
+      }
+      whoIs = null;
       start();
     };
     // What finds each list again, to read more of it.
@@ -503,6 +510,7 @@
       el("footer", { class: "pad small muted" },
         el("span", {}, `Signed in as ${me.login}`),
         me.repositories && el("a", { href: me.repositories, rel: "noopener" }, "Choose the repositories shown"),
+        el("a", { href: "/about" }, "About"), " ",
         el("button", { type: "button", class: "plain", on: { click: signOut } }, "Sign out")));
   }
 
@@ -1099,13 +1107,22 @@
     return { element, text, status, buttons, lead };
   }
 
+  /** Who is signed in, asked for once: what the browser keeps is kept apart for each login. */
+  let whoIs = null;
+  const login = () => {
+    whoIs = whoIs || ask("/api/who").then((who) => who.login, () => "");
+    return whoIs;
+  };
+  /** The name `name` is kept under for `user`. */
+  const own = (user, name) => (user ? `${user}/${name}` : name);
+
   /**
    * Line comments kept in the browser until they are sent with a review. Each is of the
    * `commit` it was written on, with the `text` of its line: one of another commit is `stale`
    * unless its line is still there with that text, and is not sent.
    */
-  function pendingStore(path, head) {
-    const key = `pending:${path}`;
+  function pendingStore(path, head, user = "") {
+    const key = own(user, `pending:${path}`);
     let all = [];
     try { all = JSON.parse(window.localStorage.getItem(key)) || []; } catch { all = []; }
     const watchers = [];
@@ -1129,8 +1146,8 @@
   }
 
   /** What is being written in a pull request's boxes, kept in the browser by `name`. */
-  function writingStore(path) {
-    const key = `writing:${path}`;
+  function writingStore(path, user = "") {
+    const key = own(user, `writing:${path}`);
     let all = {};
     try { all = JSON.parse(window.localStorage.getItem(key)) || {}; } catch { all = {}; }
     const set = (name, text) => {
@@ -1795,13 +1812,13 @@
     const marks = ask(`${api}/viewed`).catch(() => []);
     let first = ask(`${api}/files?page=1`);
     first.catch(() => {});
-    const pull = await ask(api);
+    const [pull, user] = await Promise.all([ask(api), login()]);
     const now = Date.now();
     document.title = `${pull.title} #${pull.number}`;
     const list = el("div", {});
     const index = el("div", {});
     const progress = el("p", { class: "pad muted", role: "status" }, "Loading files...");
-    const page = { api, pull, pending: pendingStore(path, () => page.pull.headRefOid), writing: writingStore(path), reload: () => pullPage(path), parts: [] };
+    const page = { api, pull, pending: pendingStore(path, () => page.pull.headRefOid, user), writing: writingStore(path, user), reload: () => pullPage(path), parts: [] };
     // What others see of the pull request after something was done to it: read again, but
     // for its commit, which the files shown are of.
     page.changed = async () => {
@@ -1946,9 +1963,9 @@
    * What is done to an issue is sent as for a pull request, which GitHub takes it to be one of.
    */
   async function issuePage(path) {
-    const issue = await ask(`/api/issue/${path}`);
+    const [issue, user] = await Promise.all([ask(`/api/issue/${path}`), login()]);
     document.title = `${issue.title} #${issue.number}`;
-    const page = { api: `/api/pull/${path}`, pull: issue, issue: true, writing: writingStore(`issue/${path}`), parts: [] };
+    const page = { api: `/api/pull/${path}`, pull: issue, issue: true, writing: writingStore(`issue/${path}`, user), parts: [] };
     const redraw = () => { for (const draw of page.parts) draw(); };
     /** Closes the issue as `reason`, or opens it again. */
     const turn = (label, open, reason) => el("button", { type: "button", on: { click: function () {

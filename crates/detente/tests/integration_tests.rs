@@ -468,7 +468,7 @@ async fn the_site_is_on_its_own_host_and_nothing_else_is() {
     );
     let server = TestServer::new(service::by_host(others, "detente.example".into(), site));
     for host in ["detente.example", "Detente.Example:443"] {
-        let page = server.get("/").add_header("host", host).await;
+        let page = server.get("/search").add_header("host", host).await;
         assert!(page.text().contains("/app.js"), "{host}");
         let other = server.get("/nod").add_header("host", host).await;
         other.assert_status_not_found();
@@ -483,16 +483,22 @@ async fn the_site_is_on_its_own_host_and_nothing_else_is() {
 #[tokio::test]
 async fn pages_run_only_their_own_script() {
     let (server, _) = site(ORIGIN).await;
-    for path in ["/", "/pr/o/r/7", "/app.js", "/app.css", "/api/me"] {
+    for path in ["/", "/about", "/pr/o/r/7", "/app.js", "/app.css", "/api/me"] {
         let response = server.get(path).await;
         let policy = response.header("content-security-policy");
         let policy = policy.to_str().unwrap();
         assert!(policy.contains("default-src 'none'; script-src 'self';"));
         assert_eq!(response.header("referrer-policy"), "no-referrer");
-        assert_eq!(response.header("x-robots-tag"), "noindex");
+        // Only the pages for anyone may be listed by a search engine (DWEB-45).
+        let listed = if path == "/" || path == "/about" {
+            "all"
+        } else {
+            "noindex"
+        };
+        assert_eq!(response.header("x-robots-tag"), listed, "{path}");
     }
     assert_eq!(
-        server.get("/").await.header("cache-control"),
+        server.get("/search").await.header("cache-control"),
         "private, no-store"
     );
 }
@@ -1463,4 +1469,35 @@ async fn issues_are_read_edited_and_closed() {
             json!(["PATCH", "/repos/o/r/issues/8", { "state": "open" }]),
         ]
     );
+}
+
+/// DWEB-45
+#[tokio::test]
+async fn the_first_page_says_what_the_site_is_until_signed_in() {
+    let (server, _) = site(ORIGIN).await;
+    server.get("/api/who").await.assert_status_unauthorized();
+    let landing = server.get("/").await;
+    let text = landing.text();
+    assert!(text.contains("href=\"/login\"") && text.contains("href=\"/about\""));
+    assert!(!text.contains("/app.js") && !text.contains("noindex") && !text.contains("{{"));
+    assert!(text.contains(&format!("<link rel=\"canonical\" href=\"{ORIGIN}/\">")));
+    assert!(text.contains(&format!("content=\"{ORIGIN}/icon-512.png\"")));
+    assert_eq!(landing.header("cache-control"), "no-cache");
+    for shot in ["/shot-pull.png", "/shot-files.png"] {
+        assert!(text.contains(shot));
+        assert_eq!(server.get(shot).await.as_bytes()[1..4], *b"PNG");
+    }
+    let about = server.get("/about").await.text();
+    assert!(about.contains("What is stored") && about.contains("settings/apps/authorizations"));
+    assert!(about.contains(&format!("href=\"{ORIGIN}/about\"")) && !about.contains("{{"));
+
+    sign_in(&server).await;
+    let app = server.get("/").await;
+    assert!(app.text().contains("/app.js"));
+    assert_eq!(app.header("x-robots-tag"), "noindex");
+    assert_eq!(app.header("cache-control"), "private, no-store");
+    server
+        .get("/api/who")
+        .await
+        .assert_json(&json!({ "login": "Ann" }));
 }

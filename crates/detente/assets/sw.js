@@ -3,8 +3,10 @@
 (function (self) {
   "use strict";
 
-  const CACHE = "detente-shell-1";
-  const SHELL = ["/", "/app.js", "/app.css", "/icon.svg"];
+  const CACHE = "detente-shell-2";
+  /** What the app's document is kept as: the first page is another to one signed out. */
+  const PAGE = "/shell";
+  const SHELL = ["/app.js", "/app.css", "/icon.svg"];
   /** How long the network is waited for before what is kept is used. */
   const WAIT = 3000;
 
@@ -15,8 +17,8 @@
   function kept(request) {
     const url = new URL(request.url);
     if (request.method !== "GET" || url.origin !== self.location.origin) return null;
-    if (request.mode === "navigate") return isPage(url) ? "/" : null;
-    return url.pathname !== "/" && SHELL.includes(url.pathname) ? url.pathname : null;
+    if (request.mode === "navigate") return isPage(url) ? PAGE : null;
+    return SHELL.includes(url.pathname) ? url.pathname : null;
   }
 
   /**
@@ -26,8 +28,10 @@
   async function answer(request, key) {
     const cache = await self.caches.open(CACHE);
     const stored = await cache.match(key);
+    // The first page is not kept: signed out, it is not the app's document.
+    const keeps = key !== PAGE || new URL(request.url).pathname !== "/";
     const fresh = self.fetch(request).then((response) => {
-      if (response.ok && !response.redirected) cache.put(key, response.clone()).catch(() => {});
+      if (keeps && response.ok && !response.redirected) cache.put(key, response.clone()).catch(() => {});
       return response;
     });
     if (!stored) return fresh;
@@ -36,7 +40,13 @@
   }
 
   self.addEventListener("install", (event) => {
-    event.waitUntil(self.caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));
+    // The search page is the app's document whoever asks.
+    const shell = async (cache) => {
+      await cache.addAll(SHELL);
+      const page = await self.fetch("/search");
+      if (page.ok) await cache.put(PAGE, page);
+    };
+    event.waitUntil(self.caches.open(CACHE).then(shell).then(() => self.skipWaiting()));
   });
 
   self.addEventListener("activate", (event) => {

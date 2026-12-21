@@ -57,7 +57,17 @@ pub fn router(state: State) -> Router {
         SetResponseHeaderLayer::if_not_present(name, HeaderValue::from_static(value))
     };
     Router::new()
-        .route("/", get(index))
+        .route("/", get(first))
+        .route("/about", get(about))
+        .route(
+            "/shot-pull.png",
+            get(|| png(include_bytes!("../assets/shot-pull.png"))),
+        )
+        .route(
+            "/shot-files.png",
+            get(|| png(include_bytes!("../assets/shot-files.png"))),
+        )
+        .route("/api/who", get(who))
         .route("/pr/{owner}/{repo}/{number}", get(index))
         .route("/pr/{owner}/{repo}", get(index))
         .route("/issue/{owner}/{repo}/{number}", get(index))
@@ -147,6 +157,30 @@ pub fn by_host(others: Router, host: String, site: Router) -> Router {
 async fn index() -> impl IntoResponse {
     let html = [(header::CONTENT_TYPE, "text/html; charset=utf-8")];
     (html, include_str!("../assets/index.html"))
+}
+
+/// A page for anyone, which a search engine may list (DWEB-45): `html` with the site's origin.
+fn open_page(state: &State, html: &str, cache: &'static str) -> Response {
+    let headers = [
+        (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+        (header::CACHE_CONTROL, cache),
+        (HeaderName::from_static("x-robots-tag"), "all"),
+    ];
+    (headers, html.replace("{{origin}}", &state.config.origin)).into_response()
+}
+
+/// The first page: the app to one signed in, and what the site is to anyone else (DWEB-45).
+async fn first(AxumState(state): AxumState<State>, jar: CookieJar) -> Response {
+    match session::session(&state, &jar) {
+        Some(_) => index().await.into_response(),
+        // Asked for anew each time: signed in, the same address is the app.
+        None => open_page(&state, include_str!("../assets/landing.html"), "no-cache"),
+    }
+}
+
+/// What is stored, what the GitHub App may do, and how to take its access away (DWEB-45).
+async fn about(AxumState(state): AxumState<State>) -> Response {
+    open_page(&state, include_str!("../assets/about.html"), "max-age=3600")
 }
 
 /// A repository's pull requests on GitHub, as when only the host of their link is changed.
@@ -462,6 +496,11 @@ async fn me(AxumState(state): AxumState<State>, signed_in: SignedIn) -> Response
         "login": signed_in.session.login, "repositories": repositories, "installed": installed,
     });
     (signed_in.jar, Json(me)).into_response()
+}
+
+/// Who is signed in, without asking GitHub: what the browser keeps is kept for each login.
+async fn who(SignedIn { session, jar }: SignedIn) -> Response {
+    (jar, Json(json!({ "login": session.login }))).into_response()
 }
 
 async fn pulls(AxumState(state): AxumState<State>, signed_in: SignedIn) -> Response {
