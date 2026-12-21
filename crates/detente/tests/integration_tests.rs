@@ -96,7 +96,7 @@ async fn graphql(
             { "id": "T1", "comments": { "nodes": [{ "id": "PRRC_1" }] } },
             { "id": "T2", "comments": { "nodes": [] } },
         ] } } } })
-    } else if query.contains("pullRequest(number: $number) { headRefOid state }") {
+    } else if query.contains("headRefOid state") {
         json!({ "repository": { "pullRequest": { "headRefOid": "c", "state": "OPEN" } } })
     } else if query.contains("pullRequest(") {
         match body["variables"]["number"] == 7 {
@@ -325,6 +325,10 @@ async fn site_with(config: Config) -> (TestServer, GitHub) {
         .route("/repos/{owner}/{repo}/compare/{spec}", get(compared))
         .route("/repos/{owner}/{repo}/pulls/{number}", get(head))
         .route("/repos/{owner}/{repo}/pulls/{number}/merge", put(rest))
+        .route(
+            "/repos/{owner}/{repo}/pulls/{number}/update-branch",
+            put(rest),
+        )
         .route(
             "/repos/{owner}/{repo}/pulls/{number}/requested_reviewers",
             post(rest),
@@ -1128,6 +1132,12 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
     act(json!({ "action": "rerun", "run": 5 }))
         .await
         .assert_json(&json!({ "rerun": true }));
+    act(json!({ "action": "update_branch", "commit": commit }))
+        .await
+        .assert_json(&json!({ "updating": true }));
+    act(json!({ "action": "update_branch", "commit": "main" }))
+        .await
+        .assert_status_bad_request();
     act(json!({ "action": "explode" }))
         .await
         .assert_status_unprocessable_entity();
@@ -1152,6 +1162,10 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
         ])
     );
     assert_eq!(sent[4][1], "/repos/o/r/actions/runs/5/rerun-failed-jobs");
+    assert_eq!(
+        sent[5],
+        json!(["PUT", "/repos/o/r/pulls/7/update-branch", { "expected_head_sha": commit }])
+    );
     let names: Vec<Value> = asked(&github, "mutation")
         .iter()
         .map(|m| m[0].clone())

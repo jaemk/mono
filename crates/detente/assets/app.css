@@ -90,6 +90,7 @@ select, input, textarea { font-size: 16px; }
 input[type=checkbox] { min-height: 0; width: 18px; height: 18px; padding: 0; vertical-align: -3px; }
 .wrap { display: block; padding: 4px 16px 8px; }
 .react[aria-pressed=true] { border-color: var(--accent); }
+.sure > span { font-weight: 600; }
 .pending { border-style: dashed; }
 .banner {
   position: fixed; top: 0; left: 0; right: 0; z-index: 5; display: flex; gap: 8px; align-items: center;

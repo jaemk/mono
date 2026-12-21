@@ -331,7 +331,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       id number title url state isDraft createdAt bodyHTML
       author { login avatarUrl }
       baseRefName baseRefOid headRefName headRefOid additions deletions changedFiles
-      reviewDecision mergeable mergeStateStatus isCrossRepository
+      reviewDecision mergeable mergeStateStatus isCrossRepository viewerCanUpdateBranch
       viewerLatestReview { commit { oid } }
       headRef { id }
       autoMergeRequest { mergeMethod }
@@ -462,7 +462,12 @@ pub fn react(add: bool) -> String {
 
 pub const HEAD: &str = r#"
 query($owner: String!, $name: String!, $number: Int!) {
-  repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefOid state } }
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      headRefOid state
+      commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+    }
+  }
 }"#;
 
 pub const AUTO_MERGE: &str = r#"

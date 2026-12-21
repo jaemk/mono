@@ -127,7 +127,8 @@ after it) redirects to its page, so changing only the host of a GitHub link open
 Signing in goes to the GitHub App's install page instead of `next` when the app has no
 installation the user can use. Until it has one, the first page starts with a box saying so, with
 a button to install it. When GitHub refuses as the app is not installed on a repository, the
-error says that.
+error says that, and a pull request or repository not found offers "Install the app on this
+repository" under Try again.
 
 ### DWEB-23
 `/pr/<owner>/<repo>` lists the repository's open pull requests, most recently updated first.
@@ -166,6 +167,11 @@ headings, and the red and green of suggestions and diff blocks.
 Under the review, an open pull request can be merged (with the methods the repository allows,
 of the commit the page read), have auto-merge enabled or disabled, and be made a draft or ready
 for review. A merged or closed one's branch, when in the same repository, can be deleted.
+One behind its base can be brought up to date (`update-branch`, of the commit the page read).
+Merging, deleting a branch, and deleting a comment ask first in the page ("Squash into main?"
+with Merge and Cancel in place of the buttons), not in a dialog. After a review, a merge, a
+draft change, auto-merge, or a reviewer request, the pull request is read again and its state,
+conflicts, checks, reviewers, and merge box are shown as they now are.
 
 ### DWEB-29
 A failed GitHub Actions check shows the last 80 lines of its job's log, and re-runs the failed
@@ -179,7 +185,9 @@ pull request.
 
 ### DWEB-31
 While a pull request is shown, it is checked every minute, and when the page is shown again, for
-new commits or a change of state; a banner then offers to reload it.
+new commits or a change of state; a banner then offers to reload it. Its checks' combined state
+is asked with that, every 30 seconds while they run, and the checks and reviewers are shown
+again when it changes, the card staying open.
 
 ### DWEB-32
 The "N unchanged lines" row before a hunk, one line high with the hunk's heading, shows those
