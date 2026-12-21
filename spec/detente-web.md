@@ -354,3 +354,7 @@ commit's message or the comparison's commits. GitHub's own paths for both lead t
 `/code/OWNER/NAME?ref=REF&path=PATH` lists a directory or shows a file with highlighting and
 line links (`#L12`), at the default branch without a ref. Files over 512 KB or not text get a
 link to GitHub. A pull request's head branch and a repository's page link there.
+
+### DWEB-59
+The lists of the first page are tabs, one shown at a time: the one last chosen (kept for
+each login), or else the first with anything in it. A single list has no tabs.
