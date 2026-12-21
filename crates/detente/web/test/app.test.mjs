@@ -221,6 +221,49 @@ test("where the app is not installed the page says so, and offers wider access",
   assert.ok(![...held.view.querySelectorAll("a")].some((a) => /wider access/.test(a.textContent)));
 });
 
+test("many passed checks are a line, long comments are cut, and authors have their picture", async () => {
+  const run = (name, conclusion) => ({ __typename: "CheckRun", name, status: "COMPLETED", conclusion });
+  const nodes = [
+    ...Array.from({ length: 4 }, (_, k) => run(`ok ${k}`, "SUCCESS")), run("lint", "FAILURE"),
+    run("skip a", "SKIPPED"), run("skip b", "SKIPPED"), { __typename: "CheckRun", name: "slow", status: "IN_PROGRESS" },
+  ];
+  const long = `<p>${"word ".repeat(300)}</p>`;
+  const ann = { login: "ann", avatarUrl: "https://avatars.example/u/1?v=4" };
+  const p = pull({
+    author: { login: "bo", avatarUrl: "https://avatars.example/u/2" },
+    commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE", contexts: { nodes } } } }] },
+    comments: { totalCount: 2, nodes: [said(long, { id: "IC_1", author: ann }), said("<p>short</p>", { id: "IC_2" })] },
+    reviewThreads: { totalCount: 2, nodes: [thread({ isOutdated: true, line: null }), thread({ isResolved: true })] },
+  });
+  const { view } = await page("/pr/o/r/7", answers(p, [file("a.rs")]));
+  const checks = [...view.querySelectorAll("details.card")].find((c) => /Checks/.test(c.querySelector("summary").textContent));
+  // What failed or runs shows; the rest are counted, and open when asked.
+  const quiet = checks.querySelector("details.quiet");
+  assert.equal(quiet.querySelector("summary").textContent, "4 passed, 2 skipped");
+  assert.deepEqual([...checks.querySelectorAll(".check")].filter((c) => !quiet.contains(c)).map((c) => c.textContent), ["lint failed", "slow running"]);
+  assert.equal(quiet.querySelectorAll(".check").length, 6);
+  assert.equal(quiet.open, false);
+
+  // A long comment is cut until asked for; a short one is whole.
+  const talk = [...view.querySelectorAll("details.card")].find((c) => /Conversation/.test(c.textContent));
+  const [first, second] = [...talk.querySelectorAll(".said")].filter((s) => /word|short/.test(s.textContent));
+  assert.ok(first.querySelector(".text").classList.contains("clamp"));
+  button(first, "Show all").click();
+  assert.ok(!first.querySelector(".text").classList.contains("clamp"));
+  assert.deepEqual([second.querySelector(".clamp"), button(second, "Show all")], [null, undefined]);
+
+  // Pictures are asked for small, and only where GitHub gave one.
+  assert.deepEqual([...view.querySelectorAll("img.avatar")].map((i) => i.getAttribute("src")),
+    ["https://avatars.example/u/2?s=40", "https://avatars.example/u/1?v=4&s=40"]);
+  assert.equal(second.querySelector("img.avatar"), null);
+  const picture = first.querySelector("img.avatar");
+  picture.dispatchEvent(new picture.ownerDocument.defaultView.Event("error"));
+  assert.equal(first.querySelector("img.avatar"), null, "one that does not load is taken away");
+
+  // A thread that is resolved, or on code that is gone, is a line until it is opened.
+  assert.deepEqual([...view.querySelectorAll("details.thread")].map((t) => t.open), [false, false]);
+});
+
 test("an error says what went wrong and is tried again", async () => {
   const given = { "/api/me": { login: "me" }, "/api/pulls": [502, { error: "GitHub said 500" }] };
   const { view, window } = await page("/", given);
