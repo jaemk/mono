@@ -23,7 +23,8 @@ use crate::{
 
 /// Only the site's own script runs, so one in a comment would not (DWEB-3).
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
-    img-src 'self' https: data:; connect-src 'self'; base-uri 'none'; form-action 'self'; \
+    img-src 'self' https: data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; \
+    form-action 'self'; \
     frame-ancestors 'none'";
 
 /// The most files GitHub lists of a pull request, a hundred at a time.
@@ -56,6 +57,11 @@ pub fn router(state: State) -> Router {
         .route("/", get(index))
         .route("/pr/{owner}/{repo}/{number}", get(index))
         .route("/pr/{owner}/{repo}", get(index))
+        .route("/search", get(index))
+        .route("/api/search", get(search))
+        .route("/manifest.webmanifest", get(manifest))
+        .route("/icon.svg", get(icon_svg))
+        .route("/icon.png", get(icon_png))
         .route("/{owner}/{repo}/pulls", get(github_repo_path))
         .route("/api/repo/{owner}/{repo}/pulls", get(repo_pulls))
         .route("/{owner}/{repo}/pull/{number}", get(github_path))
@@ -142,6 +148,28 @@ async fn script() -> impl IntoResponse {
         (header::CACHE_CONTROL, "no-cache"),
     ];
     (js, include_str!("../assets/app.js"))
+}
+
+/// The web app manifest and icon, to add the site to a home screen (DWEB-37).
+async fn manifest() -> impl IntoResponse {
+    let kind = [(header::CONTENT_TYPE, "application/manifest+json")];
+    (kind, include_str!("../assets/manifest.webmanifest"))
+}
+
+async fn icon_svg() -> impl IntoResponse {
+    let kind = [
+        (header::CONTENT_TYPE, "image/svg+xml"),
+        (header::CACHE_CONTROL, "max-age=86400"),
+    ];
+    (kind, include_str!("../assets/icon.svg"))
+}
+
+async fn icon_png() -> impl IntoResponse {
+    let kind = [
+        (header::CONTENT_TYPE, "image/png"),
+        (header::CACHE_CONTROL, "max-age=86400"),
+    ];
+    (kind, include_bytes!("../assets/icon.png").as_slice())
 }
 
 async fn styles() -> impl IntoResponse {
@@ -375,6 +403,29 @@ async fn pulls(AxumState(state): AxumState<State>, signed_in: SignedIn) -> Respo
     });
     let query = format!("{}{}", github::PULLS, github::ROW);
     let read = github::graphql(&state, &session.token, &query, variables).await;
+    answer(&state, jar, read)
+}
+
+#[derive(Deserialize)]
+struct Search {
+    q: String,
+    #[serde(default)]
+    issues: bool,
+}
+
+/// Pull requests or issues found by GitHub's search, with its qualifiers (DWEB-35, DWEB-36).
+async fn search(
+    AxumState(state): AxumState<State>,
+    Query(Search { q, issues }): Query<Search>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    if q.trim().is_empty() || q.chars().count() > 256 {
+        return bad(jar, "Search for something.");
+    }
+    let kind = if issues { "is:issue" } else { "is:pr" };
+    let found = format!("{kind} archived:false {q}");
+    let query = format!("{}{}{}", github::SEARCH, github::ROW, github::ISSUE_ROW);
+    let read = github::graphql(&state, &session.token, &query, json!({ "found": found })).await;
     answer(&state, jar, read)
 }
 

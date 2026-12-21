@@ -678,3 +678,39 @@ test("unchanged lines are shown, and images before and after", async () => {
   ]);
   assert.deepEqual(images(svg).map((i) => i[0]), ["After: new.svg"]);
 });
+
+test("pull requests and issues are searched for", async () => {
+  const issue = { __typename: "Issue", number: 9, title: "Broken", url: "https://github.com/o/r/issues/9", state: "OPEN",
+    updatedAt: when, repository: { nameWithOwner: "o/r" }, author: { login: "bo" }, comments: { totalCount: 1 } };
+  const given = { "/api/search?q=repo%3Ao%2Fr+is%3Aopen&issues=true": { found: { issueCount: 1, nodes: [issue] } } };
+  const { view, window } = await page("/search?q=repo%3Ao%2Fr+is%3Aopen&issues=true", given);
+  assert.equal(window.document.title, "repo:o/r is:open - search");
+  const link = view.querySelector("a.row");
+  assert.deepEqual([link.getAttribute("href"), link.target], [issue.url, "_blank"]);
+  assert.match(link.textContent, /o\/r #9Brokenbo, 3h agoopen1 comment/);
+  const form = view.querySelector("form[role=search]");
+  assert.deepEqual([form.querySelector("input").value, form.querySelector("select").value], ["repo:o/r is:open", "true"]);
+
+  const pulls = await page("/search?q=fix", { "/api/search?q=fix": { found: { issueCount: 3, nodes: [row(1)] } } });
+  assert.deepEqual([...pulls.view.querySelectorAll("a.row")].map((a) => a.getAttribute("href")), ["/pr/o/r/1"]);
+  assert.match(pulls.view.textContent, /Found \(3\).*2 more on GitHub/s);
+  const nothing = await page("/search?q=zzz", { "/api/search?q=zzz": { found: none } });
+  assert.match(nothing.view.textContent, /No pull requests found/);
+  const empty = await page("/search", {});
+  assert.equal(empty.view.querySelector("a.row"), null);
+  assert.ok(empty.view.querySelector("form[role=search]"));
+
+  // The first page searches too (jsdom does not go to other pages, so only that it is sent).
+  const home = await page("/", { "/api/me": { login: "me" }, "/api/pulls": { requested: none, mine: none, reviewed: none } });
+  const box = home.view.querySelector("form[role=search]");
+  for (const value of ["", "label:bug"]) {
+    box.querySelector("input").value = value;
+    const submit = new home.window.Event("submit", { cancelable: true });
+    box.dispatchEvent(submit);
+    assert.equal(submit.defaultPrevented, true);
+  }
+
+  const repo = await page("/pr/o/r", { "/api/repo/o/r/pulls": { open: none } });
+  const links = [...repo.view.querySelectorAll("header .facts a")].map((a) => a.getAttribute("href"));
+  assert.deepEqual(links, ["/search?q=repo%3Ao%2Fr+", "/search?q=repo%3Ao%2Fr+is%3Aopen&issues=true"]);
+});

@@ -184,13 +184,25 @@
         state(pull.reviewDecision)));
   }
 
+  /** An issue, which opens on GitHub as this site shows only pull requests. */
+  function issueRow(issue) {
+    const repo = issue.repository.nameWithOwner;
+    return el("a", { class: "row", href: issue.url, target: "_blank", rel: "noopener noreferrer" },
+      el("span", { class: "muted small" }, `${repo} #${issue.number}`),
+      el("b", {}, issue.title),
+      el("span", { class: "facts small" },
+        el("span", { class: "muted" }, `${who(issue.author)}, ${ago(issue.updatedAt, Date.now())}`),
+        el("span", { class: issue.state === "OPEN" ? "good" : "muted" }, issue.state.toLowerCase()),
+        el("span", { class: "muted" }, plural(issue.comments.totalCount, "comment"))));
+  }
+
   function section(title, found, none) {
     const pulls = found.nodes.filter((pull) => pull && pull.number);
     if (!pulls.length && !none) return [];
     const more = found.issueCount - pulls.length;
     return [
       el("h2", {}, `${title} (${found.issueCount})`),
-      pulls.length ? pulls.map(pullRow) : el("p", { class: "pad muted" }, none),
+      pulls.length ? pulls.map((p) => (p.__typename === "Issue" ? issueRow(p) : pullRow(p))) : el("p", { class: "pad muted" }, none),
       more > 0 && el("p", { class: "pad muted small" }, `${more} more on GitHub`),
     ];
   }
@@ -202,8 +214,42 @@
       el("header", { class: "pad" },
         el("div", { class: "top small" }, el("a", { href: "/" }, "All pull requests"),
           el("a", { href: `https://github.com/${owner}/${repo}/pulls`, target: "_blank", rel: "noopener noreferrer" }, "GitHub")),
-        el("h1", {}, `${owner}/${repo}`)),
+        el("h1", {}, `${owner}/${repo}`),
+        el("div", { class: "facts small" },
+          el("a", { href: searchPath(`repo:${owner}/${repo} `) }, "Search pull requests"),
+          el("a", { href: searchPath(`repo:${owner}/${repo} is:open`, true) }, "Issues"))),
       section("Open", found.open, "No open pull requests."));
+  }
+
+  const searchPath = (q, issues = false) => `/search?${new URLSearchParams(issues ? { q, issues: "true" } : { q })}`;
+
+  /** The search box: GitHub's search with its qualifiers, of pull requests or issues. */
+  function searchForm(q = "", issues = false) {
+    const input = el("input", {
+      type: "search", name: "q", value: q, placeholder: "Search, e.g. repo:owner/name is:open fix",
+      "aria-label": "Search", autocapitalize: "off", autocorrect: "off", spellcheck: "false",
+    });
+    const kind = el("select", { name: "issues", "aria-label": "What to search" },
+      el("option", { value: "" }, "Pull requests"), el("option", { value: "true", selected: issues }, "Issues"));
+    const go = (event) => {
+      event.preventDefault();
+      if (input.value.trim()) location.assign(searchPath(input.value.trim(), kind.value === "true"));
+    };
+    return el("form", { class: "open", role: "search", on: { submit: go } }, input, kind, el("button", {}, "Search"));
+  }
+
+  async function searchPage() {
+    const params = new URLSearchParams(location.search);
+    const q = params.get("q") || "";
+    const issues = params.get("issues") === "true";
+    document.title = q ? `${q} - search` : "Search";
+    const header = el("header", { class: "pad" },
+      el("div", { class: "top small" }, el("a", { href: "/" }, "All pull requests")),
+      el("h1", {}, "Search"));
+    if (!q.trim()) return show(header, searchForm("", issues));
+    const found = await ask(`/api/search?${new URLSearchParams(issues ? { q, issues: "true" } : { q })}`);
+    return show(header, searchForm(q, issues),
+      section("Found", found.found, issues ? "No issues found." : "No pull requests found."));
   }
 
   async function home() {
@@ -234,6 +280,7 @@
           + "do not show, and commenting and reviewing fail."),
         el("a", { class: "button primary", href: me.repositories }, "Choose repositories on GitHub")),
       el("form", { class: "open", on: { submit: open } }, input, el("button", {}, "Open")),
+      searchForm(),
       section("Waiting for your review", pulls.requested, "Nothing is waiting for you."),
       section("Yours", pulls.mine),
       section("Reviewed by you", pulls.reviewed),
@@ -1058,7 +1105,8 @@
     show(el("p", { class: "center muted", role: "status" }, "Loading..."));
     const pull = /^\/pr\/([^/]+\/[^/]+\/\d+)$/.exec(location.pathname);
     const repo = /^\/pr\/([^/]+)\/([^/]+)$/.exec(location.pathname);
-    const page = pull ? pullPage(pull[1]) : repo ? repoPage(repo[1], repo[2]) : home();
+    const page = pull ? pullPage(pull[1]) : repo ? repoPage(repo[1], repo[2])
+      : location.pathname === "/search" ? searchPage() : home();
     return page.catch(fail);
   }
 

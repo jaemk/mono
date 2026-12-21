@@ -98,6 +98,8 @@ async fn graphql(
             true => json!({ "repository": { "pullRequest": { "title": "Seven" } } }),
             false => json!({ "repository": { "pullRequest": null } }),
         }
+    } else if query.contains("$found") {
+        json!({ "found": { "issueCount": 0, "nodes": [] } })
     } else if query.contains("$open") {
         json!({ "open": { "issueCount": 0, "nodes": [] } })
     } else {
@@ -1109,4 +1111,50 @@ async fn files_are_read_at_a_commit_and_images_sandboxed() {
             .await;
         refused.assert_status_not_found();
     }
+}
+
+/// DWEB-35, DWEB-36, DWEB-37
+#[tokio::test]
+async fn searches_go_to_github_and_the_site_can_be_added_to_a_home_screen() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let found = server.get("/api/search?q=label%3Abug").await;
+    found.assert_json(&json!({ "found": { "issueCount": 0, "nodes": [] } }));
+    server
+        .get("/api/search?q=x&issues=true")
+        .await
+        .assert_status_ok();
+    let searched: Vec<Value> = asked(&github, "variables")
+        .iter()
+        .map(|v| v["found"].clone())
+        .collect();
+    assert_eq!(
+        searched,
+        [
+            "is:pr archived:false label:bug",
+            "is:issue archived:false x"
+        ]
+    );
+    server
+        .get("/api/search?q=%20")
+        .await
+        .assert_status_bad_request();
+    let long = "a".repeat(257);
+    server
+        .get(&format!("/api/search?q={long}"))
+        .await
+        .assert_status_bad_request();
+    server.get("/search").await.assert_status_ok();
+
+    let manifest = server.get("/manifest.webmanifest").await;
+    assert_eq!(manifest.header("content-type"), "application/manifest+json");
+    assert_eq!(manifest.json::<Value>()["start_url"], "/");
+    assert_eq!(server.get("/icon.png").await.as_bytes()[1..4], *b"PNG");
+    assert_eq!(
+        server.get("/icon.svg").await.header("content-type"),
+        "image/svg+xml"
+    );
+    let page = server.get("/").await;
+    let policy = page.header("content-security-policy");
+    assert!(policy.to_str().unwrap().contains("manifest-src 'self'"));
 }
