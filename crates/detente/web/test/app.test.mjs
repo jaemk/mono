@@ -148,6 +148,28 @@ test("what the browser keeps is kept for each login, and goes when they sign out
   assert.deepEqual(Object.keys(first.window.localStorage).sort(), ["bo/writing:o/r/7", "detente:wrap"]);
 });
 
+test("a page that fails leads to the same thing on GitHub", async () => {
+  const there = async (path, answers = {}) => {
+    const { view, window } = await page(path, answers);
+    await settle(window);
+    const link = [...view.querySelectorAll("a")].find((a) => a.textContent === "Open on GitHub");
+    return [link.href, link.target, view.querySelector("[role=alert]").textContent, Boolean(view.querySelector("a.button"))];
+  };
+  const said = (path) => `no ${path}`;
+  assert.deepEqual(await there("/pr/o/r/7"), ["https://github.com/o/r/pull/7", "_blank", said("/api/pull/o/r/7"), false]);
+  assert.deepEqual(await there("/pr/o/r"), ["https://github.com/o/r/pulls", "_blank", said("/api/repo/o/r/pulls"), false]);
+  assert.deepEqual(await there("/issue/o/r/9"), ["https://github.com/o/r/issues/9", "_blank", said("/api/issue/o/r/9"), false]);
+  assert.deepEqual((await there("/search?q=is%3Aopen+x&issues=true"))[0], "https://github.com/search?q=is%3Aopen+x&type=issues");
+  assert.deepEqual((await there("/search?q=x"))[0], "https://github.com/search?q=x&type=pullrequests");
+  assert.deepEqual((await there("/"))[0], "https://github.com/pulls");
+  // Where the app is not installed, installing it is offered; a limit says when to come back.
+  const me = { "/api/me": { login: "me", repositories: "https://github.com/apps/x/installations/new" } };
+  const refused = { ...me, "/api/issue/o/r/9": [403, { error: "The GitHub App is not installed on this repository.", kind: "not_installed" }] };
+  assert.deepEqual((await there("/issue/o/r/9", refused)).slice(2), ["The GitHub App is not installed on this repository.", true]);
+  const limited = { ...me, "/api/pull/o/r/7": [429, { error: "GitHub's rate limit for your account is used up. Try again in 5 minutes.", kind: "rate_limited", retry_after: 300 }] };
+  assert.deepEqual((await there("/pr/o/r/7", limited)).slice(2), ["GitHub's rate limit for your account is used up. Try again in 5 minutes.", false]);
+});
+
 test("an error says what went wrong and is tried again", async () => {
   const given = { "/api/me": { login: "me" }, "/api/pulls": [502, { error: "GitHub said 500" }] };
   const { view, window } = await page("/", given);
@@ -715,7 +737,7 @@ test("comments are reacted to, edited, deleted, and their suggestions committed"
 
 test("checks show failed jobs' logs and run them again", async () => {
   const failing = { __typename: "CheckRun", name: "build", status: "COMPLETED", conclusion: "FAILURE", databaseId: 11, checkSuite: { workflowRun: { databaseId: 5 } } };
-  const also = { ...failing, name: "test", databaseId: 12 };
+  const also = { ...failing, name: "test", databaseId: 12, detailsUrl: "https://github.com/o/r/actions/runs/5/job/12" };
   const rollup = { state: "FAILURE", contexts: { nodes: [failing, also] } };
   const given = answers(pull({ commits: { nodes: [{ commit: { statusCheckRollup: rollup } }] } }), [file("a.rs")]);
   given["/api/pull/o/r/7/log/11"] = { lines: ["one", "two"] };
@@ -732,6 +754,9 @@ test("checks show failed jobs' logs and run them again", async () => {
   button(test, "Log").click();
   await settle(window);
   assert.match(test.textContent, /no \/api\/pull\/o\/r\/7\/log\/12/);
+  // A log that could not be read is on GitHub.
+  const there = [...test.querySelectorAll("a")].find((a) => a.textContent === "Open on GitHub");
+  assert.deepEqual([there.href, there.target], [also.detailsUrl, "_blank"]);
   button(build, "Re-run failed jobs").click();
   await settle(window);
   assert.deepEqual(sent.at(-1).body, { action: "rerun", run: 5 });
@@ -917,6 +942,14 @@ test("a banner says when the pull request changes while it is open", async () =>
   visible();
   await settle(window);
   assert.equal(fresh.hidden, true);
+  // While GitHub's limit is used up it is not asked again: each asking counts against it.
+  given["/api/pull/o/r/7/head"] = [429, { error: "limited", kind: "rate_limited", retry_after: 60 }];
+  visible();
+  await settle(window);
+  const asks = asked.length;
+  visible();
+  await settle(window);
+  assert.equal(asked.length, asks);
 
   // Checks that finish show without a reload, the card staying open; reviews with them.
   const running = { nodes: [{ commit: { statusCheckRollup: { state: "PENDING", contexts: { nodes: [{ __typename: "CheckRun", name: "lint", status: "IN_PROGRESS" }] } } } }] };
@@ -1220,6 +1253,8 @@ test("unchanged lines are shown, and images before and after", async () => {
   between.querySelector("button").click();
   await settle(window);
   assert.match(a.textContent, /GitHub said 502/);
+  // Lines that could not be read are in the file on GitHub.
+  assert.equal(between.querySelector("[role=status] a").href, `https://github.com/o/r/blob/${COMMIT}/a.rs`);
   between.querySelector("button").click();
   await settle(window);
   assert.deepEqual([between.textContent, between.querySelector("button")], ["fn f() {", null]);

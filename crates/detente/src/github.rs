@@ -15,6 +15,10 @@ pub enum Error {
     NotFound,
     /// More than the site reads into memory.
     TooLarge,
+    /// The GitHub App is not installed where it was asked to act, or lacks the permission.
+    NotInstalled,
+    /// GitHub's limit is used up, with the seconds until it takes requests again when it says.
+    RateLimited(Option<u64>),
     /// GitHub could not be reached or refused, and what it said.
     Failed(String),
 }
@@ -30,13 +34,34 @@ impl From<reqwest::Error> for Error {
 const NOT_INSTALLED: &str = "Resource not accessible by integration";
 
 fn refused(said: &str, how: &str) -> Error {
-    match said.contains(NOT_INSTALLED) {
-        true => Error::Failed(
-            "The GitHub App is not installed on this repository, or lacks the permission. \
-             Install it from the first page."
-                .into(),
-        ),
+    if said.contains(NOT_INSTALLED) {
+        return Error::NotInstalled;
+    }
+    // What GraphQL says of either limit, in a 200.
+    match said.to_ascii_lowercase().contains("rate limit") {
+        true => Error::RateLimited(None),
         false => Error::Failed(format!("{how}: {said}")),
+    }
+}
+
+/// Whether a response with `status` and these headers says a limit is used up, with the
+/// seconds until it is not when they say: `Retry-After` (the limit on bursts), else the time
+/// the account's hourly limit starts again.
+pub fn limited(
+    status: u16,
+    header: impl Fn(&str) -> Option<String>,
+    now: u64,
+) -> Option<Option<u64>> {
+    if status != 403 && status != 429 {
+        return None;
+    }
+    let number = |name: &str| header(name).and_then(|value| value.trim().parse::<u64>().ok());
+    if let Some(wait) = number("retry-after") {
+        return Some(Some(wait));
+    }
+    match number("x-ratelimit-remaining") {
+        Some(0) => Some(number("x-ratelimit-reset").map(|at| at.saturating_sub(now))),
+        _ => (status == 429).then_some(None),
     }
 }
 
@@ -135,11 +160,20 @@ async fn read(sent: reqwest::RequestBuilder, token: &str, accept: &str) -> Resul
         .header("x-github-api-version", "2022-11-28");
     let answer = sent.send().await?;
     let status = answer.status();
+    let header = |name: &str| {
+        let value = answer.headers().get(name)?.to_str().ok()?;
+        Some(value.to_owned())
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let wait = limited(status.as_u16(), header, now);
     let body: Value = answer.json().await.unwrap_or_default();
-    match status.as_u16() {
-        200..=299 => Ok(body),
-        401 => Err(Error::SignedOut),
-        404 => Err(Error::NotFound),
+    match (status.as_u16(), wait) {
+        (200..=299, _) => Ok(body),
+        (401, _) => Err(Error::SignedOut),
+        (404, _) => Err(Error::NotFound),
+        (_, Some(wait)) => Err(Error::RateLimited(wait)),
         _ => {
             // What was wrong, when GitHub says, else that it was refused.
             let wrong = body["errors"][0]["message"].as_str();

@@ -275,3 +275,11 @@ and carry Open Graph tags; every other page stays `noindex`. Signed in, `/` is t
 ### DWEB-46
 What the browser keeps (comments being written, comments pending for a review) is kept under
 the login signed in (`/api/who`), and removed when they sign out.
+
+### DWEB-47
+An api error says what went wrong (`error`) and of what `kind`: `signed_out`, `not_found`,
+`not_installed` (403), `too_large`, `rate_limited` (429 with `Retry-After` and `retry_after`
+seconds, from GitHub's `Retry-After` or the reset time of a spent limit), or `failed`. A page
+that fails to load links to the same thing on GitHub, as do a file's lines and a job's log
+that could not be read; where the app is not installed, installing it is offered. The head of
+a pull request is not asked for while the limit is used up.

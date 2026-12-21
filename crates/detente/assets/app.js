@@ -240,6 +240,8 @@
     const error = new Error(body.error || `the server said ${answer.status}`);
     error.signedOut = answer.status === 401;
     error.status = answer.status;
+    error.kind = body.kind;
+    error.retryAfter = body.retry_after;
     throw error;
   }
 
@@ -247,6 +249,19 @@
 
   function show(...children) {
     $("view").replaceChildren(...present(children));
+  }
+
+  /** The page on GitHub of what the page here shows: where to go when it fails (DWEB-47). */
+  function onGitHub() {
+    const [, kind, owner, repo, number] = location.pathname.split("/");
+    const asked = new URLSearchParams(location.search);
+    const at = "https://github.com";
+    if (kind === "pr") return number ? `${at}/${owner}/${repo}/pull/${number}` : `${at}/${owner}/${repo}/pulls`;
+    if (kind === "issue") return `${at}/${owner}/${repo}/issues/${number}`;
+    if (kind === "search" && asked.get("q")) {
+      return `${at}/search?${new URLSearchParams({ q: asked.get("q"), type: asked.get("issues") ? "issues" : "pullrequests" })}`;
+    }
+    return `${at}/pulls`;
   }
 
   function fail(error) {
@@ -261,7 +276,7 @@
     }
     // Not found is most often a repository the app is not installed on: where to change that.
     const install = el("p", {});
-    if (error.status === 404 && location.pathname.startsWith("/pr/")) {
+    if ((error.status === 404 || error.kind === "not_installed") && /^\/(pr|issue)\//.test(location.pathname)) {
       ask("/api/me").then((me) => {
         if (me.repositories) install.append(el("a", { class: "button", href: me.repositories }, "Install the app on this repository"));
       }).catch(() => {});
@@ -269,6 +284,7 @@
     show(el("div", { class: "center" },
       el("p", { role: "alert" }, error.message),
       el("p", {}, el("button", { on: { click: start } }, "Try again")),
+      el("p", {}, outside(onGitHub(), "Open on GitHub")),
       install,
       location.pathname !== "/" && el("p", {}, el("a", { href: "/" }, "All pull requests"))));
   }
@@ -669,7 +685,9 @@
         return null;
       }
       return act([show], status, async () => {
-        const { lines } = await ask(`${page.api}/log/${check.databaseId}`);
+        const { lines } = await ask(`${page.api}/log/${check.databaseId}`).catch((error) => {
+          throw Object.assign(error, { github: check.detailsUrl });
+        });
         log.textContent = lines.join("\n") || "The log is empty.";
         log.hidden = false;
         log.scrollTop = log.scrollHeight;
@@ -964,8 +982,10 @@
   function watch(page, banner) {
     unwatch();
     let asking = false;
+    // Not asked while GitHub's limit is used up: each asking would count against it.
+    let limitedUntil = 0;
     const check = async () => {
-      if (document.visibilityState === "hidden" || asking || !banner.hidden) return;
+      if (document.visibilityState === "hidden" || asking || !banner.hidden || Date.now() < limitedUntil) return;
       asking = true;
       try {
         const now = await ask(`${page.api}/head`);
@@ -974,7 +994,10 @@
           banner.firstChild.textContent = moved ? "New commits were pushed. " : `It was ${now.state.toLowerCase()}. `;
           banner.hidden = false;
         } else if (rollup(now)?.state !== rollup(page.pull)?.state) await page.changed();
-      } catch { /* tried again later */ } finally {
+      } catch (error) {
+        // Tried again later: after the wait, when it is the limit.
+        if (error.kind === "rate_limited") limitedUntil = Date.now() + (error.retryAfter || 300) * 1000;
+      } finally {
         asking = false;
       }
     };
@@ -1070,6 +1093,8 @@
         status.replaceChildren("Signed out. ",
           el("a", { href: "/login?next=%2F", target: "_blank", rel: "noopener" }, "Sign in again"), ", then send it again.");
       }
+      // What could not be shown here is on GitHub.
+      if (error.github) status.append(" ", outside(error.github, "Open on GitHub"));
     } finally {
       for (const button of buttons) button.disabled = false;
     }
@@ -1258,12 +1283,16 @@
     let open = !viewed && (Boolean(file.patch) || image) && lines <= LARGE;
     const found = grammar(file.path);
     const raw = (path, ref) => `${page.api}/raw?path=${encodeURIComponent(path)}&ref=${ref}`;
+    /** The head's file on GitHub. */
+    const blob = `${String(page.pull.url).replace(/\/pull\/\d+$/, "")}/blob/${page.pull.headRefOid}/${file.path.split("/").map(encodeURIComponent).join("/")}`;
     let source = null;
     /** The head's lines of the file, asked for once. */
     const headLines = () => {
       source = source || window.fetch(raw(file.path, page.pull.headRefOid)).then(async (answer) => {
         if (!answer.ok) throw new Error((await answer.json().catch(() => ({}))).error || `GitHub said ${answer.status}`);
         return (await answer.text()).split("\n");
+      }).catch((error) => {
+        throw Object.assign(error, { github: blob });
       });
       source.catch(() => { source = null; });
       return source;
@@ -1418,7 +1447,6 @@
         element.scrollIntoView({ block: "start" });
       } } }, "View changes"));
       const carry = {};
-      const blob = `${page.pull.url.replace(/\/pull\/\d+$/, "")}/blob/${page.pull.headRefOid}/${file.path.split("/").map(encodeURIComponent).join("/")}`;
       whole = el("div", { class: "diff whole" }, back(),
         all.slice(0, shown).map((line, n) => el("div", { class: added.has(n + 1) ? "ln add" : "ln" },
           el("span", { class: "n" }, String(n + 1)), el("span", { class: "s" }), code(line, found, carry))),
