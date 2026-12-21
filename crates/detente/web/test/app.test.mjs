@@ -988,6 +988,106 @@ test("changed words are marked, and comments and strings go on over lines", asyn
   assert.deepEqual(run(["const f = async () => null"], "a.ts"), ["[tk:const] f = [tk:async] () => [tk:null]"]);
 });
 
+test("a pull request is edited, assigned, closed, reopened, and merged with its message", async () => {
+  const repository = { mergeCommitAllowed: true, squashMergeAllowed: true, rebaseMergeAllowed: false, viewerPermission: "WRITE" };
+  const p = pull({ id: "P1", headRefOid: COMMIT, title: "Old title", body: "old *text*", bodyHTML: "<p>old <em>text</em></p>", viewerCanUpdate: true,
+    assignees: { nodes: [{ login: "ann" }] }, headRef: { id: "R1" }, isCrossRepository: false, repository, mergeStateStatus: "CLEAN" });
+  const given = answers(p, [file("a.rs")]);
+  const { view, sent, window } = await page("/pr/o/r/7", given);
+
+  // The title and description are edited under the header, and show as GitHub then has them.
+  button(view.querySelector("header"), "Edit title and description").click();
+  const form = view.querySelector("header .edit");
+  assert.deepEqual([form.querySelector("input").value, form.querySelector("textarea").value], ["Old title", "old *text*"]);
+  button(form, "Cancel").click();
+  assert.equal(view.querySelector("header .edit"), null);
+  button(view.querySelector("header"), "Edit title and description").click();
+  view.querySelector("header .edit input").value = "New `title`";
+  view.querySelector("header .edit textarea").value = "";
+  given["/api/pull/o/r/7/act"] = { title: "New `title`", body: "", bodyHTML: "" };
+  button(view.querySelector("header .edit"), "Save").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { action: "edit", title: "New `title`", body: "" });
+  assert.deepEqual([view.querySelector("h1").textContent, view.querySelector("h1 code").textContent], ["New title #7", "title"]);
+  assert.equal(window.document.title, "New `title` #7");
+  assert.ok(![...view.querySelectorAll("summary")].some((s) => s.textContent === "Description"), "an empty description is not shown");
+  assert.ok(button(view.querySelector("header"), "Edit title and description"));
+
+  // Assignees: offered once the card opens, added, taken off, and one GitHub will not take.
+  const card = [...view.querySelectorAll("details.card")].find((c) => /Assignees/.test(c.textContent));
+  assert.equal(card.querySelector("summary").textContent, "Assignees (1)");
+  given["/api/pull/o/r/7/people"] = ["ann", "bo"];
+  card.open = true;
+  card.dispatchEvent(new window.Event("toggle"));
+  await settle(window);
+  assert.deepEqual([...card.querySelectorAll("datalist option")].map((o) => o.value), ["bo"]);
+  button(card, "Assign").click();
+  assert.equal(sent.at(-1).body.action, "edit", "nothing typed, nothing sent");
+  card.querySelector("input").value = "@bo";
+  given["/api/pull/o/r/7/act"] = ["ann", "bo"];
+  button(card, "Assign").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { action: "assignee", login: "bo", on: true });
+  assert.equal(card.querySelector("summary").textContent, "Assignees (2)");
+  given["/api/pull/o/r/7/act"] = ["bo"];
+  card.querySelector("[aria-label='Unassign ann']").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { action: "assignee", login: "ann", on: false });
+  card.querySelector("input").value = "stranger";
+  button(card, "Assign").click();
+  await settle(window);
+  assert.match(card.textContent, /stranger can not be assigned\./);
+
+  // Closing asks first; opening again does not.
+  const merge = view.querySelector("#merge");
+  given["/api/pull/o/r/7/act"] = { state: "closed" };
+  button(merge, "Close").click();
+  assert.equal(merge.querySelector(".sure span").textContent, "Close this pull request?");
+  button(merge.querySelector(".sure"), "Close").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { action: "state", open: false });
+  assert.equal(view.querySelector("header .chip").textContent, "closed");
+  given["/api/pull/o/r/7/act"] = { state: "open" };
+  button(merge, "Reopen").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { action: "state", open: true });
+  assert.equal(view.querySelector("header .chip").textContent, "open");
+
+  // A squash offers its title and message, and to delete the branch after.
+  merge.querySelector("select").value = "SQUASH";
+  button(merge, "Merge").click();
+  const asked = merge.querySelector(".sure");
+  assert.equal(asked.querySelector("input[type=text]").value, "New `title` (#7)");
+  asked.querySelector("textarea").value = "Why it changed.";
+  asked.querySelector("input[type=checkbox]").checked = true;
+  given["/api/pull/o/r/7/act"] = { merged: true };
+  button(asked, "Merge").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-2).body, { action: "merge", method: "SQUASH", commit: COMMIT, title: "New `title` (#7)", message: "Why it changed." });
+  assert.deepEqual(sent.at(-1).body, { action: "delete_branch", id: "R1" });
+  assert.match(merge.textContent, /Merged, and the branch deleted\./);
+  assert.equal(button(merge, "Reopen"), undefined, "a merged one is not reopened");
+
+  // One the user may not change has no Edit, Close, or assigning; its assignees still show.
+  const other = await page("/pr/o/r/7", answers(pull({ assignees: { nodes: [{ login: "ann" }] }, repository, mergeStateStatus: "CLEAN" }), [file("a.rs")]));
+  assert.equal(button(other.view, "Edit title and description"), undefined);
+  assert.equal(button(other.view.querySelector("#merge"), "Close"), undefined);
+  const shown = [...other.view.querySelectorAll("details.card")].find((c) => /Assignees/.test(c.textContent));
+  assert.deepEqual([shown.querySelector("input"), shown.querySelector(".label button"), shown.querySelector(".label").textContent], [null, null, "ann"]);
+  // A merge commit's title is GitHub's unless written; the people offered are asked for again when they could not be read.
+  const plain = pull({ id: "P1", headRefOid: COMMIT, viewerCanUpdate: true, repository, mergeStateStatus: "CLEAN" });
+  const third = await page("/pr/o/r/7", answers(plain, [file("a.rs")]));
+  third.view.querySelector("#merge select").value = "MERGE";
+  button(third.view.querySelector("#merge"), "Merge").click();
+  const step = third.view.querySelector("#merge .sure");
+  assert.deepEqual([step.querySelector("input[type=text]").value, step.querySelector("input[type=checkbox]")], ["", null]);
+  const people = [...third.view.querySelectorAll("details.card")].find((c) => /Assignees/.test(c.textContent));
+  people.open = true;
+  people.dispatchEvent(new third.window.Event("toggle"));
+  await settle(third.window);
+  assert.equal(people.querySelectorAll("datalist option").length, 0);
+});
+
 test("a page not found offers to install the app", async () => {
   const install = "https://github.com/apps/x/installations/new";
   const lost = await page("/pr/o/r/7", { "/api/me": { login: "me", repositories: install } });

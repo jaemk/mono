@@ -171,7 +171,11 @@ headings, and the red and green of suggestions and diff blocks.
 ### DWEB-28
 Under the review, an open pull request can be merged (with the methods the repository allows,
 of the commit the page read), have auto-merge enabled or disabled, and be made a draft or ready
-for review. A merged or closed one's branch, when in the same repository, can be deleted.
+for review. A merge or squash offers the commit's title (a squash's filled as `Title (#N)`)
+and message to change, GitHub's own when left empty, and to delete the branch after. One the
+user may change can be closed (asked first) and opened again, its title and description
+edited under the header, and users assigned or unassigned, with the repository's assignable
+users offered. A merged or closed one's branch, when in the same repository, can be deleted.
 One behind its base can be brought up to date (`update-branch`, of the commit the page read).
 Merging, deleting a branch, and deleting a comment ask first in the page ("Squash into main?"
 with Merge and Cancel in place of the buttons), not in a dialog. After a review, a merge, a

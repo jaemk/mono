@@ -674,6 +674,68 @@
   /** The users last offered as reviewers of each repository, asked for once. */
   const offered = new Map();
 
+  /** Editing the pull request's title and description, in place under its header. */
+  function editPull(page) {
+    const { pull } = page;
+    const holder = el("div", {});
+    const open = el("button", { type: "button", class: "plain", on: { click: () => {
+      const title = el("input", { type: "text", "aria-label": "Title", value: pull.title });
+      const cancel = el("button", { type: "button", class: "plain", on: { click: () => holder.replaceChildren(open) } }, "Cancel");
+      const write = composer("Description", [["Save", async (body) => {
+        const done = await send(`${page.api}/act`, { action: "edit", title: title.value, body });
+        Object.assign(pull, done);
+        document.title = `${pull.title} #${pull.number}`;
+        for (const draw of page.parts) draw();
+        holder.replaceChildren(open);
+      }, true]], [cancel]);
+      write.text.value = pull.body || "";
+      write.text.rows = 8;
+      holder.replaceChildren(el("div", { class: "edit" }, title, write.element));
+      title.focus();
+    } } }, "Edit title and description");
+    holder.append(open);
+    return holder;
+  }
+
+  /** Who the pull request is assigned to, and changing that. */
+  function assignees(pull, page) {
+    let names = (pull.assignees?.nodes || []).map((a) => a.login);
+    const can = page && pull.viewerCanUpdate;
+    if (!names.length && !can) return null;
+    const chips = el("div", { class: "labels" });
+    const status = el("span", { class: "small", role: "status" });
+    const title = el("span", {});
+    const options = el("datalist", { id: "assignees-offered" });
+    const login = el("input", { type: "text", placeholder: "GitHub user", "aria-label": "User to assign", autocapitalize: "none", list: options.id });
+    const save = (buttons, name, on) => act(buttons, status, async () => {
+      names = await send(`${page.api}/act`, { action: "assignee", login: name, on });
+      login.value = "";
+      draw();
+      return on && !names.includes(name) ? `${name} can not be assigned.` : "";
+    });
+    const add = el("button", { type: "button", on: { click: () => {
+      const name = login.value.trim().replace(/^@/, "");
+      return name ? save([add], name, true) : null;
+    } } }, "Assign");
+    function draw() {
+      title.textContent = `Assignees (${names.length})`;
+      chips.replaceChildren(...names.map((name) => el("span", { class: "label" }, name,
+        can && el("button", { type: "button", "aria-label": `Unassign ${name}`, on: { click: function () { save([this], name, false); } } }, "x"))));
+      options.replaceChildren(...(offered.get(page.api) || []).filter((name) => !names.includes(name)).map((name) => el("option", { value: name })));
+    }
+    const box = card(title, false, chips, can && el("div", { class: "buttons" }, login, options, add, status));
+    box.addEventListener("toggle", () => {
+      if (!box.open || !can || offered.has(page.api)) return;
+      offered.set(page.api, []);
+      ask(`${page.api}/people`).then((all) => {
+        offered.set(page.api, all);
+        draw();
+      }).catch(() => offered.delete(page.api));
+    });
+    draw();
+    return box;
+  }
+
   function reviewers(pull, page) {
     const open = page && pull.state === "OPEN";
     const status = el("span", { class: "small", role: "status" });
@@ -778,22 +840,55 @@
         return "Branch deleted.";
       }));
     } } }, "Delete branch");
+    /** Closes the pull request, or opens it again. */
+    const toggle = (open) => pull.viewerCanUpdate && el("button", { type: "button", on: { click: function () {
+      const run = () => act([this], status, async () => {
+        await send(`${page.api}/act`, { action: "state", open });
+        pull.state = open ? "OPEN" : "CLOSED";
+        await page.changed();
+      });
+      if (open) run();
+      else sure(this.parentElement, "Close this pull request?", "Close", run);
+    } } }, open ? "Reopen" : "Close");
     function draw() {
       if (pull.state !== "OPEN") {
         const gone = branch();
         body.replaceChildren(el("p", { class: "small" }, `This pull request is ${pull.state.toLowerCase()}.`),
-          el("div", { class: "buttons" }, gone, status));
+          el("div", { class: "buttons" }, pull.state === "CLOSED" && toggle(true), gone, status));
         return;
       }
       const methods = Object.keys(MERGE).filter((m) => repo[`${m === "MERGE" ? "mergeCommit" : m.toLowerCase() + "Merge"}Allowed`]);
       const how = el("select", { "aria-label": "How to merge" }, methods.map((m) => el("option", { value: m }, MERGE[m])));
+      // Merging asks first, with the commit's title and message to change (a rebase keeps
+      // each commit's own) and whether the branch goes too.
       const merge = el("button", { type: "button", class: "primary", on: { click: () => {
-        sure(merge.parentElement, `${MERGE[how.value]} into ${pull.baseRefName}?`, "Merge", () => act([merge], status, async () => {
-          await send(`${page.api}/act`, { action: "merge", method: how.value, commit: pull.headRefOid });
-          pull.state = "MERGED";
-          await page.changed();
-          return "Merged.";
-        }));
+        const [method, row] = [how.value, merge.parentElement];
+        const written = method !== "REBASE";
+        const title = el("input", { type: "text", "aria-label": "Commit title", placeholder: "Title (GitHub's own when empty)",
+          value: method === "SQUASH" ? `${pull.title} (#${pull.number})` : "" });
+        const message = el("textarea", { "aria-label": "Commit message", placeholder: "Message (GitHub's own when empty)", rows: 3 });
+        const tidy = pull.headRef?.id && !pull.isCrossRepository && el("input", { type: "checkbox" });
+        const back = () => asked.replaceWith(row);
+        const go = el("button", { type: "button", class: "primary", on: { click: () => {
+          back();
+          act([merge], status, async () => {
+            const said = written ? { title: title.value, message: message.value } : {};
+            await send(`${page.api}/act`, { action: "merge", method, commit: pull.headRefOid, ...said });
+            pull.state = "MERGED";
+            if (tidy?.checked) {
+              await send(`${page.api}/act`, { action: "delete_branch", id: pull.headRef.id });
+              pull.headRef = null;
+            }
+            await page.changed();
+            return tidy?.checked ? "Merged, and the branch deleted." : "Merged.";
+          });
+        } } }, "Merge");
+        const asked = el("div", { class: "sure", role: "group" },
+          el("span", {}, `${MERGE[method]} into ${pull.baseRefName}?`),
+          written && title, written && message,
+          tidy && el("label", { class: "small" }, tidy, " Delete the branch after merging"),
+          el("div", { class: "buttons" }, go, el("button", { type: "button", class: "plain", on: { click: back } }, "Cancel")));
+        row.replaceWith(asked);
       } } }, "Merge");
       const auto = pull.autoMergeRequest;
       const toggleAuto = repo.autoMergeAllowed && el("button", { type: "button", on: { click: () => act([toggleAuto], status, async () => {
@@ -818,7 +913,7 @@
       body.replaceChildren(
         el("p", { class: "small muted" }, said[pull.mergeStateStatus] || ""),
         writer && methods.length && !pull.isDraft ? el("div", { class: "buttons" }, how, merge, toggleAuto) : null,
-        el("div", { class: "buttons" }, update, draft, status));
+        el("div", { class: "buttons" }, update, draft, toggle(false), status));
     }
     draw();
     page.parts.push(draw);
@@ -1591,15 +1686,16 @@
       el("header", { class: "pad" },
         top(el("a", { href: "/" }, "All pull requests"),
           el("a", { href: pull.url, target: "_blank", rel: "noopener noreferrer" }, "GitHub")),
-        el("h1", {}, titled(pull.title), " ", el("span", { class: "muted" }, `#${pull.number}`)),
+        live(page, () => el("h1", {}, titled(pull.title), " ", el("span", { class: "muted" }, `#${pull.number}`))),
         live(page, () => el("div", { class: "facts small" },
           chip(pull),
           by(pull.author, pull.createdAt, now),
           el("span", { class: "muted" }, `${pull.headRefName} -> ${pull.baseRefName}`),
           el("span", {}, plural(pull.changedFiles, "file")), counts(pull),
-          pull.state === "OPEN" && pull.mergeable === "CONFLICTING" && el("span", { class: "bad" }, "conflicts")))),
-      pull.bodyHTML && card("Description", true, clamped(text(pull.bodyHTML))),
-      live(page, () => checks(pull, page)), live(page, () => reviewers(pull, page)), labels(pull, page), conversation(pull, now, page),
+          pull.state === "OPEN" && pull.mergeable === "CONFLICTING" && el("span", { class: "bad" }, "conflicts"))),
+        pull.viewerCanUpdate && editPull(page)),
+      live(page, () => pull.bodyHTML && card("Description", true, clamped(text(pull.bodyHTML)))),
+      live(page, () => checks(pull, page)), live(page, () => reviewers(pull, page)), assignees(pull, page), labels(pull, page), conversation(pull, now, page),
       missing > 0 && el("p", { class: "pad muted small" }, outside(`${pull.url}/files`, `${missing} more review threads are on GitHub.`)),
       rangePicker(api, pull, (range) => load(range)), index, wrapToggle(list), list, progress, review, mergeBox(page), banner);
 

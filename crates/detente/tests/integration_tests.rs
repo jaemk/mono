@@ -257,7 +257,14 @@ async fn rest(
         "requested_reviewers" => json!({ "requested_reviewers": [{ "login": "cy", "id": 1 }] }),
         "labels" if method == "PUT" => json!([label("bug")]),
         "labels" => json!([label("bug"), label("docs")]),
-        "assignees" => json!([{ "login": "ann", "id": 1 }, { "login": "cy", "id": 2 }]),
+        "assignees" if method == "GET" => {
+            json!([{ "login": "ann", "id": 1 }, { "login": "cy", "id": 2 }])
+        }
+        "assignees" => json!({ "assignees": [{ "login": "bo", "id": 3 }] }),
+        _ if method == "PATCH" => json!({
+            "title": body["title"], "body": body["body"], "body_html": "<p>made</p>",
+            "state": body["state"],
+        }),
         "logs" => return axum::response::Redirect::to("/raw-log").into_response(),
         _ => json!({}),
     };
@@ -324,7 +331,14 @@ async fn site_with(config: Config) -> (TestServer, GitHub) {
         .route("/repos/{owner}/{repo}/pulls/{number}/files", get(files))
         .route("/repos/{owner}/{repo}/pulls/{number}/commits", get(commits))
         .route("/repos/{owner}/{repo}/compare/{spec}", get(compared))
-        .route("/repos/{owner}/{repo}/pulls/{number}", get(head))
+        .route(
+            "/repos/{owner}/{repo}/pulls/{number}",
+            get(head).patch(rest),
+        )
+        .route(
+            "/repos/{owner}/{repo}/issues/{number}/assignees",
+            post(rest).delete(rest),
+        )
         .route("/repos/{owner}/{repo}/pulls/{number}/merge", put(rest))
         .route(
             "/repos/{owner}/{repo}/pulls/{number}/update-branch",
@@ -1147,6 +1161,34 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
     act(json!({ "action": "explode" }))
         .await
         .assert_status_unprocessable_entity();
+    // The title, description, and state are changed, and users assigned.
+    act(json!({ "action": "edit", "title": " New ", "body": "text" }))
+        .await
+        .assert_json(&json!({ "title": "New", "body": "text", "bodyHTML": "<p>made</p>" }));
+    for title in ["", "two\nlines"] {
+        act(json!({ "action": "edit", "title": title, "body": "" }))
+            .await
+            .assert_status_bad_request();
+    }
+    act(json!({ "action": "state", "open": false }))
+        .await
+        .assert_json(&json!({ "state": "closed" }));
+    act(json!({ "action": "assignee", "login": "bo", "on": true }))
+        .await
+        .assert_json(&json!(["bo"]));
+    act(json!({ "action": "assignee", "login": "ann", "on": false }))
+        .await
+        .assert_status_ok();
+    act(json!({ "action": "assignee", "login": "a/b", "on": true }))
+        .await
+        .assert_status_bad_request();
+    // A squash is given its title and message; a rebase keeps each commit's own.
+    let written = json!({ "action": "merge", "method": "SQUASH", "commit": commit, "title": "T (#7)", "message": " why " });
+    act(written).await.assert_status_ok();
+    let rebased = json!({ "action": "merge", "method": "REBASE", "commit": commit, "title": "T", "message": "m" });
+    act(rebased).await.assert_status_ok();
+    let lines = json!({ "action": "merge", "method": "SQUASH", "commit": commit, "title": "a\nb" });
+    act(lines).await.assert_status_bad_request();
 
     let mut sent: Vec<Value> = asked(&github, "rest");
     assert_eq!(
@@ -1191,6 +1233,20 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
         ]
     );
 
+    let later: Vec<Value> = sent.split_off(sent.len() - 6);
+    assert_eq!(
+        later,
+        [
+            json!(["PATCH", "/repos/o/r/pulls/7", { "title": "New", "body": "text" }]),
+            json!(["PATCH", "/repos/o/r/pulls/7", { "state": "closed" }]),
+            json!(["POST", "/repos/o/r/issues/7/assignees", { "assignees": ["bo"] }]),
+            json!(["DELETE", "/repos/o/r/issues/7/assignees", { "assignees": ["ann"] }]),
+            json!(["PUT", "/repos/o/r/pulls/7/merge", {
+                "merge_method": "squash", "sha": commit, "commit_title": "T (#7)", "commit_message": "why",
+            }]),
+            json!(["PUT", "/repos/o/r/pulls/7/merge", { "merge_method": "rebase", "sha": commit }]),
+        ]
+    );
     let people = server.get("/api/pull/o/r/7/people").await;
     people.assert_json(&json!(["ann", "cy"]));
     let labels = server.get("/api/pull/o/r/7/labels").await;

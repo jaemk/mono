@@ -253,6 +253,18 @@ pub async fn delete_with(
     read(state.http.delete(url).json(&body), token, JSON).await
 }
 
+/// Changes what is at `path`, answered with its text as written and as HTML.
+pub async fn patch(
+    state: &Resources,
+    token: &str,
+    path: &str,
+    body: Value,
+) -> Result<Value, Error> {
+    let url = format!("{}{path}", state.config.api_url);
+    let full = "application/vnd.github.full+json";
+    read(state.http.patch(url).json(&body), token, full).await
+}
+
 pub async fn put(state: &Resources, token: &str, path: &str, body: Value) -> Result<Value, Error> {
     let url = format!("{}{path}", state.config.api_url);
     read(state.http.put(url).json(&body), token, JSON).await
@@ -340,7 +352,8 @@ pub const PULL: &str = r#"
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      id number title url state isDraft createdAt bodyHTML
+      id number title url state isDraft createdAt body bodyHTML viewerCanUpdate
+      assignees(first: 20) { nodes { login } }
       author { login avatarUrl }
       baseRefName baseRefOid headRefName headRefOid additions deletions changedFiles
       reviewDecision mergeable mergeStateStatus isCrossRepository viewerCanUpdateBranch
