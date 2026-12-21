@@ -285,6 +285,67 @@ test("errors nothing caught are reported, a few at most and without what was rea
   assert.deepEqual([home.sent.at(-1).body.page, home.sent.at(-1).body.message.length], ["home", 200]);
 });
 
+test("the first page lists what was opened lately and the repositories reached", async () => {
+  const who = { "/api/who": { login: "me" } };
+  const opened = await page("/pr/o/r/7", { ...answers(pull(), [file("a.rs")]), ...who });
+  const kept = () => JSON.parse(opened.window.localStorage.getItem("me/recent"));
+  assert.deepEqual(kept().map(({ at, ...seen }) => [seen, typeof at]),
+    [[{ path: "/pr/o/r/7", repo: "o/r", number: 7, title: "Fix <b>it</b>" }, "number"]]);
+  const issue = { id: "I1", number: 8, title: "Broken `x`", url: "u", state: "OPEN", createdAt: when, bodyHTML: "", author: { login: "ann" },
+    comments: { totalCount: 0, nodes: [] } };
+  const carry = (w) => w.localStorage.setItem("me/recent", JSON.stringify(kept()));
+  const second = await page("/issue/o/r/8", { "/api/issue/o/r/8": issue, ...who }, carry);
+  // Opened again, one is listed once, first.
+  const again = await page("/pr/o/r/7", { ...answers(pull(), [file("a.rs")]), ...who },
+    (w) => w.localStorage.setItem("me/recent", second.window.localStorage.getItem("me/recent")));
+  const recent = again.window.localStorage.getItem("me/recent");
+  assert.deepEqual(JSON.parse(recent).map((seen) => seen.path), ["/pr/o/r/7", "/issue/o/r/8"]);
+
+  const lists = { requested: none, mine: none, reviewed: none };
+  const repos = [{ name: "o/secret", private: true, pushedAt: when, description: null }, { name: "o/r", private: false, pushedAt: null }];
+  const given = { "/api/me": { login: "me", installed: true }, "/api/pulls": lists, "/api/repos": [502, { error: "GitHub said 502" }] };
+  const { view, window, asked } = await page("/", given, (w) => {
+    w.localStorage.setItem("me/recent", recent);
+    w.localStorage.setItem("bo/recent", JSON.stringify([{ path: "/pr/x/y/1", repo: "x/y", number: 1, title: "Another's", at: 1 }]));
+  });
+  const cards = () => [...view.querySelectorAll("details.card")];
+  const lately = cards().find((c) => /Recently viewed \(2\)/.test(c.querySelector("summary").textContent));
+  assert.deepEqual([...lately.querySelectorAll("a.row")].map((a) => [a.getAttribute("href"), a.querySelector("b").textContent]),
+    [["/pr/o/r/7", "Fix <b>it</b>"], ["/issue/o/r/8", "Broken x"]]);
+  assert.match(lately.querySelector("a.row").textContent, /o\/r #7.*now/);
+
+  // The repositories are read when asked for, and again after a failure.
+  const reached = cards().find((c) => /Repositories/.test(c.querySelector("summary").textContent));
+  assert.ok(!asked.includes("GET /api/repos"));
+  // Opening a card tells of it once things settle, as in a browser.
+  const toggle = async () => {
+    reached.open = !reached.open;
+    await settle(window);
+  };
+  await toggle();
+  assert.match(reached.textContent, /GitHub said 502/);
+  given["/api/repos"] = repos;
+  await toggle();
+  await toggle();
+  assert.deepEqual([...reached.querySelectorAll("a.row")].map((a) => [a.getAttribute("href"), a.textContent]),
+    [["/pr/o/secret", "o/secretprivatepushed 3h ago"], ["/pr/o/r", "o/r"]]);
+  await toggle();
+  await toggle();
+  assert.equal(asked.filter((a) => a === "GET /api/repos").length, 2, "read once");
+
+  // Seen installed, the app is not asked about again on this visit.
+  assert.equal(window.sessionStorage.getItem("installed"), "1");
+  const next = await page("/", { "/api/me?installed=true": { login: "me", installed: true }, "/api/pulls": lists, "/api/repos": [] },
+    (w) => w.sessionStorage.setItem("installed", "1"));
+  assert.ok(next.asked.includes("GET /api/me?installed=true"));
+  assert.equal(next.view.querySelector("[role=alert]"), null);
+  const empty = [...next.view.querySelectorAll("details.card")].find((c) => /Repositories/.test(c.textContent));
+  assert.ok(![...next.view.querySelectorAll("details.card")].some((c) => /Recently viewed/.test(c.textContent)));
+  empty.open = true;
+  await settle(next.window);
+  assert.match(empty.textContent, /None yet\./);
+});
+
 test("an error says what went wrong and is tried again", async () => {
   const given = { "/api/me": { login: "me" }, "/api/pulls": [502, { error: "GitHub said 500" }] };
   const { view, window } = await page("/", given);
