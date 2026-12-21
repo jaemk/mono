@@ -182,6 +182,7 @@ async fn posted(
         "node_id": "IC_9", "body": body["body"],
         "created_at": "2026-12-20T00:00:00Z", "body_html": "<p>posted</p>",
         "user": { "login": "Ann" }, "state": "APPROVED",
+        "html_url": "https://github.com/o/r/pull/7#issuecomment-9",
     }))
     .into_response()
 }
@@ -740,7 +741,7 @@ async fn comments_and_reviews_are_posted_as_the_user() {
     comment.assert_json(&json!({
         "id": "IC_9", "createdAt": "2026-12-20T00:00:00Z", "body": "hi", "bodyHTML": "<p>posted</p>",
         "author": { "login": "Ann" }, "viewerCanUpdate": true, "viewerCanDelete": true,
-        "reactionGroups": [],
+        "reactionGroups": [], "url": "https://github.com/o/r/pull/7#issuecomment-9",
     }));
     let approve = json!({ "event": "APPROVE", "body": " ", "commit": commit });
     let approved = write(&server, "/api/pull/o/r/7/review", approve).await;

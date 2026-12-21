@@ -144,7 +144,11 @@ approval or request for changes); it can be removed before then.
 
 ### DWEB-27
 Comments show their reactions, which the user can add or take back, and the user's own comments
-can be edited or deleted (a review's text only edited).
+can be edited or deleted (a review's text only edited). Adding a reaction, Edit, Delete, and
+"Open on GitHub" are behind one "..." button. In a box to write in, the usual action is filled
+(Comment; "Add to review" on a line once a review is under way) and Cancel is plain text.
+Comments' Markdown is styled as GitHub's: inline code, quotes, rules, task lists, tables,
+headings, and the red and green of suggestions and diff blocks.
 
 ### DWEB-28
 Under the review, an open pull request can be merged (with the methods the repository allows,

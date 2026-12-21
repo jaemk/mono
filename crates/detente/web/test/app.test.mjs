@@ -447,9 +447,13 @@ test("lines are commented on in ranges, with suggestions, or kept for the review
   button(a.querySelector(".thread"), "Cancel").click();
   a.querySelector(".ln.del .n").click();
   a.querySelector(".thread textarea").value = "gone";
+  // The usual action leads: a comment, or with a review under way, adding to it.
+  const leads = (box) => [...box.querySelectorAll("button.primary")].map((b) => b.textContent);
+  assert.deepEqual(leads(a.querySelector(".thread")), ["Comment"]);
   button(a.querySelector(".thread"), "Add to review").click();
   await settle(window);
   const review = view.querySelector("#review");
+  assert.deepEqual(leads(review), ["Comment"]);
   assert.match(review.textContent, /1 pending comment will be sent with it/);
   assert.deepEqual(JSON.parse(window.localStorage.getItem("pending:o/r/7")),
     [{ path: "a.rs", side: "LEFT", body: "gone", line: 3 }]);
@@ -457,6 +461,7 @@ test("lines are commented on in ranges, with suggestions, or kept for the review
   numbers()[0].click();
   numbers()[1].click();
   const range = a.querySelector(".thread:not(.pending)");
+  assert.deepEqual(leads(range), ["Add to review"]);
   range.querySelector("textarea").value = "both";
   button(range, "Comment").click();
   await settle(window);
@@ -483,6 +488,7 @@ test("comments are reacted to, edited, deleted, and their suggestions committed"
   const groups = [{ content: "THUMBS_UP", viewerHasReacted: false, reactors: { totalCount: 2 } }, { content: "EYES", viewerHasReacted: false, reactors: { totalCount: 0 } }];
   const mine = said("<p>use this</p>", {
     id: "PRRC_1", body: "use this\r\n```suggestion\r\nfixed\r\n```", viewerCanUpdate: true, viewerCanDelete: true, reactionGroups: groups,
+    url: "https://github.com/o/r/pull/7#discussion_r1",
   });
   const t = thread({ id: "T1", startLine: 1, line: 2, comments: { totalCount: 1, nodes: [mine] } });
   const p = pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 1, nodes: [t] },
@@ -505,6 +511,13 @@ test("comments are reacted to, edited, deleted, and their suggestions committed"
   await settle(window);
   assert.deepEqual(sent.at(-1).body, { content: "EYES", on: true });
   assert.equal(pick.value, "");
+  // Reacting, editing, deleting, and the link to GitHub are behind one button.
+  const more = box.querySelector("details.more");
+  assert.equal(more.querySelector("summary").getAttribute("aria-label"), "More actions");
+  assert.deepEqual([...more.querySelectorAll("button, a, select")].map((b) => b.textContent.slice(0, 5)), ["React", "Edit", "Delet", "Open "]);
+  const link = more.querySelector("a");
+  assert.deepEqual([link.getAttribute("href"), link.target], ["https://github.com/o/r/pull/7#discussion_r1", "_blank"]);
+  assert.equal(view.querySelector("details.card .said details.more a"), null, "no link without its address");
 
   const apply = button(box, "Commit suggestion");
   apply.click();
@@ -517,9 +530,12 @@ test("comments are reacted to, edited, deleted, and their suggestions committed"
   await settle(window);
   assert.deepEqual([apply.textContent, apply.disabled], ["Committed", true]);
 
+  more.open = true;
   button(box, "Edit").click();
+  assert.equal(more.open, false);
   const edit = box.querySelector("textarea");
   assert.match(edit.value, /^use this/);
+  assert.ok(button(box, "Save").classList.contains("primary") && button(box, "Cancel").classList.contains("plain"));
   button(box, "Cancel").click();
   assert.equal(box.querySelector("textarea"), null);
   assert.match(box.textContent, /use this/);

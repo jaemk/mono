@@ -723,7 +723,7 @@ fn comment_of(c: Value) -> Value {
     let author = json!({ "login": c["user"]["login"] });
     json!({
         "id": c["node_id"], "createdAt": c["created_at"], "body": c["body"],
-        "bodyHTML": c["body_html"], "author": author,
+        "bodyHTML": c["body_html"], "author": author, "url": c["html_url"],
         "viewerCanUpdate": true, "viewerCanDelete": true, "reactionGroups": [],
     })
 }

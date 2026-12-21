@@ -357,12 +357,16 @@
     const add = el("select", { "aria-label": "React", on: { change: () => {
       if (add.value) react(add.value, true);
       add.value = "";
-    } } }, el("option", { value: "" }, "+"),
+      more.open = false;
+    } } }, el("option", { value: "" }, "React"),
     Object.entries(EMOJI).map(([content, emoji]) => el("option", { value: content }, emoji)));
-    const acts = el("div", { class: "buttons acts" }, reactions, add);
+    // What is done less often is behind one button, so a comment ends with its reactions alone.
+    const menu = el("div", { class: "buttons" }, add);
+    const more = el("details", { class: "more" }, el("summary", { "aria-label": "More actions" }, "..."), menu);
+    const acts = el("div", { class: "buttons acts" }, reactions);
     if (comment.viewerCanUpdate) {
       const edit = el("button", { type: "button", on: { click: () => {
-        const cancel = el("button", { type: "button", on: { click: () => box.element.replaceWith(body) } }, "Cancel");
+        const cancel = el("button", { type: "button", class: "plain", on: { click: () => box.element.replaceWith(body) } }, "Cancel");
         const box = composer("Edit", [["Save", async (written) => {
           const done = await send(`${of}/edit`, { body: written });
           comment.body = written;
@@ -373,8 +377,9 @@
         box.text.value = comment.body || "";
         body.replaceWith(box.element);
         box.text.focus();
+        more.open = false;
       } } }, "Edit");
-      acts.append(edit);
+      menu.append(edit);
     }
     if (comment.viewerCanDelete && !comment.id.startsWith("PRR_")) {
       const remove = el("button", { type: "button", on: { click: () => {
@@ -384,8 +389,9 @@
           element.remove();
         });
       } } }, "Delete");
-      acts.append(remove);
+      menu.append(remove);
     }
+    if (comment.url) menu.append(el("a", { class: "button", href: comment.url, target: "_blank", rel: "noopener noreferrer" }, "Open on GitHub"));
     const suggested = suggestionOf(comment.body);
     if (suggested !== null && thread && page && !page.read && thread.diffSide === "RIGHT" && !thread.isOutdated
       && thread.line && page.pull.state === "OPEN") {
@@ -400,7 +406,7 @@
       }).then(() => { if (apply.textContent !== "Committed") apply.disabled = false; }) } }, "Commit suggestion");
       acts.append(apply);
     }
-    acts.append(status);
+    acts.append(more, status);
     element.append(acts);
     return element;
   }
@@ -678,8 +684,11 @@
         text.value = "";
       });
     } } }, label));
+    // The first is what is usually meant, until another is said to be.
+    const lead = (to) => buttons.forEach((b) => b.classList.toggle("primary", b === to));
+    lead(buttons[0]);
     const element = el("div", { class: "compose" }, text, el("div", { class: "buttons" }, buttons, extra, status));
-    return { element, text, status };
+    return { element, text, status, buttons, lead };
   }
 
   /** Line comments kept in the browser until they are sent with a review. */
@@ -903,7 +912,7 @@
         const [start, end] = [at(rows[d.from]), at(rows[d.to])];
         return { line: end, start_line: start < end ? start : undefined };
       };
-      const cancel = el("button", { type: "button", on: { click: () => holder.remove() } }, "Cancel");
+      const cancel = el("button", { type: "button", class: "plain", on: { click: () => holder.remove() } }, "Cancel");
       const suggest = el("button", { type: "button", on: { click: () => {
         const code = rows.slice(d.from, d.to + 1).filter((r) => r.kind !== "-").map((r) => r.text).join("\n");
         write.text.value = `${write.text.value}${write.text.value ? "\n" : ""}\`\`\`suggestion\n${code}\n\`\`\``;
@@ -921,6 +930,8 @@
         page.pending.add(made);
         holder.replaceWith(draftBox(made, page));
       }]], [side === "RIGHT" && suggest, cancel]);
+      // With a review under way, a comment most likely joins it.
+      if (page.pending.all.length) write.lead(write.buttons[1]);
       d.label = () => {
         const { line, start_line } = lines();
         const said = start_line ? `Comment on lines ${start_line}-${line}` : `Comment on line ${line}`;
