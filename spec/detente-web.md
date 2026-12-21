@@ -265,3 +265,13 @@ it is said.
 ### DWEB-44
 Responses carry `Strict-Transport-Security`. The page keeps clear of a phone's insets, and an
 open thread on outdated code is counted apart from the open ones the bar goes through.
+
+### DWEB-45
+Signed out, `/` says what the site is, what it keeps, and what it may do, with screenshots and
+a link to sign in; `/about` says what is stored, what the GitHub App's permissions are for, how
+to take its access away, and where to report a problem. Both may be listed by search engines
+and carry Open Graph tags; every other page stays `noindex`. Signed in, `/` is the app.
+
+### DWEB-46
+What the browser keeps (comments being written, comments pending for a review) is kept under
+the login signed in (`/api/who`), and removed when they sign out.

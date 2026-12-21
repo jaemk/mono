@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>About detente</title>
+<meta name="description" content="What detente for phones stores, what its GitHub App may do, and how to take its access away.">
+<meta property="og:type" content="website">
+<meta property="og:title" content="About detente">
+<meta property="og:description" content="What detente for phones stores, what its GitHub App may do, and how to take its access away.">
+<meta property="og:url" content="{{origin}}/about">
+<meta property="og:image" content="{{origin}}/icon-512.png">
+<link rel="canonical" href="{{origin}}/about">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0d1117" media="(prefers-color-scheme: dark)">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon.png">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<main class="landing pad">
+<p class="small"><a href="/">detente</a></p>
+<h1>About and privacy</h1>
+<p>detente is a site for reviewing GitHub pull requests on a phone. It shows what GitHub's API gives for your account and sends what you write back to GitHub. <a href="https://jaemk.github.io/detente/">detente for the desktop</a> is the app it comes from.</p>
+<h2>What is stored</h2>
+<ul>
+<li>On the server: nothing. There is no database. Its log holds errors and sign ins that were refused, and never tokens.</li>
+<li>In your browser: a cookie holding your sign in (GitHub's token for you), encrypted with a key only the server has. It lasts 30 days from your last visit and 180 days at most.</li>
+<li>In your browser: whether long lines wrap, and comments you are writing or holding for a review, until they are sent or you sign out.</li>
+</ul>
+<h2>What the GitHub App may do</h2>
+<p>Signing in lets the site read what your account can read. Writing needs the app installed on the repository. GitHub lists these permissions when it is installed:</p>
+<ul>
+<li>Pull requests, read and write: comments, reviews, viewed files, labels, reviewers, merging.</li>
+<li>Contents, read and write: committing a suggestion, updating and deleting a pull request's branch. Nothing else is written to a repository.</li>
+<li>Issues, read and write: issue comments, labels, assignees, closing and reopening.</li>
+<li>Actions, read and write: reading a failed job's log and running failed jobs again.</li>
+</ul>
+<p>Without the app installed on a repository, you can still read its public pull requests here.</p>
+<h2>Taking access away</h2>
+<ul>
+<li>Sign out, at the foot of the first page: the token is revoked at GitHub and the cookie removed.</li>
+<li><a href="https://github.com/settings/apps/authorizations">Authorized GitHub Apps</a> in your GitHub settings: revoke detente's sign in.</li>
+<li><a href="https://github.com/settings/installations">Installed GitHub Apps</a>: change which repositories it is installed on, or uninstall it.</li>
+</ul>
+<h2>Who runs it</h2>
+<p>The author of detente (<a href="https://github.com/jaemk">jaemk</a> on GitHub). The <a href="https://github.com/jaemk/mono/tree/main/crates/detente">source</a> is public. Report a problem at <a href="https://github.com/jaemk/detente/issues">github.com/jaemk/detente/issues</a>.</p>
+</main>
+</body>
+</html>

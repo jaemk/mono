@@ -126,6 +126,28 @@ test("a list the browser kept is read again, and approving and refusing look the
   assert.deepEqual(["Comment", "Approve", "Request changes"].map((label) => button(review, label).className), ["primary", "good", "bad"]);
 });
 
+test("what the browser keeps is kept for each login, and goes when they sign out", async () => {
+  const given = { ...answers(pull({ headRefOid: COMMIT }), [file("a.rs")]), "/api/who": { login: "ann" } };
+  const { view, window } = await page("/pr/o/r/7", given, (w) => w.localStorage.setItem("writing:o/r/7", JSON.stringify({ review: "another's" })));
+  const box = view.querySelector("#review textarea");
+  assert.equal(box.value, "", "what another login wrote is not theirs");
+  box.value = "mine";
+  box.dispatchEvent(new window.Event("input"));
+  assert.deepEqual(JSON.parse(window.localStorage.getItem("ann/writing:o/r/7")), { review: "mine" });
+
+  const home = { "/api/me": { login: "ann" }, "/api/who": { login: "ann" }, "/api/pulls": { requested: none, mine: none, reviewed: none }, "/logout": [204, {}] };
+  const first = await page("/", home, (w) => {
+    w.localStorage.setItem("ann/writing:o/r/7", "{}");
+    w.localStorage.setItem("ann/pending:o/r/7", "[]");
+    w.localStorage.setItem("bo/writing:o/r/7", "{}");
+    w.localStorage.setItem("detente:wrap", "off");
+  });
+  assert.equal(first.view.querySelector("footer a[href='/about'], .foot a[href='/about'], a[href='/about']").textContent, "About");
+  button(first.view, "Sign out").click();
+  await settle(first.window);
+  assert.deepEqual(Object.keys(first.window.localStorage).sort(), ["bo/writing:o/r/7", "detente:wrap"]);
+});
+
 test("an error says what went wrong and is tried again", async () => {
   const given = { "/api/me": { login: "me" }, "/api/pulls": [502, { error: "GitHub said 500" }] };
   const { view, window } = await page("/", given);

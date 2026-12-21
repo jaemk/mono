@@ -26,7 +26,7 @@ function worker(net) {
       keys: async () => [...stores.keys()],
       delete: async (name) => stores.delete(name),
     },
-    fetch: async (request) => net(new URL(request.url).pathname),
+    fetch: async (request) => net(typeof request === "string" ? request : new URL(request.url).pathname),
     setTimeout: (f) => timers.push(f),
     addEventListener: (name, f) => { listeners[name] = f; },
     skipWaiting: () => { self.skipped = true; },
@@ -55,10 +55,16 @@ test("the shell is kept when the worker is installed, and old shells are dropped
   w.stores.set("other", new Map());
   await w.run("install");
   assert.ok(w.self.skipped);
-  assert.deepEqual([...w.stores.get("detente-shell-1").keys()], ["/", "/app.js", "/app.css", "/icon.svg"]);
+  // The app's document is kept from a page that is it whoever asks.
+  const shell = w.stores.get("detente-shell-2");
+  assert.deepEqual([...shell.keys()], ["/app.js", "/app.css", "/icon.svg", "/shell"]);
+  assert.equal(shell.get("/shell").body, "net /search");
   await w.run("activate");
   assert.ok(w.self.claimed);
-  assert.deepEqual([...w.stores.keys()].sort(), ["detente-shell-1", "other"]);
+  assert.deepEqual([...w.stores.keys()].sort(), ["detente-shell-2", "other"]);
+  const down = worker(async (path) => response("no", { ok: path !== "/search" }));
+  await down.run("install");
+  assert.equal(down.stores.get("detente-shell-2").has("/shell"), false);
 });
 
 test("the network is asked first, and what is kept answers when it fails or is slow", async () => {
@@ -66,10 +72,13 @@ test("the network is asked first, and what is kept answers when it fails or is s
   const w = worker((path) => net(path));
   // Nothing kept: the network's answer is given, and kept.
   assert.equal((await w.asks("/app.js")).body, "net /app.js");
-  assert.equal(w.stores.get("detente-shell-1").get("/app.js").body, "net /app.js");
+  assert.equal(w.stores.get("detente-shell-2").get("/app.js").body, "net /app.js");
   // Every page is the one document.
   assert.equal((await w.asks("/pr/o/r/7", { mode: "navigate" })).body, "net /pr/o/r/7");
-  assert.deepEqual([...w.stores.get("detente-shell-1").keys()], ["/app.js", "/"]);
+  assert.deepEqual([...w.stores.get("detente-shell-2").keys()], ["/app.js", "/shell"]);
+  // The first page is given and not kept: signed out, it is not the app's document.
+  assert.equal((await w.asks("/", { mode: "navigate" })).body, "net /");
+  assert.equal(w.stores.get("detente-shell-2").get("/shell").body, "net /pr/o/r/7");
   // The network fails: what was kept answers.
   net = async () => { throw new TypeError("offline"); };
   assert.equal((await w.asks("/issue/o/r/8", { mode: "navigate" })).body, "net /pr/o/r/7");
@@ -88,7 +97,7 @@ test("the network is asked first, and what is kept answers when it fails or is s
   assert.equal((await w.asks("/app.js")).body, "no");
   net = async () => response("moved", { redirected: true });
   assert.equal((await w.asks("/app.js")).body, "moved");
-  assert.equal(w.stores.get("detente-shell-1").get("/app.js").body, "net /app.js");
+  assert.equal(w.stores.get("detente-shell-2").get("/app.js").body, "net /app.js");
 });
 
 test("what GitHub says, signing in, and writes are left to the network", async () => {
