@@ -91,6 +91,11 @@ async fn graphql(
                 { "path": b, "viewerViewedState": "UNVIEWED" },
             ],
         } } } })
+    } else if query.contains("reviewThreads(last: 50)") {
+        json!({ "repository": { "pullRequest": { "reviewThreads": { "nodes": [
+            { "id": "T1", "comments": { "nodes": [{ "id": "PRRC_1" }] } },
+            { "id": "T2", "comments": { "nodes": [] } },
+        ] } } } })
     } else if query.contains("pullRequest(number: $number) { headRefOid state }") {
         json!({ "repository": { "pullRequest": { "headRefOid": "c", "state": "OPEN" } } })
     } else if query.contains("pullRequest(") {
@@ -743,6 +748,16 @@ async fn comments_and_reviews_are_posted_as_the_user() {
         "author": { "login": "Ann" }, "viewerCanUpdate": true, "viewerCanDelete": true,
         "reactionGroups": [], "url": "https://github.com/o/r/pull/7#issuecomment-9",
     }));
+    // A comment on a line comes back without its thread, which is found by the comment.
+    let threads = server.get("/api/pull/o/r/7/threads").await;
+    threads.assert_json(&json!([
+        { "id": "T1", "comment": "PRRC_1" },
+        { "id": "T2", "comment": null },
+    ]));
+    server
+        .get("/api/pull/o/..%2Fx/7/threads")
+        .await
+        .assert_status_not_found();
     let approve = json!({ "event": "APPROVE", "body": " ", "commit": commit });
     let approved = write(&server, "/api/pull/o/r/7/review", approve).await;
     approved.assert_json(&json!({ "state": "APPROVED" }));

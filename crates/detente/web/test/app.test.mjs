@@ -456,7 +456,7 @@ test("lines are commented on in ranges, with suggestions, or kept for the review
   assert.deepEqual(leads(review), ["Comment"]);
   assert.match(review.textContent, /1 pending comment will be sent with it/);
   assert.deepEqual(JSON.parse(window.localStorage.getItem("pending:o/r/7")),
-    [{ path: "a.rs", side: "LEFT", body: "gone", line: 3 }]);
+    [{ path: "a.rs", side: "LEFT", body: "gone", text: "old", line: 3, commit: COMMIT }]);
 
   numbers()[0].click();
   numbers()[1].click();
@@ -482,6 +482,108 @@ test("lines are commented on in ranges, with suggestions, or kept for the review
 
   const broken = await page("/pr/o/r/7", given, (w) => w.localStorage.setItem("pending:o/r/7", "{"));
   assert.equal(broken.view.querySelector(".pending"), null);
+});
+
+test("what is written is kept, pending comments are edited, and old ones are not sent", async () => {
+  const PATCH3 = "@@ -1,3 +1,3 @@\n one\n two\n-old\n+new\n@@ -9,1 +9,1 @@\n-x\n+y";
+  const OLDER = "0".repeat(40);
+  const given = answers(pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 0, nodes: [] } }), [file("a.rs", { patch: PATCH3 })]);
+  given["/api/pull/o/r/7/line"] = said("<p>here</p>", { id: "PRRC_9" });
+  given["/api/pull/o/r/7/threads"] = [{ id: "T0", comment: "PRRC_1" }, { id: "T9", comment: "PRRC_9" }];
+  given["/api/pull/o/r/7/review"] = { state: "COMMENTED" };
+  given["/api/thread/T9/reply"] = [401, { error: "signed out" }];
+  const first = await page("/pr/o/r/7", given);
+  const type = (window, box, text) => {
+    box.value = text;
+    box.dispatchEvent(new window.Event("input"));
+  };
+  // A range being written, and the review's text.
+  const numbers = (view) => [...view.querySelectorAll(".file .ln .n")];
+  numbers(first.view)[0].click();
+  type(first.window, first.view.querySelector(".thread textarea"), "half a thou");
+  numbers(first.view)[1].click();
+  type(first.window, first.view.querySelector(".thread textarea"), "half a thought");
+  type(first.window, first.view.querySelector("#review textarea"), "overall");
+  const written = JSON.parse(first.window.localStorage.getItem("writing:o/r/7"));
+  assert.deepEqual(written, { "a.rs\nRIGHT\n1\n2": "half a thought", review: "overall" });
+
+  // A reload opens the box again on its lines with its text, without taking the focus.
+  const kept = { "writing:o/r/7": JSON.stringify(written), "pending:o/r/7": JSON.stringify([
+    { path: "a.rs", side: "RIGHT", line: 3, body: "same line", text: "new", commit: OLDER },
+    { path: "a.rs", side: "RIGHT", line: 9, body: "changed line", text: "was not y", commit: OLDER },
+    { path: "a.rs", side: "LEFT", line: 3, body: "before commits were kept" },
+  ]) };
+  const { view, window, sent, bar } = await page("/pr/o/r/7", given, (w) => {
+    for (const [key, value] of Object.entries(kept)) w.localStorage.setItem(key, value);
+  });
+  const a = view.querySelector(".file");
+  const box = a.querySelector(".thread:not(.pending)");
+  assert.equal(box.querySelector("textarea").value, "half a thought");
+  assert.equal(box.querySelector("textarea").placeholder, "Comment on lines 1-2");
+  assert.equal(box.previousSibling.textContent, "2two");
+  assert.notEqual(window.document.activeElement, box.querySelector("textarea"));
+  const review = view.querySelector("#review");
+  assert.equal(review.querySelector("textarea").value, "overall");
+
+  // One written on an older commit goes with the review when its line says the same; one
+  // whose line changed is shown apart, and is not sent.
+  const pending = [...a.querySelectorAll(".pending")].map((p) => p.firstChild.textContent);
+  assert.deepEqual(pending, [
+    "Written on line 9 of an older commit: its line changed, so it is not sent",
+    "Pending on line 3, sent with your review", "Pending on line 3, sent with your review",
+  ]);
+  assert.match(review.textContent, /2 pending comments will be sent with it\. 1 comment written on an older commit will not: see it in the files\./);
+  assert.equal(bar.querySelectorAll("button")[2].textContent, "Review (2)");
+
+  // A pending comment is edited in place.
+  const draft = a.querySelectorAll(".pending")[1];
+  button(draft, "Edit").click();
+  button(draft, "Cancel").click();
+  assert.equal(draft.querySelector(".draft").textContent, "before commits were kept");
+  button(draft, "Edit").click();
+  draft.querySelector("textarea").value = "better";
+  button(draft, "Save").click();
+  await settle(window);
+  assert.equal(draft.querySelector(".draft").textContent, "better");
+  assert.equal(JSON.parse(window.localStorage.getItem("pending:o/r/7"))[2].body, "better");
+
+  // Posted, the comment's thread is found, so it can be replied to at once.
+  button(box, "Comment").click();
+  await settle(window);
+  assert.deepEqual(JSON.parse(window.localStorage.getItem("writing:o/r/7")), { review: "overall" }, "sent, so no longer kept");
+  const thread = a.querySelector("details.thread");
+  assert.ok(button(thread, "Resolve"), "the thread's own actions");
+  assert.doesNotMatch(thread.textContent, /Reload the page/);
+  assert.equal(bar.querySelector("button").textContent, "Threads (1)");
+  // Signed out meanwhile: a way back in that keeps what was written.
+  thread.querySelector("textarea").value = "more";
+  button(thread, "Reply").click();
+  await settle(window);
+  const link = thread.querySelector("[role=status] a");
+  assert.deepEqual([link.getAttribute("href"), link.target, thread.querySelector("textarea").value], ["/login?next=%2F", "_blank", "more"]);
+  assert.match(link.parentElement.textContent, /Signed out\. Sign in again, then send it again\./);
+
+  // The review sends the two that stand, and keeps the old one.
+  button(review, "Comment").click();
+  await settle(window);
+  assert.deepEqual(sent.find((s) => s.url.endsWith("/review")).body.comments.map((c) => c.body), ["same line", "better"]);
+  assert.deepEqual(JSON.parse(window.localStorage.getItem("pending:o/r/7")).map((d) => d.body), ["changed line"]);
+
+  // Cancelling a box forgets its text, and a thread that is not found says to reload.
+  given["/api/pull/o/r/7/threads"] = [500, { error: "no" }];
+  const other = await page("/pr/o/r/7", given);
+  numbers(other.view)[0].click();
+  const open = other.view.querySelector(".thread");
+  type(other.window, open.querySelector("textarea"), "never mind");
+  button(open, "Cancel").click();
+  assert.equal(other.window.localStorage.getItem("writing:o/r/7"), "{}");
+  numbers(other.view)[0].click();
+  other.view.querySelector(".thread textarea").value = "post";
+  button(other.view.querySelector(".thread"), "Comment").click();
+  await settle(other.window);
+  assert.match(other.view.querySelector("details.thread").textContent, /Reload the page to reply/);
+  const broken = await page("/pr/o/r/7", given, (w) => w.localStorage.setItem("writing:o/r/7", "{"));
+  assert.equal(broken.view.querySelector("#review textarea").value, "");
 });
 
 test("comments are reacted to, edited, deleted, and their suggestions committed", async () => {

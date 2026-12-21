@@ -379,6 +379,17 @@ fragment said on Comment {
   ... on PullRequestReview { url }
 }"#;
 
+/// The review threads started lately, by their first comment: a comment posted on a line
+/// comes back without its thread (DWEB-18).
+pub const THREADS: &str = r#"
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(last: 50) { nodes { id comments(first: 1) { nodes { id } } } }
+    }
+  }
+}"#;
+
 pub const VIEWED: &str = r#"
 query($owner: String!, $name: String!, $number: Int!, $after: String) {
   repository(owner: $owner, name: $name) {
