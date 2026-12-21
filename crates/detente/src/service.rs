@@ -429,27 +429,55 @@ impl FromRequestParts<State> for SignedIn {
     }
 }
 
+/// How long `seconds` is, said in minutes.
+fn minutes(seconds: u64) -> String {
+    match seconds.div_ceil(60).max(1) {
+        1 => "a minute".to_owned(),
+        n => format!("{n} minutes"),
+    }
+}
+
+/// The answer to a request that failed: what went wrong in words (`error`), and of what
+/// `kind`, for the page to offer what helps (DWEB-47).
 fn refused(state: &State, jar: CookieJar, error: github::Error) -> Response {
-    let (status, said) = match error {
+    let (status, kind, said) = match error {
         github::Error::SignedOut => {
-            let said = json!({ "error": "signed out" });
+            let said = json!({ "error": "signed out", "kind": "signed_out" });
             let jar = session::end(state, jar);
             return (StatusCode::UNAUTHORIZED, jar, Json(said)).into_response();
         }
         github::Error::NotFound => (
             StatusCode::NOT_FOUND,
+            "not_found",
             "Not found, or the GitHub App is not installed on its repository.".to_owned(),
         ),
         github::Error::TooLarge => (
             StatusCode::PAYLOAD_TOO_LARGE,
+            "too_large",
             "Too large to show here.".to_owned(),
         ),
+        github::Error::NotInstalled => (
+            StatusCode::FORBIDDEN,
+            "not_installed",
+            "The GitHub App is not installed on this repository, or lacks the permission. \
+             Install it from the first page."
+                .to_owned(),
+        ),
+        github::Error::RateLimited(wait) => {
+            let when = wait.map_or("a few minutes".to_owned(), minutes);
+            let said =
+                format!("GitHub's rate limit for your account is used up. Try again in {when}.");
+            let body = json!({ "error": said, "kind": "rate_limited", "retry_after": wait });
+            let after = wait.unwrap_or(300).to_string();
+            let headers = [(header::RETRY_AFTER, after)];
+            return (StatusCode::TOO_MANY_REQUESTS, jar, headers, Json(body)).into_response();
+        }
         github::Error::Failed(said) => {
             tracing::warn!("detente: {said}");
-            (StatusCode::BAD_GATEWAY, said)
+            (StatusCode::BAD_GATEWAY, "failed", said)
         }
     };
-    (status, jar, Json(json!({ "error": said }))).into_response()
+    (status, jar, Json(json!({ "error": said, "kind": kind }))).into_response()
 }
 
 fn answer(state: &State, jar: CookieJar, read: Result<Value, github::Error>) -> Response {
@@ -474,7 +502,9 @@ fn counted(state: &State, login: &str, now: std::time::Instant) -> Result<(), Re
     if *count <= READS_A_MINUTE {
         return Ok(());
     }
-    let said = json!({ "error": "Too many requests. Try again in a minute." });
+    let said = json!({
+        "error": "Too many requests. Try again in a minute.", "kind": "rate_limited", "retry_after": 60,
+    });
     let wait = [(header::RETRY_AFTER, "60")];
     Err((StatusCode::TOO_MANY_REQUESTS, wait, Json(said)).into_response())
 }
@@ -1808,6 +1838,45 @@ async fn act(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_limit_used_up_is_told_from_other_refusals() {
+        let with = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                let found = pairs.iter().find(|(n, _)| *n == name);
+                found.map(|(_, value)| (*value).to_owned())
+            }
+        };
+        let limited = github::limited;
+        // A burst: GitHub says how long to wait.
+        assert_eq!(
+            limited(403, with(&[("retry-after", "30")]), 100),
+            Some(Some(30))
+        );
+        // The hour's requests are spent: until the time it gives.
+        let spent: &[(&str, &str)] =
+            &[("x-ratelimit-remaining", "0"), ("x-ratelimit-reset", "700")];
+        assert_eq!(limited(403, with(spent), 100), Some(Some(600)));
+        assert_eq!(limited(403, with(spent), 900), Some(Some(0)));
+        assert_eq!(
+            limited(403, with(&[("x-ratelimit-remaining", "0")]), 100),
+            Some(None)
+        );
+        assert_eq!(limited(429, with(&[]), 100), Some(None));
+        // Refused for another reason, or not refused.
+        assert_eq!(
+            limited(403, with(&[("x-ratelimit-remaining", "12")]), 100),
+            None
+        );
+        assert_eq!(limited(403, with(&[]), 100), None);
+        assert_eq!(limited(200, with(&[("retry-after", "30")]), 100), None);
+        assert_eq!(limited(500, with(&[("retry-after", "30")]), 100), None);
+
+        assert_eq!(minutes(0), "a minute");
+        assert_eq!(minutes(60), "a minute");
+        assert_eq!(minutes(61), "2 minutes");
+        assert_eq!(minutes(3600), "60 minutes");
+    }
 
     #[test]
     fn only_paths_of_the_site_are_gone_to_after_signing_in() {

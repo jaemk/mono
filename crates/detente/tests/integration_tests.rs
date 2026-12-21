@@ -617,7 +617,7 @@ async fn large_files_are_refused_and_the_larger_reads_are_counted() {
         .get(&format!("/api/pull/o/r/7/raw?path=big.bin&ref={commit}"))
         .await;
     big.assert_status(StatusCode::PAYLOAD_TOO_LARGE);
-    big.assert_json(&json!({ "error": "Too large to show here." }));
+    big.assert_json(&json!({ "error": "Too large to show here.", "kind": "too_large" }));
 
     // 120 a minute for each login: one was made above.
     for _ in 0..119 {
@@ -672,7 +672,7 @@ async fn a_token_github_no_longer_takes_signs_out() {
     github.lock().unwrap().refuse = Some(StatusCode::UNAUTHORIZED);
     let pulls = server.get("/api/pulls").await;
     pulls.assert_status_unauthorized();
-    pulls.assert_json(&json!({ "error": "signed out" }));
+    pulls.assert_json(&json!({ "error": "signed out", "kind": "signed_out" }));
     server.get("/api/me").await.assert_status_unauthorized();
 }
 
@@ -716,6 +716,17 @@ async fn pull_requests_are_read_as_the_user() {
     let failed = server.get("/api/pull/o/r/7").await;
     failed.assert_status(StatusCode::BAD_GATEWAY);
     assert!(failed.text().contains("GitHub said 500"));
+    assert_eq!(failed.json::<Value>()["kind"], "failed");
+
+    // DWEB-47: a limit used up is said as one, with when to try again.
+    github.lock().unwrap().refuse = Some(StatusCode::TOO_MANY_REQUESTS);
+    let limited = server.get("/api/pull/o/r/7").await;
+    limited.assert_status(StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(limited.header("retry-after"), "300");
+    limited.assert_json(&json!({
+        "error": "GitHub's rate limit for your account is used up. Try again in a few minutes.",
+        "kind": "rate_limited", "retry_after": null,
+    }));
 }
 
 /// DWEB-9
@@ -963,7 +974,8 @@ async fn without_an_installation_signing_in_goes_to_install_it() {
         json!({ "resolved": true }),
     )
     .await;
-    refused.assert_status(StatusCode::BAD_GATEWAY);
+    refused.assert_status(StatusCode::FORBIDDEN);
+    assert_eq!(refused.json::<Value>()["kind"], "not_installed");
     assert!(refused
         .text()
         .contains("The GitHub App is not installed on this repository"));
