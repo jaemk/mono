@@ -92,15 +92,14 @@ impl Grant {
             refresh: self.refresh_token,
             since,
             first: Some(since),
+            wide: false,
         }
     }
 }
 
-async fn grant(state: &Resources, with: &[(&str, &str)]) -> Result<Grant, Error> {
-    let mut form = vec![
-        ("client_id", state.config.client_id.as_str()),
-        ("client_secret", state.config.client_secret.as_str()),
-    ];
+async fn grant(state: &Resources, wide: bool, with: &[(&str, &str)]) -> Result<Grant, Error> {
+    let (id, secret) = state.config.client(wide);
+    let mut form = vec![("client_id", id), ("client_secret", secret)];
     form.extend_from_slice(with);
     let url = format!("{}/login/oauth/access_token", state.config.github_url);
     let sent = state.http.post(url).header("accept", "application/json");
@@ -116,10 +115,16 @@ async fn grant(state: &Resources, with: &[(&str, &str)]) -> Result<Grant, Error>
         .map_err(|_| Error::Failed("GitHub's answer to the sign in was not understood".into()))
 }
 
-pub async fn exchange(state: &Resources, code: &str, verifier: &str) -> Result<Grant, Error> {
+pub async fn exchange(
+    state: &Resources,
+    wide: bool,
+    code: &str,
+    verifier: &str,
+) -> Result<Grant, Error> {
     let redirect = format!("{}/callback", state.config.origin);
     grant(
         state,
+        wide,
         &[
             ("code", code),
             ("code_verifier", verifier),
@@ -130,18 +135,21 @@ pub async fn exchange(state: &Resources, code: &str, verifier: &str) -> Result<G
 }
 
 pub async fn refresh(state: &Resources, token: &str) -> Result<Grant, Error> {
+    // Only the GitHub App's tokens expire.
     grant(
         state,
+        false,
         &[("grant_type", "refresh_token"), ("refresh_token", token)],
     )
     .await
 }
 
-/// Ends `token` at GitHub.
-pub async fn revoke(state: &Resources, token: &str) -> Result<(), Error> {
+/// Ends `token` at GitHub, as the app it was given to (the OAuth app for a `wide` one).
+pub async fn revoke(state: &Resources, wide: bool, token: &str) -> Result<(), Error> {
     let config = &state.config;
-    let url = format!("{}/applications/{}/token", config.api_url, config.client_id);
-    let sent = (state.http.delete(url)).basic_auth(&config.client_id, Some(&config.client_secret));
+    let (id, secret) = config.client(wide);
+    let url = format!("{}/applications/{id}/token", config.api_url);
+    let sent = (state.http.delete(url)).basic_auth(id, Some(secret));
     let answer = sent.json(&json!({ "access_token": token })).send().await?;
     match answer.status().is_success() {
         true => Ok(()),

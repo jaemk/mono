@@ -8,16 +8,26 @@
 #   bash bin/detente-setup.sh          # everything; asks before changing anything
 #   bash bin/detente-setup.sh check    # only check the inputs
 #   bash bin/detente-setup.sh off      # stop serving the site
+#   bash bin/detente-setup.sh wider    # offer "Sign in with wider access" (below)
+#   bash bin/detente-setup.sh narrow   # stop offering it
 #
 # First deploy the code, and register a GitHub App at
 # https://github.com/settings/apps/new with:
 #   Homepage URL    https://detente.kominick.com
 #   Callback URL    https://detente.kominick.com/callback
 #   Expire user authorization tokens: on    Webhook active: off
-#   Repository permissions: Pull requests read and write; read-only Checks,
-#     Commit statuses, Contents (Metadata is added by GitHub)
-#   Where can it be installed: only on this account
+#   Repository permissions: read and write Pull requests, Contents, Issues, and
+#     Actions; read-only Checks and Commit statuses (Metadata is added by GitHub)
+#   Where can it be installed: any account, for others to use the site
 # Then generate a client secret, and install the app on the repositories to review.
+#
+# Wider access (optional, DWEB-48): a GitHub App's token writes only where the app
+# is installed. `wider` sets a second sign in through an OAuth app with the `repo`
+# scope, which acts wherever the user can. Register one at
+# https://github.com/settings/applications/new with the same homepage and callback
+# URLs, generate a client secret, and run `bash bin/detente-setup.sh wider`:
+#   DETENTE_OAUTH_CLIENT_ID, DETENTE_OAUTH_CLIENT_SECRET
+# It keeps the session key, so nobody is signed out.
 #
 # Inputs, from the environment or prompted for (the secret hidden):
 #   DETENTE_GITHUB_CLIENT_ID, DETENTE_GITHUB_CLIENT_SECRET
@@ -34,8 +44,8 @@ HOST=detente.kominick.com
 MODE="${1:-all}"
 
 case "$MODE" in
-    all | check | off) ;;
-    *) echo "usage: $0 [check|off]" >&2; exit 2 ;;
+    all | check | off | wider | narrow) ;;
+    *) echo "usage: $0 [check|off|wider|narrow]" >&2; exit 2 ;;
 esac
 
 need() {
@@ -47,6 +57,11 @@ need() {
 if [ "$MODE" = "off" ]; then
     need fly
     exec fly secrets unset DETENTE_ENABLED -a "$APP"
+fi
+
+if [ "$MODE" = "narrow" ]; then
+    need fly
+    exec fly secrets unset DETENTE_OAUTH_CLIENT_ID DETENTE_OAUTH_CLIENT_SECRET -a "$APP"
 fi
 
 need curl openssl
@@ -70,23 +85,44 @@ ask() {
     printf -v "$name" '%s' "$value"
 }
 
+# Asked about a token that is not one, GitHub says 401 to a wrong id or secret,
+# and 404 or 422 to the right ones.
+check() {
+    # check ID SECRET
+    local code
+    echo "==> checking the client id and secret with GitHub"
+    code="$(printf 'user = "%s:%s"\n' "$1" "$2" \
+        | curl -sS -K - -o /dev/null -w '%{http_code}' -X POST \
+            -H 'accept: application/vnd.github+json' -d '{"access_token":"none"}' \
+            "${DETENTE_GITHUB_API:-https://api.github.com}/applications/$1/token")"
+    case "$code" in
+        404 | 422) echo "==> they are right" ;;
+        401) echo "GitHub refused the client id and secret" >&2; exit 1 ;;
+        *) echo "GitHub answered $code; try again" >&2; exit 1 ;;
+    esac
+}
+
+if [ "$MODE" = "wider" ]; then
+    ask DETENTE_OAUTH_CLIENT_ID "OAuth app's client ID" '[A-Za-z0-9.]{12,}'
+    ask DETENTE_OAUTH_CLIENT_SECRET "OAuth app's client secret" '[A-Za-z0-9_]{20,}' hidden
+    check "$DETENTE_OAUTH_CLIENT_ID" "$DETENTE_OAUTH_CLIENT_SECRET"
+    read -r -p "Set the two secrets on $APP and restart it, which serves every site? [y/N] " SURE
+    [ "$SURE" = "y" ] || { echo "nothing changed"; exit 1; }
+    printf '%s=%s\n' \
+        DETENTE_OAUTH_CLIENT_ID "$DETENTE_OAUTH_CLIENT_ID" \
+        DETENTE_OAUTH_CLIENT_SECRET "$DETENTE_OAUTH_CLIENT_SECRET" \
+        | fly secrets import -a "$APP"
+    unset DETENTE_OAUTH_CLIENT_SECRET
+    echo "==> the site offers \"Sign in with wider access\" once it has restarted"
+    exit 0
+fi
+
 ask DETENTE_GITHUB_CLIENT_ID "Client ID (not the App ID)" '[A-Za-z0-9.]{12,}'
 ask DETENTE_GITHUB_CLIENT_SECRET "Client secret" '[A-Za-z0-9_]{20,}' hidden
 ask DETENTE_GITHUB_APP_SLUG "App slug (github.com/apps/<slug>)" '[a-z0-9-]+'
 ask DETENTE_ALLOWED_USERS "GitHub logins that may sign in (empty for anyone)" '([A-Za-z0-9-]+(,[A-Za-z0-9-]+)*)?'
 
-# Asked about a token that is not one, GitHub says 401 to a wrong id or secret,
-# and 404 or 422 to the right ones.
-echo "==> checking the client id and secret with GitHub"
-CODE="$(printf 'user = "%s:%s"\n' "$DETENTE_GITHUB_CLIENT_ID" "$DETENTE_GITHUB_CLIENT_SECRET" \
-    | curl -sS -K - -o /dev/null -w '%{http_code}' -X POST \
-        -H 'accept: application/vnd.github+json' -d '{"access_token":"none"}' \
-        "${DETENTE_GITHUB_API:-https://api.github.com}/applications/$DETENTE_GITHUB_CLIENT_ID/token")"
-case "$CODE" in
-    404 | 422) echo "==> they are right" ;;
-    401) echo "GitHub refused the client id and secret" >&2; exit 1 ;;
-    *) echo "GitHub answered $CODE; try again" >&2; exit 1 ;;
-esac
+check "$DETENTE_GITHUB_CLIENT_ID" "$DETENTE_GITHUB_CLIENT_SECRET"
 
 if [ "$MODE" = "check" ]; then
     exit 0

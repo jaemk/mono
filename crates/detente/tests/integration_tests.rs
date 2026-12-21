@@ -37,6 +37,10 @@ async fn token(
     let mut fake = fake.lock().unwrap();
     let refreshed = form.contains_key("refresh_token");
     fake.asked.push(("token".into(), json!(form)));
+    // An OAuth app's token does not expire, and has no refresh token.
+    if form["client_id"] == "Ov1.wide" {
+        return Json(json!({ "access_token": "wide", "scope": "repo", "token_type": "bearer" }));
+    }
     Json(match (form.get("code").map(String::as_str), refreshed) {
         (_, true) => {
             json!({ "access_token": "second", "expires_in": 28800, "refresh_token": "r2" })
@@ -56,8 +60,14 @@ async fn installations(AxumState(fake): AxumState<GitHub>) -> Json<Value> {
     Json(json!({ "total_count": fake.lock().unwrap().installations }))
 }
 
-async fn revoke(AxumState(fake): AxumState<GitHub>, Json(body): Json<Value>) -> StatusCode {
-    fake.lock().unwrap().asked.push(("revoke".into(), body));
+async fn revoke(
+    AxumState(fake): AxumState<GitHub>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> StatusCode {
+    let mut fake = fake.lock().unwrap();
+    fake.asked.push(("revoke".into(), body));
+    fake.asked.push(("revoked as".into(), json!(id)));
     StatusCode::NO_CONTENT
 }
 
@@ -401,6 +411,8 @@ fn config(origin: &str) -> Config {
         origin: origin.into(),
         client_id: "Iv1.test".into(),
         client_secret: "secret".into(),
+        oauth_client_id: String::new(),
+        oauth_client_secret: String::new(),
         app_slug: "detente-test".into(),
         session_key: "k".repeat(32),
         allowed_users: vec!["ann".into()],
@@ -1508,8 +1520,69 @@ async fn the_first_page_says_what_the_site_is_until_signed_in() {
     assert!(app.text().contains("/app.js"));
     assert_eq!(app.header("x-robots-tag"), "noindex");
     assert_eq!(app.header("cache-control"), "private, no-store");
-    server
-        .get("/api/who")
-        .await
-        .assert_json(&json!({ "login": "Ann" }));
+    let who: Value = server.get("/api/who").await.json();
+    let install = who["repositories"].as_str().unwrap();
+    assert!(install.ends_with("/apps/detente-test/installations/new"));
+    assert_eq!(who["login"], "Ann");
+    assert_eq!(
+        (&who["wide"], &who["wider"]),
+        (&json!(false), &json!(false))
+    );
+}
+
+/// DWEB-48
+#[tokio::test]
+async fn signing_in_with_wider_access_uses_the_oauth_app() {
+    let wide = Config {
+        oauth_client_id: "Ov1.wide".into(),
+        oauth_client_secret: "wsecret".into(),
+        ..config(ORIGIN)
+    };
+    let (server, github) = site_with(wide).await;
+    github.lock().unwrap().installations = 0;
+    let response = server.get("/login?with=oauth&next=/pr/o/r/7").await;
+    let url = reqwest::Url::parse(&location(&response)).unwrap();
+    let sent: HashMap<String, String> = url.query_pairs().into_owned().collect();
+    assert_eq!(sent["client_id"], "Ov1.wide");
+    assert_eq!(sent["scope"], "repo");
+    // There is nothing to install: it goes on to where it was going.
+    let back = callback(&server, "good", &sent["state"]).await;
+    assert_eq!(location(&back), "/pr/o/r/7");
+    let token = asked(&github, "token").pop().unwrap();
+    assert_eq!(token["client_id"], "Ov1.wide");
+    assert_eq!(token["client_secret"], "wsecret");
+    let me: Value = server.get("/api/me").await.json();
+    assert_eq!(me["login"], "Ann");
+    assert_eq!(me["wide"], true);
+    assert_eq!(me["wider"], true);
+    assert_eq!(me["installed"], true);
+    // Its token is sent as it is, never refreshed, and revoked as the OAuth app's.
+    server.get("/api/pull/o/r/7").await.assert_status_ok();
+    assert_eq!(asked(&github, "graphql").pop(), Some(json!("Bearer wide")));
+    let out = server.post("/logout").add_header("origin", ORIGIN).await;
+    out.assert_status(StatusCode::NO_CONTENT);
+    assert_eq!(
+        asked(&github, "revoke"),
+        [json!({ "access_token": "wide" })]
+    );
+    assert_eq!(asked(&github, "revoked as"), [json!("Ov1.wide")]);
+
+    // The usual sign in is still the GitHub App's.
+    let sent = login(&server, "/").await;
+    assert_eq!(sent["client_id"], "Iv1.test");
+    assert!(!sent.contains_key("scope"));
+    callback(&server, "good", &sent["state"]).await;
+    let me: Value = server.get("/api/me").await.json();
+    assert_eq!((&me["wide"], &me["wider"]), (&json!(false), &json!(true)));
+
+    // Where no OAuth app is set, asking for wider access is the usual sign in.
+    let (plain, _) = site(ORIGIN).await;
+    let response = plain.get("/login?with=oauth").await;
+    let url = reqwest::Url::parse(&location(&response)).unwrap();
+    let sent: HashMap<String, String> = url.query_pairs().into_owned().collect();
+    assert_eq!(sent["client_id"], "Iv1.test");
+    assert!(!sent.contains_key("scope"));
+    callback(&plain, "good", &sent["state"]).await;
+    let me: Value = plain.get("/api/me").await.json();
+    assert_eq!((&me["wide"], &me["wider"]), (&json!(false), &json!(false)));
 }

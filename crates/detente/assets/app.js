@@ -518,13 +518,15 @@
         el("h2", {}, "Install the GitHub App"),
         el("p", {}, "It is not installed on any repository yet. Until it is, private repositories "
           + "do not show, and commenting and reviewing fail."),
-        el("a", { class: "button primary", href: me.repositories }, "Choose repositories on GitHub")),
+        el("a", { class: "button primary", href: me.repositories }, "Choose repositories on GitHub"),
+        me.wider && el("p", { class: "small" }, el("a", { href: widerPath() }, "Or sign in with wider access"), `. ${WIDER}`)),
       el("form", { class: "open", role: "search", on: { submit: open } }, input, el("button", {}, "Go")),
       section("Waiting for your review", pulls.requested, "Nothing is waiting for you.", { q: `${listed} review-requested:${me.login}` }),
       section("Yours", pulls.mine, null, { q: `${listed} author:${me.login}` }),
       section("Reviewed by you", pulls.reviewed, null, { q: `${listed} reviewed-by:${me.login} -author:${me.login} -review-requested:${me.login}` }),
       el("footer", { class: "pad small muted" },
-        el("span", {}, `Signed in as ${me.login}`),
+        el("span", {}, `Signed in as ${me.login}${me.wide ? ", with wider access" : ""}`),
+        me.wider && !me.wide && el("a", { href: widerPath(), title: WIDER }, "Sign in with wider access"),
         me.repositories && el("a", { href: me.repositories, rel: "noopener" }, "Choose the repositories shown"),
         el("a", { href: "/about" }, "About"), " ",
         el("button", { type: "button", class: "plain", on: { click: signOut } }, "Sign out")));
@@ -1093,6 +1095,7 @@
         status.replaceChildren("Signed out. ",
           el("a", { href: "/login?next=%2F", target: "_blank", rel: "noopener" }, "Sign in again"), ", then send it again.");
       }
+      if (error.kind === "not_installed") readOnly();
       // What could not be shown here is on GitHub.
       if (error.github) status.append(" ", outside(error.github, "Open on GitHub"));
     } finally {
@@ -1134,10 +1137,36 @@
 
   /** Who is signed in, asked for once: what the browser keeps is kept apart for each login. */
   let whoIs = null;
-  const login = () => {
-    whoIs = whoIs || ask("/api/who").then((who) => who.login, () => "");
+  const account = () => {
+    whoIs = whoIs || ask("/api/who").catch(() => ({ login: "" }));
     return whoIs;
   };
+  const login = () => account().then((signedIn) => signedIn.login);
+
+  const WIDER = "With wider access detente acts wherever your account can, on all your repositories, without the app being installed.";
+  const widerPath = () => `/login?with=oauth&next=${encodeURIComponent(location.pathname + location.search)}`;
+  /** The repository of the page shown, as OWNER/NAME. */
+  const repoShown = () => location.pathname.split("/").slice(2, 4).join("/");
+  const wasReadOnly = () => {
+    try { return window.sessionStorage.getItem(`readonly:${repoShown()}`) === "1"; } catch { return false; }
+  };
+
+  /**
+   * Says at the top of the page that writing fails in this repository until the GitHub App
+   * is installed on it, with the ways out: once GitHub has refused a write there (DWEB-48).
+   */
+  async function readOnly() {
+    const repo = repoShown();
+    try { window.sessionStorage.setItem(`readonly:${repo}`, "1"); } catch { /* said this once */ }
+    const signedIn = await account();
+    if (signedIn.wide || $("view").querySelector(".readonly")) return;
+    $("view").prepend(el("section", { class: "install readonly", role: "alert" },
+      el("p", {}, `You can read this here. To comment or review, the GitHub App must be installed on ${repo}.`),
+      el("div", { class: "buttons" },
+        signedIn.repositories && el("a", { class: "button", href: signedIn.repositories }, "Install the app"),
+        signedIn.wider && el("a", { class: "button", href: widerPath() }, "Sign in with wider access")),
+      signedIn.wider && el("p", { class: "small muted" }, WIDER)));
+  }
   /** The name `name` is kept under for `user`. */
   const own = (user, name) => (user ? `${user}/${name}` : name);
 
@@ -1880,6 +1909,7 @@
       live(page, () => checks(pull, page)), live(page, () => reviewers(pull, page)), assignees(pull, page), labels(pull, page), conversation(pull, now, page),
       missing > 0 && el("p", { class: "pad muted small" }, outside(`${pull.url}/files`, `${missing} more review threads are on GitHub.`)),
       rangePicker(api, pull, (range) => load(range)), index, wrapToggle(list), list, progress, review, mergeBox(page), banner);
+    if (wasReadOnly()) readOnly();
 
     const viewed = new Set(await marks);
     let sections = [];
@@ -2024,6 +2054,7 @@
       live(page, () => conversation(issue, Date.now(), page, true)),
       el("div", { class: "pad" }, write.element));
     redraw();
+    if (wasReadOnly()) readOnly();
   }
 
   function start() {

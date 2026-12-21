@@ -170,6 +170,57 @@ test("a page that fails leads to the same thing on GitHub", async () => {
   assert.deepEqual((await there("/pr/o/r/7", limited)).slice(2), ["GitHub's rate limit for your account is used up. Try again in 5 minutes.", false]);
 });
 
+test("where the app is not installed the page says so, and offers wider access", async () => {
+  const refusal = [403, { error: "The GitHub App is not installed on this repository.", kind: "not_installed" }];
+  const who = { login: "ann", wide: false, wider: true, repositories: "https://github.com/apps/x/installations/new" };
+  const given = { ...answers(pull({ headRefOid: COMMIT }), [file("a.rs")]), "/api/who": who, "/api/pull/o/r/7/comment": refusal };
+  const { view, window } = await page("/pr/o/r/7", given);
+  assert.equal(view.querySelector(".readonly"), null, "not said before GitHub refuses");
+  const write = async (w, v) => {
+    const box = v.querySelector("#review textarea");
+    box.value = "hello";
+    button(v.querySelector("#review"), "Comment").click();
+    await settle(w);
+  };
+  await write(window, view);
+  await write(window, view);
+  const notices = view.querySelectorAll(".readonly");
+  assert.equal(notices.length, 1, "said once");
+  assert.equal(view.firstElementChild, notices[0]);
+  assert.match(notices[0].textContent, /You can read this here\. To comment or review, the GitHub App must be installed on o\/r\./);
+  assert.deepEqual([...notices[0].querySelectorAll("a")].map((a) => [a.textContent, a.getAttribute("href")]), [
+    ["Install the app", who.repositories],
+    ["Sign in with wider access", "/login?with=oauth&next=%2Fpr%2Fo%2Fr%2F7"],
+  ]);
+  // The next page of the repository says it up front; another repository's does not.
+  const keep = (w) => w.sessionStorage.setItem("readonly:o/r", "1");
+  const next = await page("/pr/o/r/7", given, keep);
+  await settle(next.window);
+  assert.ok(next.view.querySelector(".readonly"));
+  const issue = { id: "I1", number: 8, title: "T", url: "u", state: "OPEN", createdAt: when, bodyHTML: "", author: { login: "ann" },
+    comments: { totalCount: 0, nodes: [] } };
+  const other = await page("/issue/o/r/8", { "/api/issue/o/r/8": issue, "/api/who": { ...who, wider: false, repositories: null } }, keep);
+  await settle(other.window);
+  assert.deepEqual([...other.view.querySelectorAll(".readonly a")].length, 0, "nothing to offer but the words");
+  assert.ok(other.view.querySelector(".readonly"));
+  const elsewhere = await page("/issue/o/q/8", { "/api/issue/o/q/8": issue, "/api/who": who }, keep);
+  await settle(elsewhere.window);
+  assert.equal(elsewhere.view.querySelector(".readonly"), null);
+  // With wider access there is nothing to install.
+  const wide = await page("/pr/o/r/7", { ...given, "/api/who": { ...who, wide: true } }, keep);
+  await settle(wide.window);
+  assert.equal(wide.view.querySelector(".readonly"), null);
+
+  // The first page offers it beside installing, and says which sign in is held.
+  const lists = { requested: none, mine: none, reviewed: none };
+  const home = await page("/?x=1", { "/api/me": { login: "me", installed: false, repositories: who.repositories, wide: false, wider: true }, "/api/pulls": lists });
+  const offers = [...home.view.querySelectorAll("a")].filter((a) => /wider access/.test(a.textContent));
+  assert.deepEqual(offers.map((a) => a.getAttribute("href")), ["/login?with=oauth&next=%2F%3Fx%3D1", "/login?with=oauth&next=%2F%3Fx%3D1"]);
+  const held = await page("/", { "/api/me": { login: "me", installed: true, wide: true, wider: true }, "/api/pulls": lists });
+  assert.match(held.view.querySelector("footer").textContent, /Signed in as me, with wider access/);
+  assert.ok(![...held.view.querySelectorAll("a")].some((a) => /wider access/.test(a.textContent)));
+});
+
 test("an error says what went wrong and is tried again", async () => {
   const given = { "/api/me": { login: "me" }, "/api/pulls": [502, { error: "GitHub said 500" }] };
   const { view, window } = await page("/", given);

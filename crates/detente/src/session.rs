@@ -32,6 +32,9 @@ pub struct Session {
     /// When the user signed in, in unix seconds; `since` in cookies from before it was kept.
     #[serde(default)]
     pub first: Option<i64>,
+    /// Whether the token is the OAuth app's, which acts wherever the user can (DWEB-48).
+    #[serde(default)]
+    pub wide: bool,
 }
 
 impl Session {
@@ -49,6 +52,9 @@ pub struct SigningIn {
     pub verifier: String,
     pub next: String,
     pub since: i64,
+    /// Whether it is a sign in with wider access, through the OAuth app.
+    #[serde(default)]
+    pub wide: bool,
 }
 
 pub fn now() -> i64 {
@@ -164,6 +170,7 @@ mod tests {
             refresh: None,
             since: since * day,
             first: first.map(|f| f * day),
+            wide: false,
         };
         assert!(session(0, None).stands(29 * day));
         assert!(!session(0, None).stands(30 * day), "unused for 30 days");
