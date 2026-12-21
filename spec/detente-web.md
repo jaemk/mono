@@ -333,3 +333,7 @@ body it opens, and the keys stay on a comment once it is posted.
 A comment box has Preview: what is written, as GitHub draws it in the repository (`POST
 /api/preview`, through GitHub's `/markdown`), in place of the box until Write. The first page
 also lists the open pull requests mentioning the user and those assigned to them.
+
+### DWEB-55
+In the Checks card one with write access can cancel a workflow run that is under way, and
+approve one waiting for leave to run (a first-time contributor's), once for each run.

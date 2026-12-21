@@ -481,6 +481,32 @@ test("a comment is previewed as GitHub draws it, and the first page lists mentio
   assert.match(home.view.textContent, /Mentioning you.*Change 4.*Assigned to you.*Change 5/s);
 });
 
+test("a run under way is cancelled, and one waiting for leave is approved", async () => {
+  const run = (name, id, extra) => ({ __typename: "CheckRun", name, databaseId: id, checkSuite: { workflowRun: { databaseId: id } }, ...extra });
+  const nodes = [
+    run("build", 5, { status: "IN_PROGRESS" }), run("lint", 5, { status: "IN_PROGRESS" }),
+    run("fork", 6, { status: "COMPLETED", conclusion: "ACTION_REQUIRED" }),
+    { __typename: "StatusContext", context: "old", state: "PENDING" },
+  ];
+  const commits = { nodes: [{ commit: { statusCheckRollup: { state: "PENDING", contexts: { nodes } } } }] };
+  const given = { ...answers(pull({ commits }), [file("a.rs")]), "/api/pull/o/r/7/act": { cancelled: true } };
+  const { view, sent, window } = await page("/pr/o/r/7", given);
+  const rows = [...view.querySelectorAll(".check")].filter((c) => /build|lint|fork|old/.test(c.textContent));
+  const named = (name) => rows.find((c) => c.textContent.startsWith(name));
+  assert.deepEqual([button(named("build"), "Cancel run"), button(named("lint"), "Cancel run"), button(named("old"), "Cancel run")].map(Boolean),
+    [true, false, false], "once for a run, and only for a workflow's");
+  button(named("build"), "Cancel run").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { action: "cancel_run", run: 5 });
+  const fork = [...view.querySelectorAll(".check")].find((c) => c.textContent.startsWith("fork"));
+  button(fork, "Approve and run").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { action: "approve_run", run: 6 });
+  // One who may not write is offered neither.
+  const reader = await page("/pr/o/r/7", answers(pull({ commits, repository: { viewerPermission: "READ" } }), [file("a.rs")]));
+  assert.deepEqual([button(reader.view, "Cancel run"), button(reader.view, "Approve and run")], [undefined, undefined]);
+});
+
 test("an error says what went wrong and is tried again", async () => {
   const given = { "/api/me": { login: "me" }, "/api/pulls": [502, { error: "GitHub said 500" }] };
   const { view, window } = await page("/", given);
