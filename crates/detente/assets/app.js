@@ -763,7 +763,20 @@
       const url = check.detailsUrl || check.targetUrl;
       const link = url && el("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, name);
       const row = el("div", { class: "check" }, link || name, " ", how);
-      if (how.className === "bad" && check.databaseId && page) row.append(failed(check, runs, page));
+      const run = check.checkSuite?.workflowRun?.databaseId;
+      const waits = check.conclusion === "ACTION_REQUIRED";
+      // A run under way can be stopped, and one waiting for leave to run given it, once each.
+      if (run && page && may(page.pull, "WRITE") && (waits || how.className === "wait") && !runs.has(run)) {
+        runs.add(run);
+        const status = el("span", { class: "small", role: "status" });
+        const [action, label, said] = waits ? ["approve_run", "Approve and run", "Approved."] : ["cancel_run", "Cancel run", "Cancelling."];
+        const press = el("button", { type: "button", on: { click: () => act([press], status, async () => {
+          await send(`${page.api}/act`, { action, run });
+          page.changed();
+          return said;
+        }) } }, label);
+        row.append(el("div", { class: "buttons" }, press, status));
+      } else if (how.className === "bad" && check.databaseId && page) row.append(failed(check, runs, page));
       return { order: order[how.className], row, word: how.textContent };
     });
     rows.sort((a, b) => a.order - b.order);

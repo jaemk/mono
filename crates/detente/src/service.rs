@@ -1812,6 +1812,14 @@ enum Act {
     Rerun {
         run: u64,
     },
+    /// Stops a workflow run that is under way (DWEB-55).
+    CancelRun {
+        run: u64,
+    },
+    /// Lets the workflows of a first-time contributor's pull request run.
+    ApproveRun {
+        run: u64,
+    },
 }
 
 const METHODS: [&str; 3] = ["MERGE", "SQUASH", "REBASE"];
@@ -2001,6 +2009,16 @@ async fn act(
             let path = format!("{repo}/actions/runs/{run}/rerun-failed-jobs");
             let done = github::post(&state, token, &path, json!({})).await;
             done.map(|_| json!({ "rerun": true }))
+        }
+        Act::CancelRun { run } => {
+            let path = format!("{repo}/actions/runs/{run}/cancel");
+            let done = github::post(&state, token, &path, json!({})).await;
+            done.map(|_| json!({ "cancelled": true }))
+        }
+        Act::ApproveRun { run } => {
+            let path = format!("{repo}/actions/runs/{run}/approve");
+            let done = github::post(&state, token, &path, json!({})).await;
+            done.map(|_| json!({ "approved": true }))
         }
     };
     answer(&state, jar, done)

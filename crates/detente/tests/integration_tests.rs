@@ -408,6 +408,14 @@ async fn site_with(config: Config) -> (TestServer, GitHub) {
             "/repos/{owner}/{repo}/actions/runs/{run}/rerun-failed-jobs",
             post(rest),
         )
+        .route(
+            "/repos/{owner}/{repo}/actions/runs/{run}/cancel",
+            post(rest),
+        )
+        .route(
+            "/repos/{owner}/{repo}/actions/runs/{run}/approve",
+            post(rest),
+        )
         .route("/raw-log", get(raw_log))
         .route(
             "/repos/{owner}/{repo}/contents/{*path}",
@@ -1239,6 +1247,12 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
     act(json!({ "action": "rerun", "run": 5 }))
         .await
         .assert_json(&json!({ "rerun": true }));
+    act(json!({ "action": "cancel_run", "run": 5 }))
+        .await
+        .assert_json(&json!({ "cancelled": true }));
+    act(json!({ "action": "approve_run", "run": 6 }))
+        .await
+        .assert_json(&json!({ "approved": true }));
     act(json!({ "action": "update_branch", "commit": commit }))
         .await
         .assert_json(&json!({ "updating": true }));
@@ -1302,8 +1316,10 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
         ])
     );
     assert_eq!(sent[4][1], "/repos/o/r/actions/runs/5/rerun-failed-jobs");
+    assert_eq!(sent[5][1], "/repos/o/r/actions/runs/5/cancel");
+    assert_eq!(sent[6][1], "/repos/o/r/actions/runs/6/approve");
     assert_eq!(
-        sent[5],
+        sent[7],
         json!(["PUT", "/repos/o/r/pulls/7/update-branch", { "expected_head_sha": commit }])
     );
     let names: Vec<Value> = asked(&github, "mutation")
