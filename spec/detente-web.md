@@ -116,3 +116,19 @@ also opens `owner/repo`.
 A menu above the files shows all changes, the changes since the user's last review (when the
 head has moved since), or one commit's (the commits listed newest first). Changes since a review
 or of a commit are only read: no threads, viewed marks, or line comments.
+
+### DWEB-25
+A review comment on the head's lines holding a ` ```suggestion ` block offers "Commit
+suggestion", which commits the block's text in place of the comment's lines to the head branch,
+only when the branch is still at the commit the page read. The line comment box has "Suggest a
+change", which puts the commented lines in such a block.
+
+### DWEB-26
+With a line comment box open, tapping another line on the same side of the same hunk makes the
+comment cover the lines between them. "Add to review" keeps a line comment in the browser,
+shown under its line, until the review is sent with it (as a plain comment when there is no
+approval or request for changes); it can be removed before then.
+
+### DWEB-27
+Comments show their reactions, which the user can add or take back, and the user's own comments
+can be edited or deleted (a review's text only edited).

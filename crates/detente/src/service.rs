@@ -78,6 +78,13 @@ pub fn router(state: State) -> Router {
         .route("/api/thread/{id}/reply", post(reply))
         .route("/api/thread/{id}/resolve", post(resolve))
         .route("/api/viewed", post(mark_viewed))
+        .route(
+            "/api/pull/{owner}/{repo}/{number}/suggestion",
+            post(suggestion),
+        )
+        .route("/api/comment/{id}/edit", post(edit))
+        .route("/api/comment/{id}/delete", post(delete))
+        .route("/api/comment/{id}/react", post(react))
         .layer(set(header::CACHE_CONTROL, "private, no-store"))
         .layer(set(header::CONTENT_SECURITY_POLICY, POLICY))
         .layer(set(header::REFERRER_POLICY, "no-referrer"))
@@ -433,7 +440,7 @@ async fn pull(
     Path(named): Path<Named>,
     SignedIn { session, jar }: SignedIn,
 ) -> Response {
-    let read = github::graphql(&state, &session.token, github::PULL, named.variables()).await;
+    let read = github::graphql(&state, &session.token, &pull_query(), named.variables()).await;
     let pull = read.and_then(|mut data| match data["repository"]["pullRequest"].take() {
         Value::Null => Err(github::Error::NotFound),
         pull => Ok(pull),
@@ -622,10 +629,18 @@ fn id_ok(id: &str) -> bool {
     !id.is_empty() && id.len() <= 100 && id.chars().all(plain)
 }
 
+fn pull_query() -> String {
+    format!("{}{}", github::PULL, github::SAID)
+}
+
 /// A comment as GitHub's REST api gives it, in the shape of its GraphQL one.
 fn comment_of(c: Value) -> Value {
     let author = json!({ "login": c["user"]["login"] });
-    json!({ "createdAt": c["created_at"], "bodyHTML": c["body_html"], "author": author })
+    json!({
+        "id": c["node_id"], "createdAt": c["created_at"], "body": c["body"],
+        "bodyHTML": c["body_html"], "author": author,
+        "viewerCanUpdate": true, "viewerCanDelete": true, "reactionGroups": [],
+    })
 }
 
 #[derive(Deserialize)]
@@ -658,6 +673,37 @@ struct Review {
     #[serde(default)]
     body: String,
     commit: String,
+    #[serde(default)]
+    comments: Vec<Draft>,
+}
+
+/// A line comment waiting to be sent with a review, on `line` or from `start_line` to it.
+#[derive(Deserialize)]
+struct Draft {
+    body: String,
+    path: String,
+    line: u32,
+    side: String,
+    start_line: Option<u32>,
+}
+
+impl Draft {
+    fn ok(&self) -> bool {
+        let side_ok = ["LEFT", "RIGHT"].contains(&self.side.as_str());
+        let start_ok = self.start_line.is_none_or(|s| s > 0 && s < self.line);
+        side_ok && start_ok && self.line > 0 && !self.path.is_empty() && text_ok(&self.body)
+    }
+
+    fn sent(&self) -> Value {
+        let mut sent = json!({
+            "body": self.body, "path": self.path, "line": self.line, "side": self.side,
+        });
+        if let Some(start) = self.start_line {
+            sent["start_line"] = start.into();
+            sent["start_side"] = self.side.clone().into();
+        }
+        sent
+    }
 }
 
 /// Approving or requesting changes, of the commit that was read (DWEB-19).
@@ -673,8 +719,12 @@ async fn review(
     let needs_text = match review.event.as_str() {
         "APPROVE" => false,
         "REQUEST_CHANGES" => true,
+        "COMMENT" => review.comments.is_empty(),
         _ => return bad(jar, "Not a kind of review."),
     };
+    if review.comments.len() > 100 || !review.comments.iter().all(Draft::ok) {
+        return bad(jar, "Not a line of this pull request.");
+    }
     let empty = review.body.trim().is_empty();
     if (needs_text || !empty) && !text_ok(&review.body) {
         return bad(jar, "Write something first.");
@@ -684,6 +734,9 @@ async fn review(
     }
     let path = format!("{}/pulls/{}/reviews", named.repo_path(), named.number);
     let mut sent = json!({ "event": review.event, "commit_id": review.commit });
+    if !review.comments.is_empty() {
+        sent["comments"] = review.comments.iter().map(Draft::sent).collect();
+    }
     if !empty {
         sent["body"] = review.body.into();
     }
@@ -693,10 +746,8 @@ async fn review(
 
 #[derive(Deserialize)]
 struct Line {
-    body: String,
-    path: String,
-    line: u32,
-    side: String,
+    #[serde(flatten)]
+    draft: Draft,
     commit: String,
 }
 
@@ -710,18 +761,15 @@ async fn line(
     if !named.ok() {
         return refused(&state, jar, github::Error::NotFound);
     }
-    if !text_ok(&line.body) {
+    if !text_ok(&line.draft.body) {
         return bad(jar, "Write something first.");
     }
-    let side_ok = ["LEFT", "RIGHT"].contains(&line.side.as_str());
-    if !side_ok || line.line == 0 || line.path.is_empty() || !commit_ok(&line.commit) {
+    if !line.draft.ok() || !commit_ok(&line.commit) {
         return bad(jar, "Not a line of this pull request.");
     }
     let path = format!("{}/pulls/{}/comments", named.repo_path(), named.number);
-    let sent = json!({
-        "body": line.body, "path": line.path, "line": line.line, "side": line.side,
-        "commit_id": line.commit,
-    });
+    let mut sent = line.draft.sent();
+    sent["commit_id"] = line.commit.into();
     let posted = github::post(&state, &session.token, &path, sent).await;
     answer(&state, jar, posted.map(comment_of))
 }
@@ -740,7 +788,8 @@ async fn reply(
         return bad(jar, "Write something first.");
     }
     let variables = json!({ "id": id, "body": text.body });
-    let done = github::mutate(&state, &session.token, github::REPLY, variables).await;
+    let mutation = format!("{}{}", github::REPLY, github::SAID);
+    let done = github::mutate(&state, &session.token, &mutation, variables).await;
     let comment = done.map(|mut d| d["addPullRequestReviewThreadReply"]["comment"].take());
     answer(&state, jar, comment)
 }
@@ -797,6 +846,227 @@ async fn mark_viewed(
     )
 }
 
+#[derive(Deserialize)]
+struct Suggestion {
+    path: String,
+    start: u32,
+    end: u32,
+    text: String,
+    commit: String,
+}
+
+/// `path` encoded for a url, or none when a part of it would go elsewhere.
+fn url_path(path: &str) -> Option<String> {
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts
+        .iter()
+        .any(|p| p.is_empty() || *p == "." || *p == "..")
+    {
+        return None;
+    }
+    let encode = |part: &str| {
+        part.bytes()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                    (b as char).to_string()
+                }
+                _ => format!("%{b:02X}"),
+            })
+            .collect::<String>()
+    };
+    Some(parts.into_iter().map(encode).collect::<Vec<_>>().join("/"))
+}
+
+/// `content` with its lines `start` to `end` (from 1) put in place of by `text`'s, keeping
+/// its line endings; none when it has no such lines.
+fn suggested(content: &str, start: u32, end: u32, text: &str) -> Option<String> {
+    let lines: Vec<&str> = content.split_inclusive('\n').collect();
+    let (start, end) = (start as usize, end as usize);
+    if start == 0 || end < start || end > lines.len() {
+        return None;
+    }
+    let ending = match lines[end - 1] {
+        l if l.ends_with("\r\n") => "\r\n",
+        l if l.ends_with('\n') => "\n",
+        _ => "",
+    };
+    let newline = if ending.is_empty() { "\n" } else { ending };
+    let mut made: String = lines[..start - 1].concat();
+    if !text.is_empty() {
+        made.push_str(&text.lines().collect::<Vec<_>>().join(newline));
+        made.push_str(ending);
+    }
+    made.push_str(&lines[end..].concat());
+    Some(made)
+}
+
+/// Committing a suggestion to the head branch, when it is still at `commit` (DWEB-25).
+async fn suggestion(
+    AxumState(state): AxumState<State>,
+    Path(named): Path<Named>,
+    Writer(SignedIn { session, jar }): Writer,
+    Json(s): Json<Suggestion>,
+) -> Response {
+    let Some(file) = url_path(&s.path) else {
+        return bad(jar, "Not a file of this pull request.");
+    };
+    if !named.ok() || !commit_ok(&s.commit) || s.text.chars().count() > LONGEST {
+        return bad(jar, "Not a suggestion of this pull request.");
+    }
+    let token = &session.token;
+    let path = format!("{}/pulls/{}", named.repo_path(), named.number);
+    let pull = match github::get(&state, token, &path).await {
+        Ok(pull) => pull,
+        Err(e) => return refused(&state, jar, e),
+    };
+    let head = &pull["head"];
+    if head["sha"].as_str() != Some(s.commit.as_str()) {
+        return bad(jar, "The branch has new commits. Reload to see them.");
+    }
+    let (Some(repo), Some(branch)) = (head["repo"]["full_name"].as_str(), head["ref"].as_str())
+    else {
+        return bad(jar, "The branch is gone.");
+    };
+    let at = format!("/repos/{repo}/contents/{file}?ref={}", s.commit);
+    let found = match github::get(&state, token, &at).await {
+        Ok(found) => found,
+        Err(e) => return refused(&state, jar, e),
+    };
+    let packed: String = found["content"]
+        .as_str()
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect();
+    let content = base64::engine::general_purpose::STANDARD
+        .decode(packed)
+        .ok();
+    let content = content.and_then(|c| String::from_utf8(c).ok());
+    let Some(made) = content.and_then(|c| suggested(&c, s.start, s.end, &s.text)) else {
+        return bad(jar, "The suggestion's lines are not in the file.");
+    };
+    let sent = json!({
+        "message": format!("Apply suggestion to {}", s.path),
+        "content": base64::engine::general_purpose::STANDARD.encode(made),
+        "sha": found["sha"], "branch": branch,
+    });
+    let done = github::put(
+        &state,
+        token,
+        &format!("/repos/{repo}/contents/{file}"),
+        sent,
+    )
+    .await;
+    answer(
+        &state,
+        jar,
+        done.map(|d| json!({ "commit": d["commit"]["sha"] })),
+    )
+}
+
+/// Editing a comment, a review comment, or a review's text (DWEB-27).
+async fn edit(
+    AxumState(state): AxumState<State>,
+    Path(id): Path<String>,
+    Writer(SignedIn { session, jar }): Writer,
+    Json(text): Json<Text>,
+) -> Response {
+    let (mutation, field, kind) = match id.split('_').next() {
+        Some("IC") => (
+            github::EDIT_ISSUE_COMMENT,
+            "updateIssueComment",
+            "issueComment",
+        ),
+        Some("PRRC") => (
+            github::EDIT_REVIEW_COMMENT,
+            "updatePullRequestReviewComment",
+            "pullRequestReviewComment",
+        ),
+        Some("PRR") => (
+            github::EDIT_REVIEW,
+            "updatePullRequestReview",
+            "pullRequestReview",
+        ),
+        _ => return refused(&state, jar, github::Error::NotFound),
+    };
+    if !id_ok(&id) {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    if !text_ok(&text.body) {
+        return bad(jar, "Write something first.");
+    }
+    let variables = json!({ "id": id, "body": text.body });
+    let done = github::mutate(&state, &session.token, mutation, variables).await;
+    answer(&state, jar, done.map(|mut d| d[field][kind].take()))
+}
+
+/// Deleting a comment or a review comment (DWEB-27).
+async fn delete(
+    AxumState(state): AxumState<State>,
+    Path(id): Path<String>,
+    Writer(SignedIn { session, jar }): Writer,
+) -> Response {
+    let mutation = match id.split('_').next() {
+        Some("IC") => github::DELETE_ISSUE_COMMENT,
+        Some("PRRC") => github::DELETE_REVIEW_COMMENT,
+        _ => return refused(&state, jar, github::Error::NotFound),
+    };
+    if !id_ok(&id) {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    let done = github::mutate(&state, &session.token, mutation, json!({ "id": id })).await;
+    answer(&state, jar, done.map(|_| json!({ "deleted": true })))
+}
+
+#[derive(Deserialize)]
+struct Reaction {
+    content: String,
+    on: bool,
+}
+
+const REACTIONS: [&str; 8] = [
+    "THUMBS_UP",
+    "THUMBS_DOWN",
+    "LAUGH",
+    "HOORAY",
+    "CONFUSED",
+    "HEART",
+    "ROCKET",
+    "EYES",
+];
+
+/// Reacting to a comment, or taking it back (DWEB-27).
+async fn react(
+    AxumState(state): AxumState<State>,
+    Path(id): Path<String>,
+    Writer(SignedIn { session, jar }): Writer,
+    Json(reaction): Json<Reaction>,
+) -> Response {
+    if !id_ok(&id) {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    if !REACTIONS.contains(&reaction.content.as_str()) {
+        return bad(jar, "Not a reaction.");
+    }
+    let field = if reaction.on {
+        "addReaction"
+    } else {
+        "removeReaction"
+    };
+    let variables = json!({ "id": id, "content": reaction.content });
+    let done = github::mutate(
+        &state,
+        &session.token,
+        &github::react(reaction.on),
+        variables,
+    )
+    .await;
+    answer(
+        &state,
+        jar,
+        done.map(|mut d| d[field]["subject"]["reactionGroups"].take()),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -815,6 +1085,35 @@ mod tests {
             assert_eq!(next(other), "/", "{other:?}");
         }
         assert_eq!(own_path(None), "/");
+    }
+
+    #[test]
+    fn suggestions_take_the_place_of_their_lines() {
+        let at = |c: &str, s, e, t: &str| suggested(c, s, e, t);
+        assert_eq!(at("a\nb\nc\n", 2, 2, "B"), Some("a\nB\nc\n".into()));
+        assert_eq!(
+            at("a\nb\nc\n", 1, 2, "x\ny\nz"),
+            Some("x\ny\nz\nc\n".into())
+        );
+        assert_eq!(
+            at("a\r\nb\r\n", 2, 2, "B\nC"),
+            Some("a\r\nB\r\nC\r\n".into())
+        );
+        assert_eq!(
+            at("a\nb", 2, 2, "B"),
+            Some("a\nB".into()),
+            "no newline at the end"
+        );
+        assert_eq!(
+            at("a\nb\n", 1, 1, ""),
+            Some("b\n".into()),
+            "lines taken out"
+        );
+        assert_eq!(at("a\n", 2, 2, "x"), None);
+        assert_eq!(at("a\n", 0, 1, "x"), None);
+        assert_eq!(url_path("src/a b.rs"), Some("src/a%20b.rs".into()));
+        assert_eq!(url_path("../x"), None);
+        assert_eq!(url_path("a//b"), None);
     }
 
     #[test]

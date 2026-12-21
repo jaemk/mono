@@ -55,6 +55,11 @@ details.card > .body { padding: 0 16px 12px; }
 .check { display: block; padding: 6px 0; }
 .said { padding: 10px 0; border-top: 1px solid var(--line); }
 .said:first-child { border-top: 0; }
+.acts { margin-top: 6px; }
+.acts button, .acts select { padding: 4px 8px; font-size: 0.85em; }
+.react[aria-pressed=true] { border-color: var(--accent); }
+.pending { border-style: dashed; }
+.draft { white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0; }
 .text { overflow-wrap: anywhere; }
 .text > :first-child { margin-top: 4px; }
 .text > :last-child { margin-bottom: 4px; }

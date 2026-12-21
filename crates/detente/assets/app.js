@@ -219,13 +219,93 @@
     return body;
   }
 
-  function said(comment, now) {
-    return el("div", { class: "said" },
+  const EMOJI = {
+    THUMBS_UP: "\u{1F44D}", THUMBS_DOWN: "\u{1F44E}", LAUGH: "\u{1F604}", HOORAY: "\u{1F389}",
+    CONFUSED: "\u{1F615}", HEART: "\u{2764}\u{FE0F}", ROCKET: "\u{1F680}", EYES: "\u{1F440}",
+  };
+
+  /** The text of the first suggestion in a comment's markdown, or null. */
+  function suggestionOf(body) {
+    const found = /```suggestion[^\n]*\n([\s\S]*?)```/.exec((body || "").replace(/\r\n/g, "\n"));
+    return found ? found[1].replace(/\n$/, "") : null;
+  }
+
+  /**
+   * A comment, with what the user may do to it: react, edit, delete, and commit its suggestion
+   * when it is on a `thread` of the head's lines.
+   */
+  function said(comment, now, { page, thread } = {}) {
+    let body = comment.bodyHTML ? text(comment.bodyHTML) : el("div", {});
+    const status = el("span", { class: "small", role: "status" });
+    const element = el("div", { class: "said" },
       el("div", { class: "small muted" },
         `${who(comment.author)}, ${ago(comment.createdAt || comment.submittedAt, now)} `,
         comment.state && comment.state !== "COMMENTED" && state(comment.state)),
-      comment.bodyHTML && text(comment.bodyHTML));
+      body);
+    if (!comment.id) return element;
+    const of = `/api/comment/${comment.id}`;
+    const reactions = el("span", { class: "reactions" });
+    const draw = () => {
+      reactions.replaceChildren(...(comment.reactionGroups || []).filter((g) => g.reactors.totalCount).map((g) =>
+        el("button", { type: "button", class: "react", "aria-pressed": String(g.viewerHasReacted),
+          on: { click: () => react(g.content, !g.viewerHasReacted) } }, `${EMOJI[g.content] || g.content} ${g.reactors.totalCount}`)));
+    };
+    const react = (content, on) => act([], status, async () => {
+      comment.reactionGroups = await send(`${of}/react`, { content, on });
+      draw();
+    });
+    draw();
+    const add = el("select", { "aria-label": "React", on: { change: () => {
+      if (add.value) react(add.value, true);
+      add.value = "";
+    } } }, el("option", { value: "" }, "+"),
+    Object.entries(EMOJI).map(([content, emoji]) => el("option", { value: content }, emoji)));
+    const acts = el("div", { class: "buttons acts" }, reactions, add);
+    if (comment.viewerCanUpdate) {
+      const edit = el("button", { type: "button", on: { click: () => {
+        const cancel = el("button", { type: "button", on: { click: () => box.element.replaceWith(body) } }, "Cancel");
+        const box = composer("Edit", [["Save", async (written) => {
+          const done = await send(`${of}/edit`, { body: written });
+          comment.body = written;
+          const made = done.bodyHTML ? text(done.bodyHTML) : el("div", {});
+          box.element.replaceWith(made);
+          body = made;
+        }]], [cancel]);
+        box.text.value = comment.body || "";
+        body.replaceWith(box.element);
+        box.text.focus();
+      } } }, "Edit");
+      acts.append(edit);
+    }
+    if (comment.viewerCanDelete && !comment.id.startsWith("PRR_")) {
+      const remove = el("button", { type: "button", on: { click: () => {
+        if (!window.confirm("Delete this comment?")) return null;
+        return act([remove], status, async () => {
+          await send(`${of}/delete`, {});
+          element.remove();
+        });
+      } } }, "Delete");
+      acts.append(remove);
+    }
+    const suggested = suggestionOf(comment.body);
+    if (suggested !== null && thread && page && !page.read && thread.diffSide === "RIGHT" && !thread.isOutdated
+      && thread.line && page.pull.state === "OPEN") {
+      const apply = el("button", { type: "button", on: { click: () => act([], status, async () => {
+        apply.disabled = true;
+        const done = await send(`${page.api}/suggestion`, {
+          path: thread.path, start: thread.startLine || thread.line, end: thread.line,
+          text: suggested, commit: page.pull.headRefOid,
+        });
+        page.pull.headRefOid = done.commit;
+        apply.textContent = "Committed";
+      }).then(() => { if (apply.textContent !== "Committed") apply.disabled = false; }) } }, "Commit suggestion");
+      acts.append(apply);
+    }
+    acts.append(status);
+    element.append(acts);
+    return element;
   }
+
 
   function card(title, open, ...body) {
     return el("details", { class: "card", open },
@@ -259,7 +339,7 @@
     return card(el("span", {}, "Reviewers ", state(pull.reviewDecision)), false, ...rows);
   }
 
-  function conversation(pull, now) {
+  function conversation(pull, now, page) {
     // A review without text says nothing its threads or state do not.
     const reviews = pull.reviews.nodes.filter((r) => r.bodyHTML || r.state !== "COMMENTED");
     const all = [...pull.comments.nodes, ...reviews]
@@ -269,7 +349,7 @@
     if (!all.length) return null;
     return card(`Conversation (${all.length})`, false,
       older && el("p", { class: "muted small" }, "Older comments are on GitHub."),
-      ...all.map((comment) => said(comment, now)));
+      ...all.map((comment) => said(comment, now, { page })));
   }
 
   /** Runs `f` for `buttons`, saying in `status` that it is under way, or what went wrong. */
@@ -297,7 +377,7 @@
     const status = el("span", { class: "small", role: "status" });
     const buttons = actions.map(([label, f, optional]) => el("button", { type: "button", on: { click: () => {
       const body = text.value.trim();
-      if (!body && !optional) {
+      if (!body && !(typeof optional === "function" ? optional() : optional)) {
         status.className = "small bad";
         status.textContent = "Write something first.";
         return null;
@@ -311,19 +391,52 @@
     return { element, text, status };
   }
 
+  /** Line comments kept in the browser until they are sent with a review. */
+  function pendingStore(path) {
+    const key = `pending:${path}`;
+    let all = [];
+    try { all = JSON.parse(window.localStorage.getItem(key)) || []; } catch { all = []; }
+    const watchers = [];
+    const keep = () => {
+      try { window.localStorage.setItem(key, JSON.stringify(all)); } catch { /* not kept */ }
+      for (const w of watchers) w();
+    };
+    return {
+      get all() { return all; },
+      of: (file) => all.filter((d) => d.path === file),
+      add: (d) => { all.push(d); keep(); },
+      remove: (d) => { all = all.filter((o) => o !== d); keep(); },
+      clear: () => { all = []; keep(); },
+      watch: (w) => watchers.push(w),
+    };
+  }
+
+  function draftBox(d, page) {
+    const at = d.start_line ? `lines ${d.start_line}-${d.line}` : `line ${d.line}`;
+    const remove = el("button", { type: "button", on: { click: () => {
+      page.pending.remove(d);
+      box.remove();
+    } } }, "Remove");
+    const box = el("div", { class: "thread pending" },
+      el("div", { class: "small muted" }, `Pending on ${at}, sent with your review`),
+      el("p", { class: "draft" }, d.body), el("div", { class: "buttons" }, remove));
+    return box;
+  }
+
   /** What the bottom bar counts changed. */
   let refresh = () => {};
 
-  function threadBox(thread, now) {
+  function threadBox(thread, now, page) {
     const found = thread.comments.nodes;
     const more = thread.comments.totalCount - found.length;
     const summary = el("summary", {});
-    const comments = el("div", {}, found.map((comment) => said(comment, now)));
+    const comments = el("div", {}, found.map((comment) => said(comment, now, { page, thread })));
     const box = el("details", { class: "thread", open: !thread.isResolved }, summary, comments,
       more > 0 && el("p", { class: "muted small" }, `${more} more on GitHub`));
     const resolve = el("button", { type: "button" });
     const update = () => {
-      const at = thread.line ? `line ${thread.line}` : thread.subjectType === "FILE" ? "file" : "";
+      const lines = thread.startLine && thread.startLine !== thread.line ? `lines ${thread.startLine}-${thread.line}` : `line ${thread.line}`;
+      const at = thread.line ? lines : thread.subjectType === "FILE" ? "file" : "";
       summary.textContent = [at, thread.isOutdated && "outdated", thread.isResolved ? "resolved" : "open",
         plural(thread.comments.totalCount, "comment")].filter(Boolean).join(", ");
       box.classList.toggle("done", thread.isResolved);
@@ -335,7 +448,7 @@
       return box;
     }
     const reply = composer("Reply", [["Reply", async (body) => {
-      comments.append(said(await send(`/api/thread/${thread.id}/reply`, { body }), Date.now()));
+      comments.append(said(await send(`/api/thread/${thread.id}/reply`, { body }), Date.now(), { page, thread }));
       thread.comments.totalCount += 1;
       update();
     }]], [resolve]);
@@ -365,9 +478,15 @@
       const under = new Map();
       const apart = [];
       for (const thread of threads) {
-        const box = threadBox(thread, now);
+        const box = threadBox(thread, now, page);
         boxes.set(thread, box);
         const row = rowOf(thread, rows);
+        if (row < 0) apart.push(box);
+        else under.set(row, [...(under.get(row) || []), box]);
+      }
+      for (const d of page.read ? [] : page.pending?.of(file.path) || []) {
+        const row = rows.findIndex((r) => r.kind !== "@" && (d.side === "LEFT" ? r.kind !== "+" && r.was === d.line : r.kind !== "-" && r.now === d.line));
+        const box = draftBox(d, page);
         if (row < 0) apart.push(box);
         else under.set(row, [...(under.get(row) || []), box]);
       }
@@ -387,10 +506,11 @@
           const line = el("div", { class: kind }, page.read ? el("span", { class: "n" }, String(number)) :
             el("button", {
               class: "n", type: "button", "aria-label": `Comment on line ${number}`,
-              on: { click: () => comment(row, line) },
+              on: { click: () => comment(i, line) },
             }, String(number)),
             el("span", { class: "c" }, row.text || " "));
           body.append(line);
+          lineAt.set(i, line);
         }
         body.append(...(under.get(i) || []));
       });
@@ -414,18 +534,60 @@
       body.style.minHeight = "";
     }
 
-    /** A box under `after` to comment on `row`'s line, starting a thread. */
-    function comment(row, after) {
+    const lineAt = new Map();
+    /** The open box commenting on lines `from` to `to` of `side` (row indexes), if any. */
+    let draft = null;
+
+    /**
+     * A box under row `i`'s line to comment on it, starting a thread. With a box open on the
+     * same side of the same hunk, the row is added to its lines instead.
+     */
+    function comment(i, after) {
+      const row = rows[i];
       const side = row.kind === "-" ? "LEFT" : "RIGHT";
-      const line = side === "LEFT" ? row.was : row.now;
+      const at = (r) => (side === "LEFT" ? r.was : r.now);
+      const hunk = (j) => rows.slice(0, j + 1).filter((r) => r.kind === "@").length;
+      if (draft && document.contains(draft.holder) && draft.side === side && hunk(draft.from) === hunk(i)) {
+        draft.from = Math.min(draft.from, i);
+        draft.to = Math.max(draft.to, i);
+        lineAt.get(draft.to).after(draft.holder);
+        draft.label();
+        return;
+      }
+      draft?.holder.remove();
+      const d = { side, from: i, to: i };
+      const lines = () => {
+        const [start, end] = [at(rows[d.from]), at(rows[d.to])];
+        return { line: end, start_line: start < end ? start : undefined };
+      };
       const cancel = el("button", { type: "button", on: { click: () => holder.remove() } }, "Cancel");
-      const write = composer(`Comment on line ${line}`, [["Comment", async (body) => {
+      const suggest = el("button", { type: "button", on: { click: () => {
+        const code = rows.slice(d.from, d.to + 1).filter((r) => r.kind !== "-").map((r) => r.text).join("\n");
+        write.text.value = `${write.text.value}${write.text.value ? "\n" : ""}\`\`\`suggestion\n${code}\n\`\`\``;
+        write.text.focus();
+      } } }, "Suggest a change");
+      const write = composer("Comment", [["Comment", async (body) => {
+        const { line, start_line } = lines();
         const commit = page.pull.headRefOid;
-        const posted = await send(`${page.api}/line`, { body, path: file.path, line, side, commit });
-        const thread = { line, isResolved: false, comments: { totalCount: 1, nodes: [posted] } };
-        holder.replaceWith(threadBox(thread, Date.now()));
-      }]], [cancel]);
+        const posted = await send(`${page.api}/line`, { body, path: file.path, line, start_line, side, commit });
+        const thread = { line, startLine: start_line, path: file.path, diffSide: side, isResolved: false,
+          comments: { totalCount: 1, nodes: [posted] } };
+        holder.replaceWith(threadBox(thread, Date.now(), page));
+      }], ["Add to review", async (body) => {
+        const made = { path: file.path, side, body, ...lines() };
+        page.pending.add(made);
+        holder.replaceWith(draftBox(made, page));
+      }]], [side === "RIGHT" && suggest, cancel]);
+      d.label = () => {
+        const { line, start_line } = lines();
+        const said = start_line ? `Comment on lines ${start_line}-${line}` : `Comment on line ${line}`;
+        write.text.placeholder = said;
+        write.text.setAttribute("aria-label", said);
+      };
+      d.label();
       const holder = el("div", { class: "thread" }, write.element);
+      d.holder = holder;
+      draft = d;
       after.after(holder);
       write.text.focus();
     }
@@ -523,19 +685,35 @@
   }
 
   /** The box to comment on the whole pull request, approve it, or request changes. */
-  function reviewForm(api, pull) {
+  function reviewForm(page) {
+    const { api, pull, pending } = page;
     const posted = el("div", {});
+    const waiting = el("p", { class: "small wait" });
+    const count = () => {
+      waiting.textContent = pending.all.length ? `${plural(pending.all.length, "pending comment")} will be sent with it.` : "";
+      waiting.hidden = !pending.all.length;
+    };
+    pending.watch(count);
+    count();
     const review = (event) => async (body) => {
-      const done = await send(`${api}/review`, { event, body, commit: pull.headRefOid });
-      const said = { APPROVED: "You approved this.", CHANGES_REQUESTED: "You requested changes." };
+      const comments = pending.all.map(({ path, line, side, start_line, body }) => ({ path, line, side, start_line, body }));
+      const done = await send(`${api}/review`, { event, body, commit: pull.headRefOid, comments });
+      const said = { APPROVED: "You approved this.", CHANGES_REQUESTED: "You requested changes.", COMMENTED: "You reviewed this." };
       posted.append(el("p", { class: "small" }, said[done.state] || done.state));
+      if (comments.length) {
+        pending.clear();
+        await page.reload();
+      }
     };
     const write = composer("Comment, or say why", [
-      ["Comment", async (body) => posted.append(said(await send(`${api}/comment`, { body }), Date.now()))],
+      ["Comment", async (body) => {
+        if (pending.all.length) return review("COMMENT")(body);
+        return posted.append(said(await send(`${api}/comment`, { body }), Date.now(), { page }));
+      }, () => pending.all.length > 0],
       ["Approve", review("APPROVE"), true],
       ["Request changes", review("REQUEST_CHANGES")],
     ]);
-    return el("section", { id: "review" }, el("h2", {}, "Your review"), el("div", { class: "pad" }, posted, write.element));
+    return el("section", { id: "review" }, el("h2", {}, "Your review"), el("div", { class: "pad" }, posted, waiting, write.element));
   }
 
   async function pullPage(path) {
@@ -550,8 +728,8 @@
     const status = pull.state === "OPEN" ? (pull.isDraft ? "draft" : "open") : pull.state.toLowerCase();
     const list = el("div", {});
     const progress = el("p", { class: "pad muted", role: "status" }, "Loading files...");
-    const review = reviewForm(api, pull);
-    const page = { api, pull };
+    const page = { api, pull, pending: pendingStore(path), reload: () => pullPage(path) };
+    const review = reviewForm(page);
     const missing = pull.reviewThreads.totalCount - pull.reviewThreads.nodes.length;
     show(
       el("header", { class: "pad" },
@@ -565,7 +743,7 @@
           el("span", {}, plural(pull.changedFiles, "file")), counts(pull),
           pull.state === "OPEN" && pull.mergeable === "CONFLICTING" && el("span", { class: "bad" }, "conflicts"))),
       pull.bodyHTML && card("Description", true, text(pull.bodyHTML)),
-      checks(pull), reviewers(pull), conversation(pull, now),
+      checks(pull), reviewers(pull), conversation(pull, now, page),
       missing > 0 && el("p", { class: "pad muted small" }, `${missing} more review threads are on GitHub.`),
       rangePicker(api, pull, (range) => load(range)), list, progress, review);
 
