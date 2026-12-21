@@ -1,0 +1,14 @@
+{
+  "name": "detente",
+  "short_name": "detente",
+  "description": "GitHub pull request review",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0d1117",
+  "theme_color": "#0b62c4",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" },
+    { "src": "/icon.png", "sizes": "180x180", "type": "image/png" }
+  ]
+}

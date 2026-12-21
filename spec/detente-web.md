@@ -159,3 +159,14 @@ own tokenizer.
 ### DWEB-34
 An image file shows its base and head versions side by side, served by the site from GitHub
 in a sandbox.
+
+### DWEB-35
+`/search?q=` searches pull requests with GitHub's search and its qualifiers (`repo:`, `label:`,
+`author:`, ...). The first page and a repository's page lead to it.
+
+### DWEB-36
+The search can be of issues instead (`&issues=true`), which open on GitHub. A repository's page
+links to its open issues.
+
+### DWEB-37
+The site has a web app manifest and icons, so it can be added to a phone's home screen.

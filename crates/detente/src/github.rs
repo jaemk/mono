@@ -261,6 +261,19 @@ query($open: String!) {
   open: search(type: ISSUE, query: $open, first: 100) { issueCount nodes { ...row } }
 }"#;
 
+pub const SEARCH: &str = r#"
+query($found: String!) {
+  found: search(type: ISSUE, query: $found, first: 50) { issueCount nodes { __typename ...row ...issueRow } }
+}"#;
+
+pub const ISSUE_ROW: &str = r#"
+fragment issueRow on Issue {
+  number title url state updatedAt
+  repository { nameWithOwner }
+  author { login }
+  comments { totalCount }
+}"#;
+
 /// What a list shows of each pull request, added to the queries listing them.
 pub const ROW: &str = r#"
 fragment row on PullRequest {
