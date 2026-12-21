@@ -59,8 +59,12 @@ ones they reviewed, and opens any other by its URL or `owner/repo#number`.
 
 ### DWEB-11
 A pull request's page shows its title, state, branches, checks (failed first), reviewers,
-description, and conversation, then its files in one scroll. Long lines wrap. A file's name stays
-at the top of the screen while its lines are scrolled.
+description, and conversation, then its files in one scroll. A file's name stays
+at the top of the screen while its lines are scrolled. Each line has its number (the column as
+wide as the file's largest), a `+` or `-` sign, and its code. Long lines wrap where a word ends
+when they can, the rest set in from where the line's code starts; "Wrap long lines" turns that
+off for sideways scrolling, and is kept for the next visit. Fields are 16px, so a phone does not
+zoom the page when one takes focus.
 
 ### DWEB-12
 Review threads are under the line they are on. Outdated threads and those on a whole file are at
@@ -155,7 +159,8 @@ While a pull request is shown, it is checked every minute, and when the page is 
 new commits or a change of state; a banner then offers to reload it.
 
 ### DWEB-32
-The "N unchanged lines" before a hunk can be tapped to show those lines of the head's file.
+The "N unchanged lines" row before a hunk, one line high with the hunk's heading, can be tapped
+to show those lines of the head's file.
 
 ### DWEB-33
 Code is highlighted (comments, strings, numbers, keywords) by the file's extension, by the page's
