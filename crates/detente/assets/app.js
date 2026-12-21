@@ -256,14 +256,41 @@
         el("span", { class: "muted" }, plural(issue.comments.totalCount, "comment"))));
   }
 
-  function section(title, found, none) {
+  /** A link to GitHub, in a new tab. */
+  const outside = (href, ...children) => el("a", { href, target: "_blank", rel: "noopener noreferrer" }, ...children);
+
+  /**
+   * A list of pull requests or issues under `title`. With `search` (GitHub's qualifiers that
+   * find the same list, and whether issues), the rest is read 50 at a time by "Load more".
+   */
+  function section(title, found, none, search) {
+    const row = (p) => (p.__typename === "Issue" ? issueRow(p) : pullRow(p));
     const pulls = found.nodes.filter((pull) => pull && pull.number);
     if (!pulls.length && !none) return [];
-    const more = found.issueCount - pulls.length;
+    let shown = pulls.length;
+    let after = found.pageInfo?.hasNextPage ? found.pageInfo.endCursor : null;
+    const status = el("span", { class: "small", role: "status" });
+    const more = el("button", { type: "button", on: { click: () => act([more], status, async () => {
+      const params = new URLSearchParams({ q: search.q, after, ...(search.issues ? { issues: "true" } : {}) });
+      const next = (await ask(`/api/search?${params}`)).found;
+      const rows = next.nodes.filter((p) => p && p.number).map(row);
+      foot.before(...rows);
+      shown += rows.length;
+      after = next.pageInfo?.hasNextPage ? next.pageInfo.endCursor : null;
+      draw();
+    }) } });
+    const foot = el("p", { class: "pad muted small buttons" });
+    const draw = () => {
+      const left = Math.max(found.issueCount - shown, 0);
+      more.textContent = `Load more (${left} left)`;
+      foot.replaceChildren(...present([after && search ? [more, status] : left > 0 && `${left} more on GitHub`]));
+      foot.hidden = !foot.childNodes.length;
+    };
+    draw();
     return [
       el("h2", {}, `${title} (${found.issueCount})`),
-      pulls.length ? pulls.map((p) => (p.__typename === "Issue" ? issueRow(p) : pullRow(p))) : el("p", { class: "pad muted" }, none),
-      more > 0 && el("p", { class: "pad muted small" }, `${more} more on GitHub`),
+      pulls.length ? pulls.map(row) : el("p", { class: "pad muted" }, none),
+      foot,
     ];
   }
 
@@ -278,7 +305,7 @@
         el("div", { class: "facts small" },
           el("a", { href: searchPath(`repo:${owner}/${repo} `) }, "Search pull requests"),
           el("a", { href: searchPath(`repo:${owner}/${repo} is:open`, true) }, "Issues"))),
-      section("Open", found.open, "No open pull requests."));
+      section("Open", found.open, "No open pull requests.", { q: `repo:${owner}/${repo} is:open sort:updated-desc` }));
   }
 
   const searchPath = (q, issues = false) => `/search?${new URLSearchParams(issues ? { q, issues: "true" } : { q })}`;
@@ -309,7 +336,7 @@
     if (!q.trim()) return show(header, searchForm("", issues));
     const found = await ask(`/api/search?${new URLSearchParams(issues ? { q, issues: "true" } : { q })}`);
     return show(header, searchForm(q, issues),
-      section("Found", found.found, issues ? "No issues found." : "No pull requests found."));
+      section("Found", found.found, issues ? "No issues found." : "No pull requests found.", { q, issues }));
   }
 
   async function home() {
@@ -328,6 +355,8 @@
       await window.fetch("/logout", { method: "POST" });
       start();
     };
+    // What finds each list again, to read more of it.
+    const listed = "is:open sort:updated-desc";
     show(
       el("header", { class: "pad" }, top(el("h1", {}, "detente"))),
       me.installed === false && me.repositories && el("section", { class: "install", role: "alert" },
@@ -336,9 +365,9 @@
           + "do not show, and commenting and reviewing fail."),
         el("a", { class: "button primary", href: me.repositories }, "Choose repositories on GitHub")),
       el("form", { class: "open", role: "search", on: { submit: open } }, input, el("button", {}, "Go")),
-      section("Waiting for your review", pulls.requested, "Nothing is waiting for you."),
-      section("Yours", pulls.mine),
-      section("Reviewed by you", pulls.reviewed),
+      section("Waiting for your review", pulls.requested, "Nothing is waiting for you.", { q: `${listed} review-requested:${me.login}` }),
+      section("Yours", pulls.mine, null, { q: `${listed} author:${me.login}` }),
+      section("Reviewed by you", pulls.reviewed, null, { q: `${listed} reviewed-by:${me.login} -author:${me.login} -review-requested:${me.login}` }),
       el("footer", { class: "pad small muted" },
         el("span", {}, `Signed in as ${me.login}`),
         me.repositories && el("a", { href: me.repositories, rel: "noopener" }, "Choose the repositories shown"),
@@ -519,31 +548,52 @@
     return el("div", { class: "buttons" }, show, again, status, log);
   }
 
+  /** The users last offered as reviewers of each repository, asked for once. */
+  const offered = new Map();
+
   function reviewers(pull, page) {
-    const requested = (login) => el("div", { class: "check" }, `${login} `, el("span", { class: "wait" }, "requested"));
-    const rows = (pull.latestReviews?.nodes || [])
-      .map((review) => el("div", { class: "check" }, `${who(review.author)} `, state(review.state)));
-    for (const request of pull.reviewRequests?.nodes || []) {
-      const asked = request.requestedReviewer;
-      if (asked) rows.push(requested(asked.login || asked.name));
-    }
-    const list = el("div", {}, rows);
-    const login = el("input", { type: "text", placeholder: "GitHub user", "aria-label": "Reviewer to request", autocapitalize: "none" });
+    const open = page && pull.state === "OPEN";
     const status = el("span", { class: "small", role: "status" });
+    /** Asks `name` to review, or with `remove` takes the request back. */
+    const request = (buttons, name, remove = false) => act(buttons, status, async () => {
+      await send(`${page.api}/act`, { action: "reviewers", reviewers: [name], ...(remove ? { remove: true } : {}) });
+      await page.changed();
+    });
+    const requested = (login, user) => el("div", { class: "check" }, `${login} `, el("span", { class: "wait" }, "requested"),
+      open && user && el("button", { type: "button", class: "plain", "aria-label": `Take back the request to ${login}`,
+        on: { click: function () { request([this], login, true); } } }, "Take back"));
+    const asked = (pull.reviewRequests?.nodes || []).map((r) => r.requestedReviewer).filter(Boolean);
+    const rows = (pull.latestReviews?.nodes || []).map((review) => {
+      const again = open && review.author && !asked.some((a) => a.login === review.author.login);
+      return el("div", { class: "check" }, `${who(review.author)} `, state(review.state),
+        again && el("button", { type: "button", class: "plain", "aria-label": `Ask ${review.author.login} to review again`,
+          on: { click: function () { request([this], review.author.login); } } }, "Re-request"));
+    });
+    // A team is requested by name, and not taken back from here.
+    for (const a of asked) rows.push(requested(a.login || a.name, Boolean(a.login)));
+    const list = el("div", {}, rows);
+    const names = el("datalist", { id: "reviewers-offered" });
+    const login = el("input", { type: "text", placeholder: "GitHub user", "aria-label": "Reviewer to request", autocapitalize: "none", list: names.id });
     const ask = el("button", { type: "button", on: { click: () => {
       const name = login.value.trim().replace(/^@/, "");
       if (!name) return null;
-      return act([ask], status, async () => {
-        const asked = await send(`${page.api}/act`, { action: "reviewers", reviewers: [name] });
-        login.value = "";
-        if (asked.includes(name)) list.append(requested(name));
-        await page.changed();
-      });
+      return request([ask], name);
     } } }, "Request");
-    const open = page && pull.state === "OPEN";
     if (!rows.length && !open) return null;
-    return card(el("span", {}, "Reviewers ", state(pull.reviewDecision)), false, list,
-      open && el("div", { class: "buttons" }, login, ask, status));
+    const box = card(el("span", {}, "Reviewers ", state(pull.reviewDecision)), false, list,
+      open && el("div", { class: "buttons" }, login, names, ask, status));
+    // Who can be asked is read when the card first opens, and offered as the name is typed.
+    const offer = () => names.replaceChildren(...(offered.get(page.api) || []).map((name) => el("option", { value: name })));
+    box.addEventListener("toggle", () => {
+      if (!box.open || !open || offered.has(page.api)) return;
+      offered.set(page.api, []);
+      window.fetch(`${page.api}/people`, { headers: { accept: "application/json" } }).then(result).then((all) => {
+        offered.set(page.api, all.filter((name) => name !== who(pull.author)));
+        offer();
+      }).catch(() => offered.delete(page.api));
+    });
+    offer();
+    return box;
   }
 
   /** The pull request's labels, and changing them. */
@@ -698,7 +748,7 @@
       || pull.reviews.totalCount > pull.reviews.nodes.length;
     if (!all.length) return null;
     return card(`Conversation (${all.length})`, false,
-      older && el("p", { class: "muted small" }, "Older comments are on GitHub."),
+      older && el("p", { class: "muted small" }, outside(pull.url, "Older comments are on GitHub.")),
       ...all.map((comment) => said(comment, now, { page })));
   }
 
@@ -839,8 +889,13 @@
     const more = thread.comments.totalCount - found.length;
     const summary = el("summary", {});
     const comments = el("div", {}, found.map((comment) => said(comment, now, { page, thread })));
-    const box = el("details", { class: "thread", open: !thread.isResolved }, summary, comments,
-      more > 0 && el("p", { class: "muted small" }, `${more} more on GitHub`));
+    // An outdated thread is no longer under its lines: the last of them are shown with it.
+    const hunk = thread.isOutdated && thread.hunk?.nodes?.[0]?.diffHunk;
+    const lines = hunk && hunk.split("\n").filter((l) => !l.startsWith("@@")).slice(-4);
+    const code = lines && el("div", { class: "diff was" }, lines.map((l) => el("div", { class: { "+": "ln add", "-": "ln del" }[l[0]] || "ln" },
+      el("span", { class: "s" }, l[0] === " " ? "" : l[0]), el("span", { class: "c" }, l.slice(1) || " "))));
+    const box = el("details", { class: "thread", open: !thread.isResolved }, summary, code, comments,
+      more > 0 && el("p", { class: "muted small" }, found[0]?.url ? outside(found[0].url, `${more} more on GitHub`) : `${more} more on GitHub`));
     const resolve = el("button", { type: "button" });
     const update = () => {
       const lines = thread.startLine && thread.startLine !== thread.line ? `lines ${thread.startLine}-${thread.line}` : `line ${thread.line}`;
@@ -890,7 +945,8 @@
     const body = el("div", { class: "diff" });
     const lines = file.additions + file.deletions;
     const rows = file.patch ? parsePatch(file.patch) : [];
-    const image = IMAGE.test(file.path) && !file.patch && !page.read;
+    const picture = IMAGE.test(file.path) && !page.read;
+    const image = picture && !file.patch;
     let open = !viewed && (Boolean(file.patch) || image) && lines <= LARGE;
     const found = grammar(file.path);
     const raw = (path, ref) => `${page.api}/raw?path=${encodeURIComponent(path)}&ref=${ref}`;
@@ -1025,12 +1081,26 @@
         else under.set(row, [...(under.get(row) || []), box]);
       }
       body.append(...apart);
-      if (image) {
+      const images = () => {
         const side = (label, path, ref) => el("figure", {}, el("figcaption", { class: "small muted" }, label),
           el("img", { src: raw(path, ref), alt: `${label}: ${path}`, loading: "lazy" }));
-        body.append(el("div", { class: "images" },
+        return el("div", { class: "images" },
           file.status !== "added" && side("Before", file.from || file.path, page.pull.baseRefOid),
-          file.status !== "removed" && side("After", file.path, page.pull.headRefOid)));
+          file.status !== "removed" && side("After", file.path, page.pull.headRefOid));
+      };
+      if (image) body.append(images());
+      else if (picture) {
+        // An image that is text (an svg) has a diff too: the pictures are made when asked for.
+        let shown = null;
+        const toggle = el("button", { type: "button", "aria-expanded": "false", on: { click: () => {
+          shown = shown || images();
+          const on = toggle.getAttribute("aria-expanded") !== "true";
+          toggle.setAttribute("aria-expanded", String(on));
+          toggle.textContent = on ? "Hide image" : "Show image";
+          if (on) toggle.parentElement.after(shown);
+          else shown.remove();
+        } } }, "Show image");
+        body.append(el("div", { class: "buttons pad" }, toggle));
       } else if (!file.patch) {
         const why = file.status === "renamed" && !lines
           ? "Renamed without changes." : "GitHub gives no diff: the file is binary or too large.";
@@ -1385,7 +1455,7 @@
           pull.state === "OPEN" && pull.mergeable === "CONFLICTING" && el("span", { class: "bad" }, "conflicts")))),
       pull.bodyHTML && card("Description", true, clamped(text(pull.bodyHTML))),
       live(page, () => checks(pull, page)), live(page, () => reviewers(pull, page)), labels(pull, page), conversation(pull, now, page),
-      missing > 0 && el("p", { class: "pad muted small" }, `${missing} more review threads are on GitHub.`),
+      missing > 0 && el("p", { class: "pad muted small" }, outside(`${pull.url}/files`, `${missing} more review threads are on GitHub.`)),
       rangePicker(api, pull, (range) => load(range)), index, wrapToggle(list), list, progress, review, mergeBox(page), banner);
 
     const viewed = new Set(await marks);
@@ -1406,8 +1476,12 @@
       list.after(progress);
       if (range) {
         const from = range.from ? `from=${range.from}&` : "";
-        const files = await ask(`${api}/range?${from}to=${range.to}`);
+        const { files, diverged } = await ask(`${api}/range?${from}to=${range.to}`);
         if (loading !== shown) return;
+        if (diverged) {
+          list.append(el("p", { class: "pad small wait" },
+            "The branch was rebased since then: these changes include the base's."));
+        }
         for (const file of files) add(file, range);
         bar(sections, review, { ...page, read: true }, index);
         if (files.length >= 300) progress.textContent = "GitHub lists 300 files of a range at most.";
@@ -1424,7 +1498,7 @@
         if (files.length < 100) break;
       }
       const left = pull.changedFiles - sections.length;
-      if (left > 0) progress.textContent = `${left} more files are on GitHub.`;
+      if (left > 0) progress.replaceChildren(outside(`${pull.url}/files`, `${left} more files are on GitHub.`));
       else progress.remove();
     }
     await load(null);

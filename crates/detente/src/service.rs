@@ -95,6 +95,7 @@ pub fn router(state: State) -> Router {
         .route("/api/pull/{owner}/{repo}/{number}/head", get(head))
         .route("/api/pull/{owner}/{repo}/{number}/raw", get(raw))
         .route("/api/pull/{owner}/{repo}/{number}/labels", get(labels))
+        .route("/api/pull/{owner}/{repo}/{number}/people", get(people))
         .route("/api/pull/{owner}/{repo}/{number}/log/{job}", get(log))
         .route("/api/comment/{id}/edit", post(edit))
         .route("/api/comment/{id}/delete", post(delete))
@@ -438,16 +439,27 @@ struct Search {
     q: String,
     #[serde(default)]
     issues: bool,
+    /// Where the results before these ended, as an earlier answer said.
+    after: Option<String>,
+}
+
+/// Whether `cursor` could be one GitHub gave for a list.
+fn cursor_ok(cursor: &str) -> bool {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "+/=_-:".contains(c);
+    !cursor.is_empty() && cursor.len() <= 200 && cursor.chars().all(plain)
 }
 
 /// Pull requests or issues found by GitHub's search, with its qualifiers (DWEB-35, DWEB-36).
 async fn search(
     AxumState(state): AxumState<State>,
-    Query(Search { q, issues }): Query<Search>,
+    Query(Search { q, issues, after }): Query<Search>,
     SignedIn { session, jar }: SignedIn,
 ) -> Response {
     if q.trim().is_empty() || q.chars().count() > 256 {
         return bad(jar, "Search for something.");
+    }
+    if after.as_deref().is_some_and(|after| !cursor_ok(after)) {
+        return bad(jar, "Not a place in the results.");
     }
     if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
         return refusal;
@@ -455,7 +467,8 @@ async fn search(
     let kind = if issues { "is:issue" } else { "is:pr" };
     let found = format!("{kind} archived:false {q}");
     let query = format!("{}{}{}", github::SEARCH, github::ROW, github::ISSUE_ROW);
-    let read = github::graphql(&state, &session.token, &query, json!({ "found": found })).await;
+    let variables = json!({ "found": found, "after": after });
+    let read = github::graphql(&state, &session.token, &query, variables).await;
     answer(&state, jar, read)
 }
 
@@ -529,9 +542,33 @@ async fn pull(
     let read = github::graphql(&state, &session.token, &pull_query(), named.variables()).await;
     let pull = read.and_then(|mut data| match data["repository"]["pullRequest"].take() {
         Value::Null => Err(github::Error::NotFound),
-        pull => Ok(pull),
+        mut pull => {
+            short_hunks(&mut pull);
+            Ok(pull)
+        }
     });
     answer(&state, jar, pull)
+}
+
+/// How many lines of the code a thread was on are sent, for an outdated one to show (DWEB-12).
+const HUNK_LINES: usize = 4;
+
+/// Cuts each thread's hunk to its last lines, the ones the thread is on: all the page shows.
+fn short_hunks(pull: &mut Value) {
+    let threads = pull
+        .pointer_mut("/reviewThreads/nodes")
+        .and_then(Value::as_array_mut);
+    for thread in threads.into_iter().flatten() {
+        // A thread may have no comment left.
+        let Some(hunk) = thread.pointer_mut("/hunk/nodes/0/diffHunk") else {
+            continue;
+        };
+        if let Some(text) = hunk.as_str() {
+            let lines: Vec<&str> = text.lines().collect();
+            let last = lines[lines.len().saturating_sub(HUNK_LINES)..].join("\n");
+            *hunk = last.into();
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -637,7 +674,10 @@ async fn range(
         None => format!("{}/commits/{to}", named.repo_path()),
     };
     let read = github::get(&state, &session.token, &path).await;
-    answer(&state, jar, read.map(|r| files_of(&r["files"])))
+    // Diverged, the comparison starts at the merge base: it holds the base's changes too.
+    let found = read
+        .map(|r| json!({ "files": files_of(&r["files"]), "diverged": r["status"] == "diverged" }));
+    answer(&state, jar, found)
 }
 
 /// The latest review threads, each with its first comment's id, to find the thread of a
@@ -1277,6 +1317,25 @@ async fn labels(
     answer(&state, jar, read.map(names))
 }
 
+/// The users who can be asked to review: those the repository's issues can be assigned to
+/// (DWEB-30).
+async fn people(
+    AxumState(state): AxumState<State>,
+    Path(named): Path<Named>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    if !named.ok() {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    let path = format!("{}/assignees?per_page=100", named.repo_path());
+    let read = github::get(&state, &session.token, &path).await;
+    let logins = |found: Value| {
+        let all = found.as_array().cloned().unwrap_or_default();
+        Value::Array(all.into_iter().map(|mut u| u["login"].take()).collect())
+    };
+    answer(&state, jar, read.map(logins))
+}
+
 #[derive(Deserialize)]
 struct JobPath {
     owner: String,
@@ -1369,14 +1428,36 @@ fn log_tail(text: &str) -> Vec<String> {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 enum Act {
-    Merge { method: String, commit: String },
-    AutoMerge { id: String, method: Option<String> },
-    Draft { id: String, draft: bool },
-    Reviewers { reviewers: Vec<String> },
-    Label { name: String, on: bool },
-    DeleteBranch { id: String },
-    UpdateBranch { commit: String },
-    Rerun { run: u64 },
+    Merge {
+        method: String,
+        commit: String,
+    },
+    AutoMerge {
+        id: String,
+        method: Option<String>,
+    },
+    Draft {
+        id: String,
+        draft: bool,
+    },
+    Reviewers {
+        reviewers: Vec<String>,
+        #[serde(default)]
+        remove: bool,
+    },
+    Label {
+        name: String,
+        on: bool,
+    },
+    DeleteBranch {
+        id: String,
+    },
+    UpdateBranch {
+        commit: String,
+    },
+    Rerun {
+        run: u64,
+    },
 }
 
 const METHODS: [&str; 3] = ["MERGE", "SQUASH", "REBASE"];
@@ -1436,7 +1517,7 @@ async fn act(
             let done = mutate(mutation, json!({ "id": id })).await;
             done.map(|mut d| d[field]["pullRequest"].take())
         }
-        Act::Reviewers { reviewers } => {
+        Act::Reviewers { reviewers, remove } => {
             if reviewers.is_empty()
                 || reviewers.len() > 15
                 || !reviewers.iter().all(|r| login_ok(r))
@@ -1444,7 +1525,11 @@ async fn act(
                 return bad(jar, "Not a GitHub user.");
             }
             let path = format!("{repo}/pulls/{n}/requested_reviewers");
-            let done = github::post(&state, token, &path, json!({ "reviewers": reviewers })).await;
+            let sent = json!({ "reviewers": reviewers });
+            let done = match remove {
+                true => github::delete_with(&state, token, &path, sent).await,
+                false => github::post(&state, token, &path, sent).await,
+            };
             done.map(|d| {
                 let asked = d["requested_reviewers"]
                     .as_array()
@@ -1536,6 +1621,22 @@ mod tests {
             ]
         );
         assert_eq!(log_tail("short Z\n"), ["short Z"]);
+    }
+
+    #[test]
+    fn a_thread_s_hunk_is_cut_to_its_last_lines() {
+        let mut pull = json!({ "reviewThreads": { "nodes": [
+            { "hunk": { "nodes": [{ "diffHunk": "@@ -1,6 +1,6 @@\n a\n b\n c\n-d\n+D" }] } },
+            { "hunk": { "nodes": [{ "diffHunk": "@@ -1 +1 @@\n+x" }] } },
+            { "hunk": { "nodes": [] } },
+        ] } });
+        short_hunks(&mut pull);
+        let hunk =
+            |n: usize| pull["reviewThreads"]["nodes"][n]["hunk"]["nodes"][0]["diffHunk"].clone();
+        assert_eq!(hunk(0), " b\n c\n-d\n+D");
+        assert_eq!(hunk(1), "@@ -1 +1 @@\n+x");
+        assert!(hunk(2).is_null());
+        short_hunks(&mut json!({ "title": "no threads" }));
     }
 
     #[test]

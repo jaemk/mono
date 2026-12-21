@@ -202,6 +202,8 @@ input[type=checkbox] { min-height: 0; width: 18px; height: 18px; padding: 0; ver
   background: var(--bg); font: 15px/1.45 system-ui, sans-serif; scroll-margin-top: 60px;
 }
 .thread.done { opacity: .7; }
+.thread .was { margin: 4px 0 8px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
+.check .plain { margin-left: 8px; padding: 4px 0; font-size: 0.9em; }
 .thread > summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-size: 13px; }
 button:disabled { opacity: .5; }
 textarea {
