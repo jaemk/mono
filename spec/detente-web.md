@@ -132,3 +132,19 @@ approval or request for changes); it can be removed before then.
 ### DWEB-27
 Comments show their reactions, which the user can add or take back, and the user's own comments
 can be edited or deleted (a review's text only edited).
+
+### DWEB-28
+Under the review, an open pull request can be merged (with the methods the repository allows,
+of the commit the page read), have auto-merge enabled or disabled, and be made a draft or ready
+for review. A merged or closed one's branch, when in the same repository, can be deleted.
+
+### DWEB-29
+A failed GitHub Actions check shows the last 80 lines of its job's log, and re-runs the failed
+jobs of its workflow run.
+
+### DWEB-30
+Reviewers can be requested by login, and labels added from the repository's or removed.
+
+### DWEB-31
+While a pull request is shown, it is checked every minute, and when the page is shown again, for
+new commits or a change of state; a banner then offers to reload it.

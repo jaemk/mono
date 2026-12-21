@@ -82,6 +82,10 @@ pub fn router(state: State) -> Router {
             "/api/pull/{owner}/{repo}/{number}/suggestion",
             post(suggestion),
         )
+        .route("/api/pull/{owner}/{repo}/{number}/act", post(act))
+        .route("/api/pull/{owner}/{repo}/{number}/head", get(head))
+        .route("/api/pull/{owner}/{repo}/{number}/labels", get(labels))
+        .route("/api/pull/{owner}/{repo}/{number}/log/{job}", get(log))
         .route("/api/comment/{id}/edit", post(edit))
         .route("/api/comment/{id}/delete", post(delete))
         .route("/api/comment/{id}/react", post(react))
@@ -1067,6 +1071,214 @@ async fn react(
     )
 }
 
+/// The head commit and state of a pull request, to see whether it changed (DWEB-31).
+async fn head(
+    AxumState(state): AxumState<State>,
+    Path(named): Path<Named>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    if !named.ok() {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    let read = github::graphql(&state, &session.token, github::HEAD, named.variables()).await;
+    answer(
+        &state,
+        jar,
+        read.map(|mut d| d["repository"]["pullRequest"].take()),
+    )
+}
+
+/// The labels of a pull request's repository (DWEB-30).
+async fn labels(
+    AxumState(state): AxumState<State>,
+    Path(named): Path<Named>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    if !named.ok() {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    let path = format!("{}/labels?per_page=100", named.repo_path());
+    let read = github::get(&state, &session.token, &path).await;
+    let names = |l: Value| {
+        let all = l.as_array().cloned().unwrap_or_default();
+        Value::Array(
+            all.into_iter()
+                .map(|l| json!({ "name": l["name"], "color": l["color"] }))
+                .collect(),
+        )
+    };
+    answer(&state, jar, read.map(names))
+}
+
+#[derive(Deserialize)]
+struct JobPath {
+    owner: String,
+    repo: String,
+    number: u32,
+    job: u64,
+}
+
+/// How many lines of a failed job's log are shown.
+const LOG_LINES: usize = 80;
+
+/// The end of a job's log, without its timestamps (DWEB-29).
+async fn log(
+    AxumState(state): AxumState<State>,
+    Path(JobPath {
+        owner,
+        repo,
+        number,
+        job,
+    }): Path<JobPath>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    let named = Named {
+        owner,
+        repo,
+        number,
+    };
+    if !named.ok() {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    let path = format!("{}/actions/jobs/{job}/logs", named.repo_path());
+    let read = github::get_text(&state, &session.token, &path).await;
+    answer(
+        &state,
+        jar,
+        read.map(|text| json!({ "lines": log_tail(&text) })),
+    )
+}
+
+fn log_tail(text: &str) -> Vec<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let tail = &lines[lines.len().saturating_sub(LOG_LINES)..];
+    fn stamped(l: &str) -> Option<&str> {
+        let (stamp, rest) = l.split_once(' ')?;
+        (stamp.len() >= 20 && stamp.ends_with('Z') && stamp.as_bytes()[4] == b'-').then_some(rest)
+    }
+    tail.iter()
+        .map(|l| stamped(l).unwrap_or(l).to_owned())
+        .collect()
+}
+
+/// What can be done to a pull request (DWEB-28, DWEB-29, DWEB-30).
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum Act {
+    Merge { method: String, commit: String },
+    AutoMerge { id: String, method: Option<String> },
+    Draft { id: String, draft: bool },
+    Reviewers { reviewers: Vec<String> },
+    Labels { labels: Vec<String> },
+    DeleteBranch { id: String },
+    Rerun { run: u64 },
+}
+
+const METHODS: [&str; 3] = ["MERGE", "SQUASH", "REBASE"];
+
+fn login_ok(login: &str) -> bool {
+    let plain = |c: char| c.is_ascii_alphanumeric() || c == '-';
+    !login.is_empty() && login.len() <= 39 && login.chars().all(plain)
+}
+
+async fn act(
+    AxumState(state): AxumState<State>,
+    Path(named): Path<Named>,
+    Writer(SignedIn { session, jar }): Writer,
+    Json(act): Json<Act>,
+) -> Response {
+    if !named.ok() {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    let token = &session.token;
+    let (repo, n) = (named.repo_path(), named.number);
+    let mutate = |mutation: &'static str, variables: Value| {
+        github::mutate(&state, token, mutation, variables)
+    };
+    let done = match act {
+        Act::Merge { method, commit } => {
+            if !METHODS.contains(&method.as_str()) || !commit_ok(&commit) {
+                return bad(jar, "Not a way to merge.");
+            }
+            let sent = json!({ "merge_method": method.to_lowercase(), "sha": commit });
+            let done = github::put(&state, token, &format!("{repo}/pulls/{n}/merge"), sent).await;
+            done.map(|d| json!({ "merged": d["merged"] }))
+        }
+        Act::AutoMerge { id, method } => {
+            if !id_ok(&id) || method.as_deref().is_some_and(|m| !METHODS.contains(&m)) {
+                return bad(jar, "Not a way to merge.");
+            }
+            let (done, field) = match method {
+                Some(method) => (
+                    mutate(github::AUTO_MERGE, json!({ "id": id, "method": method })).await,
+                    "enablePullRequestAutoMerge",
+                ),
+                None => (
+                    mutate(github::NO_AUTO_MERGE, json!({ "id": id })).await,
+                    "disablePullRequestAutoMerge",
+                ),
+            };
+            done.map(|mut d| d[field]["pullRequest"].take())
+        }
+        Act::Draft { id, draft } => {
+            if !id_ok(&id) {
+                return bad(jar, "Not a pull request.");
+            }
+            let (mutation, field) = match draft {
+                true => (github::TO_DRAFT, "convertPullRequestToDraft"),
+                false => (github::READY, "markPullRequestReadyForReview"),
+            };
+            let done = mutate(mutation, json!({ "id": id })).await;
+            done.map(|mut d| d[field]["pullRequest"].take())
+        }
+        Act::Reviewers { reviewers } => {
+            if reviewers.is_empty()
+                || reviewers.len() > 15
+                || !reviewers.iter().all(|r| login_ok(r))
+            {
+                return bad(jar, "Not a GitHub user.");
+            }
+            let path = format!("{repo}/pulls/{n}/requested_reviewers");
+            let done = github::post(&state, token, &path, json!({ "reviewers": reviewers })).await;
+            done.map(|d| {
+                let asked = d["requested_reviewers"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                json!(asked.iter().map(|u| u["login"].clone()).collect::<Vec<_>>())
+            })
+        }
+        Act::Labels { labels } => {
+            let fine = |l: &String| !l.trim().is_empty() && l.chars().count() <= 100;
+            if labels.len() > 100 || !labels.iter().all(fine) {
+                return bad(jar, "Not a label.");
+            }
+            let path = format!("{repo}/issues/{n}/labels");
+            let done = github::put(&state, token, &path, json!({ "labels": labels })).await;
+            done.map(|d| {
+                let all = d.as_array().cloned().unwrap_or_default();
+                json!(all
+                    .iter()
+                    .map(|l| json!({ "name": l["name"], "color": l["color"] }))
+                    .collect::<Vec<_>>())
+            })
+        }
+        Act::DeleteBranch { id } => {
+            if !id_ok(&id) {
+                return bad(jar, "Not a branch.");
+            }
+            let done = mutate(github::DELETE_REF, json!({ "id": id })).await;
+            done.map(|_| json!({ "deleted": true }))
+        }
+        Act::Rerun { run } => {
+            let path = format!("{repo}/actions/runs/{run}/rerun-failed-jobs");
+            let done = github::post(&state, token, &path, json!({})).await;
+            done.map(|_| json!({ "rerun": true }))
+        }
+    };
+    answer(&state, jar, done)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1085,6 +1297,15 @@ mod tests {
             assert_eq!(next(other), "/", "{other:?}");
         }
         assert_eq!(own_path(None), "/");
+    }
+
+    #[test]
+    fn logs_end_without_their_timestamps() {
+        let text =
+            "2026-12-20T01:02:03.4567890Z one\nplain two\n2026-12-20T01:02:04.0000000Z  three";
+        assert_eq!(log_tail(text), ["one", "plain two", " three"]);
+        let long: String = (0..100).map(|n| format!("{n}\n")).collect();
+        assert_eq!(log_tail(&long).first().map(String::as_str), Some("20"));
     }
 
     #[test]
