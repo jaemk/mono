@@ -213,7 +213,7 @@ test("a pull request shows its facts, checks, and conversation", async () => {
   assert.match(view.querySelector("header").textContent, /fix -> main.*3 files.*conflicts/s);
   const checks = [...view.querySelectorAll(".check")].map((c) => c.textContent);
   assert.deepEqual(checks, ["test failed", "slow running", "lint passed", "ghost approved", "me requested", "core requested"]);
-  const talk = [...view.querySelectorAll("details.card")].at(-1);
+  const talk = [...view.querySelectorAll("details.card")].find((c) => /Conversation/.test(c.textContent));
   assert.match(talk.textContent, /Conversation \(2\)Older comments are on GitHub\.bo, .*approved.*later/s);
   const link = view.querySelector(".text a");
   assert.deepEqual([link.target, link.rel], ["_blank", "noopener noreferrer"]);
@@ -833,18 +833,23 @@ test("unchanged lines are shown, and images before and after", async () => {
     };
   });
   const a = view.querySelector(".file");
-  // The whole row is the button, and the column fits the largest line number.
-  const more = a.querySelector("button.gap.more");
-  assert.equal(more.textContent, "17 unchanged lines fn f() {");
+  // A short gap opens whole, and the column fits the largest line number.
+  const [between, below] = a.querySelectorAll(".gap");
+  assert.equal(between.textContent, "17 unchanged lines fn f() {");
   const digits = () => a.querySelector(".diff").style.getPropertyValue("--digits");
   assert.equal(digits(), "2");
-  more.click();
+  between.querySelector("button").click();
   await settle(window);
   assert.match(a.textContent, /GitHub said 502/);
-  more.click();
+  between.querySelector("button").click();
   await settle(window);
-  assert.equal(a.querySelector(".gap.more"), null);
-  assert.ok([...a.querySelectorAll("div.gap")].some((g) => g.textContent === "fn f() {"));
+  assert.deepEqual([between.textContent, between.querySelector("button")], ["fn f() {", null]);
+  // What follows the last hunk is of unknown length until it is asked for.
+  assert.equal(below.textContent, "More of the file");
+  below.querySelector("button").click();
+  await settle(window);
+  assert.equal(below.parentNode, null, "the file ended within 20 lines");
+  assert.equal(a.querySelector(".diff").lastElementChild.previousElementSibling.textContent, "25line 25");
   // Added and removed lines are told by a sign as well as a color.
   const signs = [...a.querySelectorAll(".ln")].map((l) => l.querySelector(".s").textContent);
   assert.ok(signs.includes("+") && signs.includes("-") && signs.includes(""), signs.join("|"));
@@ -877,6 +882,114 @@ test("unchanged lines are shown, and images before and after", async () => {
     ["After: logo.png", `/api/pull/o/r/7/raw?path=logo.png&ref=${COMMIT}`],
   ]);
   assert.deepEqual(images(svg).map((i) => i[0]), ["After: new.svg"]);
+});
+
+test("long gaps open 20 lines at a time, and the files are listed to go to", async () => {
+  const LONG = "@@ -1,1 +1,1 @@\n-a\n+b\n@@ -80,1 +80,1 @@ fn far() {\n-x\n+y";
+  const p = pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 1, nodes: [thread({ path: "b.rs" })] } });
+  const given = answers(p, [file("a.rs", { patch: LONG }), file("b.rs"), file("c.rs")], ["c.rs"]);
+  given["/api/viewed"] = { viewed: true };
+  const { view, window, sent, scrolled } = await page("/pr/o/r/7", given, (w) => {
+    const fetch = w.fetch;
+    w.fetch = async (url, options) => {
+      if (!url.startsWith("/api/pull/o/r/7/raw?path=a.rs")) return fetch(url, options);
+      return { ok: true, status: 200, text: async () => `${Array.from({ length: 130 }, (_, k) => `line ${k + 1}`).join("\n")}\n` };
+    };
+  });
+  const [a, b, c] = view.querySelectorAll(".file");
+  const gaps = () => [...a.querySelectorAll(".gap")];
+  const lines = () => [...a.querySelectorAll(".ln")].map((l) => l.textContent);
+  const press = async (row, label) => {
+    button(row, label).click();
+    await settle(window);
+  };
+  assert.equal(gaps()[0].textContent, "78 unchanged lines 20 after 20 before fn far() {");
+  await press(gaps()[0], "20 after");
+  assert.deepEqual(lines().slice(0, 4), ["1-a", "1+b", "2line 2", "3line 3"]);
+  assert.equal(gaps()[0].textContent, "58 unchanged lines 20 after 20 before fn far() {");
+  await press(gaps()[0], "20 before");
+  assert.equal(gaps()[0].nextElementSibling.textContent, "60line 60");
+  assert.ok(lines().includes("79line 79") && !lines().includes("59line 59"));
+  await press(gaps()[0], "38 unchanged lines");
+  assert.deepEqual([gaps()[0].textContent, lines().filter((l) => /line/.test(l)).length], ["fn far() {", 78]);
+  // After the last hunk: 20, then the count is known.
+  await press(gaps()[1], "More of the file");
+  assert.equal(gaps()[1].textContent, "all 30 20 after ");
+  assert.equal(a.querySelector(".diff").style.getPropertyValue("--digits"), "3");
+  await press(gaps()[1], "20 after");
+  assert.equal(gaps()[1].textContent, "all 10 ");
+  await press(gaps()[1], "all 10");
+  assert.equal(gaps().length, 1);
+  assert.equal(lines().at(-1), "130line 130");
+
+  // The files: how far along, which have open threads, and going to one.
+  const index = view.querySelector("details.files");
+  assert.equal(index.querySelector("summary").textContent, "Files (3), 1 viewed");
+  const rows = [...index.querySelectorAll(".to")];
+  assert.deepEqual(rows.map((r) => r.textContent), ["a.rs+3-2", "b.rs1 open+3-2", "c.rs+3-2viewed"]);
+  rows[1].click();
+  assert.equal(scrolled.at(-1), b);
+  // Folding and unfolding all of them.
+  const open = () => [...view.querySelectorAll(".file > button")].map((f) => f.getAttribute("aria-expanded"));
+  assert.deepEqual(open(), ["true", "true", "false"]);
+  button(index, "Collapse all").click();
+  assert.deepEqual(open(), ["false", "false", "false"]);
+  button(index, "Expand all").click();
+  assert.deepEqual(open(), ["true", "true", "true"]);
+  // Marking all viewed marks those that are not, one by one.
+  index.open = true;
+  button(index, "Mark all viewed").click();
+  await settle(window);
+  await settle(window);
+  assert.deepEqual(sent.map((s) => [s.url, s.body.path, s.body.viewed]), [["/api/viewed", "a.rs", true], ["/api/viewed", "b.rs", true]]);
+  const now = view.querySelector("details.files");
+  assert.equal(now.querySelector("summary").textContent, "Files (3), 3 viewed");
+  assert.ok(now.open && button(now, "Mark all viewed").disabled);
+  assert.ok(c.querySelector(".ln"), "made when opened");
+});
+
+test("a tap on a line picks it to comment on, alone or with the lines to another", async () => {
+  const PATCH3 = "@@ -1,3 +1,3 @@\n one\n two\n-old\n+new\n@@ -9,1 +9,1 @@\n-x\n+y";
+  const given = answers(pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 0, nodes: [] } }), [file("a.rs", { patch: PATCH3 })]);
+  const { view, window } = await page("/pr/o/r/7", given);
+  const a = view.querySelector(".file");
+  const line = (n) => a.querySelectorAll(".ln")[n];
+  const tap = (n) => line(n).querySelector(".c").dispatchEvent(new window.Event("click", { bubbles: true }));
+  const picked = () => [...a.querySelectorAll(".ln")].map((l, n) => (l.classList.contains("picked") ? n : null)).filter((n) => n !== null);
+  tap(0);
+  assert.deepEqual([picked(), line(0).querySelector(".pick").textContent], [[0], "Comment"]);
+  tap(0);
+  assert.deepEqual([picked(), a.querySelector(".pick")], [[], null], "tapped again, let go");
+  // A second line on the same side of the hunk makes a range; the removed line between is not of it.
+  tap(0);
+  tap(3);
+  assert.deepEqual([picked(), line(3).querySelector(".pick").textContent], [[0, 1, 3], "Comment on these"]);
+  // Another hunk, or the other side, starts again.
+  tap(5);
+  assert.deepEqual(picked(), [5]);
+  tap(4);
+  assert.deepEqual(picked(), [4]);
+  tap(0);
+  tap(3);
+  a.querySelector(".pick").click();
+  assert.deepEqual([picked(), a.querySelector(".pick")], [[], null]);
+  const box = a.querySelector(".thread textarea");
+  assert.equal(box.placeholder, "Comment on lines 1-3");
+  // With the box open, a tap on its side of its hunk moves its lines; elsewhere it picks.
+  tap(1);
+  assert.equal(box.placeholder, "Comment on lines 1-3");
+  button(a.querySelector(".thread"), "Cancel").click();
+  tap(1);
+  a.querySelector(".pick").click();
+  assert.equal(a.querySelector(".thread textarea").placeholder, "Comment on line 2");
+  tap(0);
+  assert.equal(a.querySelector(".thread textarea").placeholder, "Comment on lines 1-2");
+  tap(5);
+  assert.deepEqual(picked(), [5]);
+  // Selecting text is not a tap, nor is a range's files a place to comment.
+  window.getSelection = () => "some text";
+  tap(4);
+  assert.deepEqual(picked(), [5]);
 });
 
 test("pull requests and issues are searched for", async () => {

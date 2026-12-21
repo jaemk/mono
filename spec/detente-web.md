@@ -81,6 +81,8 @@ Files marked viewed on GitHub, with more than 600 changed lines, or without a di
 A file's lines are made when it is first near the screen.
 
 ### DWEB-14
+A Files card above the diff lists each file with its counts, open threads, and whether it is
+viewed; tapping one goes to it. It marks all files viewed and collapses or expands them all.
 Buttons at the bottom go to the next open thread ("Threads (n)"), the next file not viewed, and
 the review box ("Review (n)" with n comments pending). The files before it get their lines first, so it
 stays where it was scrolled to.
@@ -103,7 +105,10 @@ opens it again. A write refused as signed out offers "Sign in again" in a new ta
 text.
 
 ### DWEB-18
-Tapping a line's number opens a box to comment on that line, on the side it is on. The new
+Tapping a line picks it and shows a Comment button at its end; tapping another line on the same
+side of the same hunk picks the lines between them, and tapping the one picked line lets it go.
+Comment opens a box to comment on what is picked, on the side it is on (a line's number opens
+it at once). The new
 thread shows under the line, and is asked for by its comment (`/threads`), so it can be replied
 to and resolved at once; when it is not found, replying needs the page reloaded.
 
@@ -177,8 +182,9 @@ While a pull request is shown, it is checked every minute, and when the page is 
 new commits or a change of state; a banner then offers to reload it.
 
 ### DWEB-32
-The "N unchanged lines" row before a hunk, one line high with the hunk's heading, can be tapped
-to show those lines of the head's file.
+The "N unchanged lines" row before a hunk, one line high with the hunk's heading, shows those
+lines of the head's file: all of them, or with more than 20, 20 at a time after the code above
+or before the code below. A row after the last hunk shows the rest of the file the same way.
 
 ### DWEB-33
 Code is highlighted (comments, strings, numbers, keywords) by the file's extension, by the page's

@@ -849,6 +849,96 @@
       return source;
     };
     let made = false;
+    const sideOf = (row) => (row.kind === "-" ? "LEFT" : "RIGHT");
+    /** Which hunk row `j` is in. */
+    const hunk = (j) => rows.slice(0, j + 1).filter((r) => r.kind === "@").length;
+    /** Widens the number column to fit `number`: it is as wide as the largest shown. */
+    const widest = (number) => {
+      const digits = String(number).length;
+      if (digits > Number(body.style.getPropertyValue("--digits") || 0)) body.style.setProperty("--digits", String(digits));
+    };
+    /** How many unchanged lines are shown at a time. */
+    const STEP = 20;
+
+    /**
+     * The row standing for the head's lines from `from` that the diff leaves out: `count` of
+     * them, or with null all to the end of the file. They are shown 20 at a time, after the
+     * code above or before the code below, or all at once.
+     */
+    function gap(from, count, heading) {
+      const status = el("span", { class: "small", role: "status" });
+      const row = el("div", { class: "gap" });
+      let [start, end] = [from, count === null ? null : from + count - 1];
+      const shower = (label, take) => {
+        const button = el("button", { type: "button", class: "show", on: { click: () => act([...row.querySelectorAll("button")], status, async () => {
+          const all = await headLines();
+          // A last line break leaves an empty last entry, which is no line.
+          const last = all.length - (all.at(-1) === "" ? 1 : 0);
+          end = Math.min(end ?? last, last);
+          const [a, b] = take(start, end);
+          widest(b);
+          const shown = [];
+          for (let n = a; n <= b; n++) {
+            shown.push(el("div", { class: "ln" }, el("span", { class: "n" }, String(n)), el("span", { class: "s" }), code(all[n - 1] ?? "", found)));
+          }
+          if (a === start) {
+            row.before(...shown);
+            start = b + 1;
+          } else {
+            row.after(...shown);
+            end = a - 1;
+          }
+          draw();
+        }) } }, label);
+        return button;
+      };
+      function draw() {
+        const left = end === null ? null : end - start + 1;
+        if (left === null) return row.replaceChildren(shower("More of the file", (s, e) => [s, Math.min(e, s + STEP - 1)]), status);
+        if (left <= 0) return heading ? row.replaceChildren(heading) : row.remove();
+        const all = shower(count === null ? `all ${left}` : plural(left, "unchanged line"), (s, e) => [s, e]);
+        if (left <= STEP) return row.replaceChildren(all, " ", heading, status);
+        return row.replaceChildren(...present([
+          all, " ",
+          shower(`${STEP} after`, (s) => [s, s + STEP - 1]), " ",
+          count !== null && [shower(`${STEP} before`, (s, e) => [e - STEP + 1, e]), " "],
+          heading, status]));
+      }
+      draw();
+      return row;
+    }
+
+    /** The lines picked by taps, with the button to comment on them. */
+    let picked = null;
+    const unpick = () => {
+      picked?.button.remove();
+      for (const line of lineAt.values()) line.classList.remove("picked");
+      picked = null;
+    };
+    /**
+     * A tap on row `i`: it joins the comment box open on its side of its hunk; else it is
+     * picked, with a Comment button at its end, or with the line picked before it (same side,
+     * same hunk) the lines between them are. A tap on the one line picked lets it go.
+     */
+    function tap(i) {
+      const side = sideOf(rows[i]);
+      if (draft && draft.holder.parentNode && draft.side === side && hunk(draft.from) === hunk(i)) return comment(i, lineAt.get(i));
+      const alone = picked && picked.from === i && picked.to === i;
+      const joins = picked && !alone && picked.side === side && hunk(picked.from) === hunk(i);
+      const [from, to] = joins ? [Math.min(picked.from, i), Math.max(picked.to, i)] : [i, i];
+      unpick();
+      if (alone) return null;
+      for (let j = from; j <= to; j++) if (sideOf(rows[j]) === side || rows[j].kind === " ") lineAt.get(j)?.classList.add("picked");
+      const button = el("button", { type: "button", class: "pick", on: { click: () => {
+        unpick();
+        comment(from, lineAt.get(from));
+        if (to !== from) comment(to, lineAt.get(to));
+      } } }, from === to ? "Comment" : "Comment on these");
+      lineAt.get(to).append(button);
+      picked = { side, from, to, button };
+      return null;
+    }
+
     /** The index of the row of `line` on `side`, or -1. */
     const rowAt = (side, line) => rows.findIndex((r) => r.kind !== "@"
       && (side === "LEFT" ? r.kind !== "+" && r.was === line : r.kind !== "-" && r.now === line));
@@ -890,29 +980,15 @@
           ? "Renamed without changes." : "GitHub gives no diff: the file is binary or too large.";
         body.append(el("div", { class: "gap note" }, why));
       }
-      // The number column is as wide as the file's largest line number.
-      const widest = (number) => {
-        const digits = String(number).length;
-        if (digits > Number(body.style.getPropertyValue("--digits") || 0)) body.style.setProperty("--digits", String(digits));
-      };
       widest(Math.max(1, ...rows.map((r) => Math.max(r.now || 0, r.was || 0))));
       rows.forEach((row, i) => {
         if (row.kind === "@") {
-          const skipped = row.skipped ? `${plural(row.skipped, "unchanged line")} ` : "";
-          if (skipped && !page.read && file.status !== "removed") {
-            const status = el("span", { class: "small", role: "status" });
-            // The whole row opens the lines, one line high.
-            const gap = el("button", { type: "button", class: "gap more", on: { click: () => act([gap], status, async () => {
-              const all = await headLines();
-              widest(row.after + row.skipped - 1);
-              const shown = Array.from({ length: row.skipped }, (_, k) => el("div", { class: "ln" },
-                el("span", { class: "n" }, String(row.after + k)), el("span", { class: "s" }),
-                code(all[row.after + k - 1] ?? "", found)));
-              gap.before(...shown);
-              gap.replaceWith(el("div", { class: "gap" }, row.text));
-            }) } }, el("span", { class: "show" }, skipped), row.text, status);
-            body.append(gap);
-          } else if (skipped || row.text) body.append(el("div", { class: "gap" }, skipped + row.text));
+          const hidden = page.read || file.status === "removed" ? 0 : row.skipped;
+          if (hidden) body.append(gap(row.after, hidden, row.text));
+          else if (row.skipped || row.text) {
+            const skipped = row.skipped ? `${plural(row.skipped, "unchanged line")} ` : "";
+            body.append(el("div", { class: "gap" }, skipped + row.text));
+          }
         } else {
           const kind = { "+": "ln add", "-": "ln del", " ": "ln" }[row.kind];
           const number = row.now || row.was;
@@ -923,27 +999,29 @@
             }, String(number)),
             el("span", { class: "s", "aria-hidden": "true" }, row.kind.trim()),
             code(row.text, found));
+          // A tap anywhere on the line picks it; text being selected is not a tap.
+          if (!page.read) {
+            line.addEventListener("click", (event) => {
+              if (!event.target.closest("button, a") && !String(window.getSelection?.() || "")) tap(i);
+            });
+          }
           body.append(line);
           lineAt.set(i, line);
         }
         body.append(...(under.get(i) || []));
       });
+      // What follows the last hunk, of unknown length until it is read.
+      const below = Math.max(0, ...rows.map((r) => r.now || 0)) + 1;
+      if (below > 1 && !page.read && file.status !== "removed") body.append(gap(below, null, ""));
       if (page.pull.id && !page.read) {
         const status = el("span", { class: "small", role: "status" });
-        const mark = el("button", { type: "button", class: "mark" });
-        mark.textContent = viewed ? "Mark not viewed" : "Mark viewed";
-        mark.addEventListener("click", () => act([mark], status, async () => {
-          await send("/api/viewed", { pull: page.pull.id, path: file.path, viewed: !viewed });
-          viewed = !viewed;
-          mark.textContent = viewed ? "Mark not viewed" : "Mark viewed";
-          tag.hidden = !viewed;
-          if (viewed) {
-            set(false);
-            element.scrollIntoView({ block: "start" });
-          }
+        marker.textContent = viewed ? "Mark not viewed" : "Mark viewed";
+        marker.addEventListener("click", () => act([marker], status, async () => {
+          await mark(!viewed);
+          if (viewed) element.scrollIntoView({ block: "start" });
           refresh();
         }));
-        body.append(el("div", { class: "buttons pad" }, mark, status));
+        body.append(el("div", { class: "buttons pad" }, marker, status));
       }
       body.style.minHeight = "";
       // The boxes that were being written in open again with their text.
@@ -968,10 +1046,8 @@
      * same side of the same hunk, the row is added to its lines instead.
      */
     function comment(i, after, quiet = false) {
-      const row = rows[i];
-      const side = row.kind === "-" ? "LEFT" : "RIGHT";
+      const side = sideOf(rows[i]);
       const at = (r) => (side === "LEFT" ? r.was : r.now);
-      const hunk = (j) => rows.slice(0, j + 1).filter((r) => r.kind === "@").length;
       if (draft && draft.holder.parentNode && draft.side === side && hunk(draft.from) === hunk(i)) {
         const text = draft.kept().get();
         draft.kept().set("");
@@ -1039,6 +1115,15 @@
     }
 
     const tag = el("span", { class: "good", hidden: !viewed }, "viewed");
+    const marker = el("button", { type: "button", class: "mark" });
+    /** Marks the file viewed on GitHub, or not, closing one that is. */
+    async function mark(to) {
+      await send("/api/viewed", { pull: page.pull.id, path: file.path, viewed: to });
+      viewed = to;
+      marker.textContent = viewed ? "Mark not viewed" : "Mark viewed";
+      tag.hidden = !viewed;
+      if (viewed) set(false);
+    }
     const unresolved = el("span", { class: "wait small" });
     const button = el("button", { "aria-expanded": String(open), on: { click: () => set(!open) } },
       el("span", { class: "path" }, file.from ? `${file.from} -> ${file.path}` : file.path),
@@ -1065,8 +1150,11 @@
     return {
       file, threads, element, count,
       get viewed() { return viewed; },
+      get isOpen() { return open; },
+      mark,
       settle: () => open && make(),
       open: () => set(true),
+      close: () => set(false),
       box: (t) => boxes.get(t),
     };
   }
@@ -1089,7 +1177,7 @@
   }
 
   /** The buttons going to the next open comment, the next file not viewed, and the review. */
-  function bar(sections, review, page) {
+  function bar(sections, review, page, index) {
     const open = () => sections.flatMap((s) => s.threads.filter((t) => !t.isResolved).map((thread) => ({ s, thread })));
     const files = () => sections.filter((s) => !s.viewed);
     // The files before it get their rows first, as growing later they would move it away.
@@ -1118,7 +1206,35 @@
     const comment = el("button", { on: { click: nextComment } });
     const file = el("button", { on: { click: nextFile } });
     const reviewing = el("button", { on: { click: toReview } });
+    // The files, to see how far along the review is and to go to any of them.
+    const status = el("span", { class: "small", role: "status" });
+    const summary = el("summary", {});
+    const all = el("div", {});
+    const fold = el("button", { type: "button", on: { click: () => {
+      const close = sections.some((s) => s.isOpen);
+      for (const s of sections) (close ? s.close : s.open)();
+      refresh();
+    } } });
+    const markAll = el("button", { type: "button", on: { click: () => act([markAll], status, async () => {
+      for (const s of files()) await s.mark(true);
+    }).then(() => refresh()) } }, "Mark all viewed");
+    const was = index.querySelector("details")?.open;
+    index.replaceChildren(el("details", { class: "card files", open: was }, summary,
+      el("div", { class: "body" }, el("div", { class: "buttons" }, !page.read && page.pull.id && markAll, fold, status), all)));
+    const drawIndex = () => {
+      summary.textContent = `Files (${sections.length})${page.read ? "" : `, ${sections.length - files().length} viewed`}`;
+      fold.textContent = sections.some((s) => s.isOpen) ? "Collapse all" : "Expand all";
+      markAll.disabled = !files().length;
+      all.replaceChildren(...sections.map((s) => {
+        const waiting = s.threads.filter((t) => !t.isResolved).length;
+        return el("button", { type: "button", class: "to", on: { click: () => go(s, () => s.element) } },
+          el("span", { class: "path" }, s.file.path),
+          el("span", { class: "facts small" }, waiting > 0 && el("span", { class: "wait" }, `${waiting} open`), counts(s.file),
+            s.viewed && el("span", { class: "good" }, "viewed")));
+      }));
+    };
     refresh = () => {
+      drawIndex();
       const [comments, unviewed, pending] = [open().length, files().length, page.pending.ready.length];
       for (const s of sections) s.count();
       comment.textContent = `Threads (${comments})`;
@@ -1179,6 +1295,7 @@
     const now = Date.now();
     document.title = `${pull.title} #${pull.number}`;
     const list = el("div", {});
+    const index = el("div", {});
     const progress = el("p", { class: "pad muted", role: "status" }, "Loading files...");
     const page = { api, pull, pending: pendingStore(path, () => page.pull.headRefOid), writing: writingStore(path), reload: () => pullPage(path) };
     page.pending.watch(() => refresh());
@@ -1201,7 +1318,7 @@
       pull.bodyHTML && card("Description", true, clamped(text(pull.bodyHTML))),
       checks(pull, page), reviewers(pull, page), labels(pull, page), conversation(pull, now, page),
       missing > 0 && el("p", { class: "pad muted small" }, `${missing} more review threads are on GitHub.`),
-      rangePicker(api, pull, (range) => load(range)), wrapToggle(list), list, progress, review, mergeBox(page), banner);
+      rangePicker(api, pull, (range) => load(range)), index, wrapToggle(list), list, progress, review, mergeBox(page), banner);
 
     const viewed = new Set(await marks);
     let sections = [];
@@ -1224,7 +1341,7 @@
         const files = await ask(`${api}/range?${from}to=${range.to}`);
         if (loading !== shown) return;
         for (const file of files) add(file, range);
-        bar(sections, review, page);
+        bar(sections, review, { ...page, read: true }, index);
         if (files.length >= 300) progress.textContent = "GitHub lists 300 files of a range at most.";
         else if (!files.length) progress.textContent = "No files changed.";
         else progress.remove();
@@ -1235,7 +1352,7 @@
         first = null;
         if (loading !== shown) return;
         for (const file of files) add(file, null);
-        bar(sections, review, page);
+        bar(sections, review, page, index);
         if (files.length < 100) break;
       }
       const left = pull.changedFiles - sections.length;

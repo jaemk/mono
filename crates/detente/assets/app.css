@@ -179,8 +179,23 @@ input[type=checkbox] { min-height: 0; width: 18px; height: 18px; padding: 0; ver
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .gap.note { white-space: normal; }
-button.gap { min-height: 0; border: 0; border-radius: 0; cursor: pointer; }
-.gap .show { color: var(--accent); }
+.gap .show {
+  min-height: 0; padding: 0 4px 0 0; border: 0; background: none; color: var(--accent);
+  font: inherit; line-height: inherit; cursor: pointer;
+}
+.ln { position: relative; }
+.ln.picked { box-shadow: inset 3px 0 0 var(--accent); filter: brightness(0.96); }
+.ln .pick {
+  position: absolute; right: 6px; top: -4px; z-index: 1; min-height: 30px; padding: 2px 12px;
+  background: var(--accent); border-color: var(--accent); color: #fff;
+  font: 600 13px/1.4 system-ui, sans-serif; box-shadow: 0 1px 4px #0005;
+}
+.files .to {
+  display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: center; width: 100%; min-height: 44px;
+  text-align: left; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: none;
+  padding: 6px 0; font-size: 14px;
+}
+.files .to .path { flex: 1 1 60%; min-width: 0; overflow-wrap: anywhere; }
 .thread {
   margin: 8px; padding: 4px 12px; border: 1px solid var(--line); border-radius: 8px;
   background: var(--bg); font: 15px/1.45 system-ui, sans-serif; scroll-margin-top: 60px;
