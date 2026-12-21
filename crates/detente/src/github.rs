@@ -201,6 +201,25 @@ pub async fn post(state: &Resources, token: &str, path: &str, body: Value) -> Re
     read(state.http.post(url).json(&body), token, HTML).await
 }
 
+/// `text` (GitHub's Markdown) as the HTML GitHub makes of it in repository `context`
+/// (`OWNER/NAME`), where `#12` and `@name` are links (DWEB-54).
+pub async fn markdown(
+    state: &Resources,
+    token: &str,
+    text: &str,
+    context: &str,
+) -> Result<String, Error> {
+    let url = format!("{}/markdown", state.config.api_url);
+    let body = json!({ "text": text, "mode": "gfm", "context": context });
+    let sent = state.http.post(url).bearer_auth(token).json(&body);
+    let answer = sent.header("accept", JSON).send().await?;
+    match answer.status().as_u16() {
+        200..=299 => Ok(answer.text().await?),
+        401 => Err(Error::SignedOut),
+        status => Err(Error::Failed(format!("GitHub said {status}"))),
+    }
+}
+
 /// The most of a file that is read (DWEB-38).
 pub const RAW_LIMIT: usize = 10 * 1024 * 1024;
 /// How much of the end of a job's log is read.
@@ -355,7 +374,9 @@ pub async fn mutate(
 }
 
 pub const PULLS: &str = r#"
-query($requested: String!, $mine: String!, $reviewed: String!) {
+query($requested: String!, $mine: String!, $reviewed: String!, $mentioned: String!, $assigned: String!) {
+  mentioned: search(type: ISSUE, query: $mentioned, first: 20) { issueCount pageInfo { hasNextPage endCursor } nodes { ...row } }
+  assigned: search(type: ISSUE, query: $assigned, first: 20) { issueCount pageInfo { hasNextPage endCursor } nodes { ...row } }
   requested: search(type: ISSUE, query: $requested, first: 50) { issueCount pageInfo { hasNextPage endCursor } nodes { ...row } }
   mine: search(type: ISSUE, query: $mine, first: 30) { issueCount pageInfo { hasNextPage endCursor } nodes { ...row } }
   reviewed: search(type: ISSUE, query: $reviewed, first: 30) { issueCount pageInfo { hasNextPage endCursor } nodes { ...row } }

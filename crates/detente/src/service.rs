@@ -72,6 +72,7 @@ pub fn router(state: State) -> Router {
         .route("/api/who", get(who))
         .route("/api/repos", get(repos))
         .route("/api/report", post(report))
+        .route("/api/preview", post(preview))
         .route("/pr/{owner}/{repo}/{number}", get(index))
         .route("/pr/{owner}/{repo}", get(index))
         .route("/issue/{owner}/{repo}/{number}", get(index))
@@ -681,6 +682,8 @@ async fn pulls(AxumState(state): AxumState<State>, signed_in: SignedIn) -> Respo
         "requested": format!("{open} review-requested:{login}"),
         "mine": format!("{open} author:{login}"),
         "reviewed": format!("{open} reviewed-by:{login} -author:{login} -review-requested:{login}"),
+        "mentioned": format!("{open} mentions:{login} -author:{login}"),
+        "assigned": format!("{open} assignee:{login}"),
     });
     let query = format!("{}{}", github::PULLS, github::ROW);
     let read = github::graphql(&state, &session.token, &query, variables).await;
@@ -1221,6 +1224,34 @@ async fn file(
     });
     let posted = github::post(&state, &session.token, &path, sent).await;
     answer(&state, jar, posted.map(comment_of))
+}
+
+#[derive(Deserialize)]
+struct Preview {
+    body: String,
+    /// The repository it is written in, as `OWNER/NAME`.
+    repo: String,
+}
+
+/// What a comment being written will look like (DWEB-54).
+async fn preview(
+    AxumState(state): AxumState<State>,
+    Writer(SignedIn { session, jar }): Writer,
+    Json(preview): Json<Preview>,
+) -> Response {
+    let named = preview.repo.split_once('/').map(|(owner, repo)| Named {
+        owner: owner.to_owned(),
+        repo: repo.to_owned(),
+        number: 0,
+    });
+    if !text_ok(&preview.body) || !named.is_some_and(|named| named.ok()) {
+        return bad(jar, "Write something first.");
+    }
+    if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
+        return refusal;
+    }
+    let made = github::markdown(&state, &session.token, &preview.body, &preview.repo).await;
+    answer(&state, jar, made.map(|html| json!({ "bodyHTML": html })))
 }
 
 /// A reply to a review thread (DWEB-17).
