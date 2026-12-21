@@ -125,6 +125,8 @@ pub fn router(state: State) -> Router {
         .layer(set(header::CONTENT_SECURITY_POLICY, POLICY))
         .layer(set(header::REFERRER_POLICY, "no-referrer"))
         .layer(set(header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
+        // The session cookie is only sent over https; this keeps the first request there too.
+        .layer(set(header::STRICT_TRANSPORT_SECURITY, "max-age=31536000"))
         .layer(set(HeaderName::from_static("x-robots-tag"), "noindex"))
         .with_state(state)
 }

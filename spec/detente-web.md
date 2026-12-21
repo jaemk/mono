@@ -253,3 +253,15 @@ have loaded.
 happened to it (labels, renames, mentions, closing). It can be commented on, and by one who
 may change it: edited, labeled, assigned, closed as completed or as not planned, and reopened.
 GitHub's own path (`/OWNER/NAME/issues/N`) leads to it, as do issues in a search.
+
+### DWEB-43
+What the reader may not do is not offered: labels, assignees, and reviewer requests take
+triage access, re-running jobs write access, making a draft the right to change the pull
+request, and approving or requesting changes a pull request that is not one's own. Merge is
+disabled while the branch has conflicts or is a draft, and while the branch's rules hold it
+(blocked, or behind its base) for all but an admin, who is offered "Merge anyway"; what holds
+it is said.
+
+### DWEB-44
+Responses carry `Strict-Transport-Security`. The page keeps clear of a phone's insets, and an
+open thread on outdated code is counted apart from the open ones the bar goes through.
