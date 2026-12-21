@@ -453,6 +453,34 @@ test("settings, keys, and the bar's other places", async () => {
   assert.equal(slow.view.querySelector(".skeleton"), null);
 });
 
+test("a comment is previewed as GitHub draws it, and the first page lists mentions and assignments", async () => {
+  const given = { ...answers(pull({ headRefOid: COMMIT }), [file("a.rs")]), "/api/preview": { bodyHTML: "<p>see <a href=\"https://github.com/o/r/pull/7\">#7</a></p>" } };
+  const { view, window, sent } = await page("/pr/o/r/7", given);
+  const review = view.querySelector("#review");
+  const box = review.querySelector("textarea");
+  const look = button(review, "Preview");
+  look.click();
+  assert.match(review.textContent, /Write something first\./);
+  box.value = "see #7";
+  look.click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1), { url: "/api/preview", body: { body: "see #7", repo: "o/r" } });
+  const drawn = review.querySelector(".preview");
+  assert.deepEqual([box.hidden, drawn.hidden, look.textContent, look.getAttribute("aria-pressed")], [true, false, "Write", "true"]);
+  assert.equal(drawn.querySelector("a").target, "_blank");
+  // Back to writing, with what was written.
+  look.click();
+  assert.deepEqual([box.hidden, drawn.hidden, look.textContent, box.value], [false, true, "Preview", "see #7"]);
+  given["/api/preview"] = [502, { error: "GitHub said 502" }];
+  look.click();
+  await settle(window);
+  assert.ok(!box.hidden && /GitHub said 502/.test(review.textContent));
+
+  const lists = { requested: none, mine: none, reviewed: none, mentioned: { issueCount: 1, nodes: [row(4)] }, assigned: { issueCount: 1, nodes: [row(5)] } };
+  const home = await page("/", { "/api/me": { login: "me", installed: true }, "/api/pulls": lists });
+  assert.match(home.view.textContent, /Mentioning you.*Change 4.*Assigned to you.*Change 5/s);
+});
+
 test("an error says what went wrong and is tried again", async () => {
   const given = { "/api/me": { login: "me" }, "/api/pulls": [502, { error: "GitHub said 500" }] };
   const { view, window } = await page("/", given);

@@ -328,3 +328,8 @@ files, `n` and `p` the open threads, and `v` marks the file gone to as viewed or
 threads can be hidden, and a file's open threads resolved together. A page is a skeleton
 until it is read; the page is not announced whole on every change, a file's header names the
 body it opens, and the keys stay on a comment once it is posted.
+
+### DWEB-54
+A comment box has Preview: what is written, as GitHub draws it in the repository (`POST
+/api/preview`, through GitHub's `/markdown`), in place of the box until Write. The first page
+also lists the open pull requests mentioning the user and those assigned to them.

@@ -183,6 +183,8 @@ input[type=checkbox] { min-height: 0; width: 18px; height: 18px; padding: 0; ver
   .keys { display: block; }
   main { max-width: 1100px; }
 }
+.preview { min-height: 88px; padding: 8px 10px; border: 1px dashed var(--line); border-radius: 8px; }
+.preview[hidden], textarea[hidden] { display: none; }
 .settings { display: flex; flex-wrap: wrap; gap: 12px; }
 .skeleton .bone { height: 14px; margin: 14px 0; border-radius: 4px; background: var(--panel); }
 .skeleton .bone.wide { height: 24px; width: 80%; }

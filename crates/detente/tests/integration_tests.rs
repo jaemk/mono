@@ -94,6 +94,12 @@ async fn revoke(
     StatusCode::NO_CONTENT
 }
 
+/// Markdown made into HTML, which is sent as text.
+async fn markdown(AxumState(fake): AxumState<GitHub>, Json(body): Json<Value>) -> String {
+    (fake.lock().unwrap().asked).push(("markdown".into(), body.clone()));
+    format!("<p>{}</p>", body["text"].as_str().unwrap())
+}
+
 fn bearer(headers: &HeaderMap) -> Value {
     json!(headers[header::AUTHORIZATION].to_str().unwrap())
 }
@@ -368,6 +374,7 @@ async fn site_with(config: Config) -> (TestServer, GitHub) {
         .route("/user/repos", get(repositories))
         .route("/applications/{id}/token", delete(revoke))
         .route("/graphql", post(graphql))
+        .route("/markdown", post(markdown))
         .route("/repos/{owner}/{repo}/pulls/{number}/files", get(files))
         .route("/repos/{owner}/{repo}/pulls/{number}/commits", get(commits))
         .route("/repos/{owner}/{repo}/compare/{spec}", get(compared))
@@ -1745,4 +1752,38 @@ async fn the_repositories_reached_are_listed_and_installing_is_asked_about_once(
         asked(&github, "repositories"),
         ["/user/repos?sort=pushed&per_page=30"]
     );
+}
+
+/// DWEB-54
+#[tokio::test]
+async fn a_comment_is_previewed_as_github_draws_it() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let shown = write(
+        &server,
+        "/api/preview",
+        json!({ "body": "see #7", "repo": "o/r" }),
+    )
+    .await;
+    shown.assert_json(&json!({ "bodyHTML": "<p>see #7</p>" }));
+    assert_eq!(
+        asked(&github, "markdown"),
+        [json!({ "text": "see #7", "mode": "gfm", "context": "o/r" })]
+    );
+    for refused in [
+        json!({ "body": " ", "repo": "o/r" }),
+        json!({ "body": "x", "repo": "o" }),
+        json!({ "body": "x", "repo": "o/../x" }),
+    ] {
+        write(&server, "/api/preview", refused)
+            .await
+            .assert_status_bad_request();
+    }
+    assert_eq!(asked(&github, "markdown").len(), 1);
+    // Only the site's own pages may ask.
+    let other = server
+        .post("/api/preview")
+        .add_header("origin", "https://evil.example");
+    let other = other.json(&json!({ "body": "x", "repo": "o/r" })).await;
+    other.assert_status_forbidden();
 }

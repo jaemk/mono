@@ -419,10 +419,11 @@
    */
   function section(title, found, none, search) {
     const row = (p) => (p.__typename === "Issue" ? issueRow(p) : pullRow(p));
-    const pulls = found.nodes.filter((pull) => pull && pull.number);
+    // A list an older answer does not have is an empty one.
+    const pulls = (found?.nodes || []).filter((pull) => pull && pull.number);
     if (!pulls.length && !none) return [];
     let shown = pulls.length;
-    let after = found.pageInfo?.hasNextPage ? found.pageInfo.endCursor : null;
+    let after = found?.pageInfo?.hasNextPage ? found.pageInfo.endCursor : null;
     const status = el("span", { class: "small", role: "status" });
     const more = el("button", { type: "button", on: { click: () => act([more], status, async () => {
       const params = new URLSearchParams({ q: search.q, after, ...(search.issues ? { issues: "true" } : {}) });
@@ -606,6 +607,8 @@
       el("form", { class: "open", role: "search", on: { submit: open } }, input, el("button", {}, "Go")),
       section("Waiting for your review", pulls.requested, "Nothing is waiting for you.", { q: `${listed} review-requested:${me.login}` }),
       section("Yours", pulls.mine, null, { q: `${listed} author:${me.login}` }),
+      section("Mentioning you", pulls.mentioned, null, { q: `${listed} mentions:${me.login} -author:${me.login}` }),
+      section("Assigned to you", pulls.assigned, null, { q: `${listed} assignee:${me.login}` }),
       section("Reviewed by you", pulls.reviewed, null, { q: `${listed} reviewed-by:${me.login} -author:${me.login} -review-requested:${me.login}` }),
       opened.length > 0 && card(`Recently viewed (${opened.length})`, false, ...opened.map((seen) => el("a", { class: "row", href: seen.path },
         el("span", { class: "muted small" }, `${seen.repo} #${seen.number}`),
@@ -1206,6 +1209,11 @@
    * text is kept until it is sent, and must be there unless `optional`.
    */
   function composer(placeholder, actions, extra = [], kept = null) {
+    const textOf = text;
+    return composing(textOf, placeholder, actions, extra, kept);
+  }
+
+  function composing(textOf, placeholder, actions, extra, kept) {
     const text = el("textarea", { placeholder, "aria-label": placeholder, rows: 3 });
     // What is being written is kept until it is sent, so a reload does not lose it.
     if (kept) {
@@ -1229,7 +1237,28 @@
     // The first is what is usually meant, until another is said to be.
     const lead = (to) => buttons.forEach((b) => b.classList.toggle("primary", b === to));
     lead(buttons[0]);
-    const element = el("div", { class: "compose" }, text, el("div", { class: "buttons" }, buttons, extra, status));
+    // What is written, as GitHub will draw it: asked for, in place of the box.
+    const drawn = el("div", { class: "preview", hidden: true });
+    const look = el("button", { type: "button", class: "plain", "aria-pressed": "false", on: { click: () => {
+      if (!drawn.hidden) return shown(false);
+      if (!text.value.trim()) {
+        status.className = "small bad";
+        status.textContent = "Write something first.";
+        return null;
+      }
+      return act([look], status, async () => {
+        const made = await send("/api/preview", { body: text.value, repo: repoShown() });
+        drawn.replaceChildren(textOf(made.bodyHTML));
+        shown(true);
+      });
+    } } }, "Preview");
+    const shown = (on) => {
+      drawn.hidden = !on;
+      text.hidden = on;
+      look.textContent = on ? "Write" : "Preview";
+      look.setAttribute("aria-pressed", String(on));
+    };
+    const element = el("div", { class: "compose" }, text, drawn, el("div", { class: "buttons" }, buttons, extra, look, status));
     return { element, text, status, buttons, lead };
   }
 
