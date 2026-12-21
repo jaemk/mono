@@ -229,7 +229,7 @@ async fn compared(
 ) -> Json<Value> {
     (fake.lock().unwrap().asked).push(("compare".into(), json!(path.2)));
     Json(
-        json!({ "files": [{ "filename": "a.rs", "status": "added", "additions": 2, "deletions": 0 }] }),
+        json!({ "status": "diverged", "files": [{ "filename": "a.rs", "status": "added", "additions": 2, "deletions": 0 }] }),
     )
 }
 
@@ -257,6 +257,7 @@ async fn rest(
         "requested_reviewers" => json!({ "requested_reviewers": [{ "login": "cy", "id": 1 }] }),
         "labels" if method == "PUT" => json!([label("bug")]),
         "labels" => json!([label("bug"), label("docs")]),
+        "assignees" => json!([{ "login": "ann", "id": 1 }, { "login": "cy", "id": 2 }]),
         "logs" => return axum::response::Redirect::to("/raw-log").into_response(),
         _ => json!({}),
     };
@@ -331,8 +332,9 @@ async fn site_with(config: Config) -> (TestServer, GitHub) {
         )
         .route(
             "/repos/{owner}/{repo}/pulls/{number}/requested_reviewers",
-            post(rest),
+            post(rest).delete(rest),
         )
+        .route("/repos/{owner}/{repo}/assignees", get(rest))
         .route("/repos/{owner}/{repo}/issues/{number}/labels", post(rest))
         .route(
             "/repos/{owner}/{repo}/issues/{number}/labels/{name}",
@@ -966,12 +968,13 @@ async fn commits_and_the_files_of_a_range_are_read() {
     let since = server
         .get(&format!("/api/pull/o/r/7/range?from={a}&to={b}"))
         .await;
-    since.assert_json(&json!([{
+    // A branch rebased since then is said to be: the comparison holds the base's changes.
+    since.assert_json(&json!({ "diverged": true, "files": [{
         "path": "a.rs", "from": null, "status": "added", "additions": 2, "deletions": 0, "patch": null,
-    }]));
+    }] }));
     assert_eq!(asked(&github, "compare"), [json!(format!("{a}...{b}"))]);
     let one = server.get(&format!("/api/pull/o/r/7/range?to={a}")).await;
-    one.assert_json(&json!([]));
+    one.assert_json(&json!({ "diverged": false, "files": [] }));
     assert_eq!(asked(&github, "commit"), [json!(a)]);
     for query in [
         "to=abc",
@@ -1117,6 +1120,9 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
     act(json!({ "action": "reviewers", "reviewers": ["../x"] }))
         .await
         .assert_status_bad_request();
+    act(json!({ "action": "reviewers", "reviewers": ["cy"], "remove": true }))
+        .await
+        .assert_status_ok();
     act(json!({ "action": "label", "name": "bug", "on": true }))
         .await
         .assert_json(&json!({ "name": "bug", "on": true }));
@@ -1142,12 +1148,17 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
         .await
         .assert_status_unprocessable_entity();
 
-    let sent: Vec<Value> = asked(&github, "rest");
+    let mut sent: Vec<Value> = asked(&github, "rest");
     assert_eq!(
         sent[0],
         json!(["PUT", "/repos/o/r/pulls/7/merge", { "merge_method": "squash", "sha": commit }])
     );
     assert_eq!(sent[1][1], "/repos/o/r/pulls/7/requested_reviewers");
+    let taken = sent.remove(2);
+    assert_eq!(
+        taken,
+        json!(["DELETE", "/repos/o/r/pulls/7/requested_reviewers", { "reviewers": ["cy"] }])
+    );
     // A label is added or removed alone, so the others stay whatever was read of them.
     assert_eq!(
         sent[2],
@@ -1180,6 +1191,8 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
         ]
     );
 
+    let people = server.get("/api/pull/o/r/7/people").await;
+    people.assert_json(&json!(["ann", "cy"]));
     let labels = server.get("/api/pull/o/r/7/labels").await;
     labels.assert_json(
         &json!([{ "name": "bug", "color": "fff" }, { "name": "docs", "color": "fff" }]),
@@ -1248,6 +1261,19 @@ async fn searches_go_to_github_and_the_site_can_be_added_to_a_home_screen() {
             "is:issue archived:false x"
         ]
     );
+    // The results after a place an earlier answer gave.
+    server
+        .get("/api/search?q=x&after=Y3Vyc29yOjUw")
+        .await
+        .assert_status_ok();
+    assert_eq!(
+        asked(&github, "variables").last().unwrap()["after"],
+        "Y3Vyc29yOjUw"
+    );
+    server
+        .get("/api/search?q=x&after=%22%7D")
+        .await
+        .assert_status_bad_request();
     server
         .get("/api/search?q=%20")
         .await

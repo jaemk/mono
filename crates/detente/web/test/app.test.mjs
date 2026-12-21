@@ -212,7 +212,7 @@ test("a pull request shows its facts, checks, and conversation", async () => {
   assert.match(view.querySelector("h1").textContent, /Fix <b>it<\/b> #7/);
   assert.match(view.querySelector("header").textContent, /fix -> main.*3 files.*conflicts/s);
   const checks = [...view.querySelectorAll(".check")].map((c) => c.textContent);
-  assert.deepEqual(checks, ["test failed", "slow running", "lint passed", "ghost approved", "me requested", "core requested"]);
+  assert.deepEqual(checks, ["test failed", "slow running", "lint passed", "ghost approved", "me requestedTake back", "core requested"]);
   const talk = [...view.querySelectorAll("details.card")].find((c) => /Conversation/.test(c.textContent));
   assert.match(talk.textContent, /Conversation \(2\)Older comments are on GitHub\.bo, .*approved.*later/s);
   const link = view.querySelector(".text a");
@@ -387,8 +387,8 @@ test("the files show all changes, those since your last review, or one commit's"
   const [c3, c2] = ["c3".padEnd(40, "0"), "c2".padEnd(40, "0")];
   const given = answers(pull({ headRefOid: c3, viewerLatestReview: { commit: { oid: "c1" } } }), [file("a.rs")]);
   given["/api/pull/o/r/7/commits"] = [{ sha: c3, message: "third" }, { sha: c2, message: "second" }, { sha: "c1", message: "first" }];
-  given[`/api/pull/o/r/7/range?from=c1&to=${c3}`] = [file("b.rs")];
-  given[`/api/pull/o/r/7/range?to=${c2}`] = [];
+  given[`/api/pull/o/r/7/range?from=c1&to=${c3}`] = { files: [file("b.rs")], diverged: true };
+  given[`/api/pull/o/r/7/range?to=${c2}`] = { files: [], diverged: false };
   const { view, window } = await page("/pr/o/r/7", given);
   await settle(window);
   const select = view.querySelector(".range select");
@@ -402,6 +402,7 @@ test("the files show all changes, those since your last review, or one commit's"
   const files = () => [...view.querySelectorAll(".file")].map((f) => f.querySelector("button").textContent.match(/^[a-z.]+/)[0]);
   await pick("since");
   assert.deepEqual(files(), ["b.rs"]);
+  assert.match(view.textContent, /The branch was rebased since then: these changes include the base's\./);
   const b = view.querySelector(".file");
   assert.equal(b.querySelector("button.n"), null, "lines are only read");
   assert.doesNotMatch(b.textContent, /Mark viewed/);
@@ -695,10 +696,34 @@ test("reviewers are requested and labels changed", async () => {
   assert.deepEqual(sent, []);
   login.value = " @cy ";
   given["/api/pull/o/r/7/act"] = ["me", "cy"];
+  // What GitHub then says of the pull request is what shows.
+  const asked = (...logins) => ({ nodes: logins.map((login) => ({ requestedReviewer: { login } })) });
+  const reviewed = { nodes: [{ state: "CHANGES_REQUESTED", author: { login: "bo" } }, { state: "APPROVED", author: null }] };
+  given["/api/pull/o/r/7"] = pull({ labels: { nodes: [{ name: "bug" }] }, reviewRequests: asked("me", "cy"), latestReviews: reviewed });
   button(people, "Request").click();
   await settle(window);
   assert.deepEqual(sent.at(-1).body, { action: "reviewers", reviewers: ["cy"] });
-  assert.match(people.textContent, /cy requested/);
+  const card = () => [...view.querySelectorAll("details.card")].find((c) => /Reviewers/.test(c.textContent));
+  assert.match(card().textContent, /cy requested/);
+  // One who reviewed is asked again, and a request is taken back.
+  given["/api/pull/o/r/7"] = pull({ reviewRequests: asked("me", "cy", "bo"), latestReviews: reviewed });
+  card().querySelector("[aria-label='Ask bo to review again']").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { action: "reviewers", reviewers: ["bo"] });
+  assert.equal(card().querySelector("[aria-label='Ask bo to review again']"), null, "asked already");
+  given["/api/pull/o/r/7"] = pull({ reviewRequests: asked("me"), latestReviews: reviewed });
+  card().querySelector("[aria-label='Take back the request to cy']").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { action: "reviewers", reviewers: ["cy"], remove: true });
+  assert.doesNotMatch(card().textContent, /cy requested/);
+  // Who can be asked is offered once the card opens, without the author.
+  given["/api/pull/o/r/7/people"] = ["ann", "cy", "dee"];
+  card().open = true;
+  card().dispatchEvent(new window.Event("toggle"));
+  await settle(window);
+  const offered = () => [...card().querySelectorAll("datalist option")].map((o) => o.value);
+  assert.deepEqual(offered(), ["cy", "dee"]);
+  assert.equal(card().querySelector("input").getAttribute("list"), card().querySelector("datalist").id);
 
   const box = [...view.querySelectorAll("details.card")].find((c) => /Labels/.test(c.textContent));
   assert.match(box.querySelector("summary").textContent, /Labels \(1\)/);
@@ -849,6 +874,65 @@ test("a banner says when the pull request changes while it is open", async () =>
   again();
   await settle(live.window);
   assert.match(card().textContent, /Checks passed/);
+});
+
+test("lists read more, outdated threads show their code, and what is on GitHub is linked", async () => {
+  // A list with more than it shows reads the rest 50 at a time.
+  const first = { issueCount: 3, pageInfo: { hasNextPage: true, endCursor: "Y3Vyc29yOjI=" }, nodes: [row(1), row(2)] };
+  const given = { "/api/search?q=fix": { found: first } };
+  given["/api/search?q=fix&after=Y3Vyc29yOjI%3D"] = { found: { issueCount: 3, pageInfo: { hasNextPage: false }, nodes: [row(3), null] } };
+  const found = await page("/search?q=fix", given);
+  const more = button(found.view, "Load more (1 left)");
+  more.click();
+  await settle(found.window);
+  assert.deepEqual([...found.view.querySelectorAll("a.row")].map((a) => a.getAttribute("href")), ["/pr/o/r/1", "/pr/o/r/2", "/pr/o/r/3"]);
+  assert.equal(button(found.view, "Load more (0 left)"), undefined);
+  assert.doesNotMatch(found.view.textContent, /more on GitHub|Load more/);
+  // The first page's lists read more by what finds them again.
+  const lists = { requested: { issueCount: 60, pageInfo: { hasNextPage: true, endCursor: "c1" }, nodes: [row(1)] }, mine: none, reviewed: none };
+  const next = "/api/search?q=is%3Aopen+sort%3Aupdated-desc+review-requested%3Ame&after=c1";
+  const home = await page("/", { "/api/me": { login: "me" }, "/api/pulls": lists, [next]: [502, { error: "GitHub said 502" }] });
+  button(home.view, "Load more (59 left)").click();
+  await settle(home.window);
+  assert.ok(home.asked.includes(`GET ${next}`));
+  assert.match(home.view.textContent, /GitHub said 502/);
+
+  // An outdated thread shows the last lines it was on; its older comments are a link.
+  const hunk = "@@ -1,6 +1,6 @@\n one\n two\n three\n-four\n+FOUR\n five";
+  const old = thread({ isOutdated: true, hunk: { nodes: [{ diffHunk: hunk }] },
+    comments: { totalCount: 3, nodes: [said("<p>why?</p>", { url: "https://github.com/o/r/pull/7#discussion_r1" })] } });
+  const p = pull({ id: "P1", headRefOid: COMMIT, baseRefOid: "b".repeat(40), reviewThreads: { totalCount: 4, nodes: [old, thread()] } });
+  const files = [file("a.rs"), file("art.svg")];
+  const { view, window } = await page("/pr/o/r/7", answers(p, files));
+  const [stale, here] = view.querySelectorAll("details.thread");
+  assert.deepEqual([...stale.querySelectorAll(".was .ln")].map((l) => [l.className, l.textContent]),
+    [["ln", "three"], ["ln del", "-four"], ["ln add", "+FOUR"], ["ln", "five"]]);
+  assert.equal(here.querySelector(".was"), null);
+  const links = [...view.querySelectorAll("a[target=_blank]")].map((a) => [a.textContent, a.getAttribute("href")]);
+  for (const link of [
+    ["2 more on GitHub", "https://github.com/o/r/pull/7#discussion_r1"],
+    ["Older comments are on GitHub.", "https://github.com/o/r/pull/7"],
+    ["2 more review threads are on GitHub.", "https://github.com/o/r/pull/7/files"],
+    ["1 more files are on GitHub.", "https://github.com/o/r/pull/7/files"],
+  ]) assert.ok(links.some((l) => l[0] === link[0] && l[1] === link[1]), link[0]);
+
+  // An image with a diff (an svg) shows its pictures when asked.
+  const svg = view.querySelectorAll(".file")[1];
+  const toggle = button(svg, "Show image");
+  assert.equal(svg.querySelector("img"), null);
+  toggle.click();
+  assert.deepEqual([...svg.querySelectorAll("img")].map((i) => i.alt), ["Before: art.svg", "After: art.svg"]);
+  assert.deepEqual([toggle.textContent, toggle.getAttribute("aria-expanded")], ["Hide image", "true"]);
+  toggle.click();
+  assert.deepEqual([svg.querySelector("img"), toggle.textContent], [null, "Show image"]);
+  assert.ok(svg.querySelector(".ln"), "its diff stays");
+
+  // Who can be asked to review is asked for again when it could not be read.
+  const people = [...view.querySelectorAll("details.card")].find((c) => /Reviewers/.test(c.textContent));
+  people.open = true;
+  people.dispatchEvent(new window.Event("toggle"));
+  await settle(window);
+  assert.equal(people.querySelectorAll("datalist option").length, 0);
 });
 
 test("a page not found offers to install the app", async () => {

@@ -74,7 +74,8 @@ zoom the page when one takes focus.
 
 ### DWEB-12
 Review threads are under the line they are on. Outdated threads and those on a whole file are at
-the top of the file. Resolved ones are closed.
+the top of the file; an outdated one shows the last 4 lines of the code it was on. Resolved
+ones are closed.
 
 ### DWEB-13
 Files marked viewed on GitHub, with more than 600 changed lines, or without a diff start closed.
@@ -88,7 +89,9 @@ the review box ("Review (n)" with n comments pending). The files before it get t
 stays where it was scrolled to.
 
 ### DWEB-15
-Where GitHub has more than is shown (files past 3000, older comments), the page says so.
+Where GitHub has more than is shown (files past 3000, older comments, more threads), the page
+says so with a link to it there. Lists (the first page's, a repository's, a search's) read the
+rest 50 at a time with "Load more".
 
 ## Writing
 
@@ -138,7 +141,9 @@ also opens `owner/repo`.
 ### DWEB-24
 A menu above the files shows all changes, the changes since the user's last review (when the
 head has moved since), or one commit's (the commits listed newest first). Changes since a review
-or of a commit are only read: no threads, viewed marks, or line comments.
+or of a commit are only read: no threads, viewed marks, or line comments. When the branch was
+rebased since the review (the two commits diverged), the page says the changes include the
+base's.
 
 ### DWEB-25
 A review comment on the head's lines holding a ` ```suggestion ` block offers "Commit
@@ -179,7 +184,9 @@ jobs of its workflow run. The lines are shown without timestamps, terminal color
 runner's `##[group]` markers; an `##[error]` line starts with `error:`.
 
 ### DWEB-30
-Reviewers can be requested by login, and labels added from the repository's or removed, one
+Reviewers can be requested by login, with the users the repository's issues can be assigned to
+offered as it is typed; one who reviewed can be asked again, and a request to a user taken
+back. Labels are added from the repository's or removed, one
 label at a time, so labels the page did not read stay. The picker lists only labels not on the
 pull request.
 
@@ -200,7 +207,7 @@ own tokenizer.
 
 ### DWEB-34
 An image file shows its base and head versions side by side, served by the site from GitHub
-in a sandbox.
+in a sandbox. One with a diff (an svg) shows the diff, with "Show image" for the pictures.
 
 ### DWEB-35
 `/search?q=` searches pull requests with GitHub's search and its qualifiers (`repo:`, `label:`,

@@ -243,6 +243,16 @@ pub async fn delete(state: &Resources, token: &str, path: &str) -> Result<Value,
     read(state.http.delete(url), token, JSON).await
 }
 
+pub async fn delete_with(
+    state: &Resources,
+    token: &str,
+    path: &str,
+    body: Value,
+) -> Result<Value, Error> {
+    let url = format!("{}{path}", state.config.api_url);
+    read(state.http.delete(url).json(&body), token, JSON).await
+}
+
 pub async fn put(state: &Resources, token: &str, path: &str, body: Value) -> Result<Value, Error> {
     let url = format!("{}{path}", state.config.api_url);
     read(state.http.put(url).json(&body), token, JSON).await
@@ -292,19 +302,21 @@ pub async fn mutate(
 
 pub const PULLS: &str = r#"
 query($requested: String!, $mine: String!, $reviewed: String!) {
-  requested: search(type: ISSUE, query: $requested, first: 50) { issueCount nodes { ...row } }
-  mine: search(type: ISSUE, query: $mine, first: 30) { issueCount nodes { ...row } }
-  reviewed: search(type: ISSUE, query: $reviewed, first: 30) { issueCount nodes { ...row } }
+  requested: search(type: ISSUE, query: $requested, first: 50) { issueCount pageInfo { hasNextPage endCursor } nodes { ...row } }
+  mine: search(type: ISSUE, query: $mine, first: 30) { issueCount pageInfo { hasNextPage endCursor } nodes { ...row } }
+  reviewed: search(type: ISSUE, query: $reviewed, first: 30) { issueCount pageInfo { hasNextPage endCursor } nodes { ...row } }
 }"#;
 
 pub const REPO_PULLS: &str = r#"
 query($open: String!) {
-  open: search(type: ISSUE, query: $open, first: 100) { issueCount nodes { ...row } }
+  open: search(type: ISSUE, query: $open, first: 50) { issueCount pageInfo { hasNextPage endCursor } nodes { ...row } }
 }"#;
 
 pub const SEARCH: &str = r#"
-query($found: String!) {
-  found: search(type: ISSUE, query: $found, first: 50) { issueCount nodes { __typename ...row ...issueRow } }
+query($found: String!, $after: String) {
+  found: search(type: ISSUE, query: $found, first: 50, after: $after) {
+    issueCount pageInfo { hasNextPage endCursor } nodes { __typename ...row ...issueRow }
+  }
 }"#;
 
 pub const ISSUE_ROW: &str = r#"
@@ -360,6 +372,7 @@ query($owner: String!, $name: String!, $number: Int!) {
         totalCount
         nodes {
           id isResolved isOutdated path line startLine diffSide subjectType
+          hunk: comments(first: 1) { nodes { diffHunk } }
           comments(first: 50) { totalCount nodes { ...said } }
         }
       }
