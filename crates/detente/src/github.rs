@@ -318,7 +318,7 @@ fragment issueRow on Issue {
 /// What a list shows of each pull request, added to the queries listing them.
 pub const ROW: &str = r#"
 fragment row on PullRequest {
-  number title isDraft updatedAt additions deletions changedFiles reviewDecision
+  number title state isDraft updatedAt additions deletions changedFiles reviewDecision
   repository { nameWithOwner }
   author { login }
   commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }

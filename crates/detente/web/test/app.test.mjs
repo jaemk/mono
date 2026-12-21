@@ -124,13 +124,30 @@ test("the first page lists what waits for review, and opens any other", async ()
   assert.equal(made.named("https://github.com/o/r/pulls?q=is%3Aopen"), "/pr/o/r");
   assert.equal(made.named("https://github.com/o/r"), "/pr/o/r");
   assert.equal(made.named("https://evil.example/o/r/pull/1"), null);
-  const input = view.querySelector("input");
-  input.value = "nonsense";
-  view.querySelector("form").dispatchEvent(new window.Event("submit", { cancelable: true }));
-  assert.match(input.validationMessage, /Not a pull request/);
-  input.dispatchEvent(new window.Event("input"));
-  assert.equal(input.validationMessage, "");
-  view.querySelector("header button").click();
+  // A draft says so, and what a title has in backticks is code.
+  const [, draft] = view.querySelectorAll("a.row");
+  assert.equal(draft.querySelector(".chip.draft").textContent, "draft");
+  assert.equal(view.querySelector("a.row .chip"), draft.querySelector(".chip"), "open ones say nothing");
+  assert.deepEqual(made.ago && [0, 13, 14, 62, 63, 729, 730, 1500].map((days) => made.ago(new Date(Date.now() - days * 86400e3 - 1000).toISOString(), Date.now())),
+    ["now", "13d ago", "2w ago", "8w ago", "2mo ago", "23mo ago", "1y ago", "4y ago"]);
+  assert.match(draft.querySelector("[title]").title, /\d{4}|\d\d/);
+
+  // One box: nothing is done with nothing in it; the rest is tried in the next test.
+  const form = view.querySelector("form[role=search]");
+  assert.equal(view.querySelectorAll("form").length, 1);
+  form.dispatchEvent(new window.Event("submit", { cancelable: true }));
+  // Signing out and the repositories are at the foot, not the top.
+  assert.equal(view.querySelector("header").textContent, "detenteRefresh");
+  const foot = view.querySelector("footer");
+  assert.match(foot.textContent, /Signed in as me.*Choose the repositories shown.*Sign out/);
+  // Coming back to the list after a while reads it again; a short while does not.
+  const before = asked.length;
+  made.resumed(60e3);
+  assert.equal(asked.length, before);
+  made.resumed(6 * 60e3);
+  await settle(window);
+  assert.deepEqual(asked.slice(before), ["GET /api/me", "GET /api/pulls"]);
+  view.querySelector("footer button").click();
   await new Promise((r) => window.setTimeout(r, 5));
   assert.ok(asked.includes("POST /logout"));
 });
@@ -155,6 +172,39 @@ test("a repository's page lists its open pull requests", async () => {
   assert.match(view.textContent, /Open \(101\).*99 more on GitHub/s);
   const empty = await page("/pr/o/r", { "/api/repo/o/r/pulls": { open: none } });
   assert.match(empty.view.textContent, /No open pull requests/);
+});
+
+test("a long description is cut until it is asked for, and a list is read again when come back to", async () => {
+  const long = Array.from({ length: 20 }, (_, n) => `<p>paragraph ${n}</p>`).join("");
+  const { view, window, asked } = await page("/pr/o/r/7", answers(pull({ bodyHTML: long, state: "MERGED", title: "Use `Arc` here" }), [file("a.rs")]));
+  const body = view.querySelector("details.card .text");
+  const all = body.nextSibling;
+  assert.ok(body.classList.contains("clamp"));
+  assert.deepEqual([all.textContent, all.getAttribute("aria-expanded")], ["Show all", "false"]);
+  all.click();
+  assert.ok(!body.classList.contains("clamp"));
+  assert.deepEqual([all.textContent, all.getAttribute("aria-expanded")], ["Show less", "true"]);
+  all.click();
+  assert.ok(body.classList.contains("clamp"));
+  // The state is a chip, and the title's code is code.
+  assert.equal(view.querySelector("header .chip.merged").textContent, "merged");
+  assert.equal(view.querySelector("h1 code").textContent, "Arc");
+  // A short one is whole.
+  const short = await page("/pr/o/r/7", answers(pull(), [file("a.rs")]));
+  assert.equal(short.view.querySelector(".clamp"), null);
+  assert.equal(short.view.querySelector("header .chip.open").textContent, "open");
+
+  // Hidden and shown again: a pull request's page is not read again by that, whatever the time.
+  const see = (state) => {
+    Object.defineProperty(window.document, "visibilityState", { value: state, configurable: true });
+    window.document.dispatchEvent(new window.Event("visibilitychange"));
+  };
+  const before = asked.filter((a) => a === "GET /api/pull/o/r/7").length;
+  see("visible");
+  see("hidden");
+  see("visible");
+  await settle(window);
+  assert.equal(asked.filter((a) => a === "GET /api/pull/o/r/7").length, before);
 });
 
 test("a pull request shows its facts, checks, and conversation", async () => {
@@ -194,7 +244,7 @@ test("files show in one scroll with their threads, viewed ones closed", async ()
 
   // The bar goes through the open comments, around, and to the files not viewed.
   const [comment, next] = bar.querySelectorAll("button");
-  assert.deepEqual([comment.textContent, next.textContent], ["Comment (2)", "File (2)"]);
+  assert.deepEqual([comment.textContent, next.textContent], ["Threads (2)", "File (2)"]);
   comment.click(); comment.click(); comment.click();
   assert.deepEqual(scrolled.map((s) => s.closest(".file")), [a, b, a]);
   assert.deepEqual([closed(a), closed(b)], [false, false]);
@@ -268,7 +318,7 @@ test("threads are replied to and resolved, and files marked viewed", async () =>
   assert.deepEqual([box.open, resolve.textContent, status.textContent], [false, "Unresolve", ""]);
   assert.match(box.querySelector("summary").textContent, /resolved/);
   const [comment, next] = bar.querySelectorAll("button");
-  assert.deepEqual([comment.textContent, comment.disabled], ["Comment (0)", true]);
+  assert.deepEqual([comment.textContent, comment.disabled], ["Threads (0)", true]);
   assert.equal(view.querySelector(".file .wait").textContent, "");
 
   const a = view.querySelector(".file");
@@ -741,6 +791,12 @@ test("pull requests and issues are searched for", async () => {
     box.dispatchEvent(submit);
     assert.equal(submit.defaultPrevented, true);
   }
+
+  // The results page keeps its own box, with the choice of pull requests or issues.
+  const again = new empty.window.Event("submit", { cancelable: true });
+  empty.view.querySelector("form[role=search] input").value = "fix";
+  empty.view.querySelector("form[role=search]").dispatchEvent(again);
+  assert.equal(again.defaultPrevented, true);
 
   const repo = await page("/pr/o/r", { "/api/repo/o/r/pulls": { open: none } });
   const links = [...repo.view.querySelectorAll("header .facts a")].map((a) => a.getAttribute("href"));

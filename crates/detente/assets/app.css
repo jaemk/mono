@@ -39,7 +39,24 @@ button, .button, input, select {
 .install { margin: 4px 16px 12px; padding: 4px 16px 16px; border: 2px solid var(--wait); border-radius: 10px; }
 .install h2 { margin: 12px 0 4px; }
 .install p { margin: 0 0 12px; }
-.top { display: flex; gap: 8px; align-items: center; justify-content: space-between; }
+.top { display: flex; gap: 8px 16px; align-items: center; justify-content: space-between; }
+.top h1 { flex: 1; }
+button.plain {
+  min-height: 0; padding: 10px 0; border: 0; background: none; color: var(--accent);
+  font-size: inherit; text-decoration: underline; cursor: pointer;
+}
+footer { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-top: 24px; border-top: 1px solid var(--line); }
+.chip { padding: 0 8px; border-radius: 999px; border: 1px solid currentColor; font-weight: 600; }
+.chip.open { color: var(--good); }
+.chip.draft { color: var(--muted); }
+.chip.merged { color: light-dark(#7a3cc4, #b083f0); }
+.chip.closed { color: var(--bad); }
+h1 code, .row code {
+  font: 0.9em ui-monospace, Menlo, Consolas, monospace; padding: 1px 4px; border-radius: 4px;
+  background: var(--panel);
+}
+.row code { background: light-dark(#eceef1, #21262d); }
+.clamp { max-height: 17.5em; overflow: hidden; mask-image: linear-gradient(#000 80%, transparent); }
 .range select { width: 100%; }
 form.open { display: flex; gap: 8px; padding: 4px 16px; }
 form.open input { flex: 1; min-width: 0; }
