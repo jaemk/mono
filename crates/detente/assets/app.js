@@ -660,6 +660,11 @@
     } catch (error) {
       status.className = "small bad";
       status.textContent = error.message;
+      // In another tab, so what was written here stays to be sent again.
+      if (error.signedOut) {
+        status.replaceChildren("Signed out. ",
+          el("a", { href: "/login?next=%2F", target: "_blank", rel: "noopener" }, "Sign in again"), ", then send it again.");
+      }
     } finally {
       for (const button of buttons) button.disabled = false;
     }
@@ -669,8 +674,13 @@
    * A text box with a button for each `[label, f(text), optional]`, where `f` sends the text. The
    * text is kept until it is sent, and must be there unless `optional`.
    */
-  function composer(placeholder, actions, extra = []) {
+  function composer(placeholder, actions, extra = [], kept = null) {
     const text = el("textarea", { placeholder, "aria-label": placeholder, rows: 3 });
+    // What is being written is kept until it is sent, so a reload does not lose it.
+    if (kept) {
+      text.value = kept.get();
+      text.addEventListener("input", () => kept.set(text.value));
+    }
     const status = el("span", { class: "small", role: "status" });
     const buttons = actions.map(([label, f, optional]) => el("button", { type: "button", on: { click: () => {
       const body = text.value.trim();
@@ -682,6 +692,7 @@
       return act(buttons, status, async () => {
         await f(body);
         text.value = "";
+        kept?.set("");
       });
     } } }, label));
     // The first is what is usually meant, until another is said to be.
@@ -691,8 +702,12 @@
     return { element, text, status, buttons, lead };
   }
 
-  /** Line comments kept in the browser until they are sent with a review. */
-  function pendingStore(path) {
+  /**
+   * Line comments kept in the browser until they are sent with a review. Each is of the
+   * `commit` it was written on, with the `text` of its line: one of another commit is `stale`
+   * unless its line is still there with that text, and is not sent.
+   */
+  function pendingStore(path, head) {
     const key = `pending:${path}`;
     let all = [];
     try { all = JSON.parse(window.localStorage.getItem(key)) || []; } catch { all = []; }
@@ -701,13 +716,34 @@
       try { window.localStorage.setItem(key, JSON.stringify(all)); } catch { /* not kept */ }
       for (const w of watchers) w();
     };
+    // One kept before commits were, is taken to be of this one.
+    const stale = (d) => Boolean(d.commit) && d.commit !== head();
     return {
       get all() { return all; },
+      get ready() { return all.filter((d) => !stale(d)); },
+      stale,
       of: (file) => all.filter((d) => d.path === file),
-      add: (d) => { all.push(d); keep(); },
+      add: (d) => { all.push({ ...d, commit: head() }); keep(); return all.at(-1); },
       remove: (d) => { all = all.filter((o) => o !== d); keep(); },
-      clear: () => { all = []; keep(); },
+      clear: () => { all = all.filter(stale); keep(); },
+      keep,
       watch: (w) => watchers.push(w),
+    };
+  }
+
+  /** What is being written in a pull request's boxes, kept in the browser by `name`. */
+  function writingStore(path) {
+    const key = `writing:${path}`;
+    let all = {};
+    try { all = JSON.parse(window.localStorage.getItem(key)) || {}; } catch { all = {}; }
+    const set = (name, text) => {
+      if (text) all[name] = text;
+      else delete all[name];
+      try { window.localStorage.setItem(key, JSON.stringify(all)); } catch { /* not kept */ }
+    };
+    return {
+      names: () => Object.keys(all),
+      of: (name) => ({ get: () => all[name] || "", set: (text) => set(name, text) }),
     };
   }
 
@@ -717,9 +753,25 @@
       page.pending.remove(d);
       box.remove();
     } } }, "Remove");
+    const said = el("p", { class: "draft" }, d.body);
+    const edit = el("button", { type: "button", on: { click: () => {
+      const cancel = el("button", { type: "button", class: "plain", on: { click: () => write.element.replaceWith(said) } }, "Cancel");
+      const write = composer("Edit", [["Save", async (body) => {
+        d.body = body;
+        page.pending.keep();
+        said.textContent = body;
+        write.element.replaceWith(said);
+      }]], [cancel]);
+      write.text.value = d.body;
+      said.replaceWith(write.element);
+      write.text.focus();
+    } } }, "Edit");
+    const stale = page.pending.stale(d);
     const box = el("div", { class: "thread pending" },
-      el("div", { class: "small muted" }, `Pending on ${at}, sent with your review`),
-      el("p", { class: "draft" }, d.body), el("div", { class: "buttons" }, remove));
+      el("div", { class: `small ${stale ? "wait" : "muted"}` }, stale
+        ? `Written on ${at} of an older commit: its line changed, so it is not sent`
+        : `Pending on ${at}, sent with your review`),
+      said, el("div", { class: "buttons" }, edit, remove));
     return box;
   }
 
@@ -797,6 +849,16 @@
       return source;
     };
     let made = false;
+    /** The index of the row of `line` on `side`, or -1. */
+    const rowAt = (side, line) => rows.findIndex((r) => r.kind !== "@"
+      && (side === "LEFT" ? r.kind !== "+" && r.was === line : r.kind !== "-" && r.now === line));
+    // A comment written on another commit is of this one when its line still says the same.
+    if (!page.read && page.pending) {
+      const moved = page.pending.of(file.path).filter((d) => page.pending.stale(d)
+        && rows[rowAt(d.side, d.line)]?.text === d.text);
+      for (const d of moved) d.commit = page.pull.headRefOid;
+      if (moved.length) page.pending.keep();
+    }
 
     function make() {
       if (made) return;
@@ -811,7 +873,7 @@
         else under.set(row, [...(under.get(row) || []), box]);
       }
       for (const d of page.read ? [] : page.pending?.of(file.path) || []) {
-        const row = rows.findIndex((r) => r.kind !== "@" && (d.side === "LEFT" ? r.kind !== "+" && r.was === d.line : r.kind !== "-" && r.now === d.line));
+        const row = page.pending.stale(d) ? -1 : rowAt(d.side, d.line);
         const box = draftBox(d, page);
         if (row < 0) apart.push(box);
         else under.set(row, [...(under.get(row) || []), box]);
@@ -884,6 +946,17 @@
         body.append(el("div", { class: "buttons pad" }, mark, status));
       }
       body.style.minHeight = "";
+      // The boxes that were being written in open again with their text.
+      for (const name of page.read ? [] : page.writing?.names() || []) {
+        const [path, side, start, line] = name.split("\n");
+        const [from, to] = [rowAt(side, Number(start)), rowAt(side, Number(line))];
+        if (path !== file.path || from < 0 || to < 0) continue;
+        const text = page.writing.of(name).get();
+        page.writing.of(name).set("");
+        comment(from, lineAt.get(from), true);
+        if (to !== from) comment(to, lineAt.get(to), true);
+        draft.fill(text);
+      }
     }
 
     const lineAt = new Map();
@@ -894,14 +967,17 @@
      * A box under row `i`'s line to comment on it, starting a thread. With a box open on the
      * same side of the same hunk, the row is added to its lines instead.
      */
-    function comment(i, after) {
+    function comment(i, after, quiet = false) {
       const row = rows[i];
       const side = row.kind === "-" ? "LEFT" : "RIGHT";
       const at = (r) => (side === "LEFT" ? r.was : r.now);
       const hunk = (j) => rows.slice(0, j + 1).filter((r) => r.kind === "@").length;
-      if (draft && document.contains(draft.holder) && draft.side === side && hunk(draft.from) === hunk(i)) {
+      if (draft && draft.holder.parentNode && draft.side === side && hunk(draft.from) === hunk(i)) {
+        const text = draft.kept().get();
+        draft.kept().set("");
         draft.from = Math.min(draft.from, i);
         draft.to = Math.max(draft.to, i);
+        draft.kept().set(text);
         lineAt.get(draft.to).after(draft.holder);
         draft.label();
         return;
@@ -912,7 +988,13 @@
         const [start, end] = [at(rows[d.from]), at(rows[d.to])];
         return { line: end, start_line: start < end ? start : undefined };
       };
-      const cancel = el("button", { type: "button", class: "plain", on: { click: () => holder.remove() } }, "Cancel");
+      // Kept under the lines it is on, which change as the range grows.
+      d.kept = () => page.writing.of([file.path, side, at(rows[d.from]), at(rows[d.to])].join("\n"));
+      const kept = { get: () => d.kept().get(), set: (text) => d.kept().set(text) };
+      const cancel = el("button", { type: "button", class: "plain", on: { click: () => {
+        kept.set("");
+        holder.remove();
+      } } }, "Cancel");
       const suggest = el("button", { type: "button", on: { click: () => {
         const code = rows.slice(d.from, d.to + 1).filter((r) => r.kind !== "-").map((r) => r.text).join("\n");
         write.text.value = `${write.text.value}${write.text.value ? "\n" : ""}\`\`\`suggestion\n${code}\n\`\`\``;
@@ -922,16 +1004,22 @@
         const { line, start_line } = lines();
         const commit = page.pull.headRefOid;
         const posted = await send(`${page.api}/line`, { body, path: file.path, line, start_line, side, commit });
-        const thread = { line, startLine: start_line, path: file.path, diffSide: side, isResolved: false,
+        // Its thread is asked for, to reply to and resolve it; without it, a reload gives them.
+        const found = await ask(`${page.api}/threads`).catch(() => []);
+        const id = found.find((t) => t.comment === posted.id)?.id;
+        const thread = { id, line, startLine: start_line, path: file.path, diffSide: side, isResolved: false,
           comments: { totalCount: 1, nodes: [posted] } };
-        holder.replaceWith(threadBox(thread, Date.now(), page));
+        threads.push(thread);
+        const box = threadBox(thread, Date.now(), page);
+        boxes.set(thread, box);
+        holder.replaceWith(box);
+        refresh();
       }], ["Add to review", async (body) => {
-        const made = { path: file.path, side, body, ...lines() };
-        page.pending.add(made);
+        const made = page.pending.add({ path: file.path, side, body, text: rows[d.to].text, ...lines() });
         holder.replaceWith(draftBox(made, page));
-      }]], [side === "RIGHT" && suggest, cancel]);
+      }]], [side === "RIGHT" && suggest, cancel], kept);
       // With a review under way, a comment most likely joins it.
-      if (page.pending.all.length) write.lead(write.buttons[1]);
+      if (page.pending.ready.length) write.lead(write.buttons[1]);
       d.label = () => {
         const { line, start_line } = lines();
         const said = start_line ? `Comment on lines ${start_line}-${line}` : `Comment on line ${line}`;
@@ -939,11 +1027,15 @@
         write.text.setAttribute("aria-label", said);
       };
       d.label();
+      d.fill = (text) => {
+        write.text.value = text;
+        kept.set(text);
+      };
       const holder = el("div", { class: "thread" }, write.element);
       d.holder = holder;
       draft = d;
       after.after(holder);
-      write.text.focus();
+      if (!quiet) write.text.focus();
     }
 
     const tag = el("span", { class: "good", hidden: !viewed }, "viewed");
@@ -1027,7 +1119,7 @@
     const file = el("button", { on: { click: nextFile } });
     const reviewing = el("button", { on: { click: toReview } });
     refresh = () => {
-      const [comments, unviewed, pending] = [open().length, files().length, page.pending.all.length];
+      const [comments, unviewed, pending] = [open().length, files().length, page.pending.ready.length];
       for (const s of sections) s.count();
       comment.textContent = `Threads (${comments})`;
       comment.setAttribute("aria-label", `Next open thread (${comments})`);
@@ -1047,13 +1139,17 @@
     const posted = el("div", {});
     const waiting = el("p", { class: "small wait" });
     const count = () => {
-      waiting.textContent = pending.all.length ? `${plural(pending.all.length, "pending comment")} will be sent with it.` : "";
+      const [ready, old] = [pending.ready.length, pending.all.length - pending.ready.length];
+      waiting.textContent = [
+        ready ? `${plural(ready, "pending comment")} will be sent with it.` : "",
+        old ? `${plural(old, "comment")} written on an older commit will not: see ${old === 1 ? "it" : "them"} in the files.` : "",
+      ].filter(Boolean).join(" ");
       waiting.hidden = !pending.all.length;
     };
     pending.watch(count);
     count();
     const review = (event) => async (body) => {
-      const comments = pending.all.map(({ path, line, side, start_line, body }) => ({ path, line, side, start_line, body }));
+      const comments = pending.ready.map(({ path, line, side, start_line, body }) => ({ path, line, side, start_line, body }));
       const done = await send(`${api}/review`, { event, body, commit: pull.headRefOid, comments });
       const said = { APPROVED: "You approved this.", CHANGES_REQUESTED: "You requested changes.", COMMENTED: "You reviewed this." };
       posted.append(el("p", { class: "small" }, said[done.state] || done.state));
@@ -1064,12 +1160,12 @@
     };
     const write = composer("Comment, or say why", [
       ["Comment", async (body) => {
-        if (pending.all.length) return review("COMMENT")(body);
+        if (pending.ready.length) return review("COMMENT")(body);
         return posted.append(said(await send(`${api}/comment`, { body }), Date.now(), { page }));
-      }, () => pending.all.length > 0],
+      }, () => pending.ready.length > 0],
       ["Approve", review("APPROVE"), true],
       ["Request changes", review("REQUEST_CHANGES")],
-    ]);
+    ], [], page.writing.of("review"));
     return el("section", { id: "review" }, el("h2", {}, "Your review"), el("div", { class: "pad" }, posted, waiting, write.element));
   }
 
@@ -1084,7 +1180,7 @@
     document.title = `${pull.title} #${pull.number}`;
     const list = el("div", {});
     const progress = el("p", { class: "pad muted", role: "status" }, "Loading files...");
-    const page = { api, pull, pending: pendingStore(path), reload: () => pullPage(path) };
+    const page = { api, pull, pending: pendingStore(path, () => page.pull.headRefOid), writing: writingStore(path), reload: () => pullPage(path) };
     page.pending.watch(() => refresh());
     const review = reviewForm(page);
     const banner = el("div", { class: "banner", role: "status", hidden: true }, el("span", {}),

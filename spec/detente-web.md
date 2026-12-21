@@ -97,11 +97,15 @@ could not be sent stays in its box, with what went wrong under it.
 
 ### DWEB-17
 The page comments on the whole pull request, replies to a review thread, and resolves a thread or
-opens it again. A reply shows under the thread once GitHub has it.
+opens it again. A reply shows under the thread once GitHub has it. What is being written in the
+review box or a line's box is kept in the browser until it is sent or cancelled, so a reload
+opens it again. A write refused as signed out offers "Sign in again" in a new tab, keeping the
+text.
 
 ### DWEB-18
 Tapping a line's number opens a box to comment on that line, on the side it is on. The new
-thread shows under the line; replying to it needs the page reloaded.
+thread shows under the line, and is asked for by its comment (`/threads`), so it can be replied
+to and resolved at once; when it is not found, replying needs the page reloaded.
 
 ### DWEB-19
 The review box approves the pull request, with or without text, or requests changes, with text.
@@ -140,7 +144,10 @@ change", which puts the commented lines in such a block.
 With a line comment box open, tapping another line on the same side of the same hunk makes the
 comment cover the lines between them. "Add to review" keeps a line comment in the browser,
 shown under its line, until the review is sent with it (as a plain comment when there is no
-approval or request for changes); it can be removed before then.
+approval or request for changes); it can be edited or removed before then. Each is kept with
+the commit it was written on and its line's text: after new commits, one whose line still says
+the same goes with the review, and one whose line changed is shown at the top of its file as
+written on an older commit, and is not sent.
 
 ### DWEB-27
 Comments show their reactions, which the user can add or take back, and the user's own comments

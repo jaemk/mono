@@ -79,6 +79,7 @@ pub fn router(state: State) -> Router {
         .route("/api/pull/{owner}/{repo}/{number}/files", get(files))
         .route("/api/pull/{owner}/{repo}/{number}/viewed", get(viewed))
         .route("/api/pull/{owner}/{repo}/{number}/commits", get(commits))
+        .route("/api/pull/{owner}/{repo}/{number}/threads", get(threads))
         .route("/api/pull/{owner}/{repo}/{number}/range", get(range))
         .route("/api/pull/{owner}/{repo}/{number}/comment", post(comment))
         .route("/api/pull/{owner}/{repo}/{number}/review", post(review))
@@ -637,6 +638,27 @@ async fn range(
     };
     let read = github::get(&state, &session.token, &path).await;
     answer(&state, jar, read.map(|r| files_of(&r["files"])))
+}
+
+/// The latest review threads, each with its first comment's id, to find the thread of a
+/// comment just posted on a line (DWEB-18).
+async fn threads(
+    AxumState(state): AxumState<State>,
+    Path(named): Path<Named>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    if !named.ok() {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    let read = github::graphql(&state, &session.token, github::THREADS, named.variables()).await;
+    let found = read.map(|mut data| {
+        let nodes = data["repository"]["pullRequest"]["reviewThreads"]["nodes"].take();
+        let threads = nodes.as_array().cloned().unwrap_or_default();
+        let thread =
+            |t: Value| json!({ "id": t["id"], "comment": t["comments"]["nodes"][0]["id"] });
+        Value::Array(threads.into_iter().map(thread).collect())
+    });
+    answer(&state, jar, found)
 }
 
 /// The paths of the files marked viewed.
