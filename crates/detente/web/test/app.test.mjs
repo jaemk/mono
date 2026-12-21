@@ -98,6 +98,21 @@ test("signed out, every page offers to sign in and come back", async () => {
   assert.equal(search.view.querySelector("a.button").getAttribute("href"), "/login?next=%2Fsearch%3Fq%3Dis%253Aopen");
 });
 
+test("the worker keeping the shell is registered, and a lost network is said in words", async () => {
+  const registered = [];
+  const lost = (online) => (w) => {
+    Object.defineProperty(w.navigator, "serviceWorker", { value: { register: async (path) => { registered.push(path); throw new Error("refused"); } } });
+    Object.defineProperty(w.navigator, "onLine", { value: online });
+    w.fetch = async () => { throw new TypeError("Failed to fetch"); };
+  };
+  const offline = await page("/", {}, lost(false));
+  assert.equal(offline.view.querySelector("[role=alert]").textContent, "You are offline.");
+  assert.ok(button(offline.view, "Try again"));
+  const away = await page("/", {}, lost(true));
+  assert.equal(away.view.querySelector("[role=alert]").textContent, "The site could not be reached.");
+  assert.deepEqual(registered, ["/sw.js", "/sw.js"]);
+});
+
 test("an error says what went wrong and is tried again", async () => {
   const given = { "/api/me": { login: "me" }, "/api/pulls": [502, { error: "GitHub said 500" }] };
   const { view, window } = await page("/", given);

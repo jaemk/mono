@@ -422,6 +422,19 @@ test("detente answers on its host when enabled", { skip: !HOSTS }, async (t) => 
   assert.match(pageResp.headers.get("content-security-policy"), /script-src 'self'/);
   assert.match(await expectStatus(pageResp, 200, "detente page"), /id="view"/);
   assert.match(await expectStatus(await c.get("/app.js"), 200, "detente app.js"), /parsePatch/);
+  await expectStatus(await c.get("/api/search?q=x"), 401, "anonymous detente search");
+  // The home screen app: its manifest, each icon it names, and the worker keeping the shell.
+  const manifestResp = await c.get("/manifest.webmanifest");
+  assert.equal(manifestResp.headers.get("content-type"), "application/manifest+json");
+  const manifest = JSON.parse(await expectStatus(manifestResp, 200, "detente manifest"));
+  assert.equal(manifest.start_url, "/");
+  for (const icon of manifest.icons) {
+    const got = await c.get(icon.src);
+    assert.equal(got.headers.get("content-type"), icon.type, icon.src);
+    await expectStatus(got, 200, `detente ${icon.src}`);
+  }
+  assert.match(pageResp.headers.get("content-security-policy"), /worker-src 'self'/);
+  assert.match(await expectStatus(await c.get("/sw.js"), 200, "detente worker"), /detente-shell-/);
   const login = await c.get("/login?next=/pr/a/b/1");
   assert.equal(login.status, 303);
   const to = new URL(login.headers.get("location"));

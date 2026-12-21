@@ -1364,6 +1364,26 @@ async fn searches_go_to_github_and_the_site_can_be_added_to_a_home_screen() {
     assert_eq!(manifest.header("content-type"), "application/manifest+json");
     assert_eq!(manifest.json::<Value>()["start_url"], "/");
     assert_eq!(server.get("/icon.png").await.as_bytes()[1..4], *b"PNG");
+    // Every icon the manifest names is served, at the size it says.
+    for icon in manifest.json::<Value>()["icons"].as_array().unwrap() {
+        let src = icon["src"].as_str().unwrap();
+        let got = server.get(src).await;
+        got.assert_status_ok();
+        assert_eq!(got.header("content-type"), icon["type"].as_str().unwrap());
+        if let Some((width, _)) = icon["sizes"].as_str().unwrap().split_once('x') {
+            let bytes = got.as_bytes();
+            let wide = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+            assert_eq!(wide.to_string(), width, "{src}");
+        }
+    }
+    // DWEB-41: the worker keeping the shell is served as a script that is asked for anew.
+    let worker = server.get("/sw.js").await;
+    assert_eq!(
+        worker.header("content-type"),
+        "text/javascript; charset=utf-8"
+    );
+    assert_eq!(worker.header("cache-control"), "no-cache");
+    assert!(worker.text().contains("detente-shell-"));
     assert_eq!(
         server.get("/icon.svg").await.header("content-type"),
         "image/svg+xml"
@@ -1371,6 +1391,7 @@ async fn searches_go_to_github_and_the_site_can_be_added_to_a_home_screen() {
     let page = server.get("/").await;
     let policy = page.header("content-security-policy");
     assert!(policy.to_str().unwrap().contains("manifest-src 'self'"));
+    assert!(policy.to_str().unwrap().contains("worker-src 'self'"));
     // A video in a comment plays from where GitHub keeps it.
     assert!(policy.to_str().unwrap().contains("media-src https:"));
 }
