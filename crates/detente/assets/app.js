@@ -1786,13 +1786,15 @@
     const body = el("div", { class: "diff" });
     const lines = file.additions + file.deletions;
     const rows = file.patch ? parsePatch(file.patch) : [];
-    const picture = IMAGE.test(file.path) && !page.read;
+    const picture = IMAGE.test(file.path);
+    const head = page.head || page.pull.headRefOid;
     const image = picture && !file.patch;
     let open = !viewed && (Boolean(file.patch) || image) && lines <= LARGE;
     const found = grammar(file.path);
     const raw = (path, ref) => `${page.api}/raw?path=${encodeURIComponent(path)}&ref=${ref}`;
-    /** The head's file on GitHub. */
-    const blob = `${String(page.pull.url).replace(/\/pull\/\d+$/, "")}/blob/${page.pull.headRefOid}/${file.path.split("/").map(encodeURIComponent).join("/")}`;
+    /** The file at `path` of commit `ref` on GitHub. */
+    const onHub = (path, ref) => `${String(page.pull.url).replace(/\/pull\/\d+$/, "")}/blob/${ref}/${path.split("/").map(encodeURIComponent).join("/")}`;
+    const blob = onHub(file.path, head);
     let source = null;
     /** The head's lines of the file, asked for once. */
     const headLines = () => {
@@ -2012,11 +2014,17 @@
       }
       body.append(...apart);
       const images = () => {
-        const side = (label, path, ref) => el("figure", {}, el("figcaption", { class: "small muted" }, label),
-          el("img", { src: raw(path, ref), alt: `${label}: ${path}`, loading: "lazy" }));
+        const side = (label, path, ref) => {
+          const img = el("img", { alt: `${label}: ${path}`, loading: "lazy" });
+          Promise.resolve(ref).then((ref) => {
+            img.addEventListener("error", () => img.replaceWith(outside(onHub(path, ref), "View it on GitHub")));
+            img.src = raw(path, ref);
+          });
+          return el("figure", {}, el("figcaption", { class: "small muted" }, label), img);
+        };
         return el("div", { class: "images" },
-          file.status !== "added" && side("Before", file.from || file.path, page.pull.baseRefOid),
-          file.status !== "removed" && side("After", file.path, page.pull.headRefOid));
+          file.status !== "added" && side("Before", file.from || file.path, page.base()),
+          file.status !== "removed" && side("After", file.path, head));
       };
       if (image) body.append(images());
       else if (picture) {
@@ -2551,6 +2559,13 @@
     const progress = el("p", { class: "pad muted", role: "status" }, "Loading files...");
     const page = { api, pull, pending: pendingStore(known, () => page.pull.headRefOid, user), writing: writingStore(known, user), reload: () => visit((is) => pullPage(path, is)), parts: [], left: el("div", {}) };
     page.suggestions = suggestionsOf(page);
+    let base = null;
+    // Where the changes start, asked for once an image shows: the base branch may have moved on.
+    page.base = () => {
+      base = base || ask(`${api}/base?from=${pull.baseRefOid}&to=${pull.headRefOid}`)
+        .then((found) => found.base || pull.baseRefOid, () => pull.baseRefOid);
+      return base;
+    };
     // What others see of the pull request after something was done to it: read again, but
     // for its commit, which the files shown are of.
     page.changed = async () => {
@@ -2611,7 +2626,7 @@
     // A range's files are only read: their threads, marks, and lines are of all the changes.
     const add = (file, range) => {
       const threads = range ? [] : pull.reviewThreads.nodes.filter((t) => t.path === file.path);
-      const of = range ? { ...page, read: true } : page;
+      const of = range ? { ...page, read: true, head: range.to, base: () => range.base } : page;
       sections.push(fileSection(file, threads, !range && viewed.has(file.path), now, of));
       list.append(sections.at(-1).element);
     };
@@ -2638,13 +2653,13 @@
       list.after(progress);
       if (range) {
         const from = range.from ? `from=${range.from}&` : "";
-        const { files, diverged } = await ask(`${api}/range?${from}to=${range.to}`);
+        const { files, diverged, base } = await ask(`${api}/range?${from}to=${range.to}`);
         if (!wanted()) return;
         if (diverged) {
           list.append(el("p", { class: "pad small wait" },
             "The branch was rebased since then: these changes include the base's."));
         }
-        for (const file of files) add(file, range);
+        for (const file of files) add(file, { ...range, base });
         bar(sections, review, { ...page, read: true }, index);
         if (files.length >= 300) progress.textContent = "GitHub lists 300 files of a range at most.";
         else if (!files.length) progress.textContent = "No files changed.";
@@ -2715,7 +2730,7 @@
     const home = `https://github.com/${owner}/${repo}`;
     document.title = `${found.title} - ${owner}/${repo}`;
     // Read as a range of a pull request is: no threads, marks, or comments.
-    const page = { api, read: true, parts: [], pull: { url: home, headRefOid: found.head, baseRefOid: found.base } };
+    const page = { api, read: true, parts: [], pull: { url: home, headRefOid: found.head }, base: () => found.base };
     const sections = found.files.map((file) => fileSection(file, [], false, now, page));
     const list = el("div", {}, sections.map((s) => s.element));
     const go = (s) => el("button", { type: "button", class: "plain", on: { click: () => {

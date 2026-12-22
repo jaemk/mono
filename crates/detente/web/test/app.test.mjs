@@ -894,6 +894,8 @@ test("the files show all changes, those since your last review, or one commit's"
   given["/api/pull/o/r/7/commits"] = [{ sha: c3, message: "third" }, { sha: c2, message: "second" }, { sha: "c1", message: "first" }];
   given[`/api/pull/o/r/7/range?from=c1&to=${c3}`] = { files: [file("b.rs")], diverged: true };
   given[`/api/pull/o/r/7/range?to=${c2}`] = { files: [], diverged: false };
+  const image = file("logo.png", { patch: undefined, status: "modified" });
+  given["/api/pull/o/r/7/range?to=c1"] = { files: [image], diverged: false, base: "c0" };
   const { view, window } = await page("/pr/o/r/7", given);
   await settle(window);
   const select = view.querySelector(".range select");
@@ -913,6 +915,10 @@ test("the files show all changes, those since your last review, or one commit's"
   assert.doesNotMatch(b.textContent, /Mark viewed/);
   await pick(c2);
   assert.match(view.textContent, /No files changed/);
+  // A commit's images are of it and the one before it.
+  await pick("c1");
+  assert.deepEqual([...view.querySelectorAll("img")].map((i) => i.getAttribute("src")).filter((src) => src?.includes("/raw?")),
+    ["c0", "c1"].map((ref) => `/api/pull/o/r/7/raw?path=logo.png&ref=${ref}`));
   await pick("");
   assert.deepEqual(files(), ["a.rs"]);
   assert.ok(view.querySelector(".file button.n"));
@@ -1963,6 +1969,8 @@ test("unchanged lines are shown, and images before and after", async () => {
   const p = pull({ id: "P1", headRefOid: COMMIT, baseRefOid: "b".repeat(40), reviewThreads: { totalCount: 0, nodes: [] } });
   const files = [file("a.rs"), file("logo.png", { patch: undefined, from: "old.png", status: "renamed" }), file("new.svg", { patch: undefined, status: "added" })];
   const given = answers(p, files);
+  // The base branch moved on: the changes start at an older commit.
+  given[`/api/pull/o/r/7/base?from=${"b".repeat(40)}&to=${COMMIT}`] = { base: "e".repeat(40) };
   const { view, window, made } = await page("/pr/o/r/7", given, (w) => {
     const fetch = w.fetch;
     w.fetch = async (url, options) => {
@@ -2023,10 +2031,13 @@ test("unchanged lines are shown, and images before and after", async () => {
   const [, logo, svg] = view.querySelectorAll(".file");
   const images = (f) => [...f.querySelectorAll("img")].map((i) => [i.alt, i.getAttribute("src")]);
   assert.deepEqual(images(logo), [
-    ["Before: old.png", `/api/pull/o/r/7/raw?path=old.png&ref=${"b".repeat(40)}`],
+    ["Before: old.png", `/api/pull/o/r/7/raw?path=old.png&ref=${"e".repeat(40)}`],
     ["After: logo.png", `/api/pull/o/r/7/raw?path=logo.png&ref=${COMMIT}`],
   ]);
   assert.deepEqual(images(svg).map((i) => i[0]), ["After: new.svg"]);
+  // One that can not be shown is on GitHub.
+  svg.querySelector("img").dispatchEvent(new window.Event("error"));
+  assert.equal(svg.querySelector("figure a").href, `https://github.com/o/r/blob/${COMMIT}/new.svg`);
 });
 
 test("a file is commented on and viewed whole, and the conversation says what happened", async () => {

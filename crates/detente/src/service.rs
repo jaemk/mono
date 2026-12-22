@@ -134,6 +134,7 @@ pub fn router(state: State) -> Router {
         .route("/api/pull/{owner}/{repo}/{number}/commits", get(commits))
         .route("/api/pull/{owner}/{repo}/{number}/threads", get(threads))
         .route("/api/pull/{owner}/{repo}/{number}/range", get(range))
+        .route("/api/pull/{owner}/{repo}/{number}/base", get(merge_base))
         .route("/api/pull/{owner}/{repo}/{number}/comment", post(comment))
         .route("/api/pull/{owner}/{repo}/{number}/review", post(review))
         .route("/api/pull/{owner}/{repo}/{number}/line", post(line))
@@ -1164,8 +1165,37 @@ async fn range(
     };
     let read = github::get(&state, &session.token, &path).await;
     // Diverged, the comparison starts at the merge base: it holds the base's changes too.
-    let found = read
-        .map(|r| json!({ "files": files_of(&r["files"]), "diverged": r["status"] == "diverged" }));
+    let found = read.map(|r| {
+        let base = match from {
+            Some(_) => &r["merge_base_commit"]["sha"],
+            None => &r["parents"][0]["sha"],
+        };
+        json!({ "files": files_of(&r["files"]), "diverged": r["status"] == "diverged", "base": base })
+    });
+    answer(&state, jar, found)
+}
+
+/// The commit the changes from `from` to `to` start at, where both have the same history: the
+/// base branch may have moved on since (DWEB-34).
+async fn merge_base(
+    AxumState(state): AxumState<State>,
+    Path(named): Path<Named>,
+    Query(Range { from, to }): Query<Range>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    let Some(from) = from.filter(|from| named.ok() && sha_ok(from) && sha_ok(&to)) else {
+        return refused(&state, jar, github::Error::NotFound);
+    };
+    if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
+        return refusal;
+    }
+    // Only the first page holds the files.
+    let path = format!(
+        "{}/compare/{from}...{to}?per_page=1&page=2",
+        named.repo_path()
+    );
+    let read = github::get(&state, &session.token, &path).await;
+    let found = read.map(|r| json!({ "base": r["merge_base_commit"]["sha"] }));
     answer(&state, jar, found)
 }
 

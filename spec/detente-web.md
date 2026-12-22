@@ -223,7 +223,10 @@ than a third of their words.
 
 ### DWEB-34
 An image file shows its base and head versions side by side, served by the site from GitHub
-in a sandbox. One with a diff (an svg) shows the diff, with "Show image" for the pictures.
+in a sandbox. One with a diff (an svg) shows the diff, with "Show image" for the pictures. The
+base version is of the commit the changes start at (`/base`, the merge base), not of what the base
+branch has since. A range's files and those of a commit or comparison (DWEB-57) show theirs too.
+One that fails to load is a link to GitHub.
 
 ### DWEB-35
 `/search?q=` searches pull requests with GitHub's search and its qualifiers (`repo:`, `label:`,
