@@ -205,13 +205,21 @@ test("stats show each month and category for both of us", async (t) => {
   assert.equal(mine.querySelector("h2").textContent, "You");
   assert.match(mine.textContent, /Of 4 ended requests: 25% approved, 50% no, 25% withdrawn./);
   const first = mine.querySelector("tbody tr");
-  assert.deepEqual([...first.children].map((c) => c.textContent), ["Dec 26", "$175", "$8.50", "$400"]);
+  assert.deepEqual([...first.children].map((c) => c.textContent), ["Dec", "$175", "$9", "$400"]);
   assert.equal(mine.querySelectorAll("table")[0].querySelectorAll("tbody tr").length, 12);
   assert.deepEqual([...mine.querySelectorAll("table")[1].querySelectorAll("tbody tr")].map((r) => r.textContent),
-    ["tech$1754.5 of 5", "food and drink$8.50-"]);
+    ["tech$1754.5 of 5", "food and drink$9-"]);
   assert.equal(partner.querySelector("h2").textContent, "Alex");
   assert.match(partner.textContent, /No ended requests in the last year/);
-  assert.equal(partner.querySelectorAll("table").length, 1);
+  // twelve months of nothing aren't listed
+  assert.equal(partner.querySelectorAll("table").length, 0);
+});
+
+test("stats give last year's months their year", async (t) => {
+  const across = months({ 2: { kept_cents: 100 } }).map((m, i) => ({ ...m, month: i < 11 ? `2026-${String(i + 2).padStart(2, "0")}` : "2027-01" }));
+  const page = await boot({ path: "/nod/stats", routes: { "GET /nod/api/stats": [200, { mine: { months: across, categories: [] }, partner: null }] } });
+  t.after(page.stop);
+  assert.deepEqual(page.qa(".stats tbody th").slice(0, 2).map((n) => n.textContent), ["Jan", "Dec 2026"]);
 });
 
 test("gift ideas list the partner's unbought asks with their marks", async (t) => {

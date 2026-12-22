@@ -618,11 +618,14 @@
     // mine (NOD-31)
     // -----------------------------------------------------------------------
 
+    /** The price that counts now: what was approved, or what it cost. */
+    function currentCents(r) {
+      return r.state === "approved" ? r.approved_cents : r.state === "bought" ? r.actual_cents : r.price_cents;
+    }
+
     function tag(r, meta, extra) {
       const cls = "tag " + r.state;
-      const inner = [el("span", { class: "title" }, r.title), el("span", { class: "meta" }, meta),
-        price(r.state === "approved" ? r.approved_cents : r.state === "bought" ? r.actual_cents : r.price_cents, "price"),
-        extra];
+      const inner = [el("span", { class: "title" }, r.title), el("span", { class: "meta" }, meta), price(currentCents(r), "price"), extra];
       return el("div", { class: "tag-wrap", "data-id": String(r.id) },
         el("a", { class: cls, href: `${BASE}/r/${r.id}`, "data-nav": true }, inner));
     }
@@ -732,8 +735,13 @@
         el("span", { class: spent > a.cents ? "over" : null }, dollars(spent)));
     }
 
-    function sub(r) {
-      return el("p", { class: "sub" }, `${r.category}, asked ${ago(now() - Date.parse(r.asked_at))}`,
+    /** A card's price, smaller when it's long enough to run off the card. */
+    function bigPrice(cents) {
+      return el("p", { class: dollars(cents).length > 6 ? "big long" : "big" }, price(cents));
+    }
+
+    function sub(r, who) {
+      return el("p", { class: "sub" }, `${r.category}, ${who ? who + " " : ""}asked ${ago(now() - Date.parse(r.asked_at))}`,
         r.link ? [", ", el("a", { href: r.link, target: "_blank", rel: "noopener noreferrer" }, linkHost(r.link))] : null);
     }
 
@@ -860,7 +868,7 @@
     function decideCard(r, allowance) {
       const wrap = el("div", { class: "card-wrap", "data-id": String(r.id) });
       wrap.append(el("article", { class: "card" },
-        el("p", { class: "big" }, price(r.price_cents)),
+        bigPrice(r.price_cents),
         el("h3", {}, nav(`${BASE}/r/${r.id}`, r.title)),
         sub(r), answers(r), moneyLine(r.requester, allowance, r.price_cents),
         decisionControls(r, wrap, () => render())));
@@ -1093,6 +1101,8 @@
         if (r.state === "cooling" || r.state === "waiting") {
           const edit = button("edit", "quiet", () => act(async () => {
             const rr = await api("GET", "/rules");
+            // a form, not a card: without the card's shadow
+            wrap.className = "";
             wrap.replaceChildren(askForm(rr.mine, rr.allowance, r));
             if (win.scrollTo) win.scrollTo(0, 0);
           }));
@@ -1184,10 +1194,11 @@
           : null;
       wrap.append(el("article", { class: "card" },
         el("span", { class: "state " + r.state }, stateText(r)),
-        el("p", { class: "big" }, price(r.price_cents)),
+        bigPrice(currentCents(r)),
         el("h3", {}, r.title),
-        r.mine ? null : el("p", { class: "sub" }, `${r.requester} asked`),
-        sub(r), answers(r),
+        sub(r, r.mine ? null : r.requester),
+        currentCents(r) === r.price_cents ? null : el("p", { class: "sub" }, `asked for ${dollars(r.price_cents)}`),
+        answers(r),
         chain.length ? el("p", { class: "sub chain" }, chain.flatMap((a, i) => (i ? [", ", a] : [a]))) : null,
         open ? moneyLine(r.mine ? "" : r.requester, r.allowance, r.price_cents) : null,
         worth,
@@ -1224,7 +1235,7 @@
       const addTier = (t) => {
         const floor = input({ class: "floor", inputmode: "decimal", value: priceInput(t.floor_cents), "aria-label": "From" });
         const rm = el("button", { class: "link-btn", type: "button", "aria-label": "Remove tier" }, "remove");
-        const row = el("tr", {}, el("td", {}, "$", floor, " and up"), el("td", {}, waitSelect(t.wait_hours)), el("td", {}, rm));
+        const row = el("tr", {}, el("td", {}, "$ ", floor), el("td", {}, waitSelect(t.wait_hours)), el("td", {}, rm));
         rm.addEventListener("click", () => row.remove());
         body.append(row);
       };
@@ -1245,7 +1256,7 @@
         el("div", { class: "setting" }, el("span", { class: "k" }, "Ask over", el("small", {}, "at or under this, no request needed")),
           el("span", { class: "price-in" }, askOver)),
         el("div", { class: "setting block" }, el("span", { class: "k" }, "Cooling off", el("small", {}, "how long a request waits before you can say yes; under the lowest tier, no wait")),
-          el("table", { class: "tiers" }, body), add),
+          el("table", { class: "tiers" }, el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "from"), el("th", { scope: "col" }, "waits"), el("td", {}))), body), add),
         el("div", { class: "setting" }, el("span", { class: "k" }, "Monthly allowance", el("small", {}, "blank for none")),
           el("span", { class: "price-in" }, allowance)),
         el("div", { class: "setting" }, el("span", { class: "k" }, "Price slack", el("small", {}, "how far over the approved amount is fine, in percent")), slack),
@@ -1541,10 +1552,17 @@
 
     function statsFor(name, s) {
       const months = s.months.slice().reverse();
+      // the newest month is this one, so only last year's need a year
+      const thisYear = months[0].month.slice(0, 4);
       const label = (m) => {
         const [y, mo] = m.split("-").map(Number);
-        return fmt(new Date(Date.UTC(y, mo - 1, 15)), { month: "short", year: "2-digit", timeZone: "UTC" });
+        const opts = { month: "short", timeZone: "UTC" };
+        if (String(y) !== thisYear) opts.year = "numeric";
+        return fmt(new Date(Date.UTC(y, mo - 1, 15)), opts);
       };
+      // whole dollars: a year at a glance, on a phone
+      const whole = (cents) => (cents ? dollars(Math.round(cents / 100) * 100) : "-");
+      const quiet = months.every((m) => !m.bought_cents && !m.small_cents && !m.kept_cents);
       const decided = s.months.reduce((t, m) => {
         t.approved += m.approved;
         t.refused += m.refused;
@@ -1556,15 +1574,14 @@
       return el("section", { class: "group" }, el("h2", {}, name),
         el("p", { class: "sub" }, total ? `Of ${total} ended requests: ${share(decided.approved)} approved, ${share(decided.refused)} no, ${share(decided.withdrawn)} withdrawn.`
           : "No ended requests in the last year."),
-        el("table", { class: "stats" },
+        quiet ? null : el("table", { class: "stats" },
           el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "month"), el("th", { scope: "col" }, "bought"),
             el("th", { scope: "col" }, "small"), el("th", { scope: "col" }, "kept"))),
           el("tbody", {}, months.map((m) => el("tr", {}, el("th", { scope: "row" }, label(m.month)),
-            el("td", {}, m.bought_cents ? dollars(m.bought_cents) : "-"), el("td", {}, m.small_cents ? dollars(m.small_cents) : "-"),
-            el("td", {}, m.kept_cents ? dollars(m.kept_cents) : "-"))))),
+            el("td", {}, whole(m.bought_cents)), el("td", {}, whole(m.small_cents)), el("td", {}, whole(m.kept_cents)))))),
         s.categories.length ? el("table", { class: "stats" },
           el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "category"), el("th", { scope: "col" }, "spent"), el("th", { scope: "col" }, "worth it"))),
-          el("tbody", {}, s.categories.map((c) => el("tr", {}, el("th", { scope: "row" }, c.category), el("td", {}, dollars(c.spent_cents)),
+          el("tbody", {}, s.categories.map((c) => el("tr", {}, el("th", { scope: "row" }, c.category), el("td", {}, whole(c.spent_cents)),
             el("td", {}, c.worth_n ? `${c.worth_avg} of 5` : "-"))))) : null);
     }
 
