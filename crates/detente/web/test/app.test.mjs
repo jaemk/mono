@@ -164,6 +164,10 @@ test("a page that fails leads to the same thing on GitHub", async () => {
   assert.deepEqual((await there("/search?q=is%3Aopen+x&issues=true"))[0], "https://github.com/search?q=is%3Aopen+x&type=issues");
   assert.deepEqual((await there("/search?q=x"))[0], "https://github.com/search?q=x&type=pullrequests");
   assert.deepEqual((await there("/"))[0], "https://github.com/pulls");
+  assert.deepEqual((await there("/commit/o/r/abc1234"))[0], "https://github.com/o/r/commit/abc1234");
+  assert.deepEqual((await there("/compare/o/r/v1%402...ann:x/y"))[0], "https://github.com/o/r/compare/v1%402...ann:x/y");
+  assert.deepEqual((await there("/code/o/r?ref=x/y&path=a%20b"))[0], "https://github.com/o/r/tree/x/y/a%20b");
+  assert.deepEqual((await there("/code/o/r"))[0], "https://github.com/o/r/tree/HEAD");
   // Where the app is not installed, installing it is offered; a limit says when to come back.
   const me = { "/api/me": { login: "me", repositories: "https://github.com/apps/x/installations/new" } };
   const refused = { ...me, "/api/issue/o/r/9": [403, { error: "The GitHub App is not installed on this repository.", kind: "not_installed" }] };
@@ -553,6 +557,16 @@ test("the first page lists what waits for review, and opens any other", async ()
   assert.equal(made.named("https://github.com/o/r/pulls?q=is%3Aopen"), "/pr/o/r");
   assert.equal(made.named("https://github.com/o/r"), "/pr/o/r");
   assert.equal(made.named("https://evil.example/o/r/pull/1"), null);
+  const at = {
+    "github.com/o/r/pull/12": "/pr/o/r/12", "http://www.github.com/o/r.git": "/pr/o/r", "https://github.com/o/r/": "/pr/o/r",
+    "https://github.com/o/r/issues/5#issuecomment-1": "/issue/o/r/5", "https://github.com/o/r/issues": "/pr/o/r",
+    "https://github.com/o/r/commit/abc1234": "/commit/o/r/abc1234", "https://github.com/o/r/commit/HEAD": "/pr/o/r",
+    "https://github.com/o/r/compare/v1...ann:x/y?expand=1": "/compare/o/r/v1...ann:x/y", "https://github.com/o/r/compare/x": "/pr/o/r",
+    "https://github.com/o/r/blob/main/src/a%20b.rs#L12-L14": "/code/o/r?ref=main&path=src%2Fa+b.rs#L12", "https://github.com/o/r/tree/v1": "/code/o/r?ref=v1",
+    "https://github.com/o/r/tree/%zz": "/code/o/r?ref=%25zz",
+  };
+  assert.deepEqual(Object.keys(at).map(made.named), Object.values(at));
+  for (const other of ["github.com", "https://github.com/o", "fix a/b", "repo:o/r is:open"]) assert.equal(made.named(other), null, other);
   // A draft says so, and what a title has in backticks is code.
   const [, draft] = view.querySelectorAll("a.row");
   assert.equal(draft.querySelector(".chip.draft").textContent, "draft");
@@ -1714,6 +1728,9 @@ test("a page not found offers to install the app", async () => {
   assert.match(lost.view.querySelector("[role=alert]").textContent, /no \/api\/pull\/o\/r\/7/);
   const link = lost.view.querySelector("a.button");
   assert.deepEqual([link.textContent, link.getAttribute("href")], ["Install the app on this repository", install]);
+  const code = await page("/code/o/r", { "/api/me": { login: "me", repositories: install } });
+  await settle(code.window);
+  assert.equal(code.view.querySelector("a.button").getAttribute("href"), install);
   // Without the app's address, or for another failure, only trying again.
   const unknown = await page("/pr/o/r/7", { "/api/me": { login: "me" } });
   await settle(unknown.window);
