@@ -1273,6 +1273,41 @@ test("checks show failed jobs' logs and run them again", async () => {
   assert.match(build.textContent, /Started again\./);
 });
 
+test("an approval stands though its author commented since, and what is left out is told", async () => {
+  const review = (state, login, databaseId) => ({ state, author: login && { login }, databaseId });
+  const run = (name, extra) => ({ __typename: "CheckRun", name, status: "COMPLETED", conclusion: "FAILURE", databaseId: 1, ...extra });
+  const p = pull({
+    author: { login: "ann" },
+    latestReviews: { nodes: [review("COMMENTED", "bo", 1), review("COMMENTED", "cy", 2), review("APPROVED", null, 3)] },
+    latestOpinionatedReviews: { nodes: [review("APPROVED", "bo", 4), review("CHANGES_REQUESTED", "di", 5), review("APPROVED", null, 3)] },
+    reviewRequests: { nodes: [{ requestedReviewer: { __typename: "Bot", login: "copilot" } }, { requestedReviewer: { __typename: "User", login: "me" } }] },
+    commits: { nodes: [{ commit: { statusCheckRollup: { state: "FAILURE", contexts: { totalCount: 113, nodes: [
+      run("other app", { checkSuite: { workflowRun: null } }), run("ours", { checkSuite: { workflowRun: { databaseId: 5 } } })] } } } }] },
+    reviews: { totalCount: 1, nodes: [{ id: "PRR_1", createdAt: when, submittedAt: null, state: "PENDING", bodyHTML: "", author: { login: "me" } }] },
+    reviewThreads: { totalCount: 1, nodes: [thread({ comments: { totalCount: 1, nodes: [said("<p>hm</p>", { id: "PRRC_1", commentState: "PENDING" })] } })] },
+  });
+  const given = answers(p, [file("a.rs")]);
+  given["/api/pull/o/r/7/people"] = ["ann", "bo"];
+  const { view, window } = await page("/pr/o/r/7", given);
+  const cards = (name) => [...view.querySelectorAll("details.card")].find((c) => c.querySelector("summary").textContent.startsWith(name));
+  assert.deepEqual([...cards("Reviewers").querySelectorAll(".check")].map((c) => c.textContent.replace(/(Dismiss|Re-request|Take back)/g, " $1")), [
+    "bo approved Dismiss Re-request", "cy commented Re-request", "ghost approved Dismiss", "di changes requested Dismiss Re-request",
+    "copilot requested", "me requested Take back"]);
+  const [other, ours] = cards("Checks").querySelectorAll(".check");
+  assert.deepEqual([button(other, "Log"), Boolean(button(ours, "Log"))], [undefined, true], "only Actions has a log here");
+  const more = [...cards("Checks").querySelectorAll("a")].find((a) => /more checks/.test(a.textContent));
+  assert.deepEqual([more.textContent, more.href], ["111 more checks on GitHub", "https://github.com/o/r/pull/7/checks"]);
+  assert.match(view.querySelector("details.thread .said").textContent, /pending, not submitted on GitHub/);
+  assert.match(cards("Conversation").textContent, /me, 3h ago pending, not submitted/);
+  // The author is not asked to review, and may be assigned.
+  cards("Reviewers").open = true;
+  await settle(window);
+  cards("Assignees").open = true;
+  await settle(window);
+  const offers = (name) => [...cards(name).querySelectorAll("option")].map((o) => o.value);
+  assert.deepEqual([offers("Reviewers"), offers("Assignees")], [["bo"], ["ann", "bo"]]);
+});
+
 test("reviewers are requested and labels changed", async () => {
   const given = answers(pull({ labels: { nodes: [{ name: "bug" }] } }), [file("a.rs")]);
   given["/api/pull/o/r/7/labels"] = [{ name: "bug" }, { name: "docs" }];
@@ -1844,6 +1879,7 @@ test("a file is commented on and viewed whole, and the conversation says what ha
     { __typename: "ClosedEvent", createdAt: at(12), actor: ann },
     { __typename: "ReopenedEvent", createdAt: at(13), actor: ann },
     { __typename: "MergedEvent", createdAt: at(14), actor: ann, mergeRefName: "main" },
+    { __typename: "ClosedEvent", createdAt: at(14), actor: ann },
     { __typename: "SomethingNew", createdAt: at(15) },
   ] };
   const p = pull({ id: "P1", headRefOid: COMMIT, timelineItems, reviewThreads: { totalCount: 0, nodes: [] } });
@@ -1876,9 +1912,9 @@ test("a file is commented on and viewed whole, and the conversation says what ha
   assert.equal(first.querySelector("a").href, `https://github.com/o/r/pull/7/commits/${"a".repeat(40)}`);
   assert.equal(first.querySelector("a").target, "_blank");
   assert.ok(talk.querySelector(".event ~ .said"), "what was said later comes after");
-  // A merge closes as well, which is not said twice.
+  // A merge closes as well, which is not said twice; a close before it is.
   const merged = await page("/pr/o/r/7", answers({ ...p, state: "MERGED" }, files));
-  assert.ok(!/closed this/.test(merged.view.textContent) && /merged this into main/.test(merged.view.textContent));
+  assert.deepEqual(merged.view.textContent.match(/(closed|reopened|merged) this/g), ["closed this", "reopened this", "merged this"]);
 
   // A comment on the file as a whole starts a thread at its top.
   const [a, gone] = view.querySelectorAll(".file");

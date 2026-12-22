@@ -464,12 +464,16 @@ query($owner: String!, $name: String!, $number: Int!) {
         mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed autoMergeAllowed viewerPermission
       }
       reviewRequests(first: 30) {
-        nodes { requestedReviewer { ... on User { login } ... on Team { name } } }
+        nodes { requestedReviewer {
+          __typename
+          ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { name }
+        } }
       }
       latestReviews(first: 30) { nodes { databaseId state author { login } } }
+      latestOpinionatedReviews(first: 30) { nodes { databaseId state author { login } } }
       commits(last: 1) { nodes { commit { statusCheckRollup {
         state
-        contexts(first: 100) { nodes {
+        contexts(first: 100) { totalCount nodes {
           __typename
           ... on CheckRun {
             name status conclusion detailsUrl databaseId
@@ -577,7 +581,7 @@ fragment said on Comment {
   ... on Deletable { viewerCanDelete }
   ... on Reactable { reactionGroups { content viewerHasReacted reactors { totalCount } } }
   ... on IssueComment { url }
-  ... on PullRequestReviewComment { url }
+  ... on PullRequestReviewComment { url commentState: state }
   ... on PullRequestReview { url }
 }"#;
 
