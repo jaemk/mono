@@ -415,7 +415,7 @@ pub const PULL: &str = r#"
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      id number title url state isDraft createdAt body bodyHTML viewerCanUpdate
+      id number title url state isDraft createdAt updatedAt body bodyHTML viewerCanUpdate
       assignees(first: 20) { nodes { login } }
       author { login avatarUrl }
       baseRefName baseRefOid headRefName headRefOid additions deletions changedFiles
@@ -503,7 +503,7 @@ pub const ISSUE: &str = r#"
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     issue(number: $number) {
-      id number title url state stateReason createdAt body bodyHTML viewerCanUpdate
+      id number title url state stateReason createdAt updatedAt body bodyHTML viewerCanUpdate
       repository { viewerPermission }
       author { login avatarUrl }
       assignees(first: 20) { nodes { login } }
