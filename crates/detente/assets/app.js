@@ -248,7 +248,7 @@
   }).then((answer) => {
     // What the reader does to the page shown is no news to them (DWEB-62).
     if (answer.ok && !/^\/api\/(viewed|preview)$/.test(path)) caughtUp(Date.parse(answer.headers?.get("date")) || Date.now());
-    if (answer.ok && path.startsWith("/api/pull/")) writable();
+    if (answer.ok && /^\/api\/(pull|repo)\//.test(path)) writable();
     return result(answer);
   });
 
@@ -279,6 +279,8 @@
       const path = [asked.get("ref") || "HEAD", asked.get("path")?.replace(/^\/+|\/+$/g, "")].filter(Boolean).join("/");
       return `${at}/${owner}/${repo}/tree/${path.split("/").map(encodeURIComponent).join("/")}`;
     }
+    if (kind === "run") return `${at}/${owner}/${repo}/actions/runs/${number}`;
+    if (kind === "runs") return `${at}/${owner}/${repo}/actions`;
     if (kind === "pr") return number ? `${at}/${owner}/${repo}/pull/${number}` : `${at}/${owner}/${repo}/pulls`;
     if (kind === "issue") return `${at}/${owner}/${repo}/issues/${number}`;
     if (kind === "search" && asked.get("q")) {
@@ -299,7 +301,7 @@
     }
     // Not found is most often a repository the app is not installed on: where to change that.
     const install = el("p", {});
-    if ((error.status === 404 || error.kind === "not_installed") && /^\/(pr|issue|commit|compare|code)\//.test(location.pathname)) {
+    if ((error.status === 404 || error.kind === "not_installed") && /^\/(pr|issue|commit|compare|code|runs?)\//.test(location.pathname)) {
       ask("/api/me").then((me) => {
         if (me.repositories) install.append(el("a", { class: "button", href: me.repositories }, "Install the app on this repository"));
       }).catch(() => {});
@@ -353,7 +355,7 @@
     FAILURE: ["bad", "failed"], ERROR: ["bad", "failed"], TIMED_OUT: ["bad", "timed out"],
     CANCELLED: ["bad", "cancelled"], ACTION_REQUIRED: ["bad", "needs action"],
     STARTUP_FAILURE: ["bad", "failed to start"], STALE: ["muted", "stale"],
-    PENDING: ["wait", "running"], EXPECTED: ["wait", "waiting"],
+    PENDING: ["wait", "running"], IN_PROGRESS: ["wait", "running"], QUEUED: ["wait", "queued"], WAITING: ["wait", "waiting"], EXPECTED: ["wait", "waiting"],
     APPROVED: ["good", "approved"], CHANGES_REQUESTED: ["bad", "changes requested"],
     REVIEW_REQUIRED: ["wait", "review required"], COMMENTED: ["muted", "commented"],
     DISMISSED: ["muted", "dismissed"],
@@ -403,7 +405,7 @@
 
   /**
    * The page here of what `text` names: a GitHub URL of a pull request, an issue, a commit, a
-   * comparison, code, or a repository, or `owner/name#12`, or `owner/name`.
+   * comparison, code, a workflow run, or a repository, or `owner/name#12`, or `owner/name`.
    */
   function named(text) {
     const url = /^(?:https?:\/\/)?(?:www\.)?github\.com(?:\/|$)(.*)$/i.exec(text.trim());
@@ -414,6 +416,9 @@
     if (number) return `/pr/${at}/${number}`;
     const [, kind, what] = /^(\w+)\/([^?#]+)/.exec(rest) || [];
     if (kind === "issues" && /^\d+/.test(what)) return `/issue/${at}/${parseInt(what, 10)}`;
+    const run = kind === "actions" && /^runs\/(\d+)/.exec(what);
+    if (run) return `/run/${at}/${run[1]}`;
+    if (/^actions\/?(?:[?#].*)?$/.test(rest)) return `/runs/${at}`;
     if (kind === "commit" && /^[0-9a-f]{7,40}$/.test(what)) return `/commit/${at}/${what}`;
     if (kind === "compare" && what.includes("...")) return `/compare/${at}/${what}`;
     if (kind === "blob" || kind === "tree") {
@@ -513,7 +518,8 @@
         el("div", { class: "facts small" },
           el("a", { href: searchPath(`repo:${owner}/${repo} `) }, "Search pull requests"),
           el("a", { href: searchPath(`repo:${owner}/${repo} is:open`, true) }, "Issues"),
-          el("a", { href: `/code/${owner}/${repo}` }, "Code"))),
+          el("a", { href: `/code/${owner}/${repo}` }, "Code"),
+          el("a", { href: `/runs/${owner}/${repo}` }, "Actions"))),
       section("Open", found.open, "No open pull requests.", { q: `repo:${owner}/${repo} is:open sort:updated-desc` }));
   }
 
@@ -964,9 +970,10 @@
       const name = check.name || check.context;
       const how = state(done ? check.conclusion || check.state : "PENDING") || state("NEUTRAL");
       const url = check.detailsUrl || check.targetUrl;
-      const link = url && el("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, name);
-      const row = el("div", { class: "check" }, link || name, " ", how);
       const run = check.checkSuite?.workflowRun?.databaseId;
+      const link = run && page ? el("a", { href: `/run/${repoShown()}/${run}` }, name)
+        : url && el("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, name);
+      const row = el("div", { class: "check" }, link || name, " ", how);
       const waits = check.conclusion === "ACTION_REQUIRED";
       // A run under way can be stopped, and one waiting for leave to run given it, once each.
       if (run && page && may(page.pull, "WRITE") && (waits || how.className === "wait") && !runs.has(run)) {
@@ -994,6 +1001,27 @@
     const tally = [...words].map(([word, count]) => `${count} ${word}`).join(", ");
     return card(el("span", {}, "Checks ", state(found.state)), false, more, ...loud,
       el("details", { class: "quiet" }, el("summary", { class: "small muted" }, tally), ...quiet.map((r) => r.row)));
+  }
+
+  /**
+   * The runs of a pull request's head that wait for a person, which its checks do not say: read
+   * after the page shows, and nothing when there are none.
+   */
+  function waitingRuns(pull, page) {
+    const holder = el("div", {});
+    let of = null;
+    const draw = () => {
+      if (pull.state !== "OPEN" || !pull.headRefOid || of === pull.headRefOid + rollup(pull)?.state) return;
+      of = pull.headRefOid + rollup(pull)?.state;
+      ask(`/api/repo/${repoShown()}/runs?head=${pull.headRefOid}`).then(({ runs }) => {
+        holder.replaceChildren(...runs.map((run) => el("p", { class: "pad waits" },
+          el("b", {}, run.workflow), ` ${run.state === "WAITING" ? "waits to deploy" : "waits for leave to run"}. `,
+          el("a", { class: "button", href: `/run/${repoShown()}/${run.id}` }, "Review"))));
+      }).catch(() => {});
+    };
+    draw();
+    page.parts.push(draw);
+    return holder;
   }
 
   /** A failed job's log tail, and re-running the failed jobs of its run (once per run). */
@@ -2615,7 +2643,7 @@
           pull.state === "OPEN" && pull.mergeable === "CONFLICTING" && el("span", { class: "bad" }, "conflicts"))),
         pull.viewerCanUpdate && editPull(page)),
       live(page, () => pull.bodyHTML && card("Description", true, clamped(text(pull.bodyHTML))), () => pull.bodyHTML),
-      live(page, () => checks(pull, page)), live(page, () => reviewers(pull, page)), assignees(pull, page), labels(pull, page), talk,
+      waitingRuns(pull, page), live(page, () => checks(pull, page)), live(page, () => reviewers(pull, page)), assignees(pull, page), labels(pull, page), talk,
       rangePicker(api, pull, (range) => load(range)),
       el("div", { class: "columns" }, index, el("div", {}, wrapToggle(list), page.suggestions.box, list, progress)),
       review, mergeBox(page), banner);
@@ -2769,6 +2797,179 @@
         : sections.length >= 300 && el("p", { class: "pad muted" }, outside(found.url || home, "GitHub lists 300 files at most; the rest are there.")));
   }
 
+  const RUNS = [["", "All"], ["waiting", "Waiting for approval"], ["going", "Running"], ["failed", "Failed"]];
+  /** How long it took from `from` to `to`, or till now. */
+  function took(from, to) {
+    const seconds = Math.max(0, Math.round(((to ? Date.parse(to) : Date.now()) - Date.parse(from)) / 1000));
+    const [h, m, s] = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60];
+    return h ? `${h}h ${m}m` : m ? `${m}m ${s}s` : `${s}s`;
+  }
+
+  /** A repository's workflow runs, the latest first (DWEB-64). */
+  async function runsPage(owner, repo) {
+    const which = new URLSearchParams(location.search).get("state") || "";
+    const { runs } = await ask(`/api/repo/${owner}/${repo}/runs${which && `?${new URLSearchParams({ state: which })}`}`);
+    document.title = `Actions - ${owner}/${repo}`;
+    show(
+      el("header", { class: "pad" },
+        top(el("a", { href: `/pr/${owner}/${repo}` }, `${owner}/${repo}`), outside(onGitHub(), "GitHub")),
+        el("h1", {}, "Actions"),
+        el("nav", { class: "facts small", "aria-label": "Which runs" }, RUNS.map(([state, label]) =>
+          el("a", { href: `/runs/${owner}/${repo}${state && `?state=${state}`}`, "aria-current": state === which ? "page" : undefined }, label)))),
+      runs.length ? runs.map((run) => el("a", { class: "row", href: `/run/${owner}/${repo}/${run.id}` },
+        el("span", { class: "muted small" }, `${run.workflow} #${run.number}`),
+        el("b", {}, titled(run.title || run.workflow)),
+        el("span", { class: "facts small" }, by(run.actor, run.startedAt, Date.now()), state(run.state), el("span", { class: "muted" }, run.branch))))
+        : el("p", { class: "pad muted" }, "No runs."),
+      runs.length >= 50 && el("p", { class: "pad muted small" }, outside(onGitHub(), "Older runs are on GitHub.")));
+  }
+
+  /** A workflow run: its jobs, and what it waits for a person to approve (DWEB-64). */
+  async function runPage(owner, repo, id, current) {
+    const api = `/api/repo/${owner}/${repo}`;
+    let found = await ask(`${api}/run/${id}`);
+    if (!current()) return;
+    const at = `${owner}/${repo}`;
+    const page = { parts: [] };
+    const status = el("p", { class: "pad small", role: "status" });
+    const comment = el("input", { type: "text", placeholder: "Comment (optional)", "aria-label": "Comment", maxlength: 1000 });
+    const goes = () => ["QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED", "PENDING"].includes(found.run.state);
+    // Reads that follow what was done here, though the run ended: GitHub takes a moment.
+    let follow = 0;
+    const read = async () => {
+      const now = await ask(`${api}/run/${id}`);
+      if (!current()) return;
+      found = now;
+      document.title = `${found.run.workflow} #${found.run.number} - ${at}`;
+      for (const draw of page.parts) draw();
+    };
+    const does = (label, sent, said, kind) => el("button", { type: "button", class: kind, on: { click: function () { run([this], sent, said); } } }, label);
+    const run = (buttons, sent, said) => act(buttons, status, async () => {
+      await send(`${api}/run/${id}/act`, sent).catch((error) => { throw Object.assign(error, { github: found.run.url }); });
+      if (sent.action === "deploy") comment.value = "";
+      follow = 3;
+      // It went through whether or not the run is read again now.
+      await read().catch(() => {});
+      return said;
+    });
+    // `sent` gives what is sent once it is sure: a comment is as it is then.
+    const asked = (label, question, sent, said, kind) => el("button", { type: "button", class: kind, on: { click: function () {
+      const row = this.parentElement;
+      sure(row, question, label, () => run([...row.querySelectorAll("button")], sent(), said));
+    } } }, label);
+
+    /** What the run waits for: leave to start, or to deploy to each environment. */
+    const waits = () => {
+      if (found.run.state === "ACTION_REQUIRED") {
+        return el("section", { class: "install", "aria-label": "Waiting for approval" },
+          el("p", {}, `${who(found.run.actor)} is new to this repository: look at what changed in the workflows before it runs.`),
+          found.canWrite && el("div", { class: "buttons" }, does("Approve and run", { action: "approve" }, "Approved.", "primary")));
+      }
+      if (!found.gates.length) return null;
+      return el("section", { class: "install", "aria-label": "Waiting for approval" },
+        found.gates.map((gate) => {
+          const deploy = (approve) => () => ({ action: "deploy", environment: gate.environment, approve, comment: comment.value });
+          return el("div", {},
+            el("p", {}, "Waits to deploy to ", el("b", {}, gate.name),
+              !gate.canApprove && (gate.reviewers.length ? `, which needs ${gate.reviewers.join(" or ")}` : gate.wait ? `, ${gate.wait} minutes after it got there` : ", by its rules"), "."),
+            gate.canApprove && el("div", { class: "buttons" },
+              asked("Approve", `Deploy to ${gate.name}?`, deploy(true), "Approved: it goes on.", "good"),
+              asked("Reject", `Refuse deploying to ${gate.name}? The run fails.`, deploy(false), "Rejected.", "bad")));
+        }),
+        found.gates.some((gate) => gate.canApprove) && comment);
+    };
+
+    const buttons = () => found.canWrite && el("div", { class: "pad" }, el("div", { class: "buttons" },
+      goes() && asked("Cancel run", "Cancel this run? Its jobs stop where they are.", () => ({ action: "cancel" }), "Cancelling."),
+      ["FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE"].includes(found.run.state) && does("Re-run failed jobs", { action: "rerun_failed" }, "Started again."),
+      !goes() && found.run.state !== "ACTION_REQUIRED" && does("Re-run all jobs", { action: "rerun" }, "Started again.")));
+
+    // The jobs shown or hidden by hand, and the logs read, stay so while the run is read again.
+    const open = new Map();
+    const logs = new Map();
+    const jobRow = (job) => {
+      const ran = job.completedAt && job.state !== "SKIPPED";
+      const said = el("span", { class: "small", role: "status" });
+      const log = el("pre", { class: "log", hidden: !logs.has(job.id) }, logs.get(job.id));
+      const show = ran && el("button", { type: "button", on: { click: () => {
+        if (!log.hidden) {
+          log.hidden = true;
+          logs.delete(job.id);
+          return null;
+        }
+        return act([show], said, async () => {
+          const { lines } = await ask(`${api}/job/${job.id}/log`).catch((error) => { throw Object.assign(error, { github: job.url }); });
+          logs.set(job.id, lines.join("\n") || "The log is empty.");
+          log.textContent = logs.get(job.id);
+          log.hidden = false;
+          log.scrollTop = log.scrollHeight;
+        });
+      } } }, "Log");
+      const box = card(el("span", {}, job.name, " ", state(job.state), " ",
+        job.startedAt && job.state !== "SKIPPED" && job.state !== "QUEUED" && el("span", { class: "muted small" }, took(job.startedAt, job.completedAt))),
+      open.get(job.id) ?? state(job.state).className === "bad",
+      job.steps.map((step) => el("div", { class: "check" }, step.name, " ", state(step.state))),
+      !job.steps.length && el("p", { class: "muted small" }, "No steps."),
+      el("div", { class: "buttons" }, show, !goes() && ran && found.canWrite && does("Re-run job", { action: "rerun_job", job: job.id }, "Started again."), said),
+      log);
+      box.querySelector("summary").addEventListener("click", () => open.set(job.id, !box.open));
+      return box;
+    };
+
+    document.title = `${found.run.workflow} #${found.run.number} - ${at}`;
+    show(
+      el("header", { class: "pad" },
+        top(el("a", { href: `/runs/${at}` }, `${at} actions`), outside(found.run.url || onGitHub(), "GitHub")),
+        live(page, () => el("h1", {}, titled(found.run.title || found.run.workflow))),
+        live(page, () => el("div", { class: "facts small" }, state(found.run.state),
+          el("span", {}, `${found.run.workflow} #${found.run.number}`, found.run.attempt > 1 && `, attempt ${found.run.attempt}`),
+          by(found.run.actor, found.run.startedAt, Date.now()),
+          found.run.branch && el("span", { class: "muted" }, found.run.branch),
+          el("a", { href: `/commit/${at}/${found.run.head}` }, el("code", {}, String(found.run.head).slice(0, 7))),
+          found.run.pulls.map((number) => el("a", { href: `/pr/${at}/${number}` }, `#${number}`))))),
+      live(page, waits, () => JSON.stringify([found.gates, found.run.state, found.canWrite])),
+      live(page, buttons, () => JSON.stringify([found.run.state, found.canWrite])), status,
+      // `live` keeps one card open as it was, and here are many: each job keeps its own.
+      drawn(page, () => found.jobs.map(jobRow), () => JSON.stringify([found.jobs, goes(), found.canWrite])));
+    if (wasReadOnly()) readOnly();
+
+    unwatch();
+    let asking = false;
+    let limitedUntil = 0;
+    const check = async () => {
+      if (document.visibilityState === "hidden" || asking || (!goes() && !follow) || Date.now() < limitedUntil) return;
+      asking = true;
+      follow = Math.max(0, follow - 1);
+      try {
+        await read();
+      } catch (error) {
+        if (error.kind === "rate_limited") limitedUntil = Date.now() + (error.retryAfter || 300) * 1000;
+      } finally {
+        asking = false;
+      }
+    };
+    const every = window.setInterval(check, 10000);
+    document.addEventListener("visibilitychange", check);
+    unwatch = () => {
+      window.clearInterval(every);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }
+
+  /** What `make` makes, made again with `page` when what `of` gives changes. */
+  function drawn(page, make, of) {
+    const holder = el("div", {});
+    let made;
+    const draw = () => {
+      if (made === of()) return;
+      made = of();
+      holder.replaceChildren(...present(make()));
+    };
+    draw();
+    page.parts.push(draw);
+    return holder;
+  }
+
   /** A repository's directories and files at a ref, to read code a review did not change (DWEB-58). */
   async function codePage(owner, repo) {
     const query = new URLSearchParams(location.search);
@@ -2910,11 +3111,14 @@
     const commit = /^\/commit\/([^/]+)\/([^/]+)\/([0-9a-f]{7,40})$/.exec(location.pathname);
     const compare = /^\/compare\/([^/]+)\/([^/]+)\/(.+?)\.\.\.(.+)$/.exec(location.pathname);
     const browse = /^\/code\/([^/]+)\/([^/]+)$/.exec(location.pathname);
-    listed = !pull && !issue && !commit && !compare && !browse;
+    const run = /^\/run\/([^/]+)\/([^/]+)\/(\d+)$/.exec(location.pathname);
+    const runs = /^\/runs\/([^/]+)\/([^/]+)$/.exec(location.pathname);
+    listed = !pull && !issue && !commit && !compare && !browse && !run;
     return visit((current) => (pull ? pullPage(pull[1], current) : repo ? repoPage(repo[1], repo[2]) : issue ? issuePage(issue[1])
       : commit ? changesPage(commit[1], commit[2], { to: commit[3] })
       : compare ? changesPage(compare[1], compare[2], { from: decoded(compare[3]), to: decoded(compare[4]) })
       : browse ? codePage(browse[1], browse[2])
+      : run ? runPage(run[1], run[2], run[3], current) : runs ? runsPage(runs[1], runs[2])
       : location.pathname === "/search" ? searchPage() : home()));
   }
 
@@ -2924,7 +3128,7 @@
   const report = (error) => {
     if (reported >= 3) return;
     reported += 1;
-    const message = String(error?.message || error).replace(/\/(pr|issue|api|search|commit|compare|code)\S*/g, "/$1...").slice(0, 200);
+    const message = String(error?.message || error).replace(/\/(pr|issue|api|search|commit|compare|code|runs?)\S*/g, "/$1...").slice(0, 200);
     const at = /app\.js:\d+:\d+/.exec(String(error?.stack || ""))?.[0] || "";
     window.fetch("/api/report", {
       method: "POST",

@@ -179,6 +179,8 @@ test("a page that fails leads to the same thing on GitHub", async () => {
   assert.deepEqual((await there("/compare/o/r/v1%402...ann:x/y"))[0], "https://github.com/o/r/compare/v1%402...ann:x/y");
   assert.deepEqual((await there("/code/o/r?ref=x/y&path=a%20b"))[0], "https://github.com/o/r/tree/x/y/a%20b");
   assert.deepEqual((await there("/code/o/r"))[0], "https://github.com/o/r/tree/HEAD");
+  assert.deepEqual((await there("/run/o/r/9"))[0], "https://github.com/o/r/actions/runs/9");
+  assert.deepEqual((await there("/runs/o/r"))[0], "https://github.com/o/r/actions");
   // Where the app is not installed, installing it is offered; a limit says when to come back.
   const me = { "/api/me": { login: "me", repositories: "https://github.com/apps/x/installations/new" } };
   const refused = { ...me, "/api/issue/o/r/9": [403, { error: "The GitHub App is not installed on this repository.", kind: "not_installed" }] };
@@ -597,6 +599,8 @@ test("the first page lists what waits for review, and opens any other", async ()
     "https://github.com/o/r/compare/v1...ann:x/y?expand=1": "/compare/o/r/v1...ann:x/y", "https://github.com/o/r/compare/x": "/pr/o/r",
     "https://github.com/o/r/blob/main/src/a%20b.rs#L12-L14": "/code/o/r?ref=main&path=src%2Fa+b.rs#L12", "https://github.com/o/r/tree/v1": "/code/o/r?ref=v1",
     "https://github.com/o/r/tree/%zz": "/code/o/r?ref=%25zz",
+    "https://github.com/o/r/actions/runs/9/job/11?pr=7": "/run/o/r/9", "https://github.com/o/r/actions": "/runs/o/r",
+    "https://github.com/o/r/actions?query=x": "/runs/o/r", "https://github.com/o/r/actions/workflows/ci.yml": "/pr/o/r",
   };
   assert.deepEqual(Object.keys(at).map(made.named), Object.values(at));
   for (const other of ["github.com", "https://github.com/o", "fix a/b", "repo:o/r is:open"]) assert.equal(made.named(other), null, other);
@@ -2462,7 +2466,7 @@ test("pull requests and issues are searched for", async () => {
 
   const repo = await page("/pr/o/r", { "/api/repo/o/r/pulls": { open: none } });
   const links = [...repo.view.querySelectorAll("header .facts a")].map((a) => a.getAttribute("href"));
-  assert.deepEqual(links, ["/search?q=repo%3Ao%2Fr+", "/search?q=repo%3Ao%2Fr+is%3Aopen&issues=true", "/code/o/r"]);
+  assert.deepEqual(links, ["/search?q=repo%3Ao%2Fr+", "/search?q=repo%3Ao%2Fr+is%3Aopen&issues=true", "/code/o/r", "/runs/o/r"]);
 });
 
 test("a commit and a comparison show their files without a pull request", async () => {
@@ -2499,6 +2503,143 @@ test("a commit and a comparison show their files without a pull request", async 
   const many = { ...range, files: Array.from({ length: 300 }, (_, n) => file(`f${n}.rs`, { patch: "" })) };
   const full = await page("/compare/o/r/a...b", { "/api/repo/o/r/changes?from=a&to=b": many });
   assert.match(full.view.textContent, /GitHub lists 300 files at most/);
+});
+
+const aRun = (extra = {}) => ({
+  id: 9, workflow: "release", number: 4, title: "release `1.0`", attempt: 2, event: "push", state: "WAITING", branch: "main",
+  head: COMMIT, actor: { login: "ann" }, startedAt: when, updatedAt: when, url: "https://github.com/o/r/actions/runs/9", pulls: [7], ...extra,
+});
+const JOBS = [
+  { id: 11, name: "build", state: "SUCCESS", startedAt: "2026-12-20T01:00:00Z", completedAt: "2026-12-20T01:02:03Z", url: "https://github.com/x", steps: [{ name: "compile", state: "SUCCESS" }] },
+  { id: 12, name: "lint", state: "FAILURE", startedAt: "2026-12-20T01:00:00Z", completedAt: "2026-12-20T03:04:00Z", steps: [{ name: "clippy", state: "FAILURE" }] },
+  { id: 13, name: "docs", state: "SKIPPED", startedAt: "2026-12-20T01:00:00Z", completedAt: "2026-12-20T01:00:00Z", steps: [] },
+  { id: 14, name: "publish", state: "WAITING", startedAt: null, completedAt: null, steps: [] },
+];
+const GATE = { environment: 3, name: "release", canApprove: true, wait: 0, reviewers: ["ann"] };
+
+test("a repository's workflow runs are listed by state", async () => {
+  const given = {
+    "/api/repo/o/r/runs": { runs: [aRun(), aRun({ id: 5, state: "SUCCESS", title: null })] },
+    "/api/repo/o/r/runs?state=waiting": { runs: [] },
+  };
+  const { view } = await page("/runs/o/r", given);
+  assert.deepEqual([...view.querySelectorAll("a.row")].map((a) => a.getAttribute("href")), ["/run/o/r/9", "/run/o/r/5"]);
+  assert.match(view.querySelector("a.row").textContent, /release #4.*release 1\.0.*ann, 3h ago.*waiting.*main/);
+  assert.equal(view.querySelector("[aria-current=page]").textContent, "All");
+  const waiting = await page("/runs/o/r?state=waiting", given);
+  assert.equal(waiting.view.querySelector("[aria-current=page]").textContent, "Waiting for approval");
+  assert.match(waiting.view.textContent, /No runs\./);
+  const many = await page("/runs/o/r", { "/api/repo/o/r/runs": { runs: Array.from({ length: 50 }, (_, id) => aRun({ id })) } });
+  assert.match(many.view.textContent, /Older runs are on GitHub/);
+});
+
+test("a run waiting to deploy is approved once it is sure, with a comment", async () => {
+  const given = {
+    "/api/repo/o/r/run/9": { run: aRun(), jobs: JOBS, gates: [GATE, { ...GATE, environment: 4, name: "staging", canApprove: false, reviewers: ["bo", "ops"] }], canWrite: true },
+    "/api/repo/o/r/run/9/act": { done: true },
+    "/api/repo/o/r/job/12/log": { lines: ["error: unused"] },
+  };
+  const ticks = [];
+  const { view, window, sent, asked } = await page("/run/o/r/9", given, (w) => { w.setInterval = (f, every) => ticks.push([f, every]); });
+  assert.equal(window.document.title, "release #4 - o/r");
+  assert.match(view.querySelector(".facts").textContent, /waiting.*release #4, attempt 2.*main.*ccccccc.*#7/);
+  assert.deepEqual([...view.querySelectorAll(".facts a")].map((a) => a.getAttribute("href")), [`/commit/o/r/${COMMIT}`, "/pr/o/r/7"]);
+  const waits = view.querySelector("[aria-label='Waiting for approval']");
+  assert.match(waits.textContent, /Waits to deploy to release\..*Waits to deploy to staging, which needs bo or ops\./s);
+  assert.equal([...waits.querySelectorAll("button")].filter((b) => b.textContent === "Approve").length, 1);
+
+  // The jobs: how long each took, and the one that failed open on its steps.
+  const jobs = [...view.querySelectorAll("details.card")];
+  assert.deepEqual(jobs.map((j) => [j.querySelector("summary").textContent.trim(), j.open]),
+    [["build passed 2m 3s", false], ["lint failed 2h 4m", true], ["docs skipped", false], ["publish waiting", false]]);
+  assert.deepEqual(jobs.map((j) => Boolean(button(j, "Log"))), [true, true, false, false]);
+  assert.equal(button(view, "Re-run job"), undefined, "not while the run goes on");
+  button(jobs[1], "Log").click();
+  await settle(window);
+  assert.equal(jobs[1].querySelector(".log").textContent, "error: unused");
+
+  waits.querySelector("input").value = "ship it";
+  button(waits, "Approve").click();
+  assert.equal(sent.length, 0, "asked about first");
+  assert.match(waits.textContent, /Deploy to release\?/);
+  button(waits, "Cancel").click();
+  assert.ok(button(waits, "Reject"));
+  button(waits, "Approve").click();
+  given["/api/repo/o/r/run/9"] = { run: aRun({ state: "IN_PROGRESS" }), jobs: JOBS, gates: [], canWrite: true };
+  button(waits, "Approve").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { action: "deploy", environment: 3, approve: true, comment: "ship it" });
+  assert.equal(view.querySelector("[aria-label='Waiting for approval']"), null);
+  assert.match(view.textContent, /Approved: it goes on\./);
+  assert.equal([...view.querySelectorAll("details.card")][1].querySelector(".log").textContent, "error: unused", "the log read stays");
+
+  // It is read again while it goes on, and no more once it ended.
+  const [check, every] = ticks.at(-1);
+  assert.equal(every, 10000);
+  given["/api/repo/o/r/run/9"] = { run: aRun({ state: "FAILURE" }), jobs: JOBS, gates: [], canWrite: true };
+  for (let n = 0; n < 5; n++) await check();
+  const reads = () => asked.filter((a) => a === "GET /api/repo/o/r/run/9").length;
+  assert.equal(reads(), 5, "the page, after the approval, and the three that follow it");
+  for (const [label, body] of [["Re-run failed jobs", { action: "rerun_failed" }], ["Re-run all jobs", { action: "rerun" }], ["Re-run job", { action: "rerun_job", job: 11 }]]) {
+    button(view, label).click();
+    await settle(window);
+    assert.deepEqual(sent.at(-1).body, body);
+  }
+});
+
+test("a run says what was refused, and offers a reader nothing to press", async () => {
+  const refusal = "The GitHub App may not approve deployments here";
+  const given = {
+    "/api/repo/o/r/run/9": { run: aRun(), jobs: [], gates: [GATE], canWrite: true },
+    "/api/repo/o/r/run/9/act": [502, { error: refusal, kind: "failed" }],
+  };
+  const { view, window, sent } = await page("/run/o/r/9", given);
+  button(view, "Reject").click();
+  assert.match(view.textContent, /Refuse deploying to release\? The run fails\./);
+  button(view, "Reject").click();
+  await settle(window);
+  assert.equal(sent.at(-1).body.approve, false);
+  const status = [...view.querySelectorAll("[role=status]")].find((s) => s.textContent.includes(refusal));
+  assert.equal(status.querySelector("a").href, "https://github.com/o/r/actions/runs/9");
+  assert.ok(button(view, "Reject"), "it can be tried again");
+  given["/api/repo/o/r/run/9/act"] = { done: true };
+  button(view, "Cancel run").click();
+  button(view, "Cancel run").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { action: "cancel" });
+
+  const reader = await page("/run/o/r/9", {
+    "/api/repo/o/r/run/9": { run: aRun(), jobs: JOBS, gates: [{ ...GATE, canApprove: false, reviewers: [], wait: 30 }, { ...GATE, canApprove: false, reviewers: [] }], canWrite: false },
+  });
+  assert.match(reader.view.textContent, /30 minutes after it got there.*by its rules/s);
+  assert.deepEqual([...reader.view.querySelectorAll("button")].map((b) => b.textContent), ["Refresh", "Log", "Log"]);
+
+  const fresh = { run: aRun({ state: "ACTION_REQUIRED" }), jobs: [], gates: [], canWrite: true };
+  const first = await page("/run/o/r/9", { "/api/repo/o/r/run/9": fresh, "/api/repo/o/r/run/9/act": { done: true } });
+  assert.match(first.view.textContent, /ann is new to this repository/);
+  assert.equal(button(first.view, "Re-run all jobs"), undefined);
+  button(first.view, "Approve and run").click();
+  await settle(first.window);
+  assert.deepEqual(first.sent.at(-1).body, { action: "approve" });
+});
+
+test("a pull request says which of its runs wait for a person, and its checks lead to their runs", async () => {
+  const nodes = [{ __typename: "CheckRun", name: "build", databaseId: 1, status: "COMPLETED", conclusion: "SUCCESS", detailsUrl: "https://github.com/x", checkSuite: { workflowRun: { databaseId: 5 } } }];
+  const commits = { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS", contexts: { nodes } } } }] };
+  const given = {
+    ...answers(pull({ commits, headRefOid: COMMIT }), [file("a.rs")]),
+    [`/api/repo/o/r/runs?head=${COMMIT}`]: { runs: [aRun(), aRun({ id: 6, workflow: "ci", state: "ACTION_REQUIRED" })] },
+  };
+  const { view, window } = await page("/pr/o/r/7", given);
+  await settle(window);
+  const waits = [...view.querySelectorAll(".waits")];
+  assert.deepEqual(waits.map((w) => [w.firstChild.textContent, w.querySelector("a").getAttribute("href")]), [["release", "/run/o/r/9"], ["ci", "/run/o/r/6"]]);
+  assert.match(waits.map((w) => w.textContent).join(), /waits to deploy.*waits for leave to run/);
+  const check = [...view.querySelectorAll(".check a")].find((a) => a.textContent === "build");
+  assert.equal(check.getAttribute("href"), "/run/o/r/5");
+  const closed = await page("/pr/o/r/7", { ...given, "/api/pull/o/r/7": pull({ commits, headRefOid: COMMIT, state: "MERGED" }) });
+  await settle(closed.window);
+  assert.equal(closed.view.querySelector(".waits"), null);
 });
 
 test("a repository's code is browsed at a ref", async () => {

@@ -113,6 +113,11 @@ select, input, textarea { font-size: 16px; }
 input[type=checkbox] { min-height: 0; width: 18px; height: 18px; padding: 0; vertical-align: -3px; }
 .wrap { display: block; padding: 4px 16px 8px; }
 .react[aria-pressed=true] { border-color: var(--accent); }
+.install > input { display: block; width: 100%; margin-top: 12px; }
+.install > div + div { margin-top: 16px; }
+p[role=status]:empty { display: none; }
+.waits { border-left: 3px solid var(--wait); }
+nav.facts a[aria-current=page] { color: inherit; font-weight: 600; text-decoration: none; }
 .sure > span { font-weight: 600; }
 .sure > input[type=text], .sure > textarea, .edit > input { display: block; width: 100%; margin: 8px 0; }
 .sure > label { display: block; margin: 8px 0; }

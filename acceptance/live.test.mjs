@@ -430,6 +430,8 @@ test("detente answers on its host when enabled", { skip: !HOSTS }, async (t) => 
   assert.match(await expectStatus(pageResp, 200, "detente page"), /id="view"/);
   assert.match(await expectStatus(await c.get("/app.js"), 200, "detente app.js"), /parsePatch/);
   await expectStatus(await c.get("/api/search?q=x"), 401, "anonymous detente search");
+  assert.match(await expectStatus(await c.get("/run/jaemk/mono/1"), 200, "detente run page"), /id="view"/);
+  await expectStatus(await c.get("/api/repo/jaemk/mono/run/1"), 401, "anonymous detente run");
   // The home screen app: its manifest, each icon it names, and the worker keeping the shell.
   const manifestResp = await c.get("/manifest.webmanifest");
   assert.equal(manifestResp.headers.get("content-type"), "application/manifest+json");
