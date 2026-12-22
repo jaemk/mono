@@ -327,16 +327,20 @@
   }
 
   /**
-   * What `make` makes of the pull request, made again when it changes (`page.changed`): a
-   * card stays open or closed as it was.
+   * What `make` makes of the pull request, made again when it changes (`page.changed`), or
+   * only when what `of` gives does: a card, and the line of quiet checks in it, stay open or
+   * closed as they were.
    */
-  function live(page, make) {
+  function live(page, make, of = null) {
     const holder = el("div", {});
+    let made;
+    const folds = () => ["details", "details.quiet"].map((which) => holder.querySelector(which));
     const draw = () => {
-      const open = holder.querySelector("details")?.open;
+      if (of && made === of()) return;
+      made = of?.();
+      const open = folds().map((fold) => fold?.open);
       holder.replaceChildren(...present([make()]));
-      const card = holder.querySelector("details");
-      if (card && open !== undefined) card.open = open;
+      folds().forEach((fold, i) => { if (fold && open[i] !== undefined) fold.open = open[i]; });
     };
     draw();
     page.parts.push(draw);
@@ -1096,6 +1100,7 @@
     /** Asks `name` to review, or with `remove` takes the request back. */
     const request = (buttons, name, remove = false) => act(buttons, status, async () => {
       await send(`${page.api}/act`, { action: "reviewers", reviewers: [name], ...(remove ? { remove: true } : {}) });
+      if (!remove) page.reviewer = "";
       await page.changed();
     });
     const requested = (login, user) => el("div", { class: "check" }, `${login} `, el("span", { class: "wait" }, "requested"),
@@ -1121,7 +1126,9 @@
     for (const a of asked) rows.push(requested(a.login || a.name || "someone", Boolean(a.login) && !["Bot", "Mannequin"].includes(a.__typename)));
     const list = el("div", {}, rows);
     const names = el("datalist", { id: "reviewers-offered" });
-    const login = el("input", { type: "text", placeholder: "GitHub user", "aria-label": "Reviewer to request", autocapitalize: "none", list: names.id });
+    const login = el("input", { type: "text", placeholder: "GitHub user", "aria-label": "Reviewer to request", autocapitalize: "none", list: names.id,
+      // Kept, as the card is made anew when the checks change.
+      value: page?.reviewer || null, on: { input: () => { page.reviewer = login.value; } } });
     const ask = el("button", { type: "button", on: { click: () => {
       const name = login.value.trim().replace(/^@/, "");
       if (!name) return null;
@@ -1209,7 +1216,14 @@
       if (open) run();
       else sure(this.parentElement, "Close this pull request?", "Close", run);
     } } }, open ? "Reopen" : "Close");
+    /** How to merge, as last picked. */
+    let picked = null;
+    /** Whether the pull request changed while a merge was being confirmed. */
+    let late = false;
     function draw() {
+      // The commit's title and message being written are not taken away.
+      late = pull.state === "OPEN" && Boolean(body.querySelector("textarea"));
+      if (late) return;
       if (pull.state !== "OPEN") {
         const gone = branch();
         body.replaceChildren(el("p", { class: "small" }, `This pull request is ${pull.state.toLowerCase()}.`),
@@ -1218,6 +1232,8 @@
       }
       const methods = Object.keys(MERGE).filter((m) => repo[`${m === "MERGE" ? "mergeCommit" : m.toLowerCase() + "Merge"}Allowed`]);
       const how = el("select", { "aria-label": "How to merge" }, methods.map((m) => el("option", { value: m }, MERGE[m])));
+      if (methods.includes(picked)) how.value = picked;
+      how.addEventListener("change", () => { picked = how.value; });
       // Merging asks first, with the commit's title and message to change (a rebase keeps
       // each commit's own) and whether the branch goes too.
       const merge = el("button", { type: "button", class: "primary", on: { click: () => {
@@ -1234,11 +1250,11 @@
             const said = written ? { title: title.value, message: message.value } : {};
             await send(`${page.api}/act`, { action: "merge", method, commit: page.tip || pull.headRefOid, ...said });
             pull.state = "MERGED";
-            if (tidy?.checked) {
-              await send(`${page.api}/act`, { action: "delete_branch", id: pull.headRef.id });
-              pull.headRef = null;
-            }
+            // The repository may delete it by itself first: the merge stands either way.
+            const tidied = !tidy?.checked || await send(`${page.api}/act`, { action: "delete_branch", id: pull.headRef.id }).then(() => true, () => false);
+            if (tidy?.checked && tidied) pull.headRef = null;
             await page.changed();
+            if (!tidied) return pull.headRef ? "Merged, but the branch was not deleted." : "Merged.";
             return tidy?.checked ? "Merged, and the branch deleted." : "Merged.";
           });
         } } }, "Merge");
@@ -1246,7 +1262,10 @@
           el("span", {}, `${MERGE[method]} into ${pull.baseRefName}?`),
           written && title, written && message,
           tidy && el("label", { class: "small" }, tidy, " Delete the branch after merging"),
-          el("div", { class: "buttons" }, go, el("button", { type: "button", class: "plain", on: { click: back } }, "Cancel")));
+          el("div", { class: "buttons" }, go, el("button", { type: "button", class: "plain", on: { click: () => {
+            back();
+            if (late) draw();
+          } } }, "Cancel")));
         row.replaceWith(asked);
       } } }, "Merge");
       const held = ["BLOCKED", "BEHIND"].includes(pull.mergeStateStatus);
@@ -1283,7 +1302,8 @@
       ].filter(Boolean);
       const blocked = missing.length ? `Merging is blocked: ${missing.join(", ")}.` : "Merging is blocked by the branch's rules.";
       const said = { CLEAN: "Ready to merge.", BLOCKED: blocked, BEHIND: "The branch is behind its base.",
-        DIRTY: "The branch has conflicts.", UNSTABLE: "Some checks failed.", DRAFT: "Drafts can not be merged.", HAS_HOOKS: "Ready to merge." };
+        DIRTY: "The branch has conflicts.", UNSTABLE: "Some checks failed.", DRAFT: "Drafts can not be merged.", HAS_HOOKS: "Ready to merge.",
+        UNKNOWN: "GitHub is working out whether it can be merged." };
       body.replaceChildren(
         el("p", { class: "small muted" }, said[pull.mergeStateStatus] || ""),
         writer && methods.length && !pull.isDraft ? el("div", { class: "buttons" }, how, merge, toggleAuto) : null,
@@ -2253,7 +2273,12 @@
       const from = all.findIndex((o) => o.thread === last);
       const { s, thread } = all[(Math.max(from, step > 0 ? -1 : 0) + step + all.length) % all.length];
       last = thread;
-      go(s, () => s.box(thread));
+      go(s, () => {
+        // Under the file's name, which stays at the top and may be of several lines.
+        const box = s.box(thread);
+        box.style.scrollMarginTop = `calc(${s.element.firstChild.getBoundingClientRect().height + 4}px + env(safe-area-inset-top))`;
+        return box;
+      });
     };
     const nextFile = () => {
       // The first below the one at the top of the screen, else around to the first.
@@ -2310,9 +2335,10 @@
     refresh();
     // The rest of the page, a tap away from anywhere in it.
     const said = el("span", { class: "small", role: "status" });
-    const to = (label, where) => el("button", { type: "button", on: { click: () => {
-      sheet.hidden = true;
-      for (const s of sections) s.settle();
+    const to = (label, where, below = false) => el("button", { type: "button", on: { click: () => {
+      unfold(false);
+      // Rows made later would move what is below the files.
+      for (const s of below ? sections : []) s.settle();
       where()?.scrollIntoView({ block: "start" });
     } } }, label);
     const share = el("button", { type: "button", on: { click: () => act([share], said, async () => {
@@ -2326,15 +2352,16 @@
         const checks = [...$("view").querySelectorAll("details.card")].find((c) => c.querySelector("summary")?.textContent.startsWith("Checks"));
         if (checks) checks.open = true;
         return checks;
-      }), to("Merge", () => $("view").querySelector("#merge")), share,
+      }), to("Merge", () => $("view").querySelector("#merge"), true), share,
       el("button", { type: "button", on: { click: () => page.reload() } }, "Refresh"),
       page.pull.url && outside(page.pull.url, "GitHub"),
       // Where there can be a desktop: the app's link to it is `detente://pr/OWNER/NAME/N`.
       page.pull.url && el("a", { class: "wide-only", href: `detente:/${location.pathname}` }, "Desktop app"), said);
-    const more = el("button", { "aria-expanded": "false", "aria-label": "More places in the page", on: { click: () => {
-      sheet.hidden = !sheet.hidden;
-      more.setAttribute("aria-expanded", String(!sheet.hidden));
-    } } }, "More");
+    const more = el("button", { "aria-expanded": "false", "aria-label": "More places in the page", on: { click: () => unfold(sheet.hidden) } }, "More");
+    const unfold = (on) => {
+      sheet.hidden = !on;
+      more.setAttribute("aria-expanded", String(on));
+    };
     $("bar").replaceChildren(comment, file, reviewing, more, sheet);
     $("bar").hidden = false;
 
@@ -2345,6 +2372,11 @@
     const keyed = (event) => {
       const typing = event.target.closest?.("input, textarea, select, [contenteditable]");
       if (typing || event.ctrlKey || event.metaKey || event.altKey || !sections.length) return;
+      if (event.key === "Escape" && !sheet.hidden) {
+        unfold(false);
+        more.focus();
+        return;
+      }
       const step = { j: 1, k: -1 }[event.key];
       if (step) {
         at = Math.max(0, Math.min(sections.length - 1, at + step));
@@ -2436,10 +2468,18 @@
       try {
         const now = await ask(api);
         for (const name of ["state", "isDraft", "mergeable", "mergeStateStatus", "reviewDecision", "latestReviews", "latestOpinionatedReviews",
-          "reviewRequests", "autoMergeRequest", "viewerCanUpdateBranch"]) pull[name] = now[name];
+          "reviewRequests", "autoMergeRequest", "viewerCanUpdateBranch", "headRef"]) pull[name] = now[name];
         if (now.headRefOid === (page.tip || pull.headRefOid)) pull.commits = now.commits;
       } catch { /* shown as it was */ }
       for (const draw of page.parts) draw();
+      settled();
+    };
+    // Whether it can be merged is worked out once GitHub is asked, so it is asked again soon.
+    let asks = 0;
+    const settled = () => {
+      if (pull.state !== "OPEN" || pull.mergeStateStatus !== "UNKNOWN" || asks >= 4) return;
+      asks += 1;
+      window.setTimeout(() => { if (current()) page.changed(); }, asks * 2000);
     };
     page.pending.watch(() => refresh());
     const review = reviewForm(page);
@@ -2460,12 +2500,13 @@
           el("span", {}, plural(pull.changedFiles, "file")), counts(pull),
           pull.state === "OPEN" && pull.mergeable === "CONFLICTING" && el("span", { class: "bad" }, "conflicts"))),
         pull.viewerCanUpdate && editPull(page)),
-      live(page, () => pull.bodyHTML && card("Description", true, clamped(text(pull.bodyHTML)))),
+      live(page, () => pull.bodyHTML && card("Description", true, clamped(text(pull.bodyHTML))), () => pull.bodyHTML),
       live(page, () => checks(pull, page)), live(page, () => reviewers(pull, page)), assignees(pull, page), labels(pull, page), talk,
       rangePicker(api, pull, (range) => load(range)),
       el("div", { class: "columns" }, index, el("div", {}, wrapToggle(list), page.suggestions.box, list, progress)),
       review, mergeBox(page), banner);
     if (wasReadOnly()) readOnly();
+    settled();
 
     // The files hold the threads, so they are made once those are here.
     const talked = await saying;
@@ -2728,7 +2769,7 @@
         live(page, () => el("h1", {}, titled(issue.title), " ", el("span", { class: "muted" }, `#${issue.number}`))),
         live(page, () => el("div", { class: "facts small" }, chip(issue), by(issue.author, issue.createdAt, Date.now()))),
         issue.viewerCanUpdate && editPull(page)),
-      live(page, () => issue.bodyHTML && card("Description", true, clamped(text(issue.bodyHTML)))),
+      live(page, () => issue.bodyHTML && card("Description", true, clamped(text(issue.bodyHTML))), () => issue.bodyHTML),
       assignees(issue, page), labels(issue, page),
       live(page, () => conversation(issue, Date.now(), page, true)),
       el("div", { class: "pad" }, write.element));

@@ -1457,6 +1457,28 @@ test("pull requests are merged, auto-merged, made drafts, and their branches del
   assert.deepEqual(sent.at(-1).body, { action: "delete_branch", id: "R1" });
   assert.equal(button(merge, "Delete branch"), undefined);
 
+  // Merged, though the branch could not be deleted: the repository had done it, or not.
+  for (const [headRef, said] of [[null, /Merged\.$/], [{ id: "R1" }, /Merged, but the branch was not deleted\.$/]]) {
+    const open = pull({ id: "P1", headRefOid: COMMIT, mergeStateStatus: "CLEAN", headRef: { id: "R1" }, isCrossRepository: false, repository });
+    const tidy = answers(open, [file("a.rs")]);
+    const one = await page("/pr/o/r/7", tidy);
+    const at = one.view.querySelector("#merge");
+    button(at, "Merge").click();
+    at.querySelector(".sure input[type=checkbox]").checked = true;
+    const act = one.window.fetch;
+    one.window.fetch = (url, options) => {
+      if (/delete_branch/.test(options?.body)) return Promise.resolve({ ok: false, status: 502, json: async () => ({ error: "Reference does not exist" }) });
+      tidy["/api/pull/o/r/7"] = { ...open, state: "MERGED", headRef };
+      tidy["/api/pull/o/r/7/act"] = { merged: true };
+      return act(url, options);
+    };
+    button(at.querySelector(".sure"), "Merge").click();
+    await settle(one.window);
+    await settle(one.window);
+    assert.match(at.textContent, said);
+    assert.equal(Boolean(button(at, "Delete branch")), Boolean(headRef));
+  }
+
   // Behind its base, the branch is brought up to date, and the new commit looked for.
   const behind = pull({ id: "P1", headRefOid: COMMIT, mergeStateStatus: "BEHIND", viewerCanUpdateBranch: true, repository: { ...repository, viewerPermission: "READ" } });
   const late = answers(behind, [file("a.rs")]);
@@ -1471,6 +1493,57 @@ test("pull requests are merged, auto-merged, made drafts, and their branches del
   assert.equal(button(reader.view.querySelector("#merge"), "Update branch"), undefined);
   assert.equal(reader.view.querySelector("#merge select"), null);
   assert.match(reader.view.querySelector("#merge").textContent, /Ready to merge/);
+});
+
+test("what is being read or written stays when the checks change, and merging is asked about again", async () => {
+  const repository = { viewerPermission: "WRITE", squashMergeAllowed: true, rebaseMergeAllowed: true };
+  const long = `<p>${"long ".repeat(300)}</p>`;
+  const checks = (state) => ({ nodes: [{ commit: { statusCheckRollup: { state, contexts: { nodes: Array.from({ length: 7 }, (_, k) => (
+    { __typename: "CheckRun", name: `c${k}`, status: "COMPLETED", conclusion: "SUCCESS" })) } } } }] });
+  const p = pull({ id: "P1", headRefOid: COMMIT, bodyHTML: long, mergeable: "UNKNOWN", mergeStateStatus: "UNKNOWN", headRef: null, repository, commits: checks("PENDING") });
+  const given = answers(p, [file("a.rs")]);
+  given["/api/pull/o/r/7/head"] = { headRefOid: COMMIT, state: "OPEN", commits: checks("SUCCESS") };
+  const waits = [];
+  const { view, window, bar } = await page("/pr/o/r/7", given, (w) => {
+    const real = w.setTimeout.bind(w);
+    w.setTimeout = (f, ms) => (ms >= 1000 ? waits.push([f, ms]) : real(f, ms));
+  });
+  await settle(window);
+  const merge = view.querySelector("#merge");
+  assert.match(merge.textContent, /GitHub is working out whether it can be merged\./);
+  assert.deepEqual(waits.map(([, ms]) => ms), [2000]);
+  const description = view.querySelector("details.card .text");
+  button(view, "Show all").click();
+  view.querySelector("details.quiet").open = true;
+  const login = view.querySelector("[aria-label='Reviewer to request']");
+  login.value = "c";
+  login.dispatchEvent(new window.Event("input"));
+  merge.querySelector("select").value = "REBASE";
+  merge.querySelector("select").dispatchEvent(new window.Event("change"));
+  merge.querySelector("select").value = "SQUASH";
+  button(merge, "Merge").click();
+  merge.querySelector("textarea").value = "why";
+  given["/api/pull/o/r/7"] = { ...p, mergeStateStatus: "CLEAN", commits: checks("SUCCESS") };
+  waits[0][0]();
+  await settle(window);
+  assert.equal(description.isConnected && !description.classList.contains("clamp"), true, "still shown whole");
+  assert.equal(view.querySelector("details.quiet").open, true);
+  assert.equal(view.querySelector("[aria-label='Reviewer to request']").value, "c");
+  assert.equal(merge.querySelector("textarea").value, "why");
+  button(merge, "Cancel").click();
+  assert.match(merge.textContent, /Ready to merge\./);
+  assert.equal(merge.querySelector("select").value, "REBASE", "as last picked");
+  assert.equal(waits.length, 1, "known, so not asked again");
+
+  // The sheet of places closes with Escape, and is told so.
+  const more = [...bar.querySelectorAll("button")].find((b) => b.textContent === "More");
+  more.click();
+  assert.equal(more.getAttribute("aria-expanded"), "true");
+  window.document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape" }));
+  assert.deepEqual([more.getAttribute("aria-expanded"), bar.querySelector(".sheet").hidden], ["false", true]);
+  more.click();
+  button(bar, "Files").click();
+  assert.equal(more.getAttribute("aria-expanded"), "false");
 });
 
 test("a banner says when the pull request changes while it is open", async () => {
