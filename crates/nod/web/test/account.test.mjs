@@ -249,7 +249,7 @@ test("the account page works before the partner joins", async (t) => {
   const page = await boot({ path: "/nod/account", me: ALONE, routes: { "GET /nod/api/account": [200, account({ partner: null })] } });
   t.after(page.stop);
   assert.equal(page.$("reset-btn"), null);
-  assert.equal(page.q(".back").getAttribute("href"), "/nod");
+  assert.equal(page.q(".back").getAttribute("href"), "/nod/settings");
 });
 
 test("signing out ends the session and shows sign in", async (t) => {

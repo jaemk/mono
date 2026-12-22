@@ -376,7 +376,8 @@
           pushSynced = true;
           syncPush();
         }
-        if (!me.partner && route.name !== "account") return await invitePage();
+        // the rest is between two people
+        if (!me.partner && route.name !== "account" && route.name !== "settings") return await invitePage();
         return await PAGES[route.name](route);
       } catch (e) {
         if (e.status === 401) {
@@ -1273,10 +1274,13 @@
 
     async function settingsPage() {
       setTab("");
-      const rr = await load("/rules");
-      if (!rr) return undefined;
+      const turn = seq;
+      // the rules wait for the partner; the rest of the page doesn't
+      const rr = me.partner ? await load("/rules") : null;
+      if (me.partner && !rr) return undefined;
       const push = await pushStatus();
-      const p = partnerName();
+      if (turn !== seq) return undefined;
+      const p = me.partner ? partnerName() : null;
       const here = deviceTz();
       const useHere = el("button", { class: "btn small", type: "button", id: "tz-btn" }, `use ${here}`);
       useHere.addEventListener("click", () => act(async () => {
@@ -1286,10 +1290,13 @@
         await render();
       }, useHere));
       return show(nav(BASE, "back", { class: "back" }),
-        el("section", { class: "group first" }, el("h2", {}, `Rules for ${p}`, el("small", {}, "you set these")), rulesForm(rr.partner)),
-        el("section", { class: "group" }, el("h2", {}, "My rules", el("small", {}, `${p} sets these`)),
-          readonlyRules(rr.mine, rr.mine_text),
-          rr.changes.length ? el("ul", { class: "changes" }, rr.changes.map((c) => el("li", {}, `${dateText(c.at)}, ${c.by}: ${c.what}`))) : null),
+        rr ? [
+          el("section", { class: "group first" }, el("h2", {}, `Rules for ${p}`, el("small", {}, "you set these")), rulesForm(rr.partner)),
+          el("section", { class: "group" }, el("h2", {}, "My rules", el("small", {}, `${p} sets these`)),
+            readonlyRules(rr.mine, rr.mine_text),
+            rr.changes.length ? el("ul", { class: "changes" }, rr.changes.map((c) => el("li", {}, `${dateText(c.at)}, ${c.by}: ${c.what}`))) : null),
+        ] : el("section", { class: "group first" }, el("h2", {}, "Rules"),
+          el("p", {}, "Once your partner joins, you set each other's rules here. ", nav(BASE, "Invite your partner"))),
         el("section", { class: "group" }, el("h2", {}, "This device"), el("div", { class: "panel" }, pushRow(push))),
         el("section", { class: "group" }, el("h2", {}, "Household"), el("div", { class: "panel" },
           el("div", { class: "setting" }, el("span", { class: "k" }, "Time zone", el("small", {}, "sets months and dates for both of you")),
@@ -1356,7 +1363,7 @@
         const v = await api("POST", "/reset");
         resetOut.replaceChildren(linkBox(v.url, `It sets a new password for ${a.partner.name} and works once, for ${v.hours} hours.`));
       }, reset));
-      return show(nav(a.partner ? BASE + "/settings" : BASE, "back", { class: "back" }),
+      return show(nav(BASE + "/settings", "back", { class: "back" }),
         el("section", { class: "group first" }, el("h2", {}, "Name", el("small", {}, `signed in as ${a.member.username}`)), nameForm),
         el("section", { class: "group" }, el("h2", {}, "Password"), pw),
         reset ? el("section", { class: "group" }, el("h2", {}, `${a.partner.name} forgot their password?`), el("p", {}, reset), resetOut) : null,
