@@ -715,8 +715,29 @@
 
   /** The text of the first suggestion in a comment's markdown, or null: "" removes the lines. */
   function suggestionOf(body) {
-    const found = /```suggestion[^\n]*\n([\s\S]*?)```/.exec((body || "").replace(/\r\n/g, "\n"));
-    return found ? found[1] : null;
+    // Read as Markdown is: a block ends at a fence as long as its own, so one of four
+    // backticks can hold one of three.
+    let block = null;
+    for (const line of (body || "").replace(/\r\n/g, "\n").split("\n")) {
+      const fence = /^( {0,3})(`{3,}|~{3,})(.*)$/.exec(line);
+      if (!block) {
+        // Backticks after the fence make it code in a line of text.
+        if (fence && !(fence[2][0] === "`" && fence[3].includes("`"))) {
+          block = { indent: fence[1].length, fence: fence[2], ours: /^\s*suggestion\b/.test(fence[3]), lines: [] };
+        }
+      } else if (fence && fence[2].startsWith(block.fence) && !fence[3].trim()) {
+        if (block.ours) return block.lines.map((l) => `${l}\n`).join("");
+        block = null;
+      } else block.lines.push(line.replace(new RegExp(`^ {0,${block.indent}}`), ""));
+    }
+    return null;
+  }
+
+  /** `code` as a suggestion, in a fence longer than any it holds. */
+  function suggesting(code) {
+    const longest = Math.max(2, ...(code.match(/`{3,}/g) || []).map((run) => run.length));
+    const fence = "`".repeat(longest + 1);
+    return `${fence}suggestion\n${code}\n${fence}`;
   }
 
   /**
@@ -1981,7 +2002,7 @@
       } } }, "Cancel");
       const suggest = el("button", { type: "button", on: { click: () => {
         const code = rows.slice(d.from, d.to + 1).filter((r) => r.kind !== "-").map((r) => r.text).join("\n");
-        write.text.value = `${write.text.value}${write.text.value ? "\n" : ""}\`\`\`suggestion\n${code}\n\`\`\``;
+        write.text.value = `${write.text.value}${write.text.value ? "\n" : ""}${suggesting(code)}`;
         write.text.focus();
       } } }, "Suggest a change");
       const write = composer("Comment", [["Comment", async (body) => {
@@ -2593,5 +2614,5 @@
   const started = start();
   // A worker keeps the shell, so the app opens when the network is slow or away.
   window.navigator.serviceWorker?.register("/sw.js").catch(() => {});
-  return { started, parsePatch, rowOf, named, ago, grammar, highlight, code, resumed, wordChanges };
+  return { started, parsePatch, rowOf, named, ago, grammar, highlight, code, resumed, wordChanges, suggestionOf, suggesting };
 });

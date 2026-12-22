@@ -152,8 +152,9 @@ A review comment on the head's lines holding a ` ```suggestion ` block offers "C
 suggestion", which commits the block's text in place of the comment's lines to the head branch,
 only when the branch is still at the commit the page read or made. "Add to batch" keeps it to
 be committed with others as one commit. A suggestion below lines already committed from the page
-is moved by the lines those added or removed, and one for the same lines is refused. The line comment box has "Suggest a
-change", which puts the commented lines in such a block.
+is moved by the lines those added or removed, and one for the same lines is refused. The line
+comment box has "Suggest a change", which puts the commented lines in such a block. A block is
+read as Markdown is, so one holding code blocks of its own is in a longer fence.
 
 ### DWEB-26
 With a line comment box open, tapping another line on the same side of the same hunk makes the

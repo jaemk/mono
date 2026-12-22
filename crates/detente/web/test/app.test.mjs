@@ -2195,6 +2195,23 @@ test("a pull request's header shows before what was said on it", async () => {
   assert.match(failed.view.textContent, /GitHub said 502/);
 });
 
+test("a suggestion holding code blocks is read and written whole", async () => {
+  const { made } = await page("/", { "/api/me": [401, {}], "/api/pulls": [401, {}] });
+  const code = "```js\nlet a;\n```";
+  assert.equal(made.suggesting("a"), "```suggestion\na\n```");
+  assert.equal(made.suggesting(code), `\`\`\`\`suggestion\n${code}\n\`\`\`\``);
+  const of = made.suggestionOf;
+  assert.equal(of(`Like this:\r\n${made.suggesting(code)}\r\nok?`), `${code}\n`);
+  assert.equal(of("~~~ suggestion\nx\n~~~"), "x\n");
+  assert.equal(of("  ```suggestion\n    x\n  ```"), "  x\n");
+  assert.equal(of("```suggestion\n```"), "", "the lines are taken out");
+  assert.equal(of("```rust\nx\n```\n```suggestion\ny\n```"), "y\n");
+  // Shown as text, not suggested.
+  for (const text of ["````md\n```suggestion\nx\n```\n````", "> ```suggestion\n> x\n> ```", "write ```suggestion x``` there", "```suggestion\nx", "", null]) {
+    assert.equal(of(text), null, text);
+  }
+});
+
 test("several suggestions are one commit, and later ones move with the lines committed", async () => {
   const suggests = (id, line, text, extra = {}) => thread({
     id, line, comments: { totalCount: 1, nodes: [said("<p>use this</p>", { id: `PRRC_${id}`, body: `\`\`\`suggestion\n${text}\`\`\`` })] }, ...extra,
