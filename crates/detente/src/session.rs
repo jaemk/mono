@@ -3,9 +3,12 @@
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
 use common::crypto::{decrypt_with_aad, encrypt_with_aad, Encrypted};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use std::time::{Duration, Instant};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-use crate::{github, Config, Resources};
+use crate::{github, Config, Resources, State};
 
 const SESSION: &str = "detente";
 const SIGNING_IN: &str = "detente-signing-in";
@@ -16,8 +19,12 @@ const SESSION_SECS: i64 = 30 * 24 * 60 * 60;
 const SIGNED_IN_SECS: i64 = 180 * 24 * 60 * 60;
 const SIGNING_IN_SECS: i64 = 10 * 60;
 
-/// How long a refreshed session is given to requests still holding the old one.
-const REFRESHED_FOR: Duration = Duration::from_secs(120);
+/// How long a refreshed session is given to requests still holding the old one: a phone that
+/// lost the answer with the new cookie asks again with the old.
+const REFRESHED_FOR: Duration = Duration::from_secs(600);
+
+/// What a refresh token gives, once it is here.
+pub type Refreshed = Arc<tokio::sync::OnceCell<Session>>;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Session {
@@ -137,8 +144,9 @@ pub fn session(state: &Resources, jar: &CookieJar) -> Option<Session> {
 }
 
 /// `session`, or when its token has expired or is about to, the one its refresh token gives. A
-/// refresh token works once, so requests sent together share what the first one got (DWEB-7).
-pub async fn fresh(state: &Resources, session: Session) -> Result<Session, github::Error> {
+/// refresh token works once, so requests sent together share what the first one got, and what it
+/// got is kept though the browser went away before the answer (DWEB-7).
+pub async fn fresh(state: &State, session: Session) -> Result<Session, github::Error> {
     if session.expires.is_none_or(|at| at - now() > 60) {
         return Ok(session);
     }
@@ -146,18 +154,27 @@ pub async fn fresh(state: &Resources, session: Session) -> Result<Session, githu
         return Err(github::Error::SignedOut);
     };
     let used = common::auth::token_hash(refresh);
-    let mut refreshed = state.refreshed.lock().await;
-    refreshed.retain(|_, (at, _)| at.elapsed() < REFRESHED_FOR);
-    if let Some((_, session)) = refreshed.get(&used) {
-        return Ok(session.clone());
-    }
-    let grant = github::refresh(state, refresh).await?;
-    // A session in use lasts on from here (DWEB-5).
-    let first = session.first.unwrap_or(session.since);
-    let mut session = grant.session(session.login, now());
-    session.first = Some(first);
-    refreshed.insert(used, (Instant::now(), session.clone()));
-    Ok(session)
+    let made = {
+        let mut refreshed = state.refreshed.lock().unwrap_or_else(|e| e.into_inner());
+        refreshed.retain(|_, (at, _)| at.elapsed() < REFRESHED_FOR);
+        let (_, made) = (refreshed.entry(used)).or_insert_with(|| (Instant::now(), Arc::default()));
+        made.clone()
+    };
+    let (state, refresh) = (state.clone(), refresh.clone());
+    let ask = async move {
+        let made = made.get_or_try_init(|| async {
+            let grant = github::refresh(&state, &refresh).await?;
+            // A session in use lasts on from here (DWEB-5).
+            let first = session.first.unwrap_or(session.since);
+            let mut made = grant.session(session.login, now());
+            made.first = Some(first);
+            Ok(made)
+        });
+        made.await.cloned()
+    };
+    // In a task of its own: a request is dropped when its browser goes away.
+    let asked = tokio::spawn(ask).await;
+    asked.unwrap_or_else(|e| Err(github::Error::Failed(format!("refreshing: {e}"))))
 }
 
 #[cfg(test)]
