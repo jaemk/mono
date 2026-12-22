@@ -592,6 +592,14 @@ mutation($id: ID!, $path: String!) {
   unmarkFileAsViewed(input: { pullRequestId: $id, path: $path }) { clientMutationId }
 }"#;
 
+pub const COMMIT: &str = r#"
+mutation($repo: String!, $branch: String!, $headline: String!, $head: GitObjectID!, $files: [FileAddition!]!) {
+  createCommitOnBranch(input: {
+    branch: { repositoryNameWithOwner: $repo, branchName: $branch }
+    message: { headline: $headline }, expectedHeadOid: $head, fileChanges: { additions: $files }
+  }) { commit { oid } }
+}"#;
+
 pub const EDIT_ISSUE_COMMENT: &str = r#"
 mutation($id: ID!, $body: String!) {
   updateIssueComment(input: { id: $id, body: $body }) { issueComment { bodyHTML } }

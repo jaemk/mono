@@ -1030,7 +1030,7 @@ test("comments are reacted to, edited, deleted, and their suggestions committed"
   given["/api/comment/PRRC_1/react"] = [{ ...groups[0], viewerHasReacted: true, reactors: { totalCount: 3 } }];
   given["/api/comment/PRRC_1/edit"] = { bodyHTML: "<p>changed</p>" };
   given["/api/comment/PRRC_1/delete"] = { deleted: true };
-  given["/api/pull/o/r/7/suggestion"] = [400, { error: "The branch has new commits. Reload to see them." }];
+  given["/api/pull/o/r/7/suggestions"] = [400, { error: "The branch has new commits. Reload to see them." }];
   const { view, sent, window } = await page("/pr/o/r/7", given, (w) => { w.confirm = () => true; });
   const box = view.querySelector(".thread .said");
   assert.equal(box.querySelector(".react").textContent, "\u{1F44D} 2");
@@ -1055,13 +1055,13 @@ test("comments are reacted to, edited, deleted, and their suggestions committed"
   const apply = button(box, "Commit suggestion");
   apply.click();
   await settle(window);
-  assert.deepEqual(sent.at(-1).body, { path: "a.rs", start: 1, end: 2, text: "fixed", commit: COMMIT });
+  assert.deepEqual(sent.at(-1).body, { commit: COMMIT, items: [{ path: "a.rs", start: 1, end: 2, text: "fixed\n" }] });
   assert.match(box.textContent, /The branch has new commits/);
   assert.equal(apply.disabled, false);
-  given["/api/pull/o/r/7/suggestion"] = { commit: "d".repeat(40) };
+  given["/api/pull/o/r/7/suggestions"] = { commit: "d".repeat(40) };
   apply.click();
   await settle(window);
-  assert.deepEqual([apply.textContent, apply.disabled], ["Committed", true]);
+  assert.deepEqual([button(box, "Commit suggestion"), button(box, "Committed").disabled], [undefined, true]);
 
   more.open = true;
   button(box, "Edit").click();
@@ -2147,4 +2147,41 @@ test("a pull request's header shows before what was said on it", async () => {
   // Refused, the page says so.
   const failed = await page("/pr/o/r/7", { ...answers(pull(), [file("a.rs")]), "/api/pull/o/r/7/said": [502, { error: "GitHub said 502" }] });
   assert.match(failed.view.textContent, /GitHub said 502/);
+});
+
+test("several suggestions are one commit, and later ones move with the lines committed", async () => {
+  const suggests = (id, line, text, extra = {}) => thread({
+    id, line, comments: { totalCount: 1, nodes: [said("<p>use this</p>", { id: `PRRC_${id}`, body: `\`\`\`suggestion\n${text}\`\`\`` })] }, ...extra,
+  });
+  const nodes = [suggests("t1", 2, "one\nmore\n", { startLine: 1 }), suggests("t2", 3, "a\nb\nc\n"), suggests("t3", 21, ""), suggests("t4", 21, "z\n")];
+  const given = answers(pull({ headRefOid: COMMIT, reviewThreads: { totalCount: 4, nodes } }), [file("a.rs")]);
+  const [first, second] = ["d".repeat(40), "e".repeat(40)];
+  given["/api/pull/o/r/7/suggestions"] = { commit: first };
+  const { view, sent, window } = await page("/pr/o/r/7", given);
+  const boxes = [...view.querySelectorAll(".thread")];
+  const strip = view.querySelector(".batch");
+  assert.equal(strip.hidden, true);
+  button(boxes[0], "Add to batch").click();
+  button(boxes[1], "Add to batch").click();
+  button(boxes[2], "Add to batch").click();
+  assert.match(strip.textContent, /3 suggestions to commit/);
+  button(boxes[2], "Remove from batch").click();
+  assert.match(strip.textContent, /2 suggestions to commit/);
+  button(strip, "Commit as one").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { commit: COMMIT, items: [
+    { path: "a.rs", start: 1, end: 2, text: "one\nmore\n" }, { path: "a.rs", start: 3, end: 3, text: "a\nb\nc\n" }] });
+  assert.equal(strip.hidden, true);
+  assert.ok(button(boxes[0], "Committed").disabled && button(boxes[1], "Committed").disabled);
+  // Two lines were added above it, and the branch is at the commit made.
+  given["/api/pull/o/r/7/suggestions"] = { commit: second };
+  button(boxes[2], "Commit suggestion").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { commit: first, items: [{ path: "a.rs", start: 23, end: 23, text: "" }] });
+  // Another for the same lines is not sent.
+  const before = sent.length;
+  button(boxes[3], "Commit suggestion").click();
+  await settle(window);
+  assert.equal(sent.length, before);
+  assert.match(boxes[3].textContent, /Another suggestion for these lines was committed/);
 });

@@ -148,7 +148,9 @@ base's.
 ### DWEB-25
 A review comment on the head's lines holding a ` ```suggestion ` block offers "Commit
 suggestion", which commits the block's text in place of the comment's lines to the head branch,
-only when the branch is still at the commit the page read. The line comment box has "Suggest a
+only when the branch is still at the commit the page read or made. "Add to batch" keeps it to
+be committed with others as one commit. A suggestion below lines already committed from the page
+is moved by the lines those added or removed, and one for the same lines is refused. The line comment box has "Suggest a
 change", which puts the commented lines in such a block.
 
 ### DWEB-26

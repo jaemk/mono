@@ -679,10 +679,57 @@
     CONFUSED: "\u{1F615}", HEART: "\u{2764}\u{FE0F}", ROCKET: "\u{1F680}", EYES: "\u{1F440}",
   };
 
-  /** The text of the first suggestion in a comment's markdown, or null. */
+  /** The text of the first suggestion in a comment's markdown, or null: "" removes the lines. */
   function suggestionOf(body) {
     const found = /```suggestion[^\n]*\n([\s\S]*?)```/.exec((body || "").replace(/\r\n/g, "\n"));
-    return found ? found[1].replace(/\n$/, "") : null;
+    return found ? found[1] : null;
+  }
+
+  /**
+   * The suggestions of a page to commit, one by one or several as one commit (DWEB-25). The
+   * page goes on showing the commit it was read at, so a suggestion below lines already
+   * committed is moved by what those added or removed.
+   */
+  function suggestionsOf(page) {
+    const committed = [];
+    const waiting = new Set();
+    const label = el("span", {});
+    const status = el("span", { class: "small", role: "status" });
+    const moved = ({ path, start, end, text }) => {
+      const before = committed.filter((c) => c.path === path);
+      if (before.some((c) => c.start <= end && start <= c.end)) {
+        throw new Error("Another suggestion for these lines was committed. Reload to see it.");
+      }
+      const by = before.filter((c) => c.end < start).reduce((sum, c) => sum + c.by, 0);
+      return { path, start: start + by, end: end + by, text };
+    };
+    const commit = async (all) => {
+      const sent = { commit: page.tip || page.pull.headRefOid, items: all.map((s) => moved(s)) };
+      const done = await send(`${page.api}/suggestions`, sent);
+      page.tip = done.commit;
+      for (const s of all) {
+        const lines = s.text ? s.text.replace(/\n$/, "").split("\n").length : 0;
+        committed.push({ ...s, by: lines - (s.end - s.start + 1) });
+        waiting.delete(s);
+        s.done();
+      }
+      draw();
+    };
+    const all = el("button", { type: "button", class: "primary", on: { click: () => act([all], status, () => commit([...waiting])) } });
+    const box = el("div", { class: "batch", hidden: true }, label, all, status);
+    const draw = () => {
+      box.hidden = !waiting.size;
+      label.textContent = `${plural(waiting.size, "suggestion")} to commit`;
+      all.textContent = "Commit as one";
+    };
+    return {
+      box, commit,
+      has: (s) => waiting.has(s),
+      toggle(s) {
+        if (!waiting.delete(s)) waiting.add(s);
+        draw();
+      },
+    };
   }
 
   /**
@@ -753,16 +800,21 @@
     const suggested = suggestionOf(comment.body);
     if (suggested !== null && thread && page && !page.read && thread.diffSide === "RIGHT" && !thread.isOutdated
       && thread.line && page.pull.state === "OPEN") {
-      const apply = el("button", { type: "button", on: { click: () => act([], status, async () => {
-        apply.disabled = true;
-        const done = await send(`${page.api}/suggestion`, {
-          path: thread.path, start: thread.startLine || thread.line, end: thread.line,
-          text: suggested, commit: page.pull.headRefOid,
-        });
-        page.pull.headRefOid = done.commit;
-        apply.textContent = "Committed";
-      }).then(() => { if (apply.textContent !== "Committed") apply.disabled = false; }) } }, "Commit suggestion");
-      acts.append(apply);
+      const batch = page.suggestions;
+      const suggestion = {
+        path: thread.path, start: thread.startLine || thread.line, end: thread.line, text: suggested,
+        done: () => {
+          both.replaceChildren(el("button", { type: "button", disabled: true }, "Committed"));
+        },
+      };
+      const later = el("button", { type: "button", "aria-pressed": "false", on: { click: () => {
+        batch.toggle(suggestion);
+        later.setAttribute("aria-pressed", String(batch.has(suggestion)));
+        later.textContent = batch.has(suggestion) ? "Remove from batch" : "Add to batch";
+      } } }, "Add to batch");
+      const apply = el("button", { type: "button", on: { click: () => act([apply, later], status, () => batch.commit([suggestion])) } }, "Commit suggestion");
+      const both = el("span", { class: "buttons" }, apply, later);
+      acts.append(both);
     }
     acts.append(more, status);
     element.append(acts);
@@ -1072,7 +1124,7 @@
           back();
           act([merge], status, async () => {
             const said = written ? { title: title.value, message: message.value } : {};
-            await send(`${page.api}/act`, { action: "merge", method, commit: pull.headRefOid, ...said });
+            await send(`${page.api}/act`, { action: "merge", method, commit: page.tip || pull.headRefOid, ...said });
             pull.state = "MERGED";
             if (tidy?.checked) {
               await send(`${page.api}/act`, { action: "delete_branch", id: pull.headRef.id });
@@ -1107,7 +1159,7 @@
       }) } }, pull.isDraft ? "Ready for review" : "Convert to draft");
       const behind = pull.mergeStateStatus === "BEHIND" && (pull.viewerCanUpdateBranch ?? writer);
       const update = behind && el("button", { type: "button", on: { click: () => act([update], status, async () => {
-        await send(`${page.api}/act`, { action: "update_branch", commit: pull.headRefOid });
+        await send(`${page.api}/act`, { action: "update_branch", commit: page.tip || pull.headRefOid });
         // The new commit shows as the banner's, once GitHub has made it.
         window.setTimeout(() => page.check(), 3000);
         return "Updating the branch.";
@@ -1151,7 +1203,7 @@
       asking = true;
       try {
         const now = await ask(`${page.api}/head`);
-        const moved = now.headRefOid !== page.pull.headRefOid;
+        const moved = now.headRefOid !== (page.tip || page.pull.headRefOid);
         if (moved || now.state !== page.pull.state) {
           banner.firstChild.textContent = moved ? "New commits were pushed. " : `It was ${now.state.toLowerCase()}. `;
           banner.hidden = false;
@@ -2179,6 +2231,7 @@
     const index = el("div", {});
     const progress = el("p", { class: "pad muted", role: "status" }, "Loading files...");
     const page = { api, pull, pending: pendingStore(path, () => page.pull.headRefOid, user), writing: writingStore(path, user), reload: () => pullPage(path), parts: [] };
+    page.suggestions = suggestionsOf(page);
     // What others see of the pull request after something was done to it: read again, but
     // for its commit, which the files shown are of.
     page.changed = async () => {
@@ -2186,7 +2239,7 @@
         const now = await ask(api);
         for (const name of ["state", "isDraft", "mergeable", "mergeStateStatus", "reviewDecision", "latestReviews",
           "reviewRequests", "autoMergeRequest", "viewerCanUpdateBranch"]) pull[name] = now[name];
-        if (now.headRefOid === pull.headRefOid) pull.commits = now.commits;
+        if (now.headRefOid === (page.tip || pull.headRefOid)) pull.commits = now.commits;
       } catch { /* shown as it was */ }
       for (const draw of page.parts) draw();
     };
@@ -2212,7 +2265,7 @@
       live(page, () => pull.bodyHTML && card("Description", true, clamped(text(pull.bodyHTML)))),
       live(page, () => checks(pull, page)), live(page, () => reviewers(pull, page)), assignees(pull, page), labels(pull, page), talk,
       rangePicker(api, pull, (range) => load(range)),
-      el("div", { class: "columns" }, index, el("div", {}, wrapToggle(list), list, progress)),
+      el("div", { class: "columns" }, index, el("div", {}, wrapToggle(list), page.suggestions.box, list, progress)),
       review, mergeBox(page), banner);
     if (wasReadOnly()) readOnly();
 

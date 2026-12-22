@@ -7,10 +7,14 @@ use axum::{
     Json, Router,
 };
 use axum_extra::extract::cookie::CookieJar;
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+use base64::{
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+    Engine,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
+    collections::BTreeMap,
     sync::{atomic::Ordering, Arc},
     time::Duration,
 };
@@ -138,8 +142,8 @@ pub fn router(state: State) -> Router {
         .route("/api/thread/{id}/resolve", post(resolve))
         .route("/api/viewed", post(mark_viewed))
         .route(
-            "/api/pull/{owner}/{repo}/{number}/suggestion",
-            post(suggestion),
+            "/api/pull/{owner}/{repo}/{number}/suggestions",
+            post(suggestions),
         )
         .route("/api/pull/{owner}/{repo}/{number}/act", post(act))
         .route("/api/pull/{owner}/{repo}/{number}/head", get(head))
@@ -1102,7 +1106,7 @@ async fn tree(
                 .split_whitespace()
                 .collect();
             let size = r["size"].as_u64().unwrap_or(0);
-            let read = || base64::engine::general_purpose::STANDARD.decode(packed).ok();
+            let read = || STANDARD.decode(packed).ok();
             let text = (size <= SHOWN && r["encoding"] == "base64")
                 .then(read)
                 .flatten()
@@ -1509,12 +1513,21 @@ async fn mark_viewed(
 }
 
 #[derive(Deserialize)]
+struct Suggestions {
+    commit: String,
+    items: Vec<Suggestion>,
+}
+
+/// The most suggestions made one commit.
+const SUGGESTIONS: usize = 50;
+
+/// The text put in place of the lines `start` to `end` of a file: nothing removes them.
+#[derive(Deserialize)]
 struct Suggestion {
     path: String,
     start: u32,
     end: u32,
     text: String,
-    commit: String,
 }
 
 /// `part` encoded as one segment of a url's path.
@@ -1557,25 +1570,41 @@ fn suggested(content: &str, start: u32, end: u32, text: &str) -> Option<String> 
     let newline = if ending.is_empty() { "\n" } else { ending };
     let mut made: String = lines[..start - 1].concat();
     if !text.is_empty() {
-        made.push_str(&text.lines().collect::<Vec<_>>().join(newline));
+        // One line break ends the text; more are blank lines of it.
+        let text = text.strip_suffix('\n').unwrap_or(text);
+        made.push_str(&text.split('\n').collect::<Vec<_>>().join(newline));
         made.push_str(ending);
     }
     made.push_str(&lines[end..].concat());
     Some(made)
 }
 
-/// Committing a suggestion to the head branch, when it is still at `commit` (DWEB-25).
-async fn suggestion(
+/// Every one of `items`, all of one file, put in `content`. None when one's lines are not in
+/// it or two are of the same lines.
+fn all_suggested(content: String, items: &mut [&Suggestion]) -> Option<String> {
+    // From the last, so the lines before keep their numbers.
+    items.sort_by_key(|s| std::cmp::Reverse(s.start));
+    if items.windows(2).any(|two| two[1].end >= two[0].start) {
+        return None;
+    }
+    let put = |content: String, s: &&Suggestion| suggested(&content, s.start, s.end, &s.text);
+    items.iter().try_fold(content, put)
+}
+
+/// Committing suggestions to the head branch as one commit, when it is still at `commit`
+/// (DWEB-25).
+async fn suggestions(
     AxumState(state): AxumState<State>,
     Path(named): Path<Named>,
     Writer(SignedIn { session, jar }): Writer,
-    Json(s): Json<Suggestion>,
+    Json(Suggestions { commit, items }): Json<Suggestions>,
 ) -> Response {
-    let Some(file) = url_path(&s.path) else {
-        return bad(jar, "Not a file of this pull request.");
-    };
-    if !named.ok() || !commit_ok(&s.commit) || s.text.chars().count() > LONGEST {
+    let long = |s: &Suggestion| s.text.chars().count() > LONGEST;
+    if !named.ok() || !commit_ok(&commit) || items.is_empty() || items.iter().any(long) {
         return bad(jar, "Not a suggestion of this pull request.");
+    }
+    if items.len() > SUGGESTIONS {
+        return bad(jar, "Too many suggestions for one commit.");
     }
     let token = &session.token;
     let path = format!("{}/pulls/{}", named.repo_path(), named.number);
@@ -1584,47 +1613,52 @@ async fn suggestion(
         Err(e) => return refused(&state, jar, e),
     };
     let head = &pull["head"];
-    if head["sha"].as_str() != Some(s.commit.as_str()) {
+    if head["sha"].as_str() != Some(commit.as_str()) {
         return bad(jar, "The branch has new commits. Reload to see them.");
     }
     let (Some(repo), Some(branch)) = (head["repo"]["full_name"].as_str(), head["ref"].as_str())
     else {
         return bad(jar, "The branch is gone.");
     };
-    let at = format!("/repos/{repo}/contents/{file}?ref={}", s.commit);
-    let found = match github::get(&state, token, &at).await {
-        Ok(found) => found,
-        Err(e) => return refused(&state, jar, e),
+    let mut files: BTreeMap<&str, Vec<&Suggestion>> = BTreeMap::new();
+    for item in &items {
+        files.entry(&item.path).or_default().push(item);
+    }
+    let mut additions = Vec::new();
+    for (path, items) in &mut files {
+        let Some(file) = url_path(path) else {
+            return bad(jar, "Not a file of this pull request.");
+        };
+        let at = format!("/repos/{repo}/contents/{file}?ref={commit}");
+        let found = match github::get(&state, token, &at).await {
+            Ok(found) => found,
+            Err(e) => return refused(&state, jar, e),
+        };
+        let packed: String = found["content"]
+            .as_str()
+            .unwrap_or_default()
+            .split_whitespace()
+            .collect();
+        let content = STANDARD.decode(packed).ok();
+        let content = content.and_then(|c| String::from_utf8(c).ok());
+        let Some(made) = content.and_then(|c| all_suggested(c, items)) else {
+            return bad(
+                jar,
+                "The suggestion's lines are not in the file, or two are of the same lines.",
+            );
+        };
+        additions.push(json!({ "path": path, "contents": STANDARD.encode(made) }));
+    }
+    let headline = match items.as_slice() {
+        [one] => format!("Apply suggestion to {}", one.path),
+        many => format!("Apply {} suggestions", many.len()),
     };
-    let packed: String = found["content"]
-        .as_str()
-        .unwrap_or_default()
-        .split_whitespace()
-        .collect();
-    let content = base64::engine::general_purpose::STANDARD
-        .decode(packed)
-        .ok();
-    let content = content.and_then(|c| String::from_utf8(c).ok());
-    let Some(made) = content.and_then(|c| suggested(&c, s.start, s.end, &s.text)) else {
-        return bad(jar, "The suggestion's lines are not in the file.");
-    };
-    let sent = json!({
-        "message": format!("Apply suggestion to {}", s.path),
-        "content": base64::engine::general_purpose::STANDARD.encode(made),
-        "sha": found["sha"], "branch": branch,
+    let variables = json!({
+        "repo": repo, "branch": branch, "headline": headline, "head": commit, "files": additions,
     });
-    let done = github::put(
-        &state,
-        token,
-        &format!("/repos/{repo}/contents/{file}"),
-        sent,
-    )
-    .await;
-    answer(
-        &state,
-        jar,
-        done.map(|d| json!({ "commit": d["commit"]["sha"] })),
-    )
+    let done = github::mutate(&state, token, github::COMMIT, variables).await;
+    let commit = |d: Value| json!({ "commit": d["createCommitOnBranch"]["commit"]["oid"] });
+    answer(&state, jar, done.map(commit))
 }
 
 /// Editing a comment, a review comment, or a review's text (DWEB-27).

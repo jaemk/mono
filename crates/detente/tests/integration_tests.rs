@@ -162,7 +162,8 @@ async fn graphql(
     Json(json!({ "data": data })).into_response()
 }
 
-const MUTATIONS: [&str; 17] = [
+const MUTATIONS: [&str; 18] = [
+    "createCommitOnBranch",
     "enablePullRequestAutoMerge",
     "disablePullRequestAutoMerge",
     "markPullRequestReadyForReview",
@@ -198,6 +199,7 @@ fn mutation(fake: &mut Fake, query: &str, variables: &Value) -> axum::response::
     }
     let done = match name {
         "addPullRequestReviewThreadReply" => json!({ "comment": { "bodyHTML": "<p>ok</p>" } }),
+        "createCommitOnBranch" => json!({ "commit": { "oid": "d".repeat(40) } }),
         "resolveReviewThread" => json!({ "thread": { "isResolved": true } }),
         "unresolveReviewThread" => json!({ "thread": { "isResolved": false } }),
         "updateIssueComment" => json!({ "issueComment": { "bodyHTML": "<p>edited</p>" } }),
@@ -1246,33 +1248,56 @@ async fn suggestions_ranges_reviews_and_comments_are_changed_as_the_user() {
     let (server, github) = site(ORIGIN).await;
     sign_in(&server).await;
     let commit = "c".repeat(40);
-    let sent = json!({ "path": "src/a b.rs", "start": 2, "end": 2, "text": "B", "commit": commit });
-    let done = write(&server, "/api/pull/o/r/7/suggestion", sent.clone()).await;
+    let to = "/api/pull/o/r/7/suggestions";
+    let item = |path: &str, start: u32, end: u32, text: &str| json!({ "path": path, "start": start, "end": end, "text": text });
+    let batch = |items: &[Value]| json!({ "commit": commit, "items": items });
+    let one = batch(&[item("src/a b.rs", 2, 2, "B\n")]);
+    let done = write(&server, to, one.clone()).await;
     done.assert_json(&json!({ "commit": "d".repeat(40) }));
     let read = format!("/repos/fork/r/contents/src/a%20b.rs?ref={commit}");
     assert_eq!(asked(&github, "contents"), [json!(read)]);
-    let put = &asked(&github, "put")[0];
-    assert_eq!(put[0], "/repos/fork/r/contents/src/a%20b.rs");
-    assert_eq!(put[1]["content"], "YQpCCmMK", "a, B, c");
+    let made = &asked(&github, "mutation")[0];
+    assert_eq!(made[0], "createCommitOnBranch");
     assert_eq!(
-        (&put[1]["sha"], &put[1]["branch"]),
-        (&json!("blob"), &json!("fix"))
+        made[1],
+        json!({
+            "repo": "fork/r", "branch": "fix", "head": commit,
+            "headline": "Apply suggestion to src/a b.rs",
+            "files": [{ "path": "src/a b.rs", "contents": "YQpCCmMK" }],
+        }),
+        "a, B, c"
     );
 
-    let moved = write(&server, "/api/pull/o/r/8/suggestion", sent.clone()).await;
+    // Several are one commit: a file's lines are those before any of them is made.
+    let three = batch(&[
+        item("a.rs", 1, 1, "A\nA2\n"),
+        item("b.rs", 1, 1, ""),
+        item("a.rs", 3, 3, "C"),
+    ]);
+    write(&server, to, three).await.assert_status_ok();
+    let made = &asked(&github, "mutation")[1][1];
+    assert_eq!(made["headline"], "Apply 3 suggestions");
+    assert_eq!(
+        made["files"],
+        json!([{ "path": "a.rs", "contents": "QQpBMgpiCkMK" }, { "path": "b.rs", "contents": "YgpjCg==" }]),
+        "A, A2, b, C and b, c"
+    );
+
+    let moved = write(&server, "/api/pull/o/r/8/suggestions", one).await;
     moved.assert_status_bad_request();
     assert!(moved.text().contains("new commits"));
-    let mut outside = sent.clone();
-    outside["end"] = 9.into();
-    write(&server, "/api/pull/o/r/7/suggestion", outside)
-        .await
-        .assert_status_bad_request();
-    let mut away = sent;
-    away["path"] = "../x".into();
-    write(&server, "/api/pull/o/r/7/suggestion", away)
-        .await
-        .assert_status_bad_request();
-    assert_eq!(asked(&github, "put").len(), 1);
+    for refused in [
+        batch(&[item("a.rs", 2, 9, "B")]),
+        batch(&[item("../x", 2, 2, "B")]),
+        batch(&[item("a.rs", 1, 2, "B"), item("a.rs", 2, 3, "C")]),
+        batch(&[]),
+        batch(&vec![item("a.rs", 1, 1, "B"); 51]),
+    ] {
+        write(&server, to, refused)
+            .await
+            .assert_status_bad_request();
+    }
+    assert_eq!(asked(&github, "mutation").len(), 2);
 
     let range = json!({
         "body": "both", "path": "a.rs", "line": 4, "start_line": 2, "side": "RIGHT", "commit": commit,
@@ -1336,7 +1361,7 @@ async fn suggestions_ranges_reviews_and_comments_are_changed_as_the_user() {
         .map(|m| m[0].clone())
         .collect();
     assert_eq!(
-        names,
+        names[2..],
         [
             "updatePullRequestReviewComment",
             "deleteIssueComment",
