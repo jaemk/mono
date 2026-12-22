@@ -917,6 +917,73 @@ async fn test_small_buys_and_the_allowance() {
 }
 
 #[tokio::test]
+async fn test_the_purchase_limit_counts_what_was_bought_in_its_period() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    assert_eq!(home(&james).await["buys"], Value::Null);
+    let mut rules: Value = alex.get("/api/rules").await.json::<Value>()["partner"].clone();
+    assert_eq!(rules["buy_limit"], Value::Null);
+    rules["buy_limit"] = json!({ "count": 2, "period": "week" });
+    let resp: Value = post(&alex, "/api/rules", rules.clone()).await.json();
+    assert_eq!(resp["changes"], json!(["purchase limit off -> 2 a week"]));
+    for bad in [
+        json!({ "count": 0, "period": "week" }),
+        json!({ "count": 2, "period": "day" }),
+    ] {
+        let mut r = rules.clone();
+        r["buy_limit"] = bad;
+        assert!(post(&alex, "/api/rules", r)
+            .await
+            .status_code()
+            .is_client_error());
+    }
+
+    // a request counts once bought, and a small buy when logged
+    let hat = id(&ask(&james, "hat", 2_000).await);
+    let standing = |bought: i64| json!({ "count": 2, "period": "week", "bought": bought });
+    assert_eq!(home(&james).await["buys"], standing(0));
+    decide(&alex, hat, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    act(&james, hat, "bought", json!({}))
+        .await
+        .assert_status_ok();
+    for title in ["coffee", "tea"] {
+        post(
+            &james,
+            "/api/small-buys",
+            json!({ "title": title, "price_cents": 650, "category": "food and drink" }),
+        )
+        .await
+        .assert_status_ok();
+    }
+    assert_eq!(home(&james).await["buys"], standing(3));
+    assert_eq!(home(&alex).await["partner_buys"], standing(3));
+    assert_eq!(home(&alex).await["buys"], Value::Null);
+    let r: Value = james.get("/api/rules").await.json();
+    assert_eq!(r["buys"], standing(3));
+    // past the limit it can still be asked for, and yes can still be said
+    let socks = id(&ask(&james, "socks", 3_200).await);
+    let v: Value = alex.get(&format!("/api/requests/{socks}")).await.json();
+    assert_eq!(v["buys"], standing(3));
+    decide(&alex, socks, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+
+    // eight days ago is another week
+    exec(
+        &state,
+        "UPDATE requests SET bought_at = now() - interval '8 days' WHERE id = $1",
+        hat,
+    )
+    .await;
+    assert_eq!(home(&james).await["buys"], standing(2));
+    rules["buy_limit"] = Value::Null;
+    post(&alex, "/api/rules", rules).await.assert_status_ok();
+    assert_eq!(home(&james).await["buys"], Value::Null);
+}
+
+#[tokio::test]
 async fn test_comments_reach_the_other_member() {
     let state = get_state().await;
     let (james, alex) = household(&state).await;

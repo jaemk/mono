@@ -64,8 +64,8 @@ p { margin: 0 0 12px; }
 .group h2 { font-size: 17px; font-weight: 750; margin: 0 0 10px; font-variation-settings: "CASL" 1; }
 .group h2 small { font-weight: 450; color: var(--muted); font-size: 14px; margin-left: 6px; font-variation-settings: "CASL" 0; }
 .summary { margin-top: 8px; }
-.kept { font-size: 17px; margin: 4px 0 0; }
-.kept b { font-weight: 750; }
+.unspent { font-size: 17px; margin: 4px 0 0; }
+.unspent b { font-weight: 750; }
 .allow { margin-top: 8px; }
 .allow-row { display: flex; justify-content: space-between; font-size: 15px; }
 .allow-bar { height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; margin-top: 6px; }
@@ -166,6 +166,8 @@ p { margin: 0 0 12px; }
 .qa dd { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
 .money { margin-top: 16px; padding-top: 14px; border-top: 1px dashed var(--line); font-size: 15px; }
 .money .over { color: var(--plum); font-weight: 650; }
+.money .line { margin: 0; }
+.money .line + .line { margin-top: 4px; }
 #ask-month:empty { display: none; }
 #ask-month .money { margin: -4px 0 0; padding: 0; border: 0; }
 .choices { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 18px; }
@@ -259,7 +261,9 @@ fieldset.field { border: 0; margin: 0; padding: 0; min-width: 0; }
 .setting .k { font-weight: 600; }
 .setting .k small { display: block; font-weight: 420; color: var(--muted); font-size: 13px; }
 .setting > input, .setting > select, .setting .price-in { width: 120px; flex: none; }
-.setting > input, .setting > select { border: 2px solid var(--line); border-radius: 8px; padding: 7px 9px; background: var(--paper); text-align: right; }
+.setting > input, .setting > select, .limit input, .limit select { border: 2px solid var(--line); border-radius: 8px; padding: 7px 9px; background: var(--paper); text-align: right; }
+.limit { display: flex; gap: 6px; flex: none; }
+.limit input { width: 54px; }
 .setting .price-in input { min-height: 38px; background: var(--paper); text-align: right; padding: 7px 9px 7px 26px; }
 .tiers { width: 100%; border-collapse: collapse; font-size: 15px; margin: 4px 0 6px; }
 .tiers td { padding: 6px 0; border-bottom: 1px dashed var(--line); }

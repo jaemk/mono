@@ -12,7 +12,7 @@ test("settings edit the partner's rules and show mine read only", async (t) => {
   } });
   t.after(page.stop);
   assert.match(page.text(), /Rules for Alex you set these/);
-  assert.equal(page.text("#my-rules"), "Ask over $10 Cooling off 1 day from $50, 3 days from $200, 7 days from $1,000 Monthly allowance $200 Price slack 10% Approval lasts 14 days");
+  assert.equal(page.text("#my-rules"), "Ask over $10 Cooling off 1 day from $50, 3 days from $200, 7 days from $1,000 Monthly allowance $200 Purchase limit none Price slack 10% Approval lasts 14 days");
   assert.equal(page.text(".changes"), "Dec 1, Alex: allowance $250 -> $200");
   const f = page.$("rules-form");
   assert.equal(f.elements.ask_over.value, "10");
@@ -28,6 +28,7 @@ test("settings edit the partner's rules and show mine read only", async (t) => {
     ask_over_cents: 2000,
     tiers: [{ floor_cents: 5000, wait_hours: 12 }, { floor_cents: 20000, wait_hours: 72 }, { floor_cents: 100000, wait_hours: 168 }],
     allowance_cents: 15000,
+    buy_limit: null,
     slack_pct: 15,
     approval_days: 30,
   });
@@ -40,6 +41,30 @@ test("ask over can be nothing, so everything is asked for", async (t) => {
   page.$("rules-form").elements.ask_over.value = "0";
   await page.submit("#rules-form");
   assert.equal(page.last("POST /nod/api/rules").body.ask_over_cents, 0);
+});
+
+test("a purchase limit is set for a week, a month, or a year", async (t) => {
+  const page = await boot({ path: "/nod/settings", routes: {
+    "GET /nod/api/rules": [200, rules({ mine: { ...RULES, buy_limit: { count: 12, period: "year" } }, partner: { ...RULES, buy_limit: { count: 3, period: "week" } } })],
+    "POST /nod/api/rules": [200, { changes: ["purchase limit 3 a week -> 5 a month"] }],
+  } });
+  t.after(page.stop);
+  assert.match(page.text("#my-rules"), /Purchase limit 12 a year/);
+  const f = () => page.$("rules-form").elements;
+  assert.deepEqual([f().buys.value, f().period.value], ["3", "week"]);
+  for (const bad of ["0", "2.5", "many"]) {
+    f().buys.value = bad;
+    await page.submit("#rules-form");
+    assert.equal(page.toast(), "Type a purchase limit, like 3, or leave it blank.");
+  }
+  assert.equal(page.callsTo("POST /nod/api/rules").length, 0);
+  f().buys.value = "5";
+  f().period.value = "month";
+  await page.submit("#rules-form");
+  assert.deepEqual(page.last("POST /nod/api/rules").body.buy_limit, { count: 5, period: "month" });
+  f().buys.value = "";
+  await page.submit("#rules-form");
+  assert.equal(page.last("POST /nod/api/rules").body.buy_limit, null);
 });
 
 test("tiers are added and removed", async (t) => {

@@ -3,8 +3,8 @@
 Purchase approval for two people at `/nod`. Each partner asks the other before buying something
 for themselves, and each sets the rules the other asks under: the amount that needs asking, how
 long a request waits before it can be approved, and a monthly allowance. Requests carry a reason,
-wait out a cooling-off period, and end bought, refused, withdrawn, or expired; what was not spent
-is counted as kept.
+wait out a cooling-off period, and end bought, refused, withdrawn, or expired; what was asked for
+but not spent is counted.
 
 ## Serving and storage
 
@@ -72,6 +72,7 @@ rules but can't change them. The rules are:
 | ask over | $10.00 | a purchase over this needs a request; at or under it, none |
 | cooling off | see NOD-11 | how long a request waits before it can be approved |
 | allowance | off | a monthly amount, or off (NOD-22) |
+| purchase limit | off | how many purchases a week, month, or year may have, or off (NOD-39) |
 | price slack | 10% | how far over the approved amount the actual price may be (NOD-18) |
 | approval lasts | 14 days | how long an approval stays open to buy (NOD-19) |
 
@@ -82,7 +83,7 @@ waits are whole hours from 0 to 30 days. The wait for a price is that of the hig
 floor it reaches.
 
 ### NOD-12
-A rule change takes effect at once for new requests and for allowance math, and does not change
+A rule change takes effect at once for new requests and for allowance and limit math, and does not change
 the wait of a request already asked. The member whose rules changed is notified (NOD-27) and the
 change is listed on their rules page with who changed it and when.
 
@@ -168,7 +169,7 @@ Either member can comment on any request, in any state, at most 1000 characters.
 change, edit, decision, and comment is kept in the request's history in order, with who and when.
 History is never edited or deleted.
 
-## Allowance and kept money
+## Allowance, purchase limit, and money not spent
 
 ### NOD-22
 With an allowance set, a month's spend is the actual price of requests bought that month plus the
@@ -176,11 +177,19 @@ small buys logged that month, by the household's time zone. Going over the allow
 the ask form, an open request's page, and the decision card show spend against the allowance and
 what this request would make it, and the home page shows spend against it.
 
+### NOD-39
+With a purchase limit set, the purchases in its period are the requests bought in it plus the small
+buys logged in it. Periods are calendar ones in the household's time zone: the week from Monday,
+the month, or the year. The limit is a whole number from 1 to 1000. Like the allowance, going over
+it is allowed, and it shows in the same places: how many were made of how many, and what this one
+would make it.
+
 ### NOD-23
-Kept money is the price of refused, withdrawn, and expired requests (for an expired one, its
+Money not spent is the price of refused, withdrawn, and expired requests (for an expired one, its
 approved amount). Requests linked by asking again (NOD-16) count once, by the last one in the
-chain: kept if it ended refused, withdrawn, or expired, nothing if it was bought or is still open.
-Parked requests count as nothing until they end.
+chain: its price if it ended refused, withdrawn, or expired, nothing if it was bought or is still
+open. Parked requests count as nothing until they end. The api calls it `kept`; the interface says
+`asked for but not spent`.
 
 ## After buying
 
@@ -248,8 +257,9 @@ every minute while visible and untouched, keeping the scroll position, and keep 
 the server can't be reached.
 
 ### NOD-31
-`mine` shows, in order: a "worth it?" prompt if one is due; a line with kept money this year and,
-with an allowance, this month's spend against it; and the member's requests grouped as approved (go
+`mine` shows, in order: a "worth it?" prompt if one is due; what was asked for but not
+spent this year, if anything, this month's spend against the allowance, and this period's purchases
+against the limit, for each that is set; and the member's requests grouped as approved (go
 buy, with time left), waiting on <partner>, sleeping on it (cooling, with time left and a bar
 filling toward `decide_after`), and later (parked, with the date). Each group hides when empty.
 Below them are links to history, stats, and gift ideas. A fixed bottom button reads `ask for
@@ -257,8 +267,8 @@ something`.
 
 ### NOD-32
 `to decide` shows the partner's waiting requests oldest first as full cards: title, price, link,
-category, the answers (NOD-13), how long ago it was asked, the partner's allowance line with this
-request added, and the decision buttons (NOD-17). Under them, the partner's cooling requests are
+category, the answers (NOD-13), how long ago it was asked, the partner's allowance and
+purchase limit with this request added, and the decision buttons (NOD-17). Under them, the partner's cooling requests are
 listed with time left and a `no` and `skip the wait` on each. `no` always opens a note first, so
 one tap refuses nothing. An empty list says "nothing to
 decide".
@@ -276,7 +286,7 @@ Settings has: rules for <partner> (editable), my rules (read only, with the chan
 NOD-12), notifications for this device, the household time zone, and the account (NOD-9).
 
 ### NOD-36
-Stats show, per month for the last 12 months: bought, kept, and small buys for each member; the
+Stats show, per month for the last 12 months: bought, not spent (NOD-23), and small buys for each member; the
 share of requests approved, refused, and withdrawn; spend by category; and the average "worth it?"
 rating by category.
 

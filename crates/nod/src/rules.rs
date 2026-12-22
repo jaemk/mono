@@ -12,6 +12,7 @@ pub const MAX_WAIT_HOURS: i32 = 30 * 24;
 pub const MAX_TIERS: usize = 10;
 pub const MAX_APPROVAL_DAYS: i32 = 90;
 pub const MAX_SLACK_PCT: i32 = 100;
+pub const MAX_BUY_LIMIT: i32 = 1_000;
 /// Rule changes the rules page lists (NOD-12).
 pub const CHANGES_SHOWN: i64 = 20;
 
@@ -22,6 +23,48 @@ pub struct Tier {
     pub wait_hours: i32,
 }
 
+/// The calendar span a purchase limit counts over (NOD-39).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Period {
+    Week,
+    Month,
+    Year,
+}
+
+impl Period {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Period::Week => "week",
+            Period::Month => "month",
+            Period::Year => "year",
+        }
+    }
+
+    /// As stored; the table allows no other text.
+    fn stored(s: &str) -> Period {
+        match s {
+            "week" => Period::Week,
+            "year" => Period::Year,
+            _ => Period::Month,
+        }
+    }
+}
+
+/// At most `count` purchases a `period` (NOD-39).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuyLimit {
+    pub count: i32,
+    pub period: Period,
+}
+
+impl BuyLimit {
+    /// The limit for people: `3 a week`.
+    pub fn text(self) -> String {
+        format!("{} a {}", self.count, self.period.as_str())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Rules {
     /// A purchase over this needs a request.
@@ -30,6 +73,9 @@ pub struct Rules {
     pub tiers: Vec<Tier>,
     /// A monthly amount, or none.
     pub allowance_cents: Option<i64>,
+    /// How many purchases a period may have, or none.
+    #[serde(default)]
+    pub buy_limit: Option<BuyLimit>,
     /// How far over the approved amount the actual price may be, in percent.
     pub slack_pct: i32,
     /// How long an approval stays open to buy.
@@ -56,6 +102,7 @@ impl Default for Rules {
                 },
             ],
             allowance_cents: None,
+            buy_limit: None,
             slack_pct: 10,
             approval_days: 14,
         }
@@ -104,6 +151,13 @@ impl Rules {
                 return Err(ApiError::invalid(format!(
                     "the allowance must be from $0.01 to {}, or off",
                     dollars(MAX_CENTS)
+                )));
+            }
+        }
+        if let Some(l) = self.buy_limit {
+            if !(1..=MAX_BUY_LIMIT).contains(&l.count) {
+                return Err(ApiError::invalid(format!(
+                    "the purchase limit must be from 1 to {MAX_BUY_LIMIT}, or off"
                 )));
             }
         }
@@ -178,6 +232,14 @@ impl Rules {
                 text(new.allowance_cents)
             ));
         }
+        if self.buy_limit != new.buy_limit {
+            let text = |l: Option<BuyLimit>| l.map_or("off".to_string(), BuyLimit::text);
+            out.push(format!(
+                "purchase limit {} -> {}",
+                text(self.buy_limit),
+                text(new.buy_limit)
+            ));
+        }
         if self.slack_pct != new.slack_pct {
             out.push(format!(
                 "price slack {}% -> {}%",
@@ -198,7 +260,8 @@ impl Rules {
 /// The rules for `member`'s purchases.
 pub async fn load(conn: &mut PgConnection, member: i64) -> Result<Rules> {
     let row = sqlx::query(
-        "SELECT ask_over_cents, tiers, allowance_cents, slack_pct, approval_days
+        "SELECT ask_over_cents, tiers, allowance_cents, buy_limit, buy_period, slack_pct,
+             approval_days
          FROM rules WHERE member_id = $1",
     )
     .bind(member)
@@ -211,6 +274,12 @@ pub async fn load(conn: &mut PgConnection, member: i64) -> Result<Rules> {
         ask_over_cents: row.get("ask_over_cents"),
         tiers: serde_json::from_value(row.get("tiers"))?,
         allowance_cents: row.get("allowance_cents"),
+        buy_limit: row
+            .get::<Option<i32>, _>("buy_limit")
+            .map(|count| BuyLimit {
+                count,
+                period: Period::stored(row.get("buy_period")),
+            }),
         slack_pct: row.get("slack_pct"),
         approval_days: row.get("approval_days"),
     })
@@ -220,11 +289,11 @@ pub async fn load(conn: &mut PgConnection, member: i64) -> Result<Rules> {
 pub async fn save(conn: &mut PgConnection, member: i64, rules: &Rules) -> Result<()> {
     sqlx::query(
         "INSERT INTO rules (member_id, ask_over_cents, tiers, allowance_cents, slack_pct,
-             approval_days)
-         VALUES ($1, $2, $3, $4, $5, $6)
+             approval_days, buy_limit, buy_period)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
          ON CONFLICT (member_id) DO UPDATE SET
              ask_over_cents = $2, tiers = $3, allowance_cents = $4, slack_pct = $5,
-             approval_days = $6, updated = now()",
+             approval_days = $6, buy_limit = $7, buy_period = $8, updated = now()",
     )
     .bind(member)
     .bind(rules.ask_over_cents)
@@ -232,6 +301,8 @@ pub async fn save(conn: &mut PgConnection, member: i64, rules: &Rules) -> Result
     .bind(rules.allowance_cents)
     .bind(rules.slack_pct)
     .bind(rules.approval_days)
+    .bind(rules.buy_limit.map(|l| l.count))
+    .bind(rules.buy_limit.map_or(Period::Month, |l| l.period).as_str())
     .execute(&mut *conn)
     .await?;
     Ok(())
@@ -302,6 +373,7 @@ pub fn to_json(rules: &Rules) -> Value {
         "ask_over_cents": rules.ask_over_cents,
         "tiers": rules.tiers,
         "allowance_cents": rules.allowance_cents,
+        "buy_limit": rules.buy_limit,
         "slack_pct": rules.slack_pct,
         "approval_days": rules.approval_days,
     })
@@ -381,6 +453,20 @@ mod tests {
                 ..Rules::default()
             },
             Rules {
+                buy_limit: Some(BuyLimit {
+                    count: 0,
+                    period: Period::Week,
+                }),
+                ..Rules::default()
+            },
+            Rules {
+                buy_limit: Some(BuyLimit {
+                    count: MAX_BUY_LIMIT + 1,
+                    period: Period::Year,
+                }),
+                ..Rules::default()
+            },
+            Rules {
                 slack_pct: 101,
                 ..Rules::default()
             },
@@ -430,6 +516,10 @@ mod tests {
             ask_over_cents: 2_000,
             tiers: vec![tier(5_000, 48)],
             allowance_cents: Some(20_000),
+            buy_limit: Some(BuyLimit {
+                count: 3,
+                period: Period::Week,
+            }),
             slack_pct: 5,
             approval_days: 7,
         };
@@ -439,6 +529,7 @@ mod tests {
                 "ask over $10 -> $20",
                 "cooling off 1 day from $50, 3 days from $200, 7 days from $1,000 -> 2 days from $50",
                 "allowance off -> $200",
+                "purchase limit off -> 3 a week",
                 "price slack 10% -> 5%",
                 "approval lasts 14 days -> 7 days",
             ]
