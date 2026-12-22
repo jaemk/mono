@@ -352,6 +352,14 @@ async fn head(Path(path): Path<(String, String, u32)>) -> Json<Value> {
 
 async fn contents(AxumState(fake): AxumState<GitHub>, uri: Uri) -> axum::response::Response {
     (fake.lock().unwrap().asked).push(("contents".into(), json!(uri.to_string())));
+    if uri.path().ends_with("limited.rs") {
+        let spent = [("x-ratelimit-remaining", "0"), ("retry-after", "90")];
+        return (StatusCode::FORBIDDEN, spent, "{}").into_response();
+    }
+    if uri.path().ends_with("refused.rs") {
+        let said = json!({ "message": "Resource not accessible by integration" });
+        return (StatusCode::FORBIDDEN, Json(said)).into_response();
+    }
     if uri.path().ends_with("big.bin") {
         return vec![0u8; detente::github::RAW_LIMIT + 1].into_response();
     }
@@ -387,6 +395,14 @@ async fn put_contents(
 ) -> Json<Value> {
     (fake.lock().unwrap().asked).push(("put".into(), json!([uri.path(), body])));
     Json(json!({ "commit": { "sha": "d".repeat(40) } }))
+}
+
+/// A repository that was renamed, as GitHub answers for its old name.
+async fn renamed(headers: HeaderMap, uri: Uri) -> axum::response::Response {
+    let host = headers[header::HOST].to_str().unwrap();
+    let rest = uri.path().trim_start_matches("/repos/o/renamed");
+    let to = format!("http://{host}/repositories/5{rest}");
+    (StatusCode::MOVED_PERMANENTLY, [(header::LOCATION, to)]).into_response()
 }
 
 /// The site at `origin` with a GitHub of its own, in a browser keeping its cookies.
@@ -457,6 +473,19 @@ async fn site_with(config: Config) -> (TestServer, GitHub) {
             post(rest),
         )
         .route("/raw-log", get(raw_log))
+        .route("/repos/o/renamed/{*rest}", get(renamed).post(renamed))
+        .route("/repositories/5/issues/{number}/comments", post(posted))
+        .route("/repositories/5/contents/{*path}", get(contents))
+        .route("/repositories/5/actions/jobs/{job}/logs", get(rest))
+        .route(
+            "/repositories/5/pulls/{number}/commits",
+            get(|| async { Json(json!([{ "sha": "1", "commit": { "message": "moved" } }])) }),
+        )
+        // An answer cut short.
+        .route(
+            "/repos/o/cut/pulls/{number}/commits",
+            get(|| async { r#"[{ "sha": "1", "com"# }),
+        )
         .route(
             "/repos/{owner}/{repo}/contents/{*path}",
             get(contents).put(put_contents),
@@ -830,6 +859,50 @@ async fn large_files_are_refused_and_the_larger_reads_are_counted() {
     assert_eq!(asked(&github, "variables").len(), 119, "none sent on");
     // Other reads go on.
     server.get("/api/pulls").await.assert_status_ok();
+}
+
+/// DWEB-8
+#[tokio::test]
+async fn a_renamed_repository_is_read_and_written_where_it_is_now() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let commits = server.get("/api/pull/o/renamed/7/commits").await;
+    commits.assert_status_ok();
+    assert_eq!(commits.json::<Value>()[0]["message"], "moved");
+    // What is written is sent again as it was, not made a read.
+    let sent = write(
+        &server,
+        "/api/pull/o/renamed/7/comment",
+        json!({ "body": "hi" }),
+    )
+    .await;
+    sent.assert_status_ok();
+    let posted = &asked(&github, "post")[0];
+    assert_eq!(posted[0], "/repositories/5/issues/7/comments");
+    assert_eq!(posted[1], json!({ "body": "hi" }));
+    let commit = "c".repeat(40);
+    let raw = format!("/api/pull/o/renamed/7/raw?path=a.rs&ref={commit}");
+    server.get(&raw).await.assert_status_ok();
+    let log = server.get("/api/pull/o/renamed/7/log/11").await;
+    log.assert_status_ok();
+    assert_eq!(asked(&github, "log")[0][1], false, "without the token");
+}
+
+/// DWEB-47
+#[tokio::test]
+async fn an_answer_cut_short_is_no_answer_and_a_file_refused_says_why() {
+    let (server, _) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let cut = server.get("/api/pull/o/cut/7/commits").await;
+    cut.assert_status(StatusCode::BAD_GATEWAY);
+    assert_eq!(cut.json::<Value>()["kind"], "failed");
+    let raw = |path: &str| format!("/api/pull/o/r/7/raw?path={path}&ref={}", "c".repeat(40));
+    let limited = server.get(&raw("limited.rs")).await;
+    limited.assert_status(StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(limited.header("retry-after"), "90");
+    let refused = server.get(&raw("refused.rs")).await;
+    refused.assert_status_forbidden();
+    assert_eq!(refused.json::<Value>()["kind"], "not_installed");
 }
 
 /// DWEB-7
