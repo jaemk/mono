@@ -291,8 +291,8 @@ test("the first page lists what was opened lately and the repositories reached",
   const who = { "/api/who": { login: "me" } };
   const opened = await page("/pr/o/r/7", { ...answers(pull(), [file("a.rs")]), ...who });
   const kept = () => JSON.parse(opened.window.localStorage.getItem("me/recent"));
-  assert.deepEqual(kept().map(({ at, ...seen }) => [seen, typeof at]),
-    [[{ path: "/pr/o/r/7", repo: "o/r", number: 7, title: "Fix <b>it</b>" }, "number"]]);
+  assert.deepEqual(kept().map(({ at, updated, ...seen }) => [seen, typeof at, typeof updated]),
+    [[{ path: "/pr/o/r/7", repo: "o/r", number: 7, title: "Fix <b>it</b>" }, "number", "number"]]);
   const issue = { id: "I1", number: 8, title: "Broken `x`", url: "u", state: "OPEN", createdAt: when, bodyHTML: "", author: { login: "ann" },
     comments: { totalCount: 0, nodes: [] } };
   const carry = (w) => w.localStorage.setItem("me/recent", JSON.stringify(kept()));
@@ -1980,6 +1980,51 @@ test("an issue is read, commented on, edited, labeled, assigned, closed, and reo
   assert.ok(!/Conversation|Description/.test(read.view.textContent));
   const gone = await page("/issue/o/r/9", {});
   assert.match(gone.view.querySelector("[role=alert]").textContent, /no \/api\/issue\/o\/r\/9/);
+});
+
+test("rows updated since they were opened have a dot, but not for what the reader did", async () => {
+  const at = Date.parse(when);
+  const who = { "/api/who": { login: "me" } };
+  const seen = (path, updated) => ({ path, repo: "o/r", number: Number(path.split("/").at(-1)), title: "t", updated, at });
+  const keep = (list) => (w) => w.localStorage.setItem("me/recent", JSON.stringify(list));
+  const dotted = (view) => [...view.querySelectorAll("a.row")].filter((a) => a.querySelector(".news")).map((a) => a.getAttribute("href"));
+  const issue = { __typename: "Issue", number: 4, title: "Broken", url: "u", state: "OPEN", updatedAt: when,
+    repository: { nameWithOwner: "o/r" }, author: { login: "bo" }, comments: { totalCount: 1 } };
+  // 1 was updated since, 2 was not, 3 was never opened, and 5 is of a version that kept only
+  // when it was opened.
+  const list = [seen("/pr/o/r/1", at - 1000), seen("/pr/o/r/2", at), seen("/issue/o/r/4", at - 1000),
+    { ...seen("/pr/o/r/5"), at: at - 1000 }, seen("/pr/o/r/6", at - 1000)];
+  const found = { issueCount: 5, nodes: [row(1), row(2), row(3), issue, row(5)] };
+
+  const search = await page("/search?q=x", { "/api/search?q=x": { found }, ...who }, keep(list));
+  assert.deepEqual(dotted(search.view), ["/pr/o/r/1", "/issue/o/r/4", "/pr/o/r/5"]);
+  assert.equal(search.view.querySelector(".news").getAttribute("aria-label"), "Updated since you opened it");
+  const repo = await page("/pr/o/r", { "/api/repo/o/r/pulls": { open: found }, ...who }, keep(list));
+  assert.deepEqual(dotted(repo.view), ["/pr/o/r/1", "/issue/o/r/4", "/pr/o/r/5"]);
+  // Under "Recently viewed" too, for what one of the lists has: nothing is known of 6.
+  const home = await page("/", { "/api/me": { login: "me" }, "/api/pulls": { requested: found, mine: none, reviewed: none } }, keep(list));
+  assert.deepEqual(dotted(home.view.querySelector("details.card")), ["/pr/o/r/1", "/issue/o/r/4", "/pr/o/r/5"]);
+  // Another's are not the reader's.
+  const other = await page("/search?q=x", { "/api/search?q=x": { found }, "/api/who": { login: "bo" } }, keep(list));
+  assert.deepEqual(dotted(other.view), []);
+
+  const { view, window } = await page("/pr/o/r/7", {
+    ...answers(pull({ updatedAt: when }), [file("a.rs")]), ...who, "/api/preview": { html: "" }, "/api/pull/o/r/7/comment": said("<p>mine</p>"),
+  }, keep([seen("/pr/o/r/2", 5)]));
+  const updated = () => JSON.parse(window.localStorage.getItem("me/recent")).map((r) => r.updated);
+  assert.deepEqual(updated(), [at, 5]);
+  // The time is the server's, so a clock that is off leaves no dot.
+  const wrote = "Tue, 01 Jan 2030 00:00:00 GMT";
+  const { fetch } = window;
+  window.fetch = async (...asked) => Object.assign(await fetch(...asked), { headers: new Headers({ date: wrote }) });
+  const review = view.querySelector("#review");
+  review.querySelector("textarea").value = "Fine";
+  button(review, "Preview").click();
+  await settle(window);
+  assert.deepEqual(updated(), [at, 5]);
+  button(review, "Comment").click();
+  await settle(window);
+  assert.deepEqual(updated(), [Date.parse(wrote), 5]);
 });
 
 test("pull requests and issues are searched for", async () => {

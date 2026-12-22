@@ -245,7 +245,11 @@
     method: "POST",
     headers: { accept: "application/json", "content-type": "application/json" },
     body: JSON.stringify(body),
-  }).then(result);
+  }).then((answer) => {
+    // What the reader does to the page shown is no news to them (DWEB-62).
+    if (answer.ok && !/^\/api\/(viewed|preview)$/.test(path)) caughtUp(Date.parse(answer.headers?.get("date")) || Date.now());
+    return result(answer);
+  });
 
   async function result(answer) {
     const body = await answer.json().catch(() => ({}));
@@ -398,10 +402,18 @@
     return name[3] ? `/pr/${name[1]}/${name[2]}/${name[3]}` : `/pr/${name[1]}/${name[2]}`;
   }
 
+  /** The dot of a row updated since the reader last opened what it leads to, or false (DWEB-62). */
+  function news(path, updated) {
+    const seen = opened.get(path);
+    return seen !== undefined && Date.parse(updated) > seen
+      && el("span", { class: "news", role: "img", "aria-label": "Updated since you opened it", title: "Updated since you opened it" });
+  }
+
   function pullRow(pull) {
     const repo = pull.repository.nameWithOwner;
-    return el("a", { class: "row", href: `/pr/${repo}/${pull.number}` },
-      el("span", { class: "muted small" }, `${repo} #${pull.number}`),
+    const path = `/pr/${repo}/${pull.number}`;
+    return el("a", { class: "row", href: path },
+      el("span", { class: "muted small" }, news(path, pull.updatedAt), `${repo} #${pull.number}`),
       el("b", {}, titled(pull.title)),
       el("span", { class: "facts small" },
         by(pull.author, pull.updatedAt, Date.now()),
@@ -414,8 +426,9 @@
   /** An issue, which opens on GitHub as this site shows only pull requests. */
   function issueRow(issue) {
     const repo = issue.repository.nameWithOwner;
-    return el("a", { class: "row", href: `/issue/${repo}/${issue.number}` },
-      el("span", { class: "muted small" }, `${repo} #${issue.number}`),
+    const path = `/issue/${repo}/${issue.number}`;
+    return el("a", { class: "row", href: path },
+      el("span", { class: "muted small" }, news(path, issue.updatedAt), `${repo} #${issue.number}`),
       el("b", {}, titled(issue.title)),
       el("span", { class: "facts small" },
         by(issue.author, issue.updatedAt, Date.now()),
@@ -463,7 +476,8 @@
   }
 
   async function repoPage(owner, repo) {
-    const found = await ask(`/api/repo/${owner}/${repo}/pulls`);
+    const [found, user] = await Promise.all([ask(`/api/repo/${owner}/${repo}/pulls`), login()]);
+    opened = lastSeen(user);
     document.title = `${owner}/${repo}`;
     show(
       el("header", { class: "pad" },
@@ -503,7 +517,8 @@
       top(el("a", { href: "/" }, "All pull requests")),
       el("h1", {}, "Search"));
     if (!q.trim()) return show(header, searchForm("", issues));
-    const found = await ask(`/api/search?${new URLSearchParams(issues ? { q, issues: "true" } : { q })}`);
+    const [found, user] = await Promise.all([ask(`/api/search?${new URLSearchParams(issues ? { q, issues: "true" } : { q })}`), login()]);
+    opened = lastSeen(user);
     return show(header, searchForm(q, issues),
       section("Found", found.found, issues ? "No issues found." : "No pull requests found.", { q, issues }));
   }
@@ -552,11 +567,26 @@
     try { return JSON.parse(window.localStorage.getItem(own(user, "recent"))) || []; } catch { return []; }
   }
 
-  /** Keeps `seen` (a pull request or issue, by its `path` here) as the last one `user` opened. */
-  function remember(user, seen) {
-    const kept = [{ ...seen, at: Date.now() }, ...recent(user).filter((r) => r.path !== seen.path)].slice(0, 30);
+  const keepRecent = (user, kept) => {
     try { window.localStorage.setItem(own(user, "recent"), JSON.stringify(kept)); } catch { /* not kept */ }
+  };
+
+  /**
+   * Keeps `seen` (a pull request or issue, by its `path` here) as the last one `user` opened,
+   * with when it was last `updated` then.
+   */
+  function remember(user, seen) {
+    const updated = Date.parse(seen.updated) || Date.now();
+    keepRecent(user, [{ ...seen, updated, at: Date.now() }, ...recent(user).filter((r) => r.path !== seen.path)].slice(0, 30));
+    caughtUp = (when) => keepRecent(user, recent(user).map((r) => (r.path === seen.path ? { ...r, updated: Math.max(r.updated || 0, when) } : r)));
   }
+  /** Takes what the page shows as seen up to a time. */
+  let caughtUp = () => {};
+
+  /** When what `user` opened lately was last updated as they saw it, by its path here. */
+  const lastSeen = (user) => new Map(recent(user).map((seen) => [seen.path, seen.updated ?? seen.at]));
+  /** `lastSeen` of who is signed in, set by the pages with lists. */
+  let opened = new Map();
 
   /** The repositories the sign in reaches, read when the card is opened. */
   function repositories() {
@@ -587,7 +617,11 @@
     try { seen = window.sessionStorage.getItem("installed") === "1"; } catch { /* asked again */ }
     const [me, pulls] = await Promise.all([ask(seen ? "/api/me?installed=true" : "/api/me"), ask("/api/pulls")]);
     if (me.installed) try { window.sessionStorage.setItem("installed", "1"); } catch { /* asked again */ }
-    const opened = recent(me.login);
+    const lately = recent(me.login);
+    opened = lastSeen(me.login);
+    // Those also in a list are known to have changed since.
+    const updates = new Map(Object.values(pulls).flatMap((list) => list?.nodes || []).filter((p) => p?.number)
+      .map((p) => [`/${p.__typename === "Issue" ? "issue" : "pr"}/${p.repository.nameWithOwner}/${p.number}`, p.updatedAt]));
     // One box: what names a pull request or a repository opens it, anything else is searched.
     const input = el("input", {
       type: "search", name: "q", placeholder: "Search, or owner/repo#12", "aria-label": "Search or open a pull request",
@@ -647,8 +681,8 @@
       el("form", { class: "open", role: "search", on: { submit: open } }, input, el("button", {}, "Go")),
       lists.length > 1 && el("div", { class: "tabs", role: "tablist", "aria-label": "Lists" }, lists.map((l) => l.tab)),
       lists.map((l) => l.panel),
-      opened.length > 0 && card(`Recently viewed (${opened.length})`, false, ...opened.map((seen) => el("a", { class: "row", href: seen.path },
-        el("span", { class: "muted small" }, `${seen.repo} #${seen.number}`),
+      lately.length > 0 && card(`Recently viewed (${lately.length})`, false, ...lately.map((seen) => el("a", { class: "row", href: seen.path },
+        el("span", { class: "muted small" }, news(seen.path, updates.get(seen.path)), `${seen.repo} #${seen.number}`),
         el("b", {}, titled(seen.title)),
         el("span", { class: "facts small muted" }, ago(new Date(seen.at).toISOString(), Date.now()))))),
       repositories(), settings(),
@@ -2226,7 +2260,7 @@
     const [pull, user] = await Promise.all([ask(api), login()]);
     const now = Date.now();
     document.title = `${pull.title} #${pull.number}`;
-    remember(user, { path: `/pr/${path}`, repo: repoShown(), number: pull.number, title: pull.title });
+    remember(user, { path: `/pr/${path}`, repo: repoShown(), number: pull.number, title: pull.title, updated: pull.updatedAt });
     const list = el("div", {});
     const index = el("div", {});
     const progress = el("p", { class: "pad muted", role: "status" }, "Loading files...");
@@ -2481,7 +2515,7 @@
   async function issuePage(path) {
     const [issue, user] = await Promise.all([ask(`/api/issue/${path}`), login()]);
     document.title = `${issue.title} #${issue.number}`;
-    remember(user, { path: `/issue/${path}`, repo: repoShown(), number: issue.number, title: issue.title });
+    remember(user, { path: `/issue/${path}`, repo: repoShown(), number: issue.number, title: issue.title, updated: issue.updatedAt });
     const page = { api: `/api/pull/${path}`, pull: issue, issue: true, writing: writingStore(`issue/${path}`, user), parts: [] };
     const redraw = () => { for (const draw of page.parts) draw(); };
     /** Closes the issue as `reason`, or opens it again. */

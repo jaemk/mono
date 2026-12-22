@@ -370,3 +370,9 @@ each other. Narrower, there is one column whatever was chosen.
 A pull request is read in two parts at once: its header, checks, and reviewers, which show as
 soon as they are here, and what was said on it (`/api/pull/.../said`: comments, reviews,
 events, and threads). The files are shown once the threads on them are read.
+
+### DWEB-62
+The browser keeps, for each login, the last 30 pull requests and issues opened, with when each
+was last updated then. The first page lists them under "Recently viewed", and a dot marks the
+rows of every list updated since they were opened. What the reader does on a page counts as
+seen, so their own comment leaves no dot.
