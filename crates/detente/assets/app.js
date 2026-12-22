@@ -248,6 +248,7 @@
   }).then((answer) => {
     // What the reader does to the page shown is no news to them (DWEB-62).
     if (answer.ok && !/^\/api\/(viewed|preview)$/.test(path)) caughtUp(Date.parse(answer.headers?.get("date")) || Date.now());
+    if (answer.ok && path.startsWith("/api/pull/")) writable();
     return result(answer);
   });
 
@@ -275,7 +276,7 @@
     const at = "https://github.com";
     if (kind === "commit" || kind === "compare") return `${at}/${owner}/${repo}/${kind}/${[number, ...more].join("/")}`;
     if (kind === "code") {
-      const path = [asked.get("ref") || "HEAD", asked.get("path")].filter(Boolean).join("/");
+      const path = [asked.get("ref") || "HEAD", asked.get("path")?.replace(/^\/+|\/+$/g, "")].filter(Boolean).join("/");
       return `${at}/${owner}/${repo}/tree/${path.split("/").map(encodeURIComponent).join("/")}`;
     }
     if (kind === "pr") return number ? `${at}/${owner}/${repo}/pull/${number}` : `${at}/${owner}/${repo}/pulls`;
@@ -449,7 +450,6 @@
         state(pull.reviewDecision)));
   }
 
-  /** An issue, which opens on GitHub as this site shows only pull requests. */
   function issueRow(issue) {
     const repo = issue.repository.nameWithOwner;
     const path = `/issue/${repo}/${issue.number}`;
@@ -695,8 +695,19 @@
       for (const list of lists) {
         list.panel.hidden = list.name !== name;
         list.tab.setAttribute("aria-selected", String(list.name === name));
+        list.tab.tabIndex = list.name === name ? 0 : -1;
       }
       if (keep) try { window.localStorage.setItem(own(me.login, "list"), name); } catch { /* not kept */ }
+    }
+    /** The arrow keys go from tab to tab, around. */
+    function turn(event) {
+      const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+      if (!step) return;
+      event.preventDefault();
+      const at = lists.findIndex((l) => l.tab === event.target);
+      const next = lists[(at + step + lists.length) % lists.length];
+      choose(next.name);
+      next.tab.focus();
     }
     let last = null;
     try { last = window.localStorage.getItem(own(me.login, "list")); } catch { /* the first */ }
@@ -711,7 +722,7 @@
         el("a", { class: "button primary", href: me.repositories }, "Choose repositories on GitHub"),
         me.wider && el("p", { class: "small" }, el("a", { href: widerPath() }, "Or sign in with wider access"), `. ${WIDER}`)),
       el("form", { class: "open", role: "search", on: { submit: open } }, input, el("button", {}, "Go")),
-      lists.length > 1 && el("div", { class: "tabs", role: "tablist", "aria-label": "Lists" }, lists.map((l) => l.tab)),
+      lists.length > 1 && el("div", { class: "tabs", role: "tablist", "aria-label": "Lists", on: { keydown: turn } }, lists.map((l) => l.tab)),
       lists.map((l) => l.panel),
       lately.length > 0 && card(`Recently viewed (${lately.length})`, false, ...lately.map((seen) => el("a", { class: "row", href: seen.path },
         el("span", { class: "muted small" }, news(seen.path, updates.get(seen.path)), `${seen.repo} #${seen.number}`),
@@ -1188,8 +1199,13 @@
       loaded = true;
       ask(`${page.api}/labels`).then((listed) => {
         all = listed.map((l) => l.name);
+        status.textContent = "";
         draw();
-      }).catch((error) => { status.textContent = error.message; });
+      }).catch((error) => {
+        // Asked again when the card is next opened.
+        loaded = false;
+        status.textContent = error.message;
+      });
     });
     draw();
     return box;
@@ -1308,7 +1324,7 @@
       ].filter(Boolean);
       const blocked = missing.length ? `Merging is blocked: ${missing.join(", ")}.` : "Merging is blocked by the branch's rules.";
       const said = { CLEAN: "Ready to merge.", BLOCKED: blocked, BEHIND: "The branch is behind its base.",
-        DIRTY: "The branch has conflicts.", UNSTABLE: "Some checks failed.", DRAFT: "Drafts can not be merged.", HAS_HOOKS: "Ready to merge.",
+        DIRTY: "The branch has conflicts.", UNSTABLE: rollup(pull)?.state === "PENDING" ? "Some checks are still running." : "Some checks failed.", DRAFT: "Drafts can not be merged.", HAS_HOOKS: "Ready to merge.",
         UNKNOWN: "GitHub is working out whether it can be merged." };
       body.replaceChildren(
         el("p", { class: "small muted" }, said[pull.mergeStateStatus] || ""),
@@ -1430,7 +1446,7 @@
   async function act(buttons, status, f) {
     for (const button of buttons) button.disabled = true;
     status.className = "small muted";
-    status.textContent = "Sending...";
+    status.textContent = "One moment...";
     try {
       const said = await f();
       status.textContent = typeof said === "string" ? said : "";
@@ -1543,6 +1559,13 @@
         signedIn.wider && el("a", { class: "button", href: widerPath() }, "Sign in with wider access")),
       signedIn.wider && el("p", { class: "small muted" }, WIDER)));
   }
+  /** A write went through: whatever kept the app from writing here is over. */
+  function writable() {
+    try { window.sessionStorage.removeItem(`readonly:${repoShown()}`); } catch { /* it was not kept */ }
+    $("view").querySelector(".readonly")?.remove();
+  }
+  /** `path`, OWNER/NAME/N, as GitHub writes it at `url`: it was opened in any case, or by an old name. */
+  const proper = (path, url) => /^https:\/\/github\.com\/([^/]+\/[^/]+)\/(?:pull|issues)\/\d+$/.exec(url)?.[1].concat("/", path.split("/")[2]) || path;
   /** The name `name` is kept under for `user`. */
   const own = (user, name) => (user ? `${user}/${name}` : name);
 
@@ -1791,7 +1814,6 @@
     };
     /** How many unchanged lines are shown at a time. */
     const STEP = 20;
-    /** How many lines of a whole file are shown. */
     /**
      * The row standing for the head's lines from `from` that the diff leaves out: `count` of
      * them, or with null all to the end of the file. They are shown 20 at a time, after the
@@ -2520,11 +2542,12 @@
     if (!current()) return;
     const now = Date.now();
     document.title = `${pull.title} #${pull.number}`;
-    remember(user, { path: `/pr/${path}`, repo: repoShown(), number: pull.number, title: pull.title, updated: pull.updatedAt });
+    const known = proper(path, pull.url);
+    remember(user, { path: `/pr/${known}`, repo: known.replace(/\/\d+$/, ""), number: pull.number, title: pull.title, updated: pull.updatedAt });
     const list = el("div", {});
     const index = el("div", {});
     const progress = el("p", { class: "pad muted", role: "status" }, "Loading files...");
-    const page = { api, pull, pending: pendingStore(path, () => page.pull.headRefOid, user), writing: writingStore(path, user), reload: () => visit((is) => pullPage(path, is)), parts: [], left: el("div", {}) };
+    const page = { api, pull, pending: pendingStore(known, () => page.pull.headRefOid, user), writing: writingStore(known, user), reload: () => visit((is) => pullPage(path, is)), parts: [], left: el("div", {}) };
     page.suggestions = suggestionsOf(page);
     // What others see of the pull request after something was done to it: read again, but
     // for its commit, which the files shown are of.
@@ -2727,8 +2750,7 @@
     const named = (p) => new URLSearchParams({ ...(at && { ref: at }), ...(p && { path: p }) });
     const to = (p) => `/code/${owner}/${repo}${String(named(p)) && `?${named(p)}`}`;
     const found = await ask(`/api/repo/${owner}/${repo}/tree?${named(path)}`);
-    const home = `https://github.com/${owner}/${repo}`;
-    const github = found.file?.url || (at ? `${home}/tree/${at}/${path}` : home);
+    const github = found.file?.url || onGitHub();
     const parts = path ? path.split("/") : [];
     document.title = `${path || repo} - ${owner}/${repo}`;
     const size = (n) => (n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);
@@ -2812,8 +2834,9 @@
   async function issuePage(path) {
     const [issue, user] = await Promise.all([ask(`/api/issue/${path}`), login()]);
     document.title = `${issue.title} #${issue.number}`;
-    remember(user, { path: `/issue/${path}`, repo: repoShown(), number: issue.number, title: issue.title, updated: issue.updatedAt });
-    const page = { api: `/api/pull/${path}`, pull: issue, issue: true, writing: writingStore(`issue/${path}`, user), parts: [] };
+    const known = proper(path, issue.url);
+    remember(user, { path: `/issue/${known}`, repo: known.replace(/\/\d+$/, ""), number: issue.number, title: issue.title, updated: issue.updatedAt });
+    const page = { api: `/api/pull/${path}`, pull: issue, issue: true, writing: writingStore(`issue/${known}`, user), parts: [] };
     const redraw = () => { for (const draw of page.parts) draw(); };
     /** Closes the issue as `reason`, or opens it again. */
     const turn = (label, open, reason) => el("button", { type: "button", on: { click: function () {

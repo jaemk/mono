@@ -302,7 +302,7 @@ without the GitHub App being installed. The session records which it holds: such
 not refreshed, skips the step of installing the app, and is revoked as the OAuth app's on
 sign out. Without them the site offers only the app. When GitHub refuses a write because the
 app is not installed, the page says so at its top, for the rest of the visit to that
-repository, with the links to install the app and (where offered) to sign in with wider
+repository or until a write goes through, with the links to install the app and (where offered) to sign in with wider
 access.
 
 ### DWEB-49
@@ -370,7 +370,8 @@ link to GitHub. A pull request's head branch and a repository's page link there.
 
 ### DWEB-59
 The lists of the first page are tabs, one shown at a time: the one last chosen (kept for
-each login), or else the first with anything in it. A single list has no tabs.
+each login), or else the first with anything in it. A single list has no tabs. The arrow keys go from
+tab to tab.
 
 ### DWEB-60
 From 1000px wide, a pull request's files are listed in a column beside the code that stays

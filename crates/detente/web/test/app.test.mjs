@@ -187,6 +187,14 @@ test("a page that fails leads to the same thing on GitHub", async () => {
   assert.deepEqual((await there("/pr/o/r/7", limited)).slice(2), ["GitHub's rate limit for your account is used up. Try again in 5 minutes.", false]);
 });
 
+test("a pull request is one whatever case it was opened in", async () => {
+  const given = Object.fromEntries(Object.entries(answers(pull({ url: "https://github.com/o/r/pull/7" }), [file("a.rs")]))
+    .map(([path, answer]) => [path.replace("/o/r/7", "/O/R/7"), answer]));
+  const { view, window } = await page("/pr/O/R/7", given, (w) => w.localStorage.setItem("writing:o/r/7", JSON.stringify({ review: "half" })));
+  assert.equal(view.querySelector("#review textarea").value, "half");
+  assert.deepEqual(JSON.parse(window.localStorage.getItem("recent")).map((r) => [r.path, r.repo]), [["/pr/o/r/7", "o/r"]]);
+});
+
 test("where the app is not installed the page says so, and offers wider access", async () => {
   const refusal = [403, { error: "The GitHub App is not installed on this repository.", kind: "not_installed" }];
   const who = { login: "ann", wide: false, wider: true, repositories: "https://github.com/apps/x/installations/new" };
@@ -209,6 +217,12 @@ test("where the app is not installed the page says so, and offers wider access",
     ["Install the app", who.repositories],
     ["Sign in with wider access", "/login?with=oauth&next=%2Fpr%2Fo%2Fr%2F7"],
   ]);
+  // Once a write goes through, as after installing the app, it is no longer said.
+  given["/api/pull/o/r/7/comment"] = said("<p>hello</p>");
+  await write(window, view);
+  assert.equal(view.querySelector(".readonly"), null);
+  assert.equal(window.sessionStorage.getItem("readonly:o/r"), null);
+  given["/api/pull/o/r/7/comment"] = refusal;
   // The next page of the repository says it up front; another repository's does not.
   const keep = (w) => w.sessionStorage.setItem("readonly:o/r", "1");
   const next = await page("/pr/o/r/7", given, keep);
@@ -505,6 +519,14 @@ test("a comment is previewed as GitHub draws it, and the first page lists mentio
   assert.deepEqual(shown(home.view), ["list-mentioned"]);
   tabs()[2].click();
   assert.deepEqual(shown(home.view), ["list-assigned"]);
+  // One tab is in the order of the Tab key; the arrows go to the others, around.
+  assert.deepEqual(tabs().map((t) => t.tabIndex), [-1, -1, 0]);
+  const arrow = (key) => home.window.document.activeElement.dispatchEvent(new home.window.KeyboardEvent("keydown", { key, bubbles: true }));
+  tabs()[2].focus();
+  arrow("ArrowRight");
+  assert.deepEqual(shown(home.view), ["list-requested"]);
+  arrow("ArrowLeft");
+  assert.equal(home.window.document.activeElement, tabs()[2]);
   const kept = home.window.localStorage.getItem("me/list");
   assert.equal(kept, "assigned");
   const again = await page("/", { "/api/me": { login: "me", installed: true }, "/api/pulls": lists },
@@ -1448,12 +1470,19 @@ test("reviewers are requested and labels changed", async () => {
 
   const closed = await page("/pr/o/r/7", answers(pull({ state: "CLOSED", latestReviews: { nodes: [] }, reviewRequests: { nodes: [] } }), [file("a.rs")]));
   assert.ok(![...closed.view.querySelectorAll("summary")].some((s) => /Reviewers/.test(s.textContent)));
-  const failed = await page("/pr/o/r/7", answers(pull(), [file("a.rs")]));
+  const later = answers(pull(), [file("a.rs")]);
+  const failed = await page("/pr/o/r/7", later);
   const other = [...failed.view.querySelectorAll("details.card")].find((c) => /Labels/.test(c.textContent));
   other.open = true;
   other.dispatchEvent(new failed.window.Event("toggle"));
   await settle(failed.window);
   assert.match(other.textContent, /no \/api\/pull\/o\/r\/7\/labels/);
+  // They are asked for again when it is next opened.
+  later["/api/pull/o/r/7/labels"] = [{ name: "docs" }];
+  other.dispatchEvent(new failed.window.Event("toggle"));
+  await settle(failed.window);
+  assert.deepEqual([...other.querySelectorAll("option")].map((o) => o.value), ["", "docs"]);
+  assert.doesNotMatch(other.textContent, /no \/api/);
 });
 
 test("pull requests are merged, auto-merged, made drafts, and their branches deleted", async () => {
@@ -1475,6 +1504,10 @@ test("pull requests are merged, auto-merged, made drafts, and their branches del
   assert.deepEqual([button(admin, "Merge anyway").disabled, button(admin, "Merge anyway").className], [false, "primary"]);
   const dirty = await held({ mergeStateStatus: "DIRTY", repository: { ...repository, viewerPermission: "ADMIN" } });
   assert.ok(button(dirty, "Merge").disabled);
+  // Checks no rule asks for may be running as well as failed.
+  const running = (state) => held({ mergeStateStatus: "UNSTABLE", commits: { nodes: [{ commit: { statusCheckRollup: { state, contexts: { nodes: [] } } } }] } });
+  assert.match((await running("PENDING")).textContent, /Some checks are still running\./);
+  assert.match((await running("FAILURE")).textContent, /Some checks failed\./);
   const lagging = await held({ mergeStateStatus: "BEHIND", viewerCanUpdateBranch: true });
   assert.deepEqual([button(lagging, "Merge").disabled, button(lagging, "Update branch").className], [true, "primary"]);
   // One who may not change it is not offered to make it a draft.
@@ -2460,6 +2493,8 @@ test("a repository's code is browsed at a ref", async () => {
   assert.equal(dir.view.querySelector(".top a[target]").href, "https://github.com/o/r/tree/main/lib");
   assert.match(dir.view.querySelector(".facts").textContent, /at main/);
 
+  const odd = await page("/code/o/r?ref=a%23b&path=c%3F", { "/api/repo/o/r/tree?ref=a%23b&path=c%3F": { entries } });
+  assert.equal(odd.view.querySelector("header a[target]").getAttribute("href"), "https://github.com/o/r/tree/a%23b/c%3F");
   const root = await page("/code/o/r", { "/api/repo/o/r/tree?": { entries: [] } });
   assert.match(root.view.textContent, /default branch/);
   assert.match(root.view.textContent, /Nothing here\./);
