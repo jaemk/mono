@@ -303,7 +303,9 @@
     const install = el("p", {});
     if ((error.status === 404 || error.kind === "not_installed") && /^\/(pr|issue|commit|compare|code|runs?)\//.test(location.pathname)) {
       ask("/api/me").then((me) => {
-        if (me.repositories) install.append(el("a", { class: "button", href: me.repositories }, "Install the app on this repository"));
+        const [lacks] = ofShown(me.missing);
+        if (lacks) install.append(el("a", { class: "button", href: lacks.url }, "Give the app the permissions it lacks"));
+        else if (me.repositories) install.append(el("a", { class: "button", href: me.repositories }, "Install the app on this repository"));
       }).catch(() => {});
     }
     show(el("div", { class: "center" },
@@ -645,11 +647,10 @@
   }
 
   async function home() {
-    // Once the app is seen installed it is not asked about again: one call to GitHub fewer.
-    let seen = false;
-    try { seen = window.sessionStorage.getItem("installed") === "1"; } catch { /* asked again */ }
-    const [me, pulls] = await Promise.all([ask(seen ? "/api/me?installed=true" : "/api/me"), ask("/api/pulls")]);
-    if (me.installed) try { window.sessionStorage.setItem("installed", "1"); } catch { /* asked again */ }
+    // Once the app is seen to have all it needs it is not asked about again: one call to
+    // GitHub fewer.
+    const [me, pulls] = await Promise.all([ask(appSeen() === "1" ? "/api/me?installed=true" : "/api/me"), ask("/api/pulls")]);
+    noteApp(me);
     const lately = recent(me.login);
     opened = lastSeen(me.login);
     // Those also in a list are known to have changed since.
@@ -728,6 +729,7 @@
           + "do not show, and commenting and reviewing fail."),
         el("a", { class: "button primary", href: me.repositories }, "Choose repositories on GitHub"),
         me.wider && el("p", { class: "small" }, el("a", { href: widerPath() }, "Or sign in with wider access"), `. ${WIDER}`)),
+      permissionsBox(me.login, notPutOff(me.login, me.missing)),
       el("form", { class: "open", role: "search", on: { submit: open } }, input, el("button", {}, "Go")),
       lists.length > 1 && el("div", { class: "tabs", role: "tablist", "aria-label": "Lists", on: { keydown: turn } }, lists.map((l) => l.tab)),
       lists.map((l) => l.panel),
@@ -1613,7 +1615,7 @@
         status.replaceChildren("Signed out. ",
           el("a", { href: "/login?next=%2F", target: "_blank", rel: "noopener" }, "Sign in again"), ", then send it again.");
       }
-      if (error.kind === "not_installed") readOnly();
+      if (error.kind === "not_installed") readOnly(true);
       // What could not be shown here is on GitHub.
       if (error.github) status.append(" ", outside(error.github, "Open on GitHub"));
     } finally {
@@ -1699,10 +1701,74 @@
   };
 
   /**
+   * What was last seen of the app during this visit: "1" where it is installed and has every
+   * permission it needs, "0" where it is installed nowhere, and null when to be asked again.
+   */
+  const appSeen = () => {
+    try { return window.sessionStorage.getItem("installed"); } catch { return null; }
+  };
+  function noteApp(me) {
+    try {
+      if (me.missing?.length || typeof me.installed !== "boolean") window.sessionStorage.removeItem("installed");
+      else window.sessionStorage.setItem("installed", me.installed ? "1" : "0");
+    } catch { /* asked again */ }
+  }
+  /** Those of `missing` that are of the owner of the repository shown. */
+  const ofShown = (missing) => (missing || []).filter((m) => m.account?.toLowerCase() === repoShown().split("/")[0].toLowerCase());
+  /** What is missing as it is kept once put off: when something else is, it is said again. */
+  const lackOf = (m) => `${m.account}: ${m.permissions.map((p) => p.name).join(", ")}`;
+  const laterFor = (user) => {
+    try { return JSON.parse(window.localStorage.getItem(own(user, "permissions-later"))) || []; } catch { return []; }
+  };
+  /** Those of `missing` that `user` did not put off. */
+  const notPutOff = (user, missing) => {
+    const later = laterFor(user);
+    return (missing || []).filter((m) => !later.includes(lackOf(m)));
+  };
+
+  /**
+   * Says which permissions the GitHub App was not given where it is installed, with the way to
+   * give them (DWEB-66): one added to the app since works only once that is accepted.
+   */
+  function permissionsBox(user, missing) {
+    if (!missing.length) return null;
+    const box = el("section", { class: "install permissions", role: "alert" },
+      el("h2", {}, "The GitHub App needs more permissions"),
+      missing.map(({ account: name, url, permissions }) => el("div", {},
+        el("p", {}, `On ${name} it was not given:`),
+        el("ul", {}, permissions.map((p) => el("li", {}, el("b", {}, p.name), `, for ${p.what}`))),
+        el("a", { class: "button primary", href: url }, `Review the permissions of ${name}`))),
+      el("p", { class: "small muted" }, "GitHub shows what is asked for at the top of the page. In an organization, an owner accepts it."),
+      el("button", { type: "button", class: "plain", on: { click: () => {
+        const later = [...new Set([...laterFor(user), ...missing.map(lackOf)])];
+        try { window.localStorage.setItem(own(user, "permissions-later"), JSON.stringify(later)); } catch { /* said again */ }
+        box.remove();
+      } } }, "Not now"));
+    return box;
+  }
+
+  /**
+   * Looks for permissions missing in the repository shown and says so at the top of the page.
+   * Once GitHub `refused` something it is asked afresh, and said even when put off. Whether
+   * none are.
+   */
+  async function permitted(refused) {
+    if (!repoShown().includes("/") || (!refused && appSeen())) return true;
+    const me = await ask("/api/me").catch(() => null);
+    if (!me) return true;
+    noteApp(me);
+    const missing = ofShown(me.missing);
+    const said = refused ? missing : notPutOff(me.login, missing);
+    if (said.length && !$("view").querySelector(".permissions")) $("view").prepend(permissionsBox(me.login, said));
+    return !missing.length;
+  }
+
+  /**
    * Says at the top of the page that writing fails in this repository until the GitHub App
    * is installed on it, with the ways out: once GitHub has refused a write there (DWEB-48).
    */
-  async function readOnly() {
+  async function readOnly(refused = false) {
+    if (!await permitted(refused)) return;
     const repo = repoShown();
     try { window.sessionStorage.setItem(`readonly:${repo}`, "1"); } catch { /* said this once */ }
     const signedIn = await account();
@@ -2699,7 +2765,10 @@
     visits += 1;
     const mine = visits;
     const current = () => mine === visits;
-    return read(current).catch((error) => { if (current()) fail(error); });
+    return read(current).then(() => {
+      // Not waited for: the page is there to be read. A read-only one looks itself.
+      if (current() && !wasReadOnly()) permitted(false);
+    }, (error) => { if (current()) fail(error); });
   }
 
   async function pullPage(path, current) {

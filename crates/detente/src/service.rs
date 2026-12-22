@@ -503,7 +503,7 @@ async fn callback(
             // (DWEB-22); with wider access there is nothing to install.
             let installed = match session.wide {
                 true => Ok(1),
-                false => github::installations(&state, &session.token).await,
+                false => (github::installations(&state, &session.token).await).map(|i| i.count),
             };
             let next = match (install_url(&state.config), installed) {
                 (Some(install), Ok(0)) => install,
@@ -608,6 +608,9 @@ fn refused(state: &State, jar: CookieJar, error: github::Error) -> Response {
              Install it from the first page."
                 .to_owned(),
         ),
+        github::Error::NoPermission(said) => {
+            (StatusCode::FORBIDDEN, "not_installed", said.to_owned())
+        }
         github::Error::RateLimited(wait) => {
             let when = wait.map_or("a few minutes".to_owned(), minutes);
             let said =
@@ -662,7 +665,8 @@ fn install_url(config: &Config) -> Option<String> {
 
 #[derive(Deserialize)]
 struct Me {
-    /// Set once the page has seen the app installed: it is not asked about again (DWEB-52).
+    /// Set once the page has seen the app installed with all it needs: it is not asked about
+    /// again (DWEB-52).
     #[serde(default)]
     installed: bool,
 }
@@ -674,14 +678,17 @@ async fn me(
 ) -> Response {
     let session = &signed_in.session;
     // With wider access the app need not be installed anywhere.
-    let installed = match session.wide || known.installed {
-        true => Some(true),
-        false => (github::installations(&state, &session.token).await.ok()).map(|n| n > 0),
+    let (installed, missing) = match session.wide || known.installed {
+        true => (Some(true), Vec::new()),
+        false => match github::installations(&state, &session.token).await {
+            Ok(found) => (Some(found.count > 0), found.missing),
+            Err(_) => (None, Vec::new()),
+        },
     };
     let repositories = install_url(&state.config);
     let me = json!({
         "login": session.login, "repositories": repositories, "installed": installed,
-        "wide": session.wide, "wider": state.config.wider(),
+        "missing": missing, "wide": session.wide, "wider": state.config.wider(),
     });
     (signed_in.jar, Json(me)).into_response()
 }

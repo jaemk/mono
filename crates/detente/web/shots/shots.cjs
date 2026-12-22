@@ -32,6 +32,9 @@ Object.assign(fixture.pull, {
   linked: { nodes: [{ number: 12, title: "Skills install one by one", state: "OPEN", repository: { nameWithOwner: "cli/cli" } }] },
 });
 
+/** What the app was not given where it is installed. */
+let missing = [];
+
 /** What the site answers at `url`, or nothing. */
 function answer(url) {
   const at = url.pathname;
@@ -40,7 +43,7 @@ function answer(url) {
     return { runs: url.searchParams.get("head") ? [RUN] : [RUN, { ...ended, state: "IN_PROGRESS" }, ended, { ...ended, id: 6, state: "FAILURE" }] };
   }
   if (at.endsWith("/run/9")) return { run: RUN, jobs: JOBS, gates: GATES, canWrite: true };
-  if (at === "/api/me") return { login: "me", installed: true };
+  if (at === "/api/me") return { login: "me", installed: true, missing };
   if (at === "/api/who") return { login: "me" };
   if (at === "/api/pulls") return fixture.pulls;
   if (/^\/api\/pull\/[^/]+\/[^/]+\/\d+(\/said)?$/.test(at)) return fixture.pull;
@@ -114,6 +117,11 @@ function answer(url) {
   await shot("run");
   await page.getByRole("button", { name: "Approve" }).click();
   await shot("run-asked");
+  missing = [{ account: "cli", url: "https://github.com/organizations/cli/settings/installations/1",
+    permissions: [{ name: "Actions", what: "runs, their logs, and starting them again" }, { name: "Deployments", what: "approving releases" }] }];
+  await page.evaluate(() => window.sessionStorage.clear());
+  await open("/", ".permissions");
+  await shot("permissions");
   await browser.close();
   process.exitCode = failed ? 1 : 0;
 })();

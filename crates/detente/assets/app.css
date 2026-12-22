@@ -45,6 +45,8 @@ button, .button, input, select {
 .install { margin: 4px 16px 12px; padding: 4px 16px 16px; border: 2px solid var(--wait); border-radius: 10px; }
 .install h2 { margin: 12px 0 4px; }
 .install p { margin: 0 0 12px; }
+.install ul { margin: 0 0 12px; padding-left: 20px; }
+.install .button + p, .install div + p { margin-top: 12px; }
 .top { display: flex; gap: 8px 16px; align-items: center; justify-content: space-between; }
 .top h1 { flex: 1; }
 button.plain {

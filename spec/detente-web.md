@@ -409,7 +409,7 @@ latest 50 runs: all, those waiting for approval, running, or failed. GitHub's ow
 lead there. An open pull request says which runs of its head wait for a person.
 
 Approving a deployment needs the GitHub App's Deployments permission (read and write), accepted
-where it is installed; the refusal without it says so.
+where it is installed; the refusal without it says so, and leads to where it is given (DWEB-66).
 
 ### DWEB-65
 What GitHub's own pages of a pull request and an issue offer besides, by what the user may do
@@ -422,3 +422,12 @@ request and links to it, and a branch that was deleted is restored at the last c
 base branch has a merge queue, a pull request is added to it or taken out, in place of merging.
 `/issue/OWNER/NAME/new`, linked from the repository's page and where GitHub's own path leads, opens
 an issue; what is written is kept until then.
+
+### DWEB-66
+A permission added to the GitHub App works only where someone accepted it since. `/api/me` lists the
+installations the user can use that were not given every permission the site uses (`missing`, from
+`github::PERMISSIONS`, which `bin/detente-setup.sh` lists too). While there are any the first page,
+and any page of a repository of that account, start with a box naming them and what each is for,
+with a button to the installation's page on GitHub, where they are accepted. Not now puts it off in
+this browser until other ones are missing. An action GitHub refuses for want of one shows it again.
+Once none are missing it is not asked about again during the visit.

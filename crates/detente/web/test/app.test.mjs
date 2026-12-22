@@ -643,6 +643,77 @@ test("the first page asks to install the app until it is", async () => {
   assert.equal(unknown.view.querySelector(".install"), null);
 });
 
+const LACKS = [
+  { account: "O", url: "https://github.com/settings/installations/1", permissions: [{ name: "Deployments", what: "approving releases" }] },
+  { account: "p", url: "https://github.com/settings/installations/2", permissions: [{ name: "Actions", what: "runs" }] },
+];
+
+test("the first page names the permissions the app was not given, until put off or given", async () => {
+  const me = { login: "me", installed: true, missing: LACKS };
+  const given = { "/api/me": me, "/api/me?installed=true": { ...me, missing: [] }, "/api/pulls": { requested: none, mine: none, reviewed: none } };
+  const { view, window } = await page("/", given);
+  const box = view.querySelector(".permissions");
+  assert.match(box.textContent, /On O it was not given:Deployments, for approving releases/);
+  assert.deepEqual([...box.querySelectorAll("a")].map((a) => [a.textContent, a.getAttribute("href")]), [
+    ["Review the permissions of O", LACKS[0].url], ["Review the permissions of p", LACKS[1].url],
+  ]);
+  assert.equal(window.sessionStorage.getItem("installed"), null, "asked again until they are given");
+  button(box, "Not now").click();
+  assert.equal(view.querySelector(".permissions"), null);
+  const later = window.localStorage.getItem("me/permissions-later");
+  const keep = (w) => w.localStorage.setItem("me/permissions-later", later);
+  assert.equal((await page("/", given, keep)).view.querySelector(".permissions"), null);
+  // Another one missing is said, without the account where nothing changed.
+  const more = [{ ...LACKS[0], permissions: [...LACKS[0].permissions, { name: "Issues", what: "comments" }] }, LACKS[1]];
+  const again = await page("/", { ...given, "/api/me": { ...me, missing: more } }, keep);
+  assert.equal(again.view.querySelectorAll(".permissions a").length, 1);
+  // Given, it is not asked about again.
+  const done = await page("/", { ...given, "/api/me": { ...me, missing: [] } });
+  assert.equal(done.view.querySelector(".permissions"), null);
+  assert.equal(done.window.sessionStorage.getItem("installed"), "1");
+});
+
+test("a repository's pages name the permissions missing on its account", async () => {
+  const me = { login: "me", installed: true, missing: LACKS };
+  const given = { "/api/repo/o/r/pulls": { open: none }, "/api/repo/q/r/pulls": { open: none }, "/api/me": me };
+  const { view, window } = await page("/pr/o/r", given);
+  await settle(window);
+  assert.deepEqual([...view.querySelectorAll(".permissions a")].map((a) => a.getAttribute("href")), [LACKS[0].url]);
+  assert.equal(view.firstElementChild.className, "install permissions");
+  const other = await page("/pr/q/r", given);
+  await settle(other.window);
+  assert.equal(other.view.querySelector(".permissions"), null);
+  // Asked about once where nothing is missing, or where it is installed nowhere.
+  for (const seen of ["1", "0"]) {
+    const known = await page("/pr/o/r", given, (w) => w.sessionStorage.setItem("installed", seen));
+    await settle(known.window);
+    assert.ok(!known.asked.includes("GET /api/me"));
+  }
+  const nowhere = await page("/pr/o/r", { ...given, "/api/me": { login: "me", installed: false, missing: [] } });
+  await settle(nowhere.window);
+  assert.equal(nowhere.window.sessionStorage.getItem("installed"), "0");
+  // One not found leads there too.
+  const lost = await page("/code/o/r", { "/api/me": me });
+  await settle(lost.window);
+  assert.equal(lost.view.querySelector("a.button").getAttribute("href"), LACKS[0].url);
+});
+
+test("a write refused for want of a permission says which, though put off", async () => {
+  const refusal = [403, { error: "The GitHub App lacks a permission.", kind: "not_installed" }];
+  const me = { login: "me", installed: true, missing: [LACKS[0]] };
+  const given = { ...answers(pull({ headRefOid: COMMIT }), [file("a.rs")]), "/api/me": me, "/api/pull/o/r/7/comment": refusal };
+  const { view, window } = await page("/pr/o/r/7", given, (w) => {
+    w.localStorage.setItem("me/permissions-later", JSON.stringify(["O: Deployments"]));
+  });
+  await settle(window);
+  assert.equal(view.querySelector(".permissions"), null);
+  view.querySelector("#review textarea").value = "hello";
+  button(view.querySelector("#review"), "Comment").click();
+  await settle(window);
+  assert.equal(view.querySelectorAll(".permissions").length, 1);
+  assert.equal(view.querySelector(".readonly"), null, "it is installed");
+});
+
 test("a repository's page lists its open pull requests", async () => {
   const open = { issueCount: 101, nodes: [row(4), row(5)] };
   const { view, window } = await page("/pr/o/r", { "/api/repo/o/r/pulls": { open } });

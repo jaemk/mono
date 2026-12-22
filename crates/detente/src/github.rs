@@ -18,6 +18,8 @@ pub enum Error {
     TooLarge,
     /// The GitHub App is not installed where it was asked to act, or lacks the permission.
     NotInstalled,
+    /// The same, with what is said of the permission it lacks.
+    NoPermission(&'static str),
     /// GitHub's limit is used up, with the seconds until it takes requests again when it says.
     RateLimited(Option<u64>),
     /// GitHub could not be reached or refused, and what it said.
@@ -66,10 +68,72 @@ pub fn limited(
     }
 }
 
-/// How many installations of the app the user can use.
-pub async fn installations(state: &Resources, token: &str) -> Result<u64, Error> {
-    let found = get(state, token, "/user/installations?per_page=1").await?;
-    Ok(found["total_count"].as_u64().unwrap_or(0))
+/// The repository permissions the site uses, each with whether it writes, its name on GitHub,
+/// and what it is for: those `bin/detente-setup.sh` says to register the app with (DWEB-66).
+const PERMISSIONS: &[(&str, bool, &str, &str)] = &[
+    (
+        "pull_requests",
+        true,
+        "Pull requests",
+        "reviewing and merging",
+    ),
+    (
+        "contents",
+        true,
+        "Contents",
+        "reading code and committing suggestions",
+    ),
+    ("issues", true, "Issues", "comments, labels, and assignees"),
+    (
+        "actions",
+        true,
+        "Actions",
+        "runs, their logs, and starting them again",
+    ),
+    ("deployments", true, "Deployments", "approving releases"),
+    ("checks", false, "Checks", "showing checks"),
+    ("statuses", false, "Commit statuses", "showing checks"),
+];
+
+/// The installations of the app the user can use.
+#[derive(Default)]
+pub struct Installed {
+    pub count: u64,
+    /// Those not given every permission the site uses, as the page shows them: `account`,
+    /// `url` where that is changed, and `permissions` with the `name` and use (`what`) of each.
+    pub missing: Vec<Value>,
+}
+
+pub async fn installations(state: &Resources, token: &str) -> Result<Installed, Error> {
+    let found = get(state, token, "/user/installations?per_page=100").await?;
+    let all = found["installations"].as_array();
+    let missing = (all.into_iter().flatten())
+        .filter_map(|installation| missing(installation, &state.config.github_url));
+    Ok(Installed {
+        count: found["total_count"].as_u64().unwrap_or(0),
+        missing: missing.collect(),
+    })
+}
+
+/// What `installation` was not given. An app that starts asking for a permission has it only
+/// where someone accepted that.
+fn missing(installation: &Value, github: &str) -> Option<Value> {
+    let given = installation["permissions"].as_object()?;
+    let lacks = |(key, writes, ..): &&(&str, bool, &str, &str)| {
+        let level = given.get(*key).and_then(Value::as_str);
+        !matches!(
+            (level, writes),
+            (Some("write" | "admin"), _) | (Some("read"), false)
+        )
+    };
+    let permissions: Vec<Value> = (PERMISSIONS.iter().filter(lacks))
+        .map(|(_, _, name, what)| json!({ "name": name, "what": what }))
+        .collect();
+    let url = installation["html_url"].as_str()?;
+    let there = !permissions.is_empty() && url.starts_with(&format!("{github}/"));
+    there.then(|| {
+        json!({ "account": installation["account"]["login"], "url": url, "permissions": permissions })
+    })
 }
 
 /// The tokens GitHub gives for a code or a refresh token.

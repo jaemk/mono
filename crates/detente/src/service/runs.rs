@@ -288,7 +288,7 @@ async fn act(
     };
     let done = github::post(&state, &session.token, &path, sent).await;
     let done = done.map_err(|e| match e {
-        github::Error::NotInstalled if deploys => github::Error::Failed(NO_DEPLOYMENTS.into()),
+        github::Error::NotInstalled if deploys => github::Error::NoPermission(NO_DEPLOYMENTS),
         e => e,
     });
     answer(&state, jar, done.map(|_| json!({ "done": true })))
