@@ -2177,7 +2177,9 @@
         return checks;
       }), to("Merge", () => $("view").querySelector("#merge")), share,
       el("button", { type: "button", on: { click: () => page.reload() } }, "Refresh"),
-      page.pull.url && outside(page.pull.url, "GitHub"), said);
+      page.pull.url && outside(page.pull.url, "GitHub"),
+      // Where there can be a desktop: the app's link to it is `detente://pr/OWNER/NAME/N`.
+      page.pull.url && el("a", { class: "wide-only", href: `detente:/${location.pathname}` }, "Desktop app"), said);
     const more = el("button", { "aria-expanded": "false", "aria-label": "More places in the page", on: { click: () => {
       sheet.hidden = !sheet.hidden;
       more.setAttribute("aria-expanded", String(!sheet.hidden));
