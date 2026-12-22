@@ -1,0 +1,2160 @@
+{
+ "pull": {
+  "additions": 300,
+  "author": {
+   "avatarUrl": "https://avatars.githubusercontent.com/u/47394200?u=38155c9aa3b997813620b354b92bae0516cb8b86&v=4",
+   "login": "BagToad"
+  },
+  "autoMergeRequest": null,
+  "baseRefName": "trunk",
+  "baseRefOid": "8cd175ca6f41d044986bb72df69bfdf91e2b9a16",
+  "bodyHTML": "\n\n<h3 dir=\"auto\">Description</h3>\n\n<p dir=\"auto\"><code class=\"notranslate\">gh skill install</code> (aliased as <code class=\"notranslate\">gh skill add</code>) fetched every file in a skill one by one over REST, re-fetched subtrees already present in the recursive repository tree, fetched <code class=\"notranslate\">SKILL.md</code> up to three times, and locked <code class=\"notranslate\">.skill-lock.json</code> once per skill. Installing a 565-file skill took over three minutes.</p>\n<div class=\"highlight highlight-source-diff notranslate position-relative overflow-auto\" dir=\"auto\" data-snippet-clipboard-copy-content=\" installRun\n-  GET /repos/:o/:r + GET /releases/latest + GET /repos/:o/:r + GET /git/ref/...\n-  GET /git/trees/:sha?recursive=true\n+  in parallel:\n+    POST /graphql (repo ID, visibility, ref, HEAD commit + tree OID, optional SKILL.md + 1-level tree)\n+    GET /git/trees/HEAD?recursive=true (reused when SHA matches HEAD commit or tree OID; cancelled otherwise)\n+      populate skill.Files directly from the recursive tree\n-  GET /contents/:path/SKILL.md (provenance check, discarded)\n+  check provenance from in-memory BlobCache\n   installer.Install\n-    for each skill (max 5): GET /git/trees/:tree + serial GET /git/blobs/:sha\n+    stream unique uncached blobs through a 16 MiB byte-bounded pipeline:\n+      balanced parallel GraphQL batches (SHA-verified)\n+      + pipelined raw REST fallback for binary, &gt;=450KB, or non-UTF8 blobs\n+      + write all destination files for each SHA immediately on arrival\n-    for each skill: flock + read + marshal + write .skill-lock.json\n+    single batched lockfile write\"><pre class=\"notranslate\"> installRun\n<span class=\"pl-md\"><span class=\"pl-md\">-</span>  GET /repos/:o/:r + GET /releases/latest + GET /repos/:o/:r + GET /git/ref/...</span>\n<span class=\"pl-md\"><span class=\"pl-md\">-</span>  GET /git/trees/:sha?recursive=true</span>\n<span class=\"pl-mi1\"><span class=\"pl-mi1\">+</span>  in parallel:</span>\n<span class=\"pl-mi1\"><span class=\"pl-mi1\">+</span>    POST /graphql (repo ID, visibility, ref, HEAD commit + tree OID, optional SKILL.md + 1-level tree)</span>\n<span class=\"pl-mi1\"><span class=\"pl-mi1\">+</span>    GET /git/trees/HEAD?recursive=true (reused when SHA matches HEAD commit or tree OID; cancelled otherwise)</span>\n<span class=\"pl-mi1\"><span class=\"pl-mi1\">+</span>      populate skill.Files directly from the recursive tree</span>\n<span class=\"pl-md\"><span class=\"pl-md\">-</span>  GET /contents/:path/SKILL.md (provenance check, discarded)</span>\n<span class=\"pl-mi1\"><span class=\"pl-mi1\">+</span>  check provenance from in-memory BlobCache</span>\n   installer.Install\n<span class=\"pl-md\"><span class=\"pl-md\">-</span>    for each skill (max 5): GET /git/trees/:tree + serial GET /git/blobs/:sha</span>\n<span class=\"pl-mi1\"><span class=\"pl-mi1\">+</span>    stream unique uncached blobs through a 16 MiB byte-bounded pipeline:</span>\n<span class=\"pl-mi1\"><span class=\"pl-mi1\">+</span>      balanced parallel GraphQL batches (SHA-verified)</span>\n<span class=\"pl-mi1\"><span class=\"pl-mi1\">+</span>      + pipelined raw REST fallback for binary, &gt;=450KB, or non-UTF8 blobs</span>\n<span class=\"pl-mi1\"><span class=\"pl-mi1\">+</span>      + write all destination files for each SHA immediately on arrival</span>\n<span class=\"pl-md\"><span class=\"pl-md\">-</span>    for each skill: flock + read + marshal + write .skill-lock.json</span>\n<span class=\"pl-mi1\"><span class=\"pl-mi1\">+</span>    single batched lockfile write</span></pre></div>\n<h3 dir=\"auto\">How did you test this change?</h3>\n\n<p dir=\"auto\">I built two <code class=\"notranslate\">gh</code> binaries from baseline commit <code class=\"notranslate\">8cd175ca6</code> and this branch, then ran 11 cold installs and listings against public GitHub repositories (<code class=\"notranslate\">githubnext/cracktro</code>, <code class=\"notranslate\">github/awesome-copilot</code>, and <code class=\"notranslate\">cli/cli</code>) into isolated directories (After timings are 3-run medians). I hashed every installed file and verified that every single file (including <code class=\"notranslate\">SKILL.md</code> frontmatter, PNG binaries, &gt;2MB files, and non-UTF8 files) matched bit-for-bit across all 11 scenarios.</p>\n<p dir=\"auto\"><a target=\"_blank\" rel=\"noopener noreferrer\" href=\"https://github.com/cli/cli/image.png\"><img src=\"https://github.com/cli/cli/image.png\" alt=\"Wall-clock latency benchmark\" style=\"max-width: 100%;\"></a></p>\n<p dir=\"auto\"><a target=\"_blank\" rel=\"noopener noreferrer\" href=\"https://github.com/cli/cli/image.png\"><img src=\"https://github.com/cli/cli/image.png\" alt=\"HTTP API requests benchmark\" style=\"max-width: 100%;\"></a></p>\n<markdown-accessiblity-table><table role=\"table\">\n<thead>\n<tr>\n<th>Scenario</th>\n<th align=\"right\">Before</th>\n<th align=\"right\">After</th>\n<th align=\"right\">Speedup</th>\n<th align=\"right\">Requests</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><code class=\"notranslate\">githubnext/cracktro --all</code> (6 skills, 587 files, 13 MB)</td>\n<td align=\"right\">181.89s</td>\n<td align=\"right\">1.66s</td>\n<td align=\"right\">109.8x</td>\n<td align=\"right\">597 -&gt; 26</td>\n</tr>\n<tr>\n<td><code class=\"notranslate\">githubnext/cracktro cracktro</code> (565 files, name)</td>\n<td align=\"right\">167.58s</td>\n<td align=\"right\">1.74s</td>\n<td align=\"right\">96.2x</td>\n<td align=\"right\">571 -&gt; 25</td>\n</tr>\n<tr>\n<td><code class=\"notranslate\">githubnext/cracktro skills/cracktro</code> (565 files, path)</td>\n<td align=\"right\">181.15s</td>\n<td align=\"right\">2.21s</td>\n<td align=\"right\">82.0x</td>\n<td align=\"right\">573 -&gt; 25</td>\n</tr>\n<tr>\n<td><code class=\"notranslate\">github/awesome-copilot --all</code> (486 skills, 1,598 files, 18 MB)</td>\n<td align=\"right\">125.37s</td>\n<td align=\"right\">2.35s</td>\n<td align=\"right\">53.3x</td>\n<td align=\"right\">2,089 -&gt; 43</td>\n</tr>\n<tr>\n<td><code class=\"notranslate\">cli/cli --allow-hidden-dirs --all</code> (14 skills, 107 files)</td>\n<td align=\"right\">22.17s</td>\n<td align=\"right\">1.54s</td>\n<td align=\"right\">14.4x</td>\n<td align=\"right\">125 -&gt; 5</td>\n</tr>\n<tr>\n<td><code class=\"notranslate\">github/awesome-copilot skills/foundry-agentic-loop</code> (55 files)</td>\n<td align=\"right\">19.58s</td>\n<td align=\"right\">1.54s</td>\n<td align=\"right\">12.7x</td>\n<td align=\"right\">64 -&gt; 3</td>\n</tr>\n<tr>\n<td><code class=\"notranslate\">cli/cli .github/skills/cli-exercise</code> (77 files, 6 levels)</td>\n<td align=\"right\">23.06s</td>\n<td align=\"right\">1.93s</td>\n<td align=\"right\">12.0x</td>\n<td align=\"right\">85 -&gt; 4</td>\n</tr>\n<tr>\n<td><code class=\"notranslate\">github/awesome-copilot</code> (list 494 skills)</td>\n<td align=\"right\">15.44s</td>\n<td align=\"right\">1.44s</td>\n<td align=\"right\">10.7x</td>\n<td align=\"right\">491 -&gt; 9</td>\n</tr>\n<tr>\n<td><code class=\"notranslate\">github/awesome-copilot skills/azure-architecture-autopilot</code> (18 files, 2MB + PNGs)</td>\n<td align=\"right\">8.91s</td>\n<td align=\"right\">1.51s</td>\n<td align=\"right\">5.9x</td>\n<td align=\"right\">27 -&gt; 7</td>\n</tr>\n<tr>\n<td><code class=\"notranslate\">github/awesome-copilot skills/git-commit</code> (1 file, path)</td>\n<td align=\"right\">3.50s</td>\n<td align=\"right\">0.60s</td>\n<td align=\"right\">5.9x</td>\n<td align=\"right\">10 -&gt; 1</td>\n</tr>\n<tr>\n<td><code class=\"notranslate\">github/awesome-copilot git-commit</code> (1 file, name)</td>\n<td align=\"right\">2.90s</td>\n<td align=\"right\">0.64s</td>\n<td align=\"right\">4.6x</td>\n<td align=\"right\">8 -&gt; 2</td>\n</tr>\n</tbody>\n</table></markdown-accessiblity-table>\n<h3 dir=\"auto\">Key points</h3>\n\n<ul dir=\"auto\">\n<li><strong>Door:</strong> Two-way. No flags, output contracts, frontmatter keys, or lockfile schemas changed, and existing REST discovery functions remain intact for other <code class=\"notranslate\">gh skill</code> subcommands.</li>\n<li><strong>Blast Radius:</strong> Scoped to <code class=\"notranslate\">gh skill install</code> (and shared blob/lockfile helpers used by <code class=\"notranslate\">gh skill update</code>).</li>\n<li><strong>Why SHA-verified GraphQL instead of tarballs:</strong> Tarballs download the entire repository (118 MB for <code class=\"notranslate\">github/awesome-copilot</code> even for one 8 KB skill). GraphQL <code class=\"notranslate\">Blob.text</code> can alter non-UTF8/control bytes and truncates at 512 KB, so every GraphQL blob is checked against its Git blob SHA-1/SHA-256 and falls back to REST if a single bit differs.</li>\n<li><strong>Why 1-level tree prefetch without <code class=\"notranslate\">TreeEntry.size</code>:</strong> Querying nested trees or <code class=\"notranslate\">TreeEntry.size</code> in GraphQL triggered hundreds of serial server-side Git lookups on large skills like <code class=\"notranslate\">skills/cracktro</code>. Keeping prefetch to 1 level plus <code class=\"notranslate\">SKILL.md</code> keeps flat skills at 1 request and avoids slow GraphQL responses on deep directories.</li>\n<li><strong>Bounded memory:</strong> <code class=\"notranslate\">FetchBlobsFunc</code> caps in-flight downloads with a 16 MiB byte budget (reserving full capacity for unknown-size REST blobs and 512 KiB for unknown-size GraphQL blobs) and writes each unique blob to all target paths as soon as it arrives. <code class=\"notranslate\">BlobCache</code> caps RAM at 16 MiB and spills to a temporary directory on disk only when installing across multiple target directories.</li>\n</ul>\n<h3 dir=\"auto\">Notes for reviewers</h3>\n\n<ol dir=\"auto\">\n<li>Start with the <a href=\"https://github.com/cli/cli/blob/fb271d69e5b95876f28edfa1f3866b45cf8110cf/internal/skills/discovery/graphql.go\">GraphQL discovery and streaming blob fetcher</a> (<code class=\"notranslate\">ResolveRepoAndRef</code>, <code class=\"notranslate\">FetchBlobsFunc</code>, bounded <code class=\"notranslate\">BlobCache</code>, raw REST fallback, and Git blob SHA verification).</li>\n<li>Next, review the <a href=\"https://github.com/cli/cli/blob/fb271d69e5b95876f28edfa1f3866b45cf8110cf/internal/skills/installer/installer.go\">streaming installer pipeline</a> and <a href=\"https://github.com/cli/cli/blob/fb271d69e5b95876f28edfa1f3866b45cf8110cf/internal/skills/lockfile/lockfile.go\">batched lockfile writer</a>.</li>\n<li>Finally, check the wiring in the <a href=\"https://github.com/cli/cli/blob/fb271d69e5b95876f28edfa1f3866b45cf8110cf/pkg/cmd/skills/install/install.go\"><code class=\"notranslate\">install</code> command</a>, <a href=\"https://github.com/cli/cli/blob/fb271d69e5b95876f28edfa1f3866b45cf8110cf/internal/skills/discovery/discovery.go\">recursive tree file reuse and local <code class=\"notranslate\">WalkDir</code></a>, and <a href=\"https://github.com/cli/cli/blob/fb271d69e5b95876f28edfa1f3866b45cf8110cf/internal/skills/frontmatter/frontmatter.go\">single-pass frontmatter parsing</a>.</li>\n</ol>\n<h3 dir=\"auto\">Authorship and follow-up</h3>\n\n<p dir=\"auto\">Who wrote this:</p>\n<ul class=\"contains-task-list\">\n<li class=\"task-list-item\"><input type=\"checkbox\" id=\"\" disabled=\"\" class=\"task-list-item-checkbox\" aria-label=\"Incomplete task\"> A human wrote it.</li>\n<li class=\"task-list-item\"><input type=\"checkbox\" id=\"\" disabled=\"\" class=\"task-list-item-checkbox\" aria-label=\"Completed task\" checked=\"\"> An agent wrote it under close human direction.</li>\n<li class=\"task-list-item\"><input type=\"checkbox\" id=\"\" disabled=\"\" class=\"task-list-item-checkbox\" aria-label=\"Incomplete task\"> An agent wrote it independently, and no human has guided the implementation beyond the initial prompt.</li>\n</ul>\n<p dir=\"auto\">Who answers review comments:</p>\n<ul class=\"contains-task-list\">\n<li class=\"task-list-item\"><input type=\"checkbox\" id=\"\" disabled=\"\" class=\"task-list-item-checkbox\" aria-label=\"Completed task\" checked=\"\"> <a class=\"user-mention notranslate\" data-hovercard-type=\"user\" data-hovercard-url=\"/users/BagToad/hovercard\" data-octo-click=\"hovercard-link-click\" data-octo-dimensions=\"link_type:self\" href=\"https://github.com/BagToad\">@BagToad</a> will read and reply directly.</li>\n<li class=\"task-list-item\"><input type=\"checkbox\" id=\"\" disabled=\"\" class=\"task-list-item-checkbox\" aria-label=\"Incomplete task\"> An agent will draft replies and <a class=\"user-mention notranslate\" data-hovercard-type=\"user\" data-hovercard-url=\"/users/BagToad/hovercard\" data-octo-click=\"hovercard-link-click\" data-octo-dimensions=\"link_type:self\" href=\"https://github.com/BagToad\">@BagToad</a> will read them before they are posted.</li>\n<li class=\"task-list-item\"><input type=\"checkbox\" id=\"\" disabled=\"\" class=\"task-list-item-checkbox\" aria-label=\"Incomplete task\"> Nobody has explicitly committed to replying.</li>\n</ul>",
+  "changedFiles": 6,
+  "comments": {
+   "nodes": [
+    {
+     "author": {
+      "avatarUrl": "https://avatars.githubusercontent.com/u/369631051?v=4",
+      "login": "gygy1-del"
+     },
+     "body": "Hallo ",
+     "bodyHTML": "<p dir=\"auto\">Hallo</p>",
+     "createdAt": "2026-12-16T00:23:36Z",
+     "id": "IC_kwDODKw3uc8AAAABzjQPfQ",
+     "reactionGroups": [
+      {
+       "content": "THUMBS_UP",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "THUMBS_DOWN",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "LAUGH",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "HOORAY",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "CONFUSED",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "HEART",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "ROCKET",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "EYES",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      }
+     ],
+     "viewerCanDelete": false,
+     "viewerCanUpdate": false
+    }
+   ],
+   "totalCount": 1
+  },
+  "commits": {
+   "nodes": [
+    {
+     "commit": {
+      "statusCheckRollup": {
+       "contexts": {
+        "nodes": [
+         {
+          "__typename": "CheckRun",
+          "checkSuite": {
+           "workflowRun": {
+            "databaseId": 49671572355
+           }
+          },
+          "conclusion": "SKIPPED",
+          "databaseId": 152996869054,
+          "detailsUrl": "https://github.com/cli/cli/actions/runs/49671572355/job/152996869054",
+          "name": "label-external",
+          "status": "COMPLETED"
+         },
+         {
+          "__typename": "CheckRun",
+          "checkSuite": {
+           "workflowRun": {
+            "databaseId": 49671443420
+           }
+          },
+          "conclusion": "SUCCESS",
+          "databaseId": 152996352686,
+          "detailsUrl": "https://github.com/cli/cli/actions/runs/49671443420/job/152996352686",
+          "name": "CodeQL-Build (go, manual, ./.github/codeql/codeql-config.yml)",
+          "status": "COMPLETED"
+         },
+         {
+          "__typename": "CheckRun",
+          "checkSuite": {
+           "workflowRun": {
+            "databaseId": 49671443321
+           }
+          },
+          "conclusion": "SUCCESS",
+          "databaseId": 152996351753,
+          "detailsUrl": "https://github.com/cli/cli/actions/runs/49671443321/job/152996351753",
+          "name": "lint",
+          "status": "COMPLETED"
+         },
+         {
+          "__typename": "CheckRun",
+          "checkSuite": {
+           "workflowRun": {
+            "databaseId": 49671443555
+           }
+          },
+          "conclusion": "SUCCESS",
+          "databaseId": 152996353448,
+          "detailsUrl": "https://github.com/cli/cli/actions/runs/49671443555/job/152996353448",
+          "name": "build (ubuntu-latest)",
+          "status": "COMPLETED"
+         },
+         {
+          "__typename": "CheckRun",
+          "checkSuite": {
+           "workflowRun": {
+            "databaseId": 49671443420
+           }
+          },
+          "conclusion": "SUCCESS",
+          "databaseId": 152996353303,
+          "detailsUrl": "https://github.com/cli/cli/actions/runs/49671443420/job/152996353303",
+          "name": "CodeQL-Build (actions, none, security-and-quality)",
+          "status": "COMPLETED"
+         },
+         {
+          "__typename": "CheckRun",
+          "checkSuite": {
+           "workflowRun": {
+            "databaseId": 49671443555
+           }
+          },
+          "conclusion": "SUCCESS",
+          "databaseId": 152996352774,
+          "detailsUrl": "https://github.com/cli/cli/actions/runs/49671443555/job/152996352774",
+          "name": "build (windows-latest)",
+          "status": "COMPLETED"
+         },
+         {
+          "__typename": "CheckRun",
+          "checkSuite": {
+           "workflowRun": {
+            "databaseId": 49671443555
+           }
+          },
+          "conclusion": "SUCCESS",
+          "databaseId": 152996353299,
+          "detailsUrl": "https://github.com/cli/cli/actions/runs/49671443555/job/152996353299",
+          "name": "build (macos-latest)",
+          "status": "COMPLETED"
+         },
+         {
+          "__typename": "CheckRun",
+          "checkSuite": {
+           "workflowRun": {
+            "databaseId": 49671572355
+           }
+          },
+          "conclusion": "SKIPPED",
+          "databaseId": 152996812113,
+          "detailsUrl": "https://github.com/cli/cli/actions/runs/49671572355/job/152996812113",
+          "name": "close-from-default-branch",
+          "status": "COMPLETED"
+         },
+         {
+          "__typename": "CheckRun",
+          "checkSuite": {
+           "workflowRun": {
+            "databaseId": 49671443321
+           }
+          },
+          "conclusion": "SUCCESS",
+          "databaseId": 152996352513,
+          "detailsUrl": "https://github.com/cli/cli/actions/runs/49671443321/job/152996352513",
+          "name": "govulncheck",
+          "status": "COMPLETED"
+         },
+         {
+          "__typename": "CheckRun",
+          "checkSuite": {
+           "workflowRun": {
+            "databaseId": 49671443555
+           }
+          },
+          "conclusion": "SUCCESS",
+          "databaseId": 152996353371,
+          "detailsUrl": "https://github.com/cli/cli/actions/runs/49671443555/job/152996353371",
+          "name": "integration-tests (ubuntu-latest)",
+          "status": "COMPLETED"
+         },
+         {
+          "__typename": "CheckRun",
+          "checkSuite": {
+           "workflowRun": {
+            "databaseId": 49671443555
+           }
+          },
+          "conclusion": "SUCCESS",
+          "databaseId": 152996353333,
+          "detailsUrl": "https://github.com/cli/cli/actions/runs/49671443555/job/152996353333",
+          "name": "integration-tests (windows-latest)",
+          "status": "COMPLETED"
+         },
+         {
+          "__typename": "CheckRun",
+          "checkSuite": {
+           "workflowRun": {
+            "databaseId": 49671443555
+           }
+          },
+          "conclusion": "SUCCESS",
+          "databaseId": 152996353334,
+          "detailsUrl": "https://github.com/cli/cli/actions/runs/49671443555/job/152996353334",
+          "name": "integration-tests (macos-latest)",
+          "status": "COMPLETED"
+         },
+         {
+          "__typename": "CheckRun",
+          "checkSuite": {
+           "workflowRun": {
+            "databaseId": 49671572355
+           }
+          },
+          "conclusion": "SKIPPED",
+          "databaseId": 152996887485,
+          "detailsUrl": "https://github.com/cli/cli/actions/runs/49671572355/job/152996887485",
+          "name": "check-requirements / check-requirements",
+          "status": "COMPLETED"
+         },
+         {
+          "__typename": "CheckRun",
+          "checkSuite": {
+           "workflowRun": {
+            "databaseId": 49671572355
+           }
+          },
+          "conclusion": "SKIPPED",
+          "databaseId": 152996813879,
+          "detailsUrl": "https://github.com/cli/cli/actions/runs/49671572355/job/152996813879",
+          "name": "check-requirements / close-unmet-requirements",
+          "status": "COMPLETED"
+         },
+         {
+          "__typename": "CheckRun",
+          "checkSuite": {
+           "workflowRun": {
+            "databaseId": 49671572355
+           }
+          },
+          "conclusion": "SKIPPED",
+          "databaseId": 152996906387,
+          "detailsUrl": "https://github.com/cli/cli/actions/runs/49671572355/job/152996906387",
+          "name": "close-unmet-requirements",
+          "status": "COMPLETED"
+         },
+         {
+          "__typename": "CheckRun",
+          "checkSuite": {
+           "workflowRun": {
+            "databaseId": 49671572355
+           }
+          },
+          "conclusion": "SKIPPED",
+          "databaseId": 152996879458,
+          "detailsUrl": "https://github.com/cli/cli/actions/runs/49671572355/job/152996879458",
+          "name": "close-no-help-wanted",
+          "status": "COMPLETED"
+         },
+         {
+          "__typename": "CheckRun",
+          "checkSuite": {
+           "workflowRun": {
+            "databaseId": 49671572355
+           }
+          },
+          "conclusion": "SKIPPED",
+          "databaseId": 152996812378,
+          "detailsUrl": "https://github.com/cli/cli/actions/runs/49671572355/job/152996812378",
+          "name": "ready-for-review",
+          "status": "COMPLETED"
+         },
+         {
+          "__typename": "CheckRun",
+          "checkSuite": {
+           "workflowRun": null
+          },
+          "conclusion": "SUCCESS",
+          "databaseId": 152996726801,
+          "detailsUrl": "https://github.com/cli/cli/runs/152996726801",
+          "name": "CodeQL",
+          "status": "COMPLETED"
+         }
+        ]
+       },
+       "state": "SUCCESS"
+      }
+     }
+    }
+   ]
+  },
+  "createdAt": "2026-12-15T20:39:40Z",
+  "deletions": 27,
+  "headRef": null,
+  "headRefName": "bagtoad/speed-up-skill-add",
+  "headRefOid": "fb271d69e5b95876f28edfa1f3866b45cf8110cf",
+  "id": "PR_kwDODKw3uc8AAAABXM3Q5g",
+  "isCrossRepository": false,
+  "isDraft": false,
+  "labels": {
+   "nodes": []
+  },
+  "latestReviews": {
+   "nodes": [
+    {
+     "author": {
+      "login": "copilot-pull-request-reviewer"
+     },
+     "state": "COMMENTED"
+    },
+    {
+     "author": {
+      "login": "SamMorrowDrums"
+     },
+     "state": "APPROVED"
+    }
+   ]
+  },
+  "mergeStateStatus": "BLOCKED",
+  "mergeable": "UNKNOWN",
+  "number": 15365,
+  "repository": {
+   "autoMergeAllowed": true,
+   "mergeCommitAllowed": true,
+   "rebaseMergeAllowed": true,
+   "squashMergeAllowed": true,
+   "viewerPermission": "WRITE"
+  },
+  "reviewDecision": "APPROVED",
+  "reviewRequests": {
+   "nodes": [
+    {
+     "requestedReviewer": null
+    },
+    {
+     "requestedReviewer": {
+      "login": "sergiou87"
+     }
+    }
+   ]
+  },
+  "reviewThreads": {
+   "nodes": [
+    {
+     "comments": {
+      "nodes": [
+       {
+        "author": {
+         "avatarUrl": "https://avatars.githubusercontent.com/in/946600?v=4",
+         "login": "copilot-pull-request-reviewer"
+        },
+        "body": "\ud83d\uded1 Requirement: Bound blob buffering before writing files\n\nAll selected blobs are retained before any file is written, and the shared cache keeps those bytes afterward. Memory therefore grows with the entire installation: 50 distinct 20 MiB assets retain at least 1 GiB of raw data, excluding response buffers, so large installs can exhaust memory. Use a byte-bounded download/write pipeline or disk-backed cache while retaining deduplication.",
+        "bodyHTML": "<p dir=\"auto\">\ud83d\uded1 Requirement: Bound blob buffering before writing files</p>\n<p dir=\"auto\">All selected blobs are retained before any file is written, and the shared cache keeps those bytes afterward. Memory therefore grows with the entire installation: 50 distinct 20 MiB assets retain at least 1 GiB of raw data, excluding response buffers, so large installs can exhaust memory. Use a byte-bounded download/write pipeline or disk-backed cache while retaining deduplication.</p>",
+        "createdAt": "2026-12-15T20:48:31Z",
+        "id": "PRRC_kwDODKw3uc8AAAABJj3Gsg",
+        "reactionGroups": [
+         {
+          "content": "THUMBS_UP",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "THUMBS_DOWN",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "LAUGH",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "HOORAY",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "CONFUSED",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "HEART",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "ROCKET",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "EYES",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         }
+        ],
+        "viewerCanDelete": false,
+        "viewerCanUpdate": false
+       },
+       {
+        "author": {
+         "avatarUrl": "https://avatars.githubusercontent.com/u/47394200?u=38155c9aa3b997813620b354b92bae0516cb8b86&v=4",
+         "login": "BagToad"
+        },
+        "body": "Fixed in 08228e9d7. `FetchBlobsFunc` now streams each unique blob through a 16 MiB in-flight byte budget and writes every destination referencing that SHA as soon as it arrives instead of retaining all blobs in memory. `BlobCache` caps RAM at 16 MiB, skips retaining newly downloaded blobs on single-plan or final-plan installs, and spills overflow entries to a temporary directory cleaned up via `Close()` when installing across multiple target directories. Added unit tests for `BlobCache` caps/disk spill, in-flight byte budgeting, and multi-plan disk-spilled reuse.",
+        "bodyHTML": "<p dir=\"auto\">Fixed in <a class=\"commit-link\" data-hovercard-type=\"commit\" data-hovercard-url=\"https://github.com/cli/cli/commit/08228e9d7f03841ef10a65d52ed99b0a910ef09a/hovercard\" href=\"https://github.com/cli/cli/commit/08228e9d7f03841ef10a65d52ed99b0a910ef09a\"><tt>08228e9</tt></a>. <code class=\"notranslate\">FetchBlobsFunc</code> now streams each unique blob through a 16 MiB in-flight byte budget and writes every destination referencing that SHA as soon as it arrives instead of retaining all blobs in memory. <code class=\"notranslate\">BlobCache</code> caps RAM at 16 MiB, skips retaining newly downloaded blobs on single-plan or final-plan installs, and spills overflow entries to a temporary directory cleaned up via <code class=\"notranslate\">Close()</code> when installing across multiple target directories. Added unit tests for <code class=\"notranslate\">BlobCache</code> caps/disk spill, in-flight byte budgeting, and multi-plan disk-spilled reuse.</p>",
+        "createdAt": "2026-12-15T22:04:24Z",
+        "id": "PRRC_kwDODKw3uc8AAAABJkzcYw",
+        "reactionGroups": [
+         {
+          "content": "THUMBS_UP",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "THUMBS_DOWN",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "LAUGH",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "HOORAY",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "CONFUSED",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "HEART",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "ROCKET",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "EYES",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         }
+        ],
+        "viewerCanDelete": false,
+        "viewerCanUpdate": false
+       }
+      ],
+      "totalCount": 2
+     },
+     "diffSide": "RIGHT",
+     "id": "PRRT_kwDODKw3uc7EpIkE",
+     "isOutdated": false,
+     "isResolved": false,
+     "line": 1087,
+     "path": "internal/skills/discovery/discovery_test.go",
+     "startLine": null,
+     "subjectType": "LINE"
+    },
+    {
+     "comments": {
+      "nodes": [
+       {
+        "author": {
+         "avatarUrl": "https://avatars.githubusercontent.com/in/946600?v=4",
+         "login": "copilot-pull-request-reviewer"
+        },
+        "body": "\ud83d\uded1 Requirement: Preserve descriptions when GraphQL truncates frontmatter\n\nA valid SKILL.md can have a short description but more than 512 KB of frontmatter, for example through a large metadata value. If GraphQL truncates before the closing delimiter, the parser returns empty metadata, and this path silently loses the description in listings and interactive search instead of fetching the complete blob as before. Queue REST fallback when truncated text cannot yield a description, and add a regression case.",
+        "bodyHTML": "<p dir=\"auto\">\ud83d\uded1 Requirement: Preserve descriptions when GraphQL truncates frontmatter</p>\n<p dir=\"auto\">A valid SKILL.md can have a short description but more than 512 KB of frontmatter, for example through a large metadata value. If GraphQL truncates before the closing delimiter, the parser returns empty metadata, and this path silently loses the description in listings and interactive search instead of fetching the complete blob as before. Queue REST fallback when truncated text cannot yield a description, and add a regression case.</p>",
+        "createdAt": "2026-12-15T20:48:31Z",
+        "id": "PRRC_kwDODKw3uc8AAAABJj3HBw",
+        "reactionGroups": [
+         {
+          "content": "THUMBS_UP",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "THUMBS_DOWN",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "LAUGH",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "HOORAY",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "CONFUSED",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "HEART",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "ROCKET",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "EYES",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         }
+        ],
+        "viewerCanDelete": false,
+        "viewerCanUpdate": false
+       },
+       {
+        "author": {
+         "avatarUrl": "https://avatars.githubusercontent.com/u/47394200?u=38155c9aa3b997813620b354b92bae0516cb8b86&v=4",
+         "login": "BagToad"
+        },
+        "body": "Fixed in 08228e9d7. When GraphQL returns `isTruncated: true` and parsing cannot extract a description from the truncated text, `FetchDescriptionsWithCache` now queues the blob for REST fallback so the full `SKILL.md` is parsed. Added a regression test in `TestFetchDescriptionsWithCache` covering both truncated frontmatter (falling back to REST) and truncated bodies with complete leading frontmatter (succeeding without a REST call).",
+        "bodyHTML": "<p dir=\"auto\">Fixed in <a class=\"commit-link\" data-hovercard-type=\"commit\" data-hovercard-url=\"https://github.com/cli/cli/commit/08228e9d7f03841ef10a65d52ed99b0a910ef09a/hovercard\" href=\"https://github.com/cli/cli/commit/08228e9d7f03841ef10a65d52ed99b0a910ef09a\"><tt>08228e9</tt></a>. When GraphQL returns <code class=\"notranslate\">isTruncated: true</code> and parsing cannot extract a description from the truncated text, <code class=\"notranslate\">FetchDescriptionsWithCache</code> now queues the blob for REST fallback so the full <code class=\"notranslate\">SKILL.md</code> is parsed. Added a regression test in <code class=\"notranslate\">TestFetchDescriptionsWithCache</code> covering both truncated frontmatter (falling back to REST) and truncated bodies with complete leading frontmatter (succeeding without a REST call).</p>",
+        "createdAt": "2026-12-15T22:04:24Z",
+        "id": "PRRC_kwDODKw3uc8AAAABJkzccw",
+        "reactionGroups": [
+         {
+          "content": "THUMBS_UP",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "THUMBS_DOWN",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "LAUGH",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "HOORAY",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "CONFUSED",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "HEART",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "ROCKET",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "EYES",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         }
+        ],
+        "viewerCanDelete": false,
+        "viewerCanUpdate": false
+       }
+      ],
+      "totalCount": 2
+     },
+     "diffSide": "RIGHT",
+     "id": "PRRT_kwDODKw3uc7EpIkw",
+     "isOutdated": false,
+     "isResolved": false,
+     "line": 42,
+     "path": "internal/skills/frontmatter/frontmatter.go",
+     "startLine": 1288,
+     "subjectType": "LINE"
+    },
+    {
+     "comments": {
+      "nodes": [
+       {
+        "author": {
+         "avatarUrl": "https://avatars.githubusercontent.com/in/946600?v=4",
+         "login": "copilot-pull-request-reviewer"
+        },
+        "body": "\ud83d\uded1 Requirement: Cover multi-batch request boundaries\n\nAll new blob-fetch tests fit within one GraphQL batch, leaving both split limits here unexercised. Add cases for 100 versus 101 distinct blobs and the byte-budget boundary, plus a multi-batch fetch where one batch falls back to REST. Assert query variables and complete results so the large-install batching path, not just single-request fetching, is regression-tested.",
+        "bodyHTML": "<p dir=\"auto\">\ud83d\uded1 Requirement: Cover multi-batch request boundaries</p>\n<p dir=\"auto\">All new blob-fetch tests fit within one GraphQL batch, leaving both split limits here unexercised. Add cases for 100 versus 101 distinct blobs and the byte-budget boundary, plus a multi-batch fetch where one batch falls back to REST. Assert query variables and complete results so the large-install batching path, not just single-request fetching, is regression-tested.</p>",
+        "createdAt": "2026-12-15T20:48:32Z",
+        "id": "PRRC_kwDODKw3uc8AAAABJj3HVg",
+        "reactionGroups": [
+         {
+          "content": "THUMBS_UP",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "THUMBS_DOWN",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "LAUGH",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "HOORAY",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "CONFUSED",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "HEART",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "ROCKET",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "EYES",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         }
+        ],
+        "viewerCanDelete": false,
+        "viewerCanUpdate": false
+       },
+       {
+        "author": {
+         "avatarUrl": "https://avatars.githubusercontent.com/u/47394200?u=38155c9aa3b997813620b354b92bae0516cb8b86&v=4",
+         "login": "BagToad"
+        },
+        "body": "Added in 08228e9d7. `TestFetchBlobs` now covers the exact batch count boundary (`gqlMaxBlobsPerBatch` vs `gqlMaxBlobsPerBatch + 1`, currently 80 vs 81 distinct blobs), the `gqlMaxBytesPerBatch` byte-budget split, and a multi-batch fetch where one batch fails GraphQL and falls back to REST while the other succeeds. Each case asserts the GraphQL request count, query variables (`owner`, `repo`, and every OID variable), and complete returned bytes.",
+        "bodyHTML": "<p dir=\"auto\">Added in <a class=\"commit-link\" data-hovercard-type=\"commit\" data-hovercard-url=\"https://github.com/cli/cli/commit/08228e9d7f03841ef10a65d52ed99b0a910ef09a/hovercard\" href=\"https://github.com/cli/cli/commit/08228e9d7f03841ef10a65d52ed99b0a910ef09a\"><tt>08228e9</tt></a>. <code class=\"notranslate\">TestFetchBlobs</code> now covers the exact batch count boundary (<code class=\"notranslate\">gqlMaxBlobsPerBatch</code> vs <code class=\"notranslate\">gqlMaxBlobsPerBatch + 1</code>, currently 80 vs 81 distinct blobs), the <code class=\"notranslate\">gqlMaxBytesPerBatch</code> byte-budget split, and a multi-batch fetch where one batch fails GraphQL and falls back to REST while the other succeeds. Each case asserts the GraphQL request count, query variables (<code class=\"notranslate\">owner</code>, <code class=\"notranslate\">repo</code>, and every OID variable), and complete returned bytes.</p>",
+        "createdAt": "2026-12-15T22:04:24Z",
+        "id": "PRRC_kwDODKw3uc8AAAABJkzcXw",
+        "reactionGroups": [
+         {
+          "content": "THUMBS_UP",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "THUMBS_DOWN",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "LAUGH",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "HOORAY",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "CONFUSED",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "HEART",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "ROCKET",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         },
+         {
+          "content": "EYES",
+          "reactors": {
+           "totalCount": 0
+          },
+          "viewerHasReacted": false
+         }
+        ],
+        "viewerCanDelete": false,
+        "viewerCanUpdate": false
+       }
+      ],
+      "totalCount": 2
+     },
+     "diffSide": "RIGHT",
+     "id": "PRRT_kwDODKw3uc7EpIli",
+     "isOutdated": false,
+     "isResolved": true,
+     "line": 66,
+     "path": "internal/skills/frontmatter/frontmatter_test.go",
+     "startLine": null,
+     "subjectType": "LINE"
+    }
+   ],
+   "totalCount": 3
+  },
+  "reviews": {
+   "nodes": [
+    {
+     "author": {
+      "avatarUrl": "https://avatars.githubusercontent.com/u/4811358?u=3426c7ad4dd47ba24220f2066f36c5326418bac6&v=4",
+      "login": "SamMorrowDrums"
+     },
+     "body": "Very happy with the direction!",
+     "bodyHTML": "<p dir=\"auto\">Very happy with the direction!</p>",
+     "createdAt": "2026-12-15T20:44:18Z",
+     "id": "PRR_kwDODKw3uc8AAAABexNErQ",
+     "reactionGroups": [
+      {
+       "content": "THUMBS_UP",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "THUMBS_DOWN",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "LAUGH",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "HOORAY",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "CONFUSED",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "HEART",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "ROCKET",
+       "reactors": {
+        "totalCount": 1
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "EYES",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      }
+     ],
+     "state": "APPROVED",
+     "submittedAt": "2026-12-15T20:44:18Z",
+     "viewerCanDelete": false,
+     "viewerCanUpdate": false
+    },
+    {
+     "author": {
+      "avatarUrl": "https://avatars.githubusercontent.com/in/946600?v=4",
+      "login": "copilot-pull-request-reviewer"
+     },
+     "body": "<!-- ccr-overview-v2 -->\n\n### \ud83d\udfe1 Changes recommended\n\nRetaining all downloaded blobs can exhaust memory during large installations, and truncated GraphQL frontmatter can silently discard skill descriptions.\n\n<details open>\n<summary><strong>4 open issues</strong></summary>\n\n- <picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://github.githubassets.com/static/images/icons/copilot-code-review/high-v2-dark.svg\"><source media=\"(prefers-color-scheme: light)\" srcset=\"https://github.githubassets.com/static/images/icons/copilot-code-review/high-v2-light.svg\"><img src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/high-v2-light.png\" alt=\"High severity\" width=\"62\" height=\"18\" align=\"texttop\"></picture> [Bound blob buffering to prevent memory exhaustion](https://github.com/cli/cli/pull/15365#discussion_r4936550066) \u00b7 New\n- <picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-dark.svg\"><source media=\"(prefers-color-scheme: light)\" srcset=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-light.svg\"><img src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-light.png\" alt=\"Medium severity\" width=\"62\" height=\"18\" align=\"texttop\"></picture> [Fetch truncated GraphQL frontmatter via REST fallback](https://github.com/cli/cli/pull/15365#discussion_r4936550151) \u00b7 New\n- <picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://github.githubassets.com/static/images/icons/copilot-code-review/low-v2-dark.svg\"><source media=\"(prefers-color-scheme: light)\" srcset=\"https://github.githubassets.com/static/images/icons/copilot-code-review/low-v2-light.svg\"><img src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/low-v2-light.png\" alt=\"Low severity\" width=\"62\" height=\"18\" align=\"texttop\"></picture> [Test blob batch limits and per-batch REST fallback](https://github.com/cli/cli/pull/15365#discussion_r4936550230) \u00b7 New\n- <picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://github.githubassets.com/static/images/icons/copilot-code-review/low-v2-dark.svg\"><source media=\"(prefers-color-scheme: light)\" srcset=\"https://github.githubassets.com/static/images/icons/copilot-code-review/low-v2-light.svg\"><img src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/low-v2-light.png\" alt=\"Low severity\" width=\"62\" height=\"18\" align=\"texttop\"></picture> [Test GraphQL description fetching and REST fallback](https://github.com/cli/cli/pull/15365#discussion_r4936550309) \u00b7 New\n</details>\n\n<details>\n<summary><strong>What changed in this PR</strong></summary>\n\nSpeeds up `gh skill install` through batched downloads and reuse of discovery data.\n\n**Changes:**\n- Adds GraphQL discovery and SHA-verified blob batching with REST fallback.\n- Reuses file lists and cached content, parallelizes installation, and batches lockfile writes.\n- Reduces frontmatter parsing and expands regression coverage.\n\n| File | Description |\r\n| ---- | ----------- |\r\n| `pkg/\u200bcmd/\u200bskills/\u200binstall/\u200binstall.go` | Wires optimized discovery and caching. |\r\n| `pkg/\u200bcmd/\u200bskills/\u200binstall/\u200binstall_test.go` | Updates installation scenarios and mocks. |\r\n| `internal/\u200bskills/\u200blockfile/\u200blockfile.go` | Adds batched installation records. |\r\n| `internal/\u200bskills/\u200blockfile/\u200blockfile_test.go` | Tests batch writes and timestamp preservation. |\r\n| `internal/\u200bskills/\u200binstaller/\u200binstaller.go` | Batches downloads and parallelizes installation. |\r\n| `internal/\u200bskills/\u200binstaller/\u200binstaller_test.go` | Tests file-list and cache reuse. |\r\n| `internal/\u200bskills/\u200bfrontmatter/\u200bfrontmatter.go` | Avoids repeated YAML parsing. |\r\n| `internal/\u200bskills/\u200bfrontmatter/\u200bfrontmatter_test.go` | Tests metadata-only parsing. |\r\n| `internal/\u200bskills/\u200bdiscovery/\u200bgraphql.go` | Adds GraphQL resolution, batching, and caching. |\r\n| `internal/\u200bskills/\u200bdiscovery/\u200bgraphql_test.go` | Tests resolution and download fallbacks. |\r\n| `internal/\u200bskills/\u200bdiscovery/\u200bdiscovery.go` | Reuses trees and optimizes local traversal. |\r\n| `internal/\u200bskills/\u200bdiscovery/\u200bdiscovery_test.go` | Tests file reuse and Git-directory exclusion. |\n</details>\n\n<sub>Review effort: Balanced</sub>",
+     "bodyHTML": "\n<h3 dir=\"auto\">\ud83d\udfe1 Changes recommended</h3>\n<p dir=\"auto\">Retaining all downloaded blobs can exhaust memory during large installations, and truncated GraphQL frontmatter can silently discard skill descriptions.</p>\n<details open=\"\">\n<summary><strong>4 open issues</strong></summary>\n<ul dir=\"auto\">\n<li><themed-picture data-catalyst-inline=\"true\"><picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://camo.githubusercontent.com/834ba6f0360a8652493651579db001bd13eb0b882cde8bf4f2f072b3355c6eab/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f686967682d76322d6461726b2e737667\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/high-v2-dark.svg\"><source media=\"(prefers-color-scheme: light)\" srcset=\"https://camo.githubusercontent.com/2c56fed1b4cb242f21b21df88fd6fe98ee4b87e75beaa2a986dbc0cceb751596/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f686967682d76322d6c696768742e737667\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/high-v2-light.svg\"><img src=\"https://camo.githubusercontent.com/9c0cde422fad508ba32001d32aff9e03628698080e0e469cb49a00c7e0c6cc01/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f686967682d76322d6c696768742e706e67\" alt=\"High severity\" width=\"62\" height=\"18\" align=\"texttop\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/high-v2-light.png\"></picture></themed-picture> <a href=\"https://github.com/cli/cli/pull/15365#discussion_r4936550066\" data-hovercard-type=\"pull_request\" data-hovercard-url=\"/cli/cli/pull/15365/hovercard\">Bound blob buffering to prevent memory exhaustion</a> \u00b7 New</li>\n<li><themed-picture data-catalyst-inline=\"true\"><picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://camo.githubusercontent.com/3868f518af8a13817c492e417e4bcdd49346975a4f3786c3e8dda094400fe94a/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f6d656469756d2d76322d6461726b2e737667\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-dark.svg\"><source media=\"(prefers-color-scheme: light)\" srcset=\"https://camo.githubusercontent.com/4e401c45fe265191ce60dd43159ae6873ccb06626b2c0546f0b466d3511d457d/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f6d656469756d2d76322d6c696768742e737667\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-light.svg\"><img src=\"https://camo.githubusercontent.com/7dc8929f1372d7be218d83fe61e6c3fb67ed8bc61cd50c1e8e4696827da90595/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f6d656469756d2d76322d6c696768742e706e67\" alt=\"Medium severity\" width=\"62\" height=\"18\" align=\"texttop\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-light.png\"></picture></themed-picture> <a href=\"https://github.com/cli/cli/pull/15365#discussion_r4936550151\" data-hovercard-type=\"pull_request\" data-hovercard-url=\"/cli/cli/pull/15365/hovercard\">Fetch truncated GraphQL frontmatter via REST fallback</a> \u00b7 New</li>\n<li><themed-picture data-catalyst-inline=\"true\"><picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://camo.githubusercontent.com/f8a8d083767aa4bb34611e4f94aabc4baced5225751f9e27f21673152e27718c/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f6c6f772d76322d6461726b2e737667\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/low-v2-dark.svg\"><source media=\"(prefers-color-scheme: light)\" srcset=\"https://camo.githubusercontent.com/bf52c576a74fbf3c61e265893d0f0570e1ff57f7afc8af3e8f8de90002f928af/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f6c6f772d76322d6c696768742e737667\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/low-v2-light.svg\"><img src=\"https://camo.githubusercontent.com/2e8987a2fc4f02d25f9b6b7e5875dc9332cc93fdc58a140b40910ba3fbc50079/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f6c6f772d76322d6c696768742e706e67\" alt=\"Low severity\" width=\"62\" height=\"18\" align=\"texttop\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/low-v2-light.png\"></picture></themed-picture> <a href=\"https://github.com/cli/cli/pull/15365#discussion_r4936550230\" data-hovercard-type=\"pull_request\" data-hovercard-url=\"/cli/cli/pull/15365/hovercard\">Test blob batch limits and per-batch REST fallback</a> \u00b7 New</li>\n<li><themed-picture data-catalyst-inline=\"true\"><picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://camo.githubusercontent.com/f8a8d083767aa4bb34611e4f94aabc4baced5225751f9e27f21673152e27718c/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f6c6f772d76322d6461726b2e737667\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/low-v2-dark.svg\"><source media=\"(prefers-color-scheme: light)\" srcset=\"https://camo.githubusercontent.com/bf52c576a74fbf3c61e265893d0f0570e1ff57f7afc8af3e8f8de90002f928af/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f6c6f772d76322d6c696768742e737667\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/low-v2-light.svg\"><img src=\"https://camo.githubusercontent.com/2e8987a2fc4f02d25f9b6b7e5875dc9332cc93fdc58a140b40910ba3fbc50079/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f6c6f772d76322d6c696768742e706e67\" alt=\"Low severity\" width=\"62\" height=\"18\" align=\"texttop\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/low-v2-light.png\"></picture></themed-picture> <a href=\"https://github.com/cli/cli/pull/15365#discussion_r4936550309\" data-hovercard-type=\"pull_request\" data-hovercard-url=\"/cli/cli/pull/15365/hovercard\">Test GraphQL description fetching and REST fallback</a> \u00b7 New</li>\n</ul>\n</details>\n<details>\n<summary><strong>What changed in this PR</strong></summary>\n<p dir=\"auto\">Speeds up <code class=\"notranslate\">gh skill install</code> through batched downloads and reuse of discovery data.</p>\n<p dir=\"auto\"><strong>Changes:</strong></p>\n<ul dir=\"auto\">\n<li>Adds GraphQL discovery and SHA-verified blob batching with REST fallback.</li>\n<li>Reuses file lists and cached content, parallelizes installation, and batches lockfile writes.</li>\n<li>Reduces frontmatter parsing and expands regression coverage.</li>\n</ul>\n<markdown-accessiblity-table><table role=\"table\">\n<thead>\n<tr>\n<th>File</th>\n<th>Description</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><code class=\"notranslate\">pkg/\u200bcmd/\u200bskills/\u200binstall/\u200binstall.go</code></td>\n<td>Wires optimized discovery and caching.</td>\n</tr>\n<tr>\n<td><code class=\"notranslate\">pkg/\u200bcmd/\u200bskills/\u200binstall/\u200binstall_test.go</code></td>\n<td>Updates installation scenarios and mocks.</td>\n</tr>\n<tr>\n<td><code class=\"notranslate\">internal/\u200bskills/\u200blockfile/\u200blockfile.go</code></td>\n<td>Adds batched installation records.</td>\n</tr>\n<tr>\n<td><code class=\"notranslate\">internal/\u200bskills/\u200blockfile/\u200blockfile_test.go</code></td>\n<td>Tests batch writes and timestamp preservation.</td>\n</tr>\n<tr>\n<td><code class=\"notranslate\">internal/\u200bskills/\u200binstaller/\u200binstaller.go</code></td>\n<td>Batches downloads and parallelizes installation.</td>\n</tr>\n<tr>\n<td><code class=\"notranslate\">internal/\u200bskills/\u200binstaller/\u200binstaller_test.go</code></td>\n<td>Tests file-list and cache reuse.</td>\n</tr>\n<tr>\n<td><code class=\"notranslate\">internal/\u200bskills/\u200bfrontmatter/\u200bfrontmatter.go</code></td>\n<td>Avoids repeated YAML parsing.</td>\n</tr>\n<tr>\n<td><code class=\"notranslate\">internal/\u200bskills/\u200bfrontmatter/\u200bfrontmatter_test.go</code></td>\n<td>Tests metadata-only parsing.</td>\n</tr>\n<tr>\n<td><code class=\"notranslate\">internal/\u200bskills/\u200bdiscovery/\u200bgraphql.go</code></td>\n<td>Adds GraphQL resolution, batching, and caching.</td>\n</tr>\n<tr>\n<td><code class=\"notranslate\">internal/\u200bskills/\u200bdiscovery/\u200bgraphql_test.go</code></td>\n<td>Tests resolution and download fallbacks.</td>\n</tr>\n<tr>\n<td><code class=\"notranslate\">internal/\u200bskills/\u200bdiscovery/\u200bdiscovery.go</code></td>\n<td>Reuses trees and optimizes local traversal.</td>\n</tr>\n<tr>\n<td><code class=\"notranslate\">internal/\u200bskills/\u200bdiscovery/\u200bdiscovery_test.go</code></td>\n<td>Tests file reuse and Git-directory exclusion.</td>\n</tr>\n</tbody>\n</table></markdown-accessiblity-table>\n</details>\n<p dir=\"auto\"><sub>Review effort: Balanced</sub></p>",
+     "createdAt": "2026-12-15T20:48:31Z",
+     "id": "PRR_kwDODKw3uc8AAAABexRJ7Q",
+     "reactionGroups": [
+      {
+       "content": "THUMBS_UP",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "THUMBS_DOWN",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "LAUGH",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "HOORAY",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "CONFUSED",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "HEART",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "ROCKET",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "EYES",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      }
+     ],
+     "state": "COMMENTED",
+     "submittedAt": "2026-12-15T20:48:32Z",
+     "viewerCanDelete": false,
+     "viewerCanUpdate": false
+    },
+    {
+     "author": {
+      "avatarUrl": "https://avatars.githubusercontent.com/u/47394200?u=38155c9aa3b997813620b354b92bae0516cb8b86&v=4",
+      "login": "BagToad"
+     },
+     "body": "",
+     "bodyHTML": "",
+     "createdAt": "2026-12-15T22:04:24Z",
+     "id": "PRR_kwDODKw3uc8AAAABeyX1jQ",
+     "reactionGroups": [
+      {
+       "content": "THUMBS_UP",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "THUMBS_DOWN",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "LAUGH",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "HOORAY",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "CONFUSED",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "HEART",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "ROCKET",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "EYES",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      }
+     ],
+     "state": "COMMENTED",
+     "submittedAt": "2026-12-15T22:04:24Z",
+     "viewerCanDelete": false,
+     "viewerCanUpdate": false
+    },
+    {
+     "author": {
+      "avatarUrl": "https://avatars.githubusercontent.com/u/47394200?u=38155c9aa3b997813620b354b92bae0516cb8b86&v=4",
+      "login": "BagToad"
+     },
+     "body": "",
+     "bodyHTML": "",
+     "createdAt": "2026-12-15T22:04:24Z",
+     "id": "PRR_kwDODKw3uc8AAAABeyX1lg",
+     "reactionGroups": [
+      {
+       "content": "THUMBS_UP",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "THUMBS_DOWN",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "LAUGH",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "HOORAY",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "CONFUSED",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "HEART",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "ROCKET",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "EYES",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      }
+     ],
+     "state": "COMMENTED",
+     "submittedAt": "2026-12-15T22:04:24Z",
+     "viewerCanDelete": false,
+     "viewerCanUpdate": false
+    },
+    {
+     "author": {
+      "avatarUrl": "https://avatars.githubusercontent.com/u/47394200?u=38155c9aa3b997813620b354b92bae0516cb8b86&v=4",
+      "login": "BagToad"
+     },
+     "body": "",
+     "bodyHTML": "",
+     "createdAt": "2026-12-15T22:04:24Z",
+     "id": "PRR_kwDODKw3uc8AAAABeyX1qA",
+     "reactionGroups": [
+      {
+       "content": "THUMBS_UP",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "THUMBS_DOWN",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "LAUGH",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "HOORAY",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "CONFUSED",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "HEART",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "ROCKET",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "EYES",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      }
+     ],
+     "state": "COMMENTED",
+     "submittedAt": "2026-12-15T22:04:24Z",
+     "viewerCanDelete": false,
+     "viewerCanUpdate": false
+    },
+    {
+     "author": {
+      "avatarUrl": "https://avatars.githubusercontent.com/u/47394200?u=38155c9aa3b997813620b354b92bae0516cb8b86&v=4",
+      "login": "BagToad"
+     },
+     "body": "",
+     "bodyHTML": "",
+     "createdAt": "2026-12-15T22:04:24Z",
+     "id": "PRR_kwDODKw3uc8AAAABeyX1sQ",
+     "reactionGroups": [
+      {
+       "content": "THUMBS_UP",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "THUMBS_DOWN",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "LAUGH",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "HOORAY",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "CONFUSED",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "HEART",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "ROCKET",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "EYES",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      }
+     ],
+     "state": "COMMENTED",
+     "submittedAt": "2026-12-15T22:04:24Z",
+     "viewerCanDelete": false,
+     "viewerCanUpdate": false
+    },
+    {
+     "author": {
+      "avatarUrl": "https://avatars.githubusercontent.com/in/946600?v=4",
+      "login": "copilot-pull-request-reviewer"
+     },
+     "body": "<!-- ccr-overview-v2 -->\n\n### \ud83d\udfe1 Changes recommended\n\nUnknown-size downloads can exceed the memory budget, and comparing tree IDs with commit IDs rejects valid prefetches and causes redundant downloads.\n\n<details open>\n<summary><strong>2 open issues</strong></summary>\n\n- <picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://github.githubassets.com/static/images/icons/copilot-code-review/high-v2-dark.svg\"><source media=\"(prefers-color-scheme: light)\" srcset=\"https://github.githubassets.com/static/images/icons/copilot-code-review/high-v2-light.svg\"><img src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/high-v2-light.png\" alt=\"High severity\" width=\"62\" height=\"18\" align=\"texttop\"></picture> [Reserve conservatively for unknown-size downloads](https://github.com/cli/cli/pull/15365#discussion_r4938179836) \u00b7 New\n- <picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-dark.svg\"><source media=\"(prefers-color-scheme: light)\" srcset=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-light.svg\"><img src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-light.png\" alt=\"Medium severity\" width=\"62\" height=\"18\" align=\"texttop\"></picture> [Compare the fetched tree SHA with the HEAD tree OID](https://github.com/cli/cli/pull/15365#discussion_r4938179983) \u00b7 New\n</details>\n\n<details>\n<summary><strong>4 resolved since last review</strong></summary>\n\n- <picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://github.githubassets.com/static/images/icons/copilot-code-review/high-v2-dark.svg\"><source media=\"(prefers-color-scheme: light)\" srcset=\"https://github.githubassets.com/static/images/icons/copilot-code-review/high-v2-light.svg\"><img src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/high-v2-light.png\" alt=\"High severity\" width=\"62\" height=\"18\" align=\"texttop\"></picture> [Bound blob buffering to prevent memory exhaustion](https://github.com/cli/cli/pull/15365#discussion_r4936550066)\n- <picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-dark.svg\"><source media=\"(prefers-color-scheme: light)\" srcset=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-light.svg\"><img src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-light.png\" alt=\"Medium severity\" width=\"62\" height=\"18\" align=\"texttop\"></picture> [Fetch truncated GraphQL frontmatter via REST fallback](https://github.com/cli/cli/pull/15365#discussion_r4936550151)\n- <picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://github.githubassets.com/static/images/icons/copilot-code-review/low-v2-dark.svg\"><source media=\"(prefers-color-scheme: light)\" srcset=\"https://github.githubassets.com/static/images/icons/copilot-code-review/low-v2-light.svg\"><img src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/low-v2-light.png\" alt=\"Low severity\" width=\"62\" height=\"18\" align=\"texttop\"></picture> [Test GraphQL description fetching and REST fallback](https://github.com/cli/cli/pull/15365#discussion_r4936550309)\n- <picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://github.githubassets.com/static/images/icons/copilot-code-review/low-v2-dark.svg\"><source media=\"(prefers-color-scheme: light)\" srcset=\"https://github.githubassets.com/static/images/icons/copilot-code-review/low-v2-light.svg\"><img src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/low-v2-light.png\" alt=\"Low severity\" width=\"62\" height=\"18\" align=\"texttop\"></picture> [Test blob batch limits and per-batch REST fallback](https://github.com/cli/cli/pull/15365#discussion_r4936550230)\n</details>\n\n<sub>Review effort: Balanced</sub>",
+     "bodyHTML": "\n<h3 dir=\"auto\">\ud83d\udfe1 Changes recommended</h3>\n<p dir=\"auto\">Unknown-size downloads can exceed the memory budget, and comparing tree IDs with commit IDs rejects valid prefetches and causes redundant downloads.</p>\n<details open=\"\">\n<summary><strong>2 open issues</strong></summary>\n<ul dir=\"auto\">\n<li><themed-picture data-catalyst-inline=\"true\"><picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://camo.githubusercontent.com/834ba6f0360a8652493651579db001bd13eb0b882cde8bf4f2f072b3355c6eab/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f686967682d76322d6461726b2e737667\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/high-v2-dark.svg\"><source media=\"(prefers-color-scheme: light)\" srcset=\"https://camo.githubusercontent.com/2c56fed1b4cb242f21b21df88fd6fe98ee4b87e75beaa2a986dbc0cceb751596/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f686967682d76322d6c696768742e737667\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/high-v2-light.svg\"><img src=\"https://camo.githubusercontent.com/9c0cde422fad508ba32001d32aff9e03628698080e0e469cb49a00c7e0c6cc01/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f686967682d76322d6c696768742e706e67\" alt=\"High severity\" width=\"62\" height=\"18\" align=\"texttop\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/high-v2-light.png\"></picture></themed-picture> <a href=\"https://github.com/cli/cli/pull/15365#discussion_r4938179836\" data-hovercard-type=\"pull_request\" data-hovercard-url=\"/cli/cli/pull/15365/hovercard\">Reserve conservatively for unknown-size downloads</a> \u00b7 New</li>\n<li><themed-picture data-catalyst-inline=\"true\"><picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://camo.githubusercontent.com/3868f518af8a13817c492e417e4bcdd49346975a4f3786c3e8dda094400fe94a/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f6d656469756d2d76322d6461726b2e737667\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-dark.svg\"><source media=\"(prefers-color-scheme: light)\" srcset=\"https://camo.githubusercontent.com/4e401c45fe265191ce60dd43159ae6873ccb06626b2c0546f0b466d3511d457d/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f6d656469756d2d76322d6c696768742e737667\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-light.svg\"><img src=\"https://camo.githubusercontent.com/7dc8929f1372d7be218d83fe61e6c3fb67ed8bc61cd50c1e8e4696827da90595/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f6d656469756d2d76322d6c696768742e706e67\" alt=\"Medium severity\" width=\"62\" height=\"18\" align=\"texttop\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-light.png\"></picture></themed-picture> <a href=\"https://github.com/cli/cli/pull/15365#discussion_r4938179983\" data-hovercard-type=\"pull_request\" data-hovercard-url=\"/cli/cli/pull/15365/hovercard\">Compare the fetched tree SHA with the HEAD tree OID</a> \u00b7 New</li>\n</ul>\n</details>\n<details>\n<summary><strong>4 resolved since last review</strong></summary>\n<ul dir=\"auto\">\n<li><themed-picture data-catalyst-inline=\"true\"><picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://camo.githubusercontent.com/834ba6f0360a8652493651579db001bd13eb0b882cde8bf4f2f072b3355c6eab/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f686967682d76322d6461726b2e737667\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/high-v2-dark.svg\"><source media=\"(prefers-color-scheme: light)\" srcset=\"https://camo.githubusercontent.com/2c56fed1b4cb242f21b21df88fd6fe98ee4b87e75beaa2a986dbc0cceb751596/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f686967682d76322d6c696768742e737667\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/high-v2-light.svg\"><img src=\"https://camo.githubusercontent.com/9c0cde422fad508ba32001d32aff9e03628698080e0e469cb49a00c7e0c6cc01/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f686967682d76322d6c696768742e706e67\" alt=\"High severity\" width=\"62\" height=\"18\" align=\"texttop\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/high-v2-light.png\"></picture></themed-picture> <a href=\"https://github.com/cli/cli/pull/15365#discussion_r4936550066\" data-hovercard-type=\"pull_request\" data-hovercard-url=\"/cli/cli/pull/15365/hovercard\">Bound blob buffering to prevent memory exhaustion</a></li>\n<li><themed-picture data-catalyst-inline=\"true\"><picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://camo.githubusercontent.com/3868f518af8a13817c492e417e4bcdd49346975a4f3786c3e8dda094400fe94a/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f6d656469756d2d76322d6461726b2e737667\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-dark.svg\"><source media=\"(prefers-color-scheme: light)\" srcset=\"https://camo.githubusercontent.com/4e401c45fe265191ce60dd43159ae6873ccb06626b2c0546f0b466d3511d457d/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f6d656469756d2d76322d6c696768742e737667\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-light.svg\"><img src=\"https://camo.githubusercontent.com/7dc8929f1372d7be218d83fe61e6c3fb67ed8bc61cd50c1e8e4696827da90595/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f6d656469756d2d76322d6c696768742e706e67\" alt=\"Medium severity\" width=\"62\" height=\"18\" align=\"texttop\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-light.png\"></picture></themed-picture> <a href=\"https://github.com/cli/cli/pull/15365#discussion_r4936550151\" data-hovercard-type=\"pull_request\" data-hovercard-url=\"/cli/cli/pull/15365/hovercard\">Fetch truncated GraphQL frontmatter via REST fallback</a></li>\n<li><themed-picture data-catalyst-inline=\"true\"><picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://camo.githubusercontent.com/f8a8d083767aa4bb34611e4f94aabc4baced5225751f9e27f21673152e27718c/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f6c6f772d76322d6461726b2e737667\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/low-v2-dark.svg\"><source media=\"(prefers-color-scheme: light)\" srcset=\"https://camo.githubusercontent.com/bf52c576a74fbf3c61e265893d0f0570e1ff57f7afc8af3e8f8de90002f928af/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f6c6f772d76322d6c696768742e737667\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/low-v2-light.svg\"><img src=\"https://camo.githubusercontent.com/2e8987a2fc4f02d25f9b6b7e5875dc9332cc93fdc58a140b40910ba3fbc50079/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f6c6f772d76322d6c696768742e706e67\" alt=\"Low severity\" width=\"62\" height=\"18\" align=\"texttop\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/low-v2-light.png\"></picture></themed-picture> <a href=\"https://github.com/cli/cli/pull/15365#discussion_r4936550309\" data-hovercard-type=\"pull_request\" data-hovercard-url=\"/cli/cli/pull/15365/hovercard\">Test GraphQL description fetching and REST fallback</a></li>\n<li><themed-picture data-catalyst-inline=\"true\"><picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://camo.githubusercontent.com/f8a8d083767aa4bb34611e4f94aabc4baced5225751f9e27f21673152e27718c/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f6c6f772d76322d6461726b2e737667\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/low-v2-dark.svg\"><source media=\"(prefers-color-scheme: light)\" srcset=\"https://camo.githubusercontent.com/bf52c576a74fbf3c61e265893d0f0570e1ff57f7afc8af3e8f8de90002f928af/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f6c6f772d76322d6c696768742e737667\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/low-v2-light.svg\"><img src=\"https://camo.githubusercontent.com/2e8987a2fc4f02d25f9b6b7e5875dc9332cc93fdc58a140b40910ba3fbc50079/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f6c6f772d76322d6c696768742e706e67\" alt=\"Low severity\" width=\"62\" height=\"18\" align=\"texttop\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/low-v2-light.png\"></picture></themed-picture> <a href=\"https://github.com/cli/cli/pull/15365#discussion_r4936550230\" data-hovercard-type=\"pull_request\" data-hovercard-url=\"/cli/cli/pull/15365/hovercard\">Test blob batch limits and per-batch REST fallback</a></li>\n</ul>\n</details>\n<p dir=\"auto\"><sub>Review effort: Balanced</sub></p>",
+     "createdAt": "2026-12-15T23:01:30Z",
+     "id": "PRR_kwDODKw3uc8AAAABezFu1Q",
+     "reactionGroups": [
+      {
+       "content": "THUMBS_UP",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "THUMBS_DOWN",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "LAUGH",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "HOORAY",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "CONFUSED",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "HEART",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "ROCKET",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "EYES",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      }
+     ],
+     "state": "COMMENTED",
+     "submittedAt": "2026-12-15T23:01:31Z",
+     "viewerCanDelete": false,
+     "viewerCanUpdate": false
+    },
+    {
+     "author": {
+      "avatarUrl": "https://avatars.githubusercontent.com/u/47394200?u=38155c9aa3b997813620b354b92bae0516cb8b86&v=4",
+      "login": "BagToad"
+     },
+     "body": "",
+     "bodyHTML": "",
+     "createdAt": "2026-12-15T23:13:43Z",
+     "id": "PRR_kwDODKw3uc8AAAABezOrig",
+     "reactionGroups": [
+      {
+       "content": "THUMBS_UP",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "THUMBS_DOWN",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "LAUGH",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "HOORAY",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "CONFUSED",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "HEART",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "ROCKET",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "EYES",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      }
+     ],
+     "state": "COMMENTED",
+     "submittedAt": "2026-12-15T23:13:43Z",
+     "viewerCanDelete": false,
+     "viewerCanUpdate": false
+    },
+    {
+     "author": {
+      "avatarUrl": "https://avatars.githubusercontent.com/u/47394200?u=38155c9aa3b997813620b354b92bae0516cb8b86&v=4",
+      "login": "BagToad"
+     },
+     "body": "",
+     "bodyHTML": "",
+     "createdAt": "2026-12-15T23:13:43Z",
+     "id": "PRR_kwDODKw3uc8AAAABezOriw",
+     "reactionGroups": [
+      {
+       "content": "THUMBS_UP",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "THUMBS_DOWN",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "LAUGH",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "HOORAY",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "CONFUSED",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "HEART",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "ROCKET",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "EYES",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      }
+     ],
+     "state": "COMMENTED",
+     "submittedAt": "2026-12-15T23:13:43Z",
+     "viewerCanDelete": false,
+     "viewerCanUpdate": false
+    },
+    {
+     "author": {
+      "avatarUrl": "https://avatars.githubusercontent.com/in/946600?v=4",
+      "login": "copilot-pull-request-reviewer"
+     },
+     "body": "<!-- ccr-overview-v2 -->\n\n### \ud83d\udd35 Needs a closer look\n\nHuman assessment is needed because the branch/tag collision test does not verify prefetch rejection with a nonempty path.\n\n**No open issues** \ud83c\udf89\n\n<details>\n<summary><strong>2 resolved since last review</strong></summary>\n\n- <picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://github.githubassets.com/static/images/icons/copilot-code-review/high-v2-dark.svg\"><source media=\"(prefers-color-scheme: light)\" srcset=\"https://github.githubassets.com/static/images/icons/copilot-code-review/high-v2-light.svg\"><img src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/high-v2-light.png\" alt=\"High severity\" width=\"62\" height=\"18\" align=\"texttop\"></picture> [Reserve conservatively for unknown-size downloads](https://github.com/cli/cli/pull/15365#discussion_r4938179836)\n- <picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-dark.svg\"><source media=\"(prefers-color-scheme: light)\" srcset=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-light.svg\"><img src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-light.png\" alt=\"Medium severity\" width=\"62\" height=\"18\" align=\"texttop\"></picture> [Compare the fetched tree SHA with the HEAD tree OID](https://github.com/cli/cli/pull/15365#discussion_r4938179983)\n</details>\n\n<sub>Review effort: Balanced</sub>",
+     "bodyHTML": "\n<h3 dir=\"auto\">\ud83d\udd35 Needs a closer look</h3>\n<p dir=\"auto\">Human assessment is needed because the branch/tag collision test does not verify prefetch rejection with a nonempty path.</p>\n<p dir=\"auto\"><strong>No open issues</strong> \ud83c\udf89</p>\n<details>\n<summary><strong>2 resolved since last review</strong></summary>\n<ul dir=\"auto\">\n<li><themed-picture data-catalyst-inline=\"true\"><picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://camo.githubusercontent.com/834ba6f0360a8652493651579db001bd13eb0b882cde8bf4f2f072b3355c6eab/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f686967682d76322d6461726b2e737667\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/high-v2-dark.svg\"><source media=\"(prefers-color-scheme: light)\" srcset=\"https://camo.githubusercontent.com/2c56fed1b4cb242f21b21df88fd6fe98ee4b87e75beaa2a986dbc0cceb751596/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f686967682d76322d6c696768742e737667\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/high-v2-light.svg\"><img src=\"https://camo.githubusercontent.com/9c0cde422fad508ba32001d32aff9e03628698080e0e469cb49a00c7e0c6cc01/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f686967682d76322d6c696768742e706e67\" alt=\"High severity\" width=\"62\" height=\"18\" align=\"texttop\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/high-v2-light.png\"></picture></themed-picture> <a href=\"https://github.com/cli/cli/pull/15365#discussion_r4938179836\" data-hovercard-type=\"pull_request\" data-hovercard-url=\"/cli/cli/pull/15365/hovercard\">Reserve conservatively for unknown-size downloads</a></li>\n<li><themed-picture data-catalyst-inline=\"true\"><picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://camo.githubusercontent.com/3868f518af8a13817c492e417e4bcdd49346975a4f3786c3e8dda094400fe94a/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f6d656469756d2d76322d6461726b2e737667\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-dark.svg\"><source media=\"(prefers-color-scheme: light)\" srcset=\"https://camo.githubusercontent.com/4e401c45fe265191ce60dd43159ae6873ccb06626b2c0546f0b466d3511d457d/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f6d656469756d2d76322d6c696768742e737667\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-light.svg\"><img src=\"https://camo.githubusercontent.com/7dc8929f1372d7be218d83fe61e6c3fb67ed8bc61cd50c1e8e4696827da90595/68747470733a2f2f6769746875622e6769746875626173736574732e636f6d2f7374617469632f696d616765732f69636f6e732f636f70696c6f742d636f64652d7265766965772f6d656469756d2d76322d6c696768742e706e67\" alt=\"Medium severity\" width=\"62\" height=\"18\" align=\"texttop\" data-canonical-src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-light.png\"></picture></themed-picture> <a href=\"https://github.com/cli/cli/pull/15365#discussion_r4938179983\" data-hovercard-type=\"pull_request\" data-hovercard-url=\"/cli/cli/pull/15365/hovercard\">Compare the fetched tree SHA with the HEAD tree OID</a></li>\n</ul>\n</details>\n<p dir=\"auto\"><sub>Review effort: Balanced</sub></p>",
+     "createdAt": "2026-12-15T23:45:41Z",
+     "id": "PRR_kwDODKw3uc8AAAABezjxyA",
+     "reactionGroups": [
+      {
+       "content": "THUMBS_UP",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "THUMBS_DOWN",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "LAUGH",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "HOORAY",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "CONFUSED",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "HEART",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "ROCKET",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      },
+      {
+       "content": "EYES",
+       "reactors": {
+        "totalCount": 0
+       },
+       "viewerHasReacted": false
+      }
+     ],
+     "state": "COMMENTED",
+     "submittedAt": "2026-12-15T23:45:41Z",
+     "viewerCanDelete": false,
+     "viewerCanUpdate": false
+    }
+   ],
+   "totalCount": 10
+  },
+  "state": "OPEN",
+  "title": "Speed up `gh skill install` with GraphQL batching and tree reuse",
+  "url": "https://github.com/cli/cli/pull/15365",
+  "viewerLatestReview": null,
+  "timelineItems": {
+   "nodes": [
+    {
+     "__typename": "PullRequestCommit",
+     "commit": {
+      "abbreviatedOid": "b894d62",
+      "author": {
+       "name": "BagToad",
+       "user": {
+        "login": "BagToad"
+       }
+      },
+      "committedDate": "2026-12-15T20:38:42Z",
+      "messageHeadline": "Speed up `gh skill install` with GraphQL batching and tree reuse",
+      "oid": "b894d626d275c5726a4c3370061e105141b18c5d"
+     }
+    },
+    {
+     "__typename": "ReviewRequestedEvent",
+     "actor": {
+      "login": "BagToad"
+     },
+     "createdAt": "2026-12-15T20:39:41Z",
+     "requestedReviewer": null
+    },
+    {
+     "__typename": "ReviewRequestedEvent",
+     "actor": {
+      "login": "BagToad"
+     },
+     "createdAt": "2026-12-15T20:39:42Z",
+     "requestedReviewer": null
+    },
+    {
+     "__typename": "ReviewRequestedEvent",
+     "actor": {
+      "login": "BagToad"
+     },
+     "createdAt": "2026-12-15T20:39:42Z",
+     "requestedReviewer": {}
+    },
+    {
+     "__typename": "ReviewRequestedEvent",
+     "actor": {
+      "login": "BagToad"
+     },
+     "createdAt": "2026-12-15T20:39:42Z",
+     "requestedReviewer": {
+      "login": "sergiou87"
+     }
+    },
+    {
+     "__typename": "PullRequestCommit",
+     "commit": {
+      "abbreviatedOid": "7204520",
+      "author": {
+       "name": "BagToad",
+       "user": {
+        "login": "BagToad"
+       }
+      },
+      "committedDate": "2026-12-15T20:51:01Z",
+      "messageHeadline": "Parallelize HEAD tree discovery, raw REST blobs, and file writes",
+      "oid": "72045204aca0e1cd4f3bccd58dc3d07c10048cda"
+     }
+    },
+    {
+     "__typename": "PullRequestCommit",
+     "commit": {
+      "abbreviatedOid": "08228e9",
+      "author": {
+       "name": "BagToad",
+       "user": {
+        "login": "BagToad"
+       }
+      },
+      "committedDate": "2026-12-15T22:03:25Z",
+      "messageHeadline": "Bound blob buffering, fall back on truncated frontmatter, and add tests",
+      "oid": "08228e9d7f03841ef10a65d52ed99b0a910ef09a"
+     }
+    },
+    {
+     "__typename": "ReviewRequestedEvent",
+     "actor": {
+      "login": "BagToad"
+     },
+     "createdAt": "2026-12-15T22:53:50Z",
+     "requestedReviewer": {}
+    }
+   ]
+  }
+ },
+ "files": [
+  {
+   "additions": 40,
+   "deletions": 0,
+   "from": null,
+   "patch": "@@ -1080,6 +1080,32 @@ func TestDiscoverSkillsWithOptions(t *testing.T) {\n \t\t\tassert.Equal(t, tt.wantSkills, names)\n \t\t})\n \t}\n+\n+\tt.Run(\"IncludeFiles populates nested skill files from recursive tree\", func(t *testing.T) {\n+\t\treg := &httpmock.Registry{}\n+\t\tdefer reg.Verify(t)\n+\t\treg.Register(\n+\t\t\thttpmock.REST(\"GET\", \"repos/monalisa/octocat-skills/git/trees/abc123\"),\n+\t\t\thttpmock.JSONResponse(map[string]any{\n+\t\t\t\t\"sha\": \"abc123\", \"truncated\": false,\n+\t\t\t\t\"tree\": []map[string]any{\n+\t\t\t\t\t{\"path\": \"skills/code-review\", \"type\": \"tree\", \"sha\": \"tree-1\"},\n+\t\t\t\t\t{\"path\": \"skills/code-review/SKILL.md\", \"type\": \"blob\", \"sha\": \"blob-md\", \"size\": 42},\n+\t\t\t\t\t{\"path\": \"skills/code-review/scripts/check.sh\", \"type\": \"blob\", \"sha\": \"blob-sh\", \"size\": 15},\n+\t\t\t\t\t{\"path\": \"README.md\", \"type\": \"blob\", \"sha\": \"blob-readme\", \"size\": 10},\n+\t\t\t\t},\n+\t\t\t}))\n+\t\tclient := api.NewClientFromHTTP(&http.Client{Transport: reg})\n+\n+\t\tskills, err := DiscoverSkillsWithOptions(client, \"github.com\", \"monalisa\", \"octocat-skills\", \"abc123\", DiscoverOptions{IncludeFiles: true})\n+\t\trequire.NoError(t, err)\n+\t\trequire.Len(t, skills, 1)\n+\t\tassert.Equal(t, 42, skills[0].BlobSize)\n+\t\tassert.Equal(t, []SkillFile{\n+\t\t\t{Path: \"skills/code-review/SKILL.md\", SHA: \"blob-md\", Size: 42},\n+\t\t\t{Path: \"skills/code-review/scripts/check.sh\", SHA: \"blob-sh\", Size: 15},\n+\t\t}, skills[0].Files)\n+\t})\n }\n \n func TestDiscoverSkillByPath(t *testing.T) {\n@@ -1491,6 +1517,20 @@ func TestDiscoverLocalSkillsWithOptions(t *testing.T) {\n \t\t\t},\n \t\t\twantSkills: []string{\"deep-hidden\", \"hidden\"},\n \t\t},\n+\t\t{\n+\t\t\tname: \"skips .git directory\",\n+\t\t\tsetup: func(t *testing.T, dir string) {\n+\t\t\t\tt.Helper()\n+\t\t\t\tgitSkillDir := filepath.Join(dir, \".git\", \"skills\", \"ignored\")\n+\t\t\t\trequire.NoError(t, os.MkdirAll(gitSkillDir, 0o755))\n+\t\t\t\trequire.NoError(t, os.WriteFile(filepath.Join(gitSkillDir, \"SKILL.md\"), []byte(\"# ignored\"), 0o644))\n+\n+\t\t\t\trealDir := filepath.Join(dir, \"skills\", \"real-skill\")\n+\t\t\t\trequire.NoError(t, os.MkdirAll(realDir, 0o755))\n+\t\t\t\trequire.NoError(t, os.WriteFile(filepath.Join(realDir, \"SKILL.md\"), []byte(\"# real-skill\"), 0o644))\n+\t\t\t},\n+\t\t\twantSkills: []string{\"real-skill\"},\n+\t\t},\n \t\t{\n \t\t\tname:    \"no skills at all\",\n \t\t\tsetup:   func(t *testing.T, _ string) { t.Helper() },",
+   "path": "internal/skills/discovery/discovery_test.go",
+   "status": "modified"
+  },
+  {
+   "additions": 43,
+   "deletions": 12,
+   "from": null,
+   "patch": "@@ -27,33 +27,48 @@ type ParseResult struct {\n \tRawYAML  map[string]any\n }\n \n-// Parse extracts YAML frontmatter from a SKILL.md file.\n-// Frontmatter is delimited by --- on its own lines.\n-func Parse(content string) (*ParseResult, error) {\n+// extractFrontmatter splits SKILL.md content into the raw YAML frontmatter\n+// section, the remaining body, and whether a valid frontmatter block was found.\n+func extractFrontmatter(content string) (yamlContent, body string, found bool) {\n \ttrimmed := strings.TrimLeft(content, \"\\r\\n\")\n \tif !strings.HasPrefix(trimmed, delimiter) {\n-\t\treturn &ParseResult{Body: content}, nil\n+\t\treturn \"\", content, false\n \t}\n \n \trest := trimmed[len(delimiter):]\n \trest = strings.TrimLeft(rest, \"\\r\\n\")\n \tbefore, after, ok := strings.Cut(rest, \"\\n\"+delimiter)\n \tif !ok {\n-\t\treturn &ParseResult{Body: content}, nil\n+\t\treturn \"\", content, false\n \t}\n \n-\tyamlContent := before\n-\tbody := after\n-\tbody = strings.TrimLeft(body, \"\\r\\n\")\n+\treturn before, strings.TrimLeft(after, \"\\r\\n\"), true\n+}\n \n-\tvar rawYAML map[string]any\n-\tif err := yaml.Unmarshal([]byte(yamlContent), &rawYAML); err != nil {\n+// Parse extracts YAML frontmatter from a SKILL.md file.\n+// Frontmatter is delimited by --- on its own lines.\n+func Parse(content string) (*ParseResult, error) {\n+\tyamlContent, body, ok := extractFrontmatter(content)\n+\tif !ok {\n+\t\treturn &ParseResult{Body: content}, nil\n+\t}\n+\n+\t// Parse YAML once into an AST, then decode both the raw map and typed\n+\t// Metadata from the same node to avoid parsing the YAML text twice.\n+\tvar node yaml.Node\n+\tif err := yaml.Unmarshal([]byte(yamlContent), &node); err != nil {\n \t\treturn nil, fmt.Errorf(\"invalid frontmatter YAML: %w\", err)\n \t}\n \n+\tvar rawYAML map[string]any\n \tvar meta Metadata\n-\tif err := yaml.Unmarshal([]byte(yamlContent), &meta); err != nil {\n-\t\treturn nil, fmt.Errorf(\"invalid frontmatter YAML: %w\", err)\n+\tif node.Kind != 0 {\n+\t\tif err := node.Decode(&rawYAML); err != nil {\n+\t\t\treturn nil, fmt.Errorf(\"invalid frontmatter YAML: %w\", err)\n+\t\t}\n+\t\tif err := node.Decode(&meta); err != nil {\n+\t\t\treturn nil, fmt.Errorf(\"invalid frontmatter YAML: %w\", err)\n+\t\t}\n \t}\n \n \treturn &ParseResult{\n@@ -63,6 +78,22 @@ func Parse(content string) (*ParseResult, error) {\n \t}, nil\n }\n \n+// ParseMetadata extracts only the typed frontmatter Metadata from a SKILL.md\n+// file, avoiding the extra map allocation of Parse when callers do not need\n+// RawYAML or Body.\n+func ParseMetadata(content string) (Metadata, error) {\n+\tyamlContent, _, ok := extractFrontmatter(content)\n+\tif !ok {\n+\t\treturn Metadata{}, nil\n+\t}\n+\n+\tvar meta Metadata\n+\tif err := yaml.Unmarshal([]byte(yamlContent), &meta); err != nil {\n+\t\treturn Metadata{}, fmt.Errorf(\"invalid frontmatter YAML: %w\", err)\n+\t}\n+\treturn meta, nil\n+}\n+\n // InjectGitHubMetadata adds GitHub tracking metadata to the spec-defined\n // \"metadata\" map in frontmatter. Keys are prefixed with \"github-\" to avoid\n // collisions with other tools' metadata.",
+   "path": "internal/skills/frontmatter/frontmatter.go",
+   "status": "modified"
+  },
+  {
+   "additions": 5,
+   "deletions": 0,
+   "from": null,
+   "patch": "@@ -59,6 +59,11 @@ func TestParse(t *testing.T) {\n \t\t\tassert.Equal(t, tt.wantName, result.Metadata.Name)\n \t\t\tassert.Equal(t, tt.wantDesc, result.Metadata.Description)\n \t\t\tassert.Equal(t, tt.wantBody, result.Body)\n+\n+\t\t\tmeta, metaErr := ParseMetadata(tt.content)\n+\t\t\trequire.NoError(t, metaErr)\n+\t\t\tassert.Equal(t, tt.wantName, meta.Name)\n+\t\t\tassert.Equal(t, tt.wantDesc, meta.Description)\n \t\t})\n \t}\n }",
+   "path": "internal/skills/frontmatter/frontmatter_test.go",
+   "status": "modified"
+  },
+  {
+   "additions": 138,
+   "deletions": 0,
+   "from": null,
+   "patch": "@@ -447,6 +447,144 @@ func TestInstall(t *testing.T) {\n \t\t\t}\n \t\t})\n \t}\n+\tt.Run(\"uses pre-populated Files and BlobCache without issuing HTTP calls\", func(t *testing.T) {\n+\t\thomeDir := t.TempDir()\n+\t\tt.Setenv(\"HOME\", homeDir)\n+\t\tt.Setenv(\"USERPROFILE\", homeDir)\n+\n+\t\tdestDir := t.TempDir()\n+\t\treg := &httpmock.Registry{}\n+\t\tdefer reg.Verify(t)\n+\t\tclient := api.NewClientFromHTTP(&http.Client{Transport: reg})\n+\n+\t\tcache := discovery.NewBlobCache()\n+\t\tcache.Set(\"cached-blob\", []byte(\"# Cached Skill\\n\"))\n+\n+\t\tres, err := Install(&Options{\n+\t\t\tHost:   \"github.com\",\n+\t\t\tOwner:  \"monalisa\",\n+\t\t\tRepo:   \"octocat-skills\",\n+\t\t\tRef:    \"refs/heads/main\",\n+\t\t\tSHA:    \"commit123\",\n+\t\t\tClient: client,\n+\t\t\tSkills: []discovery.Skill{{\n+\t\t\t\tName:    \"code-review\",\n+\t\t\t\tPath:    \"skills/code-review\",\n+\t\t\t\tTreeSHA: \"tree-cr\",\n+\t\t\t\tFiles:   []discovery.SkillFile{{Path: \"skills/code-review/SKILL.md\", SHA: \"cached-blob\", Size: 15}},\n+\t\t\t}},\n+\t\t\tDir:       destDir,\n+\t\t\tBlobCache: cache,\n+\t\t})\n+\t\trequire.NoError(t, err)\n+\t\tassert.Equal(t, []string{\"code-review\"}, res.Installed)\n+\t\tcontent, err := os.ReadFile(filepath.Join(destDir, \"code-review\", \"SKILL.md\"))\n+\t\trequire.NoError(t, err)\n+\t\tassert.Contains(t, string(content), \"# Cached Skill\")\n+\t})\n+\n+\tt.Run(\"deduplicates shared SHAs within an install without retaining in cache when CacheBlobs is false\", func(t *testing.T) {\n+\t\thomeDir := t.TempDir()\n+\t\tt.Setenv(\"HOME\", homeDir)\n+\t\tt.Setenv(\"USERPROFILE\", homeDir)\n+\n+\t\tdestDir := t.TempDir()\n+\t\treg := &httpmock.Registry{}\n+\t\tdefer reg.Verify(t)\n+\t\treg.Register(\n+\t\t\thttpmock.REST(\"GET\", \"repos/monalisa/octocat-skills/git/blobs/shared-blob\"),\n+\t\t\thttpmock.JSONResponse(map[string]any{\n+\t\t\t\t\"sha\": \"shared-blob\", \"encoding\": \"base64\",\n+\t\t\t\t\"content\": base64.StdEncoding.EncodeToString([]byte(\"# Shared Skill\\n\")),\n+\t\t\t}),\n+\t\t)\n+\t\tclient := api.NewClientFromHTTP(&http.Client{Transport: reg})\n+\n+\t\tcache := discovery.NewBlobCache()\n+\t\tres, err := Install(&Options{\n+\t\t\tHost:   \"github.com\",\n+\t\t\tOwner:  \"monalisa\",\n+\t\t\tRepo:   \"octocat-skills\",\n+\t\t\tRef:    \"refs/heads/main\",\n+\t\t\tSHA:    \"commit123\",\n+\t\t\tClient: client,\n+\t\t\tSkills: []discovery.Skill{\n+\t\t\t\t{\n+\t\t\t\t\tName: \"skill-a\", Path: \"skills/skill-a\", TreeSHA: \"tree-a\",\n+\t\t\t\t\tFiles: []discovery.SkillFile{{Path: \"skills/skill-a/SKILL.md\", SHA: \"shared-blob\", Size: 15}},\n+\t\t\t\t},\n+\t\t\t\t{\n+\t\t\t\t\tName: \"skill-b\", Path: \"skills/skill-b\", TreeSHA: \"tree-b\",\n+\t\t\t\t\tFiles: []discovery.SkillFile{{Path: \"skills/skill-b/SKILL.md\", SHA: \"shared-blob\", Size: 15}},\n+\t\t\t\t},\n+\t\t\t},\n+\t\t\tDir:        destDir,\n+\t\t\tBlobCache:  cache,\n+\t\t\tCacheBlobs: false,\n+\t\t})\n+\t\trequire.NoError(t, err)\n+\t\tassert.ElementsMatch(t, []string{\"skill-a\", \"skill-b\"}, res.Installed)\n+\t\tfor _, name := range []string{\"skill-a\", \"skill-b\"} {\n+\t\t\tdata, readErr := os.ReadFile(filepath.Join(destDir, name, \"SKILL.md\"))\n+\t\t\trequire.NoError(t, readErr)\n+\t\t\tassert.Contains(t, string(data), \"# Shared Skill\")\n+\t\t}\n+\t\t_, cached := cache.Get(\"shared-blob\")\n+\t\tassert.False(t, cached, \"CacheBlobs=false should not retain downloaded blobs in BlobCache\")\n+\t})\n+\n+\tt.Run(\"multi-plan install reuses disk-spilled BlobCache without exceeding RAM budget\", func(t *testing.T) {\n+\t\thomeDir := t.TempDir()\n+\t\tt.Setenv(\"HOME\", homeDir)\n+\t\tt.Setenv(\"USERPROFILE\", homeDir)\n+\n+\t\tdestDir1 := t.TempDir()\n+\t\tdestDir2 := t.TempDir()\n+\t\treg := &httpmock.Registry{}\n+\t\tdefer reg.Verify(t)\n+\t\treg.Register(\n+\t\t\thttpmock.REST(\"GET\", \"repos/monalisa/octocat-skills/git/blobs/asset-blob\"),\n+\t\t\thttpmock.JSONResponse(map[string]any{\n+\t\t\t\t\"sha\": \"asset-blob\", \"encoding\": \"base64\",\n+\t\t\t\t\"content\": base64.StdEncoding.EncodeToString([]byte(\"# Disk Spilled Skill\\n\")),\n+\t\t\t}),\n+\t\t)\n+\t\tclient := api.NewClientFromHTTP(&http.Client{Transport: reg})\n+\n+\t\t// Zero RAM budget forces every cached blob to spill to disk.\n+\t\tcache := discovery.NewBlobCacheWithLimit(0)\n+\t\tcache.EnableDiskSpill()\n+\t\tdefer func() { _ = cache.Close() }()\n+\n+\t\tskill := discovery.Skill{\n+\t\t\tName: \"code-review\", Path: \"skills/code-review\", TreeSHA: \"tree-cr\",\n+\t\t\tFiles: []discovery.SkillFile{{Path: \"skills/code-review/SKILL.md\", SHA: \"asset-blob\", Size: 21}},\n+\t\t}\n+\n+\t\t// Plan 1 downloads once and spills to disk.\n+\t\t_, err := Install(&Options{\n+\t\t\tHost: \"github.com\", Owner: \"monalisa\", Repo: \"octocat-skills\",\n+\t\t\tRef: \"refs/heads/main\", SHA: \"commit123\", Client: client,\n+\t\t\tSkills: []discovery.Skill{skill}, Dir: destDir1,\n+\t\t\tBlobCache: cache, CacheBlobs: true,\n+\t\t})\n+\t\trequire.NoError(t, err)\n+\n+\t\t// Plan 2 installs to a second directory with zero HTTP requests.\n+\t\t_, err = Install(&Options{\n+\t\t\tHost: \"github.com\", Owner: \"monalisa\", Repo: \"octocat-skills\",\n+\t\t\tRef: \"refs/heads/main\", SHA: \"commit123\", Client: client,\n+\t\t\tSkills: []discovery.Skill{skill}, Dir: destDir2,\n+\t\t\tBlobCache: cache, CacheBlobs: false,\n+\t\t})\n+\t\trequire.NoError(t, err)\n+\n+\t\tfor _, dir := range []string{destDir1, destDir2} {\n+\t\t\tdata, readErr := os.ReadFile(filepath.Join(dir, \"code-review\", \"SKILL.md\"))\n+\t\t\trequire.NoError(t, readErr)\n+\t\t\tassert.Contains(t, string(data), \"# Disk Spilled Skill\")\n+\t\t}\n+\t})\n }\n \n func TestInstallSingleSkillFailureStillCompletesProgress(t *testing.T) {",
+   "path": "internal/skills/installer/installer_test.go",
+   "status": "modified"
+  },
+  {
+   "additions": 47,
+   "deletions": 15,
+   "from": null,
+   "patch": "@@ -91,10 +91,40 @@ func writeTo(f *os.File, lf *file) error {\n \treturn err\n }\n \n+// InstallRecord describes one skill installation to persist in the lock file.\n+type InstallRecord struct {\n+\tHost      string\n+\tSkillName string\n+\tOwner     string\n+\tRepo      string\n+\tSkillPath string\n+\tTreeSHA   string\n+\tPinnedRef string\n+}\n+\n // RecordInstall adds or updates a skill entry in the lock file.\n // It uses a file-based lock to prevent concurrent read-modify-write races\n // when multiple install processes run simultaneously.\n func RecordInstall(host, skillName, owner, repo, skillPath, treeSHA, pinnedRef string) error {\n+\treturn RecordInstalls([]InstallRecord{{\n+\t\tHost:      host,\n+\t\tSkillName: skillName,\n+\t\tOwner:     owner,\n+\t\tRepo:      repo,\n+\t\tSkillPath: skillPath,\n+\t\tTreeSHA:   treeSHA,\n+\t\tPinnedRef: pinnedRef,\n+\t}})\n+}\n+\n+// RecordInstalls adds or updates multiple skill entries in the lock file in a\n+// single locked read-modify-write cycle, avoiding O(N^2) lock and serialization\n+// overhead when installing many skills at once.\n+func RecordInstalls(records []InstallRecord) error {\n+\tif len(records) == 0 {\n+\t\treturn nil\n+\t}\n+\n \tlockPath, err := lockfilePath()\n \tif err != nil {\n \t\treturn err\n@@ -116,21 +146,23 @@ func RecordInstall(host, skillName, owner, repo, skillPath, treeSHA, pinnedRef s\n \n \tnow := time.Now().UTC().Format(time.RFC3339)\n \n-\texisting, exists := f.Skills[skillName]\n-\tinstalledAt := now\n-\tif exists {\n-\t\tinstalledAt = existing.InstalledAt\n-\t}\n-\n-\tf.Skills[skillName] = entry{\n-\t\tSource:          owner + \"/\" + repo,\n-\t\tSourceType:      \"github\",\n-\t\tSourceURL:       ghinstance.HostPrefix(host) + owner + \"/\" + repo + \".git\",\n-\t\tSkillPath:       skillPath,\n-\t\tSkillFolderHash: treeSHA,\n-\t\tInstalledAt:     installedAt,\n-\t\tUpdatedAt:       now,\n-\t\tPinnedRef:       pinnedRef,\n+\tfor _, rec := range records {\n+\t\texisting, exists := f.Skills[rec.SkillName]\n+\t\tinstalledAt := now\n+\t\tif exists {\n+\t\t\tinstalledAt = existing.InstalledAt\n+\t\t}\n+\n+\t\tf.Skills[rec.SkillName] = entry{\n+\t\t\tSource:          rec.Owner + \"/\" + rec.Repo,\n+\t\t\tSourceType:      \"github\",\n+\t\t\tSourceURL:       ghinstance.HostPrefix(rec.Host) + rec.Owner + \"/\" + rec.Repo + \".git\",\n+\t\t\tSkillPath:       rec.SkillPath,\n+\t\t\tSkillFolderHash: rec.TreeSHA,\n+\t\t\tInstalledAt:     installedAt,\n+\t\t\tUpdatedAt:       now,\n+\t\t\tPinnedRef:       rec.PinnedRef,\n+\t\t}\n \t}\n \n \treturn writeTo(lockedFile, f)",
+   "path": "internal/skills/lockfile/lockfile.go",
+   "status": "modified"
+  },
+  {
+   "additions": 27,
+   "deletions": 0,
+   "from": null,
+   "patch": "@@ -213,6 +213,33 @@ func TestRecordInstall(t *testing.T) {\n \t\tassert.Equal(t, \"new-sha\", entry.SkillFolderHash, \"treeSHA should be updated\")\n \t\tassert.Equal(t, firstInstalledAt, entry.InstalledAt, \"InstalledAt should be preserved from first install\")\n \t})\n+\n+\tt.Run(\"batch RecordInstalls writes multiple skills and preserves existing InstalledAt\", func(t *testing.T) {\n+\t\tlockPath := setupTestHome(t)\n+\n+\t\trequire.NoError(t, RecordInstalls(nil))\n+\t\tassert.NoFileExists(t, lockPath)\n+\n+\t\trequire.NoError(t, RecordInstall(\"github.com\", \"code-review\", \"monalisa\", \"octocat-skills\", \"skills/code-review/SKILL.md\", \"old-sha\", \"\"))\n+\t\tfirstInstalledAt := readTestLockfile(t, lockPath).Skills[\"code-review\"].InstalledAt\n+\n+\t\trequire.NoError(t, RecordInstalls([]InstallRecord{\n+\t\t\t{\n+\t\t\t\tHost: \"github.com\", SkillName: \"code-review\", Owner: \"monalisa\", Repo: \"octocat-skills\",\n+\t\t\t\tSkillPath: \"skills/code-review/SKILL.md\", TreeSHA: \"new-sha\",\n+\t\t\t},\n+\t\t\t{\n+\t\t\t\tHost: \"github.com\", SkillName: \"git-commit\", Owner: \"monalisa\", Repo: \"octocat-skills\",\n+\t\t\t\tSkillPath: \"skills/git-commit/SKILL.md\", TreeSHA: \"gc-sha\", PinnedRef: \"v1.0.0\",\n+\t\t\t},\n+\t\t}))\n+\n+\t\tlf := readTestLockfile(t, lockPath)\n+\t\tassert.Equal(t, \"new-sha\", lf.Skills[\"code-review\"].SkillFolderHash)\n+\t\tassert.Equal(t, firstInstalledAt, lf.Skills[\"code-review\"].InstalledAt)\n+\t\tassert.Equal(t, \"gc-sha\", lf.Skills[\"git-commit\"].SkillFolderHash)\n+\t\tassert.Equal(t, \"v1.0.0\", lf.Skills[\"git-commit\"].PinnedRef)\n+\t})\n }\n \n // readTestLockfile is a test helper that reads and parses the lockfile from disk.",
+   "path": "internal/skills/lockfile/lockfile_test.go",
+   "status": "modified"
+  }
+ ],
+ "pulls": {
+  "requested": {
+   "issueCount": 5,
+   "nodes": [
+    {
+     "additions": 4,
+     "author": {
+      "login": "dependabot"
+     },
+     "changedFiles": 2,
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "statusCheckRollup": {
+          "state": "SUCCESS"
+         }
+        }
+       }
+      ]
+     },
+     "deletions": 4,
+     "isDraft": false,
+     "number": 15386,
+     "repository": {
+      "nameWithOwner": "cli/cli"
+     },
+     "reviewDecision": "REVIEW_REQUIRED",
+     "title": "chore(deps): Bump the codeql-actions group with 3 updates",
+     "updatedAt": "2026-12-18T14:20:30Z"
+    },
+    {
+     "additions": 3,
+     "author": {
+      "login": "dependabot"
+     },
+     "changedFiles": 2,
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "statusCheckRollup": {
+          "state": "SUCCESS"
+         }
+        }
+       }
+      ]
+     },
+     "deletions": 3,
+     "isDraft": false,
+     "number": 15385,
+     "repository": {
+      "nameWithOwner": "cli/cli"
+     },
+     "reviewDecision": "REVIEW_REQUIRED",
+     "title": "chore(deps): Bump github.com/charmbracelet/x/ansi from 0.12.0 to 0.12.1",
+     "updatedAt": "2026-12-18T14:25:27Z"
+    },
+    {
+     "additions": 26,
+     "author": {
+      "login": "BagToad"
+     },
+     "changedFiles": 2,
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "statusCheckRollup": {
+          "state": "SUCCESS"
+         }
+        }
+       }
+      ]
+     },
+     "deletions": 5,
+     "isDraft": false,
+     "number": 15384,
+     "repository": {
+      "nameWithOwner": "cli/cli"
+     },
+     "reviewDecision": "REVIEW_REQUIRED",
+     "title": "Preserve published release lookup errors",
+     "updatedAt": "2026-12-18T08:25:47Z"
+    },
+    {
+     "additions": 3,
+     "author": {
+      "login": "dependabot"
+     },
+     "changedFiles": 2,
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "statusCheckRollup": {
+          "state": "SUCCESS"
+         }
+        }
+       }
+      ]
+     },
+     "deletions": 3,
+     "isDraft": false,
+     "number": 15376,
+     "repository": {
+      "nameWithOwner": "cli/cli"
+     },
+     "reviewDecision": "REVIEW_REQUIRED",
+     "title": "chore(deps): Bump github.com/klauspost/compress from 1.20.5 to 1.21.0",
+     "updatedAt": "2026-12-17T14:21:32Z"
+    },
+    {
+     "additions": 121,
+     "author": {
+      "login": "tidy-dev"
+     },
+     "changedFiles": 3,
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "statusCheckRollup": {
+          "state": "SUCCESS"
+         }
+        }
+       }
+      ]
+     },
+     "deletions": 2,
+     "isDraft": false,
+     "number": 15349,
+     "repository": {
+      "nameWithOwner": "cli/cli"
+     },
+     "reviewDecision": "REVIEW_REQUIRED",
+     "title": "Preserve quotes in standalone search keywords",
+     "updatedAt": "2026-12-18T09:24:14Z"
+    }
+   ]
+  },
+  "mine": {
+   "issueCount": 1,
+   "nodes": [
+    {
+     "additions": 28,
+     "author": {
+      "login": "BagToad"
+     },
+     "changedFiles": 3,
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "statusCheckRollup": {
+          "state": "SUCCESS"
+         }
+        }
+       }
+      ]
+     },
+     "deletions": 0,
+     "isDraft": false,
+     "number": 15389,
+     "repository": {
+      "nameWithOwner": "cli/cli"
+     },
+     "reviewDecision": "APPROVED",
+     "title": "Add Tirion support to `gh skill install`",
+     "updatedAt": "2026-12-20T04:08:42Z"
+    }
+   ]
+  },
+  "mentioned": {
+   "issueCount": 1,
+   "nodes": [
+    {
+     "additions": 44,
+     "author": {
+      "login": "babakks"
+     },
+     "changedFiles": 4,
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "statusCheckRollup": {
+          "state": "SUCCESS"
+         }
+        }
+       }
+      ]
+     },
+     "deletions": 2,
+     "isDraft": false,
+     "number": 15377,
+     "repository": {
+      "nameWithOwner": "cli/cli"
+     },
+     "reviewDecision": "APPROVED",
+     "title": "fix(event): recognise the subscription limit error code",
+     "updatedAt": "2026-12-17T19:39:42Z"
+    }
+   ]
+  },
+  "assigned": {
+   "issueCount": 0,
+   "nodes": []
+  },
+  "reviewed": {
+   "issueCount": 5,
+   "nodes": [
+    {
+     "additions": 28,
+     "author": {
+      "login": "BagToad"
+     },
+     "changedFiles": 3,
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "statusCheckRollup": {
+          "state": "SUCCESS"
+         }
+        }
+       }
+      ]
+     },
+     "deletions": 0,
+     "isDraft": false,
+     "number": 15389,
+     "repository": {
+      "nameWithOwner": "cli/cli"
+     },
+     "reviewDecision": "APPROVED",
+     "title": "Add Tirion support to `gh skill install`",
+     "updatedAt": "2026-12-20T04:08:42Z"
+    },
+    {
+     "additions": 44,
+     "author": {
+      "login": "babakks"
+     },
+     "changedFiles": 4,
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "statusCheckRollup": {
+          "state": "SUCCESS"
+         }
+        }
+       }
+      ]
+     },
+     "deletions": 2,
+     "isDraft": false,
+     "number": 15377,
+     "repository": {
+      "nameWithOwner": "cli/cli"
+     },
+     "reviewDecision": "APPROVED",
+     "title": "fix(event): recognise the subscription limit error code",
+     "updatedAt": "2026-12-17T19:39:42Z"
+    },
+    {
+     "additions": 3,
+     "author": {
+      "login": "dependabot"
+     },
+     "changedFiles": 1,
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "statusCheckRollup": {
+          "state": "SUCCESS"
+         }
+        }
+       }
+      ]
+     },
+     "deletions": 3,
+     "isDraft": false,
+     "number": 15372,
+     "repository": {
+      "nameWithOwner": "cli/cli"
+     },
+     "reviewDecision": "APPROVED",
+     "title": "chore(deps): Bump semver from 7.8.5 to 7.8.6 in /evals",
+     "updatedAt": "2026-12-16T17:10:23Z"
+    },
+    {
+     "additions": 3,
+     "author": {
+      "login": "babakks"
+     },
+     "changedFiles": 2,
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "statusCheckRollup": {
+          "state": "SUCCESS"
+         }
+        }
+       }
+      ]
+     },
+     "deletions": 2,
+     "isDraft": false,
+     "number": 15371,
+     "repository": {
+      "nameWithOwner": "cli/cli"
+     },
+     "reviewDecision": "APPROVED",
+     "title": "feat(event): support pull request comment created events",
+     "updatedAt": "2026-12-16T16:02:32Z"
+    },
+    {
+     "additions": 1,
+     "author": {
+      "login": "github-actions"
+     },
+     "changedFiles": 1,
+     "commits": {
+      "nodes": [
+       {
+        "commit": {
+         "statusCheckRollup": {
+          "state": "SUCCESS"
+         }
+        }
+       }
+      ]
+     },
+     "deletions": 1,
+     "isDraft": false,
+     "number": 15367,
+     "repository": {
+      "nameWithOwner": "cli/cli"
+     },
+     "reviewDecision": "APPROVED",
+     "title": "Bump Go to 1.27.5",
+     "updatedAt": "2026-12-16T12:34:56Z"
+    }
+   ]
+  }
+ },
+ "changes": {
+  "title": "Speed up `skill install`",
+  "body": "Read the tree once rather than for each skill.",
+  "author": "BagToad",
+  "date": "2026-12-15T20:38:42Z",
+  "head": "cccccccccccccccccccccccccccccccccccccccc",
+  "base": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "url": "https://github.com/cli/cli",
+  "commits": [],
+  "files": [
+   {
+    "additions": 40,
+    "deletions": 0,
+    "from": null,
+    "patch": "@@ -1080,6 +1080,32 @@ func TestDiscoverSkillsWithOptions(t *testing.T) {\n \t\t\tassert.Equal(t, tt.wantSkills, names)\n \t\t})\n \t}\n+\n+\tt.Run(\"IncludeFiles populates nested skill files from recursive tree\", func(t *testing.T) {\n+\t\treg := &httpmock.Registry{}\n+\t\tdefer reg.Verify(t)\n+\t\treg.Register(\n+\t\t\thttpmock.REST(\"GET\", \"repos/monalisa/octocat-skills/git/trees/abc123\"),\n+\t\t\thttpmock.JSONResponse(map[string]any{\n+\t\t\t\t\"sha\": \"abc123\", \"truncated\": false,\n+\t\t\t\t\"tree\": []map[string]any{\n+\t\t\t\t\t{\"path\": \"skills/code-review\", \"type\": \"tree\", \"sha\": \"tree-1\"},\n+\t\t\t\t\t{\"path\": \"skills/code-review/SKILL.md\", \"type\": \"blob\", \"sha\": \"blob-md\", \"size\": 42},\n+\t\t\t\t\t{\"path\": \"skills/code-review/scripts/check.sh\", \"type\": \"blob\", \"sha\": \"blob-sh\", \"size\": 15},\n+\t\t\t\t\t{\"path\": \"README.md\", \"type\": \"blob\", \"sha\": \"blob-readme\", \"size\": 10},\n+\t\t\t\t},\n+\t\t\t}))\n+\t\tclient := api.NewClientFromHTTP(&http.Client{Transport: reg})\n+\n+\t\tskills, err := DiscoverSkillsWithOptions(client, \"github.com\", \"monalisa\", \"octocat-skills\", \"abc123\", DiscoverOptions{IncludeFiles: true})\n+\t\trequire.NoError(t, err)\n+\t\trequire.Len(t, skills, 1)\n+\t\tassert.Equal(t, 42, skills[0].BlobSize)\n+\t\tassert.Equal(t, []SkillFile{\n+\t\t\t{Path: \"skills/code-review/SKILL.md\", SHA: \"blob-md\", Size: 42},\n+\t\t\t{Path: \"skills/code-review/scripts/check.sh\", SHA: \"blob-sh\", Size: 15},\n+\t\t}, skills[0].Files)\n+\t})\n }\n \n func TestDiscoverSkillByPath(t *testing.T) {\n@@ -1491,6 +1517,20 @@ func TestDiscoverLocalSkillsWithOptions(t *testing.T) {\n \t\t\t},\n \t\t\twantSkills: []string{\"deep-hidden\", \"hidden\"},\n \t\t},\n+\t\t{\n+\t\t\tname: \"skips .git directory\",\n+\t\t\tsetup: func(t *testing.T, dir string) {\n+\t\t\t\tt.Helper()\n+\t\t\t\tgitSkillDir := filepath.Join(dir, \".git\", \"skills\", \"ignored\")\n+\t\t\t\trequire.NoError(t, os.MkdirAll(gitSkillDir, 0o755))\n+\t\t\t\trequire.NoError(t, os.WriteFile(filepath.Join(gitSkillDir, \"SKILL.md\"), []byte(\"# ignored\"), 0o644))\n+\n+\t\t\t\trealDir := filepath.Join(dir, \"skills\", \"real-skill\")\n+\t\t\t\trequire.NoError(t, os.MkdirAll(realDir, 0o755))\n+\t\t\t\trequire.NoError(t, os.WriteFile(filepath.Join(realDir, \"SKILL.md\"), []byte(\"# real-skill\"), 0o644))\n+\t\t\t},\n+\t\t\twantSkills: []string{\"real-skill\"},\n+\t\t},\n \t\t{\n \t\t\tname:    \"no skills at all\",\n \t\t\tsetup:   func(t *testing.T, _ string) { t.Helper() },",
+    "path": "internal/skills/discovery/discovery_test.go",
+    "status": "modified"
+   },
+   {
+    "additions": 43,
+    "deletions": 12,
+    "from": null,
+    "patch": "@@ -27,33 +27,48 @@ type ParseResult struct {\n \tRawYAML  map[string]any\n }\n \n-// Parse extracts YAML frontmatter from a SKILL.md file.\n-// Frontmatter is delimited by --- on its own lines.\n-func Parse(content string) (*ParseResult, error) {\n+// extractFrontmatter splits SKILL.md content into the raw YAML frontmatter\n+// section, the remaining body, and whether a valid frontmatter block was found.\n+func extractFrontmatter(content string) (yamlContent, body string, found bool) {\n \ttrimmed := strings.TrimLeft(content, \"\\r\\n\")\n \tif !strings.HasPrefix(trimmed, delimiter) {\n-\t\treturn &ParseResult{Body: content}, nil\n+\t\treturn \"\", content, false\n \t}\n \n \trest := trimmed[len(delimiter):]\n \trest = strings.TrimLeft(rest, \"\\r\\n\")\n \tbefore, after, ok := strings.Cut(rest, \"\\n\"+delimiter)\n \tif !ok {\n-\t\treturn &ParseResult{Body: content}, nil\n+\t\treturn \"\", content, false\n \t}\n \n-\tyamlContent := before\n-\tbody := after\n-\tbody = strings.TrimLeft(body, \"\\r\\n\")\n+\treturn before, strings.TrimLeft(after, \"\\r\\n\"), true\n+}\n \n-\tvar rawYAML map[string]any\n-\tif err := yaml.Unmarshal([]byte(yamlContent), &rawYAML); err != nil {\n+// Parse extracts YAML frontmatter from a SKILL.md file.\n+// Frontmatter is delimited by --- on its own lines.\n+func Parse(content string) (*ParseResult, error) {\n+\tyamlContent, body, ok := extractFrontmatter(content)\n+\tif !ok {\n+\t\treturn &ParseResult{Body: content}, nil\n+\t}\n+\n+\t// Parse YAML once into an AST, then decode both the raw map and typed\n+\t// Metadata from the same node to avoid parsing the YAML text twice.\n+\tvar node yaml.Node\n+\tif err := yaml.Unmarshal([]byte(yamlContent), &node); err != nil {\n \t\treturn nil, fmt.Errorf(\"invalid frontmatter YAML: %w\", err)\n \t}\n \n+\tvar rawYAML map[string]any\n \tvar meta Metadata\n-\tif err := yaml.Unmarshal([]byte(yamlContent), &meta); err != nil {\n-\t\treturn nil, fmt.Errorf(\"invalid frontmatter YAML: %w\", err)\n+\tif node.Kind != 0 {\n+\t\tif err := node.Decode(&rawYAML); err != nil {\n+\t\t\treturn nil, fmt.Errorf(\"invalid frontmatter YAML: %w\", err)\n+\t\t}\n+\t\tif err := node.Decode(&meta); err != nil {\n+\t\t\treturn nil, fmt.Errorf(\"invalid frontmatter YAML: %w\", err)\n+\t\t}\n \t}\n \n \treturn &ParseResult{\n@@ -63,6 +78,22 @@ func Parse(content string) (*ParseResult, error) {\n \t}, nil\n }\n \n+// ParseMetadata extracts only the typed frontmatter Metadata from a SKILL.md\n+// file, avoiding the extra map allocation of Parse when callers do not need\n+// RawYAML or Body.\n+func ParseMetadata(content string) (Metadata, error) {\n+\tyamlContent, _, ok := extractFrontmatter(content)\n+\tif !ok {\n+\t\treturn Metadata{}, nil\n+\t}\n+\n+\tvar meta Metadata\n+\tif err := yaml.Unmarshal([]byte(yamlContent), &meta); err != nil {\n+\t\treturn Metadata{}, fmt.Errorf(\"invalid frontmatter YAML: %w\", err)\n+\t}\n+\treturn meta, nil\n+}\n+\n // InjectGitHubMetadata adds GitHub tracking metadata to the spec-defined\n // \"metadata\" map in frontmatter. Keys are prefixed with \"github-\" to avoid\n // collisions with other tools' metadata.",
+    "path": "internal/skills/frontmatter/frontmatter.go",
+    "status": "modified"
+   },
+   {
+    "additions": 5,
+    "deletions": 0,
+    "from": null,
+    "patch": "@@ -59,6 +59,11 @@ func TestParse(t *testing.T) {\n \t\t\tassert.Equal(t, tt.wantName, result.Metadata.Name)\n \t\t\tassert.Equal(t, tt.wantDesc, result.Metadata.Description)\n \t\t\tassert.Equal(t, tt.wantBody, result.Body)\n+\n+\t\t\tmeta, metaErr := ParseMetadata(tt.content)\n+\t\t\trequire.NoError(t, metaErr)\n+\t\t\tassert.Equal(t, tt.wantName, meta.Name)\n+\t\t\tassert.Equal(t, tt.wantDesc, meta.Description)\n \t\t})\n \t}\n }",
+    "path": "internal/skills/frontmatter/frontmatter_test.go",
+    "status": "modified"
+   }
+  ]
+ },
+ "tree": {
+  "entries": [
+   {
+    "name": "cmd",
+    "path": "cmd",
+    "dir": true,
+    "size": 0
+   },
+   {
+    "name": "internal",
+    "path": "internal",
+    "dir": true,
+    "size": 0
+   },
+   {
+    "name": "pkg",
+    "path": "pkg",
+    "dir": true,
+    "size": 0
+   },
+   {
+    "name": ".golangci.yml",
+    "path": ".golangci.yml",
+    "dir": false,
+    "size": 1204
+   },
+   {
+    "name": "go.mod",
+    "path": "go.mod",
+    "dir": false,
+    "size": 10240
+   },
+   {
+    "name": "README.md",
+    "path": "README.md",
+    "dir": false,
+    "size": 7300
+   }
+  ]
+ },
+ "blob": {
+  "file": {
+   "path": "internal/greet.go",
+   "size": 140,
+   "url": "https://github.com/cli/cli",
+   "text": "package internal\n\nimport \"fmt\"\n\n// Greet says hello.\nfunc Greet(name string) string {\n\tif name == \"\" {\n\t\tname = \"you\"\n\t}\n\treturn fmt.Sprintf(\"hello, %s\", name)\n}\n"
+  }
+ }
+}

@@ -1,0 +1,2097 @@
+//! Drives the site against a fake GitHub (spec/detente-web.md).
+
+use axum::{
+    extract::{Form, Path, Query, State as AxumState},
+    http::{header, HeaderMap, StatusCode, Uri},
+    response::IntoResponse,
+    routing::{delete, get, patch, post, put},
+    Json, Router,
+};
+use axum_test::{TestResponse, TestServer};
+use detente::{service, Config};
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
+
+const ORIGIN: &str = "http://detente.example";
+
+/// What the fake was asked, and how it answers.
+#[derive(Default)]
+struct Fake {
+    asked: Vec<(String, Value)>,
+    login: String,
+    /// How long the token of a sign in works.
+    expires_in: i64,
+    refuse: Option<StatusCode>,
+    /// Installations of the app the user can use.
+    installations: u64,
+}
+type GitHub = Arc<Mutex<Fake>>;
+
+async fn token(
+    AxumState(fake): AxumState<GitHub>,
+    Form(form): Form<HashMap<String, String>>,
+) -> Json<Value> {
+    let refreshed = form.contains_key("refresh_token");
+    (fake.lock().unwrap().asked).push(("token".into(), json!(form)));
+    if refreshed {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let fake = fake.lock().unwrap();
+    // An OAuth app's token does not expire, and has no refresh token.
+    if form["client_id"] == "Ov1.wide" {
+        return Json(json!({ "access_token": "wide", "scope": "repo", "token_type": "bearer" }));
+    }
+    Json(match (form.get("code").map(String::as_str), refreshed) {
+        (_, true) => {
+            json!({ "access_token": "second", "expires_in": 28800, "refresh_token": "r2" })
+        }
+        (Some("good"), _) => {
+            json!({ "access_token": "first", "expires_in": fake.expires_in, "refresh_token": "r1" })
+        }
+        _ => json!({ "error": "bad_verification_code" }),
+    })
+}
+
+async fn user(AxumState(fake): AxumState<GitHub>) -> Json<Value> {
+    Json(json!({ "login": fake.lock().unwrap().login }))
+}
+
+async fn installations(AxumState(fake): AxumState<GitHub>) -> Json<Value> {
+    let mut fake = fake.lock().unwrap();
+    fake.asked.push(("installations".into(), Value::Null));
+    let ids: Vec<Value> = (1..=fake.installations)
+        .map(|id| json!({ "id": id }))
+        .collect();
+    Json(json!({ "total_count": fake.installations, "installations": ids }))
+}
+
+/// The repositories of an installation, or with `/user/repos` the user's own.
+async fn repositories(AxumState(fake): AxumState<GitHub>, uri: Uri) -> Json<Value> {
+    (fake.lock().unwrap().asked).push(("repositories".into(), json!(uri.to_string())));
+    let repo = |name: &str, pushed: &str| {
+        json!({
+            "full_name": name, "private": name.ends_with("secret"), "pushed_at": pushed,
+            "description": null, "id": 1,
+        })
+    };
+    match uri.path() {
+        "/user/repos" => Json(json!([repo("ann/own", "2026-12-01T00:00:00Z")])),
+        "/user/installations/1/repositories" => Json(json!({ "repositories": [
+            repo("o/old", "2026-01-01T00:00:00Z"), repo("o/secret", "2026-12-20T00:00:00Z"),
+        ] })),
+        _ => Json(json!({ "repositories": [repo("p/mid", "2026-06-01T00:00:00Z")] })),
+    }
+}
+
+async fn revoke(
+    AxumState(fake): AxumState<GitHub>,
+    Path(id): Path<String>,
+    Json(body): Json<Value>,
+) -> StatusCode {
+    let mut fake = fake.lock().unwrap();
+    fake.asked.push(("revoke".into(), body));
+    fake.asked.push(("revoked as".into(), json!(id)));
+    StatusCode::NO_CONTENT
+}
+
+/// Markdown made into HTML, which is sent as text.
+async fn markdown(AxumState(fake): AxumState<GitHub>, Json(body): Json<Value>) -> String {
+    (fake.lock().unwrap().asked).push(("markdown".into(), body.clone()));
+    format!("<p>{}</p>", body["text"].as_str().unwrap())
+}
+
+fn bearer(headers: &HeaderMap) -> Value {
+    json!(headers[header::AUTHORIZATION].to_str().unwrap())
+}
+
+async fn graphql(
+    AxumState(fake): AxumState<GitHub>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> axum::response::Response {
+    let mut fake = fake.lock().unwrap();
+    fake.asked.push(("graphql".into(), bearer(&headers)));
+    fake.asked
+        .push(("variables".into(), body["variables"].clone()));
+    if let Some(status) = fake.refuse {
+        return (status, Json(json!({ "message": "no" }))).into_response();
+    }
+    let query = body["query"].as_str().unwrap();
+    if query.trim_start().starts_with("mutation") {
+        return mutation(&mut fake, query, &body["variables"]);
+    }
+    let data = if query.contains("viewerViewedState") {
+        let last = !body["variables"]["after"].is_null();
+        let (a, b) = if last { ("c", "d") } else { ("a", "b") };
+        json!({ "repository": { "pullRequest": { "files": {
+            "pageInfo": { "hasNextPage": !last, "endCursor": "next" },
+            "nodes": [
+                { "path": a, "viewerViewedState": "VIEWED" },
+                { "path": b, "viewerViewedState": "UNVIEWED" },
+            ],
+        } } } })
+    } else if query.contains("reviewThreads(last: 50)") {
+        json!({ "repository": { "pullRequest": { "reviewThreads": { "nodes": [
+            { "id": "T1", "comments": { "nodes": [{ "id": "PRRC_1" }] } },
+            { "id": "T2", "comments": { "nodes": [] } },
+        ] } } } })
+    } else if query.contains("headRefOid state") {
+        json!({ "repository": { "pullRequest": { "headRefOid": "c", "state": "OPEN" } } })
+    } else if query.contains("issue(number") {
+        match body["variables"]["number"] == 8 {
+            true => json!({ "repository": { "issue": { "title": "Eight" } } }),
+            false => json!({ "repository": { "issue": null } }),
+        }
+    } else if query.contains("pullRequest(") {
+        match body["variables"]["number"] == 7 {
+            true if query.contains("reviewThreads(first: 100)") => {
+                json!({ "repository": { "pullRequest": {
+                "reviewThreads": { "nodes": [{ "hunk": { "nodes": [{ "diffHunk": "@@\n1\n2\n3\n4\n5" }] } }] },
+            } } })
+            }
+            true => json!({ "repository": { "pullRequest": { "title": "Seven" } } }),
+            false => json!({ "repository": { "pullRequest": null } }),
+        }
+    } else if query.contains("$found") {
+        json!({ "found": { "issueCount": 0, "nodes": [] } })
+    } else if query.contains("$open") {
+        json!({ "open": { "issueCount": 0, "nodes": [] } })
+    } else {
+        json!({ "requested": { "issueCount": 0, "nodes": [] } })
+    };
+    Json(json!({ "data": data })).into_response()
+}
+
+const MUTATIONS: [&str; 18] = [
+    "createCommitOnBranch",
+    "enablePullRequestAutoMerge",
+    "disablePullRequestAutoMerge",
+    "markPullRequestReadyForReview",
+    "convertPullRequestToDraft",
+    "deleteRef",
+    "addPullRequestReviewThreadReply",
+    "updateIssueComment",
+    "updatePullRequestReviewComment",
+    "updatePullRequestReview",
+    "deleteIssueComment",
+    "deletePullRequestReviewComment",
+    "addReaction",
+    "removeReaction",
+    "unresolveReviewThread",
+    "resolveReviewThread",
+    "unmarkFileAsViewed",
+    "markFileAsViewed",
+];
+
+fn mutation(fake: &mut Fake, query: &str, variables: &Value) -> axum::response::Response {
+    let name = *MUTATIONS.iter().find(|m| query.contains(*m)).unwrap();
+    fake.asked
+        .push(("mutation".into(), json!([name, variables])));
+    if variables["id"] == "app" {
+        let said = "Resource not accessible by integration";
+        let answer = json!({ "data": { name: null }, "errors": [{ "message": said }] });
+        return Json(answer).into_response();
+    }
+    if variables["id"] == "gone" {
+        let said = "Could not resolve to a node with the global id of 'gone'";
+        let answer = json!({ "data": { name: null }, "errors": [{ "message": said }] });
+        return Json(answer).into_response();
+    }
+    let done = match name {
+        "addPullRequestReviewThreadReply" => json!({ "comment": { "bodyHTML": "<p>ok</p>" } }),
+        "createCommitOnBranch" => json!({ "commit": { "oid": "d".repeat(40) } }),
+        "resolveReviewThread" => json!({ "thread": { "isResolved": true } }),
+        "unresolveReviewThread" => json!({ "thread": { "isResolved": false } }),
+        "updateIssueComment" => json!({ "issueComment": { "bodyHTML": "<p>edited</p>" } }),
+        "updatePullRequestReviewComment" => {
+            json!({ "pullRequestReviewComment": { "bodyHTML": "<p>edited</p>" } })
+        }
+        "enablePullRequestAutoMerge" => {
+            json!({ "pullRequest": { "autoMergeRequest": { "mergeMethod": variables["method"] } } })
+        }
+        "disablePullRequestAutoMerge" => json!({ "pullRequest": { "autoMergeRequest": null } }),
+        "convertPullRequestToDraft" => json!({ "pullRequest": { "isDraft": true } }),
+        "addReaction" | "removeReaction" => json!({ "subject": { "reactionGroups": [
+            { "content": variables["content"], "viewerHasReacted": name == "addReaction" },
+        ] } }),
+        _ => json!({ "clientMutationId": null }),
+    };
+    Json(json!({ "data": { name: done } })).into_response()
+}
+
+/// Comments and reviews sent to the REST api.
+async fn posted(
+    AxumState(fake): AxumState<GitHub>,
+    headers: HeaderMap,
+    uri: Uri,
+    Json(body): Json<Value>,
+) -> axum::response::Response {
+    let accept = headers[header::ACCEPT].to_str().unwrap();
+    let asked = json!([uri.path(), body, accept]);
+    fake.lock().unwrap().asked.push(("post".into(), asked));
+    if body["line"] == 999 {
+        let errors = [json!({ "message": "line must be part of the diff" })];
+        let said = json!({ "message": "Validation Failed", "errors": errors });
+        return (StatusCode::UNPROCESSABLE_ENTITY, Json(said)).into_response();
+    }
+    Json(json!({
+        "node_id": "IC_9", "body": body["body"],
+        "created_at": "2026-12-20T00:00:00Z", "body_html": "<p>posted</p>",
+        "user": { "login": "Ann" }, "state": "APPROVED",
+        "html_url": "https://github.com/o/r/pull/7#issuecomment-9",
+    }))
+    .into_response()
+}
+
+async fn files(
+    AxumState(fake): AxumState<GitHub>,
+    Path(path): Path<(String, String, u32)>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Json<Value> {
+    (fake.lock().unwrap().asked).push(("files".into(), json!([path, query])));
+    Json(json!([{
+        "filename": "new.rs", "previous_filename": "old.rs", "status": "renamed",
+        "additions": 1, "deletions": 0, "patch": "@@ -1 +1 @@", "sha": "left out",
+    }]))
+}
+
+async fn commits(
+    AxumState(fake): AxumState<GitHub>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Json<Value> {
+    (fake.lock().unwrap().asked).push(("commits".into(), json!(query["page"])));
+    let commit = |n: usize| {
+        json!({
+            "sha": format!("{n:040}"), "author": { "login": "ann" },
+            "commit": { "message": format!("change {n}\n\nmore"), "author": { "name": "Ann", "date": "2026-12-20" } },
+        })
+    };
+    Json(match query["page"].as_str() {
+        "1" => (0..100).map(commit).collect(),
+        _ => {
+            json!([{ "sha": "f".repeat(40), "author": null, "commit": { "message": "last", "author": { "name": "Bo" } } }])
+        }
+    })
+}
+
+async fn compared(
+    AxumState(fake): AxumState<GitHub>,
+    Path(path): Path<(String, String, String)>,
+) -> Json<Value> {
+    (fake.lock().unwrap().asked).push(("compare".into(), json!(path.2)));
+    let commit = |n: usize| json!({ "sha": format!("{n:040}"), "commit": { "message": format!("change {n}"), "author": { "name": "Ann" } } });
+    Json(json!({
+        "status": "diverged", "html_url": "https://github.com/o/r/compare/x",
+        "merge_base_commit": { "sha": "b".repeat(40) }, "commits": [commit(1), commit(2)],
+        "files": [{ "filename": "a.rs", "status": "added", "additions": 2, "deletions": 0 }],
+    }))
+}
+
+async fn commit(
+    AxumState(fake): AxumState<GitHub>,
+    Path(path): Path<(String, String, String)>,
+) -> Json<Value> {
+    (fake.lock().unwrap().asked).push(("commit".into(), json!(path.2)));
+    Json(json!({
+        "sha": "c".repeat(40), "parents": [{ "sha": "b".repeat(40) }], "author": { "login": "ann" },
+        "html_url": "https://github.com/o/r/commit/c",
+        "commit": { "message": "fix it\n\nand why\n", "author": { "name": "Ann", "date": "2026-12-20" } },
+        "files": [],
+    }))
+}
+
+/// What the pull request's actions send to the REST api.
+async fn rest(
+    AxumState(fake): AxumState<GitHub>,
+    method: axum::http::Method,
+    uri: Uri,
+    body: Option<Json<Value>>,
+) -> axum::response::Response {
+    let body = body.map(|Json(b)| b).unwrap_or_default();
+    let path = uri.path().to_owned();
+    (fake.lock().unwrap().asked).push(("rest".into(), json!([method.as_str(), path, body])));
+    let label = |name: &str| json!({ "name": name, "color": "fff", "id": 1 });
+    let answer = match path.rsplit('/').next().unwrap() {
+        "merge" => json!({ "merged": true, "sha": "x" }),
+        "requested_reviewers" => json!({ "requested_reviewers": [{ "login": "cy", "id": 1 }] }),
+        "labels" if method == "PUT" => json!([label("bug")]),
+        "labels" => json!([label("bug"), label("docs")]),
+        "assignees" if method == "GET" => {
+            json!([{ "login": "ann", "id": 1 }, { "login": "cy", "id": 2 }])
+        }
+        "assignees" => json!({ "assignees": [{ "login": "bo", "id": 3 }] }),
+        _ if method == "PATCH" => json!({
+            "title": body["title"], "body": body["body"], "body_html": "<p>made</p>",
+            "state": body["state"], "state_reason": body["state_reason"],
+        }),
+        "logs" => return axum::response::Redirect::to("/raw-log").into_response(),
+        _ => json!({}),
+    };
+    Json(answer).into_response()
+}
+
+async fn raw_log(AxumState(fake): AxumState<GitHub>, headers: HeaderMap) -> String {
+    let range = headers.get("range").and_then(|r| r.to_str().ok());
+    let held = headers.contains_key("authorization");
+    (fake.lock().unwrap().asked).push(("log".into(), json!([range, held])));
+    // More than is kept, sent whole as when the range is not honored.
+    let filler = "x".repeat(1023);
+    let mut log: String = (0..600).map(|_| format!("{filler}\n")).collect();
+    log.push_str("2026-12-20T01:02:03.0000000Z ##[group]first\n\u{1b}[31m##[error]second\u{1b}[0m");
+    log
+}
+
+async fn head(Path(path): Path<(String, String, u32)>) -> Json<Value> {
+    let sha = if path.2 == 7 {
+        "c".repeat(40)
+    } else {
+        "e".repeat(40)
+    };
+    Json(json!({ "head": { "sha": sha, "ref": "fix", "repo": { "full_name": "fork/r" } } }))
+}
+
+async fn contents(AxumState(fake): AxumState<GitHub>, uri: Uri) -> axum::response::Response {
+    (fake.lock().unwrap().asked).push(("contents".into(), json!(uri.to_string())));
+    if uri.path().ends_with("limited.rs") {
+        let spent = [("x-ratelimit-remaining", "0"), ("retry-after", "90")];
+        return (StatusCode::FORBIDDEN, spent, "{}").into_response();
+    }
+    if uri.path().ends_with("refused.rs") {
+        let said = json!({ "message": "Resource not accessible by integration" });
+        return (StatusCode::FORBIDDEN, Json(said)).into_response();
+    }
+    if uri.path().ends_with("big.bin") {
+        return vec![0u8; detente::github::RAW_LIMIT + 1].into_response();
+    }
+    if uri.path().ends_with("/contents/") || uri.path().ends_with("/src") {
+        let entry =
+            |name: &str, kind: &str| json!({ "name": name, "path": name, "type": kind, "size": 3 });
+        return Json(json!([
+            entry("b.rs", "file"),
+            entry("Zed", "dir"),
+            entry("a.rs", "file"),
+            entry("lib", "dir")
+        ]))
+        .into_response();
+    }
+    if uri.path().ends_with("huge.rs") {
+        return Json(
+            json!({ "content": "", "encoding": "none", "size": 2_000_000, "path": "huge.rs" }),
+        )
+        .into_response();
+    }
+    // GitHub wraps its base64 in lines.
+    Json(json!({
+        "content": "YQpi\nCmMK\n", "encoding": "base64", "sha": "blob", "size": 6, "path": "a.rs",
+        "html_url": "https://github.com/o/r/blob/main/a.rs",
+    }))
+    .into_response()
+}
+
+async fn put_contents(
+    AxumState(fake): AxumState<GitHub>,
+    uri: Uri,
+    Json(body): Json<Value>,
+) -> Json<Value> {
+    (fake.lock().unwrap().asked).push(("put".into(), json!([uri.path(), body])));
+    Json(json!({ "commit": { "sha": "d".repeat(40) } }))
+}
+
+/// A repository that was renamed, as GitHub answers for its old name.
+async fn renamed(headers: HeaderMap, uri: Uri) -> axum::response::Response {
+    let host = headers[header::HOST].to_str().unwrap();
+    let rest = uri.path().trim_start_matches("/repos/o/renamed");
+    let to = format!("http://{host}/repositories/5{rest}");
+    (StatusCode::MOVED_PERMANENTLY, [(header::LOCATION, to)]).into_response()
+}
+
+/// The site at `origin` with a GitHub of its own, in a browser keeping its cookies.
+async fn site(origin: &str) -> (TestServer, GitHub) {
+    site_with(config(origin)).await
+}
+
+/// The site `config` describes, as [`site`] makes it.
+async fn site_with(config: Config) -> (TestServer, GitHub) {
+    let github: GitHub = Arc::new(Mutex::new(Fake {
+        login: "Ann".into(),
+        expires_in: 28800,
+        installations: 1,
+        ..Fake::default()
+    }));
+    let fake = Router::new()
+        .route("/login/oauth/access_token", post(token))
+        .route("/user", get(user))
+        .route("/user/installations", get(installations))
+        .route("/user/installations/{id}/repositories", get(repositories))
+        .route("/user/repos", get(repositories))
+        .route("/applications/{id}/token", delete(revoke))
+        .route("/graphql", post(graphql))
+        .route("/markdown", post(markdown))
+        .route("/repos/{owner}/{repo}/pulls/{number}/files", get(files))
+        .route("/repos/{owner}/{repo}/pulls/{number}/commits", get(commits))
+        .route("/repos/{owner}/{repo}/compare/{*spec}", get(compared))
+        .route(
+            "/repos/{owner}/{repo}/pulls/{number}",
+            get(head).patch(rest),
+        )
+        .route(
+            "/repos/{owner}/{repo}/issues/{number}/assignees",
+            post(rest).delete(rest),
+        )
+        .route("/repos/{owner}/{repo}/issues/{number}", patch(rest))
+        .route("/repos/{owner}/{repo}/pulls/{number}/merge", put(rest))
+        .route(
+            "/repos/{owner}/{repo}/pulls/{number}/update-branch",
+            put(rest),
+        )
+        .route(
+            "/repos/{owner}/{repo}/pulls/{number}/reviews/{review}/dismissals",
+            put(rest),
+        )
+        .route(
+            "/repos/{owner}/{repo}/pulls/{number}/requested_reviewers",
+            post(rest).delete(rest),
+        )
+        .route("/repos/{owner}/{repo}/assignees", get(rest))
+        .route("/repos/{owner}/{repo}/issues/{number}/labels", post(rest))
+        .route(
+            "/repos/{owner}/{repo}/issues/{number}/labels/{name}",
+            delete(rest),
+        )
+        .route("/repos/{owner}/{repo}/labels", get(rest))
+        .route("/repos/{owner}/{repo}/actions/jobs/{job}/logs", get(rest))
+        .route(
+            "/repos/{owner}/{repo}/actions/runs/{run}/rerun-failed-jobs",
+            post(rest),
+        )
+        .route(
+            "/repos/{owner}/{repo}/actions/runs/{run}/cancel",
+            post(rest),
+        )
+        .route(
+            "/repos/{owner}/{repo}/actions/runs/{run}/approve",
+            post(rest),
+        )
+        .route("/raw-log", get(raw_log))
+        .route("/repos/o/renamed/{*rest}", get(renamed).post(renamed))
+        .route("/repositories/5/issues/{number}/comments", post(posted))
+        .route("/repositories/5/contents/{*path}", get(contents))
+        .route("/repositories/5/actions/jobs/{job}/logs", get(rest))
+        .route(
+            "/repositories/5/pulls/{number}/commits",
+            get(|| async { Json(json!([{ "sha": "1", "commit": { "message": "moved" } }])) }),
+        )
+        // An answer cut short.
+        .route(
+            "/repos/o/cut/pulls/{number}/commits",
+            get(|| async { r#"[{ "sha": "1", "com"# }),
+        )
+        .route(
+            "/repos/{owner}/{repo}/contents/{*path}",
+            get(contents).put(put_contents),
+        )
+        .route("/repos/{owner}/{repo}/commits/{sha}", get(commit))
+        .route("/repos/{owner}/{repo}/contents/", get(contents))
+        .route(
+            "/repos/{owner}/{repo}/issues/{number}/comments",
+            post(posted),
+        )
+        .route(
+            "/repos/{owner}/{repo}/pulls/{number}/comments",
+            post(posted),
+        )
+        .route("/repos/{owner}/{repo}/pulls/{number}/reviews", post(posted))
+        .with_state(github.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
+
+    let state = service::init(Config {
+        github_url: url.clone(),
+        api_url: url,
+        ..config
+    });
+    let router = service::router(state.unwrap());
+    (TestServer::builder().save_cookies().build(router), github)
+}
+
+fn config(origin: &str) -> Config {
+    Config {
+        enabled: true,
+        origin: origin.into(),
+        client_id: "Iv1.test".into(),
+        client_secret: "secret".into(),
+        oauth_client_id: String::new(),
+        oauth_client_secret: String::new(),
+        app_slug: "detente-test".into(),
+        session_key: "k".repeat(32),
+        allowed_users: vec!["ann".into()],
+        github_url: String::new(),
+        api_url: String::new(),
+    }
+}
+
+fn location(response: &TestResponse) -> String {
+    response.header("location").to_str().unwrap().to_owned()
+}
+
+/// The query of the GitHub page `/login` goes to.
+async fn login(server: &TestServer, next: &str) -> HashMap<String, String> {
+    let response = server.get("/login").add_query_param("next", next).await;
+    response.assert_status(StatusCode::SEE_OTHER);
+    let url = reqwest::Url::parse(&location(&response)).unwrap();
+    assert_eq!(url.path(), "/login/oauth/authorize");
+    url.query_pairs().into_owned().collect()
+}
+
+async fn callback(server: &TestServer, code: &str, state: &str) -> TestResponse {
+    let back = server.get("/callback").add_query_param("code", code);
+    back.add_query_param("state", state).await
+}
+
+async fn sign_in(server: &TestServer) {
+    let sent = login(server, "/").await;
+    let back = callback(server, "good", &sent["state"]).await;
+    back.assert_status(StatusCode::SEE_OTHER);
+}
+
+fn asked(github: &GitHub, what: &str) -> Vec<Value> {
+    let fake = github.lock().unwrap();
+    let of = fake.asked.iter().filter(|(asked, _)| asked == what);
+    of.map(|(_, with)| with.clone()).collect()
+}
+
+/// DWEB-1
+#[test]
+fn a_site_missing_a_setting_does_not_start() {
+    assert!(service::init(config(ORIGIN)).is_ok());
+    type Change = fn(&mut Config);
+    let without: [(&str, Change); 3] = [
+        ("CLIENT_ID", |c| c.client_id.clear()),
+        ("CLIENT_SECRET", |c| c.client_secret.clear()),
+        ("SESSION_KEY", |c| c.session_key = "short".into()),
+    ];
+    for (name, change) in without {
+        let mut config = config(ORIGIN);
+        change(&mut config);
+        let said = service::init(config).err().unwrap();
+        assert!(said.contains(name), "{said}");
+    }
+}
+
+/// DWEB-2
+#[tokio::test]
+async fn the_site_is_on_its_own_host_and_nothing_else_is() {
+    let others = Router::new().fallback(|| async { "others" });
+    let site = service::router(
+        service::init(config("https://detente.example"))
+            .ok()
+            .unwrap(),
+    );
+    let server = TestServer::new(service::by_host(others, "detente.example".into(), site));
+    for host in ["detente.example", "Detente.Example:443"] {
+        let page = server.get("/search").add_header("host", host).await;
+        assert!(page.text().contains("/app.js"), "{host}");
+        let other = server.get("/nod").add_header("host", host).await;
+        other.assert_status_not_found();
+    }
+    for host in ["kominick.com", "detente.example.evil.com"] {
+        let page = server.get("/").add_header("host", host).await;
+        assert_eq!(page.text(), "others", "{host}");
+    }
+}
+
+/// DWEB-3
+#[tokio::test]
+async fn pages_run_only_their_own_script() {
+    let (server, _) = site(ORIGIN).await;
+    for path in ["/", "/about", "/pr/o/r/7", "/app.js", "/app.css", "/api/me"] {
+        let response = server.get(path).await;
+        let policy = response.header("content-security-policy");
+        let policy = policy.to_str().unwrap();
+        assert!(policy.contains("default-src 'none'; script-src 'self';"));
+        assert_eq!(response.header("referrer-policy"), "no-referrer");
+        // Only the pages for anyone may be listed by a search engine (DWEB-45).
+        let listed = if path == "/" || path == "/about" {
+            "all"
+        } else {
+            "noindex"
+        };
+        assert_eq!(response.header("x-robots-tag"), listed, "{path}");
+    }
+    assert_eq!(
+        server.get("/search").await.header("cache-control"),
+        "private, no-store"
+    );
+}
+
+/// DWEB-4, DWEB-5
+#[tokio::test]
+async fn signing_in_goes_to_github_and_back_to_the_page() {
+    let (server, github) = site(ORIGIN).await;
+    server.get("/api/me").await.assert_status_unauthorized();
+    let sent = login(&server, "/pr/o/r/7").await;
+    assert_eq!(sent["client_id"], "Iv1.test");
+    assert_eq!(sent["redirect_uri"], format!("{ORIGIN}/callback"));
+    assert_eq!(sent["code_challenge_method"], "S256");
+
+    let back = callback(&server, "good", &sent["state"]).await;
+    back.assert_status(StatusCode::SEE_OTHER);
+    assert_eq!(location(&back), "/pr/o/r/7");
+    let exchanged = &asked(&github, "token")[0];
+    assert_eq!(exchanged["client_secret"], "secret");
+    let verifier = exchanged["code_verifier"].as_str().unwrap();
+    let challenge = {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+        URL_SAFE_NO_PAD.encode(common::crypto::sha256(verifier.as_bytes()))
+    };
+    assert_eq!(sent["code_challenge"], challenge);
+
+    let me: Value = server.get("/api/me").await.json();
+    assert_eq!(me["login"], "Ann");
+    let choose = me["repositories"].as_str().unwrap();
+    assert!(choose.ends_with("/apps/detente-test/installations/new"));
+
+    // Used once.
+    let again = callback(&server, "good", &sent["state"]).await;
+    again.assert_status_bad_request();
+}
+
+/// DWEB-4
+#[tokio::test]
+async fn an_answer_to_another_sign_in_is_refused() {
+    let (server, github) = site(ORIGIN).await;
+    callback(&server, "good", "x")
+        .await
+        .assert_status_bad_request();
+    login(&server, "/").await;
+    callback(&server, "good", "x")
+        .await
+        .assert_status_bad_request();
+    assert!(asked(&github, "token").is_empty());
+
+    let sent = login(&server, "/").await;
+    let refused = callback(&server, "bad", &sent["state"]).await;
+    refused.assert_status(StatusCode::BAD_GATEWAY);
+    server.get("/api/me").await.assert_status_unauthorized();
+    // DWEB-56: sign ins are counted.
+    sign_in(&server).await;
+    server
+        .get("/status")
+        .await
+        .assert_json(&json!({ "signed_in": 1, "refused": 0, "failed": 1 }));
+}
+
+/// DWEB-57, DWEB-58
+#[tokio::test]
+async fn a_commit_a_comparison_and_code_are_read_without_a_pull_request() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let one = server
+        .get("/api/repo/o/r/changes?to=abc1234")
+        .await
+        .json::<Value>();
+    assert_eq!(one["title"], "fix it");
+    assert_eq!(one["body"], "and why");
+    assert_eq!(one["author"], "ann");
+    assert_eq!(one["head"], "c".repeat(40));
+    assert_eq!(one["base"], "b".repeat(40));
+    assert_eq!(asked(&github, "commit"), [json!("abc1234")]);
+
+    let range = server
+        .get("/api/repo/o/r/changes?from=main&to=fix-it")
+        .await
+        .json::<Value>();
+    assert_eq!(range["title"], "main...fix-it");
+    assert_eq!(range["diverged"], true);
+    assert_eq!(range["files"][0]["path"], "a.rs");
+    assert_eq!(range["head"], format!("{:040}", 2), "the last commit");
+    assert_eq!(range["commits"][0]["message"], "change 2", "newest first");
+    assert_eq!(asked(&github, "compare"), [json!("main...fix-it")]);
+
+    // Tags of packages and a fork's branch, whose names are encoded.
+    let odd = "from=%40a%2Fb%401.0&to=ann%3Afix%2Bit";
+    let range = server.get(&format!("/api/repo/o/r/changes?{odd}")).await;
+    range.assert_status_ok();
+    assert_eq!(asked(&github, "compare")[1], "@a/b@1.0...ann:fix+it");
+
+    let listed = server
+        .get("/api/repo/o/r/tree?ref=v1.0")
+        .await
+        .json::<Value>();
+    let names: Vec<&str> = listed["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["lib", "Zed", "a.rs", "b.rs"], "directories first");
+    let file = server
+        .get("/api/repo/o/r/tree?path=/src/a.rs")
+        .await
+        .json::<Value>();
+    assert_eq!(file["file"]["text"], "a\nb\nc\n");
+    let huge = server
+        .get("/api/repo/o/r/tree?path=huge.rs")
+        .await
+        .json::<Value>();
+    assert_eq!(huge["file"]["text"], Value::Null);
+    let read = asked(&github, "contents");
+    assert_eq!(read[0], "/repos/o/r/contents/?ref=v1.0");
+    assert_eq!(read[1], "/repos/o/r/contents/src/a.rs");
+
+    let commit = "c".repeat(40);
+    let raw = server
+        .get(&format!("/api/repo/o/r/raw?path=a.rs&ref={commit}"))
+        .await;
+    raw.assert_status_ok();
+
+    for path in [
+        "/api/repo/o/r/changes?to=a..b",
+        "/api/repo/o/r/changes?from=/x&to=main",
+        "/api/repo/o/r/changes?to=a%20b",
+        "/api/repo/o/r/tree?ref=a%3Fb",
+        "/api/repo/o/r/tree?path=a/../b",
+    ] {
+        let refused = server.get(path).await;
+        refused.assert_status_not_found();
+    }
+
+    // GitHub's own paths lead to the pages, and the pages are the app's.
+    let moved = server.get("/o/r/commit/abc1234").await;
+    assert_eq!(moved.header("location"), "/commit/o/r/abc1234");
+    let moved = server.get("/o/r/compare/main...feat/x").await;
+    assert_eq!(moved.header("location"), "/compare/o/r/main...feat/x");
+    let moved = server.get("/o/r/compare/v1@2...ann:feat/x").await;
+    assert_eq!(moved.header("location"), "/compare/o/r/v1%402...ann:feat/x");
+    server
+        .get("/o/r/compare/main")
+        .await
+        .assert_status_not_found();
+    server
+        .get("/o/r/commit/xyz")
+        .await
+        .assert_status_not_found();
+    for page in [
+        "/commit/o/r/abc1234",
+        "/compare/o/r/main...feat/x",
+        "/code/o/r",
+    ] {
+        let shell = server.get(page).await;
+        shell.assert_status_ok();
+        assert!(shell.text().contains("app.js"), "{page}");
+    }
+}
+
+/// DWEB-5
+#[tokio::test]
+async fn session_cookies_are_the_hosts_own_and_hold_no_readable_token() {
+    let (server, _) = site("https://detente.example").await;
+    let sent = login(&server, "/").await;
+    let back = callback(&server, "good", &sent["state"]).await;
+    let cookies: Vec<_> = back.iter_headers_by_name("set-cookie").collect();
+    let mut cookies = cookies.iter().map(|c| c.to_str().unwrap());
+    let session = cookies.find(|c| c.starts_with("__Host-detente="));
+    let session = session.unwrap();
+    for part in ["HttpOnly", "Secure", "SameSite=Lax", "Path=/"] {
+        assert!(session.contains(part), "{part}: {session}");
+    }
+    assert!(!session.contains("first") && !session.contains("Ann"));
+
+    let tampered = session
+        .split(';')
+        .next()
+        .unwrap()
+        .replace("detente=", "detente=A");
+    let (other, _) = site("https://detente.example").await;
+    let me = other.get("/api/me").add_header("cookie", tampered).await;
+    me.assert_status_unauthorized();
+}
+
+/// DWEB-6
+#[tokio::test]
+async fn only_allowed_users_sign_in() {
+    let (server, github) = site(ORIGIN).await;
+    github.lock().unwrap().login = "mallory".into();
+    let sent = login(&server, "/").await;
+    let back = callback(&server, "good", &sent["state"]).await;
+    back.assert_status_forbidden();
+    assert_eq!(
+        asked(&github, "revoke"),
+        [json!({ "access_token": "first" })]
+    );
+    server.get("/api/me").await.assert_status_unauthorized();
+}
+
+/// DWEB-6
+#[tokio::test]
+async fn anyone_signs_in_when_no_logins_are_listed() {
+    let mut open = config(ORIGIN);
+    open.allowed_users.clear();
+    let (server, github) = site_with(open).await;
+    github.lock().unwrap().login = "mallory".into();
+    sign_in(&server).await;
+    assert!(asked(&github, "revoke").is_empty());
+    let me = server.get("/api/me").await;
+    assert_eq!(me.json::<Value>()["login"], "mallory");
+}
+
+/// DWEB-38
+#[tokio::test]
+async fn large_files_are_refused_and_the_larger_reads_are_counted() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let commit = "c".repeat(40);
+    let big = server
+        .get(&format!("/api/pull/o/r/7/raw?path=big.bin&ref={commit}"))
+        .await;
+    big.assert_status(StatusCode::PAYLOAD_TOO_LARGE);
+    big.assert_json(&json!({ "error": "Too large to show here.", "kind": "too_large" }));
+
+    // 120 a minute for each login: one was made above.
+    for _ in 0..119 {
+        server.get("/api/search?q=x").await.assert_status_ok();
+    }
+    let over = server.get("/api/search?q=x").await;
+    over.assert_status(StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(over.header("retry-after"), "60");
+    for path in [
+        format!("/api/pull/o/r/7/raw?path=a.rs&ref={commit}"),
+        "/api/pull/o/r/7/log/11".to_owned(),
+    ] {
+        server
+            .get(&path)
+            .await
+            .assert_status(StatusCode::TOO_MANY_REQUESTS);
+    }
+    assert_eq!(asked(&github, "variables").len(), 119, "none sent on");
+    // Other reads go on.
+    server.get("/api/pulls").await.assert_status_ok();
+}
+
+/// DWEB-8
+#[tokio::test]
+async fn a_renamed_repository_is_read_and_written_where_it_is_now() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let commits = server.get("/api/pull/o/renamed/7/commits").await;
+    commits.assert_status_ok();
+    assert_eq!(commits.json::<Value>()[0]["message"], "moved");
+    // What is written is sent again as it was, not made a read.
+    let sent = write(
+        &server,
+        "/api/pull/o/renamed/7/comment",
+        json!({ "body": "hi" }),
+    )
+    .await;
+    sent.assert_status_ok();
+    let posted = &asked(&github, "post")[0];
+    assert_eq!(posted[0], "/repositories/5/issues/7/comments");
+    assert_eq!(posted[1], json!({ "body": "hi" }));
+    let commit = "c".repeat(40);
+    let raw = format!("/api/pull/o/renamed/7/raw?path=a.rs&ref={commit}");
+    server.get(&raw).await.assert_status_ok();
+    let log = server.get("/api/pull/o/renamed/7/log/11").await;
+    log.assert_status_ok();
+    assert_eq!(asked(&github, "log")[0][1], false, "without the token");
+}
+
+/// DWEB-47
+#[tokio::test]
+async fn an_answer_cut_short_is_no_answer_and_a_file_refused_says_why() {
+    let (server, _) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let cut = server.get("/api/pull/o/cut/7/commits").await;
+    cut.assert_status(StatusCode::BAD_GATEWAY);
+    assert_eq!(cut.json::<Value>()["kind"], "failed");
+    let raw = |path: &str| format!("/api/pull/o/r/7/raw?path={path}&ref={}", "c".repeat(40));
+    let limited = server.get(&raw("limited.rs")).await;
+    limited.assert_status(StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(limited.header("retry-after"), "90");
+    let refused = server.get(&raw("refused.rs")).await;
+    refused.assert_status_forbidden();
+    assert_eq!(refused.json::<Value>()["kind"], "not_installed");
+}
+
+/// DWEB-7
+#[tokio::test]
+async fn an_expired_token_is_refreshed_once_for_requests_sent_together() {
+    let (server, github) = site(ORIGIN).await;
+    github.lock().unwrap().expires_in = 1;
+    let sent = login(&server, "/").await;
+    let back = callback(&server, "good", &sent["state"]).await;
+    let old = back.cookie("detente");
+    let ask = || async { server.get("/api/pulls").add_cookie(old.clone()).await };
+    let (a, b) = tokio::join!(ask(), ask());
+    a.assert_status_ok();
+    b.assert_status_ok();
+    assert_eq!(
+        asked(&github, "token").len(),
+        2,
+        "the sign in and one refresh"
+    );
+    assert_eq!(
+        asked(&github, "graphql"),
+        ["Bearer second", "Bearer second"]
+    );
+    assert_ne!(a.cookie("detente").value(), old.value());
+}
+
+/// DWEB-7
+#[tokio::test]
+async fn a_token_refreshed_for_a_browser_that_went_away_is_kept_for_its_next_request() {
+    let (server, github) = site(ORIGIN).await;
+    github.lock().unwrap().expires_in = 1;
+    let sent = login(&server, "/").await;
+    let back = callback(&server, "good", &sent["state"]).await;
+    let old = back.cookie("detente");
+    let ask = || async { server.get("/api/pulls").add_cookie(old.clone()).await };
+    let gone = tokio::time::timeout(std::time::Duration::from_millis(30), ask()).await;
+    assert!(gone.is_err(), "left while the token was asked for");
+    ask().await.assert_status_ok();
+    assert_eq!(
+        asked(&github, "token").len(),
+        2,
+        "the sign in and one refresh"
+    );
+}
+
+/// DWEB-7
+#[tokio::test]
+async fn a_token_github_no_longer_takes_signs_out() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    github.lock().unwrap().refuse = Some(StatusCode::UNAUTHORIZED);
+    let pulls = server.get("/api/pulls").await;
+    pulls.assert_status_unauthorized();
+    pulls.assert_json(&json!({ "error": "signed out", "kind": "signed_out" }));
+    server.get("/api/me").await.assert_status_unauthorized();
+}
+
+/// DWEB-8
+#[tokio::test]
+async fn pull_requests_are_read_as_the_user() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    server.get("/api/pulls").await.assert_status_ok();
+    assert_eq!(asked(&github, "graphql"), ["Bearer first"]);
+    let searched = &asked(&github, "variables")[0]["requested"];
+    assert!(searched.as_str().unwrap().ends_with("review-requested:Ann"));
+
+    let pull = server.get("/api/pull/o/r/7").await;
+    pull.assert_json(&json!({ "title": "Seven" }));
+    // DWEB-61: what was said is read apart, a thread's code cut to the lines it is on.
+    let said = server.get("/api/pull/o/r/7/said").await.json::<Value>();
+    let hunk = &said["reviewThreads"]["nodes"][0]["hunk"]["nodes"][0]["diffHunk"];
+    assert_eq!(hunk, "2\n3\n4\n5");
+    let gone = server.get("/api/pull/o/r/8/said").await;
+    gone.assert_status_not_found();
+    server
+        .get("/api/pull/o/r/8")
+        .await
+        .assert_status_not_found();
+
+    let files = server.get("/api/pull/o/r/7/files?page=2").await;
+    files.assert_json(&json!([{
+        "path": "new.rs", "from": "old.rs", "status": "renamed",
+        "additions": 1, "deletions": 0, "patch": "@@ -1 +1 @@",
+    }]));
+    let of = json!([["o", "r", 7], { "per_page": "100", "page": "2" }]);
+    assert_eq!(asked(&github, "files"), [of]);
+    for path in [
+        "o/r/7/files?page=0",
+        "o/r/7/files?page=31",
+        "o/r%3Fx/7/files?page=1",
+    ] {
+        let refused = server.get(&format!("/api/pull/{path}")).await;
+        refused.assert_status_not_found();
+    }
+
+    let viewed = server.get("/api/pull/o/r/7/viewed").await;
+    viewed.assert_json(&json!(["a", "c"]));
+
+    github.lock().unwrap().refuse = Some(StatusCode::INTERNAL_SERVER_ERROR);
+    let failed = server.get("/api/pull/o/r/7").await;
+    failed.assert_status(StatusCode::BAD_GATEWAY);
+    assert!(failed.text().contains("GitHub said 500"));
+    assert_eq!(failed.json::<Value>()["kind"], "failed");
+
+    // DWEB-47: a limit used up is said as one, with when to try again.
+    github.lock().unwrap().refuse = Some(StatusCode::TOO_MANY_REQUESTS);
+    let limited = server.get("/api/pull/o/r/7").await;
+    limited.assert_status(StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(limited.header("retry-after"), "300");
+    limited.assert_json(&json!({
+        "error": "GitHub's rate limit for your account is used up. Try again in a few minutes.",
+        "kind": "rate_limited", "retry_after": null,
+    }));
+}
+
+/// DWEB-9
+#[tokio::test]
+async fn signing_out_ends_the_token_and_only_from_the_site() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    for origin in ["https://evil.example", "null"] {
+        let out = server.post("/logout").add_header("origin", origin).await;
+        out.assert_status_forbidden();
+    }
+    server.get("/api/me").await.assert_status_ok();
+    let out = server.post("/logout").add_header("origin", ORIGIN).await;
+    out.assert_status(StatusCode::NO_CONTENT);
+    assert_eq!(out.header("clear-site-data"), "\"cache\"");
+    assert_eq!(
+        asked(&github, "revoke"),
+        [json!({ "access_token": "first" })]
+    );
+    server.get("/api/me").await.assert_status_unauthorized();
+}
+
+/// A change sent by the site's own page.
+async fn write(server: &TestServer, path: &str, body: Value) -> TestResponse {
+    server
+        .post(path)
+        .add_header("origin", ORIGIN)
+        .json(&body)
+        .await
+}
+
+const HTML: &str = "application/vnd.github.html+json";
+
+/// DWEB-16
+#[tokio::test]
+async fn changes_are_taken_only_from_the_site() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let body = json!({ "body": "hi" });
+    let without = server.post("/api/pull/o/r/7/comment").json(&body).await;
+    without.assert_status_forbidden();
+    let other = server
+        .post("/api/thread/T1/reply")
+        .add_header("origin", "https://evil.example");
+    other.json(&body).await.assert_status_forbidden();
+    assert!(asked(&github, "post").is_empty());
+    assert!(asked(&github, "mutation").is_empty());
+
+    let (signed_out, _) = site(ORIGIN).await;
+    let refused = write(&signed_out, "/api/pull/o/r/7/comment", body).await;
+    refused.assert_status_unauthorized();
+}
+
+/// DWEB-17, DWEB-18, DWEB-19, DWEB-39
+#[tokio::test]
+async fn comments_and_reviews_are_posted_as_the_user() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let commit = "a1".repeat(20);
+    let comment = write(&server, "/api/pull/o/r/7/comment", json!({ "body": "hi" })).await;
+    comment.assert_json(&json!({
+        "id": "IC_9", "createdAt": "2026-12-20T00:00:00Z", "body": "hi", "bodyHTML": "<p>posted</p>",
+        "author": { "login": "Ann" }, "viewerCanUpdate": true, "viewerCanDelete": true,
+        "reactionGroups": [], "url": "https://github.com/o/r/pull/7#issuecomment-9",
+    }));
+    // A comment on a line comes back without its thread, which is found by the comment.
+    let threads = server.get("/api/pull/o/r/7/threads").await;
+    threads.assert_json(&json!([
+        { "id": "T1", "comment": "PRRC_1" },
+        { "id": "T2", "comment": null },
+    ]));
+    server
+        .get("/api/pull/o/..%2Fx/7/threads")
+        .await
+        .assert_status_not_found();
+    let approve = json!({ "event": "APPROVE", "body": " ", "commit": commit });
+    let approved = write(&server, "/api/pull/o/r/7/review", approve).await;
+    approved.assert_json(&json!({ "state": "APPROVED" }));
+    let change = json!({ "event": "REQUEST_CHANGES", "body": "why", "commit": commit });
+    write(&server, "/api/pull/o/r/7/review", change)
+        .await
+        .assert_status_ok();
+    let line =
+        json!({ "body": "here", "path": "src/a.rs", "line": 3, "side": "LEFT", "commit": commit });
+    write(&server, "/api/pull/o/r/7/line", line)
+        .await
+        .assert_status_ok();
+    let on_file = json!({ "body": "whole", "path": "src/a.rs", "commit": commit });
+    write(&server, "/api/pull/o/r/7/file", on_file)
+        .await
+        .assert_status_ok();
+    assert_eq!(
+        asked(&github, "post").pop(),
+        Some(json!(["/repos/o/r/pulls/7/comments", {
+            "body": "whole", "path": "src/a.rs", "commit_id": commit, "subject_type": "file",
+        }, HTML]))
+    );
+    assert_eq!(
+        asked(&github, "post")[..4],
+        [
+            json!(["/repos/o/r/issues/7/comments", { "body": "hi" }, HTML]),
+            json!(["/repos/o/r/pulls/7/reviews", { "event": "APPROVE", "commit_id": commit }, HTML]),
+            json!(["/repos/o/r/pulls/7/reviews", { "event": "REQUEST_CHANGES", "commit_id": commit, "body": "why" }, HTML]),
+            json!(["/repos/o/r/pulls/7/comments", {
+            "body": "here", "path": "src/a.rs", "line": 3, "side": "LEFT", "commit_id": commit,
+        }, HTML]),
+        ]
+    );
+
+    let long = "x".repeat(65537);
+    for (path, body) in [
+        ("comment", json!({ "body": "  " })),
+        ("comment", json!({ "body": long })),
+        (
+            "review",
+            json!({ "event": "REQUEST_CHANGES", "body": "", "commit": commit }),
+        ),
+        (
+            "review",
+            json!({ "event": "MERGE", "body": "x", "commit": commit }),
+        ),
+        ("review", json!({ "event": "APPROVE", "commit": "main" })),
+        (
+            "line",
+            json!({ "body": "x", "path": "a", "line": 1, "side": "UP", "commit": commit }),
+        ),
+        (
+            "line",
+            json!({ "body": "x", "path": "a", "line": 0, "side": "LEFT", "commit": commit }),
+        ),
+        (
+            "file",
+            json!({ "body": " ", "path": "a", "commit": commit }),
+        ),
+        ("file", json!({ "body": "x", "path": "", "commit": commit })),
+        (
+            "file",
+            json!({ "body": "x", "path": "a", "commit": "main" }),
+        ),
+    ] {
+        let refused = write(&server, &format!("/api/pull/o/r/7/{path}"), body.clone()).await;
+        refused.assert_status_bad_request();
+    }
+    assert_eq!(asked(&github, "post").len(), 5, "the refused were not sent");
+
+    let off = json!({ "body": "x", "path": "a", "line": 999, "side": "RIGHT", "commit": commit });
+    let failed = write(&server, "/api/pull/o/r/7/line", off).await;
+    failed.assert_status(StatusCode::BAD_GATEWAY);
+    assert!(failed.text().contains("line must be part of the diff"));
+}
+
+/// DWEB-17, DWEB-20
+#[tokio::test]
+async fn threads_are_replied_to_and_resolved_and_files_marked_viewed() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let reply = write(&server, "/api/thread/T_1/reply", json!({ "body": "ok" })).await;
+    reply.assert_json(&json!({ "bodyHTML": "<p>ok</p>" }));
+    let resolve = |resolved| {
+        write(
+            &server,
+            "/api/thread/T_1/resolve",
+            json!({ "resolved": resolved }),
+        )
+    };
+    resolve(true)
+        .await
+        .assert_json(&json!({ "isResolved": true }));
+    resolve(false)
+        .await
+        .assert_json(&json!({ "isResolved": false }));
+    let mark = |viewed| {
+        write(
+            &server,
+            "/api/viewed",
+            json!({ "pull": "P_1", "path": "a.rs", "viewed": viewed }),
+        )
+    };
+    mark(true).await.assert_json(&json!({ "viewed": true }));
+    mark(false).await.assert_json(&json!({ "viewed": false }));
+    let file = json!({ "id": "P_1", "path": "a.rs" });
+    assert_eq!(
+        asked(&github, "mutation"),
+        [
+            json!(["addPullRequestReviewThreadReply", { "id": "T_1", "body": "ok" }]),
+            json!(["resolveReviewThread", { "id": "T_1" }]),
+            json!(["unresolveReviewThread", { "id": "T_1" }]),
+            json!(["markFileAsViewed", file]),
+            json!(["unmarkFileAsViewed", file]),
+        ]
+    );
+
+    let gone = write(
+        &server,
+        "/api/thread/gone/resolve",
+        json!({ "resolved": true }),
+    )
+    .await;
+    gone.assert_status(StatusCode::BAD_GATEWAY);
+    assert!(gone.text().contains("Could not resolve to a node"));
+    let odd = write(&server, "/api/thread/a%20b/reply", json!({ "body": "ok" })).await;
+    odd.assert_status_not_found();
+    let empty = write(&server, "/api/thread/T_1/reply", json!({ "body": "" })).await;
+    empty.assert_status_bad_request();
+    assert_eq!(asked(&github, "mutation").len(), 6);
+}
+
+/// DWEB-21
+#[tokio::test]
+async fn a_github_link_with_this_host_opens_its_pull_request() {
+    let (server, _) = site(ORIGIN).await;
+    for path in [
+        "/jaemk/mono/pull/39",
+        "/jaemk/mono/pull/39/files",
+        "/jaemk/mono/pull/39/changes/abc",
+    ] {
+        let response = server.get(path).await;
+        response.assert_status(StatusCode::SEE_OTHER);
+        assert_eq!(location(&response), "/pr/jaemk/mono/39", "{path}");
+    }
+    for path in ["/jaemk/mono/pull/x", "/a/../pull/1"] {
+        let refused = server.get(path).await;
+        assert!(refused.status_code().is_client_error(), "{path}");
+    }
+}
+
+/// DWEB-22
+#[tokio::test]
+async fn without_an_installation_signing_in_goes_to_install_it() {
+    let (server, github) = site(ORIGIN).await;
+    github.lock().unwrap().installations = 0;
+    let sent = login(&server, "/pr/o/r/7").await;
+    let back = callback(&server, "good", &sent["state"]).await;
+    let to = location(&back);
+    assert!(to.ends_with("/apps/detente-test/installations/new"), "{to}");
+    let me: Value = server.get("/api/me").await.json();
+    assert_eq!(me["installed"], false);
+
+    github.lock().unwrap().installations = 2;
+    let me: Value = server.get("/api/me").await.json();
+    assert_eq!(me["installed"], true);
+
+    let refused = write(
+        &server,
+        "/api/thread/app/resolve",
+        json!({ "resolved": true }),
+    )
+    .await;
+    refused.assert_status(StatusCode::FORBIDDEN);
+    assert_eq!(refused.json::<Value>()["kind"], "not_installed");
+    assert!(refused
+        .text()
+        .contains("The GitHub App is not installed on this repository"));
+}
+
+/// DWEB-23
+#[tokio::test]
+async fn a_repository_lists_its_open_pull_requests() {
+    let (server, github) = site(ORIGIN).await;
+    assert!(server.get("/pr/o/r.rs").await.text().contains("/app.js"));
+    let moved = server.get("/o/r.rs/pulls").await;
+    assert_eq!(location(&moved), "/pr/o/r.rs");
+    sign_in(&server).await;
+    let open = server.get("/api/repo/o/r.rs/pulls").await;
+    open.assert_json(&json!({ "open": { "issueCount": 0, "nodes": [] } }));
+    let searched = &asked(&github, "variables")[0]["open"];
+    assert_eq!(
+        searched,
+        "repo:o/r.rs is:pr is:open archived:false sort:updated-desc"
+    );
+    server
+        .get("/api/repo/o/r%20x/pulls")
+        .await
+        .assert_status_not_found();
+}
+
+/// DWEB-24
+#[tokio::test]
+async fn commits_and_the_files_of_a_range_are_read() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let listed = server.get("/api/pull/o/r/7/commits").await.json::<Value>();
+    let listed = listed.as_array().unwrap();
+    assert_eq!(listed.len(), 101);
+    assert_eq!(asked(&github, "commits"), [json!("1"), json!("2")]);
+    assert_eq!(
+        listed[0],
+        json!({ "sha": "f".repeat(40), "message": "last", "author": "Bo", "date": null })
+    );
+    assert_eq!(
+        listed[1]["message"], "change 99",
+        "newest first, first lines"
+    );
+    assert_eq!(listed[1]["author"], "ann");
+
+    let (a, b) = ("a".repeat(40), "b".repeat(7));
+    let since = server
+        .get(&format!("/api/pull/o/r/7/range?from={a}&to={b}"))
+        .await;
+    // A branch rebased since then is said to be: the comparison holds the base's changes.
+    since.assert_json(&json!({ "diverged": true, "base": "b".repeat(40), "files": [{
+        "path": "a.rs", "from": null, "status": "added", "additions": 2, "deletions": 0, "patch": null,
+    }] }));
+    assert_eq!(asked(&github, "compare"), [json!(format!("{a}...{b}"))]);
+    let one = server.get(&format!("/api/pull/o/r/7/range?to={a}")).await;
+    one.assert_json(&json!({ "diverged": false, "base": "b".repeat(40), "files": [] }));
+    assert_eq!(asked(&github, "commit"), [json!(a)]);
+    // DWEB-34: where the changes start, for the images before them.
+    let base = server
+        .get(&format!("/api/pull/o/r/7/base?from={a}&to={b}"))
+        .await;
+    base.assert_json(&json!({ "base": "b".repeat(40) }));
+    for query in ["to=bbbbbbb", "from=x&to=bbbbbbb", "from=bbbbbbb&to=x"] {
+        let refused = server.get(&format!("/api/pull/o/r/7/base?{query}")).await;
+        refused.assert_status_not_found();
+    }
+    for query in [
+        "to=abc",
+        "to=zzzzzzz",
+        "from=..%2F..&to=bbbbbbb",
+        "to=bbbbbbb&from=",
+    ] {
+        let refused = server.get(&format!("/api/pull/o/r/7/range?{query}")).await;
+        refused.assert_status_not_found();
+    }
+}
+
+/// DWEB-25, DWEB-26, DWEB-27
+#[tokio::test]
+async fn suggestions_ranges_reviews_and_comments_are_changed_as_the_user() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let commit = "c".repeat(40);
+    let to = "/api/pull/o/r/7/suggestions";
+    let item = |path: &str, start: u32, end: u32, text: &str| json!({ "path": path, "start": start, "end": end, "text": text });
+    let batch = |items: &[Value]| json!({ "commit": commit, "items": items });
+    let one = batch(&[item("src/a b.rs", 2, 2, "B\n")]);
+    let done = write(&server, to, one.clone()).await;
+    done.assert_json(&json!({ "commit": "d".repeat(40) }));
+    let read = format!("/repos/fork/r/contents/src/a%20b.rs?ref={commit}");
+    assert_eq!(asked(&github, "contents"), [json!(read)]);
+    let made = &asked(&github, "mutation")[0];
+    assert_eq!(made[0], "createCommitOnBranch");
+    assert_eq!(
+        made[1],
+        json!({
+            "repo": "fork/r", "branch": "fix", "head": commit,
+            "headline": "Apply suggestion to src/a b.rs",
+            "files": [{ "path": "src/a b.rs", "contents": "YQpCCmMK" }],
+        }),
+        "a, B, c"
+    );
+
+    // Several are one commit: a file's lines are those before any of them is made.
+    let three = batch(&[
+        item("a.rs", 1, 1, "A\nA2\n"),
+        item("b.rs", 1, 1, ""),
+        item("a.rs", 3, 3, "C"),
+    ]);
+    write(&server, to, three).await.assert_status_ok();
+    let made = &asked(&github, "mutation")[1][1];
+    assert_eq!(made["headline"], "Apply 3 suggestions");
+    assert_eq!(
+        made["files"],
+        json!([{ "path": "a.rs", "contents": "QQpBMgpiCkMK" }, { "path": "b.rs", "contents": "YgpjCg==" }]),
+        "A, A2, b, C and b, c"
+    );
+
+    let moved = write(&server, "/api/pull/o/r/8/suggestions", one).await;
+    moved.assert_status_bad_request();
+    assert!(moved.text().contains("new commits"));
+    for refused in [
+        batch(&[item("a.rs", 2, 9, "B")]),
+        batch(&[item("../x", 2, 2, "B")]),
+        batch(&[item("a.rs", 1, 2, "B"), item("a.rs", 2, 3, "C")]),
+        batch(&[]),
+        batch(&vec![item("a.rs", 1, 1, "B"); 51]),
+    ] {
+        write(&server, to, refused)
+            .await
+            .assert_status_bad_request();
+    }
+    assert_eq!(asked(&github, "mutation").len(), 2);
+
+    let range = json!({
+        "body": "both", "path": "a.rs", "line": 4, "start_line": 2, "side": "RIGHT", "commit": commit,
+    });
+    write(&server, "/api/pull/o/r/7/line", range.clone())
+        .await
+        .assert_status_ok();
+    let posted = asked(&github, "post");
+    assert_eq!(posted[0][1]["start_line"], 2);
+    assert_eq!(posted[0][1]["start_side"], "RIGHT");
+    let mut backwards = range;
+    backwards["start_line"] = 4.into();
+    write(&server, "/api/pull/o/r/7/line", backwards)
+        .await
+        .assert_status_bad_request();
+
+    let draft = json!({ "body": "x", "path": "a.rs", "line": 3, "side": "LEFT" });
+    let review = json!({ "event": "COMMENT", "commit": commit, "comments": [draft] });
+    write(&server, "/api/pull/o/r/7/review", review)
+        .await
+        .assert_status_ok();
+    let sent = &asked(&github, "post")[1][1];
+    assert_eq!(sent["comments"], json!([draft]));
+    let empty = json!({ "event": "COMMENT", "commit": commit });
+    write(&server, "/api/pull/o/r/7/review", empty)
+        .await
+        .assert_status_bad_request();
+    let bad = json!({ "event": "APPROVE", "commit": commit, "comments": [{ "body": "", "path": "a", "line": 1, "side": "LEFT" }] });
+    write(&server, "/api/pull/o/r/7/review", bad)
+        .await
+        .assert_status_bad_request();
+
+    let edited = write(
+        &server,
+        "/api/comment/PRRC_1/edit",
+        json!({ "body": "new" }),
+    )
+    .await;
+    edited.assert_json(&json!({ "bodyHTML": "<p>edited</p>" }));
+    write(&server, "/api/comment/IC_1/delete", json!({}))
+        .await
+        .assert_json(&json!({ "deleted": true }));
+    let refused = write(&server, "/api/comment/PRR_1/delete", json!({})).await;
+    refused.assert_status_not_found();
+    let reacted = write(
+        &server,
+        "/api/comment/IC_1/react",
+        json!({ "content": "HEART", "on": false }),
+    )
+    .await;
+    reacted.assert_json(&json!([{ "content": "HEART", "viewerHasReacted": false }]));
+    let odd = write(
+        &server,
+        "/api/comment/IC_1/react",
+        json!({ "content": "x", "on": true }),
+    )
+    .await;
+    odd.assert_status_bad_request();
+    let names: Vec<Value> = asked(&github, "mutation")
+        .iter()
+        .map(|m| m[0].clone())
+        .collect();
+    assert_eq!(
+        names[2..],
+        [
+            "updatePullRequestReviewComment",
+            "deleteIssueComment",
+            "removeReaction"
+        ]
+    );
+}
+
+/// DWEB-28, DWEB-29, DWEB-30, DWEB-31
+#[tokio::test]
+async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let act = |body: Value| write(&server, "/api/pull/o/r/7/act", body);
+    let commit = "c".repeat(40);
+    act(json!({ "action": "merge", "method": "SQUASH", "commit": commit }))
+        .await
+        .assert_json(&json!({ "merged": true }));
+    act(json!({ "action": "merge", "method": "FAST", "commit": commit }))
+        .await
+        .assert_status_bad_request();
+    act(json!({ "action": "auto_merge", "id": "P1", "method": "REBASE" }))
+        .await
+        .assert_json(&json!({ "autoMergeRequest": { "mergeMethod": "REBASE" } }));
+    act(json!({ "action": "auto_merge", "id": "P1", "method": null }))
+        .await
+        .assert_json(&json!({ "autoMergeRequest": null }));
+    act(json!({ "action": "draft", "id": "P1", "draft": true }))
+        .await
+        .assert_json(&json!({ "isDraft": true }));
+    act(json!({ "action": "reviewers", "reviewers": ["cy"] }))
+        .await
+        .assert_json(&json!(["cy"]));
+    act(json!({ "action": "reviewers", "reviewers": ["../x"] }))
+        .await
+        .assert_status_bad_request();
+    act(json!({ "action": "reviewers", "reviewers": ["cy"], "remove": true }))
+        .await
+        .assert_status_ok();
+    act(json!({ "action": "label", "name": "bug", "on": true }))
+        .await
+        .assert_json(&json!({ "name": "bug", "on": true }));
+    act(json!({ "action": "label", "name": "needs review/2", "on": false }))
+        .await
+        .assert_json(&json!({ "name": "needs review/2", "on": false }));
+    act(json!({ "action": "label", "name": " ", "on": true }))
+        .await
+        .assert_status_bad_request();
+    act(json!({ "action": "delete_branch", "id": "R1" }))
+        .await
+        .assert_json(&json!({ "deleted": true }));
+    act(json!({ "action": "rerun", "run": 5 }))
+        .await
+        .assert_json(&json!({ "rerun": true }));
+    act(json!({ "action": "dismiss", "review": 9, "message": " stale " }))
+        .await
+        .assert_json(&json!({ "dismissed": true }));
+    act(json!({ "action": "dismiss", "review": 9, "message": " " }))
+        .await
+        .assert_status_bad_request();
+    act(json!({ "action": "cancel_run", "run": 5 }))
+        .await
+        .assert_json(&json!({ "cancelled": true }));
+    act(json!({ "action": "approve_run", "run": 6 }))
+        .await
+        .assert_json(&json!({ "approved": true }));
+    act(json!({ "action": "update_branch", "commit": commit }))
+        .await
+        .assert_json(&json!({ "updating": true }));
+    act(json!({ "action": "update_branch", "commit": "main" }))
+        .await
+        .assert_status_bad_request();
+    act(json!({ "action": "explode" }))
+        .await
+        .assert_status_unprocessable_entity();
+    // The title, description, and state are changed, and users assigned.
+    act(json!({ "action": "edit", "title": " New ", "body": "text" }))
+        .await
+        .assert_json(&json!({ "title": "New", "body": "text", "bodyHTML": "<p>made</p>" }));
+    for title in ["", "two\nlines"] {
+        act(json!({ "action": "edit", "title": title, "body": "" }))
+            .await
+            .assert_status_bad_request();
+    }
+    act(json!({ "action": "state", "open": false }))
+        .await
+        .assert_json(&json!({ "state": "closed", "stateReason": null }));
+    act(json!({ "action": "assignee", "login": "bo", "on": true }))
+        .await
+        .assert_json(&json!(["bo"]));
+    act(json!({ "action": "assignee", "login": "ann", "on": false }))
+        .await
+        .assert_status_ok();
+    act(json!({ "action": "assignee", "login": "a/b", "on": true }))
+        .await
+        .assert_status_bad_request();
+    // A squash is given its title and message; a rebase keeps each commit's own.
+    let written = json!({ "action": "merge", "method": "SQUASH", "commit": commit, "title": "T (#7)", "message": " why " });
+    act(written).await.assert_status_ok();
+    let rebased = json!({ "action": "merge", "method": "REBASE", "commit": commit, "title": "T", "message": "m" });
+    act(rebased).await.assert_status_ok();
+    let lines = json!({ "action": "merge", "method": "SQUASH", "commit": commit, "title": "a\nb" });
+    act(lines).await.assert_status_bad_request();
+
+    let mut sent: Vec<Value> = asked(&github, "rest");
+    assert_eq!(
+        sent[0],
+        json!(["PUT", "/repos/o/r/pulls/7/merge", { "merge_method": "squash", "sha": commit }])
+    );
+    assert_eq!(sent[1][1], "/repos/o/r/pulls/7/requested_reviewers");
+    let taken = sent.remove(2);
+    assert_eq!(
+        taken,
+        json!(["DELETE", "/repos/o/r/pulls/7/requested_reviewers", { "reviewers": ["cy"] }])
+    );
+    // A label is added or removed alone, so the others stay whatever was read of them.
+    assert_eq!(
+        sent[2],
+        json!(["POST", "/repos/o/r/issues/7/labels", { "labels": ["bug"] }])
+    );
+    assert_eq!(
+        sent[3],
+        json!([
+            "DELETE",
+            "/repos/o/r/issues/7/labels/needs%20review%2F2",
+            null
+        ])
+    );
+    assert_eq!(sent[4][1], "/repos/o/r/actions/runs/5/rerun-failed-jobs");
+    assert_eq!(
+        sent[5],
+        json!(["PUT", "/repos/o/r/pulls/7/reviews/9/dismissals", { "message": "stale", "event": "DISMISS" }])
+    );
+    assert_eq!(sent[6][1], "/repos/o/r/actions/runs/5/cancel");
+    assert_eq!(sent[7][1], "/repos/o/r/actions/runs/6/approve");
+    assert_eq!(
+        sent[8],
+        json!(["PUT", "/repos/o/r/pulls/7/update-branch", { "expected_head_sha": commit }])
+    );
+    let names: Vec<Value> = asked(&github, "mutation")
+        .iter()
+        .map(|m| m[0].clone())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "enablePullRequestAutoMerge",
+            "disablePullRequestAutoMerge",
+            "convertPullRequestToDraft",
+            "deleteRef"
+        ]
+    );
+
+    let later: Vec<Value> = sent.split_off(sent.len() - 6);
+    assert_eq!(
+        later,
+        [
+            json!(["PATCH", "/repos/o/r/pulls/7", { "title": "New", "body": "text" }]),
+            json!(["PATCH", "/repos/o/r/pulls/7", { "state": "closed" }]),
+            json!(["POST", "/repos/o/r/issues/7/assignees", { "assignees": ["bo"] }]),
+            json!(["DELETE", "/repos/o/r/issues/7/assignees", { "assignees": ["ann"] }]),
+            json!(["PUT", "/repos/o/r/pulls/7/merge", {
+                "merge_method": "squash", "sha": commit, "commit_title": "T (#7)", "commit_message": "why",
+            }]),
+            json!(["PUT", "/repos/o/r/pulls/7/merge", { "merge_method": "rebase", "sha": commit }]),
+        ]
+    );
+    let people = server.get("/api/pull/o/r/7/people").await;
+    people.assert_json(&json!(["ann", "cy"]));
+    let labels = server.get("/api/pull/o/r/7/labels").await;
+    labels.assert_json(
+        &json!([{ "name": "bug", "color": "fff" }, { "name": "docs", "color": "fff" }]),
+    );
+    let log = server.get("/api/pull/o/r/7/log/11").await;
+    let lines = log.json::<Value>()["lines"].as_array().unwrap().clone();
+    assert_eq!(lines.len(), 80);
+    assert_eq!(lines[78..], [json!("first"), json!("error: second")]);
+    // Only the end is asked for, and without the token: the log is kept elsewhere.
+    assert_eq!(asked(&github, "log"), [json!(["bytes=-262144", false])]);
+    let head = server.get("/api/pull/o/r/7/head").await;
+    head.assert_json(&json!({ "headRefOid": "c", "state": "OPEN" }));
+}
+
+/// DWEB-32, DWEB-34
+#[tokio::test]
+async fn files_are_read_at_a_commit_and_images_sandboxed() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let commit = "c".repeat(40);
+    let svg = server
+        .get(&format!(
+            "/api/pull/o/r/7/raw?path=img/a%20b.svg&ref={commit}"
+        ))
+        .await;
+    svg.assert_status_ok();
+    assert_eq!(svg.header("content-type"), "image/svg+xml");
+    assert_eq!(
+        svg.header("content-security-policy"),
+        "sandbox; default-src 'none'"
+    );
+    assert_eq!(svg.header("x-content-type-options"), "nosniff");
+    let text = server
+        .get(&format!("/api/pull/o/r/7/raw?path=src/a.rs&ref={commit}"))
+        .await;
+    assert_eq!(text.header("content-type"), "text/plain; charset=utf-8");
+    let read = format!("/repos/o/r/contents/img/a%20b.svg?ref={commit}");
+    assert_eq!(asked(&github, "contents")[0], json!(read));
+    for query in ["path=../x&ref=", "path=a.rs&ref=main"] {
+        let refused = server
+            .get(&format!("/api/pull/o/r/7/raw?{query}{commit}"))
+            .await;
+        refused.assert_status_not_found();
+    }
+}
+
+/// DWEB-35, DWEB-36, DWEB-37
+#[tokio::test]
+async fn searches_go_to_github_and_the_site_can_be_added_to_a_home_screen() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let found = server.get("/api/search?q=label%3Abug").await;
+    found.assert_json(&json!({ "found": { "issueCount": 0, "nodes": [] } }));
+    server
+        .get("/api/search?q=x&issues=true")
+        .await
+        .assert_status_ok();
+    let searched: Vec<Value> = asked(&github, "variables")
+        .iter()
+        .map(|v| v["found"].clone())
+        .collect();
+    assert_eq!(
+        searched,
+        [
+            "is:pr archived:false label:bug",
+            "is:issue archived:false x"
+        ]
+    );
+    // The results after a place an earlier answer gave.
+    server
+        .get("/api/search?q=x&after=Y3Vyc29yOjUw")
+        .await
+        .assert_status_ok();
+    assert_eq!(
+        asked(&github, "variables").last().unwrap()["after"],
+        "Y3Vyc29yOjUw"
+    );
+    server
+        .get("/api/search?q=x&after=%22%7D")
+        .await
+        .assert_status_bad_request();
+    server
+        .get("/api/search?q=%20")
+        .await
+        .assert_status_bad_request();
+    let long = "a".repeat(257);
+    server
+        .get(&format!("/api/search?q={long}"))
+        .await
+        .assert_status_bad_request();
+    server.get("/search").await.assert_status_ok();
+
+    let manifest = server.get("/manifest.webmanifest").await;
+    assert_eq!(manifest.header("content-type"), "application/manifest+json");
+    assert_eq!(manifest.json::<Value>()["start_url"], "/");
+    assert_eq!(server.get("/icon.png").await.as_bytes()[1..4], *b"PNG");
+    // Every icon the manifest names is served, at the size it says.
+    for icon in manifest.json::<Value>()["icons"].as_array().unwrap() {
+        let src = icon["src"].as_str().unwrap();
+        let got = server.get(src).await;
+        got.assert_status_ok();
+        assert_eq!(got.header("content-type"), icon["type"].as_str().unwrap());
+        if let Some((width, _)) = icon["sizes"].as_str().unwrap().split_once('x') {
+            let bytes = got.as_bytes();
+            let wide = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+            assert_eq!(wide.to_string(), width, "{src}");
+        }
+    }
+    // DWEB-41: the worker keeping the shell is served as a script that is asked for anew.
+    let worker = server.get("/sw.js").await;
+    assert_eq!(
+        worker.header("content-type"),
+        "text/javascript; charset=utf-8"
+    );
+    assert_eq!(worker.header("cache-control"), "no-cache");
+    assert!(worker.text().contains("detente-shell-"));
+    assert_eq!(
+        server.get("/icon.svg").await.header("content-type"),
+        "image/svg+xml"
+    );
+    let page = server.get("/").await;
+    let policy = page.header("content-security-policy");
+    assert!(policy.to_str().unwrap().contains("manifest-src 'self'"));
+    assert!(policy.to_str().unwrap().contains("worker-src 'self'"));
+    assert_eq!(page.header("strict-transport-security"), "max-age=31536000");
+    // A video in a comment plays from where GitHub keeps it.
+    assert!(policy.to_str().unwrap().contains("media-src https:"));
+}
+
+/// DWEB-42
+#[tokio::test]
+async fn issues_are_read_edited_and_closed() {
+    let (server, github) = site(ORIGIN).await;
+    server
+        .get("/api/issue/o/r/8")
+        .await
+        .assert_status_unauthorized();
+    sign_in(&server).await;
+    let issue = server.get("/api/issue/o/r/8").await;
+    issue.assert_json(&json!({ "title": "Eight" }));
+    let asked_for: Vec<Value> = asked(&github, "variables");
+    assert_eq!(
+        asked_for.last(),
+        Some(&json!({ "owner": "o", "name": "r", "number": 8 }))
+    );
+    server
+        .get("/api/issue/o/r/9")
+        .await
+        .assert_status_not_found();
+    server
+        .get("/api/issue/o/..%2Fx/8")
+        .await
+        .assert_status_not_found();
+    // Its page is the one document, and GitHub's path leads to it.
+    server.get("/issue/o/r/8").await.assert_status_ok();
+    let moved = server.get("/o/r/issues/8").await;
+    assert_eq!(moved.header("location"), "/issue/o/r/8");
+    server
+        .get("/o/..%2Fx/issues/8")
+        .await
+        .assert_status_not_found();
+
+    let act = |body: Value| write(&server, "/api/pull/o/r/8/act", body);
+    act(json!({ "action": "edit", "title": "New", "body": "text", "issue": true }))
+        .await
+        .assert_json(&json!({ "title": "New", "body": "text", "bodyHTML": "<p>made</p>" }));
+    let closed =
+        json!({ "action": "state", "open": false, "issue": true, "reason": "not_planned" });
+    act(closed)
+        .await
+        .assert_json(&json!({ "state": "closed", "stateReason": "not_planned" }));
+    act(json!({ "action": "state", "open": true, "issue": true }))
+        .await
+        .assert_json(&json!({ "state": "open", "stateReason": null }));
+    for refused in [
+        json!({ "action": "state", "open": false, "issue": true, "reason": "bored" }),
+        json!({ "action": "state", "open": true, "issue": true, "reason": "completed" }),
+        json!({ "action": "state", "open": false, "reason": "completed" }),
+    ] {
+        act(refused).await.assert_status_bad_request();
+    }
+    assert_eq!(
+        asked(&github, "rest"),
+        [
+            json!(["PATCH", "/repos/o/r/issues/8", { "title": "New", "body": "text" }]),
+            json!(["PATCH", "/repos/o/r/issues/8", { "state": "closed", "state_reason": "not_planned" }]),
+            json!(["PATCH", "/repos/o/r/issues/8", { "state": "open" }]),
+        ]
+    );
+}
+
+/// DWEB-45
+#[tokio::test]
+async fn the_first_page_says_what_the_site_is_until_signed_in() {
+    let (server, _) = site(ORIGIN).await;
+    server.get("/api/who").await.assert_status_unauthorized();
+    let landing = server.get("/").await;
+    let text = landing.text();
+    assert!(text.contains("href=\"/login\"") && text.contains("href=\"/about\""));
+    assert!(!text.contains("/app.js") && !text.contains("noindex") && !text.contains("{{"));
+    assert!(text.contains(&format!("<link rel=\"canonical\" href=\"{ORIGIN}/\">")));
+    assert!(text.contains(&format!("content=\"{ORIGIN}/icon-512.png\"")));
+    assert_eq!(landing.header("cache-control"), "no-cache");
+    for shot in ["/shot-pull.png", "/shot-files.png"] {
+        assert!(text.contains(shot));
+        assert_eq!(server.get(shot).await.as_bytes()[1..4], *b"PNG");
+    }
+    let about = server.get("/about").await.text();
+    assert!(about.contains("What is stored") && about.contains("settings/apps/authorizations"));
+    assert!(about.contains(&format!("href=\"{ORIGIN}/about\"")) && !about.contains("{{"));
+
+    sign_in(&server).await;
+    let app = server.get("/").await;
+    assert!(app.text().contains("/app.js"));
+    assert_eq!(app.header("x-robots-tag"), "noindex");
+    assert_eq!(app.header("cache-control"), "private, no-store");
+    let who: Value = server.get("/api/who").await.json();
+    let install = who["repositories"].as_str().unwrap();
+    assert!(install.ends_with("/apps/detente-test/installations/new"));
+    assert_eq!(who["login"], "Ann");
+    assert_eq!(
+        (&who["wide"], &who["wider"]),
+        (&json!(false), &json!(false))
+    );
+}
+
+/// DWEB-48
+#[tokio::test]
+async fn signing_in_with_wider_access_uses_the_oauth_app() {
+    let wide = Config {
+        oauth_client_id: "Ov1.wide".into(),
+        oauth_client_secret: "wsecret".into(),
+        ..config(ORIGIN)
+    };
+    let (server, github) = site_with(wide).await;
+    github.lock().unwrap().installations = 0;
+    let response = server.get("/login?with=oauth&next=/pr/o/r/7").await;
+    let url = reqwest::Url::parse(&location(&response)).unwrap();
+    let sent: HashMap<String, String> = url.query_pairs().into_owned().collect();
+    assert_eq!(sent["client_id"], "Ov1.wide");
+    assert_eq!(sent["scope"], "repo");
+    // There is nothing to install: it goes on to where it was going.
+    let back = callback(&server, "good", &sent["state"]).await;
+    assert_eq!(location(&back), "/pr/o/r/7");
+    let token = asked(&github, "token").pop().unwrap();
+    assert_eq!(token["client_id"], "Ov1.wide");
+    assert_eq!(token["client_secret"], "wsecret");
+    let me: Value = server.get("/api/me").await.json();
+    assert_eq!(me["login"], "Ann");
+    assert_eq!(me["wide"], true);
+    assert_eq!(me["wider"], true);
+    assert_eq!(me["installed"], true);
+    // Its token is sent as it is, never refreshed, and revoked as the OAuth app's.
+    server.get("/api/pull/o/r/7").await.assert_status_ok();
+    assert_eq!(asked(&github, "graphql").pop(), Some(json!("Bearer wide")));
+    let out = server.post("/logout").add_header("origin", ORIGIN).await;
+    out.assert_status(StatusCode::NO_CONTENT);
+    assert_eq!(
+        asked(&github, "revoke"),
+        [json!({ "access_token": "wide" })]
+    );
+    assert_eq!(asked(&github, "revoked as"), [json!("Ov1.wide")]);
+
+    // The usual sign in is still the GitHub App's.
+    let sent = login(&server, "/").await;
+    assert_eq!(sent["client_id"], "Iv1.test");
+    assert!(!sent.contains_key("scope"));
+    callback(&server, "good", &sent["state"]).await;
+    let me: Value = server.get("/api/me").await.json();
+    assert_eq!((&me["wide"], &me["wider"]), (&json!(false), &json!(true)));
+
+    // Where no OAuth app is set, asking for wider access is the usual sign in.
+    let (plain, _) = site(ORIGIN).await;
+    let response = plain.get("/login?with=oauth").await;
+    let url = reqwest::Url::parse(&location(&response)).unwrap();
+    let sent: HashMap<String, String> = url.query_pairs().into_owned().collect();
+    assert_eq!(sent["client_id"], "Iv1.test");
+    assert!(!sent.contains_key("scope"));
+    callback(&plain, "good", &sent["state"]).await;
+    let me: Value = plain.get("/api/me").await.json();
+    assert_eq!((&me["wide"], &me["wider"]), (&json!(false), &json!(false)));
+}
+
+/// DWEB-50
+#[tokio::test]
+async fn assets_are_tagged_and_compressed_and_the_session_key_can_change() {
+    let (server, _) = site(ORIGIN).await;
+    for path in ["/app.js", "/app.css", "/sw.js"] {
+        let first = server.get(path).await;
+        first.assert_status_ok();
+        let tag = first.header("etag").to_str().unwrap().to_owned();
+        assert!(tag.starts_with('"') && tag.len() == 18, "{tag}");
+        assert_eq!(first.header("cache-control"), "no-cache");
+        // Held already, it is not sent again; another tag, or a list holding it, is told apart.
+        for held in [tag.clone(), format!("W/{tag}"), format!("\"x\", {tag}")] {
+            let again = server.get(path).add_header("if-none-match", held).await;
+            again.assert_status(StatusCode::NOT_MODIFIED);
+            assert_eq!(again.header("etag"), tag.as_str());
+            assert!(again.as_bytes().is_empty());
+        }
+        let other = server.get(path).add_header("if-none-match", "\"x\"").await;
+        other.assert_status_ok();
+        let packed = server.get(path).add_header("accept-encoding", "gzip").await;
+        assert_eq!(packed.header("content-encoding"), "gzip", "{path}");
+        assert!(packed.as_bytes().len() < first.as_bytes().len() / 2);
+    }
+    // A picture is sent as it is.
+    let icon = server
+        .get("/icon-512.png")
+        .add_header("accept-encoding", "gzip")
+        .await;
+    assert!(icon.maybe_header("content-encoding").is_none());
+
+    // A cookie sealed with the old key opens where it is listed after the new one, which
+    // seals from then on; where it is not listed, it does not.
+    let keyed = |key: String| Config {
+        session_key: key,
+        ..config("https://detente.example")
+    };
+    let (old, new) = ("o".repeat(32), "n".repeat(32));
+    let (before, _) = site_with(keyed(old.clone())).await;
+    let sent = login(&before, "/").await;
+    let back = callback(&before, "good", &sent["state"]).await;
+    let cookies: Vec<_> = back.iter_headers_by_name("set-cookie").collect();
+    let mut cookies = cookies.iter().map(|c| c.to_str().unwrap());
+    let session = cookies.find(|c| c.starts_with("__Host-detente=")).unwrap();
+    let session = session.split(';').next().unwrap().to_owned();
+    let (both, _) = site_with(keyed(format!("{new}, {old}"))).await;
+    let who = both
+        .get("/api/who")
+        .add_header("cookie", session.clone())
+        .await;
+    assert_eq!(who.json::<Value>()["login"], "Ann");
+    let (only_new, _) = site_with(keyed(new.clone())).await;
+    let refused = only_new.get("/api/who").add_header("cookie", session).await;
+    refused.assert_status_unauthorized();
+    assert!(service::init(keyed(format!("{new},short"))).is_err());
+}
+
+/// DWEB-51
+#[tokio::test]
+async fn errors_in_the_page_are_reported_a_few_at_a_time() {
+    let (server, _) = site(ORIGIN).await;
+    let report =
+        json!({ "message": "x is undefined\nsecond line", "page": "pr", "at": "app.js:1:2" });
+    let sent = |origin: &'static str| {
+        let post = server.post("/api/report").add_header("origin", origin);
+        post.json(&report)
+    };
+    sent("https://evil.example").await.assert_status_forbidden();
+    for _ in 0..30 {
+        sent(ORIGIN).await.assert_status(StatusCode::NO_CONTENT);
+    }
+    sent(ORIGIN)
+        .await
+        .assert_status(StatusCode::TOO_MANY_REQUESTS);
+    let bare = server.post("/api/report").add_header("origin", ORIGIN);
+    bare.json(&json!({ "page": "pr" }))
+        .await
+        .assert_status_unprocessable_entity();
+}
+
+/// DWEB-52
+#[tokio::test]
+async fn the_repositories_reached_are_listed_and_installing_is_asked_about_once() {
+    let (server, github) = site(ORIGIN).await;
+    server.get("/api/repos").await.assert_status_unauthorized();
+    github.lock().unwrap().installations = 2;
+    sign_in(&server).await;
+    // Those of each installation, the ones pushed to last first.
+    let listed: Value = server.get("/api/repos").await.json();
+    let names: Vec<&str> = (listed.as_array().unwrap().iter())
+        .map(|repo| repo["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["o/secret", "p/mid", "o/old"]);
+    assert_eq!(listed[0]["private"], true);
+    assert_eq!(listed[0]["pushedAt"], "2026-12-20T00:00:00Z");
+    assert_eq!(
+        asked(&github, "repositories"),
+        [
+            "/user/installations/1/repositories?per_page=100",
+            "/user/installations/2/repositories?per_page=100"
+        ]
+    );
+
+    // Once the page has seen the app installed, it is not asked about again.
+    let before = asked(&github, "installations").len();
+    let me: Value = server.get("/api/me?installed=true").await.json();
+    assert_eq!(me["installed"], true);
+    assert_eq!(asked(&github, "installations").len(), before);
+    let me: Value = server.get("/api/me").await.json();
+    assert_eq!(me["installed"], true);
+    assert_eq!(asked(&github, "installations").len(), before + 1);
+
+    // With wider access they are the user's own.
+    let wide = Config {
+        oauth_client_id: "Ov1.wide".into(),
+        oauth_client_secret: "wsecret".into(),
+        ..config(ORIGIN)
+    };
+    let (server, github) = site_with(wide).await;
+    let response = server.get("/login?with=oauth").await;
+    let url = reqwest::Url::parse(&location(&response)).unwrap();
+    let sent: HashMap<String, String> = url.query_pairs().into_owned().collect();
+    callback(&server, "good", &sent["state"]).await;
+    let listed: Value = server.get("/api/repos").await.json();
+    assert_eq!(
+        listed,
+        json!([{
+            "name": "ann/own", "private": false, "pushedAt": "2026-12-01T00:00:00Z", "description": null,
+        }])
+    );
+    assert_eq!(
+        asked(&github, "repositories"),
+        ["/user/repos?sort=pushed&per_page=30"]
+    );
+}
+
+/// DWEB-54
+#[tokio::test]
+async fn a_comment_is_previewed_as_github_draws_it() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let shown = write(
+        &server,
+        "/api/preview",
+        json!({ "body": "see #7", "repo": "o/r" }),
+    )
+    .await;
+    shown.assert_json(&json!({ "bodyHTML": "<p>see #7</p>" }));
+    assert_eq!(
+        asked(&github, "markdown"),
+        [json!({ "text": "see #7", "mode": "gfm", "context": "o/r" })]
+    );
+    for refused in [
+        json!({ "body": " ", "repo": "o/r" }),
+        json!({ "body": "x", "repo": "o" }),
+        json!({ "body": "x", "repo": "o/../x" }),
+    ] {
+        write(&server, "/api/preview", refused)
+            .await
+            .assert_status_bad_request();
+    }
+    assert_eq!(asked(&github, "markdown").len(), 1);
+    // Only the site's own pages may ask.
+    let other = server
+        .post("/api/preview")
+        .add_header("origin", "https://evil.example");
+    let other = other.json(&json!({ "body": "x", "repo": "o/r" })).await;
+    other.assert_status_forbidden();
+}

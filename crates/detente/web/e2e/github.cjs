@@ -1,0 +1,120 @@
+// A GitHub that signs its one user in and keeps what is done to its one pull request, that of
+// ../shots/fixture.json. It answers what the end-to-end test needs, and 404 to the rest.
+const crypto = require("node:crypto");
+const http = require("node:http");
+const fixture = require("../shots/fixture.json");
+
+const REPO = "cli/cli";
+
+/** Starts one: its `url`, what it was `asked`, and `touch`, someone else updating the pull request. */
+async function github(login = "ann") {
+  const pull = structuredClone(fixture.pull);
+  pull.updatedAt = "2026-12-18T14:20:30Z";
+  pull.viewerDidAuthor = false;
+  const viewed = new Set();
+  const asked = [];
+  const tokens = new Set();
+  let challenge = "";
+  let made = 0;
+
+  const row = () => ({ ...pull, __typename: "PullRequest", repository: { nameWithOwner: REPO } });
+  /** Answers the lists with the pull request first in each asked for. */
+  const list = () => ({ issueCount: 1, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [row()] });
+  const user = { login };
+  const written = (body) => ({
+    node_id: `IC_${made += 1}`, body, body_html: `<p>${body}</p>`, created_at: new Date().toISOString(), user,
+    html_url: `https://github.com/${REPO}/pull/${pull.number}`,
+  });
+  const updated = (at = new Date()) => { pull.updatedAt = at.toISOString(); };
+
+  function graphql({ query, variables }) {
+    if (/^\s*mutation/.test(query)) {
+      if (variables.id !== pull.id) return null;
+      if (query.includes("unmarkFileAsViewed")) viewed.delete(variables.path);
+      else if (query.includes("markFileAsViewed")) viewed.add(variables.path);
+      else return null;
+      return { done: { clientMutationId: null } };
+    }
+    if (query.includes("$requested")) return { requested: list(), mine: null, reviewed: null, mentioned: null, assigned: null };
+    if (query.includes("$open")) return { open: list() };
+    if (query.includes("$found")) return { found: list() };
+    if (`${variables.owner}/${variables.name}` !== REPO || variables.number !== pull.number) return { repository: null };
+    if (query.includes("viewerViewedState")) {
+      const nodes = fixture.files.map(({ path }) => ({ path, viewerViewedState: viewed.has(path) ? "VIEWED" : "UNVIEWED" }));
+      return { repository: { pullRequest: { files: { pageInfo: { hasNextPage: false }, nodes } } } };
+    }
+    return { repository: { pullRequest: pull } };
+  }
+
+  /** What the REST api answers, or undefined for 404. */
+  function rest(method, path, body) {
+    const at = `${method} ${path}`;
+    if (at === "GET /user") return user;
+    if (at === "GET /user/installations") return { total_count: 1, installations: [{ id: 1 }] };
+    if (at === `GET /repos/${REPO}/pulls/${pull.number}/files`) {
+      return fixture.files.map(({ path: filename, from, ...file }) => ({ ...file, filename, previous_filename: from }));
+    }
+    if (at === `POST /repos/${REPO}/issues/${pull.number}/comments`) {
+      const comment = written(body.body);
+      pull.comments.nodes.push({ id: comment.node_id, createdAt: comment.created_at, body: body.body, bodyHTML: comment.body_html, author: user });
+      pull.comments.totalCount += 1;
+      updated();
+      return comment;
+    }
+    if (at === `POST /repos/${REPO}/pulls/${pull.number}/reviews`) {
+      const state = { APPROVE: "APPROVED", REQUEST_CHANGES: "CHANGES_REQUESTED", COMMENT: "COMMENTED" }[body.event];
+      pull.latestReviews.nodes.push({ databaseId: 1, state, author: user });
+      updated();
+      return { ...written(body.body || ""), state };
+    }
+    return undefined;
+  }
+
+  const server = http.createServer(async (request, response) => {
+    const url = new URL(request.url, "http://github");
+    let text = "";
+    for await (const part of request) text += part;
+    const say = (status, body) => {
+      response.writeHead(status, { "content-type": "application/json" });
+      response.end(JSON.stringify(body));
+    };
+    if (url.pathname === "/login/oauth/authorize") {
+      challenge = url.searchParams.get("code_challenge");
+      const back = new URL(url.searchParams.get("redirect_uri"));
+      back.search = new URLSearchParams({ code: "code", state: url.searchParams.get("state") });
+      response.writeHead(302, { location: back.href });
+      return response.end();
+    }
+    if (url.pathname === "/login/oauth/access_token") {
+      const form = new URLSearchParams(text);
+      const proof = crypto.createHash("sha256").update(form.get("code_verifier") || "").digest("base64url");
+      if (form.get("code") !== "code" || proof !== challenge) return say(200, { error: "bad_verification_code" });
+      const token = `token-${tokens.size + 1}`;
+      tokens.add(token);
+      return say(200, { access_token: token, expires_in: 28800, refresh_token: "refresh" });
+    }
+    const body = text ? JSON.parse(text) : null;
+    asked.push({ method: request.method, path: url.pathname, body });
+    // Taking a token's access away is asked for as the app.
+    if (request.method === "DELETE" && /^\/applications\/[^/]+\/token$/.test(url.pathname)) {
+      tokens.delete(body.access_token);
+      response.writeHead(204);
+      return response.end();
+    }
+    if (!tokens.has((request.headers.authorization || "").replace(/^Bearer /, ""))) return say(401, { message: "Bad credentials" });
+    if (url.pathname === "/graphql") {
+      const data = graphql(body);
+      return say(200, data ? { data } : { data: null, errors: [{ message: "not in the fake" }] });
+    }
+    const found = rest(request.method, url.pathname, body);
+    return found === undefined ? say(404, { message: "Not Found" }) : say(200, found);
+  });
+  await new Promise((listening) => { server.listen(0, "127.0.0.1", listening); });
+  return {
+    url: `http://127.0.0.1:${server.address().port}`, repo: REPO, pull, viewed, asked, tokens,
+    touch: () => updated(new Date(Date.now() + 60_000)),
+    close: () => { server.closeAllConnections(); server.close(); },
+  };
+}
+
+module.exports = { github };

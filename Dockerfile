@@ -20,6 +20,7 @@ COPY crates/komino/Cargo.toml crates/komino/Cargo.toml
 COPY crates/tick/Cargo.toml crates/tick/Cargo.toml
 COPY crates/santa-run/Cargo.toml crates/santa-run/Cargo.toml
 COPY crates/nod/Cargo.toml crates/nod/Cargo.toml
+COPY crates/detente/Cargo.toml crates/detente/Cargo.toml
 
 # Generate stub source files for every workspace member so cargo can
 # compile and cache all third-party dependencies without the real source.
@@ -32,7 +33,8 @@ RUN rm -f target/release/deps/mono* target/release/mono \
           target/release/deps/libcommon* target/release/deps/libspot* \
           target/release/deps/libpaste* target/release/deps/libmapour* \
           target/release/deps/libkomino* target/release/deps/libtick* \
-          target/release/deps/libsanta_run* target/release/deps/libnod*
+          target/release/deps/libsanta_run* target/release/deps/libnod* \
+          target/release/deps/libdetente*
 
 # Now copy the real source code and build
 COPY . .

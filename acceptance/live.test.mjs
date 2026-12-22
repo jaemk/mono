@@ -401,6 +401,56 @@ test("nod answers when enabled, and is not mounted otherwise", async () => {
 });
 
 // ---------------------------------------------------------------------------
+// detente for phones (on its own host, only when DETENTE_ENABLED=true; reading
+// needs a GitHub sign in, so this stops at the redirect to it)
+// ---------------------------------------------------------------------------
+
+test("detente answers on its host when enabled", { skip: !HOSTS }, async (t) => {
+  const c = new Client("https://detente.kominick.com");
+  let me;
+  try {
+    me = await c.get("/api/me");
+  } catch (e) {
+    return t.skip(`no such host yet: ${e.cause?.code || e.message}`);
+  }
+  if (me.status === 404) {
+    await me.text();
+    return t.skip("disabled");
+  }
+  await expectStatus(me, 401, "anonymous detente me");
+  // Signed out, the first page says what the site is and may be listed; the app's pages may not.
+  const first = await c.get("/");
+  assert.equal(first.headers.get("x-robots-tag"), "all");
+  assert.match(await expectStatus(first, 200, "detente first page"), /Sign in with GitHub/);
+  assert.match(await expectStatus(await c.get("/about"), 200, "detente about"), /What is stored/);
+  await expectStatus(await c.get("/api/who"), 401, "anonymous detente who");
+  const pageResp = await c.get("/search");
+  assert.equal(pageResp.headers.get("x-robots-tag"), "noindex");
+  assert.match(pageResp.headers.get("content-security-policy"), /script-src 'self'/);
+  assert.match(await expectStatus(pageResp, 200, "detente page"), /id="view"/);
+  assert.match(await expectStatus(await c.get("/app.js"), 200, "detente app.js"), /parsePatch/);
+  await expectStatus(await c.get("/api/search?q=x"), 401, "anonymous detente search");
+  // The home screen app: its manifest, each icon it names, and the worker keeping the shell.
+  const manifestResp = await c.get("/manifest.webmanifest");
+  assert.equal(manifestResp.headers.get("content-type"), "application/manifest+json");
+  const manifest = JSON.parse(await expectStatus(manifestResp, 200, "detente manifest"));
+  assert.equal(manifest.start_url, "/");
+  for (const icon of manifest.icons) {
+    const got = await c.get(icon.src);
+    assert.equal(got.headers.get("content-type"), icon.type, icon.src);
+    await expectStatus(got, 200, `detente ${icon.src}`);
+  }
+  assert.match(pageResp.headers.get("content-security-policy"), /worker-src 'self'/);
+  assert.match(await expectStatus(await c.get("/sw.js"), 200, "detente worker"), /detente-shell-/);
+  const login = await c.get("/login?next=/pr/a/b/1");
+  assert.equal(login.status, 303);
+  const to = new URL(login.headers.get("location"));
+  assert.equal(to.origin + to.pathname, "https://github.com/login/oauth/authorize");
+  assert.equal(to.searchParams.get("redirect_uri"), "https://detente.kominick.com/callback");
+  await expectStatus(await c.get("/status"), 404, "other sites on detente's host");
+});
+
+// ---------------------------------------------------------------------------
 // komino: rooms, sealed reveals, observers
 // ---------------------------------------------------------------------------
 

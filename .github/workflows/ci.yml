@@ -120,7 +120,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        crate: [komino, tick, nod]
+        crate: [komino, tick, nod, detente]
     defaults:
       run:
         working-directory: crates/${{ matrix.crate }}/web
@@ -133,6 +133,21 @@ jobs:
           cache-dependency-path: crates/${{ matrix.crate }}/web/package-lock.json
       - run: npm ci
       - run: npm run coverage
+
+  detente-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      # the runner's preinstalled chrome is the browser
+      - run: ./bin/detente-e2e.sh
+        env:
+          CHROME: /usr/bin/google-chrome
 
   docker:
     runs-on: ubuntu-latest

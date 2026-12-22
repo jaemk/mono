@@ -1,0 +1,399 @@
+# Detente for phones
+
+GitHub pull request review on a phone, at `https://detente.kominick.com`: the pull requests
+waiting for the user, and each one's description, checks, conversation, and files in one scroll,
+with comments, replies, resolving threads, marking files viewed, and approving or requesting
+changes.
+
+## Serving
+
+### DWEB-1
+The site is served only when `DETENTE_ENABLED` is `true`. With a required setting missing
+(`DETENTE_GITHUB_CLIENT_ID`, `DETENTE_GITHUB_CLIENT_SECRET`, `DETENTE_SESSION_KEY` of 32 or more
+characters), the error is logged and the other sites start without it.
+
+### DWEB-2
+The site answers every request to the host of `DETENTE_ORIGIN`, and no request to another host.
+None of the other sites are served on that host.
+
+### DWEB-3
+Every response has `X-Robots-Tag: noindex`, `Referrer-Policy: no-referrer`, and a content
+security policy that runs only the site's own script, so HTML from GitHub cannot run any. Pages
+and api responses are `Cache-Control: private, no-store`.
+
+## Signing in
+
+### DWEB-4
+`/login?next=<path>` goes to GitHub with a random state and a PKCE challenge, kept in a cookie
+for ten minutes and used once. `/callback` refuses an answer whose state is not the cookie's.
+After signing in the user is at `next`, when it is a path of the site.
+
+### DWEB-5
+There is no database. The session (login, tokens, and when it began) is in an encrypted
+`HttpOnly`, `SameSite=Lax` cookie, `__Host-` prefixed and `Secure` with https. It lasts 30 days from its last new token (a
+token lasts 8 hours, so from about its last use), and at most 180 days from the sign in.
+
+### DWEB-6
+Anyone with a GitHub account may sign in. When `DETENTE_ALLOWED_USERS` (comma separated) lists
+logins, only they may: the token of anyone else is revoked, and a login taken off the list is
+signed out.
+
+### DWEB-7
+An expired token is refreshed when next needed. Requests sent together share one refresh, as a
+refresh token works once, and what it gave is held for 10 minutes for a browser that went away
+before it had the new cookie. One login's refresh does not hold up another's. When GitHub no longer takes the token, the api answers 401 and the
+cookie is cleared.
+
+### DWEB-9
+`POST /logout` revokes the token and clears the cookie. It needs the site's own `Origin`.
+
+## Reading
+
+### DWEB-8
+GitHub is asked as the signed in user, so what is shown is what both they and the GitHub App can
+read. The api answers 404 for what GitHub does not find and 502 with GitHub's message for its
+other errors, an answer cut short among them. A repository that was renamed or moved is read and
+written where it now is.
+
+### DWEB-10
+The first page lists the open pull requests waiting for the user's review, their own, and the
+ones they reviewed. Its one box opens what names a pull request or a repository (`owner/repo#number`,
+`owner/repo`, a GitHub URL, also of an issue, a commit, a comparison, or code) and searches for anything else (DWEB-35). Who is signed in,
+the repositories link, and signing out are at the foot. Every page has Refresh, as a home screen
+app has no reload, and a list is read again when the page shows after 5 minutes hidden. Times are
+relative (`3h ago`, `2w ago`, `5mo ago`, `2y ago`) with the date as their title, a state is a
+colored chip (open, draft, merged, closed), and what a title has between backticks is code.
+
+### DWEB-11
+A pull request's page shows its title, state, branches, checks (failed first), reviewers,
+description, and conversation, then its files in one scroll. A description of more than about 12
+lines is cut until "Show all". A file's name stays
+at the top of the screen while its lines are scrolled. Each line has its number (the column as
+wide as the file's largest), a `+` or `-` sign, and its code. Long lines wrap where a word ends
+when they can, the rest set in from where the line's code starts; "Wrap long lines" turns that
+off for sideways scrolling, and is kept for the next visit. Fields are 16px, so a phone does not
+zoom the page when one takes focus.
+
+### DWEB-12
+Review threads are under the line they are on. Outdated threads and those on a whole file are at
+the top of the file; an outdated one shows the last 4 lines of the code it was on. Resolved
+ones are closed.
+
+### DWEB-13
+Files marked viewed on GitHub, with more than 600 changed lines, or without a diff start closed.
+A file's lines are made when it is first near the screen.
+
+### DWEB-14
+A Files card above the diff lists each file with its counts, open threads, and whether it is
+viewed; tapping one goes to it. It marks all files viewed and collapses or expands them all.
+Buttons at the bottom go to the next open thread ("Threads (n)"), the next file not viewed, and
+the review box ("Review (n)" with n comments pending). The files near it get their lines first, so it
+stays where it was scrolled to; those further off get theirs when they are near the screen.
+
+### DWEB-15
+Where GitHub has more than is shown (files past 3000, older comments, more threads), the page
+says so with a link to it there. Lists (the first page's, a repository's, a search's) read the
+rest 50 at a time with "Load more". Of more than 100 checks, the rest are linked.
+
+## Writing
+
+### DWEB-16
+Changes are `POST` json requests with the site's own `Origin`, refused with 403 otherwise. Text
+is refused with 400 before GitHub is asked when it is empty or over 65536 characters. Text that
+could not be sent stays in its box, with what went wrong under it.
+
+### DWEB-17
+The page comments on the whole pull request, replies to a review thread, and resolves a thread or
+opens it again. A reply shows under the thread once GitHub has it. What is being written in the
+review box or a line's box is kept in the browser until it is sent or cancelled, so a reload
+opens it again. A box with something in it stays open when another is opened, and text whose lines
+or file the changes no longer have, or whose lines say something else since, is shown, on the
+file or by the review, to move or remove. A write refused as signed out offers "Sign in again" in
+a new tab, keeping the text. Two tabs on one pull request share what is kept.
+
+### DWEB-18
+Tapping a line picks it and shows a Comment button at its end; tapping another line on the same
+side of the same hunk picks the lines between them, and tapping the one picked line lets it go.
+Comment opens a box to comment on what is picked, on the side it is on (a line's number opens
+it at once). The new
+thread shows under the line, and is asked for by its comment (`/threads`), so it can be replied
+to and resolved at once; when it is not found, replying needs the page reloaded.
+
+### DWEB-19
+The review box approves the pull request, with or without text, or requests changes, with text.
+Both are of the commit the page was loaded with, so a newer push is not approved unread.
+
+### DWEB-20
+The end of an open file marks it viewed on GitHub, which closes it, or not viewed.
+
+### DWEB-21
+A pull request's GitHub path on the site's host (`/<owner>/<repo>/pull/<number>`, with anything
+after it) redirects to its page, so changing only the host of a GitHub link opens it here.
+
+### DWEB-22
+Signing in goes to the GitHub App's install page instead of `next` when the app has no
+installation the user can use. Until it has one, the first page starts with a box saying so, with
+a button to install it. When GitHub refuses as the app is not installed on a repository, the
+error says that, and a pull request or repository not found offers "Install the app on this
+repository" under Try again.
+
+### DWEB-23
+`/pr/<owner>/<repo>` lists the repository's open pull requests, most recently updated first.
+GitHub's `/<owner>/<repo>/pulls` on the site's host redirects there, and the first page's box
+also opens `owner/repo`.
+
+### DWEB-24
+A menu above the files shows all changes, the changes since the user's last review (when the
+head has moved since), or one commit's (the commits listed newest first). Changes since a review
+or of a commit are only read: no threads, viewed marks, or line comments. When the branch was
+rebased since the review (the two commits diverged), the page says the changes include the
+base's. What was done to the files before another range was shown (comments, marks, a batch of
+suggestions) is there when all changes are shown again.
+
+### DWEB-25
+A review comment on the head's lines holding a ` ```suggestion ` block offers "Commit
+suggestion", which commits the block's text in place of the comment's lines to the head branch,
+only when the branch is still at the commit the page read or made. "Add to batch" keeps it to
+be committed with others as one commit. A suggestion below lines already committed from the page
+is moved by the lines those added or removed, and one for the same lines is refused. The line
+comment box has "Suggest a change", which puts the commented lines in such a block. A block is
+read as Markdown is, so one holding code blocks of its own is in a longer fence.
+
+### DWEB-26
+With a line comment box open, tapping another line on the same side of the same hunk makes the
+comment cover the lines between them. "Add to review" keeps a line comment in the browser,
+shown under its line, until the review is sent with it (as a plain comment when there is no
+approval or request for changes); it can be edited or removed before then. Each is kept with
+the commit it was written on and its line's text: after new commits, one whose line still says
+the same goes with the review, and one whose line changed is shown at the top of its file as
+written on an older commit, and is not sent.
+
+### DWEB-27
+Comments show their reactions, which the user can add or take back, and the user's own comments
+can be edited or deleted (a review's text only edited). Adding a reaction, Edit, Delete, and
+"Open on GitHub" are behind one "..." button. In a box to write in, the usual action is filled
+(Comment; "Add to review" on a line once a review is under way) and Cancel is plain text.
+Comments' Markdown is styled as GitHub's: inline code, quotes, rules, task lists, tables,
+headings, and the red and green of suggestions and diff blocks.
+
+### DWEB-28
+Under the review, an open pull request can be merged (with the methods the repository allows,
+of the commit the page read), have auto-merge enabled or disabled, and be made a draft or ready
+for review. A merge or squash offers the commit's title (a squash's filled as `Title (#N)`)
+and message to change, GitHub's own when left empty, and to delete the branch after. One the
+user may change can be closed (asked first) and opened again, its title and description
+edited under the header, and users assigned or unassigned, with the repository's assignable
+users offered. A merged or closed one's branch, when in the same repository, can be deleted.
+One behind its base can be brought up to date (`update-branch`, of the commit the page read).
+Merging, deleting a branch, and deleting a comment ask first in the page ("Squash into main?"
+with Merge and Cancel in place of the buttons), not in a dialog. After a review, a merge, a
+draft change, auto-merge, or a reviewer request, the pull request is read again and its state,
+conflicts, checks, reviewers, and merge box are shown as they now are; what is being written in
+them stays. While GitHub works out whether it can be merged the box says so, and it is asked
+again a few times.
+
+### DWEB-29
+A failed GitHub Actions check (not another app's) shows the last 80 lines of its job's log, and re-runs the failed
+jobs of its workflow run. The lines are shown without timestamps, terminal color codes, and the
+runner's `##[group]` markers; an `##[error]` line starts with `error:`.
+
+### DWEB-30
+Reviewers can be requested by login, with the users the repository's issues can be assigned to
+offered as it is typed; one who reviewed can be asked again, and a request to a user taken
+back. One who approved or requested changes is shown so though they commented since. Labels are added from the repository's or removed, one
+label at a time, so labels the page did not read stay. The picker lists only labels not on the
+pull request.
+
+### DWEB-31
+While a pull request is shown, it is checked every minute, and when the page is shown again, for
+new commits or a change of state; a banner then offers to reload it. Its checks' combined state
+is asked with that, every 30 seconds while they run, and the checks and reviewers are shown
+again when it changes, the card staying open.
+
+### DWEB-32
+The "N unchanged lines" row before a hunk, one line high with the hunk's heading, shows those
+lines of the head's file: all of them, or with more than 20, 20 at a time after the code above
+or before the code below. A row after the last hunk shows the rest of the file the same way.
+
+### DWEB-33
+Code is highlighted (comments, strings, numbers, keywords) by the file's extension, by the page's
+own tokenizer. Keywords are those of the file's language. A block comment or a string of three
+quotes goes on over the lines of a hunk, on each side. Where added lines take the place of
+removed ones, the words that differ between each pair are marked, unless the two share less
+than a third of their words.
+
+### DWEB-34
+An image file shows its base and head versions side by side, served by the site from GitHub
+in a sandbox. One with a diff (an svg) shows the diff, with "Show image" for the pictures. The
+base version is of the commit the changes start at (`/base`, the merge base), not of what the base
+branch has since. A range's files and those of a commit or comparison (DWEB-57) show theirs too.
+One that fails to load is a link to GitHub.
+
+### DWEB-35
+`/search?q=` searches pull requests with GitHub's search and its qualifiers (`repo:`, `label:`,
+`author:`, ...). The first page and a repository's page lead to it.
+
+### DWEB-36
+The search can be of issues instead (`&issues=true`), which open on GitHub. A repository's page
+links to its open issues.
+
+### DWEB-37
+The site has a web app manifest and icons, so it can be added to a phone's home screen.
+
+### DWEB-38
+The server reads no more than it shows: a file over 10 MiB is answered 413, and only the last
+256 KiB of a job's log is asked for and kept. Each login may make 120 of the larger reads
+(files, logs, searches, ranges) a minute; more are answered 429 with `Retry-After`.
+
+### DWEB-39
+A file's section has "Comment on file", which starts a thread on the file as a whole
+(`subject_type: file`), and "View file", which shows the head's file (5000 lines at most, its
+added lines marked) in place of the diff until "View changes".
+
+### DWEB-40
+The conversation tells what happened between what was said: commits, force pushes, review
+requests, labels, renames, and the pull request being made a draft, readied, closed, reopened,
+or merged (the last 80; with older ones it links to GitHub). Comments of a review begun on GitHub and not submitted, which only their
+author sees, say so.
+
+### DWEB-41
+A service worker keeps the shell (the document, `app.js`, `app.css`, the icon) and nothing
+GitHub says. The network is asked first; what is kept is used when it or the site fails or takes
+over 3 seconds, so the home screen app opens offline and says "You are offline." where a page would
+have loaded.
+
+### DWEB-42
+`/issue/OWNER/NAME/N` shows an issue: its description, assignees, labels, comments, and what
+happened to it (labels, renames, mentions, closing). It can be commented on, and by one who
+may change it: edited, labeled, assigned, closed as completed or as not planned, and reopened.
+GitHub's own path (`/OWNER/NAME/issues/N`) leads to it, as do issues in a search.
+
+### DWEB-43
+What the reader may not do is not offered: labels, assignees, and reviewer requests take
+triage access, re-running jobs write access, making a draft the right to change the pull
+request, and approving or requesting changes a pull request that is not one's own. Merge is
+disabled while the branch has conflicts or is a draft, and while the branch's rules hold it
+(blocked, or behind its base) for all but an admin, who is offered "Merge anyway"; what holds
+it is said.
+
+### DWEB-44
+Responses carry `Strict-Transport-Security`. The page keeps clear of a phone's insets, and an
+open thread on outdated code is counted apart from the open ones the bar goes through.
+
+### DWEB-45
+Signed out, `/` says what the site is, what it keeps, and what it may do, with screenshots and
+a link to sign in; `/about` says what is stored, what the GitHub App's permissions are for, how
+to take its access away, and where to report a problem. Both may be listed by search engines
+and carry Open Graph tags; every other page stays `noindex`. Signed in, `/` is the app.
+
+### DWEB-46
+What the browser keeps (comments being written, comments pending for a review) is kept under
+the login signed in (`/api/who`), and removed when they sign out, with the files it holds: one
+read at a commit is `max-age` a day.
+
+### DWEB-47
+An api error says what went wrong (`error`) and of what `kind`: `signed_out`, `not_found`,
+`not_installed` (403), `too_large`, `rate_limited` (429 with `Retry-After` and `retry_after`
+seconds, from GitHub's `Retry-After` or the reset time of a spent limit), or `failed`. A page
+that fails to load links to the same thing on GitHub, as do a file's lines and a job's log
+that could not be read, and the files of a pull request, whose header and conversation stay; where the app is not installed, installing it is offered. The head of
+a pull request is not asked for while the limit is used up.
+
+### DWEB-48
+With `DETENTE_OAUTH_CLIENT_ID` and `DETENTE_OAUTH_CLIENT_SECRET` set, `/login?with=oauth`
+signs in through a GitHub OAuth app with the `repo` scope, which acts wherever the user can
+without the GitHub App being installed. The session records which it holds: such a token is
+not refreshed, skips the step of installing the app, and is revoked as the OAuth app's on
+sign out. Without them the site offers only the app. When GitHub refuses a write because the
+app is not installed, the page says so at its top, for the rest of the visit to that
+repository or until a write goes through, with the links to install the app and (where offered) to sign in with wider
+access.
+
+### DWEB-49
+The Checks card shows the checks that failed or are running; more than five that passed or
+were skipped are one line counting them, which opens. A long comment is cut until it is asked
+for, as a long description is. A thread that is resolved, or on code that is gone, is closed
+to a line. Authors have their picture beside their name where GitHub gives one.
+
+### DWEB-50
+`app.js`, `app.css`, and `sw.js` carry an `ETag` of their content and are answered 304 while
+the browser holds them; text is sent gzipped to browsers that take it. `DETENTE_SESSION_KEY`
+may hold several keys separated by commas: the first seals cookies and each opens them, so
+`new,old` changes the key without signing anyone out.
+
+### DWEB-51
+An error in the page that nothing caught is posted to `/api/report` (three a page at most):
+its message with paths cut out, the kind of page, and the place in the script. The server
+logs them, 30 a minute at most, cut short and on one line.
+
+### DWEB-52
+The first page lists the pull requests and issues opened lately in this browser (the last 30,
+kept for the login), and in a card read when it is opened, the repositories the sign in
+reaches, the ones pushed to last first (`/api/repos`: those of the GitHub App's installations,
+or with wider access the user's own), each leading to its pull requests. Once the page has
+seen the app installed, `/api/me?installed=true` does not ask GitHub about it again during
+the visit.
+
+### DWEB-53
+Settings are kept in the browser and offered on the first page: the theme (the system's,
+light, or dark), the code's size, and the tab width. A pull request's bar has More: the top,
+the files, the checks, the merge box, sharing the page's link (the system's share sheet, else
+the clipboard), reading it again, GitHub, and on a wide screen the desktop app
+(`detente://pr/...`). With a keyboard, `j` and `k` go through the
+files, `n` and `p` the open threads, and `v` marks the file gone to as viewed or not. Resolved
+threads can be hidden, and a file's open threads resolved together. A page is a skeleton
+until it is read; the page is not announced whole on every change, a file's header names the
+body it opens, and the keys stay on a comment once it is posted.
+
+### DWEB-54
+A comment box has Preview: what is written, as GitHub draws it in the repository (`POST
+/api/preview`, through GitHub's `/markdown`), in place of the box until Write. The first page
+also lists the open pull requests mentioning the user and those assigned to them.
+
+### DWEB-55
+In the Checks card one with write access can cancel a workflow run that is under way, and
+approve one waiting for leave to run (a first-time contributor's), once for each run.
+
+### DWEB-56
+A review that approved or requested changes can be dismissed, with a reason, by one with
+write access. `/status` counts sign ins since the server started: those that went through,
+were refused by the allowlist, and failed at GitHub. A thin line shows at the top of the
+page while anything is asked of the site, and rows made above the screen do not move what
+is being read.
+
+### DWEB-57
+`/commit/OWNER/NAME/SHA` shows a commit's changes and `/compare/OWNER/NAME/A...B` those from
+one ref to another, without a pull request: files as a range's are, read only, with the
+commit's message or the comparison's commits (the last 250). An end of a comparison may be a
+fork's, as `OWNER:REF`. GitHub's own paths for both lead there.
+
+### DWEB-58
+`/code/OWNER/NAME?ref=REF&path=PATH` lists a directory or shows a file with highlighting and
+line links (`#L12`), at the default branch without a ref. Files over 512 KB or not text get a
+link to GitHub. A pull request's head branch and a repository's page link there.
+
+### DWEB-59
+The lists of the first page are tabs, one shown at a time: the one last chosen (kept for
+each login), or else the first with anything in it. A single list has no tabs. The arrow keys go from
+tab to tab.
+
+### DWEB-60
+From 1000px wide, a pull request's files are listed in a column beside the code that stays
+while scrolling, and "Side by side" (kept in the browser) shows the old and new code next to
+each other. Narrower, there is one column whatever was chosen.
+
+### DWEB-61
+A pull request is read in two parts at once: its header, checks, and reviewers, which show as
+soon as they are here, and what was said on it (`/api/pull/.../said`: comments, reviews,
+events, and threads). The files are shown once the threads on them are read.
+
+### DWEB-62
+The browser keeps, for each login, the last 30 pull requests and issues opened, with when each
+was last updated then. The first page lists them under "Recently viewed", and a dot marks the
+rows of every list updated since they were opened. What the reader does on a page counts as
+seen, so their own comment leaves no dot.
+
+### DWEB-63
+`DETENTE_GITHUB_URL` and `DETENTE_GITHUB_API` say where GitHub's pages and API are, the real
+ones when unset. `bin/detente-e2e.sh` sets them to a fake (`crates/detente/web/e2e`) to sign in,
+comment, approve, and mark files viewed in a browser through the server.

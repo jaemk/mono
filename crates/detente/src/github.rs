@@ -1,0 +1,714 @@
+//! What is asked of GitHub, as the signed in user (DWEB-8).
+
+use reqwest::Response;
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::{
+    session::{now, Session},
+    Resources,
+};
+
+#[derive(Debug)]
+pub enum Error {
+    /// GitHub no longer takes the token.
+    SignedOut,
+    NotFound,
+    /// More than the site reads into memory.
+    TooLarge,
+    /// The GitHub App is not installed where it was asked to act, or lacks the permission.
+    NotInstalled,
+    /// GitHub's limit is used up, with the seconds until it takes requests again when it says.
+    RateLimited(Option<u64>),
+    /// GitHub could not be reached or refused, and what it said.
+    Failed(String),
+}
+
+impl From<reqwest::Error> for Error {
+    fn from(e: reqwest::Error) -> Self {
+        // Without the URL, whose query can hold what should not be logged.
+        Error::Failed(format!("GitHub could not be reached: {}", e.without_url()))
+    }
+}
+
+/// What GitHub says when the app is not installed where it is asked about (DWEB-22).
+const NOT_INSTALLED: &str = "Resource not accessible by integration";
+
+fn refused(said: &str, how: &str) -> Error {
+    if said.contains(NOT_INSTALLED) {
+        return Error::NotInstalled;
+    }
+    // What GraphQL says of either limit, in a 200.
+    match said.to_ascii_lowercase().contains("rate limit") {
+        true => Error::RateLimited(None),
+        false => Error::Failed(format!("{how}: {said}")),
+    }
+}
+
+/// Whether a response with `status` and these headers says a limit is used up, with the
+/// seconds until it is not when they say: `Retry-After` (the limit on bursts), else the time
+/// the account's hourly limit starts again.
+pub fn limited(
+    status: u16,
+    header: impl Fn(&str) -> Option<String>,
+    now: u64,
+) -> Option<Option<u64>> {
+    if status != 403 && status != 429 {
+        return None;
+    }
+    let number = |name: &str| header(name).and_then(|value| value.trim().parse::<u64>().ok());
+    if let Some(wait) = number("retry-after") {
+        return Some(Some(wait));
+    }
+    match number("x-ratelimit-remaining") {
+        Some(0) => Some(number("x-ratelimit-reset").map(|at| at.saturating_sub(now))),
+        _ => (status == 429).then_some(None),
+    }
+}
+
+/// How many installations of the app the user can use.
+pub async fn installations(state: &Resources, token: &str) -> Result<u64, Error> {
+    let found = get(state, token, "/user/installations?per_page=1").await?;
+    Ok(found["total_count"].as_u64().unwrap_or(0))
+}
+
+/// The tokens GitHub gives for a code or a refresh token.
+#[derive(Deserialize)]
+pub struct Grant {
+    access_token: String,
+    expires_in: Option<i64>,
+    refresh_token: Option<String>,
+}
+
+impl Grant {
+    pub fn token(&self) -> &str {
+        &self.access_token
+    }
+
+    pub fn session(self, login: String, since: i64) -> Session {
+        Session {
+            login,
+            token: self.access_token,
+            expires: self.expires_in.map(|secs| now() + secs),
+            refresh: self.refresh_token,
+            since,
+            first: Some(since),
+            wide: false,
+        }
+    }
+}
+
+async fn grant(state: &Resources, wide: bool, with: &[(&str, &str)]) -> Result<Grant, Error> {
+    let (id, secret) = state.config.client(wide);
+    let mut form = vec![("client_id", id), ("client_secret", secret)];
+    form.extend_from_slice(with);
+    let url = format!("{}/login/oauth/access_token", state.config.github_url);
+    let sent = state.http.post(url).header("accept", "application/json");
+    let answer: Value = sent.form(&form).send().await?.json().await?;
+    // A refused code or token is answered 200 with an error.
+    if let Some(error) = answer["error"].as_str() {
+        return Err(match error {
+            "bad_refresh_token" | "bad_verification_code" => Error::SignedOut,
+            _ => Error::Failed(format!("GitHub refused the sign in: {error}")),
+        });
+    }
+    serde_json::from_value(answer)
+        .map_err(|_| Error::Failed("GitHub's answer to the sign in was not understood".into()))
+}
+
+pub async fn exchange(
+    state: &Resources,
+    wide: bool,
+    code: &str,
+    verifier: &str,
+) -> Result<Grant, Error> {
+    let redirect = format!("{}/callback", state.config.origin);
+    grant(
+        state,
+        wide,
+        &[
+            ("code", code),
+            ("code_verifier", verifier),
+            ("redirect_uri", &redirect),
+        ],
+    )
+    .await
+}
+
+pub async fn refresh(state: &Resources, token: &str) -> Result<Grant, Error> {
+    // Only the GitHub App's tokens expire.
+    grant(
+        state,
+        false,
+        &[("grant_type", "refresh_token"), ("refresh_token", token)],
+    )
+    .await
+}
+
+/// Ends `token` at GitHub, as the app it was given to (the OAuth app for a `wide` one).
+pub async fn revoke(state: &Resources, wide: bool, token: &str) -> Result<(), Error> {
+    let config = &state.config;
+    let (id, secret) = config.client(wide);
+    let url = format!("{}/applications/{id}/token", config.api_url);
+    let sent = (state.http.delete(url)).basic_auth(id, Some(secret));
+    let answer = sent.json(&json!({ "access_token": token })).send().await?;
+    match answer.status().is_success() {
+        true => Ok(()),
+        false => Err(Error::Failed(format!("GitHub said {}", answer.status()))),
+    }
+}
+
+/// Asks for comments' HTML, rendered from their Markdown.
+const HTML: &str = "application/vnd.github.html+json";
+const JSON: &str = "application/vnd.github+json";
+
+/// Sends `sent`. GitHub answers for a repository that was renamed or moved with where it is by
+/// its id, at the same API: that is asked instead, in the same way (reqwest would make a POST
+/// a GET). Any other redirect is the caller's.
+async fn reach(state: &Resources, sent: reqwest::RequestBuilder) -> Result<Response, Error> {
+    let request = sent.build()?;
+    let again = request.try_clone();
+    let answer = state.http.execute(request).await?;
+    if !matches!(answer.status().as_u16(), 301 | 302 | 307 | 308) {
+        return Ok(answer);
+    }
+    let to = (answer.headers().get("location")).and_then(|to| to.to_str().ok());
+    let by_id = format!("{}/repositories/", state.config.api_url);
+    let to = to.filter(|to| to.starts_with(&by_id));
+    match (to.and_then(|to| to.parse().ok()), again) {
+        (Some(to), Some(mut again)) => {
+            *again.url_mut() = to;
+            Ok(state.http.execute(again).await?)
+        }
+        _ => Ok(answer),
+    }
+}
+
+/// What `answer`, which is not of a success, says went wrong.
+async fn refusal(answer: Response) -> Error {
+    let status = answer.status();
+    let header = |name: &str| {
+        let value = answer.headers().get(name)?.to_str().ok()?;
+        Some(value.to_owned())
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let wait = limited(status.as_u16(), header, now);
+    match (status.as_u16(), wait) {
+        (401, _) => Error::SignedOut,
+        (404 | 410, _) => Error::NotFound,
+        (_, Some(wait)) => Error::RateLimited(wait),
+        _ => {
+            let body: Value = answer.json().await.unwrap_or_default();
+            // What was wrong, when GitHub says, else that it was refused.
+            let wrong = body["errors"][0]["message"].as_str();
+            let said = wrong.or(body["message"].as_str()).unwrap_or("nothing more");
+            refused(said, &format!("GitHub said {status}"))
+        }
+    }
+}
+
+async fn read(
+    state: &Resources,
+    sent: reqwest::RequestBuilder,
+    token: &str,
+    accept: &str,
+) -> Result<Value, Error> {
+    let sent = sent
+        .bearer_auth(token)
+        .header("accept", accept)
+        .header("x-github-api-version", "2022-11-28");
+    let answer = reach(state, sent).await?;
+    if !answer.status().is_success() {
+        return Err(refusal(answer).await);
+    }
+    let body = answer.bytes().await?;
+    // Some are answered with nothing (a branch deleted, a run started again); one cut short
+    // must not pass for that.
+    if body.is_empty() {
+        return Ok(Value::Null);
+    }
+    serde_json::from_slice(&body)
+        .map_err(|_| Error::Failed("GitHub's answer was not understood".into()))
+}
+
+pub async fn get(state: &Resources, token: &str, path: &str) -> Result<Value, Error> {
+    let url = format!("{}{path}", state.config.api_url);
+    read(state, state.http.get(url), token, JSON).await
+}
+
+pub async fn post(state: &Resources, token: &str, path: &str, body: Value) -> Result<Value, Error> {
+    let url = format!("{}{path}", state.config.api_url);
+    read(state, state.http.post(url).json(&body), token, HTML).await
+}
+
+/// `text` (GitHub's Markdown) as the HTML GitHub makes of it in repository `context`
+/// (`OWNER/NAME`), where `#12` and `@name` are links (DWEB-54).
+pub async fn markdown(
+    state: &Resources,
+    token: &str,
+    text: &str,
+    context: &str,
+) -> Result<String, Error> {
+    let url = format!("{}/markdown", state.config.api_url);
+    let body = json!({ "text": text, "mode": "gfm", "context": context });
+    let sent = state.http.post(url).bearer_auth(token).json(&body);
+    let answer = sent.header("accept", JSON).send().await?;
+    match answer.status().is_success() {
+        true => Ok(answer.text().await?),
+        false => Err(refusal(answer).await),
+    }
+}
+
+/// The most of a file that is read (DWEB-38).
+pub const RAW_LIMIT: usize = 10 * 1024 * 1024;
+/// How much of the end of a job's log is read.
+pub const LOG_TAIL: usize = 256 * 1024;
+
+/// The end of a text GitHub gives, such as a job's log: its last `LOG_TAIL` bytes. Its
+/// redirect to where the text is kept is followed without the token, asking for the end
+/// alone; when all of it is sent anyway, only the end is kept.
+pub async fn get_tail(state: &Resources, token: &str, path: &str) -> Result<String, Error> {
+    let url = format!("{}{path}", state.config.api_url);
+    let sent = state
+        .http
+        .get(url)
+        .bearer_auth(token)
+        .header("accept", JSON);
+    let mut answer = reach(state, sent).await?;
+    if answer.status().is_redirection() {
+        let to = answer
+            .headers()
+            .get("location")
+            .and_then(|l| l.to_str().ok());
+        let to = match to {
+            Some(to) if to.starts_with("https://") => to.to_owned(),
+            Some(to) if to.starts_with('/') => format!("{}{to}", state.config.api_url),
+            _ => return Err(Error::NotFound),
+        };
+        let end = format!("bytes=-{LOG_TAIL}");
+        answer = state.http.get(to).header("range", end).send().await?;
+    }
+    match answer.status().as_u16() {
+        200..=299 => {
+            let mut tail: Vec<u8> = Vec::new();
+            while let Some(chunk) = answer.chunk().await? {
+                tail.extend_from_slice(&chunk);
+                if tail.len() > 2 * LOG_TAIL {
+                    tail.drain(..tail.len() - LOG_TAIL);
+                }
+            }
+            let from = tail.len().saturating_sub(LOG_TAIL);
+            Ok(String::from_utf8_lossy(&tail[from..]).into_owned())
+        }
+        _ => Err(refusal(answer).await),
+    }
+}
+
+/// A file's bytes as GitHub keeps them, when it is no more than `RAW_LIMIT`.
+pub async fn get_raw(state: &Resources, token: &str, path: &str) -> Result<Vec<u8>, Error> {
+    let url = format!("{}{path}", state.config.api_url);
+    let sent = state.http.get(url).bearer_auth(token);
+    let sent = sent.header("accept", "application/vnd.github.raw");
+    let mut answer = reach(state, sent).await?;
+    match answer.status().as_u16() {
+        200..=299 => {
+            if answer
+                .content_length()
+                .is_some_and(|n| n > RAW_LIMIT as u64)
+            {
+                return Err(Error::TooLarge);
+            }
+            // The length may be unsaid, or wrong.
+            let mut bytes = Vec::new();
+            while let Some(chunk) = answer.chunk().await? {
+                bytes.extend_from_slice(&chunk);
+                if bytes.len() > RAW_LIMIT {
+                    return Err(Error::TooLarge);
+                }
+            }
+            Ok(bytes)
+        }
+        _ => Err(refusal(answer).await),
+    }
+}
+
+pub async fn delete(state: &Resources, token: &str, path: &str) -> Result<Value, Error> {
+    let url = format!("{}{path}", state.config.api_url);
+    read(state, state.http.delete(url), token, JSON).await
+}
+
+pub async fn delete_with(
+    state: &Resources,
+    token: &str,
+    path: &str,
+    body: Value,
+) -> Result<Value, Error> {
+    let url = format!("{}{path}", state.config.api_url);
+    read(state, state.http.delete(url).json(&body), token, JSON).await
+}
+
+/// Changes what is at `path`, answered with its text as written and as HTML.
+pub async fn patch(
+    state: &Resources,
+    token: &str,
+    path: &str,
+    body: Value,
+) -> Result<Value, Error> {
+    let url = format!("{}{path}", state.config.api_url);
+    let full = "application/vnd.github.full+json";
+    read(state, state.http.patch(url).json(&body), token, full).await
+}
+
+pub async fn put(state: &Resources, token: &str, path: &str, body: Value) -> Result<Value, Error> {
+    let url = format!("{}{path}", state.config.api_url);
+    read(state, state.http.put(url).json(&body), token, JSON).await
+}
+
+async fn ask(
+    state: &Resources,
+    token: &str,
+    query: &str,
+    variables: Value,
+) -> Result<Value, Error> {
+    let url = format!("{}/graphql", state.config.api_url);
+    let body = json!({ "query": query, "variables": variables });
+    read(state, state.http.post(url).json(&body), token, JSON).await
+}
+
+/// `query`'s data. Parts GitHub refuses (checks the app may not read, say) are null in it.
+pub async fn graphql(
+    state: &Resources,
+    token: &str,
+    query: &str,
+    variables: Value,
+) -> Result<Value, Error> {
+    let mut answer = ask(state, token, query, variables).await?;
+    let data = answer["data"].take();
+    if data.is_null() {
+        let said = answer["errors"][0]["message"].as_str();
+        let said = said.unwrap_or("nothing more");
+        return Err(refused(said, "GitHub refused"));
+    }
+    Ok(data)
+}
+
+/// `mutation`'s data, when all of it was done.
+pub async fn mutate(
+    state: &Resources,
+    token: &str,
+    mutation: &str,
+    variables: Value,
+) -> Result<Value, Error> {
+    let mut answer = ask(state, token, mutation, variables).await?;
+    if let Some(said) = answer["errors"][0]["message"].as_str() {
+        return Err(refused(said, "GitHub refused"));
+    }
+    Ok(answer["data"].take())
+}
+
+pub const PULLS: &str = r#"
+query($requested: String!, $mine: String!, $reviewed: String!, $mentioned: String!, $assigned: String!) {
+  mentioned: search(type: ISSUE, query: $mentioned, first: 20) { issueCount pageInfo { hasNextPage endCursor } nodes { ...row } }
+  assigned: search(type: ISSUE, query: $assigned, first: 20) { issueCount pageInfo { hasNextPage endCursor } nodes { ...row } }
+  requested: search(type: ISSUE, query: $requested, first: 50) { issueCount pageInfo { hasNextPage endCursor } nodes { ...row } }
+  mine: search(type: ISSUE, query: $mine, first: 30) { issueCount pageInfo { hasNextPage endCursor } nodes { ...row } }
+  reviewed: search(type: ISSUE, query: $reviewed, first: 30) { issueCount pageInfo { hasNextPage endCursor } nodes { ...row } }
+}"#;
+
+pub const REPO_PULLS: &str = r#"
+query($open: String!) {
+  open: search(type: ISSUE, query: $open, first: 50) { issueCount pageInfo { hasNextPage endCursor } nodes { ...row } }
+}"#;
+
+pub const SEARCH: &str = r#"
+query($found: String!, $after: String) {
+  found: search(type: ISSUE, query: $found, first: 50, after: $after) {
+    issueCount pageInfo { hasNextPage endCursor } nodes { __typename ...row ...issueRow }
+  }
+}"#;
+
+pub const ISSUE_ROW: &str = r#"
+fragment issueRow on Issue {
+  number title url state updatedAt
+  repository { nameWithOwner }
+  author { login }
+  comments { totalCount }
+}"#;
+
+/// What a list shows of each pull request, added to the queries listing them.
+pub const ROW: &str = r#"
+fragment row on PullRequest {
+  number title state isDraft updatedAt additions deletions changedFiles reviewDecision
+  repository { nameWithOwner }
+  author { login }
+  commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+}"#;
+
+pub const PULL: &str = r#"
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      id number title url state isDraft createdAt updatedAt body bodyHTML viewerCanUpdate
+      assignees(first: 20) { nodes { login } }
+      author { login avatarUrl }
+      baseRefName baseRefOid headRefName headRefOid additions deletions changedFiles
+      reviewDecision mergeable mergeStateStatus isCrossRepository viewerCanUpdateBranch
+      viewerDidAuthor
+      viewerLatestReview { commit { oid } }
+      headRef { id }
+      autoMergeRequest { mergeMethod }
+      labels(first: 30) { nodes { name color } }
+      repository {
+        mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed autoMergeAllowed viewerPermission
+      }
+      reviewRequests(first: 30) {
+        nodes { requestedReviewer {
+          __typename
+          ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { name }
+        } }
+      }
+      latestReviews(first: 30) { nodes { databaseId state author { login } } }
+      latestOpinionatedReviews(first: 30) { nodes { databaseId state author { login } } }
+      commits(last: 1) { nodes { commit { statusCheckRollup {
+        state
+        contexts(first: 100) { totalCount nodes {
+          __typename
+          ... on CheckRun {
+            name status conclusion detailsUrl databaseId
+            checkSuite { workflowRun { databaseId } }
+          }
+          ... on StatusContext { context state targetUrl }
+        } }
+      } } } }
+    }
+  }
+}"#;
+
+/// What was said on a pull request and happened to it, read beside `PULL` so its header does
+/// not wait for this, the larger part (DWEB-61).
+pub const PULL_SAID: &str = r#"
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      comments(last: 50) { totalCount nodes { ...said } }
+      reviews(last: 50) { totalCount nodes { submittedAt state ...said } }
+      timelineItems(last: 80, itemTypes: [
+        PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT, REVIEW_REQUESTED_EVENT, LABELED_EVENT,
+        UNLABELED_EVENT, MERGED_EVENT, CLOSED_EVENT, REOPENED_EVENT, READY_FOR_REVIEW_EVENT,
+        CONVERT_TO_DRAFT_EVENT, RENAMED_TITLE_EVENT
+      ]) {
+        pageInfo { hasPreviousPage }
+        nodes {
+          __typename
+          ... on PullRequestCommit {
+            commit { oid abbreviatedOid messageHeadline committedDate author { name user { login } } }
+          }
+          ... on HeadRefForcePushedEvent {
+            createdAt actor { login }
+            beforeCommit { oid abbreviatedOid } afterCommit { oid abbreviatedOid }
+          }
+          ... on ReviewRequestedEvent {
+            createdAt actor { login }
+            requestedReviewer {
+              ... on User { login } ... on Bot { login } ... on Mannequin { login }
+              ... on Team { name }
+            }
+          }
+          ... on LabeledEvent { createdAt actor { login } label { name } }
+          ... on UnlabeledEvent { createdAt actor { login } label { name } }
+          ... on MergedEvent { createdAt actor { login } mergeRefName }
+          ... on ClosedEvent { createdAt actor { login } }
+          ... on ReopenedEvent { createdAt actor { login } }
+          ... on ReadyForReviewEvent { createdAt actor { login } }
+          ... on ConvertToDraftEvent { createdAt actor { login } }
+          ... on RenamedTitleEvent { createdAt actor { login } previousTitle currentTitle }
+        }
+      }
+      reviewThreads(first: 100) {
+        totalCount
+        nodes {
+          id isResolved isOutdated path line startLine diffSide subjectType
+          hunk: comments(first: 1) { nodes { diffHunk } }
+          comments(first: 50) { totalCount nodes { ...said } }
+        }
+      }
+    }
+  }
+}"#;
+
+/// An issue with its comments and what happened to it (DWEB-42).
+pub const ISSUE: &str = r#"
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      id number title url state stateReason createdAt updatedAt body bodyHTML viewerCanUpdate
+      repository { viewerPermission }
+      author { login avatarUrl }
+      assignees(first: 20) { nodes { login } }
+      labels(first: 30) { nodes { name color } }
+      comments(last: 50) { totalCount nodes { ...said } }
+      timelineItems(last: 60, itemTypes: [
+        CLOSED_EVENT, REOPENED_EVENT, LABELED_EVENT, UNLABELED_EVENT, RENAMED_TITLE_EVENT,
+        CROSS_REFERENCED_EVENT
+      ]) {
+        pageInfo { hasPreviousPage }
+        nodes {
+          __typename
+          ... on ClosedEvent { createdAt actor { login } }
+          ... on ReopenedEvent { createdAt actor { login } }
+          ... on LabeledEvent { createdAt actor { login } label { name } }
+          ... on UnlabeledEvent { createdAt actor { login } label { name } }
+          ... on RenamedTitleEvent { createdAt actor { login } previousTitle currentTitle }
+          ... on CrossReferencedEvent {
+            createdAt actor { login }
+            source {
+              __typename
+              ... on PullRequest { number title url repository { nameWithOwner } }
+              ... on Issue { number title url repository { nameWithOwner } }
+            }
+          }
+        }
+      }
+    }
+  }
+}"#;
+
+/// What a page shows of a comment, and may do to it, added to the queries giving them.
+pub const SAID: &str = r#"
+fragment said on Comment {
+  id createdAt body bodyHTML author { login avatarUrl }
+  ... on Updatable { viewerCanUpdate }
+  ... on Deletable { viewerCanDelete }
+  ... on Reactable { reactionGroups { content viewerHasReacted reactors { totalCount } } }
+  ... on IssueComment { url }
+  ... on PullRequestReviewComment { url commentState: state }
+  ... on PullRequestReview { url }
+}"#;
+
+/// The review threads started lately, by their first comment: a comment posted on a line
+/// comes back without its thread (DWEB-18).
+pub const THREADS: &str = r#"
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(last: 50) { nodes { id comments(first: 1) { nodes { id } } } }
+    }
+  }
+}"#;
+
+pub const VIEWED: &str = r#"
+query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      files(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { path viewerViewedState }
+      }
+    }
+  }
+}"#;
+
+pub const REPLY: &str = r#"
+mutation($id: ID!, $body: String!) {
+  addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $id, body: $body }) {
+    comment { ...said }
+  }
+}"#;
+
+pub const RESOLVE: &str = r#"
+mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { isResolved } } }"#;
+
+pub const UNRESOLVE: &str = r#"
+mutation($id: ID!) { unresolveReviewThread(input: { threadId: $id }) { thread { isResolved } } }"#;
+
+pub const MARK_VIEWED: &str = r#"
+mutation($id: ID!, $path: String!) {
+  markFileAsViewed(input: { pullRequestId: $id, path: $path }) { clientMutationId }
+}"#;
+
+pub const UNMARK_VIEWED: &str = r#"
+mutation($id: ID!, $path: String!) {
+  unmarkFileAsViewed(input: { pullRequestId: $id, path: $path }) { clientMutationId }
+}"#;
+
+pub const COMMIT: &str = r#"
+mutation($repo: String!, $branch: String!, $headline: String!, $head: GitObjectID!, $files: [FileAddition!]!) {
+  createCommitOnBranch(input: {
+    branch: { repositoryNameWithOwner: $repo, branchName: $branch }
+    message: { headline: $headline }, expectedHeadOid: $head, fileChanges: { additions: $files }
+  }) { commit { oid } }
+}"#;
+
+pub const EDIT_ISSUE_COMMENT: &str = r#"
+mutation($id: ID!, $body: String!) {
+  updateIssueComment(input: { id: $id, body: $body }) { issueComment { bodyHTML } }
+}"#;
+
+pub const EDIT_REVIEW_COMMENT: &str = r#"
+mutation($id: ID!, $body: String!) {
+  updatePullRequestReviewComment(input: { pullRequestReviewCommentId: $id, body: $body }) {
+    pullRequestReviewComment { bodyHTML }
+  }
+}"#;
+
+pub const EDIT_REVIEW: &str = r#"
+mutation($id: ID!, $body: String!) {
+  updatePullRequestReview(input: { pullRequestReviewId: $id, body: $body }) {
+    pullRequestReview { bodyHTML }
+  }
+}"#;
+
+pub const DELETE_ISSUE_COMMENT: &str = r#"
+mutation($id: ID!) { deleteIssueComment(input: { id: $id }) { clientMutationId } }"#;
+
+pub const DELETE_REVIEW_COMMENT: &str = r#"
+mutation($id: ID!) { deletePullRequestReviewComment(input: { id: $id }) { clientMutationId } }"#;
+
+const GROUPS: &str = "reactionGroups { content viewerHasReacted reactors { totalCount } }";
+
+pub fn react(add: bool) -> String {
+    let field = if add { "addReaction" } else { "removeReaction" };
+    format!(
+        "mutation($id: ID!, $content: ReactionContent!) {{ {field}(input: {{ subjectId: $id, content: $content }}) \
+         {{ subject {{ {GROUPS} }} }} }}"
+    )
+}
+
+pub const HEAD: &str = r#"
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      headRefOid state
+      commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+    }
+  }
+}"#;
+
+pub const AUTO_MERGE: &str = r#"
+mutation($id: ID!, $method: PullRequestMergeMethod!) {
+  enablePullRequestAutoMerge(input: { pullRequestId: $id, mergeMethod: $method }) {
+    pullRequest { autoMergeRequest { mergeMethod } }
+  }
+}"#;
+
+pub const NO_AUTO_MERGE: &str = r#"
+mutation($id: ID!) {
+  disablePullRequestAutoMerge(input: { pullRequestId: $id }) {
+    pullRequest { autoMergeRequest { mergeMethod } }
+  }
+}"#;
+
+pub const READY: &str = r#"
+mutation($id: ID!) {
+  markPullRequestReadyForReview(input: { pullRequestId: $id }) { pullRequest { isDraft } }
+}"#;
+
+pub const TO_DRAFT: &str = r#"
+mutation($id: ID!) {
+  convertPullRequestToDraft(input: { pullRequestId: $id }) { pullRequest { isDraft } }
+}"#;
+
+pub const DELETE_REF: &str = r#"
+mutation($id: ID!) { deleteRef(input: { refId: $id }) { clientMutationId } }"#;
