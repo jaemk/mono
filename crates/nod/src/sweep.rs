@@ -172,7 +172,7 @@ pub async fn run(db: &DbPool) -> Result<Swept> {
 }
 
 /// The hourly cleanup: expired sessions and links, quiet lock counts, and
-/// old seen notifications.
+/// old notifications.
 pub async fn cleanup(db: &DbPool) -> Result<u64> {
     Ok(crate::accounts::sweep(db).await? + notify::sweep(db).await?)
 }

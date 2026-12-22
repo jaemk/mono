@@ -30,11 +30,13 @@ test("signing in posts the username and password, then shows home", async (t) =>
 });
 
 test("a wrong password says why and stays on sign in", async (t) => {
-  const page = await boot({ me: null, routes: { "POST /nod/api/login": [401, { code: "unauthorized", message: "wrong username or password" }] } });
+  const page = await boot({ me: null, routes: { "POST /nod/api/login": [401, { code: "wrong_login", message: "wrong username or password" }] } });
   t.after(page.stop);
+  page.$("signin-form").elements.username.value = "james";
   await page.submit("#signin-form");
-  // a 401 from sign in itself is a sign in page again, not a toast
-  assert.ok(page.$("signin-form"));
+  assert.equal(page.toast(), "wrong username or password");
+  // the same form, with what was typed
+  assert.equal(page.$("signin-form").elements.username.value, "james");
 });
 
 test("a locked account shows the server's message", async (t) => {
@@ -90,6 +92,48 @@ test("an invite makes a link to share or copy", async (t) => {
   await page.click("copy");
   assert.deepEqual(page.clipboard, ["https://kominick.com/nod/join/tok"]);
   assert.equal(page.toast(), "Copied.");
+});
+
+test("the invite page says when a link is already out", async (t) => {
+  const page = await boot({ me: ALONE, routes: { "GET /nod/api/invite": [200, { expires: "2026-12-23T18:00:00Z" }] } });
+  t.after(page.stop);
+  assert.match(page.text(), /The link you made works until Dec 23. It can't be shown again, and a new one replaces it./);
+  assert.equal(page.$("invite-btn").textContent, "make a new link");
+});
+
+test("the invite page moves on once the partner joins, keeping its link until then", async (t) => {
+  const page = await boot({ me: ALONE, routes: { "POST /nod/api/invite": [200, { url: "https://x/nod/join/t", days: 7 }] } });
+  t.after(page.stop);
+  await page.click(page.$("invite-btn"));
+  await page.app.refresh();
+  assert.equal(page.q(".link-out").value, "https://x/nod/join/t");
+  page.route("GET /nod/api/me", "offline");
+  await page.app.refresh();
+  assert.ok(page.q(".link-out"));
+  page.route("GET /nod/api/me", [200, JAMES]);
+  await page.app.refresh();
+  assert.equal(page.toast(), "Alex joined.");
+  assert.equal(page.$("tabs").hidden, false);
+  assert.match(page.text(), /Nothing open/);
+});
+
+test("an invite opened by the one who made it offers no sign up", async (t) => {
+  const page = await boot({ path: "/nod/join/tok", me: ALONE, routes: { "GET /nod/api/invite/tok": [200, { from: "James" }] } });
+  t.after(page.stop);
+  assert.match(page.text(), /You're signed in as James. This invite is for your partner./);
+  assert.equal(page.$("join-form"), null);
+});
+
+test("a wrong current password says so and keeps the page", async (t) => {
+  const page = await boot({ path: "/nod/account", routes: {
+    "GET /nod/api/account": [200, account()],
+    "POST /nod/api/account/password": [401, { code: "wrong_password", message: "that isn't your current password" }],
+  } });
+  t.after(page.stop);
+  page.$("password-form").elements.new.value = "new one!!";
+  await page.submit("#password-form");
+  assert.equal(page.toast(), "that isn't your current password");
+  assert.equal(page.$("password-form").elements.new.value, "new one!!");
 });
 
 test("a failed copy points at the box", async (t) => {

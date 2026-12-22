@@ -98,9 +98,9 @@ test("the decide tab lists the partner's waiting requests as cards", async (t) =
   assert.equal(page.q(".tab[aria-current]").dataset.tab, "decide");
   const card = page.text(".card");
   assert.match(card, /^\$430 Stand mixer home, asked 3 days ago, kitchenaid.com/);
-  assert.match(card, /why now Bread every week. The old one died. replaces the old mixer use weekly used\/borrow didn't find one/);
-  assert.match(card, /Alex in December: \$60 of \$150. With this: \$490 of \$150/);
-  assert.equal(page.q(".money .over").textContent, "$490 of $150");
+  assert.match(card, /why now Bread every week. The old one died. replaces the old mixer use weekly used or borrowed no/);
+  assert.match(card, /Alex in December: \$60 of \$150. With this: \$490/);
+  assert.equal(page.q(".money .over").textContent, "$490");
   const link = page.q(".card .sub a");
   assert.equal(link.getAttribute("target"), "_blank");
   assert.equal(link.getAttribute("rel"), "noopener noreferrer");
@@ -121,7 +121,7 @@ test("yes approves and says until when", async (t) => {
   } });
   t.after(page.stop);
   await page.click("yes", ".card");
-  assert.deepEqual(page.last("POST /nod/api/requests/20/decide").body, { decision: "yes" });
+  assert.deepEqual(page.last("POST /nod/api/requests/20/decide").body, { decision: "yes", price_cents: 43000 });
   assert.equal(page.toast(), "Approved. Alex has until Dec 30 to buy it.");
   assert.equal(page.callsTo("GET /nod/api/home").length, 2);
 });
@@ -136,6 +136,7 @@ test("the nod plays before the card leaves when motion is allowed", async (t) =>
   page.button("yes", ".card").click();
   await flush();
   assert.ok(page.q(".card-wrap").classList.contains("nodding"));
+  assert.ok(page.q(".card-wrap").hasAttribute("inert"), "a decided card takes no more taps");
   assert.equal(page.callsTo("GET /nod/api/home").length, 1);
   await new Promise((res) => setTimeout(res, 950));
   await flush();
@@ -146,7 +147,7 @@ test("yes, up to takes an amount and a note", async (t) => {
   const r = theirs();
   const page = await boot({ path: "/nod/decide", routes: {
     "GET /nod/api/home": [200, home({ decide: [r] })],
-    "POST /nod/api/requests/20/decide": [200, r],
+    "POST /nod/api/requests/20/decide": [200, { ...r, approval_ends: "2026-12-30T18:00:00Z" }],
   } });
   t.after(page.stop);
   await page.click("yes, up to...", ".card");
@@ -167,8 +168,8 @@ test("yes, up to takes an amount and a note", async (t) => {
   drawer.querySelector("input").value = "350";
   drawer.querySelector(".note").value = "the smaller bowl";
   await page.click("approve", drawer);
-  assert.deepEqual(page.last("POST /nod/api/requests/20/decide").body, { decision: "up_to", amount_cents: 35000, note: "the smaller bowl" });
-  assert.equal(page.toast(), "Approved up to $350.");
+  assert.deepEqual(page.last("POST /nod/api/requests/20/decide").body, { decision: "up_to", amount_cents: 35000, note: "the smaller bowl", price_cents: 43000 });
+  assert.equal(page.toast(), "Approved up to $350. Alex has until Dec 30 to buy it.");
 });
 
 test("not now parks for a set time or until a date", async (t) => {
@@ -186,6 +187,9 @@ test("not now parks for a set time or until a date", async (t) => {
   await page.click("not now", ".card");
   await page.click("on this date", page.q('[data-drawer="later"]'));
   assert.equal(page.toast(), "Pick a date first.");
+  // from tomorrow to a year out, as the server allows
+  assert.equal(page.q('[data-drawer="later"] input[type=date]').min, "2026-12-17");
+  assert.equal(page.q('[data-drawer="later"] input[type=date]').max, "2027-12-16");
   page.q('[data-drawer="later"] input[type=date]').value = "2027-03-01";
   await page.click("on this date", page.q('[data-drawer="later"]'));
   assert.deepEqual(page.last("POST /nod/api/requests/20/decide").body, { decision: "later", until: "2027-03-01", note: "" });
@@ -233,6 +237,21 @@ test("a failed decision says why and keeps the card", async (t) => {
   assert.equal(page.button("yes", ".card").disabled, false);
 });
 
+test("a price edited under the approver is shown before they can say yes", async (t) => {
+  const r = theirs();
+  const page = await boot({ path: "/nod/decide", routes: {
+    "GET /nod/api/home": [200, home({ decide: [r] })],
+    "POST /nod/api/requests/20/decide": () => {
+      page.route("GET /nod/api/home", [200, home({ decide: [{ ...r, price_cents: 49000 }] })]);
+      return [409, { code: "changed", message: "the price is $490 now, look again" }];
+    },
+  } });
+  t.after(page.stop);
+  await page.click("yes", ".card");
+  assert.equal(page.toast(), "the price is $490 now, look again");
+  assert.match(page.text(".card"), /^\$490 Stand mixer/);
+});
+
 test("the partner's cooling requests can be refused or let through", async (t) => {
   const r = theirs({ state: "cooling", asked_at: at(-D), decide_after: at(2 * D) });
   const page = await boot({ path: "/nod/decide", routes: {
@@ -245,8 +264,11 @@ test("the partner's cooling requests can be refused or let through", async (t) =
   await page.click("skip the wait");
   assert.equal(page.callsTo("POST /nod/api/requests/20/skip-wait").length, 1);
   assert.equal(page.toast(), "Stand mixer is ready to decide.");
+  // one tap opens the drawer, and refuses nothing
   await page.click("no", ".tag .actions");
-  assert.deepEqual(page.last("POST /nod/api/requests/20/decide").body, { decision: "no" });
+  assert.equal(page.callsTo("POST /nod/api/requests/20/decide").length, 0);
+  await page.click("say no");
+  assert.deepEqual(page.last("POST /nod/api/requests/20/decide").body, { decision: "no", note: "" });
   assert.equal(page.toast(), "Said no to Stand mixer.");
 });
 
@@ -297,6 +319,69 @@ test("the home tabs refresh while untouched", async (t) => {
   page.app.refresh();
   await flush();
   assert.equal(page.callsTo("GET /nod/api/home").length, before + 1);
+});
+
+test("a refresh keeps the page when the server can't be reached", async (t) => {
+  const page = await boot({ routes: { "GET /nod/api/home": [200, home({ mine: MINE })] } });
+  t.after(page.stop);
+  const before = page.text();
+  page.route("GET /nod/api/home", "offline");
+  await page.app.refresh();
+  assert.equal(page.text(), before);
+  // but a lost session still signs out
+  page.route("GET /nod/api/home", [401, { code: "unauthorized", message: "sign in first" }]);
+  await page.app.refresh();
+  assert.ok(page.$("signin-form"));
+});
+
+test("only a new page starts at the top", async (t) => {
+  const page = await boot();
+  t.after(page.stop);
+  const start = page.scrolls.length;
+  await page.app.refresh();
+  assert.equal(page.scrolls.length, start);
+  await page.app.go("/nod/decide");
+  assert.equal(page.scrolls.length, start + 1);
+  assert.equal(page.doc.title, "to decide - nod");
+  await page.app.go("/nod");
+  assert.equal(page.doc.title, "nod");
+  // opening the page already open adds nothing to go back through
+  const depth = page.w.history.length;
+  await page.app.go("/nod");
+  assert.equal(page.w.history.length, depth);
+  assert.equal(page.scrolls.length, start + 3);
+});
+
+test("a request's page refreshes too, but not over a comment being written", async (t) => {
+  const page = await boot({ path: "/nod/r/20", routes: { "GET /nod/api/requests/20": [200, theirs({ to_decide: 2 })] } });
+  t.after(page.stop);
+  assert.equal(page.$("decide-count").textContent, "2");
+  await page.app.refresh();
+  assert.equal(page.callsTo("GET /nod/api/requests/20").length, 2);
+  page.$("comment").value = "half a tho";
+  await page.app.refresh();
+  assert.equal(page.callsTo("GET /nod/api/requests/20").length, 2);
+});
+
+test("a refresh gives way to a drawer opened while it loaded", async (t) => {
+  const answer = [200, home({ decide: [theirs()] })];
+  const page = await boot({ path: "/nod/decide", routes: { "GET /nod/api/home": answer } });
+  t.after(page.stop);
+  let release;
+  page.route("GET /nod/api/home", () => new Promise((r) => (release = r)));
+  const refreshed = page.app.refresh();
+  await flush();
+  await page.click("no", ".card .three");
+  page.q('[data-drawer="no"] .note').value = "half a tho";
+  release(answer);
+  await refreshed;
+  assert.equal(page.q('[data-drawer="no"]').hidden, false);
+  assert.equal(page.q('[data-drawer="no"] .note').value, "half a tho");
+  // what they do next still redraws the page
+  page.route("GET /nod/api/home", [200, home()]);
+  page.route("POST /nod/api/requests/20/decide", [200, theirs({ state: "refused" })]);
+  await page.click("say no");
+  assert.match(page.text(), /Nothing to decide/);
 });
 
 test("an open drawer holds off the refresh", async (t) => {

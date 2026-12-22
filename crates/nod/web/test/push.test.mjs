@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { boot, fakePush, nod } from "../helpers.mjs";
+import { boot, fakePush, nod, JAMES } from "../helpers.mjs";
 
 const KEY = "AQID_-8";
 const ON = "https://fcm.googleapis.com/fcm/send/device-1";
@@ -178,6 +178,35 @@ test("a device without a subscription, or a worker, tells the server nothing", a
     assert.equal(page.callsTo("POST /nod/api/push/subscribe").length, 0);
     assert.match(page.text(), /Nothing open/);
   }
+});
+
+test("a push shows on the page that is open", async (t) => {
+  const push = fakePush();
+  const page = await boot({ push });
+  t.after(page.stop);
+  await push.message();
+  assert.equal(page.callsTo("GET /nod/api/home").length, 2);
+});
+
+test("a new password sends the subscription for the new session", async (t) => {
+  const push = fakePush({ permission: "granted", endpoint: ON });
+  const page = await boot({ path: "/nod/account", push, routes: { ...SYNC,
+    "GET /nod/api/account": [200, { ...JAMES, devices: [] }],
+    "POST /nod/api/account/password": [200, { ok: true }],
+  } });
+  t.after(page.stop);
+  assert.equal(page.callsTo("POST /nod/api/push/subscribe").length, 1);
+  await page.submit("#password-form");
+  assert.equal(page.callsTo("POST /nod/api/push/subscribe").length, 2);
+});
+
+test("turning notifications on keeps rules being edited", async (t) => {
+  const page = await boot({ path: "/nod/settings", push: fakePush(), routes: SYNC });
+  t.after(page.stop);
+  page.$("rules-form").elements.ask_over.value = "25";
+  await page.click(page.$("push-btn"));
+  assert.equal(page.$("push-btn").textContent, "turn off");
+  assert.equal(page.$("rules-form").elements.ask_over.value, "25");
 });
 
 test("a sync the server refuses is let go", async (t) => {

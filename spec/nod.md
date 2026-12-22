@@ -22,8 +22,9 @@ Nod is mounted only when `NOD_ENABLED` is `true`. It has its own postgres databa
 Pages are one client shell, served to anyone; the shell shows sign in when the api says there is
 no session. Every api endpoint except sign in, creating a household (NOD-6), and the invite and
 reset links (NOD-7, NOD-38) needs a session (NOD-8) and answers 401 without one. Responses are
-`Cache-Control: private, no-store` unless they set their own, every response has `X-Robots-Tag:
-noindex`, and every page has `<meta name="robots" content="noindex">`.
+`Cache-Control: private, no-store` unless they set their own, files under `/nod/static/` are
+`no-cache` (kept, but checked each time, so the client is never older than the server), every
+response has `X-Robots-Tag: noindex`, and every page has `<meta name="robots" content="noindex">`.
 
 ### NOD-4
 Amounts are US dollars, stored as integer cents. A price is from $0.01 to $100,000.00.
@@ -46,7 +47,9 @@ the invite page, the account page, and settings without the rules.
 The first member makes an invite link (`/nod/join/<token>`), a random 256-bit token of which only
 the SHA-256 is stored. It works once, lasts 7 days, and a new one replaces the old. The invitee
 picks a username, password, and display name and joins as the second member. A household with two
-members makes no more invites.
+members makes no more invites. The invite page says when a link already out ends, since it can't be
+shown again, and moves on by itself once the partner has joined. Opened by someone signed in, the
+link says who they are signed in as instead of offering to sign up.
 
 ### NOD-8
 Usernames, passwords, password storage, sign in, sessions, lockout, and rate limits follow komino
@@ -89,8 +92,8 @@ change is listed on their rules page with who changed it and when.
 A request has a title (1-120 characters), price, category, optional link (http or https, at most
 2000 characters, shown as text and opened in a new tab, never fetched by the server), and
 answers to: why now (required, 1-500 characters), what it replaces (optional, at most 200),
-how often it will be used (daily, weekly, monthly, rarely), and whether a used or borrowed one was
-checked (yes, no, didn't check). Categories are a fixed list: clothes, tech, hobby, home, books,
+how often it will be used (daily, weekly, monthly, rarely), and whether it could be used or
+borrowed (yes, no, didn't check). Categories are a fixed list: clothes, tech, hobby, home, books,
 media, food and drink, health, other.
 
 ### NOD-14
@@ -112,7 +115,8 @@ moves from cooling to waiting within a minute, and one with no wait starts in wa
 
 ### NOD-15
 While cooling or waiting, the requester can edit every field. A price edit sets `decide_after`
-from the original asked time and the new price's wait. Edits are listed in the request's history
+from the original asked time and the new price's wait; any other edit leaves the wait and state as
+they are. Edits are listed in the request's history
 with the old and new values. Withdrawing is allowed from any state before bought and can't be
 undone.
 
@@ -134,7 +138,9 @@ allowed while cooling. The decisions are:
 - `no`: refused
 - `skip the wait`: on a cooling request, moves it to waiting at once; it says so in the history
 
-Each takes an optional note. A question is a comment (NOD-21), not a decision.
+Each takes an optional note. A question is a comment (NOD-21), not a decision. A `yes` or `yes, up
+to` carries the price the approver was shown, and is refused (409 `changed`) if the request was
+edited to another since.
 
 ### NOD-18
 An approved request is marked bought by the requester with the actual price, which defaults to the
@@ -144,7 +150,8 @@ new wait, and the approver decides again.
 
 ### NOD-19
 An approval lasts for the requester's `approval lasts` rule as it was when approved. Two days
-before it ends the requester is notified; once it ends the request moves to expired.
+before it ends the requester is notified, unless the approval was given for 2 days or less; once
+it ends the request moves to expired.
 
 ## Small buys
 
@@ -166,8 +173,8 @@ History is never edited or deleted.
 ### NOD-22
 With an allowance set, a month's spend is the actual price of requests bought that month plus the
 small buys logged that month, by the household's time zone. Going over the allowance is allowed;
-the request, the decision card, and the home page show spend against the allowance and what this
-request would make it.
+the ask form, an open request's page, and the decision card show spend against the allowance and
+what this request would make it, and the home page shows spend against it.
 
 ### NOD-23
 Kept money is the price of refused, withdrawn, and expired requests (for an expired one, its
@@ -212,14 +219,15 @@ A member is notified when:
 - a request of theirs is due for "worth it?"
 - their rules changed
 - their partner skipped the wait on their request
+- their partner joined the household
 
 ### NOD-28
 Push messages carry no payload. The service worker, on a push, fetches `GET
 /nod/api/notifications` with the device's session cookie and shows each notification that device
 hasn't shown (each subscription keeps its own place, starting after the newest notification when
 it subscribes), and marks them seen. If the fetch fails it shows one notification saying to open
-nod. A tap opens the request (or the rules page for a rule change) in an open nod window, or a new
-one. The push service never sees request contents. Each notification is pushed once to every
+nod. It also tells open nod pages, which refresh. A tap opens the request (or the rules page for a
+rule change or a partner joining) in an open nod window, or a new one. The push service never sees request contents. Each notification is pushed once to every
 device of its member subscribed when it is claimed. Server pushes are signed with VAPID (ES256),
 keys from `NOD_VAPID_PRIVATE_KEY` and `NOD_VAPID_PUBLIC_KEY` (base64url, as `web-push
 generate-vapid-keys` prints them), subject `NOD_VAPID_SUBJECT` (default `NOD_REAL_HOSTNAME` +
@@ -235,7 +243,9 @@ the 192px icon and a monochrome 96px badge.
 ### NOD-30
 The app is built for phone screens first and stays one column at most 480px wide on larger ones.
 The header has the app name, the member's display name, and two tabs: `mine` and `to decide`, the
-latter with a count of the partner's waiting requests.
+latter with a count of the partner's waiting requests. The two tabs and a request's page refresh
+every minute while visible and untouched, keeping the scroll position, and keep what they show when
+the server can't be reached.
 
 ### NOD-31
 `mine` shows, in order: a "worth it?" prompt if one is due; a line with kept money this year and,
@@ -249,7 +259,8 @@ something`.
 `to decide` shows the partner's waiting requests oldest first as full cards: title, price, link,
 category, the answers (NOD-13), how long ago it was asked, the partner's allowance line with this
 request added, and the decision buttons (NOD-17). Under them, the partner's cooling requests are
-listed with time left and a `no` and `skip the wait` on each. An empty list says "nothing to
+listed with time left and a `no` and `skip the wait` on each. `no` always opens a note first, so
+one tap refuses nothing. An empty list says "nothing to
 decide".
 
 ### NOD-33
@@ -275,7 +286,7 @@ rating by category.
 A sweep every 15 seconds moves cooling requests to waiting, parked requests back to waiting, and
 approved requests to expired when due, and sends the notifications those changes call for and the
 approval-ending and "worth it?" ones. About once an hour it also deletes expired sessions, invite
-and reset links, and lockouts, and notifications seen more than 30 days ago. The sweep holds a
+and reset links, and lockouts, and notifications more than 30 days old, seen or not. The sweep holds a
 postgres advisory lock, so each change is made once even with more than one machine running it.
 
 ## Recovery

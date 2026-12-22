@@ -78,6 +78,10 @@ async fn household(state: &State) -> (TestServer, TestServer) {
     )
     .await
     .assert_status_ok();
+    let joined = notes(&james).await;
+    assert_eq!(joined.len(), 1);
+    assert_eq!(joined[0]["title"], "Alex joined nod");
+    assert_eq!(joined[0]["url"], "/nod/settings");
     (james, alex)
 }
 
@@ -200,6 +204,8 @@ async fn test_an_invite_brings_in_the_second_member_once() {
     // nothing can be asked alone
     let resp = post(&james, "/api/requests", draft("socks", 3_200)).await;
     resp.assert_status(StatusCode::CONFLICT);
+    let out: Value = james.get("/api/invite").await.json();
+    assert_eq!(out["expires"], Value::Null);
 
     let first = post(&james, "/api/invite", json!({})).await;
     first.assert_status_ok();
@@ -214,7 +220,12 @@ async fn test_an_invite_brings_in_the_second_member_once() {
         .as_str()
         .unwrap()
         .to_string();
+    let out: Value = james.get("/api/invite").await.json();
+    assert!(out["expires"].is_string());
     let anon = client(&state);
+    anon.get("/api/invite")
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
     anon.get(&format!(
         "/api/invite/{}",
         token_of(first["url"].as_str().unwrap())
@@ -269,10 +280,9 @@ async fn test_sign_in_and_out_and_the_lock() {
     )
     .await;
     unknown.assert_status(StatusCode::UNAUTHORIZED);
-    assert_eq!(
-        wrong.json::<Value>()["message"],
-        unknown.json::<Value>()["message"]
-    );
+    assert_eq!(wrong.json::<Value>(), unknown.json::<Value>());
+    // not `unauthorized`, which the client takes for a lost session
+    assert_eq!(code(&wrong), "wrong_login");
     post(
         &server,
         "/api/login",
@@ -634,6 +644,100 @@ async fn test_editing_the_price_sets_the_wait_again() {
 }
 
 #[tokio::test]
+async fn test_editing_anything_else_leaves_the_wait_alone() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    // skipping the wait survives a reworded title
+    let kb = id(&ask(&james, "keyboard", 21_000).await);
+    act(&alex, kb, "skip-wait", json!({}))
+        .await
+        .assert_status_ok();
+    let v: Value = act(&james, kb, "edit", draft("quiet keyboard", 21_000))
+        .await
+        .json();
+    assert_eq!(v["state"], "waiting");
+
+    // and so does a wait asked under rules changed since (NOD-12), even at a
+    // price that would need no request today
+    let hat = ask(&james, "hat", 6_000).await;
+    let mut rules: Value = alex.get("/api/rules").await.json::<Value>()["partner"].clone();
+    rules["ask_over_cents"] = json!(7_000);
+    rules["tiers"] = json!([{ "floor_cents": 5_000, "wait_hours": 720 }]);
+    post(&alex, "/api/rules", rules).await.assert_status_ok();
+    let v: Value = act(&james, id(&hat), "edit", draft("wool hat", 6_000))
+        .await
+        .json();
+    assert_eq!(v["title"], "wool hat");
+    assert_eq!(v["state"], "cooling");
+    assert_eq!(v["decide_after"], hat["decide_after"]);
+}
+
+#[tokio::test]
+async fn test_yes_is_to_the_price_that_was_shown() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let hat = id(&ask(&james, "hat", 2_000).await);
+    act(&james, hat, "edit", draft("hat", 4_900))
+        .await
+        .assert_status_ok();
+    for body in [
+        json!({ "decision": "yes", "price_cents": 2_000 }),
+        json!({ "decision": "up_to", "amount_cents": 2_000, "price_cents": 2_000 }),
+    ] {
+        let resp = decide(&alex, hat, body).await;
+        resp.assert_status(StatusCode::CONFLICT);
+        assert_eq!(code(&resp), "changed");
+        assert_eq!(
+            resp.json::<Value>()["message"],
+            "the price is $49 now, look again"
+        );
+    }
+    let v: Value = decide(
+        &alex,
+        hat,
+        json!({ "decision": "yes", "price_cents": 4_900 }),
+    )
+    .await
+    .json();
+    assert_eq!(v["approved_cents"], 4_900);
+}
+
+#[tokio::test]
+async fn test_a_short_approval_is_not_ending_at_once() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let mut rules: Value = alex.get("/api/rules").await.json::<Value>()["partner"].clone();
+    rules["approval_days"] = json!(1);
+    post(&alex, "/api/rules", rules).await.assert_status_ok();
+    notes(&james).await;
+    let hat = id(&ask(&james, "hat", 2_000).await);
+    decide(&alex, hat, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    assert_eq!(notes(&james).await[0]["body"], "1 day to buy it.");
+    assert_eq!(nod::sweep::run(&state.db).await.unwrap().total(), 0);
+}
+
+#[tokio::test]
+async fn test_old_notifications_are_swept_seen_or_not() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    ask(&james, "hat", 2_000).await;
+    ask(&james, "socks", 3_200).await;
+    sqlx::query(
+        "UPDATE notifications SET created = now() - interval '31 days'
+         WHERE title = 'James asked for hat'",
+    )
+    .execute(&state.db)
+    .await
+    .unwrap();
+    nod::sweep::cleanup(&state.db).await.unwrap();
+    let left = notes(&alex).await;
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0]["title"], "James asked for socks");
+}
+
+#[tokio::test]
 async fn test_kept_money_counts_each_chain_once() {
     let state = get_state().await;
     let (james, alex) = household(&state).await;
@@ -781,6 +885,16 @@ async fn test_small_buys_and_the_allowance() {
     assert_eq!(h["allowance"]["cents"], 20_000);
     assert_eq!(h["allowance"]["spent_cents"], 3_650);
     assert_eq!(home(&alex).await["partner_allowance"]["spent_cents"], 3_650);
+    // the ask form and a request's page show it too, to either member
+    let r: Value = james.get("/api/rules").await.json();
+    assert_eq!(r["allowance"]["spent_cents"], 3_650);
+    let hat = id(&ask(&james, "hat", 2_000).await);
+    let v: Value = alex.get(&format!("/api/requests/{hat}")).await.json();
+    assert_eq!(v["allowance"]["spent_cents"], 3_650);
+    assert_eq!(v["to_decide"], 1);
+    let v: Value = james.get(&format!("/api/requests/{hat}")).await.json();
+    assert_eq!(v["allowance"]["cents"], 20_000);
+    assert_eq!(v["to_decide"], 0);
 
     let hist: Value = alex.get("/api/history?who=partner").await.json();
     assert_eq!(hist["small_buys"][0]["title"], "coffee");
@@ -969,13 +1083,14 @@ async fn test_account_changes() {
         "Europe/Paris"
     );
 
-    post(
+    let wrong = post(
         &james,
         "/api/account/password",
         json!({ "current": "wrong-one", "new": "password9" }),
     )
-    .await
-    .assert_status(StatusCode::UNAUTHORIZED);
+    .await;
+    wrong.assert_status(StatusCode::UNAUTHORIZED);
+    assert_eq!(code(&wrong), "wrong_password");
     post(
         &james,
         "/api/account/password",
@@ -1166,6 +1281,8 @@ async fn test_the_service_worker_may_control_all_of_nod() {
     assert!(resp.text().contains("showNotification"));
     let manifest = client(&state).get("/static/manifest.webmanifest").await;
     manifest.assert_status_ok();
+    // kept, but checked each time
+    manifest.assert_header("cache-control", "no-cache");
     assert_eq!(manifest.json::<Value>()["start_url"], "/nod");
 }
 

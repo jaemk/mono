@@ -9,7 +9,7 @@ use sqlx::PgConnection;
 
 /// Most notifications one fetch returns.
 pub const FETCH_LIMIT: i64 = 20;
-/// Seen notifications are kept this long, then swept.
+/// Notifications are kept this long, then swept.
 const KEPT_DAYS: i32 = 30;
 
 /// One notification for a member.
@@ -69,11 +69,12 @@ pub async fn take_unseen(db: &DbPool, member: i64) -> Result<Value> {
     Ok(v)
 }
 
-/// Delete seen notifications older than [`KEPT_DAYS`].
+/// Delete notifications older than [`KEPT_DAYS`], seen or not: a member with
+/// no subscribed device never sees theirs.
 pub async fn sweep(db: &DbPool) -> Result<u64> {
     Ok(sqlx::query(
         "DELETE FROM notifications
-         WHERE seen AND created < now() - make_interval(days => $1)",
+         WHERE created < now() - make_interval(days => $1)",
     )
     .bind(KEPT_DAYS)
     .execute(db)

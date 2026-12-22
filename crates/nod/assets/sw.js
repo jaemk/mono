@@ -28,6 +28,12 @@
     })));
   }
 
+  /** Tell open pages something changed, so they show it without waiting. */
+  async function tellPages() {
+    const windows = await self.clients.matchAll({ type: "window" });
+    for (const w of windows) w.postMessage({ type: "changed" });
+  }
+
   async function open(url) {
     const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     for (const w of windows) {
@@ -46,7 +52,7 @@
 
   self.addEventListener("install", () => self.skipWaiting());
   self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
-  self.addEventListener("push", (e) => e.waitUntil(showNew()));
+  self.addEventListener("push", (e) => e.waitUntil(Promise.all([showNew(), tellPages()])));
   self.addEventListener("notificationclick", (e) => {
     e.notification.close();
     const url = (e.notification.data && e.notification.data.url) || "/nod";
