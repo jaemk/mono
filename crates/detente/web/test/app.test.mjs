@@ -138,16 +138,27 @@ test("what the browser keeps is kept for each login, and goes when they sign out
   assert.deepEqual(JSON.parse(window.localStorage.getItem("ann/writing:o/r/7")), { review: "mine" });
 
   const home = { "/api/me": { login: "ann" }, "/api/who": { login: "ann" }, "/api/pulls": { requested: none, mine: none, reviewed: none }, "/logout": [204, {}] };
+  home["/api/me?installed=true"] = home["/api/me"];
   const first = await page("/", home, (w) => {
     w.localStorage.setItem("ann/writing:o/r/7", "{}");
     w.localStorage.setItem("ann/pending:o/r/7", "[]");
     w.localStorage.setItem("bo/writing:o/r/7", "{}");
     w.localStorage.setItem("detente:wrap", "off");
+    w.sessionStorage.setItem("installed", "1");
   });
+  // One that fails keeps everything, and says so.
+  const signOut = home["/logout"];
+  home["/logout"] = [502, {}];
+  button(first.view, "Sign out").click();
+  await settle(first.window);
+  assert.match(first.view.querySelector("footer").textContent, /Could not sign out\. Try again\./);
+  assert.ok(first.window.localStorage.getItem("ann/writing:o/r/7"));
+  home["/logout"] = signOut;
   assert.equal(first.view.querySelector("footer a[href='/about'], .foot a[href='/about'], a[href='/about']").textContent, "About");
   button(first.view, "Sign out").click();
   await settle(first.window);
   assert.deepEqual(Object.keys(first.window.localStorage).sort(), ["bo/writing:o/r/7", "detente:wrap"]);
+  assert.ok(first.asked.includes("GET /api/me"), "whether the app is installed is asked of the next one signed in");
 });
 
 test("a page that fails leads to the same thing on GitHub", async () => {

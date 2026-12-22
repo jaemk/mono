@@ -658,16 +658,22 @@
       const wanted = input.value.trim();
       if (wanted) location.assign(named(wanted) || searchPath(wanted));
     };
-    const signOut = async () => {
-      const user = await login();
-      await window.fetch("/logout", { method: "POST" });
-      // What the browser kept for them goes with the sign in.
-      for (const key of user ? Object.keys(window.localStorage) : []) {
-        if (key.startsWith(`${user}/`)) window.localStorage.removeItem(key);
-      }
+    const leaving = el("span", { role: "status" });
+    const out = el("button", { type: "button", class: "plain", on: { click: () => act([out], leaving, async () => {
+      const answer = await reach("/logout", { method: "POST" });
+      // Still signed in, so what is kept stays too.
+      if (!answer.ok) throw new Error("Could not sign out. Try again.");
+      // What the browser kept for them goes with the sign in, and so does what it learned of
+      // their installations.
+      try {
+        for (const key of Object.keys(window.localStorage)) {
+          if (key.startsWith(`${me.login}/`)) window.localStorage.removeItem(key);
+        }
+        for (const key of Object.keys(window.sessionStorage)) window.sessionStorage.removeItem(key);
+      } catch { /* nothing was kept */ }
       whoIs = null;
       start();
-    };
+    }) } }, "Sign out");
     // What finds each list again, to read more of it.
     const listed = "is:open sort:updated-desc";
     // One list shows at a time, the one last chosen or else the first with anything in it,
@@ -717,7 +723,7 @@
         me.wider && !me.wide && el("a", { href: widerPath(), title: WIDER }, "Sign in with wider access"),
         me.repositories && el("a", { href: me.repositories, rel: "noopener" }, "Choose the repositories shown"),
         el("a", { href: "/about" }, "About"), " ",
-        el("button", { type: "button", class: "plain", on: { click: signOut } }, "Sign out")));
+        out, " ", leaving));
   }
 
   // -------------------------------------------------------------------------
@@ -1505,7 +1511,10 @@
   /** Who is signed in, asked for once: what the browser keeps is kept apart for each login. */
   let whoIs = null;
   const account = () => {
-    whoIs = whoIs || ask("/api/who").catch(() => ({ login: "" }));
+    whoIs = whoIs || ask("/api/who").catch(() => {
+      whoIs = null;
+      return { login: "" };
+    });
     return whoIs;
   };
   const login = () => account().then((signedIn) => signedIn.login);
@@ -2804,7 +2813,7 @@
   const report = (error) => {
     if (reported >= 3) return;
     reported += 1;
-    const message = String(error?.message || error).replace(/\/(pr|issue|api|search)\S*/g, "/$1...").slice(0, 200);
+    const message = String(error?.message || error).replace(/\/(pr|issue|api|search|commit|compare|code)\S*/g, "/$1...").slice(0, 200);
     const at = /app\.js:\d+:\d+/.exec(String(error?.stack || ""))?.[0] || "";
     window.fetch("/api/report", {
       method: "POST",

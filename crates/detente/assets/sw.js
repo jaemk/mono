@@ -11,7 +11,7 @@
   const WAIT = 3000;
 
   /** Whether `url` is a page of the app: all of them are the one document. */
-  const isPage = (url) => url.pathname === "/" || url.pathname === "/search" || url.pathname.startsWith("/pr/") || url.pathname.startsWith("/issue/");
+  const isPage = (url) => url.pathname === "/" || url.pathname === "/search" || /^\/(pr|issue|commit|compare|code)\//.test(url.pathname);
 
   /** What `request` is kept as, or null for one that is not kept. */
   function kept(request) {
@@ -22,8 +22,8 @@
   }
 
   /**
-   * The network's answer, which is kept; or what was kept under `key` when the network fails
-   * or takes longer than `WAIT`.
+   * The network's answer, which is kept; or what was kept under `key` when the network or the
+   * site fails (as while it is deployed) or takes longer than `WAIT`.
    */
   async function answer(request, key) {
     const cache = await self.caches.open(CACHE);
@@ -36,7 +36,7 @@
     });
     if (!stored) return fresh;
     const late = new Promise((resolve) => { self.setTimeout(() => resolve(stored), WAIT); });
-    return Promise.race([fresh.catch(() => stored), late]);
+    return Promise.race([fresh.then((response) => (response.status >= 500 ? stored : response), () => stored), late]);
   }
 
   self.addEventListener("install", (event) => {

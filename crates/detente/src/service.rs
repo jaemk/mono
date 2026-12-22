@@ -519,7 +519,9 @@ async fn logout(
             tracing::warn!("detente sign out: {e:?}");
         }
     }
-    (session::end(&state, jar), StatusCode::NO_CONTENT).into_response()
+    // Files read at a commit are held by the browser for a day (`raw_of`): not past this.
+    let forget = [(HeaderName::from_static("clear-site-data"), "\"cache\"")];
+    (session::end(&state, jar), forget, StatusCode::NO_CONTENT).into_response()
 }
 
 // ---------------------------------------------------------------------------
