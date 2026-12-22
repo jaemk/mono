@@ -93,7 +93,7 @@ stays where it was scrolled to.
 ### DWEB-15
 Where GitHub has more than is shown (files past 3000, older comments, more threads), the page
 says so with a link to it there. Lists (the first page's, a repository's, a search's) read the
-rest 50 at a time with "Load more".
+rest 50 at a time with "Load more". Of more than 100 checks, the rest are linked.
 
 ## Writing
 
@@ -190,14 +190,14 @@ draft change, auto-merge, or a reviewer request, the pull request is read again 
 conflicts, checks, reviewers, and merge box are shown as they now are.
 
 ### DWEB-29
-A failed GitHub Actions check shows the last 80 lines of its job's log, and re-runs the failed
+A failed GitHub Actions check (not another app's) shows the last 80 lines of its job's log, and re-runs the failed
 jobs of its workflow run. The lines are shown without timestamps, terminal color codes, and the
 runner's `##[group]` markers; an `##[error]` line starts with `error:`.
 
 ### DWEB-30
 Reviewers can be requested by login, with the users the repository's issues can be assigned to
 offered as it is typed; one who reviewed can be asked again, and a request to a user taken
-back. Labels are added from the repository's or removed, one
+back. One who approved or requested changes is shown so though they commented since. Labels are added from the repository's or removed, one
 label at a time, so labels the page did not read stay. The picker lists only labels not on the
 pull request.
 
@@ -247,7 +247,8 @@ added lines marked) in place of the diff until "View changes".
 ### DWEB-40
 The conversation tells what happened between what was said: commits, force pushes, review
 requests, labels, renames, and the pull request being made a draft, readied, closed, reopened,
-or merged (the last 80).
+or merged (the last 80). Comments of a review begun on GitHub and not submitted, which only their
+author sees, say so.
 
 ### DWEB-41
 A service worker keeps the shell (the document, `app.js`, `app.css`, the icon) and nothing

@@ -827,7 +827,9 @@
     const element = el("div", { class: "said" },
       el("div", { class: "small muted" },
         by(comment.author, comment.createdAt || comment.submittedAt, now), " ",
-        comment.state && comment.state !== "COMMENTED" && state(comment.state)),
+        // One of a review begun on GitHub, which only its author sees.
+        [comment.state, comment.commentState].includes("PENDING") ? el("span", { class: "wait" }, "pending, not submitted on GitHub")
+          : comment.state && comment.state !== "COMMENTED" && state(comment.state)),
       body);
     if (!comment.id) return element;
     const of = `/api/comment/${comment.id}`;
@@ -956,18 +958,20 @@
           return said;
         }) } }, label);
         row.append(el("div", { class: "buttons" }, press, status));
-      } else if (how.className === "bad" && check.databaseId && page) row.append(failed(check, runs, page));
+      } else if (how.className === "bad" && check.databaseId && run && page) row.append(failed(check, runs, page));
       return { order: order[how.className], row, word: how.textContent };
     });
     rows.sort((a, b) => a.order - b.order);
     // What failed or runs is what is looked for: many that passed or were skipped are a line.
     const quiet = rows.filter((r) => r.order >= order.good);
     const loud = rows.filter((r) => r.order < order.good).map((r) => r.row);
-    if (quiet.length <= 5) return card(el("span", {}, "Checks ", state(found.state)), false, ...rows.map((r) => r.row));
+    const left = found.contexts?.totalCount - rows.length;
+    const more = left > 0 && el("p", { class: "muted small" }, outside(`${pull.url}/checks`, `${plural(left, "more check")} on GitHub`));
+    if (quiet.length <= 5) return card(el("span", {}, "Checks ", state(found.state)), false, more, ...rows.map((r) => r.row));
     const words = new Map();
     for (const r of quiet) words.set(r.word, (words.get(r.word) || 0) + 1);
     const tally = [...words].map(([word, count]) => `${count} ${word}`).join(", ");
-    return card(el("span", {}, "Checks ", state(found.state)), false, ...loud,
+    return card(el("span", {}, "Checks ", state(found.state)), false, more, ...loud,
       el("details", { class: "quiet" }, el("summary", { class: "small muted" }, tally), ...quiet.map((r) => r.row)));
   }
 
@@ -989,9 +993,9 @@
         log.scrollTop = log.scrollHeight;
       });
     } } }, "Log");
-    const run = check.checkSuite?.workflowRun?.databaseId;
+    const run = check.checkSuite.workflowRun.databaseId;
     let again = null;
-    if (run && !runs.has(run) && may(page.pull, "WRITE")) {
+    if (!runs.has(run) && may(page.pull, "WRITE")) {
       runs.add(run);
       again = el("button", { type: "button", on: { click: () => act([again], status, async () => {
         await send(`${page.api}/act`, { action: "rerun", run });
@@ -1002,8 +1006,17 @@
     return el("div", { class: "buttons" }, show, again, status, log);
   }
 
-  /** The users last offered as reviewers of each repository, asked for once. */
   const offered = new Map();
+  /** The users who can be asked to review or assigned at `api`, asked for once. */
+  function people(api) {
+    if (!offered.has(api)) {
+      offered.set(api, ask(`${api}/people`).catch(() => {
+        offered.delete(api);
+        return [];
+      }));
+    }
+    return offered.get(api);
+  }
 
   /** Editing the pull request's title and description, in place under its header. */
   function editPull(page) {
@@ -1033,6 +1046,7 @@
     let names = (pull.assignees?.nodes || []).map((a) => a.login);
     const can = page && may(pull, "TRIAGE");
     if (!names.length && !can) return null;
+    let all = [];
     const chips = el("div", { class: "labels" });
     const status = el("span", { class: "small", role: "status" });
     const title = el("span", {});
@@ -1052,19 +1066,28 @@
       title.textContent = `Assignees (${names.length})`;
       chips.replaceChildren(...names.map((name) => el("span", { class: "label" }, name,
         can && el("button", { type: "button", "aria-label": `Unassign ${name}`, on: { click: function () { save([this], name, false); } } }, "x"))));
-      options.replaceChildren(...(offered.get(page.api) || []).filter((name) => !names.includes(name)).map((name) => el("option", { value: name })));
+      options.replaceChildren(...all.filter((name) => !names.includes(name)).map((name) => el("option", { value: name })));
     }
     const box = card(title, false, chips, can && el("div", { class: "buttons" }, login, options, add, status));
     box.addEventListener("toggle", () => {
-      if (!box.open || !can || offered.has(page.api)) return;
-      offered.set(page.api, []);
-      ask(`${page.api}/people`).then((all) => {
-        offered.set(page.api, all);
+      if (box.open && can) people(page.api).then((found) => {
+        all = found;
         draw();
-      }).catch(() => offered.delete(page.api));
+      });
     });
     draw();
     return box;
+  }
+
+  /** Each reviewer's review that counts: one approving or refusing stands though they said more since. */
+  function reviewsOf(pull) {
+    const stands = new Map((pull.latestOpinionatedReviews?.nodes || []).filter((r) => r.author).map((r) => [r.author.login, r]));
+    const latest = (pull.latestReviews?.nodes || []).map((review) => {
+      const counts = stands.get(review.author?.login);
+      stands.delete(review.author?.login);
+      return counts || review;
+    });
+    return [...latest, ...stands.values()];
   }
 
   function reviewers(pull, page) {
@@ -1079,7 +1102,7 @@
       open && user && el("button", { type: "button", class: "plain", "aria-label": `Take back the request to ${login}`,
         on: { click: function () { request([this], login, true); } } }, "Take back"));
     const asked = (pull.reviewRequests?.nodes || []).map((r) => r.requestedReviewer).filter(Boolean);
-    const rows = (pull.latestReviews?.nodes || []).map((review) => {
+    const rows = reviewsOf(pull).map((review) => {
       const again = open && review.author && !asked.some((a) => a.login === review.author.login);
       const stands = open && may(pull, "WRITE") && review.databaseId && ["APPROVED", "CHANGES_REQUESTED"].includes(review.state);
       return el("div", { class: "check" }, `${who(review.author)} `, state(review.state),
@@ -1095,7 +1118,7 @@
           on: { click: function () { request([this], review.author.login); } } }, "Re-request"));
     });
     // A team is requested by name, and not taken back from here.
-    for (const a of asked) rows.push(requested(a.login || a.name, Boolean(a.login)));
+    for (const a of asked) rows.push(requested(a.login || a.name || "someone", Boolean(a.login) && !["Bot", "Mannequin"].includes(a.__typename)));
     const list = el("div", {}, rows);
     const names = el("datalist", { id: "reviewers-offered" });
     const login = el("input", { type: "text", placeholder: "GitHub user", "aria-label": "Reviewer to request", autocapitalize: "none", list: names.id });
@@ -1108,16 +1131,10 @@
     const box = card(el("span", {}, "Reviewers ", state(pull.reviewDecision)), false, list,
       open && el("div", { class: "buttons" }, login, names, ask, status));
     // Who can be asked is read when the card first opens, and offered as the name is typed.
-    const offer = () => names.replaceChildren(...(offered.get(page.api) || []).map((name) => el("option", { value: name })));
-    box.addEventListener("toggle", () => {
-      if (!box.open || !open || offered.has(page.api)) return;
-      offered.set(page.api, []);
-      window.fetch(`${page.api}/people`, { headers: { accept: "application/json" } }).then(result).then((all) => {
-        offered.set(page.api, all.filter((name) => name !== who(pull.author)));
-        offer();
-      }).catch(() => offered.delete(page.api));
-    });
-    offer();
+    const offer = () => people(page.api).then((all) => names.replaceChildren(
+      ...all.filter((name) => name !== who(pull.author)).map((name) => el("option", { value: name }))));
+    box.addEventListener("toggle", () => { if (box.open && open) offer(); });
+    if (open && offered.has(page.api)) offer();
     return box;
   }
 
@@ -1364,9 +1381,10 @@
     const reviews = (pull.reviews?.nodes || []).filter((r) => r.bodyHTML || r.state !== "COMMENTED");
     const comments = [...pull.comments.nodes.filter((c) => !c.deleted), ...reviews]
       .map((comment) => [Date.parse(comment.createdAt || comment.submittedAt), () => said(comment, now, { page })]);
+    const merged = Date.parse(pull.timelineItems?.nodes.find((item) => item.__typename === "MergedEvent")?.createdAt);
     const events = (pull.timelineItems?.nodes || [])
       // A merge closes too, at the same moment: the merge says it.
-      .filter((item) => !(pull.state === "MERGED" && item.__typename === "ClosedEvent"))
+      .filter((item) => !(item.__typename === "ClosedEvent" && Math.abs(Date.parse(item.createdAt) - merged) < 5000))
       .map((item) => happened(item, pull)).filter(Boolean)
       .map(([when, ...what]) => [Date.parse(when), () => el("div", { class: "event small" }, ...what, " ",
         el("span", { class: "muted", title: new Date(when).toLocaleString() }, ago(when, now)))]);
@@ -2417,7 +2435,7 @@
     page.changed = async () => {
       try {
         const now = await ask(api);
-        for (const name of ["state", "isDraft", "mergeable", "mergeStateStatus", "reviewDecision", "latestReviews",
+        for (const name of ["state", "isDraft", "mergeable", "mergeStateStatus", "reviewDecision", "latestReviews", "latestOpinionatedReviews",
           "reviewRequests", "autoMergeRequest", "viewerCanUpdateBranch"]) pull[name] = now[name];
         if (now.headRefOid === (page.tip || pull.headRefOid)) pull.commits = now.commits;
       } catch { /* shown as it was */ }
