@@ -33,11 +33,14 @@ reachable without a password (as in CI) or starts a throwaway `postgres:16` cont
 `bin/test-js.sh` runs the client tests (`crates/{komino,tick,nod,detente}/web`) with node
 from PATH or nvm, or in a `node:24` container. `make test-rust` and `make test-js` run either half.
 
+`bin/detente-e2e.sh` drives detente's server and pages in a browser against a fake GitHub
+(`crates/detente/web/e2e`), without a database. It needs a chromium (`CHROME` names one).
+
 ## CI
 `.github/workflows/ci.yml` runs on every PR and push to main: fmt and clippy, `cargo audit
 --deny warnings` (ignores in `.cargo/audit.toml`), the full `bin/test-db.sh` suite against
 postgres plus a RustFS S3 store (so S3-backed tests run), the client tests
-with coverage thresholds, and a Docker image build. Fly deploys every push to main (the
+with coverage thresholds, `bin/detente-e2e.sh`, and a Docker image build. Fly deploys every push to main (the
 app's GitHub integration), so merging a PR is the release.
 
 After a deploy, `make acceptance` (or the manual `acceptance` workflow) runs

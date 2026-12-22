@@ -376,3 +376,8 @@ The browser keeps, for each login, the last 30 pull requests and issues opened, 
 was last updated then. The first page lists them under "Recently viewed", and a dot marks the
 rows of every list updated since they were opened. What the reader does on a page counts as
 seen, so their own comment leaves no dot.
+
+### DWEB-63
+`DETENTE_GITHUB_URL` and `DETENTE_GITHUB_API` say where GitHub's pages and API are, the real
+ones when unset. `bin/detente-e2e.sh` sets them to a fake (`crates/detente/web/e2e`) to sign in,
+comment, approve, and mark files viewed in a browser through the server.
