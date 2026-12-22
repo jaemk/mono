@@ -731,12 +731,26 @@ test("files come a hundred at a time, and their rows as they come near", async (
   const [comment, next] = bar.querySelectorAll("button");
   assert.equal(comment.disabled, true);
 
-  // Going to a file makes the rows of those before it, so it is not moved away after.
-  files.forEach((f, i) => { f.getBoundingClientRect = () => ({ top: i < 50 ? -1 : 9 }); });
+  // Going to a file makes the rows of those near it, so it is not moved away after, and not
+  // those of all before it: there may be thousands.
+  const rows = (i) => files[i].querySelectorAll(".ln").length;
+  const at = (n) => files.forEach((f, i) => { f.getBoundingClientRect = () => ({ top: (i - n) * 900 + 9, bottom: (i - n) * 900 + 909, height: 900 }); });
+  at(50);
   next.click();
   assert.equal(scrolled.at(-1), files[50]);
-  assert.equal(files[49].querySelectorAll(".ln").length, 6);
-  assert.equal(files[51].querySelectorAll(".ln").length, 0);
+  assert.deepEqual([rows(40), rows(49), rows(50), rows(60)], [0, 6, 6, 0]);
+  at(100);
+  button(bar, "Review").click();
+  assert.equal(scrolled.at(-1).id, "review");
+  assert.deepEqual([rows(70), rows(99)], [0, 6]);
+
+  // Opening them all does not make them all.
+  button(view, "Collapse all").click();
+  button(view, "Expand all").click();
+  assert.equal(files[70].querySelector(".diff").hidden, false);
+  assert.equal(rows(70), 0);
+  seen([{ target: files[70], isIntersecting: true }]);
+  assert.equal(rows(70), 6);
 });
 
 const button = (root, label) => [...root.querySelectorAll("button")].find((b) => b.textContent === label);
@@ -788,6 +802,19 @@ test("threads are replied to and resolved, and files marked viewed", async () =>
   mark.click();
   await settle(window);
   assert.deepEqual([sent.at(-1).body.viewed, mark.textContent, next.textContent], [false, "Mark viewed", "File (2)"]);
+
+  // Scrolled on from the file by the time it is marked, the page is not taken back to it, and
+  // what is read stays where it was.
+  a.querySelector("button").click();
+  const count = scrolled.length;
+  const by = [];
+  window.scrollBy = (x, y) => by.push(y);
+  window.CSS = { supports: () => false };
+  const diff = a.querySelector(".diff");
+  a.getBoundingClientRect = () => ({ top: -900, bottom: -100, height: diff.hidden ? 40 : 800 });
+  mark.click();
+  await settle(window);
+  assert.deepEqual([diff.hidden, scrolled.length, by], [true, count, [-760]]);
 });
 
 test("lines are commented on, and the pull request reviewed", async () => {

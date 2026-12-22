@@ -2063,8 +2063,7 @@
         const status = el("span", { class: "small", role: "status" });
         marker.textContent = viewed ? "Mark not viewed" : "Mark viewed";
         marker.addEventListener("click", () => act([marker], status, async () => {
-          await mark(!viewed);
-          if (viewed) element.scrollIntoView({ block: "start" });
+          await mark(!viewed, true);
           refresh();
         }));
         const about = el("button", { type: "button", on: { click: () => commentOnFile() } }, "Comment on file");
@@ -2080,9 +2079,7 @@
       }
       body.style.minHeight = "";
       body.classList.remove("pending");
-      // Rows made above the screen move what is read, where the browser does not hold it.
-      const grew = body.getBoundingClientRect().height - was.height;
-      if (grew && was.bottom < 0 && !window.CSS?.supports?.("overflow-anchor", "auto")) window.scrollBy(0, grew);
+      hold(body, was);
       // The boxes that were being written in open again with their text.
       const written = (page.read ? [] : page.writing?.names() || []).map((name) => [name, page.writing.of(name).get()]);
       for (const [name, text] of written) {
@@ -2199,13 +2196,18 @@
     const tag = el("span", { class: "good", hidden: !viewed }, "viewed");
     const marker = el("button", { type: "button", class: "mark" });
     /** Marks the file viewed on GitHub, or not, closing one that is. */
-    async function mark(to) {
+    async function mark(to, here = false) {
       await send("/api/viewed", { pull: page.pull.id, path: file.path, viewed: to });
       viewed = to;
       page.viewed?.[viewed ? "add" : "delete"](file.path);
       marker.textContent = viewed ? "Mark not viewed" : "Mark viewed";
       tag.hidden = !viewed;
-      if (viewed) set(false);
+      if (!viewed) return;
+      const was = element.getBoundingClientRect();
+      set(false);
+      // Its end is where it was read to, unless the page was moved on from it since.
+      if (here && was.bottom >= 0 && was.top <= window.innerHeight) element.scrollIntoView({ block: "start" });
+      else hold(element, was);
     }
     const unresolved = el("span", { class: "wait small" });
     made_files += 1;
@@ -2215,20 +2217,22 @@
       unresolved, el("span", { class: "facts small" }, counts(file), tag));
     const element = el("section", { class: "file" }, button, body);
 
-    function set(to) {
+    /** Its rows are made once it is near the screen: until then it is about their height. */
+    function later() {
+      if (made) return;
+      body.style.minHeight = `${rows.length * 18}px`;
+      body.classList.add("pending");
+      near(element, () => open && make());
+    }
+    function set(to, soon = true) {
       open = to;
-      if (open) make();
+      if (open) (soon ? make : later)();
       body.hidden = !open || Boolean(whole);
       if (whole) whole.hidden = !open;
       button.setAttribute("aria-expanded", String(open));
     }
     body.hidden = !open;
-    if (open) {
-      // Until its rows are made, about their height, so the scroll stays put.
-      body.style.minHeight = `${rows.length * 18}px`;
-      body.classList.add("pending");
-      near(element, make);
-    }
+    if (open) later();
     const count = () => {
       const waiting = threads.filter((t) => !t.isResolved);
       const old = waiting.filter((t) => t.isOutdated).length;
@@ -2241,11 +2245,26 @@
       get viewed() { return viewed; },
       get isOpen() { return open; },
       mark,
-      settle: () => open && make(),
+      /** Makes its rows if it is open: whether that was still to be done. */
+      settle() {
+        const waited = open && !made;
+        if (waited) make();
+        return waited;
+      },
       open: () => set(true),
+      unfold: () => set(true, false),
       close: () => set(false),
       box: (t) => boxes.get(t),
     };
+  }
+
+  /**
+   * What changes height above the screen moves what is read, where the browser does not hold
+   * it: `element` was at `was`.
+   */
+  function hold(element, was) {
+    const grew = element.getBoundingClientRect().height - was.height;
+    if (grew && was.bottom < 0 && !window.CSS?.supports?.("overflow-anchor", "auto")) window.scrollBy(0, grew);
   }
 
   let watcher;
@@ -2265,16 +2284,28 @@
     watcher.observe(element);
   }
 
+  /**
+   * Scrolls to `to`. The files near it get their rows first, as growing later they would move
+   * it away. Those further off are left: making all of a large pull request's takes long.
+   */
+  function goTo(to, sections) {
+    if (!to) return;
+    to.scrollIntoView({ block: "start" });
+    const close = sections.filter((s) => {
+      const { top, bottom } = s.element.getBoundingClientRect();
+      return bottom > -2000 && top < 2000;
+    });
+    if (close.filter((s) => s.settle()).length) to.scrollIntoView({ block: "start" });
+  }
+
   /** The buttons going to the next open comment, the next file not viewed, and the review. */
   function bar(sections, review, page, index) {
     // An outdated thread is on code that is gone: it is told apart, and not gone to.
     const open = () => sections.flatMap((s) => s.threads.filter((t) => !t.isResolved && !t.isOutdated).map((thread) => ({ s, thread })));
     const files = () => sections.filter((s) => !s.viewed);
-    // The files before it get their rows first, as growing later they would move it away.
     const go = (s, to) => {
-      for (const before of sections.slice(0, sections.indexOf(s))) before.settle();
       s.open();
-      to().scrollIntoView({ block: "start" });
+      goTo(to(), sections);
     };
     let last;
     const nextComment = (step = 1) => {
@@ -2295,10 +2326,7 @@
       const next = all.find((s) => s.element.getBoundingClientRect().top > 8) || all[0];
       go(next, () => next.element);
     };
-    const toReview = () => {
-      for (const s of sections) s.settle();
-      review.scrollIntoView({ block: "start" });
-    };
+    const toReview = () => goTo(review, sections);
     const comment = el("button", { on: { click: () => nextComment() } });
     const file = el("button", { on: { click: nextFile } });
     const reviewing = el("button", { on: { click: toReview } });
@@ -2308,7 +2336,7 @@
     const all = el("div", {});
     const fold = el("button", { type: "button", on: { click: () => {
       const close = sections.some((s) => s.isOpen);
-      for (const s of sections) (close ? s.close : s.open)();
+      for (const s of sections) (close ? s.close : s.unfold)();
       refresh();
     } } });
     const markAll = el("button", { type: "button", on: { click: () => act([markAll], status, async () => {
@@ -2344,11 +2372,9 @@
     refresh();
     // The rest of the page, a tap away from anywhere in it.
     const said = el("span", { class: "small", role: "status" });
-    const to = (label, where, below = false) => el("button", { type: "button", on: { click: () => {
+    const to = (label, where) => el("button", { type: "button", on: { click: () => {
       unfold(false);
-      // Rows made later would move what is below the files.
-      for (const s of below ? sections : []) s.settle();
-      where()?.scrollIntoView({ block: "start" });
+      goTo(where(), sections);
     } } }, label);
     const share = el("button", { type: "button", on: { click: () => act([share], said, async () => {
       const link = { title: document.title, url: location.href };
@@ -2361,7 +2387,7 @@
         const checks = [...$("view").querySelectorAll("details.card")].find((c) => c.querySelector("summary")?.textContent.startsWith("Checks"));
         if (checks) checks.open = true;
         return checks;
-      }), to("Merge", () => $("view").querySelector("#merge"), true), share,
+      }), to("Merge", () => $("view").querySelector("#merge")), share,
       el("button", { type: "button", on: { click: () => page.reload() } }, "Refresh"),
       page.pull.url && outside(page.pull.url, "GitHub"),
       // Where there can be a desktop: the app's link to it is `detente://pr/OWNER/NAME/N`.
@@ -2571,10 +2597,17 @@
         else progress.remove();
         return;
       }
+      // A few pages are asked for at once, as many as there should be.
+      const asked = [first];
+      first = null;
+      const pages = Math.min(30, Math.ceil(pull.changedFiles / 100));
       for (let n = 1; n <= 30; n++) {
-        const asked = (n === 1 && first) || ask(`${api}/files?page=${n}`);
-        first = null;
-        const files = await asked;
+        for (let k = n; k === n || (k < n + 4 && k <= pages); k++) {
+          asked[k - 1] = asked[k - 1] || ask(`${api}/files?page=${k}`);
+          // One that fails is said when it is its turn.
+          asked[k - 1].catch(() => {});
+        }
+        const files = await asked[n - 1];
         if (!wanted()) return;
         for (const file of files) add(file, null);
         bar(sections, review, page, index);
@@ -2632,9 +2665,8 @@
     const sections = found.files.map((file) => fileSection(file, [], false, now, page));
     const list = el("div", {}, sections.map((s) => s.element));
     const go = (s) => el("button", { type: "button", class: "plain", on: { click: () => {
-      for (const before of sections.slice(0, sections.indexOf(s))) before.settle();
       s.open();
-      s.element.scrollIntoView({ block: "start" });
+      goTo(s.element, sections);
     } } }, s.file.path);
     show(
       el("header", { class: "pad" },
