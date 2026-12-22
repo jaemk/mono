@@ -1550,6 +1550,27 @@
     return box;
   }
 
+  /** Text `written` for a place that is `gone`, with `acts` and Remove, which `forget`s it. */
+  function leftOver(gone, written, forget, ...acts) {
+    const box = el("div", { class: "thread pending" }, el("div", { class: "small wait" }, gone), el("p", { class: "draft" }, written),
+      el("div", { class: "buttons" }, ...acts, el("button", { type: "button", on: { click: () => {
+        forget();
+        box.remove();
+      } } }, "Remove")));
+    return box;
+  }
+
+  /** What was written on files that are no longer among the `paths` changed, to be read or removed. */
+  function leftOvers(page, paths) {
+    const at = (path, start, line) => (line ? `${path}, ${start < line ? `lines ${start}-${line}` : `line ${line}`}` : path);
+    const pending = page.pending.all.filter((d) => !paths.has(d.path)).map((d) =>
+      leftOver(`Written on ${at(d.path, d.start_line || d.line, d.line)}, which is no longer changed: it is not sent`, d.body, () => page.pending.remove(d)));
+    const writing = page.writing.names().map((name) => [name, ...name.split("\n")]).filter(([, path, side]) => side && !paths.has(path))
+      .map(([name, path, , start, line]) => leftOver(`Being written on ${at(path, Number(start), Number(line))}, which is no longer changed`,
+        page.writing.of(name).get(), () => page.writing.of(name).set("")));
+    return [...pending, ...writing];
+  }
+
   /** What the bottom bar counts changed. */
   let refresh = () => {};
 
@@ -1743,7 +1764,7 @@
      */
     function tap(i) {
       const side = sideOf(rows[i]);
-      if (draft && draft.holder.parentNode && draft.side === side && hunk(draft.from) === hunk(i)) return comment(i, lineAt.get(i));
+      if (drafting(i)) return comment(i, lineAt.get(i));
       const alone = picked && picked.from === i && picked.to === i;
       const joins = picked && !alone && picked.side === side && hunk(picked.from) === hunk(i);
       const [from, to] = joins ? [Math.min(picked.from, i), Math.max(picked.to, i)] : [i, i];
@@ -1796,8 +1817,17 @@
 
     /** The open box commenting on the file as a whole, if any. */
     let onFile = null;
-    function commentOnFile(quiet = false) {
-      if (onFile?.parentNode) return onFile.querySelector("textarea").focus();
+    function commentOnFile(quiet = false, more = "") {
+      const add = (box) => {
+        if (!more) return;
+        box.value = [box.value, more].filter(Boolean).join("\n\n");
+        page.writing.of([file.path, "FILE"].join("\n")).set(box.value);
+      };
+      if (onFile?.parentNode) {
+        const box = onFile.querySelector("textarea");
+        add(box);
+        return box.focus();
+      }
       const kept = page.writing.of([file.path, "FILE"].join("\n"));
       const cancel = el("button", { type: "button", class: "plain", on: { click: () => {
         kept.set("");
@@ -1812,6 +1842,7 @@
       }]], [cancel], kept);
       onFile = el("div", { class: "thread" }, write.element);
       body.prepend(onFile);
+      add(write.text);
       return quiet || write.text.focus();
     }
 
@@ -1984,34 +2015,53 @@
       const grew = body.getBoundingClientRect().height - was.height;
       if (grew && was.bottom < 0 && !window.CSS?.supports?.("overflow-anchor", "auto")) window.scrollBy(0, grew);
       // The boxes that were being written in open again with their text.
-      for (const name of page.read ? [] : page.writing?.names() || []) {
+      const written = (page.read ? [] : page.writing?.names() || []).map((name) => [name, page.writing.of(name).get()]);
+      for (const [name, text] of written) {
         const [path, side, start, line] = name.split("\n");
         if (path === file.path && side === "FILE") {
           commentOnFile(true);
           continue;
         }
+        if (path !== file.path) continue;
         const [from, to] = [rowAt(side, Number(start)), rowAt(side, Number(line))];
-        if (path !== file.path || from < 0 || to < 0) continue;
-        const text = page.writing.of(name).get();
+        const gone = from < 0 || to < 0;
+        if (gone || drafting(from)) {
+          // Its lines are gone, or another's box is open on them: the text is not.
+          const forget = () => page.writing.of(name).set("");
+          page.writing.of(name).set(text);
+          const at = start === line ? `line ${line}` : `lines ${start}-${line}`;
+          const move = el("button", { type: "button", on: { click: () => {
+            forget();
+            box.remove();
+            commentOnFile(false, text);
+          } } }, "Comment on file");
+          const box = leftOver(`Being written on ${at}, ${gone ? "which the changes no longer show" : "where another box is open"}`, text, forget, move);
+          body.prepend(box);
+          continue;
+        }
         page.writing.of(name).set("");
         comment(from, lineAt.get(from), true);
-        if (to !== from) comment(to, lineAt.get(to), true);
-        draft.fill(text);
+        const d = to === from ? drafting(from) : comment(to, lineAt.get(to), true);
+        d.fill(text);
       }
     }
 
     const lineAt = new Map();
-    /** The open box commenting on lines `from` to `to` of `side` (row indexes), if any. */
-    let draft = null;
+    /** The open boxes, each commenting on lines `from` to `to` of `side` (row indexes). */
+    const drafts = new Set();
+    /** The one open on row `i`'s side of its hunk, if any. */
+    const drafting = (i) => [...drafts].find((d) => d.holder.parentNode && d.side === sideOf(rows[i]) && hunk(d.from) === hunk(i));
 
     /**
      * A box under row `i`'s line to comment on it, starting a thread. With a box open on the
-     * same side of the same hunk, the row is added to its lines instead.
+     * same side of the same hunk, the row is added to its lines instead. One open elsewhere
+     * stays when something is written in it.
      */
     function comment(i, after, quiet = false) {
       const side = sideOf(rows[i]);
       const at = (r) => (side === "LEFT" ? r.was : r.now);
-      if (draft && draft.holder.parentNode && draft.side === side && hunk(draft.from) === hunk(i)) {
+      const draft = drafting(i);
+      if (draft) {
         const text = draft.kept().get();
         draft.kept().set("");
         draft.from = Math.min(draft.from, i);
@@ -2019,9 +2069,13 @@
         draft.kept().set(text);
         lineAt.get(draft.to).after(draft.holder);
         draft.label();
-        return;
+        return draft;
       }
-      draft?.holder.remove();
+      for (const other of drafts) {
+        if (other.kept().get()) continue;
+        other.holder.remove();
+        drafts.delete(other);
+      }
       const d = { side, from: i, to: i };
       const lines = () => {
         const [start, end] = [at(rows[d.from]), at(rows[d.to])];
@@ -2067,9 +2121,10 @@
       };
       const holder = el("div", { class: "thread" }, write.element);
       d.holder = holder;
-      draft = d;
+      drafts.add(d);
       after.after(holder);
       if (!quiet) write.text.focus();
+      return d;
     }
 
     const tag = el("span", { class: "good", hidden: !viewed }, "viewed");
@@ -2303,7 +2358,7 @@
       !pull.viewerDidAuthor && ["Approve", review("APPROVE"), true, "good"],
       !pull.viewerDidAuthor && ["Request changes", review("REQUEST_CHANGES"), false, "bad"],
     ].filter(Boolean), [], page.writing.of("review"));
-    return el("section", { id: "review" }, el("h2", {}, "Your review"), el("div", { class: "pad" }, posted, waiting, write.element));
+    return el("section", { id: "review" }, el("h2", {}, "Your review"), page.left, el("div", { class: "pad" }, posted, waiting, write.element));
   }
 
   /** Which reading of the page is the last asked for: one before it no longer shows. */
@@ -2333,7 +2388,7 @@
     const list = el("div", {});
     const index = el("div", {});
     const progress = el("p", { class: "pad muted", role: "status" }, "Loading files...");
-    const page = { api, pull, pending: pendingStore(path, () => page.pull.headRefOid, user), writing: writingStore(path, user), reload: () => visit((is) => pullPage(path, is)), parts: [] };
+    const page = { api, pull, pending: pendingStore(path, () => page.pull.headRefOid, user), writing: writingStore(path, user), reload: () => visit((is) => pullPage(path, is)), parts: [], left: el("div", {}) };
     page.suggestions = suggestionsOf(page);
     // What others see of the pull request after something was done to it: read again, but
     // for its commit, which the files shown are of.
@@ -2436,6 +2491,7 @@
         if (files.length < 100) break;
       }
       const left = pull.changedFiles - sections.length;
+      if (left <= 0) page.left.replaceChildren(...leftOvers(page, new Set(sections.map((s) => s.file.path))));
       if (left > 0) progress.replaceChildren(outside(`${pull.url}/files`, `${left} more files are on GitHub.`));
       else progress.remove();
     }
