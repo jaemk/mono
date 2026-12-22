@@ -747,7 +747,8 @@
    */
   function suggestionsOf(page) {
     const committed = [];
-    const waiting = new Set();
+    /** Those to commit together, by their comment: the files are made again for another range. */
+    const waiting = new Map();
     const label = el("span", {});
     const status = el("span", { class: "small", role: "status" });
     const moved = ({ path, start, end, text }) => {
@@ -765,12 +766,12 @@
       for (const s of all) {
         const lines = s.text ? s.text.replace(/\n$/, "").split("\n").length : 0;
         committed.push({ ...s, by: lines - (s.end - s.start + 1) });
-        waiting.delete(s);
+        waiting.delete(s.id);
         s.done();
       }
       draw();
     };
-    const all = el("button", { type: "button", class: "primary", on: { click: () => act([all], status, () => commit([...waiting])) } });
+    const all = el("button", { type: "button", class: "primary", on: { click: () => act([all], status, () => commit([...waiting.values()])) } });
     const box = el("div", { class: "batch", hidden: true }, label, all, status);
     const draw = () => {
       box.hidden = !waiting.size;
@@ -779,10 +780,15 @@
     };
     return {
       box, commit,
-      has: (s) => waiting.has(s),
+      has: (s) => waiting.has(s.id),
       toggle(s) {
-        if (!waiting.delete(s)) waiting.add(s);
+        if (!waiting.delete(s.id)) waiting.set(s.id, s);
         draw();
+      },
+      /** Takes `s` for the one its comment had when the files were made before. */
+      shown(s) {
+        if (waiting.has(s.id)) waiting.set(s.id, s);
+        if (committed.some((c) => c.id === s.id)) s.done();
       },
     };
   }
@@ -791,7 +797,7 @@
    * A comment, with what the user may do to it: react, edit, delete, and commit its suggestion
    * when it is on a `thread` of the head's lines.
    */
-  function said(comment, now, { page, thread } = {}) {
+  function said(comment, now, { page, thread, deleted } = {}) {
     // A long comment is cut until it is asked for, so the ones after it are in reach.
     const shown = (html) => el("div", {}, clamped(html ? text(html) : el("div", {})));
     let body = shown(comment.bodyHTML);
@@ -830,6 +836,7 @@
         const box = composer("Edit", [["Save", async (written) => {
           const done = await send(`${of}/edit`, { body: written });
           comment.body = written;
+          comment.bodyHTML = done.bodyHTML;
           const made = shown(done.bodyHTML);
           box.element.replaceWith(made);
           body = made;
@@ -846,7 +853,9 @@
         more.open = false;
         sure(acts, "Delete this comment?", "Delete", () => act([remove], status, async () => {
           await send(`${of}/delete`, {});
+          comment.deleted = true;
           element.remove();
+          deleted?.();
         }));
       } } }, "Delete");
       menu.append(remove);
@@ -857,18 +866,23 @@
       && thread.line && page.pull.state === "OPEN") {
       const batch = page.suggestions;
       const suggestion = {
-        path: thread.path, start: thread.startLine || thread.line, end: thread.line, text: suggested,
+        id: comment.id, path: thread.path, start: thread.startLine || thread.line, end: thread.line, text: suggested,
         done: () => {
           both.replaceChildren(el("button", { type: "button", disabled: true }, "Committed"));
         },
       };
-      const later = el("button", { type: "button", "aria-pressed": "false", on: { click: () => {
-        batch.toggle(suggestion);
+      const batched = () => {
         later.setAttribute("aria-pressed", String(batch.has(suggestion)));
         later.textContent = batch.has(suggestion) ? "Remove from batch" : "Add to batch";
-      } } }, "Add to batch");
+      };
+      const later = el("button", { type: "button", on: { click: () => {
+        batch.toggle(suggestion);
+        batched();
+      } } });
+      batched();
       const apply = el("button", { type: "button", on: { click: () => act([apply, later], status, () => batch.commit([suggestion])) } }, "Commit suggestion");
       const both = el("span", { class: "buttons" }, apply, later);
+      batch.shown(suggestion);
       acts.append(both);
     }
     acts.append(more, status);
@@ -1326,7 +1340,7 @@
   function conversation(pull, now, page, open = false) {
     // A review without text says nothing its threads or state do not.
     const reviews = (pull.reviews?.nodes || []).filter((r) => r.bodyHTML || r.state !== "COMMENTED");
-    const comments = [...pull.comments.nodes, ...reviews]
+    const comments = [...pull.comments.nodes.filter((c) => !c.deleted), ...reviews]
       .map((comment) => [Date.parse(comment.createdAt || comment.submittedAt), () => said(comment, now, { page })]);
     const events = (pull.timelineItems?.nodes || [])
       // A merge closes too, at the same moment: the merge says it.
@@ -1539,11 +1553,19 @@
   /** What the bottom bar counts changed. */
   let refresh = () => {};
 
-  function threadBox(thread, now, page) {
+  /** A review thread; `gone` is called when its last comment is deleted, which ends it. */
+  function threadBox(thread, now, page, gone) {
     const found = thread.comments.nodes;
     const more = thread.comments.totalCount - found.length;
     const summary = el("summary", {});
-    const comments = el("div", {}, found.map((comment) => said(comment, now, { page, thread })));
+    const deleted = () => {
+      thread.comments.totalCount -= 1;
+      update();
+      if (thread.comments.totalCount > 0) return;
+      box.remove();
+      gone?.();
+    };
+    const comments = el("div", {}, found.filter((c) => !c.deleted).map((comment) => said(comment, now, { page, thread, deleted })));
     // An outdated thread is no longer under its lines: the last of them are shown with it.
     const hunk = thread.isOutdated && thread.hunk?.nodes?.[0]?.diffHunk;
     const lines = hunk && hunk.split("\n").filter((l) => !l.startsWith("@@")).slice(-4);
@@ -1567,7 +1589,9 @@
       return box;
     }
     const reply = composer("Reply", [["Reply", async (body) => {
-      comments.append(said(await send(`/api/thread/${thread.id}/reply`, { body }), Date.now(), { page, thread }));
+      const made = await send(`/api/thread/${thread.id}/reply`, { body });
+      found.push(made);
+      comments.append(said(made, Date.now(), { page, thread, deleted }));
       thread.comments.totalCount += 1;
       update();
     }]], [resolve]);
@@ -1630,7 +1654,7 @@
     let source = null;
     /** The head's lines of the file, asked for once. */
     const headLines = () => {
-      source = source || window.fetch(raw(file.path, page.pull.headRefOid)).then(async (answer) => {
+      source = source || reach(raw(file.path, page.pull.headRefOid)).then(async (answer) => {
         if (!answer.ok) throw new Error((await answer.json().catch(() => ({}))).error || `GitHub said ${answer.status}`);
         return (await answer.text()).split("\n");
       }).catch((error) => {
@@ -1754,7 +1778,18 @@
       const id = found.find((t) => t.comment === posted.id)?.id;
       const thread = { id, path: file.path, isResolved: false, comments: { totalCount: 1, nodes: [posted] }, ...at };
       threads.push(thread);
-      const box = threadBox(thread, Date.now(), page);
+      page.pull.reviewThreads?.nodes.push(thread);
+      return boxOf(thread, Date.now());
+    }
+
+    /** `thread`'s box, which is no longer counted once its last comment is deleted. */
+    function boxOf(thread, now) {
+      const box = threadBox(thread, now, page, () => {
+        for (const list of [threads, page.pull.reviewThreads?.nodes || []]) {
+          if (list.includes(thread)) list.splice(list.indexOf(thread), 1);
+        }
+        refresh();
+      });
       boxes.set(thread, box);
       return box;
     }
@@ -1813,8 +1848,7 @@
       const under = new Map();
       const apart = [];
       for (const thread of threads) {
-        const box = threadBox(thread, now, page);
-        boxes.set(thread, box);
+        const box = boxOf(thread, now);
         const row = rowOf(thread, rows);
         if (row < 0) apart.push(box);
         else under.set(row, [...(under.get(row) || []), box]);
@@ -2044,6 +2078,7 @@
     async function mark(to) {
       await send("/api/viewed", { pull: page.pull.id, path: file.path, viewed: to });
       viewed = to;
+      page.viewed?.[viewed ? "add" : "delete"](file.path);
       marker.textContent = viewed ? "Mark not viewed" : "Mark viewed";
       tag.hidden = !viewed;
       if (viewed) set(false);
@@ -2271,7 +2306,17 @@
     return el("section", { id: "review" }, el("h2", {}, "Your review"), el("div", { class: "pad" }, posted, waiting, write.element));
   }
 
-  async function pullPage(path) {
+  /** Which reading of the page is the last asked for: one before it no longer shows. */
+  let visits = 0;
+  /** Shows what `read` reads, given whether it is still what was asked for last. */
+  function visit(read) {
+    visits += 1;
+    const mine = visits;
+    const current = () => mine === visits;
+    return read(current).catch((error) => { if (current()) fail(error); });
+  }
+
+  async function pullPage(path, current) {
     const api = `/api/pull/${path}`;
     // Marks are no reason to show nothing.
     const marks = ask(`${api}/viewed`).catch(() => []);
@@ -2281,13 +2326,14 @@
     const saying = ask(`${api}/said`);
     saying.catch(() => {});
     const [pull, user] = await Promise.all([ask(api), login()]);
+    if (!current()) return;
     const now = Date.now();
     document.title = `${pull.title} #${pull.number}`;
     remember(user, { path: `/pr/${path}`, repo: repoShown(), number: pull.number, title: pull.title, updated: pull.updatedAt });
     const list = el("div", {});
     const index = el("div", {});
     const progress = el("p", { class: "pad muted", role: "status" }, "Loading files...");
-    const page = { api, pull, pending: pendingStore(path, () => page.pull.headRefOid, user), writing: writingStore(path, user), reload: () => pullPage(path), parts: [] };
+    const page = { api, pull, pending: pendingStore(path, () => page.pull.headRefOid, user), writing: writingStore(path, user), reload: () => visit((is) => pullPage(path, is)), parts: [] };
     page.suggestions = suggestionsOf(page);
     // What others see of the pull request after something was done to it: read again, but
     // for its commit, which the files shown are of.
@@ -2327,11 +2373,14 @@
     if (wasReadOnly()) readOnly();
 
     // The files hold the threads, so they are made once those are here.
-    Object.assign(pull, await saying);
+    const talked = await saying;
+    if (!current()) return;
+    Object.assign(pull, talked);
     const missing = pull.reviewThreads.totalCount - pull.reviewThreads.nodes.length;
     talk.replaceChildren(...present([conversation(pull, now, page),
       missing > 0 && el("p", { class: "pad muted small" }, outside(`${pull.url}/files`, `${missing} more review threads are on GitHub.`))]));
     const viewed = new Set(await marks);
+    page.viewed = viewed;
     let sections = [];
     let shown = 0;
     // A range's files are only read: their threads, marks, and lines are of all the changes.
@@ -2341,8 +2390,23 @@
       sections.push(fileSection(file, threads, !range && viewed.has(file.path), now, of));
       list.append(sections.at(-1).element);
     };
+    /** Shows the files of `range`, or all: what fails is said in their place. */
     async function load(range) {
       const loading = ++shown;
+      const wanted = () => loading === shown && current();
+      try {
+        await read(range, wanted);
+      } catch (error) {
+        if (!wanted()) return;
+        if (error.signedOut) {
+          fail(error);
+          return;
+        }
+        progress.replaceChildren(el("span", { role: "alert" }, error.message), " ",
+          el("button", { type: "button", on: { click: () => load(range) } }, "Try again"), " ", outside(`${pull.url}/files`, "Open on GitHub"));
+      }
+    }
+    async function read(range, wanted) {
       sections = [];
       list.replaceChildren();
       progress.textContent = "Loading files...";
@@ -2350,7 +2414,7 @@
       if (range) {
         const from = range.from ? `from=${range.from}&` : "";
         const { files, diverged } = await ask(`${api}/range?${from}to=${range.to}`);
-        if (loading !== shown) return;
+        if (!wanted()) return;
         if (diverged) {
           list.append(el("p", { class: "pad small wait" },
             "The branch was rebased since then: these changes include the base's."));
@@ -2363,9 +2427,10 @@
         return;
       }
       for (let n = 1; n <= 30; n++) {
-        const files = await (n === 1 && first ? first : ask(`${api}/files?page=${n}`));
+        const asked = (n === 1 && first) || ask(`${api}/files?page=${n}`);
         first = null;
-        if (loading !== shown) return;
+        const files = await asked;
+        if (!wanted()) return;
         for (const file of files) add(file, null);
         bar(sections, review, page, index);
         if (files.length < 100) break;
@@ -2575,6 +2640,7 @@
 
   function start() {
     unkey();
+    $("bar").hidden = true;
     // Where the page will be, until it is read.
     show(el("div", { class: "skeleton pad", role: "status", "aria-label": "Loading" },
       el("div", { class: "bone wide" }), el("div", { class: "bone" }), el("div", { class: "bone short" }),
@@ -2586,12 +2652,11 @@
     const compare = /^\/compare\/([^/]+)\/([^/]+)\/(.+?)\.\.\.(.+)$/.exec(location.pathname);
     const browse = /^\/code\/([^/]+)\/([^/]+)$/.exec(location.pathname);
     listed = !pull && !issue && !commit && !compare && !browse;
-    const page = pull ? pullPage(pull[1]) : repo ? repoPage(repo[1], repo[2]) : issue ? issuePage(issue[1])
+    return visit((current) => (pull ? pullPage(pull[1], current) : repo ? repoPage(repo[1], repo[2]) : issue ? issuePage(issue[1])
       : commit ? changesPage(commit[1], commit[2], { to: commit[3] })
       : compare ? changesPage(compare[1], compare[2], { from: decodeURIComponent(compare[3]), to: decodeURIComponent(compare[4]) })
       : browse ? codePage(browse[1], browse[2])
-      : location.pathname === "/search" ? searchPage() : home();
-    return page.catch(fail);
+      : location.pathname === "/search" ? searchPage() : home()));
   }
 
   // An error nothing caught is told to the server, a few at most and without what was being

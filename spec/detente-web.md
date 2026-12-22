@@ -145,7 +145,8 @@ A menu above the files shows all changes, the changes since the user's last revi
 head has moved since), or one commit's (the commits listed newest first). Changes since a review
 or of a commit are only read: no threads, viewed marks, or line comments. When the branch was
 rebased since the review (the two commits diverged), the page says the changes include the
-base's.
+base's. What was done to the files before another range was shown (comments, marks, a batch of
+suggestions) is there when all changes are shown again.
 
 ### DWEB-25
 A review comment on the head's lines holding a ` ```suggestion ` block offers "Commit
@@ -286,7 +287,7 @@ An api error says what went wrong (`error`) and of what `kind`: `signed_out`, `n
 `not_installed` (403), `too_large`, `rate_limited` (429 with `Retry-After` and `retry_after`
 seconds, from GitHub's `Retry-After` or the reset time of a spent limit), or `failed`. A page
 that fails to load links to the same thing on GitHub, as do a file's lines and a job's log
-that could not be read; where the app is not installed, installing it is offered. The head of
+that could not be read, and the files of a pull request, whose header and conversation stay; where the app is not installed, installing it is offered. The head of
 a pull request is not asked for while the limit is used up.
 
 ### DWEB-48

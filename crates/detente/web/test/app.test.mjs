@@ -916,6 +916,100 @@ test("lines are commented on in ranges, with suggestions, or kept for the review
   assert.equal(broken.view.querySelector(".pending"), null);
 });
 
+test("what was done to the files stays when another range was shown between", async () => {
+  const c2 = "c2".padEnd(40, "0");
+  const suggests = (id, line) => thread({ id, line, comments: { totalCount: 1, nodes: [
+    said("<p>use this</p>", { id: `PRRC_${id}`, body: "```suggestion\nx\n```", viewerCanUpdate: true, viewerCanDelete: true })] } });
+  const nodes = [suggests("T1", 2), suggests("T2", 3)];
+  const given = answers(pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 2, nodes } }), [file("a.rs"), file("b.rs")]);
+  given["/api/pull/o/r/7/commits"] = [{ sha: c2, message: "second" }];
+  given[`/api/pull/o/r/7/range?to=${c2}`] = [502, { error: "GitHub said 502" }];
+  given["/api/pull/o/r/7/file"] = said("<p>posted</p>", { id: "PRRC_9" });
+  given["/api/pull/o/r/7/threads"] = [{ id: "T9", comment: "PRRC_9" }];
+  given["/api/thread/T1/reply"] = said("<p>replied</p>", { id: "PRRC_10" });
+  given["/api/comment/PRRC_T1/edit"] = { bodyHTML: "<p>edited</p>" };
+  given["/api/comment/PRRC_T2/delete"] = { deleted: true };
+  given["/api/viewed"] = { viewed: true };
+  given["/api/pull/o/r/7/suggestions"] = { commit: "d".repeat(40) };
+  const { view, window, bar } = await page("/pr/o/r/7", given);
+  await settle(window);
+  const [a, b] = view.querySelectorAll(".file");
+  const [one, two] = a.querySelectorAll("details.thread");
+  const press = async (root, label) => {
+    button(root, label).click();
+    await settle(window);
+  };
+  await press(b, "Mark viewed");
+  await press(a, "Comment on file");
+  a.querySelector(".thread textarea").value = "posted";
+  await press(a.querySelector(".thread"), "Comment");
+  one.querySelector(".compose textarea").value = "replied";
+  await press(one, "Reply");
+  await press(one, "Edit");
+  one.querySelector(".said textarea").value = "edited\n```suggestion\ny\n```";
+  await press(one, "Save");
+  await press(one, "Add to batch");
+  assert.equal(button(bar, "Threads (3)").disabled, false);
+  // The last comment of a thread takes it along.
+  await press(two, "Delete");
+  await press(two, "Delete");
+  assert.equal(two.isConnected, false);
+  assert.ok(button(bar, "Threads (2)"));
+
+  // A range that can not be read says so, and is tried again.
+  const select = view.querySelector(".range select");
+  const pick = async (value) => {
+    select.value = value;
+    select.dispatchEvent(new window.Event("change"));
+    await settle(window);
+  };
+  await pick(c2);
+  const progress = view.querySelector(".columns [role=status].pad");
+  assert.match(progress.textContent, /^GitHub said 502 Try again Open on GitHub$/);
+  given[`/api/pull/o/r/7/range?to=${c2}`] = { files: [file("c.rs")] };
+  await press(progress, "Try again");
+  assert.match(view.querySelector(".file").textContent, /^c\.rs/);
+  await pick("");
+  const [again, other] = view.querySelectorAll(".file");
+  assert.equal(other.querySelector("button").getAttribute("aria-expanded"), "false");
+  assert.match(other.querySelector("button").textContent, /viewed/);
+  const threads = [...again.querySelectorAll("details.thread")];
+  assert.deepEqual(threads.map((t) => [...t.querySelectorAll(".text")].map((c) => c.textContent)), [["posted"], ["edited", "replied"]]);
+  assert.ok(button(bar, "Threads (2)"));
+  // The batch is of the same comments, and one committed is not offered again.
+  assert.match(view.querySelector(".batch").textContent, /1 suggestion to commit/);
+  assert.ok(button(threads[1], "Remove from batch"));
+  await press(view.querySelector(".batch"), "Commit as one");
+  assert.ok(button(threads[1], "Committed"));
+  await pick(c2);
+  await pick("");
+  assert.ok(button(view.querySelectorAll(".file details.thread")[1], "Committed"));
+});
+
+test("only the page asked for last is shown, and a reload that fails says so", async () => {
+  const given = answers(pull({ headRefOid: COMMIT }), [file("a.rs")]);
+  const { view, window, bar } = await page("/pr/o/r/7", given);
+  await settle(window);
+  const waiting = [];
+  given["/api/pull/o/r/7/files?page=1"] = { then: (done) => waiting.push(done) };
+  button(view, "Refresh").click();
+  assert.equal(bar.hidden, true, "the bar is of files that are gone");
+  await settle(window);
+  button(view, "Refresh").click();
+  await settle(window);
+  assert.equal(waiting.length, 2);
+  waiting[1]([file("new.rs")]);
+  await settle(window);
+  waiting[0]([file("old.rs"), file("older.rs")]);
+  await settle(window);
+  assert.match(view.querySelector(".files summary").textContent, /^Files \(1\)/);
+  assert.match(view.querySelector(".files .to").textContent, /^new\.rs/);
+  given["/api/pull/o/r/7"] = [502, { error: "GitHub said 502" }];
+  button(bar, "Refresh").click();
+  await settle(window);
+  assert.equal(view.querySelector("[role=alert]").textContent, "GitHub said 502");
+});
+
 test("what is written is kept, pending comments are edited, and old ones are not sent", async () => {
   const PATCH3 = "@@ -1,3 +1,3 @@\n one\n two\n-old\n+new\n@@ -9,1 +9,1 @@\n-x\n+y";
   const OLDER = "0".repeat(40);
@@ -1905,7 +1999,7 @@ test("an issue is read, commented on, edited, labeled, assigned, closed, and reo
     id: "I1", number: 8, title: "Broken `x`", url: "https://github.com/o/r/issues/8", state: "OPEN", stateReason: null,
     createdAt: when, body: "It broke", bodyHTML: "<p>It broke</p>", viewerCanUpdate: true, author: ann,
     assignees: { nodes: [{ login: "bo" }] }, labels: { nodes: [{ name: "bug", color: "ff0000" }] },
-    comments: { totalCount: 1, nodes: [said("<p>same here</p>", { id: "IC_1" })] },
+    comments: { totalCount: 1, nodes: [said("<p>same here</p>", { id: "IC_1", body: "same here", viewerCanUpdate: true })] },
     timelineItems: { nodes: [
       { __typename: "LabeledEvent", createdAt: at(1), actor: ann, label: { name: "bug" } },
       { __typename: "CrossReferencedEvent", createdAt: at(2), actor: ann, source: { __typename: "PullRequest", number: 7, title: "Fix `x`", repository: { nameWithOwner: "o/r" } } },
@@ -1916,7 +2010,7 @@ test("an issue is read, commented on, edited, labeled, assigned, closed, and reo
   });
   const given = {
     "/api/issue/o/r/8": issue(),
-    "/api/pull/o/r/8/comment": said("<p>me too</p>", { id: "IC_2" }),
+    "/api/pull/o/r/8/comment": said("<p>me too</p>", { id: "IC_2", viewerCanDelete: true }),
     "/api/pull/o/r/8/act": { state: "closed", stateReason: "not_planned" },
   };
   const { view, window, sent, asked } = await page("/issue/o/r/8", given);
@@ -1944,6 +2038,17 @@ test("an issue is read, commented on, edited, labeled, assigned, closed, and reo
   assert.deepEqual(sent.at(-1), { url: "/api/pull/o/r/8/comment", body: { body: "me too" } });
   assert.match(view.textContent, /Conversation \(2\).*same here.*me too/s);
 
+  // One edited or deleted stays so when the conversation is shown again.
+  given["/api/comment/IC_1/edit"] = { bodyHTML: "<p>and here</p>" };
+  given["/api/comment/IC_2/delete"] = { deleted: true };
+  const [mine, too] = view.querySelectorAll(".said");
+  button(mine, "Edit").click();
+  button(mine, "Save").click();
+  await settle(window);
+  button(too, "Delete").click();
+  button(too, "Delete").click();
+  await settle(window);
+
   // It is closed for a reason, and opened again.
   assert.deepEqual([button(view, "Close"), button(view, "Reopen")].map(Boolean), [true, false]);
   button(view, "Close as not planned").click();
@@ -1951,6 +2056,7 @@ test("an issue is read, commented on, edited, labeled, assigned, closed, and reo
   assert.deepEqual(sent.at(-1).body, { action: "state", open: false, issue: true, reason: "not_planned" });
   assert.deepEqual([view.querySelector(".chip").textContent, view.querySelector(".chip").className], ["closed, not planned", "chip not-planned"]);
   assert.deepEqual([button(view, "Close"), button(view, "Reopen")].map(Boolean), [false, true]);
+  assert.deepEqual([...view.querySelectorAll(".said .text")].map((c) => c.textContent), ["and here"]);
   given["/api/pull/o/r/8/act"] = { state: "open", stateReason: null };
   button(view, "Reopen").click();
   await settle(window);
