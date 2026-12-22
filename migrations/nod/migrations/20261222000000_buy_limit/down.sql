@@ -1,0 +1,1 @@
+ALTER TABLE rules DROP COLUMN IF EXISTS buy_limit, DROP COLUMN IF EXISTS buy_period;

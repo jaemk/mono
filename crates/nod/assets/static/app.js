@@ -24,6 +24,8 @@
   // the waits offered for a cooling-off tier, in hours (NOD-11)
   const WAITS = [12, 24, 48, 72, 120, 168, 336, 720];
   const APPROVAL_DAYS = [3, 7, 14, 30];
+  // the spans a purchase limit counts over (NOD-39)
+  const PERIODS = ["week", "month", "year"];
   const MAX_CENTS = 10000000;
   const REFRESH_MS = 60000;
   const TOAST_MS = 2600;
@@ -549,8 +551,9 @@
           await signedInAgain();
         }, form.querySelector("button"));
       });
-      return show(el("h1", { class: "lede" }, `${info.from} invited you to nod.`),
-        el("p", {}, `You each ask the other before buying something for yourself. ${info.from} sets the rules you ask under, and you set theirs.`),
+      return show(el("h1", { class: "lede" }, `${info.from} would like your nod.`),
+        el("p", {}, `Before buying something for themselves, ${info.from} wants to check with you first. They'll ask here, and you say yes, not now, or no.`),
+        el("p", {}, `It goes both ways: ${info.from} can be your second opinion too, and each of you sets when the other asks.`),
         form);
     }
 
@@ -578,14 +581,15 @@
         el("p", {}, `${info.from} made this link for ${info.username}. It signs out every other device.`), form);
     }
 
-    /** Show a link to pass on, with a share or copy button. */
-    function linkBox(url, note) {
+    /** Show a link to pass on, with a share or copy button. `text` goes with
+     *  it when shared, for the sender to edit. */
+    function linkBox(url, note, text) {
       const box = el("input", { class: "link-out", readonly: true, value: url, "aria-label": "link" });
       const share = el("button", { class: "btn", type: "button" }, win.navigator.share ? "share" : "copy");
       share.addEventListener("click", () => act(async () => {
         if (win.navigator.share) {
           try {
-            await win.navigator.share({ url });
+            await win.navigator.share(text ? { text, url } : { url });
           } catch (e) {
             // a closed share sheet is not a failure
           }
@@ -611,11 +615,12 @@
       const make = el("button", { class: "btn yes", id: "invite-btn" }, invite.expires ? "make a new link" : "make an invite link");
       make.addEventListener("click", () => act(async () => {
         const r = await api("POST", "/invite");
-        out.replaceChildren(linkBox(r.url, `It works once, for ${daysText(r.days)}. A new link replaces this one.`));
+        out.replaceChildren(linkBox(r.url, `It works once, for ${daysText(r.days)}. A new link replaces this one.`,
+          "I'd like to check with you before I buy things. Would you be my second opinion?"));
         make.textContent = "make a new link";
       }, make));
       return show(el("h1", { class: "lede" }, "Invite your partner."),
-        el("p", {}, "nod is for two. Once they join, each of you asks the other before buying something for yourself, under rules the other sets."),
+        el("p", {}, "Ask them to be your second opinion. Once they join, you check with them before buying something for yourself, they check with you, and each of you sets when the other asks."),
         el("p", {}, make), out,
         el("nav", { class: "links" }, nav(BASE + "/account", "account")));
     }
@@ -653,14 +658,26 @@
         el("div", { class: "tags" }, kids));
     }
 
-    function allowanceLine(a, extra) {
-      if (!a) return null;
-      const spent = a.spent_cents + (extra || 0);
-      const over = spent > a.cents;
-      const pct = a.cents ? Math.min(100, (spent / a.cents) * 100) : 100;
+    /** A bar of `used` out of `most`, plum once over. */
+    function usage(label, used, most, usedText, mostText) {
+      const pct = Math.min(100, (used / most) * 100);
       return el("div", { class: "allow" },
-        el("div", { class: "allow-row" }, el("span", {}, a.month), el("span", {}, el("b", {}, dollars(spent)), ` of ${dollars(a.cents)}`)),
-        el("div", { class: "allow-bar" }, el("span", { class: over ? "over" : null, style: `width:${pct.toFixed(1)}%` })));
+        el("div", { class: "allow-row" }, el("span", {}, label), el("span", {}, el("b", {}, usedText), ` of ${mostText}`)),
+        el("div", { class: "allow-bar" }, el("span", { class: used > most ? "over" : null, style: `width:${pct.toFixed(1)}%` })));
+    }
+
+    /** This month against the allowance (NOD-22). */
+    function allowanceLine(a) {
+      return a ? usage(a.month, a.spent_cents, a.cents, dollars(a.spent_cents), dollars(a.cents)) : null;
+    }
+
+    function purchases(n) {
+      return n === 1 ? "1 purchase" : n + " purchases";
+    }
+
+    /** This period against the purchase limit (NOD-39). */
+    function buysLine(b) {
+      return b ? usage("This " + b.period, b.bought, b.count, String(b.bought), purchases(b.count)) : null;
     }
 
     /** Stars for "worth it?" (NOD-24); `done` runs after saving. */
@@ -708,9 +725,9 @@
       const open = approved.length + waiting.length + cooling.length + parked.length;
       return show(
         worth,
-        el("section", { class: "group summary" },
-          el("p", { class: "kept" }, d.kept_year_cents ? ["You've kept ", el("b", {}, dollars(d.kept_year_cents)), " this year."] : "Nothing kept yet this year."),
-          allowanceLine(d.allowance)),
+        d.kept_year_cents || d.allowance || d.buys ? el("section", { class: "group summary" },
+          d.kept_year_cents ? el("p", { class: "unspent" }, el("b", {}, dollars(d.kept_year_cents)), " asked for but not spent this year.") : null,
+          allowanceLine(d.allowance), buysLine(d.buys)) : null,
         group("Go buy it", "approved", approved),
         group(`Waiting on ${p}`, null, waiting),
         group("Sleeping on it", null, cooling),
@@ -733,12 +750,16 @@
         el("dt", {}, "used or borrowed"), el("dd", {}, CHECKED_TEXT[r.checked] || r.checked));
     }
 
-    /** What a request makes of the month's allowance (NOD-22). */
-    function moneyLine(name, a, cents) {
-      if (!a) return null;
-      const spent = a.spent_cents + cents;
-      return el("div", { class: "money" }, `${name ? name + " in " : ""}${a.month}: ${dollars(a.spent_cents)} of ${dollars(a.cents)}. With this: `,
-        el("span", { class: spent > a.cents ? "over" : null }, dollars(spent)));
+    /** What buying something at `cents` makes of the month's allowance
+     *  (NOD-22) and the purchase limit (NOD-39); null with neither set. */
+    function withThis(name, a, b, cents) {
+      const line = (text, over, after) => el("p", { class: "line" }, text + " With this: ", el("span", { class: over ? "over" : null }, after));
+      const lines = [
+        a && line(`${name ? name + " in " : ""}${a.month}: ${dollars(a.spent_cents)} of ${dollars(a.cents)}.`,
+          a.spent_cents + cents > a.cents, dollars(a.spent_cents + cents)),
+        b && line(`${name ? name + " this " : "This "}${b.period}: ${b.bought} of ${purchases(b.count)}.`, b.bought + 1 > b.count, String(b.bought + 1)),
+      ].filter(Boolean);
+      return lines.length ? el("div", { class: "money" }, lines) : null;
     }
 
     /** A card's price, smaller when it's long enough to run off the card. */
@@ -871,12 +892,12 @@
       return [el("div", { class: "actions" }, no, skip), drawer];
     }
 
-    function decideCard(r, allowance) {
+    function decideCard(r, allowance, buys) {
       const wrap = el("div", { class: "card-wrap", "data-id": String(r.id) });
       wrap.append(el("article", { class: "card" },
         bigPrice(r.price_cents),
         el("h3", {}, nav(`${BASE}/r/${r.id}`, r.title)),
-        sub(r), answers(r), moneyLine(r.requester, allowance, r.price_cents),
+        sub(r), answers(r), withThis(r.requester, allowance, buys, r.price_cents),
         decisionControls(r, wrap, () => render())));
       return wrap;
     }
@@ -894,7 +915,7 @@
         return wrap;
       });
       return show(
-        d.decide.length ? el("div", { class: "decide" }, d.decide.map((r) => decideCard(r, d.partner_allowance)))
+        d.decide.length ? el("div", { class: "decide" }, d.decide.map((r) => decideCard(r, d.partner_allowance, d.partner_buys)))
           : el("p", { class: "empty" }, "Nothing to decide."),
         group(`${p} is sleeping on`, null, sleeping));
     }
@@ -903,9 +924,10 @@
     // asking and editing (NOD-13, NOD-15, NOD-20, NOD-33)
     // -----------------------------------------------------------------------
 
-    /** The ask form, or the edit form for request `r`, under `rules`, with
-     *  this month's `allowance` if there is one. */
-    function askForm(rules, allowance, r) {
+    /** The ask form, or the edit form for request `r`, under `rr`, the
+     *  answer of `/rules`: my rules, and where I stand against them. */
+    function askForm(rr, r) {
+      const rules = rr.mine;
       const p = partnerName();
       const editing = Boolean(r);
       const f = el("form", { class: "form", id: "ask-form", novalidate: true });
@@ -929,7 +951,7 @@
         const isSmall = cents !== null && cents <= rules.ask_over_cents && !editing;
         full.hidden = isSmall;
         small.hidden = !isSmall;
-        month.replaceChildren(...[cents === null ? null : moneyLine("", allowance, cents)].filter(Boolean));
+        month.replaceChildren(...[cents === null ? null : withThis("", rr.allowance, rr.buys, cents)].filter(Boolean));
         if (editing && cents === r.price_cents) {
           wait.className = "wait none";
           wait.textContent = "At the same price, the wait doesn't change.";
@@ -1005,7 +1027,7 @@
       setTab("");
       const rr = await load("/rules");
       if (!rr) return undefined;
-      return show(nav(BASE, "back", { class: "back" }), askForm(rr.mine, rr.allowance, null));
+      return show(nav(BASE, "back", { class: "back" }), askForm(rr, null));
     }
 
     // -----------------------------------------------------------------------
@@ -1109,7 +1131,7 @@
             const rr = await api("GET", "/rules");
             // a form, not a card: without the card's shadow
             wrap.className = "";
-            wrap.replaceChildren(askForm(rr.mine, rr.allowance, r));
+            wrap.replaceChildren(askForm(rr, r));
             if (win.scrollTo) win.scrollTo(0, 0);
           }));
           out.append(edit, withdraw);
@@ -1206,7 +1228,7 @@
         currentCents(r) === r.price_cents ? null : el("p", { class: "sub" }, `asked for ${dollars(r.price_cents)}`),
         answers(r),
         chain.length ? el("p", { class: "sub chain" }, chain.flatMap((a, i) => (i ? [", ", a] : [a]))) : null,
-        open ? moneyLine(r.mine ? "" : r.requester, r.allowance, r.price_cents) : null,
+        open ? withThis(r.mine ? "" : r.requester, r.allowance, r.buys, r.price_cents) : null,
         worth,
         requestActions(r, wrap, reload)));
       const text = input({ id: "comment", maxlength: "1000", placeholder: "comment", "aria-label": "Comment" });
@@ -1253,6 +1275,10 @@
       });
       const allowance = input({ name: "allowance", inputmode: "decimal", placeholder: "off", "aria-label": "Monthly allowance",
         value: rules.allowance_cents === null ? "" : priceInput(rules.allowance_cents) });
+      const limit = rules.buy_limit;
+      const buys = input({ name: "buys", inputmode: "numeric", placeholder: "off", "aria-label": "Purchase limit", value: limit ? String(limit.count) : "" });
+      const period = el("select", { name: "period", "aria-label": "Purchase limit period" },
+        PERIODS.map((x) => el("option", { value: x, selected: x === (limit ? limit.period : "month") }, "a " + x)));
       const slack = input({ name: "slack", inputmode: "numeric", value: String(rules.slack_pct), "aria-label": "Price slack" });
       const days = APPROVAL_DAYS.includes(rules.approval_days) ? APPROVAL_DAYS : [...APPROVAL_DAYS, rules.approval_days].sort((a, b) => a - b);
       const approval = el("select", { name: "approval", "aria-label": "Approval lasts" },
@@ -1265,6 +1291,8 @@
           el("table", { class: "tiers" }, el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "from"), el("th", { scope: "col" }, "waits"), el("td", {}))), body), add),
         el("div", { class: "setting" }, el("span", { class: "k" }, "Monthly allowance", el("small", {}, "blank for none")),
           el("span", { class: "price-in" }, allowance)),
+        el("div", { class: "setting" }, el("span", { class: "k" }, "Purchase limit", el("small", {}, "blank for none; small buys count")),
+          el("span", { class: "limit" }, buys, period)),
         el("div", { class: "setting" }, el("span", { class: "k" }, "Price slack", el("small", {}, "how far over the approved amount is fine, in percent")), slack),
         el("div", { class: "setting" }, el("span", { class: "k" }, "Approval lasts"), approval)),
         el("div", { class: "form-actions" }, save));
@@ -1284,10 +1312,12 @@
           allow = parseDollars(allowance.value);
           if (allow === null) return say("Type an allowance, like 200, or leave it blank.");
         }
+        const most = buys.value.trim();
+        if (most && !/^0*[1-9]\d*$/.test(most)) return say("Type a purchase limit, like 3, or leave it blank.");
         if (!/^\d+$/.test(slack.value.trim())) return say("Type the price slack as a whole percent, like 10.");
         return act(async () => {
           const v = await api("POST", "/rules", { ask_over_cents: ask, tiers, allowance_cents: allow,
-            slack_pct: Number(slack.value), approval_days: Number(approval.value) });
+            buy_limit: most ? { count: Number(most), period: period.value } : null, slack_pct: Number(slack.value), approval_days: Number(approval.value) });
           say(v.changes.length ? `Saved. ${p} will be told.` : "Nothing changed.");
           await render();
         }, save);
@@ -1301,6 +1331,7 @@
         row("Ask over", dollars(rules.ask_over_cents)),
         row("Cooling off", text.tiers),
         row("Monthly allowance", rules.allowance_cents === null ? "none" : dollars(rules.allowance_cents)),
+        row("Purchase limit", rules.buy_limit ? `${rules.buy_limit.count} a ${rules.buy_limit.period}` : "none"),
         row("Price slack", rules.slack_pct + "%"),
         row("Approval lasts", daysText(rules.approval_days)));
     }
@@ -1582,7 +1613,7 @@
           : "No ended requests in the last year."),
         quiet ? null : el("table", { class: "stats" },
           el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "month"), el("th", { scope: "col" }, "bought"),
-            el("th", { scope: "col" }, "small"), el("th", { scope: "col" }, "kept"))),
+            el("th", { scope: "col" }, "small"), el("th", { scope: "col" }, "not spent"))),
           el("tbody", {}, months.map((m) => el("tr", {}, el("th", { scope: "row" }, label(m.month)),
             el("td", {}, whole(m.bought_cents)), el("td", {}, whole(m.small_cents)), el("td", {}, whole(m.kept_cents)))))),
         s.categories.length ? el("table", { class: "stats" },

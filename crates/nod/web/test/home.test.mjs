@@ -25,16 +25,17 @@ test("mine groups open requests by what happens next", async (t) => {
   assert.equal(page.q('.tag-wrap[data-id="4"] .bar span').getAttribute("style"), "width:50.0%");
   assert.equal(page.q('.tag-wrap[data-id="1"] a').getAttribute("href"), "/nod/r/1");
   assert.equal(page.$("decide-count").textContent, "1");
-  assert.equal(page.text(".kept"), "Nothing kept yet this year.");
+  // nothing to sum up yet
+  assert.equal(page.q(".summary"), null);
   assert.equal(page.q(".allow"), null);
   assert.equal(page.button("gift ideas for Alex").getAttribute("href"), "/nod/gifts");
 });
 
-test("kept money and the allowance show on top", async (t) => {
+test("money not spent and the allowance show on top", async (t) => {
   const page = await boot({ routes: { "GET /nod/api/home": [200, home({ kept_year_cents: 124000,
     allowance: { cents: 20000, spent_cents: 8500, month: "December" } })] } });
   t.after(page.stop);
-  assert.equal(page.text(".kept"), "You've kept $1,240 this year.");
+  assert.equal(page.text(".unspent"), "$1,240 asked for but not spent this year.");
   assert.equal(page.text(".allow"), "December $85 of $200");
   assert.equal(page.q(".allow-bar span").getAttribute("style"), "width:42.5%");
   assert.equal(page.q(".allow-bar span").className, "");

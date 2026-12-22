@@ -5,7 +5,7 @@
 use crate::accounts::Me;
 use crate::error::Result;
 use crate::requests::REQUEST_JSON;
-use crate::rules;
+use crate::rules::{self, Period};
 use common::db::DbPool;
 use jiff::{civil::Date, tz::TimeZone, Timestamp, ToSpan};
 use jiff_sqlx::ToSqlx;
@@ -40,6 +40,44 @@ pub fn year_bounds(now: Timestamp, tz: &TimeZone) -> Result<(Timestamp, Timestam
         .to_zoned_datetime(tz.clone())?
         .timestamp();
     Ok((start, end))
+}
+
+/// The start of the week holding `now` in `tz`, a Monday, and of the week
+/// after.
+pub fn week_bounds(now: Timestamp, tz: &TimeZone) -> Result<(Timestamp, Timestamp)> {
+    let today = now.to_zoned_datetime(tz.clone()).date();
+    let monday = today.checked_sub(i64::from(today.weekday().to_monday_zero_offset()).days())?;
+    let start = monday.to_zoned_datetime(tz.clone())?.timestamp();
+    let end = monday
+        .checked_add(1.week())?
+        .to_zoned_datetime(tz.clone())?
+        .timestamp();
+    Ok((start, end))
+}
+
+/// A member's purchase limit and how many they made in its period so far, or
+/// null with none set (NOD-39).
+pub async fn buys(conn: &mut PgConnection, member: i64, me: &Me) -> Result<Value> {
+    let Some(limit) = rules::load(conn, member).await?.buy_limit else {
+        return Ok(Value::Null);
+    };
+    let (tz, now) = (me.time_zone(), Timestamp::now());
+    let (start, end) = match limit.period {
+        Period::Week => week_bounds(now, &tz)?,
+        Period::Month => month_bounds(now, &tz)?,
+        Period::Year => year_bounds(now, &tz)?,
+    };
+    let bought: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM requests
+                 WHERE requester_id = $1 AND state = 'bought' AND bought_at >= $2 AND bought_at < $3)
+             + (SELECT count(*) FROM small_buys WHERE member_id = $1 AND at >= $2 AND at < $3)",
+    )
+    .bind(member)
+    .bind(start.to_sqlx())
+    .bind(end.to_sqlx())
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(json!({ "count": limit.count, "period": limit.period, "bought": bought }))
 }
 
 /// What `member` spent from `start` to `end`: bought requests at their
@@ -185,6 +223,11 @@ pub async fn home(db: &DbPool, me: &Me) -> Result<Value> {
     body["decide"] = decide;
     body["sleeping"] = sleeping;
     body["partner_allowance"] = partner_allowance;
+    body["buys"] = buys(&mut conn, me.id(), me).await?;
+    body["partner_buys"] = match &me.partner {
+        Some(p) => buys(&mut conn, p.id, me).await?,
+        None => Value::Null,
+    };
     Ok(body)
 }
 
@@ -338,5 +381,20 @@ mod tests {
         assert_eq!(e, "2027-01-01T05:00:00Z".parse().unwrap());
         let (s, _) = month_bounds(now, &TimeZone::UTC).unwrap();
         assert_eq!(s, "2027-01-01T00:00:00Z".parse().unwrap());
+    }
+
+    #[test]
+    fn weeks_start_on_monday_where_the_household_is() {
+        let tz = TimeZone::get("America/New_York").unwrap();
+        let bounds = |now: &str| week_bounds(now.parse().unwrap(), &tz).unwrap();
+        // 03:00 UTC on Monday the 28th is still Sunday the 27th in New York
+        let (s, e) = bounds("2026-12-28T03:00:00Z");
+        assert_eq!(s, "2026-12-21T05:00:00Z".parse().unwrap());
+        assert_eq!(e, "2026-12-28T05:00:00Z".parse().unwrap());
+        assert_eq!(bounds("2026-12-28T05:00:00Z").0, e);
+        // a week that crosses into daylight time is an hour short
+        let (s, e) = bounds("2027-03-10T12:00:00Z");
+        assert_eq!(s, "2027-03-08T05:00:00Z".parse().unwrap());
+        assert_eq!(e, "2027-03-15T04:00:00Z".parse().unwrap());
     }
 }

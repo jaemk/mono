@@ -149,7 +149,8 @@ test("phones share the link instead, and a closed share sheet is quiet", async (
   t.after(page.stop);
   await page.click(page.$("invite-btn"));
   await page.click("share");
-  assert.deepEqual(page.shared, [{ url: "https://x/nod/join/t" }]);
+  assert.deepEqual(page.shared, [{ url: "https://x/nod/join/t",
+    text: "I'd like to check with you before I buy things. Would you be my second opinion?" }]);
   assert.equal(page.toast(), null);
 });
 
@@ -166,7 +167,8 @@ test("an invite link shows who sent it and joins", async (t) => {
     },
   });
   t.after(page.stop);
-  assert.match(page.text(), /Alex invited you to nod/);
+  // an ask for help, not a claim on their spending
+  assert.match(page.text(), /^Alex would like your nod. Before buying something for themselves, Alex wants to check with you first./);
   const f = page.$("join-form");
   f.elements.name.value = "James";
   f.elements.username.value = "james";

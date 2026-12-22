@@ -29,6 +29,7 @@ export const RULES = {
     { floor_cents: 100000, wait_hours: 168 },
   ],
   allowance_cents: null,
+  buy_limit: null,
   slack_pct: 10,
   approval_days: 14,
 };
@@ -65,6 +66,7 @@ export function req(extra = {}) {
     gift: null,
     events: [],
     allowance: null,
+    buys: null,
     to_decide: 0,
     ...extra,
   };
@@ -78,12 +80,12 @@ export function theirs(extra = {}) {
 
 export function home(extra = {}) {
   return { ...JAMES, mine: [], worth_due: [], kept_year_cents: 0, allowance: null, decide: [], sleeping: [],
-    partner_allowance: null, ...extra };
+    partner_allowance: null, buys: null, partner_buys: null, ...extra };
 }
 
 export function rules(extra = {}) {
   return { mine: RULES, mine_text: { tiers: "1 day from $50, 3 days from $200, 7 days from $1,000" }, changes: [],
-    partner: RULES, allowance: null, ...extra };
+    partner: RULES, allowance: null, buys: null, ...extra };
 }
 
 const BLOCKS = new Set(["P", "DIV", "LI", "DT", "DD", "H1", "H2", "H3", "SECTION", "NAV", "FORM", "BUTTON", "SMALL",

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { boot, req, rules, theirs, at, H, D } from "../helpers.mjs";
+import { boot, home, req, rules, theirs, at, H, D } from "../helpers.mjs";
 
 function fill(page, fields) {
   const f = page.$("ask-form");
@@ -74,6 +74,28 @@ test("the ask form and an open request show the month's allowance", async (t) =>
   assert.match(page.text(".card"), /December: \$85 of \$200. With this: \$265/);
   await page.app.go("/nod/r/11");
   assert.doesNotMatch(page.text(".card"), /December:/);
+});
+
+test("the purchase limit shows on home, when asking, on a request, and to the approver", async (t) => {
+  const buys = { count: 3, period: "week", bought: 2 };
+  const page = await boot({ routes: {
+    "GET /nod/api/home": [200, home({ buys, decide: [theirs()], partner_buys: { count: 1, period: "month", bought: 1 } })],
+    "GET /nod/api/rules": [200, rules({ buys })],
+    "GET /nod/api/requests/10": [200, req({ buys: { ...buys, bought: 3 }, allowance: { cents: 20000, spent_cents: 0, month: "December" } })],
+  } });
+  t.after(page.stop);
+  assert.match(page.text(".summary"), /This week 2 of 3 purchases/);
+  assert.equal(page.q(".allow-bar .over"), null);
+  await page.app.go("/nod/decide");
+  assert.match(page.text(".card"), /Alex this month: 1 of 1 purchase. With this: 2/);
+  assert.equal(page.q(".card .over").textContent, "2");
+  await page.app.go("/nod/ask");
+  await page.type("[name=price]", "20");
+  assert.equal(page.text("#ask-month"), "This week: 2 of 3 purchases. With this: 3");
+  assert.equal(page.q("#ask-month .over"), null);
+  await page.app.go("/nod/r/10");
+  assert.match(page.text(".card"), /December: \$0 of \$200. With this: \$180 This week: 3 of 3 purchases. With this: 4/);
+  assert.equal(page.q(".card .over").textContent, "4");
 });
 
 test("asking checks each answer, posts the draft, and opens the request", async (t) => {

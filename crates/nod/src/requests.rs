@@ -1012,7 +1012,7 @@ pub async fn remove_small(db: &DbPool, me: &Me, id: i64) -> Result<()> {
 }
 
 /// A request with its history, for its page (NOD-34), with the requester's
-/// allowance (NOD-22) and how many requests `me` has to decide on, for the
+/// allowance (NOD-22) and purchase limit (NOD-39), and how many requests `me` has to decide on, for the
 /// tab's count.
 pub async fn view(db: &DbPool, me: &Me, id: i64) -> Result<Value> {
     let sql = format!(
@@ -1034,6 +1034,7 @@ pub async fn view(db: &DbPool, me: &Me, id: i64) -> Result<Value> {
     let mut v = v.ok_or_else(|| ApiError::not_found("request"))?;
     let requester = v["requester_id"].as_i64().unwrap_or_else(|| me.id());
     v["allowance"] = crate::summary::allowance(&mut conn, requester, me).await?;
+    v["buys"] = crate::summary::buys(&mut conn, requester, me).await?;
     let to_decide: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM requests
          WHERE household_id = $1 AND requester_id <> $2 AND state = 'waiting'",

@@ -372,6 +372,7 @@ pub async fn get_rules(AxumState(state): AxumState<State>, jar: CookieJar) -> Re
         "changes": rules::changes(&mut conn, me.id()).await?,
         "partner": partner,
         "allowance": summary::allowance(&mut conn, me.id(), &me).await?,
+        "buys": summary::buys(&mut conn, me.id(), &me).await?,
     });
     Ok((jar, Json(body)).into_response())
 }
