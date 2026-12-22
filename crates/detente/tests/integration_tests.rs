@@ -165,7 +165,13 @@ async fn graphql(
     Json(json!({ "data": data })).into_response()
 }
 
-const MUTATIONS: [&str; 18] = [
+const MUTATIONS: [&str; 24] = [
+    "unminimizeComment",
+    "minimizeComment",
+    "updateSubscription",
+    "revertPullRequest",
+    "enqueuePullRequest",
+    "dequeuePullRequest",
     "createCommitOnBranch",
     "enablePullRequestAutoMerge",
     "disablePullRequestAutoMerge",
@@ -204,6 +210,17 @@ fn mutation(fake: &mut Fake, query: &str, variables: &Value) -> axum::response::
         "addPullRequestReviewThreadReply" => json!({ "comment": { "bodyHTML": "<p>ok</p>" } }),
         "createCommitOnBranch" => json!({ "commit": { "oid": "d".repeat(40) } }),
         "resolveReviewThread" => json!({ "thread": { "isResolved": true } }),
+        "minimizeComment" => {
+            json!({ "minimizedComment": { "isMinimized": true, "minimizedReason": "outdated" } })
+        }
+        "unminimizeComment" => {
+            json!({ "unminimizedComment": { "isMinimized": false, "minimizedReason": null } })
+        }
+        "updateSubscription" => {
+            json!({ "subscribable": { "viewerSubscription": variables["state"] } })
+        }
+        "revertPullRequest" => json!({ "revertPullRequest": { "number": 13 } }),
+        "enqueuePullRequest" => json!({ "mergeQueueEntry": { "position": 2 } }),
         "unresolveReviewThread" => json!({ "thread": { "isResolved": false } }),
         "updateIssueComment" => json!({ "issueComment": { "bodyHTML": "<p>edited</p>" } }),
         "updatePullRequestReviewComment" => {
@@ -318,6 +335,9 @@ async fn rest(
         "merge" => json!({ "merged": true, "sha": "x" }),
         "requested_reviewers" => json!({ "requested_reviewers": [{ "login": "cy", "id": 1 }] }),
         "labels" if method == "PUT" => json!([label("bug")]),
+        "milestones" => json!([{ "number": 2, "title": "1.0", "id": 9 }]),
+        "issues" => json!({ "number": 12, "title": body["title"] }),
+        "refs" => json!({ "node_id": "REF_1", "ref": body["ref"] }),
         "labels" => json!([label("bug"), label("docs")]),
         "assignees" if method == "GET" => {
             json!([{ "login": "ann", "id": 1 }, { "login": "cy", "id": 2 }])
@@ -508,6 +528,13 @@ async fn site_with(config: Config) -> (TestServer, GitHub) {
             delete(rest),
         )
         .route("/repos/{owner}/{repo}/labels", get(rest))
+        .route("/repos/{owner}/{repo}/milestones", get(rest))
+        .route("/repos/{owner}/{repo}/issues", post(rest))
+        .route("/repos/{owner}/{repo}/git/refs", post(rest))
+        .route(
+            "/repos/{owner}/{repo}/issues/{number}/lock",
+            put(rest).delete(rest),
+        )
         .route("/repos/{owner}/{repo}/actions/jobs/{job}/logs", get(rest))
         .route(
             "/repos/{owner}/{repo}/actions/runs/{run}/rerun-failed-jobs",
@@ -1715,6 +1742,121 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
 }
 
 /// DWEB-32, DWEB-34
+/// DWEB-65
+#[tokio::test]
+async fn milestones_locks_reverts_queues_and_new_issues_go_to_github() {
+    let (server, github) = site(ORIGIN).await;
+    assert_eq!(
+        server.get("/o/r/issues/new").await.header("location"),
+        "/issue/o/r/new"
+    );
+    server
+        .get("/api/pull/o/r/7/milestones")
+        .expect_failure()
+        .await
+        .assert_status_unauthorized();
+    sign_in(&server).await;
+    server
+        .get("/api/pull/o/r/7/milestones")
+        .await
+        .assert_json(&json!([{ "number": 2, "title": "1.0" }]));
+    github.lock().unwrap().asked.clear();
+    let act = |body: Value| write(&server, "/api/pull/o/r/7/act", body);
+    let commit = "c".repeat(40);
+    for (body, said) in [
+        (
+            json!({ "action": "milestone", "number": 2 }),
+            json!({ "milestone": null }),
+        ),
+        (
+            json!({ "action": "lock", "on": true }),
+            json!({ "locked": true }),
+        ),
+        (
+            json!({ "action": "lock", "on": false }),
+            json!({ "locked": false }),
+        ),
+        (
+            json!({ "action": "restore_branch", "branch": "feat/x", "commit": commit }),
+            json!({ "id": "REF_1" }),
+        ),
+        (
+            json!({ "action": "subscribe", "id": "P1", "on": false }),
+            json!({ "viewerSubscription": "UNSUBSCRIBED" }),
+        ),
+        (
+            json!({ "action": "revert", "id": "P1" }),
+            json!({ "number": 13 }),
+        ),
+        (
+            json!({ "action": "queue", "id": "P1", "on": true, "commit": commit }),
+            json!({ "mergeQueueEntry": { "position": 2 } }),
+        ),
+        (
+            json!({ "action": "queue", "id": "P1", "on": false, "commit": commit }),
+            json!({ "mergeQueueEntry": null }),
+        ),
+    ] {
+        act(body).await.assert_json(&said);
+    }
+    for body in [
+        json!({ "action": "restore_branch", "branch": "a..b", "commit": commit }),
+        json!({ "action": "restore_branch", "branch": "x", "commit": "main" }),
+        json!({ "action": "subscribe", "id": "a b", "on": true }),
+        json!({ "action": "revert", "id": "" }),
+        json!({ "action": "queue", "id": "P1", "on": true, "commit": "main" }),
+    ] {
+        act(body).await.assert_status_bad_request();
+    }
+    let hide = async |id: &str, body: Value| {
+        write(&server, &format!("/api/comment/{id}/hide"), body).await
+    };
+    hide("IC_1", json!({ "why": "OUTDATED" }))
+        .await
+        .assert_json(&json!({ "isMinimized": true, "minimizedReason": "outdated" }));
+    hide("IC_1", json!({ "why": null }))
+        .await
+        .assert_json(&json!({ "isMinimized": false, "minimizedReason": null }));
+    hide("IC_1", json!({ "why": "BORING" }))
+        .await
+        .assert_status_bad_request();
+    hide("a%20b", json!({ "why": "SPAM" }))
+        .await
+        .assert_status_not_found();
+    let open = |body: Value| write(&server, "/api/repo/o/r/issue", body);
+    open(json!({ "title": " It breaks ", "body": "how" }))
+        .await
+        .assert_json(&json!({ "number": 12 }));
+    open(json!({ "title": " " }))
+        .await
+        .assert_status_bad_request();
+    open(json!({ "title": "x", "body": "x".repeat(70_000) }))
+        .await
+        .assert_status_bad_request();
+
+    assert_eq!(
+        asked(&github, "rest"),
+        [
+            json!(["PATCH", "/repos/o/r/issues/7", { "milestone": 2 }]),
+            json!(["PUT", "/repos/o/r/issues/7/lock", {}]),
+            json!(["DELETE", "/repos/o/r/issues/7/lock", null]),
+            json!(["POST", "/repos/o/r/git/refs", { "ref": "refs/heads/feat/x", "sha": commit }]),
+            json!(["POST", "/repos/o/r/issues", { "title": "It breaks", "body": "how" }]),
+        ]
+    );
+    assert_eq!(
+        asked(&github, "mutation"),
+        [
+            json!(["updateSubscription", { "id": "P1", "state": "UNSUBSCRIBED" }]),
+            json!(["revertPullRequest", { "id": "P1" }]),
+            json!(["enqueuePullRequest", { "id": "P1", "head": commit }]),
+            json!(["dequeuePullRequest", { "id": "P1" }]),
+            json!(["minimizeComment", { "id": "IC_1", "why": "OUTDATED" }]),
+            json!(["unminimizeComment", { "id": "IC_1" }]),
+        ]
+    );
+}
+
 /// DWEB-64
 #[tokio::test]
 async fn workflow_runs_are_listed_read_and_approved_as_the_user() {

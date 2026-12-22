@@ -26,6 +26,12 @@ const GATES = [
   { environment: 4, name: "homebrew", canApprove: false, wait: 0, reviewers: ["bo", "ops"] },
 ];
 
+// What the fixture's pull request was cut without.
+Object.assign(fixture.pull, {
+  viewerCanSubscribe: true, viewerSubscription: "SUBSCRIBED", locked: false, milestone: { number: 1, title: "2.90" },
+  linked: { nodes: [{ number: 12, title: "Skills install one by one", state: "OPEN", repository: { nameWithOwner: "cli/cli" } }] },
+});
+
 /** What the site answers at `url`, or nothing. */
 function answer(url) {
   const at = url.pathname;
@@ -88,6 +94,10 @@ function answer(url) {
     await page.locator(".file").nth(3).evaluate((e) => e.scrollIntoView());
     await shot("split");
   }
+  await open(`/pr/cli/cli/${number}`, ".ln");
+  for (const name of ["Linked issues", "Milestone and"]) await page.locator("details.card > summary", { hasText: name }).click();
+  await page.locator("details.card", { hasText: "Linked issues" }).evaluate((e) => e.scrollIntoView());
+  await shot("more");
   await page.locator("#review").evaluate((e) => e.scrollIntoView());
   await shot("review");
   await open("/commit/cli/cli/ccccccc", ".ln");
@@ -96,6 +106,8 @@ function answer(url) {
   await shot("tree");
   await open("/code/cli/cli?path=internal/greet.go#L6", ".ln");
   await shot("code");
+  await open("/issue/cli/cli/new", "textarea");
+  await shot("new-issue");
   await open("/runs/cli/cli", "a.row");
   await shot("runs");
   await open("/run/cli/cli/9", "details.card");

@@ -2466,7 +2466,7 @@ test("pull requests and issues are searched for", async () => {
 
   const repo = await page("/pr/o/r", { "/api/repo/o/r/pulls": { open: none } });
   const links = [...repo.view.querySelectorAll("header .facts a")].map((a) => a.getAttribute("href"));
-  assert.deepEqual(links, ["/search?q=repo%3Ao%2Fr+", "/search?q=repo%3Ao%2Fr+is%3Aopen&issues=true", "/code/o/r", "/runs/o/r"]);
+  assert.deepEqual(links, ["/search?q=repo%3Ao%2Fr+", "/search?q=repo%3Ao%2Fr+is%3Aopen&issues=true", "/issue/o/r/new", "/code/o/r", "/runs/o/r"]);
 });
 
 test("a commit and a comparison show their files without a pull request", async () => {
@@ -2503,6 +2503,167 @@ test("a commit and a comparison show their files without a pull request", async 
   const many = { ...range, files: Array.from({ length: 300 }, (_, n) => file(`f${n}.rs`, { patch: "" })) };
   const full = await page("/compare/o/r/a...b", { "/api/repo/o/r/changes?from=a&to=b": many });
   assert.match(full.view.textContent, /GitHub lists 300 files at most/);
+});
+
+const card = (view, name) => [...view.querySelectorAll("details.card")].find((c) => c.querySelector("summary").textContent.startsWith(name));
+const choose = (window, select, value) => {
+  select.value = value;
+  select.dispatchEvent(new window.Event("change"));
+};
+
+test("a pull request's milestone, notifications, and lock are changed, and its issues linked", async () => {
+  const linked = { nodes: [
+    { number: 3, title: "It breaks", state: "CLOSED", stateReason: "COMPLETED", repository: { nameWithOwner: "o/r" } },
+    { number: 4, title: "Else", state: "OPEN", repository: { nameWithOwner: "o/other" } },
+  ] };
+  const given = {
+    ...answers(pull({ id: "P1", viewerCanSubscribe: true, viewerSubscription: "SUBSCRIBED", locked: false, milestone: { number: 1, title: "0.9" }, linked }), [file("a.rs")]),
+    "/api/pull/o/r/7/milestones": [404, { error: "not now" }],
+    "/api/pull/o/r/7/act": { milestone: { number: 2, title: "1.0" } },
+  };
+  const { view, window, sent } = await page("/pr/o/r/7", given);
+  assert.deepEqual([...card(view, "Linked issues (2)").querySelectorAll(".check")].map((c) => [c.textContent, c.querySelector("a").getAttribute("href")]),
+    [["closed, done #3 It breaks", "/issue/o/r/3"], ["open o/other#4 Else", "/issue/o/other/4"]]);
+  const more = card(view, "Milestone and");
+  const said = () => more.querySelector("summary").textContent;
+  assert.equal(said(), "Milestone and notifications 0.9, subscribed");
+  const pick = more.querySelector("select");
+  const opened = async () => {
+    more.open = !more.open;
+    await settle(window);
+  };
+  await opened();
+  assert.match(more.textContent, /not now/);
+  await opened();
+  given["/api/pull/o/r/7/milestones"] = [{ number: 2, title: "1.0" }];
+  await opened();
+  assert.deepEqual([...pick.options].map((o) => o.textContent), ["No milestone", "0.9", "1.0"], "one that is closed stays offered while it is in it");
+  assert.equal(pick.value, "1");
+  choose(window, pick, "2");
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { action: "milestone", number: 2 });
+  assert.equal(said(), "Milestone and notifications 1.0, subscribed");
+  given["/api/pull/o/r/7/act"] = { milestone: null };
+  choose(window, pick, "");
+  await settle(window);
+  assert.deepEqual([sent.at(-1).body.number, said()], [null, "Milestone and notifications subscribed"]);
+
+  given["/api/pull/o/r/7/act"] = { viewerSubscription: "UNSUBSCRIBED" };
+  button(more, "Unsubscribe").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { action: "subscribe", id: "P1", on: false });
+  assert.ok(button(more, "Subscribe"));
+  given["/api/pull/o/r/7/act"] = { locked: true };
+  button(more, "Lock conversation").click();
+  assert.equal(sent.at(-1).body.action, "subscribe", "asked about first");
+  button(more, "Lock").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { action: "lock", on: true });
+  given["/api/pull/o/r/7/act"] = { locked: false };
+  button(more, "Unlock conversation").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { action: "lock", on: false });
+
+  // One who can change none of it sees the milestone, and nothing at all without one.
+  const reader = pull({ repository: { viewerPermission: "READ" }, milestone: { number: 1, title: "0.9" } });
+  const read = await page("/pr/o/r/7", answers(reader, [file("a.rs")]));
+  assert.match(card(read.view, "Milestone and").textContent, /Milestone: 0\.9/);
+  assert.equal(card(read.view, "Milestone and").querySelector("button, select"), null);
+  const bare = await page("/pr/o/r/7", answers({ ...reader, milestone: null }, [file("a.rs")]));
+  assert.equal(card(bare.view, "Milestone and"), undefined);
+});
+
+test("a comment is hidden for everyone, and one hidden is a line until asked for", async () => {
+  const comments = { totalCount: 2, nodes: [
+    said("<p>old news</p>", { id: "IC_1", isMinimized: true, minimizedReason: "off-topic", viewerCanMinimize: true, reactionGroups: [] }),
+    said("<p>plain</p>", { id: "IC_2", isMinimized: false, viewerCanMinimize: true, reactionGroups: [] }),
+  ] };
+  const given = { ...answers(pull({ comments }), [file("a.rs")]), "/api/comment/IC_1/hide": { isMinimized: false, minimizedReason: null }, "/api/comment/IC_2/hide": { isMinimized: true, minimizedReason: "outdated" } };
+  const { view, window, sent } = await page("/pr/o/r/7", given);
+  const of = (words) => [...view.querySelectorAll(".said")].find((s) => s.textContent.includes(words));
+  const old = of("old news");
+  const body = [...old.querySelectorAll("p")].find((p) => p.textContent === "old news");
+  const hidden = () => Boolean(body.closest("[hidden]"));
+  assert.equal(hidden(), true);
+  button(old, "Hidden as off topic. Show").click();
+  assert.equal(hidden(), false);
+  button(old, "Hidden as off topic. Fold").click();
+  assert.equal(hidden(), true);
+  button(old, "Unhide").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { why: null });
+  assert.equal(hidden(), false);
+  assert.doesNotMatch(old.textContent, /Hidden as/);
+  const plain = of("plain");
+  choose(window, plain.querySelector("select[aria-label='Hide as']"), "OUTDATED");
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { why: "OUTDATED" });
+  assert.ok(button(plain, "Hidden as outdated. Show"));
+});
+
+test("a merged pull request is reverted, and its branch restored", async () => {
+  const merged = pull({ id: "P1", state: "MERGED", headRef: null, headRefOid: COMMIT });
+  const given = { ...answers(merged, [file("a.rs")]), "/api/pull/o/r/7/act": { id: "REF_1" } };
+  const { view, window, sent } = await page("/pr/o/r/7", given);
+  const merge = view.querySelector("#merge");
+  button(merge, "Restore branch").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { action: "restore_branch", branch: "fix", commit: COMMIT });
+  assert.ok(button(merge, "Delete branch"), "it is there again");
+  given["/api/pull/o/r/7/act"] = { number: 13 };
+  button(merge, "Revert").click();
+  button(merge, "Revert").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { action: "revert", id: "P1" });
+  const to = [...merge.querySelectorAll("a")].find((a) => a.textContent === "Reverted by #13");
+  assert.equal(to.getAttribute("href"), "/pr/o/r/13");
+  assert.equal(button(merge, "Revert"), undefined);
+  const reader = await page("/pr/o/r/7", answers({ ...merged, repository: { viewerPermission: "READ" } }, [file("a.rs")]));
+  assert.deepEqual([...reader.view.querySelectorAll("#merge button")].map((b) => b.textContent), []);
+});
+
+test("where a branch has a merge queue, pull requests go through it", async () => {
+  const repository = { viewerPermission: "WRITE", squashMergeAllowed: true, autoMergeAllowed: true };
+  const queued = pull({ id: "P1", mergeStateStatus: "CLEAN", headRefOid: COMMIT, isMergeQueueEnabled: true, isInMergeQueue: false, repository });
+  const given = { ...answers(queued, [file("a.rs")]), "/api/pull/o/r/7/act": { mergeQueueEntry: { position: 2 } } };
+  const { view, window, sent } = await page("/pr/o/r/7", given);
+  const merge = view.querySelector("#merge");
+  assert.equal(button(merge, "Merge"), undefined);
+  given["/api/pull/o/r/7"] = { ...queued, isInMergeQueue: true, mergeQueueEntry: { position: 2 } };
+  button(merge, "Add to the merge queue").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { action: "queue", id: "P1", on: true, commit: COMMIT });
+  assert.match(merge.textContent, /In the merge queue, number 2\./);
+  given["/api/pull/o/r/7/act"] = { mergeQueueEntry: null };
+  button(merge, "Remove from the merge queue").click();
+  await settle(window);
+  assert.equal(sent.at(-1).body.on, false);
+});
+
+test("an issue is written, kept until it is opened, and shows what it is part of", async () => {
+  const given = { "/api/who": { login: "ann" }, "/api/repo/o/r/issue": { number: 12 } };
+  const { view, window, sent } = await page("/issue/o/r/new", given);
+  const [title, body] = [view.querySelector("input"), view.querySelector("textarea")];
+  body.value = "how";
+  button(view, "Open issue").click();
+  await settle(window);
+  assert.match(view.textContent, /Give it a title first\./);
+  title.value = "It breaks";
+  title.dispatchEvent(new window.Event("input"));
+  assert.deepEqual(JSON.parse(window.localStorage.getItem("ann/writing:issue/o/r/new")), { title: "It breaks" });
+  button(view, "Open issue").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1), { url: "/api/repo/o/r/issue", body: { title: "It breaks", body: "how" } });
+  assert.deepEqual(JSON.parse(window.localStorage.getItem("ann/writing:issue/o/r/new")), {});
+
+  const other = (number, extra) => ({ number, title: `Issue ${number}`, state: "OPEN", repository: { nameWithOwner: "o/r" }, ...extra });
+  const issue = { id: "I_9", number: 9, title: "Nine", url: "https://github.com/o/r/issues/9", state: "OPEN", createdAt: when, updatedAt: when, author: { login: "ann" },
+    comments: { totalCount: 0, nodes: [] }, repository: { viewerPermission: "READ" },
+    parent: other(1), subIssues: { totalCount: 60, nodes: [other(10)] }, linked: { nodes: [other(11, { state: "MERGED" })] } };
+  const shown = await page("/issue/o/r/9", { "/api/issue/o/r/9": issue });
+  assert.equal(card(shown.view, "Part of (1)").querySelector("a").getAttribute("href"), "/issue/o/r/1");
+  assert.equal(card(shown.view, "Sub-issues (60)").querySelector("a").getAttribute("href"), "/issue/o/r/10");
+  assert.equal(card(shown.view, "Linked pull requests (1)").querySelector("a").getAttribute("href"), "/pr/o/r/11");
 });
 
 const aRun = (extra = {}) => ({

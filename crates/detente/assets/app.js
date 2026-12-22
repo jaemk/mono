@@ -518,6 +518,7 @@
         el("div", { class: "facts small" },
           el("a", { href: searchPath(`repo:${owner}/${repo} `) }, "Search pull requests"),
           el("a", { href: searchPath(`repo:${owner}/${repo} is:open`, true) }, "Issues"),
+          el("a", { href: `/issue/${owner}/${repo}/new` }, "New issue"),
           el("a", { href: `/code/${owner}/${repo}` }, "Code"),
           el("a", { href: `/runs/${owner}/${repo}` }, "Actions"))),
       section("Open", found.open, "No open pull requests.", { q: `repo:${owner}/${repo} is:open sort:updated-desc` }));
@@ -842,6 +843,10 @@
     };
   }
 
+  /** Why a comment is hidden, and as it is said. */
+  const HIDDEN = ["OUTDATED", "RESOLVED", "OFF_TOPIC", "DUPLICATE", "SPAM", "ABUSE"];
+  const folded = (why) => String(why || "hidden").toLowerCase().replaceAll("_", " ").replace("-", " ");
+
   /**
    * A comment, with what the user may do to it: react, edit, delete, and commit its suggestion
    * when it is on a `thread` of the head's lines.
@@ -860,6 +865,22 @@
       body);
     if (!comment.id) return element;
     const of = `/api/comment/${comment.id}`;
+    // One hidden on GitHub is a line saying why, until it is asked for.
+    const shows = el("button", { type: "button", class: "plain small", on: { click: () => {
+      body.hidden = !body.hidden;
+      says();
+    } } });
+    const says = () => { shows.textContent = `Hidden as ${folded(comment.minimizedReason)}. ${body.hidden ? "Show" : "Fold"}`; };
+    let hiding = () => {};
+    const fold = () => {
+      hiding();
+      body.hidden = Boolean(comment.isMinimized);
+      if (!comment.isMinimized) shows.remove();
+      else {
+        says();
+        body.before(shows);
+      }
+    };
     const reactions = el("span", { class: "reactions" });
     const draw = () => {
       reactions.replaceChildren(...(comment.reactionGroups || []).filter((g) => g.reactors.totalCount).map((g) =>
@@ -911,6 +932,23 @@
       } } }, "Delete");
       menu.append(remove);
     }
+    if (comment.viewerCanMinimize) {
+      const hide = async (why) => {
+        more.open = false;
+        await act([], status, async () => {
+          Object.assign(comment, await send(`${of}/hide`, { why }));
+          fold();
+        });
+      };
+      const as = el("select", { "aria-label": "Hide as", on: { change: () => {
+        const why = as.value;
+        as.value = "";
+        if (why) hide(why);
+      } } }, el("option", { value: "" }, "Hide as"), HIDDEN.map((why) => el("option", { value: why }, folded(why))));
+      const back = el("button", { type: "button", on: { click: () => hide(null) } }, "Unhide");
+      hiding = () => { [as.hidden, back.hidden] = [comment.isMinimized, !comment.isMinimized]; };
+      menu.append(as, back);
+    }
     if (comment.url) menu.append(el("a", { class: "button", href: comment.url, target: "_blank", rel: "noopener noreferrer" }, "Open on GitHub"));
     const suggested = suggestionOf(comment.body);
     if (suggested !== null && thread && page && !page.read && thread.diffSide === "RIGHT" && !thread.isOutdated
@@ -938,6 +976,7 @@
     }
     acts.append(more, status);
     element.append(acts);
+    fold();
     return element;
   }
 
@@ -1239,6 +1278,69 @@
     return box;
   }
 
+  /** Issues or pull requests beside the one shown, by `title`, with how each stands. */
+  function linked(title, found, kind, total) {
+    const nodes = (found?.nodes || []).filter(Boolean);
+    if (!nodes.length) return null;
+    return card(`${title} (${total ?? nodes.length})`, false, nodes.map((of) => {
+      const repo = of.repository.nameWithOwner;
+      return el("div", { class: "check" }, chip(of), " ",
+        el("a", { href: `/${kind}/${repo}/${of.number}` }, repo.toLowerCase() === repoShown().toLowerCase() ? `#${of.number}` : `${repo}#${of.number}`), " ", titled(of.title));
+    }));
+  }
+
+  /** The milestone it is in, whether its reader is told of what happens on it, and locking it. */
+  function more(pull, page) {
+    const status = el("span", { class: "small", role: "status" });
+    const title = el("span", {});
+    const can = may(pull, "TRIAGE");
+    const writes = may(pull, "WRITE");
+    let all = [];
+    const pick = el("select", { "aria-label": "Milestone", on: { change: () => act([pick], status, async () => {
+      const done = await send(`${page.api}/act`, { action: "milestone", number: pick.value ? Number(pick.value) : null });
+      pull.milestone = done.milestone;
+    }).then(draw) } });
+    const tell = el("button", { type: "button", on: { click: () => act([tell], status, async () => {
+      Object.assign(pull, await send(`${page.api}/act`, { action: "subscribe", id: pull.id, on: pull.viewerSubscription !== "SUBSCRIBED" }));
+      draw();
+    }) } });
+    const lock = el("button", { type: "button", on: { click: () => {
+      const turn = () => act([lock], status, async () => {
+        Object.assign(pull, await send(`${page.api}/act`, { action: "lock", on: !pull.locked }));
+        draw();
+      });
+      if (pull.locked) turn();
+      else sure(row, "Lock the conversation? Only those with write access can comment.", "Lock", turn);
+    } } });
+    function draw() {
+      const about = [pull.milestone?.title, pull.viewerSubscription === "SUBSCRIBED" && "subscribed", pull.locked && "locked"].filter(Boolean);
+      title.replaceChildren("Milestone and notifications", ...(about.length ? [" ", el("span", { class: "muted small" }, about.join(", "))] : []));
+      const offered = [...(pull.milestone && !all.some((m) => m.number === pull.milestone.number) ? [pull.milestone] : []), ...all];
+      pick.replaceChildren(el("option", { value: "" }, "No milestone"), ...offered.map((m) => el("option", { value: m.number }, m.title)));
+      pick.value = pull.milestone?.number ?? "";
+      tell.textContent = pull.viewerSubscription === "SUBSCRIBED" ? "Unsubscribe" : "Subscribe";
+      lock.textContent = pull.locked ? "Unlock conversation" : "Lock conversation";
+    }
+    const row = el("div", { class: "buttons" }, can && pick, pull.viewerCanSubscribe && tell, writes && lock, status);
+    if (!pull.milestone && !can && !pull.viewerCanSubscribe) return null;
+    const box = card(title, false, !can && pull.milestone && el("p", { class: "small" }, `Milestone: ${pull.milestone.title}`), row);
+    let read = false;
+    box.addEventListener("toggle", () => {
+      if (!box.open || read || !can) return;
+      read = true;
+      ask(`${page.api}/milestones`).then((found) => {
+        all = found;
+        draw();
+      }).catch((error) => {
+        // Asked again when the card is next opened.
+        read = false;
+        status.textContent = error.message;
+      });
+    });
+    draw();
+    return box;
+  }
+
   const MERGE = { MERGE: "Merge commit", SQUASH: "Squash", REBASE: "Rebase" };
 
   /** Merging, auto-merge, draft or ready, and deleting the branch once merged or closed. */
@@ -1256,6 +1358,23 @@
         return "Branch deleted.";
       }));
     } } }, "Delete branch");
+    /** Makes the branch again where it was, once it is gone. */
+    const restore = () => !pull.headRef && !pull.isCrossRepository && writer && el("button", { type: "button", on: { click: function () {
+      act([this], status, async () => {
+        pull.headRef = await send(`${page.api}/act`, { action: "restore_branch", branch: pull.headRefName, commit: pull.headRefOid });
+        draw();
+        return "Branch restored.";
+      });
+    } } }, "Restore branch");
+    /** Opens a pull request taking this one back. */
+    let reverted = null;
+    const revert = () => pull.state === "MERGED" && writer && (reverted || el("button", { type: "button", on: { click: function () {
+      sure(this.parentElement, "Open a pull request that reverts this one?", "Revert", () => act([this], status, async () => {
+        const { number } = await send(`${page.api}/act`, { action: "revert", id: pull.id });
+        reverted = el("a", { class: "button", href: `/pr/${repoShown()}/${number}` }, `Reverted by #${number}`);
+        draw();
+      }));
+    } } }, "Revert"));
     /** Closes the pull request, or opens it again. */
     const toggle = (open) => pull.viewerCanUpdate && el("button", { type: "button", on: { click: function () {
       const run = () => act([this], status, async () => {
@@ -1275,9 +1394,8 @@
       late = pull.state === "OPEN" && Boolean(body.querySelector("textarea"));
       if (late) return;
       if (pull.state !== "OPEN") {
-        const gone = branch();
         body.replaceChildren(el("p", { class: "small" }, `This pull request is ${pull.state.toLowerCase()}.`),
-          el("div", { class: "buttons" }, pull.state === "CLOSED" && toggle(true), gone, status));
+          el("div", { class: "buttons" }, pull.state === "CLOSED" && toggle(true), revert(), branch(), restore(), status));
         return;
       }
       const methods = Object.keys(MERGE).filter((m) => repo[`${m === "MERGE" ? "mergeCommit" : m.toLowerCase() + "Merge"}Allowed`]);
@@ -1323,6 +1441,13 @@
       const admin = repo.viewerPermission === "ADMIN";
       merge.disabled = ["DIRTY", "DRAFT"].includes(pull.mergeStateStatus) || (held && !admin);
       if (held && admin) merge.textContent = "Merge anyway";
+      // A branch with a merge queue is merged into by the queue alone.
+      const queued = pull.isInMergeQueue;
+      const queue = pull.isMergeQueueEnabled && el("button", { type: "button", class: queued ? undefined : "primary", on: { click: () => act([queue], status, async () => {
+        const done = await send(`${page.api}/act`, { action: "queue", id: pull.id, on: !queued, commit: page.tip || pull.headRefOid });
+        Object.assign(pull, done, { isInMergeQueue: !queued });
+        await page.changed();
+      }) } }, queued ? "Remove from the merge queue" : "Add to the merge queue");
       const auto = pull.autoMergeRequest;
       const toggleAuto = repo.autoMergeAllowed && el("button", { type: "button", on: { click: () => act([toggleAuto], status, async () => {
         const done = await send(`${page.api}/act`, { action: "auto_merge", id: pull.id, method: auto ? null : how.value });
@@ -1355,8 +1480,8 @@
         DIRTY: "The branch has conflicts.", UNSTABLE: rollup(pull)?.state === "PENDING" ? "Some checks are still running." : "Some checks failed.", DRAFT: "Drafts can not be merged.", HAS_HOOKS: "Ready to merge.",
         UNKNOWN: "GitHub is working out whether it can be merged." };
       body.replaceChildren(
-        el("p", { class: "small muted" }, said[pull.mergeStateStatus] || ""),
-        writer && methods.length && !pull.isDraft ? el("div", { class: "buttons" }, how, merge, toggleAuto) : null,
+        el("p", { class: "small muted" }, queued ? `In the merge queue${pull.mergeQueueEntry ? `, number ${pull.mergeQueueEntry.position}` : ""}.` : said[pull.mergeStateStatus] || ""),
+        writer && methods.length && !pull.isDraft ? el("div", { class: "buttons" }, queue || [how, merge, toggleAuto]) : null,
         el("div", { class: "buttons" }, update, draft, toggle(false), status));
     }
     draw();
@@ -2643,7 +2768,8 @@
           pull.state === "OPEN" && pull.mergeable === "CONFLICTING" && el("span", { class: "bad" }, "conflicts"))),
         pull.viewerCanUpdate && editPull(page)),
       live(page, () => pull.bodyHTML && card("Description", true, clamped(text(pull.bodyHTML))), () => pull.bodyHTML),
-      waitingRuns(pull, page), live(page, () => checks(pull, page)), live(page, () => reviewers(pull, page)), assignees(pull, page), labels(pull, page), talk,
+      waitingRuns(pull, page), live(page, () => checks(pull, page)), live(page, () => reviewers(pull, page)), assignees(pull, page), labels(pull, page),
+      linked("Linked issues", pull.linked, "issue"), more(pull, page), talk,
       rangePicker(api, pull, (range) => load(range)),
       el("div", { class: "columns" }, index, el("div", {}, wrapToggle(list), page.suggestions.box, list, progress)),
       review, mergeBox(page), banner);
@@ -3092,9 +3218,36 @@
         issue.viewerCanUpdate && editPull(page)),
       live(page, () => issue.bodyHTML && card("Description", true, clamped(text(issue.bodyHTML))), () => issue.bodyHTML),
       assignees(issue, page), labels(issue, page),
+      linked("Part of", issue.parent && { nodes: [issue.parent] }, "issue"),
+      linked("Sub-issues", issue.subIssues, "issue", issue.subIssues?.totalCount),
+      linked("Linked pull requests", issue.linked, "pr"), more(issue, page),
       live(page, () => conversation(issue, Date.now(), page, true)),
       el("div", { class: "pad" }, write.element));
     redraw();
+    if (wasReadOnly()) readOnly();
+  }
+
+  /** Writing a new issue (DWEB-65). */
+  async function newIssuePage(owner, repo) {
+    const at = `${owner}/${repo}`;
+    const kept = writingStore(`issue/${at}/new`, await login());
+    document.title = `New issue - ${at}`;
+    const title = el("input", { type: "text", "aria-label": "Title", placeholder: "Title", maxlength: 256 });
+    const heading = kept.of("title");
+    title.value = heading.get();
+    title.addEventListener("input", () => heading.set(title.value));
+    const write = composer("Description", [["Open issue", async (body) => {
+      if (!title.value.trim()) throw new Error("Give it a title first.");
+      const { number } = await send(`/api/repo/${at}/issue`, { title: title.value, body });
+      heading.set("");
+      location.assign(`/issue/${at}/${number}`);
+    }, true]], [], kept.of("body"));
+    write.text.rows = 10;
+    show(
+      el("header", { class: "pad" },
+        top(el("a", { href: `/pr/${at}` }, at), outside(onGitHub(), "GitHub")),
+        el("h1", {}, "New issue")),
+      el("div", { class: "pad edit" }, title, write.element));
     if (wasReadOnly()) readOnly();
   }
 
@@ -3108,13 +3261,15 @@
     const pull = /^\/pr\/([^/]+\/[^/]+\/\d+)$/.exec(location.pathname);
     const repo = /^\/pr\/([^/]+)\/([^/]+)$/.exec(location.pathname);
     const issue = /^\/issue\/([^/]+\/[^/]+\/\d+)$/.exec(location.pathname);
+    const fresh = /^\/issue\/([^/]+)\/([^/]+)\/new$/.exec(location.pathname);
     const commit = /^\/commit\/([^/]+)\/([^/]+)\/([0-9a-f]{7,40})$/.exec(location.pathname);
     const compare = /^\/compare\/([^/]+)\/([^/]+)\/(.+?)\.\.\.(.+)$/.exec(location.pathname);
     const browse = /^\/code\/([^/]+)\/([^/]+)$/.exec(location.pathname);
     const run = /^\/run\/([^/]+)\/([^/]+)\/(\d+)$/.exec(location.pathname);
     const runs = /^\/runs\/([^/]+)\/([^/]+)$/.exec(location.pathname);
-    listed = !pull && !issue && !commit && !compare && !browse && !run;
+    listed = !pull && !issue && !commit && !compare && !browse && !run && !fresh;
     return visit((current) => (pull ? pullPage(pull[1], current) : repo ? repoPage(repo[1], repo[2]) : issue ? issuePage(issue[1])
+      : fresh ? newIssuePage(fresh[1], fresh[2])
       : commit ? changesPage(commit[1], commit[2], { to: commit[3] })
       : compare ? changesPage(compare[1], compare[2], { from: decoded(compare[3]), to: decoded(compare[4]) })
       : browse ? codePage(browse[1], browse[2])

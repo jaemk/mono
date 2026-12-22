@@ -119,6 +119,7 @@ pub fn router(state: State) -> Router {
         .route("/compare/{owner}/{repo}/{*range}", get(index))
         .route("/code/{owner}/{repo}", get(index))
         .route("/{owner}/{repo}/commit/{sha}", get(github_commit_path))
+        .route("/{owner}/{repo}/issues/new", get(github_new_issue_path))
         .route("/{owner}/{repo}/compare/{*range}", get(github_compare_path))
         .route("/{owner}/{repo}/pull/{number}", get(github_path))
         .route("/{owner}/{repo}/pull/{number}/{*rest}", get(github_path))
@@ -158,6 +159,12 @@ pub fn router(state: State) -> Router {
         .route("/api/comment/{id}/edit", post(edit))
         .route("/api/comment/{id}/delete", post(delete))
         .route("/api/comment/{id}/react", post(react))
+        .route("/api/comment/{id}/hide", post(hide))
+        .route("/api/repo/{owner}/{repo}/issue", post(new_issue))
+        .route(
+            "/api/pull/{owner}/{repo}/{number}/milestones",
+            get(milestones),
+        )
         .layer(tower_http::compression::CompressionLayer::new())
         .layer(set(header::CACHE_CONTROL, "private, no-store"))
         .layer(set(header::CONTENT_SECURITY_POLICY, POLICY))
@@ -266,6 +273,13 @@ async fn github_issue_path(Path(named): Path<Named>) -> Response {
             named.owner, named.repo, named.number
         ))
         .into_response(),
+        false => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn github_new_issue_path(Path(repo): Path<Repo>) -> Response {
+    match repo.named().ok() {
+        true => Redirect::to(&format!("/issue/{}/{}/new", repo.owner, repo.repo)).into_response(),
         false => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -1773,6 +1787,104 @@ async fn delete(
     answer(&state, jar, done.map(|_| json!({ "deleted": true })))
 }
 
+/// Why a comment is folded, or nothing to unfold it.
+#[derive(Deserialize)]
+struct Hiding {
+    why: Option<String>,
+}
+
+const WHY_HIDDEN: [&str; 6] = [
+    "OUTDATED",
+    "RESOLVED",
+    "OFF_TOPIC",
+    "DUPLICATE",
+    "SPAM",
+    "ABUSE",
+];
+
+/// Folding a comment for everyone, or unfolding it (DWEB-65).
+async fn hide(
+    AxumState(state): AxumState<State>,
+    Path(id): Path<String>,
+    Writer(SignedIn { session, jar }): Writer,
+    Json(Hiding { why }): Json<Hiding>,
+) -> Response {
+    if !id_ok(&id) {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    let token = &session.token;
+    let done = match why {
+        Some(why) if !WHY_HIDDEN.contains(&why.as_str()) => {
+            return bad(jar, "Not a reason to hide a comment.");
+        }
+        Some(why) => {
+            let variables = json!({ "id": id, "why": why });
+            let done = github::mutate(&state, token, github::HIDE, variables).await;
+            done.map(|mut d| d["minimizeComment"]["minimizedComment"].take())
+        }
+        None => {
+            let done = github::mutate(&state, token, github::UNHIDE, json!({ "id": id })).await;
+            done.map(|mut d| d["unminimizeComment"]["unminimizedComment"].take())
+        }
+    };
+    answer(&state, jar, done)
+}
+
+/// The open milestones of the repository, to put an issue or a pull request in (DWEB-65).
+async fn milestones(
+    AxumState(state): AxumState<State>,
+    Path(named): Path<Named>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    if !named.ok() {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    let path = format!("{}/milestones?state=open&per_page=100", named.repo_path());
+    let read = github::get(&state, &session.token, &path).await;
+    let listed = read.map(|found| {
+        let all = found.as_array().into_iter().flatten();
+        let named = all.map(|m| json!({ "number": m["number"], "title": m["title"] }));
+        Value::Array(named.collect())
+    });
+    answer(&state, jar, listed)
+}
+
+#[derive(Deserialize)]
+struct NewIssue {
+    title: String,
+    #[serde(default)]
+    body: String,
+}
+
+/// Opens an issue (DWEB-65).
+async fn new_issue(
+    AxumState(state): AxumState<State>,
+    Path(repo): Path<Repo>,
+    Writer(SignedIn { session, jar }): Writer,
+    Json(NewIssue { title, body }): Json<NewIssue>,
+) -> Response {
+    let named = repo.named();
+    if !named.ok() {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    let title = title.trim();
+    if !title_ok(title) {
+        return bad(jar, "A title is one line.");
+    }
+    if body.chars().count() > LONGEST {
+        return bad(jar, "The description is too long.");
+    }
+    let sent = json!({ "title": title, "body": body });
+    let path = format!("{}/issues", named.repo_path());
+    let done = github::post(&state, &session.token, &path, sent).await;
+    answer(&state, jar, done.map(|d| json!({ "number": d["number"] })))
+}
+
+/// Whether GitHub takes `title` for an issue or a pull request.
+fn title_ok(title: &str) -> bool {
+    !title.is_empty() && title.chars().count() <= 256 && !title.contains('\n')
+}
+
 #[derive(Deserialize)]
 struct Reaction {
     content: String,
@@ -2114,6 +2226,34 @@ enum Act {
     ApproveRun {
         run: u64,
     },
+    /// Puts it in a milestone, or takes it out of the one it is in (DWEB-65).
+    Milestone {
+        number: Option<u64>,
+    },
+    /// Leaves commenting to those who can write, or opens it to all again.
+    Lock {
+        on: bool,
+    },
+    /// Whether GitHub tells the user of what happens on it.
+    Subscribe {
+        id: String,
+        on: bool,
+    },
+    /// Opens a pull request taking back a merged one.
+    Revert {
+        id: String,
+    },
+    /// Makes the branch of a merged or closed pull request again, at its last commit.
+    RestoreBranch {
+        branch: String,
+        commit: String,
+    },
+    /// Puts it in the merge queue, or takes it out.
+    Queue {
+        id: String,
+        on: bool,
+        commit: String,
+    },
 }
 
 const METHODS: [&str; 3] = ["MERGE", "SQUASH", "REBASE"];
@@ -2245,7 +2385,7 @@ async fn act(
         }
         Act::Edit { title, body, issue } => {
             let title = title.trim();
-            if title.is_empty() || title.chars().count() > 256 || title.contains('\n') {
+            if !title_ok(title) {
                 return bad(jar, "A title is one line.");
             }
             if body.chars().count() > LONGEST {
@@ -2323,6 +2463,61 @@ async fn act(
             let path = format!("{repo}/actions/runs/{run}/approve");
             let done = github::post(&state, token, &path, json!({})).await;
             done.map(|_| json!({ "approved": true }))
+        }
+        Act::Milestone { number } => {
+            let sent = json!({ "milestone": number });
+            let done = github::patch(&state, token, &format!("{repo}/issues/{n}"), sent).await;
+            done.map(|d| match &d["milestone"] {
+                Value::Null => json!({ "milestone": null }),
+                m => json!({ "milestone": { "number": m["number"], "title": m["title"] } }),
+            })
+        }
+        Act::Lock { on } => {
+            let path = format!("{repo}/issues/{n}/lock");
+            let done = match on {
+                true => github::put(&state, token, &path, json!({})).await,
+                false => github::delete(&state, token, &path).await,
+            };
+            done.map(|_| json!({ "locked": on }))
+        }
+        Act::Subscribe { id, on } => {
+            if !id_ok(&id) {
+                return bad(jar, "Not a conversation.");
+            }
+            let to = if on { "SUBSCRIBED" } else { "UNSUBSCRIBED" };
+            let done = mutate(github::SUBSCRIBE, json!({ "id": id, "state": to })).await;
+            done.map(|mut d| d["updateSubscription"]["subscribable"].take())
+        }
+        Act::Revert { id } => {
+            if !id_ok(&id) {
+                return bad(jar, "Not a pull request.");
+            }
+            let done = mutate(github::REVERT, json!({ "id": id })).await;
+            done.map(|mut d| d["revertPullRequest"]["revertPullRequest"].take())
+        }
+        Act::RestoreBranch { branch, commit } => {
+            // GitHub's own rules for a name are checked by it; this keeps to one ref.
+            if ref_path(&branch).is_none() || !commit_ok(&commit) {
+                return bad(jar, "Not a branch.");
+            }
+            let sent = json!({ "ref": format!("refs/heads/{branch}"), "sha": commit });
+            let done = github::post(&state, token, &format!("{repo}/git/refs"), sent).await;
+            done.map(|d| json!({ "id": d["node_id"] }))
+        }
+        Act::Queue { id, on, commit } => {
+            if !id_ok(&id) || !commit_ok(&commit) {
+                return bad(jar, "Not a pull request.");
+            }
+            let done = match on {
+                true => mutate(github::ENQUEUE, json!({ "id": id, "head": commit })).await,
+                false => mutate(github::DEQUEUE, json!({ "id": id })).await,
+            };
+            done.map(|mut d| match on {
+                true => {
+                    json!({ "mergeQueueEntry": d["enqueuePullRequest"]["mergeQueueEntry"].take() })
+                }
+                false => json!({ "mergeQueueEntry": null }),
+            })
         }
     };
     answer(&state, jar, done)
