@@ -239,7 +239,7 @@ The site has a web app manifest and icons, so it can be added to a phone's home 
 ### DWEB-38
 The server reads no more than it shows: a file over 10 MiB is answered 413, and only the last
 256 KiB of a job's log is asked for and kept. Each login may make 120 of the larger reads
-(files, logs, searches) a minute; more are answered 429 with `Retry-After`.
+(files, logs, searches, ranges) a minute; more are answered 429 with `Retry-After`.
 
 ### DWEB-39
 A file's section has "Comment on file", which starts a thread on the file as a whole
@@ -249,7 +249,7 @@ added lines marked) in place of the diff until "View changes".
 ### DWEB-40
 The conversation tells what happened between what was said: commits, force pushes, review
 requests, labels, renames, and the pull request being made a draft, readied, closed, reopened,
-or merged (the last 80). Comments of a review begun on GitHub and not submitted, which only their
+or merged (the last 80; with older ones it links to GitHub). Comments of a review begun on GitHub and not submitted, which only their
 author sees, say so.
 
 ### DWEB-41

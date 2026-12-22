@@ -499,6 +499,7 @@ query($owner: String!, $name: String!, $number: Int!) {
         UNLABELED_EVENT, MERGED_EVENT, CLOSED_EVENT, REOPENED_EVENT, READY_FOR_REVIEW_EVENT,
         CONVERT_TO_DRAFT_EVENT, RENAMED_TITLE_EVENT
       ]) {
+        pageInfo { hasPreviousPage }
         nodes {
           __typename
           ... on PullRequestCommit {
@@ -552,6 +553,7 @@ query($owner: String!, $name: String!, $number: Int!) {
         CLOSED_EVENT, REOPENED_EVENT, LABELED_EVENT, UNLABELED_EVENT, RENAMED_TITLE_EVENT,
         CROSS_REFERENCED_EVENT
       ]) {
+        pageInfo { hasPreviousPage }
         nodes {
           __typename
           ... on ClosedEvent { createdAt actor { login } }
