@@ -187,7 +187,9 @@ One behind its base can be brought up to date (`update-branch`, of the commit th
 Merging, deleting a branch, and deleting a comment ask first in the page ("Squash into main?"
 with Merge and Cancel in place of the buttons), not in a dialog. After a review, a merge, a
 draft change, auto-merge, or a reviewer request, the pull request is read again and its state,
-conflicts, checks, reviewers, and merge box are shown as they now are.
+conflicts, checks, reviewers, and merge box are shown as they now are; what is being written in
+them stays. While GitHub works out whether it can be merged the box says so, and it is asked
+again a few times.
 
 ### DWEB-29
 A failed GitHub Actions check (not another app's) shows the last 80 lines of its job's log, and re-runs the failed
