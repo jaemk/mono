@@ -358,3 +358,8 @@ link to GitHub. A pull request's head branch and a repository's page link there.
 ### DWEB-59
 The lists of the first page are tabs, one shown at a time: the one last chosen (kept for
 each login), or else the first with anything in it. A single list has no tabs.
+
+### DWEB-60
+From 1000px wide, a pull request's files are listed in a column beside the code that stays
+while scrolling, and "Side by side" (kept in the browser) shows the old and new code next to
+each other. Narrower, there is one column whatever was chosen.

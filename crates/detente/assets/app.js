@@ -1479,6 +1479,22 @@
    * A line of code. Its indent is kept in `--tabs` and `--spaces`, so the rest of a wrapped
    * line is set in from where its code starts.
    */
+  /** Whether the window is as wide as a desktop's (DWEB-60). */
+  const wide = () => Boolean(window.matchMedia?.("(min-width: 1000px)").matches);
+  /** Whether the old and new code are side by side: chosen, and only where there is room. */
+  const split = () => {
+    try { return wide() && window.localStorage.getItem("detente:split") === "on"; } catch { return false; }
+  };
+  /** The new side of a line both sides have, beside it: a copy, so not read out twice. */
+  const twin = (line, number) => {
+    const cell = line.querySelector(".c").cloneNode(true);
+    line.append(...[el("span", { class: "n" }, String(number)), el("span", { class: "s" }), cell].map((part) => {
+      part.classList.add("twin");
+      part.setAttribute("aria-hidden", "true");
+      return part;
+    }));
+  };
+
   function code(text, found, carry, changed = []) {
     const cell = el("span", { class: "c" }, ...(text ? marked(highlight(text, found, carry), changed) : [" "]));
     const indent = /^[\t ]*/.exec(text)[0];
@@ -1547,7 +1563,13 @@
           widest(b);
           const shown = [];
           for (let n = a; n <= b; n++) {
-            shown.push(el("div", { class: "ln" }, el("span", { class: "n" }, String(n)), el("span", { class: "s" }), code(all[n - 1] ?? "", found)));
+            const line = el("div", { class: "ln" }, el("span", { class: "n" }, String(n)), el("span", { class: "s" }), code(all[n - 1] ?? "", found));
+            if (split()) {
+              // The number is the new file's.
+              twin(line, n);
+              line.firstChild.textContent = "";
+            }
+            shown.push(line);
           }
           if (a === start) {
             row.before(...shown);
@@ -1742,7 +1764,22 @@
           changes.set(added + k, now);
         }
       }
+      const sides = split();
+      // Side by side, the lines removed and those added in their place.
+      let pair = null;
+      const place = (kind) => {
+        if (!sides || !"+-".includes(kind)) {
+          pair = null;
+          return body;
+        }
+        if (!pair || (kind === "-" && pair.now.childNodes.length)) {
+          pair = { was: el("div", {}), now: el("div", {}) };
+          body.append(el("div", { class: "pair" }, pair.was, pair.now));
+        }
+        return kind === "-" ? pair.was : pair.now;
+      };
       rows.forEach((row, i) => {
+        const into = place(row.kind);
         if (row.kind === "@") {
           open.old = {};
           open.now = {};
@@ -1769,10 +1806,14 @@
             });
           }
           if (row.kind === " ") open.old = { open: open.now.open };
-          body.append(line);
+          if (sides && row.kind === " ") {
+            twin(line, row.now);
+            line.firstChild.textContent = String(row.was);
+          }
+          into.append(line);
           lineAt.set(i, line);
         }
-        body.append(...(under.get(i) || []));
+        into.append(...(under.get(i) || []));
       });
       // What follows the last hunk, of unknown length until it is read.
       const below = Math.max(0, ...rows.map((r) => r.now || 0)) + 1;
@@ -2002,7 +2043,8 @@
     const markAll = el("button", { type: "button", on: { click: () => act([markAll], status, async () => {
       for (const s of files()) await s.mark(true);
     }).then(() => refresh()) } }, "Mark all viewed");
-    const was = index.querySelector("details")?.open;
+    // Beside the files it stays open, where there is room for it.
+    const was = index.querySelector("details")?.open ?? wide();
     index.replaceChildren(el("details", { class: "card files", open: was }, summary,
       el("div", { class: "body" }, el("div", { class: "buttons" }, !page.read && page.pull.id && markAll, fold, status), all)));
     const drawIndex = () => {
@@ -2167,7 +2209,9 @@
       live(page, () => pull.bodyHTML && card("Description", true, clamped(text(pull.bodyHTML)))),
       live(page, () => checks(pull, page)), live(page, () => reviewers(pull, page)), assignees(pull, page), labels(pull, page), conversation(pull, now, page),
       missing > 0 && el("p", { class: "pad muted small" }, outside(`${pull.url}/files`, `${missing} more review threads are on GitHub.`)),
-      rangePicker(api, pull, (range) => load(range)), index, wrapToggle(list), list, progress, review, mergeBox(page), banner);
+      rangePicker(api, pull, (range) => load(range)),
+      el("div", { class: "columns" }, index, el("div", {}, wrapToggle(list), list, progress)),
+      review, mergeBox(page), banner);
     if (wasReadOnly()) readOnly();
 
     const viewed = new Set(await marks);
@@ -2234,9 +2278,16 @@
     // Resolved threads can be left out, to read what is still open.
     const hide = el("input", { type: "checkbox" });
     hide.addEventListener("change", () => list.classList.toggle("hide-done", hide.checked));
-    if (plain) return el("div", { class: "wrap small muted" }, el("label", {}, box, " Wrap long lines"));
+    // The rows are made anew for it, so the page is.
+    const beside = el("input", { type: "checkbox", on: { change: () => {
+      try { window.localStorage.setItem("detente:split", beside.checked ? "on" : "off"); } catch { /* not kept */ }
+      start();
+    } } });
+    beside.checked = split();
+    const sides = el("label", { class: "wide-only" }, beside, " Side by side");
+    if (plain) return el("div", { class: "wrap small muted" }, el("label", {}, box, " Wrap long lines"), " ", plain === "diff" && sides);
     return el("div", { class: "wrap small muted" },
-      el("label", {}, box, " Wrap long lines"), " ",
+      el("label", {}, box, " Wrap long lines"), " ", sides, " ",
       el("label", {}, hide, " Hide resolved threads"),
       el("p", { class: "keys" }, "Keys: j and k files, n and p open threads, v viewed."));
   }
@@ -2272,7 +2323,7 @@
         el("a", { class: "row", href: `/commit/${owner}/${repo}/${c.sha}` }, el("b", {}, titled(c.message)),
           el("span", { class: "facts small muted" }, el("code", {}, c.sha.slice(0, 7)), c.author)))),
       sections.length > 1 && card(`Files (${sections.length})`, false, sections.map((s) => el("div", { class: "check" }, go(s)))),
-      wrapToggle(list, true), list,
+      wrapToggle(list, "diff"), list,
       !sections.length ? el("p", { class: "pad muted" }, "No files changed.")
         : sections.length >= 300 && el("p", { class: "pad muted" }, outside(found.url || home, "GitHub lists 300 files at most; the rest are there.")));
   }

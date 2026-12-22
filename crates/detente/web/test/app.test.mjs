@@ -422,7 +422,7 @@ test("settings, keys, and the bar's other places", async () => {
   assert.equal([...sheet.querySelectorAll("a")].find((l) => l.textContent === "GitHub").href, "https://github.com/o/r/pull/7");
 
   // Resolved threads can be left out; a file's open threads are resolved together.
-  const hide = [...view.querySelectorAll(".wrap input")][1];
+  const hide = [...view.querySelectorAll(".wrap label")].find((l) => /Hide resolved/.test(l.textContent)).querySelector("input");
   hide.checked = true;
   hide.dispatchEvent(new window.Event("change"));
   assert.ok(a.parentElement.classList.contains("hide-done"));
@@ -2097,3 +2097,33 @@ test("a repository's code is browsed at a ref", async () => {
   assert.match(cut.view.textContent, /2 more lines on GitHub/);
 });
 
+test("a wide window has the files beside the code, and the two sides beside each other", async () => {
+  const wide = (window) => { window.matchMedia = () => ({ matches: true }); };
+  const given = answers(pull({ reviewThreads: { totalCount: 1, nodes: [thread()] } }), [file("a.rs")]);
+  const { view, window } = await page("/pr/o/r/7", given, wide);
+  assert.equal(view.querySelector(".columns details.files").open, true, "the files are open");
+  assert.equal(view.querySelector(".pair"), null, "one column until asked");
+  const box = [...view.querySelectorAll(".wrap label")].find((l) => /Side by side/.test(l.textContent)).querySelector("input");
+  box.checked = true;
+  box.dispatchEvent(new window.Event("change"));
+  await settle(window);
+  const texts = (root) => [...root.querySelectorAll(":scope > .ln")].map((l) => l.querySelector(".c").textContent);
+  const pairs = [...view.querySelectorAll(".pair")].map((p) => [...p.children].map(texts));
+  assert.deepEqual(pairs, [[["two"], ["TWO", "<script>"]], [["x"], ["y"]]]);
+  assert.ok(view.querySelector(".pair > :last-child > .thread"), "a thread is on its side");
+  const both = view.querySelector(".ln:has(.twin)");
+  assert.deepEqual([...both.querySelectorAll(".n")].map((n) => n.textContent), ["1", "1"]);
+  assert.equal(both.querySelectorAll("[aria-hidden=true].c").length, 1, "the copy is not read out");
+  // Lines the diff leaves out are on both sides when shown, numbered as the new file's.
+  const text = Array.from({ length: 30 }, (_, n) => `line ${n + 1}`).join("\n");
+  const answered = window.fetch;
+  window.fetch = async (url, options) => (String(url).includes("/raw?") ? { ok: true, status: 200, text: async () => text } : answered(url, options));
+  view.querySelector(".gap .show").click();
+  await settle(window);
+  const shown = [...view.querySelectorAll(".ln")].find((l) => /line 5/.test(l.textContent));
+  assert.deepEqual([...shown.querySelectorAll(".n, .c")].map((n) => n.textContent), ["", "line 5", "5", "line 5"]);
+  // Kept, but one column where there is no room.
+  const narrow = await page("/pr/o/r/7", given, (w) => w.localStorage.setItem("detente:split", "on"));
+  assert.equal(narrow.view.querySelector(".pair"), null);
+  assert.equal(narrow.view.querySelector("details.files").open, false);
+});
