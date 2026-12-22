@@ -27,6 +27,10 @@ struct Fake {
     refuse: Option<StatusCode>,
     /// Installations of the app the user can use.
     installations: u64,
+    /// What each was given: not said when null.
+    permissions: Value,
+    /// Where its own pages are.
+    url: String,
 }
 type GitHub = Arc<Mutex<Fake>>;
 
@@ -63,7 +67,13 @@ async fn installations(AxumState(fake): AxumState<GitHub>) -> Json<Value> {
     let mut fake = fake.lock().unwrap();
     fake.asked.push(("installations".into(), Value::Null));
     let ids: Vec<Value> = (1..=fake.installations)
-        .map(|id| json!({ "id": id }))
+        .map(|id| {
+            json!({
+                "id": id, "account": { "login": format!("org{id}") },
+                "html_url": format!("{}/settings/installations/{id}", fake.url),
+                "permissions": fake.permissions,
+            })
+        })
         .collect();
     Json(json!({ "total_count": fake.installations, "installations": ids }))
 }
@@ -590,6 +600,7 @@ async fn site_with(config: Config) -> (TestServer, GitHub) {
         .with_state(github.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
+    github.lock().unwrap().url = url.clone();
     tokio::spawn(async move { axum::serve(listener, fake).await.unwrap() });
 
     let state = service::init(Config {
@@ -1986,7 +1997,8 @@ async fn workflow_runs_are_listed_read_and_approved_as_the_user() {
     // Refused for want of the permission, it says which.
     let act = json!({ "action": "deploy", "environment": 3, "approve": true });
     let refused = write(&server, "/api/repo/o/r/run/8/act", act.clone()).await;
-    assert_eq!(refused.status_code(), 502);
+    assert_eq!(refused.status_code(), 403);
+    assert_eq!(refused.json::<Value>()["kind"], "not_installed");
     refused.assert_text_contains("Deployments permission");
     // From elsewhere, nothing is approved.
     let elsewhere = server
@@ -2206,6 +2218,46 @@ async fn the_first_page_says_what_the_site_is_until_signed_in() {
         (&who["wide"], &who["wider"]),
         (&json!(false), &json!(false))
     );
+}
+
+/// DWEB-66
+#[tokio::test]
+async fn permissions_the_app_was_not_given_are_named_with_where_to_give_them() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let given = json!({
+        "pull_requests": "write", "contents": "write", "issues": "write", "actions": "write",
+        "deployments": "write", "checks": "read", "statuses": "write", "metadata": "read",
+    });
+    let missing = async |permissions: Value| {
+        github.lock().unwrap().permissions = permissions;
+        server.get("/api/me").await.json::<Value>()["missing"].clone()
+    };
+    assert_eq!(missing(given.clone()).await, json!([]));
+    // Not said by GitHub, nothing is known to be missing.
+    assert_eq!(missing(Value::Null).await, json!([]));
+
+    // One never given, and one only to read with.
+    let mut less = given;
+    less.as_object_mut().unwrap().remove("deployments");
+    less["actions"] = json!("read");
+    let found = missing(less).await;
+    let url = format!("{}/settings/installations/1", github.lock().unwrap().url);
+    assert_eq!(
+        found,
+        json!([{ "account": "org1", "url": url, "permissions": [
+            { "name": "Actions", "what": "runs, their logs, and starting them again" },
+            { "name": "Deployments", "what": "approving releases" },
+        ] }])
+    );
+    // Seen to have them all, the page does not have it asked again.
+    let me: Value = server.get("/api/me?installed=true").await.json();
+    assert_eq!(me["missing"], json!([]));
+
+    // Only GitHub's own pages are led to.
+    github.lock().unwrap().url = "https://elsewhere.example".into();
+    let me: Value = server.get("/api/me").await.json();
+    assert_eq!(me["missing"], json!([]));
 }
 
 /// DWEB-48
