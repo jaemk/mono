@@ -455,7 +455,12 @@ query($owner: String!, $name: String!, $number: Int!) {
       author { login avatarUrl }
       baseRefName baseRefOid headRefName headRefOid additions deletions changedFiles
       reviewDecision mergeable mergeStateStatus isCrossRepository viewerCanUpdateBranch
-      viewerDidAuthor
+      viewerDidAuthor locked viewerSubscription viewerCanSubscribe
+      isMergeQueueEnabled isInMergeQueue mergeQueueEntry { position }
+      milestone { number title }
+      linked: closingIssuesReferences(first: 20) {
+        nodes { number title state stateReason repository { nameWithOwner } }
+      }
       viewerLatestReview { commit { oid } }
       headRef { id }
       autoMergeRequest { mergeMethod }
@@ -544,6 +549,15 @@ query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     issue(number: $number) {
       id number title url state stateReason createdAt updatedAt body bodyHTML viewerCanUpdate
+      locked viewerSubscription viewerCanSubscribe
+      milestone { number title }
+      parent { number title state stateReason repository { nameWithOwner } }
+      subIssues(first: 50) {
+        totalCount nodes { number title state stateReason repository { nameWithOwner } }
+      }
+      linked: closedByPullRequestsReferences(first: 20, includeClosedPrs: true) {
+        nodes { number title state isDraft repository { nameWithOwner } }
+      }
       repository { viewerPermission }
       author { login avatarUrl }
       assignees(first: 20) { nodes { login } }
@@ -582,6 +596,7 @@ fragment said on Comment {
   ... on Updatable { viewerCanUpdate }
   ... on Deletable { viewerCanDelete }
   ... on Reactable { reactionGroups { content viewerHasReacted reactors { totalCount } } }
+  ... on Minimizable { isMinimized minimizedReason viewerCanMinimize }
   ... on IssueComment { url }
   ... on PullRequestReviewComment { url commentState: state }
   ... on PullRequestReview { url }
@@ -665,6 +680,46 @@ mutation($id: ID!) { deleteIssueComment(input: { id: $id }) { clientMutationId }
 
 pub const DELETE_REVIEW_COMMENT: &str = r#"
 mutation($id: ID!) { deletePullRequestReviewComment(input: { id: $id }) { clientMutationId } }"#;
+
+/// Folds a comment for everyone, as what `$why` says of it.
+pub const HIDE: &str = r#"
+mutation($id: ID!, $why: ReportedContentClassifiers!) {
+  minimizeComment(input: { subjectId: $id, classifier: $why }) {
+    minimizedComment { isMinimized minimizedReason }
+  }
+}"#;
+
+pub const UNHIDE: &str = r#"
+mutation($id: ID!) {
+  unminimizeComment(input: { subjectId: $id }) {
+    unminimizedComment { isMinimized minimizedReason }
+  }
+}"#;
+
+pub const SUBSCRIBE: &str = r#"
+mutation($id: ID!, $state: SubscriptionState!) {
+  updateSubscription(input: { subscribableId: $id, state: $state }) {
+    subscribable { viewerSubscription }
+  }
+}"#;
+
+/// Opens a pull request taking back what a merged one changed.
+pub const REVERT: &str = r#"
+mutation($id: ID!) {
+  revertPullRequest(input: { pullRequestId: $id }) { revertPullRequest { number } }
+}"#;
+
+pub const ENQUEUE: &str = r#"
+mutation($id: ID!, $head: GitObjectID!) {
+  enqueuePullRequest(input: { pullRequestId: $id, expectedHeadOid: $head }) {
+    mergeQueueEntry { position }
+  }
+}"#;
+
+pub const DEQUEUE: &str = r#"
+mutation($id: ID!) {
+  dequeuePullRequest(input: { id: $id }) { mergeQueueEntry { position } }
+}"#;
 
 const GROUPS: &str = "reactionGroups { content viewerHasReacted reactors { totalCount } }";
 

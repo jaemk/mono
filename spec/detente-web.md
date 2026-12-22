@@ -410,3 +410,15 @@ lead there. An open pull request says which runs of its head wait for a person.
 
 Approving a deployment needs the GitHub App's Deployments permission (read and write), accepted
 where it is installed; the refusal without it says so.
+
+### DWEB-65
+What GitHub's own pages of a pull request and an issue offer besides, by what the user may do
+there. A card, "Milestone and notifications", puts it in one of the open milestones or takes it out, subscribes to it or
+not, and locks the conversation (asked about first) or unlocks it. Cards list the issues a pull
+request closes, and for an issue its pull requests, the issue it is part of, and its sub-issues. A
+comment can be hidden for everyone, with one of GitHub's reasons, and unhidden; a hidden one is a
+line saying why until it is asked for. A merged pull request can be reverted, which opens a pull
+request and links to it, and a branch that was deleted is restored at the last commit. Where the
+base branch has a merge queue, a pull request is added to it or taken out, in place of merging.
+`/issue/OWNER/NAME/new`, linked from the repository's page and where GitHub's own path leads, opens
+an issue; what is written is kept until then.
