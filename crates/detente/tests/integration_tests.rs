@@ -328,9 +328,55 @@ async fn rest(
             "state": body["state"], "state_reason": body["state_reason"],
         }),
         "logs" => return axum::response::Redirect::to("/raw-log").into_response(),
+        "runs" => {
+            let query = uri.query().unwrap_or_default().to_owned();
+            (fake.lock().unwrap().asked).push(("runs".into(), json!(query)));
+            let runs = [
+                a_run(5, "completed", Some("success")),
+                a_run(9, "waiting", None),
+                a_run(7, "completed", Some("action_required")),
+            ];
+            json!({ "workflow_runs": runs })
+        }
+        "9" if path.contains("/runs/") => a_run(9, "waiting", None),
+        "5" if path.contains("/runs/") => a_run(5, "completed", Some("failure")),
+        "jobs" => json!({ "jobs": [
+            { "id": 11, "name": "build", "status": "completed", "conclusion": "success",
+              "started_at": "2026-12-20T01:00:00Z", "completed_at": "2026-12-20T01:02:03Z",
+              "html_url": "https://github.com/o/r/actions/runs/9/job/11",
+              "steps": [{ "name": "test", "status": "completed", "conclusion": "success", "number": 1 }] },
+            { "id": 12, "name": "publish", "status": "waiting", "conclusion": null },
+        ] }),
+        "pending_deployments" if method == "GET" => json!([{
+            "environment": { "id": 3, "name": "release" }, "wait_timer": 0,
+            "current_user_can_approve": true, "reviewers": [
+                { "type": "User", "reviewer": { "login": "ann" } },
+                { "type": "Team", "reviewer": { "name": "ops" } },
+            ],
+        }]),
+        // An app that was not given the permission to approve deployments.
+        "pending_deployments" if path.contains("/runs/8/") => {
+            let said = json!({ "message": "Resource not accessible by integration" });
+            return (axum::http::StatusCode::FORBIDDEN, Json(said)).into_response();
+        }
+        "r" => json!({ "permissions": { "push": true } }),
         _ => json!({}),
     };
     Json(answer).into_response()
+}
+
+/// A workflow run as GitHub's REST api gives it.
+fn a_run(id: u64, status: &str, conclusion: Option<&str>) -> Value {
+    json!({
+        "id": id, "name": "release", "display_title": "release 1.0", "run_number": 4,
+        "run_attempt": 2, "event": "push", "status": status, "conclusion": conclusion,
+        "head_branch": "main", "head_sha": "c", "actor": { "login": "ann" },
+        "triggering_actor": { "login": "bo", "avatar_url": "https://a.example/bo" },
+        "created_at": "2026-12-20T00:00:00Z", "updated_at": "2026-12-20T02:00:00Z",
+        "run_started_at": format!("2026-12-20T01:00:{id:02}Z"),
+        "html_url": format!("https://github.com/o/r/actions/runs/{id}"),
+        "pull_requests": [{ "number": 7, "id": 1 }],
+    })
 }
 
 async fn raw_log(AxumState(fake): AxumState<GitHub>, headers: HeaderMap) -> String {
@@ -475,6 +521,16 @@ async fn site_with(config: Config) -> (TestServer, GitHub) {
             "/repos/{owner}/{repo}/actions/runs/{run}/approve",
             post(rest),
         )
+        .route("/repos/{owner}/{repo}/actions/runs", get(rest))
+        .route("/repos/{owner}/{repo}/actions/runs/{run}", get(rest))
+        .route("/repos/{owner}/{repo}/actions/runs/{run}/jobs", get(rest))
+        .route("/repos/{owner}/{repo}/actions/runs/{run}/rerun", post(rest))
+        .route(
+            "/repos/{owner}/{repo}/actions/runs/{run}/pending_deployments",
+            get(rest).post(rest),
+        )
+        .route("/repos/{owner}/{repo}/actions/jobs/{job}/rerun", post(rest))
+        .route("/repos/{owner}/{repo}", get(rest))
         .route("/raw-log", get(raw_log))
         .route("/repos/o/renamed/{*rest}", get(renamed).post(renamed))
         .route("/repositories/5/issues/{number}/comments", post(posted))
@@ -1659,6 +1715,146 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
 }
 
 /// DWEB-32, DWEB-34
+/// DWEB-64
+#[tokio::test]
+async fn workflow_runs_are_listed_read_and_approved_as_the_user() {
+    let (server, github) = site(ORIGIN).await;
+    for (path, to) in [
+        ("/o/r/actions", "/runs/o/r"),
+        ("/o/r/actions/runs/9", "/run/o/r/9"),
+        ("/o/r/actions/runs/9/job/11", "/run/o/r/9"),
+    ] {
+        assert_eq!(server.get(path).await.header("location"), to, "{path}");
+    }
+    for path in ["/api/repo/o/r/runs", "/api/repo/o/r/run/9"] {
+        server
+            .get(path)
+            .expect_failure()
+            .await
+            .assert_status_unauthorized();
+    }
+    sign_in(&server).await;
+    server
+        .get("/run/o/r/9")
+        .await
+        .assert_text_contains("app.js");
+    server.get("/runs/o/r").await.assert_text_contains("app.js");
+
+    let ids = |body: Value| -> Vec<u64> {
+        let runs = body["runs"].as_array().unwrap().iter();
+        runs.map(|r| r["id"].as_u64().unwrap()).collect()
+    };
+    let all: Value = server.get("/api/repo/o/r/runs").await.json();
+    assert_eq!(
+        all["runs"][0],
+        json!({
+            "id": 9, "workflow": "release", "number": 4, "title": "release 1.0", "attempt": 2,
+            "event": "push", "state": "WAITING", "branch": "main", "head": "c",
+            "actor": { "login": "bo", "avatarUrl": "https://a.example/bo" },
+            "startedAt": "2026-12-20T01:00:09Z", "updatedAt": "2026-12-20T02:00:00Z",
+            "url": "https://github.com/o/r/actions/runs/9", "pulls": [7],
+        })
+    );
+    assert_eq!(ids(all), [9, 7, 5], "the latest first");
+    // Asked for in two states, each is listed once.
+    let waiting = server.get("/api/repo/o/r/runs?state=waiting").await.json();
+    assert_eq!(ids(waiting), [9, 7, 5]);
+    // Of a commit, those that wait for a person.
+    let head = "c".repeat(40);
+    let of = server.get(&format!("/api/repo/o/r/runs?head={head}")).await;
+    assert_eq!(ids(of.json()), [9, 7]);
+    assert_eq!(
+        asked(&github, "runs"),
+        [
+            json!("per_page=50"),
+            json!("per_page=50&status=waiting"),
+            json!("per_page=50&status=action_required"),
+            json!(format!("per_page=50&head_sha={head}")),
+        ]
+    );
+    for (path, status) in [
+        ("/api/repo/o/r/runs?state=x%26y", 400),
+        ("/api/repo/o/r/runs?head=x%26y", 404),
+        ("/api/repo/o/../run/9", 404),
+    ] {
+        let refused = server.get(path).expect_failure().await;
+        assert_eq!(refused.status_code(), status, "{path}");
+    }
+
+    let run: Value = server.get("/api/repo/o/r/run/9").await.json();
+    assert_eq!(run["canWrite"], true);
+    assert_eq!(
+        run["gates"],
+        json!([{ "environment": 3, "name": "release", "canApprove": true, "wait": 0,
+                 "reviewers": ["ann", "ops"] }])
+    );
+    assert_eq!(
+        run["jobs"][0],
+        json!({
+            "id": 11, "name": "build", "state": "SUCCESS", "startedAt": "2026-12-20T01:00:00Z",
+            "completedAt": "2026-12-20T01:02:03Z",
+            "url": "https://github.com/o/r/actions/runs/9/job/11",
+            "steps": [{ "name": "test", "state": "SUCCESS" }],
+        })
+    );
+    assert_eq!(run["jobs"][1]["state"], "WAITING");
+    // One that does not wait is not asked what for.
+    let ended: Value = server.get("/api/repo/o/r/run/5").await.json();
+    assert_eq!(
+        (&ended["run"]["state"], &ended["gates"]),
+        (&json!("FAILURE"), &json!([]))
+    );
+    let log: Value = server.get("/api/repo/o/r/job/11/log").await.json();
+    assert_eq!(
+        log["lines"].as_array().unwrap().last().unwrap(),
+        "error: second"
+    );
+
+    github.lock().unwrap().asked.clear();
+    let sent = |method: &str, path: &str, body: Value| {
+        json!([method, format!("/repos/o/r/actions/{path}"), body])
+    };
+    let mut wanted = Vec::new();
+    for (act, path) in [
+        (json!({ "action": "rerun" }), "runs/9/rerun"),
+        (
+            json!({ "action": "rerun_failed" }),
+            "runs/9/rerun-failed-jobs",
+        ),
+        (json!({ "action": "rerun_job", "job": 11 }), "jobs/11/rerun"),
+        (json!({ "action": "cancel" }), "runs/9/cancel"),
+        (json!({ "action": "approve" }), "runs/9/approve"),
+    ] {
+        write(&server, "/api/repo/o/r/run/9/act", act)
+            .await
+            .assert_status_ok();
+        wanted.push(sent("POST", path, json!({})));
+    }
+    for (approve, state) in [(true, "approved"), (false, "rejected")] {
+        let act =
+            json!({ "action": "deploy", "environment": 3, "approve": approve, "comment": " go " });
+        write(&server, "/api/repo/o/r/run/9/act", act)
+            .await
+            .assert_status_ok();
+        let body = json!({ "environment_ids": [3], "state": state, "comment": "go" });
+        wanted.push(sent("POST", "runs/9/pending_deployments", body));
+    }
+    assert_eq!(asked(&github, "rest"), wanted);
+
+    // Refused for want of the permission, it says which.
+    let act = json!({ "action": "deploy", "environment": 3, "approve": true });
+    let refused = write(&server, "/api/repo/o/r/run/8/act", act.clone()).await;
+    assert_eq!(refused.status_code(), 502);
+    refused.assert_text_contains("Deployments permission");
+    // From elsewhere, nothing is approved.
+    let elsewhere = server
+        .post("/api/repo/o/r/run/9/act")
+        .json(&act)
+        .expect_failure()
+        .await;
+    assert_eq!(elsewhere.status_code(), 403);
+}
+
 #[tokio::test]
 async fn files_are_read_at_a_commit_and_images_sandboxed() {
     let (server, github) = site(ORIGIN).await;

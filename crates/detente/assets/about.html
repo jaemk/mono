@@ -36,7 +36,8 @@
 <li>Pull requests, read and write: comments, reviews, viewed files, labels, reviewers, merging.</li>
 <li>Contents, read and write: committing a suggestion, updating and deleting a pull request's branch. Nothing else is written to a repository.</li>
 <li>Issues, read and write: issue comments, labels, assignees, closing and reopening.</li>
-<li>Actions, read and write: reading a failed job's log and running failed jobs again.</li>
+<li>Actions, read and write: reading runs and their jobs' logs, starting them again, cancelling them, and letting one start.</li>
+<li>Deployments, read and write: approving or rejecting a run that waits to deploy, such as a release.</li>
 </ul>
 <p>Without the app installed on a repository, you can still read its public pull requests here.</p>
 <p>Where the site offers "Sign in with wider access", that sign in is through a GitHub OAuth app with the <code>repo</code> scope instead: it can do the same things in every repository your account can, with no installation and no choice of repositories. Its token does not expire until you sign out or revoke it under <a href="https://github.com/settings/applications">Authorized OAuth Apps</a>.</p>

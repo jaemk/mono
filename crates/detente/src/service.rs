@@ -28,6 +28,8 @@ use crate::{
     Config, Resources, State,
 };
 
+mod runs;
+
 /// Only the site's own script runs, so one in a comment would not (DWEB-3).
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
     img-src 'self' https: data:; media-src https:; connect-src 'self'; manifest-src 'self'; \
@@ -120,6 +122,7 @@ pub fn router(state: State) -> Router {
         .route("/{owner}/{repo}/compare/{*range}", get(github_compare_path))
         .route("/{owner}/{repo}/pull/{number}", get(github_path))
         .route("/{owner}/{repo}/pull/{number}/{*rest}", get(github_path))
+        .merge(runs::routes())
         .route("/app.js", get(script))
         .route("/app.css", get(styles))
         .route("/login", get(login))

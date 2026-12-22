@@ -10,9 +10,30 @@ const fixture = JSON.parse(fs.readFileSync(path.join(__dirname, "fixture.json"),
 const [out, scheme = "light", size = "phone"] = process.argv.slice(2);
 const kinds = { js: "text/javascript", css: "text/css", html: "text/html", svg: "image/svg+xml" };
 
+const RUN = {
+  id: 9, workflow: "release", number: 41, title: "release `2.90.0`", attempt: 1, event: "push", state: "WAITING", branch: "trunk",
+  head: "c".repeat(40), actor: { login: "ann" }, startedAt: new Date(Date.now() - 12 * 60e3).toISOString(), url: "https://github.com", pulls: [7],
+};
+const job = (id, name, state, from, to, steps = []) => ({ id, name, state, steps,
+  startedAt: from && `2026-12-20T01:${from}Z`, completedAt: to && `2026-12-20T01:${to}Z` });
+const JOBS = [
+  job(1, "check", "SUCCESS", "00:00", "04:12", [{ name: "Checkout", state: "SUCCESS" }, { name: "Run the tests", state: "SUCCESS" }]),
+  job(2, "binaries (macos-15)", "FAILURE", "04:13", "09:40", [{ name: "Checkout", state: "SUCCESS" }, { name: "Build", state: "FAILURE" }]),
+  job(3, "docs", "SKIPPED", "04:13", "04:13"), job(4, "publish", "WAITING"),
+];
+const GATES = [
+  { environment: 3, name: "release", canApprove: true, wait: 0, reviewers: ["me"] },
+  { environment: 4, name: "homebrew", canApprove: false, wait: 0, reviewers: ["bo", "ops"] },
+];
+
 /** What the site answers at `url`, or nothing. */
 function answer(url) {
   const at = url.pathname;
+  if (at.endsWith("/runs")) {
+    const ended = { ...RUN, id: 8, workflow: "ci", number: 310, state: "SUCCESS", title: "Speed up skill install", branch: "skills" };
+    return { runs: url.searchParams.get("head") ? [RUN] : [RUN, { ...ended, state: "IN_PROGRESS" }, ended, { ...ended, id: 6, state: "FAILURE" }] };
+  }
+  if (at.endsWith("/run/9")) return { run: RUN, jobs: JOBS, gates: GATES, canWrite: true };
   if (at === "/api/me") return { login: "me", installed: true };
   if (at === "/api/who") return { login: "me" };
   if (at === "/api/pulls") return fixture.pulls;
@@ -75,6 +96,12 @@ function answer(url) {
   await shot("tree");
   await open("/code/cli/cli?path=internal/greet.go#L6", ".ln");
   await shot("code");
+  await open("/runs/cli/cli", "a.row");
+  await shot("runs");
+  await open("/run/cli/cli/9", "details.card");
+  await shot("run");
+  await page.getByRole("button", { name: "Approve" }).click();
+  await shot("run-asked");
   await browser.close();
   process.exitCode = failed ? 1 : 0;
 })();

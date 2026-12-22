@@ -351,7 +351,7 @@ A comment box has Preview: what is written, as GitHub draws it in the repository
 also lists the open pull requests mentioning the user and those assigned to them.
 
 ### DWEB-55
-In the Checks card one with write access can cancel a workflow run that is under way, and
+In the Checks card a GitHub Actions check leads to its run (DWEB-64), and one with write access can cancel a workflow run that is under way, and
 approve one waiting for leave to run (a first-time contributor's), once for each run.
 
 ### DWEB-56
@@ -397,3 +397,16 @@ seen, so their own comment leaves no dot.
 `DETENTE_GITHUB_URL` and `DETENTE_GITHUB_API` say where GitHub's pages and API are, the real
 ones when unset. `bin/detente-e2e.sh` sets them to a fake (`crates/detente/web/e2e`) to sign in,
 comment, approve, and mark files viewed in a browser through the server.
+
+### DWEB-64
+`/run/OWNER/NAME/ID` shows a GitHub Actions run: how it stands, its jobs with their steps and the
+end of each log, and what it waits for. One who may approves or rejects each environment it waits
+to deploy to, with a comment, once they said they are sure; for others it says who may. With write
+access it can be cancelled (asked about first), started again whole, by its failed jobs, or by one
+job, and let start when a first-time contributor's. While it goes on it is read again every 10
+seconds, and a few times after something was done to it. `/runs/OWNER/NAME` lists a repository's
+latest 50 runs: all, those waiting for approval, running, or failed. GitHub's own paths for both
+lead there. An open pull request says which runs of its head wait for a person.
+
+Approving a deployment needs the GitHub App's Deployments permission (read and write), accepted
+where it is installed; the refusal without it says so.

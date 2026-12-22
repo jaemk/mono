@@ -1,0 +1,295 @@
+//! Runs of GitHub Actions workflows: how each stands, its jobs, and what it waits for a person to
+//! approve (DWEB-64).
+
+use super::*;
+
+/// How many runs are listed, how many jobs are read at once (the most GitHub gives), and in how
+/// many pages at most.
+const LISTED: usize = 50;
+const JOBS: usize = 100;
+const JOB_PAGES: usize = 5;
+
+pub fn routes() -> Router<State> {
+    Router::new()
+        .route("/run/{owner}/{repo}/{id}", get(index))
+        .route("/runs/{owner}/{repo}", get(index))
+        .route("/{owner}/{repo}/actions", get(github_runs_path))
+        .route("/{owner}/{repo}/actions/runs/{id}", get(github_run_path))
+        .route(
+            "/{owner}/{repo}/actions/runs/{id}/{*rest}",
+            get(github_run_path),
+        )
+        .route("/api/repo/{owner}/{repo}/runs", get(runs))
+        .route("/api/repo/{owner}/{repo}/run/{id}", get(run))
+        .route("/api/repo/{owner}/{repo}/run/{id}/act", post(act))
+        .route("/api/repo/{owner}/{repo}/job/{id}/log", get(job_log))
+}
+
+/// A run or a job named in a path.
+#[derive(Deserialize)]
+struct Numbered {
+    owner: String,
+    repo: String,
+    id: u64,
+}
+
+impl Numbered {
+    fn named(&self) -> Named {
+        let (owner, repo) = (self.owner.clone(), self.repo.clone());
+        Repo { owner, repo }.named()
+    }
+}
+
+/// A repository's runs on GitHub, as when only the host of their link is changed.
+async fn github_runs_path(Path(repo): Path<Repo>) -> Response {
+    match repo.named().ok() {
+        true => Redirect::to(&format!("/runs/{}/{}", repo.owner, repo.repo)).into_response(),
+        false => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn github_run_path(Path(at): Path<Numbered>) -> Response {
+    match at.named().ok() {
+        true => Redirect::to(&format!("/run/{}/{}/{}", at.owner, at.repo, at.id)).into_response(),
+        false => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// How a run, job, or step ended, else what it is doing, as GraphQL writes it.
+fn state_of(node: &Value) -> String {
+    let ended = node["conclusion"].as_str().filter(|c| !c.is_empty());
+    let ended = ended.filter(|_| node["status"] == "completed");
+    let state = ended.or(node["status"].as_str()).unwrap_or_default();
+    state.to_ascii_uppercase()
+}
+
+fn run_of(node: &Value) -> Value {
+    let actor = match node["triggering_actor"]["login"].is_string() {
+        true => &node["triggering_actor"],
+        false => &node["actor"],
+    };
+    let pulls = node["pull_requests"].as_array().into_iter().flatten();
+    json!({
+        "id": node["id"], "workflow": node["name"], "number": node["run_number"],
+        "title": node["display_title"], "attempt": node["run_attempt"], "event": node["event"],
+        "state": state_of(node), "branch": node["head_branch"], "head": node["head_sha"],
+        "actor": { "login": actor["login"], "avatarUrl": actor["avatar_url"] },
+        "startedAt": node["run_started_at"].as_str().or(node["created_at"].as_str()),
+        "updatedAt": node["updated_at"], "url": node["html_url"],
+        "pulls": pulls.map(|p| p["number"].clone()).collect::<Vec<_>>(),
+    })
+}
+
+fn job_of(node: &Value) -> Value {
+    let steps = node["steps"].as_array().into_iter().flatten();
+    json!({
+        "id": node["id"], "name": node["name"], "state": state_of(node),
+        "startedAt": node["started_at"], "completedAt": node["completed_at"],
+        "url": node["html_url"],
+        "steps": steps.map(|s| json!({ "name": s["name"], "state": state_of(s) })).collect::<Vec<_>>(),
+    })
+}
+
+/// An environment a run waits to deploy to, and who may let it.
+fn gate_of(node: &Value) -> Value {
+    let reviewers = node["reviewers"].as_array().into_iter().flatten();
+    let name = |r: &Value| {
+        let r = &r["reviewer"];
+        (r["login"].as_str().or(r["name"].as_str())).map(str::to_owned)
+    };
+    json!({
+        "environment": node["environment"]["id"], "name": node["environment"]["name"],
+        "canApprove": node["current_user_can_approve"] == true, "wait": node["wait_timer"],
+        "reviewers": reviewers.filter_map(name).collect::<Vec<_>>(),
+    })
+}
+
+/// Which runs are listed: those in a state, or those of a commit that wait for a person.
+#[derive(Deserialize)]
+struct Which {
+    state: Option<String>,
+    head: Option<String>,
+}
+
+async fn runs(
+    AxumState(state): AxumState<State>,
+    Path(repo): Path<Repo>,
+    Query(which): Query<Which>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    let named = repo.named();
+    // GitHub takes one status at a time.
+    let statuses: &[&str] = match which.state.as_deref() {
+        None => &[""],
+        Some("waiting") => &["&status=waiting", "&status=action_required"],
+        Some("going") => &["&status=in_progress", "&status=queued"],
+        Some("failed") => &["&status=failure"],
+        Some(_) => return bad(jar, "Not a state of runs."),
+    };
+    let head = which.head.as_deref();
+    if !named.ok() || head.is_some_and(|head| !commit_ok(head)) {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
+        return refusal;
+    }
+    let of = head.map_or(String::new(), |head| format!("&head_sha={head}"));
+    let mut found: Vec<Value> = Vec::new();
+    for status in statuses {
+        let path = format!(
+            "{}/actions/runs?per_page={LISTED}{status}{of}",
+            named.repo_path()
+        );
+        match github::get(&state, &session.token, &path).await {
+            Ok(read) => {
+                found.extend((read["workflow_runs"].as_array().into_iter().flatten()).map(run_of))
+            }
+            Err(e) => return refused(&state, jar, e),
+        }
+    }
+    if head.is_some() {
+        found.retain(|run| run["state"] == "WAITING" || run["state"] == "ACTION_REQUIRED");
+    }
+    let newest = |run: &Value| run["startedAt"].as_str().unwrap_or_default().to_owned();
+    found.sort_by_key(|run| std::cmp::Reverse((newest(run), run["id"].as_u64())));
+    found.dedup_by(|a, b| a["id"] == b["id"]);
+    found.truncate(LISTED);
+    answer(&state, jar, Ok(json!({ "runs": found })))
+}
+
+/// A run with the jobs of its last attempt, what it waits for, and whether the user may start
+/// and stop it.
+async fn read_run(
+    state: &State,
+    token: &str,
+    named: &Named,
+    id: u64,
+) -> Result<Value, github::Error> {
+    let repo = named.repo_path();
+    let path = format!("{repo}/actions/runs/{id}");
+    let (run, about) = tokio::join!(
+        github::get(state, token, &path),
+        github::get(state, token, &repo)
+    );
+    let run = run_of(&run?);
+    let mut jobs: Vec<Value> = Vec::new();
+    for page in 1..=JOB_PAGES {
+        let path = format!("{path}/jobs?per_page={JOBS}&page={page}");
+        let read = github::get(state, token, &path).await?;
+        let listed = read["jobs"].as_array().map_or(0, Vec::len);
+        jobs.extend((read["jobs"].as_array().into_iter().flatten()).map(job_of));
+        if listed < JOBS {
+            break;
+        }
+    }
+    let gates = match run["state"] == "WAITING" {
+        true => github::get(state, token, &format!("{path}/pending_deployments")).await?,
+        false => Value::Null,
+    };
+    let gates: Vec<Value> = (gates.as_array().into_iter().flatten())
+        .map(gate_of)
+        .collect();
+    let writes = about.is_ok_and(|about| about["permissions"]["push"] == true);
+    Ok(json!({ "run": run, "jobs": jobs, "gates": gates, "canWrite": writes }))
+}
+
+async fn run(
+    AxumState(state): AxumState<State>,
+    Path(at): Path<Numbered>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    let named = at.named();
+    if !named.ok() {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
+        return refusal;
+    }
+    let read = read_run(&state, &session.token, &named, at.id).await;
+    answer(&state, jar, read)
+}
+
+/// The end of a job's log.
+async fn job_log(
+    AxumState(state): AxumState<State>,
+    Path(Numbered { owner, repo, id }): Path<Numbered>,
+    signed_in: SignedIn,
+) -> Response {
+    let number = 0;
+    let path = JobPath {
+        owner,
+        repo,
+        number,
+        job: id,
+    };
+    log(AxumState(state), Path(path), signed_in).await
+}
+
+/// What can be done to a run.
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum RunAct {
+    Rerun,
+    RerunFailed,
+    /// Starts a job again, and those that need it.
+    RerunJob {
+        job: u64,
+    },
+    Cancel,
+    /// Lets the run of a contributor new to the repository start.
+    Approve,
+    /// Lets it deploy to an environment, or refuses it, which fails the run.
+    Deploy {
+        environment: u64,
+        approve: bool,
+        #[serde(default)]
+        comment: String,
+    },
+}
+
+/// What is said when the app may not approve a deployment, which takes a permission that was
+/// added after the others.
+const NO_DEPLOYMENTS: &str = "The GitHub App may not approve deployments here: it needs the \
+    Deployments permission (read and write), accepted where it is installed.";
+
+async fn act(
+    AxumState(state): AxumState<State>,
+    Path(at): Path<Numbered>,
+    Writer(SignedIn { session, jar }): Writer,
+    Json(act): Json<RunAct>,
+) -> Response {
+    let (named, id) = (at.named(), at.id);
+    if !named.ok() {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    let actions = format!("{}/actions", named.repo_path());
+    let run = format!("{actions}/runs/{id}");
+    let deploys = matches!(act, RunAct::Deploy { .. });
+    let (path, sent) = match act {
+        RunAct::Rerun => (format!("{run}/rerun"), json!({})),
+        RunAct::RerunFailed => (format!("{run}/rerun-failed-jobs"), json!({})),
+        RunAct::RerunJob { job } => (format!("{actions}/jobs/{job}/rerun"), json!({})),
+        RunAct::Cancel => (format!("{run}/cancel"), json!({})),
+        RunAct::Approve => (format!("{run}/approve"), json!({})),
+        RunAct::Deploy {
+            environment,
+            approve,
+            comment,
+        } => {
+            if comment.chars().count() > LONGEST {
+                return bad(jar, "The comment is too long.");
+            }
+            let sent = json!({
+                "environment_ids": [environment], "comment": comment.trim(),
+                "state": if approve { "approved" } else { "rejected" },
+            });
+            (format!("{run}/pending_deployments"), sent)
+        }
+    };
+    let done = github::post(&state, &session.token, &path, sent).await;
+    let done = done.map_err(|e| match e {
+        github::Error::NotInstalled if deploys => github::Error::Failed(NO_DEPLOYMENTS.into()),
+        e => e,
+    });
+    answer(&state, jar, done.map(|_| json!({ "done": true })))
+}
