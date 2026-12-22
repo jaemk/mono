@@ -254,8 +254,8 @@ author sees, say so.
 
 ### DWEB-41
 A service worker keeps the shell (the document, `app.js`, `app.css`, the icon) and nothing
-GitHub says. The network is asked first; what is kept is used when it fails or takes over 3
-seconds, so the home screen app opens offline and says "You are offline." where a page would
+GitHub says. The network is asked first; what is kept is used when it or the site fails or takes
+over 3 seconds, so the home screen app opens offline and says "You are offline." where a page would
 have loaded.
 
 ### DWEB-42
@@ -284,7 +284,8 @@ and carry Open Graph tags; every other page stays `noindex`. Signed in, `/` is t
 
 ### DWEB-46
 What the browser keeps (comments being written, comments pending for a review) is kept under
-the login signed in (`/api/who`), and removed when they sign out.
+the login signed in (`/api/who`), and removed when they sign out, with the files it holds: one
+read at a commit is `max-age` a day.
 
 ### DWEB-47
 An api error says what went wrong (`error`) and of what `kind`: `signed_out`, `not_found`,

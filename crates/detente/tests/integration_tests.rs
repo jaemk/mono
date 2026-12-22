@@ -1042,6 +1042,7 @@ async fn signing_out_ends_the_token_and_only_from_the_site() {
     server.get("/api/me").await.assert_status_ok();
     let out = server.post("/logout").add_header("origin", ORIGIN).await;
     out.assert_status(StatusCode::NO_CONTENT);
+    assert_eq!(out.header("clear-site-data"), "\"cache\"");
     assert_eq!(
         asked(&github, "revoke"),
         [json!({ "access_token": "first" })]
