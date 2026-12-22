@@ -551,8 +551,9 @@
           await signedInAgain();
         }, form.querySelector("button"));
       });
-      return show(el("h1", { class: "lede" }, `${info.from} invited you to nod.`),
-        el("p", {}, `You each ask the other before buying something for yourself. ${info.from} sets the rules you ask under, and you set theirs.`),
+      return show(el("h1", { class: "lede" }, `${info.from} would like your nod.`),
+        el("p", {}, `Before buying something for themselves, ${info.from} wants to check with you first. They'll ask here, and you say yes, not now, or no.`),
+        el("p", {}, `It goes both ways: ${info.from} can be your second opinion too, and each of you sets when the other asks.`),
         form);
     }
 
@@ -580,14 +581,15 @@
         el("p", {}, `${info.from} made this link for ${info.username}. It signs out every other device.`), form);
     }
 
-    /** Show a link to pass on, with a share or copy button. */
-    function linkBox(url, note) {
+    /** Show a link to pass on, with a share or copy button. `text` goes with
+     *  it when shared, for the sender to edit. */
+    function linkBox(url, note, text) {
       const box = el("input", { class: "link-out", readonly: true, value: url, "aria-label": "link" });
       const share = el("button", { class: "btn", type: "button" }, win.navigator.share ? "share" : "copy");
       share.addEventListener("click", () => act(async () => {
         if (win.navigator.share) {
           try {
-            await win.navigator.share({ url });
+            await win.navigator.share(text ? { text, url } : { url });
           } catch (e) {
             // a closed share sheet is not a failure
           }
@@ -613,11 +615,12 @@
       const make = el("button", { class: "btn yes", id: "invite-btn" }, invite.expires ? "make a new link" : "make an invite link");
       make.addEventListener("click", () => act(async () => {
         const r = await api("POST", "/invite");
-        out.replaceChildren(linkBox(r.url, `It works once, for ${daysText(r.days)}. A new link replaces this one.`));
+        out.replaceChildren(linkBox(r.url, `It works once, for ${daysText(r.days)}. A new link replaces this one.`,
+          "I'd like to check with you before I buy things. Would you be my second opinion?"));
         make.textContent = "make a new link";
       }, make));
       return show(el("h1", { class: "lede" }, "Invite your partner."),
-        el("p", {}, "nod is for two. Once they join, each of you asks the other before buying something for yourself, under rules the other sets."),
+        el("p", {}, "Ask them to be your second opinion. Once they join, you check with them before buying something for yourself, they check with you, and each of you sets when the other asks."),
         el("p", {}, make), out,
         el("nav", { class: "links" }, nav(BASE + "/account", "account")));
     }

@@ -467,7 +467,7 @@ pub async fn join(db: &DbPool, token: &str, m: NewMember<'_>, client: &Client) -
                 kind: "joined",
                 request: None,
                 title: format!("{} joined nod", m.name),
-                body: "Set the rules they ask under.".to_string(),
+                body: "You can set when they ask you.".to_string(),
             },
         )
         .await?;

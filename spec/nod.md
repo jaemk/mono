@@ -47,7 +47,9 @@ the invite page, the account page, and settings without the rules.
 The first member makes an invite link (`/nod/join/<token>`), a random 256-bit token of which only
 the SHA-256 is stored. It works once, lasts 7 days, and a new one replaces the old. The invitee
 picks a username, password, and display name and joins as the second member. A household with two
-members makes no more invites. The invite page says when a link already out ends, since it can't be
+members makes no more invites. The join page reads as the first member
+asking for a second opinion on their own purchases, and says that it goes both ways. The invite
+page says when a link already out ends, since it can't be
 shown again, and moves on by itself once the partner has joined. Opened by someone signed in, the
 link says who they are signed in as instead of offering to sign up.
 
