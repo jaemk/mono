@@ -1328,13 +1328,22 @@ async fn commits_and_the_files_of_a_range_are_read() {
         .get(&format!("/api/pull/o/r/7/range?from={a}&to={b}"))
         .await;
     // A branch rebased since then is said to be: the comparison holds the base's changes.
-    since.assert_json(&json!({ "diverged": true, "files": [{
+    since.assert_json(&json!({ "diverged": true, "base": "b".repeat(40), "files": [{
         "path": "a.rs", "from": null, "status": "added", "additions": 2, "deletions": 0, "patch": null,
     }] }));
     assert_eq!(asked(&github, "compare"), [json!(format!("{a}...{b}"))]);
     let one = server.get(&format!("/api/pull/o/r/7/range?to={a}")).await;
-    one.assert_json(&json!({ "diverged": false, "files": [] }));
+    one.assert_json(&json!({ "diverged": false, "base": "b".repeat(40), "files": [] }));
     assert_eq!(asked(&github, "commit"), [json!(a)]);
+    // DWEB-34: where the changes start, for the images before them.
+    let base = server
+        .get(&format!("/api/pull/o/r/7/base?from={a}&to={b}"))
+        .await;
+    base.assert_json(&json!({ "base": "b".repeat(40) }));
+    for query in ["to=bbbbbbb", "from=x&to=bbbbbbb", "from=bbbbbbb&to=x"] {
+        let refused = server.get(&format!("/api/pull/o/r/7/base?{query}")).await;
+        refused.assert_status_not_found();
+    }
     for query in [
         "to=abc",
         "to=zzzzzzz",
