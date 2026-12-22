@@ -124,6 +124,7 @@ pub fn router(state: State) -> Router {
         .route("/api/me", get(me))
         .route("/api/pulls", get(pulls))
         .route("/api/pull/{owner}/{repo}/{number}", get(pull))
+        .route("/api/pull/{owner}/{repo}/{number}/said", get(pull_said))
         .route("/api/pull/{owner}/{repo}/{number}/files", get(files))
         .route("/api/pull/{owner}/{repo}/{number}/viewed", get(viewed))
         .route("/api/pull/{owner}/{repo}/{number}/commits", get(commits))
@@ -846,7 +847,22 @@ async fn pull(
     Path(named): Path<Named>,
     SignedIn { session, jar }: SignedIn,
 ) -> Response {
-    let read = github::graphql(&state, &session.token, &pull_query(), named.variables()).await;
+    let read = github::graphql(&state, &session.token, github::PULL, named.variables()).await;
+    let pull = read.and_then(|mut data| match data["repository"]["pullRequest"].take() {
+        Value::Null => Err(github::Error::NotFound),
+        pull => Ok(pull),
+    });
+    answer(&state, jar, pull)
+}
+
+/// A pull request's comments, reviews, events, and review threads (DWEB-61).
+async fn pull_said(
+    AxumState(state): AxumState<State>,
+    Path(named): Path<Named>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    let query = format!("{}{}", github::PULL_SAID, github::SAID);
+    let read = github::graphql(&state, &session.token, &query, named.variables()).await;
     let pull = read.and_then(|mut data| match data["repository"]["pullRequest"].take() {
         Value::Null => Err(github::Error::NotFound),
         mut pull => {
@@ -1218,10 +1234,6 @@ fn commit_ok(commit: &str) -> bool {
 fn id_ok(id: &str) -> bool {
     let plain = |c: char| c.is_ascii_alphanumeric() || "_-=".contains(c);
     !id.is_empty() && id.len() <= 100 && id.chars().all(plain)
-}
-
-fn pull_query() -> String {
-    format!("{}{}", github::PULL, github::SAID)
 }
 
 /// A comment as GitHub's REST api gives it, in the shape of its GraphQL one.
