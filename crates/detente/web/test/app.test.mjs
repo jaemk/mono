@@ -939,8 +939,9 @@ test("lines are commented on in ranges, with suggestions, or kept for the review
   const review = view.querySelector("#review");
   assert.deepEqual(leads(review), ["Comment"]);
   assert.match(review.textContent, /1 pending comment will be sent with it/);
-  assert.deepEqual(JSON.parse(window.localStorage.getItem("pending:o/r/7")),
-    [{ path: "a.rs", side: "LEFT", body: "gone", text: "old", line: 3, commit: COMMIT }]);
+  const [{ id, ...waits }] = JSON.parse(window.localStorage.getItem("pending:o/r/7"));
+  assert.ok(id);
+  assert.deepEqual(waits, { path: "a.rs", side: "LEFT", body: "gone", text: "old", line: 3, commit: COMMIT });
 
   numbers()[0].click();
   numbers()[1].click();
@@ -951,6 +952,20 @@ test("lines are commented on in ranges, with suggestions, or kept for the review
   await settle(window);
   assert.deepEqual(sent.at(-1).body, { body: "both", path: "a.rs", line: 2, start_line: 1, side: "RIGHT", commit: COMMIT });
   assert.match(a.textContent, /lines 1-2, open/);
+
+  // Another tab on the same pull request edits it and adds one: both are counted here.
+  const other = (all) => {
+    window.localStorage.setItem("pending:o/r/7", JSON.stringify(all));
+    window.dispatchEvent(new window.StorageEvent("storage", { key: "pending:o/r/7" }));
+  };
+  other([{ id, ...waits, body: "edited" }, { ...waits, id: "2", line: 1, side: "RIGHT", body: "more" }]);
+  assert.equal(a.querySelector(".pending .draft").textContent, "edited");
+  assert.match(review.textContent, /2 pending comments will be sent with it/);
+  // Sent there, they are not sent again from here.
+  other([]);
+  assert.equal(a.querySelector(".pending"), null);
+  assert.equal(review.querySelector(".wait").hidden, true);
+  other([{ id, ...waits }]);
 
   // A reload keeps it, and the review sends it.
   const again = await page("/pr/o/r/7", given, (w) => w.localStorage.setItem("pending:o/r/7", window.localStorage.getItem("pending:o/r/7")));
@@ -963,6 +978,17 @@ test("lines are commented on in ranges, with suggestions, or kept for the review
   assert.equal(again.window.localStorage.getItem("pending:o/r/7"), "[]");
   assert.ok(again.asked.slice(before).includes("GET /api/pull/o/r/7"), "read again");
   assert.equal(again.view.querySelector(".pending"), null);
+
+  // One added while the review is being sent is not dropped with those sent.
+  const during = await page("/pr/o/r/7", given, (w) => w.localStorage.setItem("pending:o/r/7", JSON.stringify([waits])));
+  during.view.querySelector(".ln.add .n").click();
+  const late = [...during.view.querySelectorAll(".file .thread")].find((t) => button(t, "Add to review"));
+  late.querySelector("textarea").value = "late";
+  button(during.view.querySelector("#review"), "Comment").click();
+  button(late, "Add to review").click();
+  await settle(during.window);
+  assert.equal(during.sent.at(-1).body.comments.length, 1);
+  assert.deepEqual(JSON.parse(during.window.localStorage.getItem("pending:o/r/7")).map((d) => d.body), ["late"]);
 
   const broken = await page("/pr/o/r/7", given, (w) => w.localStorage.setItem("pending:o/r/7", "{"));
   assert.equal(broken.view.querySelector(".pending"), null);

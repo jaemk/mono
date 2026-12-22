@@ -1547,19 +1547,36 @@
   const own = (user, name) => (user ? `${user}/${name}` : name);
 
   /**
+   * What is kept in the browser is read again when another tab changes it, or one tab would
+   * write over what the other keeps: the readers by name, of the page shown last.
+   */
+  const rereads = new Map();
+  window.addEventListener("storage", ({ key }) => {
+    for (const [name, read] of rereads) if (key === null || key === name) read();
+  });
+
+  /**
    * Line comments kept in the browser until they are sent with a review. Each is of the
    * `commit` it was written on, with the `text` of its line: one of another commit is `stale`
    * unless its line is still there with that text, and is not sent.
    */
   function pendingStore(path, head, user = "") {
     const key = own(user, `pending:${path}`);
-    let all = [];
-    try { all = JSON.parse(window.localStorage.getItem(key)) || []; } catch { all = []; }
+    const read = () => {
+      try { return JSON.parse(window.localStorage.getItem(key)) || []; } catch { return []; }
+    };
+    let all = read();
     const watchers = [];
+    const told = () => { for (const w of watchers) w(); };
     const keep = () => {
       try { window.localStorage.setItem(key, JSON.stringify(all)); } catch { /* not kept */ }
-      for (const w of watchers) w();
+      told();
     };
+    rereads.set(key, () => {
+      // The ones shown here stay the same objects.
+      all = read().map((d) => Object.assign(all.find((o) => o.id && o.id === d.id) || {}, d));
+      told();
+    });
     // One kept before commits were, is taken to be of this one.
     const stale = (d) => Boolean(d.commit) && d.commit !== head();
     return {
@@ -1567,9 +1584,10 @@
       get ready() { return all.filter((d) => !stale(d)); },
       stale,
       of: (file) => all.filter((d) => d.path === file),
-      add: (d) => { all.push({ ...d, commit: head() }); keep(); return all.at(-1); },
+      add: (d) => { all.push({ ...d, commit: head(), id: `${Date.now()}-${Math.random()}` }); keep(); return all.at(-1); },
       remove: (d) => { all = all.filter((o) => o !== d); keep(); },
-      clear: () => { all = all.filter(stale); keep(); },
+      /** Drops the comments `sent`. */
+      clear: (sent) => { all = all.filter((d) => !sent.includes(d)); keep(); },
       keep,
       watch: (w) => watchers.push(w),
     };
@@ -1579,7 +1597,11 @@
   function writingStore(path, user = "") {
     const key = own(user, `writing:${path}`);
     let all = {};
-    try { all = JSON.parse(window.localStorage.getItem(key)) || {}; } catch { all = {}; }
+    const read = () => {
+      try { all = JSON.parse(window.localStorage.getItem(key)) || {}; } catch { all = {}; }
+    };
+    read();
+    rereads.set(key, read);
     const set = (name, text) => {
       if (text) all[name] = text;
       else delete all[name];
@@ -1616,6 +1638,11 @@
         ? `Written on ${at} of an older commit: its line changed, so it is not sent`
         : `Pending on ${at}, sent with your review`),
       said, el("div", { class: "buttons" }, edit, remove));
+    // Edited, removed, or sent in another tab, it is here too.
+    page.pending.watch(() => {
+      if (page.pending.all.includes(d)) said.textContent = d.body;
+      else box.remove();
+    });
     return box;
   }
 
@@ -2446,13 +2473,15 @@
     pending.watch(count);
     count();
     const review = (event) => async (body) => {
-      const comments = pending.ready.map(({ path, line, side, start_line, body }) => ({ path, line, side, start_line, body }));
+      const sent = pending.ready;
+      const comments = sent.map(({ path, line, side, start_line, body }) => ({ path, line, side, start_line, body }));
       const done = await send(`${api}/review`, { event, body, commit: pull.headRefOid, comments });
       const said = { APPROVED: "You approved this.", CHANGES_REQUESTED: "You requested changes.", COMMENTED: "You reviewed this." };
       posted.append(el("p", { class: "small" }, said[done.state] || done.state));
       if (!comments.length) await page.changed();
       if (comments.length) {
-        pending.clear();
+        // One added while they were sent waits for the next review.
+        pending.clear(sent);
         await page.reload();
       }
     };
