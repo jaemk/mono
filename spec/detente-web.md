@@ -106,7 +106,8 @@ could not be sent stays in its box, with what went wrong under it.
 The page comments on the whole pull request, replies to a review thread, and resolves a thread or
 opens it again. A reply shows under the thread once GitHub has it. What is being written in the
 review box or a line's box is kept in the browser until it is sent or cancelled, so a reload
-opens it again. A write refused as signed out offers "Sign in again" in a new tab, keeping the
+opens it again. A box with something in it stays open when another is opened, and text whose lines
+or file the changes no longer have is shown, on the file or by the review, to move or remove. A write refused as signed out offers "Sign in again" in a new tab, keeping the
 text.
 
 ### DWEB-18

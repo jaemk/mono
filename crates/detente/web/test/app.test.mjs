@@ -986,6 +986,51 @@ test("what was done to the files stays when another range was shown between", as
   assert.ok(button(view.querySelectorAll(".file details.thread")[1], "Committed"));
 });
 
+test("what is being written stays when another box is opened, and when its lines or file are gone", async () => {
+  const given = answers(pull({ headRefOid: COMMIT, changedFiles: 1, reviewThreads: { totalCount: 0, nodes: [] } }), [file("a.rs")]);
+  const type = (window, box, text) => {
+    box.value = text;
+    box.dispatchEvent(new window.Event("input"));
+  };
+  const { view, window } = await page("/pr/o/r/7", given);
+  const number = (root, text) => [...root.querySelectorAll("button.n")].filter((b) => b.textContent === text).at(-1);
+  const boxes = (root) => [...root.querySelectorAll(".file .thread textarea")];
+  number(view, "1").click();
+  type(window, boxes(view)[0], "first");
+  number(view, "21").click();
+  assert.deepEqual(boxes(view).map((b) => b.value), ["first", ""], "another hunk's box opens beside it");
+  // An empty one goes when another is opened; the lines of the first go on growing.
+  number(view, "20").click();
+  type(window, boxes(view)[1], "second");
+  number(view, "2").click();
+  assert.deepEqual(boxes(view).map((b) => [b.value, b.placeholder]), [["first", "Comment on lines 1-2"], ["second", "Comment on line 20"]]);
+  const written = JSON.parse(window.localStorage.getItem("writing:o/r/7"));
+  assert.deepEqual(written, { "a.rs\nRIGHT\n1\n2": "first", "a.rs\nLEFT\n20\n20": "second" });
+
+  // Both open again; what was on lines or in a file that is gone is shown to be kept or removed.
+  Object.assign(written, { "a.rs\nRIGHT\n1\n1": "beside", "a.rs\nRIGHT\n400\n402": "lost", "gone.rs\nRIGHT\n3\n3": "adrift", "gone.rs\nFILE": "whole" });
+  const pending = [{ path: "gone.rs", side: "RIGHT", line: 5, start_line: 4, body: "waiting", text: "x", commit: "0".repeat(40) }];
+  const next = await page("/pr/o/r/7", given, (w) => {
+    w.localStorage.setItem("writing:o/r/7", JSON.stringify(written));
+    w.localStorage.setItem("pending:o/r/7", JSON.stringify(pending));
+  });
+  assert.deepEqual(boxes(next.view).map((b) => b.value), ["first", "second"]);
+  const left = (root) => [...next.view.querySelectorAll(`${root} .thread.pending`)].map((b) => [...b.children].slice(0, 2).map((c) => c.textContent));
+  assert.deepEqual(left(".file"), [["Being written on lines 400-402, which the changes no longer show", "lost"],
+    ["Being written on line 1, where another box is open", "beside"]]);
+  assert.deepEqual(left("#review"), [["Written on gone.rs, lines 4-5, which is no longer changed: it is not sent", "waiting"],
+    ["Being written on gone.rs, line 3, which is no longer changed", "adrift"], ["Being written on gone.rs, which is no longer changed", "whole"]]);
+  for (const b of [...next.view.querySelectorAll("#review .thread.pending")]) button(b, "Remove").click();
+  assert.deepEqual(left("#review"), []);
+  assert.equal(next.window.localStorage.getItem("pending:o/r/7"), "[]");
+  assert.equal(next.view.querySelector("#review .wait").hidden, true);
+  // One is moved to a comment on the file, and the next after it.
+  for (const b of [...next.view.querySelectorAll(".file .thread.pending")]) button(b, "Comment on file").click();
+  assert.equal(boxes(next.view)[0].value, "lost\n\nbeside");
+  assert.deepEqual(JSON.parse(next.window.localStorage.getItem("writing:o/r/7")),
+    { "a.rs\nRIGHT\n1\n2": "first", "a.rs\nLEFT\n20\n20": "second", "a.rs\nFILE": "lost\n\nbeside" });
+});
+
 test("only the page asked for last is shown, and a reload that fails says so", async () => {
   const given = answers(pull({ headRefOid: COMMIT }), [file("a.rs")]);
   const { view, window, bar } = await page("/pr/o/r/7", given);
