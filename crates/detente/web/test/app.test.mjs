@@ -1111,7 +1111,8 @@ test("what is being written stays when another box is opened, and when its lines
   number(view, "2").click();
   assert.deepEqual(boxes(view).map((b) => [b.value, b.placeholder]), [["first", "Comment on lines 1-2"], ["second", "Comment on line 20"]]);
   const written = JSON.parse(window.localStorage.getItem("writing:o/r/7"));
-  assert.deepEqual(written, { "a.rs\nRIGHT\n1\n2": "first", "a.rs\nLEFT\n20\n20": "second" });
+  const open = { "a.rs\nRIGHT\n1\n2": { text: "first", code: "one\nTWO" }, "a.rs\nLEFT\n20\n20": { text: "second", code: "x\nx" } };
+  assert.deepEqual(written, open);
 
   // Both open again; what was on lines or in a file that is gone is shown to be kept or removed.
   Object.assign(written, { "a.rs\nRIGHT\n1\n1": "beside", "a.rs\nRIGHT\n400\n402": "lost", "gone.rs\nRIGHT\n3\n3": "adrift", "gone.rs\nFILE": "whole" });
@@ -1134,7 +1135,15 @@ test("what is being written stays when another box is opened, and when its lines
   for (const b of [...next.view.querySelectorAll(".file .thread.pending")]) button(b, "Comment on file").click();
   assert.equal(boxes(next.view)[0].value, "lost\n\nbeside");
   assert.deepEqual(JSON.parse(next.window.localStorage.getItem("writing:o/r/7")),
-    { "a.rs\nRIGHT\n1\n2": "first", "a.rs\nLEFT\n20\n20": "second", "a.rs\nFILE": "lost\n\nbeside" });
+    { ...open, "a.rs\nFILE": "lost\n\nbeside" });
+
+  // After a push line 2 is another: what was written on it is not put on what is there now.
+  const pushed = { "a.rs\nRIGHT\n1\n2": { text: "first", code: "one\nwas two" } };
+  const later = await page("/pr/o/r/7", given, (w) => w.localStorage.setItem("writing:o/r/7", JSON.stringify(pushed)));
+  assert.deepEqual(boxes(later.view), []);
+  const moved = later.view.querySelector(".file .thread.pending");
+  assert.deepEqual([...moved.children].slice(0, 2).map((c) => c.textContent), ["Being written on lines 1-2, which changed since", "first"]);
+  assert.deepEqual(JSON.parse(later.window.localStorage.getItem("writing:o/r/7")), pushed, "and stays kept");
 });
 
 test("only the page asked for last is shown, and a reload that fails says so", async () => {
@@ -1182,7 +1191,7 @@ test("what is written is kept, pending comments are edited, and old ones are not
   type(first.window, first.view.querySelector(".thread textarea"), "half a thought");
   type(first.window, first.view.querySelector("#review textarea"), "overall");
   const written = JSON.parse(first.window.localStorage.getItem("writing:o/r/7"));
-  assert.deepEqual(written, { "a.rs\nRIGHT\n1\n2": "half a thought", review: "overall" });
+  assert.deepEqual(written, { "a.rs\nRIGHT\n1\n2": { text: "half a thought", code: "one\ntwo" }, review: "overall" });
 
   // A reload opens the box again on its lines with its text, without taking the focus.
   const kept = { "writing:o/r/7": JSON.stringify(written), "pending:o/r/7": JSON.stringify([

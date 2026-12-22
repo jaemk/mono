@@ -1627,14 +1627,20 @@
     };
     read();
     rereads.set(key, read);
-    const set = (name, text) => {
-      if (text) all[name] = text;
+    const set = (name, text, code) => {
+      if (text) all[name] = code === undefined ? text : { text, code };
       else delete all[name];
       try { window.localStorage.setItem(key, JSON.stringify(all)); } catch { /* not kept */ }
     };
     return {
       names: () => Object.keys(all),
-      of: (name) => ({ get: () => all[name] || "", set: (text) => set(name, text) }),
+      /** The text under `name`, kept with the `code` of the lines it is about, if given. */
+      of: (name, code) => ({
+        get: () => all[name]?.text ?? all[name] ?? "",
+        set: (text) => set(name, text, code),
+        /** The lines' code when it was written, undefined when that was not kept. */
+        get code() { return all[name]?.code; },
+      }),
     };
   }
 
@@ -2140,8 +2146,8 @@
       body.classList.remove("pending");
       hold(body, was);
       // The boxes that were being written in open again with their text.
-      const written = (page.read ? [] : page.writing?.names() || []).map((name) => [name, page.writing.of(name).get()]);
-      for (const [name, text] of written) {
+      const written = (page.read ? [] : page.writing?.names() || []).map((name) => [name, page.writing.of(name).get(), page.writing.of(name).code]);
+      for (const [name, text, code] of written) {
         const [path, side, start, line] = name.split("\n");
         if (path === file.path && side === "FILE") {
           commentOnFile(true);
@@ -2150,17 +2156,19 @@
         if (path !== file.path) continue;
         const [from, to] = [rowAt(side, Number(start)), rowAt(side, Number(line))];
         const gone = from < 0 || to < 0;
-        if (gone || drafting(from)) {
+        // Those numbers can be other lines now, after a push.
+        const other = !gone && code !== undefined && code !== codeOf(from, to);
+        if (gone || other || drafting(from)) {
           // Its lines are gone, or another's box is open on them: the text is not.
           const forget = () => page.writing.of(name).set("");
-          page.writing.of(name).set(text);
+          page.writing.of(name, code).set(text);
           const at = start === line ? `line ${line}` : `lines ${start}-${line}`;
           const move = el("button", { type: "button", on: { click: () => {
             forget();
             box.remove();
             commentOnFile(false, text);
           } } }, "Comment on file");
-          const box = leftOver(`Being written on ${at}, ${gone ? "which the changes no longer show" : "where another box is open"}`, text, forget, move);
+          const box = leftOver(`Being written on ${at}, ${gone ? "which the changes no longer show" : other ? "which changed since" : "where another box is open"}`, text, forget, move);
           body.prepend(box);
           continue;
         }
@@ -2172,6 +2180,8 @@
     }
 
     const lineAt = new Map();
+    /** What the first and last of rows `from` to `to` say, to tell whether they are still the same. */
+    const codeOf = (from, to) => `${rows[from].text}\n${rows[to].text}`;
     /** The open boxes, each commenting on lines `from` to `to` of `side` (row indexes). */
     const drafts = new Set();
     /** The one open on row `i`'s side of its hunk, if any. */
@@ -2207,7 +2217,7 @@
         return { line: end, start_line: start < end ? start : undefined };
       };
       // Kept under the lines it is on, which change as the range grows.
-      d.kept = () => page.writing.of([file.path, side, at(rows[d.from]), at(rows[d.to])].join("\n"));
+      d.kept = () => page.writing.of([file.path, side, at(rows[d.from]), at(rows[d.to])].join("\n"), codeOf(d.from, d.to));
       const kept = { get: () => d.kept().get(), set: (text) => d.kept().set(text) };
       const cancel = el("button", { type: "button", class: "plain", on: { click: () => {
         kept.set("");
