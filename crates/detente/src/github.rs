@@ -1,5 +1,6 @@
 //! What is asked of GitHub, as the signed in user (DWEB-8).
 
+use reqwest::Response;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -161,12 +162,30 @@ pub async fn revoke(state: &Resources, wide: bool, token: &str) -> Result<(), Er
 const HTML: &str = "application/vnd.github.html+json";
 const JSON: &str = "application/vnd.github+json";
 
-async fn read(sent: reqwest::RequestBuilder, token: &str, accept: &str) -> Result<Value, Error> {
-    let sent = sent
-        .bearer_auth(token)
-        .header("accept", accept)
-        .header("x-github-api-version", "2022-11-28");
-    let answer = sent.send().await?;
+/// Sends `sent`. GitHub answers for a repository that was renamed or moved with where it is by
+/// its id, at the same API: that is asked instead, in the same way (reqwest would make a POST
+/// a GET). Any other redirect is the caller's.
+async fn reach(state: &Resources, sent: reqwest::RequestBuilder) -> Result<Response, Error> {
+    let request = sent.build()?;
+    let again = request.try_clone();
+    let answer = state.http.execute(request).await?;
+    if !matches!(answer.status().as_u16(), 301 | 302 | 307 | 308) {
+        return Ok(answer);
+    }
+    let to = (answer.headers().get("location")).and_then(|to| to.to_str().ok());
+    let by_id = format!("{}/repositories/", state.config.api_url);
+    let to = to.filter(|to| to.starts_with(&by_id));
+    match (to.and_then(|to| to.parse().ok()), again) {
+        (Some(to), Some(mut again)) => {
+            *again.url_mut() = to;
+            Ok(state.http.execute(again).await?)
+        }
+        _ => Ok(answer),
+    }
+}
+
+/// What `answer`, which is not of a success, says went wrong.
+async fn refusal(answer: Response) -> Error {
     let status = answer.status();
     let header = |name: &str| {
         let value = answer.headers().get(name)?.to_str().ok()?;
@@ -176,29 +195,52 @@ async fn read(sent: reqwest::RequestBuilder, token: &str, accept: &str) -> Resul
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
     let wait = limited(status.as_u16(), header, now);
-    let body: Value = answer.json().await.unwrap_or_default();
     match (status.as_u16(), wait) {
-        (200..=299, _) => Ok(body),
-        (401, _) => Err(Error::SignedOut),
-        (404, _) => Err(Error::NotFound),
-        (_, Some(wait)) => Err(Error::RateLimited(wait)),
+        (401, _) => Error::SignedOut,
+        (404 | 410, _) => Error::NotFound,
+        (_, Some(wait)) => Error::RateLimited(wait),
         _ => {
+            let body: Value = answer.json().await.unwrap_or_default();
             // What was wrong, when GitHub says, else that it was refused.
             let wrong = body["errors"][0]["message"].as_str();
             let said = wrong.or(body["message"].as_str()).unwrap_or("nothing more");
-            Err(refused(said, &format!("GitHub said {status}")))
+            refused(said, &format!("GitHub said {status}"))
         }
     }
 }
 
+async fn read(
+    state: &Resources,
+    sent: reqwest::RequestBuilder,
+    token: &str,
+    accept: &str,
+) -> Result<Value, Error> {
+    let sent = sent
+        .bearer_auth(token)
+        .header("accept", accept)
+        .header("x-github-api-version", "2022-11-28");
+    let answer = reach(state, sent).await?;
+    if !answer.status().is_success() {
+        return Err(refusal(answer).await);
+    }
+    let body = answer.bytes().await?;
+    // Some are answered with nothing (a branch deleted, a run started again); one cut short
+    // must not pass for that.
+    if body.is_empty() {
+        return Ok(Value::Null);
+    }
+    serde_json::from_slice(&body)
+        .map_err(|_| Error::Failed("GitHub's answer was not understood".into()))
+}
+
 pub async fn get(state: &Resources, token: &str, path: &str) -> Result<Value, Error> {
     let url = format!("{}{path}", state.config.api_url);
-    read(state.http.get(url), token, JSON).await
+    read(state, state.http.get(url), token, JSON).await
 }
 
 pub async fn post(state: &Resources, token: &str, path: &str, body: Value) -> Result<Value, Error> {
     let url = format!("{}{path}", state.config.api_url);
-    read(state.http.post(url).json(&body), token, HTML).await
+    read(state, state.http.post(url).json(&body), token, HTML).await
 }
 
 /// `text` (GitHub's Markdown) as the HTML GitHub makes of it in repository `context`
@@ -213,10 +255,9 @@ pub async fn markdown(
     let body = json!({ "text": text, "mode": "gfm", "context": context });
     let sent = state.http.post(url).bearer_auth(token).json(&body);
     let answer = sent.header("accept", JSON).send().await?;
-    match answer.status().as_u16() {
-        200..=299 => Ok(answer.text().await?),
-        401 => Err(Error::SignedOut),
-        status => Err(Error::Failed(format!("GitHub said {status}"))),
+    match answer.status().is_success() {
+        true => Ok(answer.text().await?),
+        false => Err(refusal(answer).await),
     }
 }
 
@@ -235,7 +276,7 @@ pub async fn get_tail(state: &Resources, token: &str, path: &str) -> Result<Stri
         .get(url)
         .bearer_auth(token)
         .header("accept", JSON);
-    let mut answer = sent.send().await?;
+    let mut answer = reach(state, sent).await?;
     if answer.status().is_redirection() {
         let to = answer
             .headers()
@@ -261,9 +302,7 @@ pub async fn get_tail(state: &Resources, token: &str, path: &str) -> Result<Stri
             let from = tail.len().saturating_sub(LOG_TAIL);
             Ok(String::from_utf8_lossy(&tail[from..]).into_owned())
         }
-        401 => Err(Error::SignedOut),
-        404 | 410 => Err(Error::NotFound),
-        status => Err(refused("nothing more", &format!("GitHub said {status}"))),
+        _ => Err(refusal(answer).await),
     }
 }
 
@@ -271,10 +310,8 @@ pub async fn get_tail(state: &Resources, token: &str, path: &str) -> Result<Stri
 pub async fn get_raw(state: &Resources, token: &str, path: &str) -> Result<Vec<u8>, Error> {
     let url = format!("{}{path}", state.config.api_url);
     let sent = state.http.get(url).bearer_auth(token);
-    let mut answer = sent
-        .header("accept", "application/vnd.github.raw")
-        .send()
-        .await?;
+    let sent = sent.header("accept", "application/vnd.github.raw");
+    let mut answer = reach(state, sent).await?;
     match answer.status().as_u16() {
         200..=299 => {
             if answer
@@ -293,15 +330,13 @@ pub async fn get_raw(state: &Resources, token: &str, path: &str) -> Result<Vec<u
             }
             Ok(bytes)
         }
-        401 => Err(Error::SignedOut),
-        404 => Err(Error::NotFound),
-        status => Err(refused("nothing more", &format!("GitHub said {status}"))),
+        _ => Err(refusal(answer).await),
     }
 }
 
 pub async fn delete(state: &Resources, token: &str, path: &str) -> Result<Value, Error> {
     let url = format!("{}{path}", state.config.api_url);
-    read(state.http.delete(url), token, JSON).await
+    read(state, state.http.delete(url), token, JSON).await
 }
 
 pub async fn delete_with(
@@ -311,7 +346,7 @@ pub async fn delete_with(
     body: Value,
 ) -> Result<Value, Error> {
     let url = format!("{}{path}", state.config.api_url);
-    read(state.http.delete(url).json(&body), token, JSON).await
+    read(state, state.http.delete(url).json(&body), token, JSON).await
 }
 
 /// Changes what is at `path`, answered with its text as written and as HTML.
@@ -323,12 +358,12 @@ pub async fn patch(
 ) -> Result<Value, Error> {
     let url = format!("{}{path}", state.config.api_url);
     let full = "application/vnd.github.full+json";
-    read(state.http.patch(url).json(&body), token, full).await
+    read(state, state.http.patch(url).json(&body), token, full).await
 }
 
 pub async fn put(state: &Resources, token: &str, path: &str, body: Value) -> Result<Value, Error> {
     let url = format!("{}{path}", state.config.api_url);
-    read(state.http.put(url).json(&body), token, JSON).await
+    read(state, state.http.put(url).json(&body), token, JSON).await
 }
 
 async fn ask(
@@ -339,7 +374,7 @@ async fn ask(
 ) -> Result<Value, Error> {
     let url = format!("{}/graphql", state.config.api_url);
     let body = json!({ "query": query, "variables": variables });
-    read(state.http.post(url).json(&body), token, JSON).await
+    read(state, state.http.post(url).json(&body), token, JSON).await
 }
 
 /// `query`'s data. Parts GitHub refuses (checks the app may not read, say) are null in it.

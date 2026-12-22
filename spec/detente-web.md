@@ -51,7 +51,8 @@ cookie is cleared.
 ### DWEB-8
 GitHub is asked as the signed in user, so what is shown is what both they and the GitHub App can
 read. The api answers 404 for what GitHub does not find and 502 with GitHub's message for its
-other errors.
+other errors, an answer cut short among them. A repository that was renamed or moved is read and
+written where it now is.
 
 ### DWEB-10
 The first page lists the open pull requests waiting for the user's review, their own, and the
