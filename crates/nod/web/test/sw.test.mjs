@@ -66,12 +66,17 @@ test("installing takes over right away", async () => {
 });
 
 test("a push shows each notification the device hasn't shown", async () => {
+  const told = [];
+  const open = { postMessage: (m) => told.push(m) };
   const sw = worker({ fetch: async () => ({ ok: true, json: async () => ({ notifications: [
     { id: 4, title: "Alex said yes", body: "up to $30", url: "/nod/r/4" },
     { id: 5, title: "Alex said yes", body: "up to $30", url: "/nod/r/5" },
-  ] }) }) });
+  ] }) }), windows: [open] });
   await sw.fire("push");
-  assert.deepEqual(sw.calls, ["fetch /nod/api/notifications same-origin"]);
+  assert.ok(sw.calls.includes("fetch /nod/api/notifications same-origin"));
+  // and the page that is open hears about it
+  assert.equal(told.length, 1);
+  assert.equal(told[0].type, "changed");
   assert.deepEqual(sw.shown, [{ title: "Alex said yes", ...note(4) }, { title: "Alex said yes", ...note(5) }]);
 });
 

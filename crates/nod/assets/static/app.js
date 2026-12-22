@@ -35,6 +35,11 @@
   const FIELDS = { title: "the title", category: "the category", link: "the link", why: "why now",
     replaces: "what it replaces", use: "how often", checked: "the used or borrowed answer" };
   const GIFTABLE = ["refused", "withdrawn", "expired", "parked"];
+  // "could it be used or borrowed?" as the approver reads it (NOD-13)
+  const CHECKED_TEXT = { yes: "could be", no: "no", "didn't check": "didn't check" };
+  // the window's title on each page; the rest are just "nod"
+  const TITLES = { decide: "to decide", ask: "ask", request: "request", settings: "settings", account: "account",
+    history: "history", stats: "stats", gifts: "gift ideas" };
 
   /** Cents as dollars: "$32", "$1,234.50" (as money.rs). */
   function dollars(cents) {
@@ -45,13 +50,19 @@
     return sign + "$" + whole + (frac ? "." + String(frac).padStart(2, "0") : "");
   }
 
-  /** A typed price ("12", "12.5", "$1,200.00") in cents, or null. */
-  function parseDollars(text) {
-    const t = String(text).trim().replace(/^\$/, "").replace(/,/g, "");
+  /** A typed price ("12", "12.5", "$1,200.00") in cents, or null; zero only
+   *  where `min` allows it. */
+  function parseDollars(text, min = 1) {
+    const t = String(text).trim().replace(/^\$\s*/, "").replace(/,/g, "");
     if (!/^(\d+(\.\d{0,2})?|\.\d{1,2})$/.test(t)) return null;
     const [whole, frac = ""] = t.split(".");
     const cents = Number(whole || "0") * 100 + Number((frac + "00").slice(0, 2));
-    return cents >= 1 && cents <= MAX_CENTS ? cents : null;
+    return cents >= min && cents <= MAX_CENTS ? cents : null;
+  }
+
+  /** Days as money.rs days_text: "1 day", "14 days". */
+  function daysText(days) {
+    return days === 1 ? "1 day" : days + " days";
   }
 
   /** Cents as a price field's text: "32", "1234.50". */
@@ -155,6 +166,8 @@
     let seq = 0;
     // whether this device's push subscription was sent since the page loaded
     let pushSynced = false;
+    // the path last drawn, so only a new one scrolls to the top
+    let shownAt = null;
     let ticker = null;
     let toastTimer = null;
     const listeners = [];
@@ -198,10 +211,14 @@
         frac ? el("span", { class: "c" }, frac) : null);
     }
 
+    /** Draw a page. A page drawn again where it was (a refresh, or after an
+     *  action on it) keeps its scroll; a new one starts at the top. */
     function show(...kids) {
       const main = $("view");
       main.replaceChildren(...kids.flat(Infinity).filter((k) => k !== null && k !== undefined && k !== false));
-      win.scrollTo && win.scrollTo(0, 0);
+      const at = win.location.pathname + win.location.search;
+      if (at !== shownAt && win.scrollTo) win.scrollTo(0, 0);
+      shownAt = at;
     }
 
     function say(msg) {
@@ -209,7 +226,8 @@
       t.textContent = msg;
       t.classList.add("show");
       win.clearTimeout(toastTimer);
-      toastTimer = win.setTimeout(() => t.classList.remove("show"), TOAST_MS);
+      // long enough to read
+      toastTimer = win.setTimeout(() => t.classList.remove("show"), Math.max(TOAST_MS, msg.length * 60));
     }
 
     function field(label, input, hint) {
@@ -235,13 +253,29 @@
     function dateText(iso, withYear) {
       const d = new Date(iso);
       const opts = { month: "short", day: "numeric", timeZone: me && me.tz };
-      if (withYear || d.getUTCFullYear() !== new Date(now()).getUTCFullYear()) opts.year = "numeric";
+      if (withYear || otherYear(d)) opts.year = "numeric";
       return fmt(d, opts);
     }
 
+    /** Whether `d` is not in this year, where the household is. */
+    function otherYear(d) {
+      const year = (x) => fmt(x, { year: "numeric", timeZone: me && me.tz });
+      return year(d) !== year(new Date(now()));
+    }
+
+    /** Today plus `days` where the household is, as a date field's value. */
+    function dayValue(days) {
+      const d = new Date(now() + days * DAY);
+      const part = (opts) => fmt(d, { ...opts, timeZone: me && me.tz });
+      return `${part({ year: "numeric" })}-${part({ month: "2-digit" })}-${part({ day: "2-digit" })}`;
+    }
+
     function whenText(iso) {
+      const d = new Date(iso);
+      const opts = { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: me && me.tz };
+      if (otherYear(d)) opts.year = "numeric";
       // newer ICU puts a narrow no-break space before AM and PM
-      return fmt(new Date(iso), { month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: me && me.tz })
+      return fmt(d, opts)
         .replace(/[\s ]*([AP])M$/, (_, x) => ` ${x.toLowerCase()}m`);
     }
 
@@ -302,18 +336,31 @@
       return mine === seq ? data : null;
     }
 
-    /** Run an action, showing a failure as a toast; a lost session signs out. */
+    /** Whether a failure means the session is gone. A wrong password is a 401
+     *  too, with its own code. */
+    function signedOut(e) {
+      return e.status === 401 && e.code !== "wrong_login" && e.code !== "wrong_password";
+    }
+
+    /** Run an action, showing a failure as a toast. A lost session signs out,
+     *  and one the server refused because things moved on draws the page
+     *  again as they are now. */
     async function act(fn, button) {
       if (button) button.disabled = true;
       try {
         return await fn();
       } catch (e) {
-        if (e.status === 401) {
+        if (signedOut(e)) {
           me = null;
+          pushSynced = false;
           render();
           return undefined;
         }
         say(e.message);
+        if (e.code === "conflict" || e.code === "changed") {
+          me = null;
+          await render();
+        }
         return undefined;
       } finally {
         if (button) button.disabled = false;
@@ -324,8 +371,12 @@
     // Routing
     // -----------------------------------------------------------------------
 
-    function go(path) {
-      win.history.pushState(null, "", path);
+    /** Open `path`. `replace` leaves no way back to a page that is done with
+     *  (a used link, a sent form); nor does opening the page already open. */
+    function go(path, replace) {
+      const same = path === win.location.pathname + win.location.search;
+      win.history[replace || same ? "replaceState" : "pushState"](null, "", path);
+      shownAt = null;
       return render();
     }
 
@@ -353,22 +404,20 @@
       $("decide-count").textContent = n ? String(n) : "";
     }
 
-    async function render() {
+    /** Draw the page for the address. A `quiet` one keeps what is shown when
+     *  the server can't be reached. */
+    async function render(quiet) {
       seq++;
+      const mine = seq;
       const route = parseRoute(win.location.pathname, win.location.search);
+      doc.title = TITLES[route.name] ? `${TITLES[route.name]} - nod` : "nod";
       try {
         if (route.name === "join") return await joinPage(route.token);
         if (route.name === "reset") return await resetPage(route.token);
         if (!me) {
-          const mine = seq;
-          try {
-            const m = await api("GET", "/me");
-            if (mine !== seq) return undefined;
-            me = m;
-          } catch (e) {
-            if (e.status === 401) return signInPage();
-            throw e;
-          }
+          const m = await api("GET", "/me");
+          if (mine !== seq) return undefined;
+          me = m;
         }
         chrome(true);
         setTab(route.name);
@@ -380,10 +429,14 @@
         if (!me.partner && route.name !== "account" && route.name !== "settings") return await invitePage();
         return await PAGES[route.name](route);
       } catch (e) {
-        if (e.status === 401) {
+        // a page left while it loaded has nothing more to say
+        if (mine !== seq) return undefined;
+        if (signedOut(e)) {
           me = null;
+          pushSynced = false;
           return signInPage();
         }
+        if (quiet) return undefined;
         return show(el("p", { class: "empty" }, e.message), el("p", { class: "center" },
           el("button", { class: "btn quiet", onclick: () => render() }, "try again")));
       }
@@ -416,9 +469,11 @@
       return out;
     }
 
+    /** A new session: its page replaces the link that led to it. */
     function signedInAgain() {
       me = null;
-      return go(BASE);
+      pushSynced = false;
+      return go(BASE, true);
     }
 
     function signInPage() {
@@ -430,6 +485,7 @@
         act(async () => {
           await api("POST", "/login", values(signIn, ["username", "password"]));
           me = null;
+          pushSynced = false;
           await render();
         }, signIn.querySelector("button"));
       });
@@ -463,6 +519,21 @@
         return show(el("p", { class: "empty" }, e.message));
       }
       if (!info) return undefined;
+      // the one who made the link is likely to try it
+      if (!me) {
+        try {
+          const m = await load("/me");
+          if (!m) return undefined;
+          me = m;
+        } catch (e) {
+          // not signed in, as someone invited is
+        }
+      }
+      if (me) {
+        return show(el("h1", { class: "lede" }, `You're signed in as ${me.member.name}.`),
+          el("p", {}, "This invite is for your partner. Send them the link, or sign out in account to use it here."),
+          el("nav", { class: "links" }, nav(BASE, "back to nod"), nav(BASE + "/account", "account")));
+      }
       const form = el("form", { class: "form", id: "join-form" }, accountFields("new"),
         el("div", { class: "form-actions" }, el("button", { class: "btn yes", type: "submit" }, "join")));
       form.addEventListener("submit", (e) => {
@@ -527,11 +598,14 @@
 
     async function invitePage() {
       setTab("");
-      const out = el("div", {});
-      const make = el("button", { class: "btn yes", id: "invite-btn" }, "make an invite link");
+      const invite = await load("/invite");
+      if (!invite) return undefined;
+      const out = el("div", { id: "invite-out" }, invite.expires ? el("p", { class: "hint" },
+        `The link you made works until ${dateText(invite.expires)}. It can't be shown again, and a new one replaces it.`) : null);
+      const make = el("button", { class: "btn yes", id: "invite-btn" }, invite.expires ? "make a new link" : "make an invite link");
       make.addEventListener("click", () => act(async () => {
         const r = await api("POST", "/invite");
-        out.replaceChildren(linkBox(r.url, `It works once, for ${r.days} days. A new link replaces this one.`));
+        out.replaceChildren(linkBox(r.url, `It works once, for ${daysText(r.days)}. A new link replaces this one.`));
         make.textContent = "make a new link";
       }, make));
       return show(el("h1", { class: "lede" }, "Invite your partner."),
@@ -647,7 +721,15 @@
         el("dt", {}, "why now"), el("dd", {}, r.why),
         el("dt", {}, "replaces"), el("dd", {}, r.replaces || "nothing"),
         el("dt", {}, "use"), el("dd", {}, r.use),
-        el("dt", {}, "used/borrow"), el("dd", {}, r.checked === "yes" ? "checked" : r.checked === "no" ? "didn't find one" : "didn't check"));
+        el("dt", {}, "used or borrowed"), el("dd", {}, CHECKED_TEXT[r.checked] || r.checked));
+    }
+
+    /** What a request makes of the month's allowance (NOD-22). */
+    function moneyLine(name, a, cents) {
+      if (!a) return null;
+      const spent = a.spent_cents + cents;
+      return el("div", { class: "money" }, `${name ? name + " in " : ""}${a.month}: ${dollars(a.spent_cents)} of ${dollars(a.cents)}. With this: `,
+        el("span", { class: spent > a.cents ? "over" : null }, dollars(spent)));
     }
 
     function sub(r) {
@@ -663,6 +745,27 @@
       return new Promise((resolve) => win.setTimeout(resolve, NOD_MS));
     }
 
+    /** Saying no: a drawer with a note, so one stray tap refuses nothing. */
+    function noDrawer(r, decide) {
+      const note = input({ class: "note", maxlength: "500", placeholder: `note for ${r.requester} (optional)`, "aria-label": "Note" });
+      const send = el("button", { class: "btn no", "data-act": "no-send" }, "say no");
+      send.addEventListener("click", () => decide({ decision: "no", note: note.value }, send, "leaving",
+        () => (note.value.trim() ? `Said no. ${r.requester} will see your note.` : `Said no to ${r.title}.`)));
+      return el("div", { class: "drawer", hidden: true, "data-drawer": "no" }, note, el("div", { class: "row" }, send));
+    }
+
+    /** Sends a decision on `r`, plays it on `wrap`, then runs `after`. */
+    function decider(r, wrap, after) {
+      return (body, button, cls, msg) => act(async () => {
+        const v = await api("POST", `/requests/${r.id}/decide`, body);
+        // decided: the other buttons are done with
+        wrap.setAttribute("inert", "");
+        await animate(wrap, cls);
+        say(msg(v));
+        await after();
+      }, button);
+    }
+
     /** The decision buttons and their drawers (NOD-17). */
     function decisionControls(r, wrap, after) {
       const p = r.requester;
@@ -670,22 +773,16 @@
       const choices = el("div", { class: "choices" });
       const toggle = (name) => {
         for (const [k, d] of Object.entries(drawers)) d.hidden = k !== name || !d.hidden;
-        const d = drawers[name];
-        if (d && !d.hidden) {
-          const first = d.querySelector("input");
-          if (first) first.focus();
-        }
+        // only where typing is the point, so the keyboard covers no buttons
+        if ((name === "up_to" || name === "ask") && !drawers[name].hidden) drawers[name].querySelector("input").focus();
       };
-      const decide = (body, button, cls, msg) => act(async () => {
-        const v = await api("POST", `/requests/${r.id}/decide`, body);
-        await animate(wrap, cls);
-        say(msg(v));
-        await after();
-      }, button);
+      const decide = decider(r, wrap, after);
+      // the price on the card; the server refuses a yes to one edited since
+      const seen = { price_cents: r.price_cents };
       const note = (placeholder) => input({ class: "note", maxlength: "500", placeholder, "aria-label": "Note" });
 
       const yes = el("button", { class: "btn yes", "data-act": "yes" }, "yes");
-      yes.addEventListener("click", () => decide({ decision: "yes" }, yes, "nodding",
+      yes.addEventListener("click", () => decide({ decision: "yes", ...seen }, yes, "nodding",
         (v) => `Approved. ${p} has until ${dateText(v.approval_ends)} to buy it.`));
       const upTo = el("button", { class: "btn", "data-act": "up_to" }, "yes, up to...");
       upTo.addEventListener("click", () => toggle("up_to"));
@@ -702,8 +799,8 @@
       approve.addEventListener("click", () => {
         const cents = parseDollars(amount.value);
         if (cents === null) return say("Type an amount, like 150 or 149.99.");
-        return decide({ decision: "up_to", amount_cents: cents, note: upToNote.value }, approve, "nodding",
-          () => `Approved up to ${dollars(cents)}.`);
+        return decide({ decision: "up_to", amount_cents: cents, note: upToNote.value, ...seen }, approve, "nodding",
+          (v) => `Approved up to ${dollars(cents)}. ${p} has until ${dateText(v.approval_ends)} to buy it.`);
       });
       drawers.up_to = el("div", { class: "drawer", hidden: true, "data-drawer": "up_to" },
         el("div", { class: "row" }, el("span", { class: "price-in grow" }, amount), approve), upToNote);
@@ -715,7 +812,7 @@
           (v) => `Not now. It comes back ${dateText(v.parked_until)}.`));
         return b;
       });
-      const date = input({ type: "date", "aria-label": "Back on" });
+      const date = input({ type: "date", min: dayValue(1), max: dayValue(365), "aria-label": "Back on" });
       const pick = el("button", { class: "btn small quiet", "data-act": "park-date" }, "on this date");
       pick.addEventListener("click", () => {
         if (!date.value) return say("Pick a date first.");
@@ -725,11 +822,7 @@
       drawers.later = el("div", { class: "drawer", hidden: true, "data-drawer": "later" },
         el("div", { class: "row" }, parks), el("div", { class: "row" }, date, pick), laterNote);
 
-      const noNote = note(`note for ${p} (optional)`);
-      const sayNo = el("button", { class: "btn no", "data-act": "no-send" }, "say no");
-      sayNo.addEventListener("click", () => decide({ decision: "no", note: noNote.value }, sayNo, "leaving",
-        () => `Said no. ${p} will see your note.`));
-      drawers.no = el("div", { class: "drawer", hidden: true, "data-drawer": "no" }, noNote, el("div", { class: "row" }, sayNo));
+      drawers.no = noDrawer(r, decide);
 
       const question = input({ class: "note", maxlength: "1000", placeholder: `question for ${p}`, "aria-label": "Question" });
       const sendQ = el("button", { class: "btn", "data-act": "ask-send" }, "send question");
@@ -747,33 +840,29 @@
       return choices;
     }
 
-    /** `no` and `skip the wait` on a partner's cooling request. */
-    function coolingControls(r, after) {
+    /** `no`, with its drawer, and `skip the wait` on a partner's cooling
+     *  request. */
+    function coolingControls(r, wrap, after) {
       const no = el("button", { class: "btn small no", "data-act": "no" }, "no");
-      no.addEventListener("click", () => act(async () => {
-        await api("POST", `/requests/${r.id}/decide`, { decision: "no" });
-        say(`Said no to ${r.title}.`);
-        await after();
-      }, no));
+      const drawer = noDrawer(r, decider(r, wrap, after));
+      no.addEventListener("click", () => {
+        drawer.hidden = !drawer.hidden;
+      });
       const skip = el("button", { class: "btn small dusk", "data-act": "skip" }, "skip the wait");
       skip.addEventListener("click", () => act(async () => {
         await api("POST", `/requests/${r.id}/skip-wait`);
         say(`${r.title} is ready to decide.`);
         await after();
       }, skip));
-      return el("span", { class: "actions" }, no, skip);
+      return [el("div", { class: "actions" }, no, skip), drawer];
     }
 
     function decideCard(r, allowance) {
       const wrap = el("div", { class: "card-wrap", "data-id": String(r.id) });
-      const money = allowance ? el("div", { class: "money" },
-        `${r.requester} in ${allowance.month}: ${dollars(allowance.spent_cents)} of ${dollars(allowance.cents)}. With this: `,
-        el("span", { class: allowance.spent_cents + r.price_cents > allowance.cents ? "over" : null },
-          `${dollars(allowance.spent_cents + r.price_cents)} of ${dollars(allowance.cents)}`)) : null;
       wrap.append(el("article", { class: "card" },
         el("p", { class: "big" }, price(r.price_cents)),
         el("h3", {}, nav(`${BASE}/r/${r.id}`, r.title)),
-        sub(r), answers(r), money,
+        sub(r), answers(r), moneyLine(r.requester, allowance, r.price_cents),
         decisionControls(r, wrap, () => render())));
       return wrap;
     }
@@ -783,10 +872,13 @@
       if (!d) return undefined;
       setCount(d.decide.length);
       const p = partnerName();
-      const sleeping = d.sleeping.map((r) => el("div", { class: "tag-wrap", "data-id": String(r.id) },
-        el("div", { class: "tag cooling" }, el("span", { class: "title" }, nav(`${BASE}/r/${r.id}`, r.title)),
+      const sleeping = d.sleeping.map((r) => {
+        const wrap = el("div", { class: "tag-wrap", "data-id": String(r.id) });
+        wrap.append(el("div", { class: "tag cooling" }, el("span", { class: "title" }, nav(`${BASE}/r/${r.id}`, r.title)),
           el("span", { class: "meta" }, el("span", { class: "sleep" }, untilText(r.decide_after)), " until you can say yes"),
-          price(r.price_cents, "price"), coolingBar(r), coolingControls(r, () => render()))));
+          price(r.price_cents, "price"), coolingBar(r), coolingControls(r, wrap, () => render())));
+        return wrap;
+      });
       return show(
         d.decide.length ? el("div", { class: "decide" }, d.decide.map((r) => decideCard(r, d.partner_allowance)))
           : el("p", { class: "empty" }, "Nothing to decide."),
@@ -797,8 +889,9 @@
     // asking and editing (NOD-13, NOD-15, NOD-20, NOD-33)
     // -----------------------------------------------------------------------
 
-    /** The ask form, or the edit form for request `r`. */
-    function askForm(rules, r) {
+    /** The ask form, or the edit form for request `r`, under `rules`, with
+     *  this month's `allowance` if there is one. */
+    function askForm(rules, allowance, r) {
       const p = partnerName();
       const editing = Boolean(r);
       const f = el("form", { class: "form", id: "ask-form", novalidate: true });
@@ -810,18 +903,23 @@
         field("Why now?", el("textarea", { name: "why", maxlength: "500", placeholder: "what changed, or why it can't wait" })),
         field("What does it replace?", input({ name: "replaces", maxlength: "200", placeholder: "optional", value: r && r.replaces })),
         seg("How often will you use it?", "use", USES, r && r.use),
-        seg("Checked for a used or borrowed one?", "checked", CHECKED, r && r.checked),
+        seg("Could it be used or borrowed?", "checked", CHECKED, r && r.checked),
         el("div", { class: "form-actions" }, nav(editing ? `${BASE}/r/${r.id}` : BASE, "cancel", { class: "btn quiet" }),
           el("button", { class: "btn yes", type: "submit", id: "ask-send" }, editing ? "save" : `ask ${p}`)));
       if (r) full.querySelector("textarea").value = r.why;
       const logSmall = el("button", { class: "btn", type: "button", id: "log-small" }, "log as a small buy");
       const small = el("div", { class: "form-actions", id: "small-actions", hidden: true }, nav(BASE, "cancel", { class: "btn quiet" }), logSmall);
+      const month = el("div", { id: "ask-month" });
       const update = () => {
         const cents = parseDollars(priceBox.value);
         const isSmall = cents !== null && cents <= rules.ask_over_cents && !editing;
         full.hidden = isSmall;
         small.hidden = !isSmall;
-        if (cents === null) {
+        month.replaceChildren(...[cents === null ? null : moneyLine("", allowance, cents)].filter(Boolean));
+        if (editing && cents === r.price_cents) {
+          wait.className = "wait none";
+          wait.textContent = "At the same price, the wait doesn't change.";
+        } else if (cents === null) {
           wait.className = "wait none";
           wait.textContent = "Type a price to see how long it waits.";
         } else if (cents <= rules.ask_over_cents) {
@@ -842,7 +940,7 @@
       };
       priceBox.addEventListener("input", update);
       update();
-      f.append(field("What do you want?", title), field("Price", el("span", { class: "price-in" }, priceBox)), wait,
+      f.append(field("What do you want?", title), field("Price", el("span", { class: "price-in" }, priceBox)), wait, month,
         seg("Category", "category", CATEGORIES, r && r.category), full, small);
       const draft = () => ({
         title: title.value,
@@ -862,27 +960,30 @@
       };
       f.addEventListener("submit", (e) => {
         e.preventDefault();
+        // enter on a small price, with the questions hidden
+        if (full.hidden) return logIt();
         const d = draft();
         const problem = missing(d) || (!d.why.trim() ? "Say why now." : !d.use ? "Say how often you'll use it."
-          : !d.checked ? "Say whether you checked for a used or borrowed one." : null);
+          : !d.checked ? "Say whether it could be used or borrowed." : null);
         if (problem) return say(problem);
         const send = f.querySelector("#ask-send");
         return act(async () => {
           const v = await api("POST", editing ? `/requests/${r.id}/edit` : "/requests", d);
           say(editing ? "Saved." : v.state === "waiting" ? `Asked. ${p} can decide now.` : `Asked. You'll sleep on it first.`);
-          await go(`${BASE}/r/${v.id}`);
+          await go(`${BASE}/r/${v.id}`, true);
         }, send);
       });
-      logSmall.addEventListener("click", () => {
+      const logIt = () => {
         const d = draft();
         const problem = missing(d);
         if (problem) return say(problem);
         return act(async () => {
           await api("POST", "/small-buys", { title: d.title, price_cents: d.price_cents, category: d.category });
-          say(`Logged ${d.title}.`);
-          await go(BASE);
+          say(`Logged ${d.title.trim()}.`);
+          await go(BASE, true);
         }, logSmall);
-      });
+      };
+      logSmall.addEventListener("click", logIt);
       return f;
     }
 
@@ -890,7 +991,7 @@
       setTab("");
       const rr = await load("/rules");
       if (!rr) return undefined;
-      return show(nav(BASE, "back", { class: "back" }), askForm(rr.mine, null));
+      return show(nav(BASE, "back", { class: "back" }), askForm(rr.mine, rr.allowance, null));
     }
 
     // -----------------------------------------------------------------------
@@ -992,7 +1093,8 @@
         if (r.state === "cooling" || r.state === "waiting") {
           const edit = button("edit", "quiet", () => act(async () => {
             const rr = await api("GET", "/rules");
-            wrap.replaceChildren(askForm(rr.mine, r));
+            wrap.replaceChildren(askForm(rr.mine, rr.allowance, r));
+            if (win.scrollTo) win.scrollTo(0, 0);
           }));
           out.append(edit, withdraw);
         } else if (r.state === "parked") {
@@ -1000,14 +1102,21 @@
         } else if (r.state === "approved") {
           const amount = input({ inputmode: "decimal", value: priceInput(r.approved_cents), "aria-label": "What it cost" });
           const problem = el("p", { class: "hint", hidden: true, id: "slack-problem" });
+          const costHint = "Type what it cost, like 32 or 31.99.";
           const sendBack = button("send it back", "dusk", (b) => {
             const cents = parseDollars(amount.value);
+            if (cents === null) return say(costHint);
             return post("send-back", { price_cents: cents }, b, `Sent back at ${dollars(cents)}.`);
           });
           sendBack.hidden = true;
+          // the refusal was about the amount as it was
+          amount.addEventListener("input", () => {
+            problem.hidden = true;
+            sendBack.hidden = true;
+          });
           const save = button("save", "yes", (b) => {
             const cents = parseDollars(amount.value);
-            if (cents === null) return say("Type what it cost, like 32 or 31.99.");
+            if (cents === null) return say(costHint);
             return act(async () => {
               try {
                 await api("POST", `/requests/${r.id}/bought`, { actual_cents: cents });
@@ -1035,7 +1144,7 @@
       } else if (r.state === "waiting") {
         return decisionControls(r, wrap, reload);
       } else if (r.state === "cooling") {
-        out.append(coolingControls(r, reload));
+        out.append(...coolingControls(r, wrap, reload));
       }
       if (!r.mine && GIFTABLE.includes(r.state) && !r.next_id) {
         out.append(giftButton(r, reload));
@@ -1058,7 +1167,9 @@
       setTab("");
       const r = await load(`/requests/${route.id}`);
       if (!r) return undefined;
+      setCount(r.to_decide);
       const reload = () => render();
+      const open = r.state === "cooling" || r.state === "waiting";
       const wrap = el("div", { class: "card-wrap" });
       const chain = [
         r.prior_id ? nav(`${BASE}/r/${r.prior_id}`, "the earlier ask") : null,
@@ -1078,9 +1189,10 @@
         r.mine ? null : el("p", { class: "sub" }, `${r.requester} asked`),
         sub(r), answers(r),
         chain.length ? el("p", { class: "sub chain" }, chain.flatMap((a, i) => (i ? [", ", a] : [a]))) : null,
+        open ? moneyLine(r.mine ? "" : r.requester, r.allowance, r.price_cents) : null,
         worth,
         requestActions(r, wrap, reload)));
-      const text = input({ maxlength: "1000", placeholder: "comment", "aria-label": "Comment" });
+      const text = input({ id: "comment", maxlength: "1000", placeholder: "comment", "aria-label": "Comment" });
       const send = el("button", { class: "btn small", type: "submit" }, "send");
       const reply = el("form", { class: "reply" }, text, send);
       reply.addEventListener("submit", (e) => {
@@ -1091,7 +1203,7 @@
           await reload();
         }, send);
       });
-      const back = !r.mine && (r.state === "waiting" || r.state === "cooling") ? BASE + "/decide" : BASE;
+      const back = !r.mine && open ? BASE + "/decide" : BASE;
       return show(nav(back, "back", { class: "back" }), wrap,
         el("section", { class: "group" }, el("h2", {}, "History"), historyList(r), reply));
     }
@@ -1127,7 +1239,7 @@
       const slack = input({ name: "slack", inputmode: "numeric", value: String(rules.slack_pct), "aria-label": "Price slack" });
       const days = APPROVAL_DAYS.includes(rules.approval_days) ? APPROVAL_DAYS : [...APPROVAL_DAYS, rules.approval_days].sort((a, b) => a - b);
       const approval = el("select", { name: "approval", "aria-label": "Approval lasts" },
-        days.map((d) => el("option", { value: String(d), selected: d === rules.approval_days }, d + " days")));
+        days.map((d) => el("option", { value: String(d), selected: d === rules.approval_days }, daysText(d))));
       const save = el("button", { class: "btn yes", type: "submit" }, "save");
       const f = el("form", { id: "rules-form" }, el("div", { class: "panel" },
         el("div", { class: "setting" }, el("span", { class: "k" }, "Ask over", el("small", {}, "at or under this, no request needed")),
@@ -1141,7 +1253,8 @@
         el("div", { class: "form-actions" }, save));
       f.addEventListener("submit", (e) => {
         e.preventDefault();
-        const ask = parseDollars(askOver.value);
+        // zero asks for everything
+        const ask = parseDollars(askOver.value, 0);
         if (ask === null) return say("Type an ask-over amount, like 10.");
         const tiers = [];
         for (const row of body.querySelectorAll("tr")) {
@@ -1172,7 +1285,7 @@
         row("Cooling off", text.tiers),
         row("Monthly allowance", rules.allowance_cents === null ? "none" : dollars(rules.allowance_cents)),
         row("Price slack", rules.slack_pct + "%"),
-        row("Approval lasts", rules.approval_days + " days"));
+        row("Approval lasts", daysText(rules.approval_days)));
     }
 
     // -----------------------------------------------------------------------
@@ -1241,12 +1354,19 @@
       const permission = await win.Notification.requestPermission();
       if (permission !== "granted") {
         say("The browser said no, so notifications stay off.");
-        return render();
+        return redrawPush();
       }
       const { key } = await api("GET", "/push/key");
       await subscribeWith(await registration(), key);
       say("Notifications are on for this device.");
-      return render();
+      return redrawPush();
+    }
+
+    /** Draw the row again on its own, so rules being edited above it stay. */
+    async function redrawPush() {
+      const status = await pushStatus();
+      const row = $("push");
+      if (row) row.replaceWith(pushRow(status));
     }
 
     async function turnOffPush() {
@@ -1256,7 +1376,7 @@
         await sub.unsubscribe();
       }
       say("Notifications are off for this device.");
-      return render();
+      return redrawPush();
     }
 
     function pushRow(status) {
@@ -1332,6 +1452,8 @@
         e.preventDefault();
         act(async () => {
           await api("POST", "/account/password", values(pw, ["current", "new"]));
+          // the new session has no push subscription until it's sent again
+          pushSynced = false;
           say("Password changed. Other devices are signed out.");
           await render();
         }, pw.querySelector("button"));
@@ -1355,7 +1477,9 @@
       signOut.addEventListener("click", () => act(async () => {
         await api("POST", "/logout");
         me = null;
-        await go(BASE);
+        pushSynced = false;
+        setCount(0);
+        await go(BASE, true);
       }, signOut));
       const resetOut = el("div", {});
       const reset = a.partner ? el("button", { class: "btn small", type: "button", id: "reset-btn" }, `make a reset link for ${a.partner.name}`) : null;
@@ -1481,21 +1605,43 @@
     // Life cycle
     // -----------------------------------------------------------------------
 
-    /** Refresh the home tabs while visible and untouched. */
-    function refresh() {
-      if (!me || doc.visibilityState === "hidden") return;
+    /** Refresh the home tabs and a request's page while visible and
+     *  untouched, keeping what is shown if the server can't be reached. */
+    async function refresh() {
+      if (!me || doc.visibilityState === "hidden") return undefined;
       const route = parseRoute(win.location.pathname, win.location.search);
-      if (route.name !== "mine" && route.name !== "decide") return;
+      if (!["mine", "decide", "request"].includes(route.name)) return undefined;
+      if (!me.partner) return joined();
+      const view = $("view");
       const active = doc.activeElement;
-      if (active && active !== doc.body && $("view").contains(active)) return;
-      if ($("view").querySelector(".drawer:not([hidden])")) return;
-      render();
+      if (active && active !== doc.body && view.contains(active)) return undefined;
+      if (view.querySelector(".drawer:not([hidden]), #ask-form")) return undefined;
+      const comment = $("comment");
+      if (comment && comment.value) return undefined;
+      return render(true);
+    }
+
+    /** On the invite page: leave it once the partner has joined. A redraw
+     *  before that would lose the link, which can't be shown again. */
+    async function joined() {
+      try {
+        const m = await load("/me");
+        if (!m || !m.partner) return undefined;
+        me = m;
+        say(`${m.partner.name} joined.`);
+        return render();
+      } catch (e) {
+        return undefined;
+      }
     }
 
     async function start() {
       on(doc, "click", onClick);
       on(win, "popstate", () => render());
       on(doc, "visibilitychange", refresh);
+      // the worker says when a push came in
+      const sw = win.navigator.serviceWorker;
+      if (sw && sw.addEventListener) on(sw, "message", refresh);
       ticker = win.setInterval(refresh, REFRESH_MS);
       await render();
     }
@@ -1510,7 +1656,7 @@
   }
 
   if (typeof module === "object" && module.exports) {
-    module.exports = { createNod, dollars, parseDollars, priceInput, waitText, waitHours, left, ago, deviceName, linkHost, parseRoute, keyBytes, sameKey };
+    module.exports = { createNod, dollars, parseDollars, daysText, priceInput, waitText, waitHours, left, ago, deviceName, linkHost, parseRoute, keyBytes, sameKey };
   } else {
     createNod(root).start();
   }

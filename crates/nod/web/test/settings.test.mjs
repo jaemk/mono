@@ -34,6 +34,14 @@ test("settings edit the partner's rules and show mine read only", async (t) => {
   assert.equal(page.toast(), "Saved. Alex will be told.");
 });
 
+test("ask over can be nothing, so everything is asked for", async (t) => {
+  const page = await boot({ path: "/nod/settings", routes: { "POST /nod/api/rules": [200, { changes: ["ask over $10 -> $0"] }] } });
+  t.after(page.stop);
+  page.$("rules-form").elements.ask_over.value = "0";
+  await page.submit("#rules-form");
+  assert.equal(page.last("POST /nod/api/rules").body.ask_over_cents, 0);
+});
+
 test("tiers are added and removed", async (t) => {
   const page = await boot({ path: "/nod/settings", routes: { "POST /nod/api/rules": [200, { changes: [] }] } });
   t.after(page.stop);

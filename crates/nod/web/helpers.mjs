@@ -64,6 +64,8 @@ export function req(extra = {}) {
     next_id: null,
     gift: null,
     events: [],
+    allowance: null,
+    to_decide: 0,
     ...extra,
   };
 }
@@ -81,7 +83,7 @@ export function home(extra = {}) {
 
 export function rules(extra = {}) {
   return { mine: RULES, mine_text: { tiers: "1 day from $50, 3 days from $200, 7 days from $1,000" }, changes: [],
-    partner: RULES, ...extra };
+    partner: RULES, allowance: null, ...extra };
 }
 
 const BLOCKS = new Set(["P", "DIV", "LI", "DT", "DD", "H1", "H2", "H3", "SECTION", "NAV", "FORM", "BUTTON", "SMALL",
@@ -129,7 +131,12 @@ export function fakePush({ permission = "default", answer = "granted", endpoint 
       },
     },
   };
+  const heard = [];
+  /** The worker telling its pages that a push came in. */
+  state.message = () => Promise.all(heard.map((fn) => fn({ data: { type: "changed" } })));
   state.serviceWorker = {
+    addEventListener: (type, fn) => heard.push(fn),
+    removeEventListener: (type, fn) => heard.splice(heard.indexOf(fn), 1),
     register: async (url, options) => {
       if (registerFails) throw new Error("no service worker here");
       state.registered.push([url, options.scope]);
@@ -180,6 +187,7 @@ export async function boot({
     "GET /nod/api/me": me ? [200, me] : [401, { code: "unauthorized", message: "sign in first" }],
     "GET /nod/api/home": [200, home()],
     "GET /nod/api/rules": [200, rules()],
+    "GET /nod/api/invite": [200, { expires: null }],
     ...routes,
   };
   const fetch = async (url, init) => {
@@ -202,6 +210,7 @@ export async function boot({
   const clipboard = [];
   const shared = [];
   const confirms = [];
+  const scrolls = [];
   const env = {
     document: w.document,
     location: w.location,
@@ -222,7 +231,7 @@ export async function boot({
     clearInterval: (t) => globalThis.clearInterval(t),
     addEventListener: w.addEventListener.bind(w),
     removeEventListener: w.removeEventListener.bind(w),
-    scrollTo: () => {},
+    scrollTo: (x, y) => scrolls.push([x, y]),
     matchMedia: reducedMotion ? undefined : () => ({ matches: false }),
     confirm: (msg) => {
       confirms.push(msg);
@@ -261,6 +270,7 @@ export async function boot({
     clipboard,
     shared,
     confirms,
+    scrolls,
     table,
     push,
     /** Change what the fake server answers. */

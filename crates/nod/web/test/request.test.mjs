@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { boot, req, theirs, at, H, D } from "../helpers.mjs";
+import { boot, req, rules, theirs, at, H, D } from "../helpers.mjs";
 
 function fill(page, fields) {
   const f = page.$("ask-form");
@@ -46,6 +46,36 @@ test("a small buy is logged instead of asked", async (t) => {
   assert.equal(page.path(), "/nod");
 });
 
+test("enter on a small price logs it, not the hidden questions", async (t) => {
+  const page = await boot({ path: "/nod/ask", routes: { "POST /nod/api/small-buys": [200, { id: 3 }] } });
+  t.after(page.stop);
+  fill(page, { title: "Coffee beans", category: "food and drink" });
+  await page.type("[name=price]", "8.50");
+  await page.submit("#ask-form");
+  assert.equal(page.callsTo("POST /nod/api/small-buys").length, 1);
+  assert.equal(page.toast(), "Logged Coffee beans.");
+});
+
+test("the ask form and an open request show the month's allowance", async (t) => {
+  const allowance = { cents: 20000, spent_cents: 8500, month: "December" };
+  const page = await boot({ path: "/nod/ask", routes: {
+    "GET /nod/api/rules": [200, rules({ allowance })],
+    "GET /nod/api/requests/10": [200, req({ allowance })],
+    "GET /nod/api/requests/11": [200, req({ id: 11, state: "refused", allowance })],
+  } });
+  t.after(page.stop);
+  assert.equal(page.text("#ask-month"), "");
+  await page.type("[name=price]", "180");
+  assert.equal(page.text("#ask-month"), "December: $85 of $200. With this: $265");
+  assert.ok(page.q("#ask-month .over"));
+  await page.type("[name=price]", "20");
+  assert.equal(page.q("#ask-month .over"), null);
+  await page.app.go("/nod/r/10");
+  assert.match(page.text(".card"), /December: \$85 of \$200. With this: \$265/);
+  await page.app.go("/nod/r/11");
+  assert.doesNotMatch(page.text(".card"), /December:/);
+});
+
 test("asking checks each answer, posts the draft, and opens the request", async (t) => {
   const page = await boot({ path: "/nod/ask", routes: {
     "POST /nod/api/requests": [200, req({ id: 31, state: "cooling", decide_after: at(D) })],
@@ -59,7 +89,7 @@ test("asking checks each answer, posts the draft, and opens the request", async 
     [{ price: "180" }, "Pick a category."],
     [{ category: "tech" }, "Say why now."],
     [{ why: "Spacebar sticks." }, "Say how often you'll use it."],
-    [{ use: "daily" }, "Say whether you checked for a used or borrowed one."],
+    [{ use: "daily" }, "Say whether it could be used or borrowed."],
   ];
   for (const [fields, message] of tries) {
     fill(page, fields);
@@ -226,6 +256,8 @@ test("an open request of mine is edited in place", async (t) => {
   assert.equal(f.elements.why.value, "Spacebar\nsticks.");
   assert.equal(f.querySelector("input[name=use]:checked").value, "weekly");
   assert.equal(page.$("ask-send").textContent, "save");
+  assert.equal(page.text("#wait"), "At the same price, the wait doesn't change.");
+  await page.type("[name=price]", "170");
   assert.equal(page.text("#wait"), "It waits 1 day from when you asked, before Alex can say yes.");
   await page.type("[name=price]", "5");
   assert.equal(page.text("#wait"), "$10 or under doesn't need asking. Withdraw this and log it as a small buy.");
@@ -295,6 +327,20 @@ test("over the price slack offers to send it back", async (t) => {
   drawer.querySelector("input").value = "250";
   await page.click("save", drawer);
   assert.equal(page.text("#slack-problem"), message);
+  // it was about that amount, so another one starts over
+  const back = page.button("send it back", drawer);
+  const cost = drawer.querySelector("input");
+  await page.type(cost, "190");
+  assert.equal(page.$("slack-problem").hidden, true);
+  assert.equal(back.hidden, true);
+  cost.value = "250";
+  await page.click("save", drawer);
+  assert.equal(back.hidden, false);
+  cost.value = "";
+  await page.click(back);
+  assert.equal(page.toast(), "Type what it cost, like 32 or 31.99.");
+  assert.equal(page.callsTo("POST /nod/api/requests/10/send-back").length, 0);
+  cost.value = "250";
   await page.click("send it back", drawer);
   assert.deepEqual(page.last("POST /nod/api/requests/10/send-back").body, { price_cents: 25000 });
   assert.equal(page.toast(), "Sent back at $250.");
