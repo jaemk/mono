@@ -39,7 +39,8 @@ which sets month boundaries (NOD-22) and the dates shown.
 Creating a household needs `NOD_SIGNUP_CODE`, compared as SHA-256 digests in constant time; with
 it unset, no
 household can be created. The creator picks a username, password, and display name, and becomes
-the first member. Requests can't be made until the second member joins.
+the first member. Requests can't be made until the second member joins; until then the app shows
+the invite page, the account page, and settings without the rules.
 
 ### NOD-7
 The first member makes an invite link (`/nod/join/<token>`), a random 256-bit token of which only

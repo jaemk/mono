@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { boot, rules, req, theirs, JAMES, RULES, at, D } from "../helpers.mjs";
+import { boot, fakePush, rules, req, theirs, JAMES, RULES, at, D } from "../helpers.mjs";
 
 test("settings edit the partner's rules and show mine read only", async (t) => {
   const page = await boot({ path: "/nod/settings", routes: {
@@ -100,6 +100,27 @@ test("the household time zone can follow this device", async (t) => {
   assert.equal(page.toast(), `Time zone set to ${tz}.`);
   assert.equal(page.text("#tz"), tz);
   assert.equal(page.$("tz-btn"), null);
+});
+
+test("settings work before the partner joins, without the rules", async (t) => {
+  const push = fakePush();
+  const page = await boot({ me: { ...JAMES, partner: null }, push, routes: {
+    "GET /nod/api/push/key": [200, { key: "AQID_-8" }],
+    "POST /nod/api/push/subscribe": [200, {}],
+  } });
+  t.after(page.stop);
+  await page.click("settings", "header");
+  assert.equal(page.path(), "/nod/settings");
+  assert.match(page.text(), /Once your partner joins, you set each other's rules here/);
+  assert.equal(page.$("rules-form"), null);
+  assert.equal(page.callsTo("GET /nod/api/rules").length, 0);
+  assert.equal(page.text("#tz"), "America/New_York");
+  await page.click(page.$("push-btn"));
+  assert.equal(page.callsTo("POST /nod/api/push/subscribe").length, 1);
+  assert.equal(page.$("push-btn").textContent, "turn off");
+  await page.click("Invite your partner");
+  assert.equal(page.path(), "/nod");
+  assert.ok(page.$("invite-btn"));
 });
 
 test("an unknown time zone falls back to the browser's", async (t) => {
