@@ -614,7 +614,7 @@ fn answer(state: &State, jar: CookieJar, read: Result<Value, github::Error>) -> 
     }
 }
 
-/// How many of the larger reads (files, logs, searches) a login may make in a minute.
+/// How many of the larger reads (files, logs, searches, ranges) a login may make in a minute.
 const READS_A_MINUTE: u32 = 120;
 
 /// Counts one of `login`'s larger reads at `now`; the refusal when it is one too many in the
@@ -1154,6 +1154,9 @@ async fn range(
 ) -> Response {
     if !named.ok() || !sha_ok(&to) || from.as_deref().is_some_and(|f| !sha_ok(f)) {
         return refused(&state, jar, github::Error::NotFound);
+    }
+    if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
+        return refusal;
     }
     let path = match &from {
         Some(from) => format!("{}/compare/{from}...{to}", named.repo_path()),

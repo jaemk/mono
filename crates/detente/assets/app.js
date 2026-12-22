@@ -1433,9 +1433,11 @@
     const all = [...comments, ...events].sort((a, b) => a[0] - b[0]).map(([, make]) => make());
     const older = pull.comments.totalCount > pull.comments.nodes.length
       || pull.reviews?.totalCount > pull.reviews?.nodes.length;
+    const before = pull.timelineItems?.pageInfo?.hasPreviousPage;
     if (!all.length) return null;
     return card(`Conversation (${comments.length})`, open,
-      older && el("p", { class: "muted small" }, outside(pull.url, "Older comments are on GitHub.")),
+      (older || before) && el("p", { class: "muted small" },
+        outside(pull.url, `Older ${older ? "comments" : "events"} are on GitHub.`)),
       ...all);
   }
 

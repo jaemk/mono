@@ -2268,7 +2268,7 @@ test("an issue is read, commented on, edited, labeled, assigned, closed, and reo
     createdAt: when, body: "It broke", bodyHTML: "<p>It broke</p>", viewerCanUpdate: true, author: ann,
     assignees: { nodes: [{ login: "bo" }] }, labels: { nodes: [{ name: "bug", color: "ff0000" }] },
     comments: { totalCount: 1, nodes: [said("<p>same here</p>", { id: "IC_1", body: "same here", viewerCanUpdate: true })] },
-    timelineItems: { nodes: [
+    timelineItems: { pageInfo: { hasPreviousPage: true }, nodes: [
       { __typename: "LabeledEvent", createdAt: at(1), actor: ann, label: { name: "bug" } },
       { __typename: "CrossReferencedEvent", createdAt: at(2), actor: ann, source: { __typename: "PullRequest", number: 7, title: "Fix `x`", repository: { nameWithOwner: "o/r" } } },
       { __typename: "CrossReferencedEvent", createdAt: at(3), actor: ann, source: { __typename: "Issue", number: 3, title: "Same", repository: { nameWithOwner: "o/other" } } },
@@ -2291,6 +2291,7 @@ test("an issue is read, commented on, edited, labeled, assigned, closed, and reo
   const talk = [...view.querySelectorAll("details.card")].find((c) => /Conversation/.test(c.textContent));
   assert.ok(talk.open);
   assert.match(talk.querySelector("summary").textContent, /Conversation \(1\)/);
+  assert.match(talk.textContent, /Older events are on GitHub\./);
   const events = [...talk.querySelectorAll(".event")];
   assert.deepEqual(events.map((e) => e.textContent.replace(/ \d+\w+ ago$/, "")),
     ["ann added the label bug", "ann mentioned this in o/r#7 Fix x", "ann mentioned this in o/other#3 Same"]);
