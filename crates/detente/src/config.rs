@@ -21,7 +21,7 @@ pub struct Config {
     pub session_key: String,
     /// The GitHub logins that may sign in, lowercase. Anyone may when empty (DWEB-6).
     pub allowed_users: Vec<String>,
-    /// Where GitHub's pages and API are; changed by tests.
+    /// Where GitHub's pages and API are; changed by tests (DWEB-63).
     pub github_url: String,
     pub api_url: String,
 }
@@ -42,8 +42,8 @@ impl Config {
                 .map(|u| u.trim().to_ascii_lowercase())
                 .filter(|u| !u.is_empty())
                 .collect(),
-            github_url: "https://github.com".into(),
-            api_url: "https://api.github.com".into(),
+            github_url: env_or("DETENTE_GITHUB_URL", "https://github.com"),
+            api_url: env_or("DETENTE_GITHUB_API", "https://api.github.com"),
         }
     }
 

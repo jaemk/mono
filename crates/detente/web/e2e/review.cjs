@@ -1,0 +1,143 @@
+// Signs in to the real server in a browser and reviews a pull request, with GitHub a fake
+// (DWEB-63). Run by bin/detente-e2e.sh:
+//   SERVE=path/to/the/serve/example [CHROME=path] [OUT=dir for a screenshot on failure] node --test review.cjs
+const { after, afterEach, before, beforeEach, test } = require("node:test");
+const assert = require("node:assert/strict");
+const { spawn } = require("node:child_process");
+const { createServer } = require("node:net");
+const path = require("node:path");
+const { chromium, devices } = require("playwright-core");
+const { github } = require("./github.cjs");
+
+/** A port nothing listens on. */
+const freePort = () => new Promise((found) => {
+  const server = createServer().listen(0, "127.0.0.1", () => {
+    const { port } = server.address();
+    server.close(() => found(port));
+  });
+});
+
+/** The policy's hash of the style GitHub gives a picture: "max-width: 100%;". */
+const PICTURE = "sha256-A25Nx21M7Q7hCe0YwzJvn1yi9HwqynHl2Ya4vmTJhyY=";
+
+let browser;
+let hub;
+let site;
+let origin;
+let context;
+let page;
+let wrong;
+
+before(async () => { browser = await chromium.launch({ executablePath: process.env.CHROME || undefined }); });
+after(() => browser?.close());
+
+beforeEach(async () => {
+  hub = await github();
+  const port = await freePort();
+  origin = `http://localhost:${port}`;
+  site = spawn(process.env.SERVE, [`127.0.0.1:${port}`], {
+    env: {
+      DETENTE_ORIGIN: origin, DETENTE_GITHUB_CLIENT_ID: "app", DETENTE_GITHUB_CLIENT_SECRET: "secret",
+      DETENTE_SESSION_KEY: "0123456789abcdef0123456789abcdef", DETENTE_GITHUB_APP_SLUG: "detente-app",
+      DETENTE_GITHUB_URL: hub.url, DETENTE_GITHUB_API: hub.url,
+    },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  await new Promise((up, failed) => {
+    site.stdout.once("data", up);
+    site.once("error", failed);
+    site.once("exit", (code) => failed(new Error(`the server stopped: ${code}`)));
+  });
+  context = await browser.newContext(devices["iPhone 14"]);
+  context.setDefaultTimeout(15_000);
+  page = await context.newPage();
+  // Pictures are of the real GitHub, which is not asked.
+  await page.route((url) => ![origin, hub.url].includes(url.origin), (route) => route.abort());
+  wrong = [];
+  page.on("pageerror", (error) => wrong.push(error.message));
+  page.on("console", (said) => {
+    const text = said.text();
+    // GitHub puts a style on pictures in what people wrote, which the page's own stands for.
+    if (/Content.Security.Policy/i.test(text) && !text.includes(PICTURE)) wrong.push(text);
+  });
+});
+
+afterEach(async (t) => {
+  if (!t.passed && process.env.OUT) {
+    await page?.screenshot({ path: path.join(process.env.OUT, `failed ${t.name}.png`) }).catch(() => {});
+  }
+  await context?.close();
+  site?.kill();
+  hub?.close();
+});
+
+/** Signs in from the page at `where`, coming back to it. */
+async function signIn(where = "/") {
+  await page.goto(origin + where);
+  await page.locator("a.button", { hasText: "Sign in" }).first().click();
+  await page.waitForURL(origin + where);
+}
+/** What GitHub was asked to do with `method` at a path ending in `end`. */
+const did = (method, end) => hub.asked.filter((a) => a.method === method && a.path.endsWith(end));
+const button = (name, of = page) => of.getByRole("button", { name, exact: true });
+
+test("signing in, commenting, and approving", async () => {
+  await signIn();
+  const { number, title, headRefOid } = hub.pull;
+  const row = page.locator(`a.row[href="/pr/${hub.repo}/${number}"]`).first();
+  await row.waitFor();
+  assert.equal(await row.locator(".news").count(), 0);
+  await row.click();
+  await page.waitForURL(`${origin}/pr/${hub.repo}/${number}`);
+  assert.equal(await page.locator("h1").innerText(), `${title.replaceAll("`", "")} #${number}`);
+  await page.locator(".file .ln").first().waitFor();
+
+  const review = page.locator("#review");
+  await review.locator("textarea").fill("Looks right");
+  await button("Comment", review).click();
+  await review.locator(".said", { hasText: "Looks right" }).waitFor();
+  assert.deepEqual(did("POST", "/comments").map((a) => a.body), [{ body: "Looks right" }]);
+
+  await button("Approve", review).click();
+  await review.getByText("You approved this.").waitFor();
+  assert.deepEqual(did("POST", "/reviews").map((a) => a.body), [{ event: "APPROVE", commit_id: headRefOid }]);
+
+  // The comment is GitHub's now, and what the reader did is no news to them.
+  await page.reload();
+  // It is in the conversation, which is closed on a phone.
+  await page.locator(".said", { hasText: "Looks right" }).waitFor({ state: "attached" });
+  await page.goto(origin);
+  await row.waitFor();
+  assert.equal(await row.locator(".news").count(), 0);
+  hub.touch();
+  await page.reload();
+  await row.locator(".news").waitFor();
+  if (process.env.OUT) await page.screenshot({ path: path.join(process.env.OUT, "home.png") });
+  assert.deepEqual(wrong, []);
+});
+
+test("a file marked viewed stays so", async () => {
+  const where = `/pr/${hub.repo}/${hub.pull.number}`;
+  await signIn(where);
+  const file = page.locator(".file").first();
+  await button("Mark viewed", file).click();
+  await button("Mark viewed", file).waitFor({ state: "hidden" });
+  assert.equal(hub.viewed.size, 1);
+  await page.reload();
+  await page.locator(".file", { hasText: [...hub.viewed][0] }).locator(".good:visible", { hasText: "viewed" }).waitFor();
+  assert.deepEqual(wrong, []);
+});
+
+test("what is not there says so, and signing out ends the token", async () => {
+  await signIn();
+  await page.goto(`${origin}/pr/${hub.repo}/1`);
+  const alert = page.locator("#view [role=alert]");
+  await alert.waitFor();
+  assert.match(await alert.innerText(), /Not found/);
+  await page.goto(origin);
+  assert.equal(hub.tokens.size, 1);
+  await button("Sign out").click();
+  await page.locator("a.button", { hasText: "Sign in" }).first().waitFor();
+  assert.equal(hub.tokens.size, 0);
+  assert.deepEqual(wrong, []);
+});
