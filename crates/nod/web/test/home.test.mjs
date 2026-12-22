@@ -363,6 +363,27 @@ test("a request's page refreshes too, but not over a comment being written", asy
   assert.equal(page.callsTo("GET /nod/api/requests/20").length, 2);
 });
 
+test("a refresh gives way to a drawer opened while it loaded", async (t) => {
+  const answer = [200, home({ decide: [theirs()] })];
+  const page = await boot({ path: "/nod/decide", routes: { "GET /nod/api/home": answer } });
+  t.after(page.stop);
+  let release;
+  page.route("GET /nod/api/home", () => new Promise((r) => (release = r)));
+  const refreshed = page.app.refresh();
+  await flush();
+  await page.click("no", ".card .three");
+  page.q('[data-drawer="no"] .note').value = "half a tho";
+  release(answer);
+  await refreshed;
+  assert.equal(page.q('[data-drawer="no"]').hidden, false);
+  assert.equal(page.q('[data-drawer="no"] .note').value, "half a tho");
+  // what they do next still redraws the page
+  page.route("GET /nod/api/home", [200, home()]);
+  page.route("POST /nod/api/requests/20/decide", [200, theirs({ state: "refused" })]);
+  await page.click("say no");
+  assert.match(page.text(), /Nothing to decide/);
+});
+
 test("an open drawer holds off the refresh", async (t) => {
   const page = await boot({ path: "/nod/decide", routes: { "GET /nod/api/home": [200, home({ decide: [theirs()] })] } });
   t.after(page.stop);

@@ -164,6 +164,8 @@
     let me = null;
     // bumped on every render, so a slow load for a page already left is dropped
     let seq = 0;
+    // the render that is a background refresh, if the latest one is
+    let quietSeq = 0;
     // whether this device's push subscription was sent since the page loaded
     let pushSynced = false;
     // the path last drawn, so only a new one scrolls to the top
@@ -212,9 +214,11 @@
     }
 
     /** Draw a page. A page drawn again where it was (a refresh, or after an
-     *  action on it) keeps its scroll; a new one starts at the top. */
+     *  action on it) keeps its scroll; a new one starts at the top. A refresh
+     *  gives way to someone who started on the page while it loaded. */
     function show(...kids) {
       const main = $("view");
+      if (quietSeq === seq && !untouched()) return;
       main.replaceChildren(...kids.flat(Infinity).filter((k) => k !== null && k !== undefined && k !== false));
       const at = win.location.pathname + win.location.search;
       if (at !== shownAt && win.scrollTo) win.scrollTo(0, 0);
@@ -409,6 +413,7 @@
     async function render(quiet) {
       seq++;
       const mine = seq;
+      quietSeq = quiet ? seq : 0;
       const route = parseRoute(win.location.pathname, win.location.search);
       doc.title = TITLES[route.name] ? `${TITLES[route.name]} - nod` : "nod";
       try {
@@ -434,6 +439,7 @@
         if (signedOut(e)) {
           me = null;
           pushSynced = false;
+          quietSeq = 0;
           return signInPage();
         }
         if (quiet) return undefined;
@@ -1629,13 +1635,17 @@
       const route = parseRoute(win.location.pathname, win.location.search);
       if (!["mine", "decide", "request"].includes(route.name)) return undefined;
       if (!me.partner) return joined();
+      return untouched() ? render(true) : undefined;
+    }
+
+    /** Whether nobody is in the middle of something on the page. */
+    function untouched() {
       const view = $("view");
       const active = doc.activeElement;
-      if (active && active !== doc.body && view.contains(active)) return undefined;
-      if (view.querySelector(".drawer:not([hidden]), #ask-form")) return undefined;
+      if (active && active !== doc.body && view.contains(active)) return false;
+      if (view.querySelector(".drawer:not([hidden]), #ask-form")) return false;
       const comment = $("comment");
-      if (comment && comment.value) return undefined;
-      return render(true);
+      return !(comment && comment.value);
     }
 
     /** On the invite page: leave it once the partner has joined. A redraw
