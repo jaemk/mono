@@ -87,8 +87,8 @@ A file's lines are made when it is first near the screen.
 A Files card above the diff lists each file with its counts, open threads, and whether it is
 viewed; tapping one goes to it. It marks all files viewed and collapses or expands them all.
 Buttons at the bottom go to the next open thread ("Threads (n)"), the next file not viewed, and
-the review box ("Review (n)" with n comments pending). The files before it get their lines first, so it
-stays where it was scrolled to.
+the review box ("Review (n)" with n comments pending). The files near it get their lines first, so it
+stays where it was scrolled to; those further off get theirs when they are near the screen.
 
 ### DWEB-15
 Where GitHub has more than is shown (files past 3000, older comments, more threads), the page
