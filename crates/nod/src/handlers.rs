@@ -36,8 +36,8 @@ fn session_token(jar: &CookieJar) -> Option<String> {
     jar.get(SESSION_COOKIE).map(|c| c.value().to_string())
 }
 
-/// The signed in member, or `401`. A dead session cookie is cleared; a
-/// session near its end is extended and its cookie sent again.
+/// The signed in member, or `401`. A session near its end is extended and its
+/// cookie sent again.
 async fn signed_in(state: &State, jar: CookieJar) -> Result<(Me, CookieJar)> {
     let Some(token) = session_token(&jar) else {
         return Err(ApiError::unauthorized("sign in first"));
@@ -189,6 +189,14 @@ pub async fn make_invite(
     Ok((jar, no_store(), Json(body)).into_response())
 }
 
+/// When the invite link already out ends, so the invite page can say that a
+/// new one replaces it.
+pub async fn invite_status(AxumState(state): AxumState<State>, jar: CookieJar) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    let expires = accounts::invite_expires(&state.db, &me).await?;
+    Ok((jar, Json(json!({ "expires": expires }))).into_response())
+}
+
 pub async fn invite_info(
     AxumState(state): AxumState<State>,
     Path(token): Path<String>,
@@ -222,6 +230,7 @@ pub async fn join(
         &client,
     )
     .await?;
+    state.kick();
     let jar = sign_in(&state, jar, &token).await?;
     Ok((jar, ok()).into_response())
 }
@@ -362,6 +371,7 @@ pub async fn get_rules(AxumState(state): AxumState<State>, jar: CookieJar) -> Re
         "mine_text": { "tiers": mine.tiers_text() },
         "changes": rules::changes(&mut conn, me.id()).await?,
         "partner": partner,
+        "allowance": summary::allowance(&mut conn, me.id(), &me).await?,
     });
     Ok((jar, Json(body)).into_response())
 }

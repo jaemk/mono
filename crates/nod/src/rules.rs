@@ -2,7 +2,7 @@
 //! (NOD-10 to NOD-12).
 
 use crate::error::{ApiError, Result};
-use crate::money::{dollars, wait_text, MAX_CENTS};
+use crate::money::{days_text, dollars, wait_text, MAX_CENTS};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{PgConnection, Row};
@@ -186,8 +186,9 @@ impl Rules {
         }
         if self.approval_days != new.approval_days {
             out.push(format!(
-                "approval lasts {} -> {} days",
-                self.approval_days, new.approval_days
+                "approval lasts {} -> {}",
+                days_text(self.approval_days),
+                days_text(new.approval_days)
             ));
         }
         out
@@ -439,7 +440,7 @@ mod tests {
                 "cooling off 1 day from $50, 3 days from $200, 7 days from $1,000 -> 2 days from $50",
                 "allowance off -> $200",
                 "price slack 10% -> 5%",
-                "approval lasts 14 -> 7 days",
+                "approval lasts 14 days -> 7 days",
             ]
         );
     }

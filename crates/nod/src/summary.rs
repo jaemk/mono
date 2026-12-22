@@ -92,7 +92,7 @@ pub async fn kept(
 }
 
 /// A member's allowance line for this month, or null with none set.
-async fn allowance(conn: &mut PgConnection, member: i64, me: &Me) -> Result<Value> {
+pub async fn allowance(conn: &mut PgConnection, member: i64, me: &Me) -> Result<Value> {
     let rules = rules::load(conn, member).await?;
     let Some(cents) = rules.allowance_cents else {
         return Ok(Value::Null);

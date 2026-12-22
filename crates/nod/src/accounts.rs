@@ -84,11 +84,20 @@ impl Me {
 }
 
 fn wrong_login() -> ApiError {
-    ApiError::unauthorized("wrong username or password")
+    // its own code: the client takes `unauthorized` for a lost session
+    ApiError::new(
+        StatusCode::UNAUTHORIZED,
+        "wrong_login",
+        "wrong username or password",
+    )
 }
 
 fn wrong_password() -> ApiError {
-    ApiError::unauthorized("wrong password")
+    ApiError::new(
+        StatusCode::UNAUTHORIZED,
+        "wrong_password",
+        "that isn't your current password",
+    )
 }
 
 fn locked() -> ApiError {
@@ -407,8 +416,21 @@ pub async fn invite_info(db: &DbPool, token: &str) -> Result<Value> {
     Ok(json!({ "from": made_by }))
 }
 
+/// When the household's live invite link ends, or null without one (NOD-7).
+/// The link itself can't be shown again: only its hash is stored.
+pub async fn invite_expires(db: &DbPool, me: &Me) -> Result<Value> {
+    let v: Option<Value> = sqlx::query_scalar(
+        "SELECT to_jsonb(expires) FROM links
+         WHERE kind = 'invite' AND household_id = $1 AND expires > now()",
+    )
+    .bind(me.household())
+    .fetch_optional(db)
+    .await?;
+    Ok(v.unwrap_or(Value::Null))
+}
+
 /// Join the household behind an invite as its second member, and sign in
-/// (NOD-7). The link is used up.
+/// (NOD-7). The link is used up, and the first member is told (NOD-27).
 pub async fn join(db: &DbPool, token: &str, m: NewMember<'_>, client: &Client) -> Result<String> {
     let m = check_new_member(&m).await?;
     let mut tx = db.begin().await?;
@@ -431,6 +453,25 @@ pub async fn join(db: &DbPool, token: &str, m: NewMember<'_>, client: &Client) -
         .bind(household)
         .execute(&mut *tx)
         .await?;
+    let first: Option<i64> =
+        sqlx::query_scalar("SELECT id FROM members WHERE household_id = $1 AND id <> $2")
+            .bind(household)
+            .bind(id)
+            .fetch_optional(&mut *tx)
+            .await?;
+    if let Some(member) = first {
+        crate::notify::add(
+            &mut tx,
+            crate::notify::Note {
+                member,
+                kind: "joined",
+                request: None,
+                title: format!("{} joined nod", m.name),
+                body: "Set the rules they ask under.".to_string(),
+            },
+        )
+        .await?;
+    }
     let token = new_session(&mut tx, id, client).await?;
     tx.commit().await?;
     Ok(token)

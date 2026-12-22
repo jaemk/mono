@@ -44,6 +44,14 @@ pub fn wait_text(hours: i32) -> String {
     }
 }
 
+/// A number of days for people: `1 day`, `14 days`.
+pub fn days_text(days: i32) -> String {
+    match days {
+        1 => "1 day".to_string(),
+        d => format!("{d} days"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -75,5 +83,7 @@ mod tests {
         assert_eq!(wait_text(24), "1 day");
         assert_eq!(wait_text(72), "3 days");
         assert_eq!(wait_text(36), "36 h");
+        assert_eq!(days_text(1), "1 day");
+        assert_eq!(days_text(14), "14 days");
     }
 }

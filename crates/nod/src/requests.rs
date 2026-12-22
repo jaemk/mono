@@ -4,7 +4,7 @@
 
 use crate::accounts::Me;
 use crate::error::{ApiError, Result};
-use crate::money::{check_price, dollars};
+use crate::money::{check_price, days_text, dollars};
 use crate::notify::{self, Note};
 use crate::rules;
 use axum::http::StatusCode;
@@ -416,7 +416,9 @@ fn diff(old: &Clean, new: &Clean) -> Vec<Value> {
 }
 
 /// Edit a request still cooling or waiting (NOD-15). A new price sets the
-/// wait again from when it was asked, under the current rules.
+/// wait again from when it was asked, under the current rules. Any other
+/// edit leaves the wait and state alone, so rules changed since (NOD-12) or
+/// a wait already skipped don't put it back to sleep.
 pub async fn edit(db: &DbPool, me: &Me, id: i64, draft: &Draft) -> Result<()> {
     let d = draft.clean()?;
     let mut tx = db.begin().await?;
@@ -429,16 +431,24 @@ pub async fn edit(db: &DbPool, me: &Me, id: i64, draft: &Draft) -> Result<()> {
     if changes.is_empty() {
         return Ok(());
     }
-    let rules = rules::load(&mut tx, me.id()).await?;
-    if d.price_cents <= rules.ask_over_cents {
-        return Err(too_small(rules.ask_over_cents));
-    }
+    // hours from asking to the end of the wait, when the price sets it again
+    let wait = if d.price_cents == r.price_cents {
+        None
+    } else {
+        let rules = rules::load(&mut tx, me.id()).await?;
+        if d.price_cents <= rules.ask_over_cents {
+            return Err(too_small(rules.ask_over_cents));
+        }
+        Some(rules.wait_hours(d.price_cents))
+    };
     let state: String = sqlx::query_scalar(
         "UPDATE requests SET title = $2, price_cents = $3, category = $4, link = $5, why = $6,
              replaces = $7, use_freq = $8, checked_used = $9,
-             decide_after = asked_at + make_interval(hours => $10),
-             state = CASE WHEN asked_at + make_interval(hours => $10) > now()
-                 THEN 'cooling' ELSE 'waiting' END
+             decide_after = CASE WHEN $10::int IS NULL THEN decide_after
+                 ELSE asked_at + make_interval(hours => $10::int) END,
+             state = CASE WHEN $10::int IS NULL THEN state
+                 WHEN asked_at + make_interval(hours => $10::int) > now() THEN 'cooling'
+                 ELSE 'waiting' END
          WHERE id = $1 RETURNING state",
     )
     .bind(id)
@@ -450,7 +460,7 @@ pub async fn edit(db: &DbPool, me: &Me, id: i64, draft: &Draft) -> Result<()> {
     .bind(&d.replaces)
     .bind(&d.use_freq)
     .bind(&d.checked)
-    .bind(rules.wait_hours(d.price_cents))
+    .bind(wait)
     .fetch_one(&mut *tx)
     .await?;
     event(
@@ -510,6 +520,10 @@ pub struct Decision {
     pub until: Option<String>,
     #[serde(default)]
     pub note: Option<String>,
+    /// For `yes` and `up_to`: the price the approver was looking at. Saying
+    /// yes to a price edited since is refused (`409 changed`).
+    #[serde(default)]
+    pub price_cents: Option<i64>,
 }
 
 /// When a "not now" ends: `days` from now, or the start of `until` in the
@@ -563,6 +577,13 @@ pub async fn decide(db: &DbPool, me: &Me, id: i64, d: &Decision) -> Result<()> {
             if !r.is(&["waiting"]) {
                 return Err(not_now(&r));
             }
+            if d.price_cents.is_some_and(|p| p != r.price_cents) {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    "changed",
+                    format!("the price is {} now, look again", dollars(r.price_cents)),
+                ));
+            }
             let amount = if d.decision == "up_to" {
                 check_price(
                     d.amount_cents
@@ -575,12 +596,15 @@ pub async fn decide(db: &DbPool, me: &Me, id: i64, d: &Decision) -> Result<()> {
             let rules = rules::load(&mut tx, r.requester_id).await?;
             sqlx::query(
                 "UPDATE requests SET state = 'approved', approved_cents = $2,
-                     approval_ends = now() + make_interval(days => $3), ending_notified = false
+                     approval_ends = now() + make_interval(days => $3),
+                     ending_notified = make_interval(days => $3) <= make_interval(hours => $4)
                  WHERE id = $1",
             )
             .bind(id)
             .bind(amount)
             .bind(rules.approval_days)
+            // one this short would be "ending soon" as soon as it is given
+            .bind(crate::sweep::ENDING_NOTICE_HOURS)
             .execute(&mut *tx)
             .await?;
             event(
@@ -600,7 +624,7 @@ pub async fn decide(db: &DbPool, me: &Me, id: i64, d: &Decision) -> Result<()> {
             (
                 "approved",
                 format!("{} said {yes} to {}", me.member.name, r.title),
-                format!("{} days to buy it.", rules.approval_days),
+                format!("{} to buy it.", days_text(rules.approval_days)),
             )
         }
         "later" => {
@@ -987,7 +1011,9 @@ pub async fn remove_small(db: &DbPool, me: &Me, id: i64) -> Result<()> {
     Ok(())
 }
 
-/// A request with its history, for its page (NOD-34).
+/// A request with its history, for its page (NOD-34), with the requester's
+/// allowance (NOD-22) and how many requests `me` has to decide on, for the
+/// tab's count.
 pub async fn view(db: &DbPool, me: &Me, id: i64) -> Result<Value> {
     let sql = format!(
         "SELECT {REQUEST_JSON} || jsonb_build_object('events', (
@@ -998,13 +1024,26 @@ pub async fn view(db: &DbPool, me: &Me, id: i64) -> Result<Value> {
              WHERE e.request_id = r.id))
          FROM requests r WHERE r.id = $2 AND r.household_id = $3"
     );
+    let mut conn = db.acquire().await?;
     let v: Option<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(me.id())
         .bind(id)
         .bind(me.household())
-        .fetch_optional(db)
+        .fetch_optional(&mut *conn)
         .await?;
-    v.ok_or_else(|| ApiError::not_found("request"))
+    let mut v = v.ok_or_else(|| ApiError::not_found("request"))?;
+    let requester = v["requester_id"].as_i64().unwrap_or_else(|| me.id());
+    v["allowance"] = crate::summary::allowance(&mut conn, requester, me).await?;
+    let to_decide: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM requests
+         WHERE household_id = $1 AND requester_id <> $2 AND state = 'waiting'",
+    )
+    .bind(me.household())
+    .bind(me.id())
+    .fetch_one(&mut *conn)
+    .await?;
+    v["to_decide"] = json!(to_decide);
+    Ok(v)
 }
 
 #[cfg(test)]

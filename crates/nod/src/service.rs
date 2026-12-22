@@ -43,7 +43,10 @@ where
         .route("/api/household/tz", post(handlers::set_tz))
         .route("/api/login", post(handlers::login))
         .route("/api/logout", post(handlers::logout))
-        .route("/api/invite", post(handlers::make_invite))
+        .route(
+            "/api/invite",
+            get(handlers::invite_status).post(handlers::make_invite),
+        )
         .route("/api/invite/{token}", get(handlers::invite_info))
         .route("/api/join", post(handlers::join))
         .route("/api/reset", post(handlers::make_reset))
@@ -87,7 +90,7 @@ where
         .route("/api/push/subscribe", post(handlers::push_subscribe))
         .route("/api/push/unsubscribe", post(handlers::push_unsubscribe))
         .route("/sw.js", get(handlers::service_worker));
-    // nothing nod serves is for caches or search engines (NOD-3)
+    // no page or answer is for caches, and nothing for search engines (NOD-3)
     pages
         .merge(api)
         .layer(SetResponseHeaderLayer::if_not_present(
@@ -95,6 +98,12 @@ where
             HeaderValue::from_static("private, no-store"),
         ))
         .nest_service("/static", ServeDir::new("crates/nod/assets/static"))
+        // scripts and styles may be kept but are checked each time, so a
+        // phone never runs an older client than the server
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-cache"),
+        ))
         .layer(SetResponseHeaderLayer::overriding(
             header::HeaderName::from_static("x-robots-tag"),
             HeaderValue::from_static("noindex"),
