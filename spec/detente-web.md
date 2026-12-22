@@ -325,7 +325,8 @@ the visit.
 Settings are kept in the browser and offered on the first page: the theme (the system's,
 light, or dark), the code's size, and the tab width. A pull request's bar has More: the top,
 the files, the checks, the merge box, sharing the page's link (the system's share sheet, else
-the clipboard), reading it again, and GitHub. With a keyboard, `j` and `k` go through the
+the clipboard), reading it again, GitHub, and on a wide screen the desktop app
+(`detente://pr/...`). With a keyboard, `j` and `k` go through the
 files, `n` and `p` the open threads, and `v` marks the file gone to as viewed or not. Resolved
 threads can be hidden, and a file's open threads resolved together. A page is a skeleton
 until it is read; the page is not announced whole on every change, a file's header names the

@@ -422,6 +422,7 @@ test("settings, keys, and the bar's other places", async () => {
   assert.deepEqual(shared, ["https://detente.example/pr/o/r/7"]);
   assert.match(sheet.textContent, /Link copied\./);
   assert.equal([...sheet.querySelectorAll("a")].find((l) => l.textContent === "GitHub").href, "https://github.com/o/r/pull/7");
+  assert.equal(sheet.querySelector("a.wide-only").href, "detente://pr/o/r/7");
 
   // Resolved threads can be left out; a file's open threads are resolved together.
   const hide = [...view.querySelectorAll(".wrap label")].find((l) => /Hide resolved/.test(l.textContent)).querySelector("input");
