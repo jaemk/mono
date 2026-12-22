@@ -57,8 +57,8 @@ written where it now is.
 
 ### DWEB-10
 The first page lists the open pull requests waiting for the user's review, their own, and the
-ones they reviewed. Its one box opens what names a pull request or a repository (a URL,
-`owner/repo#number`, `owner/repo`) and searches for anything else (DWEB-35). Who is signed in,
+ones they reviewed. Its one box opens what names a pull request or a repository (`owner/repo#number`,
+`owner/repo`, a GitHub URL, also of an issue, a commit, a comparison, or code) and searches for anything else (DWEB-35). Who is signed in,
 the repositories link, and signing out are at the foot. Every page has Refresh, as a home screen
 app has no reload, and a list is read again when the page shows after 5 minutes hidden. Times are
 relative (`3h ago`, `2w ago`, `5mo ago`, `2y ago`) with the date as their title, a state is a
@@ -356,7 +356,8 @@ is being read.
 ### DWEB-57
 `/commit/OWNER/NAME/SHA` shows a commit's changes and `/compare/OWNER/NAME/A...B` those from
 one ref to another, without a pull request: files as a range's are, read only, with the
-commit's message or the comparison's commits. GitHub's own paths for both lead there.
+commit's message or the comparison's commits (the last 250). An end of a comparison may be a
+fork's, as `OWNER:REF`. GitHub's own paths for both lead there.
 
 ### DWEB-58
 `/code/OWNER/NAME?ref=REF&path=PATH` lists a directory or shows a file with highlighting and

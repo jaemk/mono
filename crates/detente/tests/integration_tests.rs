@@ -432,7 +432,7 @@ async fn site_with(config: Config) -> (TestServer, GitHub) {
         .route("/markdown", post(markdown))
         .route("/repos/{owner}/{repo}/pulls/{number}/files", get(files))
         .route("/repos/{owner}/{repo}/pulls/{number}/commits", get(commits))
-        .route("/repos/{owner}/{repo}/compare/{spec}", get(compared))
+        .route("/repos/{owner}/{repo}/compare/{*spec}", get(compared))
         .route(
             "/repos/{owner}/{repo}/pulls/{number}",
             get(head).patch(rest),
@@ -712,6 +712,12 @@ async fn a_commit_a_comparison_and_code_are_read_without_a_pull_request() {
     assert_eq!(range["commits"][0]["message"], "change 2", "newest first");
     assert_eq!(asked(&github, "compare"), [json!("main...fix-it")]);
 
+    // Tags of packages and a fork's branch, whose names are encoded.
+    let odd = "from=%40a%2Fb%401.0&to=ann%3Afix%2Bit";
+    let range = server.get(&format!("/api/repo/o/r/changes?{odd}")).await;
+    range.assert_status_ok();
+    assert_eq!(asked(&github, "compare")[1], "@a/b@1.0...ann:fix+it");
+
     let listed = server
         .get("/api/repo/o/r/tree?ref=v1.0")
         .await
@@ -759,6 +765,8 @@ async fn a_commit_a_comparison_and_code_are_read_without_a_pull_request() {
     assert_eq!(moved.header("location"), "/commit/o/r/abc1234");
     let moved = server.get("/o/r/compare/main...feat/x").await;
     assert_eq!(moved.header("location"), "/compare/o/r/main...feat/x");
+    let moved = server.get("/o/r/compare/v1@2...ann:feat/x").await;
+    assert_eq!(moved.header("location"), "/compare/o/r/v1%402...ann:feat/x");
     server
         .get("/o/r/compare/main")
         .await

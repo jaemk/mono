@@ -270,9 +270,14 @@
 
   /** The page on GitHub of what the page here shows: where to go when it fails (DWEB-47). */
   function onGitHub() {
-    const [, kind, owner, repo, number] = location.pathname.split("/");
+    const [, kind, owner, repo, number, ...more] = location.pathname.split("/");
     const asked = new URLSearchParams(location.search);
     const at = "https://github.com";
+    if (kind === "commit" || kind === "compare") return `${at}/${owner}/${repo}/${kind}/${[number, ...more].join("/")}`;
+    if (kind === "code") {
+      const path = [asked.get("ref") || "HEAD", asked.get("path")].filter(Boolean).join("/");
+      return `${at}/${owner}/${repo}/tree/${path.split("/").map(encodeURIComponent).join("/")}`;
+    }
     if (kind === "pr") return number ? `${at}/${owner}/${repo}/pull/${number}` : `${at}/${owner}/${repo}/pulls`;
     if (kind === "issue") return `${at}/${owner}/${repo}/issues/${number}`;
     if (kind === "search" && asked.get("q")) {
@@ -293,7 +298,7 @@
     }
     // Not found is most often a repository the app is not installed on: where to change that.
     const install = el("p", {});
-    if ((error.status === 404 || error.kind === "not_installed") && /^\/(pr|issue)\//.test(location.pathname)) {
+    if ((error.status === 404 || error.kind === "not_installed") && /^\/(pr|issue|commit|compare|code)\//.test(location.pathname)) {
       ask("/api/me").then((me) => {
         if (me.repositories) install.append(el("a", { class: "button", href: me.repositories }, "Install the app on this repository"));
       }).catch(() => {});
@@ -392,14 +397,31 @@
   // -------------------------------------------------------------------------
 
   /**
-   * The page of the pull request or repository `text` names: a GitHub URL, `owner/name#12`, or
-   * `owner/name`.
+   * The page here of what `text` names: a GitHub URL of a pull request, an issue, a commit, a
+   * comparison, code, or a repository, or `owner/name#12`, or `owner/name`.
    */
   function named(text) {
-    const name = /^(?:https:\/\/github\.com\/)?([\w.-]+)\/([\w.-]+?)(?:(?:#|\/pull\/)(\d+)|\/pulls)?(?:[/?#].*)?$/
-      .exec(text.trim());
+    const url = /^(?:https?:\/\/)?(?:www\.)?github\.com(?:\/|$)(.*)$/i.exec(text.trim());
+    const name = /^([\w.-]+)\/([\w.-]+)(?:(?:#|\/pull\/)(\d+)(?:[/?#].*)?|\/(.*)|[?#].*)?$/.exec(url ? url[1] : text.trim());
     if (!name) return null;
-    return name[3] ? `/pr/${name[1]}/${name[2]}/${name[3]}` : `/pr/${name[1]}/${name[2]}`;
+    const [, owner, repo, number, rest = ""] = name;
+    const at = `${owner}/${repo.replace(/\.git$/, "")}`;
+    if (number) return `/pr/${at}/${number}`;
+    const [, kind, what] = /^(\w+)\/([^?#]+)/.exec(rest) || [];
+    if (kind === "issues" && /^\d+/.test(what)) return `/issue/${at}/${parseInt(what, 10)}`;
+    if (kind === "commit" && /^[0-9a-f]{7,40}$/.test(what)) return `/commit/${at}/${what}`;
+    if (kind === "compare" && what.includes("...")) return `/compare/${at}/${what}`;
+    if (kind === "blob" || kind === "tree") {
+      // A branch with a slash is not told from its path: what is not found leads to GitHub.
+      const [ref, ...path] = what.split("/").map(decoded);
+      const query = new URLSearchParams({ ref, ...(path.length && { path: path.join("/") }) });
+      return `/code/${at}?${query}${/#L\d+/.exec(rest)?.[0] || ""}`;
+    }
+    return `/pr/${at}`;
+  }
+  /** `part` of a URL as text, or as it is when it is not encoded right. */
+  function decoded(part) {
+    try { return decodeURIComponent(part); } catch { return part; }
   }
 
   /** The dot of a row updated since the reader last opened what it leads to, or false (DWEB-62). */
@@ -2552,14 +2574,16 @@
         el("h1", {}, titled(found.title)),
         el("div", { class: "facts small" },
           found.author && by({ login: found.author }, found.date, now),
-          range.from ? el("span", {}, plural(found.commits.length, "commit")) : el("code", {}, String(found.head).slice(0, 7)),
+          range.from ? el("span", {}, plural(found.total ?? found.commits.length, "commit")) : el("code", {}, String(found.head).slice(0, 7)),
           el("span", {}, plural(found.files.length, "file")),
           el("a", { href: `/code/${owner}/${repo}?ref=${found.head}` }, "Browse code"))),
       found.body && card("Message", true, el("pre", { class: "message pad" }, found.body)),
       found.diverged && el("p", { class: "pad small wait" }, "The two have diverged: these are the changes since their common commit."),
-      found.commits.length > 0 && card(`Commits (${found.commits.length})`, false, found.commits.map((c) =>
+      found.commits.length > 0 && card(`Commits (${found.total ?? found.commits.length})`, false, found.commits.map((c) =>
         el("a", { class: "row", href: `/commit/${owner}/${repo}/${c.sha}` }, el("b", {}, titled(c.message)),
-          el("span", { class: "facts small muted" }, el("code", {}, c.sha.slice(0, 7)), c.author)))),
+          el("span", { class: "facts small muted" }, el("code", {}, c.sha.slice(0, 7)), c.author))),
+      found.total > found.commits.length && el("p", { class: "pad muted small" },
+        outside(found.url || home, `${found.total - found.commits.length} older commits are on GitHub.`))),
       sections.length > 1 && card(`Files (${sections.length})`, false, sections.map((s) => el("div", { class: "check" }, go(s)))),
       wrapToggle(list, "diff"), list,
       !sections.length ? el("p", { class: "pad muted" }, "No files changed.")
@@ -2710,7 +2734,7 @@
     listed = !pull && !issue && !commit && !compare && !browse;
     return visit((current) => (pull ? pullPage(pull[1], current) : repo ? repoPage(repo[1], repo[2]) : issue ? issuePage(issue[1])
       : commit ? changesPage(commit[1], commit[2], { to: commit[3] })
-      : compare ? changesPage(compare[1], compare[2], { from: decodeURIComponent(compare[3]), to: decodeURIComponent(compare[4]) })
+      : compare ? changesPage(compare[1], compare[2], { from: decoded(compare[3]), to: decoded(compare[4]) })
       : browse ? codePage(browse[1], browse[2])
       : location.pathname === "/search" ? searchPage() : home()));
   }

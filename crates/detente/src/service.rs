@@ -244,10 +244,13 @@ async fn github_compare_path(
 ) -> Response {
     let named = Repo { owner, repo }.named();
     let ends = range.split_once("...");
-    match named.ok() && ends.is_some_and(|(a, b)| ref_ok(a) && ref_ok(b)) {
-        true => Redirect::to(&format!("/compare/{}/{}/{range}", named.owner, named.repo))
-            .into_response(),
-        false => StatusCode::NOT_FOUND.into_response(),
+    let ends = ends.and_then(|(from, to)| Some((end_path(from)?, end_path(to)?)));
+    match ends {
+        Some((from, to)) if named.ok() => {
+            let (owner, repo) = (&named.owner, &named.repo);
+            Redirect::to(&format!("/compare/{owner}/{repo}/{from}...{to}")).into_response()
+        }
+        _ => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
@@ -1001,11 +1004,21 @@ fn commit_row(c: &Value) -> Value {
     })
 }
 
-/// A commit, branch, or tag named in a query: it goes in GitHub's URLs.
-fn ref_ok(name: &str) -> bool {
-    let plain = |c: char| c.is_ascii_alphanumeric() || "-_./".contains(c);
-    let whole = !name.is_empty() && name.len() <= 200 && name.chars().all(plain);
-    whole && !name.contains("..") && !name.starts_with('/') && !name.ends_with('/')
+/// A commit, branch, or tag named in a query, encoded for GitHub's URLs, or none when git
+/// would have none of that name (`git check-ref-format`).
+fn ref_path(name: &str) -> Option<String> {
+    let odd = |c: char| c.is_control() || " ~^:?*[\\".contains(c);
+    let none = name.len() > 250 || name.contains(odd) || name.contains("..") || name.contains("@{");
+    (!none).then(|| url_path(name)).flatten()
+}
+
+/// An end of a comparison: a ref, or one of a fork's as `OWNER:REF`.
+fn end_path(name: &str) -> Option<String> {
+    match name.split_once(':') {
+        Some((owner, name)) if login_ok(owner) => Some(format!("{owner}:{}", ref_path(name)?)),
+        Some(_) => None,
+        None => ref_path(name),
+    }
 }
 
 /// A commit's changes, or those from one ref to another, without a pull request (DWEB-57).
@@ -1016,16 +1029,19 @@ async fn changes(
     SignedIn { session, jar }: SignedIn,
 ) -> Response {
     let named = repo.named();
-    if !named.ok() || !ref_ok(&to) || from.as_deref().is_some_and(|f| !ref_ok(f)) {
+    let ask = match &from {
+        Some(from) => {
+            (end_path(from).zip(end_path(&to))).map(|(a, b)| format!("compare/{a}...{b}"))
+        }
+        None => ref_path(&to).map(|to| format!("commits/{to}")),
+    };
+    let (Some(ask), true) = (ask, named.ok()) else {
         return refused(&state, jar, github::Error::NotFound);
-    }
+    };
     if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
         return refusal;
     }
-    let path = match &from {
-        Some(from) => format!("{}/compare/{from}...{to}", named.repo_path()),
-        None => format!("{}/commits/{to}", named.repo_path()),
-    };
+    let path = format!("{}/{ask}", named.repo_path());
     let read = github::get(&state, &session.token, &path).await;
     let found = read.map(|r| match &from {
         Some(from) => {
@@ -1037,7 +1053,7 @@ async fn changes(
             json!({
                 "title": format!("{from}...{to}"), "files": files_of(&r["files"]),
                 "diverged": r["status"] == "diverged", "url": r["html_url"],
-                "base": base, "head": head, "commits": commits,
+                "base": base, "head": head, "commits": commits, "total": r["total_commits"],
             })
         }
         None => {
@@ -1077,13 +1093,17 @@ async fn tree(
         "" => Some(String::new()),
         path => url_path(path),
     };
-    let (Some(file), true) = (file, named.ok() && at.as_deref().is_none_or(ref_ok)) else {
+    // The ref named, or none; none of that when it can not be one.
+    let at = match &at {
+        Some(at) => ref_path(at).map(|at| format!("?ref={at}")),
+        None => Some(String::new()),
+    };
+    let (Some(file), Some(at), true) = (file, at, named.ok()) else {
         return refused(&state, jar, github::Error::NotFound);
     };
     if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
         return refusal;
     }
-    let at = at.map(|at| format!("?ref={at}")).unwrap_or_default();
     let path = format!("{}/contents/{file}{at}", named.repo_path());
     let read = github::get(&state, &session.token, &path).await;
     let found = read.map(|r| match r.as_array() {
@@ -2061,7 +2081,8 @@ enum Act {
 const METHODS: [&str; 3] = ["MERGE", "SQUASH", "REBASE"];
 
 fn login_ok(login: &str) -> bool {
-    let plain = |c: char| c.is_ascii_alphanumeric() || c == '-';
+    // An enterprise's users have its name after a `_`.
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_".contains(c);
     !login.is_empty() && login.len() <= 39 && login.chars().all(plain)
 }
 
@@ -2374,6 +2395,23 @@ mod tests {
         assert_eq!(segment("a/b?c#d"), "a%2Fb%3Fc%23d");
         assert_eq!(segment("v1.2"), "v1.2");
         assert_eq!(segment(".."), "%2E%2E");
+    }
+
+    #[test]
+    fn refs_are_encoded_and_ones_git_would_not_have_refused() {
+        assert_eq!(ref_path("feat/x"), Some("feat/x".into()));
+        assert_eq!(
+            ref_path("@scope/pkg@1.0.0+b#2"),
+            Some("%40scope/pkg%401.0.0%2Bb%232".into())
+        );
+        for no in [
+            "", "a..b", "/a", "a/", "a b", "a?b", "a:b", "a@{1}", "a/../b",
+        ] {
+            assert_eq!(ref_path(no), None, "{no:?}");
+        }
+        assert_eq!(end_path("ann_corp:fix/x"), Some("ann_corp:fix/x".into()));
+        assert_eq!(end_path("a/b:c"), None);
+        assert_eq!(end_path("a:b:c"), None);
     }
 
     #[test]
