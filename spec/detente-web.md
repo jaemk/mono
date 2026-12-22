@@ -40,7 +40,8 @@ signed out.
 
 ### DWEB-7
 An expired token is refreshed when next needed. Requests sent together share one refresh, as a
-refresh token works once. When GitHub no longer takes the token, the api answers 401 and the
+refresh token works once, and what it gave is held for 10 minutes for a browser that went away
+before it had the new cookie. One login's refresh does not hold up another's. When GitHub no longer takes the token, the api answers 401 and the
 cookie is cleared.
 
 ### DWEB-9

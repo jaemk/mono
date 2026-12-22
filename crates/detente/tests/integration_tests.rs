@@ -34,9 +34,12 @@ async fn token(
     AxumState(fake): AxumState<GitHub>,
     Form(form): Form<HashMap<String, String>>,
 ) -> Json<Value> {
-    let mut fake = fake.lock().unwrap();
     let refreshed = form.contains_key("refresh_token");
-    fake.asked.push(("token".into(), json!(form)));
+    (fake.lock().unwrap().asked).push(("token".into(), json!(form)));
+    if refreshed {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let fake = fake.lock().unwrap();
     // An OAuth app's token does not expire, and has no refresh token.
     if form["client_id"] == "Ov1.wide" {
         return Json(json!({ "access_token": "wide", "scope": "repo", "token_type": "bearer" }));
@@ -927,6 +930,25 @@ async fn an_expired_token_is_refreshed_once_for_requests_sent_together() {
         ["Bearer second", "Bearer second"]
     );
     assert_ne!(a.cookie("detente").value(), old.value());
+}
+
+/// DWEB-7
+#[tokio::test]
+async fn a_token_refreshed_for_a_browser_that_went_away_is_kept_for_its_next_request() {
+    let (server, github) = site(ORIGIN).await;
+    github.lock().unwrap().expires_in = 1;
+    let sent = login(&server, "/").await;
+    let back = callback(&server, "good", &sent["state"]).await;
+    let old = back.cookie("detente");
+    let ask = || async { server.get("/api/pulls").add_cookie(old.clone()).await };
+    let gone = tokio::time::timeout(std::time::Duration::from_millis(30), ask()).await;
+    assert!(gone.is_err(), "left while the token was asked for");
+    ask().await.assert_status_ok();
+    assert_eq!(
+        asked(&github, "token").len(),
+        2,
+        "the sign in and one refresh"
+    );
 }
 
 /// DWEB-7
