@@ -40,6 +40,7 @@
     file: "M13.5 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5zM13.5 3v5.5H19",
     branch: `${dot(7, 5.5, 2.5)}${dot(7, 18.5, 2.5)}${dot(17, 8, 2.5)}M7 8v8M17 10.5a5 5 0 0 1-5 5h-2`,
     side: "M4 5h16v14H4zM9.5 5v14",
+    bell: "M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15zM10 21h4",
     up: "M12 19V5.5M6 11.5l6-6 6 6",
     done: "M5 12.5l4.5 4.5L19 7.5",
     share: "M12 15V4M8 8l4-4 4 4M5 12v7a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-7",
@@ -322,6 +323,7 @@
     if (kind === "pr") return number ? `${at}/${owner}/${repo}/pull/${number}` : `${at}/${owner}/${repo}/pulls`;
     if (kind === "issue") return `${at}/${owner}/${repo}/issues/${number}`;
     if (kind === "issues") return `${at}/${owner}/${repo}/issues`;
+    if (kind === "notifications") return `${at}/notifications`;
     if (kind === "search" && asked.get("q")) {
       return `${at}/search?${new URLSearchParams({ q: asked.get("q"), type: asked.get("issues") ? "issues" : "pullrequests" })}`;
     }
@@ -507,6 +509,7 @@
    */
   function named(text) {
     const url = /^(?:https?:\/\/)?(?:www\.)?github\.com(?:\/|$)(.*)$/i.exec(text.trim());
+    if (url && /^notifications(?:[/?#]|$)/.test(url[1])) return "/notifications";
     const name = /^([\w.-]+)\/([\w.-]+)(?:(?:#|\/pull\/)(\d+)(?:[/?#].*)?|\/(.*)|[?#].*)?$/.exec(url ? url[1] : text.trim());
     if (!name) return null;
     const [, owner, repo, number, rest = ""] = name;
@@ -983,6 +986,118 @@
         me.repositories && el("a", { href: me.repositories, rel: "noopener" }, "Choose the repositories shown"),
         el("a", { href: "/about" }, "About"), " ",
         out, " ", leaving));
+    if (me.wide) bell();
+  }
+
+  /** Puts the way to the notifications at the top of the page, with how many are not read. */
+  function bell() {
+    const link = el("a", { class: "bell", href: "/notifications", "aria-label": "Notifications", title: "Notifications" }, icon("bell"));
+    const tools = $("masthead").querySelector(".tools");
+    tools.querySelector(".bell")?.remove();
+    tools.prepend(link);
+    ask("/api/notifications?brief=true").then(({ rows, more }) => {
+      if (!rows.length) return;
+      const count = `${rows.length}${more ? "+" : ""}`;
+      link.append(el("span", { "aria-hidden": "true" }, count));
+      link.setAttribute("aria-label", `Notifications (${count} unread)`);
+    }, () => {});
+  }
+
+  /** Why GitHub tells of something, as it is said, and whether it asks something of the reader. */
+  const REASONS = {
+    review_requested: ["wants your review", true], approval_requested: ["waits for your approval", true], mention: ["mentions you", true],
+    team_mention: ["mentions your team", true], assign: ["assigned to you", true], security_alert: ["security alert", true], invitation: ["invitation", true],
+    author: ["yours"], comment: ["you commented"], state_change: ["you changed it"], ci_activity: ["Actions"], manual: ["subscribed"], subscribed: ["watching"],
+  };
+
+  /** What GitHub tells the reader of, each to be opened or done with (DWEB-83). */
+  async function inboxPage(current) {
+    document.title = "Notifications";
+    const { login: user, wide, wider } = await account();
+    if (user && !wide) {
+      return show(el("header", { class: "pad" }, el("h1", {}, "Notifications")),
+        el("section", { class: "pad" }, el("p", {}, "GitHub gives notifications only to an OAuth sign in, not to the GitHub App."),
+          el("div", { class: "buttons" }, wider && el("a", { class: "button primary", href: signInPath(true) }, "Sign in with OAuth"),
+            el("a", { class: "button", href: onGitHub(), target: "_blank", rel: "noopener noreferrer" }, "Open on GitHub")),
+          wider && el("p", { class: "small muted" }, WIDER)));
+    }
+    const which = new URLSearchParams(location.search).get("show") || "";
+    const asks = { mine: "participating=true&", all: "all=true&" }[which] || "";
+    const until = new Date().toISOString();
+    const first = await ask(`/api/notifications?${asks}page=1`);
+    if (!current()) return null;
+    const status = el("span", { class: "small", role: "status" });
+    /** The notifications listed, by their id, and whether each is still in the list at GitHub. */
+    const listed = new Map();
+    const settle = (id) => { if (which !== "all") listed.set(id, false); };
+    const list = el("div", {});
+    const row = (note) => {
+      const { id, title, repo, number, kind, reason, updatedAt, path, url, author } = note;
+      const [why, asked] = REASONS[reason] || [String(reason).replaceAll("_", " ")];
+      const said = el("span", { class: "small bad", role: "status" });
+      const dot = note.unread && el("span", { class: "news", role: "img", "aria-label": "Unread", title: "Unread" });
+      const seen = () => {
+        if (made.classList.contains("seen")) return;
+        made.classList.add("seen");
+        dot.remove();
+        settle(id);
+        draw();
+        // Sent though the page is left for what it is about.
+        reach(`/api/notifications/${id}`, { method: "POST", keepalive: true, headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "read" }) }).catch(() => {});
+      };
+      const done = el("button", { type: "button", class: "tick", "aria-label": `Done with ${title}`, title: "Done", on: { click: async () => {
+        done.disabled = true;
+        said.textContent = "";
+        try {
+          await send(`/api/notifications/${id}`, { action: "done" });
+          settle(id);
+          const next = made.nextElementSibling || made.previousElementSibling;
+          made.remove();
+          next?.querySelector(".tick").focus({ preventScroll: true });
+          draw();
+        } catch (error) {
+          said.textContent = error.message;
+          done.disabled = false;
+        }
+      } } }, icon("done"));
+      const made = el("div", { class: note.unread ? "row note" : "row note seen" },
+        el("a", { href: path || url, target: !path && "_blank", rel: !path && "noopener noreferrer", on: { click: seen } },
+          el("span", { class: "muted small" }, dot, `${repo}${number ? ` #${number}` : ""}`),
+          el("b", {}, titled(title)),
+          el("span", { class: "facts small" }, author ? by(author, updatedAt, Date.now()) : el("span", { class: "muted" }, ago(updatedAt, Date.now())),
+            note.state && (note.isDraft || note.state !== "OPEN") && chip(note), el("span", { class: asked ? "wait" : "muted" }, why),
+            kind === "Issue" && el("span", { class: "muted" }, "issue"))),
+        said, done);
+      return made;
+    };
+    let longer = false;
+    const add = (found) => {
+      const fresh = found.rows.filter(({ id }) => !listed.has(id));
+      for (const { id } of fresh) listed.set(id, true);
+      list.append(...fresh.map(row));
+      longer = found.more;
+      draw();
+    };
+    const more = el("button", { type: "button", on: { click: () => act([more], status, async () => {
+      // Those read or done with left GitHub's list, so the rest moved up in it.
+      const there = [...listed.values()].filter(Boolean).length;
+      add(await ask(`/api/notifications?${asks}page=${Math.floor(there / 50) + 1}`));
+    }) } }, "Load more");
+    const all = el("button", { type: "button", on: { click: () => sure(all.parentElement, "Mark all as read?", "Mark as read", () => act([all], status, async () => {
+      await send("/api/notifications", { until });
+      await start();
+    })) } }, "Mark all as read");
+    const nothing = el("p", { class: "pad muted" }, which === "all" ? "No notifications." : "Nothing unread.");
+    const draw = () => {
+      nothing.hidden = list.childNodes.length > 0 || longer;
+      more.hidden = !longer;
+      all.hidden = !list.querySelector(".note:not(.seen)");
+    };
+    const tabs = [["", "Unread"], ["mine", "Participating"], ["all", "All"]].map(([is, label]) =>
+      el("a", { href: `/notifications${is && `?show=${is}`}`, "aria-current": is === which ? "page" : undefined }, label));
+    show(el("header", { class: "pad" }, el("h1", {}, "Notifications"), el("nav", { class: "tabs", "aria-label": "Which" }, tabs)),
+      list, nothing, el("div", { class: "pad" }, el("div", { class: "buttons" }, more, all), status));
+    return add(first);
   }
 
   // -------------------------------------------------------------------------
@@ -2326,7 +2441,7 @@
   };
   const login = () => account().then((signedIn) => signedIn.login);
 
-  const WIDER = "With OAuth, detente acts wherever your account can, on all your repositories, without the app being installed.";
+  const WIDER = "With OAuth, detente acts wherever your account can, on all your repositories, without the app being installed, and shows your notifications.";
   /** Signs in through the OAuth app, or the GitHub App, and comes back to the page shown. */
   const signInPath = (oauth) => `/login?${oauth ? "with=oauth&" : ""}next=${encodeURIComponent(location.pathname + location.search)}`;
   /** The repository of the page shown, as OWNER/NAME. */
@@ -4714,7 +4829,7 @@
       : browse ? codePage(browse[1], browse[2], current)
       : past ? (past[1] === "commits" ? commitsPage : releasesPage)(past[2], past[3])
       : run ? runPage(run[1], run[2], run[3], current) : runs ? runsPage(runs[1], runs[2])
-      : location.pathname === "/search" ? searchPage() : home()));
+      : location.pathname === "/search" ? searchPage() : location.pathname === "/notifications" ? inboxPage(current) : home()));
   }
 
   // The menu over the bar goes when something else is touched.

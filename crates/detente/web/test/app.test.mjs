@@ -3061,7 +3061,82 @@ test("a commit and a comparison show their files without a pull request", async 
   assert.match(full.view.textContent, /GitHub lists 300 files at most/);
 });
 
-const card = (view, name) => [...view.querySelectorAll("details.card")].find((c) => c.querySelector("summary").textContent.startsWith(name));
+test("notifications are opened, done with, and marked read", async () => {
+  const note = (id, extra = {}) => ({ id, unread: true, reason: "review_requested", updatedAt: when, title: `Note \`${id}\``, kind: "PullRequest", repo: "o/r", number: 7,
+    path: `/pr/o/r/7#issuecomment-${id}`, url: null, state: "OPEN", author: { login: "ann" }, ...extra });
+  const rows = [note("1"), note("2", { state: "MERGED", reason: "subscribed", unread: false }),
+    note("3", { kind: "Discussion", number: null, path: null, url: "https://github.com/o/r/discussions", state: undefined, author: undefined, reason: "some_new_one" })];
+  const who = { login: "me", wide: true, wider: true };
+  const given = {
+    "/api/who": who, "/api/notifications?page=1": { rows, more: true }, "/api/notifications/1": {}, "/api/notifications/2": {},
+    "/api/notifications/3": [502, { error: "GitHub said no" }], "POST /api/notifications": {},
+  };
+  const { window, view, top, asked, sent } = await page("/notifications", given);
+  assert.equal(top.querySelector("a[target]").href, "https://github.com/notifications");
+  const notes = () => [...view.querySelectorAll(".note")];
+  assert.deepEqual(notes().map((n) => n.querySelector("a").getAttribute("href")), ["/pr/o/r/7#issuecomment-1", "/pr/o/r/7#issuecomment-2", "https://github.com/o/r/discussions"]);
+  assert.match(notes()[0].textContent, /o\/r #7Note 1ann, 3h agowants your review/);
+  assert.match(notes()[1].textContent, /mergedwatching/);
+  assert.match(notes()[2].textContent, /some new one/);
+  assert.deepEqual(notes().map((n) => Boolean(n.querySelector(".news"))), [true, false, true]);
+  assert.equal(notes()[2].querySelector("a").target, "_blank");
+
+  // Opening one reads it.
+  window.document.addEventListener("click", (event) => event.preventDefault());
+  notes()[0].querySelector("a").click();
+  notes()[0].querySelector("a").click();
+  assert.equal(notes()[0].querySelector(".news"), null);
+  assert.deepEqual(sent.splice(0), [{ url: "/api/notifications/1", body: { action: "read" } }]);
+  // One done with is gone, and the next has the focus.
+  button(view, "Done with Note `2`").click();
+  await settle(window);
+  assert.deepEqual(sent.splice(0), [{ url: "/api/notifications/2", body: { action: "done" } }]);
+  assert.equal(notes().length, 2);
+  assert.equal(window.document.activeElement.getAttribute("aria-label"), "Done with Note `3`");
+  // One that fails stays, and says so.
+  button(view, "Done with Note `3`").click();
+  await settle(window);
+  assert.match(notes()[1].textContent, /GitHub said no/);
+  assert.equal(button(view, "Done with Note `3`").disabled, false);
+
+  // Those taken off the list moved the others up: the first page is read again.
+  given["/api/notifications?page=1"] = { rows: [rows[2], note("4")], more: false };
+  button(view, "Load more").click();
+  await settle(window);
+  assert.deepEqual(notes().map((n) => n.querySelector("b").textContent), ["Note 1", "Note 3", "Note 4"]);
+  assert.equal(button(view, "Load more").hidden, true);
+  given["/api/notifications?page=1"] = { rows: [], more: false };
+  button(view, "Mark all as read").click();
+  assert.equal(sent.some((s) => s.body.until), false, "asked first");
+  button(view, "Mark as read").click();
+  await settle(window);
+  assert.ok(Date.now() - Date.parse(sent.find((s) => s.body.until).body.until) < 60e3);
+  assert.match(view.textContent, /Nothing unread\./);
+
+  const all = await page("/notifications?show=all", { "/api/who": who, "/api/notifications?all=true&page=1": { rows: [], more: false } });
+  assert.match(all.view.textContent, /No notifications\./);
+  assert.equal(all.view.querySelector("[aria-current=page]").textContent, "All");
+
+  // The GitHub App is given none, which is said without asking.
+  const apped = await page("/notifications", { "/api/who": { login: "me", wide: false, wider: true } });
+  assert.match(apped.view.textContent, /only to an OAuth sign in/);
+  assert.equal(apped.view.querySelector("a.primary").getAttribute("href"), "/login?with=oauth&next=%2Fnotifications");
+  assert.equal(apped.asked.some((a) => a.includes("/api/notifications")), false);
+  const out = await page("/notifications", { "/api/who": [401, {}], "/api/notifications?page=1": [401, { error: "signed out" }] });
+  assert.match(out.view.textContent, /Sign in with GitHub/);
+
+  // The first page has how many are not read.
+  const home = { "/api/pulls": { requested: none, mine: none, reviewed: none }, "/api/notifications?brief=true": { rows, more: true } };
+  const first = await page("/", { ...home, "/api/me": { login: "me", wide: true } });
+  await settle(first.window);
+  assert.equal(first.top.querySelector(".bell").textContent, "3+");
+  assert.equal(first.top.querySelector(".bell").getAttribute("aria-label"), "Notifications (3+ unread)");
+  const app = await page("/", { ...home, "/api/me": { login: "me", wide: false } });
+  assert.equal(app.top.querySelector(".bell"), null);
+  assert.equal(app.made.named("https://github.com/notifications?query=x"), "/notifications");
+});
+
+const card = (view, name) =>[...view.querySelectorAll("details.card")].find((c) => c.querySelector("summary").textContent.startsWith(name));
 const choose = (window, select, value) => {
   select.value = value;
   select.dispatchEvent(new window.Event("change"));

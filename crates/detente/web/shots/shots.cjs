@@ -76,6 +76,19 @@ const README = `<h1>GitHub CLI</h1><p><code>gh</code> is GitHub on the command l
   <h2>Installation</h2><pre><code>brew install gh
 gh auth login</code></pre><ul><li>macOS</li><li>Linux</li><li>Windows</li></ul>`;
 
+const note = (n, title, reason, extra = {}) => ({ id: String(n), unread: true, title, reason, repo: "cli/cli", kind: "PullRequest", number: n, state: "OPEN",
+  author: { login: "BagToad" }, path: `/pr/cli/cli/${n}`, updatedAt: RUN.startedAt, ...extra });
+const NOTES = [
+  note(15365, "Speed up `gh skill install` with GraphQL batching and tree reuse", "review_requested"),
+  note(12, "Skills install one by one", "mention", { kind: "Issue", path: "/issue/cli/cli/12" }),
+  note(1, "ci workflow run failed for trunk branch", "ci_activity", { kind: "CheckSuite", number: null, state: undefined, author: undefined, path: "/runs/cli/cli" }),
+  note(15385, "chore(deps): Bump github.com/google/go-containerregistry from 0.20.6 to 0.21.0", "subscribed", { state: "MERGED", unread: false, author: { login: "dependabot" } }),
+  note(2, "Your repository has dependencies with security vulnerabilities", "security_alert", { kind: "RepositoryDependabotAlertsThread", number: null, state: undefined, author: undefined,
+    path: null, url: "https://github.com/cli/cli/security/dependabot", repo: "an-organization-of-a-long-name/a-repository-of-a-long-name-too" }),
+];
+
+/** Whether the sign in is the OAuth app's. */
+let wide = false;
 /** What the app was not given where it is installed. */
 let missing = [];
 
@@ -93,8 +106,9 @@ function answer(url) {
     return { runs: url.searchParams.get("head") ? [RUN] : [RUN, { ...ended, state: "IN_PROGRESS" }, ended, { ...ended, id: 6, state: "FAILURE" }] };
   }
   if (at.endsWith("/run/9")) return { run: RUN, jobs: JOBS, gates: GATES, canWrite: true };
-  if (at === "/api/me") return { login: "me", installed: true, wide: false, wider: true, repositories: "https://github.com/apps/x/installations/new", missing };
-  if (at === "/api/who") return { login: "me" };
+  if (at === "/api/me") return { login: "me", installed: true, wide, wider: true, repositories: "https://github.com/apps/x/installations/new", missing };
+  if (at === "/api/who") return { login: "me", wide, wider: true };
+  if (at === "/api/notifications") return { rows: NOTES, more: false };
   if (at === "/api/pulls") return fixture.pulls;
   if (at.endsWith("/stack")) return { [STACKED]: STACK, [CHAINED]: CHAIN }[at.split("/").at(-2)];
   if (/^\/api\/pull\/[^/]+\/[^/]+\/\d+(\/said)?$/.test(at)) return at.includes(STACKED) || at.includes(CHAINED) ? inStack(Number(at.split("/")[5])) : fixture.pull;
@@ -187,6 +201,14 @@ function answer(url) {
   await page.locator("form.open input").tap().catch(() => page.locator("form.open input").click());
   await page.locator(".places a").nth(1).waitFor();
   await shot("places");
+  await open("/notifications", "h1");
+  await shot("notifications-app");
+  wide = true;
+  await open("/", ".bell > span");
+  await shot("home-oauth");
+  await open("/notifications", ".note");
+  await shot("notifications");
+  wide = false;
   await open("/pr/cli/cli", "a.row");
   await shot("repo");
   await open("/issues/cli/cli", "a.row");

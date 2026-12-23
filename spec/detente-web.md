@@ -561,3 +561,12 @@ assignees, commits, blame, branches, and releases. An `@` in a box to write in o
 go on from it, the ones on the page first, then who can be assigned in the repository; tapping one
 finishes it. An issue has a bar at the bottom, as a pull request does: its top, its latest comment, the
 box to comment in, and sharing it.
+
+### DWEB-83
+`/notifications` lists the user's notifications on GitHub: those not read, those of them they take part
+in, or all, 50 at a time. Each says why GitHub sent it, what asks something of the reader standing out,
+and how its pull request or issue stands. A tap opens it, at the comment it is for, and marks it read;
+the circle beside it marks it done, which takes it off the list. All can be marked read (asked first), but
+for those that came since the list was read. What has no page here leads to GitHub. The first page has a
+bell with how many are not read. GitHub gives them to an OAuth app's token only (DWEB-48): signed in with
+the GitHub App there is no bell, and the page says so and offers the other sign in.

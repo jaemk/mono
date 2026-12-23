@@ -28,6 +28,7 @@ use crate::{
     Config, Resources, State,
 };
 
+mod inbox;
 mod opening;
 mod past;
 mod runs;
@@ -135,6 +136,7 @@ pub fn router(state: State) -> Router {
         .route("/{owner}/{repo}/compare/{*range}", get(github_compare_path))
         .route("/{owner}/{repo}/pull/{number}", get(github_path))
         .route("/{owner}/{repo}/pull/{number}/{*rest}", get(github_path))
+        .merge(inbox::routes())
         .merge(opening::routes())
         .merge(past::routes())
         .merge(runs::routes())
