@@ -535,3 +535,13 @@ title, leading to it. It is asked for then (`/blame`), or at once where the addr
 `/releases/OWNER/NAME` lists a repository's releases, 10 at a time, the latest open: what is new in it,
 its files, its code, and the changes since the one before and not released yet. `?tag=` shows one. The
 top of a repository's code leads to them. GitHub's paths of all these lead to the pages.
+
+### DWEB-80
+"New" over a repository's pull requests (`/pr/OWNER/NAME/new`) asks from which branch, the one
+committed to last first, those with an open pull request apart; one not listed, or a fork's as
+`OWNER:BRANCH`, is typed. With `?head=&base=` it is written: into the default branch unless another
+is chosen, its title the first commit's, its description a lone commit's message and the
+repository's template. It is kept in the browser until it is opened, as a draft or not. It says when the
+branch has one open already, when it goes on top of another's, and when there is nothing to merge.
+Comparing two branches has "Open a pull request", and the path git prints for a pushed branch
+(`/OWNER/NAME/pull/new/BRANCH`) leads here. GitHub's refusal is shown as it says it.

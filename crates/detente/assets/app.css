@@ -243,6 +243,11 @@ p[role=status]:empty { display: none; }
 .sure > input[type=text], .sure > textarea, .edit > input { display: block; width: 100%; margin: 8px 0; }
 .sure > label { display: block; margin: 8px 0; }
 .edit { margin-top: 8px; }
+/* The branches a pull request is opened from and into. */
+.ends { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.ends > .button { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.ends > label { display: flex; gap: 8px; align-items: center; min-width: 0; }
+.ends select { min-width: 0; max-width: 60vw; min-height: 44px; font-size: 16px; }
 .pending { border-style: dashed; }
 .banner {
   position: fixed; top: 0; left: 0; right: 0; z-index: 5; display: flex; gap: 8px; align-items: center;
@@ -502,7 +507,7 @@ h1.crumbs a { text-decoration: none; }
 .either button { min-height: 40px; padding: 4px 12px; font-size: 14px; }
 .either button:first-child { border-radius: 8px 0 0 8px; }
 .either button:last-child { margin-left: -1px; border-radius: 0 8px 8px 0; }
-.either [aria-pressed=true] { background: var(--fill); border-color: var(--fill); color: #fff; }
+.either [aria-pressed=true], .file-tools .acts > [aria-pressed=true] { background: var(--fill); border-color: var(--fill); color: #fff; }
 .whole { padding: 6px 0; }
 /* Who last changed the lines under it. */
 .whole .by {

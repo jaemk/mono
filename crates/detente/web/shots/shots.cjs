@@ -111,7 +111,12 @@ function answer(url) {
   if (at.endsWith("/viewed")) return [fixture.files[1].path];
   if (at.endsWith("/commits")) return [{ sha: "a".repeat(40), message: "Speed up skill install" }];
   if (at.endsWith("/head")) return { headRefOid: fixture.pull.headRefOid, state: "OPEN" };
-  if (at.endsWith("/changes")) return fixture.changes;
+  if (at.endsWith("/changes")) return { ...fixture.changes, ...(url.searchParams.get("from") && { commits: [{ sha: "a".repeat(40), message: fixture.changes.title, author: "BagToad" }], total: 1 }) };
+  if (at.endsWith("/branches")) {
+    const branches = [["bagtoad/speed-up-skill-add", "Speed up `gh skill install` with GraphQL batching"], ["babakks/expiring-tokens", "Refresh tokens that expire while a long command is running"],
+      ["trunk", "Merge pull request #15386"], ["dependabot/go_modules/github.com/google/go-containerregistry-0.21.0", "Bump go-containerregistry", 15380]];
+    return { base: "trunk", template: "## Description\n\n## Testing", more: true, branches: branches.map(([name, message, pull = null]) => ({ name, message, pull, author: "BagToad", date: RUN.startedAt })) };
+  }
   if (at === "/api/repos") return ["cli/cli", "cli/go-gh"].map((name) => ({ name, private: name !== "cli/cli", pushedAt: RUN.startedAt }));
   if (at.endsWith("/milestones")) return [{ number: 1, title: "2.90" }];
   if (at === "/api/search") {
@@ -238,6 +243,10 @@ function answer(url) {
   await shot("history");
   await open("/releases/cli/cli", "details.card");
   await shot("releases");
+  await open("/pr/cli/cli/new", "a.row");
+  await shot("new-pull-from");
+  await open("/pr/cli/cli/new?head=bagtoad/speed-up-skill-add&base=trunk", "textarea");
+  await shot("new-pull");
   await open("/issue/cli/cli/new", "textarea");
   await shot("new-issue");
   await open("/runs/cli/cli", "a.row");

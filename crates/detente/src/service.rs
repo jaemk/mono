@@ -28,6 +28,7 @@ use crate::{
     Config, Resources, State,
 };
 
+mod opening;
 mod past;
 mod runs;
 mod stacks;
@@ -134,6 +135,7 @@ pub fn router(state: State) -> Router {
         .route("/{owner}/{repo}/compare/{*range}", get(github_compare_path))
         .route("/{owner}/{repo}/pull/{number}", get(github_path))
         .route("/{owner}/{repo}/pull/{number}/{*rest}", get(github_path))
+        .merge(opening::routes())
         .merge(past::routes())
         .merge(runs::routes())
         .merge(stacks::routes())
@@ -1117,8 +1119,16 @@ async fn changes(
             let commits = r["commits"].as_array().unwrap_or(&none);
             let base = &r["merge_base_commit"]["sha"];
             let head = commits.last().map_or(base, |c| &c["sha"]);
+            // What a lone commit says of itself, as the changes are its.
+            let body = match commits.as_slice() {
+                [one] => one["commit"]["message"]
+                    .as_str()
+                    .and_then(|m| m.split_once('\n')),
+                _ => None,
+            };
             let commits: Vec<Value> = commits.iter().rev().map(commit_row).collect();
             json!({
+                "body": body.map_or("", |(_, body)| body.trim()),
                 "title": format!("{from}...{to}"), "files": files_of(&r["files"]),
                 "diverged": r["status"] == "diverged", "url": r["html_url"],
                 "base": base, "head": head, "commits": commits, "total": r["total_commits"],

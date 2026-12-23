@@ -611,6 +611,7 @@ test("the first page lists what waits for review, and opens any other", async ()
   assert.doesNotMatch(view.textContent, /Reviewed by you|Install the GitHub App/);
   assert.equal(made.named("https://github.com/o/r.rs/pull/12/files"), "/pr/o/r.rs/12");
   assert.equal(made.named(" o/r#12 "), "/pr/o/r/12");
+  assert.equal(made.named("https://github.com/o/r/pull/new/feat/x"), "/pr/o/r/new?head=feat%2Fx");
   assert.equal(made.named("o/r.rs"), "/pr/o/r.rs");
   assert.equal(made.named("https://github.com/o/r/pulls?q=is%3Aopen"), "/pr/o/r");
   assert.equal(made.named("https://github.com/o/r"), "/pr/o/r");
@@ -763,7 +764,7 @@ test("a repository's pull requests and issues are listed, open or closed, and fi
   assert.match(view.textContent, /Open \(101\).*99 more on GitHub/s);
   const tabs = (of) => [...of.querySelectorAll(".tabs a")].map((a) => [a.textContent, a.getAttribute("href"), a.getAttribute("aria-current")]);
   assert.deepEqual(tabs(view), [["Open (101)", "/pr/o/r", "page"], ["Closed", "/pr/o/r?state=closed", null]]);
-  assert.equal(view.querySelector("a.button"), null);
+  assert.equal(view.querySelector("a.button").getAttribute("href"), "/pr/o/r/new");
   const empty = await page("/pr/o/r", listed("o/r", none));
   assert.match(empty.view.textContent, /No open pull requests\./);
 
@@ -3487,6 +3488,95 @@ test("each run of a file's lines says who last changed it", async () => {
   await settle(there.window);
   assert.equal(there.view.querySelectorAll(".by").length, 2);
   assert.equal(there.scrolled.at(-1).id, "L3");
+});
+
+const branch = (name, extra = {}) => ({ name, date: when, message: "add `it`", author: "ann", pull: null, ...extra });
+const BRANCHES = { base: "main", template: "## Testing", more: false, branches: [branch("feat/x"), branch("main"), branch("lower", { pull: 8 })] };
+const comparing = (from, to) => `/api/repo/o/r/changes?${new URLSearchParams({ from, to })}`;
+const differ = { title: "x", files: [file("a.rs"), file("b.rs")], commits: [{ sha: COMMIT, message: "first", author: "ann" }], total: 1, body: "and why", head: COMMIT, base: COMMIT, url: null };
+
+test("the branch of a new pull request is picked from those without one, or typed", async () => {
+  const { view, window, top } = await page("/pr/o/r/new", { "/api/repo/o/r/branches": { ...BRANCHES, more: true }, "/api/who": { login: "ann" } });
+  assert.equal(window.document.title, "New pull request - o/r");
+  assert.equal(top.querySelector("a[target]").getAttribute("href"), "https://github.com/o/r/compare");
+  const rows = [...view.querySelectorAll("a.row")].map((a) => [a.querySelector("b").textContent, a.getAttribute("href")]);
+  assert.deepEqual(rows, [["feat/x", "/pr/o/r/new?head=feat%2Fx&base=main"], ["lower", "/pr/o/r/8"]]);
+  assert.equal(card(view, "With a pull request (1)").open, false);
+  assert.match(view.textContent, /more than 100 branches/);
+  assert.equal(view.querySelector("form input").getAttribute("aria-label"), "Another branch");
+  view.querySelector("form").dispatchEvent(new window.Event("submit", { cancelable: true }));
+  view.querySelector("form input").value = "bo:fix";
+  view.querySelector("form").dispatchEvent(new window.Event("submit", { cancelable: true }));
+
+  const bare = await page("/pr/o/r/new", { "/api/repo/o/r/branches": { ...BRANCHES, branches: [branch("main")] } });
+  assert.match(bare.view.textContent, /No branch is without a pull request\./);
+  // A name that is none is said, with the branches there are.
+  const wrong = await page("/pr/o/r/new?head=nope", { "/api/repo/o/r/branches": BRANCHES });
+  assert.equal(wrong.view.querySelector("[role=alert]").textContent, "There is no nope to put into main.");
+  assert.equal(wrong.view.querySelectorAll("a.row").length, 2);
+  const failed = await page("/pr/o/r/new?head=x&base=main", { "/api/repo/o/r/branches": BRANCHES, [comparing("main", "x")]: [502, { error: "GitHub is away" }] });
+  assert.match(failed.view.textContent, /GitHub is away/);
+});
+
+test("a pull request is written from what its branch says, kept, and opened", async () => {
+  const given = {
+    "/api/who": { login: "ann" }, "/api/repo/o/r/branches": BRANCHES, [comparing("main", "feat/x")]: differ,
+    "/api/repo/o/r/pull": [502, { error: "No commits between main and feat/x" }],
+  };
+  const at = "/pr/o/r/new?head=feat/x&base=main";
+  const { view, window, sent, top } = await page(at, given);
+  const [title, body] = [view.querySelector("input[type=text]"), view.querySelector("textarea")];
+  assert.deepEqual([title.value, body.value], ["first", "and why\n\n## Testing"]);
+  assert.equal(view.querySelector("a.row").getAttribute("href"), "/compare/o/r/main...feat%2Fx");
+  assert.match(view.querySelector("a.row").textContent, /^1 commit, 2 files/);
+  assert.equal(top.querySelector("a[target]").getAttribute("href"), "https://github.com/o/r/compare/main...feat%2Fx?expand=1");
+  assert.deepEqual([...view.querySelector("select").options].map((o) => [o.value, o.selected]), [["main", true], ["lower", false]]);
+  title.value = "";
+  button(view, "Open pull request").click();
+  await settle(window);
+  assert.match(view.textContent, /Give it a title first\./);
+  title.value = "Better";
+  title.dispatchEvent(new window.Event("input"));
+  // A refusal is shown, and what was written stays.
+  button(view, "Open as draft").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1), { url: "/api/repo/o/r/pull", body: { title: "Better", body: "and why\n\n## Testing", head: "feat/x", base: "main", draft: true } });
+  assert.match(view.textContent, /No commits between main and feat\/x/);
+  const key = "ann/writing:pr/o/r/new/feat/x";
+  assert.deepEqual(JSON.parse(window.localStorage.getItem(key)), { title: "Better" });
+
+  const again = await page(at, { ...given, "/api/repo/o/r/pull": { number: 24 } }, (w) => w.localStorage.setItem(key, JSON.stringify({ title: "Kept", body: "mine" })));
+  assert.deepEqual([again.view.querySelector("input[type=text]").value, again.view.querySelector("textarea").value], ["Kept", "mine"]);
+  button(again.view, "Open pull request").click();
+  await settle(again.window);
+  assert.deepEqual(again.sent.at(-1).body, { title: "Kept", body: "mine", head: "feat/x", base: "main", draft: false });
+  assert.deepEqual(JSON.parse(again.window.localStorage.getItem(key)), {});
+});
+
+test("a new pull request says what it goes on, what is open already, and when there is nothing", async () => {
+  const given = (from, to, changes) => ({ "/api/repo/o/r/branches": BRANCHES, [comparing(from, to)]: changes });
+  const over = await page("/pr/o/r/new?head=feat/x&base=lower", given("lower", "feat/x", { ...differ, total: 300 }));
+  assert.match(over.view.textContent, /This goes on top of #8\./);
+  assert.equal(over.view.querySelector("input[type=text]").value, "", "the first commit was not among those given");
+  // Without `base` it goes into the default branch.
+  const open = await page("/pr/o/r/new?head=lower", given("main", "lower", differ));
+  assert.match(open.view.textContent, /#8 is open from this branch already\./);
+  const same = await page("/pr/o/r/new?head=feat/x", given("main", "feat/x", { ...differ, commits: [], total: 0 }));
+  assert.match(same.view.textContent, /main has all of feat\/x already: there is nothing to merge\./);
+  assert.equal(same.view.querySelector("textarea"), null);
+});
+
+test("a comparison of branches leads to opening a pull request, or to the one it has", async () => {
+  const facts = async (from, to) => {
+    const { view, window } = await page(`/compare/o/r/${from}...${to}`, { "/api/repo/o/r/branches": BRANCHES, [comparing(from, to)]: differ });
+    await settle(window);
+    return [...view.querySelectorAll(".facts a")].slice(1).filter((a) => !a.matches(".row *")).map((a) => [a.textContent, a.getAttribute("href")]);
+  };
+  assert.deepEqual(await facts("main", "feat/x"), [["Open a pull request", "/pr/o/r/new?head=feat%2Fx&base=main"]]);
+  assert.deepEqual(await facts("main", "bo:fix"), [["Open a pull request", "/pr/o/r/new?head=bo%3Afix&base=main"]]);
+  assert.deepEqual(await facts("main", "lower"), [["Pull request #8", "/pr/o/r/8"]]);
+  assert.deepEqual(await facts("v1", "v2"), []);
+  assert.deepEqual(await facts("main", "HEAD"), []);
 });
 
 test("releases are listed with what is in them, and compared with the ones before", async () => {
