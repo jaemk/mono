@@ -370,9 +370,27 @@ commit's message or the comparison's commits (the last 250). An end of a compari
 fork's, as `OWNER:REF`. GitHub's own paths for both lead there.
 
 ### DWEB-58
-`/code/OWNER/NAME?ref=REF&path=PATH` lists a directory or shows a file with highlighting and
-line links (`#L12`), at the default branch without a ref. Files over 512 KB or not text get a
-link to GitHub. A pull request's head branch and a repository's page link there.
+`/code/OWNER/NAME?ref=REF&path=PATH` is a repository's files, at the default branch without a
+ref. What it shows changes in place, without another page: the address follows, and going back
+shows what was there, as far down as it was left.
+
+- A tree of all files, listed in one request (`/api/repo/OWNER/NAME/files`). A directory opens
+  and closes in it without a request; one with nothing but another in it is one with it. The
+  arrow keys, Home, and End go through it. Where GitHub cuts the list short, each directory is
+  read when it is opened.
+- "Go to file" (or `t`) finds files by the words in their paths.
+- The branch or tag is chosen from a list; any other, or a commit, by its name.
+- A directory shows its entries and its README, a file its text with highlighting. A line's
+  number names it in the address (`#L12`), and with shift a range (`#L3-L12`). Markdown and other
+  markup is shown as GitHub renders it, with links and images of the repository leading here, or
+  as its text. Images are shown. A file can be copied, and opened as it is ("Raw").
+- The last commit that changed what is shown, linked.
+- Files over 512 KB or not text, and submodules, get a link to GitHub.
+- From 800px wide the tree is beside what it shows, and can be put away. Narrower, a file takes
+  its place, and a button shows it again.
+
+GitHub's paths lead here: `/OWNER/NAME`, and `/OWNER/NAME/tree|blob/REF/PATH` for a ref without a
+slash. A pull request's head branch and every page of a repository link here.
 
 ### DWEB-59
 The lists of the first page are tabs, one shown at a time: the one last chosen (kept for

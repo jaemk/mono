@@ -165,6 +165,12 @@ async fn graphql(
             true => json!({ "repository": { "pullRequest": { "title": "Seven" } } }),
             false => json!({ "repository": { "pullRequest": null } }),
         }
+    } else if query.contains("refs/heads/") {
+        json!({ "repository": {
+            "defaultBranchRef": { "name": "main" },
+            "branches": { "totalCount": 101, "nodes": [{ "name": "fix/it" }, { "name": "main" }] },
+            "tags": { "totalCount": 1, "nodes": [{ "name": "v1" }] },
+        } })
     } else if query.contains("$found") {
         json!({ "found": { "issueCount": 0, "nodes": [] } })
     } else if query.contains("$open") {
@@ -429,7 +435,11 @@ async fn head(Path(path): Path<(String, String, u32)>) -> Json<Value> {
     Json(json!({ "head": { "sha": sha, "ref": "fix", "repo": { "full_name": "fork/r" } } }))
 }
 
-async fn contents(AxumState(fake): AxumState<GitHub>, uri: Uri) -> axum::response::Response {
+async fn contents(
+    AxumState(fake): AxumState<GitHub>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> axum::response::Response {
     (fake.lock().unwrap().asked).push(("contents".into(), json!(uri.to_string())));
     if uri.path().ends_with("limited.rs") {
         let spent = [("x-ratelimit-remaining", "0"), ("retry-after", "90")];
@@ -453,6 +463,10 @@ async fn contents(AxumState(fake): AxumState<GitHub>, uri: Uri) -> axum::respons
         ]))
         .into_response();
     }
+    if uri.path().ends_with(".md") {
+        let (path, accept) = (uri.path(), headers[header::ACCEPT].to_str().unwrap());
+        return format!("<p>{path} as {accept}</p>").into_response();
+    }
     if uri.path().ends_with("huge.rs") {
         return Json(
             json!({ "content": "", "encoding": "none", "size": 2_000_000, "path": "huge.rs" }),
@@ -465,6 +479,27 @@ async fn contents(AxumState(fake): AxumState<GitHub>, uri: Uri) -> axum::respons
         "html_url": "https://github.com/o/r/blob/main/a.rs",
     }))
     .into_response()
+}
+
+/// The files or commits of a repository, as what is asked for names.
+async fn listed(AxumState(fake): AxumState<GitHub>, uri: Uri) -> Json<Value> {
+    (fake.lock().unwrap().asked).push(("listed".into(), json!(uri.to_string())));
+    if uri.path().ends_with("/commits") {
+        return match uri.query().unwrap().contains("none") {
+            true => Json(json!([])),
+            false => Json(json!([{
+                "sha": "c1", "author": { "login": "ann", "avatar_url": "https://x/a" },
+                "commit": { "message": "add it\n\nbody", "author": { "date": "2026-12-20T01:00:00Z" } },
+            }])),
+        };
+    }
+    Json(
+        json!({ "truncated": uri.path().ends_with("/huge"), "tree": [
+        { "path": "src", "type": "tree" },
+        { "path": "src/a.rs", "type": "blob", "size": 6 },
+        { "path": "vendor/x", "type": "commit" },
+    ] }),
+    )
 }
 
 async fn put_contents(
@@ -587,6 +622,8 @@ async fn site_with(config: Config) -> (TestServer, GitHub) {
             get(contents).put(put_contents),
         )
         .route("/repos/{owner}/{repo}/commits/{sha}", get(commit))
+        .route("/repos/{owner}/{repo}/commits", get(listed))
+        .route("/repos/{owner}/{repo}/git/trees/{*at}", get(listed))
         .route("/repos/{owner}/{repo}/contents/", get(contents))
         .route(
             "/repos/{owner}/{repo}/issues/{number}/comments",
@@ -893,7 +930,8 @@ async fn session_cookies_are_the_hosts_own_and_hold_no_readable_token() {
     for part in ["HttpOnly", "Secure", "SameSite=Lax", "Path=/"] {
         assert!(session.contains(part), "{part}: {session}");
     }
-    assert!(!session.contains("first") && !session.contains("Ann"));
+    // Three letters could be there by chance, so the name of the field with the login is looked for.
+    assert!(!session.contains("first") && !session.contains("login"));
 
     let tampered = session
         .split(';')
@@ -1375,6 +1413,97 @@ async fn without_an_installation_signing_in_goes_to_install_it() {
     assert!(refused
         .text()
         .contains("The GitHub App is not installed on this repository"));
+}
+
+/// DWEB-58
+#[tokio::test]
+async fn a_repositorys_files_are_listed_at_once_and_read_at_a_ref() {
+    let (server, github) = site(ORIGIN).await;
+    server
+        .get("/api/repo/o/r/files")
+        .await
+        .assert_status_unauthorized();
+    sign_in(&server).await;
+    let files = server.get("/api/repo/o/r/files").await;
+    files.assert_json(&json!({ "files": [["src/a.rs", 6], ["vendor/x", null]], "more": false }));
+    // One GitHub cut short is not half shown: its directories are read one by one.
+    let huge = server.get("/api/repo/o/r/files?ref=feat/huge").await;
+    huge.assert_json(&json!({ "files": [], "more": true }));
+
+    let last = server
+        .get("/api/repo/o/r/latest?ref=v1&path=/src/a.rs")
+        .await;
+    last.assert_json(&json!({
+        "sha": "c1", "message": "add it", "author": "ann", "date": "2026-12-20T01:00:00Z", "avatarUrl": "https://x/a",
+    }));
+    let none = server.get("/api/repo/o/r/latest?ref=none").await;
+    none.assert_json(&Value::Null);
+    assert_eq!(
+        asked(&github, "listed"),
+        [
+            "/repos/o/r/git/trees/HEAD?recursive=1",
+            "/repos/o/r/git/trees/feat/huge?recursive=1",
+            "/repos/o/r/commits?per_page=1&path=src%2Fa.rs&sha=v1",
+            "/repos/o/r/commits?per_page=1&sha=none",
+        ]
+    );
+
+    let made = server
+        .get("/api/repo/o/r/rendered?ref=v1&path=docs/a.md")
+        .await;
+    let html = "<p>/repos/o/r/contents/docs/a.md as application/vnd.github.html</p>";
+    made.assert_json(&json!({ "html": html }));
+    assert_eq!(
+        asked(&github, "contents")[0],
+        "/repos/o/r/contents/docs/a.md?ref=v1"
+    );
+
+    let refs = server.get("/api/repo/o/r/refs").await;
+    refs.assert_json(&json!({
+        "default": "main", "branches": ["fix/it", "main"], "tags": ["v1"], "more": true,
+    }));
+
+    // A branch's file may change, so the browser asks for it anew; a commit's does not.
+    for (at, kept) in [("fix/it", "no-cache"), (&*"c".repeat(40), "max-age=86400")] {
+        let raw = server
+            .get(&format!("/api/repo/o/r/raw?path=a.rs&ref={at}"))
+            .await;
+        let cache = raw.header("cache-control");
+        assert_eq!(cache, format!("private, {kept}"));
+    }
+
+    for odd in [
+        "/api/repo/o/r/files?ref=a..b",
+        "/api/repo/o/r%20x/files",
+        "/api/repo/o/r/rendered?path=../x",
+        "/api/repo/o/r/rendered?path=a.md&ref=a%20b",
+        "/api/repo/o/r/latest?ref=a..b",
+        "/api/repo/o/r%20x/refs",
+        "/api/repo/o/r/raw?path=a&ref=a..b",
+    ] {
+        server.get(odd).await.assert_status_not_found();
+    }
+}
+
+/// DWEB-58
+#[tokio::test]
+async fn githubs_paths_of_code_lead_to_it() {
+    let (server, _) = site(ORIGIN).await;
+    for (github, page) in [
+        ("/o/r", "/code/o/r"),
+        ("/o/r/tree/v1", "/code/o/r?ref=v1"),
+        ("/o/r/tree/v1/src/", "/code/o/r?ref=v1&path=src"),
+        (
+            "/o/r/blob/main/src/a%20b.rs",
+            "/code/o/r?ref=main&path=src%2Fa%20b.rs",
+        ),
+    ] {
+        assert_eq!(location(&server.get(github).await), page);
+    }
+    // What the site has none of is not found, rather than someone's repository.
+    for odd in ["/api/nothing", "/pr/o", "/o/r%20x", "/o/r/blob/a..b/x"] {
+        server.get(odd).await.assert_status_not_found();
+    }
 }
 
 /// DWEB-23, DWEB-68

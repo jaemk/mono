@@ -372,9 +372,24 @@ pub async fn get_tail(state: &Resources, token: &str, path: &str) -> Result<Stri
 
 /// A file's bytes as GitHub keeps them, when it is no more than `RAW_LIMIT`.
 pub async fn get_raw(state: &Resources, token: &str, path: &str) -> Result<Vec<u8>, Error> {
+    get_as(state, token, path, "application/vnd.github.raw").await
+}
+
+/// The HTML GitHub makes of a file written in Markdown or another markup, which it has cleaned.
+pub async fn get_html(state: &Resources, token: &str, path: &str) -> Result<String, Error> {
+    let html = get_as(state, token, path, "application/vnd.github.html").await?;
+    Ok(String::from_utf8_lossy(&html).into_owned())
+}
+
+async fn get_as(
+    state: &Resources,
+    token: &str,
+    path: &str,
+    accept: &str,
+) -> Result<Vec<u8>, Error> {
     let url = format!("{}{path}", state.config.api_url);
     let sent = state.http.get(url).bearer_auth(token);
-    let sent = sent.header("accept", "application/vnd.github.raw");
+    let sent = sent.header("accept", accept);
     let mut answer = reach(state, sent).await?;
     match answer.status().as_u16() {
         200..=299 => {
@@ -479,6 +494,16 @@ query($requested: String!, $mine: String!, $reviewed: String!, $mentioned: Strin
   requested: search(type: ISSUE, query: $requested, first: 50) { issueCount pageInfo { hasNextPage endCursor } nodes { ...row } }
   mine: search(type: ISSUE, query: $mine, first: 30) { issueCount pageInfo { hasNextPage endCursor } nodes { ...row } }
   reviewed: search(type: ISSUE, query: $reviewed, first: 30) { issueCount pageInfo { hasNextPage endCursor } nodes { ...row } }
+}"#;
+
+/// A repository's branches and tags, the latest tags first (DWEB-58).
+pub const REFS: &str = r#"
+query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    defaultBranchRef { name }
+    branches: refs(refPrefix: "refs/heads/", first: 100) { totalCount nodes { name } }
+    tags: refs(refPrefix: "refs/tags/", first: 50, orderBy: { field: TAG_COMMIT_DATE, direction: DESC }) { totalCount nodes { name } }
+  }
 }"#;
 
 pub const SEARCH: &str = r#"

@@ -35,6 +35,11 @@
     issues: `${dot(12, 12, 9)}${dot(12, 12, 1)}`,
     pulls: `${dot(6, 6, 2.5)}${dot(6, 18, 2.5)}${dot(18, 18, 2.5)}M6 8.5v7M18 15.5V9a3 3 0 0 0-3-3h-3M14.5 3.5 12 6l2.5 2.5`,
     runs: `${dot(12, 12, 9)}M10 8.5l5.5 3.5-5.5 3.5z`,
+    twist: "M9 6l6 6-6 6",
+    folder: "M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z",
+    file: "M13.5 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5zM13.5 3v5.5H19",
+    branch: `${dot(7, 5.5, 2.5)}${dot(7, 18.5, 2.5)}${dot(17, 8, 2.5)}M7 8v8M17 10.5a5 5 0 0 1-5 5h-2`,
+    side: "M4 5h16v14H4zM9.5 5v14",
   };
   /** An icon, which says nothing: what it is on has a name. */
   function icon(name) {
@@ -3243,48 +3248,474 @@
     return holder;
   }
 
-  /** A repository's directories and files at a ref, to read code a review did not change (DWEB-58). */
-  async function codePage(owner, repo) {
-    const query = new URLSearchParams(location.search);
-    const at = query.get("ref") || "";
-    const path = (query.get("path") || "").replace(/^\/+|\/+$/g, "");
-    const named = (p) => new URLSearchParams({ ...(at && { ref: at }), ...(p && { path: p }) });
-    const to = (p) => `/code/${owner}/${repo}${String(named(p)) && `?${named(p)}`}`;
-    const found = await ask(`/api/repo/${owner}/${repo}/tree?${named(path)}`);
-    const github = found.file?.url || onGitHub();
-    const parts = path ? path.split("/") : [];
-    document.title = `${path || repo} - ${owner}/${repo}`;
-    masthead(github);
-    const size = (n) => (n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);
-    let body;
-    if (found.entries) {
-      body = found.entries.length ? found.entries.map((e) => el("a", { class: "row entry", href: to(e.path) },
-        el("b", {}, e.dir ? `${e.name}/` : e.name), !e.dir && el("span", { class: "muted small" }, size(e.size))))
-        : el("p", { class: "pad muted" }, "Nothing here.");
-    } else if (typeof found.file.text !== "string") {
-      body = el("p", { class: "pad muted" }, outside(github, "This file is large or not text: view it on GitHub."));
-    } else {
-      const lines = found.file.text.split("\n");
-      // A last line break leaves an empty last entry, which is no line.
-      const last = lines.length - (lines.at(-1) === "" ? 1 : 0);
-      const shown = Math.min(last, WHOLE);
-      const marked = /^#L(\d+)$/.exec(location.hash)?.[1];
-      const [grammarOf, carry] = [grammar(path), {}];
-      body = el("div", { class: "diff whole" },
-        lines.slice(0, shown).map((line, n) => el("div", { class: String(n + 1) === marked ? "ln add" : "ln", id: `L${n + 1}` },
-          el("a", { class: "n", href: `#L${n + 1}` }, String(n + 1)), el("span", { class: "s" }), code(line, grammarOf, carry))),
-        last > shown && el("div", { class: "gap note" }, outside(github, `${plural(last - shown, "more line")} on GitHub`)));
-      body.style.setProperty("--digits", String(String(shown).length));
+  /** The kind of a file by its name, which its icon is colored by. */
+  const KINDS = [["image", IMAGE], ["doc", /\.(mdx?|rst|adoc|org|txt|pdf)$|^(readme|license|copying|changelog|authors)/i],
+    ["data", /\.(json5?|ya?ml|toml|lock|ini|cfg|conf|csv|xml|plist|env)$|^\.|^(makefile|dockerfile|justfile)$/i],
+    ["style", /\.(html?|css|s[ac]ss|less|vue|svelte)$/i], ["code", /\.\w+$/]];
+  const fileKind = (name) => (KINDS.find(([, is]) => is.test(name)) || ["plain"])[0];
+  const MARKUP = /\.(md|markdown|mdx|rst|adoc|asciidoc|org)$/i;
+  const inOrder = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
+
+  /** Each directory's entries, directories first, of the paths and sizes of all `files`. */
+  function foldersOf(files) {
+    const folders = new Map([["", []]]);
+    const folder = (path) => {
+      if (!folders.has(path)) {
+        folders.set(path, []);
+        folder(path.slice(0, Math.max(path.lastIndexOf("/"), 0))).push({ name: path.slice(path.lastIndexOf("/") + 1), path, dir: true });
+      }
+      return folders.get(path);
+    };
+    for (const [path, size] of files) {
+      const cut = path.lastIndexOf("/");
+      folder(path.slice(0, Math.max(cut, 0))).push({ name: path.slice(cut + 1), path, dir: false, size });
     }
-    show(
-      el("header", { class: "pad" },
+    for (const list of folders.values()) list.sort((a, b) => b.dir - a.dir || inOrder.compare(a.name, b.name));
+    return folders;
+  }
+
+  /** The files whose paths have every word of `wanted`, those with it in their names first. */
+  function filesNamed(files, wanted, most = 60) {
+    const words = wanted.toLowerCase().split(/\s+/).filter(Boolean);
+    const last = words.at(-1);
+    const rank = (path) => {
+      const name = path.slice(path.lastIndexOf("/") + 1);
+      return (name === last ? 0 : name.startsWith(last) ? 1 : name.includes(last) ? 2 : 3) * 1000 + path.length;
+    };
+    return files.map(([path]) => [path, path.toLowerCase()]).filter(([, low]) => words.every((w) => low.includes(w)))
+      .map(([path, low]) => [rank(low), path]).sort((a, b) => a[0] - b[0]).slice(0, most).map(([, path]) => path);
+  }
+
+  /** The directories open in the tree of `of`, so reading the page again leaves them so. */
+  let grown = { of: "", open: new Set() };
+
+  /**
+   * A repository's files at a ref: a tree that opens in place, beside the file or directory
+   * chosen in it, which is read without leaving the page (DWEB-58). The address follows, so
+   * going back does. In a narrow window the tree makes way for a file.
+   */
+  async function codePage(owner, repo, current) {
+    const { history } = window;
+    const at = `${owner}/${repo}`;
+    const api = `/api/repo/${at}`;
+    const ref = new URLSearchParams(location.search).get("ref") || "";
+    const named = () => (new URLSearchParams(location.search).get("path") || "").replace(/^\/+|\/+$/g, "");
+    const query = (path, of = ref) => new URLSearchParams({ ...(of && { ref: of }), ...(path && { path }) });
+    const to = (path, of = ref) => `/code/${at}${String(query(path, of)) && `?${query(path, of)}`}`;
+    const raw = (path) => `${api}/raw?${query(path, ref || "HEAD")}`;
+    const size = (n) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);
+    const roomy = () => Boolean(window.matchMedia?.("(min-width: 800px)").matches);
+    if (grown.of !== `${at} ${ref}`) grown = { of: `${at} ${ref}`, open: new Set() };
+
+    /** What is asked for at an address, once: what fails is asked for again. */
+    const answers = new Map();
+    const once = (path) => {
+      if (!answers.has(path)) answers.set(path, ask(path).catch((error) => { answers.delete(path); throw error; }));
+      return answers.get(path);
+    };
+    const read = (path) => once(`${api}/tree?${query(path)}`);
+    // Asked for along with the list, as it is most likely a file.
+    if (named()) read(named()).catch(() => {});
+    const list = await ask(`${api}/files${ref && `?${new URLSearchParams({ ref })}`}`);
+    if (!current()) return;
+    // GitHub does not list all files of a very large repository: each directory is read then.
+    const folders = list.more ? null : foldersOf(list.files);
+    const entries = (dir) => (folders ? folders.get(dir) || [] : read(dir).then((found) => found.entries || []));
+    const isDir = async (path) => (folders ? folders.has(path) : !path || Boolean((await read(path)).entries));
+
+    // The tree.
+    const nodes = new Map();
+    /** A directory with nothing but one other in it is shown as one with it. */
+    const joined = (entry) => {
+      let [name, last] = [entry.name, entry];
+      for (let kids = folders?.get(last.path); last.dir && kids?.length === 1 && kids[0].dir; kids = folders.get(last.path)) {
+        [last] = kids;
+        name += `/${last.name}`;
+      }
+      return { ...last, name };
+    };
+    const row = (entry, depth, name = entry.name) => {
+      const link = el("a", { class: `node ${entry.dir ? "dir" : fileKind(entry.path)}`, href: to(entry.path), title: entry.path, role: "treeitem", tabindex: "-1",
+        "aria-level": depth + 1, "aria-expanded": entry.dir && "false", "aria-selected": "false" },
+      el("span", { class: "twist" }, entry.dir && icon("twist")), icon(entry.dir ? "folder" : "file"), el("span", { class: "name" }, name));
+      link.style.setProperty("--depth", String(depth));
+      return link;
+    };
+    /** Puts the entries of `dir` in `box`, now or once they are read, and gives their nodes. */
+    function fill(box, dir, depth) {
+      const put = (found) => {
+        const made = found.map(joined).map((entry) => {
+          const node = { entry, link: row(entry, depth), kids: entry.dir && el("div", { role: "group", hidden: true }) };
+          node.turn = (open) => {
+            node.link.setAttribute("aria-expanded", String(open));
+            node.kids.hidden = !open;
+            grown.open[open ? "add" : "delete"](entry.path);
+            if (!open) return null;
+            node.nodes = node.nodes || fill(node.kids, entry.path, depth + 1);
+            return node.nodes;
+          };
+          nodes.set(entry.path, node);
+          return node;
+        });
+        box.replaceChildren(...made.map((node) => el("div", { role: "none" }, node.link, node.kids)));
+        for (const node of made) if (node.kids && grown.open.has(node.entry.path)) node.turn(true);
+        return made;
+      };
+      const found = entries(dir);
+      if (Array.isArray(found)) return put(found);
+      box.replaceChildren(el("p", { class: "small muted wait-here" }, "Loading..."));
+      return found.then(put, (error) => {
+        box.replaceChildren(el("p", { class: "small bad" }, error.message));
+        // Opened again, it is asked for again.
+        const node = nodes.get(dir);
+        if (node) node.nodes = null;
+        return [];
+      });
+    }
+    const tree = el("div", { class: "nodes", role: "tree", "aria-label": "Files" });
+    /** Opens the directories down to `path`, and marks it as what is shown. */
+    async function reveal(path) {
+      let node = null;
+      // One shown as one with those under it is where the way ends too.
+      const leads = ({ entry }) => entry.dir && `${path}/`.startsWith(`${entry.path}/`);
+      const holds = ({ entry }) => entry.path === path || (entry.dir && entry.path.startsWith(`${path}/`));
+      for (let level = await top; path; level = await node.turn(true)) {
+        const next = level.find(holds) || level.find(leads);
+        if (!next) break;
+        node = next;
+        if (holds(node)) break;
+      }
+      if (node?.entry.dir) node.turn(true);
+      for (const old of tree.querySelectorAll("[aria-selected=true]")) old.setAttribute("aria-selected", "false");
+      for (const old of tree.querySelectorAll("[tabindex='0']")) old.tabIndex = -1;
+      const link = node && holds(node) ? node.link : tree.querySelector(".node");
+      if (!link) return;
+      link.tabIndex = 0;
+      link.setAttribute("aria-selected", String(Boolean(node && holds(node))));
+      // The tree scrolls by itself where it is beside what it shows, and the page stays.
+      const [is, all] = [link.getBoundingClientRect(), side.getBoundingClientRect()];
+      if (node && roomy() && (is.top < all.top + 130 || is.bottom > Math.min(all.bottom, window.innerHeight))) {
+        side.scrollTop += is.top - all.top - all.height / 2;
+      }
+    }
+    /** The arrow keys go through what shows of the tree, open its directories, and close them. */
+    function walk(event) {
+      const link = event.target.closest?.(".node");
+      if (!link || event.altKey || event.ctrlKey || event.metaKey) return;
+      const rows = [...event.currentTarget.querySelectorAll(".node")].filter((n) => !n.closest("[hidden]"));
+      const here = rows.indexOf(link);
+      const open = link.getAttribute("aria-expanded");
+      const level = (n) => Number(n.getAttribute("aria-level"));
+      const goes = {
+        ArrowDown: () => rows[here + 1], ArrowUp: () => rows[here - 1] || (found.hidden ? null : wanted), Home: () => rows[0], End: () => rows.at(-1),
+        ArrowRight: () => (open === "false" ? link.click() : open && rows[here + 1]),
+        ArrowLeft: () => (open === "true" ? link.click() : rows.slice(0, here).findLast((n) => level(n) < level(link))),
+      }[event.key];
+      if (!goes) return;
+      event.preventDefault();
+      const next = goes();
+      if (!next) return;
+      if (next !== wanted) {
+        for (const old of rows) old.tabIndex = -1;
+        next.tabIndex = 0;
+      }
+      next.focus();
+    }
+
+    // Going to a file by its name.
+    const found = el("div", { class: "nodes", hidden: true });
+    const wanted = el("input", { type: "search", placeholder: "Go to file", "aria-label": "Go to file", autocapitalize: "off", autocorrect: "off", spellcheck: "false",
+      on: {
+        input: () => {
+          const words = wanted.value.trim();
+          found.hidden = !words;
+          tree.hidden = Boolean(words);
+          const paths = words ? filesNamed(list.files, words) : [];
+          found.replaceChildren(...present(paths.length ? paths.map((path) => row({ path, dir: false }, 0, filePath(path)))
+            : [el("p", { class: "small muted" }, "No file is named so.")]));
+        },
+        keydown: (event) => {
+          const first = !found.hidden && found.querySelector(".node");
+          if (event.key === "Escape") leave();
+          else if (event.key === "Enter" && first) first.click();
+          else if (event.key === "ArrowDown") (first || tree.querySelector("[tabindex='0']"))?.focus();
+          else return;
+          event.preventDefault();
+        },
+      } });
+    const leave = () => {
+      wanted.value = "";
+      found.hidden = true;
+      tree.hidden = false;
+    };
+
+    // The branch or tag shown, and the others.
+    const label = (name) => (/^[0-9a-f]{40}$/.test(name) ? name.slice(0, 7) : name);
+    const shownAt = el("span", { class: "name" }, ref ? label(ref) : "Default branch");
+    const others = el("div", { class: "others" });
+    const sought = el("input", { type: "search", placeholder: "Branch, tag, or commit", "aria-label": "Branch, tag, or commit", autocapitalize: "off", autocorrect: "off", spellcheck: "false" });
+    const picker = el("details", { class: "picker" }, el("summary", { title: "Choose a branch or tag" }, icon("branch"), shownAt, icon("twist")),
+      el("form", { class: "choices", on: { submit: (event) => {
+        event.preventDefault();
+        if (sought.value.trim()) location.assign(to(shown, sought.value.trim()));
+      } } }, sought, others));
+    const refs = () => once(`${api}/refs`);
+    const choices = () => refs().then((known) => {
+      const words = sought.value.trim().toLowerCase();
+      const some = (title, names) => {
+        const of = names.filter((name) => name.toLowerCase().includes(words)).slice(0, 100);
+        return of.length > 0 && [el("h2", {}, title), ...of.map((name) => el("a", { href: to(shown, name === known.default ? "" : name),
+          "aria-current": name === (ref || known.default) ? "true" : undefined }, name, name === known.default && el("span", { class: "muted small" }, " default")))];
+      };
+      const all = [some("Branches", [known.default, ...known.branches.filter((name) => name !== known.default)].filter(Boolean)), some("Tags", known.tags)];
+      others.replaceChildren(...present([...all, words && el("p", { class: "small muted" }, `Enter goes to ${sought.value.trim()}.`),
+        !words && known.more && el("p", { class: "small muted" }, "Not all are listed: type the name of another.")]));
+    }, (error) => others.replaceChildren(el("p", { class: "small bad" }, error.message)));
+    sought.addEventListener("input", choices);
+    picker.addEventListener("toggle", () => {
+      if (!picker.open) return;
+      choices();
+      if (roomy()) sought.focus();
+    });
+    if (!ref) refs().then((known) => { if (known.default) shownAt.textContent = known.default; }, () => {});
+
+    // What is chosen in the tree.
+    const head = el("header", { class: "about" });
+    const body = el("div", { class: "what" });
+    const side = el("aside", { class: "tree" }, el("div", { class: "find" }, picker, folders && wanted),
+      !folders && el("p", { class: "small muted" }, "GitHub does not list all the files of a repository this large, so there is no going to one by name."),
+      found, tree);
+    const box = el("div", { class: "browse" }, head, side, body);
+    const beside = el("button", { type: "button", class: "side", title: "Show or hide the files", "aria-label": "Files", on: { click: () => {
+      box.classList.toggle("turned");
+      if (!roomy()) tree.querySelector("[aria-selected=true]")?.scrollIntoView({ block: "center" });
+    } } }, icon("side"));
+
+    /** What GitHub made of a file's markup, its links and images to the repository's own files led here. */
+    function placed(html, path) {
+      const made = text(html);
+      const dir = path.split("/").slice(0, -1).map((part) => `${encodeURIComponent(part)}/`).join("");
+      const own = (link) => {
+        if (!link || /^([a-z][a-z\d+.-]*:|\/\/|#)/i.test(link)) return null;
+        const url = new URL(link.replace(/^\/+/, ""), `https://x.example/${link.startsWith("/") ? "" : dir}`);
+        return { path: decoded(url.pathname.slice(1)).replace(/\/+$/, ""), hash: url.hash };
+      };
+      for (const link of made.querySelectorAll("a[href]")) {
+        const href = link.getAttribute("href");
+        const mine = own(href);
+        if (mine) link.href = to(mine.path) + mine.hash;
+        if (mine || href.startsWith("#")) link.removeAttribute("target");
+        if (href.startsWith("#")) link.addEventListener("click", (event) => {
+          event.preventDefault();
+          made.querySelector(`[id="${window.CSS.escape(`user-content-${decoded(href.slice(1))}`)}"]`)?.scrollIntoView({ block: "start" });
+        });
+      }
+      for (const image of made.querySelectorAll("img[src]")) {
+        const mine = own(image.getAttribute("src"));
+        if (mine) image.src = raw(mine.path);
+      }
+      return made;
+    }
+    const rendered = (path) => once(`${api}/rendered?${query(path)}`).then(({ html }) => placed(html, path));
+
+    /** Marks the lines the address names, and gives the first. */
+    function markLines() {
+      const [, from, till = from] = /^#L(\d+)(?:-L(\d+))?$/.exec(location.hash) || [];
+      let first = null;
+      for (const line of body.querySelectorAll(".ln")) {
+        const n = Number(line.id.slice(1));
+        const is = n >= Math.min(from, till) && n <= Math.max(from, till);
+        line.classList.toggle("at", is);
+        if (is) first = first || line;
+      }
+      return first;
+    }
+    function lines(path, content) {
+      const all = content.split("\n");
+      // A last line break leaves an empty last entry, which is no line.
+      const last = all.length - (all.at(-1) === "" ? 1 : 0);
+      const most = Math.min(last, WHOLE);
+      const [grammarOf, carry] = [grammar(path), {}];
+      const made = el("div", { class: "diff whole" }, all.slice(0, most).map((line, n) => el("div", { class: "ln", id: `L${n + 1}` },
+        el("a", { class: "n", href: `#L${n + 1}` }, String(n + 1)), el("span", { class: "s" }), code(line, grammarOf, carry))),
+      last > most && el("div", { class: "gap note" }, outside(onGitHub(), `${plural(last - most, "more line")} on GitHub`)));
+      made.style.setProperty("--digits", String(String(most).length));
+      // A line's number names it in the address, and with shift all from the one before.
+      made.addEventListener("click", (event) => {
+        const link = event.target.closest("a.n");
+        if (!link || event.metaKey || event.ctrlKey) return;
+        event.preventDefault();
+        const from = event.shiftKey && /^#L\d+/.exec(location.hash)?.[0];
+        history.replaceState(history.state, "", from && from !== link.hash ? `${from}-${link.hash.slice(1)}` : link.hash);
+        markLines();
+      });
+      return made;
+    }
+
+    // Whether markup and drawings are shown as their text.
+    let plain = false;
+    async function file(path, of) {
+      const pictured = MARKUP.test(path) || IMAGE.test(path);
+      if (typeof of.text !== "string" && !IMAGE.test(path)) {
+        return el("p", { class: "pad muted" }, outside(onGitHub(), "This file is large or not text: view it on GitHub."));
+      }
+      const wrapped = el("div", {});
+      const holder = el("div", {});
+      const said = el("span", { class: "small muted", role: "status" });
+      const tools = el("div", { class: "file-tools" });
+      const draw = async () => {
+        const preview = pictured && !(plain && typeof of.text === "string");
+        const pick = (name, is) => el("button", { type: "button", "aria-pressed": String(plain === is), on: { click: () => {
+          plain = is;
+          draw();
+        } } }, name);
+        tools.replaceChildren(...present([
+          pictured && typeof of.text === "string" && el("div", { class: "either", role: "group", "aria-label": "Show as" }, pick("Preview", false), pick("Code", true)),
+          !preview && wrapToggle(wrapped, true),
+          el("span", { class: "acts" }, said,
+            typeof of.text === "string" && el("button", { type: "button", on: { click: function () {
+              act([this], said, async () => {
+                await window.navigator.clipboard.writeText(of.text);
+                return "Copied.";
+              });
+            } } }, "Copy"),
+            el("a", { class: "button", href: raw(path), target: "_blank", rel: "noopener" }, "Raw"))]));
+        if (!preview) wrapped.replaceChildren(lines(path, of.text));
+        holder.replaceChildren(wrapped);
+        if (IMAGE.test(path) && preview) holder.replaceChildren(el("div", { class: "images" }, el("figure", {}, el("img", { src: raw(path), alt: path }))));
+        else if (preview) {
+          const made = await rendered(path).catch((error) => el("p", { class: "bad", role: "alert" }, error.message));
+          // Its text was asked for meanwhile.
+          if (!plain) holder.replaceChildren(el("div", { class: "pad readme" }, made));
+        }
+      };
+      await draw();
+      return [tools, holder];
+    }
+    /** A directory's entries, which the tree has in a narrow window, and what its readme says. */
+    async function directory(path, is) {
+      const all = await entries(path);
+      const readme = all.find((e) => !e.dir && /^readme(\.(md|markdown|rst|adoc|org|txt))?$/i.test(e.name));
+      const about = el("div", {});
+      if (readme) rendered(readme.path).then((made) => {
+        if (is()) about.replaceChildren(el("section", { class: "readme box" }, el("h2", {}, el("a", { href: to(readme.path) }, readme.name)), made));
+      }, () => {});
+      return [all.length ? el("div", { class: "listing" }, all.map((e) => el("a", { class: `row entry ${e.dir ? "dir" : fileKind(e.name)}`, href: to(e.path) },
+        icon(e.dir ? "folder" : "file"), el("b", {}, e.name), !e.dir && el("span", { class: "muted small" }, e.size === null ? "submodule" : size(e.size)))))
+        : el("p", { class: "pad muted" }, "Nothing here."), about];
+    }
+
+    let shown = null;
+    let turns = 0;
+    /** Shows what is at `path`: `push` when it is gone to, or `top` as far down as it was left. */
+    async function open(path, { push = false, hash = "", top = null } = {}) {
+      turns += 1;
+      const mine = turns;
+      const is = () => mine === turns && current();
+      if (push) {
+        history.replaceState({ top: window.scrollY }, "");
+        history.pushState(null, "", to(path) + hash);
+      }
+      shown = path;
+      masthead();
+      document.title = `${path || repo} - ${at}`;
+      if (!roomy()) box.classList.remove("turned");
+      body.classList.add("stale");
+      const parts = path ? path.split("/") : [];
+      const last = el("div", { class: "latest small muted" });
+      const facts = el("span", { class: "muted small" });
+      try {
+        const dir = await isDir(path);
+        const missing = folders && !dir && !list.files.some(([name]) => name === path);
+        if (missing) throw new Error(`There is no ${path} here${ref ? ` at ${label(ref)}` : ""}.`);
+        const module = folders && list.files.some(([name, bytes]) => name === path && bytes === null);
+        if (/^#L\d/.test(location.hash)) plain = true;
+        const of = dir || module ? null : (await read(path)).file;
+        await reveal(path);
+        const made = module ? el("p", { class: "pad muted" }, outside(onGitHub(), "This is another repository, kept as a submodule: view it on GitHub."))
+          : dir ? await directory(path, is) : await file(path, of);
+        if (!is()) return;
+        if (of) facts.textContent = [typeof of.text === "string" && plural(of.text.split("\n").length - (of.text.endsWith("\n") ? 1 : 0), "line"), size(of.size)].filter(Boolean).join(", ");
+        box.classList.toggle("reading", !dir);
+        body.replaceChildren(...present([made]));
+      } catch (error) {
+        if (!is()) return;
+        if (error.signedOut) {
+          fail(error);
+          return;
+        }
+        box.classList.remove("reading");
+        body.replaceChildren(el("div", { class: "pad" }, el("p", { role: "alert" }, error.message),
+          el("p", { class: "buttons" }, el("button", { type: "button", on: { click: () => open(path) } }, "Try again"), outside(onGitHub(), "Open on GitHub"))));
+      }
+      body.classList.remove("stale");
+      head.replaceChildren(el("div", { class: "line" }, beside,
         el("h1", { class: "crumbs" }, parts.length ? el("a", { href: to("") }, repo) : repo,
-          parts.flatMap((part, i) => [" / ", i === parts.length - 1 ? part : el("a", { href: to(parts.slice(0, i + 1).join("/")) }, part)])),
-        el("div", { class: "facts small muted" }, at ? `at ${/^[0-9a-f]{40}$/.test(at) ? at.slice(0, 7) : at}` : "default branch",
-          found.file && el("span", {}, size(found.file.size)))),
-      found.file && typeof found.file.text === "string" && wrapToggle(body, true),
-      body);
-    if (found.file) $(`L${/^#L(\d+)$/.exec(location.hash)?.[1]}`)?.scrollIntoView({ block: "center" });
+          parts.flatMap((part, i) => [el("span", { class: "muted" }, " / "), i === parts.length - 1 ? part : el("a", { href: to(parts.slice(0, i + 1).join("/")) }, part)])),
+        facts), last);
+      once(`${api}/latest?${query(path)}`).then((commit) => {
+        if (!is() || !commit) return;
+        last.replaceChildren(...present([avatar({ avatarUrl: commit.avatarUrl }), el("b", {}, commit.author || "ghost"),
+          el("a", { href: `/commit/${at}/${commit.sha}` }, titled(commit.message)),
+          el("span", { title: new Date(commit.date).toLocaleString() }, ago(commit.date, Date.now()))]));
+      }, () => {});
+      const line = markLines();
+      if (top !== null) window.scrollTo(0, top);
+      else if (line) line.scrollIntoView({ block: "center" });
+      else if (path && !roomy() && !box.classList.contains("reading")) tree.querySelector("[aria-selected=true]")?.scrollIntoView({ block: "nearest" });
+      else if (push && box.getBoundingClientRect().top < 0) box.scrollIntoView({ block: "start" });
+    }
+
+    // A link to something else in the repository at the same ref is gone to in the page.
+    box.addEventListener("click", (event) => {
+      const link = event.target.closest("a[href]");
+      if (!link || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || link.target) return;
+      const url = new URL(link.href);
+      if (url.pathname !== location.pathname || (url.searchParams.get("ref") || "") !== ref) return;
+      event.preventDefault();
+      const path = url.searchParams.get("path") || "";
+      const node = tree.contains(link) ? nodes.get(path) : null;
+      if (node?.entry.dir) {
+        node.turn(link.getAttribute("aria-expanded") !== "true");
+        return;
+      }
+      leave();
+      picker.open = false;
+      open(path, { push: path !== shown || url.hash !== location.hash, hash: url.hash });
+    });
+    // It is asked for as the finger lands, which is a moment before the click.
+    side.addEventListener("pointerdown", (event) => {
+      const link = event.target.closest(".node:not(.dir)");
+      if (link) read(new URL(link.href).searchParams.get("path")).catch(() => {});
+    });
+    tree.addEventListener("keydown", walk);
+    found.addEventListener("keydown", walk);
+
+    history.scrollRestoration = "manual";
+    const back = (event) => {
+      if (named() === shown) markLines();
+      else open(named(), { top: event.state?.top ?? 0 });
+    };
+    const keyed = (event) => {
+      if (event.key === "Escape") picker.open = false;
+      if (event.key !== "t" || !folders || event.metaKey || event.ctrlKey || event.altKey || event.target.closest?.("input, textarea, select")) return;
+      event.preventDefault();
+      box.classList.remove("turned");
+      wanted.focus();
+    };
+    const away = (event) => { if (!picker.contains(event.target)) picker.open = false; };
+    window.addEventListener("popstate", back);
+    document.addEventListener("keydown", keyed);
+    document.addEventListener("click", away);
+    unkey = () => {
+      window.removeEventListener("popstate", back);
+      document.removeEventListener("keydown", keyed);
+      document.removeEventListener("click", away);
+      history.scrollRestoration = "auto";
+    };
+    const top = fill(tree, "", 0);
+    show(box);
+    await open(named());
   }
 
   /** Which changes the files show: all, those since the user's last review, or a commit's. */
@@ -3420,7 +3851,7 @@
       : fresh ? newIssuePage(fresh[1], fresh[2])
       : commit ? changesPage(commit[1], commit[2], { to: commit[3] })
       : compare ? changesPage(compare[1], compare[2], { from: decoded(compare[3]), to: decoded(compare[4]) })
-      : browse ? codePage(browse[1], browse[2])
+      : browse ? codePage(browse[1], browse[2], current)
       : run ? runPage(run[1], run[2], run[3], current) : runs ? runsPage(runs[1], runs[2])
       : location.pathname === "/search" ? searchPage() : home()));
   }

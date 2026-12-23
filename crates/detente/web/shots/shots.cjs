@@ -41,6 +41,15 @@ const ISSUE = {
   assignees: { nodes: [{ login: "bo" }] }, labels: { nodes: [{ name: "enhancement", color: "a2eeef" }] },
 };
 
+const FILES = [".github/CONTRIBUTING.md", ".github/workflows/release.yml", ".gitignore", ".golangci.yml", "LICENSE", "Makefile", "README.md",
+  "cmd/gen-docs/main.go", "cmd/gh/main.go", "docs/README.md", "docs/images/install.png", "docs/install_linux.md", "go.mod", "go.sum",
+  "internal/browser/browser.go", "internal/config/config.go", "internal/config/config_test.go", "internal/greet.go", "pkg/cmd/skill/install.go",
+  "pkg/cmd/skill/install_test.go", "script/build.go", "script/label-assets", "site/index.html"].map((name, i) => [name, 400 * (i + 1) ** 2]);
+const README = `<h1>GitHub CLI</h1><p><code>gh</code> is GitHub on the command line. It brings pull requests, issues, and other GitHub concepts to the
+  terminal next to where you are already working with <code>git</code>. See <a href="docs/install_linux.md">how to install it</a>.</p>
+  <h2>Installation</h2><pre><code>brew install gh
+gh auth login</code></pre><ul><li>macOS</li><li>Linux</li><li>Windows</li></ul>`;
+
 /** What the app was not given where it is installed. */
 let missing = [];
 
@@ -56,7 +65,11 @@ function answer(url) {
   if (at === "/api/who") return { login: "me" };
   if (at === "/api/pulls") return fixture.pulls;
   if (/^\/api\/pull\/[^/]+\/[^/]+\/\d+(\/said)?$/.test(at)) return fixture.pull;
+  if (at.startsWith("/api/repo/") && at.endsWith("/files")) return { files: FILES, more: false };
   if (at.endsWith("/files")) return fixture.files;
+  if (at.endsWith("/refs")) return { default: "trunk", branches: ["babakks/expiring-tokens", "bagtoad/speed-up-skill-add", "trunk"], tags: ["v2.90.0", "v2.89.1", "v2.89.0"], more: true };
+  if (at.endsWith("/latest")) return { sha: "c".repeat(40), message: "Speed up `gh skill install` with GraphQL batching", author: "BagToad", date: RUN.startedAt };
+  if (at.endsWith("/rendered")) return { html: README };
   if (at.endsWith("/viewed")) return [fixture.files[1].path];
   if (at.endsWith("/commits")) return [{ sha: "a".repeat(40), message: "Speed up skill install" }];
   if (at.endsWith("/head")) return { headRefOid: fixture.pull.headRefOid, state: "OPEN" };
@@ -147,8 +160,16 @@ function answer(url) {
   await shot("menu");
   await open("/commit/cli/cli/ccccccc", ".ln");
   await shot("commit");
-  await open("/code/cli/cli", "a.row");
+  await open("/code/cli/cli", ".readme.box");
+  await page.locator(".node", { hasText: "internal" }).click();
   await shot("tree");
+  await page.getByRole("searchbox", { name: "Go to file" }).fill("install");
+  await shot("tree-find");
+  await page.locator(".picker > summary").click();
+  await page.locator(".others a").first().waitFor();
+  await shot("refs");
+  await open("/code/cli/cli?path=README.md", ".pad.readme");
+  await shot("markdown");
   await open("/code/cli/cli?path=internal/greet.go#L6", ".ln");
   await shot("code");
   await open("/issue/cli/cli/new", "textarea");
