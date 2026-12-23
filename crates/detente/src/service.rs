@@ -29,6 +29,7 @@ use crate::{
 };
 
 mod runs;
+mod stacks;
 
 /// Only the site's own script runs, so one in a comment would not (DWEB-3).
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
@@ -132,6 +133,7 @@ pub fn router(state: State) -> Router {
         .route("/{owner}/{repo}/pull/{number}", get(github_path))
         .route("/{owner}/{repo}/pull/{number}/{*rest}", get(github_path))
         .merge(runs::routes())
+        .merge(stacks::routes())
         .route("/app.js", get(script))
         .route("/app.css", get(styles))
         .route("/login", get(login))
@@ -2426,6 +2428,41 @@ enum Act {
 
 const METHODS: [&str; 3] = ["MERGE", "SQUASH", "REBASE"];
 
+/// What GitHub is sent to merge a pull request at `commit`, else what is wrong with it.
+fn merging(
+    method: &str,
+    commit: &str,
+    title: Option<String>,
+    message: Option<String>,
+) -> Result<Value, &'static str> {
+    if !METHODS.contains(&method) || !commit_ok(commit) {
+        return Err("Not a way to merge.");
+    }
+    let written = |text: Option<String>| {
+        let text = text.as_deref().map(str::trim).filter(|t| !t.is_empty());
+        text.map(str::to_owned)
+    };
+    let (title, message) = (written(title), written(message));
+    let long = |text: &Option<String>, most: usize| {
+        text.as_ref().is_some_and(|t| t.chars().count() > most)
+    };
+    let lines = title.as_ref().is_some_and(|t| t.contains('\n'));
+    if long(&title, 256) || long(&message, LONGEST) || lines {
+        return Err("Not a commit message.");
+    }
+    let mut sent = json!({ "merge_method": method.to_lowercase(), "sha": commit });
+    // A rebase keeps each commit's own message.
+    if method != "REBASE" {
+        if let Some(title) = title {
+            sent["commit_title"] = title.into();
+        }
+        if let Some(message) = message {
+            sent["commit_message"] = message.into();
+        }
+    }
+    Ok(sent)
+}
+
 fn login_ok(login: &str) -> bool {
     // An enterprise's users have its name after a `_`.
     let plain = |c: char| c.is_ascii_alphanumeric() || "-_".contains(c);
@@ -2453,31 +2490,10 @@ async fn act(
             title,
             message,
         } => {
-            if !METHODS.contains(&method.as_str()) || !commit_ok(&commit) {
-                return bad(jar, "Not a way to merge.");
-            }
-            let written = |text: &Option<String>| {
-                let text = text.as_deref().map(str::trim).filter(|t| !t.is_empty());
-                text.map(str::to_owned)
+            let sent = match merging(&method, &commit, title, message) {
+                Ok(sent) => sent,
+                Err(said) => return bad(jar, said),
             };
-            let (title, message) = (written(&title), written(&message));
-            let long = |text: &Option<String>, most: usize| {
-                text.as_ref().is_some_and(|t| t.chars().count() > most)
-            };
-            let lines = title.as_ref().is_some_and(|t| t.contains('\n'));
-            if long(&title, 256) || long(&message, LONGEST) || lines {
-                return bad(jar, "Not a commit message.");
-            }
-            let mut sent = json!({ "merge_method": method.to_lowercase(), "sha": commit });
-            // A rebase keeps each commit's own message.
-            if method != "REBASE" {
-                if let Some(title) = title {
-                    sent["commit_title"] = title.into();
-                }
-                if let Some(message) = message {
-                    sent["commit_message"] = message.into();
-                }
-            }
             let done = github::put(&state, token, &format!("{repo}/pulls/{n}/merge"), sent).await;
             done.map(|d| json!({ "merged": d["merged"] }))
         }

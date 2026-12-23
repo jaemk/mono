@@ -284,9 +284,47 @@ async fn read(
         .header("accept", accept)
         .header("x-github-api-version", "2022-11-28");
     let answer = reach(state, sent).await?;
-    if !answer.status().is_success() {
-        return Err(refusal(answer).await);
+    match answer.status().is_success() {
+        true => body_of(answer).await,
+        false => Err(refusal(answer).await),
     }
+}
+
+/// Asks for one of the calls of stacked pull requests, which came with a later version of the
+/// API (DWEB-69). A 409 that names the merge already under way is an answer, not a refusal.
+pub async fn stacked(
+    state: &Resources,
+    token: &str,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<Value>,
+) -> Result<Value, Error> {
+    let mut sent = (state.http)
+        .request(method, format!("{}{path}", state.config.api_url))
+        .bearer_auth(token)
+        .header("accept", JSON)
+        .header("x-github-api-version", "2026-03-10");
+    if let Some(body) = body {
+        sent = sent.json(&body);
+    }
+    let answer = reach(state, sent).await?;
+    match answer.status().as_u16() {
+        200..=299 => body_of(answer).await,
+        409 => {
+            let body = body_of(answer).await.unwrap_or_default();
+            match body["details"]["uuid"].is_string() {
+                true => Ok(body),
+                false => {
+                    let said = body["message"].as_str().unwrap_or("it is being changed");
+                    Err(refused(said, "GitHub said 409 Conflict"))
+                }
+            }
+        }
+        _ => Err(refusal(answer).await),
+    }
+}
+
+async fn body_of(answer: Response) -> Result<Value, Error> {
     let body = answer.bytes().await?;
     // Some are answered with nothing (a branch deleted, a run started again); one cut short
     // must not pass for that.
@@ -456,15 +494,38 @@ async fn ask(
     read(state, state.http.post(url).json(&body), token, JSON).await
 }
 
-/// `query`'s data. Parts GitHub refuses (checks the app may not read, say) are null in it.
+/// Marks the lines of a query that ask for what GitHub has in preview. One it no longer knows
+/// would have it refuse the whole query.
+const PREVIEW: &str = "# preview";
+
+/// `query` without what is in preview, when it asks for any.
+fn without_preview(query: &str) -> Option<String> {
+    let settled = |line: &&str| !line.ends_with(PREVIEW);
+    (query.contains(PREVIEW)).then(|| {
+        let lines: Vec<&str> = query.lines().filter(settled).collect();
+        lines.join("\n")
+    })
+}
+
+/// `query`'s data. Parts GitHub refuses (checks the app may not read, say) are null in it, and
+/// what is in preview is left out when it is why the query is refused.
 pub async fn graphql(
     state: &Resources,
     token: &str,
     query: &str,
     variables: Value,
 ) -> Result<Value, Error> {
-    let mut answer = ask(state, token, query, variables).await?;
-    let data = answer["data"].take();
+    let mut answer = ask(state, token, query, variables.clone()).await?;
+    let mut data = answer["data"].take();
+    let unknown = answer["errors"][0]["extensions"]["code"].is_string();
+    if let Some(settled) = without_preview(query).filter(|_| data.is_null() && unknown) {
+        tracing::warn!(
+            "detente: asked without the preview: {}",
+            answer["errors"][0]
+        );
+        answer = ask(state, token, &settled, variables).await?;
+        data = answer["data"].take();
+    }
     if data.is_null() {
         let said = answer["errors"][0]["message"].as_str();
         let said = said.unwrap_or("nothing more");
@@ -528,6 +589,7 @@ fragment row on PullRequest {
   repository { nameWithOwner }
   author { login }
   commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+  stackEntry { position stack { size } } # preview
 }"#;
 
 pub const PULL: &str = r#"
@@ -547,6 +609,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       }
       viewerLatestReview { commit { oid } }
       headRef { id }
+      stackEntry { position stack { number size } } # preview
       autoMergeRequest { mergeMethod }
       labels(first: 30) { nodes { name color } }
       repository {
@@ -587,10 +650,13 @@ query($owner: String!, $name: String!, $number: Int!) {
         PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT, REVIEW_REQUESTED_EVENT, LABELED_EVENT,
         UNLABELED_EVENT, MERGED_EVENT, CLOSED_EVENT, REOPENED_EVENT, READY_FOR_REVIEW_EVENT,
         CONVERT_TO_DRAFT_EVENT, RENAMED_TITLE_EVENT
+        ADDED_TO_STACK_EVENT, REMOVED_FROM_STACK_EVENT # preview
       ]) {
         pageInfo { hasPreviousPage }
         nodes {
           __typename
+          ... on AddedToStackEvent { createdAt actor { login } stackNumber } # preview
+          ... on RemovedFromStackEvent { createdAt actor { login } stackNumber } # preview
           ... on PullRequestCommit {
             commit { oid abbreviatedOid messageHeadline committedDate author { name user { login } } }
           }
@@ -626,6 +692,57 @@ query($owner: String!, $name: String!, $number: Int!) {
     }
   }
 }"#;
+
+/// A pull request with the stack it is in, and the branch most are merged into (DWEB-69).
+pub const STACK: &str = r#"
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    defaultBranchRef { name }
+    pullRequest(number: $number) {
+      ...layer
+      stackEntry { stack { number baseRefName entries(first: 100) { nodes { pullRequest { ...layer } } } } }
+    }
+  }
+}"#;
+
+/// The open pull requests from a branch, and those into one.
+pub const BELOW: &str = r#"
+query($owner: String!, $name: String!, $branch: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(headRefName: $branch, states: OPEN, first: 10) { nodes { ...layer } }
+  }
+}"#;
+pub const ABOVE: &str = r#"
+query($owner: String!, $name: String!, $branch: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(baseRefName: $branch, states: OPEN, first: 10) { nodes { ...layer } }
+  }
+}"#;
+
+/// What a stack shows of each pull request in it.
+pub const LAYER: &str = r#"
+fragment layer on PullRequest {
+  number title state isDraft baseRefName headRefName isCrossRepository
+  reviewDecision mergeable mergeStateStatus isInMergeQueue
+  commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+  stackEntry { position stack { number size } }
+}"#;
+
+/// How many commits of each layer's base are not in it, by the branches in the variables `b0` and
+/// `h0`, and so on.
+pub fn behind(layers: usize) -> String {
+    let (mut given, mut asked) = (String::new(), String::new());
+    for n in 0..layers {
+        given += &format!(", $b{n}: String!, $h{n}: String!");
+        asked += &format!(
+            "    c{n}: ref(qualifiedName: $b{n}) {{ compare(headRef: $h{n}) {{ behindBy }} }}\n"
+        );
+    }
+    format!(
+        "query($owner: String!, $name: String!{given}) {{\n  \
+         repository(owner: $owner, name: $name) {{\n{asked}  }}\n}}"
+    )
+}
 
 /// An issue with its comments and what happened to it (DWEB-42).
 pub const ISSUE: &str = r#"
