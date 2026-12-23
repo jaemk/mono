@@ -1,14 +1,16 @@
-// Draws the pages of detente.kominick.com on a phone (or `wide`) from fixture.json, a public
-// pull request cut short, so a change to them can be looked at. Run by bin/detente-shots.sh:
-//   node shots.cjs OUT_DIR [light|dark] [phone|wide]
+// Draws the pages of detente.kominick.com on a phone (or a `small` one, or `wide`) from
+// fixture.json, a public pull request cut short, so a change to them can be looked at. On a
+// phone it says what does not fit (layout.cjs), and fails. Run by bin/detente-shots.sh:
+//   node shots.cjs OUT_DIR [light|dark] [phone|small|turned|wide]
 const { chromium, devices } = require("playwright-core");
 const fs = require("fs");
 const path = require("path");
+const { layout } = require("./layout.cjs");
 
 const assets = path.join(__dirname, "../../assets");
 const fixture = JSON.parse(fs.readFileSync(path.join(__dirname, "fixture.json"), "utf8"));
 const [out, scheme = "light", size = "phone"] = process.argv.slice(2);
-const kinds = { js: "text/javascript", css: "text/css", html: "text/html", svg: "image/svg+xml" };
+const kinds = { js: "text/javascript", css: "text/css", html: "text/html", svg: "image/svg+xml", png: "image/png" };
 
 const RUN = {
   id: 9, workflow: "release", number: 41, title: "release `2.90.0`", attempt: 1, event: "push", state: "WAITING", branch: "trunk",
@@ -32,6 +34,13 @@ Object.assign(fixture.pull, {
   linked: { nodes: [{ number: 12, title: "Skills install one by one", state: "OPEN", repository: { nameWithOwner: "cli/cli" } }] },
 });
 
+const { author, comments, createdAt, bodyHTML } = fixture.pull;
+const ISSUE = {
+  id: "I1", number: 12, title: "Skills install one by one", url: "https://github.com/cli/cli/issues/12", state: "OPEN", createdAt, author, bodyHTML, comments,
+  viewerCanUpdate: true, viewerCanSubscribe: true, viewerSubscription: "SUBSCRIBED", locked: false, repository: { viewerPermission: "WRITE" },
+  assignees: { nodes: [{ login: "bo" }] }, labels: { nodes: [{ name: "enhancement", color: "a2eeef" }] },
+};
+
 /** What the app was not given where it is installed. */
 let missing = [];
 
@@ -52,13 +61,19 @@ function answer(url) {
   if (at.endsWith("/commits")) return [{ sha: "a".repeat(40), message: "Speed up skill install" }];
   if (at.endsWith("/head")) return { headRefOid: fixture.pull.headRefOid, state: "OPEN" };
   if (at.endsWith("/changes")) return fixture.changes;
+  if (at === "/api/repos") return ["cli/cli", "cli/go-gh"].map((name) => ({ name, private: name !== "cli/cli", pushedAt: RUN.startedAt }));
+  if (at.endsWith("/milestones")) return [{ number: 1, title: "2.90" }];
+  if (at.endsWith("/pulls")) return { open: fixture.pulls.requested };
+  if (at === "/api/search") return { found: fixture.pulls.requested };
+  if (at.startsWith("/api/issue/")) return ISSUE;
   if (at.endsWith("/tree")) return url.searchParams.get("path") ? fixture.blob : fixture.tree;
   return null;
 }
 
 (async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROME || undefined });
-  const screen = size === "wide" ? { viewport: { width: 1280, height: 860 } } : devices["iPhone 14"];
+  const phone = { small: devices["iPhone SE"], phone: devices["iPhone 14"], turned: devices["iPhone 14 landscape"] }[size];
+  const screen = phone || { viewport: { width: 1280, height: 860 } };
   const context = await browser.newContext({ ...screen, colorScheme: scheme });
   const page = await context.newPage();
   let failed = false;
@@ -70,12 +85,17 @@ function answer(url) {
       const body = answer(url);
       return route.fulfill({ status: body ? 200 : 404, contentType: "application/json", body: JSON.stringify(body || { error: "not in the fixture" }) });
     }
-    const file = ["/app.js", "/app.css", "/icon.svg"].includes(url.pathname) ? url.pathname.slice(1) : "index.html";
+    const name = { "/about": "about.html", "/landing": "landing.html" }[url.pathname] || url.pathname.slice(1);
+    const file = fs.existsSync(path.join(assets, name)) && name ? name : "index.html";
     return route.fulfill({ contentType: kinds[file.split(".").pop()], body: fs.readFileSync(path.join(assets, file)) });
   });
   const shot = async (name) => {
     await page.waitForTimeout(300);
     await page.screenshot({ path: path.join(out, `${name}-${size}-${scheme}.png`) });
+    for (const wrong of phone ? await page.evaluate(layout) : []) {
+      failed = true;
+      console.error(`${name} (${size}, ${scheme}): ${wrong}`);
+    }
   };
   const open = async (where, until) => {
     await page.goto(`https://detente.test${where}`);
@@ -84,6 +104,21 @@ function answer(url) {
 
   await open("/", "a.row");
   await shot("home");
+  // What is closed at first, open.
+  const unfold = () => page.evaluate(() => { for (const card of document.querySelectorAll("details.card")) card.open = true; });
+  await unfold();
+  await page.locator("footer").scrollIntoViewIfNeeded();
+  await shot("home-end");
+  await open("/pr/cli/cli", "a.row");
+  await shot("repo");
+  await open("/search?q=repo:cli/cli+is:open", "a.row");
+  await shot("search");
+  await open("/issue/cli/cli/12", "textarea");
+  await shot("issue");
+  await open("/about", "main");
+  await shot("about");
+  await open("/landing", "main");
+  await shot("landing");
   const { number } = fixture.pull;
   await open(`/pr/cli/cli/${number}`, ".ln");
   await shot("pull");
@@ -103,6 +138,9 @@ function answer(url) {
   await shot("more");
   await page.locator("#review").evaluate((e) => e.scrollIntoView());
   await shot("review");
+  await unfold();
+  await page.locator("#bar button", { hasText: "More" }).click();
+  await shot("menu");
   await open("/commit/cli/cli/ccccccc", ".ln");
   await shot("commit");
   await open("/code/cli/cli", "a.row");

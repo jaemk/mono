@@ -3,7 +3,8 @@
 #
 # Drive detente's real server and pages in a browser, signed in to a fake GitHub
 # (crates/detente/web/e2e). Nothing reaches GitHub, and no database is needed. Screenshots,
-# one of each test that fails, are written to local/detente-e2e/.
+# one of each test that fails, are written to local/detente-e2e/. Then draw the pages on two
+# phones (crates/detente/web/shots), which fails when something does not fit them.
 #
 # Usage:
 #   bash bin/detente-e2e.sh
@@ -24,3 +25,9 @@ fi
 cargo build --quiet --manifest-path "${ROOT}/Cargo.toml" -p detente --example serve
 SERVE="${CARGO_TARGET_DIR:-${ROOT}/target}/debug/examples/serve" OUT="${OUT}" \
     NODE_PATH="${OUT}/node_modules" node --test "${ROOT}/crates/detente/web/e2e/review.cjs"
+
+mkdir -p "${OUT}/shots"
+for how in "light phone" "dark small"; do
+    # shellcheck disable=SC2086 # two arguments
+    NODE_PATH="${OUT}/node_modules" node "${ROOT}/crates/detente/web/shots/shots.cjs" "${OUT}/shots" ${how}
+done
