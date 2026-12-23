@@ -479,7 +479,7 @@ h1.crumbs a { text-decoration: none; }
 .hit > .path { display: block; padding: 10px 16px; color: inherit; text-decoration: none; overflow-wrap: anywhere; }
 .piece { display: block; min-height: 40px; padding: 8px 8px 8px 16px; background: var(--panel); color: inherit; text-decoration: none; }
 .piece + .piece { border-top: 1px solid var(--line); }
-.piece mark.w { background: light-dark(#ffe58a, #6b5200); }
+.piece mark.w { color: var(--text); background: light-dark(#ffe58a, #6b5200); }
 .node {
   --in: calc(var(--depth, 0) * 16px + 6px);
   display: flex; align-items: center; gap: 6px; min-height: 40px; padding: 4px 8px 4px var(--in);
