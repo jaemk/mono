@@ -3,11 +3,17 @@
 //! them (NOD-28).
 
 use crate::error::Result;
-use crate::money::dollars;
+use crate::money::{days_text, dollars};
 use common::db::DbPool;
+use jiff::{tz::TimeZone, Timestamp, ToSpan};
+use jiff_sqlx::ToSqlx;
 use serde_json::{json, Value};
 use sqlx::PgConnection;
 
+/// The hours, where the household is, that nothing goes out by itself
+/// (NOD-51).
+pub const QUIET_STARTS: i8 = 22;
+pub const QUIET_ENDS: i8 = 8;
 /// Most notifications one fetch returns.
 pub const FETCH_LIMIT: i64 = 20;
 /// Notifications are kept this long, then swept.
@@ -35,9 +41,19 @@ impl Note<'_> {
 }
 
 pub async fn add(conn: &mut PgConnection, note: Note<'_>) -> Result<()> {
+    add_held(conn, note, None).await
+}
+
+/// [`add`] a notification that is shown and pushed only from `hold_until`
+/// (NOD-51).
+pub async fn add_held(
+    conn: &mut PgConnection,
+    note: Note<'_>,
+    hold_until: Option<Timestamp>,
+) -> Result<()> {
     sqlx::query(
-        "INSERT INTO notifications (member_id, kind, request_id, title, body, url)
-         VALUES ($1, $2, $3, $4, $5, $6)",
+        "INSERT INTO notifications (member_id, kind, request_id, title, body, url, hold_until)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
     .bind(note.member)
     .bind(note.kind)
@@ -45,16 +61,63 @@ pub async fn add(conn: &mut PgConnection, note: Note<'_>) -> Result<()> {
     .bind(&note.title)
     .bind(&note.body)
     .bind(note.url())
+    .bind(hold_until.map(|t| t.to_sqlx()))
     .execute(&mut *conn)
     .await?;
     Ok(())
+}
+
+/// When a notification that isn't from the partner may go out: `None` for
+/// now, or the [`QUIET_ENDS`] that ends the night `now` is in (NOD-51).
+pub fn quiet_until(now: Timestamp, tz: &TimeZone) -> Result<Option<Timestamp>> {
+    let here = now.to_zoned_datetime(tz.clone());
+    let morning = if here.hour() < QUIET_ENDS {
+        here.date()
+    } else if here.hour() >= QUIET_STARTS {
+        here.date().checked_add(1.day())?
+    } else {
+        return Ok(None);
+    };
+    let at = morning
+        .at(QUIET_ENDS, 0, 0, 0)
+        .to_zoned_datetime(tz.clone())?;
+    Ok(Some(at.timestamp()))
+}
+
+/// Let the notifications held until `now` or before go out, each as the
+/// newest there is, so a device that has fetched later ones still gets it.
+/// One whose request has moved on overnight says nothing anymore, and is
+/// deleted. The count of those let out.
+pub async fn release(conn: &mut PgConnection, now: Timestamp) -> Result<u64> {
+    sqlx::query(
+        "DELETE FROM notifications n USING requests r
+         WHERE n.hold_until <= $1 AND r.id = n.request_id AND NOT CASE n.kind
+             WHEN 'ending' THEN r.state = 'approved' AND r.ending_notified
+             WHEN 'worth' THEN r.state = 'bought' AND r.worth_rating IS NULL AND NOT r.worth_dismissed
+             ELSE r.state = 'waiting' END",
+    )
+    .bind(now.to_sqlx())
+    .execute(&mut *conn)
+    .await?;
+    Ok(sqlx::query(
+        "UPDATE notifications n SET id = d.new_id, hold_until = NULL, created = now()
+         FROM (SELECT h.id, nextval(pg_get_serial_sequence('notifications', 'id')) AS new_id
+               FROM (SELECT id FROM notifications WHERE hold_until <= $1 ORDER BY id) h) d
+         WHERE n.id = d.id",
+    )
+    .bind(now.to_sqlx())
+    .execute(&mut *conn)
+    .await?
+    .rows_affected())
 }
 
 /// A notification's json, over a row `n` of `notifications`. `price_cents`
 /// is that of the request it asks the member to decide on, while it still
 /// waits for them (NOD-43), and `let_go_cents` that of their own request
 /// done cooling off or back from later, while they can still let it go
-/// undecided (NOD-47).
+/// undecided (NOD-47). `more_days` is how much longer they may give an
+/// approval they are asked for more time on, and `ask_time` whether they may
+/// ask for it on their own one about to end (NOD-52).
 pub const NOTE_JSON: &str = "jsonb_build_object(
     'id', n.id, 'kind', n.kind, 'request_id', n.request_id, 'title', n.title,
     'body', n.body, 'url', n.url, 'created', n.created,
@@ -63,12 +126,21 @@ pub const NOTE_JSON: &str = "jsonb_build_object(
         WHERE r.id = n.request_id AND r.state = 'waiting' AND r.requester_id <> n.member_id) END,
     'let_go_cents', CASE WHEN n.kind IN ('ready', 'back') THEN (
         SELECT r.price_cents FROM requests r
-        WHERE r.id = n.request_id AND r.state = 'waiting' AND r.requester_id = n.member_id) END)";
+        WHERE r.id = n.request_id AND r.state = 'waiting' AND r.requester_id = n.member_id) END,
+    'more_days', CASE WHEN n.kind = 'ask_time' THEN (
+        SELECT u.approval_days FROM requests r JOIN rules u ON u.member_id = r.requester_id
+        WHERE r.id = n.request_id AND r.state IN ('approved', 'expired')
+            AND r.requester_id <> n.member_id AND r.time_asked
+            AND NOT EXISTS (SELECT 1 FROM requests x WHERE x.prior_id = r.id)) END,
+    'ask_time', n.kind = 'ending' AND EXISTS (
+        SELECT 1 FROM requests r WHERE r.id = n.request_id AND r.state = 'approved'
+            AND r.requester_id = n.member_id AND NOT r.time_asked))";
 
 /// Turn each notification's `price_cents` into `decide`, and its
 /// `let_go_cents` into `let_go`, what its buttons need: the price as it is
 /// now, and as text, so a button approves the price it shows even if the
-/// notification was written before an edit.
+/// notification was written before an edit. `more_days` becomes `more_time`,
+/// those days as text.
 pub fn with_buttons(mut notes: Value) -> Value {
     for n in notes.as_array_mut().into_iter().flatten() {
         let Some(n) = n.as_object_mut() else { continue };
@@ -79,6 +151,9 @@ pub fn with_buttons(mut notes: Value) -> Value {
                     json!({ "price_cents": c, "price": dollars(c) }),
                 );
             }
+        }
+        if let Some(days) = n.remove("more_days").and_then(|d| d.as_i64()) {
+            n.insert("more_time".to_string(), json!(days_text(days as i32)));
         }
     }
     notes
@@ -91,7 +166,8 @@ pub async fn take_unseen(db: &DbPool, member: i64) -> Result<Value> {
         "WITH taken AS (
              UPDATE notifications SET seen = true
              WHERE id IN (SELECT id FROM notifications
-                          WHERE member_id = $1 AND NOT seen ORDER BY id LIMIT $2)
+                          WHERE member_id = $1 AND NOT seen AND hold_until IS NULL
+                          ORDER BY id LIMIT $2)
              RETURNING *
          )
          SELECT coalesce(jsonb_agg({NOTE_JSON} ORDER BY n.id), '[]') FROM taken n"
@@ -114,4 +190,31 @@ pub async fn sweep(db: &DbPool) -> Result<u64> {
     .execute(db)
     .await?
     .rows_affected())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_night_ends_at_eight_where_the_household_is() {
+        let tz = TimeZone::get("America/New_York").unwrap();
+        let until = |now: &str| {
+            quiet_until(now.parse().unwrap(), &tz)
+                .unwrap()
+                .map(|t| t.to_string())
+        };
+        // 9:59 pm, 10 pm, midnight, 7:59 am, and 8 am
+        assert_eq!(until("2027-01-16T02:59:59Z"), None);
+        let morning = Some("2027-01-16T13:00:00Z".to_string());
+        assert_eq!(until("2027-01-16T03:00:00Z"), morning);
+        assert_eq!(until("2027-01-16T05:00:00Z"), morning);
+        assert_eq!(until("2027-01-16T12:59:59Z"), morning);
+        assert_eq!(until("2027-01-16T13:00:00Z"), None);
+        // the night daylight time starts is an hour shorter
+        assert_eq!(
+            until("2027-03-14T03:00:00Z"),
+            Some("2027-03-14T12:00:00Z".to_string())
+        );
+    }
 }

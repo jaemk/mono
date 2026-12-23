@@ -104,6 +104,10 @@ test("rules that aren't amounts are caught before saving", async (t) => {
     await page.submit("#rules-form");
     assert.equal(page.toast(), message);
   }
+  assert.equal(page.doc.activeElement, f.elements.slack);
+  assert.equal(f.elements.slack.getAttribute("aria-invalid"), "true");
+  await page.type("[name=slack]", "5");
+  assert.equal(f.elements.slack.getAttribute("aria-invalid"), null);
   assert.equal(page.callsTo("POST /nod/api/rules").length, 0);
 });
 
@@ -251,6 +255,41 @@ test("stats show each month and category for both of us", async (t) => {
   assert.match(partner.textContent, /No ended requests in the last year/);
   // twelve months of nothing aren't listed
   assert.equal(partner.querySelectorAll("table").length, 0);
+});
+
+test("stats chart what was spent each month", async (t) => {
+  const spent = (fill) => ({ months: months(fill), categories: [] });
+  const page = await boot({ path: "/nod/stats", routes: { "GET /nod/api/stats": [200, {
+    mine: spent({ 3: { bought_cents: 5000 }, 11: { small_cents: 1000 }, 12: { bought_cents: 17500, small_cents: 2500 } }),
+    // one month is nothing to compare
+    partner: spent({ 12: { bought_cents: 5000 } }),
+  }] } });
+  t.after(page.stop);
+  const [mine, partner] = page.qa(".group");
+  assert.equal(partner.querySelector(".chart"), null);
+  const columns = [...mine.querySelectorAll(".columns button")];
+  // from the first month with something in it
+  assert.deepEqual(columns.map((c) => c.textContent).join(""), "MAMJJASOND");
+  assert.equal(columns[0].getAttribute("aria-label"), "Mar: $50");
+  assert.deepEqual(columns.map((c) => c.querySelector(".col span")).filter(Boolean).map((b) => b.getAttribute("style")),
+    ["height:25.0%", "height:5.0%", "height:100.0%"]);
+  const figure = () => page.text(".chart-figure");
+  const picked = () => columns.filter((c) => c.getAttribute("aria-pressed") === "true").map((c) => c.getAttribute("aria-label"));
+  assert.equal(figure(), "$200 spent in Dec $25 small");
+  assert.deepEqual(picked(), ["Dec: $200"]);
+  await page.click(columns[1]);
+  assert.equal(figure(), "$0 spent in Apr");
+  await page.click(columns[8]);
+  assert.equal(figure(), "$10 spent in Nov");
+  assert.deepEqual(picked(), ["Nov: $10"]);
+});
+
+test("a new household's chart covers half a year", async (t) => {
+  const page = await boot({ path: "/nod/stats", routes: { "GET /nod/api/stats": [200, {
+    mine: { months: months({ 11: { bought_cents: 5000 }, 12: { bought_cents: 100 } }), categories: [] }, partner: null,
+  }] } });
+  t.after(page.stop);
+  assert.equal(page.qa(".columns button").length, 6);
 });
 
 test("stats give last year's months their year", async (t) => {

@@ -223,7 +223,8 @@ pub async fn take_for_session(state: &State, me: &Me, session: i64) -> Result<Va
     };
     let v: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "WITH picked AS (
-             SELECT * FROM notifications WHERE member_id = $1 AND id > $2
+             SELECT * FROM notifications
+             WHERE member_id = $1 AND id > $2 AND hold_until IS NULL
              ORDER BY id LIMIT $3
          ), marked AS (
              UPDATE notifications SET seen = true WHERE id IN (SELECT id FROM picked)
@@ -304,7 +305,7 @@ pub async fn run(state: &State) -> anyhow::Result<usize> {
     let subs: Vec<(i64, String)> = sqlx::query_as(
         "WITH claimed AS (
              UPDATE notifications SET pushed = true
-             WHERE id IN (SELECT id FROM notifications WHERE NOT pushed
+             WHERE id IN (SELECT id FROM notifications WHERE NOT pushed AND hold_until IS NULL
                           ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED)
              RETURNING member_id
          )

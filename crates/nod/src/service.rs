@@ -76,6 +76,8 @@ where
         .route("/api/requests/{id}/reopen", post(handlers::reopen))
         .route("/api/requests/{id}/skip-wait", post(handlers::skip_wait))
         .route("/api/requests/{id}/nudge", post(handlers::nudge))
+        .route("/api/requests/{id}/ask-time", post(handlers::ask_time))
+        .route("/api/requests/{id}/give-time", post(handlers::give_time))
         .route("/api/requests/{id}/bought", post(handlers::bought))
         .route("/api/requests/{id}/not-bought", post(handlers::not_bought))
         .route("/api/requests/{id}/returned", post(handlers::returned))
@@ -159,7 +161,7 @@ async fn lead(state: &State) -> Result<(), sqlx::Error> {
         sweeps += 1;
         // the lock dies with its connection; stop sweeping if it did
         sqlx::query("select 1").execute(&mut conn).await?;
-        match sweep::run(&state.db).await {
+        match sweep::run(&state.db, jiff::Timestamp::now()).await {
             Ok(s) if s.total() > 0 => {
                 info!("nod sweep: {s:?}");
                 state.kick();
@@ -199,7 +201,9 @@ pub async fn init(config: crate::Config) -> anyhow::Result<State> {
         pushes: Default::default(),
         push,
     });
-    init_sweeper(state.clone());
+    if state.config.sweep {
+        init_sweeper(state.clone());
+    }
     crate::push::init_pusher(state.clone());
     Ok(state)
 }

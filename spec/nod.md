@@ -112,7 +112,7 @@ A request moves through these states:
 | returned | bought, and taken back for the money | |
 | refused | the approver said no | |
 | withdrawn | the requester took it back | |
-| expired | approved but not bought in time | |
+| expired | approved but not bought in time | approved (NOD-52) |
 
 `decide_after` is the asked time plus the wait (NOD-11); a request whose `decide_after` has passed
 moves from cooling to waiting within a minute, and one with no wait starts in waiting.
@@ -144,7 +144,7 @@ allowed while cooling. The decisions are:
 
 Each takes an optional note. A question is a comment (NOD-21), not a decision. A `yes` or `yes, up
 to` carries the price the approver was shown, and is refused (409 `changed`) if the request was
-edited to another since.
+edited to another since. In the app, up to exactly the price asked for is a `yes`.
 
 ### NOD-40
 The approver can take a decision back: an approval not bought yet, a "not now", or a no that
@@ -163,6 +163,16 @@ new wait, and the approver decides again.
 An approval lasts for the requester's `approval lasts` rule as it was when approved. Two days
 before it ends the requester is notified, unless the approval was given for 2 days or less; once
 it ends the request moves to expired.
+
+### NOD-52
+The requester can ask for more time to buy, once per approval: in its last 2 days, or within 7 days
+after it ended if the request wasn't asked again. The approver is notified. The approver can give
+more time, asked or not, on an approved request or on one that ended within 7 days and wasn't asked
+again: it is approved for the same amount, until the requester's `approval lasts` rule from now or
+the end it already had, whichever is later, and the requester is notified. The approval-ending
+notification has an `ask for more time` button and the one to the approver a `give <days> more`
+button; each acts without opening nod, and what was done replaces the notification, silently. Both
+are in the history and on the request's page.
 
 ### NOD-46
 A purchase marked bought by mistake can be unmarked by the requester for 24 hours, from the `undo` on
@@ -196,6 +206,11 @@ A purchase at or under the `ask over` rule needs no request. The requester can l
 price, category) so it counts toward the allowance; logging is optional, and the partner sees
 logged small buys in the history. Removing one asks first. A small buy over `ask over` is refused with "over <amount>, ask
 for it".
+
+### NOD-53
+The form for a new ask offers the small buys the member logged more than once in the last 90 days,
+at most 4, most often first, until a title is typed. Titles are the same ignoring case. Tapping one
+fills in the title, price, and category as it was last logged, to change or log.
 
 ## Comments and history
 
@@ -239,7 +254,8 @@ nothing if it was bought or is still open. Parked requests count as nothing unti
 ### NOD-24
 30 days after a request is bought the requester is asked "worth it?" with a 1-5 rating and an
 optional note. The prompt stays on the home page until answered or dismissed, and is on the
-request's page from then too; the answer shows on the request and in stats.
+request's page from then too; the answer shows on the request and in stats. The home page asks about
+one purchase at a time, the earliest bought first, and says how many more there are.
 
 ### NOD-25
 The approver can mark a partner's refused, withdrawn, expired, or parked request `got it as a
@@ -279,6 +295,14 @@ A member is notified when:
   (NOD-47)
 - a partner's purchase was returned, or wasn't bought after all (NOD-46)
 - a month ended that they did something in (NOD-50)
+- their partner asked for more time to buy something, or gave them more (NOD-52)
+
+### NOD-51
+Between 22:00 and 8:00, by the household's time zone, notifications that nobody just caused (a wait
+that ended, a request back from later, an approval about to end, and "worth it?") are held until 8:00:
+not pushed, and not shown by a device that fetches meanwhile. The requests themselves move on time.
+One held about something settled by then is dropped. What a member does is notified at once at any
+hour.
 
 ### NOD-28
 Push messages carry no payload. The service worker, on a push, fetches `GET
@@ -316,7 +340,8 @@ At 9:00 on the 1st, by the household's time zone, each member is sent a recap of
 month: what they spent (NOD-22), how many purchases that was, small buys included, what was asked for
 but not spent (NOD-23), and how many purchases they rated in it with their average rating (NOD-24). It
 leaves out what there was none of, and isn't sent for a month with nothing in it. It is sent once; one
-missed while the server was down goes out as late as the 7th. A tap opens the stats.
+missed while the server was down goes out as late as the 7th, between 9:00 and 22:00. A tap opens the
+stats.
 
 ### NOD-41
 The installed app is a share target: a page or text shared to it opens the ask form with the title
@@ -353,13 +378,14 @@ something`.
 category, the answers (NOD-13), how long ago it was asked, the last thing said (NOD-45), the partner's allowance and
 purchase limit with this request added, and the decision buttons (NOD-17). Under them, the partner's cooling requests are
 listed with time left and a `no` and `skip the wait` on each. `no` always opens a note first, so
-one tap refuses nothing. Last come the decisions that can still be taken back (NOD-40): the
-partner's approved and parked requests, and ones refused in the last 7 days. An empty list says "nothing to
-decide".
+one tap refuses nothing. Last come the decisions that can still be changed (NOD-40, NOD-52): the
+partner's approved and parked requests, and ones refused or expired in the last 7 days, with those
+that more time was asked for first and marked. An empty list says "nothing to decide".
 
 ### NOD-33
 The ask form shows, as the price is typed, the wait it will get and, under `ask over`, that it
-needs no request with a `log as a small buy` button instead.
+needs no request with a `log as a small buy` button instead. Sent with an answer missing, it says
+which, marks it, and goes to it; the rules form (NOD-35) does the same with a value it can't read.
 
 ### NOD-42
 A half-written new ask is kept on the device, per member, and is there when the ask form is opened
@@ -377,7 +403,9 @@ NOD-12), notifications for this device, the household time zone, and the account
 ### NOD-36
 Stats show, per month for the last 12 months: bought, not spent (NOD-23), and small buys for each member; the
 share of requests approved, refused, and withdrawn; spend by category; and the average "worth it?"
-rating by category.
+rating by category. Once two months have spending, a column chart shows each month's, bought and
+small buys together, from the first with any (at least the last 6 months). Tapping a column says its
+amount.
 
 ## Background work
 

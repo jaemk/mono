@@ -29,6 +29,10 @@ pub struct Config {
 
     /// Let subscriptions use plain http, for a local push server in tests.
     pub push_allow_http: bool,
+
+    /// Sweep in the background (NOD-37). Tests turn it off and sweep when
+    /// they mean to, at the hour they mean.
+    pub sweep: bool,
 }
 
 /// The push services of Chrome, Firefox, Safari, and Edge.
@@ -51,6 +55,7 @@ impl Config {
                 .filter(|h| !h.is_empty())
                 .collect(),
             push_allow_http: false,
+            sweep: true,
         }
     }
 }

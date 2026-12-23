@@ -46,6 +46,38 @@ test("a small buy is logged instead of asked", async (t) => {
   assert.equal(page.path(), "/nod");
 });
 
+test("a small buy logged often fills the form in", async (t) => {
+  const often = [{ title: "Coffee", price_cents: 850, category: "food and drink" }, { title: "Book", price_cents: 1500, category: "books" }];
+  const page = await boot({ path: "/nod/ask", routes: {
+    "GET /nod/api/rules": [200, rules({ often })],
+    "GET /nod/api/requests/10": [200, req()],
+    "POST /nod/api/small-buys": [200, { id: 3 }],
+  } });
+  t.after(page.stop);
+  assert.equal(page.text("#often"), "Log again Coffee, $8.50 Book, $15");
+  await page.type("[name=title]", "tea");
+  assert.equal(page.$("often").hidden, true);
+  await page.type("[name=title]", "");
+  await page.click("Coffee, $8.50");
+  assert.equal(page.$("often").hidden, true);
+  assert.equal(page.doc.activeElement, page.$("log-small"));
+  // kept like anything typed
+  await page.app.go("/nod");
+  await page.app.go("/nod/ask");
+  assert.equal(page.q("[name=title]").value, "Coffee");
+  await page.click(page.$("log-small"));
+  assert.deepEqual(page.last("POST /nod/api/small-buys").body, often[0]);
+  // the rules changed since, and it needs asking now
+  await page.app.go("/nod/ask");
+  await page.click("Book, $15");
+  assert.equal(page.$("full-form").hidden, false);
+  assert.equal(page.doc.activeElement, page.q("[name=price]"));
+  // an edit isn't something to log
+  await page.app.go("/nod/r/10");
+  await page.click("edit");
+  assert.equal(page.$("often").hidden, true);
+});
+
 test("enter on a small price logs it, not the hidden questions", async (t) => {
   const page = await boot({ path: "/nod/ask", routes: { "POST /nod/api/small-buys": [200, { id: 3 }] } });
   t.after(page.stop);
@@ -217,6 +249,13 @@ test("asking checks each answer, posts the draft, and opens the request", async 
     assert.equal(page.toast(), message);
   }
   assert.equal(page.callsTo("POST /nod/api/requests").length, 0);
+  // the last one is where the answer goes, until it's given
+  const checked = page.q("[name=checked]");
+  const group = checked.closest("fieldset");
+  assert.equal(page.doc.activeElement, checked);
+  assert.equal(group.getAttribute("aria-invalid"), "true");
+  await page.click(checked);
+  assert.equal(group.getAttribute("aria-invalid"), null);
   fill(page, { checked: "didn't check", link: "https://keychron.com", replaces: "old one" });
   await page.submit("#ask-form");
   assert.deepEqual(page.last("POST /nod/api/requests").body, {
@@ -689,6 +728,51 @@ test("a request that has waited a while can be nudged", async (t) => {
   assert.equal(page.callsTo("POST /nod/api/requests/10/nudge").length, 1);
   assert.equal(page.toast(), "Nudged Alex.");
   assert.doesNotMatch(page.text(".card"), /nudge/, "not again for a while");
+});
+
+test("more time to buy is asked for", async (t) => {
+  const r = req({ state: "approved", approved_cents: 18000, approval_ends: at(D), can_ask_time: true });
+  const asked = { ...r, can_ask_time: false, time_asked: true, events: [{ kind: "ask_time", by_id: 1, by: "James", at: at(0), data: {} }] };
+  const page = await boot({ path: "/nod/r/10", routes: {
+    "GET /nod/api/requests/10": [200, r],
+    "GET /nod/api/home": [200, home({ mine: [asked], ended: [req({ id: 11, title: "Lamp", state: "expired", ended_at: at(-D), time_asked: true })] })],
+    "POST /nod/api/requests/10/ask-time": () => {
+      page.route("GET /nod/api/requests/10", [200, asked]);
+      return [200, asked];
+    },
+  } });
+  t.after(page.stop);
+  assert.equal(page.doc.title, "Mechanical keyboard - nod");
+  await page.click("ask for more time");
+  assert.equal(page.toast(), "Asked Alex for more time.");
+  assert.throws(() => page.button("ask for more time"));
+  assert.match(page.text(".card"), /You asked for more time to buy it\./);
+  assert.match(page.text(".history"), /^You asked for more time/);
+  await page.app.go("/nod");
+  assert.match(page.text(), /1 day left to buy, more time asked for/);
+  assert.match(page.text(), /Lamp approval ended Dec 15, more time asked for/);
+});
+
+test("the approver gives more time, even once the approval ended", async (t) => {
+  const r = theirs({ state: "expired", ended_at: at(-D), approved_cents: 43000, time_asked: true, can_give_time: true });
+  const given = theirs({ state: "approved", approved_cents: 43000, approval_ends: at(14 * D), can_give_time: true,
+    events: [{ kind: "give_time", by_id: 1, by: "James", at: at(0), data: { days: 14 } }] });
+  const page = await boot({ path: "/nod/r/20", routes: {
+    "GET /nod/api/requests/20": [200, r],
+    "POST /nod/api/requests/20/give-time": () => {
+      page.route("GET /nod/api/requests/20", [200, given]);
+      return [200, given];
+    },
+  } });
+  t.after(page.stop);
+  assert.match(page.text(".card"), /Alex asked for more time to buy it\./);
+  assert.equal(page.q(".back").getAttribute("href"), "/nod/decide");
+  assert.match(page.button("give more time").className, /yes/);
+  await page.click("give more time");
+  assert.equal(page.toast(), "Alex has until Dec 30 to buy it.");
+  assert.match(page.text(".history"), /^You gave it another 14 days/);
+  // it can be given without being asked for, but isn't pressed for
+  assert.doesNotMatch(page.button("give more time").className, /yes/);
 });
 
 test("opening a request clears its notifications from the device", async (t) => {

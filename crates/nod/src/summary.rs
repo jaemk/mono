@@ -20,6 +20,10 @@ pub const WORTH_DAYS: i32 = 30;
 const DECIDED_DAYS: i32 = 7;
 /// Rows the history page lists of each kind.
 pub const HISTORY_ROWS: i64 = 100;
+/// How far back small buys logged more than once are looked for, and how
+/// many the ask form offers (NOD-53).
+const OFTEN_DAYS: i32 = 90;
+const OFTEN_ROWS: i64 = 4;
 /// Months the stats page covers (NOD-36).
 pub const STATS_MONTHS: i32 = 12;
 
@@ -268,6 +272,28 @@ pub async fn earlier(conn: &mut PgConnection, member: i64) -> Result<Value> {
     .await?)
 }
 
+/// The small buys `member` keeps logging, most often first, each as it was
+/// last logged, for the ask form to fill in (NOD-53).
+pub async fn often(conn: &mut PgConnection, member: i64) -> Result<Value> {
+    Ok(sqlx::query_scalar(
+        "SELECT coalesce(jsonb_agg(jsonb_build_object('title', o.title, 'price_cents', o.price_cents,
+             'category', o.category) ORDER BY o.n DESC, o.last DESC), '[]')
+         FROM (SELECT count(*) AS n, max(at) AS last,
+                   (array_agg(title ORDER BY at DESC, id DESC))[1] AS title,
+                   (array_agg(price_cents ORDER BY at DESC, id DESC))[1] AS price_cents,
+                   (array_agg(category ORDER BY at DESC, id DESC))[1] AS category
+               FROM small_buys
+               WHERE member_id = $1 AND at > now() - make_interval(days => $2)
+               GROUP BY lower(title) HAVING count(*) > 1
+               ORDER BY n DESC, last DESC LIMIT $3) o",
+    )
+    .bind(member)
+    .bind(OFTEN_DAYS)
+    .bind(OFTEN_ROWS)
+    .fetch_one(&mut *conn)
+    .await?)
+}
+
 /// Requests of the household for `$1`, the viewer, filtered by `cond` over
 /// `r`, in `order`.
 async fn list(
@@ -363,16 +389,17 @@ pub async fn home(db: &DbPool, me: &Me) -> Result<Value> {
     (body["partner_buys"], body["decided"]) = match &me.partner {
         Some(p) => (
             buys(&mut conn, p.id, me).await?,
-            // what can still be taken back (NOD-40)
+            // what can still be taken back (NOD-40), or given more time
+            // (NOD-52), with what more time was asked for first
             list(
                 &mut conn,
                 me,
                 &format!(
-                    "(r.state IN ('approved', 'parked') OR (r.state = 'refused'
+                    "(r.state IN ('approved', 'parked') OR (r.state IN ('refused', 'expired')
                          AND r.ended_at > now() - make_interval(days => {DECIDED_DAYS})
                          AND NOT EXISTS (SELECT 1 FROM requests n WHERE n.prior_id = r.id)))"
                 ),
-                "r.updated DESC, r.id DESC",
+                "r.time_asked DESC, r.updated DESC, r.id DESC",
                 p.id,
             )
             .await?,

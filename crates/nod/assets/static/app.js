@@ -290,6 +290,16 @@
       toastTimer = win.setTimeout(hide, Math.max(undo ? UNDO_MS : TOAST_MS, msg.length * 60));
     }
 
+    /** Say what is missing or wrong in a form, and go to the field (or the
+     *  row of radios) it's about, marked until it's changed. */
+    function wrong(msg, node) {
+      say(msg);
+      node.setAttribute("aria-invalid", "true");
+      node.addEventListener("input", () => node.removeAttribute("aria-invalid"), { once: true });
+      (node.tagName === "FIELDSET" ? node.querySelector("input") : node).focus({ preventScroll: true });
+      if (node.scrollIntoView) node.scrollIntoView({ block: "center" });
+    }
+
     function field(label, input, hint) {
       return el("label", { class: "field" }, el("span", {}, label), input, hint ? el("small", { class: "hint" }, hint) : null);
     }
@@ -300,7 +310,7 @@
 
     /** A row of pill radios; `name` must be unique on the page. */
     function seg(legend, name, options, checked) {
-      return el("fieldset", { class: "field" }, el("legend", {}, legend),
+      return el("fieldset", { class: "field", role: "radiogroup" }, el("legend", {}, legend),
         el("div", { class: "seg" }, options.map((o) =>
           el("label", {}, el("input", { type: "radio", name, value: o, checked: o === checked }), el("span", {}, o)))));
     }
@@ -499,7 +509,8 @@
 
     async function draw(quiet, mine) {
       const route = parseRoute(win.location.pathname, win.location.search);
-      doc.title = TITLES[route.name] ? `${TITLES[route.name]} - nod` : "nod";
+      // a refresh is of the page already named
+      if (!quiet) doc.title = TITLES[route.name] ? `${TITLES[route.name]} - nod` : "nod";
       try {
         if (route.name === "join") return await joinPage(route.token);
         if (route.name === "reset") return await resetPage(route.token);
@@ -808,21 +819,24 @@
       chrome(true);
       setCount(d.decide.length);
       const p = partnerName();
-      const worth = d.worth_due.map((r) => el("section", { class: "worth", "aria-label": "Worth it" },
+      // one at a time, so a busy month doesn't push everything else down
+      const more = d.worth_due.length - 1;
+      const worth = d.worth_due.slice(0, 1).map((r) => el("section", { class: "worth", "aria-label": "Worth it" },
         el("p", {}, el("b", {}, r.title), `, bought ${dateText(r.bought_at)} for ${dollars(r.actual_cents)}. Worth it?`),
         worthPicker(r, false, (body) => {
           say(body.dismiss ? "Skipped." : `Saved: ${r.title}, ${body.rating} of 5.`);
           return render();
-        })));
+        }), more ? el("p", { class: "hint" }, `${more} more to rate after this.`) : null));
       // in each group, what happens soonest comes first
       const by = (s, when) => d.mine.filter((r) => r.state === s).sort((a, b) => Date.parse(a[when]) - Date.parse(b[when]));
       const approved = by("approved", "approval_ends").map((r) => tag(r, [el("span", { class: "go" }, untilText(r.approval_ends) + " left"), " to buy",
-        r.approved_cents !== r.price_cents ? `, up to ${dollars(r.approved_cents)}` : ""]));
+        r.approved_cents !== r.price_cents ? `, up to ${dollars(r.approved_cents)}` : "", r.time_asked ? ", more time asked for" : ""]));
       const waiting = by("waiting", "asked_at").map((r) => tag(r, "asked " + ago(now() - Date.parse(r.asked_at)) + (canNudge(r) ? ", open it to nudge" : "")));
       const cooling = by("cooling", "decide_after").map((r) => tag(r, [el("span", { class: "sleep" }, untilText(r.decide_after)), ` until ${p} can say yes`], coolingBar(r)));
       const parked = by("parked", "parked_until").map((r) => tag(r, "back " + dateText(r.parked_until)));
       // absent from a server a deploy hasn't reached yet
-      const ended = (d.ended || []).map((r) => tag(r, r.state === "refused" ? `${p} said no, ${dateText(r.ended_at)}` : endedMeta(r)));
+      const ended = (d.ended || []).map((r) => tag(r, r.state === "refused" ? `${p} said no, ${dateText(r.ended_at)}`
+        : endedMeta(r) + (r.time_asked ? ", more time asked for" : "")));
       const open = approved.length + waiting.length + cooling.length + parked.length;
       return show(
         worth,
@@ -986,9 +1000,11 @@
       const approve = el("button", { class: "btn yes", "data-act": "up_to-send" }, "approve");
       approve.addEventListener("click", () => {
         const cents = parseDollars(amount.value);
-        if (cents === null) return say("Type an amount, like 150 or 149.99.");
-        return decide({ decision: "up_to", amount_cents: cents, note: upToNote.value, ...seen }, approve, "nodding",
-          (v) => `Approved up to ${dollars(cents)}. ${p} has until ${dateText(v.approval_ends)} to buy it.`);
+        if (cents === null) return wrong("Type an amount, like 150 or 149.99.", amount);
+        // up to the price asked for is a yes, here with a note
+        const plain = cents === r.price_cents;
+        return decide({ ...(plain ? { decision: "yes" } : { decision: "up_to", amount_cents: cents }), note: upToNote.value, ...seen }, approve, "nodding",
+          (v) => `Approved${plain ? "" : ` up to ${dollars(cents)}`}. ${p} has until ${dateText(v.approval_ends)} to buy it.`);
       });
       onEnter(amount, approve);
       onEnter(upToNote, approve);
@@ -1005,7 +1021,7 @@
       const date = input({ type: "date", min: dayValue(1), max: dayValue(365), "aria-label": "Back on" });
       const pick = el("button", { class: "btn small quiet", "data-act": "park-date" }, "on this date");
       pick.addEventListener("click", () => {
-        if (!date.value) return say("Pick a date first.");
+        if (!date.value) return wrong("Pick a date first.", date);
         return decide({ decision: "later", until: date.value, note: laterNote.value }, pick, "leaving",
           (v) => `Not now. It comes back ${dateText(v.parked_until)}.`);
       });
@@ -1017,7 +1033,7 @@
       const question = input({ class: "note", maxlength: "1000", placeholder: `question for ${p}`, "aria-label": "Question" });
       const sendQ = el("button", { class: "btn", "data-act": "ask-send" }, "send question");
       sendQ.addEventListener("click", () => act(async () => {
-        if (!question.value.trim()) return say("Type a question first.");
+        if (!question.value.trim()) return wrong("Type a question first.", question);
         await api("POST", `/requests/${r.id}/comment`, { text: question.value });
         question.value = "";
         toggle("");
@@ -1072,8 +1088,9 @@
         return wrap;
       });
       // absent from a server a deploy hasn't reached yet
-      const decided = (d.decided || []).map((r) => tag(r, r.state === "approved" ? [el("span", { class: "go" }, "yes"), `, ${untilText(r.approval_ends)} left to buy`]
-        : r.state === "parked" ? `not now, back ${dateText(r.parked_until)}` : `no, ${dateText(r.ended_at)}`));
+      const decided = (d.decided || []).map((r) => tag(r, [r.state === "approved" ? [el("span", { class: "go" }, "yes"), `, ${untilText(r.approval_ends)} left to buy`]
+        : r.state === "parked" ? `not now, back ${dateText(r.parked_until)}` : endedMeta(r),
+        r.time_asked ? [", ", el("span", { class: "sleep" }, "wants more time")] : null]));
       return show(
         d.decide.length ? el("div", { class: "decide" }, d.decide.map((r) => decideCard(r, d.partner_allowance, d.partner_buys)))
           : el("p", { class: "empty" }, "Nothing to decide."),
@@ -1201,16 +1218,40 @@
         const had = r ? null : sameThing(rr.earlier || [], title.value);
         before.replaceChildren(...(had ? [el("p", { class: "before" }, beforeText(had), " ", nav(`${BASE}/r/${had.id}`, "look at it"))] : []));
       };
-      title.addEventListener("input", look);
-      look();
       const categories = seg("Category", "category", CATEGORIES, from.category);
-      f.append(field("What do you want?", title), before, field("Price", el("span", { class: "price-in" }, priceBox)), wait, month,
+      const keep = () => keepDraft({ ...values(f, ["title", "price", "link", "why", "replaces"]),
+        category: picked(f, "category"), use: picked(f, "use"), checked: picked(f, "checked") });
+      // small buys logged often fill the form in, until something is typed
+      // (NOD-53); absent from a server a deploy hasn't reached yet
+      const usual = r ? [] : rr.often || [];
+      const often = el("div", { class: "often", id: "often", role: "group", "aria-label": "Log again" }, el("span", { class: "hint" }, "Log again"),
+        usual.map((s) => {
+          const b = el("button", { class: "btn small quiet", type: "button" }, `${s.title}, ${dollars(s.price_cents)}`);
+          b.addEventListener("click", () => {
+            title.value = s.title;
+            priceBox.value = priceInput(s.price_cents);
+            for (const c of categories.querySelectorAll("input")) c.checked = c.value === s.category;
+            look();
+            offer();
+            update();
+            keep();
+            (small.hidden ? priceBox : logSmall).focus();
+          });
+          return b;
+        }));
+      const offer = () => {
+        often.hidden = !usual.length || Boolean(title.value.trim());
+      };
+      title.addEventListener("input", look);
+      title.addEventListener("input", offer);
+      look();
+      offer();
+      f.append(often, field("What do you want?", title), before, field("Price", el("span", { class: "price-in" }, priceBox)), wait, month,
         categories, full, small);
       priceBox.addEventListener("input", update);
       categories.addEventListener("change", update);
       update();
-      if (!r) f.addEventListener("input", () => keepDraft({ ...values(f, ["title", "price", "link", "why", "replaces"]),
-        category: picked(f, "category"), use: picked(f, "use"), checked: picked(f, "checked") }));
+      if (!r) f.addEventListener("input", keep);
       const draft = () => ({
         title: title.value,
         price_cents: parseDollars(priceBox.value),
@@ -1221,10 +1262,12 @@
         use: picked(f, "use"),
         checked: picked(f, "checked"),
       });
+      const group = (name) => f.elements[name][0].closest("fieldset");
+      // the first answer missing: what to say, and where it goes
       const missing = (d) => {
-        if (!d.title.trim()) return "Say what you want.";
-        if (d.price_cents === null) return "Type a price, like 32 or 31.99.";
-        if (!d.category) return "Pick a category.";
+        if (!d.title.trim()) return ["Say what you want.", title];
+        if (d.price_cents === null) return ["Type a price, like 32 or 31.99.", priceBox];
+        if (!d.category) return ["Pick a category.", categories];
         return null;
       };
       f.addEventListener("submit", (e) => {
@@ -1232,9 +1275,9 @@
         // enter on a small price, with the questions hidden
         if (full.hidden) return logIt();
         const d = draft();
-        const problem = missing(d) || (!d.why.trim() ? "Say why now." : !d.use ? "Say how often you'll use it."
-          : !d.checked ? "Say whether it could be used or borrowed." : null);
-        if (problem) return say(problem);
+        const problem = missing(d) || (!d.why.trim() ? ["Say why now.", f.elements.why] : !d.use ? ["Say how often you'll use it.", group("use")]
+          : !d.checked ? ["Say whether it could be used or borrowed.", group("checked")] : null);
+        if (problem) return wrong(...problem);
         const send = f.querySelector("#ask-send");
         return act(async () => {
           const v = again ? await api("POST", `/requests/${r.id}/again`, { draft: d })
@@ -1247,7 +1290,7 @@
       const logIt = () => {
         const d = draft();
         const problem = missing(d);
-        if (problem) return say(problem);
+        if (problem) return wrong(...problem);
         return act(async () => {
           await api("POST", "/small-buys", { title: d.title, price_cents: d.price_cents, category: d.category });
           if (!r) keepDraft(null);
@@ -1343,6 +1386,10 @@
           return ["Back from later"];
         case "expired":
           return ["The approval ended"];
+        case "ask_time":
+          return [`${who} asked for more time`];
+        case "give_time":
+          return [`${who} gave it another ${daysText(d.days)}`];
         case "bought":
           return [`${who} bought it for ${dollars(d.actual_cents)}`];
         case "not_bought":
@@ -1374,8 +1421,8 @@
       const out = el("div", { class: "choices" });
       const extras = el("div", { class: "actions" });
       const post = (path, body, button, msg) => act(async () => {
-        await api("POST", `/requests/${r.id}/${path}`, body);
-        say(msg);
+        const v = await api("POST", `/requests/${r.id}/${path}`, body);
+        say(typeof msg === "function" ? msg(v) : msg);
         return reload();
       }, button);
       const button = (text, cls, fn) => {
@@ -1408,7 +1455,7 @@
           const costHint = "Type what it cost, like 32 or 31.99.";
           const sendBack = button("send it back", "dusk", (b) => {
             const cents = parseDollars(amount.value);
-            if (cents === null) return say(costHint);
+            if (cents === null) return wrong(costHint, amount);
             return post("send-back", { price_cents: cents }, b, `Sent back at ${dollars(cents)}.`);
           });
           sendBack.hidden = true;
@@ -1419,7 +1466,7 @@
           });
           const save = button("save", "yes", (b) => {
             const cents = parseDollars(amount.value);
-            if (cents === null) return say(costHint);
+            if (cents === null) return wrong(costHint, amount);
             return act(async () => {
               try {
                 await api("POST", `/requests/${r.id}/bought`, { actual_cents: cents });
@@ -1451,6 +1498,8 @@
         } else if (["refused", "withdrawn", "expired"].includes(r.state) && !r.next_id) {
           out.append(again);
         }
+        // more time to buy (NOD-52)
+        if (r.can_ask_time) extras.append(button("ask for more time", "small", (b) => post("ask-time", {}, b, `Asked ${partnerName()} for more time.`)));
       } else if (r.state === "waiting") {
         return decisionControls(r, wrap, reload);
       } else if (r.state === "cooling") {
@@ -1462,6 +1511,10 @@
             && !win.confirm(`Take back your yes? ${r.requester} is told to hold off on buying it.`)) return undefined;
           return reopen(r.id, b);
         }));
+      }
+      if (r.can_give_time) {
+        extras.prepend(button("give more time", r.time_asked ? "small yes" : "small", (b) => post("give-time", {}, b,
+          (v) => `${r.requester} has until ${dateText(v.approval_ends)} to buy it.`)));
       }
       if (!r.mine && GIFTABLE.includes(r.state) && !r.next_id) {
         extras.append(giftButton(r, reload));
@@ -1485,6 +1538,7 @@
       setTab("");
       const r = await load(`/requests/${route.id}`);
       if (!r) return undefined;
+      doc.title = `${r.title} - nod`;
       clearNotes(`${BASE}/r/${r.id}`);
       setCount(r.to_decide);
       const reload = () => render();
@@ -1507,6 +1561,8 @@
         el("h3", {}, r.title),
         sub(r, r.mine ? null : r.requester),
         currentCents(r) === r.price_cents ? null : el("p", { class: "sub" }, `asked for ${dollars(r.price_cents)}`),
+        r.time_asked && (r.state === "approved" || r.state === "expired")
+          ? el("p", { class: "sub" }, `${r.mine ? "You" : r.requester} asked for more time to buy it.`) : null,
         answers(r),
         chain.length ? el("p", { class: "sub chain" }, chain.flatMap((a, i) => (i ? [", ", a] : [a]))) : null,
         open ? withThis(r.mine ? "" : r.requester, r.allowance, r.buys, r.price_cents, r) : null,
@@ -1523,7 +1579,7 @@
           await reload();
         }, send);
       });
-      const back = !r.mine && (open || r.state === "approved" || r.state === "parked" || r.state === "refused") ? BASE + "/decide" : BASE;
+      const back = !r.mine && (open || ["approved", "parked", "refused", "expired"].includes(r.state)) ? BASE + "/decide" : BASE;
       return show(nav(back, "back", { class: "back" }), wrap,
         el("section", { class: "group" }, el("h2", {}, "History"), historyList(r), reply));
     }
@@ -1581,21 +1637,22 @@
         e.preventDefault();
         // zero asks for everything
         const ask = parseDollars(askOver.value, 0);
-        if (ask === null) return say("Type an ask-over amount, like 10.");
+        if (ask === null) return wrong("Type an ask-over amount, like 10.", askOver);
         const tiers = [];
         for (const row of body.querySelectorAll("tr")) {
-          const floor = parseDollars(row.querySelector(".floor").value);
-          if (floor === null) return say("Each tier needs an amount, like 50.");
+          const from = row.querySelector(".floor");
+          const floor = parseDollars(from.value);
+          if (floor === null) return wrong("Each tier needs an amount, like 50.", from);
           tiers.push({ floor_cents: floor, wait_hours: Number(row.querySelector("select").value) });
         }
         let allow = null;
         if (allowance.value.trim()) {
           allow = parseDollars(allowance.value);
-          if (allow === null) return say("Type an allowance, like 200, or leave it blank.");
+          if (allow === null) return wrong("Type an allowance, like 200, or leave it blank.", allowance);
         }
         const most = buys.value.trim();
-        if (most && !/^0*[1-9]\d*$/.test(most)) return say("Type a purchase limit, like 3, or leave it blank.");
-        if (!/^\d+$/.test(slack.value.trim())) return say("Type the price slack as a whole percent, like 10.");
+        if (most && !/^0*[1-9]\d*$/.test(most)) return wrong("Type a purchase limit, like 3, or leave it blank.", buys);
+        if (!/^\d+$/.test(slack.value.trim())) return wrong("Type the price slack as a whole percent, like 10.", slack);
         return act(async () => {
           const v = await api("POST", "/rules", { ask_over_cents: ask, tiers, allowance_cents: allow,
             buy_limit: most ? { count: Number(most), period: period.value } : null, slack_pct: Number(slack.value), approval_days: Number(approval.value) });
@@ -1712,8 +1769,8 @@
       const notes = {
         unsupported: "this browser can't get them",
         blocked: "blocked for this site in the browser's settings",
-        on: "requests, decisions, comments, and purchases",
-        off: "requests, decisions, comments, and purchases",
+        on: "requests, decisions, comments, and purchases; reminders wait from 10 pm to 8 am",
+        off: "requests, decisions, comments, and purchases; reminders wait from 10 pm to 8 am",
       };
       const b = status === "on" || status === "off"
         ? el("button", { class: "btn small", type: "button", id: "push-btn" }, status === "on" ? "turn off" : "turn on") : null;
@@ -1873,6 +1930,36 @@
         d.requests.length || small.length ? null : el("p", { class: "empty" }, "Nothing here yet."));
     }
 
+    /** What was spent each month as columns, oldest first, with the picked
+     *  month's figure above them; the newest to start with (NOD-36). Null
+     *  until there are two months to compare. */
+    function spentChart(name, all, label) {
+      const total = (m) => m.bought_cents + m.small_cents;
+      if (all.filter((m) => total(m) > 0).length < 2) return null;
+      // from the first month with anything in it, and half a year at least
+      const months = all.slice(Math.max(0, Math.min(all.findIndex((m) => total(m) > 0), all.length - 6)));
+      const most = Math.max(...months.map(total));
+      const figure = el("p", { class: "chart-figure", "aria-live": "polite" });
+      const columns = months.map((m) => {
+        const cents = total(m);
+        const b = el("button", { type: "button", "aria-pressed": "false", "aria-label": `${label(m.month)}: ${dollars(cents)}` },
+          el("span", { class: "col" }, cents ? el("span", { style: `height:${Math.max(2, (cents / most) * 100).toFixed(1)}%` }) : null),
+          el("span", { class: "col-name", "aria-hidden": "true" }, label(m.month).slice(0, 1)));
+        b.addEventListener("click", () => pick(m, b));
+        return b;
+      });
+      const pick = (m, b) => {
+        for (const c of columns) c.setAttribute("aria-pressed", String(c === b));
+        // whole dollars, as in the table under it
+        const whole = (cents) => dollars(Math.round(cents / 100) * 100);
+        figure.replaceChildren(el("span", {}, el("b", {}, whole(total(m))), ` spent in ${label(m.month)}`),
+          ...(m.bought_cents && m.small_cents ? [" ", el("span", { class: "part" }, `${whole(m.small_cents)} small`)] : []));
+      };
+      pick(months[months.length - 1], columns[columns.length - 1]);
+      return el("div", { class: "chart" }, figure,
+        el("div", { class: "columns", role: "group", "aria-label": `${name === "You" ? "Your" : name + "'s"} spending by month` }, columns));
+    }
+
     function statsFor(name, s) {
       const months = s.months.slice().reverse();
       // the newest month is this one, so only last year's need a year
@@ -1897,6 +1984,7 @@
       return el("section", { class: "group" }, el("h2", {}, name),
         el("p", { class: "sub" }, total ? `Of ${total} ended requests: ${share(decided.approved)} approved, ${share(decided.refused)} no, ${share(decided.withdrawn)} withdrawn.`
           : "No ended requests in the last year."),
+        spentChart(name, s.months, label),
         quiet ? null : el("table", { class: "stats" },
           el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "month"), el("th", { scope: "col" }, "bought"),
             el("th", { scope: "col" }, "small"), el("th", { scope: "col" }, "not spent"))),

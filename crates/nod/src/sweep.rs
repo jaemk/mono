@@ -11,12 +11,12 @@ use common::db::DbPool;
 use jiff::{tz::TimeZone, Timestamp, ToSpan};
 use jiff_sqlx::ToSqlx;
 use serde_json::json;
-use sqlx::Row;
+use sqlx::{postgres::PgRow, Row};
 
 /// Hours before an approval ends that the requester is reminded (NOD-19).
 pub const ENDING_NOTICE_HOURS: i32 = 48;
-/// The hour of the 1st that last month's recap goes out, and the last day
-/// of the month it still does (NOD-50).
+/// The hour that last month's recap goes out from, on the 1st, and the last
+/// day of the month it still does (NOD-50).
 const RECAP_HOUR: i8 = 9;
 const RECAP_DAYS: i8 = 7;
 
@@ -28,24 +28,38 @@ pub struct Swept {
     pub expired: u64,
     pub ending: u64,
     pub worth: u64,
+    /// Notifications held overnight that went out (NOD-51).
+    pub released: u64,
 }
 
 impl Swept {
     pub fn total(&self) -> u64 {
-        self.ready + self.back + self.expired + self.ending + self.worth
+        self.ready + self.back + self.expired + self.ending + self.worth + self.released
     }
 }
 
-/// The partner of the requester in a returned row, with both names.
-const PEOPLE: &str = "(SELECT name FROM members WHERE id = r.requester_id) AS requester,
+/// The household's time zone of a returned row, and the partner of the
+/// requester, with both names.
+const PEOPLE: &str = "(SELECT tz FROM households h WHERE h.id = r.household_id) AS tz,
+     (SELECT name FROM members WHERE id = r.requester_id) AS requester,
      (SELECT p.name FROM members p WHERE p.household_id = r.household_id
           AND p.id <> r.requester_id) AS partner,
      (SELECT p.id FROM members p WHERE p.household_id = r.household_id
           AND p.id <> r.requester_id) AS partner_id";
 
-pub async fn run(db: &DbPool) -> Result<Swept> {
+/// The time zone of a returned row's household.
+fn zone(row: &PgRow) -> TimeZone {
+    TimeZone::get(&row.get::<String, _>("tz")).unwrap_or(TimeZone::UTC)
+}
+
+/// Make every change that is due by the database's clock. `now` is the time
+/// the quiet hours go by (NOD-51): nobody did any of this just now, so at
+/// night it waits for morning to say so.
+pub async fn run(db: &DbPool, now: Timestamp) -> Result<Swept> {
     let mut swept = Swept::default();
     let mut tx = db.begin().await?;
+
+    swept.released = notify::release(&mut tx, now).await?;
 
     // cooling off ended: the partner can decide now, and the requester is
     // asked whether they still want it (NOD-47)
@@ -62,16 +76,16 @@ pub async fn run(db: &DbPool) -> Result<Swept> {
         let price = dollars(row.get("price_cents"));
         requests::event(&mut tx, id, None, "ready", json!({})).await?;
         if let Some(partner) = row.get::<Option<i64>, _>("partner_id") {
-            requests::notify_waiting(
-                &mut tx,
+            let hold = notify::quiet_until(now, &zone(row))?;
+            let note = requests::waiting_note(
                 partner,
                 &row.get::<String, _>("requester"),
                 id,
                 &title,
                 format!("{price}, done sleeping on it."),
-            )
-            .await?;
-            notify::add(
+            );
+            notify::add_held(&mut tx, note, hold).await?;
+            notify::add_held(
                 &mut tx,
                 Note {
                     member: row.get("requester_id"),
@@ -83,6 +97,7 @@ pub async fn run(db: &DbPool) -> Result<Swept> {
                         row.get::<String, _>("partner")
                     ),
                 },
+                hold,
             )
             .await?;
         }
@@ -105,6 +120,8 @@ pub async fn run(db: &DbPool) -> Result<Swept> {
         requests::event(&mut tx, id, None, "back", json!({})).await?;
         if let Some(partner) = row.get::<Option<i64>, _>("partner_id") {
             let name: String = row.get("partner");
+            // one parked to a date comes back as that day starts
+            let hold = notify::quiet_until(now, &zone(row))?;
             for (member, title, body) in [
                 (
                     row.get::<i64, _>("requester_id"),
@@ -113,7 +130,7 @@ pub async fn run(db: &DbPool) -> Result<Swept> {
                 ),
                 (partner, format!("Back from later: {title}"), price),
             ] {
-                notify::add(
+                notify::add_held(
                     &mut tx,
                     Note {
                         member,
@@ -122,6 +139,7 @@ pub async fn run(db: &DbPool) -> Result<Swept> {
                         title,
                         body,
                     },
+                    hold,
                 )
                 .await?;
             }
@@ -156,9 +174,9 @@ pub async fn run(db: &DbPool) -> Result<Swept> {
         let ends: jiff::Timestamp = row
             .get::<jiff_sqlx::Timestamp, _>("approval_ends")
             .to_jiff();
-        let tz =
-            jiff::tz::TimeZone::get(&row.get::<String, _>("tz")).unwrap_or(jiff::tz::TimeZone::UTC);
-        notify::add(
+        let tz = zone(row);
+        let hold = notify::quiet_until(now, &tz)?;
+        notify::add_held(
             &mut tx,
             Note {
                 member: row.get("requester_id"),
@@ -170,6 +188,7 @@ pub async fn run(db: &DbPool) -> Result<Swept> {
                 ),
                 body: format!("Buy it by {}.", day_text(ends, &tz)),
             },
+            hold,
         )
         .await?;
     }
@@ -180,13 +199,14 @@ pub async fn run(db: &DbPool) -> Result<Swept> {
         "UPDATE requests SET worth_notified = true
          WHERE state = 'bought' AND NOT worth_notified
              AND bought_at <= now() - make_interval(days => $1)
-         RETURNING id, title, requester_id",
+         RETURNING id, title, requester_id,
+             (SELECT tz FROM households h WHERE h.id = household_id) AS tz",
     )
     .bind(WORTH_DAYS)
     .fetch_all(&mut *tx)
     .await?;
     for row in &rows {
-        notify::add(
+        notify::add_held(
             &mut tx,
             Note {
                 member: row.get("requester_id"),
@@ -195,6 +215,7 @@ pub async fn run(db: &DbPool) -> Result<Swept> {
                 title: format!("Worth it? {}", row.get::<String, _>("title")),
                 body: "Rate it from 1 to 5.".to_string(),
             },
+            notify::quiet_until(now, &zone(row))?,
         )
         .await?;
     }
@@ -219,7 +240,8 @@ pub async fn recaps(db: &DbPool, now: Timestamp) -> Result<u64> {
     for (member, tz) in members {
         let tz = TimeZone::get(&tz).unwrap_or(TimeZone::UTC);
         let here = now.to_zoned_datetime(tz.clone());
-        if here.day() > RECAP_DAYS || (here.day() == 1 && here.hour() < RECAP_HOUR) {
+        // a late one waits for the day too (NOD-51)
+        if here.day() > RECAP_DAYS || !(RECAP_HOUR..notify::QUIET_STARTS).contains(&here.hour()) {
             continue;
         }
         let first = here.date().first_of_month();
