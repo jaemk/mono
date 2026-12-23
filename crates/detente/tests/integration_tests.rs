@@ -140,7 +140,10 @@ async fn graphql(
         let error = json!({ "message": said, "extensions": { "code": "undefinedField" } });
         return Json(json!({ "errors": [error] })).into_response();
     }
-    let data = if query.contains("fragment layer on") || query.contains("behindBy") {
+    let data = if query.contains("issueOrPullRequest(number: 7)") {
+        let it = json!({ "state": "OPEN", "isDraft": false, "author": { "login": "ann" } });
+        json!({ "n0": { "it": it } })
+    } else if query.contains("fragment layer on") || query.contains("behindBy") {
         json!({ "repository": stacks(query, &body["variables"]) })
     } else if query.contains("viewerViewedState") {
         let last = !body["variables"]["after"].is_null();
@@ -149,7 +152,7 @@ async fn graphql(
             "pageInfo": { "hasNextPage": !last, "endCursor": "next" },
             "nodes": [
                 { "path": a, "viewerViewedState": "VIEWED" },
-                { "path": b, "viewerViewedState": "UNVIEWED" },
+                { "path": b, "viewerViewedState": if last { "DISMISSED" } else { "UNVIEWED" } },
             ],
         } } } })
     } else if query.contains("reviewThreads(last: 50)") {
@@ -511,6 +514,20 @@ async fn rest(
             "title": body["title"], "body": body["body"], "body_html": "<p>made</p>",
             "state": body["state"], "state_reason": body["state_reason"],
         }),
+        "11" if path.contains("/check-runs/") => json!({
+            "id": 11, "output": { "title": "2 problems", "summary": "**bad**" },
+        }),
+        "annotations" => {
+            let note = |path: &str, level: &str, message: &str| {
+                json!({ "path": path, "start_line": 3, "annotation_level": level,
+                        "title": null, "message": message, "blob_href": "x" })
+            };
+            json!([
+                note("src/a.rs", "warning", "too long"),
+                note(".github", "failure", "Process completed with exit code 1."),
+                note(".github", "failure", "Docker pull failed"),
+            ])
+        }
         "logs" => return axum::response::Redirect::to("/raw-log").into_response(),
         "runs" => {
             let query = uri.query().unwrap_or_default().to_owned();
@@ -547,6 +564,54 @@ async fn rest(
         _ => json!({}),
     };
     Json(answer).into_response()
+}
+
+/// A search of code, which gives the pieces that match to one that asks for them.
+async fn code_found(
+    AxumState(fake): AxumState<GitHub>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Json<Value> {
+    (fake.lock().unwrap().asked).push(("code".into(), json!(uri.query())));
+    assert_eq!(headers["accept"], "application/vnd.github.text-match+json");
+    let matched = |property: &str| {
+        json!({ "property": property, "fragment": "fn main() {}",
+                "matches": [{ "text": "main", "indices": [3, 7] }] })
+    };
+    Json(json!({ "total_count": 31, "items": [
+        { "path": "src/main.rs", "repository": { "id": 1 },
+          "text_matches": [matched("path"), matched("content")] },
+        { "path": "main.txt" },
+    ] }))
+}
+
+#[tokio::test]
+async fn words_are_found_in_a_repositorys_code() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let found = server.get("/api/repo/o/r/find?q=main%20%26x").await;
+    found.assert_json(&json!({ "total": 31, "more": true, "rows": [
+        { "path": "src/main.rs", "pieces": [{ "text": "fn main() {}", "words": ["main"] }] },
+        { "path": "main.txt", "pieces": [] },
+    ] }));
+    let last = server.get("/api/repo/o/r/find?q=main&page=2").await;
+    assert_eq!(last.json::<Value>()["more"], false);
+    assert_eq!(
+        asked(&github, "code"),
+        [
+            "per_page=30&page=1&q=main%20%26x%20repo%3Ao%2Fr",
+            "per_page=30&page=2&q=main%20repo%3Ao%2Fr"
+        ]
+    );
+    for (path, status) in [
+        ("/api/repo/o/r/find?q=%20", 400),
+        ("/api/repo/o/r/find?q=x&page=0", 404),
+        ("/api/repo/o/r/find?q=x&page=35", 404),
+        ("/api/repo/o/../find?q=x", 404),
+    ] {
+        let refused = server.get(path).expect_failure().await;
+        assert_eq!(refused.status_code(), status, "{path}");
+    }
 }
 
 /// A workflow run as GitHub's REST api gives it.
@@ -702,6 +767,11 @@ async fn site_with(config: Config) -> (TestServer, GitHub) {
         .route("/user/installations", get(installations))
         .route("/user/installations/{id}/repositories", get(repositories))
         .route("/user/repos", get(repositories))
+        .route("/notifications", get(notified).put(notified))
+        .route(
+            "/notifications/threads/{id}",
+            patch(notified).delete(notified),
+        )
         .route("/applications/{id}/token", delete(revoke))
         .route("/graphql", post(graphql))
         .route("/markdown", post(markdown))
@@ -760,6 +830,12 @@ async fn site_with(config: Config) -> (TestServer, GitHub) {
         .route(
             "/repos/{owner}/{repo}/actions/runs/{run}/approve",
             post(rest),
+        )
+        .route("/search/code", get(code_found))
+        .route("/repos/{owner}/{repo}/check-runs/{id}", get(rest))
+        .route(
+            "/repos/{owner}/{repo}/check-runs/{id}/annotations",
+            get(rest),
         )
         .route("/repos/{owner}/{repo}/actions/runs", get(rest))
         .route("/repos/{owner}/{repo}/actions/runs/{run}", get(rest))
@@ -1330,6 +1406,8 @@ async fn pull_requests_are_read_as_the_user() {
 
     let viewed = server.get("/api/pull/o/r/7/viewed").await;
     viewed.assert_json(&json!(["a", "c"]));
+    let marks = server.get("/api/pull/o/r/7/viewed?changed=true").await;
+    marks.assert_json(&json!({ "viewed": ["a", "c"], "changed": ["d"] }));
 
     github.lock().unwrap().refuse = Some(StatusCode::INTERNAL_SERVER_ERROR);
     let failed = server.get("/api/pull/o/r/7").await;
@@ -2137,8 +2215,12 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
     odd.assert_status_not_found();
     let log = server.get("/api/pull/o/r/7/log/11").await;
     let lines = log.json::<Value>()["lines"].as_array().unwrap().clone();
-    assert_eq!(lines.len(), 80);
-    assert_eq!(lines[78..], [json!("first"), json!("error: second")]);
+    // What is read of it holds fewer than are sent of the longest.
+    assert!((200..300).contains(&lines.len()), "{}", lines.len());
+    assert_eq!(
+        lines[lines.len() - 2..],
+        [json!("first"), json!("error: second")]
+    );
     // Only the end is asked for, and without the token: the log is kept elsewhere.
     assert_eq!(asked(&github, "log"), [json!(["bytes=-262144", false])]);
     let head = server.get("/api/pull/o/r/7/head").await;
@@ -2630,6 +2712,20 @@ async fn workflow_runs_are_listed_read_and_approved_as_the_user() {
         log["lines"].as_array().unwrap().last().unwrap(),
         "error: second"
     );
+    // DWEB-84: what a check noted, but for how its job ended.
+    let check: Value = server.get("/api/repo/o/r/check/11").await.json();
+    assert_eq!(check["title"], "2 problems");
+    assert_eq!(
+        check["notes"],
+        json!([
+            { "path": null, "line": null, "level": "failure", "title": null,
+              "message": "Docker pull failed" },
+            { "path": "src/a.rs", "line": 3, "level": "warning", "title": null,
+              "message": "too long" },
+        ])
+    );
+    let refused = (server.get("/api/repo/o/../check/11").expect_failure()).await;
+    refused.assert_status_not_found();
 
     github.lock().unwrap().asked.clear();
     let sent = |method: &str, path: &str, body: Value| {
@@ -2989,6 +3085,122 @@ async fn signing_in_with_wider_access_uses_the_oauth_app() {
     callback(&plain, "good", &sent["state"]).await;
     let me: Value = plain.get("/api/me").await.json();
     assert_eq!((&me["wide"], &me["wider"]), (&json!(false), &json!(false)));
+}
+
+/// The user's notifications, and what is done to them.
+async fn notified(
+    AxumState(fake): AxumState<GitHub>,
+    method: axum::http::Method,
+    uri: Uri,
+    body: Option<Json<Value>>,
+) -> axum::response::Response {
+    let body = body.map(|Json(b)| b).unwrap_or_default();
+    let mut fake = fake.lock().unwrap();
+    (fake.asked).push((
+        "notified".into(),
+        json!([method.as_str(), uri.to_string(), body]),
+    ));
+    if method != "GET" {
+        return StatusCode::RESET_CONTENT.into_response();
+    }
+    let note = |id: &str, kind: &str, url: Value| {
+        json!({
+            "id": id, "unread": true, "reason": "mention", "updated_at": "2026-12-20T00:00:00Z",
+            "repository": { "full_name": "o/r", "private": true },
+            "subject": { "title": "Seven", "type": kind, "url": url, "latest_comment_url": url },
+        })
+    };
+    let pull = json!("https://api.github.com/repos/o/r/pulls/7");
+    let notes = [
+        note("70", "PullRequest", pull),
+        note("71", "Discussion", Value::Null),
+    ];
+    Json(json!(notes)).into_response()
+}
+
+/// DWEB-83
+#[tokio::test]
+async fn notifications_are_read_and_done_with_by_an_oauth_sign_in() {
+    let wide = Config {
+        oauth_client_id: "Ov1.wide".into(),
+        oauth_client_secret: "wsecret".into(),
+        ..config(ORIGIN)
+    };
+    let (server, github) = site_with(wide).await;
+    server
+        .get("/api/notifications")
+        .await
+        .assert_status_unauthorized();
+    // GitHub gives none to the GitHub App, which is said without asking it.
+    sign_in(&server).await;
+    let refused = server.get("/api/notifications").await;
+    refused.assert_status_forbidden();
+    assert_eq!(refused.json::<Value>()["kind"], "needs_oauth");
+    for path in ["/api/notifications", "/api/notifications/70"] {
+        let sent = json!({ "until": "2026-12-20T00:00:00.000Z", "action": "done" });
+        write(&server, path, sent).await.assert_status_forbidden();
+    }
+    assert!(asked(&github, "notified").is_empty());
+
+    let response = server.get("/login?with=oauth").await;
+    let url = reqwest::Url::parse(&location(&response)).unwrap();
+    let sent: HashMap<String, String> = url.query_pairs().into_owned().collect();
+    callback(&server, "good", &sent["state"]).await;
+    let listed: Value = server.get("/api/notifications").await.json();
+    assert_eq!(
+        listed,
+        json!({ "more": false, "rows": [
+            { "id": "70", "unread": true, "reason": "mention", "updatedAt": "2026-12-20T00:00:00Z", "title": "Seven",
+              "kind": "PullRequest", "repo": "o/r", "number": 7, "path": "/pr/o/r/7", "url": null,
+              "state": "OPEN", "isDraft": false, "author": { "login": "ann" } },
+            { "id": "71", "unread": true, "reason": "mention", "updatedAt": "2026-12-20T00:00:00Z", "title": "Seven",
+              "kind": "Discussion", "repo": "o/r", "number": null, "path": null,
+              "url": format!("{}/o/r/discussions", github.lock().unwrap().url) },
+        ] })
+    );
+    // To count them, how each stands is not asked for.
+    let before = asked(&github, "graphql").len();
+    let all = server.get("/api/notifications?all=true&participating=true&page=2&brief=true");
+    assert_eq!(all.await.json::<Value>()["rows"][0]["state"], Value::Null);
+    assert_eq!(asked(&github, "graphql").len(), before);
+
+    for (path, sent) in [
+        ("/api/notifications/70", json!({ "action": "read" })),
+        ("/api/notifications/70", json!({ "action": "done" })),
+        (
+            "/api/notifications",
+            json!({ "until": "2026-12-20T00:00:00.000Z" }),
+        ),
+    ] {
+        write(&server, path, sent).await.assert_status_ok();
+    }
+    let wrong = json!({ "until": "yesterday, about noon" });
+    let wrong = write(&server, "/api/notifications", wrong).await;
+    wrong.assert_status_bad_request();
+    let other = server
+        .post("/api/notifications/70")
+        .add_header("origin", "https://evil.example");
+    let other = other.json(&json!({ "action": "done" })).await;
+    other.assert_status_forbidden();
+    let read = json!({ "last_read_at": "2026-12-20T00:00:00.000Z", "read": true });
+    assert_eq!(
+        asked(&github, "notified"),
+        [
+            json!([
+                "GET",
+                "/notifications?all=false&participating=false&per_page=50&page=1",
+                null
+            ]),
+            json!([
+                "GET",
+                "/notifications?all=true&participating=true&per_page=50&page=2",
+                null
+            ]),
+            json!(["PATCH", "/notifications/threads/70", {}]),
+            json!(["DELETE", "/notifications/threads/70", null]),
+            json!(["PUT", "/notifications", read]),
+        ]
+    );
 }
 
 /// DWEB-50

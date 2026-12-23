@@ -52,7 +52,7 @@ const CHAIN = { number: null, base: "trunk", branches: [], offered: { action: "l
 const RULES = { mergeCommitAllowed: true, squashMergeAllowed: true, rebaseMergeAllowed: true, autoMergeAllowed: true, viewerPermission: "WRITE" };
 /** The fixture's pull request as `number` of a stack or a chain. */
 const inStack = (number) => ({ ...fixture.pull, number, title: (number === STACKED ? LAYERS[2] : CHAIN.layers[1]).title, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN",
-  reviewDecision: "APPROVED", isDraft: false, state: "OPEN", repository: { ...fixture.pull.repository, ...RULES }, baseRefName: "b15248",
+  viewerLatestReview: { commit: { oid: "b".repeat(40) } }, reviewDecision: "APPROVED", latestReviews: { nodes: [{ databaseId: 9, state: "APPROVED", author: { login: "babakks" } }] }, latestOpinionatedReviews: null, isDraft: false, state: "OPEN", repository: { ...fixture.pull.repository, ...RULES }, baseRefName: "b15248",
   stackEntry: number === STACKED ? { position: 3, stack: { number: 15260, size: 5 } } : null });
 // The lists show where one is in its stack.
 fixture.pulls.requested.nodes[0].stackEntry = { position: 3, stack: { size: 5 } };
@@ -76,6 +76,19 @@ const README = `<h1>GitHub CLI</h1><p><code>gh</code> is GitHub on the command l
   <h2>Installation</h2><pre><code>brew install gh
 gh auth login</code></pre><ul><li>macOS</li><li>Linux</li><li>Windows</li></ul>`;
 
+const note = (n, title, reason, extra = {}) => ({ id: String(n), unread: true, title, reason, repo: "cli/cli", kind: "PullRequest", number: n, state: "OPEN",
+  author: { login: "BagToad" }, path: `/pr/cli/cli/${n}`, updatedAt: RUN.startedAt, ...extra });
+const NOTES = [
+  note(15365, "Speed up `gh skill install` with GraphQL batching and tree reuse", "review_requested"),
+  note(12, "Skills install one by one", "mention", { kind: "Issue", path: "/issue/cli/cli/12" }),
+  note(1, "ci workflow run failed for trunk branch", "ci_activity", { kind: "CheckSuite", number: null, state: undefined, author: undefined, path: "/runs/cli/cli" }),
+  note(15385, "chore(deps): Bump github.com/google/go-containerregistry from 0.20.6 to 0.21.0", "subscribed", { state: "MERGED", unread: false, author: { login: "dependabot" } }),
+  note(2, "Your repository has dependencies with security vulnerabilities", "security_alert", { kind: "RepositoryDependabotAlertsThread", number: null, state: undefined, author: undefined,
+    path: null, url: "https://github.com/cli/cli/security/dependabot", repo: "an-organization-of-a-long-name/a-repository-of-a-long-name-too" }),
+];
+
+/** Whether the sign in is the OAuth app's. */
+let wide = false;
 /** What the app was not given where it is installed. */
 let missing = [];
 
@@ -93,8 +106,24 @@ function answer(url) {
     return { runs: url.searchParams.get("head") ? [RUN] : [RUN, { ...ended, state: "IN_PROGRESS" }, ended, { ...ended, id: 6, state: "FAILURE" }] };
   }
   if (at.endsWith("/run/9")) return { run: RUN, jobs: JOBS, gates: GATES, canWrite: true };
-  if (at === "/api/me") return { login: "me", installed: true, wide: false, wider: true, repositories: "https://github.com/apps/x/installations/new", missing };
-  if (at === "/api/who") return { login: "me" };
+  if (at.endsWith("/find")) {
+    const text = "\n// NewClient makes a client that talks to host.\nfunc NewClient(host string, opts ...Option) (*Client, error) {\n\tif host == \"\" {\n";
+    return { total: 12, more: true, rows: [{ path: "internal/browser/browser.go", pieces: [{ text, words: ["NewClient", "NewClient"] }, { text: "\tclient, err := NewClient(cfg.Host(), WithTimeout(30*time.Second))", words: ["NewClient"] }] },
+      { path: "pkg/cmd/skill/install_test.go", pieces: [{ text: "\t\t\tclient, err := NewClient(tt.host)\n\t\t\trequire.NoError(t, err)\n", words: ["NewClient"] }] }] };
+  }
+  if (at.endsWith("/log")) {
+    const lines = Array.from({ length: 130 }, (_, i) => `test skills::test_${i} ... ok`);
+    return { lines: [...lines, "---- skills::install stdout ----", "thread 'skills::install' panicked at internal/skills/install.rs:42:9:", "assertion failed: tree.contains(\"SKILL.md\")",
+      "error: Process completed with exit code 1.", "Post job cleanup.", ...Array.from({ length: 14 }, () => "[command]/usr/bin/git config --local --unset-all http.https://github.com/.extraheader")] };
+  }
+  if (/\/check\/\d+$/.test(at)) {
+    return { title: null, summaryHTML: null, notes: [
+      { path: fixture.files[1].path, line: 42, level: "failure", title: "unused", message: "ineffectual assignment to err (ineffassign)" },
+      { path: null, line: null, level: "warning", title: null, message: "Node.js 20 actions are deprecated. The following actions run on Node.js 20 and may not work as expected: actions/checkout@v4." }] };
+  }
+  if (at === "/api/me") return { login: "me", installed: true, wide, wider: true, repositories: "https://github.com/apps/x/installations/new", missing };
+  if (at === "/api/who") return { login: "me", wide, wider: true };
+  if (at === "/api/notifications") return { rows: NOTES, more: false };
   if (at === "/api/pulls") return fixture.pulls;
   if (at.endsWith("/stack")) return { [STACKED]: STACK, [CHAINED]: CHAIN }[at.split("/").at(-2)];
   if (/^\/api\/pull\/[^/]+\/[^/]+\/\d+(\/said)?$/.test(at)) return at.includes(STACKED) || at.includes(CHAINED) ? inStack(Number(at.split("/")[5])) : fixture.pull;
@@ -118,8 +147,8 @@ function answer(url) {
   if (at.endsWith("/refs")) return { default: "trunk", branches: ["babakks/expiring-tokens", "bagtoad/speed-up-skill-add", "trunk"], tags: ["v2.90.0", "v2.89.1", "v2.89.0"], more: true };
   if (at.endsWith("/latest")) return { sha: "c".repeat(40), message: "Speed up `gh skill install` with GraphQL batching", author: "BagToad", date: RUN.startedAt };
   if (at.endsWith("/rendered")) return { html: README };
-  if (at.endsWith("/viewed")) return [fixture.files[1].path];
-  if (at.endsWith("/commits")) return [{ sha: "a".repeat(40), message: "Speed up skill install" }];
+  if (at.endsWith("/viewed")) return { viewed: [fixture.files[1].path], changed: [fixture.files[0].path] };
+  if (at.endsWith("/commits")) return [{ sha: "a".repeat(40), message: "Speed up skill install" }, { sha: "b".repeat(40), message: "Batch the blobs" }];
   if (at.endsWith("/head")) return { headRefOid: fixture.pull.headRefOid, state: "OPEN" };
   if (at.endsWith("/changes")) return { ...fixture.changes, ...(url.searchParams.get("from") && { commits: [{ sha: "a".repeat(40), message: fixture.changes.title, author: "BagToad" }], total: 1 }) };
   if (at.endsWith("/templates")) return ["Bug report", "Submit a design proposal", "Submit a request"].map((name) => ({ name, title: "", body: "## Describe it", labels: ["bug"] }));
@@ -187,6 +216,14 @@ function answer(url) {
   await page.locator("form.open input").tap().catch(() => page.locator("form.open input").click());
   await page.locator(".places a").nth(1).waitFor();
   await shot("places");
+  await open("/notifications", "h1");
+  await shot("notifications-app");
+  wide = true;
+  await open("/", ".bell > span");
+  await shot("home-oauth");
+  await open("/notifications", ".note");
+  await shot("notifications");
+  wide = false;
   await open("/pr/cli/cli", "a.row");
   await shot("repo");
   await open("/issues/cli/cli", "a.row");
@@ -239,11 +276,20 @@ function answer(url) {
   await page.locator("#merge").getByRole("button", { name: "Merge 2 pull requests" }).click();
   await page.locator("#merge").evaluate((e) => e.scrollIntoView());
   await shot("stack-merge");
+  await page.locator("details.card > summary", { hasText: "Reviewers" }).click();
+  await page.getByRole("button", { name: /^Dismiss the review/ }).first().click();
+  await page.locator("details.card > summary", { hasText: "Reviewers" }).evaluate((e) => e.scrollIntoView());
+  await shot("dismiss");
+  await page.locator("details.thread[open] textarea").first().fill("Done in the last commit.");
+  await page.locator("details.thread[open] .compose").first().evaluate((e) => e.scrollIntoView({ block: "center" }));
+  await shot("thread-reply");
   await open(`/pr/cli/cli/${CHAINED}`, "a.layer");
   await page.waitForSelector(".ln");
   await shot("chain");
   await open("/commit/cli/cli/ccccccc", ".ln");
   await shot("commit");
+  await open("/code/cli/cli?find=NewClient", ".piece");
+  await shot("find");
   await open("/code/cli/cli", ".readme.box");
   await page.locator(".node", { hasText: "internal" }).click();
   await shot("tree");
@@ -273,6 +319,10 @@ function answer(url) {
   await shot("runs");
   await open("/run/cli/cli/9", "details.card");
   await shot("run");
+  await page.locator("details.card", { hasText: "binaries" }).getByRole("button", { name: "Log" }).click();
+  await page.locator(".log").waitFor();
+  await page.locator("details.card", { hasText: "binaries" }).evaluate((e) => e.scrollIntoView());
+  await shot("run-log");
   await page.getByRole("button", { name: "Approve" }).click();
   await shot("run-asked");
   missing = [{ account: "cli", url: "https://github.com/organizations/cli/settings/installations/1",

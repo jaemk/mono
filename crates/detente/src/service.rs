@@ -28,6 +28,8 @@ use crate::{
     Config, Resources, State,
 };
 
+mod finding;
+mod inbox;
 mod opening;
 mod past;
 mod runs;
@@ -135,6 +137,8 @@ pub fn router(state: State) -> Router {
         .route("/{owner}/{repo}/compare/{*range}", get(github_compare_path))
         .route("/{owner}/{repo}/pull/{number}", get(github_path))
         .route("/{owner}/{repo}/pull/{number}/{*rest}", get(github_path))
+        .merge(finding::routes())
+        .merge(inbox::routes())
         .merge(opening::routes())
         .merge(past::routes())
         .merge(runs::routes())
@@ -1420,14 +1424,23 @@ async fn threads(
     answer(&state, jar, found)
 }
 
-/// The paths of the files marked viewed.
+#[derive(Deserialize)]
+struct Marks {
+    /// Whether the files changed since they were viewed are told too: a page read before that was
+    /// asked for takes the paths alone.
+    #[serde(default)]
+    changed: bool,
+}
+
+/// The paths of the files marked viewed, and of those that changed since they were.
 async fn viewed(
     AxumState(state): AxumState<State>,
     Path(named): Path<Named>,
+    Query(Marks { changed }): Query<Marks>,
     SignedIn { session, jar }: SignedIn,
 ) -> Response {
     let mut variables = named.variables();
-    let mut paths = Vec::new();
+    let (mut paths, mut stale) = (Vec::new(), Vec::new());
     for _ in 0..FILE_PAGES {
         let read = github::graphql(&state, &session.token, github::VIEWED, variables.clone());
         let mut data = match read.await {
@@ -1435,17 +1448,23 @@ async fn viewed(
             Err(e) => return refused(&state, jar, e),
         };
         let files = data["repository"]["pullRequest"]["files"].take();
-        let nodes = files["nodes"].as_array().cloned().unwrap_or_default();
-        let viewed = nodes
-            .into_iter()
-            .filter(|f| f["viewerViewedState"] == "VIEWED");
-        paths.extend(viewed.map(|mut f| f["path"].take()));
+        for file in files["nodes"].as_array().into_iter().flatten() {
+            match file["viewerViewedState"].as_str() {
+                Some("VIEWED") => paths.push(file["path"].clone()),
+                Some("DISMISSED") => stale.push(file["path"].clone()),
+                _ => {}
+            }
+        }
         if files["pageInfo"]["hasNextPage"] != true {
             break;
         }
         variables["after"] = files["pageInfo"]["endCursor"].clone();
     }
-    (jar, Json(Value::Array(paths))).into_response()
+    let marks = match changed {
+        true => json!({ "viewed": paths, "changed": stale }),
+        false => Value::Array(paths),
+    };
+    (jar, Json(marks)).into_response()
 }
 
 // ---------------------------------------------------------------------------
@@ -2318,8 +2337,8 @@ struct JobPath {
     job: u64,
 }
 
-/// How many lines of a failed job's log are shown.
-const LOG_LINES: usize = 80;
+/// How many lines of a job's log are sent; the page shows those around its last error.
+const LOG_LINES: usize = 1000;
 
 /// The end of a job's log, without its timestamps (DWEB-29).
 async fn log(
@@ -2870,7 +2889,7 @@ mod tests {
         let text =
             "2026-12-20T01:02:03.4567890Z one\nplain two\n2026-12-20T01:02:04.0000000Z  three";
         assert_eq!(log_tail(text), ["one", "plain two", " three"]);
-        let long: String = (0..100).map(|n| format!("{n}\n")).collect();
+        let long: String = (0..1020).map(|n| format!("{n}\n")).collect();
         assert_eq!(log_tail(&long).first().map(String::as_str), Some("20"));
         let marked = "\u{feff}2026-12-20T01:02:03.4567890Z ##[group]Run tests\n\
                       2026-12-20T01:02:03.4567890Z \u{1b}[36;1mcargo test\u{1b}[0m\n\

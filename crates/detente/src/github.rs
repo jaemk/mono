@@ -225,6 +225,7 @@ pub async fn revoke(state: &Resources, wide: bool, token: &str) -> Result<(), Er
 /// Asks for comments' HTML, rendered from their Markdown.
 const HTML: &str = "application/vnd.github.html+json";
 const JSON: &str = "application/vnd.github+json";
+const MATCHED: &str = "application/vnd.github.text-match+json";
 
 /// Sends `sent`. GitHub answers for a repository that was renamed or moved with where it is by
 /// its id, at the same API: that is asked instead, in the same way (reqwest would make a POST
@@ -344,6 +345,12 @@ pub async fn get(state: &Resources, token: &str, path: &str) -> Result<Value, Er
 pub async fn get_drawn(state: &Resources, token: &str, path: &str) -> Result<Value, Error> {
     let url = format!("{}{path}", state.config.api_url);
     read(state, state.http.get(url), token, HTML).await
+}
+
+/// As [`get`] for a search, with the pieces of text that match (`text_matches`).
+pub async fn get_matched(state: &Resources, token: &str, path: &str) -> Result<Value, Error> {
+    let url = format!("{}{path}", state.config.api_url);
+    read(state, state.http.get(url), token, MATCHED).await
 }
 
 pub async fn post(state: &Resources, token: &str, path: &str, body: Value) -> Result<Value, Error> {

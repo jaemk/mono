@@ -40,6 +40,7 @@
     file: "M13.5 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5zM13.5 3v5.5H19",
     branch: `${dot(7, 5.5, 2.5)}${dot(7, 18.5, 2.5)}${dot(17, 8, 2.5)}M7 8v8M17 10.5a5 5 0 0 1-5 5h-2`,
     side: "M4 5h16v14H4zM9.5 5v14",
+    bell: "M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15zM10 21h4",
     up: "M12 19V5.5M6 11.5l6-6 6 6",
     done: "M5 12.5l4.5 4.5L19 7.5",
     share: "M12 15V4M8 8l4-4 4 4M5 12v7a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-7",
@@ -299,7 +300,9 @@
     throw error;
   }
 
-  const signIn = () => `/login?next=${encodeURIComponent(location.pathname + location.search)}`;
+  /** The page shown, with the comment or line its address names, to come back to. */
+  const shownAt = () => encodeURIComponent(location.pathname + location.search + location.hash);
+  const signIn = () => `/login?next=${shownAt()}`;
 
   function show(...children) {
     $("view").replaceChildren(...present(children));
@@ -311,6 +314,7 @@
     const asked = new URLSearchParams(location.search);
     const at = "https://github.com";
     if (kind === "commit" || kind === "compare") return `${at}/${owner}/${repo}/${kind}/${[number, ...more].join("/")}`;
+    if (kind === "code" && asked.get("find")) return `${at}/search?${new URLSearchParams({ type: "code", q: `repo:${owner}/${repo} ${asked.get("find")}` })}`;
     if (kind === "code" || kind === "commits") {
       const path = [asked.get("ref") || "HEAD", asked.get("path")?.replace(/^\/+|\/+$/g, "")].filter(Boolean).join("/");
       return `${at}/${owner}/${repo}/${kind === "code" ? "tree" : kind}/${path.split("/").map(encodeURIComponent).join("/")}`;
@@ -322,6 +326,7 @@
     if (kind === "pr") return number ? `${at}/${owner}/${repo}/pull/${number}` : `${at}/${owner}/${repo}/pulls`;
     if (kind === "issue") return `${at}/${owner}/${repo}/issues/${number}`;
     if (kind === "issues") return `${at}/${owner}/${repo}/issues`;
+    if (kind === "notifications") return `${at}/notifications`;
     if (kind === "search" && asked.get("q")) {
       return `${at}/search?${new URLSearchParams({ q: asked.get("q"), type: asked.get("issues") ? "issues" : "pullrequests" })}`;
     }
@@ -507,6 +512,7 @@
    */
   function named(text) {
     const url = /^(?:https?:\/\/)?(?:www\.)?github\.com(?:\/|$)(.*)$/i.exec(text.trim());
+    if (url && /^notifications(?:[/?#]|$)/.test(url[1])) return "/notifications";
     const name = /^([\w.-]+)\/([\w.-]+)(?:(?:#|\/pull\/)(\d+)(?:[/?#].*)?|\/(.*)|[?#].*)?$/.exec(url ? url[1] : text.trim());
     if (!name) return null;
     const [, owner, repo, number, rest = ""] = name;
@@ -983,6 +989,118 @@
         me.repositories && el("a", { href: me.repositories, rel: "noopener" }, "Choose the repositories shown"),
         el("a", { href: "/about" }, "About"), " ",
         out, " ", leaving));
+    if (me.wide) bell();
+  }
+
+  /** Puts the way to the notifications at the top of the page, with how many are not read. */
+  function bell() {
+    const link = el("a", { class: "bell", href: "/notifications", "aria-label": "Notifications", title: "Notifications" }, icon("bell"));
+    const tools = $("masthead").querySelector(".tools");
+    tools.querySelector(".bell")?.remove();
+    tools.prepend(link);
+    ask("/api/notifications?brief=true").then(({ rows, more }) => {
+      if (!rows.length) return;
+      const count = `${rows.length}${more ? "+" : ""}`;
+      link.append(el("span", { "aria-hidden": "true" }, count));
+      link.setAttribute("aria-label", `Notifications (${count} unread)`);
+    }, () => {});
+  }
+
+  /** Why GitHub tells of something, as it is said, and whether it asks something of the reader. */
+  const REASONS = {
+    review_requested: ["wants your review", true], approval_requested: ["waits for your approval", true], mention: ["mentions you", true],
+    team_mention: ["mentions your team", true], assign: ["assigned to you", true], security_alert: ["security alert", true], invitation: ["invitation", true],
+    author: ["yours"], comment: ["you commented"], state_change: ["you changed it"], ci_activity: ["Actions"], manual: ["subscribed"], subscribed: ["watching"],
+  };
+
+  /** What GitHub tells the reader of, each to be opened or done with (DWEB-83). */
+  async function inboxPage(current) {
+    document.title = "Notifications";
+    const { login: user, wide, wider } = await account();
+    if (user && !wide) {
+      return show(el("header", { class: "pad" }, el("h1", {}, "Notifications")),
+        el("section", { class: "pad" }, el("p", {}, "GitHub gives notifications only to an OAuth sign in, not to the GitHub App."),
+          el("div", { class: "buttons" }, wider && el("a", { class: "button primary", href: signInPath(true) }, "Sign in with OAuth"),
+            el("a", { class: "button", href: onGitHub(), target: "_blank", rel: "noopener noreferrer" }, "Open on GitHub")),
+          wider && el("p", { class: "small muted" }, WIDER)));
+    }
+    const which = new URLSearchParams(location.search).get("show") || "";
+    const asks = { mine: "participating=true&", all: "all=true&" }[which] || "";
+    const until = new Date().toISOString();
+    const first = await ask(`/api/notifications?${asks}page=1`);
+    if (!current()) return null;
+    const status = el("span", { class: "small", role: "status" });
+    /** The notifications listed, by their id, and whether each is still in the list at GitHub. */
+    const listed = new Map();
+    const settle = (id) => { if (which !== "all") listed.set(id, false); };
+    const list = el("div", {});
+    const row = (note) => {
+      const { id, title, repo, number, kind, reason, updatedAt, path, url, author } = note;
+      const [why, asked] = REASONS[reason] || [String(reason).replaceAll("_", " ")];
+      const said = el("span", { class: "small bad", role: "status" });
+      const dot = note.unread && el("span", { class: "news", role: "img", "aria-label": "Unread", title: "Unread" });
+      const seen = () => {
+        if (made.classList.contains("seen")) return;
+        made.classList.add("seen");
+        dot.remove();
+        settle(id);
+        draw();
+        // Sent though the page is left for what it is about.
+        reach(`/api/notifications/${id}`, { method: "POST", keepalive: true, headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "read" }) }).catch(() => {});
+      };
+      const done = el("button", { type: "button", class: "tick", "aria-label": `Done with ${title}`, title: "Done", on: { click: async () => {
+        done.disabled = true;
+        said.textContent = "";
+        try {
+          await send(`/api/notifications/${id}`, { action: "done" });
+          settle(id);
+          const next = made.nextElementSibling || made.previousElementSibling;
+          made.remove();
+          next?.querySelector(".tick").focus({ preventScroll: true });
+          draw();
+        } catch (error) {
+          said.textContent = error.message;
+          done.disabled = false;
+        }
+      } } }, icon("done"));
+      const made = el("div", { class: note.unread ? "row note" : "row note seen" },
+        el("a", { href: path || url, target: !path && "_blank", rel: !path && "noopener noreferrer", on: { click: seen } },
+          el("span", { class: "muted small" }, dot, `${repo}${number ? ` #${number}` : ""}`),
+          el("b", {}, titled(title)),
+          el("span", { class: "facts small" }, author ? by(author, updatedAt, Date.now()) : el("span", { class: "muted" }, ago(updatedAt, Date.now())),
+            note.state && (note.isDraft || note.state !== "OPEN") && chip(note), el("span", { class: asked ? "wait" : "muted" }, why),
+            kind === "Issue" && el("span", { class: "muted" }, "issue"))),
+        said, done);
+      return made;
+    };
+    let longer = false;
+    const add = (found) => {
+      const fresh = found.rows.filter(({ id }) => !listed.has(id));
+      for (const { id } of fresh) listed.set(id, true);
+      list.append(...fresh.map(row));
+      longer = found.more;
+      draw();
+    };
+    const more = el("button", { type: "button", on: { click: () => act([more], status, async () => {
+      // Those read or done with left GitHub's list, so the rest moved up in it.
+      const there = [...listed.values()].filter(Boolean).length;
+      add(await ask(`/api/notifications?${asks}page=${Math.floor(there / 50) + 1}`));
+    }) } }, "Load more");
+    const all = el("button", { type: "button", on: { click: () => sure(all.parentElement, "Mark all as read?", "Mark as read", () => act([all], status, async () => {
+      await send("/api/notifications", { until });
+      await start();
+    })) } }, "Mark all as read");
+    const nothing = el("p", { class: "pad muted" }, which === "all" ? "No notifications." : "Nothing unread.");
+    const draw = () => {
+      nothing.hidden = list.childNodes.length > 0 || longer;
+      more.hidden = !longer;
+      all.hidden = !list.querySelector(".note:not(.seen)");
+    };
+    const tabs = [["", "Unread"], ["mine", "Participating"], ["all", "All"]].map(([is, label]) =>
+      el("a", { href: `/notifications${is && `?show=${is}`}`, "aria-current": is === which ? "page" : undefined }, label));
+    show(el("header", { class: "pad" }, el("h1", {}, "Notifications"), el("nav", { class: "tabs", "aria-label": "Which" }, tabs)),
+      list, nothing, el("div", { class: "pad" }, el("div", { class: "buttons" }, more, all), status));
+    return add(first);
   }
 
   // -------------------------------------------------------------------------
@@ -1366,7 +1484,10 @@
               : pull.mergeStateStatus === "CLEAN" && stacked?.held?.length ? ["wait", "Held up below"]
                 : { CLEAN: ["good", "Ready to merge"], HAS_HOOKS: ["good", "Ready to merge"], UNSTABLE: ["good", "Can be merged"],
                   BEHIND: ["wait", `Behind ${pull.baseRefName}`], BLOCKED: ["wait", "Merging blocked"] }[pull.mergeStateStatus];
+      // Reviewed since on this page, there is nothing new.
+      const since = !pull.viewerDidAuthor && page.since?.of === pull.viewerLatestReview?.commit?.oid && page.since;
       holder.replaceChildren(...present([
+        since && pill("wait", since.commits ? `${plural(since.commits, "new commit")} since your review` : "Changed since your review", since.show),
         word && pill(color, bad ? `${plural(bad, "check")} failed` : `Checks ${word}`, go(() => unfolded("Checks"))),
         decided && pill(STATES[pull.reviewDecision][0], decided, go(() => unfolded("Reviewers"))),
         threads > 0 && page.nextThread && pill("wait", plural(threads, "open thread"), () => page.nextThread()),
@@ -1406,7 +1527,7 @@
           return said;
         }) } }, label);
         row.append(el("div", { class: "buttons" }, press, status));
-      } else if (how.className === "bad" && check.databaseId && run && page) row.append(failed(check, runs, page));
+      } else if (how.className === "bad" && check.databaseId && page) row.append(failed(check, runs, page));
       return { order: order[how.className], row, word: how.textContent };
     });
     rows.sort((a, b) => a.order - b.order);
@@ -1444,25 +1565,81 @@
     return holder;
   }
 
-  /** A failed job's log tail, and re-running the failed jobs of its run (once per run). */
-  function failed(check, runs, page) {
-    const status = el("span", { class: "small", role: "status" });
-    const log = el("pre", { class: "log", hidden: true });
-    const show = el("button", { type: "button", on: { click: () => {
-      if (!log.hidden) {
-        log.hidden = true;
+  /** How many lines of a log are shown before its last error, until the earlier ones are asked for. */
+  const BEFORE = 60;
+  /** A job's log, from a little before its last error, which it is scrolled to by `aim`. */
+  function logBox(lines) {
+    if (!lines.length) return { element: el("p", { class: "small muted" }, "The log is empty."), aim() {} };
+    const wrong = (line) => line.startsWith("error: ");
+    const last = lines.findLastIndex(wrong);
+    const from = Math.max(0, (last < 0 ? lines.length : last) - BEFORE);
+    const drawn = (some) => some.flatMap((line, i) => [i > 0 && "\n", wrong(line) ? el("span", { class: "bad" }, line) : line]);
+    const log = el("pre", { class: "log", tabindex: "0", "aria-label": "Log" }, drawn(lines.slice(from)));
+    const earlier = from > 0 && el("button", { type: "button", on: { click: () => {
+      const below = log.scrollHeight - log.scrollTop;
+      log.prepend(...present([drawn(lines.slice(0, from)), "\n"]));
+      log.scrollTop = log.scrollHeight - below;
+      earlier.remove();
+    } } }, plural(from, "earlier line"));
+    return { element: el("div", { class: "logged" }, earlier, log), aim() {
+      const error = [...log.querySelectorAll(".bad")].at(-1);
+      // What led to it is above it.
+      if (error) log.scrollTop += error.getBoundingClientRect().bottom - log.getBoundingClientRect().bottom + 24;
+      else log.scrollTop = log.scrollHeight;
+    } };
+  }
+
+  /**
+   * What the check `id` says besides its log (DWEB-84): what it noted on lines, each leading to
+   * its line in the changes where `toLine` finds it, else in the file as of `ref`.
+   */
+  async function noted(id, ref, toLine = () => false) {
+    const { title, summaryHTML, notes } = await ask(`/api/repo/${repoShown()}/check/${id}`);
+    const rows = notes.map(({ path, line, level, title, message }) => {
+      const href = path && `/code/${repoShown()}?${new URLSearchParams({ ref, path })}${line ? `#L${line}` : ""}`;
+      return el("div", { class: `noted ${level === "failure" ? "bad" : "wait"}` },
+        path && el("a", { href, on: { click: (event) => { if (toLine(path, line)) event.preventDefault(); } } }, filePath(path), line && `:${line}`),
+        title && el("b", {}, title), el("span", { class: "message" }, message));
+    });
+    return present([title && el("p", { class: "small" }, el("b", {}, title)), rows, summaryHTML && text(summaryHTML)]);
+  }
+
+  /** The button `label` that shows what `read` gives in `holder`, or takes it away again. */
+  function shows(label, holder, status, read) {
+    const button = el("button", { type: "button", "aria-expanded": String(holder.childNodes.length > 0), on: { click: () => {
+      if (holder.childNodes.length) {
+        holder.replaceChildren();
+        button.setAttribute("aria-expanded", "false");
         return null;
       }
-      return act([show], status, async () => {
-        const { lines } = await ask(`${page.api}/log/${check.databaseId}`).catch((error) => {
-          throw Object.assign(error, { github: check.detailsUrl });
-        });
-        log.textContent = lines.join("\n") || "The log is empty.";
-        log.hidden = false;
-        log.scrollTop = log.scrollHeight;
+      return act([button], status, async () => {
+        await read();
+        button.setAttribute("aria-expanded", "true");
       });
-    } } }, "Log");
-    const run = check.checkSuite.workflowRun.databaseId;
+    } } }, label);
+    return button;
+  }
+
+  /** What a failed check says, its job's log if it is one, and re-running its run's failed jobs (once per run). */
+  function failed(check, runs, page) {
+    const status = el("span", { class: "small", role: "status" });
+    const holder = el("div", { class: "said-by" });
+    const there = (error) => { throw Object.assign(error, { github: check.detailsUrl }); };
+    const notes = () => noted(check.databaseId, page.pull.headRefOid, (path, line) => page.toLine?.(path, line));
+    const run = check.checkSuite?.workflowRun?.databaseId;
+    if (!run) {
+      // Another app's has no log here, only what it says.
+      return el("div", { class: "buttons" }, shows("Details", holder, status, async () => {
+        const said = await notes().catch(there);
+        holder.replaceChildren(...(said.length ? said : [el("p", { class: "small muted" }, "It says nothing more.")]));
+      }), status, holder);
+    }
+    const show = shows("Log", holder, status, async () => {
+      const [said, { lines }] = await Promise.all([notes().catch(() => []), ask(`${page.api}/log/${check.databaseId}`).catch(there)]);
+      const log = logBox(lines);
+      holder.replaceChildren(...said, log.element);
+      log.aim();
+    });
     let again = null;
     if (!runs.has(run) && may(page.pull, "WRITE")) {
       runs.add(run);
@@ -1472,7 +1649,7 @@
         return "Started again.";
       }) } }, "Re-run failed jobs");
     }
-    return el("div", { class: "buttons" }, show, again, status, log);
+    return el("div", { class: "buttons" }, show, again, status, holder);
   }
 
   const offered = new Map();
@@ -1586,20 +1763,37 @@
       open && user && el("button", { type: "button", class: "plain", "aria-label": `Take back the request to ${login}`,
         on: { click: function () { request([this], login, true); } } }, "Take back"));
     const asked = (pull.reviewRequests?.nodes || []).map((r) => r.requestedReviewer).filter(Boolean);
+    /** Asks why `review` is dismissed, which GitHub shows on the pull request. What is written stays in `page`. */
+    const dismissal = (review) => {
+      const why = el("input", { type: "text", placeholder: "Why is it dismissed?", "aria-label": "Why the review is dismissed", value: page.dismissing.why,
+        on: { input: () => {
+          page.dismissing.why = why.value;
+          yes.disabled = !why.value.trim();
+        } } });
+      const yes = el("button", { type: "button", class: "primary", disabled: !why.value.trim(), on: { click: () => act([yes], status, async () => {
+        await send(`${page.api}/act`, { action: "dismiss", review: review.databaseId, message: why.value.trim() });
+        page.dismissing = null;
+        await page.changed();
+      }) } }, "Dismiss review");
+      return el("div", { class: "buttons" }, why, yes, el("button", { type: "button", class: "plain", on: { click: function () {
+        page.dismissing = null;
+        this.parentElement.remove();
+      } } }, "Cancel"));
+    };
     const rows = reviewsOf(pull).map((review) => {
       const again = open && review.author && !asked.some((a) => a.login === review.author.login);
       const stands = open && may(pull, "WRITE") && review.databaseId && ["APPROVED", "CHANGES_REQUESTED"].includes(review.state);
+      const asks = el("div", {}, stands && page.dismissing?.review === review.databaseId && dismissal(review));
       return el("div", { class: "check" }, avatar(review.author), `${who(review.author)} `, state(review.state),
         stands && el("button", { type: "button", class: "plain", "aria-label": `Dismiss the review of ${who(review.author)}`,
-          on: { click: function () {
-            const message = (window.prompt("Why is this review dismissed?") || "").trim();
-            if (message) act([this], status, async () => {
-              await send(`${page.api}/act`, { action: "dismiss", review: review.databaseId, message });
-              await page.changed();
-            });
+          on: { click: () => {
+            page.dismissing = { review: review.databaseId, why: "" };
+            const why = dismissal(review);
+            asks.replaceChildren(why);
+            why.querySelector("input").focus();
           } } }, "Dismiss"),
         again && el("button", { type: "button", class: "plain", "aria-label": `Ask ${review.author.login} to review again`,
-          on: { click: function () { request([this], review.author.login); } } }, "Re-request"));
+          on: { click: function () { request([this], review.author.login); } } }, "Re-request"), asks);
     });
     // A team is requested by name, and not taken back from here.
     for (const a of asked) rows.push(requested(a.login || a.name || "someone", Boolean(a.login) && !["Bot", "Mannequin"].includes(a.__typename), a));
@@ -2278,7 +2472,7 @@
       shown(false);
       const lines = body.trim().split(/\r?\n/).map((line) => `> ${line}`.trimEnd()).join("\n");
       text.value = `${text.value.trim() ? `${text.value.trimEnd()}\n\n` : ""}${lines}\n\n`;
-      kept?.set(text.value);
+      text.dispatchEvent(new window.Event("input"));
       element.scrollIntoView({ block: "center" });
       text.focus({ preventScroll: true });
     };
@@ -2326,9 +2520,9 @@
   };
   const login = () => account().then((signedIn) => signedIn.login);
 
-  const WIDER = "With OAuth, detente acts wherever your account can, on all your repositories, without the app being installed.";
+  const WIDER = "With OAuth, detente acts wherever your account can, on all your repositories, without the app being installed, and shows your notifications.";
   /** Signs in through the OAuth app, or the GitHub App, and comes back to the page shown. */
-  const signInPath = (oauth) => `/login?${oauth ? "with=oauth&" : ""}next=${encodeURIComponent(location.pathname + location.search)}`;
+  const signInPath = (oauth) => `/login?${oauth ? "with=oauth&" : ""}next=${shownAt()}`;
   /** The repository of the page shown, as OWNER/NAME. */
   const repoShown = () => location.pathname.split("/").slice(2, 4).join("/");
   const wasReadOnly = () => {
@@ -2585,21 +2779,32 @@
       summary.textContent = [at, thread.isOutdated && "outdated", thread.isResolved ? "resolved" : "open",
         plural(thread.comments.totalCount, "comment")].filter(Boolean).join(", ");
       box.classList.toggle("done", thread.isResolved);
-      resolve.textContent = thread.isResolved ? "Unresolve" : "Resolve";
+      const to = thread.isResolved ? "Unresolve" : "Resolve";
+      resolve.textContent = reply?.text.value.trim() ? `Reply and ${to.toLowerCase()}` : to;
     };
+    let reply = null;
     update();
     if (!thread.id) {
       box.append(el("p", { class: "muted small" }, "Reload the page to reply."));
       return box;
     }
-    const reply = composer("Reply", [["Reply", async (body) => {
+    const answer = async (body) => {
       const made = await send(`/api/thread/${thread.id}/reply`, { body });
       found.push(made);
       comments.append(said(made, Date.now(), { page, thread, deleted, quote }));
       thread.comments.totalCount += 1;
       update();
-    }]], [resolve], page?.writing?.of(`reply ${thread.id}`));
-    resolve.addEventListener("click", () => act([resolve], reply.status, async () => {
+    };
+    reply = composer("Reply", [["Reply", answer]], [resolve], page?.writing?.of(`reply ${thread.id}`));
+    reply.text.addEventListener("input", update);
+    update();
+    // What is written goes with it, as one tap.
+    resolve.addEventListener("click", () => act([...reply.buttons, resolve], reply.status, async () => {
+      const body = reply.text.value.trim();
+      if (body) {
+        await answer(body);
+        reply.clear();
+      }
       const done = await send(`/api/thread/${thread.id}/resolve`, { resolved: !thread.isResolved });
       thread.isResolved = done.isResolved;
       box.open = !thread.isResolved;
@@ -2642,6 +2847,8 @@
   /** A file's section, whose rows are made when it is first near the screen or opened. */
   /** How many file sections were made, to name each one's body. */
   let made_files = 0;
+  /** What is said of a file viewed before its last change. */
+  const CHANGED = "changed since viewed";
 
   function fileSection(file, threads, viewed, now, page) {
     const boxes = new Map();
@@ -3131,6 +3338,8 @@
       await send("/api/viewed", { pull: page.pull.id, path: file.path, viewed: to });
       viewed = to;
       page.viewed?.[viewed ? "add" : "delete"](file.path);
+      page.stale?.delete(file.path);
+      stale.remove();
       marker.textContent = viewed ? "Mark not viewed" : "Mark viewed";
       if (tick) tick.setAttribute("aria-pressed", String(viewed));
       if (!viewed) return;
@@ -3141,11 +3350,14 @@
       else hold(element, was);
     }
     const unresolved = el("span", { class: "wait" });
+    // GitHub takes the mark of a file viewed away when it changes, and tells that apart.
+    const isStale = () => !page.read && Boolean(page.stale?.has(file.path));
+    const stale = el("span", { class: "wait" }, CHANGED);
     made_files += 1;
     body.id = `file-${made_files}`;
     const button = el("button", { "aria-expanded": String(open), "aria-controls": body.id, on: { click: () => set(!open) } },
       el("span", { class: "path" }, file.from && [...filePath(file.from), " -> "], filePath(file.path)),
-      el("span", { class: "facts small" }, unresolved, counts(file), wrong));
+      el("span", { class: "facts small" }, unresolved, counts(file), isStale() && stale, wrong));
     const element = el("section", { class: "file" }, el("div", { class: "head" }, button, tick), body);
 
     /** Its rows are made once it is near the screen: until then it is about their height. */
@@ -3174,6 +3386,7 @@
     return {
       file, threads, element, count,
       get viewed() { return viewed; },
+      get stale() { return isStale(); },
       get isOpen() { return open; },
       mark,
       /** Makes its rows if it is open: whether that was still to be done. */
@@ -3186,6 +3399,13 @@
       unfold: () => set(true, false),
       close: () => set(false),
       box: (t) => boxes.get(t),
+      /** The row of the new file's line `n`, its file opened, if the changes show it. */
+      line(n) {
+        const i = rowAt("RIGHT", n);
+        if (i < 0) return null;
+        set(true);
+        return lineAt.get(i);
+      },
     };
   }
 
@@ -3300,7 +3520,11 @@
       refresh();
     } } });
     const markAll = el("button", { type: "button", on: { click: () => act([markAll], status, async () => {
-      for (const s of files()) await s.mark(true);
+      const left = files();
+      for (const [i, s] of left.entries()) {
+        status.textContent = `${i + 1} of ${left.length}...`;
+        await s.mark(true);
+      }
     }).then(() => refresh()) } }, "Mark all viewed");
     // Beside the files it stays open, where there is room for it.
     const was = index.querySelector("details")?.open ?? wide();
@@ -3315,11 +3539,19 @@
         return el("button", { type: "button", class: "to", on: { click: () => go(s, () => s.element) } },
           el("span", { class: "path" }, filePath(s.file.path)),
           el("span", { class: "facts small" }, waiting > 0 && el("span", { class: "wait" }, `${waiting} open`), counts(s.file),
-            s.viewed && el("span", { class: "good" }, "viewed")));
+            s.viewed && el("span", { class: "good" }, "viewed"), s.stale && el("span", { class: "wait" }, CHANGED)));
       }));
     };
     page.go = (to) => goTo(to, sections);
     page.nextThread = () => nextComment();
+    /** Goes to `line` of `path`, and gives whether the changes show it. */
+    page.toLine = (path, line) => {
+      const s = sections.find((s) => s.file.path === path);
+      // Those of a range of commits may be shown instead.
+      const row = s?.element.isConnected && s.line(line);
+      if (row) goTo(belowName(s, row), sections);
+      return Boolean(row);
+    };
     refresh = () => {
       drawIndex();
       page.glance?.();
@@ -3446,7 +3678,7 @@
   async function pullPage(path, current) {
     const api = `/api/pull/${path}`;
     // Marks are no reason to show nothing.
-    const marks = ask(`${api}/viewed`).catch(() => []);
+    const marks = ask(`${api}/viewed?changed=true`).catch(() => ({ viewed: [], changed: [] }));
     let first = ask(`${api}/files?page=1`);
     first.catch(() => {});
     // The larger part, not waited for to show the rest (DWEB-61).
@@ -3480,7 +3712,7 @@
       try {
         const now = await ask(api);
         for (const name of ["state", "isDraft", "mergeable", "mergeStateStatus", "reviewDecision", "latestReviews", "latestOpinionatedReviews",
-          "reviewRequests", "autoMergeRequest", "viewerCanUpdateBranch", "headRef"]) pull[name] = now[name];
+          "reviewRequests", "viewerLatestReview", "autoMergeRequest", "viewerCanUpdateBranch", "headRef"]) pull[name] = now[name];
         if (now.headRefOid === (page.tip || pull.headRefOid)) pull.commits = now.commits;
       } catch { /* shown as it was */ }
       for (const draw of page.parts) draw();
@@ -3515,7 +3747,7 @@
       live(page, () => pull.bodyHTML && description(page), () => pull.bodyHTML),
       waitingRuns(pull, page), live(page, () => checks(pull, page)), live(page, () => reviewers(pull, page)), assignees(pull, page), labels(pull, page),
       linked("Linked issues", pull.linked, "issue"), more(pull, page), talk,
-      rangePicker(api, pull, (range) => load(range)),
+      rangePicker(page, (range) => load(range)),
       el("div", { class: "columns" }, index, el("div", {}, wrapToggle(list), page.suggestions.box, list, progress)),
       stackSteps(page), review, mergeBox(page), banner);
     readStack(page, stacking);
@@ -3532,8 +3764,10 @@
       missing > 0 && el("p", { class: "pad muted small" }, outside(`${pull.url}/files`, `${missing} more review threads are on GitHub.`))]));
     // What was said on the whole is here before the files, whose threads may be meant.
     const found = commentIn(location.hash) && reveal((to) => goTo(to, sections));
-    const viewed = new Set(await marks);
+    const marked = await marks;
+    const viewed = new Set(marked.viewed);
     page.viewed = viewed;
+    page.stale = new Set(marked.changed);
     let shown = 0;
     // A range's files are only read: their threads, marks, and lines are of all the changes.
     const add = (file, range) => {
@@ -3783,28 +4017,23 @@
     const jobRow = (job) => {
       const ran = job.completedAt && job.state !== "SKIPPED";
       const said = el("span", { class: "small", role: "status" });
-      const log = el("pre", { class: "log", hidden: !logs.has(job.id) }, logs.get(job.id));
-      const show = ran && el("button", { type: "button", on: { click: () => {
-        if (!log.hidden) {
-          log.hidden = true;
-          logs.delete(job.id);
-          return null;
-        }
-        return act([show], said, async () => {
-          const { lines } = await ask(`${api}/job/${job.id}/log`).catch((error) => { throw Object.assign(error, { github: job.url }); });
-          logs.set(job.id, lines.join("\n") || "The log is empty.");
-          log.textContent = logs.get(job.id);
-          log.hidden = false;
-          log.scrollTop = log.scrollHeight;
-        });
-      } } }, "Log");
+      const holder = logs.get(job.id) || el("div", { class: "said-by" });
+      logs.set(job.id, holder);
+      const show = ran && shows("Log", holder, said, async () => {
+        const [notes, { lines }] = await Promise.all([
+          state(job.state).className === "bad" ? noted(job.id, found.run.head).catch(() => []) : [],
+          ask(`${api}/job/${job.id}/log`).catch((error) => { throw Object.assign(error, { github: job.url }); })]);
+        const log = logBox(lines);
+        holder.replaceChildren(...notes, log.element);
+        log.aim();
+      });
       const box = card(el("span", {}, job.name, " ", state(job.state), " ",
         job.startedAt && job.state !== "SKIPPED" && job.state !== "QUEUED" && el("span", { class: "muted small" }, took(job.startedAt, job.completedAt))),
       open.get(job.id) ?? state(job.state).className === "bad",
       job.steps.map((step) => el("div", { class: "check" }, step.name, " ", state(step.state))),
       !job.steps.length && el("p", { class: "muted small" }, "No steps."),
       el("div", { class: "buttons" }, show, !goes() && ran && found.canWrite && does("Re-run job", { action: "rerun_job", job: job.id }, "Started again."), said),
-      log);
+      holder);
       box.querySelector("summary").addEventListener("click", () => open.set(job.id, !box.open));
       return box;
     };
@@ -3900,6 +4129,42 @@
       .map(([path, low]) => [rank(low), path]).sort((a, b) => a[0] - b[0]).slice(0, most).map(([, path]) => path);
   }
 
+  /** Where `words` are looked for in the code of the repository `at`. */
+  const finds = (at, words) => `/code/${at}?${new URLSearchParams({ find: words })}`;
+
+  /** The files of the repository `at` that hold `words`, on its default branch (DWEB-85). */
+  async function findPage(at, words) {
+    document.title = `${words} - ${at}`;
+    const input = el("input", { type: "search", value: words, "aria-label": "Find text in the code", autocapitalize: "off", autocorrect: "off", spellcheck: "false" });
+    const count = el("span", { class: "muted small" });
+    /** A piece of a file, which leads to its first line with one of the words. */
+    const piece = (path, { text, words }) => {
+      const lines = text.replace(/^\s*\n|\s+$/g, "").split("\n");
+      const where = (line) => words.flatMap((word) => {
+        const at = [];
+        for (let i = line.indexOf(word); word && i >= 0; i = line.indexOf(word, i + word.length)) at.push([i, i + word.length]);
+        return at;
+      }).sort((a, b) => a[0] - b[0]);
+      const hit = lines.find((line) => where(line).length) || lines[0];
+      const [found, carry] = [grammar(path), {}];
+      return el("a", { class: "piece diff", href: `/code/${at}?${new URLSearchParams({ path })}#find=${encodeURIComponent(hit)}` },
+        lines.map((line) => el("div", { class: "ln" }, code(line, found, carry, where(line)))));
+    };
+    const read = (page) => ask(`/api/repo/${at}/find?${new URLSearchParams({ q: words, page })}`).then((found) => {
+      count.textContent = plural(found.total, "file");
+      return found;
+    });
+    const results = await paged(read, ({ path, pieces }) => el("section", { class: "hit" },
+      el("a", { class: "path", href: `/code/${at}?${new URLSearchParams({ path })}` }, filePath(path)), pieces.map((p) => piece(path, p))),
+    "Nothing found. GitHub looks for whole words, on the default branch.");
+    show(el("header", { class: "pad" }, el("h1", {}, "Find in the code"), count),
+      el("form", { class: "open", role: "search", on: { submit: (event) => {
+        event.preventDefault();
+        if (input.value.trim()) location.assign(finds(at, input.value.trim()));
+      } } }, input, el("button", {}, "Find")),
+      results);
+  }
+
   /** The directories open in the tree of `of`, so reading the page again leaves them so. */
   let grown = { of: "", open: new Set() };
 
@@ -3911,6 +4176,8 @@
   async function codePage(owner, repo, current) {
     const { history } = window;
     const at = `${owner}/${repo}`;
+    const words = new URLSearchParams(location.search).get("find")?.trim();
+    if (words) return findPage(at, words);
     const api = `/api/repo/${at}`;
     const ref = new URLSearchParams(location.search).get("ref") || "";
     const named = () => (new URLSearchParams(location.search).get("path") || "").replace(/^\/+|\/+$/g, "");
@@ -4035,22 +4302,24 @@
       next.focus();
     }
 
-    // Going to a file by its name.
+    // Going to a file by its name, or by what is in it.
     const found = el("div", { class: "nodes", hidden: true });
-    const wanted = el("input", { type: "search", placeholder: "Go to file", "aria-label": "Go to file", autocapitalize: "off", autocorrect: "off", spellcheck: "false",
+    const wanted = el("input", { type: "search", placeholder: folders ? "Go to file or text" : "Find text", "aria-label": folders ? "Go to file" : "Find text in the code", autocapitalize: "off", autocorrect: "off", spellcheck: "false",
       on: {
         input: () => {
           const words = wanted.value.trim();
           found.hidden = !words;
           tree.hidden = Boolean(words);
           const paths = words ? filesNamed(list.files, words) : [];
-          found.replaceChildren(...present(paths.length ? paths.map((path) => row({ path, dir: false }, 0, filePath(path)))
-            : [el("p", { class: "small muted" }, "No file is named so.")]));
+          found.replaceChildren(...present([paths.length ? paths.map((path) => row({ path, dir: false }, 0, filePath(path)))
+            : folders && el("p", { class: "small muted" }, "No file is named so."),
+          words && el("a", { class: "inside", href: finds(at, words) }, icon("search"), el("span", {}, "Find ", el("b", {}, words), " in the code"))]));
         },
         keydown: (event) => {
           const first = !found.hidden && found.querySelector(".node");
           if (event.key === "Escape") leave();
           else if (event.key === "Enter" && first) first.click();
+          else if (event.key === "Enter" && wanted.value.trim()) location.assign(finds(at, wanted.value.trim()));
           else if (event.key === "ArrowDown") (first || tree.querySelector("[tabindex='0']"))?.focus();
           else return;
           event.preventDefault();
@@ -4095,7 +4364,7 @@
     // What is chosen in the tree.
     const head = el("header", { class: "about" });
     const body = el("div", { class: "what" });
-    const side = el("aside", { class: "tree" }, el("div", { class: "find" }, picker, folders && wanted),
+    const side = el("aside", { class: "tree" }, el("div", { class: "find" }, picker, wanted),
       !folders && el("p", { class: "small muted" }, "GitHub does not list all the files of a repository this large, so there is no going to one by name."),
       found, tree);
     const box = el("div", { class: "browse" }, head, side, body);
@@ -4263,7 +4532,7 @@
         const missing = folders && !dir && !list.files.some(([name]) => name === path);
         if (missing) throw new Error(`There is no ${path} here${ref ? ` at ${label(ref)}` : ""}.`);
         const module = folders && list.files.some(([name, bytes]) => name === path && bytes === null);
-        if (/^#L\d/.test(location.hash)) plain = true;
+        if (/^#(L\d|find=)/.test(location.hash)) plain = true;
         const of = dir || module ? null : (await read(path)).file;
         await reveal(path);
         const made = module ? el("p", { class: "pad muted" }, outside(onGitHub(), "This is another repository, kept as a submodule: view it on GitHub."))
@@ -4295,6 +4564,12 @@
           el("a", { href: `/commit/${at}/${commit.sha}` }, titled(commit.message)),
           el("span", { title: new Date(commit.date).toLocaleString() }, ago(commit.date, Date.now()))]));
       }, () => {});
+      const [, sought] = /^#find=(.+)$/.exec(location.hash) || [];
+      if (sought) {
+        // GitHub's search gives a line without its number: the address names it by that from here.
+        const n = [...body.querySelectorAll(".ln > .c")].findIndex((cell) => cell.textContent.trim() === decoded(sought).trim());
+        history.replaceState(history.state, "", to(path) + (n < 0 ? "" : `#L${n + 1}`));
+      }
       const line = markLines();
       if (top !== null) window.scrollTo(0, top);
       else if (line) line.scrollIntoView({ block: "center" });
@@ -4307,7 +4582,7 @@
       const link = event.target.closest("a[href]");
       if (!link || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || link.target) return;
       const url = new URL(link.href);
-      if (url.pathname !== location.pathname || (url.searchParams.get("ref") || "") !== ref) return;
+      if (url.pathname !== location.pathname || url.searchParams.has("find") || (url.searchParams.get("ref") || "") !== ref) return;
       event.preventDefault();
       const path = url.searchParams.get("path") || "";
       const node = tree.contains(link) ? nodes.get(path) : null;
@@ -4334,7 +4609,7 @@
     };
     const keyed = (event) => {
       if (event.key === "Escape") picker.open = false;
-      if (event.key !== "t" || !folders || event.metaKey || event.ctrlKey || event.altKey || event.target.closest?.("input, textarea, select")) return;
+      if (event.key !== "t" || event.metaKey || event.ctrlKey || event.altKey || event.target.closest?.("input, textarea, select")) return;
       event.preventDefault();
       box.classList.remove("turned");
       wanted.focus();
@@ -4423,7 +4698,8 @@
   }
 
   /** Which changes the files show: all, those since the user's last review, or a commit's. */
-  function rangePicker(api, pull, load) {
+  function rangePicker(page, load) {
+    const { api, pull } = page;
     const reviewed = pull.viewerLatestReview?.commit?.oid;
     const head = pull.headRefOid;
     const since = reviewed && reviewed !== head && el("option", { value: "since" }, "Since your last review");
@@ -4435,13 +4711,26 @@
       select.append(group);
       // Newest first, so the reviewed one's place is how many came after.
       const after = found.findIndex((c) => c.sha === reviewed);
-      if (since && after > 0) since.textContent = `Since your last review (${plural(after, "new commit")})`;
+      if (since && after > 0) {
+        since.textContent = `Since your last review (${plural(after, "new commit")})`;
+        page.since.commits = after;
+        page.glance?.();
+      }
     }).catch(() => {});
-    select.addEventListener("change", () => {
+    const pick = () => {
       const to = select.value;
       load(to === "" ? null : to === "since" ? { from: reviewed, to: head } : { to });
-    });
-    return el("div", { class: "pad range" }, select);
+    };
+    select.addEventListener("change", pick);
+    const element = el("div", { class: "pad range" }, select);
+    // What came after the review is what is left to read: a tap away under the title.
+    page.since = since && { of: reviewed, commits: 0, show() {
+      select.value = "since";
+      pick();
+      element.scrollIntoView({ block: "start" });
+    } };
+    page.glance?.();
+    return element;
   }
 
   /** Whether the page shown is a list, which is read again when come back to. */
@@ -4714,7 +5003,7 @@
       : browse ? codePage(browse[1], browse[2], current)
       : past ? (past[1] === "commits" ? commitsPage : releasesPage)(past[2], past[3])
       : run ? runPage(run[1], run[2], run[3], current) : runs ? runsPage(runs[1], runs[2])
-      : location.pathname === "/search" ? searchPage() : home()));
+      : location.pathname === "/search" ? searchPage() : location.pathname === "/notifications" ? inboxPage(current) : home()));
   }
 
   // The menu over the bar goes when something else is touched.

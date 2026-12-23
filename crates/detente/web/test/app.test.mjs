@@ -80,7 +80,7 @@ const pull = (extra = {}) => ({
 const PATCH = "@@ -1,2 +1,3 @@\n one\n-two\n+TWO\n+<script>\n@@ -20,1 +21,1 @@ fn f() {\n-x\n+y\n\\ No newline at end of file";
 const file = (path, extra = {}) => ({ path, from: null, status: "modified", additions: 3, deletions: 2, patch: PATCH, ...extra });
 const answers = (p, files, viewed = []) => ({
-  "/api/pull/o/r/7": p, "/api/pull/o/r/7/files?page=1": files, "/api/pull/o/r/7/viewed": viewed,
+  "/api/pull/o/r/7": p, "/api/pull/o/r/7/files?page=1": files, "/api/pull/o/r/7/viewed?changed=true": { viewed, changed: [] },
 });
 
 test("patches are read into numbered rows", async () => {
@@ -1180,6 +1180,48 @@ test("the files show all changes, those since your last review, or one commit's"
   const reviewed = pull({ headRefOid: c3, viewerLatestReview: { commit: { oid: c3 } } });
   const same = await page("/pr/o/r/7", answers(reviewed, [file("a.rs")]));
   assert.deepEqual([...same.view.querySelectorAll(".range option")].map((o) => o.value), [""]);
+  assert.equal(button(same.view, "Changed since your review"), undefined);
+});
+
+test("what came since the review is a tap away, and files changed since they were viewed are told apart", async () => {
+  const c2 = "c2".padEnd(40, "0");
+  const mine = { headRefOid: c2, id: "P1", viewerLatestReview: { commit: { oid: "c1" } } };
+  const given = answers(pull(mine), [file("a.rs"), file("b.rs")]);
+  given["/api/pull/o/r/7/viewed?changed=true"] = { viewed: [], changed: ["a.rs"] };
+  given["/api/pull/o/r/7/commits"] = [{ sha: c2, message: "second" }, { sha: "c1", message: "first" }];
+  given[`/api/pull/o/r/7/range?from=c1&to=${c2}`] = { files: [file("a.rs")], diverged: false };
+  given["/api/pull/o/r/7/review"] = { state: "APPROVED" };
+  given["/api/viewed"] = { viewed: true };
+  const { view, window } = await page("/pr/o/r/7", given);
+  await settle(window);
+  const heads = () => [...view.querySelectorAll(".file .head")].map((h) => /changed since viewed/.test(h.textContent));
+  assert.deepEqual(heads(), [true, false]);
+  const listed = () => [...view.querySelectorAll(".files .to")].map((h) => /changed since viewed/.test(h.textContent));
+  assert.deepEqual(listed(), [true, false]);
+  view.querySelector(".file .tick").click();
+  await settle(window);
+  assert.deepEqual([heads(), listed()], [[false, false], [false, false]]);
+
+  button(view, "1 new commit since your review").click();
+  await settle(window);
+  assert.equal(view.querySelector(".range select").value, "since");
+  assert.equal(view.querySelectorAll(".file").length, 1);
+  // Reviewed again, it is gone.
+  given["/api/pull/o/r/7"] = pull({ ...mine, viewerLatestReview: { commit: { oid: c2 } } });
+  button(view.querySelector("#review"), "Approve").click();
+  await settle(window);
+  assert.equal(button(view, "1 new commit since your review"), undefined);
+
+  // Commits that are gone are not counted, and the author has none to read.
+  given["/api/pull/o/r/7"] = pull(mine);
+  given["/api/pull/o/r/7/commits"] = [{ sha: c2, message: "second" }];
+  const rebased = await page("/pr/o/r/7", given);
+  await settle(rebased.window);
+  assert.ok(button(rebased.view, "Changed since your review"));
+  given["/api/pull/o/r/7"] = pull({ ...mine, viewerDidAuthor: true });
+  const own = await page("/pr/o/r/7", given);
+  await settle(own.window);
+  assert.equal(button(own.view, "Changed since your review"), undefined);
 });
 
 test("lines are commented on in ranges, with suggestions, or kept for the review", async () => {
@@ -1274,6 +1316,44 @@ test("lines are commented on in ranges, with suggestions, or kept for the review
 
   const broken = await page("/pr/o/r/7", given, (w) => w.localStorage.setItem("pending:o/r/7", "{"));
   assert.equal(broken.view.querySelector(".pending"), null);
+});
+
+test("a reply goes with resolving its thread, marking all files says how far it is, and signing in comes back to a comment", async () => {
+  const given = answers(pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 1, nodes: [thread({ id: "T1" })] } }), [file("a.rs"), file("b.rs")]);
+  given["/api/thread/T1/reply"] = said("<p>done</p>", { id: "PRRC_10" });
+  given["/api/thread/T1/resolve"] = { isResolved: true };
+  given["/api/viewed"] = { viewed: true };
+  const { view, window, sent } = await page("/pr/o/r/7", given);
+  await settle(window);
+  const box = view.querySelector("details.thread");
+  const text = box.querySelector(".compose textarea");
+  const write = (value) => {
+    text.value = value;
+    text.dispatchEvent(new window.Event("input"));
+  };
+  assert.ok(button(box, "Resolve"));
+  write("done");
+  button(box, "Reply and resolve").click();
+  await settle(window);
+  assert.deepEqual(sent.slice(-2).map(({ url, body }) => [url, body]),
+    [["/api/thread/T1/reply", { body: "done" }], ["/api/thread/T1/resolve", { resolved: true }]]);
+  assert.deepEqual([text.value, box.open, Boolean(button(box, "Unresolve"))], ["", false, true]);
+  // One that was not sent does not resolve it.
+  write("again");
+  delete given["/api/thread/T1/reply"];
+  const count = sent.length;
+  button(box, "Reply and unresolve").click();
+  await settle(window);
+  assert.deepEqual([sent.length, text.value], [count + 1, "again"]);
+
+  const files = view.querySelector(".files");
+  button(files, "Mark all viewed").click();
+  assert.match(files.querySelector("[role=status]").textContent, /^1 of 2\.\.\.$/);
+  await settle(window);
+  assert.match(files.querySelector("summary").textContent, /2 viewed/);
+
+  const out = await page("/pr/o/r/7#discussion_r12", { "/api/pull/o/r/7": [401, { error: "signed out" }] });
+  assert.equal(out.view.querySelector("a.button").getAttribute("href"), "/login?next=%2Fpr%2Fo%2Fr%2F7%23discussion_r12");
 });
 
 test("what was done to the files stays when another range was shown between", async () => {
@@ -1617,10 +1697,11 @@ test("checks show failed jobs' logs and run them again", async () => {
   assert.equal(button(test, "Re-run failed jobs"), undefined, "once per run");
   button(build, "Log").click();
   await settle(window);
-  const log = build.querySelector(".log");
-  assert.deepEqual([log.hidden, log.textContent], [false, "one\ntwo"]);
+  assert.equal(build.querySelector(".log").textContent, "one\ntwo");
+  assert.equal(button(build, "Log").getAttribute("aria-expanded"), "true");
   button(build, "Log").click();
-  assert.equal(log.hidden, true);
+  assert.equal(build.querySelector(".log"), null);
+  assert.equal(button(build, "Log").getAttribute("aria-expanded"), "false");
   button(test, "Log").click();
   await settle(window);
   assert.match(test.textContent, /no \/api\/pull\/o\/r\/7\/log\/12/);
@@ -1631,6 +1712,50 @@ test("checks show failed jobs' logs and run them again", async () => {
   await settle(window);
   assert.deepEqual(sent.at(-1).body, { action: "rerun", run: 5 });
   assert.match(build.textContent, /Started again\./);
+});
+
+test("a failed check says what it noted, and its log starts near the last error", async () => {
+  const failing = { __typename: "CheckRun", name: "lint", status: "COMPLETED", conclusion: "FAILURE", databaseId: 11, checkSuite: { workflowRun: { databaseId: 5 } } };
+  const other = { ...failing, name: "coverage", databaseId: 12, checkSuite: { workflowRun: null }, detailsUrl: "https://coverage.example/1" };
+  const silent = { ...other, name: "silent", databaseId: 13 };
+  const unread = { ...other, name: "unread", databaseId: 14 };
+  const rollup = { state: "FAILURE", contexts: { nodes: [failing, other, silent, unread] } };
+  const given = answers(pull({ headRefOid: COMMIT, commits: { nodes: [{ commit: { statusCheckRollup: rollup } }] } }), [file("src/a.rs")]);
+  const lines = Array.from({ length: 100 }, (_, i) => `line ${i}`);
+  given["/api/pull/o/r/7/log/11"] = { lines: [...lines, "error: it failed", "cleaning up"] };
+  const shown = Number(/\+(\d+)/.exec(file("src/a.rs").patch)[1]);
+  given["/api/repo/o/r/check/11"] = { title: null, summaryHTML: null, notes: [
+    { path: "src/a.rs", line: shown, level: "failure", title: "unused", message: "unused variable" },
+    { path: "src/b.rs", line: 4, level: "warning", title: null, message: "too long" },
+    { path: null, line: null, level: "failure", title: null, message: "Docker pull failed" }] };
+  given["/api/repo/o/r/check/12"] = { title: "80% covered", summaryHTML: "<p>Less than before</p>", notes: [] };
+  given["/api/repo/o/r/check/13"] = { title: null, summaryHTML: null, notes: [] };
+  const { view, window } = await page("/pr/o/r/7", given);
+  const [lint, coverage, quiet, failed] = view.querySelectorAll(".check");
+  button(lint, "Log").click();
+  await settle(window);
+  const log = lint.querySelector(".log");
+  assert.deepEqual([log.textContent.split("\n")[0], log.querySelector(".bad").textContent], ["line 40", "error: it failed"]);
+  button(lint, "40 earlier lines").click();
+  assert.deepEqual([log.textContent.split("\n").length, button(lint, "40 earlier lines")], [102, undefined]);
+  assert.match(log.textContent, /^line 0\n.*line 39\nline 40\n/s);
+  assert.deepEqual([...lint.querySelectorAll(".noted")].map((n) => n.textContent),
+    [`src/a.rs:${shown}unusedunused variable`, "src/b.rs:4too long", "Docker pull failed"]);
+  // A line among the changes is gone to, another is in its file.
+  let gone = null;
+  window.Element.prototype.scrollIntoView = function () { gone = this; };
+  const [here, there] = lint.querySelectorAll(".noted a");
+  here.click();
+  await settle(window);
+  assert.equal(gone.querySelector(".n").textContent, String(shown));
+  assert.equal(window.location.pathname, "/pr/o/r/7");
+  assert.equal(there.getAttribute("href"), `/code/o/r?ref=${COMMIT}&path=src%2Fb.rs#L4`);
+  // Another app's has no log, and says what it says.
+  for (const check of [coverage, quiet, failed]) button(check, "Details").click();
+  await settle(window);
+  assert.match(coverage.textContent, /80% coveredLess than before/);
+  assert.match(quiet.textContent, /It says nothing more\./);
+  assert.equal([...failed.querySelectorAll("a")].at(-1).href, "https://coverage.example/1");
 });
 
 test("an approval stands though its author commented since, and what is left out is told", async () => {
@@ -1700,12 +1825,20 @@ test("reviewers are requested and labels changed", async () => {
   assert.doesNotMatch(card().textContent, /cy requested/);
   // A review that stands is dismissed with why, and not without.
   const count = sent.length;
-  window.prompt = () => " ";
-  card().querySelector("[aria-label='Dismiss the review of bo']").click();
+  const dismiss = () => card().querySelector("[aria-label='Dismiss the review of bo']").click();
+  dismiss();
+  button(card(), "Cancel").click();
+  assert.equal(button(card(), "Dismiss review"), undefined);
+  dismiss();
+  assert.equal(button(card(), "Dismiss review").disabled, true);
+  const why = card().querySelector("[aria-label='Why the review is dismissed']");
+  why.value = " stale ";
+  why.dispatchEvent(new window.Event("input"));
+  // It stays when the card is made anew.
+  assert.equal(sent.length, count);
+  card().querySelector("[aria-label='Ask bo to review again']").click();
   await settle(window);
-  assert.equal(sent.length, count, "nothing is sent without a reason");
-  window.prompt = () => "stale";
-  card().querySelector("[aria-label='Dismiss the review of bo']").click();
+  button(card(), "Dismiss review").click();
   assert.equal(window.document.getElementById("progress").hidden, false, "a line shows while it is sent");
   await settle(window);
   assert.deepEqual(sent.at(-1).body, { action: "dismiss", review: 9, message: "stale" });
@@ -3061,7 +3194,82 @@ test("a commit and a comparison show their files without a pull request", async 
   assert.match(full.view.textContent, /GitHub lists 300 files at most/);
 });
 
-const card = (view, name) => [...view.querySelectorAll("details.card")].find((c) => c.querySelector("summary").textContent.startsWith(name));
+test("notifications are opened, done with, and marked read", async () => {
+  const note = (id, extra = {}) => ({ id, unread: true, reason: "review_requested", updatedAt: when, title: `Note \`${id}\``, kind: "PullRequest", repo: "o/r", number: 7,
+    path: `/pr/o/r/7#issuecomment-${id}`, url: null, state: "OPEN", author: { login: "ann" }, ...extra });
+  const rows = [note("1"), note("2", { state: "MERGED", reason: "subscribed", unread: false }),
+    note("3", { kind: "Discussion", number: null, path: null, url: "https://github.com/o/r/discussions", state: undefined, author: undefined, reason: "some_new_one" })];
+  const who = { login: "me", wide: true, wider: true };
+  const given = {
+    "/api/who": who, "/api/notifications?page=1": { rows, more: true }, "/api/notifications/1": {}, "/api/notifications/2": {},
+    "/api/notifications/3": [502, { error: "GitHub said no" }], "POST /api/notifications": {},
+  };
+  const { window, view, top, asked, sent } = await page("/notifications", given);
+  assert.equal(top.querySelector("a[target]").href, "https://github.com/notifications");
+  const notes = () => [...view.querySelectorAll(".note")];
+  assert.deepEqual(notes().map((n) => n.querySelector("a").getAttribute("href")), ["/pr/o/r/7#issuecomment-1", "/pr/o/r/7#issuecomment-2", "https://github.com/o/r/discussions"]);
+  assert.match(notes()[0].textContent, /o\/r #7Note 1ann, 3h agowants your review/);
+  assert.match(notes()[1].textContent, /mergedwatching/);
+  assert.match(notes()[2].textContent, /some new one/);
+  assert.deepEqual(notes().map((n) => Boolean(n.querySelector(".news"))), [true, false, true]);
+  assert.equal(notes()[2].querySelector("a").target, "_blank");
+
+  // Opening one reads it.
+  window.document.addEventListener("click", (event) => event.preventDefault());
+  notes()[0].querySelector("a").click();
+  notes()[0].querySelector("a").click();
+  assert.equal(notes()[0].querySelector(".news"), null);
+  assert.deepEqual(sent.splice(0), [{ url: "/api/notifications/1", body: { action: "read" } }]);
+  // One done with is gone, and the next has the focus.
+  button(view, "Done with Note `2`").click();
+  await settle(window);
+  assert.deepEqual(sent.splice(0), [{ url: "/api/notifications/2", body: { action: "done" } }]);
+  assert.equal(notes().length, 2);
+  assert.equal(window.document.activeElement.getAttribute("aria-label"), "Done with Note `3`");
+  // One that fails stays, and says so.
+  button(view, "Done with Note `3`").click();
+  await settle(window);
+  assert.match(notes()[1].textContent, /GitHub said no/);
+  assert.equal(button(view, "Done with Note `3`").disabled, false);
+
+  // Those taken off the list moved the others up: the first page is read again.
+  given["/api/notifications?page=1"] = { rows: [rows[2], note("4")], more: false };
+  button(view, "Load more").click();
+  await settle(window);
+  assert.deepEqual(notes().map((n) => n.querySelector("b").textContent), ["Note 1", "Note 3", "Note 4"]);
+  assert.equal(button(view, "Load more").hidden, true);
+  given["/api/notifications?page=1"] = { rows: [], more: false };
+  button(view, "Mark all as read").click();
+  assert.equal(sent.some((s) => s.body.until), false, "asked first");
+  button(view, "Mark as read").click();
+  await settle(window);
+  assert.ok(Date.now() - Date.parse(sent.find((s) => s.body.until).body.until) < 60e3);
+  assert.match(view.textContent, /Nothing unread\./);
+
+  const all = await page("/notifications?show=all", { "/api/who": who, "/api/notifications?all=true&page=1": { rows: [], more: false } });
+  assert.match(all.view.textContent, /No notifications\./);
+  assert.equal(all.view.querySelector("[aria-current=page]").textContent, "All");
+
+  // The GitHub App is given none, which is said without asking.
+  const apped = await page("/notifications", { "/api/who": { login: "me", wide: false, wider: true } });
+  assert.match(apped.view.textContent, /only to an OAuth sign in/);
+  assert.equal(apped.view.querySelector("a.primary").getAttribute("href"), "/login?with=oauth&next=%2Fnotifications");
+  assert.equal(apped.asked.some((a) => a.includes("/api/notifications")), false);
+  const out = await page("/notifications", { "/api/who": [401, {}], "/api/notifications?page=1": [401, { error: "signed out" }] });
+  assert.match(out.view.textContent, /Sign in with GitHub/);
+
+  // The first page has how many are not read.
+  const home = { "/api/pulls": { requested: none, mine: none, reviewed: none }, "/api/notifications?brief=true": { rows, more: true } };
+  const first = await page("/", { ...home, "/api/me": { login: "me", wide: true } });
+  await settle(first.window);
+  assert.equal(first.top.querySelector(".bell").textContent, "3+");
+  assert.equal(first.top.querySelector(".bell").getAttribute("aria-label"), "Notifications (3+ unread)");
+  const app = await page("/", { ...home, "/api/me": { login: "me", wide: false } });
+  assert.equal(app.top.querySelector(".bell"), null);
+  assert.equal(app.made.named("https://github.com/notifications?query=x"), "/notifications");
+});
+
+const card = (view, name) =>[...view.querySelectorAll("details.card")].find((c) => c.querySelector("summary").textContent.startsWith(name));
 const choose = (window, select, value) => {
   select.value = value;
   select.dispatchEvent(new window.Event("change"));
@@ -3905,6 +4113,49 @@ test("what cannot be shown of a repository says why, beside its tree", async () 
   assert.match(cut.view.textContent, /2 more lines on GitHub/);
 });
 
+test("text is found in a repository's code, and leads to its line", async () => {
+  const piece = (text, ...words) => ({ text, words });
+  const [line] = TEXT.split("\n").filter((l) => l.trim());
+  const [word] = /\w+/.exec(line);
+  const row = { path: "src/lib.rs", pieces: [piece(`\n// before\n${line}\n`, word), piece("nothing", "gone")] };
+  const given = { ...code(), "/api/repo/o/r/find?q=let+x&page=1": { total: 31, more: true, rows: [row, { path: "x.rs", pieces: [] }] },
+    "/api/repo/o/r/find?q=let+x&page=2": { total: 31, more: false, rows: [{ path: "y.rs", pieces: [] }] },
+    "/api/repo/o/r/find?q=none&page=1": { total: 0, more: false, rows: [] } };
+  const { view, window, top } = await page("/code/o/r?find=let+x", given);
+  await settle(window);
+  assert.match(view.querySelector("header").textContent, /31 files/);
+  assert.equal(view.querySelector("input").value, "let x");
+  assert.equal(top.querySelector("a[target]").href, "https://github.com/search?type=code&q=repo%3Ao%2Fr+let+x");
+  assert.deepEqual([...view.querySelectorAll(".hit > .path")].map((a) => a.getAttribute("href")), ["/code/o/r?path=src%2Flib.rs", "/code/o/r?path=x.rs"]);
+  const [first, second] = view.querySelectorAll(".piece");
+  assert.equal(first.querySelector("mark").textContent, word);
+  assert.equal(first.querySelectorAll(".ln").length, 2);
+  assert.equal(second.getAttribute("href"), "/code/o/r?path=src%2Flib.rs#find=nothing");
+  button(view, "Load more").click();
+  await settle(window);
+  assert.equal(view.querySelectorAll(".hit").length, 3);
+  const none = await page("/code/o/r?find=none", given);
+  assert.match(none.view.textContent, /Nothing found\./);
+
+  // What a piece leads to is its line, which the address then names; one that is gone names none.
+  const there = await page(first.getAttribute("href"), given);
+  await settle(there.window);
+  assert.match(there.window.location.hash, /^#L\d+$/);
+  assert.equal(there.view.querySelector(".ln.at .c").textContent, line);
+  const gone = await page(second.getAttribute("href"), given);
+  await settle(gone.window);
+  assert.deepEqual([gone.window.location.hash, gone.view.querySelector(".ln.at")], ["", null]);
+
+  // It is offered where a file is gone to by its name.
+  const { view: tree, window: at } = await page("/code/o/r", given);
+  await settle(at);
+  const box = tree.querySelector("input[aria-label='Go to file']");
+  box.value = "lib";
+  box.dispatchEvent(new at.Event("input", { bubbles: true }));
+  assert.equal(tree.querySelector(".inside").getAttribute("href"), "/code/o/r?find=lib");
+  assert.equal(tree.querySelector(".inside").textContent, "Find lib in the code");
+});
+
 test("a very large repository's directories are read as they are opened", async () => {
   const entry = (path, dir = false) => ({ name: path.split("/").at(-1), path, dir, size: 5 });
   const given = {
@@ -3916,6 +4167,11 @@ test("a very large repository's directories are read as they are opened", async 
   const { view, window, asked } = await page("/code/o/r?path=src", given);
   assert.deepEqual(treeOf(view), ["src v", "  deep >", "a.rs"]);
   assert.equal(view.querySelector("input[aria-label='Go to file']"), null);
+  const box = view.querySelector("input[aria-label='Find text in the code']");
+  box.value = "x";
+  box.dispatchEvent(new window.Event("input", { bubbles: true }));
+  assert.equal(view.querySelector(".nodes:not([hidden])").textContent, "Find x in the code");
+  press(window, box, "Escape");
   assert.match(view.querySelector(".tree").textContent, /does not list all the files/);
   nodeOf(view, "deep").click();
   assert.match(view.querySelector(".tree").textContent, /Loading/);

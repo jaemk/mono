@@ -23,6 +23,7 @@ pub fn routes() -> Router<State> {
         .route("/api/repo/{owner}/{repo}/run/{id}", get(run))
         .route("/api/repo/{owner}/{repo}/run/{id}/act", post(act))
         .route("/api/repo/{owner}/{repo}/job/{id}/log", get(job_log))
+        .route("/api/repo/{owner}/{repo}/check/{id}", get(check))
 }
 
 /// A run or a job named in a path.
@@ -223,6 +224,65 @@ async fn job_log(
         job: id,
     };
     log(AxumState(state), Path(path), signed_in).await
+}
+
+/// How many of what a check noted on lines are read.
+const NOTES: usize = 50;
+
+/// What a check says besides its log: its title and summary, and what it noted on lines, the
+/// failures first (DWEB-84).
+async fn check(
+    AxumState(state): AxumState<State>,
+    Path(at): Path<Numbered>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    let named = at.named();
+    if !named.ok() {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
+        return refusal;
+    }
+    let token = &session.token;
+    let path = format!("{}/check-runs/{}", named.repo_path(), at.id);
+    let noted = format!("{path}/annotations?per_page={NOTES}");
+    let (said, noted) = tokio::join!(
+        github::get(&state, token, &path),
+        github::get(&state, token, &noted)
+    );
+    let said = match said {
+        Ok(said) => said["output"].clone(),
+        Err(e) => return refused(&state, jar, e),
+    };
+    let summary = said["summary"].as_str().filter(|s| !s.trim().is_empty());
+    let summary = match summary {
+        Some(summary) => {
+            let repo = format!("{}/{}", named.owner, named.repo);
+            github::markdown(&state, token, summary, &repo).await.ok()
+        }
+        None => None,
+    };
+    let noted = noted.unwrap_or_default();
+    let mut notes: Vec<Value> = (noted.as_array().into_iter().flatten())
+        .filter_map(note_of)
+        .collect();
+    notes.sort_by_key(|note| note["level"] != "failure");
+    let found = json!({ "title": said["title"], "summaryHTML": summary, "notes": notes });
+    answer(&state, jar, Ok(found))
+}
+
+/// What a check noted on a line of a file, or of its own log: then without a `path`. Actions
+/// notes how a job ended, which its state says.
+fn note_of(node: &Value) -> Option<Value> {
+    let message = node["message"].as_str().unwrap_or_default();
+    if message.starts_with("Process completed with exit code") {
+        return None;
+    }
+    let path = node["path"].as_str().filter(|path| *path != ".github");
+    Some(json!({
+        "path": path, "line": path.and(node["start_line"].as_u64()),
+        "level": node["annotation_level"], "title": node["title"], "message": message,
+    }))
 }
 
 /// What can be done to a run.

@@ -81,6 +81,7 @@ ones are closed.
 
 ### DWEB-13
 Files marked viewed on GitHub, with more than 600 changed lines, or without a diff start closed.
+One that changed since it was marked viewed, which takes GitHub's mark away, says so until it is marked again.
 A file's lines are made when it is first near the screen.
 
 ### DWEB-14
@@ -104,7 +105,8 @@ could not be sent stays in its box, with what went wrong under it.
 
 ### DWEB-17
 The page comments on the whole pull request, replies to a review thread, and resolves a thread or
-opens it again. A reply shows under the thread once GitHub has it. What is being written in the
+opens it again. A reply shows under the thread once GitHub has it. With a reply written, the button that
+resolves the thread sends it first ("Reply and resolve"). What is being written in the
 review box or a line's box is kept in the browser until it is sent or cancelled, so a reload
 opens it again. A box with something in it stays open when another is opened, and text whose lines
 or file the changes no longer have, or whose lines say something else since, is shown, on the
@@ -195,8 +197,9 @@ them stays. While GitHub works out whether it can be merged the box says so, and
 again a few times.
 
 ### DWEB-29
-A failed GitHub Actions check (not another app's) shows the last 80 lines of its job's log, and re-runs the failed
-jobs of its workflow run. The lines are shown without timestamps, terminal color codes, and the
+A failed GitHub Actions check (not another app's) shows its job's log, and re-runs the failed
+jobs of its workflow run. The last 1000 lines are read, and shown from 60 before the last error, which is in
+view; the earlier ones are a tap away. The lines are shown without timestamps, terminal color codes, and the
 runner's `##[group]` markers; an `##[error]` line starts with `error:`.
 
 ### DWEB-30
@@ -358,7 +361,7 @@ In the Checks card a GitHub Actions check leads to its run (DWEB-64), and one wi
 approve one waiting for leave to run (a first-time contributor's), once for each run.
 
 ### DWEB-56
-A review that approved or requested changes can be dismissed, with a reason, by one with
+A review that approved or requested changes can be dismissed, with a reason asked for beside it, by one with
 write access. `/status` counts sign ins since the server started: those that went through,
 were refused by the allowlist, and failed at GitHub. A thin line shows at the top of the
 page while anything is asked of the site, and rows made above the screen do not move what
@@ -379,7 +382,8 @@ shows what was there, as far down as it was left.
   and closes in it without a request; one with nothing but another in it is one with it. The
   arrow keys, Home, and End go through it. Where GitHub cuts the list short, each directory is
   read when it is opened.
-- "Go to file" (or `t`) finds files by the words in their paths.
+- "Go to file" (or `t`) finds files by the words in their paths, and offers to find the text in the
+  code (DWEB-85).
 - The branch or tag is chosen from a list; any other, or a commit, by its name.
 - A directory shows its entries and its README, a file its text with highlighting. A line's
   number names it in the address (`#L12`), and with shift a range (`#L3-L12`). Markdown and other
@@ -496,7 +500,8 @@ the base branch has a merge queue they are added to it.
 ### DWEB-72
 Under the title an open pull request says how it stands: its checks (how many failed), review, open
 threads, and whether it can be merged or what is in the way. Each is a button to where that is shown:
-the card opened, the next open thread, or the merge box. They follow what changes on the page.
+the card opened, the next open thread, or the merge box. They follow what changes on the page. To one who
+reviewed it before its last commits the first says how many are new, and shows their changes (DWEB-24).
 
 ### DWEB-73
 A file has a circle at its head, which stays in reach while the file is scrolled, to mark it viewed and
@@ -561,3 +566,23 @@ assignees, commits, blame, branches, and releases. An `@` in a box to write in o
 go on from it, the ones on the page first, then who can be assigned in the repository; tapping one
 finishes it. An issue has a bar at the bottom, as a pull request does: its top, its latest comment, the
 box to comment in, and sharing it.
+
+### DWEB-83
+`/notifications` lists the user's notifications on GitHub: those not read, those of them they take part
+in, or all, 50 at a time. Each says why GitHub sent it, what asks something of the reader standing out,
+and how its pull request or issue stands. A tap opens it, at the comment it is for, and marks it read;
+the circle beside it marks it done, which takes it off the list. All can be marked read (asked first), but
+for those that came since the list was read. What has no page here leads to GitHub. The first page has a
+bell with how many are not read. GitHub gives them to an OAuth app's token only (DWEB-48): signed in with
+the GitHub App there is no bell, and the page says so and offers the other sign in.
+
+### DWEB-84
+A failed check says what it noted (its annotations, the failures first, 50 at most) above its log, in a pull
+request and on the page of its run; another app's check, which has no log here, says that and its title
+and summary. One noted on a line leads to the line among the changes, or to the file at that commit when
+they do not show it. What Actions notes on every failed job ("Process completed with exit code 1.") is left out.
+
+### DWEB-85
+`/code/OWNER/NAME?find=WORDS` lists the files of the default branch that hold the words, 30 at a time, each
+with the pieces they are in, the words marked. A piece leads to its line in the file. It is GitHub's code search,
+which takes 10 of these a minute from an account; its qualifiers (`path:`, `language:`) can be used.
