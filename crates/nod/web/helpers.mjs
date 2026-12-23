@@ -80,7 +80,7 @@ export function theirs(extra = {}) {
 
 export function home(extra = {}) {
   return { ...JAMES, mine: [], worth_due: [], kept_year_cents: 0, allowance: null, decide: [], sleeping: [],
-    partner_allowance: null, buys: null, partner_buys: null, ...extra };
+    partner_allowance: null, buys: null, partner_buys: null, decided: [], ...extra };
 }
 
 export function rules(extra = {}) {
@@ -109,7 +109,12 @@ function readable(node) {
  */
 export function fakePush({ permission = "default", answer = "granted", endpoint = null, key = null, registerFails = false,
   lookupFails = false, subscribeFails = false } = {}) {
-  const state = { permission, registered: [], subscribed: [], unsubscribed: [], sub: null, prompts: 0 };
+  const state = { permission, registered: [], subscribed: [], unsubscribed: [], sub: null, prompts: 0, notes: [] };
+  /** Put a notification that leads to `url` on the device. */
+  state.notify = (url) => {
+    const n = { data: { url }, close: () => state.notes.splice(state.notes.indexOf(n), 1) };
+    state.notes.push(n);
+  };
   // as a browser reports it: the key the subscription was made with, or null
   // where the browser doesn't say
   const makeSub = (ep, used) => ({
@@ -123,6 +128,7 @@ export function fakePush({ permission = "default", answer = "granted", endpoint 
   });
   if (endpoint) state.sub = makeSub(endpoint, key);
   const reg = {
+    getNotifications: async () => [...state.notes],
     pushManager: {
       getSubscription: async () => state.sub,
       subscribe: async (options) => {
@@ -162,6 +168,17 @@ export function fakePush({ permission = "default", answer = "granted", endpoint 
   return state;
 }
 
+/** A device's local storage, to hand from one `boot` to the next. */
+export function fakeStorage() {
+  const items = new Map();
+  return {
+    items,
+    getItem: (k) => (items.has(k) ? items.get(k) : null),
+    setItem: (k, v) => items.set(k, String(v)),
+    removeItem: (k) => items.delete(k),
+  };
+}
+
 /** Let pending promise callbacks run. */
 export async function flush() {
   for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
@@ -181,6 +198,7 @@ export async function boot({
   clipboardFails = false,
   reducedMotion = true,
   push = null,
+  storage = fakeStorage(),
 } = {}) {
   const dom = new JSDOM(html, { url: "https://kominick.com" + path });
   const w = dom.window;
@@ -239,6 +257,7 @@ export async function boot({
       confirms.push(msg);
       return confirmAnswer;
     },
+    localStorage: storage,
     PushManager: push ? function PushManager() {} : undefined,
     Notification: push ? push.Notification : undefined,
     atob: (s) => globalThis.atob(s),
@@ -273,6 +292,7 @@ export async function boot({
     shared,
     confirms,
     scrolls,
+    storage,
     table,
     push,
     /** Change what the fake server answers. */
@@ -286,7 +306,7 @@ export async function boot({
       return page.callsTo(key).at(-1);
     },
     toast() {
-      return $("toast").classList.contains("show") ? $("toast").textContent : null;
+      return $("toast").classList.contains("show") ? $("toast").firstChild.textContent : null;
     },
     /** The text under `sel`, with a space between blocks, as it reads. */
     text(sel = "#view") {

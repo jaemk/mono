@@ -29,7 +29,14 @@
   const MAX_CENTS = 10000000;
   const REFRESH_MS = 60000;
   const TOAST_MS = 2600;
+  const UNDO_MS = 7000;
+  // days after buying that "worth it?" is asked (NOD-24)
+  const WORTH_DAYS = 30;
+  // where a half-written ask is kept on this device (NOD-42)
+  const DRAFT_KEY = "nod.draft";
+  // the card animations, as in app.css
   const NOD_MS = 900;
+  const LEAVE_MS = 350;
   const MIN = 60000;
   const HOUR = 60 * MIN;
   const DAY = 24 * HOUR;
@@ -144,6 +151,18 @@
     return have.length === bytes.length && have.every((b, i) => b === bytes[i]);
   }
 
+  /** What another app shared (NOD-41), as the start of an ask. Android puts
+   *  the link in `text`, often after the page's name; null when nothing
+   *  useful came. */
+  function sharedAsk(params) {
+    const text = params.get("text") || "";
+    const found = /https?:\/\/\S+/i.exec(params.get("url") || "") || /https?:\/\/\S+/i.exec(text);
+    const link = found ? found[0] : "";
+    const words = (s) => s.replace(/https?:\/\/\S+/gi, "").replace(/\s+/g, " ").trim();
+    const title = (words(params.get("title") || "") || words(text)).slice(0, 120);
+    return link || title ? { title, link } : null;
+  }
+
   /** Which page a path is, and its parameter. */
   function parseRoute(pathname, search) {
     const rest = pathname.slice(BASE.length).replace(/\/+$/, "") || "/";
@@ -227,13 +246,21 @@
       shownAt = at;
     }
 
-    function say(msg) {
+    /** Show a message for a moment, with an `undo` button if it's given what
+     *  to do. */
+    function say(msg, undo) {
       const t = $("toast");
-      t.textContent = msg;
+      const hide = () => t.classList.remove("show");
+      const b = undo ? el("button", { type: "button" }, "undo") : null;
+      if (b) b.addEventListener("click", () => {
+        hide();
+        undo();
+      });
+      t.replaceChildren(...[doc.createTextNode(msg), b].filter(Boolean));
       t.classList.add("show");
       win.clearTimeout(toastTimer);
-      // long enough to read
-      toastTimer = win.setTimeout(() => t.classList.remove("show"), Math.max(TOAST_MS, msg.length * 60));
+      // long enough to read, and to notice a mistake
+      toastTimer = win.setTimeout(hide, Math.max(undo ? UNDO_MS : TOAST_MS, msg.length * 60));
     }
 
     function field(label, input, hint) {
@@ -777,7 +804,37 @@
       const reduced = !win.matchMedia || win.matchMedia("(prefers-reduced-motion: reduce)").matches;
       if (reduced) return Promise.resolve();
       node.classList.add(cls);
-      return new Promise((resolve) => win.setTimeout(resolve, NOD_MS));
+      return new Promise((resolve) => win.setTimeout(resolve, cls === "nodding" ? NOD_MS : LEAVE_MS));
+    }
+
+    /** Press `button` on enter in `input`, as a phone's keyboard sends it. */
+    function onEnter(input, button) {
+      input.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter" || e.isComposing) return;
+        e.preventDefault();
+        if (!button.disabled) button.click();
+      });
+    }
+
+    /** Take back a decision on request `id` (NOD-40). */
+    function reopen(id, button) {
+      return act(async () => {
+        await api("POST", `/requests/${id}/reopen`);
+        say("Taken back.");
+        await render();
+      }, button);
+    }
+
+    /** Clear this device's notifications that lead to `path`: it's been
+     *  seen. */
+    async function clearNotes(path) {
+      try {
+        const reg = pushSupported() ? await win.navigator.serviceWorker.getRegistration(BASE) : null;
+        if (!reg || !reg.getNotifications) return;
+        for (const n of await reg.getNotifications()) if (n.data && n.data.url === path) n.close();
+      } catch (e) {
+        // they can still be swiped away
+      }
     }
 
     /** Saying no: a drawer with a note, so one stray tap refuses nothing. */
@@ -786,6 +843,7 @@
       const send = el("button", { class: "btn no", "data-act": "no-send" }, "say no");
       send.addEventListener("click", () => decide({ decision: "no", note: note.value }, send, "leaving",
         () => (note.value.trim() ? `Said no. ${r.requester} will see your note.` : `Said no to ${r.title}.`)));
+      onEnter(note, send);
       return el("div", { class: "drawer", hidden: true, "data-drawer": "no" }, note, el("div", { class: "row" }, send));
     }
 
@@ -795,8 +853,9 @@
         const v = await api("POST", `/requests/${r.id}/decide`, body);
         // decided: the other buttons are done with
         wrap.setAttribute("inert", "");
+        clearNotes(`${BASE}/r/${r.id}`);
         await animate(wrap, cls);
-        say(msg(v));
+        say(msg(v), () => reopen(r.id));
         await after();
       }, button);
     }
@@ -837,6 +896,8 @@
         return decide({ decision: "up_to", amount_cents: cents, note: upToNote.value, ...seen }, approve, "nodding",
           (v) => `Approved up to ${dollars(cents)}. ${p} has until ${dateText(v.approval_ends)} to buy it.`);
       });
+      onEnter(amount, approve);
+      onEnter(upToNote, approve);
       drawers.up_to = el("div", { class: "drawer", hidden: true, "data-drawer": "up_to" },
         el("div", { class: "row" }, el("span", { class: "price-in grow" }, amount), approve), upToNote);
 
@@ -869,6 +930,7 @@
         say("Question sent. It stays here until you decide.");
         return after();
       }, sendQ));
+      onEnter(question, sendQ);
       drawers.ask = el("div", { class: "drawer", hidden: true, "data-drawer": "ask" }, question, el("div", { class: "row" }, sendQ));
 
       choices.append(yes, upTo, drawers.up_to, el("div", { class: "three" }, later, no, ask), drawers.later, drawers.no, drawers.ask);
@@ -914,37 +976,72 @@
           price(r.price_cents, "price"), coolingBar(r), coolingControls(r, wrap, () => render())));
         return wrap;
       });
+      // absent from a server a deploy hasn't reached yet
+      const decided = (d.decided || []).map((r) => tag(r, r.state === "approved" ? [el("span", { class: "go" }, "yes"), `, ${untilText(r.approval_ends)} left to buy`]
+        : r.state === "parked" ? `not now, back ${dateText(r.parked_until)}` : `no, ${dateText(r.ended_at)}`));
       return show(
         d.decide.length ? el("div", { class: "decide" }, d.decide.map((r) => decideCard(r, d.partner_allowance, d.partner_buys)))
           : el("p", { class: "empty" }, "Nothing to decide."),
-        group(`${p} is sleeping on`, null, sleeping));
+        group(`${p} is sleeping on`, null, sleeping),
+        group("You decided", "open one to change your mind", decided));
     }
 
     // -----------------------------------------------------------------------
     // asking and editing (NOD-13, NOD-15, NOD-20, NOD-33)
     // -----------------------------------------------------------------------
 
-    /** The ask form, or the edit form for request `r`, under `rr`, the
-     *  answer of `/rules`: my rules, and where I stand against them. */
-    function askForm(rr, r) {
+    /** This device's half-written ask (NOD-42), if it's this member's. */
+    function readDraft() {
+      try {
+        const d = JSON.parse(win.localStorage.getItem(DRAFT_KEY));
+        return d && d.member === me.member.id ? d.fields : null;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    /** Keep `fields` as the half-written ask, or forget it without any. */
+    function keepDraft(fields) {
+      try {
+        if (fields && Object.values(fields).some((v) => v && v.trim())) {
+          win.localStorage.setItem(DRAFT_KEY, JSON.stringify({ member: me.member.id, fields }));
+        } else {
+          win.localStorage.removeItem(DRAFT_KEY);
+        }
+      } catch (e) {
+        // without storage it lasts as long as the page
+      }
+    }
+
+    /** The form for a new ask, starting from `start`'s fields if any; for
+     *  editing request `r`; or, with `again`, for asking again from it
+     *  (NOD-16). `rr` is the answer of `/rules`: my rules, and where I stand
+     *  against them. */
+    function askForm(rr, { r = null, again = false, start = null } = {}) {
       const rules = rr.mine;
       const p = partnerName();
-      const editing = Boolean(r);
+      const editing = Boolean(r) && !again;
+      const from = r ? { ...r, price: priceInput(r.price_cents) } : start || {};
       const f = el("form", { class: "form", id: "ask-form", novalidate: true });
-      const title = input({ name: "title", maxlength: "120", placeholder: "e.g. mechanical keyboard", value: r && r.title });
-      const priceBox = input({ name: "price", inputmode: "decimal", placeholder: "0", value: r && priceInput(r.price_cents) });
+      const title = input({ name: "title", maxlength: "120", placeholder: "e.g. mechanical keyboard", value: from.title });
+      const priceBox = input({ name: "price", inputmode: "decimal", placeholder: "0", value: from.price });
+      const cancel = () => {
+        const a = nav(r ? `${BASE}/r/${r.id}` : BASE, "cancel", { class: "btn quiet" });
+        if (!r) a.addEventListener("click", () => keepDraft(null));
+        return a;
+      };
       const wait = el("div", { class: "wait none", id: "wait", "aria-live": "polite" });
       const full = el("div", { class: "form", id: "full-form" },
-        field("Link", input({ name: "link", inputmode: "url", maxlength: "2000", placeholder: "optional", value: r && r.link })),
+        field("Link", input({ name: "link", inputmode: "url", maxlength: "2000", placeholder: "optional", value: from.link })),
         field("Why now?", el("textarea", { name: "why", maxlength: "500", placeholder: "what changed, or why it can't wait" })),
-        field("What does it replace?", input({ name: "replaces", maxlength: "200", placeholder: "optional", value: r && r.replaces })),
-        seg("How often will you use it?", "use", USES, r && r.use),
-        seg("Could it be used or borrowed?", "checked", CHECKED, r && r.checked),
-        el("div", { class: "form-actions" }, nav(editing ? `${BASE}/r/${r.id}` : BASE, "cancel", { class: "btn quiet" }),
-          el("button", { class: "btn yes", type: "submit", id: "ask-send" }, editing ? "save" : `ask ${p}`)));
-      if (r) full.querySelector("textarea").value = r.why;
+        field("What does it replace?", input({ name: "replaces", maxlength: "200", placeholder: "optional", value: from.replaces })),
+        seg("How often will you use it?", "use", USES, from.use),
+        seg("Could it be used or borrowed?", "checked", CHECKED, from.checked),
+        el("div", { class: "form-actions" }, cancel(),
+          el("button", { class: "btn yes", type: "submit", id: "ask-send" }, editing ? "save" : again ? "ask again" : `ask ${p}`)));
+      full.querySelector("textarea").value = from.why || "";
       const logSmall = el("button", { class: "btn", type: "button", id: "log-small" }, "log as a small buy");
-      const small = el("div", { class: "form-actions", id: "small-actions", hidden: true }, nav(BASE, "cancel", { class: "btn quiet" }), logSmall);
+      const small = el("div", { class: "form-actions", id: "small-actions", hidden: true }, cancel(), logSmall);
       const month = el("div", { id: "ask-month" });
       const update = () => {
         const cents = parseDollars(priceBox.value);
@@ -977,7 +1074,9 @@
       priceBox.addEventListener("input", update);
       update();
       f.append(field("What do you want?", title), field("Price", el("span", { class: "price-in" }, priceBox)), wait, month,
-        seg("Category", "category", CATEGORIES, r && r.category), full, small);
+        seg("Category", "category", CATEGORIES, from.category), full, small);
+      if (!r) f.addEventListener("input", () => keepDraft({ ...values(f, ["title", "price", "link", "why", "replaces"]),
+        category: picked(f, "category"), use: picked(f, "use"), checked: picked(f, "checked") }));
       const draft = () => ({
         title: title.value,
         price_cents: parseDollars(priceBox.value),
@@ -1004,7 +1103,9 @@
         if (problem) return say(problem);
         const send = f.querySelector("#ask-send");
         return act(async () => {
-          const v = await api("POST", editing ? `/requests/${r.id}/edit` : "/requests", d);
+          const v = again ? await api("POST", `/requests/${r.id}/again`, { draft: d })
+            : await api("POST", editing ? `/requests/${r.id}/edit` : "/requests", d);
+          if (!r) keepDraft(null);
           say(editing ? "Saved." : v.state === "waiting" ? `Asked. ${p} can decide now.` : `Asked. You'll sleep on it first.`);
           await go(`${BASE}/r/${v.id}`, true);
         }, send);
@@ -1015,6 +1116,7 @@
         if (problem) return say(problem);
         return act(async () => {
           await api("POST", "/small-buys", { title: d.title, price_cents: d.price_cents, category: d.category });
+          if (!r) keepDraft(null);
           say(`Logged ${d.title.trim()}.`);
           await go(BASE, true);
         }, logSmall);
@@ -1023,11 +1125,30 @@
       return f;
     }
 
-    async function askPage() {
+    /** A new ask: empty, from what another app shared, from where a
+     *  half-written one was left, or again from an earlier request. */
+    async function askPage(route) {
       setTab("");
       const rr = await load("/rules");
       if (!rr) return undefined;
-      return show(nav(BASE, "back", { class: "back" }), askForm(rr, null));
+      const id = route.params.get("again");
+      if (id) {
+        const r = await load(`/requests/${encodeURIComponent(id)}`);
+        if (!r) return undefined;
+        // not one to ask again, by now
+        if (!r.mine || r.next_id) return go(`${BASE}/r/${r.id}`, true);
+        return show(nav(`${BASE}/r/${r.id}`, "back", { class: "back" }), askForm(rr, { r, again: true }));
+      }
+      const shared = sharedAsk(route.params);
+      const draft = shared ? null : readDraft();
+      const over = el("button", { class: "link-btn", type: "button" }, "start over");
+      over.addEventListener("click", () => {
+        keepDraft(null);
+        render();
+      });
+      return show(nav(BASE, "back", { class: "back" }),
+        draft ? el("p", { class: "resumed" }, "Picked up where you left off.", over) : null,
+        askForm(rr, { start: shared || draft }));
     }
 
     // -----------------------------------------------------------------------
@@ -1076,6 +1197,8 @@
           return withNote(`${who} said not now, until ${dateText(d.until)}`);
         case "refused":
           return withNote(`${who} said no`);
+        case "reopened":
+          return [d.from === "approved" ? `${who} took back the yes` : d.from === "refused" ? `${who} took back the no` : `${who} brought it back early`];
         case "skipped":
           return [`${who} skipped the wait`];
         case "ready":
@@ -1109,10 +1232,10 @@
 
     function requestActions(r, wrap, reload) {
       const out = el("div", { class: "choices" });
-      const post = (path, body, button, msg, next) => act(async () => {
-        const v = await api("POST", `/requests/${r.id}/${path}`, body);
-        if (msg) say(msg);
-        if (next) return go(`${BASE}/r/${v.id}`);
+      const extras = el("div", { class: "actions" });
+      const post = (path, body, button, msg) => act(async () => {
+        await api("POST", `/requests/${r.id}/${path}`, body);
+        say(msg);
         return reload();
       }, button);
       const button = (text, cls, fn) => {
@@ -1124,14 +1247,14 @@
         if (win.confirm && !win.confirm("Withdraw this request? It can't be undone, but you can ask again.")) return undefined;
         return post("withdraw", {}, b, "Withdrawn.");
       });
-      const again = button("ask again", "", (b) => post("again", {}, b, "Asked again.", true));
+      const again = nav(`${BASE}/ask?again=${r.id}`, "ask again", { class: "btn" });
       if (r.mine) {
         if (r.state === "cooling" || r.state === "waiting") {
           const edit = button("edit", "quiet", () => act(async () => {
             const rr = await api("GET", "/rules");
             // a form, not a card: without the card's shadow
             wrap.className = "";
-            wrap.replaceChildren(askForm(rr, r));
+            wrap.replaceChildren(askForm(rr, { r }));
             if (win.scrollTo) win.scrollTo(0, 0);
           }));
           out.append(edit, withdraw);
@@ -1169,6 +1292,7 @@
               return reload();
             }, b);
           });
+          onEnter(amount, save);
           const drawer = el("div", { class: "drawer", hidden: true, "data-drawer": "bought" },
             el("div", { class: "row" }, el("span", { class: "price-in grow" }, amount), save), problem, sendBack);
           const bought = button("I bought it", "yes", () => {
@@ -1183,10 +1307,18 @@
         return decisionControls(r, wrap, reload);
       } else if (r.state === "cooling") {
         out.append(...coolingControls(r, wrap, reload));
+      } else if (["approved", "parked", "refused"].includes(r.state) && !r.next_id) {
+        const label = { approved: "take back your yes", parked: "decide now", refused: "take back your no" }[r.state];
+        extras.append(button(label, "small", (b) => {
+          if (r.state === "approved" && win.confirm
+            && !win.confirm(`Take back your yes? ${r.requester} is told to hold off on buying it.`)) return undefined;
+          return reopen(r.id, b);
+        }));
       }
       if (!r.mine && GIFTABLE.includes(r.state) && !r.next_id) {
-        out.append(giftButton(r, reload));
+        extras.append(giftButton(r, reload));
       }
+      if (extras.childNodes.length) out.append(extras);
       return out.childNodes.length ? out : null;
     }
 
@@ -1205,6 +1337,7 @@
       setTab("");
       const r = await load(`/requests/${route.id}`);
       if (!r) return undefined;
+      clearNotes(`${BASE}/r/${r.id}`);
       setCount(r.to_decide);
       const reload = () => render();
       const open = r.state === "cooling" || r.state === "waiting";
@@ -1214,7 +1347,7 @@
         r.next_id ? nav(`${BASE}/r/${r.next_id}`, "asked again") : null,
       ].filter(Boolean);
       const worth = r.worth_rating ? el("p", { class: "sub" }, `Worth it: ${r.worth_rating} of 5`, r.worth_note ? `. ${r.worth_note}` : "")
-        : r.mine && r.state === "bought" && !r.worth_dismissed
+        : r.mine && r.state === "bought" && !r.worth_dismissed && now() - Date.parse(r.bought_at) >= WORTH_DAYS * DAY
           ? el("div", { class: "money" }, el("p", {}, "Worth it?"), worthPicker(r, true, (body) => {
             say(body.dismiss ? "Skipped." : "Saved.");
             return reload();
@@ -1242,7 +1375,7 @@
           await reload();
         }, send);
       });
-      const back = !r.mine && open ? BASE + "/decide" : BASE;
+      const back = !r.mine && (open || r.state === "approved" || r.state === "parked" || r.state === "refused") ? BASE + "/decide" : BASE;
       return show(nav(back, "back", { class: "back" }), wrap,
         el("section", { class: "group" }, el("h2", {}, "History"), historyList(r), reply));
     }
@@ -1714,7 +1847,7 @@
   }
 
   if (typeof module === "object" && module.exports) {
-    module.exports = { createNod, dollars, parseDollars, daysText, priceInput, waitText, waitHours, left, ago, deviceName, linkHost, parseRoute, keyBytes, sameKey };
+    module.exports = { createNod, dollars, parseDollars, daysText, priceInput, waitText, waitHours, left, ago, deviceName, linkHost, sharedAsk, parseRoute, keyBytes, sameKey };
   } else {
     createNod(root).start();
   }

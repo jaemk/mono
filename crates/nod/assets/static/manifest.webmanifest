@@ -11,5 +11,14 @@
     { "src": "/nod/static/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
     { "src": "/nod/static/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
     { "src": "/nod/static/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
-  ]
+  ],
+  "shortcuts": [
+    { "name": "Ask for something", "short_name": "Ask", "url": "/nod/ask", "icons": [{ "src": "/nod/static/icon-192.png", "sizes": "192x192", "type": "image/png" }] },
+    { "name": "To decide", "url": "/nod/decide", "icons": [{ "src": "/nod/static/icon-192.png", "sizes": "192x192", "type": "image/png" }] }
+  ],
+  "share_target": {
+    "action": "/nod/ask",
+    "method": "GET",
+    "params": { "title": "title", "text": "text", "url": "url" }
+  }
 }

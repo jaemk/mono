@@ -503,14 +503,33 @@ pub async fn send_back(
     request_response(&state, &me, jar, id).await
 }
 
-pub async fn again(
+pub async fn reopen(
     AxumState(state): AxumState<State>,
     jar: CookieJar,
     Path(id): Path<i64>,
     Json(_): Json<Empty>,
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
-    let new = requests::again(&state.db, &me, id).await?;
+    requests::reopen(&state.db, &me, id).await?;
+    state.kick();
+    request_response(&state, &me, jar, id).await
+}
+
+#[derive(Deserialize)]
+pub struct AgainRequest {
+    /// The new request's fields; the earlier one's without it.
+    #[serde(default)]
+    pub draft: Option<Draft>,
+}
+
+pub async fn again(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Path(id): Path<i64>,
+    Json(req): Json<AgainRequest>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    let new = requests::again(&state.db, &me, id, req.draft.as_ref()).await?;
     state.kick();
     request_response(&state, &me, jar, new).await
 }

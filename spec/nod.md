@@ -124,9 +124,9 @@ with the old and new values. Withdrawing is allowed from any state before bought
 undone.
 
 ### NOD-16
-A request may be asked again from a refused, withdrawn, expired, or parked one. The new request
-copies its fields, links to the earlier one, and gets a fresh wait. Asking again from a parked
-request withdraws the parked one.
+A request may be asked again from a refused, withdrawn, expired, or parked one. The ask form opens
+with its fields, to change or not; the new request links to the earlier one and gets a fresh wait.
+Asking again from a parked request withdraws the parked one.
 
 ## Decisions
 
@@ -144,6 +144,13 @@ allowed while cooling. The decisions are:
 Each takes an optional note. A question is a comment (NOD-21), not a decision. A `yes` or `yes, up
 to` carries the price the approver was shown, and is refused (409 `changed`) if the request was
 edited to another since.
+
+### NOD-40
+The approver can take a decision back: an approval not bought yet, a "not now", or a no that
+wasn't asked again. The request goes back to waiting, or to cooling if its wait isn't over, and the
+requester is notified; for an approval the notification says to hold off on buying. It is in the
+history. The message shown after deciding has an `undo` that does this, and so does the request's
+page.
 
 ### NOD-18
 An approved request is marked bought by the requester with the actual price, which defaults to the
@@ -197,8 +204,8 @@ open. Parked requests count as nothing until they end. The api calls it `kept`; 
 
 ### NOD-24
 30 days after a request is bought the requester is asked "worth it?" with a 1-5 rating and an
-optional note. The prompt stays on the home page until answered or dismissed; the answer shows on
-the request and in stats.
+optional note. The prompt stays on the home page until answered or dismissed, and is on the
+request's page from then too; the answer shows on the request and in stats.
 
 ### NOD-25
 The approver can mark a partner's refused, withdrawn, expired, or parked request `got it as a
@@ -231,6 +238,7 @@ A member is notified when:
 - their rules changed
 - their partner skipped the wait on their request
 - their partner joined the household
+- their partner took back a decision on their request (NOD-40)
 
 ### NOD-28
 Push messages carry no payload. The service worker, on a push, fetches `GET
@@ -247,7 +255,14 @@ generate-vapid-keys` prints them), subject `NOD_VAPID_SUBJECT` (default `NOD_REA
 ### NOD-29
 The app has a web app manifest (name `nod`, start url `/nod`, scope `/nod`, standalone display) with
 192px, 512px, and maskable 512px icons so it can be installed to the home screen. Notifications use
-the 192px icon and a monochrome 96px badge.
+the 192px icon and a monochrome 96px badge. Opening or deciding a request clears that device's
+notifications about it.
+
+### NOD-41
+The installed app is a share target: a page or text shared to it opens the ask form with the title
+and link filled in. The link is the shared url, or the first http or https one in the text; the
+title is the shared title, or the text without its links, cut to 120 characters. The manifest also
+has shortcuts to asking and to `to decide`.
 
 ## Interface
 
@@ -272,12 +287,18 @@ something`.
 category, the answers (NOD-13), how long ago it was asked, the partner's allowance and
 purchase limit with this request added, and the decision buttons (NOD-17). Under them, the partner's cooling requests are
 listed with time left and a `no` and `skip the wait` on each. `no` always opens a note first, so
-one tap refuses nothing. An empty list says "nothing to
+one tap refuses nothing. Last come the decisions that can still be taken back (NOD-40): the
+partner's approved and parked requests, and ones refused in the last 7 days. An empty list says "nothing to
 decide".
 
 ### NOD-33
 The ask form shows, as the price is typed, the wait it will get and, under `ask over`, that it
 needs no request with a `log as a small buy` button instead.
+
+### NOD-42
+A half-written new ask is kept on the device, per member, and is there when the ask form is opened
+again, with a way to start over. Sending, logging, or cancelling it forgets it. Something shared to
+the app starts a new one. Edits and asking again are not kept.
 
 ### NOD-34
 A request page shows its card, its state, and its history and comments, with the actions its state

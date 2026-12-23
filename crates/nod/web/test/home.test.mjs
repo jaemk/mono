@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { boot, flush, home, req, theirs, at, H, D } from "../helpers.mjs";
+import { boot, fakePush, flush, home, req, theirs, at, H, D } from "../helpers.mjs";
 
 const MINE = [
   req({ id: 1, title: "Merino socks", price_cents: 3200, state: "approved", approved_cents: 3200, approval_ends: at(6 * D) }),
@@ -251,6 +251,68 @@ test("a price edited under the approver is shown before they can say yes", async
   await page.click("yes", ".card");
   assert.equal(page.toast(), "the price is $490 now, look again");
   assert.match(page.text(".card"), /^\$490 Stand mixer/);
+});
+
+test("a decision can be undone from its message", async (t) => {
+  const r = theirs();
+  const push = fakePush();
+  push.notify("/nod/r/20");
+  const page = await boot({ path: "/nod/decide", push, routes: {
+    "GET /nod/api/home": [200, home({ decide: [r] })],
+    "POST /nod/api/requests/20/decide": () => {
+      page.route("GET /nod/api/home", [200, home({ decided: [theirs({ state: "approved", approved_cents: 43000, approval_ends: at(14 * D) })] })]);
+      return [200, { ...r, state: "approved", approval_ends: at(14 * D) }];
+    },
+    "POST /nod/api/requests/20/reopen": () => {
+      page.route("GET /nod/api/home", [200, home({ decide: [r] })]);
+      return [200, r];
+    },
+  } });
+  t.after(page.stop);
+  await page.click("yes", ".card");
+  assert.deepEqual(push.notes, [], "its notification is done with");
+  assert.match(page.text(), /You decided open one to change your mind Stand mixer yes, 14 days left to buy \$430/);
+  await page.click("undo", "#toast");
+  assert.equal(page.callsTo("POST /nod/api/requests/20/reopen").length, 1);
+  assert.equal(page.toast(), "Taken back.");
+  assert.equal(page.q("#toast button"), null);
+  assert.ok(page.button("yes", ".card"));
+});
+
+test("what was decided lately says how", async (t) => {
+  const page = await boot({ path: "/nod/decide", routes: { "GET /nod/api/home": [200, home({ decided: [
+    theirs({ id: 21, title: "Lens", state: "parked", parked_until: "2027-02-01T05:00:00Z" }),
+    theirs({ id: 22, title: "Drone", state: "refused", ended_at: "2026-12-14T17:00:00Z" }),
+  ] })] } });
+  t.after(page.stop);
+  assert.match(page.text(), /Lens not now, back Feb 1, 2027 \$430 Drone no, Dec 14 \$430/);
+  // a server a deploy hasn't reached yet doesn't say
+  page.route("GET /nod/api/home", [200, { ...home(), decided: undefined }]);
+  await page.app.refresh();
+  assert.equal(page.text(), "Nothing to decide.");
+});
+
+test("enter sends a drawer's answer", async (t) => {
+  const r = theirs();
+  const page = await boot({ path: "/nod/decide", routes: {
+    "GET /nod/api/home": [200, home({ decide: [r] })],
+    "POST /nod/api/requests/20/comment": [200, r],
+    "POST /nod/api/requests/20/decide": [200, { ...r, state: "refused" }],
+  } });
+  t.after(page.stop);
+  const key = async (sel, k) => {
+    page.q(sel).dispatchEvent(new page.w.KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+    await flush();
+  };
+  await page.click("ask", ".card .three");
+  page.q('[data-drawer="ask"] .note').value = "Which color?";
+  await key('[data-drawer="ask"] .note', "a");
+  assert.equal(page.callsTo("POST /nod/api/requests/20/comment").length, 0);
+  await key('[data-drawer="ask"] .note', "Enter");
+  assert.deepEqual(page.last("POST /nod/api/requests/20/comment").body, { text: "Which color?" });
+  await page.click("no", ".card .three");
+  await key('[data-drawer="no"] .note', "Enter");
+  assert.equal(page.last("POST /nod/api/requests/20/decide").body.decision, "no");
 });
 
 test("the partner's cooling requests can be refused or let through", async (t) => {

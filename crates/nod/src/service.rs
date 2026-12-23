@@ -73,6 +73,7 @@ where
         .route("/api/requests/{id}/edit", post(handlers::edit_request))
         .route("/api/requests/{id}/withdraw", post(handlers::withdraw))
         .route("/api/requests/{id}/decide", post(handlers::decide))
+        .route("/api/requests/{id}/reopen", post(handlers::reopen))
         .route("/api/requests/{id}/skip-wait", post(handlers::skip_wait))
         .route("/api/requests/{id}/bought", post(handlers::bought))
         .route("/api/requests/{id}/send-back", post(handlers::send_back))
