@@ -23,11 +23,13 @@ pub struct Note<'a> {
 }
 
 impl Note<'_> {
-    /// Where a tap takes the member: the request, or the rules page.
+    /// Where a tap takes the member: the request, the stats for a recap, or
+    /// the rules page.
     fn url(&self) -> String {
-        match self.request {
-            Some(id) => format!("/nod/r/{id}"),
-            None => "/nod/settings".to_string(),
+        match (self.request, self.kind) {
+            (Some(id), _) => format!("/nod/r/{id}"),
+            (None, "recap") => "/nod/stats".to_string(),
+            (None, _) => "/nod/settings".to_string(),
         }
     }
 }
