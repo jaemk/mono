@@ -2304,12 +2304,12 @@ test("a pull request is edited, assigned, closed, reopened, and merged with its 
   const { view, sent, window } = await page("/pr/o/r/7", given);
 
   // The title and description are edited under the header, and show as GitHub then has them.
-  button(view.querySelector("header"), "Edit title and description").click();
+  button(view.querySelector("header"), "Edit title, description, or base").click();
   const form = view.querySelector("header .edit");
   assert.deepEqual([form.querySelector("input").value, form.querySelector("textarea").value], ["Old title", "old *text*"]);
   button(form, "Cancel").click();
   assert.equal(view.querySelector("header .edit"), null);
-  button(view.querySelector("header"), "Edit title and description").click();
+  button(view.querySelector("header"), "Edit title, description, or base").click();
   view.querySelector("header .edit input").value = "New `title`";
   view.querySelector("header .edit textarea").value = "";
   given["/api/pull/o/r/7/act"] = { title: "New `title`", body: "", bodyHTML: "" };
@@ -2319,7 +2319,7 @@ test("a pull request is edited, assigned, closed, reopened, and merged with its 
   assert.deepEqual([view.querySelector("h1").textContent, view.querySelector("h1 code").textContent], ["New title #7", "title"]);
   assert.equal(window.document.title, "New `title` #7");
   assert.ok(![...view.querySelectorAll("summary")].some((s) => s.textContent === "Description"), "an empty description is not shown");
-  assert.ok(button(view.querySelector("header"), "Edit title and description"));
+  assert.ok(button(view.querySelector("header"), "Edit title, description, or base"));
 
   // Assignees: offered once the card opens, added, taken off, and one GitHub will not take.
   const card = [...view.querySelectorAll("details.card")].find((c) => /Assignees/.test(c.textContent));
@@ -3187,6 +3187,90 @@ test("where a branch has a merge queue, pull requests go through it", async () =
   button(merge, "Remove from the merge queue").click();
   await settle(window);
   assert.equal(sent.at(-1).body.on, false);
+});
+
+test("the tasks of a description are ticked where they are", async () => {
+  const body = "Do:\r\n- [x] one\r\n- [ ] two `x`\r\n  1. [ ] deep\r\n```\r\n- [ ] code\r\n```\r\n> - [X] quoted\r\n- [ ]\r\n- [link](x)";
+  const box = (on) => `<input type="checkbox" class="task-list-item-checkbox" disabled${on ? " checked" : ""}>`;
+  const item = (on, rest) => `<li class="task-list-item">${box(on)} ${rest}</li>`;
+  const bodyHTML = `<ul>${item(true, "one")}${item(false, `two <code>x</code><ol>${item(false, "deep")}</ol>`)}${item(true, "quoted")}</ul>`;
+  const p = pull({ title: "It", body, bodyHTML, viewerCanUpdate: true });
+  const given = { ...answers(p, [file("a.rs")]), "/api/pull/o/r/7/act": { title: "It", body: "", bodyHTML: "" } };
+  const { view, window, sent, made } = await page("/pr/o/r/7", given);
+  const boxes = (of) => [...of.querySelectorAll(".task-list-item input")];
+  assert.deepEqual(boxes(view).map((b) => [b.checked, b.disabled]), [[true, false], [false, false], [false, false], [true, false]]);
+  const tick = async (at) => {
+    boxes(view)[at].click();
+    await settle(window);
+  };
+  await tick(2);
+  const deep = body.replace("1. [ ] deep", "1. [x] deep");
+  assert.deepEqual(sent.at(-1).body, { action: "edit", title: "It", body: deep, was: body });
+  // The next is a change to what the last one made of it.
+  await tick(3);
+  assert.deepEqual(sent.at(-1).body, { action: "edit", title: "It", body: deep.replace("[X] quoted", "[ ] quoted"), was: deep });
+  // One that is refused is as it was, and says why.
+  given["/api/pull/o/r/7/act"] = [409, { error: "It was edited since this page was read. Refresh to see it." }];
+  await tick(1);
+  assert.equal(boxes(view)[1].checked, false);
+  assert.match(view.textContent, /It was edited since/);
+
+  // Not for one who may not, nor when a box is not surely a line of what was written.
+  for (const other of [{ viewerCanUpdate: false }, { body: "- [ ] one" }]) {
+    const read = await page("/pr/o/r/7", answers({ ...p, ...other }, [file("a.rs")]));
+    assert.ok(boxes(read.view).every((b) => b.disabled));
+  }
+  assert.deepEqual(made.ticked("~~~~\n- [ ] a\n~~~\n~~~~\n* [ ] b", 0, true), { body: "~~~~\n- [ ] a\n~~~\n~~~~\n* [x] b", count: 1 });
+});
+
+test("a pull request is put into another branch", async () => {
+  const p = pull({ id: "P1", title: "It", body: "", viewerCanUpdate: true, baseRefName: "main", headRefName: "feat/x" });
+  const given = { ...answers(p, [file("a.rs")]), "/api/repo/o/r/branches": BRANCHES, "/api/pull/o/r/7/act": { title: "It", body: "", bodyHTML: "" } };
+  const { view, window, sent, asked } = await page("/pr/o/r/7", given);
+  button(view, "Edit title, description, or base").click();
+  await settle(window);
+  const into = view.querySelector("select[aria-label=Into]");
+  assert.deepEqual([...into.options].map((o) => o.value), ["main", "lower"]);
+  into.value = "lower";
+  const before = asked.filter((a) => a === "GET /api/pull/o/r/7").length;
+  button(view.querySelector(".edit"), "Save").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { action: "edit", title: "It", body: "", base: "lower" });
+  assert.equal(asked.filter((a) => a === "GET /api/pull/o/r/7").length, before + 1, "its changes are read again");
+});
+
+test("an issue starts from a template, and is closed with what is written", async () => {
+  const templates = [{ name: "Bug", title: "[Bug] ", about: "It breaks", body: "## Steps\r\n", labels: ["bug", "triage"] }, { name: "Idea", title: "", about: null, body: "## Why", labels: [] }];
+  const given = { "/api/repo/o/r/templates": templates, "/api/repo/o/r/issue": { number: 12 } };
+  const { view, window, sent } = await page("/issue/o/r/new", given);
+  await settle(window);
+  const text = view.querySelector("textarea");
+  button(view, "Bug").click();
+  assert.deepEqual([view.querySelector("input").value, text.value], ["[Bug] ", "## Steps"]);
+  assert.match(view.textContent, /Labels: bug, triage/);
+  // Another takes its place, but not that of what was written.
+  button(view, "Idea").click();
+  assert.equal(text.value, "## Why");
+  assert.ok(!/Labels:/.test([...view.querySelectorAll("p:not([hidden])")].map((e) => e.textContent).join()));
+  text.value = "Mine";
+  button(view, "Bug").click();
+  assert.equal(text.value, "Mine\n\n## Steps");
+  button(view, "Open issue").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { title: "[Bug] ", body: "Mine\n\n## Steps", labels: ["bug", "triage"] });
+
+  const issue = { id: "I_9", number: 9, title: "Nine", url: "https://github.com/o/r/issues/9", state: "OPEN", createdAt: when, updatedAt: when, author: { login: "ann" },
+    viewerCanUpdate: true, comments: { totalCount: 0, nodes: [] }, repository: { viewerPermission: "READ" } };
+  const at = await page("/issue/o/r/9", { "/api/issue/o/r/9": issue, "/api/pull/o/r/9/comment": said("<p>done</p>"), "/api/pull/o/r/9/act": { state: "closed", stateReason: "completed" } });
+  const box = at.view.querySelector("textarea");
+  assert.ok(button(at.view, "Close"));
+  box.value = "done";
+  box.dispatchEvent(new at.window.Event("input"));
+  assert.ok(button(at.view, "Comment and close as not planned"));
+  button(at.view, "Comment and close").click();
+  await settle(at.window);
+  assert.deepEqual(at.sent.map((s) => s.body), [{ body: "done" }, { action: "state", open: false, issue: true, reason: "completed" }]);
+  assert.deepEqual([box.value, Boolean(button(at.view, "Reopen")), at.view.querySelectorAll(".said").length], ["", true, 1]);
 });
 
 test("an issue is written, kept until it is opened, and shows what it is part of", async () => {

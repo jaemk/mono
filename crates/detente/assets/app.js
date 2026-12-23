@@ -1000,6 +1000,62 @@
     return body;
   }
 
+  /**
+   * `body` (Markdown) with its `at`th task ticked or not, and how many it has: those in code are
+   * none. Null when there is no such task.
+   */
+  function ticked(body, at, on) {
+    let fence = null;
+    let count = 0;
+    const lines = body.split("\n").map((line) => {
+      const [, mark] = /^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+)*(`{3,}|~{3,})/.exec(line) || [];
+      if (fence) {
+        if (mark?.startsWith(fence) && !line.trim().slice(mark.length).trim()) fence = null;
+        return line;
+      }
+      if (mark) {
+        fence = mark;
+        return line;
+      }
+      const task = /^(\s*(?:>\s*)*(?:(?:[-*+]|\d+[.)])\s+)+\[)[ xX](\]\s+\S[^]*)$/.exec(line);
+      if (!task) return line;
+      count += 1;
+      return count === at + 1 ? `${task[1]}${on ? "x" : " "}${task[2]}` : line;
+    });
+    return { body: lines.join("\n"), count };
+  }
+
+  /** The description, whose tasks one who may change it ticks where they are (DWEB-81). */
+  function description(page) {
+    const { pull } = page;
+    const drawn = text(pull.bodyHTML);
+    const boxes = [...drawn.querySelectorAll("li.task-list-item input[type=checkbox]")];
+    const status = el("p", { class: "small", role: "status" });
+    // Only when each box is surely one line of what was written.
+    if (pull.viewerCanUpdate && boxes.length && ticked(pull.body || "", -1).count === boxes.length) {
+      boxes.forEach((box, at) => {
+        box.disabled = false;
+        const label = el("label", { class: "task" });
+        box.replaceWith(label);
+        label.append(box);
+        box.setAttribute("aria-label", label.parentElement.textContent.trim().split("\n")[0] || "Task");
+        box.addEventListener("change", async () => {
+          const { checked } = box;
+          const { body } = ticked(pull.body, at, checked);
+          let done = false;
+          // The others wait: each is a change to the whole description.
+          await act(boxes, status, async () => {
+            await send(`${page.api}/act`, { action: "edit", title: pull.title, body, was: pull.body, issue: page.issue });
+            pull.body = body;
+            done = true;
+          });
+          if (!done) box.checked = !checked;
+        });
+      });
+    }
+    return card("Description", true, clamped(drawn), status);
+  }
+
   const EMOJI = {
     THUMBS_UP: "\u{1F44D}", THUMBS_DOWN: "\u{1F44E}", LAUGH: "\u{1F604}", HOORAY: "\u{1F389}",
     CONFUSED: "\u{1F615}", HEART: "\u{2764}\u{FE0F}", ROCKET: "\u{1F680}", EYES: "\u{1F440}",
@@ -1434,8 +1490,17 @@
     const open = el("button", { type: "button", class: "plain", on: { click: () => {
       const title = el("input", { type: "text", "aria-label": "Title", value: pull.title });
       const cancel = el("button", { type: "button", class: "plain", on: { click: () => holder.replaceChildren(open) } }, "Cancel");
+      // The branch it goes into can be another: what it changes is then read again.
+      const into = !page.issue && pull.state === "OPEN" && el("select", { "aria-label": "Into" }, el("option", { value: pull.baseRefName }, pull.baseRefName));
+      if (into) {
+        ask(`/api/repo/${repoShown()}/branches`).then(({ branches }) => {
+          into.append(...branches.filter(({ name }) => ![pull.baseRefName, pull.headRefName].includes(name)).map(({ name }) => el("option", { value: name }, name)));
+        }, () => {});
+      }
       const write = composer("Description", [["Save", async (body) => {
-        const done = await send(`${page.api}/act`, { action: "edit", title: title.value, body, issue: page.issue });
+        const base = into && into.value !== pull.baseRefName ? into.value : undefined;
+        const done = await send(`${page.api}/act`, { action: "edit", title: title.value, body, issue: page.issue, base });
+        if (base) return page.reload();
         Object.assign(pull, done);
         document.title = `${pull.title} #${pull.number}`;
         for (const draw of page.parts) draw();
@@ -1443,9 +1508,11 @@
       }, true]], [cancel]);
       write.text.value = pull.body || "";
       write.text.rows = 8;
-      holder.replaceChildren(el("div", { class: "edit" }, title, write.element));
+      holder.replaceChildren(el("div", { class: "edit" }, title,
+        into && el("div", { class: "ends" }, el("label", {}, el("span", { class: "muted small" }, "into"), " ", into)), write.element));
       title.focus();
-    } } }, "Edit title and description");
+      return null;
+    } } }, page.issue || pull.state !== "OPEN" ? "Edit title and description" : "Edit title, description, or base");
     holder.append(open);
     return holder;
   }
@@ -2157,6 +2224,12 @@
       text.value = kept.get();
       text.addEventListener("input", () => kept.set(text.value));
     }
+    /** Empties the box, as when what was in it is sent. */
+    const clear = () => {
+      text.value = "";
+      kept?.set("");
+      text.dispatchEvent(new window.Event("input"));
+    };
     const status = el("span", { class: "small", role: "status" });
     const buttons = actions.map(([label, f, optional, kind]) => el("button", { type: "button", class: kind, on: { click: () => {
       const body = text.value.trim();
@@ -2167,8 +2240,7 @@
       }
       return act(buttons, status, async () => {
         await f(body);
-        text.value = "";
-        kept?.set("");
+        clear();
       });
     } } }, label));
     // The first is what is usually meant, until another is said to be.
@@ -2205,7 +2277,7 @@
       element.scrollIntoView({ block: "center" });
       text.focus({ preventScroll: true });
     };
-    return { element, text, status, buttons, lead, quote };
+    return { element, text, status, buttons, lead, quote, clear };
   }
 
   /** Who is signed in, asked for once: what the browser keeps is kept apart for each login. */
@@ -3404,7 +3476,7 @@
         glance(page),
         pull.viewerCanUpdate && editPull(page)),
       stackMap(page),
-      live(page, () => pull.bodyHTML && card("Description", true, clamped(text(pull.bodyHTML))), () => pull.bodyHTML),
+      live(page, () => pull.bodyHTML && description(page), () => pull.bodyHTML),
       waitingRuns(pull, page), live(page, () => checks(pull, page)), live(page, () => reviewers(pull, page)), assignees(pull, page), labels(pull, page),
       linked("Linked issues", pull.linked, "issue"), more(pull, page), talk,
       rangePicker(api, pull, (range) => load(range)),
@@ -4367,9 +4439,19 @@
     remember(user, { path: `/issue/${known}`, repo: known.replace(/\/\d+$/, ""), number: issue.number, title: issue.title, updated: issue.updatedAt });
     const page = { api: `/api/pull/${path}`, pull: issue, user, issue: true, writing: writingStore(`issue/${known}`, user), parts: [] };
     const redraw = () => { for (const draw of page.parts) draw(); };
-    /** Closes the issue as `reason`, or opens it again. */
+    const comment = async (body) => {
+      issue.comments.nodes.push(await send(`${page.api}/comment`, { body }));
+      issue.comments.totalCount += 1;
+    };
+    /** Closes the issue as `reason`, or opens it again, saying first what is written. */
     const turn = (label, open, reason) => el("button", { type: "button", on: { click: function () {
-      act([this], write.status, async () => {
+      act([...write.buttons, ...turns.children], write.status, async () => {
+        const body = write.text.value.trim();
+        if (body) {
+          await comment(body);
+          write.clear();
+          redraw();
+        }
         const done = await send(`${page.api}/act`, { action: "state", open, issue: true, reason });
         issue.state = done.state.toUpperCase();
         issue.stateReason = done.stateReason?.toUpperCase();
@@ -4378,20 +4460,29 @@
     } } }, label);
     const turns = el("span", { class: "turns" });
     const write = composer("Comment", [["Comment", async (body) => {
-      issue.comments.nodes.push(await send(`${page.api}/comment`, { body }));
-      issue.comments.totalCount += 1;
+      await comment(body);
       redraw();
     }]], [turns], page.writing.of("comment"));
     page.quote = write.quote;
-    page.parts.push(() => turns.replaceChildren(...present(!issue.viewerCanUpdate ? [] : issue.state === "OPEN"
-      ? [turn("Close", false, "completed"), turn("Close as not planned", false, "not_planned")]
-      : [turn("Reopen", true)])));
+    const offer = () => {
+      const said = write.text.value.trim() ? "Comment and close" : "Close";
+      turns.replaceChildren(...present(!issue.viewerCanUpdate ? [] : issue.state === "OPEN"
+        ? [turn(said, false, "completed"), turn(`${said} as not planned`, false, "not_planned")]
+        : [turn(write.text.value.trim() ? "Comment and reopen" : "Reopen", true)]));
+    };
+    let written = null;
+    write.text.addEventListener("input", () => {
+      // Made anew only when that changes what they do.
+      if (written !== Boolean(write.text.value.trim())) offer();
+      written = Boolean(write.text.value.trim());
+    });
+    page.parts.push(offer);
     show(
       el("header", { class: "pad" },
         live(page, () => el("h1", {}, titled(issue.title), " ", el("span", { class: "muted" }, `#${issue.number}`))),
         live(page, () => el("div", { class: "facts small" }, chip(issue), by(issue.author, issue.createdAt, Date.now()))),
         issue.viewerCanUpdate && editPull(page)),
-      live(page, () => issue.bodyHTML && card("Description", true, clamped(text(issue.bodyHTML))), () => issue.bodyHTML),
+      live(page, () => issue.bodyHTML && description(page), () => issue.bodyHTML),
       assignees(issue, page), labels(issue, page),
       linked("Part of", issue.parent && { nodes: [issue.parent] }, "issue"),
       linked("Sub-issues", issue.subIssues, "issue", issue.subIssues?.totalCount),
@@ -4417,15 +4508,44 @@
     title.addEventListener("input", () => heading.set(title.value));
     const write = composer("Description", [["Open issue", async (body) => {
       if (!title.value.trim()) throw new Error("Give it a title first.");
-      const { number } = await send(`/api/repo/${at}/issue`, { title: title.value, body });
+      const { number } = await send(`/api/repo/${at}/issue`, { title: title.value, body, ...(from.get() && { labels: from.get().split("\n") }) });
       heading.set("");
+      from.set("");
       location.assign(`/issue/${at}/${number}`);
     }, true]], [], kept.of("body"));
     write.text.rows = 10;
+    // The labels of the template it was started from, which go with it.
+    const from = kept.of("labels");
+    const labeled = el("p", { class: "small muted" });
+    const says = () => {
+      labeled.textContent = from.get() ? `Labels: ${from.get().split("\n").join(", ")}` : "";
+      labeled.hidden = !from.get();
+    };
+    says();
+    let filled = "";
+    /** Fills in template `t`, under what was written already. */
+    const fill = (t) => {
+      const own = write.text.value.trim();
+      const body = (t.body || "").replace(/\r\n/g, "\n").trim();
+      write.text.value = own && own !== filled ? `${own}\n\n${body}` : body;
+      filled = own && own !== filled ? null : body;
+      write.text.dispatchEvent(new window.Event("input"));
+      if (t.title) title.value = t.title;
+      heading.set(title.value);
+      from.set(t.labels.join("\n"));
+      says();
+      title.focus();
+    };
+    const templates = el("nav", { class: "tabs", "aria-label": "Start from", hidden: true });
+    ask(`/api/repo/${at}/templates`).then((all) => {
+      templates.append(...all.map((t) => el("button", { type: "button", class: "quick", title: t.about || undefined, on: { click: () => fill(t) } }, t.name)));
+      templates.hidden = !all.length;
+    }, () => {});
     show(
       el("header", { class: "pad" },
         el("h1", {}, "New issue")),
-      el("div", { class: "pad edit" }, title, write.element));
+      templates,
+      el("div", { class: "pad edit" }, title, write.element, labeled));
     if (wasReadOnly()) readOnly();
   }
 
@@ -4570,5 +4690,5 @@
   const started = start();
   // A worker keeps the shell, so the app opens when the network is slow or away.
   window.navigator.serviceWorker?.register("/sw.js").catch(() => {});
-  return { started, parsePatch, rowOf, named, ago, grammar, highlight, code, resumed, wordChanges, suggestionOf, suggesting };
+  return { started, parsePatch, rowOf, named, ago, grammar, highlight, code, resumed, wordChanges, suggestionOf, suggesting, ticked };
 });

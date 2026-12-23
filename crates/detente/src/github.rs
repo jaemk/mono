@@ -574,6 +574,14 @@ query($owner: String!, $name: String!) {
   }
 }"#;
 
+/// What an issue of a repository can start from (DWEB-81).
+pub const TEMPLATES: &str = r#"
+query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    issueTemplates { name title about body labels(first: 20) { nodes { name } } }
+  }
+}"#;
+
 /// The branches a pull request can be opened from, those one is open from, and what its
 /// description starts with (DWEB-80). GitHub sorts branches by name alone.
 pub const BRANCHES: &str = r#"

@@ -545,3 +545,11 @@ repository's template. It is kept in the browser until it is opened, as a draft 
 branch has one open already, when it goes on top of another's, and when there is nothing to merge.
 Comparing two branches has "Open a pull request", and the path git prints for a pushed branch
 (`/OWNER/NAME/pull/new/BRANCH`) leads here. GitHub's refusal is shown as it says it.
+
+### DWEB-81
+A task (`- [ ]`) in the description of a pull request or an issue is ticked, or not, with a tap by one
+who may edit it. Only the description is sent, and it is refused when it was edited since the page read it.
+Editing an open pull request can put it into another branch, which reads its changes again. A new
+issue starts from one of the repository's templates (`/templates`), with its title, text, and labels; what
+was written already stays above it. With something in an issue's comment box, closing or reopening it
+sends that first ("Comment and close").

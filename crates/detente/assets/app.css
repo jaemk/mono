@@ -43,6 +43,7 @@ h2 { font-size: 15px; margin: 20px 16px 4px; }
 .tabs > [aria-selected=true], .tabs > [aria-current=page] { background: var(--fill); border-color: var(--fill); color: #fff; }
 /* What a list is cut down to, beside which list it is. */
 .tabs > .quick { max-width: 45vw; background: none; }
+.tabs > button.quick { max-width: none; flex: none; }
 .tabs > .quick[aria-current=true] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
 .tabs > select.quick { padding-right: 6px; font-size: 16px; }
 .tabs > .quick[hidden] { display: none; }
@@ -295,6 +296,10 @@ p[role=status]:empty { display: none; }
 .text ul, .text ol { padding-left: 24px; }
 .text li.task-list-item { list-style: none; margin-left: -20px; }
 .text li.task-list-item input { margin-right: 6px; }
+/* One that can be ticked is reached around it too. */
+.text li:has(> .task, > p > .task) { position: relative; margin-left: -4px; padding: 8px 0 8px 10px; }
+.text .task { position: absolute; left: -29px; top: -1px; padding: 11px; }
+.text .task input { display: block; width: 20px; height: 20px; margin: 0; accent-color: var(--fill); }
 .text blockquote { padding: 0 12px; border-left: 3px solid var(--line); color: var(--muted); }
 .text hr { border: 0; border-top: 1px solid var(--line); margin: 16px 0; }
 .text table { display: block; overflow-x: auto; border-collapse: collapse; }
