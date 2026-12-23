@@ -462,8 +462,12 @@
     src: `${user.avatarUrl}${user.avatarUrl.includes("?") ? "&" : "?"}s=40`,
     // One that does not load is not missed.
     on: { error: (event) => event.target.remove() } });
-  const by = (user, when, now) => el("span", { class: "muted", title: new Date(when).toLocaleString() },
-    avatar(user), `${who(user)}, ${ago(when, now)}`);
+  const by = (user, when, now) => {
+    if (user?.login) met.add(user.login);
+    return el("span", { class: "muted", title: new Date(when).toLocaleString() }, avatar(user), `${who(user)}, ${ago(when, now)}`);
+  };
+  /** Who the page shown names, to be mentioned in what is written on it. */
+  const met = new Set();
   /** A title, with what it has between backticks as code. */
   const titled = (text) => text.split(/(`[^`]+`)/).filter(Boolean)
     .map((part) => (/^`[^`]+`$/.test(part) ? el("code", {}, part.slice(1, -1)) : part));
@@ -1520,6 +1524,7 @@
   /** Who the pull request is assigned to, and changing that. */
   function assignees(pull, page) {
     let names = (pull.assignees?.nodes || []).map((a) => a.login);
+    const faces = new Map((pull.assignees?.nodes || []).map((a) => [a.login, a]));
     const can = page && may(pull, "TRIAGE");
     if (!names.length && !can) return null;
     let all = [];
@@ -1542,7 +1547,7 @@
     function draw() {
       if (self) self.hidden = names.some((name) => name.toLowerCase() === page.user.toLowerCase());
       title.textContent = `Assignees (${names.length})`;
-      chips.replaceChildren(...names.map((name) => el("span", { class: "label" }, name,
+      chips.replaceChildren(...names.map((name) => el("span", { class: "label" }, avatar(faces.get(name)), name,
         can && el("button", { type: "button", "aria-label": `Unassign ${name}`, on: { click: function () { save([this], name, false); } } }, "x"))));
       options.replaceChildren(...all.filter((name) => !names.includes(name)).map((name) => el("option", { value: name })));
     }
@@ -1577,14 +1582,14 @@
       if (!remove) page.reviewer = "";
       await page.changed();
     });
-    const requested = (login, user) => el("div", { class: "check" }, `${login} `, el("span", { class: "wait" }, "requested"),
+    const requested = (login, user, face) => el("div", { class: "check" }, avatar(face), `${login} `, el("span", { class: "wait" }, "requested"),
       open && user && el("button", { type: "button", class: "plain", "aria-label": `Take back the request to ${login}`,
         on: { click: function () { request([this], login, true); } } }, "Take back"));
     const asked = (pull.reviewRequests?.nodes || []).map((r) => r.requestedReviewer).filter(Boolean);
     const rows = reviewsOf(pull).map((review) => {
       const again = open && review.author && !asked.some((a) => a.login === review.author.login);
       const stands = open && may(pull, "WRITE") && review.databaseId && ["APPROVED", "CHANGES_REQUESTED"].includes(review.state);
-      return el("div", { class: "check" }, `${who(review.author)} `, state(review.state),
+      return el("div", { class: "check" }, avatar(review.author), `${who(review.author)} `, state(review.state),
         stands && el("button", { type: "button", class: "plain", "aria-label": `Dismiss the review of ${who(review.author)}`,
           on: { click: function () {
             const message = (window.prompt("Why is this review dismissed?") || "").trim();
@@ -1597,7 +1602,7 @@
           on: { click: function () { request([this], review.author.login); } } }, "Re-request"));
     });
     // A team is requested by name, and not taken back from here.
-    for (const a of asked) rows.push(requested(a.login || a.name || "someone", Boolean(a.login) && !["Bot", "Mannequin"].includes(a.__typename)));
+    for (const a of asked) rows.push(requested(a.login || a.name || "someone", Boolean(a.login) && !["Bot", "Mannequin"].includes(a.__typename), a));
     const list = el("div", {}, rows);
     const names = el("datalist", { id: "reviewers-offered" });
     const login = el("input", { type: "text", placeholder: "GitHub user", "aria-label": "Reviewer to request", autocapitalize: "none", list: names.id,
@@ -2267,7 +2272,7 @@
       look.textContent = on ? "Write" : "Preview";
       look.setAttribute("aria-pressed", String(on));
     };
-    const element = el("div", { class: "compose" }, text, drawn, el("div", { class: "buttons" }, buttons, extra, look, status));
+    const element = el("div", { class: "compose" }, text, mentions(text), drawn, el("div", { class: "buttons" }, buttons, extra, look, status));
     /** Adds `body` quoted under what is written, to answer it. */
     const quote = (body) => {
       shown(false);
@@ -2278,6 +2283,36 @@
       text.focus({ preventScroll: true });
     };
     return { element, text, status, buttons, lead, quote, clear };
+  }
+
+  /** The people whose names go on from the `@` being written in `text`, each a tap to finish it (DWEB-82). */
+  function mentions(text) {
+    const list = el("div", { class: "mentions", role: "group", "aria-label": "People to mention", hidden: true });
+    const begun = () => /(?:^|[\s(])@([A-Za-z0-9-]*)$/.exec(text.value.slice(0, text.selectionStart))?.[1];
+    const finish = (name) => {
+      const at = text.selectionStart;
+      const before = `${text.value.slice(0, at - (begun() || "").length)}${name} `;
+      text.value = before + text.value.slice(at).replace(/^ /, "");
+      text.focus();
+      text.setSelectionRange(before.length, before.length);
+      text.dispatchEvent(new window.Event("input"));
+    };
+    text.addEventListener("input", async () => {
+      const name = begun();
+      list.hidden = true;
+      if (name === undefined) return;
+      const number = /^\d+$/.exec(location.pathname.split("/")[4]) || [0];
+      // Those on the page first: they are most often who is answered.
+      const all = new Set([...met, ...await people(`/api/pull/${repoShown()}/${number[0]}`)]);
+      if (begun() !== name) return;
+      const found = [...all].filter((n) => n.toLowerCase().startsWith(name.toLowerCase()) && n.length > name.length).slice(0, 8);
+      list.replaceChildren(...found.map((n) => el("button", { type: "button", on: {
+        // The keyboard stays.
+        pointerdown: (event) => event.preventDefault(), click: () => finish(n),
+      } }, `@${n}`)));
+      list.hidden = !found.length;
+    });
+    return list;
   }
 
   /** Who is signed in, asked for once: what the browser keeps is kept apart for each login. */
@@ -3624,7 +3659,7 @@
       goTo(s.element, sections);
     } } }, s.file.path);
     const facts = el("div", { class: "facts small" },
-      found.author && by({ login: found.author }, found.date, now),
+      found.author && by({ login: found.author, avatarUrl: found.avatarUrl }, found.date, now),
       range.from ? el("span", {}, plural(found.total ?? found.commits.length, "commit")) : el("code", {}, String(found.head).slice(0, 7)),
       el("span", {}, plural(found.files.length, "file")),
       el("a", { href: `/code/${owner}/${repo}?ref=${found.head}` }, "Browse code"));
@@ -3646,7 +3681,7 @@
       found.diverged && el("p", { class: "pad small wait" }, "The two have diverged: these are the changes since their common commit."),
       found.commits.length > 0 && card(`Commits (${found.total ?? found.commits.length})`, false, found.commits.map((c) =>
         el("a", { class: "row", href: `/commit/${owner}/${repo}/${c.sha}` }, el("b", {}, titled(c.message)),
-          el("span", { class: "facts small muted" }, el("code", {}, c.sha.slice(0, 7)), c.author))),
+          el("span", { class: "facts small muted" }, el("code", {}, c.sha.slice(0, 7)), el("span", {}, avatar(c), c.author)))),
       found.total > found.commits.length && el("p", { class: "pad muted small" },
         outside(found.url || home, `${found.total - found.commits.length} older commits are on GitHub.`))),
       sections.length > 1 && card(`Files (${sections.length})`, false, sections.map((s) => el("div", { class: "check" }, go(s)))),
@@ -4136,9 +4171,9 @@
     /** Puts over each run of the lines of `made` the commit that last changed it, which it leads to. */
     async function blame(path, made) {
       const rows = [...made.querySelectorAll(".ln")];
-      for (const { from, sha, message, author, date } of await once(`${api}/blame?${query(path)}`)) {
+      for (const { from, sha, message, author, date, avatarUrl } of await once(`${api}/blame?${query(path)}`)) {
         rows[from - 1]?.before(el("a", { class: "by", href: `/commit/${at}/${sha}`, title: message },
-          el("b", {}, author || "ghost"), el("span", {}, ago(date, Date.now())), el("span", { class: "why" }, titled(message))));
+          el("b", {}, avatar({ avatarUrl }), author || "ghost"), el("span", {}, ago(date, Date.now())), el("span", { class: "why" }, titled(message))));
       }
     }
 
@@ -4345,7 +4380,7 @@
     const of = new URLSearchParams({ ...(ref && { ref }), ...(path && { path }) });
     const made = await paged((page) => ask(`/api/repo/${at}/history?${new URLSearchParams([...of, ["page", page]])}`), (c) =>
       el("a", { class: "row", href: `/commit/${at}/${c.sha}` }, el("b", {}, titled(c.message)),
-        el("span", { class: "facts small muted" }, el("span", {}, c.author || "ghost"),
+        el("span", { class: "facts small muted" }, el("span", {}, avatar(c), c.author || "ghost"),
           el("span", { title: new Date(c.date).toLocaleString() }, ago(c.date, Date.now())), el("code", {}, c.sha.slice(0, 7)))), "No commits.");
     document.title = `History${path && ` of ${path}`} - ${at}`;
     show(el("header", { class: "pad" }, el("h1", {}, "History"),
@@ -4375,7 +4410,7 @@
       const made = card(el("span", { class: "release-name" }, el("b", {}, titled(name || release.tag)),
         is && el("span", { class: "chip small open" }, "latest"), isDraft && el("span", { class: "chip small draft" }, "draft"),
         isPrerelease && el("span", { class: "chip small draft" }, "pre-release")), Boolean(tag) || is,
-      el("div", { class: "facts small muted" }, el("span", {}, icon("release"), " ", release.tag), by(author && { login: author }, date, Date.now())),
+      el("div", { class: "facts small muted" }, el("span", {}, icon("release"), " ", release.tag), by(author && { login: author, avatarUrl: release.avatarUrl }, date, Date.now())),
       links, bodyHTML && clamped(text(bodyHTML)),
       assets.length > 0 && card(`Assets (${assets.length})`, assets.length <= 3, assets.map((a) => el("a", { class: "row", href: a.url, rel: "noopener" },
         el("b", {}, a.name), el("span", { class: "facts small muted" }, el("span", {}, sized(a.size)), el("span", {}, plural(a.downloads, "download")))))));
@@ -4490,6 +4525,21 @@
       live(page, () => conversation(issue, Date.now(), page, true)),
       el("div", { class: "pad" }, write.element));
     redraw();
+    // Its end and the box to write in are far down a long one.
+    const latest = el("button", { type: "button", on: { click: () => [...$("view").querySelectorAll(".said")].at(-1)?.scrollIntoView({ block: "start" }) } });
+    page.parts.push(() => {
+      latest.textContent = `Latest (${issue.comments.nodes.filter((c) => !c.deleted).length})`;
+      latest.setAttribute("aria-label", "Latest comment");
+      latest.disabled = !$("view").querySelector(".said");
+    });
+    page.parts.at(-1)();
+    const share = el("button", { type: "button", on: { click: () => act([share], write.status, () => shareLink(location.href)) } }, "Share");
+    $("bar").replaceChildren(el("button", { type: "button", on: { click: () => $("view").scrollIntoView() } }, "Top"), latest,
+      el("button", { type: "button", on: { click: () => {
+        write.element.scrollIntoView({ block: "center" });
+        write.text.focus({ preventScroll: true });
+      } } }, "Comment"), share);
+    $("bar").hidden = false;
     if (wasReadOnly()) readOnly();
     aim = () => {
       if (commentIn(location.hash) && !reveal((to) => to.scrollIntoView({ block: "start" }))) missed(issue.url);
@@ -4614,7 +4664,7 @@
   function pickBranch(at, { base, branches, more }, to, said) {
     const now = Date.now();
     const row = (b, href) => el("a", { class: "row", href }, el("b", {}, b.name),
-      el("span", { class: "facts small" }, by(b.author && { login: b.author }, b.date, now), b.pull && el("span", {}, `#${b.pull}`), el("span", { class: "muted" }, titled(b.message || ""))));
+      el("span", { class: "facts small" }, by(b.author && { login: b.author, avatarUrl: b.avatarUrl }, b.date, now), b.pull && el("span", {}, `#${b.pull}`), el("span", { class: "muted" }, titled(b.message || ""))));
     const others = branches.filter((b) => b.name !== base);
     const fresh = others.filter((b) => !b.pull);
     const open = others.filter((b) => b.pull);
@@ -4634,6 +4684,7 @@
 
   function start() {
     unkey();
+    met.clear();
     aim = () => {};
     $("bar").hidden = true;
     masthead();

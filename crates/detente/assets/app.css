@@ -244,6 +244,9 @@ p[role=status]:empty { display: none; }
 .sure > input[type=text], .sure > textarea, .edit > input { display: block; width: 100%; margin: 8px 0; }
 .sure > label { display: block; margin: 8px 0; }
 .edit { margin-top: 8px; }
+.mentions { display: flex; gap: 8px; overflow-x: auto; padding: 4px 0; }
+.mentions[hidden] { display: none; }
+.mentions > button { flex: none; min-height: 44px; padding: 4px 12px; }
 /* The branches a pull request is opened from and into. */
 .ends { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
 .ends > .button { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }

@@ -553,3 +553,10 @@ Editing an open pull request can put it into another branch, which reads its cha
 issue starts from one of the repository's templates (`/templates`), with its title, text, and labels; what
 was written already stays above it. With something in an issue's comment box, closing or reopening it
 sends that first ("Comment and close").
+
+### DWEB-82
+People have their picture beside their name wherever GitHub gives one: in lists, comments, reviewers,
+assignees, commits, blame, branches, and releases. An `@` in a box to write in offers those whose names
+go on from it, the ones on the page first, then who can be assigned in the repository; tapping one
+finishes it. An issue has a bar at the bottom, as a pull request does: its top, its latest comment, the
+box to comment in, and sharing it.

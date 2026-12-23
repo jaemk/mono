@@ -49,12 +49,13 @@ async fn branches(
                 |p: &&Value| p["headRefName"] == branch["name"] && p["isCrossRepository"] == false;
             let commit = &branch["target"];
             let author = &commit["author"];
-            json!({
+            let row = json!({
                 "name": branch["name"], "date": commit["committedDate"],
                 "message": commit["messageHeadline"],
                 "author": author["user"]["login"].as_str().or(author["name"].as_str()),
                 "pull": pulls.iter().find(of).map(|p| &p["number"]),
-            })
+            });
+            pictured(row, &author["user"]["avatarUrl"])
         };
         let mut rows: Vec<Value> = list(&read["refs"]["nodes"]).iter().map(row).collect();
         // Times of one form and zone, so their text sorts as they do.

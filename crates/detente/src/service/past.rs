@@ -151,11 +151,12 @@ async fn blame(
         let row = |range: &Value| {
             let commit = &range["commit"];
             let author = &commit["author"];
-            json!({
+            let row = json!({
                 "from": range["startingLine"], "to": range["endingLine"], "sha": commit["oid"],
                 "message": commit["messageHeadline"], "date": commit["committedDate"],
                 "author": author["user"]["login"].as_str().or(author["name"].as_str()),
-            })
+            });
+            pictured(row, &author["user"]["avatarUrl"])
         };
         match ranges {
             Some(ranges) => Ok(Value::Array(ranges.iter().map(row).collect())),
@@ -173,13 +174,14 @@ fn release_row(release: &Value) -> Value {
             "url": a["browser_download_url"],
         })
     };
-    json!({
+    let row = json!({
         "tag": release["tag_name"], "name": release["name"], "isDraft": release["draft"],
         "isPrerelease": release["prerelease"], "bodyHTML": release["body_html"],
         "author": release["author"]["login"], "url": release["html_url"],
         "date": release["published_at"].as_str().or(release["created_at"].as_str()),
         "assets": assets.map(asset).collect::<Vec<_>>(),
-    })
+    });
+    pictured(row, &release["author"]["avatar_url"])
 }
 
 /// A repository's releases, the latest first, or the one of a tag (DWEB-79).

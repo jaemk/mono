@@ -593,7 +593,7 @@ query($owner: String!, $name: String!) {
       totalCount
       nodes {
         name
-        target { ... on Commit { committedDate messageHeadline author { name user { login } } } }
+        target { ... on Commit { committedDate messageHeadline author { name user { login avatarUrl } } } }
       }
     }
     pullRequests(first: 100, states: OPEN, orderBy: { field: CREATED_AT, direction: DESC }) {
@@ -611,7 +611,7 @@ query($owner: String!, $name: String!, $at: String!, $path: String!) {
         blame(path: $path) {
           ranges {
             startingLine endingLine
-            commit { oid messageHeadline committedDate author { name user { login } } }
+            commit { oid messageHeadline committedDate author { name user { login avatarUrl } } }
           }
         }
       }
@@ -630,7 +630,7 @@ pub const ISSUE_ROW: &str = r#"
 fragment issueRow on Issue {
   number title url state updatedAt
   repository { nameWithOwner }
-  author { login }
+  author { login avatarUrl }
   comments { totalCount }
   labels(first: 5) { nodes { name color } }
 }"#;
@@ -640,7 +640,7 @@ pub const ROW: &str = r#"
 fragment row on PullRequest {
   number title state isDraft updatedAt additions deletions changedFiles reviewDecision
   repository { nameWithOwner }
-  author { login }
+  author { login avatarUrl }
   commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
   labels(first: 5) { nodes { name color } }
   stackEntry { position stack { size } } # preview
@@ -651,7 +651,7 @@ query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       id number title url state isDraft createdAt updatedAt body bodyHTML viewerCanUpdate
-      assignees(first: 20) { nodes { login } }
+      assignees(first: 20) { nodes { login avatarUrl } }
       author { login avatarUrl }
       baseRefName baseRefOid headRefName headRefOid additions deletions changedFiles
       reviewDecision mergeable mergeStateStatus isCrossRepository viewerCanUpdateBranch
@@ -672,11 +672,12 @@ query($owner: String!, $name: String!, $number: Int!) {
       reviewRequests(first: 30) {
         nodes { requestedReviewer {
           __typename
-          ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Team { name }
+          ... on User { login avatarUrl } ... on Bot { login avatarUrl }
+          ... on Mannequin { login avatarUrl } ... on Team { name avatarUrl }
         } }
       }
-      latestReviews(first: 30) { nodes { databaseId state author { login } } }
-      latestOpinionatedReviews(first: 30) { nodes { databaseId state author { login } } }
+      latestReviews(first: 30) { nodes { databaseId state author { login avatarUrl } } }
+      latestOpinionatedReviews(first: 30) { nodes { databaseId state author { login avatarUrl } } }
       commits(last: 1) { nodes { commit { statusCheckRollup {
         state
         contexts(first: 100) { totalCount nodes {
@@ -815,7 +816,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       }
       repository { viewerPermission }
       author { login avatarUrl }
-      assignees(first: 20) { nodes { login } }
+      assignees(first: 20) { nodes { login avatarUrl } }
       labels(first: 30) { nodes { name color } }
       comments(last: 50) { totalCount nodes { ...said } }
       timelineItems(last: 60, itemTypes: [
