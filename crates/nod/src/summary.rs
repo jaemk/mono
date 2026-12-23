@@ -7,6 +7,7 @@ use crate::error::Result;
 use crate::money::dollars;
 use crate::requests::REQUEST_JSON;
 use crate::rules::{self, Period};
+use crate::subs;
 use common::db::DbPool;
 use jiff::{civil::Date, tz::TimeZone, Timestamp, ToSpan};
 use jiff_sqlx::ToSqlx;
@@ -89,23 +90,33 @@ pub async fn buys(conn: &mut PgConnection, member: i64, me: &Me) -> Result<Value
     Ok(json!({ "count": limit.count, "period": limit.period, "bought": bought, "open": open }))
 }
 
-/// What `member` spent from `start` to `end`: bought requests at their
-/// actual price, and logged small buys (NOD-22).
+/// The SQL for each payment made: a bought request at its actual price, a
+/// subscription's renewals (NOD-55), and small buys.
+const PAID_SQL: &str = "(
+    SELECT requester_id AS member_id, 'bought' AS kind, actual_cents AS cents, bought_at AS at,
+        category, every IS NOT NULL AS sub, worth_rating AS rating
+    FROM requests WHERE state = 'bought'
+    UNION ALL
+    SELECT r.requester_id, 'renewal', p.cents, p.at, r.category, true, NULL
+    FROM renewals p JOIN requests r ON r.id = p.request_id AND r.state = 'bought'
+    WHERE NOT p.voided
+    UNION ALL
+    SELECT member_id, 'small', price_cents, at, category, false, NULL FROM small_buys
+)";
+
+/// What `member` paid from `start` to `end` (NOD-22), and how much of it was
+/// for subscriptions.
 pub async fn spent(
     conn: &mut PgConnection,
     member: i64,
     start: Timestamp,
     end: Timestamp,
-) -> Result<i64> {
-    let cents: i64 = sqlx::query_scalar(
-        "SELECT (
-             SELECT coalesce(sum(actual_cents), 0) FROM requests
-             WHERE requester_id = $1 AND state = 'bought' AND bought_at >= $2 AND bought_at < $3
-         )::bigint + (
-             SELECT coalesce(sum(price_cents), 0) FROM small_buys
-             WHERE member_id = $1 AND at >= $2 AND at < $3
-         )::bigint",
-    )
+) -> Result<(i64, i64)> {
+    let cents = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT coalesce(sum(x.cents), 0)::bigint,
+             coalesce(sum(x.cents) FILTER (WHERE x.sub), 0)::bigint
+         FROM {PAID_SQL} x WHERE x.member_id = $1 AND x.at >= $2 AND x.at < $3"
+    )))
     .bind(member)
     .bind(start.to_sqlx())
     .bind(end.to_sqlx())
@@ -116,12 +127,13 @@ pub async fn spent(
 
 /// The SQL for kept money (NOD-23): ended refused, withdrawn, and expired
 /// requests that are the last of their chain, an expired one at its
-/// approved amount, and returned ones at what they cost. `$1` is the member,
-/// `$2` and `$3` the span of ending.
+/// approved amount, and returned ones at what they cost. A subscription
+/// counts as a year of it (NOD-54). `$1` is the member, `$2` and `$3` the span
+/// of ending.
 const KEPT_SQL: &str = "SELECT coalesce(sum(CASE r.state
          WHEN 'expired' THEN coalesce(r.approved_cents, r.price_cents)
          WHEN 'returned' THEN coalesce(r.actual_cents, r.price_cents)
-         ELSE r.price_cents END), 0)::bigint
+         ELSE r.price_cents END * CASE r.every WHEN 'month' THEN 12 ELSE 1 END), 0)::bigint
      FROM requests r
      WHERE r.requester_id = $1 AND r.state IN ('refused', 'withdrawn', 'expired', 'returned')
          AND r.ended_at >= $2 AND r.ended_at < $3
@@ -145,6 +157,8 @@ pub async fn kept(
 #[derive(Debug, Default, PartialEq)]
 pub struct Recap {
     pub spent_cents: i64,
+    /// How much of it went to subscriptions (NOD-55).
+    pub subs_cents: i64,
     /// Requests bought and small buys logged.
     pub buys: i64,
     pub kept_cents: i64,
@@ -173,8 +187,10 @@ pub async fn recap(
     .bind(end.to_sqlx())
     .fetch_one(&mut *conn)
     .await?;
+    let (spent_cents, subs_cents) = spent(conn, member, start, end).await?;
     Ok(Recap {
-        spent_cents: spent(conn, member, start, end).await?,
+        spent_cents,
+        subs_cents,
         buys,
         kept_cents: kept(conn, member, start, end).await?,
         rated,
@@ -191,6 +207,9 @@ impl Recap {
             0 => {}
             1 => parts.push("1 purchase.".to_string()),
             n => parts.push(format!("{n} purchases.")),
+        }
+        if self.subs_cents > 0 {
+            parts.push(format!("{} on subscriptions.", dollars(self.subs_cents)));
         }
         if self.kept_cents > 0 {
             parts.push(format!(
@@ -215,7 +234,8 @@ impl Recap {
 }
 
 /// A member's allowance line for this month, with what is approved but not
-/// bought yet (`open_cents`), or null with none set.
+/// bought yet (`open_cents`) and what subscriptions will still take
+/// (`due_cents`), or null with none set.
 pub async fn allowance(conn: &mut PgConnection, member: i64, me: &Me) -> Result<Value> {
     let rules = rules::load(conn, member).await?;
     let Some(cents) = rules.allowance_cents else {
@@ -224,18 +244,23 @@ pub async fn allowance(conn: &mut PgConnection, member: i64, me: &Me) -> Result<
     let tz = me.time_zone();
     let now = Timestamp::now();
     let (start, end) = month_bounds(now, &tz)?;
-    let spent = spent(conn, member, start, end).await?;
-    let open: i64 = sqlx::query_scalar(
-        "SELECT coalesce(sum(approved_cents), 0)::bigint FROM requests
-         WHERE requester_id = $1 AND state = 'approved'",
-    )
+    let (spent, _) = spent(conn, member, start, end).await?;
+    let next_month = end.to_zoned_datetime(tz.clone()).date();
+    let (open, due): (i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT coalesce(sum(r.approved_cents) FILTER (WHERE r.state = 'approved'), 0)::bigint,
+             coalesce(sum(r.renew_cents) FILTER (WHERE {} AND r.renews_on < $2), 0)::bigint
+         FROM requests r WHERE r.requester_id = $1",
+        subs::ACTIVE
+    )))
     .bind(member)
+    .bind(next_month.to_sqlx())
     .fetch_one(&mut *conn)
     .await?;
     Ok(json!({
         "cents": cents,
         "spent_cents": spent,
         "open_cents": open,
+        "due_cents": due,
         "month": now.to_zoned_datetime(tz).strftime("%B").to_string(),
     }))
 }
@@ -260,7 +285,8 @@ pub async fn earlier(conn: &mut PgConnection, member: i64) -> Result<Value> {
     Ok(sqlx::query_scalar(
         "SELECT coalesce(jsonb_agg(jsonb_build_object(
              'id', r.id, 'title', r.title, 'state', r.state, 'ended_at', r.ended_at,
-             'bought_at', r.bought_at, 'actual_cents', r.actual_cents,
+             'bought_at', r.bought_at, 'actual_cents', r.actual_cents, 'every', r.every,
+             'renew_cents', r.renew_cents, 'cancelled_at', r.cancelled_at,
              'parked_until', r.parked_until, 'worth_rating', r.worth_rating) ORDER BY r.id DESC), '[]')
          FROM (SELECT * FROM requests q WHERE q.requester_id = $1
                    AND NOT EXISTS (SELECT 1 FROM requests n WHERE n.prior_id = q.id)
@@ -352,6 +378,7 @@ pub async fn home(db: &DbPool, me: &Me) -> Result<Value> {
         me.id(),
     )
     .await?;
+    let subs = subscriptions(&mut conn, me, me.id()).await?;
     let kept_year = kept(&mut conn, me.id(), ys, ye).await?;
     let my_allowance = allowance(&mut conn, me.id(), me).await?;
     let (decide, sleeping, partner_allowance) = match &me.partner {
@@ -380,14 +407,16 @@ pub async fn home(db: &DbPool, me: &Me) -> Result<Value> {
     body["mine"] = mine;
     body["worth_due"] = worth_due;
     body["ended"] = ended;
+    body["subs"] = subs;
     body["kept_year_cents"] = json!(kept_year);
     body["allowance"] = my_allowance;
     body["decide"] = decide;
     body["sleeping"] = sleeping;
     body["partner_allowance"] = partner_allowance;
     body["buys"] = buys(&mut conn, me.id(), me).await?;
-    (body["partner_buys"], body["decided"]) = match &me.partner {
+    (body["partner_subs"], body["partner_buys"], body["decided"]) = match &me.partner {
         Some(p) => (
+            subscriptions(&mut conn, me, p.id).await?,
             buys(&mut conn, p.id, me).await?,
             // what can still be taken back (NOD-40), or given more time
             // (NOD-52), with what more time was asked for first
@@ -404,9 +433,14 @@ pub async fn home(db: &DbPool, me: &Me) -> Result<Value> {
             )
             .await?,
         ),
-        None => (Value::Null, json!([])),
+        None => (json!([]), Value::Null, json!([])),
     };
     Ok(body)
+}
+
+/// `member`'s subscriptions still going, the next to be paid first (NOD-58).
+async fn subscriptions(conn: &mut PgConnection, me: &Me, member: i64) -> Result<Value> {
+    list(conn, me, subs::ACTIVE, "r.renews_on, r.id", member).await
 }
 
 /// A member's ended requests and small buys, newest first.
@@ -470,13 +504,12 @@ async fn member_stats(conn: &mut PgConnection, me: &Me, member: i64) -> Result<V
             .checked_add(1.month())?
             .to_zoned_datetime(tz.clone())?
             .timestamp();
-        let row: (i64, i64, i64, i64, i64, i64) = sqlx::query_as(
+        let row: (i64, i64, i64, i64, i64, i64) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
             "SELECT
-                 (SELECT coalesce(sum(actual_cents), 0) FROM requests
-                  WHERE requester_id = $1 AND state = 'bought'
-                      AND bought_at >= $2 AND bought_at < $3)::bigint,
-                 (SELECT coalesce(sum(price_cents), 0) FROM small_buys
-                  WHERE member_id = $1 AND at >= $2 AND at < $3)::bigint,
+                 (SELECT coalesce(sum(cents), 0) FROM {PAID_SQL} x
+                  WHERE member_id = $1 AND kind <> 'small' AND at >= $2 AND at < $3)::bigint,
+                 (SELECT coalesce(sum(cents), 0) FROM {PAID_SQL} x
+                  WHERE member_id = $1 AND kind = 'small' AND at >= $2 AND at < $3)::bigint,
                  (SELECT count(*) FROM requests WHERE requester_id = $1
                       AND state IN ('bought', 'returned', 'expired') AND ended_at >= $2 AND ended_at < $3),
                  (SELECT count(*) FROM requests WHERE requester_id = $1
@@ -484,8 +517,8 @@ async fn member_stats(conn: &mut PgConnection, me: &Me, member: i64) -> Result<V
                  (SELECT count(*) FROM requests WHERE requester_id = $1
                       AND state = 'withdrawn' AND ended_at >= $2 AND ended_at < $3),
                  (SELECT count(*) FROM requests WHERE requester_id = $1
-                      AND state = 'expired' AND ended_at >= $2 AND ended_at < $3)",
-        )
+                      AND state = 'expired' AND ended_at >= $2 AND ended_at < $3)"
+        )))
         .bind(member)
         .bind(start.to_sqlx())
         .bind(stop.to_sqlx())
@@ -507,23 +540,17 @@ async fn member_stats(conn: &mut PgConnection, me: &Me, member: i64) -> Result<V
         .checked_sub((STATS_MONTHS - 1).months())?
         .to_zoned_datetime(tz.clone())?
         .timestamp();
-    let categories: Value = sqlx::query_scalar(
+    let categories: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT coalesce(jsonb_agg(jsonb_build_object(
              'category', c.category, 'spent_cents', c.spent, 'worth_avg', c.worth_avg,
              'worth_n', c.worth_n) ORDER BY c.spent DESC, c.category), '[]')
          FROM (
              SELECT category, sum(cents)::bigint AS spent,
                  round(avg(rating), 1)::float8 AS worth_avg, count(rating) AS worth_n
-             FROM (
-                 SELECT category, actual_cents AS cents, worth_rating AS rating
-                 FROM requests WHERE requester_id = $1 AND state = 'bought'
-                     AND bought_at >= $2 AND bought_at < $3
-                 UNION ALL
-                 SELECT category, price_cents, NULL FROM small_buys
-                 WHERE member_id = $1 AND at >= $2 AND at < $3
-             ) x GROUP BY category
-         ) c",
-    )
+             FROM {PAID_SQL} x WHERE member_id = $1 AND at >= $2 AND at < $3
+             GROUP BY category
+         ) c"
+    )))
     .bind(member)
     .bind(start.to_sqlx())
     .bind(end.to_sqlx())
@@ -567,6 +594,7 @@ mod tests {
         assert_eq!(text(Recap::default()), None);
         let full = Recap {
             spent_cents: 18_550,
+            subs_cents: 3_000,
             buys: 3,
             kept_cents: 124_000,
             rated: 2,
@@ -576,7 +604,7 @@ mod tests {
             text(full),
             Some((
                 "Your March: $185.50 spent".to_string(),
-                "3 purchases. $1,240 asked for but not spent. You rated 2 buys 3.5 of 5 on average."
+                "3 purchases. $30 on subscriptions. $1,240 asked for but not spent. You rated 2 buys 3.5 of 5 on average."
                     .to_string()
             ))
         );

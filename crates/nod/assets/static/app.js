@@ -26,6 +26,12 @@
   const APPROVAL_DAYS = [3, 7, 14, 30];
   // the spans a purchase limit counts over (NOD-39)
   const PERIODS = ["week", "month", "year"];
+  // how often something is paid, as the form asks and as the api says it
+  // (NOD-54)
+  const PAYS = { once: null, monthly: "month", yearly: "year" };
+  // how long after a renewal it may turn out not to have been charged
+  // (NOD-56)
+  const UNCHARGED_MS = 31 * 24 * 3600000;
   const MAX_CENTS = 10000000;
   const REFRESH_MS = 60000;
   const TOAST_MS = 2600;
@@ -43,7 +49,7 @@
   const HOUR = 60 * MIN;
   const DAY = 24 * HOUR;
   // a request's fields as the edit history names them (requests.rs diff)
-  const FIELDS = { title: "the title", category: "the category", link: "the link", why: "why now",
+  const FIELDS = { title: "the title", every: "how often it's paid", category: "the category", link: "the link", why: "why now",
     replaces: "what it replaces", use: "how often", checked: "the used or borrowed answer" };
   const GIFTABLE = ["refused", "withdrawn", "expired", "parked"];
   // "could it be used or borrowed?" as the approver reads it (NOD-13)
@@ -59,6 +65,27 @@
     const whole = String(Math.floor(c / 100)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
     const frac = c % 100;
     return sign + "$" + whole + (frac ? "." + String(frac).padStart(2, "0") : "");
+  }
+
+  /** A price as it's paid: "$15", "$15 a month" (as subs.rs). */
+  function perText(cents, every) {
+    return dollars(cents) + (every ? " a " + every : "");
+  }
+
+  /** What `cents` paid `every` so often costs a year, or once. */
+  function yearCents(cents, every) {
+    return every === "month" ? cents * 12 : cents;
+  }
+
+  /** A price as it's decided on, with what a monthly one comes to:
+   *  "$15 a month, $180 a year". */
+  function costText(cents, every) {
+    return perText(cents, every) + (every === "month" ? ", " + perText(yearCents(cents, every), "year") : "");
+  }
+
+  /** What `subs` cost together: "$540 a year". */
+  function yearText(subs) {
+    return perText(subs.reduce((t, r) => t + yearCents(r.renew_cents, r.every), 0), "year");
   }
 
   /** A typed price ("12", "12.5", "$1,200.00") in cents, or null; zero only
@@ -251,12 +278,13 @@
       return el("a", { href, "data-nav": true, ...attrs }, text);
     }
 
-    /** A price as the tags show it: a small "$", the dollars, small cents. */
-    function price(cents, cls) {
+    /** A price as the tags show it: a small "$", the dollars, small cents,
+     *  and how often it's paid. */
+    function price(cents, cls, every) {
       const text = dollars(cents).slice(1);
       const [whole, frac] = text.split(".");
-      return el("span", { class: cls, "aria-label": dollars(cents) }, el("span", { class: "d" }, "$"), whole,
-        frac ? el("span", { class: "c" }, frac) : null);
+      return el("span", { class: cls, "aria-label": perText(cents, every) }, el("span", { class: "d" }, "$"), whole,
+        frac ? el("span", { class: "c" }, frac) : null, every ? el("span", { class: "u" }, " a " + every) : null);
     }
 
     /** Draw a page. A page drawn again where it was (a refresh, or after an
@@ -324,6 +352,15 @@
       const d = new Date(iso);
       const opts = { month: "short", day: "numeric", timeZone: me && me.tz };
       if (withYear || otherYear(d)) opts.year = "numeric";
+      return fmt(d, opts);
+    }
+
+    /** A day the api gives without a time ("2027-01-14"), with its year only
+     *  when it's far enough off to be mistaken. */
+    function dayText(day) {
+      const d = new Date(day + "T12:00:00Z");
+      const opts = { month: "short", day: "numeric", timeZone: "UTC" };
+      if (Math.abs(d - now()) > 330 * DAY) opts.year = "numeric";
       return fmt(d, opts);
     }
 
@@ -722,8 +759,14 @@
     // mine (NOD-31)
     // -----------------------------------------------------------------------
 
+    /** Whether `r` is a subscription still going (NOD-55). */
+    function going(r) {
+      return Boolean(r.every) && r.state === "bought" && !r.cancelled_at;
+    }
+
     /** The price that counts now: what was approved, or what it cost. */
     function currentCents(r) {
+      if (r.every && r.state === "bought") return r.renew_cents;
       return r.state === "approved" ? r.approved_cents : r.state === "bought" || r.state === "returned" ? r.actual_cents : r.price_cents;
     }
 
@@ -733,9 +776,14 @@
       return r.said && !r.said.mine ? el("span", { class: "said" }, el("b", {}, r.said.by + ":"), " " + r.said.text) : null;
     }
 
+    /** The state a request is colored by: a cancelled subscription is over. */
+    function look(r) {
+      return r.state === "bought" && r.cancelled_at ? "withdrawn" : r.state;
+    }
+
     function tag(r, meta, extra) {
-      const cls = "tag " + r.state;
-      const inner = [el("span", { class: "title" }, r.title), el("span", { class: "meta" }, meta), price(currentCents(r), "price"),
+      const cls = "tag " + look(r);
+      const inner = [el("span", { class: "title" }, r.title), el("span", { class: "meta" }, meta), price(currentCents(r), "price", r.every),
         r.mine ? saidLine(r) : null, extra];
       return el("div", { class: "tag-wrap", "data-id": String(r.id) },
         el("a", { class: cls, href: `${BASE}/r/${r.id}`, "data-nav": true }, inner));
@@ -759,20 +807,24 @@
     }
 
     /** A bar of `used` out of `most`, plum once over, then what is approved
-     *  and not bought yet (`more`) in green. */
-    function usage(label, used, most, more, text) {
-      const pct = Math.min(100, (used / most) * 100);
-      const rest = Math.min(100 - pct, (more / most) * 100);
+     *  and not bought yet (`more`) in green, and what subscriptions will
+     *  still take (`due`). */
+    function usage(label, used, most, more, due, text) {
+      const share = (n) => (n / most) * 100;
+      const pct = Math.min(100, share(used));
+      const next = Math.min(100 - pct, share(more));
+      const last = Math.min(100 - pct - next, share(due));
+      const part = (cls, width) => (width > 0 ? el("span", { class: cls, style: `width:${width.toFixed(1)}%` }) : null);
       return el("div", { class: "allow" },
         el("div", { class: "allow-row" }, el("span", {}, label),
-          el("span", {}, el("b", {}, text(used)), ` of ${text(most, true)}${more ? `, ${text(more)} approved` : ""}`)),
+          el("span", {}, el("b", {}, text(used)), ` of ${text(most, true)}${more ? `, ${text(more)} approved` : ""}${due ? `, ${text(due)} to renew` : ""}`)),
         el("div", { class: "allow-bar" }, el("span", { class: used > most ? "over" : null, style: `width:${pct.toFixed(1)}%` }),
-          rest > 0 ? el("span", { class: "more", style: `width:${rest.toFixed(1)}%` }) : null));
+          part("more", next), part("due", last)));
     }
 
     /** This month against the allowance (NOD-22). */
     function allowanceLine(a) {
-      return a ? usage(a.month, a.spent_cents, a.cents, a.open_cents || 0, dollars) : null;
+      return a ? usage(a.month, a.spent_cents, a.cents, a.open_cents || 0, a.due_cents || 0, dollars) : null;
     }
 
     function purchases(n) {
@@ -781,7 +833,7 @@
 
     /** This period against the purchase limit (NOD-39). */
     function buysLine(b) {
-      return b ? usage("This " + b.period, b.bought, b.count, b.open || 0, (n, all) => (all ? purchases(n) : String(n))) : null;
+      return b ? usage("This " + b.period, b.bought, b.count, b.open || 0, 0, (n, all) => (all ? purchases(n) : String(n))) : null;
     }
 
     /** Stars for "worth it?" (NOD-24); `done` runs after saving. */
@@ -807,6 +859,46 @@
         note ? el("div", { class: "reply" }, note, send) : null);
     }
 
+    /** Asks whether I still use `subs`, one at a time (NOD-57). */
+    function stillUsing(subs) {
+      const due = subs.filter((r) => r.check_due);
+      return due.slice(0, 1).map((r) => {
+        const keep = el("button", { class: "btn small yes", type: "button" }, "yes, keep it");
+        keep.addEventListener("click", () => act(async () => {
+          await api("POST", `/requests/${r.id}/keep`);
+          clearNotes(`${BASE}/r/${r.id}`);
+          say(`Keeping ${r.title}.`);
+          await render();
+        }, keep));
+        const gone = el("button", { class: "btn small", type: "button" }, "I cancelled it");
+        gone.addEventListener("click", () => cancelSub(r, {}, gone));
+        return el("section", { class: "worth", "aria-label": "Still using it" },
+          el("p", {}, el("b", {}, nav(`${BASE}/r/${r.id}`, r.title)), `, ${costText(r.renew_cents, r.every)}, next paid ${dayText(r.renews_on)}. Still using it?`),
+          el("div", { class: "pick" }, keep, gone),
+          due.length > 1 ? el("p", { class: "hint" }, `${due.length - 1} more to look at after this.`) : null);
+      });
+    }
+
+    /** Mark a subscription cancelled, with a way back (NOD-56). */
+    function cancelSub(r, body, button) {
+      return act(async () => {
+        await api("POST", `/requests/${r.id}/cancel`, body);
+        clearNotes(`${BASE}/r/${r.id}`);
+        say(`${r.title} is off your list.`, () => act(async () => {
+          await api("POST", `/requests/${r.id}/resume`);
+          say(`${r.title} is back.`);
+          await render();
+        }));
+        await render();
+      }, button);
+    }
+
+    /** Subscriptions as a group, with what they cost together (NOD-58). */
+    function subsGroup(title, subs) {
+      return group(title, subs.length ? yearText(subs) : null,
+        subs.map((r) => tag(r, r.paid_cents ? `next paid ${dayText(r.renews_on)}` : `free until ${dayText(r.renews_on)}`)));
+    }
+
     /** Whether my request has waited long enough to nudge (NOD-44). */
     function canNudge(r) {
       return Boolean(r.nudge_after) && Date.parse(r.nudge_after) <= now();
@@ -822,14 +914,15 @@
       // one at a time, so a busy month doesn't push everything else down
       const more = d.worth_due.length - 1;
       const worth = d.worth_due.slice(0, 1).map((r) => el("section", { class: "worth", "aria-label": "Worth it" },
-        el("p", {}, el("b", {}, r.title), `, bought ${dateText(r.bought_at)} for ${dollars(r.actual_cents)}. Worth it?`),
+        el("p", {}, el("b", {}, r.title), r.every ? `, started ${dateText(r.bought_at)}, ${perText(r.renew_cents, r.every)}. Worth it?`
+          : `, bought ${dateText(r.bought_at)} for ${dollars(r.actual_cents)}. Worth it?`),
         worthPicker(r, false, (body) => {
           say(body.dismiss ? "Skipped." : `Saved: ${r.title}, ${body.rating} of 5.`);
           return render();
         }), more ? el("p", { class: "hint" }, `${more} more to rate after this.`) : null));
       // in each group, what happens soonest comes first
       const by = (s, when) => d.mine.filter((r) => r.state === s).sort((a, b) => Date.parse(a[when]) - Date.parse(b[when]));
-      const approved = by("approved", "approval_ends").map((r) => tag(r, [el("span", { class: "go" }, untilText(r.approval_ends) + " left"), " to buy",
+      const approved = by("approved", "approval_ends").map((r) => tag(r, [el("span", { class: "go" }, untilText(r.approval_ends) + " left"), r.every ? " to start" : " to buy",
         r.approved_cents !== r.price_cents ? `, up to ${dollars(r.approved_cents)}` : "", r.time_asked ? ", more time asked for" : ""]));
       const waiting = by("waiting", "asked_at").map((r) => tag(r, "asked " + ago(now() - Date.parse(r.asked_at)) + (canNudge(r) ? ", open it to nudge" : "")));
       const cooling = by("cooling", "decide_after").map((r) => tag(r, [el("span", { class: "sleep" }, untilText(r.decide_after)), ` until ${p} can say yes`], coolingBar(r)));
@@ -838,7 +931,9 @@
       const ended = (d.ended || []).map((r) => tag(r, r.state === "refused" ? `${p} said no, ${dateText(r.ended_at)}`
         : endedMeta(r) + (r.time_asked ? ", more time asked for" : "")));
       const open = approved.length + waiting.length + cooling.length + parked.length;
+      const subs = d.subs || [];
       return show(
+        stillUsing(subs),
         worth,
         d.kept_year_cents || d.allowance || d.buys ? el("section", { class: "group summary" },
           d.kept_year_cents ? el("p", { class: "unspent" }, el("b", {}, dollars(d.kept_year_cents)), " asked for but not spent this year.") : null,
@@ -848,6 +943,7 @@
         group("Sleeping on it", null, cooling),
         group("Later", "not now", parked),
         open ? null : el("p", { class: "empty" }, "Nothing open. Ask before you buy something."),
+        subsGroup("Subscriptions", subs),
         group("Not this time", "the last week", ended),
         el("nav", { class: "links", "aria-label": "More" }, nav(BASE + "/history", "history"), nav(BASE + "/stats", "stats"),
           nav(BASE + "/gifts", `gift ideas for ${p}`)),
@@ -868,19 +964,20 @@
 
     /** What buying something at `cents` makes of the month's allowance
      *  (NOD-22) and the purchase limit (NOD-39), with what is approved but
-     *  not bought yet, and how what was bought in its category was rated
+     *  not bought yet and what subscriptions will still take, and how what was bought in its category was rated
      *  (NOD-49); null with none of them. `asking` says that going over stops
      *  nobody. */
     function withThis(name, a, b, cents, { category, rated, asking } = {}) {
-      const line = (text, more, over, after) => el("p", { class: "line" }, text + (more ? `, ${more} more approved` : "") + ". With this: ",
+      const line = (text, more, over, after, due) => el("p", { class: "line" }, text + (more ? `, ${more} more approved` : "")
+        + (due ? `, ${due} to renew` : "") + ". With this: ",
         el("span", { class: over ? "over" : null }, after));
       // absent from a server a deploy hasn't reached yet
-      const spent = a ? a.spent_cents + (a.open_cents || 0) + cents : 0;
+      const spent = a ? a.spent_cents + (a.open_cents || 0) + (a.due_cents || 0) + cents : 0;
       const count = b ? b.bought + (b.open || 0) + 1 : 0;
       const over = Boolean((a && spent > a.cents) || (b && count > b.count));
       const lines = [
         a && line(`${name ? name + " in " : ""}${a.month}: ${dollars(a.spent_cents)} of ${dollars(a.cents)}`, a.open_cents ? dollars(a.open_cents) : null,
-          spent > a.cents, dollars(spent)),
+          spent > a.cents, dollars(spent), a.due_cents ? dollars(a.due_cents) : null),
         b && line(`${name ? name + " this " : "This "}${b.period}: ${b.bought} of ${purchases(b.count)}`, b.open, count > b.count, String(count)),
         asking && over ? el("p", { class: "line" }, "That's over, but you can still ask.") : null,
         rated ? el("p", { class: "line" }, rated.n === 1 ? `${name || "You"} rated a buy in ${category} ${rated.avg} of 5.`
@@ -897,9 +994,16 @@
         r.comments > 1 ? nav(`${BASE}/r/${r.id}`, `all ${r.comments} comments`) : null);
     }
 
-    /** A card's price, smaller when it's long enough to run off the card. */
-    function bigPrice(cents) {
-      return el("p", { class: dollars(cents).length > 6 ? "big long" : "big" }, price(cents));
+    /** A card's price, smaller when it's long enough to run off the card,
+     *  with what a monthly one comes to in a year (NOD-54). */
+    function bigPrice(cents, every) {
+      return [el("p", { class: dollars(cents).length > (every ? 4 : 6) ? "big long" : "big" }, price(cents, null, every)),
+        every === "month" ? el("p", { class: "year" }, perText(yearCents(cents, every), "year")) : null];
+    }
+
+    /** The subscription that ends if this request is bought (NOD-55). */
+    function insteadOf(r) {
+      return r.instead_of ? el("p", { class: "sub" }, `instead of ${perText(r.instead_of.cents, r.instead_of.every)} now, which ends when this starts`) : null;
     }
 
     function sub(r, who) {
@@ -980,12 +1084,13 @@
       };
       const decide = decider(r, wrap, after);
       // the price on the card; the server refuses a yes to one edited since
-      const seen = { price_cents: r.price_cents };
+      const seen = { price_cents: r.price_cents, every: r.every || undefined };
+      const todo = r.every ? "start" : "buy";
       const note = (placeholder) => input({ class: "note", maxlength: "500", placeholder, "aria-label": "Note" });
 
       const yes = el("button", { class: "btn yes", "data-act": "yes" }, "yes");
       yes.addEventListener("click", () => decide({ decision: "yes", ...seen }, yes, "nodding",
-        (v) => `Approved. ${p} has until ${dateText(v.approval_ends)} to buy it.`));
+        (v) => `Approved. ${p} has until ${dateText(v.approval_ends)} to ${todo} it.`));
       const upTo = el("button", { class: "btn", "data-act": "up_to" }, "yes, up to...");
       upTo.addEventListener("click", () => toggle("up_to"));
       const later = el("button", { class: "btn quiet", "data-act": "later" }, "not now");
@@ -1004,7 +1109,7 @@
         // up to the price asked for is a yes, here with a note
         const plain = cents === r.price_cents;
         return decide({ ...(plain ? { decision: "yes" } : { decision: "up_to", amount_cents: cents }), note: upToNote.value, ...seen }, approve, "nodding",
-          (v) => `Approved${plain ? "" : ` up to ${dollars(cents)}`}. ${p} has until ${dateText(v.approval_ends)} to buy it.`);
+          (v) => `Approved${plain ? "" : ` up to ${perText(cents, r.every)}`}. ${p} has until ${dateText(v.approval_ends)} to ${todo} it.`);
       });
       onEnter(amount, approve);
       onEnter(upToNote, approve);
@@ -1067,9 +1172,9 @@
     function decideCard(r, allowance, buys) {
       const wrap = el("div", { class: "card-wrap", "data-id": String(r.id) });
       wrap.append(el("article", { class: "card" },
-        bigPrice(r.price_cents),
+        bigPrice(r.price_cents, r.every),
         el("h3", {}, nav(`${BASE}/r/${r.id}`, r.title)),
-        sub(r), r.prior_id ? el("p", { class: "sub" }, nav(`${BASE}/r/${r.prior_id}`, "asked for before")) : null,
+        sub(r), insteadOf(r), r.prior_id ? el("p", { class: "sub" }, nav(`${BASE}/r/${r.prior_id}`, "asked for before")) : null,
         answers(r), lastWord(r), withThis(r.requester, allowance, buys, r.price_cents, r),
         decisionControls(r, wrap, () => render())));
       return wrap;
@@ -1084,18 +1189,19 @@
         const wrap = el("div", { class: "tag-wrap", "data-id": String(r.id) });
         wrap.append(el("div", { class: "tag cooling" }, el("span", { class: "title" }, nav(`${BASE}/r/${r.id}`, r.title)),
           el("span", { class: "meta" }, el("span", { class: "sleep" }, untilText(r.decide_after)), " until you can say yes"),
-          price(r.price_cents, "price"), coolingBar(r), coolingControls(r, wrap, () => render())));
+          price(r.price_cents, "price", r.every), coolingBar(r), coolingControls(r, wrap, () => render())));
         return wrap;
       });
       // absent from a server a deploy hasn't reached yet
-      const decided = (d.decided || []).map((r) => tag(r, [r.state === "approved" ? [el("span", { class: "go" }, "yes"), `, ${untilText(r.approval_ends)} left to buy`]
+      const decided = (d.decided || []).map((r) => tag(r, [r.state === "approved" ? [el("span", { class: "go" }, "yes"), `, ${untilText(r.approval_ends)} left to ${r.every ? "start" : "buy"}`]
         : r.state === "parked" ? `not now, back ${dateText(r.parked_until)}` : endedMeta(r),
         r.time_asked ? [", ", el("span", { class: "sleep" }, "wants more time")] : null]));
       return show(
         d.decide.length ? el("div", { class: "decide" }, d.decide.map((r) => decideCard(r, d.partner_allowance, d.partner_buys)))
           : el("p", { class: "empty" }, "Nothing to decide."),
         group(`${p} is sleeping on`, null, sleeping),
-        group("You decided", "open one to change your mind", decided));
+        group("You decided", "open one to change your mind", decided),
+        subsGroup(`${p}'s subscriptions`, d.partner_subs || []));
     }
 
     // -----------------------------------------------------------------------
@@ -1139,6 +1245,7 @@
         case "approved":
           return `${p} already said yes to ${r.title}.`;
         case "bought":
+          if (r.every) return r.cancelled_at ? `You had ${r.title} until ${dateText(r.cancelled_at)}.` : `You already have ${r.title}, ${perText(r.renew_cents, r.every)}.`;
           return `You bought ${r.title} ${dateText(r.bought_at)} for ${dollars(r.actual_cents)}${r.worth_rating ? `, and rated it ${r.worth_rating} of 5` : ""}.`;
         case "returned":
           return `You bought ${r.title} and returned it ${dateText(r.ended_at)}.`;
@@ -1153,13 +1260,13 @@
 
     /** The form for a new ask, starting from `start`'s fields if any; for
      *  editing request `r`; or, with `again`, for asking again from it
-     *  (NOD-16). `rr` is the answer of `/rules`: my rules, and where I stand
+     *  (NOD-16), at `cents` if that's known. `rr` is the answer of `/rules`: my rules, and where I stand
      *  against them. */
-    function askForm(rr, { r = null, again = false, start = null } = {}) {
+    function askForm(rr, { r = null, again = false, start = null, cents: atCents = null } = {}) {
       const rules = rr.mine;
       const p = partnerName();
       const editing = Boolean(r) && !again;
-      const from = r ? { ...r, price: priceInput(r.price_cents) } : start || {};
+      const from = r ? { ...r, price: priceInput(atCents || currentCents(r) || r.price_cents), pays: Object.keys(PAYS).find((k) => PAYS[k] === (r.every || null)) } : start || {};
       const f = el("form", { class: "form", id: "ask-form", novalidate: true });
       const title = input({ name: "title", maxlength: "120", placeholder: "e.g. mechanical keyboard", value: from.title });
       const priceBox = input({ name: "price", inputmode: "decimal", placeholder: "0", value: from.price });
@@ -1181,33 +1288,38 @@
       const logSmall = el("button", { class: "btn", type: "button", id: "log-small" }, "log as a small buy");
       const small = el("div", { class: "form-actions", id: "small-actions", hidden: true }, cancel(), logSmall);
       const month = el("div", { id: "ask-month" });
+      const pays = seg("How often is it paid?", "pays", Object.keys(PAYS), from.pays || "once");
+      const every = () => PAYS[picked(f, "pays")] || null;
       const update = () => {
         const cents = parseDollars(priceBox.value);
-        const isSmall = cents !== null && cents <= rules.ask_over_cents && !editing;
+        // the rules go by a year of it (NOD-54)
+        const yearly = cents === null ? null : yearCents(cents, every());
+        const isSmall = cents !== null && yearly <= rules.ask_over_cents && !editing;
         full.hidden = isSmall;
         small.hidden = !isSmall;
         const category = picked(f, "category");
         // `rated` is absent from a server a deploy hasn't reached yet
         month.replaceChildren(...[cents === null ? null : withThis("", rr.allowance, rr.buys, cents,
           { category, rated: isSmall ? null : (rr.rated || {})[category], asking: !isSmall })].filter(Boolean));
-        if (editing && cents === r.price_cents) {
+        if (editing && cents === r.price_cents && every() === (r.every || null)) {
           wait.className = "wait none";
           wait.textContent = "At the same price, the wait doesn't change.";
         } else if (cents === null) {
           wait.className = "wait none";
           wait.textContent = "Type a price to see how long it waits.";
-        } else if (cents <= rules.ask_over_cents) {
+        } else if (yearly <= rules.ask_over_cents) {
           wait.className = "wait small";
-          wait.replaceChildren(el("b", {}, `${dollars(rules.ask_over_cents)} or under`),
+          wait.replaceChildren(el("b", {}, `${dollars(rules.ask_over_cents)}${every() ? " a year" : ""} or under`),
             editing ? " doesn't need asking. Withdraw this and log it as a small buy." : " doesn't need asking. Log it so it counts toward your spending.");
         } else {
-          const hours = waitHours(rules, cents);
+          const hours = waitHours(rules, yearly);
+          const comes = every() === "month" ? [el("b", {}, perText(yearly, "year")), ". "] : [];
           if (hours === 0) {
             wait.className = "wait none";
-            wait.replaceChildren(el("b", {}, "No wait."), ` ${p} can decide as soon as you ask.`);
+            wait.replaceChildren(...comes, el("b", {}, "No wait."), ` ${p} can decide as soon as you ask.`);
           } else {
             wait.className = "wait";
-            wait.replaceChildren(editing ? "It waits " : "You'll sleep on it for ", el("b", {}, waitText(hours)),
+            wait.replaceChildren(...comes, editing ? "It waits " : "You'll sleep on it for ", el("b", {}, waitText(hours)),
               editing ? ` from when you asked, before ${p} can say yes.` : ` before ${p} can say yes.`);
           }
         }
@@ -1220,7 +1332,9 @@
       };
       const categories = seg("Category", "category", CATEGORIES, from.category);
       const keep = () => keepDraft({ ...values(f, ["title", "price", "link", "why", "replaces"]),
-        category: picked(f, "category"), use: picked(f, "use"), checked: picked(f, "checked") });
+        category: picked(f, "category"), use: picked(f, "use"), checked: picked(f, "checked"),
+        // once is where it starts, so nothing to keep
+        pays: every() ? picked(f, "pays") : "" });
       // small buys logged often fill the form in, until something is typed
       // (NOD-53); absent from a server a deploy hasn't reached yet
       const usual = r ? [] : rr.often || [];
@@ -1231,6 +1345,7 @@
             title.value = s.title;
             priceBox.value = priceInput(s.price_cents);
             for (const c of categories.querySelectorAll("input")) c.checked = c.value === s.category;
+            for (const c of pays.querySelectorAll("input")) c.checked = c.value === "once";
             look();
             offer();
             update();
@@ -1246,15 +1361,17 @@
       title.addEventListener("input", offer);
       look();
       offer();
-      f.append(often, field("What do you want?", title), before, field("Price", el("span", { class: "price-in" }, priceBox)), wait, month,
+      f.append(often, field("What do you want?", title), before, field("Price", el("span", { class: "price-in" }, priceBox)), pays, wait, month,
         categories, full, small);
       priceBox.addEventListener("input", update);
       categories.addEventListener("change", update);
+      pays.addEventListener("change", update);
       update();
       if (!r) f.addEventListener("input", keep);
       const draft = () => ({
         title: title.value,
         price_cents: parseDollars(priceBox.value),
+        every: every() || undefined,
         category: picked(f, "category"),
         link: f.elements.link.value,
         why: f.elements.why.value,
@@ -1314,7 +1431,10 @@
         if (!r) return undefined;
         // not one to ask again, by now
         if (!r.mine || r.next_id) return go(`${BASE}/r/${r.id}`, true);
-        return show(nav(`${BASE}/r/${r.id}`, "back", { class: "back" }), askForm(rr, { r, again: true }));
+        const cents = Number(route.params.get("cents")) || null;
+        return show(nav(`${BASE}/r/${r.id}`, "back", { class: "back" }),
+          going(r) ? el("p", { class: "resumed" }, `You keep ${r.title} at ${perText(r.renew_cents, r.every)} until this is approved and you start it.`) : null,
+          askForm(rr, { r, again: true, cents }));
       }
       const shared = sharedAsk(route.params);
       const draft = shared ? null : readDraft();
@@ -1342,9 +1462,10 @@
         case "parked":
           return `not now, back ${dateText(r.parked_until)}`;
         case "approved":
-          return (r.approved_cents !== r.price_cents ? `approved up to ${dollars(r.approved_cents)}` : "approved")
-            + `, ${untilText(r.approval_ends)} left to buy`;
+          return (r.approved_cents !== r.price_cents ? `approved up to ${perText(r.approved_cents, r.every)}` : "approved")
+            + `, ${untilText(r.approval_ends)} left to ${r.every ? "start" : "buy"}`;
         case "bought":
+          if (r.every) return r.cancelled_at ? endedMeta(r) : r.paid_cents ? `next paid ${dayText(r.renews_on)}` : `free until ${dayText(r.renews_on)}`;
           return `bought for ${dollars(r.actual_cents)}, ${dateText(r.bought_at)}`;
         case "returned":
           return `returned ${dateText(r.ended_at)}, ${dollars(r.actual_cents)} back`;
@@ -1362,7 +1483,7 @@
       const withNote = (text) => [text, d.note || null];
       switch (e.kind) {
         case "asked":
-          return [`${who} asked${d.again_from ? " again" : ""} for ${dollars(d.price_cents)}, ${d.wait_hours ? waitText(d.wait_hours) + " wait" : "no wait"}`];
+          return [`${who} asked${d.again_from ? " again" : ""} for ${perText(d.price_cents, d.every)}, ${d.wait_hours ? waitText(d.wait_hours) + " wait" : "no wait"}`];
         case "edited": {
           const parts = (d.changes || []).map((c) => c.field === "price_cents"
             ? `the price from ${dollars(c.from)} to ${dollars(c.to)}` : FIELDS[c.field] || c.field);
@@ -1390,7 +1511,23 @@
           return [`${who} asked for more time`];
         case "give_time":
           return [`${who} gave it another ${daysText(d.days)}`];
+        case "renewed":
+          return [`Paid ${dollars(d.cents)} for ${dayText(d.on)}`];
+        case "changed": {
+          const parts = [d.price_cents !== d.from_cents ? `the price from ${dollars(d.from_cents)} to ${dollars(d.price_cents)}` : null,
+            d.renews_on ? `the next payment to ${dayText(d.renews_on)}` : null];
+          return [`${who} changed ${parts.filter(Boolean).join(", and ")}`];
+        }
+        case "kept":
+          return [who === "You" ? "You're still using it" : `${who} is still using it`];
+        case "cancelled":
+          return [`${who} cancelled it${d.voided_cents ? `, and the last ${dollars(d.voided_cents)} wasn't charged` : ""}`];
+        case "resumed":
+          return [`${who} hadn't cancelled it after all`];
+        case "replaced":
+          return ["Ended, as the new one started"];
         case "bought":
+          if (d.every) return [`${who} started it at ${perText(d.actual_cents, d.every)}${d.first_on ? `, first paid ${dayText(d.first_on)}` : ""}`];
           return [`${who} bought it for ${dollars(d.actual_cents)}`];
         case "not_bought":
           return [`${who} hadn't bought it after all`];
@@ -1435,7 +1572,7 @@
         return post("withdraw", {}, b, "Withdrawn.");
       });
       const again = nav(`${BASE}/ask?again=${r.id}`, "ask again", { class: "btn" });
-      const notBought = (b) => post("not-bought", {}, b, "Not bought after all.");
+      const notBought = (b) => post("not-bought", {}, b, r.every ? "Not started after all." : "Not bought after all.");
       if (r.mine) {
         if (r.state === "cooling" || r.state === "waiting") {
           const edit = button("edit", "quiet", () => act(async () => {
@@ -1469,7 +1606,7 @@
             if (cents === null) return wrong(costHint, amount);
             return act(async () => {
               try {
-                await api("POST", `/requests/${r.id}/bought`, { actual_cents: cents });
+                await api("POST", `/requests/${r.id}/bought`, { actual_cents: cents, ...(first && first.value ? { first_on: first.value } : {}) });
               } catch (e) {
                 if (e.code !== "over_slack") throw e;
                 problem.textContent = e.message;
@@ -1477,18 +1614,24 @@
                 sendBack.hidden = false;
                 return undefined;
               }
-              say("Bought.", () => notBought());
+              say(r.every ? "Started." : "Bought.", () => notBought());
               return reload();
             }, b);
           });
           onEnter(amount, save);
+          // a free trial is paid for later (NOD-55)
+          const first = r.every ? input({ type: "date", min: dayValue(1), max: dayValue(365) }) : null;
           const drawer = el("div", { class: "drawer", hidden: true, "data-drawer": "bought" },
-            el("div", { class: "row" }, el("span", { class: "price-in grow" }, amount), save), problem, sendBack);
-          const bought = button("I bought it", "yes", () => {
+            el("div", { class: "row" }, el("span", { class: "price-in grow" }, amount), save), problem, sendBack,
+            first ? field("First payment, if it isn't today", first, "say, when a free trial ends") : null);
+          const bought = button(r.every ? "I started it" : "I bought it", "yes", () => {
             drawer.hidden = !drawer.hidden;
             if (!drawer.hidden) amount.focus();
           });
           out.append(bought, withdraw, drawer);
+        } else if (r.state === "bought" && r.every) {
+          subActions(r, out, extras, button, post);
+          if (now() - Date.parse(r.bought_at) < UNBUY_MS) extras.append(button("not started after all", "small quiet", notBought));
         } else if (r.state === "bought") {
           extras.append(button("I returned it", "small", (b) => {
             if (win.confirm && !win.confirm(`Mark ${r.title} returned? The ${dollars(r.actual_cents)} stops counting as spent.`)) return undefined;
@@ -1523,6 +1666,61 @@
       return out.childNodes.length ? out : null;
     }
 
+    /** What I can do with a subscription of mine (NOD-55 to NOD-57). */
+    function subActions(r, out, extras, button, post) {
+      if (!going(r)) {
+        if (r.can_resume) extras.append(button("not cancelled after all", "small", (b) => post("resume", {}, b, `${r.title} is back.`)));
+        return;
+      }
+      const drawers = [];
+      const toggle = (drawer) => () => {
+        for (const d of drawers) d.hidden = d !== drawer || !d.hidden;
+      };
+      if (r.check_due) out.append(el("p", { class: "ask-still" }, "Still using it?"), button("yes, keep it", "yes wide", (b) => post("keep", {}, b, `Keeping ${r.title}.`)));
+
+      const amount = input({ inputmode: "decimal", value: priceInput(r.renew_cents), "aria-label": "New price" });
+      const day = input({ type: "date", min: dayValue(1), max: dayValue(365), value: r.renews_on });
+      const problem = el("p", { class: "hint", hidden: true, id: "slack-problem" });
+      const askNew = nav("", "ask at the new price", { class: "btn dusk", hidden: true });
+      amount.addEventListener("input", () => {
+        problem.hidden = true;
+        askNew.hidden = true;
+      });
+      const save = button("save", "yes", (b) => {
+        const cents = parseDollars(amount.value);
+        if (cents === null) return wrong("Type what it costs, like 15 or 15.99.", amount);
+        return act(async () => {
+          try {
+            await api("POST", `/requests/${r.id}/change`, { price_cents: cents, renews_on: day.value || null });
+          } catch (e) {
+            if (e.code !== "over_slack") throw e;
+            problem.textContent = e.message;
+            problem.hidden = false;
+            askNew.hidden = Boolean(r.next_id);
+            askNew.setAttribute("href", `${BASE}/ask?again=${r.id}&cents=${cents}`);
+            return undefined;
+          }
+          say("Saved.");
+          return render();
+        }, b);
+      });
+      onEnter(amount, save);
+      const change = el("div", { class: "drawer", hidden: true, "data-drawer": "change" },
+        el("div", { class: "row" }, el("span", { class: "price-in grow" }, amount), save), problem, askNew,
+        field("Next payment", day));
+
+      // nod counts a renewal when it's due, charged or not
+      const last = r.renewed && now() - Date.parse(r.renewed.at) < UNCHARGED_MS ? r.renewed : null;
+      const uncharged = last ? el("input", { type: "checkbox", id: "not-charged" }) : null;
+      const send = button("take it off my list", "no", (b) => cancelSub(r, last ? { not_charged: uncharged.checked } : {}, b));
+      const cancel = el("div", { class: "drawer", hidden: true, "data-drawer": "cancel" },
+        el("p", { class: "tell" }, "Cancel it where you pay for it first. This only stops nod counting it."),
+        last ? el("label", { class: "check" }, uncharged, `the ${dollars(last.cents)} for ${dateText(last.at)} wasn't charged`) : null, send);
+      drawers.push(change, cancel);
+      out.append(button("change", "quiet", toggle(change)), button("I cancelled it", "no", toggle(cancel)), change, cancel);
+      if (!r.next_id) extras.append(nav(`${BASE}/ask?again=${r.id}`, "ask for another plan", { class: "btn small" }));
+    }
+
     function giftButton(r, after) {
       const b = el("button", { class: "btn small gift", type: "button", "aria-pressed": String(Boolean(r.gift)) },
         r.gift ? "got it as a gift" : "mark as a gift");
@@ -1555,12 +1753,14 @@
             return reload();
           }))
           : null;
-      wrap.append(el("article", { class: "card " + r.state },
-        el("span", { class: "state " + r.state }, stateText(r)),
-        bigPrice(currentCents(r)),
+      wrap.append(el("article", { class: "card " + look(r) },
+        el("span", { class: "state " + look(r) }, stateText(r)),
+        bigPrice(currentCents(r), r.every),
         el("h3", {}, r.title),
         sub(r, r.mine ? null : r.requester),
-        currentCents(r) === r.price_cents ? null : el("p", { class: "sub" }, `asked for ${dollars(r.price_cents)}`),
+        currentCents(r) === r.price_cents ? null : el("p", { class: "sub" }, `asked for ${perText(r.price_cents, r.every)}`),
+        r.every && r.state === "bought" ? el("p", { class: "sub" }, `${r.paid_cents ? dollars(r.paid_cents) : "nothing"} paid since ${dateText(r.bought_at)}`) : null,
+        open || r.state === "approved" ? insteadOf(r) : null,
         r.time_asked && (r.state === "approved" || r.state === "expired")
           ? el("p", { class: "sub" }, `${r.mine ? "You" : r.requester} asked for more time to buy it.`) : null,
         answers(r),
@@ -1889,6 +2089,7 @@
       const day = dateText(r.ended_at);
       switch (r.state) {
         case "bought":
+          if (r.every) return r.cancelled_at ? `cancelled ${dateText(r.cancelled_at)}` : `started ${day}`;
           return `bought ${day}`;
         case "returned":
           return `returned ${day}`;
@@ -2091,7 +2292,7 @@
   }
 
   if (typeof module === "object" && module.exports) {
-    module.exports = { createNod, dollars, parseDollars, daysText, priceInput, waitText, waitHours, left, ago, deviceName, linkHost, sharedAsk, sameThing, parseRoute, keyBytes, sameKey };
+    module.exports = { createNod, dollars, perText, yearCents, costText, parseDollars, daysText, priceInput, waitText, waitHours, left, ago, deviceName, linkHost, sharedAsk, sameThing, parseRoute, keyBytes, sameKey };
   } else {
     createNod(root).start();
   }

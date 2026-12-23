@@ -92,7 +92,7 @@ change is listed on their rules page with who changed it and when.
 ## Requests
 
 ### NOD-13
-A request has a title (1-120 characters), price, category, optional link (http or https, at most
+A request has a title (1-120 characters), price, how often it is paid (NOD-54), category, optional link (http or https, at most
 2000 characters, shown as text and opened in a new tab, never fetched by the server), and
 answers to: why now (required, 1-500 characters), what it replaces (optional, at most 200),
 how often it will be used (daily, weekly, monthly, rarely), and whether it could be used or
@@ -199,6 +199,49 @@ The ask form, an open request's page, and the decision card say how many purchas
 category the requester has rated (NOD-24) and their average rating, when there are any. Returned
 ones don't count.
 
+## Subscriptions
+
+### NOD-54
+A request says how often it is paid for: once, monthly, or yearly. One paid monthly or yearly is a
+subscription, and its price is that of one payment. What it costs a year (12 payments, or 1) is what
+the rules go by, both for `ask over` and for the wait, and it is shown beside the price wherever it is
+decided on. Changing how often it is paid sets the wait again, as a new price does. A yes says how
+often as well as the price that the approver was shown, and is refused (409 `changed`) if either was
+edited since. The approved amount and the price slack are of one payment. Money not spent
+(NOD-23) counts a subscription at what it costs a year.
+
+### NOD-55
+A subscription is marked bought when it starts, with its first payment then or, for a free trial, on
+a day up to a year out. It renews on the same day of each month or year after that, or the last day of
+a month without it, by the household's time zone, until it is cancelled. Each payment counts as spent
+on its day: toward the allowance, in the stats with what was bought, and in the recap, which says how
+much of the month went to subscriptions. Only starting one counts as a purchase (NOD-39). What will
+still be paid this month is shown apart from the month's spend and counted in what a request would
+make it. Each payment is in the request's history, and notifies nobody.
+
+The requester can change its price and the day of its next payment. A price over the approved amount
+by more than the price slack can't be set; it is asked for as a new request instead, from the
+subscription itself (as NOD-16), which is also how to change between monthly and yearly. The
+subscription goes on meanwhile, and ends once the new one is bought. The approver is notified of a
+price change.
+
+### NOD-56
+The requester marks a subscription cancelled in nod after cancelling it where it's paid, and says
+whether its latest renewal was charged; one that wasn't stops counting as spent. The approver is
+notified. For 24 hours it can be taken back, unless it ended because another took its place. A
+subscription can't be marked returned.
+
+### NOD-57
+The requester is asked whether they still use a subscription: 14 days before each payment of a yearly
+one, and 3 days before every third payment of a monthly one, or before the first after a free trial.
+The notification has a `yes, keep it` button that answers without opening nod. The home page asks too
+until it is answered, one subscription at a time, with `yes, keep it` and `I cancelled it`. Keeping it
+is in the history.
+
+### NOD-58
+`mine` lists the member's subscriptions after their open requests, the next to be paid first, with
+what they cost a year together. `to decide` lists the partner's the same way, last.
+
 ## Small buys
 
 ### NOD-20
@@ -229,11 +272,12 @@ all the comments when there is more than one.
 
 ### NOD-22
 With an allowance set, a month's spend is the actual price of requests bought that month plus the
-small buys logged that month, by the household's time zone. Going over the allowance is allowed;
-the ask form, an open request's page, and the decision card show spend against the allowance and
-what this request would make it, and the home page shows spend against it. What is approved and not
-bought yet is shown apart from the spend and counted in what this request would make it. The ask
-form says that a request over the allowance or the limit (NOD-39) can still be asked.
+small buys logged and the subscription payments (NOD-55) of that month, by the household's time zone.
+Going over the allowance is allowed; the ask form, an open request's page, and the decision card show
+spend against the allowance and what this request would make it, and the home page shows spend
+against it. What is approved and not bought yet is shown apart from the spend and counted in what
+this request would make it. The ask form says that a request over the allowance or the limit (NOD-39)
+can still be asked.
 
 ### NOD-39
 With a purchase limit set, the purchases in its period are the requests bought in it plus the small
@@ -296,10 +340,12 @@ A member is notified when:
 - a partner's purchase was returned, or wasn't bought after all (NOD-46)
 - a month ended that they did something in (NOD-50)
 - their partner asked for more time to buy something, or gave them more (NOD-52)
+- a subscription of theirs is due for "still using it?" (NOD-57)
+- a partner's subscription changed price, was cancelled, or wasn't cancelled after all (NOD-55, NOD-56)
 
 ### NOD-51
 Between 22:00 and 8:00, by the household's time zone, notifications that nobody just caused (a wait
-that ended, a request back from later, an approval about to end, and "worth it?") are held until 8:00:
+that ended, a request back from later, an approval about to end, "worth it?", and "still using it?") are held until 8:00:
 not pushed, and not shown by a device that fetches meanwhile. The requests themselves move on time.
 One held about something settled by then is dropped. What a member does is notified at once at any
 hour.
@@ -337,7 +383,8 @@ history. The home page says when a request can be nudged; its page has the butto
 
 ### NOD-50
 At 9:00 on the 1st, by the household's time zone, each member is sent a recap of their own last
-month: what they spent (NOD-22), how many purchases that was, small buys included, what was asked for
+month: what they spent (NOD-22), how many purchases that was, small buys included, how much of it went
+to subscriptions (NOD-55), what was asked for
 but not spent (NOD-23), and how many purchases they rated in it with their average rating (NOD-24). It
 leaves out what there was none of, and isn't sent for a month with nothing in it. It is sent once; one
 missed while the server was down goes out as late as the 7th, between 9:00 and 22:00. A tap opens the
@@ -362,12 +409,12 @@ outside. What is shown dims when the page that replaces it is slow to load. The 
 dark as the device is set.
 
 ### NOD-31
-`mine` shows, in order: a "worth it?" prompt if one is due; what was asked for but not
+`mine` shows, in order: a "still using it?" (NOD-57) and a "worth it?" prompt if one is due; what was asked for but not
 spent this year, if anything, this month's spend against the allowance, and this period's purchases
 against the limit, for each that is set, each a bar with what is approved and not bought yet as a
 part of its own; and the member's requests grouped as approved (go buy, with time left), waiting on
 <partner>, sleeping on it (cooling, with time left and a bar filling toward `decide_after`), later
-(parked, with the date), and not this time (refused or expired in the last 7 days and not asked
+(parked, with the date), subscriptions (NOD-58), and not this time (refused or expired in the last 7 days and not asked
 again). What happens soonest comes first in each open group, and what ended last in the last one.
 Each group hides when empty.
 Below them are links to history, stats, and gift ideas. A fixed bottom button reads `ask for
@@ -378,9 +425,9 @@ something`.
 category, the answers (NOD-13), how long ago it was asked, the last thing said (NOD-45), the partner's allowance and
 purchase limit with this request added, and the decision buttons (NOD-17). Under them, the partner's cooling requests are
 listed with time left and a `no` and `skip the wait` on each. `no` always opens a note first, so
-one tap refuses nothing. Last come the decisions that can still be changed (NOD-40, NOD-52): the
+one tap refuses nothing. Then come the decisions that can still be changed (NOD-40, NOD-52): the
 partner's approved and parked requests, and ones refused or expired in the last 7 days, with those
-that more time was asked for first and marked. An empty list says "nothing to decide".
+that more time was asked for first and marked, and last the partner's subscriptions (NOD-58). An empty list says "nothing to decide".
 
 ### NOD-33
 The ask form shows, as the price is typed, the wait it will get and, under `ask over`, that it
@@ -401,7 +448,7 @@ Settings has: rules for <partner> (editable), my rules (read only, with the chan
 NOD-12), notifications for this device, the household time zone, and the account (NOD-9).
 
 ### NOD-36
-Stats show, per month for the last 12 months: bought, not spent (NOD-23), and small buys for each member; the
+Stats show, per month for the last 12 months: bought (subscription payments included), not spent (NOD-23), and small buys for each member; the
 share of requests approved, refused, and withdrawn; spend by category; and the average "worth it?"
 rating by category. Once two months have spending, a column chart shows each month's, bought and
 small buys together, from the first with any (at least the last 6 months). Tapping a column says its
@@ -411,8 +458,9 @@ amount.
 
 ### NOD-37
 A sweep every 15 seconds moves cooling requests to waiting, parked requests back to waiting, and
-approved requests to expired when due, and sends the notifications those changes call for and the
-approval-ending, "worth it?", and recap (NOD-50) ones. About once an hour it also deletes expired
+approved requests to expired when due, renews subscriptions, each payment missed while the server was
+down included (NOD-55), and sends the notifications those changes call for and the
+approval-ending, "worth it?", "still using it?", and recap (NOD-50) ones. About once an hour it also deletes expired
 sessions, invite and reset links, and lockouts, and notifications more than 30 days old, seen or
 not. The sweep holds a postgres advisory lock, so each change is made once even with more than one
 machine running it.

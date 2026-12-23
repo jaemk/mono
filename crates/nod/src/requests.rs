@@ -1,12 +1,14 @@
 //! Requests and their life: asking, editing, deciding, buying, asking
 //! again, comments, "worth it?", gift marks, and small buys (NOD-13 to
-//! NOD-21, NOD-24, NOD-25).
+//! NOD-21, NOD-24, NOD-25). What a subscription does once bought is in
+//! `subs.rs`.
 
 use crate::accounts::Me;
 use crate::error::{ApiError, Result};
 use crate::money::{check_price, days_text, dollars};
 use crate::notify::{self, Note};
 use crate::rules;
+use crate::subs::{self, cost, per, year_cents, Every};
 use axum::http::StatusCode;
 use common::db::DbPool;
 use serde::Deserialize;
@@ -43,6 +45,9 @@ pub const PARK_DAYS: [i32; 3] = [7, 30, 90];
 pub struct Draft {
     pub title: String,
     pub price_cents: i64,
+    /// `month` or `year` for a subscription (NOD-54); once without it.
+    #[serde(default)]
+    pub every: Option<String>,
     pub category: String,
     #[serde(default)]
     pub link: Option<String>,
@@ -59,12 +64,20 @@ pub struct Draft {
 pub struct Clean {
     pub title: String,
     pub price_cents: i64,
+    pub every: Option<Every>,
     pub category: String,
     pub link: Option<String>,
     pub why: String,
     pub replaces: Option<String>,
     pub use_freq: String,
     pub checked: String,
+}
+
+impl Clean {
+    /// What the rules go by: a year of a subscription (NOD-54).
+    fn year_cents(&self) -> i64 {
+        year_cents(self.price_cents, self.every)
+    }
 }
 
 /// Trimmed text of `min..=max` characters. Line breaks are kept where
@@ -121,6 +134,7 @@ impl Draft {
         Ok(Clean {
             title: text(&self.title, "title", 1, MAX_TITLE_CHARS, false)?,
             price_cents: check_price(self.price_cents, "price")?,
+            every: Every::asked(self.every.as_deref())?,
             category: one_of(&self.category, &CATEGORIES, "category")?,
             link: check_link(self.link.as_deref())?,
             why: text(&self.why, "why now", 1, MAX_WHY_CHARS, true)?,
@@ -143,12 +157,14 @@ impl Draft {
 /// (NOD-45). `rated` is how the requester rated what else they bought in its
 /// category, or null with none rated (NOD-49). `can_ask_time` is whether the
 /// requester may ask for more time to buy it, and `can_give_time` whether
-/// their partner may give it (NOD-52).
-pub const REQUEST_JSON: &str = "jsonb_build_object(
+/// their partner may give it (NOD-52). A subscription has its next payment
+/// and what was paid so far (NOD-55), and `instead_of` is the one that would
+/// end if this is bought.
+pub const REQUEST_JSON: &str = "(jsonb_build_object(
     'id', r.id, 'requester_id', r.requester_id,
     'requester', (SELECT name FROM members WHERE id = r.requester_id),
     'mine', r.requester_id = $1,
-    'title', r.title, 'price_cents', r.price_cents, 'category', r.category,
+    'title', r.title, 'price_cents', r.price_cents, 'every', r.every, 'category', r.category,
     'link', r.link, 'why', r.why, 'replaces', r.replaces, 'use', r.use_freq,
     'checked', r.checked_used, 'state', r.state, 'asked_at', r.asked_at,
     'decide_after', r.decide_after, 'approved_cents', r.approved_cents,
@@ -182,7 +198,22 @@ pub const REQUEST_JSON: &str = "jsonb_build_object(
     'nudge_after', CASE WHEN r.requester_id = $1 AND r.state = 'waiting' THEN (
         SELECT max(e.at) + interval '2 days' FROM request_events e
         WHERE e.request_id = r.id AND e.kind IN
-            ('asked', 'edited', 'ready', 'back', 'skipped', 'reopened', 'sent_back', 'nudged')) END)";
+            ('asked', 'edited', 'ready', 'back', 'skipped', 'reopened', 'sent_back', 'nudged')) END)
+    || CASE WHEN r.every IS NULL THEN '{}'::jsonb ELSE jsonb_build_object(
+    'renews_on', r.renews_on, 'renew_cents', r.renew_cents, 'cancelled_at', r.cancelled_at,
+    'check_due', r.check_due,
+    'can_resume', r.requester_id = $1
+        AND coalesce(r.cancelled_at > now() - interval '24 hours', false)
+        AND NOT EXISTS (SELECT 1 FROM requests q
+            WHERE q.requester_id = r.requester_id AND q.bought_at = r.cancelled_at),
+    'paid_cents', coalesce(r.actual_cents, 0) + (SELECT coalesce(sum(p.cents), 0)::bigint
+        FROM renewals p WHERE p.request_id = r.id AND NOT p.voided),
+    'renewed', (SELECT jsonb_build_object('at', p.at, 'cents', p.cents) FROM renewals p
+        WHERE p.request_id = r.id AND NOT p.voided ORDER BY p.at DESC, p.id DESC LIMIT 1)) END
+    || jsonb_build_object('instead_of', (
+        SELECT jsonb_build_object('cents', o.renew_cents, 'every', o.every) FROM requests o
+        WHERE o.id = r.prior_id AND o.state = 'bought' AND o.every IS NOT NULL
+            AND o.cancelled_at IS NULL)))";
 
 /// The states a request ends in (NOD-14).
 pub const FINAL_STATES: [&str; 5] = ["bought", "returned", "refused", "withdrawn", "expired"];
@@ -191,19 +222,24 @@ pub const FINAL_STATES: [&str; 5] = ["bought", "returned", "refused", "withdrawn
 const UNBUY_HOURS: i32 = 24;
 
 /// A locked request row, as an action needs it.
-struct Req {
-    id: i64,
+pub struct Req {
+    pub id: i64,
     requester_id: i64,
-    title: String,
-    price_cents: i64,
+    pub title: String,
+    pub price_cents: i64,
+    pub every: Option<Every>,
+    /// A subscription still going (NOD-55).
+    pub active: bool,
+    /// Asked again from an earlier one.
+    prior: bool,
     category: String,
     link: Option<String>,
     why: String,
     replaces: Option<String>,
     use_freq: String,
     checked: String,
-    state: String,
-    approved_cents: Option<i64>,
+    pub state: String,
+    pub approved_cents: Option<i64>,
     worth_rating: Option<i32>,
     worth_dismissed: bool,
     has_next: bool,
@@ -214,6 +250,7 @@ impl Req {
         Clean {
             title: self.title.clone(),
             price_cents: self.price_cents,
+            every: self.every,
             category: self.category.clone(),
             link: self.link.clone(),
             why: self.why.clone(),
@@ -229,11 +266,13 @@ impl Req {
 }
 
 /// Lock request `id` of `me`'s household for an action.
-async fn lock(conn: &mut PgConnection, me: &Me, id: i64) -> Result<Req> {
-    let row = sqlx::query(
-        "SELECT r.*, EXISTS (SELECT 1 FROM requests n WHERE n.prior_id = r.id) AS has_next
+pub async fn lock(conn: &mut PgConnection, me: &Me, id: i64) -> Result<Req> {
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
+        "SELECT r.*, EXISTS (SELECT 1 FROM requests n WHERE n.prior_id = r.id) AS has_next,
+             {} AS active
          FROM requests r WHERE r.id = $1 AND r.household_id = $2 FOR UPDATE OF r",
-    )
+        subs::ACTIVE
+    )))
     .bind(id)
     .bind(me.household())
     .fetch_optional(&mut *conn)
@@ -244,6 +283,11 @@ async fn lock(conn: &mut PgConnection, me: &Me, id: i64) -> Result<Req> {
         requester_id: row.get("requester_id"),
         title: row.get("title"),
         price_cents: row.get("price_cents"),
+        every: row
+            .get::<Option<String>, _>("every")
+            .map(|e| Every::stored(&e)),
+        active: row.get("active"),
+        prior: row.get::<Option<i64>, _>("prior_id").is_some(),
         category: row.get("category"),
         link: row.get("link"),
         why: row.get("why"),
@@ -278,7 +322,7 @@ fn not_now(r: &Req) -> ApiError {
     ApiError::conflict(format!("this request is {}", state_words(&r.state)))
 }
 
-fn own_only(r: &Req, me: &Me) -> Result<()> {
+pub fn own_only(r: &Req, me: &Me) -> Result<()> {
     if r.requester_id != me.id() {
         return Err(ApiError::forbidden("only the person who asked can do that"));
     }
@@ -358,10 +402,10 @@ async fn insert(
 ) -> Result<(i64, bool)> {
     let row = sqlx::query(
         "INSERT INTO requests (household_id, requester_id, title, price_cents, category, link,
-             why, replaces, use_freq, checked_used, state, decide_after, prior_id)
+             why, replaces, use_freq, checked_used, state, decide_after, prior_id, every)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
              CASE WHEN $11 > 0 THEN 'cooling' ELSE 'waiting' END,
-             now() + make_interval(hours => $11), $12)
+             now() + make_interval(hours => $11), $12, $13)
          RETURNING id, state",
     )
     .bind(me.household())
@@ -376,6 +420,7 @@ async fn insert(
     .bind(&d.checked)
     .bind(wait_hours)
     .bind(prior)
+    .bind(d.every.map(Every::as_str))
     .fetch_one(&mut *conn)
     .await
     .map_err(|e| match e {
@@ -391,12 +436,13 @@ async fn insert(
         id,
         Some(me.id()),
         "asked",
-        json!({ "price_cents": d.price_cents, "wait_hours": wait_hours, "again_from": prior }),
+        json!({ "price_cents": d.price_cents, "every": d.every, "wait_hours": wait_hours,
+                "again_from": prior }),
     )
     .await?;
     if waiting {
         let partner = me.partner()?;
-        let price = dollars(d.price_cents);
+        let price = cost(d.price_cents, d.every);
         let note = waiting_note(partner.id, &me.member.name, id, &d.title, price);
         notify::add(conn, note).await?;
     }
@@ -409,10 +455,10 @@ pub async fn create(db: &DbPool, me: &Me, draft: &Draft) -> Result<i64> {
     let d = draft.clean()?;
     let mut tx = db.begin().await?;
     let rules = rules::load(&mut tx, me.id()).await?;
-    if d.price_cents <= rules.ask_over_cents {
+    if d.year_cents() <= rules.ask_over_cents {
         return Err(too_small(rules.ask_over_cents));
     }
-    let (id, _) = insert(&mut tx, me, &d, rules.wait_hours(d.price_cents), None).await?;
+    let (id, _) = insert(&mut tx, me, &d, rules.wait_hours(d.year_cents()), None).await?;
     tx.commit().await?;
     Ok(id)
 }
@@ -431,6 +477,7 @@ fn diff(old: &Clean, new: &Clean) -> Vec<Value> {
         json!(old.price_cents),
         json!(new.price_cents),
     );
+    field("every", json!(old.every), json!(new.every));
     field("category", json!(old.category), json!(new.category));
     field("link", json!(old.link), json!(new.link));
     field("why", json!(old.why), json!(new.why));
@@ -440,10 +487,11 @@ fn diff(old: &Clean, new: &Clean) -> Vec<Value> {
     out
 }
 
-/// Edit a request still cooling or waiting (NOD-15). A new price sets the
-/// wait again from when it was asked, under the current rules. Any other
-/// edit leaves the wait and state alone, so rules changed since (NOD-12) or
-/// a wait already skipped don't put it back to sleep.
+/// Edit a request still cooling or waiting (NOD-15). A new price, or how
+/// often it's paid (NOD-54), sets the wait again from when it was asked,
+/// under the current rules. Any other edit leaves the wait and state alone,
+/// so rules changed since (NOD-12) or a wait already skipped don't put it
+/// back to sleep.
 pub async fn edit(db: &DbPool, me: &Me, id: i64, draft: &Draft) -> Result<()> {
     let d = draft.clean()?;
     let mut tx = db.begin().await?;
@@ -457,18 +505,18 @@ pub async fn edit(db: &DbPool, me: &Me, id: i64, draft: &Draft) -> Result<()> {
         return Ok(());
     }
     // hours from asking to the end of the wait, when the price sets it again
-    let wait = if d.price_cents == r.price_cents {
+    let wait = if d.price_cents == r.price_cents && d.every == r.every {
         None
     } else {
         let rules = rules::load(&mut tx, me.id()).await?;
-        if d.price_cents <= rules.ask_over_cents {
+        if d.year_cents() <= rules.ask_over_cents {
             return Err(too_small(rules.ask_over_cents));
         }
-        Some(rules.wait_hours(d.price_cents))
+        Some(rules.wait_hours(d.year_cents()))
     };
     let state: String = sqlx::query_scalar(
         "UPDATE requests SET title = $2, price_cents = $3, category = $4, link = $5, why = $6,
-             replaces = $7, use_freq = $8, checked_used = $9,
+             replaces = $7, use_freq = $8, checked_used = $9, every = $11,
              decide_after = CASE WHEN $10::int IS NULL THEN decide_after
                  ELSE asked_at + make_interval(hours => $10::int) END,
              state = CASE WHEN $10::int IS NULL THEN state
@@ -486,6 +534,7 @@ pub async fn edit(db: &DbPool, me: &Me, id: i64, draft: &Draft) -> Result<()> {
     .bind(&d.use_freq)
     .bind(&d.checked)
     .bind(wait)
+    .bind(d.every.map(Every::as_str))
     .fetch_one(&mut *tx)
     .await?;
     event(
@@ -498,7 +547,7 @@ pub async fn edit(db: &DbPool, me: &Me, id: i64, draft: &Draft) -> Result<()> {
     .await?;
     if r.state == "cooling" && state == "waiting" {
         let partner = me.partner()?;
-        let price = dollars(d.price_cents);
+        let price = cost(d.price_cents, d.every);
         let note = waiting_note(partner.id, &me.member.name, id, &d.title, price);
         notify::add(&mut tx, note).await?;
     }
@@ -543,6 +592,10 @@ pub struct Decision {
     /// yes to a price edited since is refused (`409 changed`).
     #[serde(default)]
     pub price_cents: Option<i64>,
+    /// With `price_cents`: how often the approver saw it's paid, `month` or
+    /// `year`, and once without it (NOD-54).
+    #[serde(default)]
+    pub every: Option<String>,
 }
 
 /// When a "not now" ends: `days` from now, or the start of `until` in the
@@ -596,11 +649,17 @@ pub async fn decide(db: &DbPool, me: &Me, id: i64, d: &Decision) -> Result<()> {
             if !r.is(&["waiting"]) {
                 return Err(not_now(&r));
             }
-            if d.price_cents.is_some_and(|p| p != r.price_cents) {
+            let shown = Every::asked(d.every.as_deref())?;
+            if d.price_cents
+                .is_some_and(|p| p != r.price_cents || shown != r.every)
+            {
                 return Err(ApiError::new(
                     StatusCode::CONFLICT,
                     "changed",
-                    format!("the price is {} now, look again", dollars(r.price_cents)),
+                    format!(
+                        "the price is {} now, look again",
+                        per(r.price_cents, r.every)
+                    ),
                 ));
             }
             let amount = if d.decision == "up_to" {
@@ -636,14 +695,18 @@ pub async fn decide(db: &DbPool, me: &Me, id: i64, d: &Decision) -> Result<()> {
             )
             .await?;
             let yes = if d.decision == "up_to" {
-                format!("yes, up to {},", dollars(amount))
+                format!("yes, up to {},", per(amount, r.every))
             } else {
                 "yes".to_string()
             };
             (
                 "approved",
                 format!("{} said {yes} to {}", me.member.name, r.title),
-                format!("{} to buy it.", days_text(rules.approval_days)),
+                format!(
+                    "{} to {} it.",
+                    days_text(rules.approval_days),
+                    if r.every.is_some() { "start" } else { "buy" }
+                ),
             )
         }
         "later" => {
@@ -796,7 +859,7 @@ pub async fn skip_wait(db: &DbPool, me: &Me, id: i64) -> Result<()> {
             kind: "skipped",
             request: Some(id),
             title: format!("{} skipped the wait on {}", me.member.name, r.title),
-            body: dollars(r.price_cents),
+            body: cost(r.price_cents, r.every),
         },
     )
     .await?;
@@ -805,8 +868,15 @@ pub async fn skip_wait(db: &DbPool, me: &Me, id: i64) -> Result<()> {
 }
 
 /// Mark an approved request bought (NOD-18). The actual price defaults to
-/// the approved amount and must be within the price slack of it.
-pub async fn bought(db: &DbPool, me: &Me, id: i64, actual_cents: Option<i64>) -> Result<()> {
+/// the approved amount and must be within the price slack of it. A
+/// subscription starts, with its first payment now or on `first_on` (NOD-55).
+pub async fn bought(
+    db: &DbPool,
+    me: &Me,
+    id: i64,
+    actual_cents: Option<i64>,
+    first_on: Option<&str>,
+) -> Result<()> {
     let mut tx = db.begin().await?;
     let r = lock(&mut tx, me, id).await?;
     own_only(&r, me)?;
@@ -837,27 +907,49 @@ pub async fn bought(db: &DbPool, me: &Me, id: i64, actual_cents: Option<i64>) ->
     .bind(actual)
     .execute(&mut *tx)
     .await?;
+    let first = match r.every {
+        Some(every) => subs::start(&mut tx, me, &r, every, actual, first_on).await?,
+        None => None,
+    };
+    subs::replace_earlier(&mut tx, me, id).await?;
     event(
         &mut tx,
         id,
         Some(me.id()),
         "bought",
-        json!({ "actual_cents": actual }),
+        json!({ "actual_cents": actual, "every": r.every, "first_on": first }),
     )
     .await?;
     if let Some(partner) = &me.partner {
-        let body = if actual == approved {
-            dollars(actual)
+        let price = cost(actual, r.every);
+        let mut body = if actual == approved {
+            price
         } else {
-            format!("{}, approved at {}.", dollars(actual), dollars(approved))
+            format!("{price}, approved at {}.", dollars(approved))
         };
+        if let Some(day) = first {
+            let end = if body.ends_with('.') { "" } else { "." };
+            body = format!(
+                "{body}{end} The first payment is {}.",
+                day.strftime("%b %-d")
+            );
+        }
         notify::add(
             &mut tx,
             Note {
                 member: partner.id,
                 kind: "bought",
                 request: Some(id),
-                title: format!("{} bought {}", me.member.name, r.title),
+                title: format!(
+                    "{} {} {}",
+                    me.member.name,
+                    if r.every.is_some() {
+                        "started"
+                    } else {
+                        "bought"
+                    },
+                    r.title
+                ),
                 body,
             },
         )
@@ -876,6 +968,9 @@ pub async fn not_bought(db: &DbPool, me: &Me, id: i64) -> Result<()> {
     if !r.is(&["bought"]) {
         return Err(not_now(&r));
     }
+    if r.every.is_some() || r.prior {
+        subs::restore_replaced(&mut tx, me, id).await?;
+    }
     let done = sqlx::query(
         "UPDATE requests SET state = 'approved', bought_at = NULL, actual_cents = NULL,
              ended_at = NULL, approval_ends = greatest(approval_ends, now() + interval '1 day')
@@ -887,9 +982,11 @@ pub async fn not_bought(db: &DbPool, me: &Me, id: i64) -> Result<()> {
     .await?
     .rows_affected();
     if done == 0 {
-        return Err(ApiError::conflict(
-            "that was bought over a day ago; mark it returned instead",
-        ));
+        return Err(ApiError::conflict(if r.every.is_some() {
+            "that started over a day ago; mark it cancelled instead"
+        } else {
+            "that was bought over a day ago; mark it returned instead"
+        }));
     }
     event(&mut tx, id, Some(me.id()), "not_bought", json!({})).await?;
     if let Some(partner) = &me.partner {
@@ -911,7 +1008,7 @@ pub async fn not_bought(db: &DbPool, me: &Me, id: i64) -> Result<()> {
 
 /// Whether `me` may do what `flag` of [`REQUEST_JSON`] says, so an action
 /// is allowed exactly when the page offers it.
-async fn offered(conn: &mut PgConnection, me: &Me, id: i64, flag: &str) -> Result<bool> {
+pub async fn offered(conn: &mut PgConnection, me: &Me, id: i64, flag: &str) -> Result<bool> {
     let sql = format!(
         "SELECT coalesce(({REQUEST_JSON}->>$3::text)::boolean, false) FROM requests r WHERE r.id = $2"
     );
@@ -943,7 +1040,7 @@ pub async fn ask_time(db: &DbPool, me: &Me, id: i64) -> Result<()> {
         .await?;
     event(&mut tx, id, Some(me.id()), "ask_time", json!({})).await?;
     let partner = me.partner()?;
-    let price = dollars(r.approved_cents.unwrap_or(r.price_cents));
+    let price = cost(r.approved_cents.unwrap_or(r.price_cents), r.every);
     notify::add(
         &mut tx,
         Note {
@@ -1023,6 +1120,11 @@ pub async fn returned(db: &DbPool, me: &Me, id: i64) -> Result<()> {
     if !r.is(&["bought"]) {
         return Err(not_now(&r));
     }
+    if r.every.is_some() {
+        return Err(ApiError::conflict(
+            "a subscription can't be returned; mark it cancelled",
+        ));
+    }
     let actual: i64 = sqlx::query_scalar(
         "UPDATE requests SET state = 'returned', ended_at = now()
          WHERE id = $1 RETURNING coalesce(actual_cents, price_cents)",
@@ -1090,7 +1192,7 @@ pub async fn nudge(db: &DbPool, me: &Me, id: i64) -> Result<()> {
             kind: "nudge",
             request: Some(id),
             title: format!("{} is still waiting on {}", me.member.name, r.title),
-            body: dollars(r.price_cents),
+            body: cost(r.price_cents, r.every),
         },
     )
     .await?;
@@ -1127,7 +1229,7 @@ pub async fn send_back(db: &DbPool, me: &Me, id: i64, price_cents: i64) -> Resul
     )
     .await?;
     let partner = me.partner()?;
-    let body = format!("Sent back at {}.", dollars(price));
+    let body = format!("Sent back at {}.", cost(price, r.every));
     let note = waiting_note(partner.id, &me.member.name, id, &r.title, body);
     notify::add(&mut tx, note).await?;
     tx.commit().await?;
@@ -1136,15 +1238,15 @@ pub async fn send_back(db: &DbPool, me: &Me, id: i64, price_cents: i64) -> Resul
 
 /// Ask again from an ended or parked request (NOD-16): the new request
 /// takes `draft`'s fields, or copies the old one's without it, links to it,
-/// and gets a fresh wait. A parked one is withdrawn. Returns the new
-/// request's id.
+/// and gets a fresh wait. A parked one is withdrawn, and a subscription goes
+/// on until the new one is bought (NOD-55). Returns the new request's id.
 pub async fn again(db: &DbPool, me: &Me, id: i64, draft: Option<&Draft>) -> Result<i64> {
     me.partner()?;
     let draft = draft.map(Draft::clean).transpose()?;
     let mut tx = db.begin().await?;
     let r = lock(&mut tx, me, id).await?;
     own_only(&r, me)?;
-    if !r.is(&["refused", "withdrawn", "expired", "parked"]) {
+    if !r.active && !r.is(&["refused", "withdrawn", "expired", "parked"]) {
         return Err(not_now(&r));
     }
     if r.has_next {
@@ -1152,7 +1254,7 @@ pub async fn again(db: &DbPool, me: &Me, id: i64, draft: Option<&Draft>) -> Resu
     }
     let d = draft.unwrap_or_else(|| r.clean());
     let rules = rules::load(&mut tx, me.id()).await?;
-    if d.price_cents <= rules.ask_over_cents {
+    if d.year_cents() <= rules.ask_over_cents {
         return Err(too_small(rules.ask_over_cents));
     }
     if r.state == "parked" {
@@ -1169,7 +1271,14 @@ pub async fn again(db: &DbPool, me: &Me, id: i64, draft: Option<&Draft>) -> Resu
         )
         .await?;
     }
-    let (new, _) = insert(&mut tx, me, &d, rules.wait_hours(d.price_cents), Some(r.id)).await?;
+    let (new, _) = insert(
+        &mut tx,
+        me,
+        &d,
+        rules.wait_hours(d.year_cents()),
+        Some(r.id),
+    )
+    .await?;
     tx.commit().await?;
     Ok(new)
 }
@@ -1370,6 +1479,7 @@ mod tests {
         Draft {
             title: " Mechanical keyboard ".into(),
             price_cents: 18_000,
+            every: None,
             category: "tech".into(),
             link: Some("https://keychron.com/k2".into()),
             why: "Spacebar sticks.\nEvery few words.".into(),
@@ -1395,6 +1505,7 @@ mod tests {
             |d| d.title = "x".repeat(MAX_TITLE_CHARS + 1),
             |d| d.title = "a\nb".into(),
             |d| d.price_cents = 0,
+            |d| d.every = Some("week".into()),
             |d| d.category = "cars".into(),
             |d| d.link = Some("javascript:alert(1)".into()),
             |d| d.link = Some("https://a b".into()),
@@ -1420,12 +1531,14 @@ mod tests {
         let a = draft().clean().unwrap();
         let mut d = draft();
         d.price_cents = 15_000;
+        d.every = Some("month".into());
         d.replaces = Some("old one".into());
         let changes = diff(&a, &d.clean().unwrap());
         assert_eq!(
             changes,
             vec![
                 json!({ "field": "price_cents", "from": 18000, "to": 15000 }),
+                json!({ "field": "every", "from": null, "to": "month" }),
                 json!({ "field": "replaces", "from": null, "to": "old one" }),
             ]
         );

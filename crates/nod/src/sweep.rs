@@ -1,11 +1,12 @@
 //! The sweep (NOD-37): cooling off ends, parked requests come back,
-//! approvals expire, and the reminders go out. Every change is one
-//! conditional update, so it happens once even if two machines sweep.
+//! approvals expire, subscriptions renew, and the reminders go out. Every
+//! change is one conditional update, or of rows locked first, so it happens
+//! once even if two machines sweep.
 
 use crate::error::Result;
-use crate::money::dollars;
 use crate::notify::{self, Note};
 use crate::requests::{self, day_text};
+use crate::subs::{self, cost, Every};
 use crate::summary::{self, WORTH_DAYS};
 use common::db::DbPool;
 use jiff::{tz::TimeZone, Timestamp, ToSpan};
@@ -28,13 +29,24 @@ pub struct Swept {
     pub expired: u64,
     pub ending: u64,
     pub worth: u64,
+    /// Subscription payments made, and "still using it?" asked (NOD-55,
+    /// NOD-57).
+    pub renewed: u64,
+    pub still: u64,
     /// Notifications held overnight that went out (NOD-51).
     pub released: u64,
 }
 
 impl Swept {
     pub fn total(&self) -> u64 {
-        self.ready + self.back + self.expired + self.ending + self.worth + self.released
+        self.ready
+            + self.back
+            + self.expired
+            + self.ending
+            + self.worth
+            + self.renewed
+            + self.still
+            + self.released
     }
 }
 
@@ -52,6 +64,12 @@ fn zone(row: &PgRow) -> TimeZone {
     TimeZone::get(&row.get::<String, _>("tz")).unwrap_or(TimeZone::UTC)
 }
 
+/// What a returned row's request costs, for people.
+fn price(row: &PgRow) -> String {
+    let every = row.get::<Option<String>, _>("every");
+    cost(row.get("price_cents"), every.as_deref().map(Every::stored))
+}
+
 /// Make every change that is due by the database's clock. `now` is the time
 /// the quiet hours go by (NOD-51): nobody did any of this just now, so at
 /// night it waits for morning to say so.
@@ -66,14 +84,14 @@ pub async fn run(db: &DbPool, now: Timestamp) -> Result<Swept> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE requests r SET state = 'waiting'
          WHERE r.state = 'cooling' AND r.decide_after <= now()
-         RETURNING r.id, r.title, r.price_cents, r.requester_id, {PEOPLE}"
+         RETURNING r.id, r.title, r.price_cents, r.every, r.requester_id, {PEOPLE}"
     )))
     .fetch_all(&mut *tx)
     .await?;
     for row in &rows {
         let id: i64 = row.get("id");
         let title: String = row.get("title");
-        let price = dollars(row.get("price_cents"));
+        let price = price(row);
         requests::event(&mut tx, id, None, "ready", json!({})).await?;
         if let Some(partner) = row.get::<Option<i64>, _>("partner_id") {
             let hold = notify::quiet_until(now, &zone(row))?;
@@ -109,14 +127,14 @@ pub async fn run(db: &DbPool, now: Timestamp) -> Result<Swept> {
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE requests r SET state = 'waiting', parked_until = NULL
          WHERE r.state = 'parked' AND r.parked_until <= now()
-         RETURNING r.id, r.title, r.price_cents, r.requester_id, {PEOPLE}"
+         RETURNING r.id, r.title, r.price_cents, r.every, r.requester_id, {PEOPLE}"
     )))
     .fetch_all(&mut *tx)
     .await?;
     for row in &rows {
         let id: i64 = row.get("id");
         let title: String = row.get("title");
-        let price = dollars(row.get("price_cents"));
+        let price = price(row);
         requests::event(&mut tx, id, None, "back", json!({})).await?;
         if let Some(partner) = row.get::<Option<i64>, _>("partner_id") {
             let name: String = row.get("partner");
@@ -220,6 +238,8 @@ pub async fn run(db: &DbPool, now: Timestamp) -> Result<Swept> {
         .await?;
     }
     swept.worth = rows.len() as u64;
+
+    (swept.renewed, swept.still) = subs::sweep(&mut tx, now).await?;
 
     tx.commit().await?;
     Ok(swept)

@@ -81,6 +81,19 @@ where
         .route("/api/requests/{id}/bought", post(handlers::bought))
         .route("/api/requests/{id}/not-bought", post(handlers::not_bought))
         .route("/api/requests/{id}/returned", post(handlers::returned))
+        .route(
+            "/api/requests/{id}/change",
+            post(handlers::change_subscription),
+        )
+        .route("/api/requests/{id}/keep", post(handlers::keep_subscription))
+        .route(
+            "/api/requests/{id}/cancel",
+            post(handlers::cancel_subscription),
+        )
+        .route(
+            "/api/requests/{id}/resume",
+            post(handlers::resume_subscription),
+        )
         .route("/api/requests/{id}/send-back", post(handlers::send_back))
         .route("/api/requests/{id}/again", post(handlers::again))
         .route("/api/requests/{id}/comment", post(handlers::comment))

@@ -10,6 +10,7 @@ pub mod push;
 pub mod requests;
 pub mod rules;
 pub mod service;
+pub mod subs;
 pub mod summary;
 pub mod sweep;
 pub mod test_utils;

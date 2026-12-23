@@ -3,7 +3,8 @@
 //! them (NOD-28).
 
 use crate::error::Result;
-use crate::money::{days_text, dollars};
+use crate::money::days_text;
+use crate::subs::{by_year, per, Every};
 use common::db::DbPool;
 use jiff::{tz::TimeZone, Timestamp, ToSpan};
 use jiff_sqlx::ToSqlx;
@@ -94,6 +95,7 @@ pub async fn release(conn: &mut PgConnection, now: Timestamp) -> Result<u64> {
          WHERE n.hold_until <= $1 AND r.id = n.request_id AND NOT CASE n.kind
              WHEN 'ending' THEN r.state = 'approved' AND r.ending_notified
              WHEN 'worth' THEN r.state = 'bought' AND r.worth_rating IS NULL AND NOT r.worth_dismissed
+             WHEN 'still' THEN r.check_due AND r.cancelled_at IS NULL
              ELSE r.state = 'waiting' END",
     )
     .bind(now.to_sqlx())
@@ -117,7 +119,9 @@ pub async fn release(conn: &mut PgConnection, now: Timestamp) -> Result<u64> {
 /// done cooling off or back from later, while they can still let it go
 /// undecided (NOD-47). `more_days` is how much longer they may give an
 /// approval they are asked for more time on, and `ask_time` whether they may
-/// ask for it on their own one about to end (NOD-52).
+/// ask for it on their own one about to end (NOD-52). `every` is how often
+/// what it's about is paid, and `still` whether "still using it?" waits for
+/// an answer (NOD-57).
 pub const NOTE_JSON: &str = "jsonb_build_object(
     'id', n.id, 'kind', n.kind, 'request_id', n.request_id, 'title', n.title,
     'body', n.body, 'url', n.url, 'created', n.created,
@@ -134,7 +138,11 @@ pub const NOTE_JSON: &str = "jsonb_build_object(
             AND NOT EXISTS (SELECT 1 FROM requests x WHERE x.prior_id = r.id)) END,
     'ask_time', n.kind = 'ending' AND EXISTS (
         SELECT 1 FROM requests r WHERE r.id = n.request_id AND r.state = 'approved'
-            AND r.requester_id = n.member_id AND NOT r.time_asked))";
+            AND r.requester_id = n.member_id AND NOT r.time_asked),
+    'every', (SELECT r.every FROM requests r WHERE r.id = n.request_id),
+    'still', n.kind = 'still' AND EXISTS (
+        SELECT 1 FROM requests r WHERE r.id = n.request_id AND r.check_due
+            AND r.cancelled_at IS NULL AND r.requester_id = n.member_id))";
 
 /// Turn each notification's `price_cents` into `decide`, and its
 /// `let_go_cents` into `let_go`, what its buttons need: the price as it is
@@ -144,13 +152,18 @@ pub const NOTE_JSON: &str = "jsonb_build_object(
 pub fn with_buttons(mut notes: Value) -> Value {
     for n in notes.as_array_mut().into_iter().flatten() {
         let Some(n) = n.as_object_mut() else { continue };
-        for (cents, name) in [("price_cents", "decide"), ("let_go_cents", "let_go")] {
-            if let Some(c) = n.remove(cents).and_then(|c| c.as_i64()) {
-                n.insert(
-                    name.to_string(),
-                    json!({ "price_cents": c, "price": dollars(c) }),
-                );
-            }
+        let every = n.get("every").and_then(|e| e.as_str()).map(Every::stored);
+        if let Some(c) = n.remove("price_cents").and_then(|c| c.as_i64()) {
+            n.insert(
+                "decide".to_string(),
+                json!({ "price_cents": c, "every": every, "price": per(c, every) }),
+            );
+        }
+        if let Some(c) = n.remove("let_go_cents").and_then(|c| c.as_i64()) {
+            n.insert(
+                "let_go".to_string(),
+                json!({ "price_cents": c, "price": by_year(c, every) }),
+            );
         }
         if let Some(days) = n.remove("more_days").and_then(|d| d.as_i64()) {
             n.insert("more_time".to_string(), json!(days_text(days as i32)));
