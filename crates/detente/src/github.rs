@@ -481,11 +481,6 @@ query($requested: String!, $mine: String!, $reviewed: String!, $mentioned: Strin
   reviewed: search(type: ISSUE, query: $reviewed, first: 30) { issueCount pageInfo { hasNextPage endCursor } nodes { ...row } }
 }"#;
 
-pub const REPO_PULLS: &str = r#"
-query($open: String!) {
-  open: search(type: ISSUE, query: $open, first: 50) { issueCount pageInfo { hasNextPage endCursor } nodes { ...row } }
-}"#;
-
 pub const SEARCH: &str = r#"
 query($found: String!, $after: String) {
   found: search(type: ISSUE, query: $found, first: 50, after: $after) {

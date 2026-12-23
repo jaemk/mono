@@ -138,9 +138,11 @@ error says that, and a pull request or repository not found offers "Install the 
 repository" under Try again.
 
 ### DWEB-23
-`/pr/<owner>/<repo>` lists the repository's open pull requests, most recently updated first.
-GitHub's `/<owner>/<repo>/pulls` on the site's host redirects there, and the first page's box
-also opens `owner/repo`.
+`/pr/<owner>/<repo>` lists the repository's pull requests and `/issues/<owner>/<repo>` its issues,
+most recently updated first: the open ones, or the closed ones (`state=closed`), and of those what
+GitHub's search qualifiers in a box find (`q`). They are of `/api/search`, which leaves out what is
+archived but not of a repository named. GitHub's `/<owner>/<repo>/pulls` and `/issues` on the site's
+host redirect there, and the first page's box also opens `owner/repo`.
 
 ### DWEB-24
 A menu above the files shows all changes, the changes since the user's last review (when the
@@ -439,3 +441,10 @@ tapped is at least 40px high (but for links in what people wrote and line number
 `web/shots/layout.cjs` measures it on each page drawn from the fixture, and `bin/detente-e2e.sh`, which CI
 runs, fails on two phone sizes when one does not hold. A file's path breaks after a separator, and the
 menu over the bar closes when something else is touched, or with Escape.
+
+### DWEB-68
+Every page has the same top (`masthead` in `app.js`): the icon, which leads to the first page, the
+repository the page is of, and searching, reading the page again, and the same page on GitHub. Under
+it are the repository's code, issues, pull requests, and Actions, with the one the page is under
+marked. A search naming one repository (`repo:`) has them too. It is made of the address alone, so it
+shows before anything is read, and stays when reading fails. Signed out it is hidden.

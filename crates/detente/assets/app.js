@@ -25,6 +25,27 @@
   }
   const present = (children) => children.flat(2).filter((c) => c !== undefined && c !== null && c !== false);
 
+  // The site's icons, as strokes in a square of 24.
+  const dot = (x, y, r) => `M${x - r} ${y}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0`;
+  const ICONS = {
+    search: `${dot(11, 11, 7)}M20.5 20.5 16 16`,
+    refresh: "M19.5 9A8 8 0 1 0 20 13M20 4v5h-5",
+    github: "M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5",
+    code: "M8 7l-5 5 5 5M16 7l5 5-5 5",
+    issues: `${dot(12, 12, 9)}${dot(12, 12, 1)}`,
+    pulls: `${dot(6, 6, 2.5)}${dot(6, 18, 2.5)}${dot(18, 18, 2.5)}M6 8.5v7M18 15.5V9a3 3 0 0 0-3-3h-3M14.5 3.5 12 6l2.5 2.5`,
+    runs: `${dot(12, 12, 9)}M10 8.5l5.5 3.5-5.5 3.5z`,
+  };
+  /** An icon, which says nothing: what it is on has a name. */
+  function icon(name) {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    for (const [k, v] of Object.entries({ class: `icon ${name}`, viewBox: "0 0 24 24", "aria-hidden": "true" })) svg.setAttribute(k, v);
+    const path = document.createElementNS(svg.namespaceURI, "path");
+    path.setAttribute("d", ICONS[name]);
+    svg.append(path);
+    return svg;
+  }
+
   function ago(when, now) {
     const minutes = Math.floor((now - Date.parse(when)) / 60000);
     if (!(minutes >= 1)) return "now";
@@ -283,15 +304,49 @@
     if (kind === "runs") return `${at}/${owner}/${repo}/actions`;
     if (kind === "pr") return number ? `${at}/${owner}/${repo}/pull/${number}` : `${at}/${owner}/${repo}/pulls`;
     if (kind === "issue") return `${at}/${owner}/${repo}/issues/${number}`;
+    if (kind === "issues") return `${at}/${owner}/${repo}/issues`;
     if (kind === "search" && asked.get("q")) {
       return `${at}/search?${new URLSearchParams({ q: asked.get("q"), type: asked.get("issues") ? "issues" : "pullrequests" })}`;
     }
     return `${at}/pulls`;
   }
 
+  /** The tab of a repository each kind of page is under. */
+  const UNDER = { code: "code", commit: "code", compare: "code", issue: "issues", issues: "issues", pr: "pulls", run: "runs", runs: "runs" };
+
+  /**
+   * The top of every page (DWEB-68): home, the repository the page is of with its code, issues,
+   * pull requests, and runs, searching, reading the page again (a home screen app has no
+   * reload), and the same page on GitHub. The address says it all, so it shows at once.
+   */
+  function masthead(github = onGitHub()) {
+    const [, kind, owner, name] = location.pathname.split("/");
+    const searched = kind === "search" && /(?:^|\s)repo:([\w.-]+\/[\w.-]+)/.exec(new URLSearchParams(location.search).get("q") || "")?.[1];
+    const at = UNDER[kind] && owner && name ? `${owner}/${name}` : searched;
+    const tab = searched ? (new URLSearchParams(location.search).get("issues") ? "issues" : "pulls") : UNDER[kind];
+    const tabs = [["code", "Code", `/code/${at}`], ["issues", "Issues", `/issues/${at}`],
+      ["pulls", [el("span", { class: "long" }, "Pull requests"), el("span", { class: "short" }, "PRs")], `/pr/${at}`], ["runs", "Actions", `/runs/${at}`]];
+    const head = $("masthead") || el("header", { id: "masthead" });
+    head.hidden = false;
+    head.replaceChildren(...present([
+      el("div", { class: "top" },
+        el("a", { class: "brand", href: "/", "aria-label": "detente: all pull requests", title: "All pull requests" },
+          el("img", { src: "/icon.svg", alt: "", width: 28, height: 28 }), !at && el("b", {}, "detente")),
+        at && el("a", { class: "where", href: `/code/${at}` }, el("span", { class: "muted" }, `${at.split("/")[0]}/`), el("wbr", {}), el("b", {}, at.split("/")[1])),
+        el("span", { class: "tools" },
+          el("a", { href: at ? searchPath(`repo:${at} `, tab === "issues") : "/search", "aria-label": "Search", title: "Search" }, icon("search")),
+          el("button", { type: "button", "aria-label": "Refresh", title: "Refresh", on: { click: () => start() } }, icon("refresh")),
+          el("a", { href: github, target: "_blank", rel: "noopener noreferrer", "aria-label": "Open on GitHub", title: "Open on GitHub" }, icon("github")))),
+      at && el("nav", { class: "repo", "aria-label": "The repository" }, tabs.map(([is, label, href]) =>
+        el("a", { href, "aria-current": is === tab ? "page" : undefined }, icon(is), label))),
+    ]));
+    if (!head.isConnected) $("view").before(head);
+  }
+
   function fail(error) {
     $("bar").hidden = true;
     if (error.signedOut) {
+      $("masthead").hidden = true;
       show(el("div", { class: "center" },
         el("h1", {}, "detente"),
         el("p", { class: "muted" }, "Review pull requests on your phone."),
@@ -301,7 +356,7 @@
     }
     // Not found is most often a repository the app is not installed on: where to change that.
     const install = el("p", {});
-    if ((error.status === 404 || error.kind === "not_installed") && /^\/(pr|issue|commit|compare|code|runs?)\//.test(location.pathname)) {
+    if ((error.status === 404 || error.kind === "not_installed") && /^\/(pr|issues?|commit|compare|code|runs?)\//.test(location.pathname)) {
       ask("/api/me").then((me) => {
         const [lacks] = ofShown(me.missing);
         if (lacks) install.append(el("a", { class: "button", href: lacks.url }, "Give the app the permissions it lacks"));
@@ -411,9 +466,6 @@
     if (left < row.scrollLeft) row.scrollLeft = left;
     else if (right > row.scrollLeft + row.clientWidth) row.scrollLeft = right - row.clientWidth;
   }
-  /** The links at the top of a page, and reading it again: a home screen app has no reload. */
-  const top = (...links) => el("div", { class: "top small" }, ...links,
-    el("button", { type: "button", class: "plain", on: { click: () => start() } }, "Refresh"));
   const rollup = (pull) => pull.commits?.nodes?.[0]?.commit?.statusCheckRollup;
 
   // -------------------------------------------------------------------------
@@ -436,6 +488,7 @@
     const run = kind === "actions" && /^runs\/(\d+)/.exec(what);
     if (run) return `/run/${at}/${run[1]}`;
     if (/^actions\/?(?:[?#].*)?$/.test(rest)) return `/runs/${at}`;
+    if (/^issues\/?(?:[?#].*)?$/.test(rest)) return `/issues/${at}`;
     if (kind === "commit" && /^[0-9a-f]{7,40}$/.test(what)) return `/commit/${at}/${what}`;
     if (kind === "compare" && what.includes("...")) return `/compare/${at}/${what}`;
     if (kind === "blob" || kind === "tree") {
@@ -458,12 +511,12 @@
       && el("span", { class: "news", role: "img", "aria-label": "Updated since you opened it", title: "Updated since you opened it" });
   }
 
-  /** A pull request in a list; in one of those `waiting` for a review that is not said of each. */
-  function pullRow(pull, waiting = false) {
+  /** A pull request in a list; in one `waiting` for a review, or of one repository, that is not said of each. */
+  function pullRow(pull, { waiting, within } = {}) {
     const repo = pull.repository.nameWithOwner;
     const path = `/pr/${repo}/${pull.number}`;
     return el("a", { class: "row", href: path },
-      el("span", { class: "muted small" }, news(path, pull.updatedAt), `${repo} #${pull.number}`),
+      el("span", { class: "muted small" }, news(path, pull.updatedAt), `${within ? "" : `${repo} `}#${pull.number}`),
       el("b", {}, titled(pull.title)),
       el("span", { class: "facts small" },
         by(pull.author, pull.updatedAt, Date.now()),
@@ -473,11 +526,11 @@
         !(waiting && pull.reviewDecision === "REVIEW_REQUIRED") && state(pull.reviewDecision)));
   }
 
-  function issueRow(issue) {
+  function issueRow(issue, { within } = {}) {
     const repo = issue.repository.nameWithOwner;
     const path = `/issue/${repo}/${issue.number}`;
     return el("a", { class: "row", href: path },
-      el("span", { class: "muted small" }, news(path, issue.updatedAt), `${repo} #${issue.number}`),
+      el("span", { class: "muted small" }, news(path, issue.updatedAt), `${within ? "" : `${repo} `}#${issue.number}`),
       el("b", {}, titled(issue.title)),
       el("span", { class: "facts small" },
         by(issue.author, issue.updatedAt, Date.now()),
@@ -493,7 +546,7 @@
    * find the same list, and whether issues), the rest is read 50 at a time by "Load more".
    */
   function section(title, found, none, search) {
-    const row = (p) => (p.__typename === "Issue" ? issueRow(p) : pullRow(p, search?.waiting));
+    const row = (p) => (p.__typename === "Issue" ? issueRow(p, search) : pullRow(p, search));
     // A list an older answer does not have is an empty one.
     const pulls = (found?.nodes || []).filter((pull) => pull && pull.number);
     if (!pulls.length && !none) return [];
@@ -524,22 +577,34 @@
     ];
   }
 
-  async function repoPage(owner, repo) {
-    const [found, user] = await Promise.all([ask(`/api/repo/${owner}/${repo}/pulls`), login()]);
+  /** A repository's pull requests or issues, open or closed, and those of them a search finds. */
+  async function listPage(owner, repo, issues) {
+    const at = `${owner}/${repo}`;
+    const asked = new URLSearchParams(location.search);
+    const closed = asked.get("state") === "closed";
+    const words = (asked.get("q") || "").trim();
+    const q = `repo:${at} is:${closed ? "closed" : "open"} sort:updated-desc${words && ` ${words}`}`;
+    const [found, user] = await Promise.all([ask(`/api/search?${new URLSearchParams(issues ? { q, issues: "true" } : { q })}`), login()]);
     opened = lastSeen(user);
-    document.title = `${owner}/${repo}`;
+    const kind = issues ? "Issues" : "Pull requests";
+    document.title = `${kind} - ${at}`;
+    const to = (state, text) => {
+      const query = new URLSearchParams({ ...(state && { state }), ...(text && { q: text }) });
+      return `/${issues ? "issues" : "pr"}/${at}${String(query) && `?${query}`}`;
+    };
+    const input = el("input", { type: "search", name: "q", value: words, placeholder: "Filter, e.g. label:bug", "aria-label": `Filter the ${kind.toLowerCase()}`,
+      autocapitalize: "off", autocorrect: "off", spellcheck: "false" });
+    const go = (event) => {
+      event.preventDefault();
+      location.assign(to(closed && "closed", input.value.trim()));
+    };
     show(
-      el("header", { class: "pad" },
-        top(el("a", { href: "/" }, "All pull requests"),
-          el("a", { href: `https://github.com/${owner}/${repo}/pulls`, target: "_blank", rel: "noopener noreferrer" }, "GitHub")),
-        el("h1", {}, `${owner}/${repo}`),
-        el("nav", { class: "tabs", "aria-label": "The repository" },
-          el("a", { href: searchPath(`repo:${owner}/${repo} `) }, "Search"),
-          el("a", { href: searchPath(`repo:${owner}/${repo} is:open`, true) }, "Issues"),
-          el("a", { href: `/issue/${owner}/${repo}/new` }, "New issue"),
-          el("a", { href: `/code/${owner}/${repo}` }, "Code"),
-          el("a", { href: `/runs/${owner}/${repo}` }, "Actions"))),
-      section("Open", found.open, "No open pull requests.", { q: `repo:${owner}/${repo} is:open sort:updated-desc` }));
+      el("header", { class: "pad heading" }, el("h1", {}, kind),
+        issues && el("a", { class: "button primary", href: `/issue/${at}/new` }, "New issue")),
+      el("form", { class: "open", role: "search", on: { submit: go } }, input, el("button", {}, "Filter")),
+      el("nav", { class: "tabs", "aria-label": "Which" }, [["", "Open"], ["closed", "Closed"]].map(([state, label]) =>
+        el("a", { href: to(state, words), "aria-current": (state === "closed") === closed ? "page" : undefined }, label))),
+      section(closed ? "Closed" : "Open", found.found, `No ${closed ? "closed" : "open"} ${kind.toLowerCase()}${words ? " match" : ""}.`, { q, issues, within: true }));
   }
 
   const searchPath = (q, issues = false) => `/search?${new URLSearchParams(issues ? { q, issues: "true" } : { q })}`;
@@ -565,7 +630,6 @@
     const issues = params.get("issues") === "true";
     document.title = q ? `${q} - search` : "Search";
     const header = el("header", { class: "pad" },
-      top(el("a", { href: "/" }, "All pull requests")),
       el("h1", {}, "Search"));
     if (!q.trim()) return show(header, searchForm("", issues));
     const [found, user] = await Promise.all([ask(`/api/search?${new URLSearchParams(issues ? { q, issues: "true" } : { q })}`), login()]);
@@ -739,7 +803,7 @@
     const first = lists.find((l) => l.name === last) || lists.find((l) => l.count) || lists[0];
     choose(first.name, false);
     show(
-      el("header", { class: "pad" }, top(el("h1", {}, "detente"))),
+      el("h1", { class: "unseen" }, "Pull requests"),
       me.installed === false && me.repositories && el("section", { class: "install", role: "alert" },
         el("h2", {}, "Install the GitHub App"),
         el("p", {}, "It is not installed on any repository yet. Until it is, private repositories "
@@ -2801,6 +2865,7 @@
     if (!current()) return;
     const now = Date.now();
     document.title = `${pull.title} #${pull.number}`;
+    masthead(pull.url);
     const known = proper(path, pull.url);
     remember(user, { path: `/pr/${known}`, repo: known.replace(/\/\d+$/, ""), number: pull.number, title: pull.title, updated: pull.updatedAt });
     const list = el("div", {});
@@ -2842,8 +2907,6 @@
     const talk = el("div", {}, el("p", { class: "pad muted" }, "Loading the conversation..."));
     show(
       el("header", { class: "pad" },
-        top(el("a", { href: "/" }, "All pull requests"),
-          el("a", { href: pull.url, target: "_blank", rel: "noopener noreferrer" }, "GitHub")),
         live(page, () => el("h1", {}, titled(pull.title), " ", el("span", { class: "muted" }, `#${pull.number}`))),
         live(page, () => el("div", { class: "facts small" },
           chip(pull),
@@ -2979,6 +3042,7 @@
     const now = Date.now();
     const home = `https://github.com/${owner}/${repo}`;
     document.title = `${found.title} - ${owner}/${repo}`;
+    masthead(found.url || home);
     // Read as a range of a pull request is: no threads, marks, or comments.
     const page = { api, read: true, parts: [], pull: { url: home, headRefOid: found.head }, base: () => found.base };
     const sections = found.files.map((file) => fileSection(file, [], false, now, page));
@@ -2989,7 +3053,6 @@
     } } }, s.file.path);
     show(
       el("header", { class: "pad" },
-        top(el("a", { href: `/pr/${owner}/${repo}` }, `${owner}/${repo}`), outside(found.url || home, "GitHub")),
         el("h1", {}, titled(found.title)),
         el("div", { class: "facts small" },
           found.author && by({ login: found.author }, found.date, now),
@@ -3024,7 +3087,6 @@
     document.title = `Actions - ${owner}/${repo}`;
     show(
       el("header", { class: "pad" },
-        top(el("a", { href: `/pr/${owner}/${repo}` }, `${owner}/${repo}`), outside(onGitHub(), "GitHub")),
         el("h1", {}, "Actions"),
         el("nav", { class: "tabs", "aria-label": "Which runs" }, RUNS.map(([state, label]) =>
           el("a", { href: `/runs/${owner}/${repo}${state && `?state=${state}`}`, "aria-current": state === which ? "page" : undefined }, label)))),
@@ -3131,7 +3193,6 @@
     document.title = `${found.run.workflow} #${found.run.number} - ${at}`;
     show(
       el("header", { class: "pad" },
-        top(el("a", { href: `/runs/${at}` }, `${at} actions`), outside(found.run.url || onGitHub(), "GitHub")),
         live(page, () => el("h1", {}, titled(found.run.title || found.run.workflow))),
         live(page, () => el("div", { class: "facts small" }, state(found.run.state),
           el("span", {}, `${found.run.workflow} #${found.run.number}`, found.run.attempt > 1 && `, attempt ${found.run.attempt}`),
@@ -3193,6 +3254,7 @@
     const github = found.file?.url || onGitHub();
     const parts = path ? path.split("/") : [];
     document.title = `${path || repo} - ${owner}/${repo}`;
+    masthead(github);
     const size = (n) => (n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);
     let body;
     if (found.entries) {
@@ -3216,7 +3278,6 @@
     }
     show(
       el("header", { class: "pad" },
-        top(el("a", { href: `/pr/${owner}/${repo}` }, `${owner}/${repo}`), outside(github, "GitHub")),
         el("h1", { class: "crumbs" }, parts.length ? el("a", { href: to("") }, repo) : repo,
           parts.flatMap((part, i) => [" / ", i === parts.length - 1 ? part : el("a", { href: to(parts.slice(0, i + 1).join("/")) }, part)])),
         el("div", { class: "facts small muted" }, at ? `at ${/^[0-9a-f]{40}$/.test(at) ? at.slice(0, 7) : at}` : "default branch",
@@ -3274,6 +3335,7 @@
   async function issuePage(path) {
     const [issue, user] = await Promise.all([ask(`/api/issue/${path}`), login()]);
     document.title = `${issue.title} #${issue.number}`;
+    masthead(issue.url);
     const known = proper(path, issue.url);
     remember(user, { path: `/issue/${known}`, repo: known.replace(/\/\d+$/, ""), number: issue.number, title: issue.title, updated: issue.updatedAt });
     const page = { api: `/api/pull/${path}`, pull: issue, issue: true, writing: writingStore(`issue/${known}`, user), parts: [] };
@@ -3298,7 +3360,6 @@
       : [turn("Reopen", true)])));
     show(
       el("header", { class: "pad" },
-        top(el("a", { href: "/" }, "All pull requests"), outside(issue.url, "GitHub")),
         live(page, () => el("h1", {}, titled(issue.title), " ", el("span", { class: "muted" }, `#${issue.number}`))),
         live(page, () => el("div", { class: "facts small" }, chip(issue), by(issue.author, issue.createdAt, Date.now()))),
         issue.viewerCanUpdate && editPull(page)),
@@ -3331,7 +3392,6 @@
     write.text.rows = 10;
     show(
       el("header", { class: "pad" },
-        top(el("a", { href: `/pr/${at}` }, at), outside(onGitHub(), "GitHub")),
         el("h1", {}, "New issue")),
       el("div", { class: "pad edit" }, title, write.element));
     if (wasReadOnly()) readOnly();
@@ -3340,12 +3400,14 @@
   function start() {
     unkey();
     $("bar").hidden = true;
+    masthead();
     // Where the page will be, until it is read.
     show(el("div", { class: "skeleton pad", role: "status", "aria-label": "Loading" },
       el("div", { class: "bone wide" }), el("div", { class: "bone" }), el("div", { class: "bone short" }),
       el("div", { class: "bone" }), el("div", { class: "bone short" })));
     const pull = /^\/pr\/([^/]+\/[^/]+\/\d+)$/.exec(location.pathname);
     const repo = /^\/pr\/([^/]+)\/([^/]+)$/.exec(location.pathname);
+    const issues = /^\/issues\/([^/]+)\/([^/]+)$/.exec(location.pathname);
     const issue = /^\/issue\/([^/]+\/[^/]+\/\d+)$/.exec(location.pathname);
     const fresh = /^\/issue\/([^/]+)\/([^/]+)\/new$/.exec(location.pathname);
     const commit = /^\/commit\/([^/]+)\/([^/]+)\/([0-9a-f]{7,40})$/.exec(location.pathname);
@@ -3354,7 +3416,7 @@
     const run = /^\/run\/([^/]+)\/([^/]+)\/(\d+)$/.exec(location.pathname);
     const runs = /^\/runs\/([^/]+)\/([^/]+)$/.exec(location.pathname);
     listed = !pull && !issue && !commit && !compare && !browse && !run && !fresh;
-    return visit((current) => (pull ? pullPage(pull[1], current) : repo ? repoPage(repo[1], repo[2]) : issue ? issuePage(issue[1])
+    return visit((current) => (pull ? pullPage(pull[1], current) : repo ? listPage(repo[1], repo[2], false) : issues ? listPage(issues[1], issues[2], true) : issue ? issuePage(issue[1])
       : fresh ? newIssuePage(fresh[1], fresh[2])
       : commit ? changesPage(commit[1], commit[2], { to: commit[3] })
       : compare ? changesPage(compare[1], compare[2], { from: decoded(compare[3]), to: decoded(compare[4]) })
@@ -3374,7 +3436,7 @@
   const report = (error) => {
     if (reported >= 3) return;
     reported += 1;
-    const message = String(error?.message || error).replace(/\/(pr|issue|api|search|commit|compare|code|runs?)\S*/g, "/$1...").slice(0, 200);
+    const message = String(error?.message || error).replace(/\/(pr|issues?|api|search|commit|compare|code|runs?)\S*/g, "/$1...").slice(0, 200);
     const at = /app\.js:\d+:\d+/.exec(String(error?.stack || ""))?.[0] || "";
     window.fetch("/api/report", {
       method: "POST",

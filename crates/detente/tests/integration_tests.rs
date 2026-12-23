@@ -1377,25 +1377,20 @@ async fn without_an_installation_signing_in_goes_to_install_it() {
         .contains("The GitHub App is not installed on this repository"));
 }
 
-/// DWEB-23
+/// DWEB-23, DWEB-68
 #[tokio::test]
-async fn a_repository_lists_its_open_pull_requests() {
-    let (server, github) = site(ORIGIN).await;
-    assert!(server.get("/pr/o/r.rs").await.text().contains("/app.js"));
-    let moved = server.get("/o/r.rs/pulls").await;
-    assert_eq!(location(&moved), "/pr/o/r.rs");
-    sign_in(&server).await;
-    let open = server.get("/api/repo/o/r.rs/pulls").await;
-    open.assert_json(&json!({ "open": { "issueCount": 0, "nodes": [] } }));
-    let searched = &asked(&github, "variables")[0]["open"];
-    assert_eq!(
-        searched,
-        "repo:o/r.rs is:pr is:open archived:false sort:updated-desc"
-    );
-    server
-        .get("/api/repo/o/r%20x/pulls")
-        .await
-        .assert_status_not_found();
+async fn a_repositorys_lists_are_at_githubs_paths_too() {
+    let (server, _) = site(ORIGIN).await;
+    for (page, github) in [
+        ("/pr/o/r.rs", "/o/r.rs/pulls"),
+        ("/issues/o/r.rs", "/o/r.rs/issues"),
+    ] {
+        assert!(server.get(page).await.text().contains("/app.js"));
+        assert_eq!(location(&server.get(github).await), page);
+    }
+    for odd in ["/o/r%20x/pulls", "/o/r%20x/issues"] {
+        server.get(odd).await.assert_status_not_found();
+    }
 }
 
 /// DWEB-24
@@ -2051,6 +2046,11 @@ async fn searches_go_to_github_and_the_site_can_be_added_to_a_home_screen() {
         .get("/api/search?q=x&issues=true")
         .await
         .assert_status_ok();
+    // One repository's are found though it is archived.
+    server
+        .get("/api/search?q=repo:o/r%20is:open")
+        .await
+        .assert_status_ok();
     let searched: Vec<Value> = asked(&github, "variables")
         .iter()
         .map(|v| v["found"].clone())
@@ -2059,7 +2059,8 @@ async fn searches_go_to_github_and_the_site_can_be_added_to_a_home_screen() {
         searched,
         [
             "is:pr archived:false label:bug",
-            "is:issue archived:false x"
+            "is:issue archived:false x",
+            "is:pr repo:o/r is:open"
         ]
     );
     // The results after a place an earlier answer gave.
