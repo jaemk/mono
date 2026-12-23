@@ -5,6 +5,11 @@ const http = require("node:http");
 const fixture = require("../shots/fixture.json");
 
 const REPO = "cli/cli";
+/** The files of its default branch. */
+const FILES = {
+  "README.md": "# Tools\n", "cmd/gen/main.go": "package main\n", "internal/greet.go": "package internal\n\nfunc Greet() {}\n",
+};
+const README = '<h1>Tools</h1><p><a href="internal/greet.go#L3">greet</a></p>';
 
 /** Starts one: its `url`, what it was `asked`, and `touch`, someone else updating the pull request. */
 async function github(login = "ann") {
@@ -38,6 +43,10 @@ async function github(login = "ann") {
     if (query.includes("$requested")) return { requested: list(), mine: null, reviewed: null, mentioned: null, assigned: null };
     if (query.includes("$open")) return { open: list() };
     if (query.includes("$found")) return { found: list() };
+    if (query.includes("defaultBranchRef")) {
+      const names = (...all) => ({ totalCount: all.length, nodes: all.map((name) => ({ name })) });
+      return { repository: { defaultBranchRef: { name: "trunk" }, branches: names("fix/it", "trunk"), tags: names("v1") } };
+    }
     if (`${variables.owner}/${variables.name}` !== REPO || variables.number !== pull.number) return { repository: null };
     if (query.includes("viewerViewedState")) {
       const nodes = fixture.files.map(({ path }) => ({ path, viewerViewedState: viewed.has(path) ? "VIEWED" : "UNVIEWED" }));
@@ -47,8 +56,20 @@ async function github(login = "ann") {
   }
 
   /** What the REST api answers, or undefined for 404. */
-  function rest(method, path, body) {
+  function rest(method, path, body, accept = "") {
     const at = `${method} ${path}`;
+    if (at === `GET /repos/${REPO}/git/trees/HEAD`) {
+      const dirs = ["cmd", "cmd/gen", "internal"].map((of) => ({ path: of, type: "tree" }));
+      return { truncated: false, tree: [...dirs, ...Object.entries(FILES).map(([of, text]) => ({ path: of, type: "blob", size: text.length }))] };
+    }
+    if (at === `GET /repos/${REPO}/commits`) {
+      return [{ sha: "c".repeat(40), commit: { message: "Greet everyone", author: { name: "ann", date: "2026-12-18T14:20:30Z" } }, author: user }];
+    }
+    const named = at.startsWith(`GET /repos/${REPO}/contents/`) && path.split("/contents/")[1];
+    if (named && FILES[named]) {
+      if (accept.includes("html")) return README;
+      return { path: named, size: FILES[named].length, encoding: "base64", content: Buffer.from(FILES[named]).toString("base64") };
+    }
     if (at === "GET /user") return user;
     if (at === "GET /user/installations") return { total_count: 1, installations: [{ id: 1 }] };
     if (at === `GET /repos/${REPO}/pulls/${pull.number}/files`) {
@@ -75,8 +96,9 @@ async function github(login = "ann") {
     let text = "";
     for await (const part of request) text += part;
     const say = (status, body) => {
-      response.writeHead(status, { "content-type": "application/json" });
-      response.end(JSON.stringify(body));
+      const html = typeof body === "string";
+      response.writeHead(status, { "content-type": html ? "text/html" : "application/json" });
+      response.end(html ? body : JSON.stringify(body));
     };
     if (url.pathname === "/login/oauth/authorize") {
       challenge = url.searchParams.get("code_challenge");
@@ -106,7 +128,7 @@ async function github(login = "ann") {
       const data = graphql(body);
       return say(200, data ? { data } : { data: null, errors: [{ message: "not in the fake" }] });
     }
-    const found = rest(request.method, url.pathname, body);
+    const found = rest(request.method, url.pathname, body, request.headers.accept);
     return found === undefined ? say(404, { message: "Not Found" }) : say(200, found);
   });
   await new Promise((listening) => { server.listen(0, "127.0.0.1", listening); });

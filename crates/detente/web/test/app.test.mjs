@@ -29,6 +29,8 @@ async function page(path, answers, prepare = () => {}) {
   };
   const scrolled = [];
   window.Element.prototype.scrollIntoView = function () { scrolled.push(this); };
+  window.scrollTo = (_, top) => { scrolled.push(top); };
+  window.CSS = { escape: (name) => name };
   prepare(window);
   const made = app(window);
   await made.started;
@@ -2958,51 +2960,286 @@ test("a pull request says which of its runs wait for a person, and its checks le
   assert.equal(closed.view.querySelector(".waits"), null);
 });
 
-test("a repository's code is browsed at a ref", async () => {
-  const entries = [{ name: "src", path: "lib/src", dir: true, size: 0 }, { name: "a.rs", path: "lib/a.rs", dir: false, size: 2048 },
-    { name: "b", path: "lib/b", dir: false, size: 12 }];
-  const dir = await page("/code/o/r?ref=main&path=/lib/", { "/api/repo/o/r/tree?ref=main&path=lib": { entries } });
-  const rows = [...dir.view.querySelectorAll("a.row")];
-  assert.deepEqual(rows.map((r) => [r.getAttribute("href"), r.textContent]), [
-    ["/code/o/r?ref=main&path=lib%2Fsrc", "src/"], ["/code/o/r?ref=main&path=lib%2Fa.rs", "a.rs2 KB"], ["/code/o/r?ref=main&path=lib%2Fb", "b12 B"],
-  ]);
-  assert.equal(dir.view.querySelector("h1").textContent, "r / lib");
-  assert.equal(dir.view.querySelector("h1 a").getAttribute("href"), "/code/o/r?ref=main");
-  assert.equal(dir.top.querySelector("a[target]").href, "https://github.com/o/r/tree/main/lib");
-  assert.match(dir.view.querySelector(".facts").textContent, /at main/);
+const FILES = [["a.rs", 21], ["README.md", 30], [".gitignore", 2], ["src/lib.rs", 2048], ["src/deep/er/x10.rs", 1], ["src/deep/er/x9.rs", 1],
+  ["img/a b.png", 3 << 20], ["img/logo.svg", 9], ["vendor", null]];
+const TEXT = "fn a() {}\nlet b = 1;\nlet c = 2;\n";
+const wide = (window) => { window.matchMedia = () => ({ matches: true }); };
+const README = `<h1>Hi</h1><a href="src/lib.rs#L2">lib</a><a href="/img/">img</a><a href="https://x.example/">out</a><a href="#hi" target="_blank">hi</a>
+  <h2><a id="user-content-hi"></a>x</h2><img src="img/a%20b.png"><img src="https://x.example/b.png">`;
+/** A repository as the server answers for it, at `ref`. */
+const code = (ref = "") => {
+  const of = (path) => new URLSearchParams({ ...(ref && { ref }), ...(path && { path }) });
+  const read = (path, text, size = text?.length ?? 9000) => [`/api/repo/o/r/tree?${of(path)}`, { file: { path, size, text } }];
+  return {
+    [`/api/repo/o/r/files${ref && `?${of("")}`}`]: { files: FILES, more: false },
+    "/api/repo/o/r/refs": { default: "main", branches: ["fix/it", "main"], tags: ["v1"], more: true },
+    [`/api/repo/o/r/rendered?${of("README.md")}`]: { html: README },
+    [`/api/repo/o/r/latest?${of("src/lib.rs")}`]: { sha: COMMIT, message: "Use `Arc`", author: "ann", avatarUrl: null, date: when },
+    ...Object.fromEntries([read("a.rs", TEXT), read("src/lib.rs", TEXT), read("README.md", "# Hi\n"), read("img/a b.png", null), read("img/logo.svg", "<svg/>")]),
+  };
+};
+const nodesOf = (view) => [...view.querySelectorAll(".tree .node")].filter((n) => !n.closest("[hidden]"));
+const treeOf = (view) => nodesOf(view).map((n) => `${"  ".repeat(Number(n.getAttribute("aria-level")) - 1)}${n.textContent}${{ true: " v", false: " >" }[n.getAttribute("aria-expanded")] || ""}`);
+const nodeOf = (view, name) => nodesOf(view).find((n) => n.textContent === name);
+const chosen = (view) => [...view.querySelectorAll(".node[aria-selected=true]")].map((n) => n.title);
+const reads = (asked) => asked.filter((a) => a.includes("/tree?"));
+const press = (window, on, key, extra = {}) => on.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...extra }));
 
-  const odd = await page("/code/o/r?ref=a%23b&path=c%3F", { "/api/repo/o/r/tree?ref=a%23b&path=c%3F": { entries } });
-  assert.equal(odd.top.querySelector("a[target]").getAttribute("href"), "https://github.com/o/r/tree/a%23b/c%3F");
-  const root = await page("/code/o/r", { "/api/repo/o/r/tree?": { entries: [] } });
-  assert.match(root.view.textContent, /default branch/);
-  assert.match(root.view.textContent, /Nothing here\./);
-  assert.equal(root.view.querySelector("h1").textContent, "r");
-  assert.equal(root.view.querySelector("h1 a"), null, "it is the page shown");
-  assert.equal(odd.view.querySelector("h1 a").getAttribute("href"), "/code/o/r?ref=a%23b");
+test("a repository's directories open in place, and its files beside them", async () => {
+  const { view, window, asked, top } = await page("/code/o/r", code());
+  await settle(window);
+  const closed = ["img >", "src >", ".gitignore", "a.rs", "README.md", "vendor"];
+  assert.deepEqual(treeOf(view), closed);
+  assert.equal(view.querySelector("h1").textContent, "r");
+  assert.equal(view.querySelector(".picker .name").textContent, "main");
+  assert.deepEqual([...view.querySelectorAll(".listing .entry")].map((e) => e.textContent), ["img", "src", ".gitignore2 B", "a.rs21 B", "README.md30 B", "vendorsubmodule"]);
+  assert.equal(view.querySelector(".readme.box h1").textContent, "Hi");
+  // Opening one asks the server for nothing, and one with only another in it is one with it.
+  const before = asked.length;
+  nodeOf(view, "src").click();
+  nodeOf(view, "deep/er").click();
+  assert.deepEqual(treeOf(view), ["img >", "src v", "  deep/er v", "    x9.rs", "    x10.rs", "  lib.rs", ...closed.slice(2)]);
+  assert.equal(asked.length, before);
+  assert.equal(window.location.search, "");
+  // A file shows beside the tree, which stays as it is, and the address names it.
+  const was = view.querySelector(".tree .nodes");
+  const lib = nodeOf(view, "lib.rs");
+  lib.dispatchEvent(new window.MouseEvent("pointerdown", { bubbles: true }));
+  lib.click();
+  await settle(window);
+  assert.equal(reads(asked).length, 1, "asked for once, as it is pressed");
+  assert.equal(window.location.search, "?path=src%2Flib.rs");
+  assert.equal(view.querySelector(".tree .nodes"), was);
+  assert.deepEqual(chosen(view), ["src/lib.rs"]);
+  assert.equal(view.querySelector("h1").textContent, "r / src / lib.rs");
+  assert.match(view.querySelector(".about").textContent, /3 lines, 32 B/);
+  assert.match(view.querySelector(".latest").textContent, /annUse Arc3h ago/);
+  assert.equal(view.querySelector(".latest a").getAttribute("href"), `/commit/o/r/${COMMIT}`);
+  assert.ok(view.querySelector(".browse").classList.contains("reading"));
+  assert.equal(top.querySelector("a[target]").href, "https://github.com/o/r/tree/HEAD/src/lib.rs");
+  // In a narrow window the tree is a tap away.
+  button(view, "Files").click();
+  assert.ok(view.querySelector(".browse").classList.contains("turned"));
+  // Going back shows what was there, without asking again for it.
+  const then = reads(asked).length;
+  window.history.back();
+  await settle(window);
+  await settle(window);
+  assert.equal(view.querySelector("h1").textContent, "r");
+  assert.ok(!view.querySelector(".browse").classList.contains("reading"));
+  assert.equal(reads(asked).length, then);
+  // Closed again, it hides what is in it.
+  nodeOf(view, "src").click();
+  assert.deepEqual(treeOf(view), closed);
+  // Another click is the browser's: a new tab.
+  const click = new window.MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true });
+  window.addEventListener("click", (event) => event.preventDefault(), { once: true });
+  nodeOf(view, "a.rs").dispatchEvent(click);
+  assert.equal(window.location.search, "");
+});
 
-  const text = "fn a() {}\nlet b = 1;\n";
-  const shown = { file: { path: "lib/a.rs", size: 21, text, url: "https://github.com/o/r/blob/x/lib/a.rs" } };
-  const read = await page(`/code/o/r?ref=${COMMIT}&path=lib/a.rs#L2`, { [`/api/repo/o/r/tree?ref=${COMMIT}&path=lib%2Fa.rs`]: shown });
-  const lines = [...read.view.querySelectorAll(".ln")];
-  assert.deepEqual(lines.map((l) => [l.id, l.className, l.querySelector(".c").textContent]),
-    [["L1", "ln", "fn a() {}"], ["L2", "ln add", "let b = 1;"]]);
+test("the address names a directory or a file at a ref", async () => {
+  const at = "/code/o/r?ref=a%23b";
+  const dir = await page(`${at}&path=/src/deep/`, code("a#b"), wide);
+  await settle(dir.window);
+  assert.deepEqual(chosen(dir.view), ["src/deep/er"], "one with the only one in it");
+  assert.equal(nodeOf(dir.view, "deep/er").getAttribute("aria-expanded"), "true");
+  assert.equal(dir.view.querySelector(".picker .name").textContent, "a#b");
+  assert.deepEqual([...dir.view.querySelectorAll("h1 a")].map((a) => a.getAttribute("href")), [at, `${at}&path=src`]);
+  assert.equal(dir.top.querySelector("a[target]").getAttribute("href"), "https://github.com/o/r/tree/a%23b/src/deep");
+  dir.view.querySelector("h1 a:last-of-type").click();
+  await settle(dir.window);
+  assert.deepEqual([dir.view.querySelector("h1").textContent, chosen(dir.view)], ["r / src", ["src"]]);
+
+  const read = await page(`/code/o/r?ref=${COMMIT}&path=src/lib.rs#L2`, code(COMMIT));
+  assert.equal(read.view.querySelector(".picker .name").textContent, "ccccccc");
   assert.equal(read.scrolled.at(-1).id, "L2", "the line named is gone to");
-  assert.match(read.view.querySelector(".facts").textContent, /at ccccccc21 B/);
-  assert.equal(read.view.querySelector("h1").textContent, "r / lib / a.rs");
-  assert.equal(read.view.querySelectorAll("h1 a").length, 2);
-  assert.equal(read.top.querySelector("a[target]").href, shown.file.url);
-  assert.equal(read.view.querySelector(".wrap input") !== null, true);
+  const marked = () => [...read.view.querySelectorAll(".ln.at")].map((l) => l.id);
+  assert.deepEqual(marked(), ["L2"]);
+  const number = (n, extra = {}) => read.view.querySelector(`#L${n} a.n`).dispatchEvent(new read.window.MouseEvent("click", { bubbles: true, cancelable: true, ...extra }));
+  number(3);
+  assert.deepEqual([marked(), read.window.location.hash], [["L3"], "#L3"]);
+  number(1, { shiftKey: true });
+  assert.deepEqual([marked(), read.window.location.hash], [["L1", "L2", "L3"], "#L3-L1"]);
+  // It is copied whole.
+  let copied = null;
+  Object.defineProperty(read.window.navigator, "clipboard", { value: { writeText: async (text) => { copied = text; } } });
+  button(read.view, "Copy").click();
+  await settle(read.window);
+  assert.deepEqual([copied, read.view.querySelector(".acts [role=status]").textContent], [TEXT, "Copied."]);
+  assert.equal(read.view.querySelector(".acts a").getAttribute("href"), `/api/repo/o/r/raw?ref=${COMMIT}&path=src%2Flib.rs`);
+});
 
-  const binary = await page("/code/o/r?path=a.png", { "/api/repo/o/r/tree?path=a.png": { file: { path: "a.png", size: 9000, text: null } } });
-  assert.match(binary.view.textContent, /large or not text/);
-  const long = { file: { path: "big.txt", size: 9000, text: "x\n".repeat(5002).trimEnd() } };
-  const cut = await page("/code/o/r?path=big.txt", { "/api/repo/o/r/tree?path=big.txt": long });
+test("a file is gone to by its name, and the keys go through the tree", async () => {
+  const { view, window } = await page("/code/o/r", code(), wide);
+  await settle(window);
+  const { document } = window;
+  press(window, document.body, "t");
+  const box = view.querySelector("input[aria-label='Go to file']");
+  assert.equal(document.activeElement, box);
+  const seek = (words) => {
+    box.value = words;
+    box.dispatchEvent(new window.Event("input", { bubbles: true }));
+    return nodesOf(view).map((n) => n.title);
+  };
+  assert.deepEqual(seek("src x"), ["src/deep/er/x9.rs", "src/deep/er/x10.rs"]);
+  assert.deepEqual(seek("lib.rs"), ["src/lib.rs"]);
+  assert.deepEqual(seek("nothing"), []);
+  assert.match(view.querySelector(".tree").textContent, /No file is named so\./);
+  press(window, box, "Escape");
+  assert.deepEqual([box.value, nodesOf(view).length], ["", 6]);
+  seek("x9");
+  press(window, box, "ArrowDown");
+  assert.equal(document.activeElement.title, "src/deep/er/x9.rs");
+  press(window, document.activeElement, "ArrowUp");
+  assert.equal(document.activeElement, box);
+  seek("lib");
+  press(window, box, "Enter");
+  await settle(window);
+  assert.deepEqual([window.location.search, chosen(view), box.value], ["?path=src%2Flib.rs", ["src/lib.rs"], ""]);
+  assert.equal(nodeOf(view, "src").getAttribute("aria-expanded"), "true", "the way to it is open");
+
+  press(window, box, "ArrowDown");
+  const keys = (...names) => names.map((key) => {
+    press(window, document.activeElement, key);
+    return document.activeElement.title;
+  });
+  assert.equal(document.activeElement.title, "src/lib.rs");
+  assert.deepEqual(keys("ArrowLeft", "ArrowLeft"), ["src", "src"]);
+  assert.equal(nodeOf(view, "src").getAttribute("aria-expanded"), "false");
+  assert.deepEqual(keys("ArrowRight", "ArrowRight", "ArrowDown", "Home", "ArrowUp", "End", "ArrowDown", "x"),
+    ["src", "src/deep/er", "src/lib.rs", "img", "img", "vendor", "vendor", "vendor"]);
+  // The page made again leaves the directories as they were.
+  button(document, "Refresh").click();
+  await settle(window);
+  assert.equal(nodeOf(document.getElementById("view"), "src").getAttribute("aria-expanded"), "true");
+});
+
+test("another branch, tag, or commit is chosen from a list", async () => {
+  const given = code();
+  const { view, window, asked } = await page("/code/o/r?path=a.rs", given, wide);
+  await settle(window);
+  const picker = view.querySelector(".picker");
+  picker.open = true;
+  await settle(window);
+  const links = () => [...picker.querySelectorAll("a")].map((a) => [a.textContent, a.getAttribute("href"), a.getAttribute("aria-current")]);
+  assert.deepEqual(links(), [["main default", "/code/o/r?path=a.rs", "true"], ["fix/it", "/code/o/r?ref=fix%2Fit&path=a.rs", null], ["v1", "/code/o/r?ref=v1&path=a.rs", null]]);
+  assert.match(picker.textContent, /Not all are listed/);
+  assert.equal(asked.filter((a) => a.endsWith("/refs")).length, 1);
+  const box = picker.querySelector("input");
+  box.value = "FIX";
+  box.dispatchEvent(new window.Event("input"));
+  await settle(window);
+  assert.deepEqual(links().map(([name]) => name), ["fix/it"]);
+  assert.match(picker.textContent, /Enter goes to FIX\./);
+  press(window, box, "Escape");
+  assert.equal(picker.open, false);
+  picker.open = true;
+  view.querySelector(".what").click();
+  assert.equal(picker.open, false);
+  // Without the list, one is still named.
+  const { "/api/repo/o/r/refs": _, ...without } = given;
+  const lost = await page("/code/o/r", without);
+  lost.view.querySelector(".picker").open = true;
+  await settle(lost.window);
+  assert.match(lost.view.querySelector(".others").textContent, /no \/api\/repo\/o\/r\/refs/);
+  assert.equal(lost.view.querySelector(".picker .name").textContent, "Default branch");
+});
+
+test("Markdown and images are shown as such, their links leading into the repository", async () => {
+  const { view, window, scrolled } = await page("/code/o/r?path=README.md", code());
+  const made = view.querySelector(".pad.readme");
+  assert.deepEqual([...made.querySelectorAll("a[href]")].map((a) => [a.getAttribute("href"), a.target]), [
+    ["/code/o/r?path=src%2Flib.rs#L2", ""], ["/code/o/r?path=img", ""], ["https://x.example/", "_blank"], ["#hi", ""]]);
+  assert.deepEqual([...made.querySelectorAll("img")].map((i) => i.getAttribute("src")), ["/api/repo/o/r/raw?ref=HEAD&path=img%2Fa+b.png", "https://x.example/b.png"]);
+  made.querySelector("a[href='#hi']").click();
+  assert.equal(scrolled.at(-1).id, "user-content-hi");
+  button(view, "Code").click();
+  await settle(window);
+  assert.deepEqual([...view.querySelectorAll(".ln .c")].map((c) => c.textContent), ["# Hi"]);
+  assert.equal(button(view, "Code").getAttribute("aria-pressed"), "true");
+  button(view, "Preview").click();
+  await settle(window);
+  view.querySelector(".pad.readme a").click();
+  await settle(window);
+  assert.deepEqual([window.location.search, window.location.hash, scrolled.at(-1).id], ["?path=src%2Flib.rs", "#L2", "L2"]);
+
+  const image = await page("/code/o/r?path=img/a%20b.png", code());
+  assert.equal(image.view.querySelector("figure img").getAttribute("src"), "/api/repo/o/r/raw?ref=HEAD&path=img%2Fa+b.png");
+  assert.equal(button(image.view, "Copy"), undefined);
+  const drawing = await page("/code/o/r?path=img/logo.svg", code());
+  assert.ok(drawing.view.querySelector("figure img"));
+  button(drawing.view, "Code").click();
+  await settle(drawing.window);
+  assert.equal(drawing.view.querySelector(".ln .c").textContent, "<svg/>");
+  // What cannot be made is said, with its text still there to read.
+  const { "/api/repo/o/r/rendered?path=README.md": _, ...without } = code();
+  const lost = await page("/code/o/r?path=README.md", without);
+  assert.match(lost.view.querySelector(".what [role=alert]").textContent, /^no .*rendered/);
+  button(lost.view, "Code").click();
+  await settle(lost.window);
+  assert.equal(lost.view.querySelectorAll(".ln").length, 1);
+});
+
+test("what cannot be shown of a repository says why, beside its tree", async () => {
+  const given = { ...code(), "/api/repo/o/r/tree?path=.gitignore": { file: { path: ".gitignore", size: 9000, text: null } } };
+  const { view, window } = await page("/code/o/r?path=gone.rs", given);
+  const says = () => view.querySelector(".what").textContent;
+  assert.match(says(), /There is no gone\.rs here\./);
+  assert.equal(nodesOf(view).length, 6);
+  const go = async (name) => {
+    nodeOf(view, name).click();
+    await settle(window);
+  };
+  await go(".gitignore");
+  assert.match(says(), /large or not text/);
+  await go("vendor");
+  assert.match(says(), /submodule/);
+  // One that fails is asked for again.
+  given["/api/repo/o/r/tree?path=a.rs"] = [502, { error: "down" }];
+  await go("a.rs");
+  assert.match(says(), /down/);
+  given["/api/repo/o/r/tree?path=a.rs"] = code()["/api/repo/o/r/tree?path=a.rs"];
+  button(view, "Try again").click();
+  await settle(window);
+  assert.equal(view.querySelectorAll(".ln").length, 3);
+  given["/api/repo/o/r/tree?path=README.md"] = [401, { error: "signed out" }];
+  await go("README.md");
+  assert.match(view.querySelector("a.button").getAttribute("href"), /^\/login\?next=/);
+
+  const none = await page("/code/o/r", { "/api/repo/o/r/files": { files: [], more: false } });
+  assert.match(none.view.textContent, /Nothing here\./);
+  const long = { "/api/repo/o/r/files": { files: [["big.txt", 9000]], more: false }, "/api/repo/o/r/tree?path=big.txt": { file: { path: "big.txt", size: 9000, text: "x\n".repeat(5002) } } };
+  const cut = await page("/code/o/r?path=big.txt", long);
   assert.equal(cut.view.querySelectorAll(".ln").length, 5000);
   assert.match(cut.view.textContent, /2 more lines on GitHub/);
 });
 
+test("a very large repository's directories are read as they are opened", async () => {
+  const entry = (path, dir = false) => ({ name: path.split("/").at(-1), path, dir, size: 5 });
+  const given = {
+    "/api/repo/o/r/files": { files: [["a.rs", 1]], more: true },
+    "/api/repo/o/r/tree?": { entries: [entry("src", true), entry("a.rs")] },
+    "/api/repo/o/r/tree?path=src": { entries: [entry("src/deep", true)] },
+    "/api/repo/o/r/tree?path=src%2Fdeep": [502, { error: "down" }],
+  };
+  const { view, window, asked } = await page("/code/o/r?path=src", given);
+  assert.deepEqual(treeOf(view), ["src v", "  deep >", "a.rs"]);
+  assert.equal(view.querySelector("input[aria-label='Go to file']"), null);
+  assert.match(view.querySelector(".tree").textContent, /does not list all the files/);
+  nodeOf(view, "deep").click();
+  assert.match(view.querySelector(".tree").textContent, /Loading/);
+  await settle(window);
+  assert.match(view.querySelector(".tree .bad").textContent, /down/);
+  given["/api/repo/o/r/tree?path=src%2Fdeep"] = { entries: [entry("src/deep/x.rs")] };
+  nodeOf(view, "deep").click();
+  nodeOf(view, "deep").click();
+  await settle(window);
+  assert.deepEqual(treeOf(view), ["src v", "  deep v", "    x.rs", "a.rs"]);
+  assert.equal(new Set(reads(asked)).size, reads(asked).length - 1, "each once, and the one that failed again");
+});
+
 test("a wide window has the files beside the code, and the two sides beside each other", async () => {
-  const wide = (window) => { window.matchMedia = () => ({ matches: true }); };
   const given = answers(pull({ reviewThreads: { totalCount: 1, nodes: [thread()] } }), [file("a.rs")]);
   const { view, window } = await page("/pr/o/r/7", given, wide);
   assert.equal(view.querySelector(".columns details.files").open, true, "the files are open");

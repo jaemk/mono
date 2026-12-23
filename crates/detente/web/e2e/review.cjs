@@ -141,3 +141,31 @@ test("what is not there says so, and signing out ends the token", async () => {
   assert.equal(hub.tokens.size, 0);
   assert.deepEqual(wrong, []);
 });
+
+test("a repository's files are browsed without leaving the page", async () => {
+  await signIn(`/code/${hub.repo}`);
+  const node = (name) => page.locator(".tree").getByRole("treeitem", { name, exact: true });
+  await page.locator(".readme h1", { hasText: "Tools" }).waitFor();
+  await page.evaluate(() => { window.same = true; });
+  await node("internal").tap();
+  await node("greet.go").tap();
+  await page.locator("#L3", { hasText: "func Greet" }).waitFor();
+  assert.equal(new URL(page.url()).search, "?path=internal%2Fgreet.go");
+  assert.equal(await node("internal").isVisible(), false, "the file has the room on a phone");
+  await button("Files").tap();
+  await node("cmd/gen").tap();
+  await node("main.go").tap();
+  await page.locator("#L1", { hasText: "package main" }).waitFor();
+  await page.goBack();
+  await page.locator("#L3", { hasText: "func Greet" }).waitFor();
+  await page.goBack();
+  await page.locator(".readme a", { hasText: "greet" }).tap();
+  await page.locator("#L3.at").waitFor();
+  assert.equal(await page.evaluate(() => window.same), true);
+  assert.equal(did("GET", "/contents/internal/greet.go").length, 1);
+  await page.locator(".latest", { hasText: "Greet everyone" }).waitFor();
+  // Its own address leads there too.
+  await page.goto(`${origin}/${hub.repo}/blob/HEAD/internal/greet.go#L1`);
+  await page.locator("#L1.at").waitFor();
+  assert.deepEqual(wrong, []);
+});
