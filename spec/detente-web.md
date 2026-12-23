@@ -104,7 +104,8 @@ could not be sent stays in its box, with what went wrong under it.
 
 ### DWEB-17
 The page comments on the whole pull request, replies to a review thread, and resolves a thread or
-opens it again. A reply shows under the thread once GitHub has it. What is being written in the
+opens it again. A reply shows under the thread once GitHub has it. With a reply written, the button that
+resolves the thread sends it first ("Reply and resolve"). What is being written in the
 review box or a line's box is kept in the browser until it is sent or cancelled, so a reload
 opens it again. A box with something in it stays open when another is opened, and text whose lines
 or file the changes no longer have, or whose lines say something else since, is shown, on the
@@ -359,7 +360,7 @@ In the Checks card a GitHub Actions check leads to its run (DWEB-64), and one wi
 approve one waiting for leave to run (a first-time contributor's), once for each run.
 
 ### DWEB-56
-A review that approved or requested changes can be dismissed, with a reason, by one with
+A review that approved or requested changes can be dismissed, with a reason asked for beside it, by one with
 write access. `/status` counts sign ins since the server started: those that went through,
 were refused by the allowlist, and failed at GitHub. A thin line shows at the top of the
 page while anything is asked of the site, and rows made above the screen do not move what

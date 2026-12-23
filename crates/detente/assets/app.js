@@ -300,7 +300,9 @@
     throw error;
   }
 
-  const signIn = () => `/login?next=${encodeURIComponent(location.pathname + location.search)}`;
+  /** The page shown, with the comment or line its address names, to come back to. */
+  const shownAt = () => encodeURIComponent(location.pathname + location.search + location.hash);
+  const signIn = () => `/login?next=${shownAt()}`;
 
   function show(...children) {
     $("view").replaceChildren(...present(children));
@@ -1757,20 +1759,37 @@
       open && user && el("button", { type: "button", class: "plain", "aria-label": `Take back the request to ${login}`,
         on: { click: function () { request([this], login, true); } } }, "Take back"));
     const asked = (pull.reviewRequests?.nodes || []).map((r) => r.requestedReviewer).filter(Boolean);
+    /** Asks why `review` is dismissed, which GitHub shows on the pull request. What is written stays in `page`. */
+    const dismissal = (review) => {
+      const why = el("input", { type: "text", placeholder: "Why is it dismissed?", "aria-label": "Why the review is dismissed", value: page.dismissing.why,
+        on: { input: () => {
+          page.dismissing.why = why.value;
+          yes.disabled = !why.value.trim();
+        } } });
+      const yes = el("button", { type: "button", class: "primary", disabled: !why.value.trim(), on: { click: () => act([yes], status, async () => {
+        await send(`${page.api}/act`, { action: "dismiss", review: review.databaseId, message: why.value.trim() });
+        page.dismissing = null;
+        await page.changed();
+      }) } }, "Dismiss review");
+      return el("div", { class: "buttons" }, why, yes, el("button", { type: "button", class: "plain", on: { click: function () {
+        page.dismissing = null;
+        this.parentElement.remove();
+      } } }, "Cancel"));
+    };
     const rows = reviewsOf(pull).map((review) => {
       const again = open && review.author && !asked.some((a) => a.login === review.author.login);
       const stands = open && may(pull, "WRITE") && review.databaseId && ["APPROVED", "CHANGES_REQUESTED"].includes(review.state);
+      const asks = el("div", {}, stands && page.dismissing?.review === review.databaseId && dismissal(review));
       return el("div", { class: "check" }, avatar(review.author), `${who(review.author)} `, state(review.state),
         stands && el("button", { type: "button", class: "plain", "aria-label": `Dismiss the review of ${who(review.author)}`,
-          on: { click: function () {
-            const message = (window.prompt("Why is this review dismissed?") || "").trim();
-            if (message) act([this], status, async () => {
-              await send(`${page.api}/act`, { action: "dismiss", review: review.databaseId, message });
-              await page.changed();
-            });
+          on: { click: () => {
+            page.dismissing = { review: review.databaseId, why: "" };
+            const why = dismissal(review);
+            asks.replaceChildren(why);
+            why.querySelector("input").focus();
           } } }, "Dismiss"),
         again && el("button", { type: "button", class: "plain", "aria-label": `Ask ${review.author.login} to review again`,
-          on: { click: function () { request([this], review.author.login); } } }, "Re-request"));
+          on: { click: function () { request([this], review.author.login); } } }, "Re-request"), asks);
     });
     // A team is requested by name, and not taken back from here.
     for (const a of asked) rows.push(requested(a.login || a.name || "someone", Boolean(a.login) && !["Bot", "Mannequin"].includes(a.__typename), a));
@@ -2449,7 +2468,7 @@
       shown(false);
       const lines = body.trim().split(/\r?\n/).map((line) => `> ${line}`.trimEnd()).join("\n");
       text.value = `${text.value.trim() ? `${text.value.trimEnd()}\n\n` : ""}${lines}\n\n`;
-      kept?.set(text.value);
+      text.dispatchEvent(new window.Event("input"));
       element.scrollIntoView({ block: "center" });
       text.focus({ preventScroll: true });
     };
@@ -2499,7 +2518,7 @@
 
   const WIDER = "With OAuth, detente acts wherever your account can, on all your repositories, without the app being installed, and shows your notifications.";
   /** Signs in through the OAuth app, or the GitHub App, and comes back to the page shown. */
-  const signInPath = (oauth) => `/login?${oauth ? "with=oauth&" : ""}next=${encodeURIComponent(location.pathname + location.search)}`;
+  const signInPath = (oauth) => `/login?${oauth ? "with=oauth&" : ""}next=${shownAt()}`;
   /** The repository of the page shown, as OWNER/NAME. */
   const repoShown = () => location.pathname.split("/").slice(2, 4).join("/");
   const wasReadOnly = () => {
@@ -2756,21 +2775,32 @@
       summary.textContent = [at, thread.isOutdated && "outdated", thread.isResolved ? "resolved" : "open",
         plural(thread.comments.totalCount, "comment")].filter(Boolean).join(", ");
       box.classList.toggle("done", thread.isResolved);
-      resolve.textContent = thread.isResolved ? "Unresolve" : "Resolve";
+      const to = thread.isResolved ? "Unresolve" : "Resolve";
+      resolve.textContent = reply?.text.value.trim() ? `Reply and ${to.toLowerCase()}` : to;
     };
+    let reply = null;
     update();
     if (!thread.id) {
       box.append(el("p", { class: "muted small" }, "Reload the page to reply."));
       return box;
     }
-    const reply = composer("Reply", [["Reply", async (body) => {
+    const answer = async (body) => {
       const made = await send(`/api/thread/${thread.id}/reply`, { body });
       found.push(made);
       comments.append(said(made, Date.now(), { page, thread, deleted, quote }));
       thread.comments.totalCount += 1;
       update();
-    }]], [resolve], page?.writing?.of(`reply ${thread.id}`));
-    resolve.addEventListener("click", () => act([resolve], reply.status, async () => {
+    };
+    reply = composer("Reply", [["Reply", answer]], [resolve], page?.writing?.of(`reply ${thread.id}`));
+    reply.text.addEventListener("input", update);
+    update();
+    // What is written goes with it, as one tap.
+    resolve.addEventListener("click", () => act([...reply.buttons, resolve], reply.status, async () => {
+      const body = reply.text.value.trim();
+      if (body) {
+        await answer(body);
+        reply.clear();
+      }
       const done = await send(`/api/thread/${thread.id}/resolve`, { resolved: !thread.isResolved });
       thread.isResolved = done.isResolved;
       box.open = !thread.isResolved;
@@ -3478,7 +3508,11 @@
       refresh();
     } } });
     const markAll = el("button", { type: "button", on: { click: () => act([markAll], status, async () => {
-      for (const s of files()) await s.mark(true);
+      const left = files();
+      for (const [i, s] of left.entries()) {
+        status.textContent = `${i + 1} of ${left.length}...`;
+        await s.mark(true);
+      }
     }).then(() => refresh()) } }, "Mark all viewed");
     // Beside the files it stays open, where there is room for it.
     const was = index.querySelector("details")?.open ?? wide();

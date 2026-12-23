@@ -1276,6 +1276,44 @@ test("lines are commented on in ranges, with suggestions, or kept for the review
   assert.equal(broken.view.querySelector(".pending"), null);
 });
 
+test("a reply goes with resolving its thread, marking all files says how far it is, and signing in comes back to a comment", async () => {
+  const given = answers(pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 1, nodes: [thread({ id: "T1" })] } }), [file("a.rs"), file("b.rs")]);
+  given["/api/thread/T1/reply"] = said("<p>done</p>", { id: "PRRC_10" });
+  given["/api/thread/T1/resolve"] = { isResolved: true };
+  given["/api/viewed"] = { viewed: true };
+  const { view, window, sent } = await page("/pr/o/r/7", given);
+  await settle(window);
+  const box = view.querySelector("details.thread");
+  const text = box.querySelector(".compose textarea");
+  const write = (value) => {
+    text.value = value;
+    text.dispatchEvent(new window.Event("input"));
+  };
+  assert.ok(button(box, "Resolve"));
+  write("done");
+  button(box, "Reply and resolve").click();
+  await settle(window);
+  assert.deepEqual(sent.slice(-2).map(({ url, body }) => [url, body]),
+    [["/api/thread/T1/reply", { body: "done" }], ["/api/thread/T1/resolve", { resolved: true }]]);
+  assert.deepEqual([text.value, box.open, Boolean(button(box, "Unresolve"))], ["", false, true]);
+  // One that was not sent does not resolve it.
+  write("again");
+  delete given["/api/thread/T1/reply"];
+  const count = sent.length;
+  button(box, "Reply and unresolve").click();
+  await settle(window);
+  assert.deepEqual([sent.length, text.value], [count + 1, "again"]);
+
+  const files = view.querySelector(".files");
+  button(files, "Mark all viewed").click();
+  assert.match(files.querySelector("[role=status]").textContent, /^1 of 2\.\.\.$/);
+  await settle(window);
+  assert.match(files.querySelector("summary").textContent, /2 viewed/);
+
+  const out = await page("/pr/o/r/7#discussion_r12", { "/api/pull/o/r/7": [401, { error: "signed out" }] });
+  assert.equal(out.view.querySelector("a.button").getAttribute("href"), "/login?next=%2Fpr%2Fo%2Fr%2F7%23discussion_r12");
+});
+
 test("what was done to the files stays when another range was shown between", async () => {
   const c2 = "c2".padEnd(40, "0");
   const suggests = (id, line) => thread({ id, line, comments: { totalCount: 1, nodes: [
@@ -1745,12 +1783,20 @@ test("reviewers are requested and labels changed", async () => {
   assert.doesNotMatch(card().textContent, /cy requested/);
   // A review that stands is dismissed with why, and not without.
   const count = sent.length;
-  window.prompt = () => " ";
-  card().querySelector("[aria-label='Dismiss the review of bo']").click();
+  const dismiss = () => card().querySelector("[aria-label='Dismiss the review of bo']").click();
+  dismiss();
+  button(card(), "Cancel").click();
+  assert.equal(button(card(), "Dismiss review"), undefined);
+  dismiss();
+  assert.equal(button(card(), "Dismiss review").disabled, true);
+  const why = card().querySelector("[aria-label='Why the review is dismissed']");
+  why.value = " stale ";
+  why.dispatchEvent(new window.Event("input"));
+  // It stays when the card is made anew.
+  assert.equal(sent.length, count);
+  card().querySelector("[aria-label='Ask bo to review again']").click();
   await settle(window);
-  assert.equal(sent.length, count, "nothing is sent without a reason");
-  window.prompt = () => "stale";
-  card().querySelector("[aria-label='Dismiss the review of bo']").click();
+  button(card(), "Dismiss review").click();
   assert.equal(window.document.getElementById("progress").hidden, false, "a line shows while it is sent");
   await settle(window);
   assert.deepEqual(sent.at(-1).body, { action: "dismiss", review: 9, message: "stale" });

@@ -52,7 +52,7 @@ const CHAIN = { number: null, base: "trunk", branches: [], offered: { action: "l
 const RULES = { mergeCommitAllowed: true, squashMergeAllowed: true, rebaseMergeAllowed: true, autoMergeAllowed: true, viewerPermission: "WRITE" };
 /** The fixture's pull request as `number` of a stack or a chain. */
 const inStack = (number) => ({ ...fixture.pull, number, title: (number === STACKED ? LAYERS[2] : CHAIN.layers[1]).title, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN",
-  reviewDecision: "APPROVED", isDraft: false, state: "OPEN", repository: { ...fixture.pull.repository, ...RULES }, baseRefName: "b15248",
+  reviewDecision: "APPROVED", latestReviews: { nodes: [{ databaseId: 9, state: "APPROVED", author: { login: "babakks" } }] }, latestOpinionatedReviews: null, isDraft: false, state: "OPEN", repository: { ...fixture.pull.repository, ...RULES }, baseRefName: "b15248",
   stackEntry: number === STACKED ? { position: 3, stack: { number: 15260, size: 5 } } : null });
 // The lists show where one is in its stack.
 fixture.pulls.requested.nodes[0].stackEntry = { position: 3, stack: { size: 5 } };
@@ -271,6 +271,13 @@ function answer(url) {
   await page.locator("#merge").getByRole("button", { name: "Merge 2 pull requests" }).click();
   await page.locator("#merge").evaluate((e) => e.scrollIntoView());
   await shot("stack-merge");
+  await page.locator("details.card > summary", { hasText: "Reviewers" }).click();
+  await page.getByRole("button", { name: /^Dismiss the review/ }).first().click();
+  await page.locator("details.card > summary", { hasText: "Reviewers" }).evaluate((e) => e.scrollIntoView());
+  await shot("dismiss");
+  await page.locator("details.thread[open] textarea").first().fill("Done in the last commit.");
+  await page.locator("details.thread[open] .compose").first().evaluate((e) => e.scrollIntoView({ block: "center" }));
+  await shot("thread-reply");
   await open(`/pr/cli/cli/${CHAINED}`, "a.layer");
   await page.waitForSelector(".ln");
   await shot("chain");
