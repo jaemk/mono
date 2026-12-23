@@ -167,6 +167,14 @@ async fn lead(state: &State) -> Result<(), sqlx::Error> {
             Ok(_) => {}
             Err(e) => error!("nod sweep error: {e:?}"),
         }
+        match sweep::recaps(&state.db, jiff::Timestamp::now()).await {
+            Ok(0) => {}
+            Ok(n) => {
+                info!("nod recaps sent: {n}");
+                state.kick();
+            }
+            Err(e) => error!("nod recap error: {e:?}"),
+        }
         if sweeps % CLEANUP_SWEEPS == 1 {
             match sweep::cleanup(&state.db).await {
                 Ok(0) => {}

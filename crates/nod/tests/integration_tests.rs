@@ -1565,6 +1565,133 @@ async fn test_worth_it_is_asked_a_month_after_buying() {
 }
 
 #[tokio::test]
+async fn test_a_recap_of_last_month_goes_out_once_on_the_first() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    // in New York, which is on daylight time from March 10, 2030
+    let recaps = |now: &str| {
+        let (db, now) = (state.db.clone(), now.parse().unwrap());
+        async move { nod::sweep::recaps(&db, now).await.unwrap() }
+    };
+    let lamp = id(&ask(&james, "lamp", 4_500).await);
+    decide(&alex, lamp, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    act(&james, lamp, "bought", json!({}))
+        .await
+        .assert_status_ok();
+    act(&james, lamp, "worth", json!({ "rating": 4 }))
+        .await
+        .assert_status_ok();
+    let hat = id(&ask(&james, "hat", 2_000).await);
+    decide(&alex, hat, json!({ "decision": "no" }))
+        .await
+        .assert_status_ok();
+    let coffee = json!({ "title": "coffee", "price_cents": 850, "category": "food and drink" });
+    post(&james, "/api/small-buys", coffee)
+        .await
+        .assert_status_ok();
+    let me = home(&james).await["member"]["id"].as_i64().unwrap();
+    for (sql, about) in [
+        // the first and last moments of March there
+        (
+            "UPDATE requests SET bought_at = '2030-03-01T05:00:00Z' WHERE id = $1",
+            lamp,
+        ),
+        (
+            "UPDATE request_events SET at = '2030-03-20T12:00:00Z'
+             WHERE request_id = $1 AND kind = 'worth'",
+            lamp,
+        ),
+        (
+            "UPDATE requests SET ended_at = '2030-04-01T03:59:59Z' WHERE id = $1",
+            hat,
+        ),
+        (
+            "UPDATE small_buys SET at = '2030-03-15T12:00:00Z' WHERE member_id = $1",
+            me,
+        ),
+    ] {
+        exec(&state, sql, about).await;
+    }
+    notes(&james).await;
+    notes(&alex).await;
+
+    // not before 9 there, and only to who did something
+    assert_eq!(recaps("2030-04-01T12:59:59Z").await, 0);
+    assert_eq!(recaps("2030-04-01T13:00:00Z").await, 1);
+    let n = notes(&james).await;
+    assert_eq!(n.len(), 1);
+    assert_eq!(n[0]["kind"], "recap");
+    assert_eq!(n[0]["title"], "Your March: $53.50 spent");
+    assert_eq!(
+        n[0]["body"],
+        "2 purchases. $20 asked for but not spent. You rated a buy 4 of 5."
+    );
+    assert_eq!(n[0]["url"], "/nod/stats");
+    assert!(notes(&alex).await.is_empty());
+
+    // once, wherever the household moves to
+    assert_eq!(recaps("2030-04-01T13:00:15Z").await, 0);
+    exec(
+        &state,
+        "UPDATE households SET tz = 'America/Los_Angeles'
+         WHERE id = (SELECT household_id FROM members WHERE id = $1)",
+        me,
+    )
+    .await;
+    assert_eq!(recaps("2030-04-02T18:00:00Z").await, 0);
+
+    // a late one goes out for a week, and an empty month has none
+    exec(
+        &state,
+        "UPDATE small_buys SET at = '2030-05-15T12:00:00Z' WHERE member_id = $1",
+        me,
+    )
+    .await;
+    assert_eq!(recaps("2030-05-01T18:00:00Z").await, 0);
+    assert_eq!(recaps("2030-06-08T18:00:00Z").await, 0);
+    assert_eq!(recaps("2030-06-07T18:00:00Z").await, 1);
+    let n = notes(&james).await;
+    assert_eq!(n[0]["title"], "Your May: $8.50 spent");
+    assert_eq!(n[0]["body"], "1 purchase.");
+}
+
+/// Cleaning locks every table while the state's own sweeper runs, which
+/// locks them in another order.
+#[tokio::test]
+async fn test_cleaning_the_database_outlasts_a_sweep() {
+    let state = get_state().await;
+    let mut sweep = state.db.begin().await.unwrap();
+    sqlx::query("LOCK TABLE requests IN ROW EXCLUSIVE MODE")
+        .execute(&mut *sweep)
+        .await
+        .unwrap();
+    let db = state.db.clone();
+    let clean = tokio::spawn(async move { nod::test_utils::clean_nod_db(&db).await });
+    // until it holds members and waits for requests
+    loop {
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks
+                 WHERE NOT granted AND relation = 'requests'::regclass)",
+        )
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+        if waiting {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    // postgres ends one of the two, which may be either
+    let _ = sqlx::query("SELECT 1 FROM members")
+        .execute(&mut *sweep)
+        .await;
+    drop(sweep);
+    clean.await.unwrap();
+}
+
+#[tokio::test]
 async fn test_asking_knows_what_was_asked_for_and_rated_before() {
     let state = get_state().await;
     let (james, alex) = household(&state).await;

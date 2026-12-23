@@ -278,6 +278,7 @@ A member is notified when:
 - their request's cooling off ended, or it came back from later, asking whether they still want it
   (NOD-47)
 - a partner's purchase was returned, or wasn't bought after all (NOD-46)
+- a month ended that they did something in (NOD-50)
 
 ### NOD-28
 Push messages carry no payload. The service worker, on a push, fetches `GET
@@ -285,13 +286,13 @@ Push messages carry no payload. The service worker, on a push, fetches `GET
 hasn't shown (each subscription keeps its own place, starting after the newest notification when
 it subscribes), and marks them seen. If the fetch fails it shows one notification saying to open
 nod. It also tells open nod pages, which refresh. A tap opens the request (or the rules page for a
-rule change or a partner joining) in an open nod window, or a new one. The push service never sees request contents. Each notification is pushed once to every
-device of its member subscribed when it is claimed. Pushes are of high urgency and share one topic,
-so one a push service hasn't delivered yet is replaced by the next, and a device that was off gets
-one push and shows everything it missed. Server pushes are signed with VAPID (ES256),
-keys from `NOD_VAPID_PRIVATE_KEY` and `NOD_VAPID_PUBLIC_KEY` (base64url, as `web-push
-generate-vapid-keys` prints them), subject `NOD_VAPID_SUBJECT` (default `NOD_REAL_HOSTNAME` +
-`/nod`).
+rule change or a partner joining, or the stats for a recap) in an open nod window, or a new one. The
+push service never sees request contents. Each notification is pushed once to every device of its
+member subscribed when it is claimed. Pushes are of high urgency and share one topic, so one a push
+service hasn't delivered yet is replaced by the next, and a device that was off gets one push and
+shows everything it missed. Server pushes are signed with VAPID (ES256), keys from
+`NOD_VAPID_PRIVATE_KEY` and `NOD_VAPID_PUBLIC_KEY` (base64url, as `web-push generate-vapid-keys`
+prints them), subject `NOD_VAPID_SUBJECT` (default `NOD_REAL_HOSTNAME` + `/nod`).
 
 ### NOD-29
 The app has a web app manifest (name `nod`, start url `/nod`, scope `/nod`, standalone display) with
@@ -309,6 +310,13 @@ silently, with an `undo` (NOD-40); a failure says why, and a tap on it opens the
 The requester can nudge the approver about a waiting request from two days after it began to wait
 or was last edited or nudged. It notifies the approver, with the buttons of NOD-43, and is in the
 history. The home page says when a request can be nudged; its page has the button.
+
+### NOD-50
+At 9:00 on the 1st, by the household's time zone, each member is sent a recap of their own last
+month: what they spent (NOD-22), how many purchases that was, small buys included, what was asked for
+but not spent (NOD-23), and how many purchases they rated in it with their average rating (NOD-24). It
+leaves out what there was none of, and isn't sent for a month with nothing in it. It is sent once; one
+missed while the server was down goes out as late as the 7th. A tap opens the stats.
 
 ### NOD-41
 The installed app is a share target: a page or text shared to it opens the ask form with the title
@@ -376,9 +384,10 @@ rating by category.
 ### NOD-37
 A sweep every 15 seconds moves cooling requests to waiting, parked requests back to waiting, and
 approved requests to expired when due, and sends the notifications those changes call for and the
-approval-ending and "worth it?" ones. About once an hour it also deletes expired sessions, invite
-and reset links, and lockouts, and notifications more than 30 days old, seen or not. The sweep holds a
-postgres advisory lock, so each change is made once even with more than one machine running it.
+approval-ending, "worth it?", and recap (NOD-50) ones. About once an hour it also deletes expired
+sessions, invite and reset links, and lockouts, and notifications more than 30 days old, seen or
+not. The sweep holds a postgres advisory lock, so each change is made once even with more than one
+machine running it.
 
 ## Recovery
 

@@ -6,13 +6,19 @@ use crate::error::Result;
 use crate::money::dollars;
 use crate::notify::{self, Note};
 use crate::requests::{self, day_text};
-use crate::summary::WORTH_DAYS;
+use crate::summary::{self, WORTH_DAYS};
 use common::db::DbPool;
+use jiff::{tz::TimeZone, Timestamp, ToSpan};
+use jiff_sqlx::ToSqlx;
 use serde_json::json;
 use sqlx::Row;
 
 /// Hours before an approval ends that the requester is reminded (NOD-19).
 pub const ENDING_NOTICE_HOURS: i32 = 48;
+/// The hour of the 1st that last month's recap goes out, and the last day
+/// of the month it still does (NOD-50).
+const RECAP_HOUR: i8 = 9;
+const RECAP_DAYS: i8 = 7;
 
 /// What one sweep changed.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -196,6 +202,61 @@ pub async fn run(db: &DbPool) -> Result<Swept> {
 
     tx.commit().await?;
     Ok(swept)
+}
+
+/// Send each member the recap of the month before `now`, once, from
+/// [`RECAP_HOUR`] on the 1st where the household is (NOD-50). One missed
+/// while the server was down goes out within [`RECAP_DAYS`]. The count of
+/// those sent.
+pub async fn recaps(db: &DbPool, now: Timestamp) -> Result<u64> {
+    let mut tx = db.begin().await?;
+    let members: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT m.id, h.tz FROM members m JOIN households h ON h.id = m.household_id ORDER BY m.id",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut sent = 0;
+    for (member, tz) in members {
+        let tz = TimeZone::get(&tz).unwrap_or(TimeZone::UTC);
+        let here = now.to_zoned_datetime(tz.clone());
+        if here.day() > RECAP_DAYS || (here.day() == 1 && here.hour() < RECAP_HOUR) {
+            continue;
+        }
+        let first = here.date().first_of_month();
+        let claimed = sqlx::query(
+            "UPDATE members SET recapped = $2
+             WHERE id = $1 AND (recapped IS NULL OR recapped < $2)",
+        )
+        .bind(member)
+        .bind(first.to_sqlx())
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if claimed == 0 {
+            continue;
+        }
+        let month = first.checked_sub(1.month())?;
+        let start = month.to_zoned_datetime(tz.clone())?.timestamp();
+        let end = first.to_zoned_datetime(tz)?.timestamp();
+        let recap = summary::recap(&mut tx, member, start, end).await?;
+        let Some((title, body)) = recap.text(&month.strftime("%B").to_string()) else {
+            continue;
+        };
+        notify::add(
+            &mut tx,
+            Note {
+                member,
+                kind: "recap",
+                request: None,
+                title,
+                body,
+            },
+        )
+        .await?;
+        sent += 1;
+    }
+    tx.commit().await?;
+    Ok(sent)
 }
 
 /// The hourly cleanup: expired sessions and links, quiet lock counts, and

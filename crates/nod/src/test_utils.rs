@@ -1,10 +1,18 @@
-/// Wipe all nod tables.
+/// Truncate every nod table. A state's own sweeper may be running and locks
+/// the tables in another order, so a deadlock is tried again.
 pub async fn clean_nod_db(pool: &common::db::DbPool) {
-    sqlx::query(
-        "TRUNCATE households, members, sessions, login_locks, links, rules, rule_changes,
-         requests, request_events, small_buys, notifications, push_subs RESTART IDENTITY CASCADE",
-    )
-    .execute(pool)
-    .await
-    .unwrap_or_else(|e| panic!("test_utils: truncate nod tables failed: {e}"));
+    for _ in 0..5 {
+        match sqlx::query(
+            "TRUNCATE households, members, sessions, login_locks, links, rules, rule_changes,
+             requests, request_events, small_buys, notifications, push_subs RESTART IDENTITY CASCADE",
+        )
+        .execute(pool)
+        .await
+        {
+            Ok(_) => return,
+            Err(sqlx::Error::Database(e)) if e.code().as_deref() == Some("40P01") => {}
+            Err(e) => panic!("test_utils: truncate nod tables failed: {e}"),
+        }
+    }
+    panic!("test_utils: truncate nod tables kept deadlocking");
 }

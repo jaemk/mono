@@ -4,6 +4,7 @@
 
 use crate::accounts::Me;
 use crate::error::Result;
+use crate::money::dollars;
 use crate::requests::REQUEST_JSON;
 use crate::rules::{self, Period};
 use common::db::DbPool;
@@ -134,6 +135,79 @@ pub async fn kept(
         .bind(end.to_sqlx())
         .fetch_one(&mut *conn)
         .await?)
+}
+
+/// What a member did from `start` to `end`, for the monthly recap (NOD-50).
+#[derive(Debug, Default, PartialEq)]
+pub struct Recap {
+    pub spent_cents: i64,
+    /// Requests bought and small buys logged.
+    pub buys: i64,
+    pub kept_cents: i64,
+    /// How many purchases were rated, and their average.
+    pub rated: i64,
+    pub rated_avg: Option<f64>,
+}
+
+pub async fn recap(
+    conn: &mut PgConnection,
+    member: i64,
+    start: Timestamp,
+    end: Timestamp,
+) -> Result<Recap> {
+    let (buys, rated, rated_avg): (i64, i64, Option<f64>) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM requests
+                 WHERE requester_id = $1 AND state = 'bought' AND bought_at >= $2 AND bought_at < $3)
+             + (SELECT count(*) FROM small_buys WHERE member_id = $1 AND at >= $2 AND at < $3),
+             w.n, w.avg
+         FROM (SELECT count(*) AS n, round(avg(r.worth_rating), 1)::float8 AS avg
+               FROM requests r JOIN request_events e ON e.request_id = r.id AND e.kind = 'worth'
+               WHERE r.requester_id = $1 AND r.state = 'bought' AND e.at >= $2 AND e.at < $3) w",
+    )
+    .bind(member)
+    .bind(start.to_sqlx())
+    .bind(end.to_sqlx())
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(Recap {
+        spent_cents: spent(conn, member, start, end).await?,
+        buys,
+        kept_cents: kept(conn, member, start, end).await?,
+        rated,
+        rated_avg,
+    })
+}
+
+impl Recap {
+    /// The notification's title and body for `month`, or none for a month
+    /// with nothing in it.
+    pub fn text(&self, month: &str) -> Option<(String, String)> {
+        let mut parts = vec![];
+        match self.buys {
+            0 => {}
+            1 => parts.push("1 purchase.".to_string()),
+            n => parts.push(format!("{n} purchases.")),
+        }
+        if self.kept_cents > 0 {
+            parts.push(format!(
+                "{} asked for but not spent.",
+                dollars(self.kept_cents)
+            ));
+        }
+        match (self.rated, self.rated_avg) {
+            (1, Some(avg)) => parts.push(format!("You rated a buy {avg} of 5.")),
+            (n, Some(avg)) => parts.push(format!("You rated {n} buys {avg} of 5 on average.")),
+            _ => {}
+        }
+        if parts.is_empty() {
+            return None;
+        }
+        let spent = match self.spent_cents {
+            0 => "nothing".to_string(),
+            cents => dollars(cents),
+        };
+        Some((format!("Your {month}: {spent} spent"), parts.join(" ")))
+    }
 }
 
 /// A member's allowance line for this month, with what is approved but not
@@ -458,6 +532,45 @@ mod tests {
         assert_eq!(e, "2027-01-01T05:00:00Z".parse().unwrap());
         let (s, _) = month_bounds(now, &TimeZone::UTC).unwrap();
         assert_eq!(s, "2027-01-01T00:00:00Z".parse().unwrap());
+    }
+
+    #[test]
+    fn a_recap_says_only_what_there_was() {
+        let text = |r: Recap| r.text("March");
+        assert_eq!(text(Recap::default()), None);
+        let full = Recap {
+            spent_cents: 18_550,
+            buys: 3,
+            kept_cents: 124_000,
+            rated: 2,
+            rated_avg: Some(3.5),
+        };
+        assert_eq!(
+            text(full),
+            Some((
+                "Your March: $185.50 spent".to_string(),
+                "3 purchases. $1,240 asked for but not spent. You rated 2 buys 3.5 of 5 on average."
+                    .to_string()
+            ))
+        );
+        let rated = Recap {
+            rated: 1,
+            rated_avg: Some(4.0),
+            ..Recap::default()
+        };
+        assert_eq!(
+            text(rated),
+            Some((
+                "Your March: nothing spent".to_string(),
+                "You rated a buy 4 of 5.".to_string()
+            ))
+        );
+        let one = Recap {
+            spent_cents: 900,
+            buys: 1,
+            ..Recap::default()
+        };
+        assert_eq!(text(one).unwrap().1, "1 purchase.");
     }
 
     #[test]
