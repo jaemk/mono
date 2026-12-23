@@ -176,6 +176,7 @@ pub fn router(state: State) -> Router {
         .route("/api/comment/{id}/react", post(react))
         .route("/api/comment/{id}/hide", post(hide))
         .route("/api/repo/{owner}/{repo}/issue", post(new_issue))
+        .route("/api/repo/{owner}/{repo}/templates", get(templates))
         .route(
             "/api/pull/{owner}/{repo}/{number}/milestones",
             get(milestones),
@@ -2030,6 +2031,34 @@ struct NewIssue {
     title: String,
     #[serde(default)]
     body: String,
+    /// Those of the template it was started from.
+    #[serde(default)]
+    labels: Vec<String>,
+}
+
+/// The templates a repository has for issues (DWEB-81).
+async fn templates(
+    AxumState(state): AxumState<State>,
+    Path(repo): Path<Repo>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    let named = repo.named();
+    if !named.ok() {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    let variables = json!({ "owner": named.owner, "name": named.repo });
+    let read = github::graphql(&state, &session.token, github::TEMPLATES, variables).await;
+    let found = read.map(|mut read| {
+        let found = read["repository"]["issueTemplates"].take();
+        let row = |mut t: Value| {
+            let labels = t["labels"]["nodes"].as_array().cloned().unwrap_or_default();
+            t["labels"] = labels.into_iter().map(|mut l| l["name"].take()).collect();
+            t
+        };
+        let all = found.as_array().cloned().unwrap_or_default();
+        Value::Array(all.into_iter().map(row).collect())
+    });
+    answer(&state, jar, found)
 }
 
 /// Opens an issue (DWEB-65).
@@ -2037,12 +2066,17 @@ async fn new_issue(
     AxumState(state): AxumState<State>,
     Path(repo): Path<Repo>,
     Writer(SignedIn { session, jar }): Writer,
-    Json(NewIssue { title, body }): Json<NewIssue>,
+    Json(new): Json<NewIssue>,
 ) -> Response {
     let named = repo.named();
     if !named.ok() {
         return refused(&state, jar, github::Error::NotFound);
     }
+    let NewIssue {
+        title,
+        body,
+        labels,
+    } = new;
     let title = title.trim();
     if !title_ok(title) {
         return bad(jar, "A title is one line.");
@@ -2050,7 +2084,13 @@ async fn new_issue(
     if body.chars().count() > LONGEST {
         return bad(jar, "The description is too long.");
     }
-    let sent = json!({ "title": title, "body": body });
+    if labels.len() > 20 || labels.iter().any(|l| l.is_empty() || l.len() > 200) {
+        return bad(jar, "Not a label.");
+    }
+    let mut sent = json!({ "title": title, "body": body });
+    if !labels.is_empty() {
+        sent["labels"] = labels.into();
+    }
     let path = format!("{}/issues", named.repo_path());
     let done = github::post(&state, &session.token, &path, sent).await;
     answer(&state, jar, done.map(|d| json!({ "number": d["number"] })))
@@ -2369,6 +2409,11 @@ enum Act {
         /// Whether it is an issue, not a pull request, that is edited.
         #[serde(default)]
         issue: bool,
+        /// The branch a pull request is to be merged into, when that is changed.
+        base: Option<String>,
+        /// The description the change was made to: only the description is changed, and only
+        /// while it is still that.
+        was: Option<String>,
     },
     State {
         open: bool,
@@ -2591,7 +2636,13 @@ async fn act(
             let done = mutate(github::DELETE_REF, json!({ "id": id })).await;
             done.map(|_| json!({ "deleted": true }))
         }
-        Act::Edit { title, body, issue } => {
+        Act::Edit {
+            title,
+            body,
+            issue,
+            base,
+            was,
+        } => {
             let title = title.trim();
             if !title_ok(title) {
                 return bad(jar, "A title is one line.");
@@ -2599,7 +2650,25 @@ async fn act(
             if body.chars().count() > LONGEST {
                 return bad(jar, "The description is too long.");
             }
-            let sent = json!({ "title": title, "body": body });
+            if (base.as_deref()).is_some_and(|base| issue || ref_path(base).is_none()) {
+                return bad(jar, "That is not a branch.");
+            }
+            let mut sent = json!({ "title": title, "body": body });
+            if let Some(base) = base {
+                sent["base"] = base.into();
+            }
+            if let Some(was) = was {
+                match github::get(&state, token, &format!("{repo}/issues/{n}")).await {
+                    Ok(now) if now["body"].as_str().unwrap_or_default() == was => {}
+                    Ok(_) => {
+                        let said = "It was edited since this page was read. Refresh to see it.";
+                        let said = Json(json!({ "error": said }));
+                        return (StatusCode::CONFLICT, jar, said).into_response();
+                    }
+                    Err(e) => return refused(&state, jar, e),
+                }
+                sent = json!({ "body": body });
+            }
             let kind = if issue { "issues" } else { "pulls" };
             let done = github::patch(&state, token, &format!("{repo}/{kind}/{n}"), sent).await;
             done.map(

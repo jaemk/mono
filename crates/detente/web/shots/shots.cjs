@@ -58,9 +58,12 @@ const inStack = (number) => ({ ...fixture.pull, number, title: (number === STACK
 fixture.pulls.requested.nodes[0].stackEntry = { position: 3, stack: { size: 5 } };
 
 const { author, comments, createdAt, bodyHTML } = fixture.pull;
+const TASKS = [["x", "Read the tree once"], [" ", "Batch the blobs with GraphQL, 100 at a time, and spill the largest ones to disk"], [" ", "Say how far along it is"]];
 const ISSUE = {
-  id: "I1", number: 12, title: "Skills install one by one", url: "https://github.com/cli/cli/issues/12", state: "OPEN", createdAt, author, bodyHTML, comments,
+  id: "I1", number: 12, title: "Skills install one by one", url: "https://github.com/cli/cli/issues/12", state: "OPEN", createdAt, author, comments,
+  bodyHTML: `<p>A skill of 565 files takes over three minutes.</p><ul class="contains-task-list">${TASKS.map(([on, what]) => `<li class="task-list-item"><input type="checkbox" disabled class="task-list-item-checkbox"${on === "x" ? " checked" : ""}> ${what}</li>`).join("")}</ul>`,
   viewerCanUpdate: true, viewerCanSubscribe: true, viewerSubscription: "SUBSCRIBED", locked: false, repository: { viewerPermission: "WRITE" },
+  body: TASKS.map(([on, what]) => `- [${on}] ${what}`).join("\n"),
   assignees: { nodes: [{ login: "bo" }] }, labels: { nodes: [{ name: "enhancement", color: "a2eeef" }] },
 };
 
@@ -112,6 +115,7 @@ function answer(url) {
   if (at.endsWith("/commits")) return [{ sha: "a".repeat(40), message: "Speed up skill install" }];
   if (at.endsWith("/head")) return { headRefOid: fixture.pull.headRefOid, state: "OPEN" };
   if (at.endsWith("/changes")) return { ...fixture.changes, ...(url.searchParams.get("from") && { commits: [{ sha: "a".repeat(40), message: fixture.changes.title, author: "BagToad" }], total: 1 }) };
+  if (at.endsWith("/templates")) return ["Bug report", "Submit a design proposal", "Submit a request"].map((name) => ({ name, title: "", body: "## Describe it", labels: ["bug"] }));
   if (at.endsWith("/branches")) {
     const branches = [["bagtoad/speed-up-skill-add", "Speed up `gh skill install` with GraphQL batching"], ["babakks/expiring-tokens", "Refresh tokens that expire while a long command is running"],
       ["trunk", "Merge pull request #15386"], ["dependabot/go_modules/github.com/google/go-containerregistry-0.21.0", "Bump go-containerregistry", 15380]];
@@ -247,7 +251,8 @@ function answer(url) {
   await shot("new-pull-from");
   await open("/pr/cli/cli/new?head=bagtoad/speed-up-skill-add&base=trunk", "textarea");
   await shot("new-pull");
-  await open("/issue/cli/cli/new", "textarea");
+  await open("/issue/cli/cli/new", ".quick");
+  await page.locator(".quick").first().click();
   await shot("new-issue");
   await open("/runs/cli/cli", "a.row");
   await shot("runs");

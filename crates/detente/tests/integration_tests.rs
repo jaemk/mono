@@ -174,6 +174,10 @@ async fn graphql(
             true => json!({ "repository": { "pullRequest": { "title": "Seven" } } }),
             false => json!({ "repository": { "pullRequest": null } }),
         }
+    } else if query.contains("issueTemplates") {
+        let labels = json!({ "nodes": [{ "name": "bug" }] });
+        let template = json!({ "name": "Bug", "title": "[Bug] ", "about": "It breaks", "body": "## Steps", "labels": labels });
+        json!({ "repository": { "issueTemplates": [template] } })
     } else if query.contains("pullRequestTemplates") {
         let branch = |name: &str, date: &str, user: Value| {
             let author = json!({ "name": "Ann", "user": user });
@@ -490,6 +494,7 @@ async fn rest(
         "labels" if method == "PUT" => json!([label("bug")]),
         "milestones" => json!([{ "number": 2, "title": "1.0", "id": 9 }]),
         "issues" => json!({ "number": 12, "title": body["title"] }),
+        "7" if method == "GET" => json!({ "number": 7, "body": "- [ ] one" }),
         "pulls" if body["head"] == "main" => {
             let wrong = json!([{ "message": "No commits between main and main" }]);
             let said = json!({ "message": "Validation Failed", "errors": wrong });
@@ -711,7 +716,10 @@ async fn site_with(config: Config) -> (TestServer, GitHub) {
             "/repos/{owner}/{repo}/issues/{number}/assignees",
             post(rest).delete(rest),
         )
-        .route("/repos/{owner}/{repo}/issues/{number}", patch(rest))
+        .route(
+            "/repos/{owner}/{repo}/issues/{number}",
+            patch(rest).get(rest),
+        )
         .route("/repos/{owner}/{repo}/pulls/{number}/merge", put(rest))
         .route(
             "/repos/{owner}/{repo}/pulls/{number}/update-branch",
@@ -2249,6 +2257,62 @@ async fn milestones_locks_reverts_queues_and_new_issues_go_to_github() {
             json!(["dequeuePullRequest", { "id": "P1" }]),
             json!(["minimizeComment", { "id": "IC_1", "why": "OUTDATED" }]),
             json!(["unminimizeComment", { "id": "IC_1" }]),
+        ]
+    );
+}
+
+/// DWEB-81
+#[tokio::test]
+async fn templates_are_read_tasks_ticked_and_the_base_changed() {
+    let (server, github) = site(ORIGIN).await;
+    let templates = "/api/repo/o/r/templates";
+    server.get(templates).await.assert_status_unauthorized();
+    sign_in(&server).await;
+    server.get(templates).await.assert_json(&json!([{
+        "name": "Bug", "title": "[Bug] ", "about": "It breaks", "body": "## Steps",
+        "labels": ["bug"],
+    }]));
+    let odd = server.get("/api/repo/o/r%20x/templates").await;
+    odd.assert_status_not_found();
+    let open = |labels: Value| {
+        let of = json!({ "title": "x", "body": "", "labels": labels });
+        write(&server, "/api/repo/o/r/issue", of)
+    };
+    open(json!(["bug"])).await.assert_status_ok();
+    open(json!([""])).await.assert_status_bad_request();
+
+    let act = |body: Value| write(&server, "/api/pull/o/r/7/act", body);
+    let edit = |body: &str, more: Value| {
+        let mut of = json!({ "action": "edit", "title": "It", "body": body });
+        of.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        act(of)
+    };
+    // Only the description is sent, and only when it is still what the change was made to.
+    let ticked = edit("- [x] one", json!({ "was": "- [ ] one" })).await;
+    ticked.assert_status_ok();
+    let late = edit("- [x] two", json!({ "was": "- [ ] two" })).await;
+    assert_eq!(late.status_code(), StatusCode::CONFLICT);
+    assert!(late.text().contains("It was edited since"));
+    edit("", json!({ "base": "lower" }))
+        .await
+        .assert_status_ok();
+    for wrong in [
+        json!({ "base": "a..b" }),
+        json!({ "base": "a", "issue": true }),
+    ] {
+        edit("", wrong).await.assert_status_bad_request();
+    }
+    let path = "/repos/o/r/issues/7";
+    assert_eq!(
+        asked(&github, "rest"),
+        [
+            json!(["POST", "/repos/o/r/issues", { "title": "x", "body": "", "labels": ["bug"] }]),
+            json!(["GET", path, null]),
+            json!(["PATCH", "/repos/o/r/pulls/7", { "body": "- [x] one" }]),
+            json!(["GET", path, null]),
+            json!(["PATCH", "/repos/o/r/pulls/7", { "title": "It", "body": "", "base": "lower" }]),
         ]
     );
 }
