@@ -966,7 +966,7 @@
         el("p", {}, "It is not installed on any repository yet. Until it is, private repositories "
           + "do not show, and commenting and reviewing fail."),
         el("a", { class: "button primary", href: me.repositories }, "Choose repositories on GitHub"),
-        me.wider && el("p", { class: "small" }, el("a", { href: widerPath() }, "Or sign in with wider access"), `. ${WIDER}`)),
+        me.wider && el("p", { class: "small" }, el("a", { href: signInPath(true) }, "Or sign in with OAuth"), `. ${WIDER}`)),
       permissionsBox(me.login, notPutOff(me.login, me.missing)),
       el("form", { class: "open", role: "search", on: { submit: open } }, input, el("button", {}, "Go")),
       places(input, me.login),
@@ -978,8 +978,8 @@
         el("span", { class: "facts small muted" }, ago(new Date(seen.at).toISOString(), Date.now()))))),
       repositories(), settings(),
       el("footer", { class: "pad small muted" },
-        el("span", {}, `Signed in as ${me.login}${me.wide ? ", with wider access" : ""}`),
-        me.wider && !me.wide && el("a", { href: widerPath(), title: WIDER }, "Sign in with wider access"),
+        el("span", {}, `Signed in as ${me.login} with ${me.wide ? "OAuth (all your repositories)" : "the GitHub App (where it is installed)"}`),
+        me.wider && el("a", { href: signInPath(!me.wide) }, me.wide ? "Switch to the GitHub App" : "Switch to OAuth"),
         me.repositories && el("a", { href: me.repositories, rel: "noopener" }, "Choose the repositories shown"),
         el("a", { href: "/about" }, "About"), " ",
         out, " ", leaving));
@@ -2326,8 +2326,9 @@
   };
   const login = () => account().then((signedIn) => signedIn.login);
 
-  const WIDER = "With wider access detente acts wherever your account can, on all your repositories, without the app being installed.";
-  const widerPath = () => `/login?with=oauth&next=${encodeURIComponent(location.pathname + location.search)}`;
+  const WIDER = "With OAuth, detente acts wherever your account can, on all your repositories, without the app being installed.";
+  /** Signs in through the OAuth app, or the GitHub App, and comes back to the page shown. */
+  const signInPath = (oauth) => `/login?${oauth ? "with=oauth&" : ""}next=${encodeURIComponent(location.pathname + location.search)}`;
   /** The repository of the page shown, as OWNER/NAME. */
   const repoShown = () => location.pathname.split("/").slice(2, 4).join("/");
   const wasReadOnly = () => {
@@ -2411,7 +2412,7 @@
       el("p", {}, `You can read this here. To comment or review, the GitHub App must be installed on ${repo}.`),
       el("div", { class: "buttons" },
         signedIn.repositories && el("a", { class: "button", href: signedIn.repositories }, "Install the app"),
-        signedIn.wider && el("a", { class: "button", href: widerPath() }, "Sign in with wider access")),
+        signedIn.wider && el("a", { class: "button", href: signInPath(true) }, "Sign in with OAuth")),
       signedIn.wider && el("p", { class: "small muted" }, WIDER)));
   }
   /** A write went through: whatever kept the app from writing here is over. */

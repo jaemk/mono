@@ -93,7 +93,7 @@ function answer(url) {
     return { runs: url.searchParams.get("head") ? [RUN] : [RUN, { ...ended, state: "IN_PROGRESS" }, ended, { ...ended, id: 6, state: "FAILURE" }] };
   }
   if (at.endsWith("/run/9")) return { run: RUN, jobs: JOBS, gates: GATES, canWrite: true };
-  if (at === "/api/me") return { login: "me", installed: true, missing };
+  if (at === "/api/me") return { login: "me", installed: true, wide: false, wider: true, repositories: "https://github.com/apps/x/installations/new", missing };
   if (at === "/api/who") return { login: "me" };
   if (at === "/api/pulls") return fixture.pulls;
   if (at.endsWith("/stack")) return { [STACKED]: STACK, [CHAINED]: CHAIN }[at.split("/").at(-2)];
