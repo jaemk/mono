@@ -167,6 +167,8 @@ function answer(url) {
   await shot("files");
   await page.locator(".thread").first().evaluate((e) => e.scrollIntoView({ block: "center" }));
   await shot("thread");
+  await page.locator(".thread .dots").first().click();
+  await shot("comment-menu");
   if (size === "wide") {
     await page.evaluate(() => window.localStorage.setItem("detente:split", "on"));
     await open(`/pr/cli/cli/${number}`, ".pair");

@@ -491,3 +491,14 @@ layer lacks commits of the one below, the stack must be rebased first: that is s
 GitHub, which has no API for it. The commits the base branch has gained are only mentioned. Several
 have GitHub's own commit messages. A branch another open one is on is not offered to be deleted. Where
 the base branch has a merge queue they are added to it.
+
+### DWEB-72
+Under the title an open pull request says how it stands: its checks (how many failed), review, open
+threads, and whether it can be merged or what is in the way. Each is a button to where that is shown:
+the card opened, the next open thread, or the merge box. They follow what changes on the page.
+
+### DWEB-73
+A file has a circle at its head, which stays in reach while the file is scrolled, to mark it viewed and
+fold it, or take the mark back. What can be done to a comment opens from beside its author. In the
+merge box a pull request with conflicts leads to where GitHub resolves them, and one who may assign
+users can assign themself with one button.

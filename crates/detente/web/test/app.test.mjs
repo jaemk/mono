@@ -466,6 +466,7 @@ test("settings, keys, and the bar's other places", async () => {
   assert.ok(scrolled.at(-1).open && /^Checks/.test(scrolled.at(-1).textContent));
   button(sheet, "Files").click();
   assert.match(scrolled.at(-1).textContent, /Files \(2\)/);
+  assert.equal(scrolled.at(-1).querySelector("details").open, true);
   button(sheet, "Share").click();
   await settle(window);
   assert.deepEqual(shared, ["https://detente.example/pr/o/r/7"]);
@@ -741,7 +742,7 @@ test("what waits for a review does not say so of each, and a file says only what
 
   const files = [file("src/long_name.rs", { deletions: 0 }), file("b.rs", { additions: 0 }), file("c.rs", { additions: 0, deletions: 0 })];
   const read = await page("/pr/o/r/7", answers(pull(), files));
-  const heads = [...read.view.querySelectorAll(".file > button")];
+  const heads = [...read.view.querySelectorAll(".file > .head > button:first-child")];
   assert.deepEqual(heads.map((h) => h.textContent.replace("viewed", "")), ["src/long_name.rs+3", "b.rs-2", "c.rs+0"]);
   // It breaks where a word in it ends.
   assert.equal(heads[0].querySelector(".path").innerHTML, '<span class="muted">src/<wbr></span>long_<wbr>name.<wbr>rs');
@@ -847,7 +848,7 @@ test("a long description is cut until it is asked for, and a list is read again 
 test("a pull request shows its facts, checks, and conversation", async () => {
   const { view } = await page("/pr/o/r/7", answers(pull(), [file("a.rs")]));
   assert.match(view.querySelector("h1").textContent, /Fix <b>it<\/b> #7/);
-  assert.match(view.querySelector("header").textContent, /fix -> main.*3 files.*conflicts/s);
+  assert.match(view.querySelector("header").textContent, /fix -> main.*3 files.*Conflicts/s);
   const checks = [...view.querySelectorAll(".check")].map((c) => c.textContent);
   assert.deepEqual(checks, ["test failed", "slow running", "lint passed", "ghost approved", "me requestedTake back", "core requested"]);
   const talk = [...view.querySelectorAll("details.card")].find((c) => /Conversation/.test(c.textContent));
@@ -870,7 +871,8 @@ test("files show in one scroll with their threads, viewed ones closed", async ()
   assert.equal(a.querySelector(".thread").previousSibling.textContent, "2+TWO");
   assert.equal(a.querySelector("script"), null, "code is text");
   assert.match(a.textContent, /17 unchanged lines fn f\(\) \{/);
-  assert.match(b.querySelector("button").textContent, /c\.rs -> b\.rs.*viewed/);
+  assert.match(b.querySelector("button").textContent, /c\.rs -> b\.rs/);
+  assert.deepEqual([a, b].map((f) => f.querySelector(".tick")), [null, null], "one without an id can not be marked");
   const closed = (f) => f.querySelector(".diff").hidden;
   assert.deepEqual([closed(a), closed(b), closed(logo)], [false, true, true]);
   logo.querySelector("button").click();
@@ -1219,7 +1221,7 @@ test("what was done to the files stays when another range was shown between", as
   assert.equal(button(bar, "Threads (3)").disabled, false);
   // The last comment of a thread takes it along.
   await press(two, "Delete");
-  await press(two, "Delete");
+  await press(two.querySelector(".sure"), "Delete");
   assert.equal(two.isConnected, false);
   assert.ok(button(bar, "Threads (2)"));
 
@@ -1239,7 +1241,7 @@ test("what was done to the files stays when another range was shown between", as
   await pick("");
   const [again, other] = view.querySelectorAll(".file");
   assert.equal(other.querySelector("button").getAttribute("aria-expanded"), "false");
-  assert.match(other.querySelector("button").textContent, /viewed/);
+  assert.equal(button(other, "Viewed").getAttribute("aria-pressed"), "true");
   const threads = [...again.querySelectorAll("details.thread")];
   assert.deepEqual(threads.map((t) => [...t.querySelectorAll(".text")].map((c) => c.textContent)), [["posted"], ["edited", "replied"]]);
   assert.ok(button(bar, "Threads (2)"));
@@ -1461,12 +1463,17 @@ test("comments are reacted to, edited, deleted, and their suggestions committed"
   assert.deepEqual(sent.at(-1).body, { content: "EYES", on: true });
   assert.equal(pick.value, "");
   // Reacting, editing, deleting, and the link to GitHub are behind one button.
-  const more = box.querySelector("details.more");
-  assert.equal(more.querySelector("summary").getAttribute("aria-label"), "More actions");
+  const more = box.querySelector(".menu");
+  const dots = button(box, "More actions");
+  assert.deepEqual([more.hidden, dots.getAttribute("aria-expanded")], [true, "false"]);
+  dots.click();
+  assert.deepEqual([more.hidden, dots.getAttribute("aria-expanded")], [false, "true"]);
+  dots.click();
+  assert.equal(more.hidden, true);
   assert.deepEqual([...more.querySelectorAll("button, a, select")].map((b) => b.textContent.slice(0, 5)), ["React", "Edit", "Delet", "Open "]);
   const link = more.querySelector("a");
   assert.deepEqual([link.getAttribute("href"), link.target], ["https://github.com/o/r/pull/7#discussion_r1", "_blank"]);
-  assert.equal(view.querySelector("details.card .said details.more a"), null, "no link without its address");
+  assert.equal(view.querySelector("details.card .said .menu a"), null, "no link without its address");
 
   const apply = button(box, "Commit suggestion");
   apply.click();
@@ -1479,9 +1486,9 @@ test("comments are reacted to, edited, deleted, and their suggestions committed"
   await settle(window);
   assert.deepEqual([button(box, "Commit suggestion"), button(box, "Committed").disabled], [undefined, true]);
 
-  more.open = true;
+  dots.click();
   button(box, "Edit").click();
-  assert.equal(more.open, false);
+  assert.equal(more.hidden, true);
   const edit = box.querySelector("textarea");
   assert.match(edit.value, /^use this/);
   assert.ok(button(box, "Save").classList.contains("primary") && button(box, "Cancel").classList.contains("plain"));
@@ -1931,6 +1938,52 @@ test("pull requests chained by their branches are shown, linked, added, and take
   assert.deepEqual(top.sent.at(-1).body, onTop.offered);
   const reader = await stacked({ ...chain, offered: { action: "add", stack: 9, pulls: [7] } }, { stackEntry: null, repository: { viewerPermission: "READ" } });
   assert.equal(reader.view.querySelector("#stack button"), null);
+});
+
+test("how a pull request stands is under its title, each part a tap from where it is shown", async () => {
+  const nodes = [{ __typename: "CheckRun", name: "a", status: "COMPLETED", conclusion: "FAILURE" }, { __typename: "StatusContext", context: "b", state: "ERROR" }];
+  const checks = (state, contexts = []) => ({ nodes: [{ commit: { statusCheckRollup: { state, contexts: { nodes: contexts } } } }] });
+  const at = async (extra) => {
+    const p = pull({ id: "P1", headRefOid: COMMIT, mergeable: "MERGEABLE", mergeStateStatus: "BLOCKED", commits: checks("FAILURE", nodes), ...extra });
+    const made = await page("/pr/o/r/7", { ...answers(p, [file("a.rs")]), "/api/viewed": [502, { error: "GitHub said 502" }] });
+    const pills = [...made.view.querySelectorAll(".glance button")];
+    return { ...made, p, pills, said: pills.map((b) => [b.className, b.textContent]) };
+  };
+  const { pills, said, view, scrolled, window } = await at({});
+  assert.deepEqual(said, [["bad", "2 checks failed"], ["bad", "Changes requested"], ["wait", "1 open thread"], ["wait", "Merging blocked"]]);
+  const cards = ["Checks", "Reviewers"].map((name) => card(view, name));
+  pills[0].click();
+  pills[1].click();
+  assert.deepEqual([cards.map((c) => c.open), scrolled.at(-1)], [[true, true], cards[1]]);
+  pills[2].click();
+  assert.equal(scrolled.at(-1), view.querySelector("details.thread"));
+  pills[3].click();
+  assert.equal(scrolled.at(-1).id, "merge");
+  const last = async (extra) => (await at({ reviewDecision: null, commits: { nodes: [] }, reviewThreads: { totalCount: 0, nodes: [] }, ...extra })).said;
+  assert.deepEqual(await last({ mergeStateStatus: "CLEAN" }), [["good", "Ready to merge"]]);
+  assert.deepEqual(await last({ mergeStateStatus: "BEHIND" }), [["wait", "Behind main"]]);
+  assert.deepEqual(await last({ isInMergeQueue: true }), [["wait", "In the merge queue"]]);
+  assert.deepEqual(await last({ autoMergeRequest: { mergeMethod: "SQUASH" } }), [["wait", "Auto-merge on"]]);
+  assert.deepEqual(await last({ mergeStateStatus: "UNKNOWN", commits: checks("PENDING") }), [["wait", "Checks running"]]);
+  assert.deepEqual(await last({ state: "MERGED" }), []);
+
+  // One marked viewed at its head says when GitHub does not take it.
+  const head = view.querySelector(".file .head");
+  const tick = button(head, "Viewed");
+  tick.click();
+  await settle(window);
+  assert.deepEqual([tick.getAttribute("aria-pressed"), tick.disabled, head.querySelector("[role=status]").textContent], ["false", false, "GitHub said 502"]);
+});
+
+test("one with conflicts leads to where they are resolved, and one is assigned to oneself by a button", async () => {
+  const p = pull({ id: "P1", mergeStateStatus: "DIRTY", viewerCanUpdate: true, repository: { viewerPermission: "WRITE", squashMergeAllowed: true }, assignees: { nodes: [{ login: "bo" }] } });
+  const { view, window, sent } = await page("/pr/o/r/7", { ...answers(p, [file("a.rs")]), "/api/who": { login: "Ann" }, "/api/pull/o/r/7/act": ["bo", "ann"] });
+  const link = [...view.querySelectorAll("#merge a")].find((a) => /Resolve the conflicts/.test(a.textContent));
+  assert.equal(link.getAttribute("href"), "https://github.com/o/r/pull/7/conflicts");
+  const mine = button(card(view, "Assignees"), "Assign yourself");
+  mine.click();
+  await settle(window);
+  assert.deepEqual([sent.at(-1).body, mine.hidden], [{ action: "assignee", login: "Ann", on: true }, true]);
 });
 
 test("what is being read or written stays when the checks change, and merging is asked about again", async () => {
@@ -2544,7 +2597,7 @@ test("long gaps open 20 lines at a time, and the files are listed to go to", asy
   rows[1].click();
   assert.equal(scrolled.at(-1), b);
   // Folding and unfolding all of them.
-  const open = () => [...view.querySelectorAll(".file > button")].map((f) => f.getAttribute("aria-expanded"));
+  const open = () => [...view.querySelectorAll(".file > .head > button:first-child")].map((f) => f.getAttribute("aria-expanded"));
   assert.deepEqual(open(), ["true", "true", "false"]);
   button(index, "Collapse all").click();
   assert.deepEqual(open(), ["false", "false", "false"]);
@@ -2661,7 +2714,7 @@ test("an issue is read, commented on, edited, labeled, assigned, closed, and reo
   button(mine, "Save").click();
   await settle(window);
   button(too, "Delete").click();
-  button(too, "Delete").click();
+  button(too.querySelector(".sure"), "Delete").click();
   await settle(window);
 
   // It is closed for a reason, and opened again.
