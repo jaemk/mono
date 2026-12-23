@@ -574,6 +574,26 @@ query($owner: String!, $name: String!) {
   }
 }"#;
 
+/// The branches a pull request can be opened from, those one is open from, and what its
+/// description starts with (DWEB-80). GitHub sorts branches by name alone.
+pub const BRANCHES: &str = r#"
+query($owner: String!, $name: String!) {
+  repository(owner: $owner, name: $name) {
+    defaultBranchRef { name }
+    pullRequestTemplates { filename body }
+    refs(refPrefix: "refs/heads/", first: 100) {
+      totalCount
+      nodes {
+        name
+        target { ... on Commit { committedDate messageHeadline author { name user { login } } } }
+      }
+    }
+    pullRequests(first: 100, states: OPEN, orderBy: { field: CREATED_AT, direction: DESC }) {
+      nodes { number headRefName isCrossRepository }
+    }
+  }
+}"#;
+
 /// The commit that last changed each run of a file's lines (DWEB-78).
 pub const BLAME: &str = r#"
 query($owner: String!, $name: String!, $at: String!, $path: String!) {

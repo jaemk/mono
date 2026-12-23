@@ -174,6 +174,30 @@ async fn graphql(
             true => json!({ "repository": { "pullRequest": { "title": "Seven" } } }),
             false => json!({ "repository": { "pullRequest": null } }),
         }
+    } else if query.contains("pullRequestTemplates") {
+        let branch = |name: &str, date: &str, user: Value| {
+            let author = json!({ "name": "Ann", "user": user });
+            let commit =
+                json!({ "committedDate": date, "messageHeadline": "add it", "author": author });
+            json!({ "name": name, "target": commit })
+        };
+        let pull = |number: u32, head: &str, fork: bool| json!({ "number": number, "headRefName": head, "isCrossRepository": fork });
+        match body["variables"]["name"] == "none" {
+            true => json!({ "repository": null }),
+            false => json!({ "repository": {
+                "defaultBranchRef": { "name": "main" },
+                "pullRequestTemplates": [
+                    { "filename": "bug.md", "body": "a bug" },
+                    { "filename": "PULL_REQUEST_TEMPLATE.md", "body": "## Why" },
+                ],
+                "refs": { "totalCount": 3, "nodes": [
+                    branch("a", "2026-12-01T00:00:00Z", Value::Null),
+                    branch("feat/x", "2026-12-20T00:00:00Z", json!({ "login": "ann" })),
+                    branch("main", "2026-12-10T00:00:00Z", json!({ "login": "bo" })),
+                ] },
+                "pullRequests": { "nodes": [pull(9, "feat/x", true), pull(8, "a", false)] },
+            } }),
+        }
     } else if query.contains("refs/heads/") {
         json!({ "repository": {
             "defaultBranchRef": { "name": "main" },
@@ -466,6 +490,12 @@ async fn rest(
         "labels" if method == "PUT" => json!([label("bug")]),
         "milestones" => json!([{ "number": 2, "title": "1.0", "id": 9 }]),
         "issues" => json!({ "number": 12, "title": body["title"] }),
+        "pulls" if body["head"] == "main" => {
+            let wrong = json!([{ "message": "No commits between main and main" }]);
+            let said = json!({ "message": "Validation Failed", "errors": wrong });
+            return (StatusCode::UNPROCESSABLE_ENTITY, Json(said)).into_response();
+        }
+        "pulls" => json!({ "number": 24, "title": body["title"] }),
         "refs" => json!({ "node_id": "REF_1", "ref": body["ref"] }),
         "labels" => json!([label("bug"), label("docs")]),
         "assignees" if method == "GET" => {
@@ -704,6 +734,7 @@ async fn site_with(config: Config) -> (TestServer, GitHub) {
         .route("/repos/{owner}/{repo}/labels", get(rest))
         .route("/repos/{owner}/{repo}/milestones", get(rest))
         .route("/repos/{owner}/{repo}/issues", post(rest))
+        .route("/repos/{owner}/{repo}/pulls", post(rest))
         .route("/repos/{owner}/{repo}/git/refs", post(rest))
         .route(
             "/repos/{owner}/{repo}/issues/{number}/lock",
@@ -2220,6 +2251,78 @@ async fn milestones_locks_reverts_queues_and_new_issues_go_to_github() {
             json!(["unminimizeComment", { "id": "IC_1" }]),
         ]
     );
+}
+
+/// DWEB-80
+#[tokio::test]
+async fn a_pull_request_is_opened_from_a_branch() {
+    let (server, github) = site(ORIGIN).await;
+    let branches = "/api/repo/o/r/branches";
+    server.get(branches).await.assert_status_unauthorized();
+    sign_in(&server).await;
+    // The latest first, and a fork's branch of the same name is not this one.
+    let row = |name: &str, date: &str, author: &str, pull: Value| {
+        let date = format!("2026-12-{date}T00:00:00Z");
+        json!({ "name": name, "date": date, "message": "add it", "author": author, "pull": pull })
+    };
+    server.get(branches).await.assert_json(&json!({
+        "base": "main", "more": false, "template": "## Why",
+        "branches": [
+            row("feat/x", "20", "ann", Value::Null),
+            row("main", "10", "bo", Value::Null),
+            row("a", "01", "Ann", json!(8)),
+        ],
+    }));
+    for path in ["/api/repo/o/none/branches", "/api/repo/o/r%20x/branches"] {
+        server.get(path).await.assert_status_not_found();
+    }
+
+    let open = |body: Value| write(&server, "/api/repo/o/r/pull", body);
+    open(json!({ "title": " Add it ", "head": "feat/x", "base": "main" }))
+        .await
+        .assert_json(&json!({ "number": 24 }));
+    let of_fork =
+        json!({ "title": "Add", "body": "why", "head": "ann:x", "base": "a", "draft": true });
+    open(of_fork).await.assert_status_ok();
+    let none = open(json!({ "title": "x", "head": "main", "base": "main" })).await;
+    assert!(none.text().contains("No commits between main and main"));
+    let long = "x".repeat(70_000);
+    for wrong in [
+        json!({ "title": " ", "head": "feat/x", "base": "main" }),
+        json!({ "title": "x", "head": "a..b", "base": "main" }),
+        json!({ "title": "x", "head": "feat/x", "base": "ann:main" }),
+        json!({ "title": "x", "head": "feat/x", "base": "main", "body": long }),
+    ] {
+        open(wrong).await.assert_status_bad_request();
+    }
+    write(
+        &server,
+        "/api/repo/o/r%20x/pull",
+        json!({ "title": "x", "head": "a", "base": "b" }),
+    )
+    .await
+    .assert_status_not_found();
+    let sent = |title: &str, body: &str, head: &str, base: &str, draft: bool| {
+        let of =
+            json!({ "title": title, "body": body, "head": head, "base": base, "draft": draft });
+        json!(["POST", "/repos/o/r/pulls", of])
+    };
+    assert_eq!(
+        asked(&github, "rest"),
+        [
+            sent("Add it", "", "feat/x", "main", false),
+            sent("Add", "why", "ann:x", "a", true),
+            sent("x", "", "main", "main", false),
+        ]
+    );
+
+    // What git prints when a branch is pushed leads to the page.
+    let moved = server.get("/o/r/pull/new/feat/x").await;
+    assert_eq!(moved.header("location"), "/pr/o/r/new?head=feat%2Fx");
+    for odd in ["/o/r/pull/new/a..b", "/o/r%20x/pull/new/a"] {
+        server.get(odd).await.assert_status_not_found();
+    }
+    assert!(server.get("/pr/o/r/new").await.text().contains("app.js"));
 }
 
 /// DWEB-69

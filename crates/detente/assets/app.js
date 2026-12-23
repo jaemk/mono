@@ -318,6 +318,7 @@
     if (kind === "releases") return `${at}/${owner}/${repo}/releases${asked.get("tag") ? `/tag/${encodeURIComponent(asked.get("tag"))}` : ""}`;
     if (kind === "run") return `${at}/${owner}/${repo}/actions/runs/${number}`;
     if (kind === "runs") return `${at}/${owner}/${repo}/actions`;
+    if (kind === "pr" && number === "new") return `${at}/${owner}/${repo}/compare`;
     if (kind === "pr") return number ? `${at}/${owner}/${repo}/pull/${number}` : `${at}/${owner}/${repo}/pulls`;
     if (kind === "issue") return `${at}/${owner}/${repo}/issues/${number}`;
     if (kind === "issues") return `${at}/${owner}/${repo}/issues`;
@@ -509,6 +510,8 @@
     if (number) return `/pr/${at}/${number}${commentIn(text)}`;
     const [, kind, what] = /^(\w+)\/([^?#]+)/.exec(rest) || [];
     if (kind === "issues" && /^\d+/.test(what)) return `/issue/${at}/${parseInt(what, 10)}${commentIn(text)}`;
+    const pushed = kind === "pull" && /^new\/(.+)/.exec(what);
+    if (pushed) return `/pr/${at}/new?${new URLSearchParams({ head: decoded(pushed[1]) })}`;
     const run = kind === "actions" && /^runs\/(\d+)/.exec(what);
     if (run) return `/run/${at}/${run[1]}`;
     if (/^actions\/?(?:[?#].*)?$/.test(rest)) return `/runs/${at}`;
@@ -695,7 +698,7 @@
     }), label ? [pick, quick] : [quick, pick]);
     show(
       el("header", { class: "pad heading" }, el("h1", {}, kind),
-        issues && el("a", { class: "button primary", href: `/issue/${at}/new` }, "New issue")),
+        el("a", { class: "button primary", href: `/${issues ? "issue" : "pr"}/${at}/new`, "aria-label": issues ? undefined : "New pull request" }, issues ? "New issue" : "New")),
       el("form", { class: "open", role: "search", on: { submit: go } }, input, el("button", {}, "Filter")),
       which,
       el("div", { class: "listed" }, section(closed ? "Closed" : "Open", found.found, `No ${closed ? "closed" : "open"} ${kind.toLowerCase()}${words ? " match" : ""}.`, { q, issues, within: true })));
@@ -3548,14 +3551,25 @@
       s.open();
       goTo(s.element, sections);
     } } }, s.file.path);
+    const facts = el("div", { class: "facts small" },
+      found.author && by({ login: found.author }, found.date, now),
+      range.from ? el("span", {}, plural(found.total ?? found.commits.length, "commit")) : el("code", {}, String(found.head).slice(0, 7)),
+      el("span", {}, plural(found.files.length, "file")),
+      el("a", { href: `/code/${owner}/${repo}?ref=${found.head}` }, "Browse code"));
+    // One of branches can be made a pull request, or is one (DWEB-80).
+    if (range.from && found.commits.length && !/^(HEAD|[0-9a-f]{40})$/.test(range.to)) {
+      ask(`${api}/branches`).then(({ branches }) => {
+        const named = (name) => branches.find((b) => b.name === name);
+        const { pull } = named(range.to) || {};
+        if (pull) facts.append(el("a", { href: `/pr/${owner}/${repo}/${pull}` }, `Pull request #${pull}`));
+        else if (named(range.from) && (named(range.to) || range.to.includes(":"))) {
+          facts.append(el("a", { href: `/pr/${owner}/${repo}/new?${new URLSearchParams({ head: range.to, base: range.from })}` }, "Open a pull request"));
+        }
+      }, () => {});
+    }
     show(
       el("header", { class: "pad" },
-        el("h1", {}, titled(found.title)),
-        el("div", { class: "facts small" },
-          found.author && by({ login: found.author }, found.date, now),
-          range.from ? el("span", {}, plural(found.total ?? found.commits.length, "commit")) : el("code", {}, String(found.head).slice(0, 7)),
-          el("span", {}, plural(found.files.length, "file")),
-          el("a", { href: `/code/${owner}/${repo}?ref=${found.head}` }, "Browse code"))),
+        el("h1", {}, titled(found.title)), facts),
       found.body && card("Message", true, el("pre", { class: "message" }, found.body)),
       found.diverged && el("p", { class: "pad small wait" }, "The two have diverged: these are the changes since their common commit."),
       found.commits.length > 0 && card(`Commits (${found.total ?? found.commits.length})`, false, found.commits.map((c) =>
@@ -4415,6 +4429,89 @@
     if (wasReadOnly()) readOnly();
   }
 
+  /** Opening a pull request (DWEB-80): from which branch, then what it says. */
+  async function newPullPage(owner, repo) {
+    const at = `${owner}/${repo}`;
+    const api = `/api/repo/${at}`;
+    const asked = new URLSearchParams(location.search);
+    const head = (asked.get("head") || "").trim();
+    const to = (from, into) => `/pr/${at}/new?${new URLSearchParams({ head: from, ...(into && { base: into }) })}`;
+    const compared = (into) => ask(`${api}/changes?${new URLSearchParams({ from: into, to: head })}`);
+    document.title = `New pull request - ${at}`;
+    // Both at once where the address says into what.
+    const early = head && asked.get("base") ? compared(asked.get("base")) : null;
+    early?.catch(() => {});
+    const [found, user] = await Promise.all([ask(`${api}/branches`), login()]);
+    const base = asked.get("base") || found.base;
+    const pick = (said) => pickBranch(at, found, (name) => to(name, base), said);
+    if (!head) return pick();
+
+    const changed = await (early || compared(base)).catch((error) => {
+      if (error.status !== 404) throw error;
+    });
+    if (!changed) return pick(`There is no ${head} to put into ${base}.`);
+    masthead(`https://github.com/${at}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}?expand=1`);
+    const pullOf = (name) => found.branches.find((b) => b.name === name)?.pull;
+    const pullLink = (number) => el("a", { href: `/pr/${at}/${number}` }, `#${number}`);
+    const names = [...new Set([base, found.base, ...found.branches.map((b) => b.name)])].filter((name) => name && name !== head);
+    const into = el("select", { "aria-label": "Into", on: { change: () => location.assign(to(head, into.value)) } },
+      names.map((name) => el("option", { value: name, selected: name === base }, name)));
+    const total = changed.total ?? changed.commits.length;
+    const sum = (of) => changed.files.reduce((n, file) => n + (file[of] || 0), 0);
+    const top = [
+      el("header", { class: "pad" }, el("h1", {}, "New pull request")),
+      el("div", { class: "pad ends" }, el("a", { class: "button", href: `/pr/${at}/new?${new URLSearchParams({ base })}`, "aria-label": `From ${head}: choose another` }, head),
+        el("label", {}, el("span", { class: "muted small" }, "into"), " ", into)),
+    ];
+    if (!total) return show(top, el("p", { class: "pad muted" }, `${base} has all of ${head} already: there is nothing to merge.`));
+
+    const kept = writingStore(`pr/${at}/new/${head}`, user);
+    const title = el("input", { type: "text", "aria-label": "Title", placeholder: "Title", maxlength: 256 });
+    const heading = kept.of("title");
+    // The first commit says what the branch is for, when GitHub gave that one.
+    title.value = heading.get() || (total > changed.commits.length ? "" : changed.commits.at(-1).message.slice(0, 256));
+    title.addEventListener("input", () => heading.set(title.value));
+    const opens = (draft) => async (body) => {
+      if (!title.value.trim()) throw new Error("Give it a title first.");
+      const { number } = await send(`${api}/pull`, { title: title.value, body, head, base, draft });
+      heading.set("");
+      location.assign(`/pr/${at}/${number}`);
+    };
+    const write = composer("Description", [["Open pull request", opens(false), true], ["Open as draft", opens(true), true]], [], kept.of("body"));
+    write.text.value = write.text.value || [changed.body, found.template].filter(Boolean).join("\n\n");
+    write.text.rows = 10;
+    show(top,
+      pullOf(head) && el("p", { class: "pad small wait" }, pullLink(pullOf(head)), " is open from this branch already."),
+      pullOf(base) && el("p", { class: "pad small" }, "This goes on top of ", pullLink(pullOf(base)), "."),
+      el("a", { class: "row", href: `/compare/${at}/${encodeURIComponent(base)}...${encodeURIComponent(head)}` },
+        el("b", {}, `${plural(total, "commit")}, ${plural(changed.files.length, "file")}`),
+        el("span", { class: "facts small" }, el("span", { class: "good" }, `+${sum("additions")}`), el("span", { class: "bad" }, `-${sum("deletions")}`), el("span", { class: "muted" }, "See the changes"))),
+      el("div", { class: "pad edit" }, title, write.element));
+    if (wasReadOnly()) readOnly();
+  }
+
+  /** The branches of `at` to open a pull request from, each leading to where `to` says. */
+  function pickBranch(at, { base, branches, more }, to, said) {
+    const now = Date.now();
+    const row = (b, href) => el("a", { class: "row", href }, el("b", {}, b.name),
+      el("span", { class: "facts small" }, by(b.author && { login: b.author }, b.date, now), b.pull && el("span", {}, `#${b.pull}`), el("span", { class: "muted" }, titled(b.message || ""))));
+    const others = branches.filter((b) => b.name !== base);
+    const fresh = others.filter((b) => !b.pull);
+    const open = others.filter((b) => b.pull);
+    const input = el("input", { type: "text", placeholder: "Another, e.g. owner:branch", "aria-label": "Another branch", autocapitalize: "off", autocorrect: "off", spellcheck: "false" });
+    const go = (event) => {
+      event.preventDefault();
+      if (input.value.trim()) location.assign(to(input.value.trim()));
+    };
+    show(
+      el("header", { class: "pad" }, el("h1", {}, "New pull request"),
+        said ? el("p", { class: "small bad", role: "alert" }, said) : el("p", { class: "small muted" }, "From which branch?")),
+      el("form", { class: "open", on: { submit: go } }, input, el("button", {}, "Next")),
+      fresh.length ? fresh.map((b) => row(b, to(b.name))) : el("p", { class: "pad muted" }, "No branch is without a pull request."),
+      more && el("p", { class: "pad small muted" }, "This repository has more than 100 branches: type the name of one not listed."),
+      open.length > 0 && card(`With a pull request (${open.length})`, false, open.map((b) => row(b, `/pr/${at}/${b.pull}`))));
+  }
+
   function start() {
     unkey();
     aim = () => {};
@@ -4429,15 +4526,17 @@
     const issues = /^\/issues\/([^/]+)\/([^/]+)$/.exec(location.pathname);
     const issue = /^\/issue\/([^/]+\/[^/]+\/\d+)$/.exec(location.pathname);
     const fresh = /^\/issue\/([^/]+)\/([^/]+)\/new$/.exec(location.pathname);
+    const opening = /^\/pr\/([^/]+)\/([^/]+)\/new$/.exec(location.pathname);
     const commit = /^\/commit\/([^/]+)\/([^/]+)\/([0-9a-f]{7,40})$/.exec(location.pathname);
     const compare = /^\/compare\/([^/]+)\/([^/]+)\/(.+?)\.\.\.(.+)$/.exec(location.pathname);
     const browse = /^\/code\/([^/]+)\/([^/]+)$/.exec(location.pathname);
     const past = /^\/(commits|releases)\/([^/]+)\/([^/]+)$/.exec(location.pathname);
     const run = /^\/run\/([^/]+)\/([^/]+)\/(\d+)$/.exec(location.pathname);
     const runs = /^\/runs\/([^/]+)\/([^/]+)$/.exec(location.pathname);
-    listed = !pull && !issue && !commit && !compare && !browse && !run && !fresh;
+    listed = !pull && !issue && !commit && !compare && !browse && !run && !fresh && !opening;
     return visit((current) => (pull ? pullPage(pull[1], current) : repo ? listPage(repo[1], repo[2], false) : issues ? listPage(issues[1], issues[2], true) : issue ? issuePage(issue[1])
       : fresh ? newIssuePage(fresh[1], fresh[2])
+      : opening ? newPullPage(opening[1], opening[2])
       : commit ? changesPage(commit[1], commit[2], { to: commit[3] })
       : compare ? changesPage(compare[1], compare[2], { from: decoded(compare[3]), to: decoded(compare[4]) })
       : browse ? codePage(browse[1], browse[2], current)
