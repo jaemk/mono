@@ -11,7 +11,7 @@
   const WAIT = 3000;
 
   /** Whether `url` is a page of the app: all of them are the one document. */
-  const isPage = (url) => url.pathname === "/" || url.pathname === "/search" || /^\/(pr|issue|commit|compare|code|runs?)\//.test(url.pathname);
+  const isPage = (url) => url.pathname === "/" || url.pathname === "/search" || /^\/(pr|issue|commits?|compare|code|releases|runs?)\//.test(url.pathname);
 
   /** What `request` is kept as, or null for one that is not kept. */
   function kept(request) {

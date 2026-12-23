@@ -188,6 +188,10 @@ test("a page that fails leads to the same thing on GitHub", async () => {
   assert.deepEqual((await there("/compare/o/r/v1%402...ann:x/y"))[0], "https://github.com/o/r/compare/v1%402...ann:x/y");
   assert.deepEqual((await there("/code/o/r?ref=x/y&path=a%20b"))[0], "https://github.com/o/r/tree/x/y/a%20b");
   assert.deepEqual((await there("/code/o/r"))[0], "https://github.com/o/r/tree/HEAD");
+  assert.deepEqual((await there("/commits/o/r?ref=main&path=a%20b/c"))[0], "https://github.com/o/r/commits/main/a%20b/c");
+  assert.deepEqual((await there("/commits/o/r"))[0], "https://github.com/o/r/commits/HEAD");
+  assert.deepEqual((await there("/releases/o/r"))[0], "https://github.com/o/r/releases");
+  assert.deepEqual((await there("/releases/o/r?tag=a%2Fb"))[0], "https://github.com/o/r/releases/tag/a%2Fb");
   assert.deepEqual((await there("/run/o/r/9"))[0], "https://github.com/o/r/actions/runs/9");
   assert.deepEqual((await there("/runs/o/r"))[0], "https://github.com/o/r/actions");
   // Where the app is not installed, installing it is offered; a limit says when to come back.
@@ -2745,11 +2749,14 @@ test("links to what has a page here lead to it, the others to GitHub in a new ta
     "https://github.com/o/r/commit/abc1234": "/commit/o/r/abc1234", "https://github.com/o/r/compare/a...b": "/compare/o/r/a...b",
     "https://github.com/o/r/blob/main/a.rs#L2-L3": "/code/o/r?ref=main&path=a.rs#L2-L3", "https://github.com/o/r/tree/main": "/code/o/r?ref=main",
     "https://github.com/o/r/actions": "/runs/o/r", "https://github.com/o/r/actions/runs/5/job/6": "/run/o/r/5",
+    "https://github.com/o/r/commits": "/commits/o/r", "https://github.com/o/r/commits/main/a.rs": "/commits/o/r?ref=main&path=a.rs",
+    "https://github.com/o/r/blame/main/a.rs#L2": "/code/o/r?ref=main&path=a.rs&blame=1#L2",
+    "https://github.com/o/r/releases": "/releases/o/r", "https://github.com/o/r/releases/tag/%40a/b%401": "/releases/o/r?tag=%40a%2Fb%401",
   };
   // Pages there are none of here, other sites, and what is only part of a page.
   const out = ["https://github.com/ann", "https://github.com/o/r", "https://github.com/orgs/o/teams", "https://github.com/o/r/wiki/pull", "https://github.com/o/r/pull/9/conflicts",
     "https://github.com/o/r/actions/workflows/ci.yml", "https://github.com/o/r/commit/abc1234#commitcomment-1", "https://github.com/o/r/blob/main/a.png?raw=true",
-    "https://github.com/o/r/releases/tag/v1", "https://github.com/o/r/issues/new", "https://gist.github.com/o/r/pull/9", "https://x.example/o/r/pull/9", "mailto:a@x.example", "docs/a.md"];
+    "https://github.com/o/r/releases/latest", "https://github.com/o/r/releases/download/v1/a.zip", "https://github.com/o/r/issues/new", "https://gist.github.com/o/r/pull/9", "https://x.example/o/r/pull/9", "mailto:a@x.example", "docs/a.md"];
   const bodyHTML = [...Object.keys(to), ...out].map((href) => `<a href="${href}">x</a>`).join(" ");
   const { view } = await page("/pr/o/r/7", answers(pull({ bodyHTML }), [file("a.rs")]));
   const links = [...view.querySelectorAll("details.card .text")][0].querySelectorAll("a");
@@ -3426,6 +3433,80 @@ test("a repository's directories open in place, and its files beside them", asyn
   window.addEventListener("click", (event) => event.preventDefault(), { once: true });
   nodeOf(view, "a.rs").dispatchEvent(click);
   assert.equal(window.location.search, "");
+});
+
+test("the commits before what is shown are listed, those of a path or a ref", async () => {
+  const root = await page("/code/o/r", code());
+  await settle(root.window);
+  assert.deepEqual([...root.view.querySelectorAll(".before nav a")].map((a) => [a.textContent, a.getAttribute("href")]),
+    [["History", "/commits/o/r"], ["Releases", "/releases/o/r"]]);
+  const commit = (n) => ({ sha: String(n).repeat(40), message: `Do \`${n}\``, author: n === 2 ? null : "ann", date: when });
+  const of = "/api/repo/o/r/history?ref=main&path=src%2Fa.rs&page=";
+  const given = { [`${of}1`]: { rows: [commit(1), commit(2)], more: true }, [`${of}2`]: [502, { error: "GitHub said 502" }] };
+  const { view, window, top } = await page("/commits/o/r?ref=main&path=/src/a.rs", given);
+  assert.equal(window.document.title, "History of src/a.rs - o/r");
+  assert.equal(view.querySelector("header a").getAttribute("href"), "/code/o/r?ref=main&path=src%2Fa.rs");
+  assert.equal(top.querySelector("nav [aria-current]").textContent, "Code");
+  const rows = () => [...view.querySelectorAll("a.row")].map((a) => [a.getAttribute("href").slice(0, 17), a.textContent]);
+  assert.deepEqual(rows(), [["/commit/o/r/11111", "Do 1ann3h ago1111111"], ["/commit/o/r/22222", "Do 2ghost3h ago2222222"]]);
+  // A page that fails is asked for again.
+  button(view, "Load more").click();
+  await settle(window);
+  assert.match(view.textContent, /GitHub said 502/);
+  given[`${of}2`] = { rows: [commit(3)], more: false };
+  button(view, "Load more").click();
+  await settle(window);
+  assert.equal(rows().length, 3);
+  assert.ok(button(view, "Load more").closest("p").hidden);
+  const none = await page("/commits/o/r", { "/api/repo/o/r/history?page=1": { rows: [], more: false } });
+  assert.match(none.view.textContent, /No commits\./);
+});
+
+test("each run of a file's lines says who last changed it", async () => {
+  const blame = [{ from: 1, to: 2, sha: "a".repeat(40), message: "Add `it`", author: "ann", date: when }, { from: 3, to: 3, sha: "b".repeat(40), message: "Fix", author: null, date: when }];
+  const given = { ...code(), "/api/repo/o/r/blame?path=src%2Flib.rs": [502, { error: "GitHub said 502" }] };
+  const { view, window, asked } = await page("/code/o/r?path=src/lib.rs", given);
+  await settle(window);
+  assert.ok(!asked.some((a) => a.includes("/blame")), "not before it is asked for");
+  button(view, "Blame").click();
+  await settle(window);
+  assert.match(view.querySelector(".file-tools").textContent, /GitHub said 502/);
+  assert.equal(view.querySelectorAll(".ln").length, 3);
+  given["/api/repo/o/r/blame?path=src%2Flib.rs"] = blame;
+  button(view, "Blame").click();
+  button(view, "Blame").click();
+  await settle(window);
+  const by = [...view.querySelectorAll(".by")];
+  assert.deepEqual(by.map((a) => [a.textContent, a.getAttribute("href"), a.nextElementSibling.id]),
+    [["ann3h agoAdd it", `/commit/o/r/${"a".repeat(40)}`, "L1"], ["ghost3h agoFix", `/commit/o/r/${"b".repeat(40)}`, "L3"]]);
+  assert.equal(button(view, "Blame").getAttribute("aria-pressed"), "true");
+  button(view, "Blame").click();
+  assert.equal(view.querySelector(".by"), null);
+  // GitHub's address of it leads there, to the line it names.
+  const there = await page("/code/o/r?path=src/lib.rs&blame=1#L3", given);
+  await settle(there.window);
+  assert.equal(there.view.querySelectorAll(".by").length, 2);
+  assert.equal(there.scrolled.at(-1).id, "L3");
+});
+
+test("releases are listed with what is in them, and compared with the ones before", async () => {
+  const release = (tag, extra) => ({ tag, name: null, isDraft: false, isPrerelease: false, bodyHTML: "<p>new</p>", author: "ann", url: `https://github.com/o/r/releases/tag/${tag}`, date: when, assets: [], ...extra });
+  const assets = [{ name: "a.zip", size: 2048, downloads: 1, url: "https://github.com/o/r/releases/download/v2/a.zip" }];
+  const rows = [release("v3", { isDraft: true }), release("v3-rc", { isPrerelease: true }), release("v2", { name: "Two `x`", assets }), release("a/v1", { bodyHTML: "", author: null })];
+  const { view, window } = await page("/releases/o/r", { "/api/repo/o/r/releases?page=1": { rows, more: false } });
+  assert.equal(window.document.title, "Releases - o/r");
+  const cards = [...view.querySelectorAll("#view > details.card, .release-name")].map((c) => c.closest("details"));
+  assert.deepEqual(cards.map((c) => [c.querySelector("summary").textContent, c.open]), [["v3draft", false], ["v3-rcpre-release", false], ["Two xlatest", true], ["a/v1", false]]);
+  const links = (c) => [...c.querySelectorAll(".buttons a")].map((a) => [a.textContent, a.getAttribute("href")]);
+  assert.deepEqual(links(cards[0]), []);
+  assert.deepEqual(links(cards[1]), [["Browse code", "/code/o/r?ref=v3-rc"], ["Since v2", "/compare/o/r/v2...v3-rc"]]);
+  assert.deepEqual(links(cards[2]), [["Browse code", "/code/o/r?ref=v2"], ["Not released yet", "/compare/o/r/v2...HEAD"], ["Since a/v1", "/compare/o/r/a%2Fv1...v2"]]);
+  const file = cards[2].querySelector("a.row");
+  assert.deepEqual([file.textContent, file.href], ["a.zip2 KB1 download", assets[0].url]);
+  const one = await page("/releases/o/r?tag=a/v1", { "/api/repo/o/r/releases?tag=a%2Fv1": { rows: [rows[3]], more: false } });
+  assert.deepEqual([one.view.querySelector("h1").textContent, one.view.querySelector("details").open, one.view.querySelector("header a").getAttribute("href")], ["Release", true, "/releases/o/r"]);
+  const none = await page("/releases/o/r", { "/api/repo/o/r/releases?page=1": { rows: [], more: false } });
+  assert.match(none.view.textContent, /No releases yet\./);
 });
 
 test("the address names a directory or a file at a ref", async () => {

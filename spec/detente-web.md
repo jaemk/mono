@@ -521,3 +521,17 @@ Tapping the search box of the first page offers the repositories opened lately, 
 sign in reaches; typing leaves those it is part of. The search page has them before anything is
 searched for. They are asked for once a visit (`/api/repos`). The first page's lists have one of the
 open issues the reader is part of (`involves:`).
+
+### DWEB-77
+`/commits/OWNER/NAME?ref=&path=` lists the commits of a ref, the default branch without one, or those
+of it that changed a path, 30 at a time, each leading to its page. Code pages lead to theirs with
+"History". As at GitHub, a file is not followed to the names it had before.
+
+### DWEB-78
+A file's "Blame" puts over each run of its lines the commit that last changed it: who, when, and its
+title, leading to it. It is asked for then (`/blame`), or at once where the address has `blame=1`.
+
+### DWEB-79
+`/releases/OWNER/NAME` lists a repository's releases, 10 at a time, the latest open: what is new in it,
+its files, its code, and the changes since the one before and not released yet. `?tag=` shows one. The
+top of a repository's code leads to them. GitHub's paths of all these lead to the pages.

@@ -1,0 +1,210 @@
+//! What came before in a repository: the commits of a branch, directory, or file, who last changed
+//! each line of a file, and the releases (DWEB-77 to DWEB-79).
+
+use super::*;
+
+/// How many commits, and how many releases, are listed at once.
+const COMMITS: usize = 30;
+const RELEASES: usize = 10;
+
+pub fn routes() -> Router<State> {
+    Router::new()
+        .route("/commits/{owner}/{repo}", get(index))
+        .route("/releases/{owner}/{repo}", get(index))
+        .route("/{owner}/{repo}/commits", get(github_commits_path))
+        .route("/{owner}/{repo}/commits/{*rest}", get(github_history_path))
+        .route("/{owner}/{repo}/blame/{*rest}", get(github_blame_path))
+        .route("/{owner}/{repo}/releases", get(github_releases_path))
+        .route(
+            "/{owner}/{repo}/releases/tag/{*tag}",
+            get(github_release_path),
+        )
+        .route("/api/repo/{owner}/{repo}/history", get(history))
+        .route("/api/repo/{owner}/{repo}/blame", get(blame))
+        .route("/api/repo/{owner}/{repo}/releases", get(releases))
+}
+
+/// GitHub's own paths of these, as when only the host of a link is changed: `at` of `repo` with
+/// what `query` says, or not found without it.
+fn moved(at: &str, repo: Repo, query: Option<String>) -> Response {
+    match (repo.named().ok(), query) {
+        (true, Some(query)) => {
+            Redirect::to(&format!("/{at}/{}/{}{query}", repo.owner, repo.repo)).into_response()
+        }
+        _ => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// A ref without a slash and the path after it, as in GitHub's paths, as a query.
+fn ref_and_path(rest: &str) -> Option<String> {
+    let (at, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let at = ref_path(at)?;
+    Some(match path.trim_matches('/') {
+        "" => format!("?ref={at}"),
+        path => format!("?ref={at}&path={}", segment(path)),
+    })
+}
+
+type Rest = Path<(String, String, String)>;
+
+async fn github_commits_path(Path(repo): Path<Repo>) -> Response {
+    moved("commits", repo, Some(String::new()))
+}
+
+async fn github_history_path(Path((owner, repo, rest)): Rest) -> Response {
+    moved("commits", Repo { owner, repo }, ref_and_path(&rest))
+}
+
+async fn github_blame_path(Path((owner, repo, rest)): Rest) -> Response {
+    let query = ref_and_path(&rest).map(|query| format!("{query}&blame=1"));
+    moved("code", Repo { owner, repo }, query)
+}
+
+async fn github_releases_path(Path(repo): Path<Repo>) -> Response {
+    moved("releases", repo, Some(String::new()))
+}
+
+async fn github_release_path(Path((owner, repo, tag)): Rest) -> Response {
+    let query = ref_path(&tag).map(|_| format!("?tag={}", segment(&tag)));
+    moved("releases", Repo { owner, repo }, query)
+}
+
+/// What is asked of the past: at a ref (else the default branch) and of a path, or by a tag, and
+/// which page of it.
+#[derive(Deserialize)]
+struct Of {
+    #[serde(rename = "ref")]
+    at: Option<String>,
+    #[serde(default)]
+    path: String,
+    tag: Option<String>,
+    #[serde(default = "first")]
+    page: u32,
+}
+
+fn first() -> u32 {
+    1
+}
+
+/// `rows` of what GitHub listed, and whether there may be more of them after the `most` asked for.
+fn page_of(read: &Value, most: usize, row: impl Fn(&Value) -> Value) -> Value {
+    let listed = read.as_array().map(Vec::as_slice).unwrap_or_default();
+    json!({ "rows": listed.iter().map(row).collect::<Vec<_>>(), "more": listed.len() == most })
+}
+
+/// The commits of a ref, or those of it that changed a path, the latest first (DWEB-77).
+async fn history(
+    AxumState(state): AxumState<State>,
+    Path(repo): Path<Repo>,
+    Query(of): Query<Of>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    let named = repo.named();
+    let at = match &of.at {
+        Some(at) => ref_path(at).map(|at| format!("&sha={at}")),
+        None => Some(String::new()),
+    };
+    let (Some(at), true) = (at, named.ok()) else {
+        return refused(&state, jar, github::Error::NotFound);
+    };
+    if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
+        return refusal;
+    }
+    let path = match of.path.trim_matches('/') {
+        "" => String::new(),
+        path => format!("&path={}", segment(path)),
+    };
+    let page = of.page.max(1);
+    let path = format!(
+        "{}/commits?per_page={COMMITS}&page={page}{path}{at}",
+        named.repo_path()
+    );
+    let read = github::get(&state, &session.token, &path).await;
+    answer(
+        &state,
+        jar,
+        read.map(|read| page_of(&read, COMMITS, commit_row)),
+    )
+}
+
+/// The commit that last changed each run of a file's lines (DWEB-78).
+async fn blame(
+    AxumState(state): AxumState<State>,
+    Path(repo): Path<Repo>,
+    Query(of): Query<Of>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    let named = repo.named();
+    let at = of.at.as_deref().unwrap_or("HEAD");
+    if !named.ok() || ref_path(at).is_none() {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
+        return refusal;
+    }
+    let variables = json!({
+        "owner": named.owner, "name": named.repo, "at": at, "path": of.path.trim_matches('/'),
+    });
+    let read = github::graphql(&state, &session.token, github::BLAME, variables).await;
+    let found = read.and_then(|read| {
+        let ranges = read["repository"]["object"]["blame"]["ranges"].as_array();
+        let row = |range: &Value| {
+            let commit = &range["commit"];
+            let author = &commit["author"];
+            json!({
+                "from": range["startingLine"], "to": range["endingLine"], "sha": commit["oid"],
+                "message": commit["messageHeadline"], "date": commit["committedDate"],
+                "author": author["user"]["login"].as_str().or(author["name"].as_str()),
+            })
+        };
+        match ranges {
+            Some(ranges) => Ok(Value::Array(ranges.iter().map(row).collect())),
+            None => Err(github::Error::NotFound),
+        }
+    });
+    answer(&state, jar, found)
+}
+
+fn release_row(release: &Value) -> Value {
+    let assets = release["assets"].as_array().into_iter().flatten();
+    let asset = |a: &Value| {
+        json!({
+            "name": a["name"], "size": a["size"], "downloads": a["download_count"],
+            "url": a["browser_download_url"],
+        })
+    };
+    json!({
+        "tag": release["tag_name"], "name": release["name"], "isDraft": release["draft"],
+        "isPrerelease": release["prerelease"], "bodyHTML": release["body_html"],
+        "author": release["author"]["login"], "url": release["html_url"],
+        "date": release["published_at"].as_str().or(release["created_at"].as_str()),
+        "assets": assets.map(asset).collect::<Vec<_>>(),
+    })
+}
+
+/// A repository's releases, the latest first, or the one of a tag (DWEB-79).
+async fn releases(
+    AxumState(state): AxumState<State>,
+    Path(repo): Path<Repo>,
+    Query(of): Query<Of>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    let named = repo.named();
+    let which = match &of.tag {
+        Some(tag) => ref_path(tag).map(|_| format!("/tags/{}", segment(tag))),
+        None => Some(format!("?per_page={RELEASES}&page={}", of.page.max(1))),
+    };
+    let (Some(which), true) = (which, named.ok()) else {
+        return refused(&state, jar, github::Error::NotFound);
+    };
+    if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
+        return refusal;
+    }
+    let path = format!("{}/releases{which}", named.repo_path());
+    let read = github::get_drawn(&state, &session.token, &path).await;
+    let found = read.map(|read| match of.tag {
+        Some(_) => json!({ "rows": [release_row(&read)], "more": false }),
+        None => page_of(&read, RELEASES, release_row),
+    });
+    answer(&state, jar, found)
+}

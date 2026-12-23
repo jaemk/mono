@@ -44,6 +44,8 @@
     done: "M5 12.5l4.5 4.5L19 7.5",
     share: "M12 15V4M8 8l4-4 4 4M5 12v7a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-7",
     ellipsis: `${dot(5, 12, 1)}${dot(12, 12, 1)}${dot(19, 12, 1)}`,
+    past: "M4.5 8.5A8.3 8.3 0 1 1 3.7 13M4 3.5v5h5M12 8v4.5l3 2",
+    release: `${dot(7.5, 7.5, 1)}M3 11V4a1 1 0 0 1 1-1h7l9.5 9.5a1 1 0 0 1 0 1.4l-6.6 6.6a1 1 0 0 1-1.4 0z`,
     stack: "M12 3l9 5-9 5-9-5zM3.5 12.5 12 17l8.5-4.5M3.5 16.5 12 21l8.5-4.5",
   };
   /** An icon, which says nothing: what it is on has a name. */
@@ -55,6 +57,9 @@
     svg.append(path);
     return svg;
   }
+
+  /** `n` bytes, in the unit it is read in. */
+  const sized = (n) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);
 
   function ago(when, now) {
     const minutes = Math.floor((now - Date.parse(when)) / 60000);
@@ -306,10 +311,11 @@
     const asked = new URLSearchParams(location.search);
     const at = "https://github.com";
     if (kind === "commit" || kind === "compare") return `${at}/${owner}/${repo}/${kind}/${[number, ...more].join("/")}`;
-    if (kind === "code") {
+    if (kind === "code" || kind === "commits") {
       const path = [asked.get("ref") || "HEAD", asked.get("path")?.replace(/^\/+|\/+$/g, "")].filter(Boolean).join("/");
-      return `${at}/${owner}/${repo}/tree/${path.split("/").map(encodeURIComponent).join("/")}`;
+      return `${at}/${owner}/${repo}/${kind === "code" ? "tree" : kind}/${path.split("/").map(encodeURIComponent).join("/")}`;
     }
+    if (kind === "releases") return `${at}/${owner}/${repo}/releases${asked.get("tag") ? `/tag/${encodeURIComponent(asked.get("tag"))}` : ""}`;
     if (kind === "run") return `${at}/${owner}/${repo}/actions/runs/${number}`;
     if (kind === "runs") return `${at}/${owner}/${repo}/actions`;
     if (kind === "pr") return number ? `${at}/${owner}/${repo}/pull/${number}` : `${at}/${owner}/${repo}/pulls`;
@@ -322,7 +328,7 @@
   }
 
   /** The tab of a repository each kind of page is under. */
-  const UNDER = { code: "code", commit: "code", compare: "code", issue: "issues", issues: "issues", pr: "pulls", run: "runs", runs: "runs" };
+  const UNDER = { code: "code", commit: "code", commits: "code", compare: "code", releases: "code", issue: "issues", issues: "issues", pr: "pulls", run: "runs", runs: "runs" };
 
   /**
    * The top of every page (DWEB-68): home, the repository the page is of with its code, issues,
@@ -366,7 +372,7 @@
     }
     // Not found is most often a repository the app is not installed on: where to change that.
     const install = el("p", {});
-    if ((error.status === 404 || error.kind === "not_installed") && /^\/(pr|issues?|commit|compare|code|runs?)\//.test(location.pathname)) {
+    if ((error.status === 404 || error.kind === "not_installed") && /^\/(pr|issues?|commits?|compare|code|releases|runs?)\//.test(location.pathname)) {
       ask("/api/me").then((me) => {
         const [lacks] = ofShown(me.missing);
         if (lacks) install.append(el("a", { class: "button", href: lacks.url }, "Give the app the permissions it lacks"));
@@ -509,12 +515,16 @@
     if (/^issues\/?(?:[?#].*)?$/.test(rest)) return `/issues/${at}`;
     if (kind === "commit" && /^[0-9a-f]{7,40}$/.test(what)) return `/commit/${at}/${what}`;
     if (kind === "compare" && what.includes("...")) return `/compare/${at}/${what}`;
-    if (kind === "blob" || kind === "tree") {
+    const tag = kind === "releases" && /^tag\/(.+)/.exec(what);
+    if (tag) return `/releases/${at}?${new URLSearchParams({ tag: decoded(tag[1]) })}`;
+    if (/^releases\/?(?:[?#].*)?$/.test(rest)) return `/releases/${at}`;
+    if (/^commits\/?(?:[?#].*)?$/.test(rest)) return `/commits/${at}`;
+    if (["blob", "tree", "blame", "commits"].includes(kind)) {
       // A branch with a slash is not told from its path: what is not found leads to GitHub.
       const [ref, ...path] = what.split("/").map(decoded);
       const lines = /#L(\d+)(?:C\d+)?(?:-L(\d+))?/.exec(rest);
-      const query = new URLSearchParams({ ref, ...(path.length && { path: path.join("/") }) });
-      return `/code/${at}?${query}${lines ? `#L${lines[1]}${lines[2] ? `-L${lines[2]}` : ""}` : ""}`;
+      const query = new URLSearchParams({ ref, ...(path.length && { path: path.join("/") }), ...(kind === "blame" && { blame: "1" }) });
+      return `/${kind === "commits" ? kind : "code"}/${at}?${query}${lines ? `#L${lines[1]}${lines[2] ? `-L${lines[2]}` : ""}` : ""}`;
     }
     return `/pr/${at}`;
   }
@@ -591,6 +601,9 @@
       compare: () => what.includes("..."),
       blob: () => what,
       tree: () => what,
+      blame: () => what,
+      commits: () => true,
+      releases: () => !what || (what === "tag" && sub),
       issues: () => !what || (numbered && !sub),
       actions: () => !what || (what === "runs" && /^\d+$/.test(sub)),
     }[kind];
@@ -3782,7 +3795,6 @@
     const query = (path, of = ref) => new URLSearchParams({ ...(of && { ref: of }), ...(path && { path }) });
     const to = (path, of = ref) => `/code/${at}${String(query(path, of)) && `?${query(path, of)}`}`;
     const raw = (path) => `${api}/raw?${query(path, ref || "HEAD")}`;
-    const size = (n) => (n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);
     const roomy = () => Boolean(window.matchMedia?.("(min-width: 800px)").matches);
     if (grown.of !== `${at} ${ref}`) grown = { of: `${at} ${ref}`, open: new Set() };
 
@@ -4033,8 +4045,19 @@
       return made;
     }
 
+    // Whether who last changed each line is shown (DWEB-78).
+    let blamed = new URLSearchParams(location.search).get("blame") === "1";
+    /** Puts over each run of the lines of `made` the commit that last changed it, which it leads to. */
+    async function blame(path, made) {
+      const rows = [...made.querySelectorAll(".ln")];
+      for (const { from, sha, message, author, date } of await once(`${api}/blame?${query(path)}`)) {
+        rows[from - 1]?.before(el("a", { class: "by", href: `/commit/${at}/${sha}`, title: message },
+          el("b", {}, author || "ghost"), el("span", {}, ago(date, Date.now())), el("span", { class: "why" }, titled(message))));
+      }
+    }
+
     // Whether markup and drawings are shown as their text.
-    let plain = false;
+    let plain = blamed;
     async function file(path, of) {
       const pictured = MARKUP.test(path) || IMAGE.test(path);
       if (typeof of.text !== "string" && !IMAGE.test(path)) {
@@ -4054,6 +4077,10 @@
           pictured && typeof of.text === "string" && el("div", { class: "either", role: "group", "aria-label": "Show as" }, pick("Preview", false), pick("Code", true)),
           !preview && wrapToggle(wrapped, true),
           el("span", { class: "acts" }, said,
+            !preview && el("button", { type: "button", "aria-pressed": String(blamed), on: { click: () => {
+              blamed = !blamed;
+              draw();
+            } } }, "Blame"),
             typeof of.text === "string" && el("button", { type: "button", on: { click: function () {
               act([this], said, async () => {
                 await window.navigator.clipboard.writeText(of.text);
@@ -4061,7 +4088,11 @@
               });
             } } }, "Copy"),
             el("a", { class: "button", href: raw(path), target: "_blank", rel: "noopener" }, "Raw"))]));
-        if (!preview) wrapped.replaceChildren(lines(path, of.text));
+        if (!preview) {
+          const made = lines(path, of.text);
+          wrapped.replaceChildren(made);
+          if (blamed) act([], said, () => blame(path, made)).then(() => { if (location.hash) markLines()?.scrollIntoView({ block: "center" }); });
+        }
         holder.replaceChildren(wrapped);
         if (IMAGE.test(path) && preview) holder.replaceChildren(el("div", { class: "images" }, el("figure", {}, el("img", { src: raw(path), alt: path }))));
         else if (preview) {
@@ -4082,7 +4113,7 @@
         if (is()) about.replaceChildren(el("section", { class: "readme box" }, el("h2", {}, el("a", { href: to(readme.path) }, readme.name)), made));
       }, () => {});
       return [all.length ? el("div", { class: "listing" }, all.map((e) => el("a", { class: `row entry ${e.dir ? "dir" : fileKind(e.name)}`, href: to(e.path) },
-        icon(e.dir ? "folder" : "file"), el("b", {}, e.name), !e.dir && el("span", { class: "muted small" }, e.size === null ? "submodule" : size(e.size)))))
+        icon(e.dir ? "folder" : "file"), el("b", {}, e.name), !e.dir && el("span", { class: "muted small" }, e.size === null ? "submodule" : sized(e.size)))))
         : el("p", { class: "pad muted" }, "Nothing here."), about];
     }
 
@@ -4116,7 +4147,7 @@
         const made = module ? el("p", { class: "pad muted" }, outside(onGitHub(), "This is another repository, kept as a submodule: view it on GitHub."))
           : dir ? await directory(path, is) : await file(path, of);
         if (!is()) return;
-        if (of) facts.textContent = [typeof of.text === "string" && plural(of.text.split("\n").length - (of.text.endsWith("\n") ? 1 : 0), "line"), size(of.size)].filter(Boolean).join(", ");
+        if (of) facts.textContent = [typeof of.text === "string" && plural(of.text.split("\n").length - (of.text.endsWith("\n") ? 1 : 0), "line"), sized(of.size)].filter(Boolean).join(", ");
         box.classList.toggle("reading", !dir);
         body.replaceChildren(...present([made]));
       } catch (error) {
@@ -4133,7 +4164,9 @@
       head.replaceChildren(el("div", { class: "line" }, beside,
         el("h1", { class: "crumbs" }, parts.length ? el("a", { href: to("") }, repo) : repo,
           parts.flatMap((part, i) => [el("span", { class: "muted" }, " / "), i === parts.length - 1 ? part : el("a", { href: to(parts.slice(0, i + 1).join("/")) }, part)])),
-        facts), last);
+        facts), el("div", { class: "before" }, last, el("nav", { "aria-label": "Before this" },
+        el("a", { href: `/commits/${at}${String(query(path)) && `?${query(path)}`}` }, icon("past"), "History"),
+        !path && el("a", { href: `/releases/${at}` }, icon("release"), "Releases"))));
       once(`${api}/latest?${query(path)}`).then((commit) => {
         if (!is() || !commit) return;
         last.replaceChildren(...present([avatar({ avatarUrl: commit.avatarUrl }), el("b", {}, commit.author || "ghost"),
@@ -4197,6 +4230,74 @@
     const top = fill(tree, "", 0);
     show(box);
     await open(named());
+  }
+
+  /** What `row` makes of the first of the pages `read` gives, and of the others by "Load more". */
+  async function paged(read, row, none) {
+    const list = el("div", {});
+    const status = el("span", { class: "small", role: "status" });
+    let page = 1;
+    const more = el("button", { type: "button", on: { click: () => act([more], status, async () => {
+      add(await read(page + 1));
+      page += 1;
+    }) } }, "Load more");
+    const foot = el("p", { class: "pad buttons" }, more, status);
+    const add = (found) => {
+      list.append(...found.rows.map(row));
+      foot.hidden = !found.more;
+    };
+    add(await read(1));
+    return [list.childNodes.length ? list : el("p", { class: "pad muted" }, none), foot];
+  }
+
+  /** The commits of a ref, or those of it that changed a path, the latest first (DWEB-77). */
+  async function commitsPage(owner, repo) {
+    const at = `${owner}/${repo}`;
+    const asked = new URLSearchParams(location.search);
+    const ref = asked.get("ref") || "";
+    const path = (asked.get("path") || "").replace(/^\/+|\/+$/g, "");
+    const of = new URLSearchParams({ ...(ref && { ref }), ...(path && { path }) });
+    const made = await paged((page) => ask(`/api/repo/${at}/history?${new URLSearchParams([...of, ["page", page]])}`), (c) =>
+      el("a", { class: "row", href: `/commit/${at}/${c.sha}` }, el("b", {}, titled(c.message)),
+        el("span", { class: "facts small muted" }, el("span", {}, c.author || "ghost"),
+          el("span", { title: new Date(c.date).toLocaleString() }, ago(c.date, Date.now())), el("code", {}, c.sha.slice(0, 7)))), "No commits.");
+    document.title = `History${path && ` of ${path}`} - ${at}`;
+    show(el("header", { class: "pad" }, el("h1", {}, "History"),
+      el("div", { class: "facts small" }, el("a", { href: `/code/${at}${String(of) && `?${of}`}` }, path ? filePath(path) : "All files"),
+        el("span", { class: "muted" }, icon("branch"), " ", /^[0-9a-f]{40}$/.test(ref) ? ref.slice(0, 7) : ref || "Default branch"))), made);
+  }
+
+  /** A repository's releases, or the one of a tag (DWEB-79). */
+  async function releasesPage(owner, repo) {
+    const at = `${owner}/${repo}`;
+    const tag = new URLSearchParams(location.search).get("tag");
+    const compare = (from, to, label) => el("a", { class: "button", href: `/compare/${at}/${encodeURIComponent(from)}...${encodeURIComponent(to)}` }, label);
+    // The one listed before is compared with the next one out, which is older.
+    let newer = null;
+    let latest = null;
+    const row = (release) => {
+      const { name, isDraft, isPrerelease, author, date, bodyHTML, assets } = release;
+      const out = !isDraft;
+      const is = !tag && out && !isPrerelease && !latest;
+      if (is) latest = release;
+      const links = el("div", { class: "buttons leads" }, out && el("a", { class: "button", href: `/code/${at}?${new URLSearchParams({ ref: release.tag })}` }, "Browse code"));
+      if (is) links.append(compare(release.tag, "HEAD", "Not released yet"));
+      if (out) {
+        newer?.links.append(compare(release.tag, newer.tag, `Since ${release.tag}`));
+        newer = { tag: release.tag, links };
+      }
+      const made = card(el("span", { class: "release-name" }, el("b", {}, titled(name || release.tag)),
+        is && el("span", { class: "chip small open" }, "latest"), isDraft && el("span", { class: "chip small draft" }, "draft"),
+        isPrerelease && el("span", { class: "chip small draft" }, "pre-release")), Boolean(tag) || is,
+      el("div", { class: "facts small muted" }, el("span", {}, icon("release"), " ", release.tag), by(author && { login: author }, date, Date.now())),
+      links, bodyHTML && clamped(text(bodyHTML)),
+      assets.length > 0 && card(`Assets (${assets.length})`, assets.length <= 3, assets.map((a) => el("a", { class: "row", href: a.url, rel: "noopener" },
+        el("b", {}, a.name), el("span", { class: "facts small muted" }, el("span", {}, sized(a.size)), el("span", {}, plural(a.downloads, "download")))))));
+      return made;
+    };
+    const made = await paged((page) => ask(`/api/repo/${at}/releases?${new URLSearchParams(tag ? { tag } : { page })}`), row, "No releases yet.");
+    document.title = `${tag || "Releases"} - ${at}`;
+    show(el("header", { class: "pad" }, el("h1", {}, tag ? "Release" : "Releases"), tag && el("div", { class: "facts small" }, el("a", { href: `/releases/${at}` }, "All releases"))), made);
   }
 
   /** Which changes the files show: all, those since the user's last review, or a commit's. */
@@ -4331,6 +4432,7 @@
     const commit = /^\/commit\/([^/]+)\/([^/]+)\/([0-9a-f]{7,40})$/.exec(location.pathname);
     const compare = /^\/compare\/([^/]+)\/([^/]+)\/(.+?)\.\.\.(.+)$/.exec(location.pathname);
     const browse = /^\/code\/([^/]+)\/([^/]+)$/.exec(location.pathname);
+    const past = /^\/(commits|releases)\/([^/]+)\/([^/]+)$/.exec(location.pathname);
     const run = /^\/run\/([^/]+)\/([^/]+)\/(\d+)$/.exec(location.pathname);
     const runs = /^\/runs\/([^/]+)\/([^/]+)$/.exec(location.pathname);
     listed = !pull && !issue && !commit && !compare && !browse && !run && !fresh;
@@ -4339,6 +4441,7 @@
       : commit ? changesPage(commit[1], commit[2], { to: commit[3] })
       : compare ? changesPage(compare[1], compare[2], { from: decoded(compare[3]), to: decoded(compare[4]) })
       : browse ? codePage(browse[1], browse[2], current)
+      : past ? (past[1] === "commits" ? commitsPage : releasesPage)(past[2], past[3])
       : run ? runPage(run[1], run[2], run[3], current) : runs ? runsPage(runs[1], runs[2])
       : location.pathname === "/search" ? searchPage() : home()));
   }
@@ -4354,7 +4457,7 @@
   const report = (error) => {
     if (reported >= 3) return;
     reported += 1;
-    const message = String(error?.message || error).replace(/\/(pr|issues?|api|search|commit|compare|code|runs?)\S*/g, "/$1...").slice(0, 200);
+    const message = String(error?.message || error).replace(/\/(pr|issues?|api|search|commits?|compare|code|releases|runs?)\S*/g, "/$1...").slice(0, 200);
     const at = /app\.js:\d+:\d+/.exec(String(error?.stack || ""))?.[0] || "";
     window.fetch("/api/report", {
       method: "POST",

@@ -180,6 +180,16 @@ async fn graphql(
             "branches": { "totalCount": 101, "nodes": [{ "name": "fix/it" }, { "name": "main" }] },
             "tags": { "totalCount": 1, "nodes": [{ "name": "v1" }] },
         } })
+    } else if query.contains("blame(") {
+        let commit = json!({
+            "oid": "c1", "messageHeadline": "add it", "committedDate": "2026-12-20T01:00:00Z",
+            "author": { "name": "Ann", "user": null },
+        });
+        let ranges = json!([{ "startingLine": 1, "endingLine": 3, "commit": commit }]);
+        match body["variables"]["at"] == "none" {
+            true => json!({ "repository": { "object": null } }),
+            false => json!({ "repository": { "object": { "blame": { "ranges": ranges } } } }),
+        }
     } else if query.contains("$found") {
         json!({ "found": { "issueCount": 0, "nodes": [] } })
     } else if query.contains("$open") {
@@ -605,6 +615,22 @@ async fn listed(AxumState(fake): AxumState<GitHub>, uri: Uri) -> Json<Value> {
     )
 }
 
+/// A repository's releases, or the one of a tag, drawn as they are asked to be.
+async fn released(AxumState(fake): AxumState<GitHub>, headers: HeaderMap, uri: Uri) -> Json<Value> {
+    assert_eq!(headers["accept"], "application/vnd.github.html+json");
+    (fake.lock().unwrap().asked).push(("released".into(), json!(uri.to_string())));
+    let release = json!({
+        "tag_name": "v1", "name": "One", "draft": false, "prerelease": true,
+        "body_html": "<p>first</p>", "author": { "login": "ann", "id": 1 }, "html_url": "https://x/v1",
+        "published_at": null, "created_at": "2026-12-20T01:00:00Z",
+        "assets": [{ "name": "a.zip", "size": 5, "download_count": 2, "id": 1, "browser_download_url": "https://x/a.zip" }],
+    });
+    match uri.path().contains("/tags/") {
+        true => Json(release),
+        false => Json(json!([release])),
+    }
+}
+
 async fn put_contents(
     AxumState(fake): AxumState<GitHub>,
     uri: Uri,
@@ -739,6 +765,8 @@ async fn site_with(config: Config) -> (TestServer, GitHub) {
         )
         .route("/repos/{owner}/{repo}/commits/{sha}", get(commit))
         .route("/repos/{owner}/{repo}/commits", get(listed))
+        .route("/repos/{owner}/{repo}/releases", get(released))
+        .route("/repos/{owner}/{repo}/releases/tags/{tag}", get(released))
         .route("/repos/{owner}/{repo}/git/trees/{*at}", get(listed))
         .route("/repos/{owner}/{repo}/contents/", get(contents))
         .route(
@@ -1532,6 +1560,86 @@ async fn without_an_installation_signing_in_goes_to_install_it() {
     assert!(refused
         .text()
         .contains("The GitHub App is not installed on this repository"));
+}
+
+/// DWEB-77, DWEB-78, DWEB-79
+#[tokio::test]
+async fn commits_blame_and_releases_are_read() {
+    let (server, github) = site(ORIGIN).await;
+    let history = "/api/repo/o/r/history?ref=v1&path=/src/a.rs&page=2";
+    server.get(history).await.assert_status_unauthorized();
+    sign_in(&server).await;
+    let commits = server.get(history).await;
+    commits.assert_json(&json!({
+        "rows": [{ "sha": "c1", "message": "add it", "author": "ann", "date": "2026-12-20T01:00:00Z" }],
+        "more": false,
+    }));
+    server.get("/api/repo/o/r/history").await.assert_status_ok();
+    assert_eq!(
+        asked(&github, "listed"),
+        [
+            "/repos/o/r/commits?per_page=30&page=2&path=src%2Fa.rs&sha=v1",
+            "/repos/o/r/commits?per_page=30&page=1",
+        ]
+    );
+
+    let blame = server.get("/api/repo/o/r/blame?path=src/a.rs").await;
+    blame.assert_json(&json!([{
+        "from": 1, "to": 3, "sha": "c1", "message": "add it", "author": "Ann",
+        "date": "2026-12-20T01:00:00Z",
+    }]));
+    let variables = asked(&github, "variables");
+    let of = json!({ "owner": "o", "name": "r", "at": "HEAD", "path": "src/a.rs" });
+    assert_eq!(variables.last().unwrap(), &of);
+
+    let release = json!({
+        "tag": "v1", "name": "One", "isDraft": false, "isPrerelease": true,
+        "bodyHTML": "<p>first</p>", "author": "ann", "url": "https://x/v1",
+        "date": "2026-12-20T01:00:00Z",
+        "assets": [{ "name": "a.zip", "size": 5, "downloads": 2, "url": "https://x/a.zip" }],
+    });
+    let whole = json!({ "rows": [release], "more": false });
+    let listed = server.get("/api/repo/o/r/releases?page=3").await;
+    listed.assert_json(&whole);
+    let one = server.get("/api/repo/o/r/releases?tag=%40a%2Fb%401").await;
+    one.assert_json(&whole);
+    assert_eq!(
+        asked(&github, "released"),
+        [
+            "/repos/o/r/releases?per_page=10&page=3",
+            "/repos/o/r/releases/tags/%40a%2Fb%401",
+        ]
+    );
+    for path in [
+        "/api/repo/o/r/history?ref=a..b",
+        "/api/repo/o/r/blame?ref=a%20b&path=x",
+        "/api/repo/o/r/blame?ref=none&path=x",
+        "/api/repo/o/r/releases?tag=a..b",
+        "/o/r/commits/a..b",
+    ] {
+        server.get(path).await.assert_status_not_found();
+    }
+
+    // GitHub's own paths lead to the pages, and the pages are the app's.
+    for (path, to) in [
+        ("/o/r/commits", "/commits/o/r"),
+        ("/o/r/commits/main", "/commits/o/r?ref=main"),
+        (
+            "/o/r/commits/main/src/a.rs",
+            "/commits/o/r?ref=main&path=src%2Fa.rs",
+        ),
+        (
+            "/o/r/blame/main/a.rs",
+            "/code/o/r?ref=main&path=a.rs&blame=1",
+        ),
+        ("/o/r/releases", "/releases/o/r"),
+        ("/o/r/releases/tag/@a/b@1", "/releases/o/r?tag=%40a%2Fb%401"),
+    ] {
+        assert_eq!(server.get(path).await.header("location"), to);
+    }
+    for page in ["/commits/o/r", "/releases/o/r"] {
+        assert!(server.get(page).await.text().contains("app.js"), "{page}");
+    }
 }
 
 /// DWEB-58
