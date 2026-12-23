@@ -431,3 +431,11 @@ and any page of a repository of that account, start with a box naming them and w
 with a button to the installation's page on GitHub, where they are accepted. Not now puts it off in
 this browser until other ones are missing. An action GitHub refuses for want of one shows it again.
 Once none are missing it is not asked about again during the visit.
+
+### DWEB-67
+The pages fit a phone. None is wider than the screen from 320px up, nothing goes past its edge, what is
+tapped is at least 40px high (but for links in what people wrote and line numbers), fields are of
+16px so iOS does not zoom to them, and text has a contrast of 4.5 or more in both themes.
+`web/shots/layout.cjs` measures it on each page drawn from the fixture, and `bin/detente-e2e.sh`, which CI
+runs, fails on two phone sizes when one does not hold. A file's path breaks after a separator, and the
+menu over the bar closes when something else is touched, or with Escape.

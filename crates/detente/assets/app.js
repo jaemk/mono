@@ -317,7 +317,7 @@
   }
 
   /**
-   * Asks `question` in place of the buttons of `row`, with `yes` and Cancel, and runs `run`
+   * Asks `question` in place of the buttons of `row`, with `yes` and a way back, and runs `run`
    * when it is `yes`. In the page, as a dialog may be suppressed.
    */
   function sure(row, question, yes, run) {
@@ -327,7 +327,8 @@
         back();
         run();
       } } }, yes),
-      el("button", { type: "button", class: "plain", on: { click: back } }, "Cancel"));
+      // Beside "Cancel run", "Cancel" could be either.
+      el("button", { type: "button", class: "plain", on: { click: back } }, yes.startsWith("Cancel") ? "Go back" : "Cancel"));
     row.replaceWith(asked);
   }
 
@@ -369,9 +370,15 @@
   }
 
   const counts = (of) => [
-    el("span", { class: "good" }, `+${of.additions}`),
-    el("span", { class: "bad" }, `-${of.deletions}`),
+    (of.additions > 0 || !of.deletions) && el("span", { class: "good" }, `+${of.additions}`),
+    of.deletions > 0 && el("span", { class: "bad" }, `-${of.deletions}`),
   ];
+  /** A file's path, its name told from its directories, which breaks where a word in it ends. */
+  function filePath(path) {
+    const breaks = (part) => part.split(/(?<=[/_.-])/).flatMap((word, i) => (i ? [el("wbr", {}), word] : [word]));
+    const name = path.lastIndexOf("/") + 1;
+    return [name > 0 && el("span", { class: "muted" }, breaks(path.slice(0, name)), el("wbr", {})), ...breaks(path.slice(name))];
+  }
   const LEVELS = ["READ", "TRIAGE", "WRITE", "MAINTAIN", "ADMIN"];
   /** Whether the reader may do in the repository of `of` what takes `level` there. */
   const may = (of, level) => LEVELS.indexOf(of.repository?.viewerPermission) >= LEVELS.indexOf(level);
@@ -395,6 +402,14 @@
     // An issue closed as done is not one refused.
     const how = { COMPLETED: "done", NOT_PLANNED: "not planned" }[state === "CLOSED" && of.stateReason];
     return el("span", { class: `chip ${how ? how.replace(" ", "-") : word}` }, how ? `closed, ${how}` : word);
+  }
+  /** Scrolls the row of tabs `tab` is in, if it must, so it shows. */
+  function inView(tab) {
+    const row = tab.parentElement;
+    if (!row) return;
+    const [left, right] = [tab.offsetLeft - row.offsetLeft - 16, tab.offsetLeft - row.offsetLeft + tab.offsetWidth + 16];
+    if (left < row.scrollLeft) row.scrollLeft = left;
+    else if (right > row.scrollLeft + row.clientWidth) row.scrollLeft = right - row.clientWidth;
   }
   /** The links at the top of a page, and reading it again: a home screen app has no reload. */
   const top = (...links) => el("div", { class: "top small" }, ...links,
@@ -443,7 +458,8 @@
       && el("span", { class: "news", role: "img", "aria-label": "Updated since you opened it", title: "Updated since you opened it" });
   }
 
-  function pullRow(pull) {
+  /** A pull request in a list; in one of those `waiting` for a review that is not said of each. */
+  function pullRow(pull, waiting = false) {
     const repo = pull.repository.nameWithOwner;
     const path = `/pr/${repo}/${pull.number}`;
     return el("a", { class: "row", href: path },
@@ -454,7 +470,7 @@
         (pull.isDraft || (pull.state && pull.state !== "OPEN")) && chip(pull),
         counts(pull),
         state(rollup(pull)?.state, "checks "),
-        state(pull.reviewDecision)));
+        !(waiting && pull.reviewDecision === "REVIEW_REQUIRED") && state(pull.reviewDecision)));
   }
 
   function issueRow(issue) {
@@ -477,7 +493,7 @@
    * find the same list, and whether issues), the rest is read 50 at a time by "Load more".
    */
   function section(title, found, none, search) {
-    const row = (p) => (p.__typename === "Issue" ? issueRow(p) : pullRow(p));
+    const row = (p) => (p.__typename === "Issue" ? issueRow(p) : pullRow(p, search?.waiting));
     // A list an older answer does not have is an empty one.
     const pulls = (found?.nodes || []).filter((pull) => pull && pull.number);
     if (!pulls.length && !none) return [];
@@ -517,8 +533,8 @@
         top(el("a", { href: "/" }, "All pull requests"),
           el("a", { href: `https://github.com/${owner}/${repo}/pulls`, target: "_blank", rel: "noopener noreferrer" }, "GitHub")),
         el("h1", {}, `${owner}/${repo}`),
-        el("div", { class: "facts small" },
-          el("a", { href: searchPath(`repo:${owner}/${repo} `) }, "Search pull requests"),
+        el("nav", { class: "tabs", "aria-label": "The repository" },
+          el("a", { href: searchPath(`repo:${owner}/${repo} `) }, "Search"),
           el("a", { href: searchPath(`repo:${owner}/${repo} is:open`, true) }, "Issues"),
           el("a", { href: `/issue/${owner}/${repo}/new` }, "New issue"),
           el("a", { href: `/code/${owner}/${repo}` }, "Code"),
@@ -540,7 +556,7 @@
       event.preventDefault();
       if (input.value.trim()) location.assign(searchPath(input.value.trim(), kind.value === "true"));
     };
-    return el("form", { class: "open", role: "search", on: { submit: go } }, input, kind, el("button", {}, "Search"));
+    return el("form", { class: "open search", role: "search", on: { submit: go } }, input, kind, el("button", {}, "Search"));
   }
 
   async function searchPage() {
@@ -637,7 +653,7 @@
         status.textContent = found.length ? "" : "None yet.";
         list.replaceChildren(...found.map((repo) => el("a", { class: "row", href: `/pr/${repo.name}` },
           el("b", {}, repo.name),
-          el("span", { class: "facts small muted" }, repo.private && "private", repo.pushedAt && `pushed ${ago(repo.pushedAt, Date.now())}`))));
+          el("span", { class: "facts small muted" }, repo.private && el("span", {}, "private"), repo.pushedAt && el("span", {}, `pushed ${ago(repo.pushedAt, Date.now())}`)))));
       }).catch((error) => {
         asked = false;
         status.textContent = error.message;
@@ -687,7 +703,7 @@
     // One list shows at a time, the one last chosen or else the first with anything in it,
     // so the page stays short (DWEB-59).
     const lists = [
-      ["requested", "To review", section("Waiting for your review", pulls.requested, "Nothing is waiting for you.", { q: `${listed} review-requested:${me.login}` })],
+      ["requested", "To review", section("Waiting for your review", pulls.requested, "Nothing is waiting for you.", { q: `${listed} review-requested:${me.login}`, waiting: true })],
       ["mine", "Yours", section("Yours", pulls.mine, null, { q: `${listed} author:${me.login}` })],
       ["mentioned", "Mentions", section("Mentioning you", pulls.mentioned, null, { q: `${listed} mentions:${me.login} -author:${me.login}` })],
       ["assigned", "Assigned", section("Assigned to you", pulls.assigned, null, { q: `${listed} assignee:${me.login}` })],
@@ -705,6 +721,7 @@
         list.tab.setAttribute("aria-selected", String(list.name === name));
         list.tab.tabIndex = list.name === name ? 0 : -1;
       }
+      inView(lists.find((l) => l.name === name).tab);
       if (keep) try { window.localStorage.setItem(own(me.login, "list"), name); } catch { /* not kept */ }
     }
     /** The arrow keys go from tab to tab, around. */
@@ -2497,12 +2514,12 @@
       if (here && was.bottom >= 0 && was.top <= window.innerHeight) element.scrollIntoView({ block: "start" });
       else hold(element, was);
     }
-    const unresolved = el("span", { class: "wait small" });
+    const unresolved = el("span", { class: "wait" });
     made_files += 1;
     body.id = `file-${made_files}`;
     const button = el("button", { "aria-expanded": String(open), "aria-controls": body.id, on: { click: () => set(!open) } },
-      el("span", { class: "path" }, file.from ? `${file.from} -> ${file.path}` : file.path),
-      unresolved, el("span", { class: "facts small" }, counts(file), tag));
+      el("span", { class: "path" }, file.from && [...filePath(file.from), " -> "], filePath(file.path)),
+      el("span", { class: "facts small" }, unresolved, counts(file), tag));
     const element = el("section", { class: "file" }, button, body);
 
     /** Its rows are made once it is near the screen: until then it is about their height. */
@@ -2641,7 +2658,7 @@
       all.replaceChildren(...sections.map((s) => {
         const waiting = s.threads.filter((t) => !t.isResolved && !t.isOutdated).length;
         return el("button", { type: "button", class: "to", on: { click: () => go(s, () => s.element) } },
-          el("span", { class: "path" }, s.file.path),
+          el("span", { class: "path" }, filePath(s.file.path)),
           el("span", { class: "facts small" }, waiting > 0 && el("span", { class: "wait" }, `${waiting} open`), counts(s.file),
             s.viewed && el("span", { class: "good" }, "viewed")));
       }));
@@ -2979,7 +2996,7 @@
           range.from ? el("span", {}, plural(found.total ?? found.commits.length, "commit")) : el("code", {}, String(found.head).slice(0, 7)),
           el("span", {}, plural(found.files.length, "file")),
           el("a", { href: `/code/${owner}/${repo}?ref=${found.head}` }, "Browse code"))),
-      found.body && card("Message", true, el("pre", { class: "message pad" }, found.body)),
+      found.body && card("Message", true, el("pre", { class: "message" }, found.body)),
       found.diverged && el("p", { class: "pad small wait" }, "The two have diverged: these are the changes since their common commit."),
       found.commits.length > 0 && card(`Commits (${found.total ?? found.commits.length})`, false, found.commits.map((c) =>
         el("a", { class: "row", href: `/commit/${owner}/${repo}/${c.sha}` }, el("b", {}, titled(c.message)),
@@ -3009,7 +3026,7 @@
       el("header", { class: "pad" },
         top(el("a", { href: `/pr/${owner}/${repo}` }, `${owner}/${repo}`), outside(onGitHub(), "GitHub")),
         el("h1", {}, "Actions"),
-        el("nav", { class: "facts small", "aria-label": "Which runs" }, RUNS.map(([state, label]) =>
+        el("nav", { class: "tabs", "aria-label": "Which runs" }, RUNS.map(([state, label]) =>
           el("a", { href: `/runs/${owner}/${repo}${state && `?state=${state}`}`, "aria-current": state === which ? "page" : undefined }, label)))),
       runs.length ? runs.map((run) => el("a", { class: "row", href: `/run/${owner}/${repo}/${run.id}` },
         el("span", { class: "muted small" }, `${run.workflow} #${run.number}`),
@@ -3062,7 +3079,8 @@
       }
       if (!found.gates.length) return null;
       return el("section", { class: "install", "aria-label": "Waiting for approval" },
-        found.gates.map((gate) => {
+        // Those the reader can approve first, with the comment that goes with it.
+        ...[true, false].flatMap((mine) => [found.gates.filter((gate) => gate.canApprove === mine).map((gate) => {
           const deploy = (approve) => () => ({ action: "deploy", environment: gate.environment, approve, comment: comment.value });
           return el("div", {},
             el("p", {}, "Waits to deploy to ", el("b", {}, gate.name),
@@ -3070,8 +3088,7 @@
             gate.canApprove && el("div", { class: "buttons" },
               asked("Approve", `Deploy to ${gate.name}?`, deploy(true), "Approved: it goes on.", "good"),
               asked("Reject", `Refuse deploying to ${gate.name}? The run fails.`, deploy(false), "Rejected.", "bad")));
-        }),
-        found.gates.some((gate) => gate.canApprove) && comment);
+        }), mine && found.gates.some((gate) => gate.canApprove) && comment]));
     };
 
     const buttons = () => found.canWrite && el("div", { class: "pad" }, el("div", { class: "buttons" },
@@ -3200,7 +3217,7 @@
     show(
       el("header", { class: "pad" },
         top(el("a", { href: `/pr/${owner}/${repo}` }, `${owner}/${repo}`), outside(github, "GitHub")),
-        el("h1", { class: "crumbs" }, el("a", { href: to("") }, repo),
+        el("h1", { class: "crumbs" }, parts.length ? el("a", { href: to("") }, repo) : repo,
           parts.flatMap((part, i) => [" / ", i === parts.length - 1 ? part : el("a", { href: to(parts.slice(0, i + 1).join("/")) }, part)])),
         el("div", { class: "facts small muted" }, at ? `at ${/^[0-9a-f]{40}$/.test(at) ? at.slice(0, 7) : at}` : "default branch",
           found.file && el("span", {}, size(found.file.size)))),
@@ -3345,6 +3362,11 @@
       : run ? runPage(run[1], run[2], run[3], current) : runs ? runsPage(runs[1], runs[2])
       : location.pathname === "/search" ? searchPage() : home()));
   }
+
+  // The menu over the bar goes when something else is touched.
+  const leaveMenu = () => $("bar").querySelector("button[aria-expanded=true]")?.click();
+  document.addEventListener("click", (event) => { if (!$("bar").contains(event.target)) leaveMenu(); });
+  document.addEventListener("keydown", (event) => { if (event.key === "Escape") leaveMenu(); });
 
   // An error nothing caught is told to the server, a few at most and without what was being
   // read, so breakage on a phone shows somewhere (DWEB-51).

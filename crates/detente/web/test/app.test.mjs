@@ -437,6 +437,15 @@ test("settings, keys, and the bar's other places", async () => {
   // More leads to the rest of the page, and shares its link.
   const more = button(bar, "More");
   const sheet = bar.querySelector(".sheet");
+  // Touching the page, or Escape, closes the menu, and does nothing to one closed.
+  for (const leave of [() => view.click(), () => window.document.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape" }))]) {
+    more.click();
+    assert.equal(sheet.hidden, false);
+    leave();
+    assert.equal(sheet.hidden, true);
+    leave();
+    assert.equal(sheet.hidden, true);
+  }
   assert.equal(sheet.hidden, true);
   more.click();
   assert.deepEqual([sheet.hidden, more.getAttribute("aria-expanded")], [false, "true"]);
@@ -712,6 +721,21 @@ test("a write refused for want of a permission says which, though put off", asyn
   await settle(window);
   assert.equal(view.querySelectorAll(".permissions").length, 1);
   assert.equal(view.querySelector(".readonly"), null, "it is installed");
+});
+
+test("what waits for a review does not say so of each, and a file says only what changed", async () => {
+  const pulls = { requested: { issueCount: 2, nodes: [row(1), row(2, { reviewDecision: "APPROVED" })] }, mine: { issueCount: 1, nodes: [row(3)] }, reviewed: none };
+  const { view } = await page("/", { "/api/me": { login: "me", installed: true }, "/api/pulls": pulls });
+  assert.doesNotMatch(view.querySelector("#list-requested").textContent, /review required/);
+  assert.match(view.querySelector("#list-requested").textContent, /approved/);
+  assert.match(view.querySelector("#list-mine").textContent, /review required/);
+
+  const files = [file("src/long_name.rs", { deletions: 0 }), file("b.rs", { additions: 0 }), file("c.rs", { additions: 0, deletions: 0 })];
+  const read = await page("/pr/o/r/7", answers(pull(), files));
+  const heads = [...read.view.querySelectorAll(".file > button")];
+  assert.deepEqual(heads.map((h) => h.textContent.replace("viewed", "")), ["src/long_name.rs+3", "b.rs-2", "c.rs+0"]);
+  // It breaks where a word in it ends.
+  assert.equal(heads[0].querySelector(".path").innerHTML, '<span class="muted">src/<wbr></span>long_<wbr>name.<wbr>rs');
 });
 
 test("a repository's page lists its open pull requests", async () => {
@@ -2536,7 +2560,7 @@ test("pull requests and issues are searched for", async () => {
   assert.equal(again.defaultPrevented, true);
 
   const repo = await page("/pr/o/r", { "/api/repo/o/r/pulls": { open: none } });
-  const links = [...repo.view.querySelectorAll("header .facts a")].map((a) => a.getAttribute("href"));
+  const links = [...repo.view.querySelectorAll("header nav a")].map((a) => a.getAttribute("href"));
   assert.deepEqual(links, ["/search?q=repo%3Ao%2Fr+", "/search?q=repo%3Ao%2Fr+is%3Aopen&issues=true", "/issue/o/r/new", "/code/o/r", "/runs/o/r"]);
 });
 
@@ -2790,6 +2814,12 @@ test("a run waiting to deploy is approved once it is sure, with a comment", asyn
   await settle(window);
   assert.equal(jobs[1].querySelector(".log").textContent, "error: unused");
 
+  // The comment is with what the reader can approve, before what they cannot.
+  assert.equal(waits.querySelector("input").nextSibling.textContent, "Waits to deploy to staging, which needs bo or ops.");
+  button(view, "Cancel run").click();
+  button(view.querySelector(".sure"), "Go back").click();
+  assert.equal(view.querySelector(".sure"), null);
+  assert.equal(sent.length, 0);
   waits.querySelector("input").value = "ship it";
   button(waits, "Approve").click();
   assert.equal(sent.length, 0, "asked about first");
@@ -2892,7 +2922,9 @@ test("a repository's code is browsed at a ref", async () => {
   const root = await page("/code/o/r", { "/api/repo/o/r/tree?": { entries: [] } });
   assert.match(root.view.textContent, /default branch/);
   assert.match(root.view.textContent, /Nothing here\./);
-  assert.equal(root.view.querySelector("h1 a").getAttribute("href"), "/code/o/r");
+  assert.equal(root.view.querySelector("h1").textContent, "r");
+  assert.equal(root.view.querySelector("h1 a"), null, "it is the page shown");
+  assert.equal(odd.view.querySelector("h1 a").getAttribute("href"), "/code/o/r?ref=a%23b");
 
   const text = "fn a() {}\nlet b = 1;\n";
   const shown = { file: { path: "lib/a.rs", size: 21, text, url: "https://github.com/o/r/blob/x/lib/a.rs" } };

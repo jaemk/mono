@@ -3,9 +3,10 @@
 #
 # Draw detente.kominick.com's pages from a fixture (crates/detente/web/shots) and write the
 # screenshots to local/detente-shots/, to look at a change to them. Nothing reaches GitHub.
+# On a phone it fails when something does not fit it, is too small to tap, or is hard to read.
 #
 # Usage:
-#   bash bin/detente-shots.sh [light|dark] [phone|wide]
+#   bash bin/detente-shots.sh [light|dark] [phone|small|turned|wide]
 #
 # Installs playwright-core under local/ the first time. The browser is playwright's own
 # (npx playwright install chromium), or the one CHROME names.
