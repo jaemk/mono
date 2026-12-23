@@ -351,7 +351,7 @@ h1.crumbs { flex: 0 1 auto; min-width: 0; font-size: 17px; overflow-wrap: anywhe
 h1.crumbs a { text-decoration: none; }
 .latest { display: flex; gap: 6px; align-items: center; min-height: 40px; white-space: nowrap; }
 .latest > * { flex: none; }
-.latest a { flex: 0 1 auto; min-width: 0; padding: 10px 0; overflow: hidden; color: inherit; text-decoration: none; text-overflow: ellipsis; }
+.latest a { flex: 0 1 auto; min-width: 0; line-height: 40px; overflow: hidden; color: inherit; text-decoration: none; text-overflow: ellipsis; }
 .latest b { color: var(--text); font-weight: 600; }
 .tree { grid-area: tree; min-width: 0; padding: 0 8px 8px; }
 .reading .tree { display: none; }
