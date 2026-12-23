@@ -148,8 +148,9 @@ host redirect there, and the first page's box also opens `owner/repo`.
 
 ### DWEB-24
 A menu above the files shows all changes, the changes since the user's last review (when the
-head has moved since), or one commit's (the commits listed newest first). Changes since a review
-or of a commit are only read: no threads, viewed marks, or line comments. When the branch was
+head has moved since), or one commit's (the commits listed newest first). A commit's
+changes are only read: no threads, viewed marks, or line comments. Those since a review take
+comments (DWEB-86), but have no viewed marks. When the branch was
 rebased since the review (the two commits diverged), the page says the changes include the
 base's. What was done to the files before another range was shown (comments, marks, a batch of
 suggestions) is there when all changes are shown again.
@@ -586,3 +587,14 @@ they do not show it. What Actions notes on every failed job ("Process completed 
 `/code/OWNER/NAME?find=WORDS` lists the files of the default branch that hold the words, 30 at a time, each
 with the pieces they are in, the words marked. A piece leads to its line in the file. It is GitHub's code search,
 which takes 10 of these a minute from an account; its qualifiers (`path:`, `language:`) can be used.
+
+### DWEB-86
+In the changes since the reader's last review a line takes a comment, as in all changes, when it is a line
+of the head that all changes show too, with the same text: both end at the head, so its number is the same
+in both, and it is one GitHub takes. The lines of one comment are in one hunk of each. Threads, pending
+comments, and what is being written on those lines are shown, and suggestions offered; a file of the pull
+request has "Comment on file". The rest is under all changes. A removed line takes none, as its number is of
+the commit reviewed and not of the base, nor does a line all changes do not show (the base's, after a merge
+or a rebase, or one put back as it was away from any change); tapping it says so. When the pull request's
+files could not be read the page says that, and these changes are only read. The button to the next open
+thread under the title shows all changes when those shown have none.

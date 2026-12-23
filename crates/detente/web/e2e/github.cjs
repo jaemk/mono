@@ -24,6 +24,8 @@ async function github(login = "ann") {
   /** The pull request below it in a stack, when it is in one. */
   let below = null;
   let polls = 0;
+  /** The commit reviewed, and the file changed since. */
+  let since = null;
 
   const row = () => ({ ...pull, __typename: "PullRequest", repository: { nameWithOwner: REPO } });
   /** Answers the lists with the pull request first in each asked for. */
@@ -85,6 +87,10 @@ async function github(login = "ann") {
     if (at === `GET /repos/${REPO}/pulls/${pull.number}/files`) {
       return fixture.files.map(({ path: filename, from, ...file }) => ({ ...file, filename, previous_filename: from }));
     }
+    if (since && at === `GET /repos/${REPO}/compare/${since.from}...${pull.headRefOid}`) {
+      return { status: "ahead", merge_base_commit: { sha: since.from }, files: [since.file] };
+    }
+    if (at === `POST /repos/${REPO}/pulls/${pull.number}/comments`) return { ...written(body.body), node_id: "PRRC_new" };
     if (at === `PUT /repos/${REPO}/pulls/${pull.number}/merge-async`) return { status: "pending", details: { message: "Under way.", uuid: "ab-1" } };
     if (at === `GET /repos/${REPO}/pulls/${pull.number}/merge-async/ab-1`) {
       polls += 1;
@@ -157,6 +163,13 @@ async function github(login = "ann") {
       const ready = { state: "OPEN", isDraft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviewDecision: "APPROVED" };
       Object.assign(pull, ready, { baseRefName: "lower", stackEntry: entry(2), repository: { ...pull.repository, viewerPermission: "WRITE", squashMergeAllowed: true } });
       below = { ...ready, number: 11, title: "The lower half", baseRefName: "trunk", headRefName: "lower", isCrossRepository: false, stackEntry: entry(1) };
+    },
+    /** Reviewed by the user at an older commit, with the first file changed by `patch` since. */
+    reviewed: (patch) => {
+      const [{ path: filename }] = fixture.files;
+      since = { from: "b".repeat(40), file: { filename, status: "modified", additions: 1, deletions: 1, patch } };
+      Object.assign(pull, { viewerLatestReview: { commit: { oid: since.from } }, state: "OPEN" });
+      return filename;
     },
     touch: () => updated(new Date(Date.now() + 60_000)),
     close: () => { server.closeAllConnections(); server.close(); },
