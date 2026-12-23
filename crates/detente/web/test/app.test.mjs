@@ -4113,6 +4113,49 @@ test("what cannot be shown of a repository says why, beside its tree", async () 
   assert.match(cut.view.textContent, /2 more lines on GitHub/);
 });
 
+test("text is found in a repository's code, and leads to its line", async () => {
+  const piece = (text, ...words) => ({ text, words });
+  const [line] = TEXT.split("\n").filter((l) => l.trim());
+  const [word] = /\w+/.exec(line);
+  const row = { path: "src/lib.rs", pieces: [piece(`\n// before\n${line}\n`, word), piece("nothing", "gone")] };
+  const given = { ...code(), "/api/repo/o/r/find?q=let+x&page=1": { total: 31, more: true, rows: [row, { path: "x.rs", pieces: [] }] },
+    "/api/repo/o/r/find?q=let+x&page=2": { total: 31, more: false, rows: [{ path: "y.rs", pieces: [] }] },
+    "/api/repo/o/r/find?q=none&page=1": { total: 0, more: false, rows: [] } };
+  const { view, window, top } = await page("/code/o/r?find=let+x", given);
+  await settle(window);
+  assert.match(view.querySelector("header").textContent, /31 files/);
+  assert.equal(view.querySelector("input").value, "let x");
+  assert.equal(top.querySelector("a[target]").href, "https://github.com/search?type=code&q=repo%3Ao%2Fr+let+x");
+  assert.deepEqual([...view.querySelectorAll(".hit > .path")].map((a) => a.getAttribute("href")), ["/code/o/r?path=src%2Flib.rs", "/code/o/r?path=x.rs"]);
+  const [first, second] = view.querySelectorAll(".piece");
+  assert.equal(first.querySelector("mark").textContent, word);
+  assert.equal(first.querySelectorAll(".ln").length, 2);
+  assert.equal(second.getAttribute("href"), "/code/o/r?path=src%2Flib.rs#find=nothing");
+  button(view, "Load more").click();
+  await settle(window);
+  assert.equal(view.querySelectorAll(".hit").length, 3);
+  const none = await page("/code/o/r?find=none", given);
+  assert.match(none.view.textContent, /Nothing found\./);
+
+  // What a piece leads to is its line, which the address then names; one that is gone names none.
+  const there = await page(first.getAttribute("href"), given);
+  await settle(there.window);
+  assert.match(there.window.location.hash, /^#L\d+$/);
+  assert.equal(there.view.querySelector(".ln.at .c").textContent, line);
+  const gone = await page(second.getAttribute("href"), given);
+  await settle(gone.window);
+  assert.deepEqual([gone.window.location.hash, gone.view.querySelector(".ln.at")], ["", null]);
+
+  // It is offered where a file is gone to by its name.
+  const { view: tree, window: at } = await page("/code/o/r", given);
+  await settle(at);
+  const box = tree.querySelector("input[aria-label='Go to file']");
+  box.value = "lib";
+  box.dispatchEvent(new at.Event("input", { bubbles: true }));
+  assert.equal(tree.querySelector(".inside").getAttribute("href"), "/code/o/r?find=lib");
+  assert.equal(tree.querySelector(".inside").textContent, "Find lib in the code");
+});
+
 test("a very large repository's directories are read as they are opened", async () => {
   const entry = (path, dir = false) => ({ name: path.split("/").at(-1), path, dir, size: 5 });
   const given = {
@@ -4124,6 +4167,11 @@ test("a very large repository's directories are read as they are opened", async 
   const { view, window, asked } = await page("/code/o/r?path=src", given);
   assert.deepEqual(treeOf(view), ["src v", "  deep >", "a.rs"]);
   assert.equal(view.querySelector("input[aria-label='Go to file']"), null);
+  const box = view.querySelector("input[aria-label='Find text in the code']");
+  box.value = "x";
+  box.dispatchEvent(new window.Event("input", { bubbles: true }));
+  assert.equal(view.querySelector(".nodes:not([hidden])").textContent, "Find x in the code");
+  press(window, box, "Escape");
   assert.match(view.querySelector(".tree").textContent, /does not list all the files/);
   nodeOf(view, "deep").click();
   assert.match(view.querySelector(".tree").textContent, /Loading/);

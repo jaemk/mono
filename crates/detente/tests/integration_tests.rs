@@ -566,6 +566,54 @@ async fn rest(
     Json(answer).into_response()
 }
 
+/// A search of code, which gives the pieces that match to one that asks for them.
+async fn code_found(
+    AxumState(fake): AxumState<GitHub>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Json<Value> {
+    (fake.lock().unwrap().asked).push(("code".into(), json!(uri.query())));
+    assert_eq!(headers["accept"], "application/vnd.github.text-match+json");
+    let matched = |property: &str| {
+        json!({ "property": property, "fragment": "fn main() {}",
+                "matches": [{ "text": "main", "indices": [3, 7] }] })
+    };
+    Json(json!({ "total_count": 31, "items": [
+        { "path": "src/main.rs", "repository": { "id": 1 },
+          "text_matches": [matched("path"), matched("content")] },
+        { "path": "main.txt" },
+    ] }))
+}
+
+#[tokio::test]
+async fn words_are_found_in_a_repositorys_code() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let found = server.get("/api/repo/o/r/find?q=main%20%26x").await;
+    found.assert_json(&json!({ "total": 31, "more": true, "rows": [
+        { "path": "src/main.rs", "pieces": [{ "text": "fn main() {}", "words": ["main"] }] },
+        { "path": "main.txt", "pieces": [] },
+    ] }));
+    let last = server.get("/api/repo/o/r/find?q=main&page=2").await;
+    assert_eq!(last.json::<Value>()["more"], false);
+    assert_eq!(
+        asked(&github, "code"),
+        [
+            "per_page=30&page=1&q=main%20%26x%20repo%3Ao%2Fr",
+            "per_page=30&page=2&q=main%20repo%3Ao%2Fr"
+        ]
+    );
+    for (path, status) in [
+        ("/api/repo/o/r/find?q=%20", 400),
+        ("/api/repo/o/r/find?q=x&page=0", 404),
+        ("/api/repo/o/r/find?q=x&page=35", 404),
+        ("/api/repo/o/../find?q=x", 404),
+    ] {
+        let refused = server.get(path).expect_failure().await;
+        assert_eq!(refused.status_code(), status, "{path}");
+    }
+}
+
 /// A workflow run as GitHub's REST api gives it.
 fn a_run(id: u64, status: &str, conclusion: Option<&str>) -> Value {
     json!({
@@ -783,6 +831,7 @@ async fn site_with(config: Config) -> (TestServer, GitHub) {
             "/repos/{owner}/{repo}/actions/runs/{run}/approve",
             post(rest),
         )
+        .route("/search/code", get(code_found))
         .route("/repos/{owner}/{repo}/check-runs/{id}", get(rest))
         .route(
             "/repos/{owner}/{repo}/check-runs/{id}/annotations",

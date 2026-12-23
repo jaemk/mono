@@ -382,7 +382,8 @@ shows what was there, as far down as it was left.
   and closes in it without a request; one with nothing but another in it is one with it. The
   arrow keys, Home, and End go through it. Where GitHub cuts the list short, each directory is
   read when it is opened.
-- "Go to file" (or `t`) finds files by the words in their paths.
+- "Go to file" (or `t`) finds files by the words in their paths, and offers to find the text in the
+  code (DWEB-85).
 - The branch or tag is chosen from a list; any other, or a commit, by its name.
 - A directory shows its entries and its README, a file its text with highlighting. A line's
   number names it in the address (`#L12`), and with shift a range (`#L3-L12`). Markdown and other
@@ -580,3 +581,8 @@ A failed check says what it noted (its annotations, the failures first, 50 at mo
 request and on the page of its run; another app's check, which has no log here, says that and its title
 and summary. One noted on a line leads to the line among the changes, or to the file at that commit when
 they do not show it. What Actions notes on every failed job ("Process completed with exit code 1.") is left out.
+
+### DWEB-85
+`/code/OWNER/NAME?find=WORDS` lists the files of the default branch that hold the words, 30 at a time, each
+with the pieces they are in, the words marked. A piece leads to its line in the file. It is GitHub's code search,
+which takes 10 of these a minute from an account; its qualifiers (`path:`, `language:`) can be used.

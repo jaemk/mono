@@ -106,6 +106,11 @@ function answer(url) {
     return { runs: url.searchParams.get("head") ? [RUN] : [RUN, { ...ended, state: "IN_PROGRESS" }, ended, { ...ended, id: 6, state: "FAILURE" }] };
   }
   if (at.endsWith("/run/9")) return { run: RUN, jobs: JOBS, gates: GATES, canWrite: true };
+  if (at.endsWith("/find")) {
+    const text = "\n// NewClient makes a client that talks to host.\nfunc NewClient(host string, opts ...Option) (*Client, error) {\n\tif host == \"\" {\n";
+    return { total: 12, more: true, rows: [{ path: "internal/browser/browser.go", pieces: [{ text, words: ["NewClient", "NewClient"] }, { text: "\tclient, err := NewClient(cfg.Host(), WithTimeout(30*time.Second))", words: ["NewClient"] }] },
+      { path: "pkg/cmd/skill/install_test.go", pieces: [{ text: "\t\t\tclient, err := NewClient(tt.host)\n\t\t\trequire.NoError(t, err)\n", words: ["NewClient"] }] }] };
+  }
   if (at.endsWith("/log")) {
     const lines = Array.from({ length: 130 }, (_, i) => `test skills::test_${i} ... ok`);
     return { lines: [...lines, "---- skills::install stdout ----", "thread 'skills::install' panicked at internal/skills/install.rs:42:9:", "assertion failed: tree.contains(\"SKILL.md\")",
@@ -283,6 +288,8 @@ function answer(url) {
   await shot("chain");
   await open("/commit/cli/cli/ccccccc", ".ln");
   await shot("commit");
+  await open("/code/cli/cli?find=NewClient", ".piece");
+  await shot("find");
   await open("/code/cli/cli", ".readme.box");
   await page.locator(".node", { hasText: "internal" }).click();
   await shot("tree");

@@ -314,6 +314,7 @@
     const asked = new URLSearchParams(location.search);
     const at = "https://github.com";
     if (kind === "commit" || kind === "compare") return `${at}/${owner}/${repo}/${kind}/${[number, ...more].join("/")}`;
+    if (kind === "code" && asked.get("find")) return `${at}/search?${new URLSearchParams({ type: "code", q: `repo:${owner}/${repo} ${asked.get("find")}` })}`;
     if (kind === "code" || kind === "commits") {
       const path = [asked.get("ref") || "HEAD", asked.get("path")?.replace(/^\/+|\/+$/g, "")].filter(Boolean).join("/");
       return `${at}/${owner}/${repo}/${kind === "code" ? "tree" : kind}/${path.split("/").map(encodeURIComponent).join("/")}`;
@@ -4128,6 +4129,42 @@
       .map(([path, low]) => [rank(low), path]).sort((a, b) => a[0] - b[0]).slice(0, most).map(([, path]) => path);
   }
 
+  /** Where `words` are looked for in the code of the repository `at`. */
+  const finds = (at, words) => `/code/${at}?${new URLSearchParams({ find: words })}`;
+
+  /** The files of the repository `at` that hold `words`, on its default branch (DWEB-85). */
+  async function findPage(at, words) {
+    document.title = `${words} - ${at}`;
+    const input = el("input", { type: "search", value: words, "aria-label": "Find text in the code", autocapitalize: "off", autocorrect: "off", spellcheck: "false" });
+    const count = el("span", { class: "muted small" });
+    /** A piece of a file, which leads to its first line with one of the words. */
+    const piece = (path, { text, words }) => {
+      const lines = text.replace(/^\s*\n|\s+$/g, "").split("\n");
+      const where = (line) => words.flatMap((word) => {
+        const at = [];
+        for (let i = line.indexOf(word); word && i >= 0; i = line.indexOf(word, i + word.length)) at.push([i, i + word.length]);
+        return at;
+      }).sort((a, b) => a[0] - b[0]);
+      const hit = lines.find((line) => where(line).length) || lines[0];
+      const [found, carry] = [grammar(path), {}];
+      return el("a", { class: "piece diff", href: `/code/${at}?${new URLSearchParams({ path })}#find=${encodeURIComponent(hit)}` },
+        lines.map((line) => el("div", { class: "ln" }, code(line, found, carry, where(line)))));
+    };
+    const read = (page) => ask(`/api/repo/${at}/find?${new URLSearchParams({ q: words, page })}`).then((found) => {
+      count.textContent = plural(found.total, "file");
+      return found;
+    });
+    const results = await paged(read, ({ path, pieces }) => el("section", { class: "hit" },
+      el("a", { class: "path", href: `/code/${at}?${new URLSearchParams({ path })}` }, filePath(path)), pieces.map((p) => piece(path, p))),
+    "Nothing found. GitHub looks for whole words, on the default branch.");
+    show(el("header", { class: "pad" }, el("h1", {}, "Find in the code"), count),
+      el("form", { class: "open", role: "search", on: { submit: (event) => {
+        event.preventDefault();
+        if (input.value.trim()) location.assign(finds(at, input.value.trim()));
+      } } }, input, el("button", {}, "Find")),
+      results);
+  }
+
   /** The directories open in the tree of `of`, so reading the page again leaves them so. */
   let grown = { of: "", open: new Set() };
 
@@ -4139,6 +4176,8 @@
   async function codePage(owner, repo, current) {
     const { history } = window;
     const at = `${owner}/${repo}`;
+    const words = new URLSearchParams(location.search).get("find")?.trim();
+    if (words) return findPage(at, words);
     const api = `/api/repo/${at}`;
     const ref = new URLSearchParams(location.search).get("ref") || "";
     const named = () => (new URLSearchParams(location.search).get("path") || "").replace(/^\/+|\/+$/g, "");
@@ -4263,22 +4302,24 @@
       next.focus();
     }
 
-    // Going to a file by its name.
+    // Going to a file by its name, or by what is in it.
     const found = el("div", { class: "nodes", hidden: true });
-    const wanted = el("input", { type: "search", placeholder: "Go to file", "aria-label": "Go to file", autocapitalize: "off", autocorrect: "off", spellcheck: "false",
+    const wanted = el("input", { type: "search", placeholder: folders ? "Go to file or text" : "Find text", "aria-label": folders ? "Go to file" : "Find text in the code", autocapitalize: "off", autocorrect: "off", spellcheck: "false",
       on: {
         input: () => {
           const words = wanted.value.trim();
           found.hidden = !words;
           tree.hidden = Boolean(words);
           const paths = words ? filesNamed(list.files, words) : [];
-          found.replaceChildren(...present(paths.length ? paths.map((path) => row({ path, dir: false }, 0, filePath(path)))
-            : [el("p", { class: "small muted" }, "No file is named so.")]));
+          found.replaceChildren(...present([paths.length ? paths.map((path) => row({ path, dir: false }, 0, filePath(path)))
+            : folders && el("p", { class: "small muted" }, "No file is named so."),
+          words && el("a", { class: "inside", href: finds(at, words) }, icon("search"), el("span", {}, "Find ", el("b", {}, words), " in the code"))]));
         },
         keydown: (event) => {
           const first = !found.hidden && found.querySelector(".node");
           if (event.key === "Escape") leave();
           else if (event.key === "Enter" && first) first.click();
+          else if (event.key === "Enter" && wanted.value.trim()) location.assign(finds(at, wanted.value.trim()));
           else if (event.key === "ArrowDown") (first || tree.querySelector("[tabindex='0']"))?.focus();
           else return;
           event.preventDefault();
@@ -4323,7 +4364,7 @@
     // What is chosen in the tree.
     const head = el("header", { class: "about" });
     const body = el("div", { class: "what" });
-    const side = el("aside", { class: "tree" }, el("div", { class: "find" }, picker, folders && wanted),
+    const side = el("aside", { class: "tree" }, el("div", { class: "find" }, picker, wanted),
       !folders && el("p", { class: "small muted" }, "GitHub does not list all the files of a repository this large, so there is no going to one by name."),
       found, tree);
     const box = el("div", { class: "browse" }, head, side, body);
@@ -4491,7 +4532,7 @@
         const missing = folders && !dir && !list.files.some(([name]) => name === path);
         if (missing) throw new Error(`There is no ${path} here${ref ? ` at ${label(ref)}` : ""}.`);
         const module = folders && list.files.some(([name, bytes]) => name === path && bytes === null);
-        if (/^#L\d/.test(location.hash)) plain = true;
+        if (/^#(L\d|find=)/.test(location.hash)) plain = true;
         const of = dir || module ? null : (await read(path)).file;
         await reveal(path);
         const made = module ? el("p", { class: "pad muted" }, outside(onGitHub(), "This is another repository, kept as a submodule: view it on GitHub."))
@@ -4523,6 +4564,12 @@
           el("a", { href: `/commit/${at}/${commit.sha}` }, titled(commit.message)),
           el("span", { title: new Date(commit.date).toLocaleString() }, ago(commit.date, Date.now()))]));
       }, () => {});
+      const [, sought] = /^#find=(.+)$/.exec(location.hash) || [];
+      if (sought) {
+        // GitHub's search gives a line without its number: the address names it by that from here.
+        const n = [...body.querySelectorAll(".ln > .c")].findIndex((cell) => cell.textContent.trim() === decoded(sought).trim());
+        history.replaceState(history.state, "", to(path) + (n < 0 ? "" : `#L${n + 1}`));
+      }
       const line = markLines();
       if (top !== null) window.scrollTo(0, top);
       else if (line) line.scrollIntoView({ block: "center" });
@@ -4535,7 +4582,7 @@
       const link = event.target.closest("a[href]");
       if (!link || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || link.target) return;
       const url = new URL(link.href);
-      if (url.pathname !== location.pathname || (url.searchParams.get("ref") || "") !== ref) return;
+      if (url.pathname !== location.pathname || url.searchParams.has("find") || (url.searchParams.get("ref") || "") !== ref) return;
       event.preventDefault();
       const path = url.searchParams.get("path") || "";
       const node = tree.contains(link) ? nodes.get(path) : null;
@@ -4562,7 +4609,7 @@
     };
     const keyed = (event) => {
       if (event.key === "Escape") picker.open = false;
-      if (event.key !== "t" || !folders || event.metaKey || event.ctrlKey || event.altKey || event.target.closest?.("input, textarea, select")) return;
+      if (event.key !== "t" || event.metaKey || event.ctrlKey || event.altKey || event.target.closest?.("input, textarea, select")) return;
       event.preventDefault();
       box.classList.remove("turned");
       wanted.focus();
