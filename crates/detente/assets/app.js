@@ -537,6 +537,13 @@
     return el("span", { class: "stacked muted", role: "img", "aria-label": said, title: said }, icon("stack"), `${at.position}/${at.stack.size}`);
   }
 
+  /** The labels of a row, each with a dot of its color. */
+  const tags = (labels) => (labels?.nodes || []).map(({ name, color }) => {
+    const tag = el("span", { class: "tag" }, name);
+    if (/^[0-9a-f]{6}$/i.test(color)) tag.style.setProperty("--label", `#${color}`);
+    return tag;
+  });
+
   /** A pull request in a list; in one `waiting` for a review, or of one repository, that is not said of each. */
   function pullRow(pull, { waiting, within } = {}) {
     const repo = pull.repository.nameWithOwner;
@@ -550,7 +557,8 @@
         stackMark(pull),
         counts(pull),
         state(rollup(pull)?.state, "checks "),
-        !(waiting && pull.reviewDecision === "REVIEW_REQUIRED") && state(pull.reviewDecision)));
+        !(waiting && pull.reviewDecision === "REVIEW_REQUIRED") && state(pull.reviewDecision),
+        tags(pull.labels)));
   }
 
   function issueRow(issue, { within } = {}) {
@@ -561,8 +569,9 @@
       el("b", {}, titled(issue.title)),
       el("span", { class: "facts small" },
         by(issue.author, issue.updatedAt, Date.now()),
-        chip(issue),
-        el("span", { class: "muted" }, plural(issue.comments.totalCount, "comment"))));
+        issue.state !== "OPEN" && chip(issue),
+        el("span", { class: "muted" }, plural(issue.comments.totalCount, "comment")),
+        tags(issue.labels)));
   }
 
   /** The page here for GitHub's address `href`, or null: only what surely has one is led to it. */
@@ -648,13 +657,37 @@
       event.preventDefault();
       location.assign(to(closed && "closed", input.value.trim()));
     };
+    // What a list is most often cut down to is a tap: each adds its qualifier to the filter, or
+    // takes it out (DWEB-75).
+    const parts = words.match(/(?:[^\s"]|"[^"]*")+/g) || [];
+    const without = (part) => parts.filter((p) => p !== part);
+    const turn = (part) => to(closed && "closed", (parts.includes(part) ? without(part) : [...parts, part]).join(" "));
+    const quick = !user ? [] : [
+      !issues && ["To review", `review-requested:${user}`], ["Yours", `author:${user}`], ["Assigned", `assignee:${user}`],
+    ].filter(Boolean).map(([label, part]) => el("a", { class: "quick", href: turn(part), "aria-current": parts.includes(part) ? "true" : undefined }, label));
+    const label = parts.find((p) => p.startsWith("label:"));
+    const named = label?.slice(6).replace(/^"(.*)"$/, "$1");
+    const pick = el("select", { class: "quick", "aria-label": "Label", hidden: !label, on: { change: () => {
+      const rest = without(label);
+      location.assign(to(closed && "closed", (pick.value ? [...rest, `label:"${pick.value}"`] : rest).join(" ")));
+    } } }, el("option", { value: "" }, label ? "Any label" : "Label"), label && el("option", { value: named, selected: true }, named));
+    if (label) pick.setAttribute("aria-current", "true");
+    ask(`/api/repo/${at}/labels`).then((all) => {
+      pick.append(...all.filter(({ name }) => name !== named && !name.includes('"')).map(({ name }) => el("option", { value: name }, name)));
+      pick.hidden = pick.options.length < 2;
+    }, () => {});
+    const which = el("nav", { class: "tabs", "aria-label": "Which" }, [["", "Open"], ["closed", "Closed"]].map(([state, label]) => {
+      const shown = (state === "closed") === closed;
+      return el("a", { href: to(state, words), "aria-current": shown ? "page" : undefined }, shown ? `${label} (${found.found.issueCount})` : label);
+    }), label ? [pick, quick] : [quick, pick]);
     show(
       el("header", { class: "pad heading" }, el("h1", {}, kind),
         issues && el("a", { class: "button primary", href: `/issue/${at}/new` }, "New issue")),
       el("form", { class: "open", role: "search", on: { submit: go } }, input, el("button", {}, "Filter")),
-      el("nav", { class: "tabs", "aria-label": "Which" }, [["", "Open"], ["closed", "Closed"]].map(([state, label]) =>
-        el("a", { href: to(state, words), "aria-current": (state === "closed") === closed ? "page" : undefined }, label))),
-      section(closed ? "Closed" : "Open", found.found, `No ${closed ? "closed" : "open"} ${kind.toLowerCase()}${words ? " match" : ""}.`, { q, issues, within: true }));
+      which,
+      el("div", { class: "listed" }, section(closed ? "Closed" : "Open", found.found, `No ${closed ? "closed" : "open"} ${kind.toLowerCase()}${words ? " match" : ""}.`, { q, issues, within: true })));
+    const on = which.querySelector("[aria-current=true]");
+    if (on) inView(on);
   }
 
   const searchPath = (q, issues = false) => `/search?${new URLSearchParams(issues ? { q, issues: "true" } : { q })}`;
@@ -681,7 +714,11 @@
     document.title = q ? `${q} - search` : "Search";
     const header = el("header", { class: "pad" },
       el("h1", {}, "Search"));
-    if (!q.trim()) return show(header, searchForm("", issues));
+    if (!q.trim()) {
+      const form = searchForm("", issues);
+      const user = await login();
+      return show(header, form, places(form.querySelector("input"), user, true));
+    }
     const [found, user] = await Promise.all([ask(`/api/search?${new URLSearchParams(issues ? { q, issues: "true" } : { q })}`), login()]);
     opened = lastSeen(user);
     return show(header, searchForm(q, issues),
@@ -753,6 +790,54 @@
   /** `lastSeen` of who is signed in, set by the pages with lists. */
   let opened = new Map();
 
+  /** The names of the repositories the sign in reaches, kept until the browser is closed. */
+  async function reached() {
+    try {
+      const kept = JSON.parse(window.sessionStorage.getItem("repos"));
+      if (kept) return kept;
+    } catch { /* asked for */ }
+    return keepReached(await ask("/api/repos"));
+  }
+  function keepReached(found) {
+    const names = found.map((repo) => repo.name);
+    try { window.sessionStorage.setItem("repos", JSON.stringify(names)); } catch { /* asked for again */ }
+    return names;
+  }
+
+  /**
+   * The repositories what is typed in `input` may mean, to go to one without writing it out:
+   * the ones `user` was in last, then the others reached. From when it is tapped, or `now`.
+   */
+  function places(input, user, now = false) {
+    const list = el("nav", { class: "places", "aria-label": "Repositories", hidden: true });
+    const lately = [...new Set(recent(user).map((seen) => seen.repo))];
+    let others = [];
+    const draw = () => {
+      const wanted = input.value.trim().toLowerCase();
+      const found = [...new Set([...lately, ...others])].filter((name) => name.toLowerCase().includes(wanted));
+      // One whose own name starts so is meant before one that has it somewhere.
+      const starts = (name) => name.toLowerCase().split("/")[1].startsWith(wanted);
+      found.sort((a, b) => starts(b) - starts(a));
+      list.replaceChildren(...found.slice(0, 6).map((name) => el("a", { class: "row", href: `/pr/${name}` },
+        el("span", {}, el("span", { class: "muted" }, `${name.split("/")[0]}/`), el("b", {}, name.split("/")[1])))));
+      list.hidden = !found.length;
+    };
+    let asked = false;
+    const wake = () => {
+      draw();
+      if (asked) return;
+      asked = true;
+      reached().then((names) => {
+        others = names;
+        draw();
+      }, () => { asked = false; });
+    };
+    input.addEventListener("focus", wake);
+    input.addEventListener("input", draw);
+    if (now) wake();
+    return list;
+  }
+
   /** The repositories the sign in reaches, read when the card is opened. */
   function repositories() {
     const list = el("div", {});
@@ -765,6 +850,7 @@
       status.textContent = "Loading...";
       ask("/api/repos").then((found) => {
         status.textContent = found.length ? "" : "None yet.";
+        keepReached(found);
         list.replaceChildren(...found.map((repo) => el("a", { class: "row", href: `/pr/${repo.name}` },
           el("b", {}, repo.name),
           el("span", { class: "facts small muted" }, repo.private && el("span", {}, "private"), repo.pushedAt && el("span", {}, `pushed ${ago(repo.pushedAt, Date.now())}`)))));
@@ -819,6 +905,7 @@
     const lists = [
       ["requested", "To review", section("Waiting for your review", pulls.requested, "Nothing is waiting for you.", { q: `${listed} review-requested:${me.login}`, waiting: true })],
       ["mine", "Yours", section("Yours", pulls.mine, null, { q: `${listed} author:${me.login}` })],
+      ["issues", "Issues", section("Issues you are part of", pulls.issues, null, { q: `${listed} involves:${me.login}`, issues: true })],
       ["mentioned", "Mentions", section("Mentioning you", pulls.mentioned, null, { q: `${listed} mentions:${me.login} -author:${me.login}` })],
       ["assigned", "Assigned", section("Assigned to you", pulls.assigned, null, { q: `${listed} assignee:${me.login}` })],
       ["reviewed", "Reviewed", section("Reviewed by you", pulls.reviewed, null, { q: `${listed} reviewed-by:${me.login} -author:${me.login} -review-requested:${me.login}` })],
@@ -862,6 +949,7 @@
         me.wider && el("p", { class: "small" }, el("a", { href: widerPath() }, "Or sign in with wider access"), `. ${WIDER}`)),
       permissionsBox(me.login, notPutOff(me.login, me.missing)),
       el("form", { class: "open", role: "search", on: { submit: open } }, input, el("button", {}, "Go")),
+      places(input, me.login),
       lists.length > 1 && el("div", { class: "tabs", role: "tablist", "aria-label": "Lists", on: { keydown: turn } }, lists.map((l) => l.tab)),
       lists.map((l) => l.panel),
       lately.length > 0 && card(`Recently viewed (${lately.length})`, false, ...lately.map((seen) => el("a", { class: "row", href: seen.path },

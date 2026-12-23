@@ -41,6 +41,19 @@ h2 { font-size: 15px; margin: 20px 16px 4px; }
   font-size: 14px; text-decoration: none; white-space: nowrap;
 }
 .tabs > [aria-selected=true], .tabs > [aria-current=page] { background: var(--fill); border-color: var(--fill); color: #fff; }
+/* What a list is cut down to, beside which list it is. */
+.tabs > .quick { max-width: 45vw; background: none; }
+.tabs > .quick[aria-current=true] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.tabs > select.quick { padding-right: 6px; font-size: 16px; }
+.tabs > .quick[hidden] { display: none; }
+.listed > h2 { display: none; }
+.tag { display: inline-flex; gap: 5px; align-items: center; color: var(--muted); }
+.tag::before { content: ""; flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--label, var(--muted)); box-shadow: 0 0 0 1px var(--line); }
+.places { margin: 4px 16px 8px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.places[hidden] { display: none; }
+.places .row { min-height: 44px; padding: 10px 14px; overflow-wrap: anywhere; }
+.places .row b { display: inline; }
+.places .row:last-child { border-bottom: 0; }
 header .tabs { margin: 0 -16px; padding-top: 8px; }
 form + .tabs { padding-top: 8px; }
 .unseen + form.open { padding-top: 16px; }
