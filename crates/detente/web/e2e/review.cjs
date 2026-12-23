@@ -128,6 +128,30 @@ test("a file marked viewed stays so", async () => {
   assert.deepEqual(wrong, []);
 });
 
+test("a link to a comment in the files leads to it", async () => {
+  const thread = hub.pull.reviewThreads.nodes.at(-1);
+  const { hash } = new URL(thread.comments.nodes.at(-1).url);
+  await signIn();
+  await page.goto(`${origin}/${hub.repo}/pull/${hub.pull.number}/files${hash.replace("discussion_", "")}`);
+  const said = page.locator(hash);
+  await page.locator(`${hash}.aimed`).waitFor();
+  // The files around it have their rows by then, and do not move it away.
+  await page.waitForTimeout(500);
+  const box = await said.boundingBox();
+  assert.ok(box.y >= 0 && box.y < page.viewportSize().height, `at ${box.y}`);
+  assert.equal(new URL(page.url()).hash, "");
+  await button("More actions", said).tap();
+  await button("Quote reply", said).tap();
+  const reply = page.locator(".thread", { has: said }).locator("textarea");
+  assert.match(await reply.inputValue(), /^> /);
+  // Left and come back to, the reply is still there.
+  await page.goto(origin);
+  await page.goto(`${origin}/pr/${hub.repo}/${hub.pull.number}${hash}`);
+  await page.locator(`${hash}.aimed`).waitFor();
+  assert.match(await reply.inputValue(), /^> /);
+  assert.deepEqual(wrong, []);
+});
+
 test("a stack is merged with what is below it, and followed to its end", async () => {
   hub.stacked();
   await signIn(`/pr/${hub.repo}/${hub.pull.number}`);

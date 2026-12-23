@@ -169,6 +169,8 @@ function answer(url) {
   await shot("thread");
   await page.locator(".thread .dots").first().click();
   await shot("comment-menu");
+  await open(`/pr/cli/cli/${number}#${new URL(fixture.pull.reviewThreads.nodes[1].comments.nodes[1].url).hash.slice(1)}`, ".aimed");
+  await shot("comment-linked");
   if (size === "wide") {
     await page.evaluate(() => window.localStorage.setItem("detente:split", "on"));
     await open(`/pr/cli/cli/${number}`, ".pair");

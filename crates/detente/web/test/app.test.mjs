@@ -520,7 +520,7 @@ test("a comment is previewed as GitHub draws it, and the first page lists mentio
   assert.deepEqual(sent.at(-1), { url: "/api/preview", body: { body: "see #7", repo: "o/r" } });
   const drawn = review.querySelector(".preview");
   assert.deepEqual([box.hidden, drawn.hidden, look.textContent, look.getAttribute("aria-pressed")], [true, false, "Write", "true"]);
-  assert.equal(drawn.querySelector("a").target, "_blank");
+  assert.equal(drawn.querySelector("a").getAttribute("href"), "/pr/o/r/7");
   // Back to writing, with what was written.
   look.click();
   assert.deepEqual([box.hidden, drawn.hidden, look.textContent, box.value], [false, true, "Preview", "see #7"]);
@@ -613,10 +613,10 @@ test("the first page lists what waits for review, and opens any other", async ()
   assert.equal(made.named("https://evil.example/o/r/pull/1"), null);
   const at = {
     "github.com/o/r/pull/12": "/pr/o/r/12", "http://www.github.com/o/r.git": "/pr/o/r", "https://github.com/o/r/": "/pr/o/r",
-    "https://github.com/o/r/issues/5#issuecomment-1": "/issue/o/r/5", "https://github.com/o/r/issues": "/issues/o/r", "https://github.com/o/r/issues?q=x": "/issues/o/r",
+    "https://github.com/o/r/issues/5#issuecomment-1": "/issue/o/r/5#issuecomment-1", "https://github.com/o/r/pull/12/files#r34": "/pr/o/r/12#discussion_r34", "https://github.com/o/r/issues": "/issues/o/r", "https://github.com/o/r/issues?q=x": "/issues/o/r",
     "https://github.com/o/r/commit/abc1234": "/commit/o/r/abc1234", "https://github.com/o/r/commit/HEAD": "/pr/o/r",
     "https://github.com/o/r/compare/v1...ann:x/y?expand=1": "/compare/o/r/v1...ann:x/y", "https://github.com/o/r/compare/x": "/pr/o/r",
-    "https://github.com/o/r/blob/main/src/a%20b.rs#L12-L14": "/code/o/r?ref=main&path=src%2Fa+b.rs#L12", "https://github.com/o/r/tree/v1": "/code/o/r?ref=v1",
+    "https://github.com/o/r/blob/main/src/a%20b.rs#L12-L14": "/code/o/r?ref=main&path=src%2Fa+b.rs#L12-L14", "https://github.com/o/r/blob/main/a.rs#L3C1-L4C2": "/code/o/r?ref=main&path=a.rs#L3-L4", "https://github.com/o/r/tree/v1": "/code/o/r?ref=v1",
     "https://github.com/o/r/tree/%zz": "/code/o/r?ref=%25zz",
     "https://github.com/o/r/actions/runs/9/job/11?pr=7": "/run/o/r/9", "https://github.com/o/r/actions": "/runs/o/r",
     "https://github.com/o/r/actions?query=x": "/runs/o/r", "https://github.com/o/r/actions/workflows/ci.yml": "/pr/o/r",
@@ -1470,7 +1470,7 @@ test("comments are reacted to, edited, deleted, and their suggestions committed"
   assert.deepEqual([more.hidden, dots.getAttribute("aria-expanded")], [false, "true"]);
   dots.click();
   assert.equal(more.hidden, true);
-  assert.deepEqual([...more.querySelectorAll("button, a, select")].map((b) => b.textContent.slice(0, 5)), ["React", "Edit", "Delet", "Open "]);
+  assert.deepEqual([...more.querySelectorAll("button, a, select")].map((b) => b.textContent.slice(0, 5)), ["React", "Quote", "Edit", "Delet", "Share", "Open "]);
   const link = more.querySelector("a");
   assert.deepEqual([link.getAttribute("href"), link.target], ["https://github.com/o/r/pull/7#discussion_r1", "_blank"]);
   assert.equal(view.querySelector("details.card .said .menu a"), null, "no link without its address");
@@ -2478,8 +2478,7 @@ test("a file is commented on and viewed whole, and the conversation says what ha
     "ann closed this", "ann reopened this", "ann merged this into main",
   ]);
   const first = talk.querySelector(".event");
-  assert.equal(first.querySelector("a").href, `https://github.com/o/r/pull/7/commits/${"a".repeat(40)}`);
-  assert.equal(first.querySelector("a").target, "_blank");
+  assert.equal(first.querySelector("a").getAttribute("href"), `/commit/o/r/${"a".repeat(40)}`);
   assert.ok(talk.querySelector(".event ~ .said"), "what was said later comes after");
   // A merge closes as well, which is not said twice; a close before it is.
   const merged = await page("/pr/o/r/7", answers({ ...p, state: "MERGED" }, files));
@@ -2657,6 +2656,98 @@ test("a tap on a line picks it to comment on, alone or with the lines to another
   window.getSelection = () => "some text";
   tap(4);
   assert.deepEqual(picked(), [5]);
+});
+
+test("links to what has a page here lead to it, the others to GitHub in a new tab", async () => {
+  const to = {
+    "https://github.com/o/r/pull/9": "/pr/o/r/9", "https://github.com/o/r/pull/9/files#r5": "/pr/o/r/9#discussion_r5",
+    "https://github.com/o/r/pull/9#pullrequestreview-6": "/pr/o/r/9#pullrequestreview-6", [`https://github.com/o/r/pull/9/commits/${COMMIT}`]: `/commit/o/r/${COMMIT}`,
+    "https://github.com/o/r/issues/3#issuecomment-1": "/issue/o/r/3#issuecomment-1", "https://github.com/o/r/issues": "/issues/o/r", "https://github.com/o/r/pulls": "/pr/o/r",
+    "https://github.com/o/r/commit/abc1234": "/commit/o/r/abc1234", "https://github.com/o/r/compare/a...b": "/compare/o/r/a...b",
+    "https://github.com/o/r/blob/main/a.rs#L2-L3": "/code/o/r?ref=main&path=a.rs#L2-L3", "https://github.com/o/r/tree/main": "/code/o/r?ref=main",
+    "https://github.com/o/r/actions": "/runs/o/r", "https://github.com/o/r/actions/runs/5/job/6": "/run/o/r/5",
+  };
+  // Pages there are none of here, other sites, and what is only part of a page.
+  const out = ["https://github.com/ann", "https://github.com/o/r", "https://github.com/orgs/o/teams", "https://github.com/o/r/wiki/pull", "https://github.com/o/r/pull/9/conflicts",
+    "https://github.com/o/r/actions/workflows/ci.yml", "https://github.com/o/r/commit/abc1234#commitcomment-1", "https://github.com/o/r/blob/main/a.png?raw=true",
+    "https://github.com/o/r/releases/tag/v1", "https://github.com/o/r/issues/new", "https://gist.github.com/o/r/pull/9", "https://x.example/o/r/pull/9", "mailto:a@x.example", "docs/a.md"];
+  const bodyHTML = [...Object.keys(to), ...out].map((href) => `<a href="${href}">x</a>`).join(" ");
+  const { view } = await page("/pr/o/r/7", answers(pull({ bodyHTML }), [file("a.rs")]));
+  const links = [...view.querySelectorAll("details.card .text")][0].querySelectorAll("a");
+  assert.deepEqual([...links].map((a) => [a.getAttribute("href"), a.target]), [...Object.values(to).map((path) => [path, ""]), ...out.map((href) => [href, "_blank"])]);
+});
+
+test("a link to a comment goes to it, wherever it is on the page", async () => {
+  const url = "https://github.com/o/r/pull/7";
+  const line = said("<p>why?</p>", { id: "PRRC_1", url: `${url}#discussion_r11`, body: "why?" });
+  const p = pull({ id: "P1", headRefOid: COMMIT, changedFiles: 1,
+    comments: { totalCount: 1, nodes: [said("<p>on it all</p>", { id: "IC_1", url: `${url}#issuecomment-12`, body: "on it all" })] },
+    reviews: { totalCount: 1, nodes: [said("<p>good</p>", { id: "PRR_1", state: "APPROVED", submittedAt: when, url: `${url}#pullrequestreview-13`, body: "good" })] },
+    reviewThreads: { totalCount: 1, nodes: [thread({ id: "T1", isResolved: true, comments: { totalCount: 1, nodes: [line] } })] } });
+  const given = answers(p, [file("a.rs")], ["a.rs"]);
+  // On the whole: the conversation opens at it, and the address is the page's again.
+  const { view, window, scrolled } = await page("/pr/o/r/7#issuecomment-12", given);
+  const mark = () => [...view.querySelectorAll(".aimed")].map((e) => e.id);
+  assert.deepEqual([mark(), scrolled.at(-1).id, window.location.hash], [["issuecomment-12"], "issuecomment-12", ""]);
+  assert.ok(view.querySelector(".aimed").closest("details").open);
+  // Another, from a link on the page: a resolved thread in a file that is folded opens.
+  const go = async (hash) => {
+    window.location.hash = hash;
+    await settle(window);
+    await settle(window);
+  };
+  await go("#discussion_r11");
+  assert.deepEqual([mark(), scrolled.at(-1).id, window.location.hash], [["discussion_r11"], "discussion_r11", ""]);
+  assert.ok(view.querySelector(".aimed").closest("details").open);
+  assert.equal(view.querySelector(".aimed").closest("[hidden]"), null);
+  await go("#pullrequestreview-13");
+  assert.deepEqual(mark(), ["pullrequestreview-13"]);
+  // One that is not here is on GitHub; what is no comment is left alone.
+  await go("#issuecomment-99");
+  assert.match(view.querySelector(".missed").textContent, /The comment linked to is not shown here/);
+  assert.equal(view.querySelector(".missed a").href, `${url}#issuecomment-99`);
+  await go("#other");
+  assert.equal(window.location.hash, "#other");
+  await go("#issuecomment-12");
+  assert.deepEqual([mark(), view.querySelector(".missed")], [["issuecomment-12"], null]);
+
+  const first = await page("/pr/o/r/7#discussion_r11", given);
+  assert.equal(first.view.querySelector(".aimed").id, "discussion_r11");
+  const issue = { id: "I1", number: 8, title: "Broken", url: "https://github.com/o/r/issues/8", state: "OPEN", createdAt: when, bodyHTML: "<p>It</p>", author: { login: "ann" },
+    assignees: { nodes: [] }, labels: { nodes: [] }, timelineItems: { pageInfo: {}, nodes: [] },
+    comments: { totalCount: 1, nodes: [said("<p>same</p>", { id: "IC_5", body: "same", url: "https://github.com/o/r/issues/8#issuecomment-5" })] } };
+  const on = await page("/issue/o/r/8#issuecomment-5", { "/api/issue/o/r/8": issue });
+  assert.equal(on.view.querySelector(".aimed").id, "issuecomment-5");
+  const off = await page("/issue/o/r/8#issuecomment-6", { "/api/issue/o/r/8": issue });
+  assert.equal(off.view.querySelector(".missed a").href, "https://github.com/o/r/issues/8#issuecomment-6");
+});
+
+test("a comment is quoted to answer it, where it was said, and its link is shared", async () => {
+  const url = "https://github.com/o/r/pull/7";
+  const p = pull({ id: "P1", headRefOid: COMMIT, changedFiles: 1, reviews: { totalCount: 0, nodes: [] },
+    comments: { totalCount: 1, nodes: [said("<p>one</p>", { id: "IC_1", url: `${url}#issuecomment-12`, body: "one\r\n\r\ntwo\n" })] },
+    reviewThreads: { totalCount: 2, nodes: [thread({ id: "T1", comments: { totalCount: 1, nodes: [said("<p>why?</p>", { id: "PRRC_1", url: `${url}#discussion_r11`, body: "why?" })] } }),
+      thread({ line: 3, comments: { totalCount: 1, nodes: [said("<p>so?</p>", { id: "PRRC_2", body: "so?" })] } })] } });
+  const shared = [];
+  const { view, window } = await page("/pr/o/r/7", answers(p, [file("a.rs")]), (w) => { w.navigator.share = async (link) => { shared.push(link.url); }; });
+  const [whole] = view.querySelectorAll("#issuecomment-12");
+  const review = view.querySelector("#review textarea");
+  review.value = "Hello";
+  button(whole, "Quote reply").click();
+  assert.equal(review.value, "Hello\n\n> one\n>\n> two\n\n");
+  assert.equal(window.document.activeElement, review);
+  const [answered, alone] = view.querySelectorAll(".file .thread");
+  button(answered, "Quote reply").click();
+  assert.equal(answered.querySelector("textarea").value, "> why?\n\n");
+  assert.equal(button(alone, "Quote reply"), undefined, "nothing to answer it in");
+  assert.equal(button(alone, "Share"), undefined, "no address of its own");
+  // A reply being written is there when the page is read again.
+  assert.deepEqual(JSON.parse(window.localStorage.getItem("writing:o/r/7")), { review: review.value, "reply T1": "> why?\n\n" });
+  const again = await page("/pr/o/r/7", answers(p, [file("a.rs")]), (w) => w.localStorage.setItem("writing:o/r/7", JSON.stringify({ "reply T1": "half" })));
+  assert.equal(again.view.querySelector(".file .thread textarea").value, "half");
+  button(whole, "Share").click();
+  await settle(window);
+  assert.deepEqual(shared, ["https://detente.example/pr/o/r/7#issuecomment-12"]);
 });
 
 test("an issue is read, commented on, edited, labeled, assigned, closed, and reopened", async () => {

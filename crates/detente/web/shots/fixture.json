@@ -21,6 +21,7 @@
      "bodyHTML": "<p dir=\"auto\">Hallo</p>",
      "createdAt": "2026-12-16T00:23:36Z",
      "id": "IC_kwDODKw3uc8AAAABzjQPfQ",
+     "url": "https://github.com/cli/cli/pull/15365#issuecomment-101",
      "reactionGroups": [
       {
        "content": "THUMBS_UP",
@@ -396,6 +397,7 @@
         "bodyHTML": "<p dir=\"auto\">\ud83d\uded1 Requirement: Bound blob buffering before writing files</p>\n<p dir=\"auto\">All selected blobs are retained before any file is written, and the shared cache keeps those bytes afterward. Memory therefore grows with the entire installation: 50 distinct 20 MiB assets retain at least 1 GiB of raw data, excluding response buffers, so large installs can exhaust memory. Use a byte-bounded download/write pipeline or disk-backed cache while retaining deduplication.</p>",
         "createdAt": "2026-12-15T20:48:31Z",
         "id": "PRRC_kwDODKw3uc8AAAABJj3Gsg",
+        "url": "https://github.com/cli/cli/pull/15365#discussion_r102",
         "reactionGroups": [
          {
           "content": "THUMBS_UP",
@@ -466,6 +468,7 @@
         "bodyHTML": "<p dir=\"auto\">Fixed in <a class=\"commit-link\" data-hovercard-type=\"commit\" data-hovercard-url=\"https://github.com/cli/cli/commit/08228e9d7f03841ef10a65d52ed99b0a910ef09a/hovercard\" href=\"https://github.com/cli/cli/commit/08228e9d7f03841ef10a65d52ed99b0a910ef09a\"><tt>08228e9</tt></a>. <code class=\"notranslate\">FetchBlobsFunc</code> now streams each unique blob through a 16 MiB in-flight byte budget and writes every destination referencing that SHA as soon as it arrives instead of retaining all blobs in memory. <code class=\"notranslate\">BlobCache</code> caps RAM at 16 MiB, skips retaining newly downloaded blobs on single-plan or final-plan installs, and spills overflow entries to a temporary directory cleaned up via <code class=\"notranslate\">Close()</code> when installing across multiple target directories. Added unit tests for <code class=\"notranslate\">BlobCache</code> caps/disk spill, in-flight byte budgeting, and multi-plan disk-spilled reuse.</p>",
         "createdAt": "2026-12-15T22:04:24Z",
         "id": "PRRC_kwDODKw3uc8AAAABJkzcYw",
+        "url": "https://github.com/cli/cli/pull/15365#discussion_r103",
         "reactionGroups": [
          {
           "content": "THUMBS_UP",
@@ -551,6 +554,7 @@
         "bodyHTML": "<p dir=\"auto\">\ud83d\uded1 Requirement: Preserve descriptions when GraphQL truncates frontmatter</p>\n<p dir=\"auto\">A valid SKILL.md can have a short description but more than 512 KB of frontmatter, for example through a large metadata value. If GraphQL truncates before the closing delimiter, the parser returns empty metadata, and this path silently loses the description in listings and interactive search instead of fetching the complete blob as before. Queue REST fallback when truncated text cannot yield a description, and add a regression case.</p>",
         "createdAt": "2026-12-15T20:48:31Z",
         "id": "PRRC_kwDODKw3uc8AAAABJj3HBw",
+        "url": "https://github.com/cli/cli/pull/15365#discussion_r104",
         "reactionGroups": [
          {
           "content": "THUMBS_UP",
@@ -621,6 +625,7 @@
         "bodyHTML": "<p dir=\"auto\">Fixed in <a class=\"commit-link\" data-hovercard-type=\"commit\" data-hovercard-url=\"https://github.com/cli/cli/commit/08228e9d7f03841ef10a65d52ed99b0a910ef09a/hovercard\" href=\"https://github.com/cli/cli/commit/08228e9d7f03841ef10a65d52ed99b0a910ef09a\"><tt>08228e9</tt></a>. When GraphQL returns <code class=\"notranslate\">isTruncated: true</code> and parsing cannot extract a description from the truncated text, <code class=\"notranslate\">FetchDescriptionsWithCache</code> now queues the blob for REST fallback so the full <code class=\"notranslate\">SKILL.md</code> is parsed. Added a regression test in <code class=\"notranslate\">TestFetchDescriptionsWithCache</code> covering both truncated frontmatter (falling back to REST) and truncated bodies with complete leading frontmatter (succeeding without a REST call).</p>",
         "createdAt": "2026-12-15T22:04:24Z",
         "id": "PRRC_kwDODKw3uc8AAAABJkzccw",
+        "url": "https://github.com/cli/cli/pull/15365#discussion_r105",
         "reactionGroups": [
          {
           "content": "THUMBS_UP",
@@ -706,6 +711,7 @@
         "bodyHTML": "<p dir=\"auto\">\ud83d\uded1 Requirement: Cover multi-batch request boundaries</p>\n<p dir=\"auto\">All new blob-fetch tests fit within one GraphQL batch, leaving both split limits here unexercised. Add cases for 100 versus 101 distinct blobs and the byte-budget boundary, plus a multi-batch fetch where one batch falls back to REST. Assert query variables and complete results so the large-install batching path, not just single-request fetching, is regression-tested.</p>",
         "createdAt": "2026-12-15T20:48:32Z",
         "id": "PRRC_kwDODKw3uc8AAAABJj3HVg",
+        "url": "https://github.com/cli/cli/pull/15365#discussion_r106",
         "reactionGroups": [
          {
           "content": "THUMBS_UP",
@@ -776,6 +782,7 @@
         "bodyHTML": "<p dir=\"auto\">Added in <a class=\"commit-link\" data-hovercard-type=\"commit\" data-hovercard-url=\"https://github.com/cli/cli/commit/08228e9d7f03841ef10a65d52ed99b0a910ef09a/hovercard\" href=\"https://github.com/cli/cli/commit/08228e9d7f03841ef10a65d52ed99b0a910ef09a\"><tt>08228e9</tt></a>. <code class=\"notranslate\">TestFetchBlobs</code> now covers the exact batch count boundary (<code class=\"notranslate\">gqlMaxBlobsPerBatch</code> vs <code class=\"notranslate\">gqlMaxBlobsPerBatch + 1</code>, currently 80 vs 81 distinct blobs), the <code class=\"notranslate\">gqlMaxBytesPerBatch</code> byte-budget split, and a multi-batch fetch where one batch fails GraphQL and falls back to REST while the other succeeds. Each case asserts the GraphQL request count, query variables (<code class=\"notranslate\">owner</code>, <code class=\"notranslate\">repo</code>, and every OID variable), and complete returned bytes.</p>",
         "createdAt": "2026-12-15T22:04:24Z",
         "id": "PRRC_kwDODKw3uc8AAAABJkzcXw",
+        "url": "https://github.com/cli/cli/pull/15365#discussion_r107",
         "reactionGroups": [
          {
           "content": "THUMBS_UP",
