@@ -51,7 +51,9 @@ primary_region = "ewr"
   force_https = true
   auto_stop_machines = true
   auto_start_machines = true
-  min_machines_running = 0
+  # in the primary region; background work (nod's sweep and reminders, komino's
+  # timers) only runs while a machine does
+  min_machines_running = 1
   [http_service.concurrency]
     soft_limit = 100
     type = "requests"
