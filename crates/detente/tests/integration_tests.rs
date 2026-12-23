@@ -196,7 +196,7 @@ async fn graphql(
                 ],
                 "refs": { "totalCount": 3, "nodes": [
                     branch("a", "2026-12-01T00:00:00Z", Value::Null),
-                    branch("feat/x", "2026-12-20T00:00:00Z", json!({ "login": "ann" })),
+                    branch("feat/x", "2026-12-20T00:00:00Z", json!({ "login": "ann", "avatarUrl": "https://x/a" })),
                     branch("main", "2026-12-10T00:00:00Z", json!({ "login": "bo" })),
                 ] },
                 "pullRequests": { "nodes": [pull(9, "feat/x", true), pull(8, "a", false)] },
@@ -1610,7 +1610,7 @@ async fn commits_blame_and_releases_are_read() {
     sign_in(&server).await;
     let commits = server.get(history).await;
     commits.assert_json(&json!({
-        "rows": [{ "sha": "c1", "message": "add it", "author": "ann", "date": "2026-12-20T01:00:00Z" }],
+        "rows": [{ "sha": "c1", "message": "add it", "author": "ann", "date": "2026-12-20T01:00:00Z", "avatarUrl": "https://x/a" }],
         "more": false,
     }));
     server.get("/api/repo/o/r/history").await.assert_status_ok();
@@ -2329,10 +2329,12 @@ async fn a_pull_request_is_opened_from_a_branch() {
         let date = format!("2026-12-{date}T00:00:00Z");
         json!({ "name": name, "date": date, "message": "add it", "author": author, "pull": pull })
     };
+    let mut first = row("feat/x", "20", "ann", Value::Null);
+    first["avatarUrl"] = json!("https://x/a");
     server.get(branches).await.assert_json(&json!({
         "base": "main", "more": false, "template": "## Why",
         "branches": [
-            row("feat/x", "20", "ann", Value::Null),
+            first,
             row("main", "10", "bo", Value::Null),
             row("a", "01", "Ann", json!(8)),
         ],

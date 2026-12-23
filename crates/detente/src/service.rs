@@ -1069,10 +1069,19 @@ fn commit_row(c: &Value) -> Value {
     let message = c["commit"]["message"].as_str().unwrap_or_default();
     let author = c["author"]["login"].as_str();
     let author = author.or(c["commit"]["author"]["name"].as_str());
-    json!({
+    let row = json!({
         "sha": c["sha"], "message": message.lines().next().unwrap_or_default(),
         "author": author, "date": c["commit"]["author"]["date"],
-    })
+    });
+    pictured(row, &c["author"]["avatar_url"])
+}
+
+/// `row` with its author's picture, where GitHub gives one.
+fn pictured(mut row: Value, picture: &Value) -> Value {
+    if picture.is_string() {
+        row["avatarUrl"] = picture.clone();
+    }
+    row
 }
 
 /// A commit, branch, or tag named in a query, encoded for GitHub's URLs, or none when git
@@ -1143,6 +1152,7 @@ async fn changes(
                 "title": title, "body": body.trim(), "files": files_of(&r["files"]),
                 "url": r["html_url"], "base": r["parents"][0]["sha"], "head": r["sha"],
                 "author": row["author"], "date": row["date"], "commits": [],
+                "avatarUrl": row["avatarUrl"],
             })
         }
     });
@@ -1297,11 +1307,7 @@ async fn latest(
     let path = format!("{}/commits?per_page=1{of}{at}", named.repo_path());
     let read = github::get(&state, &session.token, &path).await;
     let found = read.map(|r| match r[0].is_object() {
-        true => {
-            let mut row = commit_row(&r[0]);
-            row["avatarUrl"] = r[0]["author"]["avatar_url"].clone();
-            row
-        }
+        true => commit_row(&r[0]),
         false => Value::Null,
     });
     answer(&state, jar, found)

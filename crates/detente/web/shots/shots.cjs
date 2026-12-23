@@ -79,6 +79,12 @@ gh auth login</code></pre><ul><li>macOS</li><li>Linux</li><li>Windows</li></ul>`
 /** What the app was not given where it is installed. */
 let missing = [];
 
+/** Gives whoever is named a picture, as GitHub does. */
+function pictured(_, value) {
+  const name = value?.login || (typeof value?.author === "string" && value.author);
+  return name ? { ...value, avatarUrl: `https://avatars.test/${name}` } : value;
+}
+
 /** What the site answers at `url`, or nothing. */
 function answer(url) {
   const at = url.pathname;
@@ -107,6 +113,7 @@ function answer(url) {
       url: "https://github.com/cli/cli/releases/tag/v2.108.0", assets: [{ name: "gh_2.108.0_checksums.txt", size: 1971, downloads: 107394, url: "https://github.com/x" }] };
     return { rows: [{ ...release, tag: "v2.109.0-pre", name: "2.109.0 preview", isPrerelease: true }, release, { ...release, tag: "v2.107.0", name: "GitHub CLI 2.107.0" }], more: true };
   }
+  if (at.endsWith("/people")) return ["babakks", "BagToad", "williammartin"];
   if (at.endsWith("/labels")) return ["bug", "enhancement", "gh-skill"].map((name) => ({ name }));
   if (at.endsWith("/refs")) return { default: "trunk", branches: ["babakks/expiring-tokens", "bagtoad/speed-up-skill-add", "trunk"], tags: ["v2.90.0", "v2.89.1", "v2.89.0"], more: true };
   if (at.endsWith("/latest")) return { sha: "c".repeat(40), message: "Speed up `gh skill install` with GraphQL batching", author: "BagToad", date: RUN.startedAt };
@@ -144,10 +151,14 @@ function answer(url) {
   page.on("pageerror", (error) => { failed = true; console.error(`error in the page: ${error.message}`); });
   await page.route("**/*", (route) => {
     const url = new URL(route.request().url());
+    if (url.host === "avatars.test") {
+      const hue = [...url.pathname].reduce((sum, c) => sum + c.charCodeAt(0) * 47, 0) % 360;
+      return route.fulfill({ contentType: "image/svg+xml", body: `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="hsl(${hue} 60% 55%)"/></svg>` });
+    }
     if (url.host !== "detente.test") return route.abort();
     if (url.pathname.startsWith("/api/")) {
       const body = answer(url);
-      return route.fulfill({ status: body ? 200 : 404, contentType: "application/json", body: JSON.stringify(body || { error: "not in the fixture" }) });
+      return route.fulfill({ status: body ? 200 : 404, contentType: "application/json", body: JSON.stringify(body || { error: "not in the fixture" }, pictured) });
     }
     const name = { "/about": "about.html", "/landing": "landing.html" }[url.pathname] || url.pathname.slice(1);
     const file = fs.existsSync(path.join(assets, name)) && name ? name : "index.html";
@@ -186,6 +197,10 @@ function answer(url) {
   await shot("search");
   await open("/issue/cli/cli/12", "textarea");
   await shot("issue");
+  await page.locator("#bar button", { hasText: "Comment" }).click();
+  await page.keyboard.type("Thanks @b");
+  await page.locator(".mentions button").first().waitFor();
+  await shot("mention");
   await open("/about", "main");
   await shot("about");
   await open("/landing", "main");

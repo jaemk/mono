@@ -3239,6 +3239,44 @@ test("a pull request is put into another branch", async () => {
   assert.equal(asked.filter((a) => a === "GET /api/pull/o/r/7").length, before + 1, "its changes are read again");
 });
 
+test("a mention is finished with a tap, and an issue has a bar", async () => {
+  const people = ["andy", "bo", "ann"];
+  const issue = { id: "I_9", number: 9, title: "Nine", url: "https://github.com/o/r/issues/9", state: "OPEN", createdAt: when, updatedAt: when, author: { login: "abe", avatarUrl: "https://x/abe" },
+    assignees: { nodes: [{ login: "bo", avatarUrl: "https://x/bo?v=4" }] }, comments: { totalCount: 1, nodes: [said("<p>hi</p>")] }, repository: { viewerPermission: "READ" } };
+  const { view, bar, window, scrolled, asked } = await page("/issue/o/r/9", { "/api/issue/o/r/9": issue, "/api/pull/o/r/9/people": people });
+  const box = view.querySelector("textarea");
+  const type = async (text, at = text.length) => {
+    box.value = text;
+    box.setSelectionRange(at, at);
+    box.dispatchEvent(new window.Event("input"));
+    await settle(window);
+    const list = view.querySelector(".mentions");
+    return list.hidden ? null : [...list.querySelectorAll("button")].map((b) => b.textContent);
+  };
+  assert.equal(await type("mail a@"), null);
+  assert.ok(!asked.some((a) => /people/.test(a)), "asked for once there is one to name");
+  // Those on the page come first, each once.
+  assert.deepEqual(await type("hi @a"), ["@abe", "@ann", "@andy"]);
+  assert.deepEqual(await type("hi @AN, you", 6), ["@ann", "@andy"]);
+  button(view, "@andy").click();
+  assert.deepEqual([box.value, box.selectionStart], ["hi @andy , you", 9]);
+  assert.equal(await type("@bo"), null, "it is whole");
+  assert.equal(await type("(@z"), null);
+
+  assert.equal(view.querySelector(".facts img.avatar").getAttribute("src"), "https://x/abe?s=40");
+  assert.equal(view.querySelector(".label img.avatar").getAttribute("src"), "https://x/bo?v=4&s=40");
+  assert.equal(bar.hidden, false);
+  assert.deepEqual([...bar.querySelectorAll("button")].map((b) => b.textContent), ["Top", "Latest (1)", "Comment", "Share"]);
+  button(bar, "Latest (1)").click();
+  assert.equal(scrolled.at(-1), view.querySelector(".said"));
+  button(bar, "Comment").click();
+  assert.equal(window.document.activeElement, box);
+  button(bar, "Top").click();
+  assert.equal(scrolled.at(-1), view);
+  const quiet = await page("/issue/o/r/9", { "/api/issue/o/r/9": { ...issue, comments: { totalCount: 0, nodes: [] } } });
+  assert.equal(button(quiet.bar, "Latest (0)").disabled, true);
+});
+
 test("an issue starts from a template, and is closed with what is written", async () => {
   const templates = [{ name: "Bug", title: "[Bug] ", about: "It breaks", body: "## Steps\r\n", labels: ["bug", "triage"] }, { name: "Idea", title: "", about: null, body: "## Why", labels: [] }];
   const given = { "/api/repo/o/r/templates": templates, "/api/repo/o/r/issue": { number: 12 } };
