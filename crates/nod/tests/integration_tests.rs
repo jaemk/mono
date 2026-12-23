@@ -427,6 +427,20 @@ async fn test_asking_cools_off_then_waits_for_the_partner() {
     let n = notes(&alex).await;
     assert_eq!(n.len(), 1);
     assert_eq!(n[0]["body"], "$180, done sleeping on it.");
+    // and James is asked whether it's still wanted, with a way to let it go
+    let n = notes(&james).await;
+    assert_eq!(n.len(), 1);
+    assert_eq!(n[0]["title"], "Still want keyboard?");
+    assert_eq!(
+        n[0]["body"],
+        "$180. You slept on it, and Alex can decide now."
+    );
+    assert_eq!(
+        n[0]["let_go"],
+        json!({ "price_cents": 18_000, "price": "$180" })
+    );
+    assert!(n[0].get("let_go_cents").is_none());
+    assert!(n[0].get("decide").is_none());
     let v: Value = alex.get(&format!("/api/requests/{}", id(&kb))).await.json();
     assert_eq!(v["state"], "waiting");
     let kinds: Vec<&str> = v["events"]
@@ -566,10 +580,18 @@ async fn test_not_now_parks_until_the_sweep_brings_it_back() {
     )
     .await;
     assert_eq!(nod::sweep::run(&state.db).await.unwrap().back, 1);
-    for who in [&james, &alex] {
-        let n = notes(who).await;
-        assert_eq!(n.last().unwrap()["title"], "Back from later: lens");
-    }
+    let n = notes(&alex).await;
+    assert_eq!(n.last().unwrap()["title"], "Back from later: lens");
+    assert_eq!(n.last().unwrap()["body"], "$49");
+    // the requester is asked whether they still want it
+    let n = notes(&james).await;
+    let n = n.last().unwrap();
+    assert_eq!(n["title"], "Still want lens?");
+    assert_eq!(
+        n["body"],
+        "$49. It's back from later, and Alex can decide now."
+    );
+    assert_eq!(n["let_go"]["price"], "$49");
     let v: Value = james.get(&format!("/api/requests/{lens}")).await.json();
     assert_eq!(v["state"], "waiting");
 }
@@ -891,7 +913,7 @@ async fn test_a_notification_to_decide_carries_what_its_buttons_need() {
     nod::sweep::run(&state.db).await.unwrap();
     assert!(notes(&alex).await[0]["decide"].is_object());
     let n = notes(&james).await;
-    assert_eq!(n.last().unwrap()["title"], "Back from later: socks");
+    assert_eq!(n.last().unwrap()["title"], "Still want socks?");
     assert!(n.last().unwrap().get("decide").is_none());
 }
 
@@ -1122,12 +1144,17 @@ async fn test_small_buys_and_the_allowance() {
     decide(&alex, socks, json!({ "decision": "yes" }))
         .await
         .assert_status_ok();
+    // approved and not bought yet is told apart from spent
+    let a = home(&james).await["allowance"].clone();
+    assert_eq!(a["spent_cents"], 650);
+    assert_eq!(a["open_cents"], 3_200);
     act(&james, socks, "bought", json!({ "actual_cents": 3_000 }))
         .await
         .assert_status_ok();
     let h = home(&james).await;
     assert_eq!(h["allowance"]["cents"], 20_000);
     assert_eq!(h["allowance"]["spent_cents"], 3_650);
+    assert_eq!(h["allowance"]["open_cents"], 0);
     assert_eq!(home(&alex).await["partner_allowance"]["spent_cents"], 3_650);
     // the ask form and a request's page show it too, to either member
     let r: Value = james.get("/api/rules").await.json();
@@ -1184,11 +1211,13 @@ async fn test_the_purchase_limit_counts_what_was_bought_in_its_period() {
 
     // a request counts once bought, and a small buy when logged
     let hat = id(&ask(&james, "hat", 2_000).await);
-    let standing = |bought: i64| json!({ "count": 2, "period": "week", "bought": bought });
+    let count = |bought: i64, open: i64| json!({ "count": 2, "period": "week", "bought": bought, "open": open });
+    let standing = |bought: i64| count(bought, 0);
     assert_eq!(home(&james).await["buys"], standing(0));
     decide(&alex, hat, json!({ "decision": "yes" }))
         .await
         .assert_status_ok();
+    assert_eq!(home(&james).await["buys"], count(0, 1));
     act(&james, hat, "bought", json!({}))
         .await
         .assert_status_ok();
@@ -1221,7 +1250,7 @@ async fn test_the_purchase_limit_counts_what_was_bought_in_its_period() {
         hat,
     )
     .await;
-    assert_eq!(home(&james).await["buys"], standing(2));
+    assert_eq!(home(&james).await["buys"], count(2, 1));
     rules["buy_limit"] = Value::Null;
     post(&alex, "/api/rules", rules).await.assert_status_ok();
     assert_eq!(home(&james).await["buys"], Value::Null);
@@ -1253,6 +1282,225 @@ async fn test_comments_reach_the_other_member() {
     assert_eq!(events.last().unwrap()["by"], "James");
     assert_eq!(events.last().unwrap()["data"]["text"], "It's soldered.");
     assert_eq!(notes(&alex).await[0]["title"], "James on keyboard");
+}
+
+#[tokio::test]
+async fn test_the_last_thing_said_comes_with_a_request() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let kb = id(&ask(&james, "keyboard", 4_900).await);
+    let seen = |server: &TestServer| {
+        let req = server.get(&format!("/api/requests/{kb}"));
+        async move { req.await.json::<Value>() }
+    };
+    let v = seen(&james).await;
+    assert_eq!(v["said"], Value::Null);
+    assert_eq!(v["comments"], 0);
+    act(
+        &alex,
+        kb,
+        "comment",
+        json!({ "text": "Is the old one dead?" }),
+    )
+    .await
+    .assert_status_ok();
+    let said = |mine: bool, by: &str, text: &str| json!({ "mine": mine, "by": by, "text": text });
+    assert_eq!(
+        home(&james).await["mine"][0]["said"],
+        said(false, "Alex", "Is the old one dead?")
+    );
+    act(&james, kb, "comment", json!({ "text": "Very." }))
+        .await
+        .assert_status_ok();
+    let card = home(&alex).await["decide"][0].clone();
+    assert_eq!(card["said"], said(false, "James", "Very."));
+    assert_eq!(card["comments"], 2);
+    assert_eq!(seen(&james).await["said"], said(true, "James", "Very."));
+    // a decision without a note says nothing, and one with a note does
+    decide(&alex, kb, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    assert_eq!(seen(&james).await["said"], said(true, "James", "Very."));
+    act(&alex, kb, "reopen", json!({})).await.assert_status_ok();
+    decide(
+        &alex,
+        kb,
+        json!({ "decision": "no", "note": "after the holidays" }),
+    )
+    .await
+    .assert_status_ok();
+    let v = seen(&james).await;
+    assert_eq!(v["said"], said(false, "Alex", "after the holidays"));
+    assert_eq!(v["comments"], 2, "a note isn't a comment");
+}
+
+#[tokio::test]
+async fn test_what_ended_lately_stays_on_the_requesters_home() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let ended = |h: Value| -> Vec<String> {
+        h["ended"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["title"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let hat = id(&ask(&james, "hat", 2_000).await);
+    let cap = id(&ask(&james, "cap", 2_000).await);
+    let bag = id(&ask(&james, "bag", 2_000).await);
+    for (r, decision) in [(hat, "no"), (cap, "yes")] {
+        decide(&alex, r, json!({ "decision": decision }))
+            .await
+            .assert_status_ok();
+    }
+    // James did this one
+    act(&james, bag, "withdraw", json!({}))
+        .await
+        .assert_status_ok();
+    assert_eq!(ended(home(&james).await), ["hat"]);
+    assert!(ended(home(&alex).await).is_empty());
+    exec(
+        &state,
+        "UPDATE requests SET approval_ends = now() - interval '1 minute' WHERE id = $1",
+        cap,
+    )
+    .await;
+    nod::sweep::run(&state.db).await.unwrap();
+    assert_eq!(ended(home(&james).await), ["cap", "hat"]);
+    // not once it's asked again, nor after a week
+    act(&james, hat, "again", json!({}))
+        .await
+        .assert_status_ok();
+    assert_eq!(ended(home(&james).await), ["cap"]);
+    exec(
+        &state,
+        "UPDATE requests SET ended_at = now() - interval '8 days' WHERE id = $1",
+        cap,
+    )
+    .await;
+    assert!(ended(home(&james).await).is_empty());
+}
+
+#[tokio::test]
+async fn test_bought_by_mistake_can_be_taken_back_for_a_day() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let hat = id(&ask(&james, "hat", 2_000).await);
+    act(&james, hat, "not-bought", json!({}))
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    decide(&alex, hat, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    act(&james, hat, "bought", json!({}))
+        .await
+        .assert_status_ok();
+    act(&alex, hat, "not-bought", json!({}))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    // even if the approval would have run out since
+    exec(
+        &state,
+        "UPDATE requests SET approval_ends = now() - interval '1 minute' WHERE id = $1",
+        hat,
+    )
+    .await;
+    notes(&alex).await;
+    let v: Value = act(&james, hat, "not-bought", json!({})).await.json();
+    assert_eq!(v["state"], "approved");
+    assert_eq!(v["approved_cents"], 2_000);
+    for gone in ["actual_cents", "bought_at", "ended_at"] {
+        assert_eq!(v[gone], Value::Null, "{gone}");
+    }
+    assert_eq!(
+        v["events"].as_array().unwrap().last().unwrap()["kind"],
+        "not_bought"
+    );
+    let n = notes(&alex).await;
+    assert_eq!(n.len(), 1);
+    assert_eq!(n[0]["title"], "James hasn't bought hat after all");
+    assert_eq!(nod::sweep::run(&state.db).await.unwrap().expired, 0);
+
+    act(&james, hat, "bought", json!({}))
+        .await
+        .assert_status_ok();
+    exec(
+        &state,
+        "UPDATE requests SET bought_at = now() - interval '25 hours' WHERE id = $1",
+        hat,
+    )
+    .await;
+    let late = act(&james, hat, "not-bought", json!({})).await;
+    late.assert_status(StatusCode::CONFLICT);
+    assert_eq!(
+        late.json::<Value>()["message"],
+        "that was bought over a day ago; mark it returned instead"
+    );
+}
+
+#[tokio::test]
+async fn test_a_returned_purchase_no_longer_counts_as_spent() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let mut rules: Value = alex.get("/api/rules").await.json::<Value>()["partner"].clone();
+    rules["allowance_cents"] = json!(20_000);
+    rules["buy_limit"] = json!({ "count": 2, "period": "year" });
+    post(&alex, "/api/rules", rules).await.assert_status_ok();
+    let hat = id(&ask(&james, "hat", 2_000).await);
+    act(&james, hat, "returned", json!({}))
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    decide(&alex, hat, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    act(&james, hat, "bought", json!({ "actual_cents": 1_850 }))
+        .await
+        .assert_status_ok();
+    let h = home(&james).await;
+    assert_eq!(h["allowance"]["spent_cents"], 1_850);
+    assert_eq!(h["buys"]["bought"], 1);
+    assert_eq!(h["kept_year_cents"], 0);
+
+    act(&alex, hat, "returned", json!({}))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    notes(&alex).await;
+    let v: Value = act(&james, hat, "returned", json!({})).await.json();
+    assert_eq!(v["state"], "returned");
+    assert_eq!(v["actual_cents"], 1_850);
+    let last = v["events"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last["kind"], "returned");
+    assert_eq!(last["data"]["actual_cents"], 1_850);
+    let n = notes(&alex).await;
+    assert_eq!(n[0]["title"], "James returned hat");
+    assert_eq!(n[0]["body"], "$18.50 back.");
+    let h = home(&james).await;
+    assert_eq!(h["allowance"]["spent_cents"], 0);
+    assert_eq!(h["buys"]["bought"], 0);
+    assert_eq!(h["kept_year_cents"], 1_850);
+
+    // it ended, so it's in the history and was approved, and is done with
+    let hist: Value = james.get("/api/history").await.json();
+    assert_eq!(hist["requests"][0]["state"], "returned");
+    let stats: Value = james.get("/api/stats").await.json();
+    let months = stats["mine"]["months"].as_array().unwrap();
+    let sum = |field: &str| -> i64 { months.iter().map(|m| m[field].as_i64().unwrap()).sum() };
+    assert_eq!(sum("approved"), 1);
+    assert_eq!(sum("bought_cents"), 0);
+    assert_eq!(sum("kept_cents"), 1_850);
+    for what in ["returned", "not-bought", "again", "withdraw"] {
+        act(&james, hat, what, json!({}))
+            .await
+            .assert_status(StatusCode::CONFLICT);
+    }
+    exec(
+        &state,
+        "UPDATE requests SET bought_at = now() - interval '31 days' WHERE id = $1",
+        hat,
+    )
+    .await;
+    assert_eq!(nod::sweep::run(&state.db).await.unwrap().worth, 0);
 }
 
 #[tokio::test]
@@ -1314,6 +1562,67 @@ async fn test_worth_it_is_asked_a_month_after_buying() {
     );
     assert_eq!(stats["mine"]["categories"][0]["spent_cents"], 4_900);
     assert_eq!(stats["partner"]["months"].as_array().unwrap().len(), 12);
+}
+
+#[tokio::test]
+async fn test_asking_knows_what_was_asked_for_and_rated_before() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let rules: Value = james.get("/api/rules").await.json();
+    assert_eq!(rules["rated"], json!({}));
+    assert_eq!(rules["earlier"], json!([]));
+    for (title, rating) in [("lamp", 2), ("cable", 3)] {
+        let r = id(&ask(&james, title, 2_000).await);
+        decide(&alex, r, json!({ "decision": "yes" }))
+            .await
+            .assert_status_ok();
+        act(&james, r, "bought", json!({})).await.assert_status_ok();
+        exec(
+            &state,
+            "UPDATE requests SET bought_at = now() - interval '31 days' WHERE id = $1",
+            r,
+        )
+        .await;
+        // its own rating is not part of what it's compared to
+        let v: Value = act(&james, r, "worth", json!({ "rating": rating }))
+            .await
+            .json();
+        let others = if title == "lamp" {
+            Value::Null
+        } else {
+            // a whole average comes back from postgres as an integer
+            json!({ "n": 1, "avg": 2 })
+        };
+        assert_eq!(v["rated"], others, "{title}");
+    }
+    let hat = id(&ask(&james, "hat", 2_000).await);
+    decide(&alex, hat, json!({ "decision": "no" }))
+        .await
+        .assert_status_ok();
+    let again: Value = act(&james, hat, "again", json!({})).await.json();
+
+    let rules: Value = james.get("/api/rules").await.json();
+    assert_eq!(rules["rated"], json!({ "tech": { "n": 2, "avg": 2.5 } }));
+    // newest first, and only the last ask of a chain
+    let earlier = rules["earlier"].as_array().unwrap();
+    let seen: Vec<(&str, &str)> = earlier
+        .iter()
+        .map(|r| (r["title"].as_str().unwrap(), r["state"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        seen,
+        [("hat", "waiting"), ("cable", "bought"), ("lamp", "bought")]
+    );
+    assert_eq!(earlier[0]["id"], again["id"]);
+    assert_eq!(earlier[2]["worth_rating"], 2);
+    assert_eq!(earlier[2]["actual_cents"], 2_000);
+    // the approver sees it on the card, and has no such record of their own
+    let card = home(&alex).await["decide"][0].clone();
+    assert_eq!(card["rated"], json!({ "n": 2, "avg": 2.5 }));
+    assert_eq!(card["prior_id"], hat);
+    let rules: Value = alex.get("/api/rules").await.json();
+    assert_eq!(rules["rated"], json!({}));
+    assert_eq!(rules["earlier"], json!([]));
 }
 
 #[tokio::test]
@@ -1674,6 +1983,9 @@ async fn test_a_push_wakes_each_device_which_shows_each_notification_once() {
     for (_, headers, len) in &hits {
         assert_eq!(*len, 0, "a push carries nothing");
         assert_eq!(headers["ttl"], "172800");
+        // heard now, and replaced by the next if it's still undelivered
+        assert_eq!(headers["urgency"], "high");
+        assert_eq!(headers["topic"], "nod");
         let auth = headers["authorization"].to_str().unwrap();
         let (token, k) = auth
             .strip_prefix("vapid t=")

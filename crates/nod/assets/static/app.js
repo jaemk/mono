@@ -32,6 +32,8 @@
   const UNDO_MS = 7000;
   // days after buying that "worth it?" is asked (NOD-24)
   const WORTH_DAYS = 30;
+  // how long "bought" can be taken back (NOD-46)
+  const UNBUY_MS = 24 * 3600000;
   // where a half-written ask is kept on this device (NOD-42)
   const DRAFT_KEY = "nod.draft";
   // the card animations, as in app.css
@@ -163,6 +165,24 @@
     return link || title ? { title, link } : null;
   }
 
+  /** The words of a title that say what it is: lower case, without short
+   *  ones or a plural's "s". */
+  function titleWords(title) {
+    return new Set(title.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 2).map((w) => (w.length > 3 ? w.replace(/s$/, "") : w)));
+  }
+
+  /** The first of `requests` that looks like `title`: all the words of one
+   *  are in the other (NOD-48). */
+  function sameThing(requests, title) {
+    const typed = titleWords(title);
+    if (!typed.size) return null;
+    return requests.find((r) => {
+      const had = titleWords(r.title);
+      const [few, many] = had.size < typed.size ? [had, typed] : [typed, had];
+      return few.size > 0 && [...few].every((w) => many.has(w));
+    }) || null;
+  }
+
   /** Which page a path is, and its parameter. */
   function parseRoute(pathname, search) {
     const rest = pathname.slice(BASE.length).replace(/\/+$/, "") || "/";
@@ -189,8 +209,13 @@
     let quietSeq = 0;
     // whether this device's push subscription was sent since the page loaded
     let pushSynced = false;
-    // the path last drawn, so only a new one scrolls to the top
+    // the path last drawn, so only a new one scrolls
     let shownAt = null;
+    // which of this tab's nod pages is open, counted from the first, and how
+    // far down each was left, so going back returns to the same place
+    let depth = 0;
+    const places = new Map();
+    let place = 0;
     let ticker = null;
     let toastTimer = null;
     const listeners = [];
@@ -235,15 +260,17 @@
     }
 
     /** Draw a page. A page drawn again where it was (a refresh, or after an
-     *  action on it) keeps its scroll; a new one starts at the top. A refresh
-     *  gives way to someone who started on the page while it loaded. */
+     *  action on it) keeps its scroll; a new one starts at the top, and one
+     *  gone back to where it was left. A refresh gives way to someone who
+     *  started on the page while it loaded. */
     function show(...kids) {
       const main = $("view");
       if (quietSeq === seq && !untouched()) return;
       main.replaceChildren(...kids.flat(Infinity).filter((k) => k !== null && k !== undefined && k !== false));
       const at = win.location.pathname + win.location.search;
-      if (at !== shownAt && win.scrollTo) win.scrollTo(0, 0);
+      if (at !== shownAt && win.scrollTo) win.scrollTo(0, place);
       shownAt = at;
+      place = 0;
     }
 
     /** Show a message for a moment, with an `undo` button if it's given what
@@ -408,7 +435,22 @@
      *  (a used link, a sent form); nor does opening the page already open. */
     function go(path, replace) {
       const same = path === win.location.pathname + win.location.search;
-      win.history[replace || same ? "replaceState" : "pushState"](null, "", path);
+      const stay = replace || same;
+      if (!stay) {
+        places.set(depth, win.scrollY || 0);
+        depth++;
+      }
+      win.history[stay ? "replaceState" : "pushState"]({ depth }, "", path);
+      shownAt = null;
+      place = 0;
+      return render();
+    }
+
+    /** The browser went back or forward. */
+    function onPop(e) {
+      places.set(depth, win.scrollY || 0);
+      depth = (e.state && e.state.depth) || 0;
+      place = places.get(depth) || 0;
       shownAt = null;
       return render();
     }
@@ -417,7 +459,10 @@
       const a = e.target.closest && e.target.closest("a[data-nav]");
       if (!a || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       e.preventDefault();
-      go(a.getAttribute("href"));
+      // back to the page they came from; the link's own is for a page opened
+      // straight from a notification
+      if (a.classList.contains("back") && depth > 0) win.history.back();
+      else go(a.getAttribute("href"));
     }
 
     function chrome(signedIn) {
@@ -443,6 +488,16 @@
       seq++;
       const mine = seq;
       quietSeq = quiet ? seq : 0;
+      // the page dims if what replaces it is slow (app.css)
+      if (!quiet) $("view").setAttribute("aria-busy", "true");
+      try {
+        return await draw(quiet, mine);
+      } finally {
+        if (mine === seq) $("view").removeAttribute("aria-busy");
+      }
+    }
+
+    async function draw(quiet, mine) {
       const route = parseRoute(win.location.pathname, win.location.search);
       doc.title = TITLES[route.name] ? `${TITLES[route.name]} - nod` : "nod";
       try {
@@ -658,12 +713,19 @@
 
     /** The price that counts now: what was approved, or what it cost. */
     function currentCents(r) {
-      return r.state === "approved" ? r.approved_cents : r.state === "bought" ? r.actual_cents : r.price_cents;
+      return r.state === "approved" ? r.approved_cents : r.state === "bought" || r.state === "returned" ? r.actual_cents : r.price_cents;
+    }
+
+    /** What the partner said about my request, a comment or the note with
+     *  their decision, until I answer: read without opening it (NOD-45). */
+    function saidLine(r) {
+      return r.said && !r.said.mine ? el("span", { class: "said" }, el("b", {}, r.said.by + ":"), " " + r.said.text) : null;
     }
 
     function tag(r, meta, extra) {
       const cls = "tag " + r.state;
-      const inner = [el("span", { class: "title" }, r.title), el("span", { class: "meta" }, meta), price(currentCents(r), "price"), extra];
+      const inner = [el("span", { class: "title" }, r.title), el("span", { class: "meta" }, meta), price(currentCents(r), "price"),
+        r.mine ? saidLine(r) : null, extra];
       return el("div", { class: "tag-wrap", "data-id": String(r.id) },
         el("a", { class: cls, href: `${BASE}/r/${r.id}`, "data-nav": true }, inner));
     }
@@ -685,17 +747,21 @@
         el("div", { class: "tags" }, kids));
     }
 
-    /** A bar of `used` out of `most`, plum once over. */
-    function usage(label, used, most, usedText, mostText) {
+    /** A bar of `used` out of `most`, plum once over, then what is approved
+     *  and not bought yet (`more`) in green. */
+    function usage(label, used, most, more, text) {
       const pct = Math.min(100, (used / most) * 100);
+      const rest = Math.min(100 - pct, (more / most) * 100);
       return el("div", { class: "allow" },
-        el("div", { class: "allow-row" }, el("span", {}, label), el("span", {}, el("b", {}, usedText), ` of ${mostText}`)),
-        el("div", { class: "allow-bar" }, el("span", { class: used > most ? "over" : null, style: `width:${pct.toFixed(1)}%` })));
+        el("div", { class: "allow-row" }, el("span", {}, label),
+          el("span", {}, el("b", {}, text(used)), ` of ${text(most, true)}${more ? `, ${text(more)} approved` : ""}`)),
+        el("div", { class: "allow-bar" }, el("span", { class: used > most ? "over" : null, style: `width:${pct.toFixed(1)}%` }),
+          rest > 0 ? el("span", { class: "more", style: `width:${rest.toFixed(1)}%` }) : null));
     }
 
     /** This month against the allowance (NOD-22). */
     function allowanceLine(a) {
-      return a ? usage(a.month, a.spent_cents, a.cents, dollars(a.spent_cents), dollars(a.cents)) : null;
+      return a ? usage(a.month, a.spent_cents, a.cents, a.open_cents || 0, dollars) : null;
     }
 
     function purchases(n) {
@@ -704,7 +770,7 @@
 
     /** This period against the purchase limit (NOD-39). */
     function buysLine(b) {
-      return b ? usage("This " + b.period, b.bought, b.count, String(b.bought), purchases(b.count)) : null;
+      return b ? usage("This " + b.period, b.bought, b.count, b.open || 0, (n, all) => (all ? purchases(n) : String(n))) : null;
     }
 
     /** Stars for "worth it?" (NOD-24); `done` runs after saving. */
@@ -748,12 +814,15 @@
           say(body.dismiss ? "Skipped." : `Saved: ${r.title}, ${body.rating} of 5.`);
           return render();
         })));
-      const by = (s) => d.mine.filter((r) => r.state === s);
-      const approved = by("approved").map((r) => tag(r, [el("span", { class: "go" }, untilText(r.approval_ends) + " left"), " to buy",
+      // in each group, what happens soonest comes first
+      const by = (s, when) => d.mine.filter((r) => r.state === s).sort((a, b) => Date.parse(a[when]) - Date.parse(b[when]));
+      const approved = by("approved", "approval_ends").map((r) => tag(r, [el("span", { class: "go" }, untilText(r.approval_ends) + " left"), " to buy",
         r.approved_cents !== r.price_cents ? `, up to ${dollars(r.approved_cents)}` : ""]));
-      const waiting = by("waiting").map((r) => tag(r, "asked " + ago(now() - Date.parse(r.asked_at)) + (canNudge(r) ? ", open it to nudge" : "")));
-      const cooling = by("cooling").map((r) => tag(r, [el("span", { class: "sleep" }, untilText(r.decide_after)), ` until ${p} can say yes`], coolingBar(r)));
-      const parked = by("parked").map((r) => tag(r, "back " + dateText(r.parked_until)));
+      const waiting = by("waiting", "asked_at").map((r) => tag(r, "asked " + ago(now() - Date.parse(r.asked_at)) + (canNudge(r) ? ", open it to nudge" : "")));
+      const cooling = by("cooling", "decide_after").map((r) => tag(r, [el("span", { class: "sleep" }, untilText(r.decide_after)), ` until ${p} can say yes`], coolingBar(r)));
+      const parked = by("parked", "parked_until").map((r) => tag(r, "back " + dateText(r.parked_until)));
+      // absent from a server a deploy hasn't reached yet
+      const ended = (d.ended || []).map((r) => tag(r, r.state === "refused" ? `${p} said no, ${dateText(r.ended_at)}` : endedMeta(r)));
       const open = approved.length + waiting.length + cooling.length + parked.length;
       return show(
         worth,
@@ -765,6 +834,7 @@
         group("Sleeping on it", null, cooling),
         group("Later", "not now", parked),
         open ? null : el("p", { class: "empty" }, "Nothing open. Ask before you buy something."),
+        group("Not this time", "the last week", ended),
         el("nav", { class: "links", "aria-label": "More" }, nav(BASE + "/history", "history"), nav(BASE + "/stats", "stats"),
           nav(BASE + "/gifts", `gift ideas for ${p}`)),
         nav(BASE + "/ask", "ask for something", { class: "ask-fab" }));
@@ -783,15 +853,34 @@
     }
 
     /** What buying something at `cents` makes of the month's allowance
-     *  (NOD-22) and the purchase limit (NOD-39); null with neither set. */
-    function withThis(name, a, b, cents) {
-      const line = (text, over, after) => el("p", { class: "line" }, text + " With this: ", el("span", { class: over ? "over" : null }, after));
+     *  (NOD-22) and the purchase limit (NOD-39), with what is approved but
+     *  not bought yet, and how what was bought in its category was rated
+     *  (NOD-49); null with none of them. `asking` says that going over stops
+     *  nobody. */
+    function withThis(name, a, b, cents, { category, rated, asking } = {}) {
+      const line = (text, more, over, after) => el("p", { class: "line" }, text + (more ? `, ${more} more approved` : "") + ". With this: ",
+        el("span", { class: over ? "over" : null }, after));
+      // absent from a server a deploy hasn't reached yet
+      const spent = a ? a.spent_cents + (a.open_cents || 0) + cents : 0;
+      const count = b ? b.bought + (b.open || 0) + 1 : 0;
+      const over = Boolean((a && spent > a.cents) || (b && count > b.count));
       const lines = [
-        a && line(`${name ? name + " in " : ""}${a.month}: ${dollars(a.spent_cents)} of ${dollars(a.cents)}.`,
-          a.spent_cents + cents > a.cents, dollars(a.spent_cents + cents)),
-        b && line(`${name ? name + " this " : "This "}${b.period}: ${b.bought} of ${purchases(b.count)}.`, b.bought + 1 > b.count, String(b.bought + 1)),
+        a && line(`${name ? name + " in " : ""}${a.month}: ${dollars(a.spent_cents)} of ${dollars(a.cents)}`, a.open_cents ? dollars(a.open_cents) : null,
+          spent > a.cents, dollars(spent)),
+        b && line(`${name ? name + " this " : "This "}${b.period}: ${b.bought} of ${purchases(b.count)}`, b.open, count > b.count, String(count)),
+        asking && over ? el("p", { class: "line" }, "That's over, but you can still ask.") : null,
+        rated ? el("p", { class: "line" }, rated.n === 1 ? `${name || "You"} rated a buy in ${category} ${rated.avg} of 5.`
+          : `${name || "You"} rated ${rated.n} buys in ${category} ${rated.avg} of 5 on average.`) : null,
       ].filter(Boolean);
       return lines.length ? el("div", { class: "money" }, lines) : null;
+    }
+
+    /** The last thing said on a card to decide on, so an answer is read where
+     *  the decision is made (NOD-45). */
+    function lastWord(r) {
+      if (!r.said) return null;
+      return el("div", { class: "last-word" }, el("p", {}, el("b", {}, (r.said.mine ? "You" : r.said.by) + ":"), " " + r.said.text),
+        r.comments > 1 ? nav(`${BASE}/r/${r.id}`, `all ${r.comments} comments`) : null);
     }
 
     /** A card's price, smaller when it's long enough to run off the card. */
@@ -964,7 +1053,8 @@
       wrap.append(el("article", { class: "card" },
         bigPrice(r.price_cents),
         el("h3", {}, nav(`${BASE}/r/${r.id}`, r.title)),
-        sub(r), answers(r), withThis(r.requester, allowance, buys, r.price_cents),
+        sub(r), r.prior_id ? el("p", { class: "sub" }, nav(`${BASE}/r/${r.prior_id}`, "asked for before")) : null,
+        answers(r), lastWord(r), withThis(r.requester, allowance, buys, r.price_cents, r),
         decisionControls(r, wrap, () => render())));
       return wrap;
     }
@@ -1018,6 +1108,32 @@
       }
     }
 
+    /** What became of an earlier request of mine, on the form for a new one
+     *  like it (NOD-48). */
+    function beforeText(r) {
+      const p = partnerName();
+      switch (r.state) {
+        case "cooling":
+          return `You're already sleeping on ${r.title}.`;
+        case "waiting":
+          return `${r.title} is already waiting on ${p}.`;
+        case "parked":
+          return `${r.title} is already coming back ${dateText(r.parked_until)}.`;
+        case "approved":
+          return `${p} already said yes to ${r.title}.`;
+        case "bought":
+          return `You bought ${r.title} ${dateText(r.bought_at)} for ${dollars(r.actual_cents)}${r.worth_rating ? `, and rated it ${r.worth_rating} of 5` : ""}.`;
+        case "returned":
+          return `You bought ${r.title} and returned it ${dateText(r.ended_at)}.`;
+        case "refused":
+          return `You asked for ${r.title}, and ${p} said no ${dateText(r.ended_at)}.`;
+        case "withdrawn":
+          return `You asked for ${r.title}, and let it go ${dateText(r.ended_at)}.`;
+        default:
+          return `${p} said yes to ${r.title}, and you didn't buy it.`;
+      }
+    }
+
     /** The form for a new ask, starting from `start`'s fields if any; for
      *  editing request `r`; or, with `again`, for asking again from it
      *  (NOD-16). `rr` is the answer of `/rules`: my rules, and where I stand
@@ -1053,7 +1169,10 @@
         const isSmall = cents !== null && cents <= rules.ask_over_cents && !editing;
         full.hidden = isSmall;
         small.hidden = !isSmall;
-        month.replaceChildren(...[cents === null ? null : withThis("", rr.allowance, rr.buys, cents)].filter(Boolean));
+        const category = picked(f, "category");
+        // `rated` is absent from a server a deploy hasn't reached yet
+        month.replaceChildren(...[cents === null ? null : withThis("", rr.allowance, rr.buys, cents,
+          { category, rated: isSmall ? null : (rr.rated || {})[category], asking: !isSmall })].filter(Boolean));
         if (editing && cents === r.price_cents) {
           wait.className = "wait none";
           wait.textContent = "At the same price, the wait doesn't change.";
@@ -1076,10 +1195,20 @@
           }
         }
       };
+      // the same thing asked for before, or bought already (NOD-48)
+      const before = el("div", { id: "before", "aria-live": "polite" });
+      const look = () => {
+        const had = r ? null : sameThing(rr.earlier || [], title.value);
+        before.replaceChildren(...(had ? [el("p", { class: "before" }, beforeText(had), " ", nav(`${BASE}/r/${had.id}`, "look at it"))] : []));
+      };
+      title.addEventListener("input", look);
+      look();
+      const categories = seg("Category", "category", CATEGORIES, from.category);
+      f.append(field("What do you want?", title), before, field("Price", el("span", { class: "price-in" }, priceBox)), wait, month,
+        categories, full, small);
       priceBox.addEventListener("input", update);
+      categories.addEventListener("change", update);
       update();
-      f.append(field("What do you want?", title), field("Price", el("span", { class: "price-in" }, priceBox)), wait, month,
-        seg("Category", "category", CATEGORIES, from.category), full, small);
       if (!r) f.addEventListener("input", () => keepDraft({ ...values(f, ["title", "price", "link", "why", "replaces"]),
         category: picked(f, "category"), use: picked(f, "use"), checked: picked(f, "checked") }));
       const draft = () => ({
@@ -1174,12 +1303,12 @@
             + `, ${untilText(r.approval_ends)} left to buy`;
         case "bought":
           return `bought for ${dollars(r.actual_cents)}, ${dateText(r.bought_at)}`;
+        case "returned":
+          return `returned ${dateText(r.ended_at)}, ${dollars(r.actual_cents)} back`;
         case "refused":
-          return "no";
-        case "withdrawn":
-          return "withdrawn";
+          return `${p} said no, ${dateText(r.ended_at)}`;
         default:
-          return "approval ended";
+          return endedMeta(r);
       }
     }
 
@@ -1216,6 +1345,10 @@
           return ["The approval ended"];
         case "bought":
           return [`${who} bought it for ${dollars(d.actual_cents)}`];
+        case "not_bought":
+          return [`${who} hadn't bought it after all`];
+        case "returned":
+          return [`${who} returned it, ${dollars(d.actual_cents)} back`];
         case "sent_back":
           return [`${who} sent it back at ${dollars(d.price_cents)}`];
         case "withdrawn":
@@ -1255,6 +1388,7 @@
         return post("withdraw", {}, b, "Withdrawn.");
       });
       const again = nav(`${BASE}/ask?again=${r.id}`, "ask again", { class: "btn" });
+      const notBought = (b) => post("not-bought", {}, b, "Not bought after all.");
       if (r.mine) {
         if (r.state === "cooling" || r.state === "waiting") {
           const edit = button("edit", "quiet", () => act(async () => {
@@ -1296,7 +1430,7 @@
                 sendBack.hidden = false;
                 return undefined;
               }
-              say("Bought.");
+              say("Bought.", () => notBought());
               return reload();
             }, b);
           });
@@ -1308,6 +1442,12 @@
             if (!drawer.hidden) amount.focus();
           });
           out.append(bought, withdraw, drawer);
+        } else if (r.state === "bought") {
+          extras.append(button("I returned it", "small", (b) => {
+            if (win.confirm && !win.confirm(`Mark ${r.title} returned? The ${dollars(r.actual_cents)} stops counting as spent.`)) return undefined;
+            return post("returned", {}, b, `Returned. ${dollars(r.actual_cents)} back.`);
+          }));
+          if (now() - Date.parse(r.bought_at) < UNBUY_MS) extras.append(button("not bought after all", "small quiet", notBought));
         } else if (["refused", "withdrawn", "expired"].includes(r.state) && !r.next_id) {
           out.append(again);
         }
@@ -1361,7 +1501,7 @@
             return reload();
           }))
           : null;
-      wrap.append(el("article", { class: "card" },
+      wrap.append(el("article", { class: "card " + r.state },
         el("span", { class: "state " + r.state }, stateText(r)),
         bigPrice(currentCents(r)),
         el("h3", {}, r.title),
@@ -1369,7 +1509,7 @@
         currentCents(r) === r.price_cents ? null : el("p", { class: "sub" }, `asked for ${dollars(r.price_cents)}`),
         answers(r),
         chain.length ? el("p", { class: "sub chain" }, chain.flatMap((a, i) => (i ? [", ", a] : [a]))) : null,
-        open ? withThis(r.mine ? "" : r.requester, r.allowance, r.buys, r.price_cents) : null,
+        open ? withThis(r.mine ? "" : r.requester, r.allowance, r.buys, r.price_cents, r) : null,
         worth,
         requestActions(r, wrap, reload)));
       const text = input({ id: "comment", maxlength: "1000", placeholder: "comment", "aria-label": "Comment" });
@@ -1693,6 +1833,8 @@
       switch (r.state) {
         case "bought":
           return `bought ${day}`;
+        case "returned":
+          return `returned ${day}`;
         case "refused":
           return `no, ${day}`;
         case "withdrawn":
@@ -1713,11 +1855,14 @@
         nav(BASE + "/history?who=partner", `${p}'s`, { class: "tab", "aria-current": who === "partner" ? "page" : null }));
       const small = d.small_buys.map((s) => {
         const rm = who === "me" ? el("button", { class: "link-btn", type: "button" }, "remove") : null;
-        if (rm) rm.addEventListener("click", () => act(async () => {
-          await api("POST", `/small-buys/${s.id}/remove`);
-          say(`Removed ${s.title}.`);
-          await render();
-        }, rm));
+        if (rm) rm.addEventListener("click", () => {
+          if (win.confirm && !win.confirm(`Remove ${s.title}, ${dollars(s.price_cents)}? It stops counting as spent.`)) return undefined;
+          return act(async () => {
+            await api("POST", `/small-buys/${s.id}/remove`);
+            say(`Removed ${s.title}.`);
+            await render();
+          }, rm);
+        });
         return el("li", {}, el("span", { class: "title" }, s.title), el("span", { class: "meta" }, `${s.category}, ${dateText(s.at)}`),
           el("span", { class: "amt" }, dollars(s.price_cents)), rm);
       });
@@ -1836,7 +1981,10 @@
 
     async function start() {
       on(doc, "click", onClick);
-      on(win, "popstate", () => render());
+      // where a page was left is kept here, as it's drawn after it loads
+      if ("scrollRestoration" in win.history) win.history.scrollRestoration = "manual";
+      depth = (win.history.state && win.history.state.depth) || 0;
+      on(win, "popstate", onPop);
       on(doc, "visibilitychange", refresh);
       // the worker says when a push came in
       const sw = win.navigator.serviceWorker;
@@ -1855,7 +2003,7 @@
   }
 
   if (typeof module === "object" && module.exports) {
-    module.exports = { createNod, dollars, parseDollars, daysText, priceInput, waitText, waitHours, left, ago, deviceName, linkHost, sharedAsk, parseRoute, keyBytes, sameKey };
+    module.exports = { createNod, dollars, parseDollars, daysText, priceInput, waitText, waitHours, left, ago, deviceName, linkHost, sharedAsk, sameThing, parseRoute, keyBytes, sameKey };
   } else {
     createNod(root).start();
   }

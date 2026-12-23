@@ -91,6 +91,20 @@ test("a share becomes a title and a link, however the app sent it", () => {
   assert.equal(share({ title: " ", text: "" }), null);
 });
 
+test("the same thing is noticed by its words, whichever title says more", () => {
+  const had = [{ title: "Desk lamp" }, { title: "Trail shoes, size 11" }, { title: "TV" }, { title: "Bücherregal" }];
+  const found = (title) => (nod.sameThing(had, title) || {}).title;
+  assert.equal(found("lamps"), "Desk lamp");
+  assert.equal(found("a brass desk lamp for the hall"), "Desk lamp");
+  assert.equal(found("Trail shoe"), "Trail shoes, size 11");
+  assert.equal(found("bücherregal"), "Bücherregal");
+  // some words in common isn't the same thing, and short ones say nothing
+  assert.equal(found("desk chair"), undefined);
+  assert.equal(found("tv"), undefined);
+  assert.equal(found(""), undefined);
+  assert.equal(nod.sameThing([], "lamp"), null);
+});
+
 test("paths name their page", () => {
   assert.equal(parseRoute("/nod", "").name, "mine");
   assert.equal(parseRoute("/nod/", "").name, "mine");

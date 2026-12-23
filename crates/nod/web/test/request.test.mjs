@@ -66,7 +66,7 @@ test("the ask form and an open request show the month's allowance", async (t) =>
   t.after(page.stop);
   assert.equal(page.text("#ask-month"), "");
   await page.type("[name=price]", "180");
-  assert.equal(page.text("#ask-month"), "December: $85 of $200. With this: $265");
+  assert.equal(page.text("#ask-month"), "December: $85 of $200. With this: $265 That's over, but you can still ask.");
   assert.ok(page.q("#ask-month .over"));
   await page.type("[name=price]", "20");
   assert.equal(page.q("#ask-month .over"), null);
@@ -96,6 +96,104 @@ test("the purchase limit shows on home, when asking, on a request, and to the ap
   await page.app.go("/nod/r/10");
   assert.match(page.text(".card"), /December: \$0 of \$200. With this: \$180 This week: 3 of 3 purchases. With this: 4/);
   assert.equal(page.q(".card .over").textContent, "4");
+});
+
+test("what is approved and not bought yet counts toward what asking would make", async (t) => {
+  const allowance = { cents: 20000, spent_cents: 6000, open_cents: 7500, month: "December" };
+  const buys = { count: 3, period: "week", bought: 1, open: 1 };
+  const page = await boot({ path: "/nod/ask", routes: { "GET /nod/api/rules": [200, rules({ allowance, buys })] } });
+  t.after(page.stop);
+  await page.type("[name=price]", "50");
+  assert.equal(page.text("#ask-month"),
+    "December: $60 of $200, $75 more approved. With this: $185 This week: 1 of 3 purchases, 1 more approved. With this: 3");
+  assert.equal(page.q("#ask-month .over"), null);
+  await page.type("[name=price]", "80");
+  assert.deepEqual(page.qa("#ask-month .over").map((x) => x.textContent), ["$215"]);
+});
+
+test("over a limit the ask form says it can still be asked for", async (t) => {
+  const buys = { count: 1, period: "week", bought: 1, open: 0 };
+  const page = await boot({ path: "/nod/ask", routes: {
+    "GET /nod/api/rules": [200, rules({ buys })],
+    "GET /nod/api/requests/20": [200, theirs({ buys })],
+  } });
+  t.after(page.stop);
+  await page.type("[name=price]", "180");
+  assert.match(page.text("#ask-month"), /With this: 2 That's over, but you can still ask\.$/);
+  // a small buy isn't asked for, nor does the approver ask
+  await page.type("[name=price]", "8");
+  assert.match(page.text("#ask-month"), /With this: 2$/);
+  await page.app.go("/nod/r/20");
+  assert.match(page.text(".card"), /With this: 2/);
+  assert.doesNotMatch(page.text(".card"), /still ask/);
+});
+
+test("the ask form says when the same thing was asked for or bought before", async (t) => {
+  const was = (state, extra) => rules({ earlier: [{ id: 5, title: "Mechanical keyboards", state, ended_at: at(-3 * D), ...extra }] });
+  const cases = [
+    ["cooling", {}, "You're already sleeping on Mechanical keyboards."],
+    ["waiting", {}, "Mechanical keyboards is already waiting on Alex."],
+    ["parked", { parked_until: "2027-02-01T05:00:00Z" }, "Mechanical keyboards is already coming back Feb 1, 2027."],
+    ["approved", {}, "Alex already said yes to Mechanical keyboards."],
+    ["bought", { bought_at: at(-3 * D), actual_cents: 17500 }, "You bought Mechanical keyboards Dec 13 for $175."],
+    ["bought", { bought_at: at(-3 * D), actual_cents: 17500, worth_rating: 2 }, "You bought Mechanical keyboards Dec 13 for $175, and rated it 2 of 5."],
+    ["returned", {}, "You bought Mechanical keyboards and returned it Dec 13."],
+    ["refused", {}, "You asked for Mechanical keyboards, and Alex said no Dec 13."],
+    ["withdrawn", {}, "You asked for Mechanical keyboards, and let it go Dec 13."],
+    ["expired", {}, "Alex said yes to Mechanical keyboards, and you didn't buy it."],
+  ];
+  const page = await boot({ path: "/nod/ask" });
+  t.after(page.stop);
+  for (const [state, extra, words] of cases) {
+    page.route("GET /nod/api/rules", [200, was(state, extra)]);
+    await page.app.go("/nod/ask");
+    assert.equal(page.text("#before"), "");
+    await page.type("[name=title]", "keyboard");
+    assert.equal(page.text("#before"), words + " look at it");
+    await page.type("[name=title]", "key");
+    assert.equal(page.text("#before"), "");
+  }
+  assert.equal(page.callsTo("GET /nod/api/rules").length, cases.length + 1);
+  // a half-written one is checked as the form opens; an edit isn't an ask
+  await page.type("[name=title]", "Keyboard");
+  page.route("GET /nod/api/requests/5", [200, req({ id: 5, state: "waiting" })]);
+  await page.app.go("/nod/ask");
+  await page.click("look at it");
+  assert.equal(page.path(), "/nod/r/5");
+  await page.click("edit");
+  assert.equal(page.text("#before"), "");
+  // a server a deploy hasn't reached yet doesn't say
+  page.route("GET /nod/api/rules", [200, { ...rules(), earlier: undefined, rated: undefined }]);
+  await page.app.go("/nod/ask");
+  await page.type("[name=price]", "180");
+  assert.match(page.text("#wait"), /1 day/);
+});
+
+test("what was bought in a category says how it was rated", async (t) => {
+  const page = await boot({ path: "/nod/ask", routes: {
+    "GET /nod/api/rules": [200, rules({ rated: { tech: { n: 3, avg: 2.3 }, books: { n: 1, avg: 5 } } })],
+    "GET /nod/api/requests/20": [200, theirs({ rated: { n: 2, avg: 4 } })],
+    "GET /nod/api/home": [200, home({ decide: [theirs({ rated: { n: 1, avg: 2 }, prior_id: 4 })] })],
+  } });
+  t.after(page.stop);
+  const pick = async (category) => {
+    const i = page.q(`input[name=category][value="${category}"]`);
+    i.checked = true;
+    i.dispatchEvent(new page.w.Event("change", { bubbles: true }));
+  };
+  await page.type("[name=price]", "180");
+  assert.equal(page.text("#ask-month"), "");
+  await pick("tech");
+  assert.equal(page.text("#ask-month"), "You rated 3 buys in tech 2.3 of 5 on average.");
+  await pick("books");
+  assert.equal(page.text("#ask-month"), "You rated a buy in books 5 of 5.");
+  await pick("hobby");
+  assert.equal(page.text("#ask-month"), "");
+  await page.app.go("/nod/r/20");
+  assert.match(page.text(".card"), /Alex rated 2 buys in home 4 of 5 on average\./);
+  await page.app.go("/nod/decide");
+  assert.match(page.text(".card"), /Alex rated a buy in home 2 of 5\./);
+  assert.equal(page.button("asked for before").getAttribute("href"), "/nod/r/4");
 });
 
 test("asking checks each answer, posts the draft, and opens the request", async (t) => {
@@ -232,12 +330,13 @@ test("decisions and endings read in the history", async (t) => {
   ].join(" "));
   assert.equal(page.text(".state"), "bought for $175, Dec 15");
   assert.match(page.text(".card"), /Worth it: 4 of 5. dry/);
-  assert.equal(page.q(".card .choices"), null);
+  assert.equal(page.text(".card .choices"), "I returned it");
 });
 
 test("refusals, withdrawals, and expiries read in the history", async (t) => {
   const r = req({
     state: "expired",
+    ended_at: at(-D),
     approved_cents: 18000,
     events: [
       event("refused", { note: null }, "Alex", 2),
@@ -250,7 +349,7 @@ test("refusals, withdrawals, and expiries read in the history", async (t) => {
   t.after(page.stop);
   const text = page.text(".history").replace(/ Dec 13, 9:12 pm/g, " |");
   assert.equal(text, "Alex said no | You withdrew it | You asked again | The approval ended |");
-  assert.equal(page.text(".state"), "approval ended");
+  assert.equal(page.text(".state"), "approval ended Dec 15");
 });
 
 test("each state has its words", async (t) => {
@@ -260,8 +359,9 @@ test("each state has its words", async (t) => {
     [req({ state: "parked", parked_until: "2027-02-01T05:00:00Z" }), "not now, back Feb 1, 2027"],
     [req({ state: "approved", approved_cents: 18000, approval_ends: at(3 * D) }), "approved, 3 days left to buy"],
     [req({ state: "approved", approved_cents: 15000, approval_ends: at(5 * H) }), "approved up to $150, 5 h left to buy"],
-    [req({ state: "refused" }), "no"],
-    [req({ state: "withdrawn" }), "withdrawn"],
+    [req({ state: "refused", ended_at: at(-2 * D) }), "Alex said no, Dec 14"],
+    [theirs({ state: "refused", ended_at: at(-2 * D) }), "you said no, Dec 14"],
+    [req({ state: "withdrawn", ended_at: at(-2 * D) }), "withdrawn Dec 14"],
   ];
   for (const [r, words] of cases) {
     const page = await boot({ path: `/nod/r/${r.id}`, routes: { [`GET /nod/api/requests/${r.id}`]: [200, r] } });
@@ -339,6 +439,58 @@ test("an approved request is marked bought at what it cost", async (t) => {
   await page.click("save", drawer);
   assert.deepEqual(page.last("POST /nod/api/requests/10/bought").body, { actual_cents: 17550 });
   assert.equal(page.toast(), "Bought.");
+});
+
+test("bought by mistake can be undone, from its message or its page for a day", async (t) => {
+  const approved = req({ state: "approved", approved_cents: 18000, approval_ends: at(D) });
+  const bought = req({ state: "bought", approved_cents: 18000, actual_cents: 17500, bought_at: at(-H), ended_at: at(-H) });
+  let r = approved;
+  const page = await boot({ path: "/nod/r/10", routes: {
+    "GET /nod/api/requests/10": () => [200, r],
+    "POST /nod/api/requests/10/bought": () => [200, (r = bought)],
+    "POST /nod/api/requests/10/not-bought": () => [200, (r = approved)],
+  } });
+  t.after(page.stop);
+  for (const undo of [() => page.click("undo", "#toast"), () => page.click("not bought after all")]) {
+    await page.click("I bought it");
+    await page.click("save", page.q('[data-drawer="bought"]'));
+    assert.equal(page.text(".state"), "bought for $175, Dec 16");
+    await undo();
+    assert.equal(page.toast(), "Not bought after all.");
+    assert.ok(page.button("I bought it"));
+  }
+  assert.equal(page.callsTo("POST /nod/api/requests/10/not-bought").length, 2);
+  // a day later it can only be returned
+  r = { ...bought, bought_at: at(-25 * H) };
+  await page.app.refresh();
+  assert.ok(page.button("I returned it"));
+  assert.doesNotMatch(page.text(), /not bought after all/);
+});
+
+test("a purchase is marked returned once confirmed", async (t) => {
+  const bought = req({ state: "bought", actual_cents: 17500, bought_at: at(-3 * D), ended_at: at(-3 * D) });
+  const events = [event("not_bought", {}), event("returned", { actual_cents: 17500 })];
+  const routes = (page) => ({
+    "GET /nod/api/requests/10": [200, bought],
+    "POST /nod/api/requests/10/returned": () => {
+      const r = { ...bought, state: "returned", ended_at: at(0), events };
+      page().route("GET /nod/api/requests/10", [200, r]);
+      return [200, r];
+    },
+  });
+  const kept = await boot({ path: "/nod/r/10", confirmAnswer: false, routes: routes(() => kept) });
+  await kept.click("I returned it");
+  assert.deepEqual(kept.confirms, ["Mark Mechanical keyboard returned? The $175 stops counting as spent."]);
+  assert.equal(kept.callsTo("POST /nod/api/requests/10/returned").length, 0);
+  kept.stop();
+  const page = await boot({ path: "/nod/r/10", routes: routes(() => page) });
+  t.after(page.stop);
+  await page.click("I returned it");
+  assert.equal(page.toast(), "Returned. $175 back.");
+  assert.equal(page.text(".state"), "returned Dec 16, $175 back");
+  assert.match(page.text(".card"), /^returned Dec 16, \$175 back \$175 /);
+  assert.match(page.text(".history"), /You hadn't bought it after all .* You returned it, \$175 back/);
+  assert.doesNotMatch(page.text(".card"), /ask again|I returned it/);
 });
 
 test("over the price slack offers to send it back", async (t) => {

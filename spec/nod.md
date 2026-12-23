@@ -3,7 +3,7 @@
 Purchase approval for two people at `/nod`. Each partner asks the other before buying something
 for themselves, and each sets the rules the other asks under: the amount that needs asking, how
 long a request waits before it can be approved, and a monthly allowance. Requests carry a reason,
-wait out a cooling-off period, and end bought, refused, withdrawn, or expired; what was asked for
+wait out a cooling-off period, and end bought, returned, refused, withdrawn, or expired; what was asked for
 but not spent is counted.
 
 ## Serving and storage
@@ -108,7 +108,8 @@ A request moves through these states:
 | waiting | the approver can decide | approved, refused, parked, withdrawn |
 | parked | "not now", until a date | waiting, withdrawn |
 | approved | may be bought | bought, expired, withdrawn, waiting (NOD-18) |
-| bought | done | |
+| bought | done | returned, approved (NOD-46) |
+| returned | bought, and taken back for the money | |
 | refused | the approver said no | |
 | withdrawn | the requester took it back | |
 | expired | approved but not bought in time | |
@@ -163,12 +164,37 @@ An approval lasts for the requester's `approval lasts` rule as it was when appro
 before it ends the requester is notified, unless the approval was given for 2 days or less; once
 it ends the request moves to expired.
 
+### NOD-46
+A purchase marked bought by mistake can be unmarked by the requester for 24 hours, from the `undo` on
+the message shown after marking it or from its page. It is approved again, for at least a day more.
+At any time after buying, the requester can mark it returned, which asks first and can't be undone.
+Returned, it no longer counts toward the allowance or the purchase limit of the period it was bought
+in. The approver is notified of either, and both are in the history.
+
+### NOD-47
+When a request's cooling off ends, or it comes back from later, the requester is asked whether they
+still want it. That notification has one button, `never mind, let it go`, which withdraws the
+request without opening nod and replaces the notification, silently, with what wasn't spent.
+
+### NOD-48
+As a title is typed on the form for a new ask, the form says what became of the member's latest
+request that looks like the same thing, with a link to it: still open, bought (when, for how much,
+and its "worth it?" rating), returned, refused, let go, or not bought in time. Two titles look alike
+when every word of one is in the other, ignoring case, words under three letters, and a plural "s".
+It is a reminder and stops nothing. The last 100 requests are looked through, the last of each chain
+(NOD-16). A card to decide on links to the earlier ask when it was asked again.
+
+### NOD-49
+The ask form, an open request's page, and the decision card say how many purchases in the request's
+category the requester has rated (NOD-24) and their average rating, when there are any. Returned
+ones don't count.
+
 ## Small buys
 
 ### NOD-20
 A purchase at or under the `ask over` rule needs no request. The requester can log one (title,
 price, category) so it counts toward the allowance; logging is optional, and the partner sees
-logged small buys in the history. A small buy over `ask over` is refused with "over <amount>, ask
+logged small buys in the history. Removing one asks first. A small buy over `ask over` is refused with "over <amount>, ask
 for it".
 
 ## Comments and history
@@ -178,26 +204,34 @@ Either member can comment on any request, in any state, at most 1000 characters.
 change, edit, decision, and comment is kept in the request's history in order, with who and when.
 History is never edited or deleted.
 
+### NOD-45
+The last thing said about a request is its latest comment, or note with a yes, a "not now", or a no,
+whichever came later. A member's own requests show it, cut to two lines, where they are listed, when
+it was the partner who said it. A card to decide on shows it whole whoever said it, with a link to
+all the comments when there is more than one.
+
 ## Allowance, purchase limit, and money not spent
 
 ### NOD-22
 With an allowance set, a month's spend is the actual price of requests bought that month plus the
 small buys logged that month, by the household's time zone. Going over the allowance is allowed;
 the ask form, an open request's page, and the decision card show spend against the allowance and
-what this request would make it, and the home page shows spend against it.
+what this request would make it, and the home page shows spend against it. What is approved and not
+bought yet is shown apart from the spend and counted in what this request would make it. The ask
+form says that a request over the allowance or the limit (NOD-39) can still be asked.
 
 ### NOD-39
 With a purchase limit set, the purchases in its period are the requests bought in it plus the small
 buys logged in it. Periods are calendar ones in the household's time zone: the week from Monday,
 the month, or the year. The limit is a whole number from 1 to 1000. Like the allowance, going over
-it is allowed, and it shows in the same places: how many were made of how many, and what this one
-would make it.
+it is allowed, and it shows in the same places: how many were made of how many, how many more are
+approved, and what this one would make it.
 
 ### NOD-23
 Money not spent is the price of refused, withdrawn, and expired requests (for an expired one, its
-approved amount). Requests linked by asking again (NOD-16) count once, by the last one in the
-chain: its price if it ended refused, withdrawn, or expired, nothing if it was bought or is still
-open. Parked requests count as nothing until they end. The api calls it `kept`; the interface says
+approved amount), and what returned ones cost, in the period each ended. Requests linked by asking
+again (NOD-16) count once, by the last one in the chain: its price if it ended in one of those,
+nothing if it was bought or is still open. Parked requests count as nothing until they end. The api calls it `kept`; the interface says
 `asked for but not spent`.
 
 ## After buying
@@ -231,7 +265,7 @@ A member is notified when:
 - a partner's request moves to waiting (asked with no wait, cooling off ended, back from parked,
   or sent back over price)
 - their own request is decided
-- their parked request comes back (both members)
+- a parked request comes back (both members)
 - a comment is added by their partner
 - their approval ends in 2 days
 - a request of theirs is due for "worth it?"
@@ -241,6 +275,9 @@ A member is notified when:
 - their partner took back a decision on their request (NOD-40)
 - a partner's request was bought: the actual price, and the approved one if it differs
 - their partner nudged them (NOD-44)
+- their request's cooling off ended, or it came back from later, asking whether they still want it
+  (NOD-47)
+- a partner's purchase was returned, or wasn't bought after all (NOD-46)
 
 ### NOD-28
 Push messages carry no payload. The service worker, on a push, fetches `GET
@@ -249,7 +286,9 @@ hasn't shown (each subscription keeps its own place, starting after the newest n
 it subscribes), and marks them seen. If the fetch fails it shows one notification saying to open
 nod. It also tells open nod pages, which refresh. A tap opens the request (or the rules page for a
 rule change or a partner joining) in an open nod window, or a new one. The push service never sees request contents. Each notification is pushed once to every
-device of its member subscribed when it is claimed. Server pushes are signed with VAPID (ES256),
+device of its member subscribed when it is claimed. Pushes are of high urgency and share one topic,
+so one a push service hasn't delivered yet is replaced by the next, and a device that was off gets
+one push and shows everything it missed. Server pushes are signed with VAPID (ES256),
 keys from `NOD_VAPID_PRIVATE_KEY` and `NOD_VAPID_PUBLIC_KEY` (base64url, as `web-push
 generate-vapid-keys` prints them), subject `NOD_VAPID_SUBJECT` (default `NOD_REAL_HOSTNAME` +
 `/nod`).
@@ -284,20 +323,26 @@ The app is built for phone screens first and stays one column at most 480px wide
 The header has the app name, the member's display name, and two tabs: `mine` and `to decide`, the
 latter with a count of the partner's waiting requests. The two tabs and a request's page refresh
 every minute while visible and untouched, keeping the scroll position, and keep what they show when
-the server can't be reached.
+the server can't be reached. A new page starts at the top, and going back returns to where the page
+was left; a page's `back` goes to the page they came from, or to its tab when it was opened from
+outside. What is shown dims when the page that replaces it is slow to load. The app is light or
+dark as the device is set.
 
 ### NOD-31
 `mine` shows, in order: a "worth it?" prompt if one is due; what was asked for but not
 spent this year, if anything, this month's spend against the allowance, and this period's purchases
-against the limit, for each that is set; and the member's requests grouped as approved (go
-buy, with time left), waiting on <partner>, sleeping on it (cooling, with time left and a bar
-filling toward `decide_after`), and later (parked, with the date). Each group hides when empty.
+against the limit, for each that is set, each a bar with what is approved and not bought yet as a
+part of its own; and the member's requests grouped as approved (go buy, with time left), waiting on
+<partner>, sleeping on it (cooling, with time left and a bar filling toward `decide_after`), later
+(parked, with the date), and not this time (refused or expired in the last 7 days and not asked
+again). What happens soonest comes first in each open group, and what ended last in the last one.
+Each group hides when empty.
 Below them are links to history, stats, and gift ideas. A fixed bottom button reads `ask for
 something`.
 
 ### NOD-32
 `to decide` shows the partner's waiting requests oldest first as full cards: title, price, link,
-category, the answers (NOD-13), how long ago it was asked, the partner's allowance and
+category, the answers (NOD-13), how long ago it was asked, the last thing said (NOD-45), the partner's allowance and
 purchase limit with this request added, and the decision buttons (NOD-17). Under them, the partner's cooling requests are
 listed with time left and a `no` and `skip the wait` on each. `no` always opens a note first, so
 one tap refuses nothing. Last come the decisions that can still be taken back (NOD-40): the

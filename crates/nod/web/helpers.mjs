@@ -64,6 +64,9 @@ export function req(extra = {}) {
     prior_id: null,
     next_id: null,
     gift: null,
+    said: null,
+    comments: 0,
+    rated: null,
     events: [],
     allowance: null,
     buys: null,
@@ -79,20 +82,20 @@ export function theirs(extra = {}) {
 }
 
 export function home(extra = {}) {
-  return { ...JAMES, mine: [], worth_due: [], kept_year_cents: 0, allowance: null, decide: [], sleeping: [],
+  return { ...JAMES, mine: [], worth_due: [], ended: [], kept_year_cents: 0, allowance: null, decide: [], sleeping: [],
     partner_allowance: null, buys: null, partner_buys: null, decided: [], ...extra };
 }
 
 export function rules(extra = {}) {
   return { mine: RULES, mine_text: { tiers: "1 day from $50, 3 days from $200, 7 days from $1,000" }, changes: [],
-    partner: RULES, allowance: null, buys: null, ...extra };
+    partner: RULES, allowance: null, buys: null, rated: {}, earlier: [], ...extra };
 }
 
 const BLOCKS = new Set(["P", "DIV", "LI", "DT", "DD", "H1", "H2", "H3", "SECTION", "NAV", "FORM", "BUTTON", "SMALL",
   "LABEL", "TD", "TH", "Q", "TR", "LEGEND", "INPUT", "SELECT", "TEXTAREA"]);
 
 // spans laid out as cells of a grid or flex row
-const CELLS = new Set(["title", "meta", "price", "amt", "k", "v", "state", "actions", "when"]);
+const CELLS = new Set(["title", "meta", "price", "amt", "k", "v", "state", "actions", "when", "said"]);
 
 function readable(node) {
   if (node.nodeType === 3) return node.data;
@@ -251,7 +254,11 @@ export async function boot({
     clearInterval: (t) => globalThis.clearInterval(t),
     addEventListener: w.addEventListener.bind(w),
     removeEventListener: w.removeEventListener.bind(w),
-    scrollTo: (x, y) => scrolls.push([x, y]),
+    scrollY: 0,
+    scrollTo: (x, y) => {
+      env.scrollY = y;
+      scrolls.push([x, y]);
+    },
     matchMedia: reducedMotion ? undefined : () => ({ matches: false }),
     confirm: (msg) => {
       confirms.push(msg);
@@ -282,6 +289,7 @@ export async function boot({
   const q = (sel) => w.document.querySelector(sel);
   const page = {
     app,
+    env,
     w,
     doc: w.document,
     $,
@@ -332,6 +340,11 @@ export async function boot({
     },
     async submit(sel) {
       q(sel).dispatchEvent(new w.Event("submit", { cancelable: true, bubbles: true }));
+      await flush();
+    },
+    /** Wait for the browser to go back, and the page there to draw. */
+    async wentBack() {
+      await new Promise((r) => globalThis.setTimeout(r, 20));
       await flush();
     },
     path() {

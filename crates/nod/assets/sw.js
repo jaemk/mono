@@ -1,6 +1,6 @@
 // nod service worker. A push carries nothing, so on each push this fetches
 // what this device hasn't shown and shows it (NOD-28); a tap opens the page
-// it is about, and its buttons decide without opening anything (NOD-43).
+// it is about, and its buttons act without opening anything (NOD-43, NOD-47).
 // Nothing is cached.
 (function (self) {
   "use strict";
@@ -29,8 +29,10 @@
       return;
     }
     await Promise.all(notifications.map((n) => {
-      const ask = n.decide ? { id: n.request_id, price_cents: n.decide.price_cents, price: n.decide.price } : null;
-      return show(n.title, { body: n.body, tag: "nod-" + n.id, data: { url: n.url, ask }, actions: ask ? buttons(ask) : [] });
+      const about = n.decide || n.let_go;
+      const ask = about ? { id: n.request_id, price_cents: about.price_cents, price: about.price } : null;
+      const actions = n.decide ? buttons(ask) : n.let_go ? [{ action: "let_go", title: "never mind, let it go" }] : [];
+      return show(n.title, { body: n.body, tag: "nod-" + n.id, data: { url: n.url, ask }, actions });
     }));
   }
 
@@ -63,6 +65,10 @@
       if (action === "undo") {
         const r = await post(`/requests/${ask.id}/reopen`, {});
         await show(`Taken back: ${r.title}`, { body: "It's waiting for you again.", tag, silent: true, data: { url, ask }, actions: buttons(ask) });
+      } else if (action === "let_go") {
+        // done cooling off, and not wanted after all (NOD-47)
+        const r = await post(`/requests/${ask.id}/withdraw`, {});
+        await show(`Let go: ${r.title}`, { body: `${ask.price} not spent.`, tag, silent: true, data: { url } });
       } else {
         const yes = action === "yes";
         const r = await post(`/requests/${ask.id}/decide`, yes ? { decision: "yes", price_cents: ask.price_cents } : { decision: "later", days: 7 });

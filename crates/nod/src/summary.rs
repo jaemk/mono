@@ -14,7 +14,8 @@ use sqlx::PgConnection;
 
 /// Days after buying that "worth it?" is asked (NOD-24).
 pub const WORTH_DAYS: i32 = 30;
-/// Days a no stays listed under what was decided lately (NOD-32).
+/// Days a no stays listed under what was decided lately, for the approver
+/// (NOD-32) and the requester (NOD-31).
 const DECIDED_DAYS: i32 = 7;
 /// Rows the history page lists of each kind.
 pub const HISTORY_ROWS: i64 = 100;
@@ -57,8 +58,8 @@ pub fn week_bounds(now: Timestamp, tz: &TimeZone) -> Result<(Timestamp, Timestam
     Ok((start, end))
 }
 
-/// A member's purchase limit and how many they made in its period so far, or
-/// null with none set (NOD-39).
+/// A member's purchase limit, how many they made in its period so far, and
+/// how many more are approved (`open`), or null with none set (NOD-39).
 pub async fn buys(conn: &mut PgConnection, member: i64, me: &Me) -> Result<Value> {
     let Some(limit) = rules::load(conn, member).await?.buy_limit else {
         return Ok(Value::Null);
@@ -69,17 +70,18 @@ pub async fn buys(conn: &mut PgConnection, member: i64, me: &Me) -> Result<Value
         Period::Month => month_bounds(now, &tz)?,
         Period::Year => year_bounds(now, &tz)?,
     };
-    let bought: i64 = sqlx::query_scalar(
+    let (bought, open): (i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM requests
                  WHERE requester_id = $1 AND state = 'bought' AND bought_at >= $2 AND bought_at < $3)
-             + (SELECT count(*) FROM small_buys WHERE member_id = $1 AND at >= $2 AND at < $3)",
+             + (SELECT count(*) FROM small_buys WHERE member_id = $1 AND at >= $2 AND at < $3),
+             (SELECT count(*) FROM requests WHERE requester_id = $1 AND state = 'approved')",
     )
     .bind(member)
     .bind(start.to_sqlx())
     .bind(end.to_sqlx())
     .fetch_one(&mut *conn)
     .await?;
-    Ok(json!({ "count": limit.count, "period": limit.period, "bought": bought }))
+    Ok(json!({ "count": limit.count, "period": limit.period, "bought": bought, "open": open }))
 }
 
 /// What `member` spent from `start` to `end`: bought requests at their
@@ -109,11 +111,14 @@ pub async fn spent(
 
 /// The SQL for kept money (NOD-23): ended refused, withdrawn, and expired
 /// requests that are the last of their chain, an expired one at its
-/// approved amount. `$1` is the member, `$2` and `$3` the span of ending.
-const KEPT_SQL: &str = "SELECT coalesce(sum(CASE WHEN r.state = 'expired'
-         THEN coalesce(r.approved_cents, r.price_cents) ELSE r.price_cents END), 0)::bigint
+/// approved amount, and returned ones at what they cost. `$1` is the member,
+/// `$2` and `$3` the span of ending.
+const KEPT_SQL: &str = "SELECT coalesce(sum(CASE r.state
+         WHEN 'expired' THEN coalesce(r.approved_cents, r.price_cents)
+         WHEN 'returned' THEN coalesce(r.actual_cents, r.price_cents)
+         ELSE r.price_cents END), 0)::bigint
      FROM requests r
-     WHERE r.requester_id = $1 AND r.state IN ('refused', 'withdrawn', 'expired')
+     WHERE r.requester_id = $1 AND r.state IN ('refused', 'withdrawn', 'expired', 'returned')
          AND r.ended_at >= $2 AND r.ended_at < $3
          AND NOT EXISTS (SELECT 1 FROM requests n WHERE n.prior_id = r.id)";
 
@@ -131,7 +136,8 @@ pub async fn kept(
         .await?)
 }
 
-/// A member's allowance line for this month, or null with none set.
+/// A member's allowance line for this month, with what is approved but not
+/// bought yet (`open_cents`), or null with none set.
 pub async fn allowance(conn: &mut PgConnection, member: i64, me: &Me) -> Result<Value> {
     let rules = rules::load(conn, member).await?;
     let Some(cents) = rules.allowance_cents else {
@@ -141,11 +147,51 @@ pub async fn allowance(conn: &mut PgConnection, member: i64, me: &Me) -> Result<
     let now = Timestamp::now();
     let (start, end) = month_bounds(now, &tz)?;
     let spent = spent(conn, member, start, end).await?;
+    let open: i64 = sqlx::query_scalar(
+        "SELECT coalesce(sum(approved_cents), 0)::bigint FROM requests
+         WHERE requester_id = $1 AND state = 'approved'",
+    )
+    .bind(member)
+    .fetch_one(&mut *conn)
+    .await?;
     Ok(json!({
         "cents": cents,
         "spent_cents": spent,
+        "open_cents": open,
         "month": now.to_zoned_datetime(tz).strftime("%B").to_string(),
     }))
+}
+
+/// How `member` rated what they bought, by category: `{ n, avg }` for each
+/// one with a rating (NOD-49).
+pub async fn rated(conn: &mut PgConnection, member: i64) -> Result<Value> {
+    Ok(sqlx::query_scalar(
+        "SELECT coalesce(jsonb_object_agg(c.category, jsonb_build_object('n', c.n, 'avg', c.avg)), '{}')
+         FROM (SELECT category, count(*) AS n, round(avg(worth_rating), 1)::float8 AS avg
+               FROM requests WHERE requester_id = $1 AND state = 'bought' AND worth_rating IS NOT NULL
+               GROUP BY category) c",
+    )
+    .bind(member)
+    .fetch_one(&mut *conn)
+    .await?)
+}
+
+/// What `member` asked for lately, newest first and the last of each chain,
+/// for the ask form to notice the same thing again (NOD-48).
+pub async fn earlier(conn: &mut PgConnection, member: i64) -> Result<Value> {
+    Ok(sqlx::query_scalar(
+        "SELECT coalesce(jsonb_agg(jsonb_build_object(
+             'id', r.id, 'title', r.title, 'state', r.state, 'ended_at', r.ended_at,
+             'bought_at', r.bought_at, 'actual_cents', r.actual_cents,
+             'parked_until', r.parked_until, 'worth_rating', r.worth_rating) ORDER BY r.id DESC), '[]')
+         FROM (SELECT * FROM requests q WHERE q.requester_id = $1
+                   AND NOT EXISTS (SELECT 1 FROM requests n WHERE n.prior_id = q.id)
+               ORDER BY q.id DESC LIMIT $2) r",
+    )
+    .bind(member)
+    .bind(HISTORY_ROWS)
+    .fetch_one(&mut *conn)
+    .await?)
 }
 
 /// Requests of the household for `$1`, the viewer, filtered by `cond` over
@@ -193,6 +239,19 @@ pub async fn home(db: &DbPool, me: &Me) -> Result<Value> {
         me.id(),
     )
     .await?;
+    // what ended lately without the requester doing it (NOD-31)
+    let ended = list(
+        &mut conn,
+        me,
+        &format!(
+            "r.state IN ('refused', 'expired')
+             AND r.ended_at > now() - make_interval(days => {DECIDED_DAYS})
+             AND NOT EXISTS (SELECT 1 FROM requests n WHERE n.prior_id = r.id)"
+        ),
+        "r.ended_at DESC",
+        me.id(),
+    )
+    .await?;
     let kept_year = kept(&mut conn, me.id(), ys, ye).await?;
     let my_allowance = allowance(&mut conn, me.id(), me).await?;
     let (decide, sleeping, partner_allowance) = match &me.partner {
@@ -220,6 +279,7 @@ pub async fn home(db: &DbPool, me: &Me) -> Result<Value> {
     let mut body = me.to_json();
     body["mine"] = mine;
     body["worth_due"] = worth_due;
+    body["ended"] = ended;
     body["kept_year_cents"] = json!(kept_year);
     body["allowance"] = my_allowance;
     body["decide"] = decide;
@@ -255,7 +315,7 @@ pub async fn history(db: &DbPool, me: &Me, member: i64) -> Result<Value> {
         &mut conn,
         me,
         &format!(
-            "r.state IN ('bought', 'refused', 'withdrawn', 'expired')
+            "r.state IN ('bought', 'returned', 'refused', 'withdrawn', 'expired')
              AND r.id IN (SELECT id FROM requests WHERE requester_id = $3
                           AND ended_at IS NOT NULL ORDER BY ended_at DESC LIMIT {HISTORY_ROWS})"
         ),
@@ -317,7 +377,7 @@ async fn member_stats(conn: &mut PgConnection, me: &Me, member: i64) -> Result<V
                  (SELECT coalesce(sum(price_cents), 0) FROM small_buys
                   WHERE member_id = $1 AND at >= $2 AND at < $3)::bigint,
                  (SELECT count(*) FROM requests WHERE requester_id = $1
-                      AND state IN ('bought', 'expired') AND ended_at >= $2 AND ended_at < $3),
+                      AND state IN ('bought', 'returned', 'expired') AND ended_at >= $2 AND ended_at < $3),
                  (SELECT count(*) FROM requests WHERE requester_id = $1
                       AND state = 'refused' AND ended_at >= $2 AND ended_at < $3),
                  (SELECT count(*) FROM requests WHERE requester_id = $1
