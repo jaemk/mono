@@ -128,6 +128,23 @@ test("a file marked viewed stays so", async () => {
   assert.deepEqual(wrong, []);
 });
 
+test("a stack is merged with what is below it, and followed to its end", async () => {
+  hub.stacked();
+  await signIn(`/pr/${hub.repo}/${hub.pull.number}`);
+  const map = page.locator("#stack");
+  await map.locator("a.layer").nth(2).waitFor();
+  assert.deepEqual(await map.locator("a.layer b").allInnerTexts(), [`#${hub.pull.number} ${hub.pull.title.replaceAll("`", "")}`, "#11 The lower half", "trunk"]);
+  const merge = page.locator("#merge");
+  await button("Merge 2 pull requests", merge).tap();
+  await merge.getByText(`Merge #11, #${hub.pull.number} into trunk`).waitFor();
+  await button("Merge", merge).tap();
+  await merge.getByText("Merged 2 pull requests.").waitFor();
+  const [asked] = did("PUT", "/merge-async");
+  assert.deepEqual([asked.body.sha, asked.body.merge_action, asked.body.bypass_rules], [hub.pull.headRefOid, "default", false]);
+  assert.equal(await map.locator(".chip.merged").count(), 2);
+  assert.deepEqual(wrong, []);
+});
+
 test("what is not there says so, and signing out ends the token", async () => {
   await signIn();
   await page.goto(`${origin}/pr/${hub.repo}/1`);

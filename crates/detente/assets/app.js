@@ -40,6 +40,7 @@
     file: "M13.5 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5zM13.5 3v5.5H19",
     branch: `${dot(7, 5.5, 2.5)}${dot(7, 18.5, 2.5)}${dot(17, 8, 2.5)}M7 8v8M17 10.5a5 5 0 0 1-5 5h-2`,
     side: "M4 5h16v14H4zM9.5 5v14",
+    stack: "M12 3l9 5-9 5-9-5zM3.5 12.5 12 17l8.5-4.5M3.5 16.5 12 21l8.5-4.5",
   };
   /** An icon, which says nothing: what it is on has a name. */
   function icon(name) {
@@ -516,6 +517,13 @@
       && el("span", { class: "news", role: "img", "aria-label": "Updated since you opened it", title: "Updated since you opened it" });
   }
 
+  /** Where a pull request is in its stack, 1 the first to be merged (DWEB-69). */
+  function stackMark({ stackEntry: at }) {
+    if (!at?.stack) return null;
+    const said = `${at.position} of ${at.stack.size} in a stack`;
+    return el("span", { class: "stacked muted", role: "img", "aria-label": said, title: said }, icon("stack"), `${at.position}/${at.stack.size}`);
+  }
+
   /** A pull request in a list; in one `waiting` for a review, or of one repository, that is not said of each. */
   function pullRow(pull, { waiting, within } = {}) {
     const repo = pull.repository.nameWithOwner;
@@ -526,6 +534,7 @@
       el("span", { class: "facts small" },
         by(pull.author, pull.updatedAt, Date.now()),
         (pull.isDraft || (pull.state && pull.state !== "OPEN")) && chip(pull),
+        stackMark(pull),
         counts(pull),
         state(rollup(pull)?.state, "checks "),
         !(waiting && pull.reviewDecision === "REVIEW_REQUIRED") && state(pull.reviewDecision)));
@@ -1429,6 +1438,154 @@
     return box;
   }
 
+  /** What a pull request's branch rules wait for, of its review and checks. */
+  const wanted = (decision, checks) => [
+    { REVIEW_REQUIRED: "a review is required", CHANGES_REQUESTED: "changes were requested" }[decision],
+    { FAILURE: "checks failed", ERROR: "checks failed", PENDING: "checks are running", EXPECTED: "checks are awaited" }[checks],
+  ].filter(Boolean);
+
+  /**
+   * Reads the stack `page`'s pull request is in, or the others its branch chains it to, into
+   * `page.stack` (DWEB-69): undefined until it is here, null when it is alone or can not be read.
+   */
+  async function readStack(page, asked = ask(`${page.api}/stack`)) {
+    const { pull } = page;
+    page.stack = await asked.catch(() => page.stack || null);
+    const at = page.stack?.layers.find((layer) => layer.number === pull.number);
+    if (at) pull.stackEntry = at.stack ? { position: at.position, stack: { number: at.stack, size: at.size } } : null;
+    for (const draw of page.stacked) draw();
+  }
+
+  /**
+   * The stack of `page`'s pull request, its top first and the branch it is merged into last,
+   * with what can be made of it (DWEB-69, DWEB-70). Those only chained by their branches show
+   * the same.
+   */
+  function stackMap(page) {
+    const { pull } = page;
+    const holder = el("div", { id: "stack" });
+    const status = el("span", { class: "small", role: "status" });
+    const to = (layer) => `/pr/${repoShown()}/${layer.number}`;
+    const layerRow = (layer) => {
+      const open = layer.state === "OPEN";
+      return el("a", { class: "layer", href: to(layer), "aria-current": layer.number === pull.number ? "page" : undefined },
+        el("span", { class: `spot ${open ? (layer.isDraft ? "draft" : "open") : layer.state.toLowerCase()}` }),
+        el("span", { class: "of" },
+          el("b", {}, el("span", { class: "muted" }, `#${layer.number}`), " ", titled(layer.title)),
+          el("span", { class: "facts small" },
+            (!open || layer.isDraft) && chip(layer),
+            layer.queued && el("span", { class: "wait" }, "in the merge queue"),
+            open && state(layer.checks, "checks "), open && state(layer.reviewDecision),
+            open && layer.mergeable === "CONFLICTING" && el("span", { class: "bad" }, "conflicts"),
+            layer.behind > 0 && layer !== page.stack.layers.find((one) => one.state === "OPEN") && el("span", { class: "bad" }, "needs a rebase"))));
+    };
+    const change = (label, body, done) => {
+      const button = el("button", { type: "button", on: { click: () => act([button], status, async () => {
+        await send(`${page.api}/stack`, body);
+        await readStack(page);
+        return done;
+      }) } }, label);
+      return button;
+    };
+    const draw = () => {
+      const { stack } = page;
+      const at = pull.stackEntry;
+      if (!stack && !(at && stack === undefined)) {
+        holder.replaceChildren(...(at ? [el("p", { class: "pad small" }, `${at.position} of ${at.stack.size} in a stack, which could not be read. `, outside(pull.url, "Open on GitHub"))] : []));
+        return;
+      }
+      const was = holder.querySelector("details")?.open ?? true;
+      const title = at ? `Stack, ${at.position} of ${at.stack.size}` : `${plural(stack.layers.length, "chained pull request")}`;
+      if (!stack) {
+        // As high as what comes, so what is under it does not move.
+        const bones = el("div", { class: "layers skeleton" }, Array.from({ length: at.stack.size + 1 }, () => el("div", { class: "layer" }, el("span", { class: "bone" }))));
+        holder.replaceChildren(card(title, was, bones));
+        return;
+      }
+      const { offered, number, base, layers, branches } = stack;
+      const writes = may(pull, "WRITE");
+      const several = offered?.pulls.length > 1;
+      const undo = el("button", { type: "button", on: { click: () => sure(undo.parentElement,
+        "Take this stack apart? Its pull requests stay as they are, no longer merged together.", "Unstack",
+        () => act([undo], status, async () => {
+          await send(`${page.api}/stack`, { action: "unstack", stack: number });
+          await readStack(page);
+          return "Unstacked.";
+        })) } }, "Unstack");
+      holder.replaceChildren(card(title, was,
+        branches.length > 0 && el("p", { class: "small muted" }, `On top of #${layers.at(-1).number}, apart from each other:`),
+        el("div", { class: "layers" }, branches.map(layerRow), [...layers].reverse().map(layerRow),
+          el("a", { class: "layer", href: `/code/${repoShown()}?${new URLSearchParams({ ref: base })}` },
+            el("span", { class: "spot base" }), el("span", { class: "of" }, el("b", {}, base)))),
+        !at && el("p", { class: "small muted" }, number ? "This one is not in the stack." : "Each is into the branch of the one below it. They are not linked as a stack, so each is merged by itself."),
+        el("div", { class: "buttons" },
+          writes && offered?.action === "link" && change("Link as a stack", offered, "Linked."),
+          writes && offered?.action === "add" && change(`Add ${several ? `${offered.pulls.length} pull requests` : `#${offered.pulls[0]}`} to the stack`, offered, "Added."),
+          writes && at && layers.some((layer) => layer.stack && layer.state !== "MERGED") && undo, status)));
+      const list = holder.querySelector(".layers");
+      const mine = list.querySelector("[aria-current]");
+      // A tall one scrolls by itself, to this one.
+      if (mine) list.scrollTop = mine.offsetTop - list.offsetTop - (list.clientHeight - mine.offsetHeight) / 2;
+    };
+    draw();
+    page.stacked.push(draw);
+    return holder;
+  }
+
+  /** The pull requests above and below in the stack, for the end of the files. */
+  function stackSteps(page) {
+    const holder = el("div", {});
+    page.stacked.push(() => {
+      const layers = page.stack?.layers || [];
+      const at = layers.findIndex((layer) => layer.number === page.pull.number);
+      const step = (layer, label) => layer && el("a", { class: "button", href: `/pr/${repoShown()}/${layer.number}` },
+        el("span", { class: "small muted" }, label), el("span", { class: "name" }, `#${layer.number} `, titled(layer.title)));
+      const steps = [step(layers[at - 1], "Below in the stack"), step(layers[at + 1], "Above in the stack")];
+      holder.replaceChildren(...(steps.some(Boolean) ? [el("nav", { class: "steps", "aria-label": "Stack" }, steps)] : []));
+    });
+    return holder;
+  }
+
+  /**
+   * What merging `page`'s pull request takes with it (DWEB-71): the open ones `below` it in its
+   * stack, those of them that are `held` and why, and those that `lag` behind the one below.
+   * Null when it is in no stack; without `below` when the stack could not be read.
+   */
+  function stackedMerge({ pull, stack }) {
+    if (!pull.stackEntry) return null;
+    if (!stack) return { reading: stack === undefined };
+    const at = stack.layers.findIndex((layer) => layer.number === pull.number);
+    const below = stack.layers.slice(0, at).filter((layer) => layer.state === "OPEN");
+    const why = (layer) => {
+      if (layer.isDraft) return "it is a draft";
+      if (layer.mergeable === "CONFLICTING") return "it has conflicts";
+      if (layer.mergeStateStatus !== "BLOCKED") return null;
+      return wanted(layer.reviewDecision, layer.checks).join(", ") || "its branch's rules are not met";
+    };
+    const held = below.map((layer) => ({ layer, why: why(layer), rules: layer.mergeStateStatus === "BLOCKED" })).filter((of) => of.why);
+    const open = [...below, stack.layers[at]];
+    return { base: stack.base, below, held, count: below.length + 1, above: stack.layers.slice(at + 1).some((layer) => layer.stack && layer.state === "OPEN"),
+      lag: open.slice(1).filter((layer) => layer.behind > 0), moved: open[0]?.behind || 0, all: open };
+  }
+
+  /** Asks how the merge `begun` stands until it is done, and gives how it ended. */
+  async function followed(page, begun, going) {
+    let now = begun;
+    // GitHub merges a stack in the background, for minutes at most.
+    for (let asks = 0; now.status === "pending" && begun.uuid && asks < 150 && going(); asks++) {
+      await new Promise((after) => { window.setTimeout(after, asks < 10 ? 1000 : 3000); });
+      now = await ask(`${page.api}/merged/${begun.uuid}`).catch((error) => {
+        // One that is not answered is asked again.
+        if (error.signedOut || error.kind === "not_found") throw error;
+        return now;
+      });
+    }
+    if (now.status !== "failed") return now.status;
+    const failed = new Error(now.message || "GitHub could not merge it.");
+    failed.github = page.pull.url;
+    throw failed;
+  }
+
   const MERGE = { MERGE: "Merge commit", SQUASH: "Squash", REBASE: "Rebase" };
 
   /** Merging, auto-merge, draft or ready, and deleting the branch once merged or closed. */
@@ -1477,9 +1634,11 @@
     let picked = null;
     /** Whether the pull request changed while a merge was being confirmed. */
     let late = false;
+    /** Whether its stack is being merged, which takes a while. */
+    let merging = false;
     function draw() {
       // The commit's title and message being written are not taken away.
-      late = pull.state === "OPEN" && Boolean(body.querySelector("textarea"));
+      late = pull.state === "OPEN" && Boolean(body.querySelector(".merging"));
       if (late) return;
       if (pull.state !== "OPEN") {
         body.replaceChildren(el("p", { class: "small" }, `This pull request is ${pull.state.toLowerCase()}.`),
@@ -1490,48 +1649,76 @@
       const how = el("select", { "aria-label": "How to merge" }, methods.map((m) => el("option", { value: m }, MERGE[m])));
       if (methods.includes(picked)) how.value = picked;
       how.addEventListener("change", () => { picked = how.value; });
+      const stacked = stackedMerge(page);
+      const several = stacked?.count > 1;
+      const base = stacked?.base || pull.baseRefName;
+      /** Merges it with those below, which GitHub does in the background, and says how it went. */
+      const mergeStack = async (method, said) => {
+        const begun = await send(`${page.api}/stack`, { action: "merge", method, commit: page.tip || pull.headRefOid, ...said, ...(anyway ? { bypass: true } : {}) });
+        status.textContent = several ? `Merging ${stacked.count} pull requests...` : "Merging...";
+        const how = await followed(page, begun, () => body.isConnected);
+        if (how === "enqueued") pull.isInMergeQueue = true;
+        return how;
+      };
       // Merging asks first, with the commit's title and message to change (a rebase keeps
       // each commit's own) and whether the branch goes too.
       const merge = el("button", { type: "button", class: "primary", on: { click: () => {
         const [method, row] = [how.value, merge.parentElement];
-        const written = method !== "REBASE";
+        // With several, each has GitHub's own.
+        const written = method !== "REBASE" && !several && !queues;
         const title = el("input", { type: "text", "aria-label": "Commit title", placeholder: "Title (GitHub's own when empty)",
           value: method === "SQUASH" ? `${pull.title} (#${pull.number})` : "" });
         const message = el("textarea", { "aria-label": "Commit message", placeholder: "Message (GitHub's own when empty)", rows: 3 });
-        const tidy = pull.headRef?.id && !pull.isCrossRepository && el("input", { type: "checkbox" });
+        // The branch of one with another on it stays until GitHub has moved that one.
+        const tidy = !queues && pull.headRef?.id && !pull.isCrossRepository && !stacked?.above && el("input", { type: "checkbox" });
         const back = () => asked.replaceWith(row);
         const go = el("button", { type: "button", class: "primary", on: { click: () => {
           back();
           act([merge], status, async () => {
             const said = written ? { title: title.value, message: message.value } : {};
-            await send(`${page.api}/act`, { action: "merge", method, commit: page.tip || pull.headRefOid, ...said });
+            if (stacked) {
+              merging = true;
+              const how = await mergeStack(method, said).finally(() => { merging = false; });
+              if (how !== "merged") {
+                await page.changed();
+                return how === "enqueued" ? "Added to the merge queue." : "GitHub is still merging. Refresh to see how it went.";
+              }
+            } else await send(`${page.api}/act`, { action: "merge", method, commit: page.tip || pull.headRefOid, ...said });
             pull.state = "MERGED";
             // The repository may delete it by itself first: the merge stands either way.
             const tidied = !tidy?.checked || await send(`${page.api}/act`, { action: "delete_branch", id: pull.headRef.id }).then(() => true, () => false);
             if (tidy?.checked && tidied) pull.headRef = null;
             await page.changed();
+            if (several) return `Merged ${stacked.count} pull requests${tidy?.checked && tidied ? ", and this one's branch deleted" : ""}.`;
             if (!tidied) return pull.headRef ? "Merged, but the branch was not deleted." : "Merged.";
             return tidy?.checked ? "Merged, and the branch deleted." : "Merged.";
           });
-        } } }, "Merge");
-        const asked = el("div", { class: "sure", role: "group" },
-          el("span", {}, `${MERGE[method]} into ${pull.baseRefName}?`),
+        } } }, queues ? "Add" : "Merge");
+        const names = several && [...stacked.below, pull].map((of) => `#${of.number}`).join(", ");
+        const question = queues ? `Add ${names || "it"} to the merge queue of ${base}?`
+          : several ? `Merge ${names} into ${base} (${MERGE[method].toLowerCase()})?` : `${MERGE[method]} into ${base}?`;
+        const asked = el("div", { class: "sure merging", role: "group" },
+          el("span", {}, question),
           written && title, written && message,
-          tidy && el("label", { class: "small" }, tidy, " Delete the branch after merging"),
+          tidy && el("label", { class: "small" }, tidy, several ? ` Delete ${pull.headRefName} after merging` : " Delete the branch after merging"),
           el("div", { class: "buttons" }, go, el("button", { type: "button", class: "plain", on: { click: () => {
             back();
             if (late) draw();
           } } }, "Cancel")));
         row.replaceWith(asked);
       } } }, "Merge");
-      const held = ["BLOCKED", "BEHIND"].includes(pull.mergeStateStatus);
+      const held = ["BLOCKED", "BEHIND"].includes(pull.mergeStateStatus) || Boolean(stacked?.held?.length);
       // An admin may merge past what the branch's rules ask for; no one past conflicts or a draft.
       const admin = repo.viewerPermission === "ADMIN";
-      merge.disabled = ["DIRTY", "DRAFT"].includes(pull.mergeStateStatus) || (held && !admin);
-      if (held && admin) merge.textContent = "Merge anyway";
+      const anyway = held && admin;
+      merge.disabled = ["DIRTY", "DRAFT"].includes(pull.mergeStateStatus) || (held && !admin)
+        || merging || Boolean(stacked && (stacked.reading || stacked.lag?.length || stacked.held?.some((of) => !of.rules)));
+      const queues = Boolean(stacked && pull.isMergeQueueEnabled);
+      const which = several ? ` ${stacked.count} pull requests` : "";
+      merge.textContent = queues ? `Queue${which || " to merge"}` : `Merge${which}${anyway ? " anyway" : ""}`;
       // A branch with a merge queue is merged into by the queue alone.
       const queued = pull.isInMergeQueue;
-      const queue = pull.isMergeQueueEnabled && el("button", { type: "button", class: queued ? undefined : "primary", on: { click: () => act([queue], status, async () => {
+      const queue = pull.isMergeQueueEnabled && (queued || !stacked) && el("button", { type: "button", class: queued ? undefined : "primary", on: { click: () => act([queue], status, async () => {
         const done = await send(`${page.api}/act`, { action: "queue", id: pull.id, on: !queued, commit: page.tip || pull.headRefOid });
         Object.assign(pull, done, { isInMergeQueue: !queued });
         await page.changed();
@@ -1547,7 +1734,8 @@
         pull.isDraft = done.isDraft;
         await page.changed();
       }) } }, pull.isDraft ? "Ready for review" : "Convert to draft");
-      const behind = pull.mergeStateStatus === "BEHIND" && (pull.viewerCanUpdateBranch ?? writer);
+      // One in a stack is rebased with it: a merge of its base would not leave it in a line.
+      const behind = pull.mergeStateStatus === "BEHIND" && !stacked && (pull.viewerCanUpdateBranch ?? writer);
       const update = behind && el("button", { type: "button", on: { click: () => act([update], status, async () => {
         await send(`${page.api}/act`, { action: "update_branch", commit: page.tip || pull.headRefOid });
         // The new commit shows as the banner's, once GitHub has made it.
@@ -1559,21 +1747,36 @@
         merge.classList.remove("primary");
         (update || (!auto && toggleAuto) || merge).classList.add("primary");
       }
-      const missing = [
-        { REVIEW_REQUIRED: "a review is required", CHANGES_REQUESTED: "changes were requested" }[pull.reviewDecision],
-        { FAILURE: "checks failed", ERROR: "checks failed", PENDING: "checks are running", EXPECTED: "checks are awaited" }[rollup(pull)?.state],
-      ].filter(Boolean);
+      const missing = wanted(pull.reviewDecision, rollup(pull)?.state);
       const blocked = missing.length ? `Merging is blocked: ${missing.join(", ")}.` : "Merging is blocked by the branch's rules.";
       const said = { CLEAN: "Ready to merge.", BLOCKED: blocked, BEHIND: "The branch is behind its base.",
         DIRTY: "The branch has conflicts.", UNSTABLE: rollup(pull)?.state === "PENDING" ? "Some checks are still running." : "Some checks failed.", DRAFT: "Drafts can not be merged.", HAS_HOOKS: "Ready to merge.",
         UNKNOWN: "GitHub is working out whether it can be merged." };
-      body.replaceChildren(
+      body.replaceChildren(...present([
         el("p", { class: "small muted" }, queued ? `In the merge queue${pull.mergeQueueEntry ? `, number ${pull.mergeQueueEntry.position}` : ""}.` : said[pull.mergeStateStatus] || ""),
-        writer && methods.length && !pull.isDraft ? el("div", { class: "buttons" }, queue || [how, merge, toggleAuto]) : null,
-        el("div", { class: "buttons" }, update, draft, toggle(false), status));
+        stacked && !queued && stackSaid(stacked),
+        writer && methods.length && !pull.isDraft ? el("div", { class: "buttons" }, queue || [!queues && how, merge, toggleAuto]) : null,
+        el("div", { class: "buttons" }, update, draft, toggle(false), status)]));
+    }
+    /** What its stack has to say of merging it: what goes with it, and what is in the way. */
+    function stackSaid({ reading, below, held, lag, moved, all, base }) {
+      if (reading) return el("p", { class: "small muted" }, "Reading its stack...");
+      if (!below) return el("p", { class: "small wait" }, "Its stack could not be read. The open pull requests below it are merged with it.");
+      const on = (layer) => el("a", { href: `/pr/${repoShown()}/${layer.number}` }, `#${layer.number}`);
+      const many = (n) => plural(n, "commit");
+      const under = (layer) => all[all.indexOf(layer) - 1];
+      return [
+        below.length > 0 && el("p", { class: "small" }, "Merges with it, from the bottom: ", below.flatMap((layer, i) => [i ? ", " : "", on(layer)]), "."),
+        ...held.map(({ layer, why }) => el("p", { class: "small bad" }, on(layer), ` holds this up: ${why}.`)),
+        lag.length > 0 && el("p", { class: "small bad" }, "The stack is not in a line: ",
+          lag.flatMap((layer, i) => [i ? ", " : "", on(layer), ` lacks ${many(layer.behind)} of `, on(under(layer))]),
+          ". It must be rebased before it is merged. ", outside(pull.url, "Rebase it on GitHub")),
+        !lag.length && moved > 0 && el("p", { class: "small muted" }, `${base} has ${many(moved)} the stack does not. If GitHub asks for it, `, outside(pull.url, "rebase it there"), "."),
+      ];
     }
     draw();
     page.parts.push(draw);
+    page.stacked.push(draw);
     return el("section", { id: "merge" }, el("h2", {}, "Merge"), body);
   }
 
@@ -1645,6 +1848,8 @@
       case "ClosedEvent": return [at, `${actor} closed this`];
       case "ReopenedEvent": return [at, `${actor} reopened this`];
       case "ReadyForReviewEvent": return [at, `${actor} marked this ready for review`];
+      case "AddedToStackEvent": return [at, `${actor} added this to a stack`];
+      case "RemovedFromStackEvent": return [at, `${actor} removed this from its stack`];
       case "ConvertToDraftEvent": return [at, `${actor} made this a draft`];
       case "CrossReferencedEvent": {
         const from = item.source;
@@ -2756,18 +2961,20 @@
       await window.navigator.clipboard.writeText(link.url);
       return "Link copied.";
     }) } }, "Share");
+    const stack = to("Stack", () => $("view").querySelector("#stack"));
     const sheet = el("div", { class: "sheet", hidden: true },
       to("Top", () => $("view")), to("Files", () => index), to("Checks", () => {
         const checks = [...$("view").querySelectorAll("details.card")].find((c) => c.querySelector("summary")?.textContent.startsWith("Checks"));
         if (checks) checks.open = true;
         return checks;
-      }), to("Merge", () => $("view").querySelector("#merge")), share,
+      }), stack, to("Merge", () => $("view").querySelector("#merge")), share,
       el("button", { type: "button", on: { click: () => page.reload() } }, "Refresh"),
       page.pull.url && outside(page.pull.url, "GitHub"),
       // Where there can be a desktop: the app's link to it is `detente://pr/OWNER/NAME/N`.
       page.pull.url && el("a", { class: "wide-only", href: `detente:/${location.pathname}` }, "Desktop app"), said);
     const more = el("button", { "aria-expanded": "false", "aria-label": "More places in the page", on: { click: () => unfold(sheet.hidden) } }, "More");
     const unfold = (on) => {
+      stack.hidden = !page.stack;
       sheet.hidden = !on;
       more.setAttribute("aria-expanded", String(on));
     };
@@ -2866,6 +3073,9 @@
     // The larger part, not waited for to show the rest (DWEB-61).
     const saying = ask(`${api}/said`);
     saying.catch(() => {});
+    // Nor is the stack, which the page does without.
+    const stacking = ask(`${api}/stack`);
+    stacking.catch(() => {});
     const [pull, user] = await Promise.all([ask(api), login()]);
     if (!current()) return;
     const now = Date.now();
@@ -2876,7 +3086,7 @@
     const list = el("div", {});
     const index = el("div", {});
     const progress = el("p", { class: "pad muted", role: "status" }, "Loading files...");
-    const page = { api, pull, pending: pendingStore(known, () => page.pull.headRefOid, user), writing: writingStore(known, user), reload: () => visit((is) => pullPage(path, is)), parts: [], left: el("div", {}) };
+    const page = { api, pull, pending: pendingStore(known, () => page.pull.headRefOid, user), writing: writingStore(known, user), reload: () => visit((is) => pullPage(path, is)), parts: [], stacked: [], left: el("div", {}) };
     page.suggestions = suggestionsOf(page);
     let base = null;
     // Where the changes start, asked for once an image shows: the base branch may have moved on.
@@ -2895,6 +3105,7 @@
         if (now.headRefOid === (page.tip || pull.headRefOid)) pull.commits = now.commits;
       } catch { /* shown as it was */ }
       for (const draw of page.parts) draw();
+      if (pull.stackEntry) readStack(page);
       settled();
     };
     // Whether it can be merged is worked out once GitHub is asked, so it is asked again soon.
@@ -2921,12 +3132,14 @@
           el("span", {}, plural(pull.changedFiles, "file")), counts(pull),
           pull.state === "OPEN" && pull.mergeable === "CONFLICTING" && el("span", { class: "bad" }, "conflicts"))),
         pull.viewerCanUpdate && editPull(page)),
+      stackMap(page),
       live(page, () => pull.bodyHTML && card("Description", true, clamped(text(pull.bodyHTML))), () => pull.bodyHTML),
       waitingRuns(pull, page), live(page, () => checks(pull, page)), live(page, () => reviewers(pull, page)), assignees(pull, page), labels(pull, page),
       linked("Linked issues", pull.linked, "issue"), more(pull, page), talk,
       rangePicker(api, pull, (range) => load(range)),
       el("div", { class: "columns" }, index, el("div", {}, wrapToggle(list), page.suggestions.box, list, progress)),
-      review, mergeBox(page), banner);
+      stackSteps(page), review, mergeBox(page), banner);
+    readStack(page, stacking);
     if (wasReadOnly()) readOnly();
     settled();
 

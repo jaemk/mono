@@ -1,0 +1,305 @@
+//! Stacked pull requests: each into the branch of the one below it, merged from the bottom up
+//! (DWEB-69, DWEB-70, DWEB-71).
+
+use reqwest::Method;
+
+use super::*;
+
+/// How many pull requests are looked for below one and above it, a request to GitHub each, and
+/// how many of a stack are compared with the one below.
+const WALKED: usize = 10;
+const COMPARED: usize = 30;
+/// How many can be linked at once.
+const LINKED: usize = 50;
+/// More than this many into one branch is a branch that work is gathered in, not a stack.
+const BRANCHES: usize = 5;
+
+pub fn routes() -> Router<State> {
+    Router::new()
+        .route(
+            "/api/pull/{owner}/{repo}/{number}/stack",
+            get(stack).post(act),
+        )
+        .route(
+            "/api/pull/{owner}/{repo}/{number}/merged/{uuid}",
+            get(merged),
+        )
+}
+
+/// What a stack shows of a pull request in it.
+fn layer_of(pull: &Value) -> Value {
+    let entry = &pull["stackEntry"];
+    json!({
+        "number": pull["number"], "title": pull["title"], "state": pull["state"],
+        "isDraft": pull["isDraft"], "base": pull["baseRefName"], "branch": pull["headRefName"],
+        "checks": pull["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"],
+        "reviewDecision": pull["reviewDecision"], "mergeable": pull["mergeable"],
+        "mergeStateStatus": pull["mergeStateStatus"], "queued": pull["isInMergeQueue"] == true,
+        "stack": entry["stack"]["number"], "position": entry["position"],
+        "size": entry["stack"]["size"],
+    })
+}
+
+/// The open pull requests from `branch` (`github::BELOW`) or into it (`github::ABOVE`), but for
+/// those from forks, which can not be in a stack, and those already in `layers`.
+async fn beside(
+    state: &State,
+    token: &str,
+    named: &Named,
+    query: &str,
+    branch: &Value,
+    layers: &[Value],
+) -> Result<Vec<Value>, github::Error> {
+    let query = format!("{query}{}", github::LAYER);
+    let of = json!({ "owner": named.owner, "name": named.repo, "branch": branch });
+    let read = github::graphql(state, token, &query, of).await?;
+    let nodes = read["repository"]["pullRequests"]["nodes"].as_array();
+    let new = |pull: &&Value| {
+        pull["isCrossRepository"] == false && !layers.iter().any(|l| l["number"] == pull["number"])
+    };
+    Ok((nodes.into_iter().flatten().filter(new))
+        .map(layer_of)
+        .collect())
+}
+
+/// Says of each open layer, from the bottom, how many commits of what it is on it lacks
+/// (`behind`): a stack is merged only when none lacks any. Null where GitHub does not say.
+async fn compare(state: &State, token: &str, named: &Named, base: &Value, layers: &mut [Value]) {
+    let mut open: Vec<&mut Value> = (layers.iter_mut())
+        .filter(|layer| layer["state"] == "OPEN")
+        .take(COMPARED)
+        .collect();
+    let mut variables = json!({ "owner": named.owner, "name": named.repo });
+    let mut on = base.clone();
+    for (n, layer) in open.iter().enumerate() {
+        let below = on.as_str().unwrap_or_default();
+        variables[format!("b{n}")] = format!("refs/heads/{below}").into();
+        variables[format!("h{n}")] = layer["branch"].clone();
+        on = layer["branch"].clone();
+    }
+    if open.is_empty() {
+        return;
+    }
+    let query = github::behind(open.len());
+    // The stack is shown without it.
+    let found = github::graphql(state, token, &query, variables).await;
+    let found = found.unwrap_or_default();
+    for (n, layer) in open.iter_mut().enumerate() {
+        layer["behind"] = found["repository"][format!("c{n}")]["compare"]["behindBy"].clone();
+    }
+}
+
+/// What can be made of `layers`: a stack of them all, or those on top of a stack added to it.
+fn offered(layers: &[Value]) -> Value {
+    let free = |layer: &&Value| layer["stack"].is_null();
+    let numbers = |of: &[Value]| -> Vec<Value> { of.iter().map(|l| l["number"].clone()).collect() };
+    let top = layers.iter().take_while(|layer| !free(layer)).count();
+    let (stacked, rest) = layers.split_at(top);
+    if rest.is_empty() || !rest.iter().all(|layer| free(&layer)) {
+        return Value::Null;
+    }
+    match stacked.last() {
+        None if rest.len() < 2 => Value::Null,
+        None => json!({ "action": "link", "pulls": numbers(rest) }),
+        // Only on its top, and not once all of it is merged.
+        Some(last) if last["position"] == last["size"] && last["state"] == "OPEN" => {
+            json!({ "action": "add", "stack": last["stack"], "pulls": numbers(rest) })
+        }
+        Some(_) => Value::Null,
+    }
+}
+
+/// The stack a pull request is in, or the open ones its branches chain it to: `layers` from the
+/// bottom up, the stack's `number` when they are one, the `base` it is merged into, what is
+/// `offered`, and the `branches` when several are on its top. Null when it is alone.
+async fn read_stack(state: &State, token: &str, named: &Named) -> Result<Value, github::Error> {
+    let query = format!("{}{}", github::STACK, github::LAYER);
+    let read = github::graphql(state, token, &query, named.variables()).await?;
+    let (main, pull) = (
+        &read["repository"]["defaultBranchRef"]["name"],
+        &read["repository"]["pullRequest"],
+    );
+    if pull.is_null() {
+        return Err(github::Error::NotFound);
+    }
+    let stack = &pull["stackEntry"]["stack"];
+    let entries = stack["entries"]["nodes"].as_array();
+    let mut layers: Vec<Value> = (entries.into_iter().flatten())
+        .map(|entry| layer_of(&entry["pullRequest"]))
+        .filter(|layer| layer["number"].is_number())
+        .collect();
+    let is_stack = !layers.is_empty();
+    if !is_stack {
+        if pull["state"] != "OPEN" || pull["isCrossRepository"] == true {
+            return Ok(Value::Null);
+        }
+        layers.push(layer_of(pull));
+        for _ in 0..WALKED {
+            if layers[0]["base"] == *main {
+                break;
+            }
+            let base = layers[0]["base"].clone();
+            let mut below = beside(state, token, named, github::BELOW, &base, &layers).await?;
+            if below.is_empty() {
+                break;
+            }
+            layers.insert(0, below.swap_remove(0));
+        }
+    }
+    let mut branches = Vec::new();
+    for _ in 0..WALKED {
+        let top = &layers[layers.len() - 1];
+        // What is made into the default branch is not on top of what merges it elsewhere.
+        if top["state"] != "OPEN" || top["branch"] == *main {
+            break;
+        }
+        let branch = top["branch"].clone();
+        let mut above = beside(state, token, named, github::ABOVE, &branch, &layers).await?;
+        if above.len() != 1 {
+            branches = above;
+            break;
+        }
+        layers.append(&mut above);
+    }
+    branches.truncate(if branches.len() > BRANCHES {
+        0
+    } else {
+        BRANCHES
+    });
+    if layers.len() < 2 && branches.is_empty() && !is_stack {
+        return Ok(Value::Null);
+    }
+    let base = match is_stack {
+        true => stack["baseRefName"].clone(),
+        false => layers[0]["base"].clone(),
+    };
+    if is_stack {
+        compare(state, token, named, &base, &mut layers).await;
+    }
+    Ok(json!({
+        "number": stack["number"], "base": base, "offered": offered(&layers),
+        "layers": layers, "branches": branches,
+    }))
+}
+
+async fn stack(
+    AxumState(state): AxumState<State>,
+    Path(named): Path<Named>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    if !named.ok() {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
+        return refusal;
+    }
+    let read = read_stack(&state, &session.token, &named).await;
+    answer(&state, jar, read)
+}
+
+/// What can be done to a stack, or to pull requests that could be one.
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum StackAct {
+    /// Makes a stack of `pulls`, from the bottom up.
+    Link { pulls: Vec<u32> },
+    /// Puts `pulls` on the top of a stack.
+    Add { stack: u64, pulls: Vec<u32> },
+    /// Takes a stack apart, but for what of it is merged.
+    Unstack { stack: u64 },
+    /// Merges the pull request with those open below it.
+    Merge {
+        method: String,
+        commit: String,
+        title: Option<String>,
+        message: Option<String>,
+        /// Past the rules an admin may pass.
+        #[serde(default)]
+        bypass: bool,
+    },
+}
+
+/// How a merge stands: `pending` with the `uuid` to ask by, `merged`, `enqueued`, or `failed`,
+/// and what GitHub says of it.
+fn standing(answer: &Value) -> Value {
+    let of = &answer["details"];
+    json!({ "status": answer["status"], "uuid": of["uuid"], "message": of["message"] })
+}
+
+async fn act(
+    AxumState(state): AxumState<State>,
+    Path(named): Path<Named>,
+    Writer(SignedIn { session, jar }): Writer,
+    Json(act): Json<StackAct>,
+) -> Response {
+    if !named.ok() {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    let repo = named.repo_path();
+    let stacks = format!("{repo}/stacks");
+    let merges = matches!(act, StackAct::Merge { .. });
+    let few = |pulls: &[u32], least: usize| (least..=LINKED).contains(&pulls.len());
+    let (method, path, sent) = match act {
+        StackAct::Link { pulls } => {
+            if !few(&pulls, 2) {
+                return bad(jar, "A stack is of two pull requests or more.");
+            }
+            (
+                Method::POST,
+                stacks,
+                Some(json!({ "pull_requests": pulls })),
+            )
+        }
+        StackAct::Add { stack, pulls } => {
+            if !few(&pulls, 1) {
+                return bad(jar, "No pull request to add.");
+            }
+            let sent = json!({ "pull_requests": pulls });
+            (Method::POST, format!("{stacks}/{stack}/add"), Some(sent))
+        }
+        StackAct::Unstack { stack } => (Method::POST, format!("{stacks}/{stack}/unstack"), None),
+        StackAct::Merge {
+            method,
+            commit,
+            title,
+            message,
+            bypass,
+        } => {
+            let mut sent = match merging(&method, &commit, title, message) {
+                Ok(sent) => sent,
+                Err(said) => return bad(jar, said),
+            };
+            // The queue is used where the branch has one.
+            sent["merge_action"] = "default".into();
+            sent["bypass_rules"] = bypass.into();
+            let path = format!("{repo}/pulls/{}/merge-async", named.number);
+            (Method::PUT, path, Some(sent))
+        }
+    };
+    let done = github::stacked(&state, &session.token, method, &path, sent).await;
+    let done = done.map(|done| match merges {
+        true => standing(&done),
+        false => json!({ "done": true }),
+    });
+    answer(&state, jar, done)
+}
+
+/// How a merge that was asked for stands.
+async fn merged(
+    AxumState(state): AxumState<State>,
+    Path((owner, repo, number, uuid)): Path<(String, String, u32, String)>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    let named = Named {
+        owner,
+        repo,
+        number,
+    };
+    let plain = |c: char| c.is_ascii_hexdigit() || c == '-';
+    if !named.ok() || uuid.is_empty() || uuid.len() > 64 || !uuid.chars().all(plain) {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    let path = format!("{}/pulls/{number}/merge-async/{uuid}", named.repo_path());
+    let read = github::stacked(&state, &session.token, Method::GET, &path, None).await;
+    answer(&state, jar, read.map(|read| standing(&read)))
+}

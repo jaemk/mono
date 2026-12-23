@@ -12,7 +12,7 @@ const html = readFileSync(new URL("../../assets/index.html", import.meta.url), "
 const windows = [];
 afterEach(() => { for (const w of windows.splice(0)) w.close(); });
 
-/** The page at `path`, its requests answered by `answers`: a body, or `[status, body]`. */
+/** The page at `path`, its requests answered by `answers` by their URL (or `POST URL`): a body, or `[status, body]`. */
 async function page(path, answers, prepare = () => {}) {
   const { window } = new JSDOM(html, { url: `https://detente.example${path}` });
   windows.push(window);
@@ -22,7 +22,7 @@ async function page(path, answers, prepare = () => {}) {
     asked.push(`${options.method || "GET"} ${url}`);
     if (options.body) sent.push({ url, body: JSON.parse(options.body) });
     // What was said on a pull request is in the fixture of the pull request.
-    const whole = answers[url] ?? answers[String(url).replace(/\/said$/, "")];
+    const whole = answers[`${options.method || "GET"} ${url}`] ?? answers[url] ?? answers[String(url).replace(/\/said$/, "")];
     const answer = await (whole ?? [404, { error: `no ${url}` }]);
     const [status, body] = Array.isArray(answer) && typeof answer[0] === "number" ? answer : [200, answer];
     return { ok: status < 300, status, json: async () => body };
@@ -748,8 +748,10 @@ test("what waits for a review does not say so of each, and a file says only what
 });
 
 test("a repository's pull requests and issues are listed, open or closed, and filtered", async () => {
-  const { view, window } = await page("/pr/o/r", listed("o/r", { issueCount: 101, nodes: [row(4), row(5)] }));
+  const { view, window } = await page("/pr/o/r", listed("o/r", { issueCount: 101, nodes: [row(4, { stackEntry: { position: 2, stack: { size: 3 } } }), row(5, { stackEntry: null })] }));
   assert.equal(window.document.title, "Pull requests - o/r");
+  const [mark, ...others] = view.querySelectorAll(".stacked");
+  assert.deepEqual([mark.textContent, mark.getAttribute("aria-label"), others.length], ["2/3", "2 of 3 in a stack", 0]);
   assert.equal(view.querySelector("h1").textContent, "Pull requests");
   assert.deepEqual([...view.querySelectorAll("a.row")].map((a) => a.getAttribute("href")), ["/pr/o/r/4", "/pr/o/r/5"]);
   assert.equal(view.querySelector("a.row .small").textContent, "#4", "the repository is not said of each");
@@ -1764,6 +1766,171 @@ test("pull requests are merged, auto-merged, made drafts, and their branches del
   assert.equal(button(reader.view.querySelector("#merge"), "Update branch"), undefined);
   assert.equal(reader.view.querySelector("#merge select"), null);
   assert.match(reader.view.querySelector("#merge").textContent, /Ready to merge/);
+});
+
+/** A pull request of a stack or a chain, as `/stack` gives it. */
+const layer = (number, extra = {}) => ({ number, title: `Change \`${number}\``, state: "OPEN", isDraft: false, base: `b${number - 1}`, branch: `b${number}`, checks: "SUCCESS",
+  reviewDecision: "APPROVED", mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", queued: false, stack: 9, position: number - 4, size: 4, behind: 0, ...extra });
+const STACK = { number: 9, base: "main", offered: null, branches: [],
+  layers: [layer(5, { state: "MERGED" }), layer(6), layer(7), layer(8, { isDraft: true, checks: "FAILURE", reviewDecision: null })] };
+const RULES = { viewerPermission: "WRITE", squashMergeAllowed: true, rebaseMergeAllowed: true };
+/** The page of #7 with `stack` and what else is `given`. */
+const stacked = (stack, extra = {}, prepare = undefined) => {
+  const p = pull({ id: "P1", headRefOid: COMMIT, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", baseRefName: "b6", headRef: { id: "R1" }, isCrossRepository: false,
+    stackEntry: { position: 3, stack: { number: 9, size: 4 } }, repository: RULES, ...extra });
+  const given = { ...answers(p, [file("a.rs")]), "/api/pull/o/r/7/stack": stack };
+  return page("/pr/o/r/7", given, prepare).then((made) => ({ ...made, given, p, merge: made.view.querySelector("#merge") }));
+};
+/** The timers of a second and more are run at once. */
+const quickly = (w) => {
+  const real = w.setTimeout.bind(w);
+  w.setTimeout = (f, ms) => real(f, ms >= 1000 && ms <= 3000 ? 0 : ms);
+};
+
+test("a stack shows from its top to the branch it is merged into, each a tap away", async () => {
+  const { view, window, bar } = await stacked(STACK, { timelineItems: { nodes: [
+    { __typename: "AddedToStackEvent", createdAt: when, actor: { login: "ann" }, stackNumber: 9 },
+    { __typename: "RemovedFromStackEvent", createdAt: when, actor: { login: "bo" }, stackNumber: 9 },
+  ] } });
+  const map = view.querySelector("#stack");
+  assert.equal(map.querySelector("summary").textContent, "Stack, 3 of 4");
+  const rows = [...map.querySelectorAll("a.layer")];
+  assert.deepEqual(rows.map((a) => a.getAttribute("href")), ["/pr/o/r/8", "/pr/o/r/7", "/pr/o/r/6", "/pr/o/r/5", "/code/o/r?ref=main"]);
+  assert.deepEqual(rows.map((a) => a.textContent), ["#8 Change 8draftchecks failed", "#7 Change 7checks passedapproved", "#6 Change 6checks passedapproved", "#5 Change 5merged", "main"]);
+  assert.deepEqual(rows.map((a) => a.getAttribute("aria-current")), [null, "page", null, null, null]);
+  const steps = [...view.querySelectorAll(".steps a")];
+  assert.deepEqual(steps.map((a) => [a.getAttribute("href"), a.textContent]), [["/pr/o/r/6", "Below in the stack#6 Change 6"], ["/pr/o/r/8", "Above in the stack#8 Change 8"]]);
+  assert.match(view.textContent, /ann added this to a stack.*bo removed this from its stack/s);
+  [...bar.querySelectorAll("button")].find((b) => b.textContent === "More").click();
+  assert.equal(button(bar, "Stack").hidden, false);
+
+  // One that can not be read leaves the page as it is, and what is known.
+  const { view: without, merge } = await stacked([502, { error: "no" }]);
+  assert.match(without.querySelector("#stack").textContent, /3 of 4 in a stack, which could not be read\. Open on GitHub/);
+  assert.match(merge.textContent, /Its stack could not be read\. The open pull requests below it are merged with it\./);
+  assert.equal(button(merge, "Merge").disabled, false);
+  const alone = await stacked([502, { error: "no" }], { stackEntry: null });
+  assert.equal(alone.view.querySelector("#stack").textContent, "");
+  assert.equal(alone.view.querySelector(".steps"), null);
+
+  // Until it is read its place is kept, and nothing is merged.
+  let arrive;
+  const slow = await stacked(new Promise((read) => { arrive = read; }));
+  assert.equal(slow.view.querySelectorAll("#stack .layer .bone").length, 5);
+  assert.deepEqual([slow.merge.textContent.includes("Reading its stack..."), button(slow.merge, "Merge").disabled], [true, true]);
+  arrive(STACK);
+  await settle(slow.window);
+  assert.equal(button(slow.merge, "Merge 2 pull requests").disabled, false);
+  await settle(window);
+});
+
+test("merging one in a stack says what goes with it, and follows it to its end", async () => {
+  const { given, merge, window, sent, view, p } = await stacked(STACK, {}, quickly);
+  assert.match(merge.textContent, /Merges with it, from the bottom: #6\./);
+  button(merge, "Merge 2 pull requests").click();
+  const asked = merge.querySelector(".sure");
+  assert.equal(asked.firstChild.textContent, "Merge #6, #7 into main (squash)?");
+  assert.deepEqual([asked.querySelector("textarea"), asked.querySelector("input[type=checkbox]")], [null, null], "each has its own message, and one is on its branch");
+  given["POST /api/pull/o/r/7/stack"] = { status: "pending", uuid: "ab-1", message: "Under way." };
+  let polls = 0;
+  Object.defineProperty(given, "/api/pull/o/r/7/merged/ab-1", { get: () => {
+    polls += 1;
+    if (polls === 1) return { status: "pending", uuid: "ab-1" };
+    if (polls === 2) return [502, { error: "a hiccup" }];
+    given["/api/pull/o/r/7"] = { ...p, state: "MERGED" };
+    given["/api/pull/o/r/7/stack"] = { ...STACK, layers: STACK.layers.map((l) => (l.number < 8 ? { ...l, state: "MERGED" } : l)) };
+    return { status: "merged" };
+  } });
+  button(asked, "Merge").click();
+  for (let i = 0; i < 8; i++) await settle(window);
+  assert.deepEqual(sent.at(-1), { url: "/api/pull/o/r/7/stack", body: { action: "merge", method: "SQUASH", commit: COMMIT } });
+  assert.equal(polls, 3);
+  assert.match(merge.textContent, /is merged\..*Merged 2 pull requests\./s);
+  assert.equal(view.querySelector("header .chip").textContent, "merged");
+  assert.equal(view.querySelectorAll("#stack .chip.merged").length, 3);
+
+  // What GitHub says of one that failed is said, and leads there.
+  const failing = await stacked({ ...STACK, layers: STACK.layers.slice(0, 3) }, {}, quickly);
+  button(failing.merge, "Merge 2 pull requests").click();
+  assert.match(failing.merge.querySelector(".sure label").textContent, /Delete fix after merging/);
+  failing.given["POST /api/pull/o/r/7/stack"] = { status: "failed", message: "The stack must be rebased." };
+  button(failing.merge.querySelector(".sure"), "Merge").click();
+  await settle(failing.window);
+  assert.match(failing.merge.textContent, /The stack must be rebased\. Open on GitHub/);
+
+  // The lowest open one has nothing to take with it, and is given a message.
+  const lowest = await stacked({ ...STACK, layers: [layer(5, { state: "MERGED" }), layer(7, { behind: 4 }), layer(8)] }, {}, quickly);
+  assert.match(lowest.merge.textContent, /main has 4 commits the stack does not\./);
+  button(lowest.merge, "Merge").click();
+  assert.equal(lowest.merge.querySelector(".sure > span").textContent, "Squash into main?");
+  assert.ok(lowest.merge.querySelector("textarea"));
+
+  // A branch with a merge queue is given them all.
+  const queue = await stacked(STACK, { isMergeQueueEnabled: true });
+  button(queue.merge, "Queue 2 pull requests").click();
+  assert.equal(queue.merge.querySelector(".sure > span").textContent, "Add #6, #7 to the merge queue of main?");
+  queue.given["POST /api/pull/o/r/7/stack"] = { status: "enqueued" };
+  button(queue.merge.querySelector(".sure"), "Add").click();
+  await settle(queue.window);
+  assert.match(queue.merge.textContent, /In the merge queue\..*Added to the merge queue\./s);
+});
+
+test("what is in the way of merging a stack is said before", async () => {
+  const of = (below, extra) => stacked({ ...STACK, layers: [below, layer(7)] }, extra);
+  const { merge } = await of(layer(6, { mergeStateStatus: "BLOCKED", reviewDecision: "CHANGES_REQUESTED", checks: "FAILURE" }));
+  assert.match(merge.textContent, /#6 holds this up: changes were requested, checks failed\./);
+  assert.equal(button(merge, "Merge 2 pull requests").disabled, true);
+  const admin = await of(layer(6, { mergeStateStatus: "BLOCKED" }), { repository: { ...RULES, viewerPermission: "ADMIN" } });
+  assert.match(admin.merge.textContent, /#6 holds this up: its branch's rules are not met\./);
+  button(admin.merge, "Merge 2 pull requests anyway").click();
+  admin.given["POST /api/pull/o/r/7/stack"] = { status: "merged" };
+  button(admin.merge.querySelector(".sure"), "Merge").click();
+  await settle(admin.window);
+  assert.equal(admin.sent.at(-1).body.bypass, true);
+  // No one merges past these.
+  for (const [extra, why] of [[{ isDraft: true }, "it is a draft"], [{ mergeable: "CONFLICTING", mergeStateStatus: "DIRTY" }, "it has conflicts"]]) {
+    const held = await of(layer(6, extra), { repository: { ...RULES, viewerPermission: "ADMIN" } });
+    assert.match(held.merge.textContent, new RegExp(`#6 holds this up: ${why}\\.`));
+    assert.equal(button(held.merge, "Merge 2 pull requests anyway").disabled, true);
+  }
+  const bent = await stacked({ ...STACK, layers: [layer(6), layer(7, { behind: 2 })] });
+  assert.match(bent.merge.textContent, /The stack is not in a line: #7 lacks 2 commits of #6\. It must be rebased before it is merged\. Rebase it on GitHub/);
+  assert.equal(button(bent.merge, "Merge 2 pull requests").disabled, true);
+  assert.match(bent.view.querySelector("#stack [aria-current]").textContent, /needs a rebase/);
+});
+
+test("pull requests chained by their branches are shown, linked, added, and taken apart", async () => {
+  const free = (number) => layer(number, { stack: null, position: null, size: null });
+  const chain = { number: null, base: "main", branches: [], layers: [free(6), free(7)], offered: { action: "link", pulls: [6, 7] } };
+  const { view, given, window, sent, merge } = await stacked(chain, { stackEntry: null });
+  const map = view.querySelector("#stack");
+  assert.equal(map.querySelector("summary").textContent, "2 chained pull requests");
+  assert.match(map.textContent, /They are not linked as a stack, so each is merged by itself\./);
+  assert.equal(button(merge, "Merge").disabled, false);
+  Object.assign(given, { "POST /api/pull/o/r/7/stack": { done: true }, "/api/pull/o/r/7/stack": STACK });
+  button(map, "Link as a stack").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { action: "link", pulls: [6, 7] });
+  assert.match(map.textContent, /^Stack, 3 of 4.*Linked\.$/s);
+  assert.ok(button(merge, "Merge 2 pull requests"), "it merges as one of a stack now");
+
+  // Taking it apart asks first.
+  button(map, "Unstack").click();
+  assert.equal(sent.length, 1);
+  button(map.querySelector(".sure"), "Unstack").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { action: "unstack", stack: 9 });
+
+  const onTop = { ...STACK, layers: [layer(6), free(7), free(8)], branches: [free(11), free(12)], offered: { action: "add", stack: 9, pulls: [7, 8] } };
+  const top = await stacked(onTop, { stackEntry: null });
+  const shown = top.view.querySelector("#stack");
+  assert.match(shown.textContent, /On top of #8, apart from each other:.*This one is not in the stack\./s);
+  assert.equal(button(shown, "Unstack"), undefined, "the stack is not this one's");
+  button(shown, "Add 2 pull requests to the stack").click();
+  await settle(top.window);
+  assert.deepEqual(top.sent.at(-1).body, onTop.offered);
+  const reader = await stacked({ ...chain, offered: { action: "add", stack: 9, pulls: [7] } }, { stackEntry: null, repository: { viewerPermission: "READ" } });
+  assert.equal(reader.view.querySelector("#stack button"), null);
 });
 
 test("what is being read or written stays when the checks change, and merging is asked about again", async () => {

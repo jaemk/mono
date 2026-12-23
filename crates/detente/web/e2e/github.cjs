@@ -21,6 +21,9 @@ async function github(login = "ann") {
   const tokens = new Set();
   let challenge = "";
   let made = 0;
+  /** The pull request below it in a stack, when it is in one. */
+  let below = null;
+  let polls = 0;
 
   const row = () => ({ ...pull, __typename: "PullRequest", repository: { nameWithOwner: REPO } });
   /** Answers the lists with the pull request first in each asked for. */
@@ -39,6 +42,13 @@ async function github(login = "ann") {
       else if (query.includes("markFileAsViewed")) viewed.add(variables.path);
       else return null;
       return { done: { clientMutationId: null } };
+    }
+    if (query.includes("behindBy")) return { repository: { c0: { compare: { behindBy: 3 } }, c1: { compare: { behindBy: 0 } } } };
+    if (query.includes("baseRefName: $branch")) return { repository: { pullRequests: { nodes: [] } } };
+    if (query.includes("fragment layer on")) {
+      const entries = below && { nodes: [{ pullRequest: below }, { pullRequest: pull }] };
+      const stackEntry = below && { ...pull.stackEntry, stack: { ...pull.stackEntry.stack, baseRefName: "trunk", entries } };
+      return { repository: { defaultBranchRef: { name: "trunk" }, pullRequest: { ...pull, stackEntry } } };
     }
     if (query.includes("$requested")) return { requested: list(), mine: null, reviewed: null, mentioned: null, assigned: null };
     if (query.includes("$open")) return { open: list() };
@@ -74,6 +84,13 @@ async function github(login = "ann") {
     if (at === "GET /user/installations") return { total_count: 1, installations: [{ id: 1 }] };
     if (at === `GET /repos/${REPO}/pulls/${pull.number}/files`) {
       return fixture.files.map(({ path: filename, from, ...file }) => ({ ...file, filename, previous_filename: from }));
+    }
+    if (at === `PUT /repos/${REPO}/pulls/${pull.number}/merge-async`) return { status: "pending", details: { message: "Under way.", uuid: "ab-1" } };
+    if (at === `GET /repos/${REPO}/pulls/${pull.number}/merge-async/ab-1`) {
+      polls += 1;
+      if (polls === 1) return { status: "pending", details: { message: "Under way.", uuid: "ab-1" } };
+      for (const one of [below, pull]) one.state = "MERGED";
+      return { status: "merged", details: { message: "Merged.", sha: "d".repeat(40) } };
     }
     if (at === `POST /repos/${REPO}/issues/${pull.number}/comments`) {
       const comment = written(body.body);
@@ -134,6 +151,13 @@ async function github(login = "ann") {
   await new Promise((listening) => { server.listen(0, "127.0.0.1", listening); });
   return {
     url: `http://127.0.0.1:${server.address().port}`, repo: REPO, pull, viewed, asked, tokens,
+    /** Puts the pull request second in a stack of two. */
+    stacked: () => {
+      const entry = (position) => ({ position, stack: { number: 9, size: 2 } });
+      const ready = { state: "OPEN", isDraft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviewDecision: "APPROVED" };
+      Object.assign(pull, ready, { baseRefName: "lower", stackEntry: entry(2), repository: { ...pull.repository, viewerPermission: "WRITE", squashMergeAllowed: true } });
+      below = { ...ready, number: 11, title: "The lower half", baseRefName: "trunk", headRefName: "lower", isCrossRepository: false, stackEntry: entry(1) };
+    },
     touch: () => updated(new Date(Date.now() + 60_000)),
     close: () => { server.closeAllConnections(); server.close(); },
   };

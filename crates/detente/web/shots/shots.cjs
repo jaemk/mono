@@ -34,6 +34,29 @@ Object.assign(fixture.pull, {
   linked: { nodes: [{ number: 12, title: "Skills install one by one", state: "OPEN", repository: { nameWithOwner: "cli/cli" } }] },
 });
 
+// It is in a stack at its address with a number of its own, and in a chain at another.
+const STACKED = 15250;
+const CHAINED = 15251;
+const layer = (number, title, position, extra = {}) => ({ number, title, state: "OPEN", isDraft: false, base: `b${number - 1}`, branch: `b${number}`,
+  checks: "SUCCESS", reviewDecision: "APPROVED", mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", queued: false, stack: position ? 15260 : null, position, size: 5, behind: 0, ...extra });
+const LAYERS = [
+  layer(15246, "Read the accounts from the hosts file", 1, { state: "MERGED" }),
+  layer(15248, "Resolve which account is meant for a repository, whatever the host", 2, { behind: 86 }),
+  layer(STACKED, "Override the account with `GH_ACCOUNT`", 3),
+  layer(15252, "Store identities apart from tokens", 4, { checks: "PENDING", reviewDecision: "REVIEW_REQUIRED", mergeStateStatus: "BLOCKED" }),
+  layer(15253, "Pick the account by the repository's owner", 5, { isDraft: true, checks: "FAILURE", reviewDecision: null, mergeStateStatus: "DRAFT" }),
+];
+const STACK = { number: 15260, base: "trunk", offered: null, layers: LAYERS, branches: [] };
+const CHAIN = { number: null, base: "trunk", branches: [], offered: { action: "link", pulls: [15250, CHAINED] },
+  layers: [layer(15250, LAYERS[2].title, null), layer(CHAINED, "Name the account in `gh auth status`", null)] };
+const RULES = { mergeCommitAllowed: true, squashMergeAllowed: true, rebaseMergeAllowed: true, autoMergeAllowed: true, viewerPermission: "WRITE" };
+/** The fixture's pull request as `number` of a stack or a chain. */
+const inStack = (number) => ({ ...fixture.pull, number, title: (number === STACKED ? LAYERS[2] : CHAIN.layers[1]).title, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN",
+  reviewDecision: "APPROVED", isDraft: false, state: "OPEN", repository: { ...fixture.pull.repository, ...RULES }, baseRefName: "b15248",
+  stackEntry: number === STACKED ? { position: 3, stack: { number: 15260, size: 5 } } : null });
+// The lists show where one is in its stack.
+fixture.pulls.requested.nodes[0].stackEntry = { position: 3, stack: { size: 5 } };
+
 const { author, comments, createdAt, bodyHTML } = fixture.pull;
 const ISSUE = {
   id: "I1", number: 12, title: "Skills install one by one", url: "https://github.com/cli/cli/issues/12", state: "OPEN", createdAt, author, bodyHTML, comments,
@@ -64,7 +87,8 @@ function answer(url) {
   if (at === "/api/me") return { login: "me", installed: true, missing };
   if (at === "/api/who") return { login: "me" };
   if (at === "/api/pulls") return fixture.pulls;
-  if (/^\/api\/pull\/[^/]+\/[^/]+\/\d+(\/said)?$/.test(at)) return fixture.pull;
+  if (at.endsWith("/stack")) return { [STACKED]: STACK, [CHAINED]: CHAIN }[at.split("/").at(-2)];
+  if (/^\/api\/pull\/[^/]+\/[^/]+\/\d+(\/said)?$/.test(at)) return at.includes(STACKED) || at.includes(CHAINED) ? inStack(Number(at.split("/")[5])) : fixture.pull;
   if (at.startsWith("/api/repo/") && at.endsWith("/files")) return { files: FILES, more: false };
   if (at.endsWith("/files")) return fixture.files;
   if (at.endsWith("/refs")) return { default: "trunk", branches: ["babakks/expiring-tokens", "bagtoad/speed-up-skill-add", "trunk"], tags: ["v2.90.0", "v2.89.1", "v2.89.0"], more: true };
@@ -158,6 +182,17 @@ function answer(url) {
   await unfold();
   await page.locator("#bar button", { hasText: "More" }).click();
   await shot("menu");
+  await open(`/pr/cli/cli/${STACKED}`, "a.layer");
+  await page.waitForSelector(".ln");
+  await shot("stack");
+  await page.locator(".steps").evaluate((e) => e.scrollIntoView());
+  await shot("stack-steps");
+  await page.locator("#merge").getByRole("button", { name: "Merge 2 pull requests" }).click();
+  await page.locator("#merge").evaluate((e) => e.scrollIntoView());
+  await shot("stack-merge");
+  await open(`/pr/cli/cli/${CHAINED}`, "a.layer");
+  await page.waitForSelector(".ln");
+  await shot("chain");
   await open("/commit/cli/cli/ccccccc", ".ln");
   await shot("commit");
   await open("/code/cli/cli", ".readme.box");

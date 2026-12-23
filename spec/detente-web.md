@@ -466,3 +466,28 @@ repository the page is of, and searching, reading the page again, and the same p
 it are the repository's code, issues, pull requests, and Actions, with the one the page is under
 marked. A search naming one repository (`repo:`) has them too. It is made of the address alone, so it
 shows before anything is read, and stays when reading fails. Signed out it is hidden.
+
+### DWEB-69
+A pull request in one of GitHub's stacks shows the whole stack under its header: every layer from the
+top down with the branch it is merged into last, each with its number, title, state, checks, and
+review, this one marked, and each leading to its page. The ones below and above it are linked after
+the files too. A row of the lists shows the position in the stack (`2/3`), and the conversation says
+when it was added to one or removed. Pull requests that are not linked, but each into the branch of
+another open one of the repository, show the same way, up to 10 below and 10 above; where several are
+on the top one they are listed apart, when they are no more than 5. The stack is read by itself
+(`/api/pull/.../stack`), and the page shows without it. Stacks are in preview at GitHub: what asks for
+them in the other queries is marked `# preview`, and left out when GitHub no longer knows it.
+
+### DWEB-70
+One with write access can link chained pull requests as a stack, add those chained on the top of a
+stack to it, and take a stack apart (asked about first).
+
+### DWEB-71
+A pull request in a stack is merged with the open ones below it, by GitHub in the background
+(`merge-async`), and the page follows that to its end and says how it went. The button says how many
+("Merge 3 pull requests"), and which are said before. What holds one below up is named: its review or
+checks, which an admin may merge past, or being a draft or having conflicts, which no one may. When a
+layer lacks commits of the one below, the stack must be rebased first: that is said, and leads to
+GitHub, which has no API for it. The commits the base branch has gained are only mentioned. Several
+have GitHub's own commit messages. A branch another open one is on is not offered to be deleted. Where
+the base branch has a merge queue they are added to it.

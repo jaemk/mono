@@ -31,6 +31,8 @@ struct Fake {
     permissions: Value,
     /// Where its own pages are.
     url: String,
+    /// Whether it no longer knows what was in preview.
+    settled: bool,
 }
 type GitHub = Arc<Mutex<Fake>>;
 
@@ -133,7 +135,14 @@ async fn graphql(
     if query.trim_start().starts_with("mutation") {
         return mutation(&mut fake, query, &body["variables"]);
     }
-    let data = if query.contains("viewerViewedState") {
+    if fake.settled && query.contains("stackEntry") {
+        let said = "Field 'stackEntry' doesn't exist on type 'PullRequest'";
+        let error = json!({ "message": said, "extensions": { "code": "undefinedField" } });
+        return Json(json!({ "errors": [error] })).into_response();
+    }
+    let data = if query.contains("fragment layer on") || query.contains("behindBy") {
+        json!({ "repository": stacks(query, &body["variables"]) })
+    } else if query.contains("viewerViewedState") {
         let last = !body["variables"]["after"].is_null();
         let (a, b) = if last { ("c", "d") } else { ("a", "b") };
         json!({ "repository": { "pullRequest": { "files": {
@@ -179,6 +188,100 @@ async fn graphql(
         json!({ "requested": { "issueCount": 0, "nodes": [] } })
     };
     Json(json!({ "data": data })).into_response()
+}
+
+/// Pull requests with the branch each is into: 21 is merged, below 22 and 20 in stack 5, with 23
+/// on its top; 30 is on 31; 41 and 42 are on 40; 50 is alone; 60 is on 22, within the stack;
+/// and 70 is from the default branch.
+const CHAINED: [(u32, &str, u64); 12] = [
+    (21, "main", 1),
+    (22, "b21", 2),
+    (20, "b22", 3),
+    (23, "b20", 0),
+    (31, "main", 0),
+    (30, "b31", 0),
+    (40, "main", 0),
+    (41, "b40", 0),
+    (42, "b40", 0),
+    (50, "main", 0),
+    (60, "b22", 0),
+    (70, "release", 0),
+];
+
+fn chained((number, base, position): (u32, &str, u64)) -> Value {
+    let entry = json!({ "position": position, "stack": { "number": 5, "size": 3 } });
+    json!({
+        "number": number, "title": format!("change {number}"), "isDraft": false,
+        "state": if number == 21 { "MERGED" } else { "OPEN" }, "isCrossRepository": false,
+        "baseRefName": base,
+        "headRefName": if number == 70 { "main".to_owned() } else { format!("b{number}") },
+        "reviewDecision": "APPROVED", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
+        "isInMergeQueue": false,
+        "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "state": "SUCCESS" } } }] },
+        "stackEntry": if position == 0 { Value::Null } else { entry },
+    })
+}
+
+/// What is asked of stacks: one by a pull request, what is beside one, or how far behind each is.
+fn stacks(query: &str, variables: &Value) -> Value {
+    if query.contains("behindBy") {
+        assert_eq!(variables["b0"], "refs/heads/main");
+        assert_eq!([&variables["h0"], &variables["h1"]], ["b22", "b20"]);
+        return json!({
+            "c0": { "compare": { "behindBy": 86 } }, "c1": { "compare": { "behindBy": 2 } },
+        });
+    }
+    if let Some(branch) = variables["branch"].as_str() {
+        let mut fork = chained((99, "main", 0));
+        fork["isCrossRepository"] = true.into();
+        let of = CHAINED.map(chained).into_iter().filter(|pull| {
+            let into = query.contains("baseRefName: $branch");
+            let at = if into { "baseRefName" } else { "headRefName" };
+            pull["state"] == "OPEN" && pull[at] == branch
+        });
+        let nodes: Vec<Value> = std::iter::once(fork).chain(of).collect();
+        return json!({ "pullRequests": { "nodes": nodes } });
+    }
+    let of = CHAINED.iter().find(|(n, ..)| variables["number"] == *n);
+    let mut pull = of.map_or(Value::Null, |of| chained(*of));
+    if pull["stackEntry"].is_object() {
+        let entries: Vec<Value> = (CHAINED[..3].iter())
+            .map(|of| json!({ "pullRequest": chained(*of) }))
+            .collect();
+        pull["stackEntry"]["stack"]["baseRefName"] = "main".into();
+        pull["stackEntry"]["stack"]["entries"] = json!({ "nodes": entries });
+    }
+    json!({ "defaultBranchRef": { "name": "main" }, "pullRequest": pull })
+}
+
+/// The calls of stacked pull requests, which take a later version of the API.
+async fn stacking(
+    AxumState(fake): AxumState<GitHub>,
+    headers: HeaderMap,
+    method: axum::http::Method,
+    uri: Uri,
+    body: Option<Json<Value>>,
+) -> axum::response::Response {
+    assert_eq!(headers["x-github-api-version"], "2026-03-10");
+    let body = body.map(|Json(b)| b).unwrap_or_default();
+    let path = uri.path();
+    (fake.lock().unwrap().asked).push(("stack".into(), json!([method.as_str(), path, body])));
+    let pending =
+        json!({ "status": "pending", "details": { "message": "Under way.", "uuid": "ab-1" } });
+    let (status, answer) = match path {
+        "/repos/o/r/stacks/5/unstack" => return StatusCode::NO_CONTENT.into_response(),
+        "/repos/o/r/stacks/6/add" => (409, json!({ "message": "The stack is being modified" })),
+        // One asked for before is still under way.
+        "/repos/o/r/pulls/22/merge-async" => (409, pending),
+        "/repos/o/r/pulls/21/merge-async" => (400, json!({ "message": "Pull request is closed" })),
+        "/repos/o/r/pulls/20/merge-async" => (202, pending),
+        "/repos/o/r/pulls/20/merge-async/ab-1" => (
+            200,
+            json!({ "status": "merged", "details": { "message": "Merged.", "sha": "x" } }),
+        ),
+        _ => (201, json!({ "number": 5 })),
+    };
+    (StatusCode::from_u16(status).unwrap(), Json(answer)).into_response()
 }
 
 const MUTATIONS: [&str; 24] = [
@@ -603,6 +706,19 @@ async fn site_with(config: Config) -> (TestServer, GitHub) {
         )
         .route("/repos/{owner}/{repo}/actions/jobs/{job}/rerun", post(rest))
         .route("/repos/{owner}/{repo}", get(rest))
+        .route("/repos/{owner}/{repo}/stacks", post(stacking))
+        .route(
+            "/repos/{owner}/{repo}/stacks/{stack}/{what}",
+            post(stacking),
+        )
+        .route(
+            "/repos/{owner}/{repo}/pulls/{number}/merge-async",
+            put(stacking),
+        )
+        .route(
+            "/repos/{owner}/{repo}/pulls/{number}/merge-async/{uuid}",
+            get(stacking),
+        )
         .route("/raw-log", get(raw_log))
         .route("/repos/o/renamed/{*rest}", get(renamed).post(renamed))
         .route("/repositories/5/issues/{number}/comments", post(posted))
@@ -1990,6 +2106,151 @@ async fn milestones_locks_reverts_queues_and_new_issues_go_to_github() {
             json!(["unminimizeComment", { "id": "IC_1" }]),
         ]
     );
+}
+
+/// DWEB-69
+#[tokio::test]
+async fn a_stack_is_read_from_the_bottom_up() {
+    let (server, github) = site(ORIGIN).await;
+    let path = |number: u32| format!("/api/pull/o/r/{number}/stack");
+    server.get(&path(20)).await.assert_status_unauthorized();
+    sign_in(&server).await;
+    let read = async |number: u32| server.get(&path(number)).await.json::<Value>();
+    let numbers = |stack: &Value, of: &str| -> Vec<u64> {
+        let of = stack[of].as_array().unwrap().iter();
+        of.map(|layer| layer["number"].as_u64().unwrap()).collect()
+    };
+
+    // One in the middle is shown with all of it, and with what could be added to it.
+    let stack = read(22).await;
+    assert_eq!(
+        [&stack["number"], &stack["base"]],
+        [&json!(5), &json!("main")]
+    );
+    assert_eq!(numbers(&stack, "layers"), [21, 22, 20, 23]);
+    assert_eq!(
+        stack["offered"],
+        json!({ "action": "add", "stack": 5, "pulls": [23] })
+    );
+    assert_eq!(
+        stack["layers"][1],
+        json!({
+            "number": 22, "title": "change 22", "state": "OPEN", "isDraft": false, "base": "b21",
+            "branch": "b22", "checks": "SUCCESS", "reviewDecision": "APPROVED",
+            "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "queued": false,
+            "stack": 5, "position": 2, "size": 3, "behind": 86,
+        })
+    );
+    assert_eq!(stack["layers"][2]["behind"], 2);
+    assert!(stack["layers"][0].get("behind").is_none(), "merged");
+
+    // Those chained by their branches alone are shown the same, from either.
+    for number in [30, 31] {
+        let chain = read(number).await;
+        assert_eq!(numbers(&chain, "layers"), [31, 30]);
+        assert_eq!(chain["number"], Value::Null);
+        assert_eq!(
+            chain["offered"],
+            json!({ "action": "link", "pulls": [31, 30] })
+        );
+    }
+    let added = read(23).await;
+    assert_eq!(numbers(&added, "layers"), [22, 20, 23]);
+    assert_eq!(added["offered"]["action"], "add");
+    // Nothing is offered on the middle of a stack.
+    assert_eq!(read(60).await["offered"], Value::Null);
+    let forked = read(40).await;
+    assert_eq!(numbers(&forked, "branches"), [41, 42]);
+    for alone in [50, 70] {
+        assert_eq!(read(alone).await, Value::Null, "{alone}");
+    }
+    server.get(&path(99)).await.assert_status_not_found();
+    server
+        .get("/api/pull/o/r%3Fx/20/stack")
+        .await
+        .assert_status_not_found();
+
+    // The lists and the pull request show without it when GitHub knows nothing of stacks.
+    github.lock().unwrap().settled = true;
+    server.get("/api/pulls").await.assert_status_ok();
+    let pull = server.get("/api/pull/o/r/7").await;
+    pull.assert_json(&json!({ "title": "Seven" }));
+    server.get("/api/pull/o/r/7/said").await.assert_status_ok();
+    server
+        .get(&path(20))
+        .await
+        .assert_status(StatusCode::BAD_GATEWAY);
+}
+
+/// DWEB-70, DWEB-71
+#[tokio::test]
+async fn stacks_are_linked_taken_apart_and_merged_as_the_user() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let act = async |number: u32, body: Value| {
+        write(&server, &format!("/api/pull/o/r/{number}/stack"), body).await
+    };
+    let commit = "c".repeat(40);
+    let done = json!({ "done": true });
+    act(30, json!({ "action": "link", "pulls": [31, 30] }))
+        .await
+        .assert_json(&done);
+    act(23, json!({ "action": "add", "stack": 5, "pulls": [23] }))
+        .await
+        .assert_json(&done);
+    act(20, json!({ "action": "unstack", "stack": 5 }))
+        .await
+        .assert_json(&done);
+    let busy = act(23, json!({ "action": "add", "stack": 6, "pulls": [23] })).await;
+    busy.assert_status(StatusCode::BAD_GATEWAY);
+    assert!(busy.text().contains("being modified"));
+    for body in [
+        json!({ "action": "link", "pulls": [30] }),
+        json!({ "action": "add", "stack": 5, "pulls": [] }),
+        json!({ "action": "merge", "method": "FAST", "commit": commit }),
+        json!({ "action": "merge", "method": "SQUASH", "commit": commit, "title": "a\nb" }),
+    ] {
+        act(20, body).await.assert_status_bad_request();
+    }
+
+    let merge = json!({ "action": "merge", "method": "SQUASH", "commit": commit, "title": "T" });
+    let pending = json!({ "status": "pending", "uuid": "ab-1", "message": "Under way." });
+    act(20, merge.clone()).await.assert_json(&pending);
+    // One under way already is followed, not refused.
+    let anyway = json!({ "action": "merge", "method": "REBASE", "commit": commit, "bypass": true });
+    act(22, anyway).await.assert_json(&pending);
+    let closed = act(21, merge.clone()).await;
+    assert!(closed.text().contains("Pull request is closed"));
+    server
+        .get("/api/pull/o/r/20/merged/ab-1")
+        .await
+        .assert_json(&json!({ "status": "merged", "uuid": null, "message": "Merged." }));
+    for uuid in ["..", "a%2Fb", "xyz"] {
+        let refused = server.get(&format!("/api/pull/o/r/20/merged/{uuid}")).await;
+        refused.assert_status_not_found();
+    }
+    let other = server
+        .post("/api/pull/o/r/20/stack")
+        .add_header("origin", "https://evil.example");
+    other.json(&merge).await.assert_status_forbidden();
+
+    let sent = asked(&github, "stack");
+    assert_eq!(
+        sent[..3],
+        [
+            json!(["POST", "/repos/o/r/stacks", { "pull_requests": [31, 30] }]),
+            json!(["POST", "/repos/o/r/stacks/5/add", { "pull_requests": [23] }]),
+            json!(["POST", "/repos/o/r/stacks/5/unstack", null]),
+        ]
+    );
+    assert_eq!(
+        sent[4],
+        json!(["PUT", "/repos/o/r/pulls/20/merge-async", {
+            "merge_method": "squash", "sha": commit, "commit_title": "T",
+            "merge_action": "default", "bypass_rules": false,
+        }])
+    );
+    assert_eq!(sent[5][2]["bypass_rules"], true);
 }
 
 /// DWEB-64
