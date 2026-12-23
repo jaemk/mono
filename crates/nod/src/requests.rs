@@ -137,7 +137,9 @@ impl Draft {
 }
 
 /// A request's json for `$1`, the viewing member. The gift mark shows only
-/// to the requester's partner (NOD-25).
+/// to the requester's partner (NOD-25). `nudge_after` is when the requester
+/// may nudge: two days since it began to wait, or since the last nudge
+/// (NOD-44).
 pub const REQUEST_JSON: &str = "jsonb_build_object(
     'id', r.id, 'requester_id', r.requester_id,
     'requester', (SELECT name FROM members WHERE id = r.requester_id),
@@ -151,7 +153,11 @@ pub const REQUEST_JSON: &str = "jsonb_build_object(
     'worth_rating', r.worth_rating, 'worth_note', r.worth_note,
     'worth_dismissed', r.worth_dismissed, 'prior_id', r.prior_id,
     'next_id', (SELECT n.id FROM requests n WHERE n.prior_id = r.id),
-    'gift', CASE WHEN r.requester_id <> $1 THEN r.gift END)";
+    'gift', CASE WHEN r.requester_id <> $1 THEN r.gift END,
+    'nudge_after', CASE WHEN r.requester_id = $1 AND r.state = 'waiting' THEN (
+        SELECT max(e.at) + interval '2 days' FROM request_events e
+        WHERE e.request_id = r.id AND e.kind IN
+            ('asked', 'edited', 'ready', 'back', 'skipped', 'reopened', 'sent_back', 'nudged')) END)";
 
 /// The states a request ends in (NOD-14).
 pub const FINAL_STATES: [&str; 4] = ["bought", "refused", "withdrawn", "expired"];
@@ -824,6 +830,67 @@ pub async fn bought(db: &DbPool, me: &Me, id: i64, actual_cents: Option<i64>) ->
         Some(me.id()),
         "bought",
         json!({ "actual_cents": actual }),
+    )
+    .await?;
+    if let Some(partner) = &me.partner {
+        let body = if actual == approved {
+            dollars(actual)
+        } else {
+            format!("{}, approved at {}.", dollars(actual), dollars(approved))
+        };
+        notify::add(
+            &mut tx,
+            Note {
+                member: partner.id,
+                kind: "bought",
+                request: Some(id),
+                title: format!("{} bought {}", me.member.name, r.title),
+                body,
+            },
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Remind the partner of a request that has waited for them a while
+/// (NOD-44).
+pub async fn nudge(db: &DbPool, me: &Me, id: i64) -> Result<()> {
+    let mut tx = db.begin().await?;
+    let r = lock(&mut tx, me, id).await?;
+    own_only(&r, me)?;
+    if !r.is(&["waiting"]) {
+        return Err(not_now(&r));
+    }
+    // the same moment the page shows the button from
+    let sql = format!(
+        "SELECT coalesce(({REQUEST_JSON}->>'nudge_after')::timestamptz <= now(), false)
+         FROM requests r WHERE r.id = $2"
+    );
+    let due: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(me.id())
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if !due {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "too_soon",
+            "give them a couple of days first",
+        ));
+    }
+    event(&mut tx, id, Some(me.id()), "nudged", json!({})).await?;
+    let partner = me.partner()?;
+    notify::add(
+        &mut tx,
+        Note {
+            member: partner.id,
+            kind: "nudge",
+            request: Some(id),
+            title: format!("{} is still waiting on {}", me.member.name, r.title),
+            body: dollars(r.price_cents),
+        },
     )
     .await?;
     tx.commit().await?;

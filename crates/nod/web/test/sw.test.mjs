@@ -10,6 +10,7 @@ function worker({ fetch = async () => ({ ok: true, json: async () => ({ notifica
   const handlers = {};
   const shown = [];
   const opened = [];
+  const posts = [];
   const calls = [];
   const self = {
     addEventListener: (name, fn) => {
@@ -18,7 +19,8 @@ function worker({ fetch = async () => ({ ok: true, json: async () => ({ notifica
     skipWaiting: () => calls.push("skipWaiting"),
     fetch: async (url, init) => {
       calls.push(`fetch ${url} ${init.credentials}`);
-      return fetch();
+      if (init.method === "POST") posts.push({ url, type: init.headers["Content-Type"], body: JSON.parse(init.body) });
+      return fetch(url);
     },
     // copied out of the worker's realm, so deepEqual compares plain objects
     registration: { showNotification: async (title, options) => shown.push(JSON.parse(JSON.stringify({ title, ...options }))) },
@@ -38,7 +40,7 @@ function worker({ fetch = async () => ({ ok: true, json: async () => ({ notifica
     handlers[name]({ waitUntil: (p) => (wait = p), ...extra });
     await wait;
   }
-  return { fire, shown, opened, calls };
+  return { fire, shown, opened, posts, calls };
 }
 
 function win(url, { navigateFails = false } = {}) {
@@ -55,7 +57,7 @@ function win(url, { navigateFails = false } = {}) {
 
 function note(id, url = `/nod/r/${id}`) {
   return { title: "Alex said yes", body: "up to $30", tag: "nod-" + id, icon: "/nod/static/icon-192.png",
-    badge: "/nod/static/badge-96.png", data: { url } };
+    badge: "/nod/static/badge-96.png", data: { url, ask: null }, actions: [] };
 }
 
 test("installing takes over right away", async () => {
@@ -78,6 +80,66 @@ test("a push shows each notification the device hasn't shown", async () => {
   assert.equal(told.length, 1);
   assert.equal(told[0].type, "changed");
   assert.deepEqual(sw.shown, [{ title: "Alex said yes", ...note(4) }, { title: "Alex said yes", ...note(5) }]);
+});
+
+const ASK = { id: 4, price_cents: 4500, price: "$45" };
+
+/** Press `action` on a notification about request 4; `reply` is the
+ *  server's answer. */
+async function press(action, reply, data = { url: "/nod/r/4", ask: ASK }) {
+  const told = [];
+  const sw = worker({ fetch: reply, windows: [{ postMessage: (m) => told.push(m) }] });
+  let closed = 0;
+  await sw.fire("notificationclick", { action, notification: { data, close: () => (closed += 1) } });
+  assert.equal(closed, 1);
+  return { ...sw, told };
+}
+
+test("a request to decide on has buttons that say what they approve", async () => {
+  const sw = worker({ fetch: async () => ({ ok: true, json: async () => ({ notifications: [
+    { id: 9, request_id: 4, title: "Alex asked for a lamp", body: "$40", url: "/nod/r/4", decide: { price_cents: 4500, price: "$45" } },
+  ] }) }) });
+  await sw.fire("push");
+  assert.deepEqual(sw.shown[0].actions, [{ action: "yes", title: "yes, $45" }, { action: "later", title: "not now, 1 week" }]);
+  assert.deepEqual(sw.shown[0].data, { url: "/nod/r/4", ask: ASK });
+});
+
+test("the buttons decide without opening nod, and can be undone", async () => {
+  const lamp = async () => ({ ok: true, json: async () => ({ title: "Lamp", requester: "Alex" }) });
+  let sw = await press("yes", lamp);
+  assert.deepEqual(sw.posts, [{ url: "/nod/api/requests/4/decide", type: "application/json", body: { decision: "yes", price_cents: 4500 } }]);
+  assert.equal(sw.shown[0].title, "Approved: Lamp");
+  assert.equal(sw.shown[0].body, "$45. Alex can buy it.");
+  assert.deepEqual(sw.shown[0].actions, [{ action: "undo", title: "undo" }]);
+  assert.deepEqual(sw.opened, []);
+  assert.equal(sw.told.length, 1, "open pages hear of it");
+
+  const did = sw.shown[0];
+  sw = await press("undo", lamp, did.data);
+  assert.deepEqual(sw.posts, [{ url: "/nod/api/requests/4/reopen", type: "application/json", body: {} }]);
+  assert.equal(sw.shown[0].title, "Taken back: Lamp");
+  assert.equal(sw.shown[0].tag, did.tag, "each takes the last one's place");
+  assert.equal(sw.shown[0].actions.length, 2);
+
+  sw = await press("later", lamp);
+  assert.deepEqual(sw.posts[0].body, { decision: "later", days: 7 });
+  assert.equal(sw.shown[0].title, "Not now: Lamp");
+  assert.equal(sw.shown[0].body, "It comes back in a week.");
+});
+
+test("a button that fails says why, and a tap goes to the request", async () => {
+  const cases = [
+    [async () => ({ ok: false, status: 409, json: async () => ({ code: "changed", message: "the price is $49 now, look again" }) }), "the price is $49 now, look again. Tap to look."],
+    [async () => ({ ok: false, status: 502, json: async () => { throw new SyntaxError("no json"); } }), "something went wrong (502). Tap to look."],
+    [async () => { throw new TypeError("offline"); }, "can't reach nod, check the connection. Tap to look."],
+  ];
+  for (const [reply, body] of cases) {
+    const sw = await press("yes", reply);
+    assert.equal(sw.shown[0].title, "That didn't go through");
+    assert.equal(sw.shown[0].body, body);
+    assert.equal(sw.shown[0].actions, undefined);
+    assert.deepEqual(sw.shown[0].data, { url: "/nod/r/4" });
+  }
 });
 
 test("a push with nothing new shows nothing", async () => {

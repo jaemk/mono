@@ -847,6 +847,130 @@ async fn test_asking_again_can_change_the_request() {
 }
 
 #[tokio::test]
+async fn test_a_notification_to_decide_carries_what_its_buttons_need() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    // the price is the one now, not the one the notification was written at
+    let hat = id(&ask(&james, "hat", 2_000).await);
+    act(&james, hat, "edit", draft("hat", 2_550))
+        .await
+        .assert_status_ok();
+    let n = notes(&alex).await;
+    assert_eq!(n[0]["body"], "$20");
+    assert_eq!(
+        n[0]["decide"],
+        json!({ "price_cents": 2_550, "price": "$25.50" })
+    );
+    assert!(n[0].get("price_cents").is_none());
+    let v: Value = decide(
+        &alex,
+        hat,
+        json!({ "decision": "yes", "price_cents": n[0]["decide"]["price_cents"] }),
+    )
+    .await
+    .json();
+    assert_eq!(v["state"], "approved");
+    // news isn't a question
+    assert!(notes(&james).await[0].get("decide").is_none());
+
+    // nor is a request decided before the notification was fetched
+    let socks = id(&ask(&james, "socks", 3_200).await);
+    decide(&alex, socks, json!({ "decision": "later", "days": 7 }))
+        .await
+        .assert_status_ok();
+    let n = notes(&alex).await;
+    assert_eq!(n[0]["title"], "James asked for socks");
+    assert!(n[0].get("decide").is_none());
+    // back from later, only the approver gets buttons
+    exec(
+        &state,
+        "UPDATE requests SET parked_until = now() - interval '1 minute' WHERE id = $1",
+        socks,
+    )
+    .await;
+    nod::sweep::run(&state.db).await.unwrap();
+    assert!(notes(&alex).await[0]["decide"].is_object());
+    let n = notes(&james).await;
+    assert_eq!(n.last().unwrap()["title"], "Back from later: socks");
+    assert!(n.last().unwrap().get("decide").is_none());
+}
+
+#[tokio::test]
+async fn test_a_nudge_waits_two_days_each_time() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let hat = id(&ask(&james, "hat", 2_000).await);
+    notes(&alex).await;
+    let early = act(&james, hat, "nudge", json!({})).await;
+    early.assert_status(StatusCode::CONFLICT);
+    assert_eq!(code(&early), "too_soon");
+    let days_pass = || async {
+        exec(
+            &state,
+            "UPDATE request_events SET at = at - interval '49 hours' WHERE request_id = $1",
+            hat,
+        )
+        .await
+    };
+    days_pass().await;
+    act(&alex, hat, "nudge", json!({}))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    let v: Value = act(&james, hat, "nudge", json!({})).await.json();
+    assert_eq!(v["events"][1]["kind"], "nudged");
+    let n = notes(&alex).await;
+    assert_eq!(n.len(), 1);
+    assert_eq!(n[0]["title"], "James is still waiting on hat");
+    assert_eq!(n[0]["decide"]["price"], "$20");
+    // and again only after two more days
+    act(&james, hat, "nudge", json!({}))
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    days_pass().await;
+    act(&james, hat, "nudge", json!({}))
+        .await
+        .assert_status_ok();
+    // only the requester sees when, and only while it waits
+    let seen = |server: &TestServer| {
+        let req = server.get(&format!("/api/requests/{hat}"));
+        async move { req.await.json::<Value>()["nudge_after"].clone() }
+    };
+    assert!(seen(&james).await.is_string());
+    assert_eq!(seen(&alex).await, Value::Null);
+    decide(&alex, hat, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    assert_eq!(seen(&james).await, Value::Null);
+    act(&james, hat, "nudge", json!({}))
+        .await
+        .assert_status(StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn test_the_approver_hears_what_was_bought_and_for_how_much() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    for (title, actual, body) in [
+        ("hat", 2_000, "$20"),
+        ("cap", 1_850, "$18.50, approved at $20."),
+    ] {
+        let r = id(&ask(&james, title, 2_000).await);
+        decide(&alex, r, json!({ "decision": "yes" }))
+            .await
+            .assert_status_ok();
+        notes(&alex).await;
+        act(&james, r, "bought", json!({ "actual_cents": actual }))
+            .await
+            .assert_status_ok();
+        let n = notes(&alex).await;
+        assert_eq!(n.len(), 1);
+        assert_eq!(n[0]["title"], format!("James bought {title}"));
+        assert_eq!(n[0]["body"], body);
+        assert_eq!(n[0]["url"], format!("/nod/r/{r}"));
+    }
+}
+
+#[tokio::test]
 async fn test_a_decision_can_be_taken_back() {
     let state = get_state().await;
     let (james, alex) = household(&state).await;

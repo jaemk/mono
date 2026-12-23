@@ -3,8 +3,9 @@
 //! them (NOD-28).
 
 use crate::error::Result;
+use crate::money::dollars;
 use common::db::DbPool;
-use serde_json::Value;
+use serde_json::{json, Value};
 use sqlx::PgConnection;
 
 /// Most notifications one fetch returns.
@@ -47,26 +48,52 @@ pub async fn add(conn: &mut PgConnection, note: Note<'_>) -> Result<()> {
     Ok(())
 }
 
+/// A notification's json, over a row `n` of `notifications`. `price_cents`
+/// is that of the request it asks the member to decide on, while it still
+/// waits for them (NOD-43).
+pub const NOTE_JSON: &str = "jsonb_build_object(
+    'id', n.id, 'kind', n.kind, 'request_id', n.request_id, 'title', n.title,
+    'body', n.body, 'url', n.url, 'created', n.created,
+    'price_cents', CASE WHEN n.kind IN ('waiting', 'nudge', 'back') THEN (
+        SELECT r.price_cents FROM requests r
+        WHERE r.id = n.request_id AND r.state = 'waiting' AND r.requester_id <> n.member_id) END)";
+
+/// Turn each notification's `price_cents` into `decide`, what its buttons
+/// need: the price as it is now, and as text, so a button approves the
+/// price it shows even if the notification was written before an edit.
+pub fn with_buttons(mut notes: Value) -> Value {
+    for n in notes.as_array_mut().into_iter().flatten() {
+        let cents = n["price_cents"].as_i64();
+        if let Some(n) = n.as_object_mut() {
+            n.remove("price_cents");
+            if let Some(c) = cents {
+                n.insert(
+                    "decide".to_string(),
+                    json!({ "price_cents": c, "price": dollars(c) }),
+                );
+            }
+        }
+    }
+    notes
+}
+
 /// The member's unseen notifications, oldest first, marked seen as they are
 /// handed over (NOD-28).
 pub async fn take_unseen(db: &DbPool, member: i64) -> Result<Value> {
-    let v: Value = sqlx::query_scalar(
+    let v: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "WITH taken AS (
              UPDATE notifications SET seen = true
              WHERE id IN (SELECT id FROM notifications
                           WHERE member_id = $1 AND NOT seen ORDER BY id LIMIT $2)
-             RETURNING id, kind, request_id, title, body, url, created
+             RETURNING *
          )
-         SELECT coalesce(jsonb_agg(jsonb_build_object(
-             'id', id, 'kind', kind, 'request_id', request_id, 'title', title,
-             'body', body, 'url', url, 'created', created) ORDER BY id), '[]')
-         FROM taken",
-    )
+         SELECT coalesce(jsonb_agg({NOTE_JSON} ORDER BY n.id), '[]') FROM taken n"
+    )))
     .bind(member)
     .bind(FETCH_LIMIT)
     .fetch_one(db)
     .await?;
-    Ok(v)
+    Ok(with_buttons(v))
 }
 
 /// Delete notifications older than [`KEPT_DAYS`], seen or not: a member with

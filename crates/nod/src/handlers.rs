@@ -483,6 +483,19 @@ pub async fn bought(
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
     requests::bought(&state.db, &me, id, req.actual_cents).await?;
+    state.kick();
+    request_response(&state, &me, jar, id).await
+}
+
+pub async fn nudge(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Path(id): Path<i64>,
+    Json(_): Json<Empty>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    requests::nudge(&state.db, &me, id).await?;
+    state.kick();
     request_response(&state, &me, jar, id).await
 }
 

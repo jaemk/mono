@@ -518,6 +518,27 @@ test("the approver can take a decision back from its page", async (t) => {
   assert.equal(page.callsTo("POST /nod/api/requests/20/reopen").length, 0);
 });
 
+test("a request that has waited a while can be nudged", async (t) => {
+  let r = req({ nudge_after: at(-H), events: [event("nudged", {})] });
+  const page = await boot({ routes: {
+    "GET /nod/api/home": [200, home({ mine: [r, req({ id: 11, title: "Socks", nudge_after: at(H) })] })],
+    "GET /nod/api/requests/10": () => [200, r],
+    "POST /nod/api/requests/10/nudge": () => {
+      r = req({ nudge_after: at(48 * H) });
+      return [200, r];
+    },
+  } });
+  t.after(page.stop);
+  assert.match(page.text(), /Mechanical keyboard asked 2 hours ago, open it to nudge \$180/);
+  assert.match(page.text(), /Socks asked 2 hours ago \$180/);
+  await page.click(page.q('.tag-wrap[data-id="10"] a'));
+  assert.match(page.text(".history"), /You sent a nudge/);
+  await page.click("nudge Alex");
+  assert.equal(page.callsTo("POST /nod/api/requests/10/nudge").length, 1);
+  assert.equal(page.toast(), "Nudged Alex.");
+  assert.doesNotMatch(page.text(".card"), /nudge/, "not again for a while");
+});
+
 test("opening a request clears its notifications from the device", async (t) => {
   const push = fakePush();
   push.notify("/nod/r/10");
