@@ -28,7 +28,7 @@ test("notifications turn on for this device", async (t) => {
   assert.deepEqual(push.registered, [["/nod/sw.js", "/nod"]]);
   assert.equal(push.prompts, 0);
   assert.equal(page.callsTo("POST /nod/api/push/subscribe").length, 0);
-  assert.equal(page.text("#push"), "Notifications new requests, decisions, and comments turn on");
+  assert.equal(page.text("#push"), "Notifications requests, decisions, comments, and purchases turn on");
   await page.click(page.$("push-btn"));
   assert.equal(push.prompts, 1);
   assert.equal(push.subscribed.length, 1);

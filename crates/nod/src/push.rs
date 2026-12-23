@@ -221,18 +221,16 @@ pub async fn take_for_session(state: &State, me: &Me, session: i64) -> Result<Va
         tx.rollback().await?;
         return crate::notify::take_unseen(&state.db, me.id()).await;
     };
-    let v: Value = sqlx::query_scalar(
+    let v: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "WITH picked AS (
              SELECT * FROM notifications WHERE member_id = $1 AND id > $2
              ORDER BY id LIMIT $3
          ), marked AS (
              UPDATE notifications SET seen = true WHERE id IN (SELECT id FROM picked)
          )
-         SELECT coalesce(jsonb_agg(jsonb_build_object(
-             'id', id, 'kind', kind, 'request_id', request_id, 'title', title,
-             'body', body, 'url', url, 'created', created) ORDER BY id), '[]')
-         FROM picked",
-    )
+         SELECT coalesce(jsonb_agg({} ORDER BY n.id), '[]') FROM picked n",
+        crate::notify::NOTE_JSON
+    )))
     .bind(me.id())
     .bind(after)
     .bind(crate::notify::FETCH_LIMIT)
@@ -250,7 +248,7 @@ pub async fn take_for_session(state: &State, me: &Me, session: i64) -> Result<Va
             .await?;
     }
     tx.commit().await?;
-    Ok(v)
+    Ok(crate::notify::with_buttons(v))
 }
 
 /// How one push went.

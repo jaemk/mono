@@ -239,6 +239,8 @@ A member is notified when:
 - their partner skipped the wait on their request
 - their partner joined the household
 - their partner took back a decision on their request (NOD-40)
+- a partner's request was bought: the actual price, and the approved one if it differs
+- their partner nudged them (NOD-44)
 
 ### NOD-28
 Push messages carry no payload. The service worker, on a push, fetches `GET
@@ -257,6 +259,17 @@ The app has a web app manifest (name `nod`, start url `/nod`, scope `/nod`, stan
 192px, 512px, and maskable 512px icons so it can be installed to the home screen. Notifications use
 the 192px icon and a monochrome 96px badge. Opening or deciding a request clears that device's
 notifications about it.
+
+### NOD-43
+A notification about a request the member can decide on now has two buttons: `yes, <price>`, which
+approves that price, and `not now, 1 week`. The price is the one when the notification is fetched,
+and a yes to one edited since is refused as in NOD-17. What was done replaces the notification,
+silently, with an `undo` (NOD-40); a failure says why, and a tap on it opens the request.
+
+### NOD-44
+The requester can nudge the approver about a waiting request from two days after it began to wait
+or was last edited or nudged. It notifies the approver, with the buttons of NOD-43, and is in the
+history. The home page says when a request can be nudged; its page has the button.
 
 ### NOD-41
 The installed app is a share target: a page or text shared to it opens the ask form with the title

@@ -730,6 +730,11 @@
         note ? el("div", { class: "reply" }, note, send) : null);
     }
 
+    /** Whether my request has waited long enough to nudge (NOD-44). */
+    function canNudge(r) {
+      return Boolean(r.nudge_after) && Date.parse(r.nudge_after) <= now();
+    }
+
     async function minePage() {
       const d = await load("/home");
       if (!d) return undefined;
@@ -746,7 +751,7 @@
       const by = (s) => d.mine.filter((r) => r.state === s);
       const approved = by("approved").map((r) => tag(r, [el("span", { class: "go" }, untilText(r.approval_ends) + " left"), " to buy",
         r.approved_cents !== r.price_cents ? `, up to ${dollars(r.approved_cents)}` : ""]));
-      const waiting = by("waiting").map((r) => tag(r, "asked " + ago(now() - Date.parse(r.asked_at))));
+      const waiting = by("waiting").map((r) => tag(r, "asked " + ago(now() - Date.parse(r.asked_at)) + (canNudge(r) ? ", open it to nudge" : "")));
       const cooling = by("cooling").map((r) => tag(r, [el("span", { class: "sleep" }, untilText(r.decide_after)), ` until ${p} can say yes`], coolingBar(r)));
       const parked = by("parked").map((r) => tag(r, "back " + dateText(r.parked_until)));
       const open = approved.length + waiting.length + cooling.length + parked.length;
@@ -1199,6 +1204,8 @@
           return withNote(`${who} said no`);
         case "reopened":
           return [d.from === "approved" ? `${who} took back the yes` : d.from === "refused" ? `${who} took back the no` : `${who} brought it back early`];
+        case "nudged":
+          return [`${who} sent a nudge`];
         case "skipped":
           return [`${who} skipped the wait`];
         case "ready":
@@ -1258,6 +1265,7 @@
             if (win.scrollTo) win.scrollTo(0, 0);
           }));
           out.append(edit, withdraw);
+          if (canNudge(r)) extras.append(button(`nudge ${partnerName()}`, "small", (b) => post("nudge", {}, b, `Nudged ${partnerName()}.`)));
         } else if (r.state === "parked") {
           out.append(again, withdraw);
         } else if (r.state === "approved") {
@@ -1564,8 +1572,8 @@
       const notes = {
         unsupported: "this browser can't get them",
         blocked: "blocked for this site in the browser's settings",
-        on: "new requests, decisions, and comments",
-        off: "new requests, decisions, and comments",
+        on: "requests, decisions, comments, and purchases",
+        off: "requests, decisions, comments, and purchases",
       };
       const b = status === "on" || status === "off"
         ? el("button", { class: "btn small", type: "button", id: "push-btn" }, status === "on" ? "turn off" : "turn on") : null;

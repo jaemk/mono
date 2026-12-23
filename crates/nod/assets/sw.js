@@ -1,37 +1,79 @@
 // nod service worker. A push carries nothing, so on each push this fetches
 // what this device hasn't shown and shows it (NOD-28); a tap opens the page
-// it is about. Nothing is cached.
+// it is about, and its buttons decide without opening anything (NOD-43).
+// Nothing is cached.
 (function (self) {
   "use strict";
 
-  const ICON = "/nod/static/icon-192.png";
-  const BADGE = "/nod/static/badge-96.png";
+  const API = "/nod/api";
+  const LOOK = { icon: "/nod/static/icon-192.png", badge: "/nod/static/badge-96.png" };
+
+  function show(title, options) {
+    return self.registration.showNotification(title, { ...LOOK, ...options });
+  }
+
+  /** The buttons that decide on a request; yes says what it approves. */
+  function buttons(ask) {
+    return [{ action: "yes", title: `yes, ${ask.price}` }, { action: "later", title: "not now, 1 week" }];
+  }
 
   async function showNew() {
     let notifications;
     try {
-      const res = await self.fetch("/nod/api/notifications", { credentials: "same-origin", headers: { Accept: "application/json" } });
+      const res = await self.fetch(API + "/notifications", { credentials: "same-origin", headers: { Accept: "application/json" } });
       if (!res.ok) throw new Error(String(res.status));
       ({ notifications } = await res.json());
     } catch (e) {
       // a push has to show something; say where to look
-      await self.registration.showNotification("nod", { body: "Something changed. Open nod to see it.", tag: "nod",
-        icon: ICON, badge: BADGE, data: { url: "/nod" } });
+      await show("nod", { body: "Something changed. Open nod to see it.", tag: "nod", data: { url: "/nod" } });
       return;
     }
-    await Promise.all(notifications.map((n) => self.registration.showNotification(n.title, {
-      body: n.body,
-      tag: "nod-" + n.id,
-      icon: ICON,
-      badge: BADGE,
-      data: { url: n.url },
-    })));
+    await Promise.all(notifications.map((n) => {
+      const ask = n.decide ? { id: n.request_id, price_cents: n.decide.price_cents, price: n.decide.price } : null;
+      return show(n.title, { body: n.body, tag: "nod-" + n.id, data: { url: n.url, ask }, actions: ask ? buttons(ask) : [] });
+    }));
   }
 
   /** Tell open pages something changed, so they show it without waiting. */
   async function tellPages() {
     const windows = await self.clients.matchAll({ type: "window" });
     for (const w of windows) w.postMessage({ type: "changed" });
+  }
+
+  /** Post an action on a request: its json, or throws what to say. */
+  async function post(path, body) {
+    let res;
+    let data = null;
+    try {
+      res = await self.fetch(API + path, { method: "POST", credentials: "same-origin",
+        headers: { Accept: "application/json", "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      data = await res.json();
+    } catch (e) {
+      if (!res) throw new Error("can't reach nod, check the connection");
+    }
+    if (!res.ok || !data) throw new Error((data && data.message) || `something went wrong (${res.status})`);
+    return data;
+  }
+
+  /** Do what a notification's button says, and say how it went in its
+   *  place. What was done can be undone from there. */
+  async function press(action, { url, ask }) {
+    const tag = "nod-did-" + ask.id;
+    try {
+      if (action === "undo") {
+        const r = await post(`/requests/${ask.id}/reopen`, {});
+        await show(`Taken back: ${r.title}`, { body: "It's waiting for you again.", tag, silent: true, data: { url, ask }, actions: buttons(ask) });
+      } else {
+        const yes = action === "yes";
+        const r = await post(`/requests/${ask.id}/decide`, yes ? { decision: "yes", price_cents: ask.price_cents } : { decision: "later", days: 7 });
+        await show(yes ? `Approved: ${r.title}` : `Not now: ${r.title}`, {
+          body: yes ? `${ask.price}. ${r.requester} can buy it.` : "It comes back in a week.",
+          tag, silent: true, data: { url, ask }, actions: [{ action: "undo", title: "undo" }] });
+      }
+    } catch (e) {
+      await show("That didn't go through", { body: `${e.message}. Tap to look.`, tag, data: { url } });
+    }
+    await tellPages();
   }
 
   async function open(url) {
@@ -55,7 +97,7 @@
   self.addEventListener("push", (e) => e.waitUntil(Promise.all([showNew(), tellPages()])));
   self.addEventListener("notificationclick", (e) => {
     e.notification.close();
-    const url = (e.notification.data && e.notification.data.url) || "/nod";
-    e.waitUntil(open(url));
+    const data = e.notification.data || {};
+    e.waitUntil(e.action && data.ask ? press(e.action, data) : open(data.url || "/nod"));
   });
 })(self);

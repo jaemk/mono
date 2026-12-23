@@ -75,6 +75,7 @@ where
         .route("/api/requests/{id}/decide", post(handlers::decide))
         .route("/api/requests/{id}/reopen", post(handlers::reopen))
         .route("/api/requests/{id}/skip-wait", post(handlers::skip_wait))
+        .route("/api/requests/{id}/nudge", post(handlers::nudge))
         .route("/api/requests/{id}/bought", post(handlers::bought))
         .route("/api/requests/{id}/send-back", post(handlers::send_back))
         .route("/api/requests/{id}/again", post(handlers::again))
