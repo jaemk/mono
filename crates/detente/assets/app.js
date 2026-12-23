@@ -40,6 +40,10 @@
     file: "M13.5 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5zM13.5 3v5.5H19",
     branch: `${dot(7, 5.5, 2.5)}${dot(7, 18.5, 2.5)}${dot(17, 8, 2.5)}M7 8v8M17 10.5a5 5 0 0 1-5 5h-2`,
     side: "M4 5h16v14H4zM9.5 5v14",
+    up: "M12 19V5.5M6 11.5l6-6 6 6",
+    done: "M5 12.5l4.5 4.5L19 7.5",
+    share: "M12 15V4M8 8l4-4 4 4M5 12v7a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-7",
+    ellipsis: `${dot(5, 12, 1)}${dot(12, 12, 1)}${dot(19, 12, 1)}`,
     stack: "M12 3l9 5-9 5-9-5zM3.5 12.5 12 17l8.5-4.5M3.5 16.5 12 21l8.5-4.5",
   };
   /** An icon, which says nothing: what it is on has a name. */
@@ -953,13 +957,12 @@
     const shown = (html) => el("div", {}, clamped(html ? text(html) : el("div", {})));
     let body = shown(comment.bodyHTML);
     const status = el("span", { class: "small", role: "status" });
-    const element = el("div", { class: "said" },
-      el("div", { class: "small muted" },
+    const about = el("div", { class: "small muted about-it" }, el("span", {},
         by(comment.author, comment.createdAt || comment.submittedAt, now), " ",
         // One of a review begun on GitHub, which only its author sees.
         [comment.state, comment.commentState].includes("PENDING") ? el("span", { class: "wait" }, "pending, not submitted on GitHub")
-          : comment.state && comment.state !== "COMMENTED" && state(comment.state)),
-      body);
+          : comment.state && comment.state !== "COMMENTED" && state(comment.state)));
+    const element = el("div", { class: "said" }, about, body);
     if (!comment.id) return element;
     const of = `/api/comment/${comment.id}`;
     // One hidden on GitHub is a line saying why, until it is asked for.
@@ -992,12 +995,18 @@
     const add = el("select", { "aria-label": "React", on: { change: () => {
       if (add.value) react(add.value, true);
       add.value = "";
-      more.open = false;
+      shut();
     } } }, el("option", { value: "" }, "React"),
     Object.entries(EMOJI).map(([content, emoji]) => el("option", { value: content }, emoji)));
-    // What is done less often is behind one button, so a comment ends with its reactions alone.
-    const menu = el("div", { class: "buttons" }, add);
-    const more = el("details", { class: "more" }, el("summary", { "aria-label": "More actions" }, "..."), menu);
+    // What is done less often is behind one button beside who said it.
+    const menu = el("div", { class: "buttons menu", hidden: true }, add);
+    const more = el("button", { type: "button", class: "dots", "aria-label": "More actions", "aria-expanded": "false", on: { click: () => shut(!menu.hidden) } }, icon("ellipsis"));
+    const shut = (hidden = true) => {
+      menu.hidden = hidden;
+      more.setAttribute("aria-expanded", String(!hidden));
+    };
+    about.append(more);
+    about.after(menu);
     const acts = el("div", { class: "buttons acts" }, reactions);
     if (comment.viewerCanUpdate) {
       const edit = el("button", { type: "button", on: { click: () => {
@@ -1013,13 +1022,13 @@
         box.text.value = comment.body || "";
         body.replaceWith(box.element);
         box.text.focus();
-        more.open = false;
+        shut();
       } } }, "Edit");
       menu.append(edit);
     }
     if (comment.viewerCanDelete && !comment.id.startsWith("PRR_")) {
       const remove = el("button", { type: "button", on: { click: () => {
-        more.open = false;
+        shut();
         sure(acts, "Delete this comment?", "Delete", () => act([remove], status, async () => {
           await send(`${of}/delete`, {});
           comment.deleted = true;
@@ -1031,7 +1040,7 @@
     }
     if (comment.viewerCanMinimize) {
       const hide = async (why) => {
-        more.open = false;
+        shut();
         await act([], status, async () => {
           Object.assign(comment, await send(`${of}/hide`, { why }));
           fold();
@@ -1071,7 +1080,7 @@
       batch.shown(suggestion);
       acts.append(both);
     }
-    acts.append(more, status);
+    acts.append(status);
     element.append(acts);
     fold();
     return element;
@@ -1094,6 +1103,58 @@
   function card(title, open, ...body) {
     return el("details", { class: "card", open },
       el("summary", {}, title), el("div", { class: "body" }, ...body));
+  }
+
+  /** The card of the page whose title starts with `name`, opened. */
+  function unfolded(name) {
+    const found = [...$("view").querySelectorAll("details.card")].find((c) => c.querySelector("summary")?.textContent.startsWith(name));
+    if (found) found.open = true;
+    return found;
+  }
+
+  /**
+   * How an open pull request stands, under its title: its checks, review, open threads, and
+   * whether it can be merged, each leading to where that is shown (DWEB-72).
+   */
+  function glance(page) {
+    const { pull } = page;
+    const holder = el("div", { class: "glance" });
+    const go = (find) => () => {
+      const to = find();
+      if (page.go) page.go(to);
+      else to?.scrollIntoView({ block: "start" });
+    };
+    const pill = (color, label, run) => el("button", { type: "button", class: color, on: { click: run } }, label);
+    const draw = () => {
+      if (pull.state !== "OPEN") {
+        holder.replaceChildren();
+        return;
+      }
+      const found = rollup(pull);
+      const [color, word] = STATES[found?.state] || [];
+      const bad = (found?.contexts?.nodes || []).filter((c) => c && STATES[c.conclusion || c.state]?.[0] === "bad").length;
+      const decided = { APPROVED: "Approved", CHANGES_REQUESTED: "Changes requested", REVIEW_REQUIRED: "Review required" }[pull.reviewDecision];
+      const threads = (pull.reviewThreads?.nodes || []).filter((t) => !t.isResolved && !t.isOutdated).length;
+      const stacked = stackedMerge(page);
+      const merge = pull.isInMergeQueue ? ["wait", "In the merge queue"]
+        : pull.autoMergeRequest ? ["wait", "Auto-merge on"]
+          : pull.mergeable === "CONFLICTING" ? ["bad", "Conflicts"]
+            : stacked?.lag?.length ? ["bad", "Stack needs a rebase"]
+              : pull.mergeStateStatus === "CLEAN" && stacked?.held?.length ? ["wait", "Held up below"]
+                : { CLEAN: ["good", "Ready to merge"], HAS_HOOKS: ["good", "Ready to merge"], UNSTABLE: ["good", "Can be merged"],
+                  BEHIND: ["wait", `Behind ${pull.baseRefName}`], BLOCKED: ["wait", "Merging blocked"] }[pull.mergeStateStatus];
+      holder.replaceChildren(...present([
+        word && pill(color, bad ? `${plural(bad, "check")} failed` : `Checks ${word}`, go(() => unfolded("Checks"))),
+        decided && pill(STATES[pull.reviewDecision][0], decided, go(() => unfolded("Reviewers"))),
+        threads > 0 && page.nextThread && pill("wait", plural(threads, "open thread"), () => page.nextThread()),
+        merge && pill(...merge, go(() => $("view").querySelector("#merge"))),
+      ]));
+    };
+    draw();
+    page.glance = draw;
+    page.parts.push(draw);
+    page.stacked.push(draw);
+    return holder;
   }
 
   function checks(pull, page) {
@@ -1247,13 +1308,15 @@
       const name = login.value.trim().replace(/^@/, "");
       return name ? save([add], name, true) : null;
     } } }, "Assign");
+    const self = page?.user && el("button", { type: "button", on: { click: () => save([self], page.user, true) } }, "Assign yourself");
     function draw() {
+      if (self) self.hidden = names.some((name) => name.toLowerCase() === page.user.toLowerCase());
       title.textContent = `Assignees (${names.length})`;
       chips.replaceChildren(...names.map((name) => el("span", { class: "label" }, name,
         can && el("button", { type: "button", "aria-label": `Unassign ${name}`, on: { click: function () { save([this], name, false); } } }, "x"))));
       options.replaceChildren(...all.filter((name) => !names.includes(name)).map((name) => el("option", { value: name })));
     }
-    const box = card(title, false, chips, can && el("div", { class: "buttons" }, login, options, add, status));
+    const box = card(title, false, chips, can && el("div", { class: "buttons" }, self, login, options, add, status));
     box.addEventListener("toggle", () => {
       if (box.open && can) people(page.api).then((found) => {
         all = found;
@@ -1754,6 +1817,7 @@
         UNKNOWN: "GitHub is working out whether it can be merged." };
       body.replaceChildren(...present([
         el("p", { class: "small muted" }, queued ? `In the merge queue${pull.mergeQueueEntry ? `, number ${pull.mergeQueueEntry.position}` : ""}.` : said[pull.mergeStateStatus] || ""),
+        pull.mergeStateStatus === "DIRTY" && pull.viewerCanUpdate && el("p", { class: "small" }, outside(`${pull.url}/conflicts`, "Resolve the conflicts on GitHub")),
         stacked && !queued && stackSaid(stacked),
         writer && methods.length && !pull.isDraft ? el("div", { class: "buttons" }, queue || [!queues && how, merge, toggleAuto]) : null,
         el("div", { class: "buttons" }, update, draft, toggle(false), status)]));
@@ -2772,7 +2836,13 @@
       return d;
     }
 
-    const tag = el("span", { class: "good", hidden: !viewed }, "viewed");
+    // The same at the file's head, to leave one without reading to its end.
+    const tick = !page.read && page.pull.id && el("button", { type: "button", class: "tick", "aria-label": "Viewed", "aria-pressed": String(viewed), on: { click: () => {
+      tick.disabled = true;
+      wrong.textContent = "";
+      mark(!viewed, true).then(() => refresh(), (error) => { wrong.textContent = error.message; }).finally(() => { tick.disabled = false; });
+    } } }, icon("done"));
+    const wrong = el("span", { class: "bad", role: "status" });
     const marker = el("button", { type: "button", class: "mark" });
     /** Marks the file viewed on GitHub, or not, closing one that is. */
     async function mark(to, here = false) {
@@ -2780,7 +2850,7 @@
       viewed = to;
       page.viewed?.[viewed ? "add" : "delete"](file.path);
       marker.textContent = viewed ? "Mark not viewed" : "Mark viewed";
-      tag.hidden = !viewed;
+      if (tick) tick.setAttribute("aria-pressed", String(viewed));
       if (!viewed) return;
       const was = element.getBoundingClientRect();
       set(false);
@@ -2793,8 +2863,8 @@
     body.id = `file-${made_files}`;
     const button = el("button", { "aria-expanded": String(open), "aria-controls": body.id, on: { click: () => set(!open) } },
       el("span", { class: "path" }, file.from && [...filePath(file.from), " -> "], filePath(file.path)),
-      el("span", { class: "facts small" }, unresolved, counts(file), tag));
-    const element = el("section", { class: "file" }, button, body);
+      el("span", { class: "facts small" }, unresolved, counts(file), wrong));
+    const element = el("section", { class: "file" }, el("div", { class: "head" }, button, tick), body);
 
     /** Its rows are made once it is near the screen: until then it is about their height. */
     function later() {
@@ -2937,8 +3007,11 @@
             s.viewed && el("span", { class: "good" }, "viewed")));
       }));
     };
+    page.go = (to) => goTo(to, sections);
+    page.nextThread = () => nextComment();
     refresh = () => {
       drawIndex();
+      page.glance?.();
       const [comments, unviewed, pending] = [open().length, files().length, page.pending.ready.length];
       for (const s of sections) s.count();
       comment.textContent = `Threads (${comments})`;
@@ -2951,27 +3024,26 @@
     refresh();
     // The rest of the page, a tap away from anywhere in it.
     const said = el("span", { class: "small", role: "status" });
-    const to = (label, where) => el("button", { type: "button", on: { click: () => {
+    const to = (label, look, where) => el("button", { type: "button", on: { click: () => {
       unfold(false);
       goTo(where(), sections);
-    } } }, label);
+    } } }, icon(look), label);
     const share = el("button", { type: "button", on: { click: () => act([share], said, async () => {
       const link = { title: document.title, url: location.href };
       if (window.navigator.share) return window.navigator.share(link).then(() => "");
       await window.navigator.clipboard.writeText(link.url);
       return "Link copied.";
-    }) } }, "Share");
-    const stack = to("Stack", () => $("view").querySelector("#stack"));
+    }) } }, icon("share"), "Share");
+    const stack = to("Stack", "stack", () => $("view").querySelector("#stack"));
     const sheet = el("div", { class: "sheet", hidden: true },
-      to("Top", () => $("view")), to("Files", () => index), to("Checks", () => {
-        const checks = [...$("view").querySelectorAll("details.card")].find((c) => c.querySelector("summary")?.textContent.startsWith("Checks"));
-        if (checks) checks.open = true;
-        return checks;
-      }), stack, to("Merge", () => $("view").querySelector("#merge")), share,
-      el("button", { type: "button", on: { click: () => page.reload() } }, "Refresh"),
-      page.pull.url && outside(page.pull.url, "GitHub"),
+      to("Top", "up", () => $("view")), to("Files", "file", () => {
+        index.querySelector("details").open = true;
+        return index;
+      }), to("Checks", "done", () => unfolded("Checks")), stack, to("Merge", "pulls", () => $("view").querySelector("#merge")), share,
+      el("button", { type: "button", on: { click: () => page.reload() } }, icon("refresh"), "Refresh"),
+      page.pull.url && outside(page.pull.url, icon("github"), "GitHub"),
       // Where there can be a desktop: the app's link to it is `detente://pr/OWNER/NAME/N`.
-      page.pull.url && el("a", { class: "wide-only", href: `detente:/${location.pathname}` }, "Desktop app"), said);
+      page.pull.url && el("a", { class: "wide-only", href: `detente:/${location.pathname}` }, icon("side"), "Desktop app"), said);
     const more = el("button", { "aria-expanded": "false", "aria-label": "More places in the page", on: { click: () => unfold(sheet.hidden) } }, "More");
     const unfold = (on) => {
       stack.hidden = !page.stack;
@@ -3086,7 +3158,7 @@
     const list = el("div", {});
     const index = el("div", {});
     const progress = el("p", { class: "pad muted", role: "status" }, "Loading files...");
-    const page = { api, pull, pending: pendingStore(known, () => page.pull.headRefOid, user), writing: writingStore(known, user), reload: () => visit((is) => pullPage(path, is)), parts: [], stacked: [], left: el("div", {}) };
+    const page = { api, pull, user, pending: pendingStore(known, () => page.pull.headRefOid, user), writing: writingStore(known, user), reload: () => visit((is) => pullPage(path, is)), parts: [], stacked: [], left: el("div", {}) };
     page.suggestions = suggestionsOf(page);
     let base = null;
     // Where the changes start, asked for once an image shows: the base branch may have moved on.
@@ -3129,8 +3201,8 @@
           by(pull.author, pull.createdAt, now),
           el("span", { class: "muted" }, el("a", { href: `/code/${path.split("/").slice(0, 2).join("/")}?ref=${pull.headRefOid}`, title: "Browse the code" },
             pull.headRefName), ` -> ${pull.baseRefName}`),
-          el("span", {}, plural(pull.changedFiles, "file")), counts(pull),
-          pull.state === "OPEN" && pull.mergeable === "CONFLICTING" && el("span", { class: "bad" }, "conflicts"))),
+          el("span", {}, plural(pull.changedFiles, "file")), counts(pull))),
+        glance(page),
         pull.viewerCanUpdate && editPull(page)),
       stackMap(page),
       live(page, () => pull.bodyHTML && card("Description", true, clamped(text(pull.bodyHTML))), () => pull.bodyHTML),
@@ -3982,7 +4054,7 @@
     masthead(issue.url);
     const known = proper(path, issue.url);
     remember(user, { path: `/issue/${known}`, repo: known.replace(/\/\d+$/, ""), number: issue.number, title: issue.title, updated: issue.updatedAt });
-    const page = { api: `/api/pull/${path}`, pull: issue, issue: true, writing: writingStore(`issue/${known}`, user), parts: [] };
+    const page = { api: `/api/pull/${path}`, pull: issue, user, issue: true, writing: writingStore(`issue/${known}`, user), parts: [] };
     const redraw = () => { for (const draw of page.parts) draw(); };
     /** Closes the issue as `reason`, or opens it again. */
     const turn = (label, open, reason) => el("button", { type: "button", on: { click: function () {

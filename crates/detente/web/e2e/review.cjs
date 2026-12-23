@@ -120,11 +120,11 @@ test("a file marked viewed stays so", async () => {
   const where = `/pr/${hub.repo}/${hub.pull.number}`;
   await signIn(where);
   const file = page.locator(".file").first();
-  await button("Mark viewed", file).click();
-  await button("Mark viewed", file).waitFor({ state: "hidden" });
+  await button("Viewed", file).tap();
+  await file.locator(".diff").waitFor({ state: "hidden" });
   assert.equal(hub.viewed.size, 1);
   await page.reload();
-  await page.locator(".file", { hasText: [...hub.viewed][0] }).locator(".good:visible", { hasText: "viewed" }).waitFor();
+  await page.locator(".file", { hasText: [...hub.viewed][0] }).locator(".tick[aria-pressed=true]").waitFor();
   assert.deepEqual(wrong, []);
 });
 
