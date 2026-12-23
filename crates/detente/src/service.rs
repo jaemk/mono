@@ -28,6 +28,7 @@ use crate::{
     Config, Resources, State,
 };
 
+mod past;
 mod runs;
 mod stacks;
 
@@ -133,6 +134,7 @@ pub fn router(state: State) -> Router {
         .route("/{owner}/{repo}/compare/{*range}", get(github_compare_path))
         .route("/{owner}/{repo}/pull/{number}", get(github_path))
         .route("/{owner}/{repo}/pull/{number}/{*rest}", get(github_path))
+        .merge(past::routes())
         .merge(runs::routes())
         .merge(stacks::routes())
         .route("/app.js", get(script))
@@ -289,8 +291,9 @@ async fn github_issue_path(Path(named): Path<Named>) -> Response {
 }
 
 /// The first part of the site's own paths, or what is left of a wrong one: not an owner there.
-const OWN: [&str; 10] = [
-    "api", "code", "commit", "compare", "issue", "issues", "pr", "pull", "run", "runs",
+const OWN: [&str; 12] = [
+    "api", "code", "commit", "commits", "compare", "issue", "issues", "pr", "pull", "releases",
+    "run", "runs",
 ];
 
 /// A repository on GitHub, as when only the host of its link is changed (DWEB-58).

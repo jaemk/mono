@@ -82,7 +82,7 @@ test("the network is asked first, and what is kept answers when it fails or is s
   // The network fails: what was kept answers.
   net = async () => { throw new TypeError("offline"); };
   assert.equal((await w.asks("/issue/o/r/8", { mode: "navigate" })).body, "net /pr/o/r/7");
-  for (const path of ["/search", "/commit/o/r/abc1234", "/compare/o/r/a...b", "/code/o/r?ref=x"]) {
+  for (const path of ["/search", "/commit/o/r/abc1234", "/compare/o/r/a...b", "/code/o/r?ref=x", "/commits/o/r", "/releases/o/r"]) {
     assert.equal((await w.asks(path, { mode: "navigate" })).body, "net /pr/o/r/7", path);
   }
   assert.equal((await w.asks("/app.js")).body, "net /app.js");

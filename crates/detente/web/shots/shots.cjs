@@ -91,6 +91,19 @@ function answer(url) {
   if (/^\/api\/pull\/[^/]+\/[^/]+\/\d+(\/said)?$/.test(at)) return at.includes(STACKED) || at.includes(CHAINED) ? inStack(Number(at.split("/")[5])) : fixture.pull;
   if (at.startsWith("/api/repo/") && at.endsWith("/files")) return { files: FILES, more: false };
   if (at.endsWith("/files")) return fixture.files;
+  if (at.endsWith("/history")) {
+    const commits = [["a", "Merge pull request #15386 from cli/dependabot/codeql"], ["b", "Speed up `gh skill install` with GraphQL batching"], ["c", "Preserve published release lookup errors"]];
+    return { rows: commits.map(([sha, message]) => ({ sha: sha.repeat(40), message, author: "BagToad", date: RUN.startedAt })), more: true };
+  }
+  if (at.endsWith("/blame")) {
+    return [[1, "a", "Add greetings"], [6, "b", "Say more than hello when someone new comes by, in their language"], [9, "a", "Add greetings"]]
+      .map(([from, sha, message]) => ({ from, sha: sha.repeat(40), message, author: "BagToad", date: RUN.startedAt }));
+  }
+  if (at.endsWith("/releases")) {
+    const release = { tag: "v2.108.0", name: "GitHub CLI 2.108.0", isDraft: false, isPrerelease: false, bodyHTML: README, author: "github-actions", date: RUN.startedAt,
+      url: "https://github.com/cli/cli/releases/tag/v2.108.0", assets: [{ name: "gh_2.108.0_checksums.txt", size: 1971, downloads: 107394, url: "https://github.com/x" }] };
+    return { rows: [{ ...release, tag: "v2.109.0-pre", name: "2.109.0 preview", isPrerelease: true }, release, { ...release, tag: "v2.107.0", name: "GitHub CLI 2.107.0" }], more: true };
+  }
   if (at.endsWith("/labels")) return ["bug", "enhancement", "gh-skill"].map((name) => ({ name }));
   if (at.endsWith("/refs")) return { default: "trunk", branches: ["babakks/expiring-tokens", "bagtoad/speed-up-skill-add", "trunk"], tags: ["v2.90.0", "v2.89.1", "v2.89.0"], more: true };
   if (at.endsWith("/latest")) return { sha: "c".repeat(40), message: "Speed up `gh skill install` with GraphQL batching", author: "BagToad", date: RUN.startedAt };
@@ -219,6 +232,12 @@ function answer(url) {
   await shot("markdown");
   await open("/code/cli/cli?path=internal/greet.go#L6", ".ln");
   await shot("code");
+  await open("/code/cli/cli?path=internal/greet.go&blame=1", ".by");
+  await shot("blame");
+  await open("/commits/cli/cli", "a.row");
+  await shot("history");
+  await open("/releases/cli/cli", "details.card");
+  await shot("releases");
   await open("/issue/cli/cli/new", "textarea");
   await shot("new-issue");
   await open("/runs/cli/cli", "a.row");

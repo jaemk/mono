@@ -340,6 +340,12 @@ pub async fn get(state: &Resources, token: &str, path: &str) -> Result<Value, Er
     read(state, state.http.get(url), token, JSON).await
 }
 
+/// As [`get`], with what people wrote as the HTML GitHub makes of it (`body_html`).
+pub async fn get_drawn(state: &Resources, token: &str, path: &str) -> Result<Value, Error> {
+    let url = format!("{}{path}", state.config.api_url);
+    read(state, state.http.get(url), token, HTML).await
+}
+
 pub async fn post(state: &Resources, token: &str, path: &str, body: Value) -> Result<Value, Error> {
     let url = format!("{}{path}", state.config.api_url);
     read(state, state.http.post(url).json(&body), token, HTML).await
@@ -565,6 +571,23 @@ query($owner: String!, $name: String!) {
     defaultBranchRef { name }
     branches: refs(refPrefix: "refs/heads/", first: 100) { totalCount nodes { name } }
     tags: refs(refPrefix: "refs/tags/", first: 50, orderBy: { field: TAG_COMMIT_DATE, direction: DESC }) { totalCount nodes { name } }
+  }
+}"#;
+
+/// The commit that last changed each run of a file's lines (DWEB-78).
+pub const BLAME: &str = r#"
+query($owner: String!, $name: String!, $at: String!, $path: String!) {
+  repository(owner: $owner, name: $name) {
+    object(expression: $at) {
+      ... on Commit {
+        blame(path: $path) {
+          ranges {
+            startingLine endingLine
+            commit { oid messageHeadline committedDate author { name user { login } } }
+          }
+        }
+      }
+    }
   }
 }"#;
 
