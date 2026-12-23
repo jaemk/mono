@@ -502,3 +502,11 @@ A file has a circle at its head, which stays in reach while the file is scrolled
 fold it, or take the mark back. What can be done to a comment opens from beside its author. In the
 merge box a pull request with conflicts leads to where GitHub resolves them, and one who may assign
 users can assign themself with one button.
+
+### DWEB-74
+A link to GitHub in what people wrote leads to its page here, where there is one: a pull request, an
+issue, a commit, a comparison, a file or directory, a run, or a list of them. Any other link opens in a
+new tab. An address ending in a comment's name as on GitHub (`#issuecomment-1`, `#discussion_r1`,
+`#pullrequestreview-1`) goes to that comment and marks it, opening what it is in; one that is not on the
+page is linked to on GitHub. Beside its author a comment has that link to share, and Quote reply, which
+puts it quoted in the box it is answered in. A reply being written to a thread is kept as other text is.

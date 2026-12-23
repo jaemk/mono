@@ -482,6 +482,14 @@
   // The pull requests
   // -------------------------------------------------------------------------
 
+  /** What names a comment in an address, here as on GitHub. */
+  const COMMENT = /^#(issuecomment-|discussion_r|pullrequestreview-)\d+$/;
+  /** The end of the address `url` that names a comment, or "". GitHub's files tab writes a thread's shorter. */
+  const commentIn = (url) => {
+    const hash = url.trim().replace(/^[^#]*/, "").replace(/^#r(\d+)$/, "#discussion_r$1");
+    return COMMENT.test(hash) ? hash : "";
+  };
+
   /**
    * The page here of what `text` names: a GitHub URL of a pull request, an issue, a commit, a
    * comparison, code, a workflow run, or a repository, or `owner/name#12`, or `owner/name`.
@@ -492,9 +500,9 @@
     if (!name) return null;
     const [, owner, repo, number, rest = ""] = name;
     const at = `${owner}/${repo.replace(/\.git$/, "")}`;
-    if (number) return `/pr/${at}/${number}`;
+    if (number) return `/pr/${at}/${number}${commentIn(text)}`;
     const [, kind, what] = /^(\w+)\/([^?#]+)/.exec(rest) || [];
-    if (kind === "issues" && /^\d+/.test(what)) return `/issue/${at}/${parseInt(what, 10)}`;
+    if (kind === "issues" && /^\d+/.test(what)) return `/issue/${at}/${parseInt(what, 10)}${commentIn(text)}`;
     const run = kind === "actions" && /^runs\/(\d+)/.exec(what);
     if (run) return `/run/${at}/${run[1]}`;
     if (/^actions\/?(?:[?#].*)?$/.test(rest)) return `/runs/${at}`;
@@ -504,8 +512,9 @@
     if (kind === "blob" || kind === "tree") {
       // A branch with a slash is not told from its path: what is not found leads to GitHub.
       const [ref, ...path] = what.split("/").map(decoded);
+      const lines = /#L(\d+)(?:C\d+)?(?:-L(\d+))?/.exec(rest);
       const query = new URLSearchParams({ ref, ...(path.length && { path: path.join("/") }) });
-      return `/code/${at}?${query}${/#L\d+/.exec(rest)?.[0] || ""}`;
+      return `/code/${at}?${query}${lines ? `#L${lines[1]}${lines[2] ? `-L${lines[2]}` : ""}` : ""}`;
     }
     return `/pr/${at}`;
   }
@@ -554,6 +563,29 @@
         by(issue.author, issue.updatedAt, Date.now()),
         chip(issue),
         el("span", { class: "muted" }, plural(issue.comments.totalCount, "comment"))));
+  }
+
+  /** The page here for GitHub's address `href`, or null: only what surely has one is led to it. */
+  function here(href) {
+    let url;
+    try { url = new URL(href); } catch { return null; }
+    if (url.hostname !== "github.com" || url.search) return null;
+    const [, owner, repo, kind, what = "", sub, sha = ""] = url.pathname.replace(/\/$/, "").split("/");
+    const at = `${owner}/${repo}`;
+    const numbered = /^\d+$/.test(what);
+    const hex = /^[0-9a-f]{7,40}$/;
+    if (kind === "pull" && numbered && sub === "commits" && hex.test(sha)) return `/commit/${at}/${sha}`;
+    const known = {
+      pull: () => numbered && (!sub || ["files", "changes", "commits", "checks"].includes(sub)),
+      pulls: () => !what,
+      commit: () => !sub && !url.hash && hex.test(what),
+      compare: () => what.includes("..."),
+      blob: () => what,
+      tree: () => what,
+      issues: () => !what || (numbered && !sub),
+      actions: () => !what || (what === "runs" && /^\d+$/.test(sub)),
+    }[kind];
+    return known?.() ? named(url.href) : null;
   }
 
   /** A link to GitHub, in a new tab. */
@@ -853,6 +885,11 @@
     const body = el("div", { class: "text" });
     body.innerHTML = html;
     for (const link of body.querySelectorAll("a[href]")) {
+      const path = here(link.href);
+      if (path) {
+        link.setAttribute("href", path);
+        continue;
+      }
       link.target = "_blank";
       link.rel = "noopener noreferrer";
     }
@@ -948,11 +985,18 @@
   const HIDDEN = ["OUTDATED", "RESOLVED", "OFF_TOPIC", "DUPLICATE", "SPAM", "ABUSE"];
   const folded = (why) => String(why || "hidden").toLowerCase().replaceAll("_", " ").replace("-", " ");
 
+  /** Gives `url` to the device's share sheet, or the clipboard where there is none. */
+  async function shareLink(url) {
+    if (window.navigator.share) return window.navigator.share({ title: document.title, url }).then(() => "");
+    await window.navigator.clipboard.writeText(url);
+    return "Link copied.";
+  }
+
   /**
    * A comment, with what the user may do to it: react, edit, delete, and commit its suggestion
    * when it is on a `thread` of the head's lines.
    */
-  function said(comment, now, { page, thread, deleted } = {}) {
+  function said(comment, now, { page, thread, deleted, quote = page?.quote } = {}) {
     // A long comment is cut until it is asked for, so the ones after it are in reach.
     const shown = (html) => el("div", {}, clamped(html ? text(html) : el("div", {})));
     let body = shown(comment.bodyHTML);
@@ -963,6 +1007,8 @@
         [comment.state, comment.commentState].includes("PENDING") ? el("span", { class: "wait" }, "pending, not submitted on GitHub")
           : comment.state && comment.state !== "COMMENTED" && state(comment.state)));
     const element = el("div", { class: "said" }, about, body);
+    const [, name = ""] = (comment.url || "").split("#");
+    if (COMMENT.test(`#${name}`)) element.id = name;
     if (!comment.id) return element;
     const of = `/api/comment/${comment.id}`;
     // One hidden on GitHub is a line saying why, until it is asked for.
@@ -1008,6 +1054,12 @@
     about.append(more);
     about.after(menu);
     const acts = el("div", { class: "buttons acts" }, reactions);
+    if (quote && comment.body) {
+      menu.append(el("button", { type: "button", on: { click: () => {
+        shut();
+        quote(comment.body);
+      } } }, "Quote reply"));
+    }
     if (comment.viewerCanUpdate) {
       const edit = el("button", { type: "button", on: { click: () => {
         const cancel = el("button", { type: "button", class: "plain", on: { click: () => box.element.replaceWith(body) } }, "Cancel");
@@ -1054,6 +1106,13 @@
       const back = el("button", { type: "button", on: { click: () => hide(null) } }, "Unhide");
       hiding = () => { [as.hidden, back.hidden] = [comment.isMinimized, !comment.isMinimized]; };
       menu.append(as, back);
+    }
+    if (element.id) {
+      const share = el("button", { type: "button", on: { click: () => {
+        shut();
+        act([share], status, () => shareLink(`${location.origin}${location.pathname}#${element.id}`));
+      } } }, "Share");
+      menu.append(share);
     }
     if (comment.url) menu.append(el("a", { class: "button", href: comment.url, target: "_blank", rel: "noopener noreferrer" }, "Open on GitHub"));
     const suggested = suggestionOf(comment.body);
@@ -1892,7 +1951,7 @@
    */
   function happened(item, pull) {
     const actor = who(item.actor);
-    const commit = (c) => (c ? outside(`${pull.url}/commits/${c.oid}`, el("code", {}, c.abbreviatedOid)) : "a commit");
+    const commit = (c) => (c ? el("a", { href: here(`${pull.url}/commits/${c.oid}`) }, el("code", {}, c.abbreviatedOid)) : "a commit");
     const at = item.createdAt;
     switch (item.__typename) {
       case "PullRequestCommit": {
@@ -2033,7 +2092,16 @@
       look.setAttribute("aria-pressed", String(on));
     };
     const element = el("div", { class: "compose" }, text, drawn, el("div", { class: "buttons" }, buttons, extra, look, status));
-    return { element, text, status, buttons, lead };
+    /** Adds `body` quoted under what is written, to answer it. */
+    const quote = (body) => {
+      shown(false);
+      const lines = body.trim().split(/\r?\n/).map((line) => `> ${line}`.trimEnd()).join("\n");
+      text.value = `${text.value.trim() ? `${text.value.trimEnd()}\n\n` : ""}${lines}\n\n`;
+      kept?.set(text.value);
+      element.scrollIntoView({ block: "center" });
+      text.focus({ preventScroll: true });
+    };
+    return { element, text, status, buttons, lead, quote };
   }
 
   /** Who is signed in, asked for once: what the browser keeps is kept apart for each login. */
@@ -2287,7 +2355,9 @@
       box.remove();
       gone?.();
     };
-    const comments = el("div", {}, found.filter((c) => !c.deleted).map((comment) => said(comment, now, { page, thread, deleted })));
+    // One without its id has no box to reply in.
+    const quote = thread.id ? (body) => reply.quote(body) : null;
+    const comments = el("div", {}, found.filter((c) => !c.deleted).map((comment) => said(comment, now, { page, thread, deleted, quote })));
     // An outdated thread is no longer under its lines: the last of them are shown with it.
     const hunk = thread.isOutdated && thread.hunk?.nodes?.[0]?.diffHunk;
     const lines = hunk && hunk.split("\n").filter((l) => !l.startsWith("@@")).slice(-4);
@@ -2313,10 +2383,10 @@
     const reply = composer("Reply", [["Reply", async (body) => {
       const made = await send(`/api/thread/${thread.id}/reply`, { body });
       found.push(made);
-      comments.append(said(made, Date.now(), { page, thread, deleted }));
+      comments.append(said(made, Date.now(), { page, thread, deleted, quote }));
       thread.comments.totalCount += 1;
       update();
-    }]], [resolve]);
+    }]], [resolve], page?.writing?.of(`reply ${thread.id}`));
     resolve.addEventListener("click", () => act([resolve], reply.status, async () => {
       const done = await send(`/api/thread/${thread.id}/resolve`, { resolved: !thread.isResolved });
       thread.isResolved = done.isResolved;
@@ -2947,6 +3017,38 @@
     if (close.filter((s) => s.settle()).length) to.scrollIntoView({ block: "start" });
   }
 
+  /** `element`, to be scrolled to under the name of its file `s`, which stays at the top and may be of several lines. */
+  function belowName(s, element) {
+    element.style.scrollMarginTop = `calc(${s.element.firstChild.getBoundingClientRect().height + 4}px + env(safe-area-inset-top))`;
+    return element;
+  }
+
+  /** Goes to the comment the address names, on the page shown. */
+  let aim = () => {};
+  window.addEventListener("hashchange", () => aim());
+  /** Leaves the address of the page alone, so reading it again does not go to the comment again. */
+  const aimed = () => window.history.replaceState(window.history.state, "", location.pathname + location.search);
+  /** Shows the comment the address names, which `go` scrolls to, and gives whether it is on the page. */
+  function reveal(go) {
+    const element = document.getElementById(commentIn(location.hash).slice(1));
+    if (!element) return false;
+    for (let up = element.parentElement; up; up = up.parentElement) if (up.tagName === "DETAILS") up.open = true;
+    $("view").querySelector(".aimed")?.classList.remove("aimed");
+    $("view").querySelector(".missed")?.remove();
+    element.classList.add("aimed");
+    aimed();
+    go(element);
+    return true;
+  }
+  /** Says the comment the address names is not on the page of `url`, which may show it on GitHub. */
+  function missed(url) {
+    const there = url + location.hash;
+    aimed();
+    $("view").querySelector(".missed")?.remove();
+    $("view").prepend(el("p", { class: "pad small wait missed", role: "status" }, "The comment linked to is not shown here. ", outside(there, "Open on GitHub")));
+    $("view").scrollIntoView({ block: "start" });
+  }
+
   /** The buttons going to the next open comment, the next file not viewed, and the review. */
   function bar(sections, review, page, index) {
     // An outdated thread is on code that is gone: it is told apart, and not gone to.
@@ -2963,10 +3065,7 @@
       const { s, thread } = all[(Math.max(from, step > 0 ? -1 : 0) + step + all.length) % all.length];
       last = thread;
       go(s, () => {
-        // Under the file's name, which stays at the top and may be of several lines.
-        const box = s.box(thread);
-        box.style.scrollMarginTop = `calc(${s.element.firstChild.getBoundingClientRect().height + 4}px + env(safe-area-inset-top))`;
-        return box;
+        return belowName(s, s.box(thread));
       });
     };
     const nextFile = () => {
@@ -3028,12 +3127,7 @@
       unfold(false);
       goTo(where(), sections);
     } } }, icon(look), label);
-    const share = el("button", { type: "button", on: { click: () => act([share], said, async () => {
-      const link = { title: document.title, url: location.href };
-      if (window.navigator.share) return window.navigator.share(link).then(() => "");
-      await window.navigator.clipboard.writeText(link.url);
-      return "Link copied.";
-    }) } }, icon("share"), "Share");
+    const share = el("button", { type: "button", on: { click: () => act([share], said, () => shareLink(location.href)) } }, icon("share"), "Share");
     const stack = to("Stack", "stack", () => $("view").querySelector("#stack"));
     const sheet = el("div", { class: "sheet", hidden: true },
       to("Top", "up", () => $("view")), to("Files", "file", () => {
@@ -3120,6 +3214,7 @@
       !pull.viewerDidAuthor && ["Approve", review("APPROVE"), true, "good"],
       !pull.viewerDidAuthor && ["Request changes", review("REQUEST_CHANGES"), false, "bad"],
     ].filter(Boolean), [], page.writing.of("review"));
+    page.quote = write.quote;
     return el("section", { id: "review" }, el("h2", {}, "Your review"), page.left, el("div", { class: "pad" }, posted, waiting, write.element));
   }
 
@@ -3218,13 +3313,15 @@
     // The files hold the threads, so they are made once those are here.
     const talked = await saying;
     if (!current()) return;
+    let sections = [];
     Object.assign(pull, talked);
     const missing = pull.reviewThreads.totalCount - pull.reviewThreads.nodes.length;
     talk.replaceChildren(...present([conversation(pull, now, page),
       missing > 0 && el("p", { class: "pad muted small" }, outside(`${pull.url}/files`, `${missing} more review threads are on GitHub.`))]));
+    // What was said on the whole is here before the files, whose threads may be meant.
+    const found = commentIn(location.hash) && reveal((to) => goTo(to, sections));
     const viewed = new Set(await marks);
     page.viewed = viewed;
-    let sections = [];
     let shown = 0;
     // A range's files are only read: their threads, marks, and lines are of all the changes.
     const add = (file, range) => {
@@ -3291,6 +3388,15 @@
       else progress.remove();
     }
     await load(null);
+    if (!current()) return;
+    aim = () => {
+      const hash = commentIn(location.hash);
+      if (!hash) return;
+      const s = sections.find((s) => s.threads.some((t) => t.comments.nodes.some((c) => c.url?.endsWith(hash))));
+      s?.open();
+      if (!reveal((to) => goTo(s ? belowName(s, to) : to, sections))) missed(pull.url);
+    };
+    if (!found) aim();
   }
 
   /** Whether long lines of code wrap or scroll sideways, kept for the next visit. */
@@ -3786,6 +3892,8 @@
         return { path: decoded(url.pathname.slice(1)).replace(/\/+$/, ""), hash: url.hash };
       };
       for (const link of made.querySelectorAll("a[href]")) {
+        // Led to its page here already.
+        if (!link.target) continue;
         const href = link.getAttribute("href");
         const mine = own(href);
         if (mine) link.href = to(mine.path) + mine.hash;
@@ -4071,6 +4179,7 @@
       issue.comments.totalCount += 1;
       redraw();
     }]], [turns], page.writing.of("comment"));
+    page.quote = write.quote;
     page.parts.push(() => turns.replaceChildren(...present(!issue.viewerCanUpdate ? [] : issue.state === "OPEN"
       ? [turn("Close", false, "completed"), turn("Close as not planned", false, "not_planned")]
       : [turn("Reopen", true)])));
@@ -4088,6 +4197,10 @@
       el("div", { class: "pad" }, write.element));
     redraw();
     if (wasReadOnly()) readOnly();
+    aim = () => {
+      if (commentIn(location.hash) && !reveal((to) => to.scrollIntoView({ block: "start" }))) missed(issue.url);
+    };
+    aim();
   }
 
   /** Writing a new issue (DWEB-65). */
@@ -4115,6 +4228,7 @@
 
   function start() {
     unkey();
+    aim = () => {};
     $("bar").hidden = true;
     masthead();
     // Where the page will be, until it is read.

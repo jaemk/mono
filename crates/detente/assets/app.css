@@ -191,8 +191,10 @@ details.card > .body .row:last-child { border-bottom: 0; }
 .check { display: block; padding: 6px 0; }
 .avatar { width: 20px; height: 20px; border-radius: 50%; vertical-align: -5px; margin-right: 6px; background: var(--panel); }
 .quiet > summary { padding: 11px 0; cursor: pointer; }
-.said { padding: 10px 0; border-top: 1px solid var(--line); }
+.said { padding: 10px 0; border-top: 1px solid var(--line); scroll-margin-top: calc(8px + env(safe-area-inset-top)); }
 .said:first-child { border-top: 0; }
+/* The comment a link led to. */
+.said.aimed { margin: 0 -8px; padding: 10px 8px; border-radius: 8px; background: var(--panel); box-shadow: inset 3px 0 var(--accent); }
 .acts { margin-top: 6px; }
 .acts button, .acts .button { padding: 4px 8px; font-size: 0.85em; }
 .acts .button { min-height: 44px; display: inline-flex; align-items: center; }
