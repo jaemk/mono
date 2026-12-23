@@ -700,6 +700,63 @@ pub async fn decide(db: &DbPool, me: &Me, id: i64, d: &Decision) -> Result<()> {
     Ok(())
 }
 
+/// Take back a decision (NOD-40): an approval not bought yet, a "not now",
+/// or a no that wasn't asked again goes back to be decided, or to the rest
+/// of its cooling off if it was refused during it. The requester is told.
+pub async fn reopen(db: &DbPool, me: &Me, id: i64) -> Result<()> {
+    let mut tx = db.begin().await?;
+    let r = lock(&mut tx, me, id).await?;
+    partner_only(&r, me)?;
+    if !r.is(&["approved", "parked", "refused"]) {
+        return Err(not_now(&r));
+    }
+    if r.has_next {
+        return Err(ApiError::conflict("that request was already asked again"));
+    }
+    sqlx::query(
+        "UPDATE requests SET
+             state = CASE WHEN decide_after > now() THEN 'cooling' ELSE 'waiting' END,
+             approved_cents = NULL, approval_ends = NULL, ending_notified = false,
+             parked_until = NULL, ended_at = NULL
+         WHERE id = $1",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
+    event(
+        &mut tx,
+        id,
+        Some(me.id()),
+        "reopened",
+        json!({ "from": r.state }),
+    )
+    .await?;
+    let (title, body) = if r.state == "approved" {
+        (
+            format!("{} took back the yes to {}", me.member.name, r.title),
+            "Hold off on buying it for now.",
+        )
+    } else {
+        (
+            format!("{} is thinking again about {}", me.member.name, r.title),
+            "",
+        )
+    };
+    notify::add(
+        &mut tx,
+        Note {
+            member: r.requester_id,
+            kind: "reopened",
+            request: Some(id),
+            title,
+            body: body.to_string(),
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Move a partner's cooling request to waiting at once (NOD-17).
 pub async fn skip_wait(db: &DbPool, me: &Me, id: i64) -> Result<()> {
     let mut tx = db.begin().await?;
@@ -816,10 +873,12 @@ pub async fn send_back(db: &DbPool, me: &Me, id: i64, price_cents: i64) -> Resul
 }
 
 /// Ask again from an ended or parked request (NOD-16): the new request
-/// copies its fields, links to it, and gets a fresh wait. A parked one is
-/// withdrawn. Returns the new request's id.
-pub async fn again(db: &DbPool, me: &Me, id: i64) -> Result<i64> {
+/// takes `draft`'s fields, or copies the old one's without it, links to it,
+/// and gets a fresh wait. A parked one is withdrawn. Returns the new
+/// request's id.
+pub async fn again(db: &DbPool, me: &Me, id: i64, draft: Option<&Draft>) -> Result<i64> {
     me.partner()?;
+    let draft = draft.map(Draft::clean).transpose()?;
     let mut tx = db.begin().await?;
     let r = lock(&mut tx, me, id).await?;
     own_only(&r, me)?;
@@ -829,8 +888,9 @@ pub async fn again(db: &DbPool, me: &Me, id: i64) -> Result<i64> {
     if r.has_next {
         return Err(ApiError::conflict("that request was already asked again"));
     }
+    let d = draft.unwrap_or_else(|| r.clean());
     let rules = rules::load(&mut tx, me.id()).await?;
-    if r.price_cents <= rules.ask_over_cents {
+    if d.price_cents <= rules.ask_over_cents {
         return Err(too_small(rules.ask_over_cents));
     }
     if r.state == "parked" {
@@ -847,14 +907,7 @@ pub async fn again(db: &DbPool, me: &Me, id: i64) -> Result<i64> {
         )
         .await?;
     }
-    let (new, _) = insert(
-        &mut tx,
-        me,
-        &r.clean(),
-        rules.wait_hours(r.price_cents),
-        Some(r.id),
-    )
-    .await?;
+    let (new, _) = insert(&mut tx, me, &d, rules.wait_hours(d.price_cents), Some(r.id)).await?;
     tx.commit().await?;
     Ok(new)
 }

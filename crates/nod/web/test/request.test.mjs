@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { boot, home, req, rules, theirs, at, H, D } from "../helpers.mjs";
+import { boot, fakePush, home, req, rules, theirs, at, H, D } from "../helpers.mjs";
 
 function fill(page, fields) {
   const f = page.$("ask-form");
@@ -199,6 +199,9 @@ test("decisions and endings read in the history", async (t) => {
     events: [
       event("asked", { price_cents: 18000, wait_hours: 0 }),
       event("skipped", {}, "Alex", 2),
+      event("reopened", { from: "approved" }, "Alex", 2),
+      event("reopened", { from: "refused" }, "Alex", 2),
+      event("reopened", { from: "parked" }, "Alex", 2),
       event("ready", {}, null, null),
       event("parked", { until: "2027-01-15T05:00:00Z", note: "after the holidays" }, "Alex", 2),
       event("back", {}, null, null),
@@ -215,6 +218,9 @@ test("decisions and endings read in the history", async (t) => {
   assert.equal(text, [
     "You asked for $180, no wait |",
     "Alex skipped the wait |",
+    "Alex took back the yes |",
+    "Alex took back the no |",
+    "Alex brought it back early |",
     "Done sleeping on it |",
     "Alex said not now, until Jan 15, 2027 after the holidays |",
     "Back from later |",
@@ -391,11 +397,141 @@ test("an ended or parked request is asked again", async (t) => {
       "POST /nod/api/requests/10/again": [200, req({ id: 11, state: "cooling", decide_after: at(D) })],
       "GET /nod/api/requests/11": [200, req({ id: 11, state: "cooling", decide_after: at(D), prior_id: 10 })],
     } });
+    // the form opens with the earlier answers, to change or not
     await page.click("ask again");
-    assert.equal(page.path(), "/nod/r/11", state);
-    assert.equal(page.toast(), "Asked again.");
+    assert.equal(page.path(), "/nod/ask?again=10", state);
+    const f = page.$("ask-form");
+    assert.equal(f.elements.title.value, "Mechanical keyboard");
+    assert.equal(f.elements.why.value, "Spacebar sticks.");
+    assert.equal(page.$("ask-send").textContent, "ask again");
+    assert.equal(page.text("#wait"), "You'll sleep on it for 1 day before Alex can say yes.");
+    assert.equal(page.button("cancel", "#full-form").getAttribute("href"), "/nod/r/10");
+    await page.type("[name=price]", "150");
+    await page.submit("#ask-form");
+    const { draft } = page.last("POST /nod/api/requests/10/again").body;
+    assert.equal(draft.price_cents, 15000);
+    assert.equal(draft.title, "Mechanical keyboard");
+    assert.equal(page.path(), "/nod/r/11");
+    assert.equal(page.toast(), "Asked. You'll sleep on it first.");
+    // it's not the half-written new ask
+    assert.equal(page.storage.items.size, 0);
     page.stop();
   }
+});
+
+test("asking again from one that can't be goes to it instead", async (t) => {
+  for (const r of [req({ state: "refused", next_id: 11 }), theirs({ id: 10, state: "refused" })]) {
+    const page = await boot({ path: "/nod/ask?again=10", routes: { "GET /nod/api/requests/10": [200, r] } });
+    assert.equal(page.path(), "/nod/r/10");
+    assert.equal(page.$("ask-form"), null);
+    page.stop();
+  }
+});
+
+test("a half-written ask is there after the app closes, until sent or cancelled", async (t) => {
+  const first = await boot({ path: "/nod/ask" });
+  const { storage } = first;
+  fill(first, { title: "Keyboard", why: "sticks", category: "tech" });
+  await first.type("[name=price]", "180");
+  first.stop();
+  const routes = {
+    "POST /nod/api/requests": [200, req({ id: 31 })],
+    "GET /nod/api/requests/31": [200, req({ id: 31 })],
+  };
+  const page = await boot({ path: "/nod/ask", storage, routes });
+  t.after(page.stop);
+  assert.match(page.text(), /Picked up where you left off. start over/);
+  const f = () => page.$("ask-form");
+  assert.deepEqual([f().elements.title.value, f().elements.price.value, f().elements.why.value], ["Keyboard", "180", "sticks"]);
+  assert.equal(f().querySelector("input[name=category]:checked").value, "tech");
+  assert.match(page.text("#wait"), /1 day/);
+  fill(page, { use: "daily", checked: "no" });
+  await page.submit("#ask-form");
+  assert.equal(page.callsTo("POST /nod/api/requests").length, 1);
+  assert.equal(storage.items.size, 0);
+
+  // cancelling, starting over, and emptying the form forget it too
+  for (const forget of [
+    () => page.click("cancel", "#full-form"),
+    () => page.click("start over"),
+    () => page.type("[name=title]", ""),
+  ]) {
+    storage.setItem("nod.draft", JSON.stringify({ member: 1, fields: { title: "Lamp" } }));
+    await page.app.go("/nod/ask");
+    assert.equal(f().elements.title.value, "Lamp");
+    await forget();
+    assert.equal(storage.items.size, 0);
+  }
+  // someone else's stays theirs, and junk is nothing
+  for (const junk of [JSON.stringify({ member: 2, fields: { title: "Lamp" } }), "{"]) {
+    storage.setItem("nod.draft", junk);
+    await page.app.go("/nod/ask");
+    assert.equal(f().elements.title.value, "");
+    assert.doesNotMatch(page.text(), /Picked up/);
+  }
+});
+
+test("a device without storage still asks", async (t) => {
+  const page = await boot({ path: "/nod/ask", storage: null });
+  t.after(page.stop);
+  await page.type("[name=price]", "180");
+  assert.match(page.text("#wait"), /1 day/);
+});
+
+test("what another app shares starts an ask", async (t) => {
+  const page = await boot({ path: "/nod/ask?title=&text=Desk%20lamp%20https%3A%2F%2Fshop.example%2Flamp%3Fa%3D1" });
+  t.after(page.stop);
+  const f = page.$("ask-form");
+  assert.equal(f.elements.title.value, "Desk lamp");
+  assert.equal(f.elements.link.value, "https://shop.example/lamp?a=1");
+  assert.doesNotMatch(page.text(), /Picked up/);
+});
+
+test("the approver can take a decision back from its page", async (t) => {
+  const cases = [
+    ["approved", { approved_cents: 43000, approval_ends: at(3 * D) }, "take back your yes", 1],
+    ["parked", { parked_until: at(30 * D) }, "decide now", 0],
+    ["refused", {}, "take back your no", 0],
+  ];
+  for (const [state, extra, label, asks] of cases) {
+    const r = theirs({ state, ...extra });
+    const page = await boot({ path: "/nod/r/20", routes: {
+      "GET /nod/api/requests/20": [200, r],
+      "POST /nod/api/requests/20/reopen": () => {
+        page.route("GET /nod/api/requests/20", [200, theirs()]);
+        return [200, theirs()];
+      },
+    } });
+    assert.equal(page.q(".back").getAttribute("href"), "/nod/decide");
+    await page.click(label);
+    assert.equal(page.confirms.length, asks, state);
+    assert.equal(page.toast(), "Taken back.");
+    assert.ok(page.button("yes", ".card"));
+    page.stop();
+  }
+  // unless they think better of it
+  const page = await boot({ path: "/nod/r/20", confirmAnswer: false, routes: {
+    "GET /nod/api/requests/20": [200, theirs({ state: "approved", approved_cents: 43000, approval_ends: at(3 * D) })],
+  } });
+  t.after(page.stop);
+  await page.click("take back your yes");
+  assert.equal(page.callsTo("POST /nod/api/requests/20/reopen").length, 0);
+});
+
+test("opening a request clears its notifications from the device", async (t) => {
+  const push = fakePush();
+  push.notify("/nod/r/10");
+  push.notify("/nod/r/11");
+  push.notify("/nod/r/10");
+  const page = await boot({ path: "/nod/r/10", push, routes: { "GET /nod/api/requests/10": [200, req()] } });
+  t.after(page.stop);
+  assert.deepEqual(push.notes.map((n) => n.data.url), ["/nod/r/11"]);
+});
+
+test("worth it? waits a month after buying", async (t) => {
+  const page = await boot({ path: "/nod/r/10", routes: { "GET /nod/api/requests/10": [200, req({ state: "bought", actual_cents: 18000, bought_at: at(-29 * D) })] } });
+  t.after(page.stop);
+  assert.doesNotMatch(page.text(), /Worth it/);
 });
 
 test("a request already asked again links forward and offers nothing", async (t) => {

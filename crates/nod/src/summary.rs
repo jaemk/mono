@@ -14,6 +14,8 @@ use sqlx::PgConnection;
 
 /// Days after buying that "worth it?" is asked (NOD-24).
 pub const WORTH_DAYS: i32 = 30;
+/// Days a no stays listed under what was decided lately (NOD-32).
+const DECIDED_DAYS: i32 = 7;
 /// Rows the history page lists of each kind.
 pub const HISTORY_ROWS: i64 = 100;
 /// Months the stats page covers (NOD-36).
@@ -224,9 +226,24 @@ pub async fn home(db: &DbPool, me: &Me) -> Result<Value> {
     body["sleeping"] = sleeping;
     body["partner_allowance"] = partner_allowance;
     body["buys"] = buys(&mut conn, me.id(), me).await?;
-    body["partner_buys"] = match &me.partner {
-        Some(p) => buys(&mut conn, p.id, me).await?,
-        None => Value::Null,
+    (body["partner_buys"], body["decided"]) = match &me.partner {
+        Some(p) => (
+            buys(&mut conn, p.id, me).await?,
+            // what can still be taken back (NOD-40)
+            list(
+                &mut conn,
+                me,
+                &format!(
+                    "(r.state IN ('approved', 'parked') OR (r.state = 'refused'
+                         AND r.ended_at > now() - make_interval(days => {DECIDED_DAYS})
+                         AND NOT EXISTS (SELECT 1 FROM requests n WHERE n.prior_id = r.id)))"
+                ),
+                "r.updated DESC, r.id DESC",
+                p.id,
+            )
+            .await?,
+        ),
+        None => (Value::Null, json!([])),
     };
     Ok(body)
 }

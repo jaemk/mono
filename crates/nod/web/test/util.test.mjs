@@ -78,6 +78,19 @@ test("links show their host", () => {
   assert.equal(linkHost("not a url"), "not a url");
 });
 
+test("a share becomes a title and a link, however the app sent it", () => {
+  const share = (o) => nod.sharedAsk(new URLSearchParams(o));
+  // chrome on android: the page's title, and the link as text
+  assert.deepEqual(share({ title: "Desk lamp", text: "https://a.example/lamp" }), { title: "Desk lamp", link: "https://a.example/lamp" });
+  // a shop's app: all in the text
+  assert.deepEqual(share({ text: "Check this out:\nDesk lamp https://a.example/x" }), { title: "Check this out: Desk lamp", link: "https://a.example/x" });
+  assert.deepEqual(share({ title: "Lamp", url: "https://a.example/u", text: "https://a.example/t" }), { title: "Lamp", link: "https://a.example/u" });
+  assert.deepEqual(share({ text: "just words" }), { title: "just words", link: "" });
+  assert.equal(share({ title: "x".repeat(300) }).title.length, 120);
+  assert.equal(share({}), null);
+  assert.equal(share({ title: " ", text: "" }), null);
+});
+
 test("paths name their page", () => {
   assert.equal(parseRoute("/nod", "").name, "mine");
   assert.equal(parseRoute("/nod/", "").name, "mine");

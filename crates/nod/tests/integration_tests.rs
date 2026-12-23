@@ -817,6 +817,126 @@ async fn test_asking_again_from_parked_withdraws_it() {
 }
 
 #[tokio::test]
+async fn test_asking_again_can_change_the_request() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let kb = id(&ask(&james, "keyboard", 4_900).await);
+    decide(&alex, kb, json!({ "decision": "no" }))
+        .await
+        .assert_status_ok();
+    // the new price is the one checked, and a bad draft changes nothing
+    for (cents, title) in [(900, "keyboard"), (3_000, "")] {
+        act(&james, kb, "again", json!({ "draft": draft(title, cents) }))
+            .await
+            .assert_status(StatusCode::BAD_REQUEST);
+    }
+    let v: Value = act(
+        &james,
+        kb,
+        "again",
+        json!({ "draft": draft("used keyboard", 6_000) }),
+    )
+    .await
+    .json();
+    assert_eq!(v["title"], "used keyboard");
+    assert_eq!(v["price_cents"], 6_000);
+    assert_eq!(v["prior_id"], kb);
+    assert_eq!(v["state"], "cooling");
+    let old: Value = james.get(&format!("/api/requests/{kb}")).await.json();
+    assert_eq!(old["title"], "keyboard");
+}
+
+#[tokio::test]
+async fn test_a_decision_can_be_taken_back() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let decided = |h: Value| -> Vec<String> {
+        h["decided"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["title"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    // a yes, before it's bought
+    let hat = id(&ask(&james, "hat", 2_000).await);
+    act(&alex, hat, "reopen", json!({}))
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    decide(&alex, hat, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    assert_eq!(decided(home(&alex).await), ["hat"]);
+    assert!(decided(home(&james).await).is_empty());
+    act(&james, hat, "reopen", json!({}))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    notes(&james).await;
+    let v: Value = act(&alex, hat, "reopen", json!({})).await.json();
+    assert_eq!(v["state"], "waiting");
+    assert_eq!(v["approved_cents"], Value::Null);
+    assert_eq!(v["approval_ends"], Value::Null);
+    let n = notes(&james).await;
+    assert_eq!(n[0]["title"], "Alex took back the yes to hat");
+    assert_eq!(n[0]["body"], "Hold off on buying it for now.");
+    act(&james, hat, "bought", json!({}))
+        .await
+        .assert_status(StatusCode::CONFLICT);
+
+    // a not now
+    decide(&alex, hat, json!({ "decision": "later", "days": 30 }))
+        .await
+        .assert_status_ok();
+    let v: Value = act(&alex, hat, "reopen", json!({})).await.json();
+    assert_eq!(v["state"], "waiting");
+    assert_eq!(v["parked_until"], Value::Null);
+    // once bought there is nothing to take back
+    decide(&alex, hat, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    act(&james, hat, "bought", json!({}))
+        .await
+        .assert_status_ok();
+    act(&alex, hat, "reopen", json!({}))
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    assert!(decided(home(&alex).await).is_empty());
+
+    // a no said while it cooled goes back to cooling, and stops counting as
+    // not spent
+    let tv = id(&ask(&james, "tv", 43_000).await);
+    decide(&alex, tv, json!({ "decision": "no" }))
+        .await
+        .assert_status_ok();
+    assert_eq!(home(&james).await["kept_year_cents"], 43_000);
+    let v: Value = act(&alex, tv, "reopen", json!({})).await.json();
+    assert_eq!(v["state"], "cooling");
+    assert_eq!(home(&james).await["kept_year_cents"], 0);
+    assert_eq!(
+        v["events"].as_array().unwrap().last().unwrap()["data"]["from"],
+        "refused"
+    );
+
+    // a no already asked again is settled, and an old one leaves the list
+    decide(&alex, tv, json!({ "decision": "no" }))
+        .await
+        .assert_status_ok();
+    assert_eq!(decided(home(&alex).await), ["tv"]);
+    exec(
+        &state,
+        "UPDATE requests SET ended_at = now() - interval '8 days' WHERE id = $1",
+        tv,
+    )
+    .await;
+    assert!(decided(home(&alex).await).is_empty());
+    act(&james, tv, "again", json!({})).await.assert_status_ok();
+    act(&alex, tv, "reopen", json!({}))
+        .await
+        .assert_status(StatusCode::CONFLICT);
+}
+
+#[tokio::test]
 async fn test_rules_are_set_by_the_partner_and_listed() {
     let state = get_state().await;
     let (james, alex) = household(&state).await;
@@ -1350,7 +1470,21 @@ async fn test_the_service_worker_may_control_all_of_nod() {
     manifest.assert_status_ok();
     // kept, but checked each time
     manifest.assert_header("cache-control", "no-cache");
-    assert_eq!(manifest.json::<Value>()["start_url"], "/nod");
+    let manifest: Value = manifest.json();
+    assert_eq!(manifest["start_url"], "/nod");
+    // what the manifest opens is a page of the app (NOD-41)
+    let target = manifest["share_target"]["action"].as_str().unwrap();
+    let shortcuts = manifest["shortcuts"].as_array().unwrap();
+    for url in shortcuts
+        .iter()
+        .map(|s| s["url"].as_str().unwrap())
+        .chain([target])
+    {
+        client(&state)
+            .get(url.strip_prefix("/nod").unwrap())
+            .await
+            .assert_status_ok();
+    }
 }
 
 #[tokio::test]

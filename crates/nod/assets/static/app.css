@@ -172,7 +172,7 @@ p { margin: 0 0 12px; }
 #ask-month .money { margin: -4px 0 0; padding: 0; border: 0; }
 .choices { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 18px; }
 .choices .three { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
-.choices .actions { grid-column: 1 / -1; display: flex; gap: 8px; }
+.choices .actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; }
 .tag .drawer { margin-top: 8px; }
 .drawer { grid-column: 1 / -1; display: grid; gap: 8px; padding: 12px; background: var(--paper); border-radius: 10px; }
 .drawer .row, .link-box .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
@@ -205,10 +205,15 @@ p { margin: 0 0 12px; }
 
 .toast {
   position: fixed; left: 50%; bottom: calc(86px + env(safe-area-inset-bottom)); transform: translateX(-50%); background: var(--ink); color: var(--stock);
-  padding: 10px 18px; border-radius: 22px; font-size: 15px; opacity: 0; transition: opacity .2s; pointer-events: none;
+  padding: 10px 18px; border-radius: 22px; font-size: 15px; opacity: 0; visibility: hidden; transition: opacity .2s, visibility .2s; pointer-events: none;
   width: max-content; max-width: min(448px, calc(100% - 32px)); text-align: center; overflow-wrap: anywhere;
 }
-.toast.show { opacity: 1; }
+.toast.show { opacity: 1; visibility: visible; }
+.toast button {
+  appearance: none; background: none; border: 0; color: inherit; cursor: pointer; font-weight: 700; text-decoration: underline;
+  padding: 10px 14px; margin: -10px -12px -10px 0; pointer-events: auto;
+}
+.resumed { display: flex; align-items: center; justify-content: space-between; color: var(--muted); font-size: 15px; margin: 0 0 8px; }
 
 /* forms */
 .form { display: grid; gap: 16px; }
