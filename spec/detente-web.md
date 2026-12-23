@@ -308,8 +308,9 @@ without the GitHub App being installed. The session records which it holds: such
 not refreshed, skips the step of installing the app, and is revoked as the OAuth app's on
 sign out. Without them the site offers only the app. When GitHub refuses a write because the
 app is not installed, the page says so at its top, for the rest of the visit to that
-repository or until a write goes through, with the links to install the app and (where offered) to sign in with wider
-access.
+repository or until a write goes through, with the links to install the app and (where offered) to sign in with OAuth.
+The foot of the first page names the sign in held, "with OAuth (all your repositories)" or "with the
+GitHub App (where it is installed)", and where both are offered has a link to switch to the other.
 
 ### DWEB-49
 The Checks card shows the checks that failed or are running; more than five that passed or

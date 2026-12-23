@@ -8,7 +8,7 @@
 #   bash bin/detente-setup.sh          # everything; asks before changing anything
 #   bash bin/detente-setup.sh check    # only check the inputs
 #   bash bin/detente-setup.sh off      # stop serving the site
-#   bash bin/detente-setup.sh wider    # offer "Sign in with wider access" (below)
+#   bash bin/detente-setup.sh wider    # offer "Sign in with OAuth" (below)
 #   bash bin/detente-setup.sh narrow   # stop offering it
 #
 # First deploy the code, and register a GitHub App at
@@ -113,7 +113,7 @@ if [ "$MODE" = "wider" ]; then
         DETENTE_OAUTH_CLIENT_SECRET "$DETENTE_OAUTH_CLIENT_SECRET" \
         | fly secrets import -a "$APP"
     unset DETENTE_OAUTH_CLIENT_SECRET
-    echo "==> the site offers \"Sign in with wider access\" once it has restarted"
+    echo "==> the site offers \"Sign in with OAuth\" once it has restarted"
     exit 0
 fi
 

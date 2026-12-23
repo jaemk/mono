@@ -210,7 +210,7 @@ test("a pull request is one whatever case it was opened in", async () => {
   assert.deepEqual(JSON.parse(window.localStorage.getItem("recent")).map((r) => [r.path, r.repo]), [["/pr/o/r/7", "o/r"]]);
 });
 
-test("where the app is not installed the page says so, and offers wider access", async () => {
+test("where the app is not installed the page says so, and offers OAuth", async () => {
   const refusal = [403, { error: "The GitHub App is not installed on this repository.", kind: "not_installed" }];
   const who = { login: "ann", wide: false, wider: true, repositories: "https://github.com/apps/x/installations/new" };
   const given = { ...answers(pull({ headRefOid: COMMIT }), [file("a.rs")]), "/api/who": who, "/api/pull/o/r/7/comment": refusal };
@@ -230,7 +230,7 @@ test("where the app is not installed the page says so, and offers wider access",
   assert.match(notices[0].textContent, /You can read this here\. To comment or review, the GitHub App must be installed on o\/r\./);
   assert.deepEqual([...notices[0].querySelectorAll("a")].map((a) => [a.textContent, a.getAttribute("href")]), [
     ["Install the app", who.repositories],
-    ["Sign in with wider access", "/login?with=oauth&next=%2Fpr%2Fo%2Fr%2F7"],
+    ["Sign in with OAuth", "/login?with=oauth&next=%2Fpr%2Fo%2Fr%2F7"],
   ]);
   // Once a write goes through, as after installing the app, it is no longer said.
   given["/api/pull/o/r/7/comment"] = said("<p>hello</p>");
@@ -252,7 +252,7 @@ test("where the app is not installed the page says so, and offers wider access",
   const elsewhere = await page("/issue/o/q/8", { "/api/issue/o/q/8": issue, "/api/who": who }, keep);
   await settle(elsewhere.window);
   assert.equal(elsewhere.view.querySelector(".readonly"), null);
-  // With wider access there is nothing to install.
+  // With OAuth there is nothing to install.
   const wide = await page("/pr/o/r/7", { ...given, "/api/who": { ...who, wide: true } }, keep);
   await settle(wide.window);
   assert.equal(wide.view.querySelector(".readonly"), null);
@@ -260,11 +260,18 @@ test("where the app is not installed the page says so, and offers wider access",
   // The first page offers it beside installing, and says which sign in is held.
   const lists = { requested: none, mine: none, reviewed: none };
   const home = await page("/?x=1", { "/api/me": { login: "me", installed: false, repositories: who.repositories, wide: false, wider: true }, "/api/pulls": lists });
-  const offers = [...home.view.querySelectorAll("a")].filter((a) => /wider access/.test(a.textContent));
+  const offers = [...home.view.querySelectorAll("a")].filter((a) => /OAuth/.test(a.textContent));
   assert.deepEqual(offers.map((a) => a.getAttribute("href")), ["/login?with=oauth&next=%2F%3Fx%3D1", "/login?with=oauth&next=%2F%3Fx%3D1"]);
+  const signedIn = (shown) => shown.view.querySelector("footer span").textContent;
+  assert.equal(signedIn(home), "Signed in as me with the GitHub App (where it is installed)");
   const held = await page("/", { "/api/me": { login: "me", installed: true, wide: true, wider: true }, "/api/pulls": lists });
-  assert.match(held.view.querySelector("footer").textContent, /Signed in as me, with wider access/);
-  assert.ok(![...held.view.querySelectorAll("a")].some((a) => /wider access/.test(a.textContent)));
+  assert.equal(signedIn(held), "Signed in as me with OAuth (all your repositories)");
+  const back = [...held.view.querySelectorAll("a")].filter((a) => /^Switch|OAuth/.test(a.textContent));
+  assert.deepEqual(back.map((a) => [a.textContent, a.getAttribute("href")]), [["Switch to the GitHub App", "/login?next=%2F"]]);
+  // Where no OAuth app is set there is nothing to switch to.
+  const only = await page("/", { "/api/me": { login: "me", installed: true, wide: false, wider: false }, "/api/pulls": lists });
+  assert.equal(signedIn(only), "Signed in as me with the GitHub App (where it is installed)");
+  assert.ok(![...only.view.querySelectorAll("a")].some((a) => /^Switch/.test(a.textContent)));
 });
 
 test("many passed checks are a line, long comments are cut, and authors have their picture", async () => {
