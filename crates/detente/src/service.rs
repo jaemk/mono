@@ -87,6 +87,8 @@ pub fn router(state: State) -> Router {
         .route("/pr/{owner}/{repo}/{number}", get(index))
         .route("/pr/{owner}/{repo}", get(index))
         .route("/issue/{owner}/{repo}/{number}", get(index))
+        .route("/issues/{owner}/{repo}", get(index))
+        .route("/{owner}/{repo}/issues", get(github_issues_path))
         .route("/{owner}/{repo}/issues/{number}", get(github_issue_path))
         .route("/api/issue/{owner}/{repo}/{number}", get(issue))
         .route("/search", get(index))
@@ -111,7 +113,6 @@ pub fn router(state: State) -> Router {
         )
         .route("/sw.js", get(worker))
         .route("/{owner}/{repo}/pulls", get(github_repo_path))
-        .route("/api/repo/{owner}/{repo}/pulls", get(repo_pulls))
         .route("/api/repo/{owner}/{repo}/changes", get(changes))
         .route("/api/repo/{owner}/{repo}/tree", get(tree))
         .route("/api/repo/{owner}/{repo}/raw", get(repo_raw))
@@ -273,6 +274,14 @@ async fn github_issue_path(Path(named): Path<Named>) -> Response {
             named.owner, named.repo, named.number
         ))
         .into_response(),
+        false => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// A repository's issues on GitHub (DWEB-68).
+async fn github_issues_path(Path(repo): Path<Repo>) -> Response {
+    match repo.named().ok() {
+        true => Redirect::to(&format!("/issues/{}/{}", repo.owner, repo.repo)).into_response(),
         false => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -807,7 +816,12 @@ async fn search(
         return refusal;
     }
     let kind = if issues { "is:issue" } else { "is:pr" };
-    let found = format!("{kind} archived:false {q}");
+    // What is archived is left out, but not where one repository is asked for: it may be.
+    let of_one = q.split_whitespace().any(|word| word.starts_with("repo:"));
+    let found = match of_one {
+        true => format!("{kind} {q}"),
+        false => format!("{kind} archived:false {q}"),
+    };
     let query = format!("{}{}{}", github::SEARCH, github::ROW, github::ISSUE_ROW);
     let variables = json!({ "found": found, "after": after });
     let read = github::graphql(&state, &session.token, &query, variables).await;
@@ -830,24 +844,6 @@ impl Repo {
             number: 0,
         }
     }
-}
-
-/// The open pull requests of a repository (DWEB-23).
-async fn repo_pulls(
-    AxumState(state): AxumState<State>,
-    Path(repo): Path<Repo>,
-    SignedIn { session, jar }: SignedIn,
-) -> Response {
-    if !repo.named().ok() {
-        return refused(&state, jar, github::Error::NotFound);
-    }
-    let open = format!(
-        "repo:{}/{} is:pr is:open archived:false sort:updated-desc",
-        repo.owner, repo.repo
-    );
-    let query = format!("{}{}", github::REPO_PULLS, github::ROW);
-    let read = github::graphql(&state, &session.token, &query, json!({ "open": open })).await;
-    answer(&state, jar, read)
 }
 
 /// A pull request named in a path.

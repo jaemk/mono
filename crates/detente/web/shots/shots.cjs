@@ -63,8 +63,10 @@ function answer(url) {
   if (at.endsWith("/changes")) return fixture.changes;
   if (at === "/api/repos") return ["cli/cli", "cli/go-gh"].map((name) => ({ name, private: name !== "cli/cli", pushedAt: RUN.startedAt }));
   if (at.endsWith("/milestones")) return [{ number: 1, title: "2.90" }];
-  if (at.endsWith("/pulls")) return { open: fixture.pulls.requested };
-  if (at === "/api/search") return { found: fixture.pulls.requested };
+  if (at === "/api/search") {
+    const issue = { ...ISSUE, __typename: "Issue", updatedAt: RUN.startedAt, repository: { nameWithOwner: "cli/cli" } };
+    return { found: url.searchParams.get("issues") ? { issueCount: 1, nodes: [issue] } : fixture.pulls.requested };
+  }
   if (at.startsWith("/api/issue/")) return ISSUE;
   if (at.endsWith("/tree")) return url.searchParams.get("path") ? fixture.blob : fixture.tree;
   return null;
@@ -111,6 +113,8 @@ function answer(url) {
   await shot("home-end");
   await open("/pr/cli/cli", "a.row");
   await shot("repo");
+  await open("/issues/cli/cli", "a.row");
+  await shot("issues");
   await open("/search?q=repo:cli/cli+is:open", "a.row");
   await shot("search");
   await open("/issue/cli/cli/12", "textarea");
