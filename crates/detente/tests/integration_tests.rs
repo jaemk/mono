@@ -152,7 +152,7 @@ async fn graphql(
             "pageInfo": { "hasNextPage": !last, "endCursor": "next" },
             "nodes": [
                 { "path": a, "viewerViewedState": "VIEWED" },
-                { "path": b, "viewerViewedState": "UNVIEWED" },
+                { "path": b, "viewerViewedState": if last { "DISMISSED" } else { "UNVIEWED" } },
             ],
         } } } })
     } else if query.contains("reviewThreads(last: 50)") {
@@ -1357,6 +1357,8 @@ async fn pull_requests_are_read_as_the_user() {
 
     let viewed = server.get("/api/pull/o/r/7/viewed").await;
     viewed.assert_json(&json!(["a", "c"]));
+    let marks = server.get("/api/pull/o/r/7/viewed?changed=true").await;
+    marks.assert_json(&json!({ "viewed": ["a", "c"], "changed": ["d"] }));
 
     github.lock().unwrap().refuse = Some(StatusCode::INTERNAL_SERVER_ERROR);
     let failed = server.get("/api/pull/o/r/7").await;

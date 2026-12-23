@@ -1483,7 +1483,10 @@
               : pull.mergeStateStatus === "CLEAN" && stacked?.held?.length ? ["wait", "Held up below"]
                 : { CLEAN: ["good", "Ready to merge"], HAS_HOOKS: ["good", "Ready to merge"], UNSTABLE: ["good", "Can be merged"],
                   BEHIND: ["wait", `Behind ${pull.baseRefName}`], BLOCKED: ["wait", "Merging blocked"] }[pull.mergeStateStatus];
+      // Reviewed since on this page, there is nothing new.
+      const since = !pull.viewerDidAuthor && page.since?.of === pull.viewerLatestReview?.commit?.oid && page.since;
       holder.replaceChildren(...present([
+        since && pill("wait", since.commits ? `${plural(since.commits, "new commit")} since your review` : "Changed since your review", since.show),
         word && pill(color, bad ? `${plural(bad, "check")} failed` : `Checks ${word}`, go(() => unfolded("Checks"))),
         decided && pill(STATES[pull.reviewDecision][0], decided, go(() => unfolded("Reviewers"))),
         threads > 0 && page.nextThread && pill("wait", plural(threads, "open thread"), () => page.nextThread()),
@@ -2843,6 +2846,8 @@
   /** A file's section, whose rows are made when it is first near the screen or opened. */
   /** How many file sections were made, to name each one's body. */
   let made_files = 0;
+  /** What is said of a file viewed before its last change. */
+  const CHANGED = "changed since viewed";
 
   function fileSection(file, threads, viewed, now, page) {
     const boxes = new Map();
@@ -3332,6 +3337,8 @@
       await send("/api/viewed", { pull: page.pull.id, path: file.path, viewed: to });
       viewed = to;
       page.viewed?.[viewed ? "add" : "delete"](file.path);
+      page.stale?.delete(file.path);
+      stale.remove();
       marker.textContent = viewed ? "Mark not viewed" : "Mark viewed";
       if (tick) tick.setAttribute("aria-pressed", String(viewed));
       if (!viewed) return;
@@ -3342,11 +3349,14 @@
       else hold(element, was);
     }
     const unresolved = el("span", { class: "wait" });
+    // GitHub takes the mark of a file viewed away when it changes, and tells that apart.
+    const isStale = () => !page.read && Boolean(page.stale?.has(file.path));
+    const stale = el("span", { class: "wait" }, CHANGED);
     made_files += 1;
     body.id = `file-${made_files}`;
     const button = el("button", { "aria-expanded": String(open), "aria-controls": body.id, on: { click: () => set(!open) } },
       el("span", { class: "path" }, file.from && [...filePath(file.from), " -> "], filePath(file.path)),
-      el("span", { class: "facts small" }, unresolved, counts(file), wrong));
+      el("span", { class: "facts small" }, unresolved, counts(file), isStale() && stale, wrong));
     const element = el("section", { class: "file" }, el("div", { class: "head" }, button, tick), body);
 
     /** Its rows are made once it is near the screen: until then it is about their height. */
@@ -3375,6 +3385,7 @@
     return {
       file, threads, element, count,
       get viewed() { return viewed; },
+      get stale() { return isStale(); },
       get isOpen() { return open; },
       mark,
       /** Makes its rows if it is open: whether that was still to be done. */
@@ -3527,7 +3538,7 @@
         return el("button", { type: "button", class: "to", on: { click: () => go(s, () => s.element) } },
           el("span", { class: "path" }, filePath(s.file.path)),
           el("span", { class: "facts small" }, waiting > 0 && el("span", { class: "wait" }, `${waiting} open`), counts(s.file),
-            s.viewed && el("span", { class: "good" }, "viewed")));
+            s.viewed && el("span", { class: "good" }, "viewed"), s.stale && el("span", { class: "wait" }, CHANGED)));
       }));
     };
     page.go = (to) => goTo(to, sections);
@@ -3666,7 +3677,7 @@
   async function pullPage(path, current) {
     const api = `/api/pull/${path}`;
     // Marks are no reason to show nothing.
-    const marks = ask(`${api}/viewed`).catch(() => []);
+    const marks = ask(`${api}/viewed?changed=true`).catch(() => ({ viewed: [], changed: [] }));
     let first = ask(`${api}/files?page=1`);
     first.catch(() => {});
     // The larger part, not waited for to show the rest (DWEB-61).
@@ -3700,7 +3711,7 @@
       try {
         const now = await ask(api);
         for (const name of ["state", "isDraft", "mergeable", "mergeStateStatus", "reviewDecision", "latestReviews", "latestOpinionatedReviews",
-          "reviewRequests", "autoMergeRequest", "viewerCanUpdateBranch", "headRef"]) pull[name] = now[name];
+          "reviewRequests", "viewerLatestReview", "autoMergeRequest", "viewerCanUpdateBranch", "headRef"]) pull[name] = now[name];
         if (now.headRefOid === (page.tip || pull.headRefOid)) pull.commits = now.commits;
       } catch { /* shown as it was */ }
       for (const draw of page.parts) draw();
@@ -3735,7 +3746,7 @@
       live(page, () => pull.bodyHTML && description(page), () => pull.bodyHTML),
       waitingRuns(pull, page), live(page, () => checks(pull, page)), live(page, () => reviewers(pull, page)), assignees(pull, page), labels(pull, page),
       linked("Linked issues", pull.linked, "issue"), more(pull, page), talk,
-      rangePicker(api, pull, (range) => load(range)),
+      rangePicker(page, (range) => load(range)),
       el("div", { class: "columns" }, index, el("div", {}, wrapToggle(list), page.suggestions.box, list, progress)),
       stackSteps(page), review, mergeBox(page), banner);
     readStack(page, stacking);
@@ -3752,8 +3763,10 @@
       missing > 0 && el("p", { class: "pad muted small" }, outside(`${pull.url}/files`, `${missing} more review threads are on GitHub.`))]));
     // What was said on the whole is here before the files, whose threads may be meant.
     const found = commentIn(location.hash) && reveal((to) => goTo(to, sections));
-    const viewed = new Set(await marks);
+    const marked = await marks;
+    const viewed = new Set(marked.viewed);
     page.viewed = viewed;
+    page.stale = new Set(marked.changed);
     let shown = 0;
     // A range's files are only read: their threads, marks, and lines are of all the changes.
     const add = (file, range) => {
@@ -4638,7 +4651,8 @@
   }
 
   /** Which changes the files show: all, those since the user's last review, or a commit's. */
-  function rangePicker(api, pull, load) {
+  function rangePicker(page, load) {
+    const { api, pull } = page;
     const reviewed = pull.viewerLatestReview?.commit?.oid;
     const head = pull.headRefOid;
     const since = reviewed && reviewed !== head && el("option", { value: "since" }, "Since your last review");
@@ -4650,13 +4664,26 @@
       select.append(group);
       // Newest first, so the reviewed one's place is how many came after.
       const after = found.findIndex((c) => c.sha === reviewed);
-      if (since && after > 0) since.textContent = `Since your last review (${plural(after, "new commit")})`;
+      if (since && after > 0) {
+        since.textContent = `Since your last review (${plural(after, "new commit")})`;
+        page.since.commits = after;
+        page.glance?.();
+      }
     }).catch(() => {});
-    select.addEventListener("change", () => {
+    const pick = () => {
       const to = select.value;
       load(to === "" ? null : to === "since" ? { from: reviewed, to: head } : { to });
-    });
-    return el("div", { class: "pad range" }, select);
+    };
+    select.addEventListener("change", pick);
+    const element = el("div", { class: "pad range" }, select);
+    // What came after the review is what is left to read: a tap away under the title.
+    page.since = since && { of: reviewed, commits: 0, show() {
+      select.value = "since";
+      pick();
+      element.scrollIntoView({ block: "start" });
+    } };
+    page.glance?.();
+    return element;
   }
 
   /** Whether the page shown is a list, which is read again when come back to. */

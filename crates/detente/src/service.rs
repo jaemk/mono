@@ -1422,14 +1422,23 @@ async fn threads(
     answer(&state, jar, found)
 }
 
-/// The paths of the files marked viewed.
+#[derive(Deserialize)]
+struct Marks {
+    /// Whether the files changed since they were viewed are told too: a page read before that was
+    /// asked for takes the paths alone.
+    #[serde(default)]
+    changed: bool,
+}
+
+/// The paths of the files marked viewed, and of those that changed since they were.
 async fn viewed(
     AxumState(state): AxumState<State>,
     Path(named): Path<Named>,
+    Query(Marks { changed }): Query<Marks>,
     SignedIn { session, jar }: SignedIn,
 ) -> Response {
     let mut variables = named.variables();
-    let mut paths = Vec::new();
+    let (mut paths, mut stale) = (Vec::new(), Vec::new());
     for _ in 0..FILE_PAGES {
         let read = github::graphql(&state, &session.token, github::VIEWED, variables.clone());
         let mut data = match read.await {
@@ -1437,17 +1446,23 @@ async fn viewed(
             Err(e) => return refused(&state, jar, e),
         };
         let files = data["repository"]["pullRequest"]["files"].take();
-        let nodes = files["nodes"].as_array().cloned().unwrap_or_default();
-        let viewed = nodes
-            .into_iter()
-            .filter(|f| f["viewerViewedState"] == "VIEWED");
-        paths.extend(viewed.map(|mut f| f["path"].take()));
+        for file in files["nodes"].as_array().into_iter().flatten() {
+            match file["viewerViewedState"].as_str() {
+                Some("VIEWED") => paths.push(file["path"].clone()),
+                Some("DISMISSED") => stale.push(file["path"].clone()),
+                _ => {}
+            }
+        }
         if files["pageInfo"]["hasNextPage"] != true {
             break;
         }
         variables["after"] = files["pageInfo"]["endCursor"].clone();
     }
-    (jar, Json(Value::Array(paths))).into_response()
+    let marks = match changed {
+        true => json!({ "viewed": paths, "changed": stale }),
+        false => Value::Array(paths),
+    };
+    (jar, Json(marks)).into_response()
 }
 
 // ---------------------------------------------------------------------------

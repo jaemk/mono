@@ -80,7 +80,7 @@ const pull = (extra = {}) => ({
 const PATCH = "@@ -1,2 +1,3 @@\n one\n-two\n+TWO\n+<script>\n@@ -20,1 +21,1 @@ fn f() {\n-x\n+y\n\\ No newline at end of file";
 const file = (path, extra = {}) => ({ path, from: null, status: "modified", additions: 3, deletions: 2, patch: PATCH, ...extra });
 const answers = (p, files, viewed = []) => ({
-  "/api/pull/o/r/7": p, "/api/pull/o/r/7/files?page=1": files, "/api/pull/o/r/7/viewed": viewed,
+  "/api/pull/o/r/7": p, "/api/pull/o/r/7/files?page=1": files, "/api/pull/o/r/7/viewed?changed=true": { viewed, changed: [] },
 });
 
 test("patches are read into numbered rows", async () => {
@@ -1180,6 +1180,48 @@ test("the files show all changes, those since your last review, or one commit's"
   const reviewed = pull({ headRefOid: c3, viewerLatestReview: { commit: { oid: c3 } } });
   const same = await page("/pr/o/r/7", answers(reviewed, [file("a.rs")]));
   assert.deepEqual([...same.view.querySelectorAll(".range option")].map((o) => o.value), [""]);
+  assert.equal(button(same.view, "Changed since your review"), undefined);
+});
+
+test("what came since the review is a tap away, and files changed since they were viewed are told apart", async () => {
+  const c2 = "c2".padEnd(40, "0");
+  const mine = { headRefOid: c2, id: "P1", viewerLatestReview: { commit: { oid: "c1" } } };
+  const given = answers(pull(mine), [file("a.rs"), file("b.rs")]);
+  given["/api/pull/o/r/7/viewed?changed=true"] = { viewed: [], changed: ["a.rs"] };
+  given["/api/pull/o/r/7/commits"] = [{ sha: c2, message: "second" }, { sha: "c1", message: "first" }];
+  given[`/api/pull/o/r/7/range?from=c1&to=${c2}`] = { files: [file("a.rs")], diverged: false };
+  given["/api/pull/o/r/7/review"] = { state: "APPROVED" };
+  given["/api/viewed"] = { viewed: true };
+  const { view, window } = await page("/pr/o/r/7", given);
+  await settle(window);
+  const heads = () => [...view.querySelectorAll(".file .head")].map((h) => /changed since viewed/.test(h.textContent));
+  assert.deepEqual(heads(), [true, false]);
+  const listed = () => [...view.querySelectorAll(".files .to")].map((h) => /changed since viewed/.test(h.textContent));
+  assert.deepEqual(listed(), [true, false]);
+  view.querySelector(".file .tick").click();
+  await settle(window);
+  assert.deepEqual([heads(), listed()], [[false, false], [false, false]]);
+
+  button(view, "1 new commit since your review").click();
+  await settle(window);
+  assert.equal(view.querySelector(".range select").value, "since");
+  assert.equal(view.querySelectorAll(".file").length, 1);
+  // Reviewed again, it is gone.
+  given["/api/pull/o/r/7"] = pull({ ...mine, viewerLatestReview: { commit: { oid: c2 } } });
+  button(view.querySelector("#review"), "Approve").click();
+  await settle(window);
+  assert.equal(button(view, "1 new commit since your review"), undefined);
+
+  // Commits that are gone are not counted, and the author has none to read.
+  given["/api/pull/o/r/7"] = pull(mine);
+  given["/api/pull/o/r/7/commits"] = [{ sha: c2, message: "second" }];
+  const rebased = await page("/pr/o/r/7", given);
+  await settle(rebased.window);
+  assert.ok(button(rebased.view, "Changed since your review"));
+  given["/api/pull/o/r/7"] = pull({ ...mine, viewerDidAuthor: true });
+  const own = await page("/pr/o/r/7", given);
+  await settle(own.window);
+  assert.equal(button(own.view, "Changed since your review"), undefined);
 });
 
 test("lines are commented on in ranges, with suggestions, or kept for the review", async () => {

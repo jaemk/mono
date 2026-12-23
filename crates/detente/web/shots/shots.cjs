@@ -52,7 +52,7 @@ const CHAIN = { number: null, base: "trunk", branches: [], offered: { action: "l
 const RULES = { mergeCommitAllowed: true, squashMergeAllowed: true, rebaseMergeAllowed: true, autoMergeAllowed: true, viewerPermission: "WRITE" };
 /** The fixture's pull request as `number` of a stack or a chain. */
 const inStack = (number) => ({ ...fixture.pull, number, title: (number === STACKED ? LAYERS[2] : CHAIN.layers[1]).title, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN",
-  reviewDecision: "APPROVED", latestReviews: { nodes: [{ databaseId: 9, state: "APPROVED", author: { login: "babakks" } }] }, latestOpinionatedReviews: null, isDraft: false, state: "OPEN", repository: { ...fixture.pull.repository, ...RULES }, baseRefName: "b15248",
+  viewerLatestReview: { commit: { oid: "b".repeat(40) } }, reviewDecision: "APPROVED", latestReviews: { nodes: [{ databaseId: 9, state: "APPROVED", author: { login: "babakks" } }] }, latestOpinionatedReviews: null, isDraft: false, state: "OPEN", repository: { ...fixture.pull.repository, ...RULES }, baseRefName: "b15248",
   stackEntry: number === STACKED ? { position: 3, stack: { number: 15260, size: 5 } } : null });
 // The lists show where one is in its stack.
 fixture.pulls.requested.nodes[0].stackEntry = { position: 3, stack: { size: 5 } };
@@ -142,8 +142,8 @@ function answer(url) {
   if (at.endsWith("/refs")) return { default: "trunk", branches: ["babakks/expiring-tokens", "bagtoad/speed-up-skill-add", "trunk"], tags: ["v2.90.0", "v2.89.1", "v2.89.0"], more: true };
   if (at.endsWith("/latest")) return { sha: "c".repeat(40), message: "Speed up `gh skill install` with GraphQL batching", author: "BagToad", date: RUN.startedAt };
   if (at.endsWith("/rendered")) return { html: README };
-  if (at.endsWith("/viewed")) return [fixture.files[1].path];
-  if (at.endsWith("/commits")) return [{ sha: "a".repeat(40), message: "Speed up skill install" }];
+  if (at.endsWith("/viewed")) return { viewed: [fixture.files[1].path], changed: [fixture.files[0].path] };
+  if (at.endsWith("/commits")) return [{ sha: "a".repeat(40), message: "Speed up skill install" }, { sha: "b".repeat(40), message: "Batch the blobs" }];
   if (at.endsWith("/head")) return { headRefOid: fixture.pull.headRefOid, state: "OPEN" };
   if (at.endsWith("/changes")) return { ...fixture.changes, ...(url.searchParams.get("from") && { commits: [{ sha: "a".repeat(40), message: fixture.changes.title, author: "BagToad" }], total: 1 }) };
   if (at.endsWith("/templates")) return ["Bug report", "Submit a design proposal", "Submit a request"].map((name) => ({ name, title: "", body: "## Describe it", labels: ["bug"] }));

@@ -81,6 +81,7 @@ ones are closed.
 
 ### DWEB-13
 Files marked viewed on GitHub, with more than 600 changed lines, or without a diff start closed.
+One that changed since it was marked viewed, which takes GitHub's mark away, says so until it is marked again.
 A file's lines are made when it is first near the screen.
 
 ### DWEB-14
@@ -498,7 +499,8 @@ the base branch has a merge queue they are added to it.
 ### DWEB-72
 Under the title an open pull request says how it stands: its checks (how many failed), review, open
 threads, and whether it can be merged or what is in the way. Each is a button to where that is shown:
-the card opened, the next open thread, or the merge box. They follow what changes on the page.
+the card opened, the next open thread, or the merge box. They follow what changes on the page. To one who
+reviewed it before its last commits the first says how many are new, and shows their changes (DWEB-24).
 
 ### DWEB-73
 A file has a circle at its head, which stays in reach while the file is scrolled, to mark it viewed and
