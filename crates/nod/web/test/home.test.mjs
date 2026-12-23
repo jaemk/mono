@@ -16,6 +16,7 @@ test("mine groups open requests by what happens next", async (t) => {
   const groups = page.qa(".group h2").map((h) => h.textContent);
   assert.deepEqual(groups, ["Go buy itapproved", "Waiting on Alex", "Sleeping on it", "Laternot now"]);
   const tag = (id) => page.text(`.tag-wrap[data-id="${id}"]`);
+  assert.equal(page.q(".said"), null);
   assert.equal(tag(1), "Merino socks 6 days left to buy $32");
   assert.equal(tag(2), "Rain shell 2 h left to buy, up to $150 $150");
   assert.equal(tag(3), "Kindle Scribe asked 2 hours ago $399");
@@ -49,6 +50,18 @@ test("going over the allowance turns the bar and caps it", async (t) => {
   assert.equal(page.q(".allow-bar span").getAttribute("style"), "width:100.0%");
 });
 
+test("what is approved and not bought yet shows on the bars", async (t) => {
+  const page = await boot({ routes: { "GET /nod/api/home": [200, home({
+    allowance: { cents: 20000, spent_cents: 8000, open_cents: 5000, month: "December" },
+    buys: { count: 4, period: "week", bought: 3, open: 2 },
+  })] } });
+  t.after(page.stop);
+  assert.equal(page.text(".summary"), "December $80 of $200, $50 approved This week 3 of 4 purchases, 2 approved");
+  const bars = page.qa(".allow-bar span").map((s) => [s.className, s.getAttribute("style")]);
+  // never past the end
+  assert.deepEqual(bars, [["", "width:40.0%"], ["more", "width:25.0%"], ["", "width:75.0%"], ["more", "width:25.0%"]]);
+});
+
 test("worth it? is answered with a tap, or skipped", async (t) => {
   const due = req({ id: 7, title: "Rain shell", state: "bought", actual_cents: 18900, bought_at: "2026-11-14T17:00:00Z" });
   const page = await boot({ routes: {
@@ -72,10 +85,108 @@ test("links change the page without a reload, and back returns", async (t) => {
   assert.equal(page.path(), "/nod/r/3");
   assert.equal(page.q(".tab[aria-current]"), null);
   page.w.history.back();
-  await new Promise((r) => setTimeout(r, 20));
-  await flush();
+  await page.wentBack();
   assert.equal(page.path(), "/nod");
   assert.ok(page.q('.tag-wrap[data-id="3"]'));
+});
+
+test("going back returns to where a page was left", async (t) => {
+  const page = await boot({ routes: {
+    "GET /nod/api/home": [200, home({ mine: MINE })],
+    "GET /nod/api/history?who=me": [200, { requests: [req({ id: 3, state: "refused", ended_at: at(-D) })], small_buys: [] }],
+    "GET /nod/api/requests/3": [200, req({ id: 3, state: "refused" })],
+  } });
+  t.after(page.stop);
+  page.env.scrollY = 900;
+  await page.click("history");
+  assert.equal(page.env.scrollY, 0);
+  page.env.scrollY = 400;
+  await page.click(page.q('.tag-wrap[data-id="3"] a'));
+  assert.equal(page.env.scrollY, 0);
+  // the page's own back goes where they came from, not always home
+  await page.click("back");
+  await page.wentBack();
+  assert.equal(page.path(), "/nod/history");
+  assert.equal(page.env.scrollY, 400);
+  await page.click("back");
+  await page.wentBack();
+  assert.equal(page.path(), "/nod");
+  assert.equal(page.env.scrollY, 900);
+  // going somewhere again starts at the top
+  await page.click("history");
+  assert.equal(page.env.scrollY, 0);
+});
+
+test("back on a page opened straight from a notification goes to its tab", async (t) => {
+  const page = await boot({ path: "/nod/r/20", routes: { "GET /nod/api/requests/20": [200, theirs()] } });
+  t.after(page.stop);
+  await page.click("back");
+  assert.equal(page.path(), "/nod/decide");
+});
+
+test("the page dims while the next one loads, but not for a refresh", async (t) => {
+  const page = await boot();
+  t.after(page.stop);
+  const busy = () => page.$("view").getAttribute("aria-busy");
+  assert.equal(busy(), null);
+  let release;
+  const slow = () => new Promise((r) => (release = r));
+  page.route("GET /nod/api/home", slow);
+  const refreshed = page.app.refresh();
+  await flush();
+  assert.equal(busy(), null);
+  release([200, home()]);
+  await refreshed;
+  const gone = page.app.go("/nod/decide");
+  await flush();
+  assert.equal(busy(), "true");
+  release([200, home()]);
+  await gone;
+  assert.equal(busy(), null);
+});
+
+test("what happens soonest comes first in each group", async (t) => {
+  const page = await boot({ routes: { "GET /nod/api/home": [200, home({ mine: [...MINE,
+    req({ id: 6, title: "Drill", state: "cooling", decide_after: at(H) }),
+    req({ id: 7, title: "Boots", state: "waiting", asked_at: at(-3 * D) }),
+  ] })] } });
+  t.after(page.stop);
+  assert.deepEqual(page.qa(".tag-wrap").map((w) => w.dataset.id), ["2", "1", "7", "3", "6", "4", "5"]);
+});
+
+test("what the partner said shows on my requests until I answer", async (t) => {
+  const page = await boot({ routes: { "GET /nod/api/home": [200, home({ mine: [
+    req({ id: 1, title: "Socks", state: "approved", approved_cents: 18000, approval_ends: at(D), said: { mine: false, by: "Alex", text: "get the grey ones" }, comments: 0 }),
+    req({ id: 2, title: "Lamp", said: { mine: true, by: "James", text: "It broke." }, comments: 2 }),
+  ] })] } });
+  t.after(page.stop);
+  assert.equal(page.text('.tag-wrap[data-id="1"]'), "Socks 1 day left to buy $180 Alex: get the grey ones");
+  assert.equal(page.text('.tag-wrap[data-id="2"]'), "Lamp asked 2 hours ago $180");
+});
+
+test("a no and an approval that ran out stay on mine for a week", async (t) => {
+  const page = await boot({ routes: { "GET /nod/api/home": [200, home({ ended: [
+    req({ id: 1, title: "Drone", state: "refused", ended_at: "2026-12-14T17:00:00Z", said: { mine: false, by: "Alex", text: "after the holidays?" } }),
+    req({ id: 2, title: "Hat", state: "expired", ended_at: "2026-12-13T17:00:00Z" }),
+  ] })] } });
+  t.after(page.stop);
+  assert.match(page.text(), /Nothing open.* Not this time the last week Drone Alex said no, Dec 14 \$180 Alex: after the holidays\? Hat approval ended Dec 13 \$180/);
+  // a server a deploy hasn't reached yet doesn't say
+  page.route("GET /nod/api/home", [200, { ...home(), ended: undefined }]);
+  await page.app.refresh();
+  assert.doesNotMatch(page.text(), /Not this time/);
+});
+
+test("a card to decide on shows the last thing said", async (t) => {
+  const page = await boot({ path: "/nod/decide", routes: { "GET /nod/api/home": [200, home({ decide: [
+    theirs({ said: { mine: false, by: "Alex", text: "Yes, it fits." }, comments: 2 }),
+    theirs({ id: 21, said: { mine: true, by: "James", text: "Which color?" }, comments: 1 }),
+    theirs({ id: 22 }),
+  ] })] } });
+  t.after(page.stop);
+  const words = page.qa(".last-word").map((w) => w.textContent);
+  assert.deepEqual(words, ["Alex: Yes, it fits.all 2 comments", "You: Which color?"]);
+  assert.equal(page.button("all 2 comments").getAttribute("href"), "/nod/r/20");
 });
 
 test("a click with a modifier is left to the browser", async (t) => {

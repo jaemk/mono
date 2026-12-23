@@ -391,12 +391,16 @@ test("nod answers when enabled, and is not mounted otherwise", async () => {
   const sw = await c.get("/nod/sw.js");
   assert.equal(sw.headers.get("service-worker-allowed"), "/nod");
   assert.match(sw.headers.get("content-type"), /javascript/);
-  assert.match(await expectStatus(sw, 200, "nod service worker"), /showNotification/);
+  const worker = await expectStatus(sw, 200, "nod service worker");
+  for (const word of ["showNotification", "let_go"]) assert.ok(worker.includes(word), `nod sw.js ${word}`);
+  assert.match(page, /name="theme-color"[^>]*prefers-color-scheme: dark/);
+  const styles = await expectStatus(await c.get("/nod/static/app.css"), 200, "nod app.css");
+  assert.match(styles, /prefers-color-scheme: dark/);
   const manifest = JSON.parse(await expectStatus(await c.get("/nod/static/manifest.webmanifest"), 200, "nod manifest"));
   assert.equal(manifest.start_url, "/nod");
   for (const icon of manifest.icons) await expectStatus(await c.get(icon.src), 200, icon.src);
   const script = await expectStatus(await c.get("/nod/static/app.js"), 200, "nod app.js");
-  for (const word of ["/push/subscribe", "createNod"]) assert.ok(script.includes(word), `nod app.js ${word}`);
+  for (const word of ["/push/subscribe", "createNod", "not-bought", "I returned it", "sameThing"]) assert.ok(script.includes(word), `nod app.js ${word}`);
   await c.json("GET", "/nod/api/push/key", {}, 401);
 });
 

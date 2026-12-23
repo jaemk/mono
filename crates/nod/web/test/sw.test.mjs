@@ -127,6 +127,19 @@ test("the buttons decide without opening nod, and can be undone", async () => {
   assert.equal(sw.shown[0].body, "It comes back in a week.");
 });
 
+test("something slept on can be let go from its notification", async () => {
+  const ready = worker({ fetch: async () => ({ ok: true, json: async () => ({ notifications: [
+    { id: 9, request_id: 4, title: "Still want a lamp?", body: "$45. You slept on it, and Alex can decide now.", url: "/nod/r/4", let_go: { price_cents: 4500, price: "$45" } },
+  ] }) }) });
+  await ready.fire("push");
+  assert.deepEqual(ready.shown[0].actions, [{ action: "let_go", title: "never mind, let it go" }]);
+  const sw = await press("let_go", async () => ({ ok: true, json: async () => ({ title: "Lamp" }) }), ready.shown[0].data);
+  assert.deepEqual(sw.posts, [{ url: "/nod/api/requests/4/withdraw", type: "application/json", body: {} }]);
+  assert.equal(sw.shown[0].title, "Let go: Lamp");
+  assert.equal(sw.shown[0].body, "$45 not spent.");
+  assert.equal(sw.shown[0].actions, undefined, "withdrawing can't be undone");
+});
+
 test("a button that fails says why, and a tap goes to the request", async () => {
   const cases = [
     [async () => ({ ok: false, status: 409, json: async () => ({ code: "changed", message: "the price is $49 now, look again" }) }), "the price is $49 now, look again. Tap to look."],

@@ -32,6 +32,8 @@ impl Swept {
 
 /// The partner of the requester in a returned row, with both names.
 const PEOPLE: &str = "(SELECT name FROM members WHERE id = r.requester_id) AS requester,
+     (SELECT p.name FROM members p WHERE p.household_id = r.household_id
+          AND p.id <> r.requester_id) AS partner,
      (SELECT p.id FROM members p WHERE p.household_id = r.household_id
           AND p.id <> r.requester_id) AS partner_id";
 
@@ -39,16 +41,19 @@ pub async fn run(db: &DbPool) -> Result<Swept> {
     let mut swept = Swept::default();
     let mut tx = db.begin().await?;
 
-    // cooling off ended: the partner can decide now
+    // cooling off ended: the partner can decide now, and the requester is
+    // asked whether they still want it (NOD-47)
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE requests r SET state = 'waiting'
          WHERE r.state = 'cooling' AND r.decide_after <= now()
-         RETURNING r.id, r.title, r.price_cents, {PEOPLE}"
+         RETURNING r.id, r.title, r.price_cents, r.requester_id, {PEOPLE}"
     )))
     .fetch_all(&mut *tx)
     .await?;
     for row in &rows {
         let id: i64 = row.get("id");
+        let title: String = row.get("title");
+        let price = dollars(row.get("price_cents"));
         requests::event(&mut tx, id, None, "ready", json!({})).await?;
         if let Some(partner) = row.get::<Option<i64>, _>("partner_id") {
             requests::notify_waiting(
@@ -56,15 +61,30 @@ pub async fn run(db: &DbPool) -> Result<Swept> {
                 partner,
                 &row.get::<String, _>("requester"),
                 id,
-                &row.get::<String, _>("title"),
-                format!("{}, done sleeping on it.", dollars(row.get("price_cents"))),
+                &title,
+                format!("{price}, done sleeping on it."),
+            )
+            .await?;
+            notify::add(
+                &mut tx,
+                Note {
+                    member: row.get("requester_id"),
+                    kind: "ready",
+                    request: Some(id),
+                    title: format!("Still want {title}?"),
+                    body: format!(
+                        "{price}. You slept on it, and {} can decide now.",
+                        row.get::<String, _>("partner")
+                    ),
+                },
             )
             .await?;
         }
     }
     swept.ready = rows.len() as u64;
 
-    // parked requests come back to both members
+    // parked requests come back to both members, the requester to say
+    // whether they still want it (NOD-47)
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE requests r SET state = 'waiting', parked_until = NULL
          WHERE r.state = 'parked' AND r.parked_until <= now()
@@ -75,23 +95,30 @@ pub async fn run(db: &DbPool) -> Result<Swept> {
     for row in &rows {
         let id: i64 = row.get("id");
         let title: String = row.get("title");
+        let price = dollars(row.get("price_cents"));
         requests::event(&mut tx, id, None, "back", json!({})).await?;
-        let to = [
-            Some(row.get::<i64, _>("requester_id")),
-            row.get::<Option<i64>, _>("partner_id"),
-        ];
-        for member in to.into_iter().flatten() {
-            notify::add(
-                &mut tx,
-                Note {
-                    member,
-                    kind: "back",
-                    request: Some(id),
-                    title: format!("Back from later: {title}"),
-                    body: dollars(row.get("price_cents")),
-                },
-            )
-            .await?;
+        if let Some(partner) = row.get::<Option<i64>, _>("partner_id") {
+            let name: String = row.get("partner");
+            for (member, title, body) in [
+                (
+                    row.get::<i64, _>("requester_id"),
+                    format!("Still want {title}?"),
+                    format!("{price}. It's back from later, and {name} can decide now."),
+                ),
+                (partner, format!("Back from later: {title}"), price),
+            ] {
+                notify::add(
+                    &mut tx,
+                    Note {
+                        member,
+                        kind: "back",
+                        request: Some(id),
+                        title,
+                        body,
+                    },
+                )
+                .await?;
+            }
         }
     }
     swept.back = rows.len() as u64;

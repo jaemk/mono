@@ -170,6 +170,7 @@ test("history lists my ended requests and small buys", async (t) => {
         req({ id: 2, title: "Lens", state: "refused", ended_at: "2026-12-09T17:00:00Z" }),
         req({ id: 3, title: "Hat", state: "withdrawn", ended_at: "2026-12-08T17:00:00Z" }),
         req({ id: 4, title: "Boots", state: "expired", ended_at: "2026-12-07T17:00:00Z", approved_cents: 9000 }),
+        req({ id: 6, title: "Lamp", state: "returned", actual_cents: 4000, ended_at: "2026-12-06T17:00:00Z" }),
       ],
       small_buys: [{ id: 5, title: "Coffee beans", price_cents: 850, category: "food and drink", at: "2026-12-11T17:00:00Z" }],
     }],
@@ -183,11 +184,23 @@ test("history lists my ended requests and small buys", async (t) => {
     "Lens no, Dec 9 $180",
     "Hat withdrawn Dec 8 $180",
     "Boots approval ended Dec 7 $180",
+    "Lamp returned Dec 6 $40",
   ]);
   assert.equal(page.text(".smalls"), "Coffee beans food and drink, Dec 11 $8.50 remove");
   await page.click("remove", ".smalls");
   assert.equal(page.callsTo("POST /nod/api/small-buys/5/remove").length, 1);
   assert.equal(page.toast(), "Removed Coffee beans.");
+  assert.deepEqual(page.confirms, ["Remove Coffee beans, $8.50? It stops counting as spent."]);
+});
+
+test("a small buy stays unless its removal is confirmed", async (t) => {
+  const page = await boot({ path: "/nod/history", confirmAnswer: false, routes: {
+    "GET /nod/api/history?who=me": [200, { requests: [], small_buys: [{ id: 5, title: "Gum", price_cents: 300, category: "other", at: at(-D) }] }],
+  } });
+  t.after(page.stop);
+  await page.click("remove", ".smalls");
+  assert.equal(page.confirms.length, 1);
+  assert.equal(page.callsTo("POST /nod/api/small-buys/5/remove").length, 0);
 });
 
 test("the partner's history can be read but not changed", async (t) => {

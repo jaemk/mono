@@ -139,7 +139,9 @@ impl Draft {
 /// A request's json for `$1`, the viewing member. The gift mark shows only
 /// to the requester's partner (NOD-25). `nudge_after` is when the requester
 /// may nudge: two days since it began to wait, or since the last nudge
-/// (NOD-44).
+/// (NOD-44). `said` is the latest comment, or note with a decision
+/// (NOD-45). `rated` is how the requester rated what else they bought in its
+/// category, or null with none rated (NOD-49).
 pub const REQUEST_JSON: &str = "jsonb_build_object(
     'id', r.id, 'requester_id', r.requester_id,
     'requester', (SELECT name FROM members WHERE id = r.requester_id),
@@ -154,13 +156,29 @@ pub const REQUEST_JSON: &str = "jsonb_build_object(
     'worth_dismissed', r.worth_dismissed, 'prior_id', r.prior_id,
     'next_id', (SELECT n.id FROM requests n WHERE n.prior_id = r.id),
     'gift', CASE WHEN r.requester_id <> $1 THEN r.gift END,
+    'said', (
+        SELECT jsonb_build_object('mine', e.member_id = $1, 'by', m.name,
+            'text', coalesce(e.data->>'text', e.data->>'note'))
+        FROM request_events e JOIN members m ON m.id = e.member_id
+        WHERE e.request_id = r.id AND (e.kind = 'comment'
+            OR (e.kind IN ('approved', 'parked', 'refused') AND e.data->>'note' IS NOT NULL))
+        ORDER BY e.id DESC LIMIT 1),
+    'comments', (SELECT count(*) FROM request_events e WHERE e.request_id = r.id AND e.kind = 'comment'),
+    'rated', (
+        SELECT CASE WHEN count(*) > 0 THEN
+            jsonb_build_object('n', count(*), 'avg', round(avg(o.worth_rating), 1)::float8) END
+        FROM requests o WHERE o.requester_id = r.requester_id AND o.category = r.category
+            AND o.id <> r.id AND o.state = 'bought' AND o.worth_rating IS NOT NULL),
     'nudge_after', CASE WHEN r.requester_id = $1 AND r.state = 'waiting' THEN (
         SELECT max(e.at) + interval '2 days' FROM request_events e
         WHERE e.request_id = r.id AND e.kind IN
             ('asked', 'edited', 'ready', 'back', 'skipped', 'reopened', 'sent_back', 'nudged')) END)";
 
 /// The states a request ends in (NOD-14).
-pub const FINAL_STATES: [&str; 4] = ["bought", "refused", "withdrawn", "expired"];
+pub const FINAL_STATES: [&str; 5] = ["bought", "returned", "refused", "withdrawn", "expired"];
+
+/// How long after marking a request bought it can be unmarked (NOD-46).
+const UNBUY_HOURS: i32 = 24;
 
 /// A locked request row, as an action needs it.
 struct Req {
@@ -237,6 +255,7 @@ fn state_words(state: &str) -> &'static str {
         "parked" => "parked for later",
         "approved" => "approved",
         "bought" => "bought",
+        "returned" => "returned",
         "refused" => "refused",
         "withdrawn" => "withdrawn",
         "expired" => "expired",
@@ -846,6 +865,89 @@ pub async fn bought(db: &DbPool, me: &Me, id: i64, actual_cents: Option<i64>) ->
                 request: Some(id),
                 title: format!("{} bought {}", me.member.name, r.title),
                 body,
+            },
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Unmark a request marked bought by mistake within the last
+/// [`UNBUY_HOURS`] (NOD-46): it is approved again, for at least a day more.
+pub async fn not_bought(db: &DbPool, me: &Me, id: i64) -> Result<()> {
+    let mut tx = db.begin().await?;
+    let r = lock(&mut tx, me, id).await?;
+    own_only(&r, me)?;
+    if !r.is(&["bought"]) {
+        return Err(not_now(&r));
+    }
+    let done = sqlx::query(
+        "UPDATE requests SET state = 'approved', bought_at = NULL, actual_cents = NULL,
+             ended_at = NULL, approval_ends = greatest(approval_ends, now() + interval '1 day')
+         WHERE id = $1 AND bought_at > now() - make_interval(hours => $2)",
+    )
+    .bind(id)
+    .bind(UNBUY_HOURS)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if done == 0 {
+        return Err(ApiError::conflict(
+            "that was bought over a day ago; mark it returned instead",
+        ));
+    }
+    event(&mut tx, id, Some(me.id()), "not_bought", json!({})).await?;
+    if let Some(partner) = &me.partner {
+        notify::add(
+            &mut tx,
+            Note {
+                member: partner.id,
+                kind: "not_bought",
+                request: Some(id),
+                title: format!("{} hasn't bought {} after all", me.member.name, r.title),
+                body: String::new(),
+            },
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Mark a purchase returned for its money (NOD-46). It no longer counts as
+/// spent or as a purchase.
+pub async fn returned(db: &DbPool, me: &Me, id: i64) -> Result<()> {
+    let mut tx = db.begin().await?;
+    let r = lock(&mut tx, me, id).await?;
+    own_only(&r, me)?;
+    if !r.is(&["bought"]) {
+        return Err(not_now(&r));
+    }
+    let actual: i64 = sqlx::query_scalar(
+        "UPDATE requests SET state = 'returned', ended_at = now()
+         WHERE id = $1 RETURNING coalesce(actual_cents, price_cents)",
+    )
+    .bind(id)
+    .fetch_one(&mut *tx)
+    .await?;
+    event(
+        &mut tx,
+        id,
+        Some(me.id()),
+        "returned",
+        json!({ "actual_cents": actual }),
+    )
+    .await?;
+    if let Some(partner) = &me.partner {
+        notify::add(
+            &mut tx,
+            Note {
+                member: partner.id,
+                kind: "returned",
+                request: Some(id),
+                title: format!("{} returned {}", me.member.name, r.title),
+                body: format!("{} back.", dollars(actual)),
             },
         )
         .await?;

@@ -50,25 +50,30 @@ pub async fn add(conn: &mut PgConnection, note: Note<'_>) -> Result<()> {
 
 /// A notification's json, over a row `n` of `notifications`. `price_cents`
 /// is that of the request it asks the member to decide on, while it still
-/// waits for them (NOD-43).
+/// waits for them (NOD-43), and `let_go_cents` that of their own request
+/// done cooling off or back from later, while they can still let it go
+/// undecided (NOD-47).
 pub const NOTE_JSON: &str = "jsonb_build_object(
     'id', n.id, 'kind', n.kind, 'request_id', n.request_id, 'title', n.title,
     'body', n.body, 'url', n.url, 'created', n.created,
     'price_cents', CASE WHEN n.kind IN ('waiting', 'nudge', 'back') THEN (
         SELECT r.price_cents FROM requests r
-        WHERE r.id = n.request_id AND r.state = 'waiting' AND r.requester_id <> n.member_id) END)";
+        WHERE r.id = n.request_id AND r.state = 'waiting' AND r.requester_id <> n.member_id) END,
+    'let_go_cents', CASE WHEN n.kind IN ('ready', 'back') THEN (
+        SELECT r.price_cents FROM requests r
+        WHERE r.id = n.request_id AND r.state = 'waiting' AND r.requester_id = n.member_id) END)";
 
-/// Turn each notification's `price_cents` into `decide`, what its buttons
-/// need: the price as it is now, and as text, so a button approves the
-/// price it shows even if the notification was written before an edit.
+/// Turn each notification's `price_cents` into `decide`, and its
+/// `let_go_cents` into `let_go`, what its buttons need: the price as it is
+/// now, and as text, so a button approves the price it shows even if the
+/// notification was written before an edit.
 pub fn with_buttons(mut notes: Value) -> Value {
     for n in notes.as_array_mut().into_iter().flatten() {
-        let cents = n["price_cents"].as_i64();
-        if let Some(n) = n.as_object_mut() {
-            n.remove("price_cents");
-            if let Some(c) = cents {
+        let Some(n) = n.as_object_mut() else { continue };
+        for (cents, name) in [("price_cents", "decide"), ("let_go_cents", "let_go")] {
+            if let Some(c) = n.remove(cents).and_then(|c| c.as_i64()) {
                 n.insert(
-                    "decide".to_string(),
+                    name.to_string(),
                     json!({ "price_cents": c, "price": dollars(c) }),
                 );
             }

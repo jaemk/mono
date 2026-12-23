@@ -273,7 +273,11 @@ async fn send(state: &State, vapid: &Vapid, endpoint: &str) -> anyhow::Result<De
         .client
         .post(url)
         .header("TTL", PUSH_TTL_SECS.to_string())
-        .header("Urgency", "normal")
+        // each one is shown, so a dozing phone should hear it now
+        .header("Urgency", "high")
+        // one fetch shows everything, so a push still undelivered is
+        // replaced by the next: a second one would find nothing to show
+        .header("Topic", "nod")
         .header(
             reqwest::header::AUTHORIZATION,
             vapid.authorization(&audience, now)?,
