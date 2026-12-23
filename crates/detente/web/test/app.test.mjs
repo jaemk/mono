@@ -758,7 +758,7 @@ test("a repository's pull requests and issues are listed, open or closed, and fi
   assert.equal(view.querySelector("a.row .small").textContent, "#4", "the repository is not said of each");
   assert.match(view.textContent, /Open \(101\).*99 more on GitHub/s);
   const tabs = (of) => [...of.querySelectorAll(".tabs a")].map((a) => [a.textContent, a.getAttribute("href"), a.getAttribute("aria-current")]);
-  assert.deepEqual(tabs(view), [["Open", "/pr/o/r", "page"], ["Closed", "/pr/o/r?state=closed", null]]);
+  assert.deepEqual(tabs(view), [["Open (101)", "/pr/o/r", "page"], ["Closed", "/pr/o/r?state=closed", null]]);
   assert.equal(view.querySelector("a.button"), null);
   const empty = await page("/pr/o/r", listed("o/r", none));
   assert.match(empty.view.textContent, /No open pull requests\./);
@@ -767,7 +767,7 @@ test("a repository's pull requests and issues are listed, open or closed, and fi
   const closed = await page("/issues/o/r?state=closed&q=label:bug", listed("o/r", { issueCount: 1, nodes: [issue] }, { is: "closed", more: " label:bug", issues: true }));
   assert.equal(closed.view.querySelector("h1").textContent, "Issues");
   assert.equal(closed.view.querySelector("a.row").getAttribute("href"), "/issue/o/r/9");
-  assert.deepEqual(tabs(closed.view), [["Open", "/issues/o/r?q=label%3Abug", null], ["Closed", "/issues/o/r?state=closed&q=label%3Abug", "page"]]);
+  assert.deepEqual(tabs(closed.view), [["Open", "/issues/o/r?q=label%3Abug", null], ["Closed (1)", "/issues/o/r?state=closed&q=label%3Abug", "page"]]);
   assert.equal(closed.view.querySelector("a.button").getAttribute("href"), "/issue/o/r/new");
   const form = closed.view.querySelector("form");
   assert.equal(form.querySelector("input").value, "label:bug");
@@ -776,6 +776,85 @@ test("a repository's pull requests and issues are listed, open or closed, and fi
   assert.equal(submit.defaultPrevented, true);
   const no = await page("/issues/o/r?q=x", listed("o/r", none, { more: " x", issues: true }));
   assert.match(no.view.textContent, /No open issues match\./);
+});
+
+test("a list is cut down to the reader's, or a label's, with a tap", async () => {
+  const who = { "/api/who": { login: "me" }, "/api/repo/o/r/labels": [{ name: "bug" }, { name: "good first issue" }, { name: 'a "b"' }] };
+  const labels = { nodes: [{ name: "bug", color: "ff0000" }, { name: "odd", color: "red; x" }] };
+  const { view, window } = await page("/pr/o/r", { ...listed("o/r", { issueCount: 1, nodes: [row(4, { labels })] }), ...who });
+  await settle(window);
+  const quick = (of) => [...of.querySelectorAll(".tabs a.quick")].map((a) => [a.textContent, a.getAttribute("href"), a.getAttribute("aria-current")]);
+  assert.deepEqual(quick(view), [["To review", "/pr/o/r?q=review-requested%3Ame", null], ["Yours", "/pr/o/r?q=author%3Ame", null], ["Assigned", "/pr/o/r?q=assignee%3Ame", null]]);
+  const pick = view.querySelector("select.quick");
+  // A label with a quote in it can not be searched for.
+  assert.deepEqual([pick.hidden, [...pick.options].map((o) => o.textContent)], [false, ["Label", "bug", "good first issue"]]);
+  assert.deepEqual([...view.querySelectorAll("a.row .tag")].map((t) => [t.textContent, t.style.getPropertyValue("--label")]), [["bug", "#ff0000"], ["odd", ""]]);
+  pick.value = "bug";
+  pick.dispatchEvent(new window.Event("change"));
+
+  // What is chosen is marked, taken out by another tap, and kept as others are.
+  const q = 'author:me label:"good first issue" fix';
+  const cut = await page(`/issues/o/r?${new URLSearchParams({ q })}`, { ...listed("o/r", none, { more: ` ${q}`, issues: true }), ...who });
+  await settle(cut.window);
+  assert.deepEqual(quick(cut.view), [["Yours", "/issues/o/r?q=label%3A%22good+first+issue%22+fix", "true"],
+    ["Assigned", `/issues/o/r?${new URLSearchParams({ q: `${q} assignee:me` })}`, null]]);
+  const chosen = cut.view.querySelector("select.quick");
+  assert.deepEqual([chosen.value, [...chosen.options].map((o) => o.textContent)], ["good first issue", ["Any label", "good first issue", "bug"]]);
+  chosen.value = "";
+  chosen.dispatchEvent(new cut.window.Event("change"));
+
+  // Without the labels, or who reads, the list is as it was.
+  const plain = await page("/pr/o/r", listed("o/r", none));
+  await settle(plain.window);
+  assert.deepEqual([quick(plain.view), plain.view.querySelector("select.quick").hidden], [[], true]);
+});
+
+test("a repository is gone to by a few letters, the ones opened lately first", async () => {
+  const lately = JSON.stringify([{ path: "/pr/o/old/1", repo: "o/old", number: 1, title: "x", at: 1 }, { path: "/pr/o/old/2", repo: "o/old", number: 2, title: "y", at: 1 }]);
+  const found = [{ name: "o/tool" }, { name: "o/gold" }, { name: "tool/x" }];
+  const given = { "/api/me": { login: "me" }, "/api/who": { login: "me" }, "/api/pulls": { requested: none, mine: none, reviewed: none }, "/api/repos": [502, {}] };
+  const { view, window, asked } = await page("/", given, (w) => w.localStorage.setItem("me/recent", lately));
+  const list = view.querySelector(".places");
+  const names = (of = list) => [...of.querySelectorAll("a")].map((a) => a.getAttribute("href"));
+  assert.ok(list.hidden && !asked.includes("GET /api/repos"), "not before the box is tapped");
+  const input = view.querySelector("form[role=search] input");
+  input.focus();
+  await settle(window);
+  assert.deepEqual([list.hidden, names()], [false, ["/pr/o/old"]]);
+  // Asked for again after a failure.
+  given["/api/repos"] = found;
+  input.blur();
+  input.focus();
+  await settle(window);
+  assert.deepEqual(names(), ["/pr/o/old", "/pr/o/tool", "/pr/o/gold", "/pr/tool/x"]);
+  const type = (text) => {
+    input.value = text;
+    input.dispatchEvent(new window.Event("input"));
+  };
+  type("OLD");
+  assert.deepEqual(names(), ["/pr/o/old", "/pr/o/gold"]);
+  type("is:open x");
+  assert.ok(list.hidden);
+  // The search page has them at once, without asking again.
+  const kept = window.sessionStorage.getItem("repos");
+  const search = await page("/search", given, (w) => w.sessionStorage.setItem("repos", kept));
+  await settle(search.window);
+  assert.deepEqual(names(search.view), ["/pr/o/tool", "/pr/o/gold", "/pr/tool/x"]);
+  assert.ok(!search.asked.includes("GET /api/repos"));
+});
+
+test("the first page has the issues the reader is part of", async () => {
+  const issue = { __typename: "Issue", ...row(9), comments: { totalCount: 1 } };
+  const found = { issueCount: 21, nodes: [issue], pageInfo: { hasNextPage: true, endCursor: "C" } };
+  const next = `/api/search?${new URLSearchParams({ q: "is:open sort:updated-desc involves:me", after: "C", issues: "true" })}`;
+  const { view, window } = await page("/", { "/api/me": { login: "me" }, "/api/pulls": { requested: none, mine: none, reviewed: none, issues: found },
+    [next]: { found: { ...found, nodes: [{ ...issue, number: 10 }], pageInfo: {} } } });
+  button(view, "Issues (21)").click();
+  const panel = view.querySelector("#list-issues");
+  assert.equal(panel.hidden, false);
+  button(panel, "Load more (20 left)").click();
+  await settle(window);
+  assert.deepEqual([...panel.querySelectorAll("a.row")].map((a) => a.getAttribute("href")), ["/issue/o/r/9", "/issue/o/r/10"]);
 });
 
 test("the top of a page leads home, around its repository, and to GitHub, before anything is read", async () => {
@@ -2901,7 +2980,7 @@ test("pull requests and issues are searched for", async () => {
   assert.equal(window.document.title, "repo:o/r is:open - search");
   const link = view.querySelector("a.row");
   assert.deepEqual([link.getAttribute("href"), link.target], ["/issue/o/r/9", ""]);
-  assert.match(link.textContent, /o\/r #9Brokenbo, 3h agoopen1 comment/);
+  assert.match(link.textContent, /o\/r #9Brokenbo, 3h ago1 comment/);
   const form = view.querySelector("form[role=search]");
   assert.deepEqual([form.querySelector("input").value, form.querySelector("select").value], ["repo:o/r is:open", "true"]);
 

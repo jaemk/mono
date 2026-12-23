@@ -1226,8 +1226,11 @@ async fn pull_requests_are_read_as_the_user() {
     sign_in(&server).await;
     server.get("/api/pulls").await.assert_status_ok();
     assert_eq!(asked(&github, "graphql"), ["Bearer first"]);
-    let searched = &asked(&github, "variables")[0]["requested"];
-    assert!(searched.as_str().unwrap().ends_with("review-requested:Ann"));
+    let searched = &asked(&github, "variables")[0];
+    let ends = |list: &str, with: &str| searched[list].as_str().unwrap().ends_with(with);
+    assert!(ends("requested", "review-requested:Ann"));
+    // DWEB-76
+    assert!(ends("issues", "involves:Ann"));
 
     let pull = server.get("/api/pull/o/r/7").await;
     pull.assert_json(&json!({ "title": "Seven" }));
@@ -1978,10 +1981,13 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
     );
     let people = server.get("/api/pull/o/r/7/people").await;
     people.assert_json(&json!(["ann", "cy"]));
+    let bugs = json!([{ "name": "bug", "color": "fff" }, { "name": "docs", "color": "fff" }]);
     let labels = server.get("/api/pull/o/r/7/labels").await;
-    labels.assert_json(
-        &json!([{ "name": "bug", "color": "fff" }, { "name": "docs", "color": "fff" }]),
-    );
+    labels.assert_json(&bugs);
+    // DWEB-75: and without one of its pull requests.
+    server.get("/api/repo/o/r/labels").await.assert_json(&bugs);
+    let odd = server.get("/api/repo/o/%2E%2E/labels").await;
+    odd.assert_status_not_found();
     let log = server.get("/api/pull/o/r/7/log/11").await;
     let lines = log.json::<Value>()["lines"].as_array().unwrap().clone();
     assert_eq!(lines.len(), 80);

@@ -91,6 +91,7 @@ function answer(url) {
   if (/^\/api\/pull\/[^/]+\/[^/]+\/\d+(\/said)?$/.test(at)) return at.includes(STACKED) || at.includes(CHAINED) ? inStack(Number(at.split("/")[5])) : fixture.pull;
   if (at.startsWith("/api/repo/") && at.endsWith("/files")) return { files: FILES, more: false };
   if (at.endsWith("/files")) return fixture.files;
+  if (at.endsWith("/labels")) return ["bug", "enhancement", "gh-skill"].map((name) => ({ name }));
   if (at.endsWith("/refs")) return { default: "trunk", branches: ["babakks/expiring-tokens", "bagtoad/speed-up-skill-add", "trunk"], tags: ["v2.90.0", "v2.89.1", "v2.89.0"], more: true };
   if (at.endsWith("/latest")) return { sha: "c".repeat(40), message: "Speed up `gh skill install` with GraphQL batching", author: "BagToad", date: RUN.startedAt };
   if (at.endsWith("/rendered")) return { html: README };
@@ -102,7 +103,9 @@ function answer(url) {
   if (at.endsWith("/milestones")) return [{ number: 1, title: "2.90" }];
   if (at === "/api/search") {
     const issue = { ...ISSUE, __typename: "Issue", updatedAt: RUN.startedAt, repository: { nameWithOwner: "cli/cli" } };
-    return { found: url.searchParams.get("issues") ? { issueCount: 1, nodes: [issue] } : fixture.pulls.requested };
+    const labels = { nodes: [{ name: "dependencies", color: "0366d6" }, { name: "needs-triage", color: "ededed" }] };
+    return { found: url.searchParams.get("issues") ? { issueCount: 1, nodes: [issue] }
+      : { ...fixture.pulls.requested, nodes: fixture.pulls.requested.nodes.map((p, i) => ({ ...p, ...(i % 2 === 0 && { labels }) })) } };
   }
   if (at.startsWith("/api/issue/")) return ISSUE;
   if (at.endsWith("/tree")) return url.searchParams.get("path") ? fixture.blob : fixture.tree;
@@ -148,10 +151,15 @@ function answer(url) {
   await unfold();
   await page.locator("footer").scrollIntoViewIfNeeded();
   await shot("home-end");
+  await page.locator("form.open input").tap().catch(() => page.locator("form.open input").click());
+  await page.locator(".places a").nth(1).waitFor();
+  await shot("places");
   await open("/pr/cli/cli", "a.row");
   await shot("repo");
   await open("/issues/cli/cli", "a.row");
   await shot("issues");
+  await open("/issues/cli/cli?q=label:bug+author:me", "a.row");
+  await shot("issues-cut");
   await open("/search?q=repo:cli/cli+is:open", "a.row");
   await shot("search");
   await open("/issue/cli/cli/12", "textarea");

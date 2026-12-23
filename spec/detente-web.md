@@ -510,3 +510,14 @@ new tab. An address ending in a comment's name as on GitHub (`#issuecomment-1`, 
 `#pullrequestreview-1`) goes to that comment and marks it, opening what it is in; one that is not on the
 page is linked to on GitHub. Beside its author a comment has that link to share, and Quote reply, which
 puts it quoted in the box it is answered in. A reply being written to a thread is kept as other text is.
+
+### DWEB-75
+A repository's list of pull requests or issues is cut down with a tap to those waiting for the reader's
+review, theirs, assigned to them, or with a label. Each adds its qualifier to the filter or takes it
+out, so they go together and with what is typed. The rows of every list show the first 5 labels.
+
+### DWEB-76
+Tapping the search box of the first page offers the repositories opened lately, then the others the
+sign in reaches; typing leaves those it is part of. The search page has them before anything is
+searched for. They are asked for once a visit (`/api/repos`). The first page's lists have one of the
+open issues the reader is part of (`involves:`).

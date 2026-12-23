@@ -120,6 +120,7 @@ pub fn router(state: State) -> Router {
         .route("/api/repo/{owner}/{repo}/rendered", get(rendered))
         .route("/api/repo/{owner}/{repo}/latest", get(latest))
         .route("/api/repo/{owner}/{repo}/refs", get(refs))
+        .route("/api/repo/{owner}/{repo}/labels", get(repo_labels))
         .route("/api/repo/{owner}/{repo}/raw", get(repo_raw))
         .route("/commit/{owner}/{repo}/{sha}", get(index))
         .route("/compare/{owner}/{repo}/{*range}", get(index))
@@ -819,8 +820,9 @@ async fn pulls(AxumState(state): AxumState<State>, signed_in: SignedIn) -> Respo
         "reviewed": format!("{open} reviewed-by:{login} -author:{login} -review-requested:{login}"),
         "mentioned": format!("{open} mentions:{login} -author:{login}"),
         "assigned": format!("{open} assignee:{login}"),
+        "issues": format!("is:issue is:open archived:false sort:updated-desc involves:{login}"),
     });
-    let query = format!("{}{}", github::PULLS, github::ROW);
+    let query = format!("{}{}{}", github::PULLS, github::ROW, github::ISSUE_ROW);
     let read = github::graphql(&state, &session.token, &query, variables).await;
     answer(&state, jar, read)
 }
@@ -2200,9 +2202,18 @@ async fn head(
 }
 
 /// The labels of a pull request's repository (DWEB-30).
-async fn labels(
+async fn labels(state: AxumState<State>, Path(named): Path<Named>, by: SignedIn) -> Response {
+    labels_of(state, named, by).await
+}
+
+/// The labels a repository's lists can be filtered by (DWEB-75).
+async fn repo_labels(state: AxumState<State>, Path(repo): Path<Repo>, by: SignedIn) -> Response {
+    labels_of(state, repo.named(), by).await
+}
+
+async fn labels_of(
     AxumState(state): AxumState<State>,
-    Path(named): Path<Named>,
+    named: Named,
     SignedIn { session, jar }: SignedIn,
 ) -> Response {
     if !named.ok() {

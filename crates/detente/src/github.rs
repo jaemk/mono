@@ -549,7 +549,8 @@ pub async fn mutate(
 }
 
 pub const PULLS: &str = r#"
-query($requested: String!, $mine: String!, $reviewed: String!, $mentioned: String!, $assigned: String!) {
+query($requested: String!, $mine: String!, $reviewed: String!, $mentioned: String!, $assigned: String!, $issues: String!) {
+  issues: search(type: ISSUE, query: $issues, first: 20) { issueCount pageInfo { hasNextPage endCursor } nodes { __typename ...issueRow } }
   mentioned: search(type: ISSUE, query: $mentioned, first: 20) { issueCount pageInfo { hasNextPage endCursor } nodes { ...row } }
   assigned: search(type: ISSUE, query: $assigned, first: 20) { issueCount pageInfo { hasNextPage endCursor } nodes { ...row } }
   requested: search(type: ISSUE, query: $requested, first: 50) { issueCount pageInfo { hasNextPage endCursor } nodes { ...row } }
@@ -580,6 +581,7 @@ fragment issueRow on Issue {
   repository { nameWithOwner }
   author { login }
   comments { totalCount }
+  labels(first: 5) { nodes { name color } }
 }"#;
 
 /// What a list shows of each pull request, added to the queries listing them.
@@ -589,6 +591,7 @@ fragment row on PullRequest {
   repository { nameWithOwner }
   author { login }
   commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+  labels(first: 5) { nodes { name color } }
   stackEntry { position stack { size } } # preview
 }"#;
 
