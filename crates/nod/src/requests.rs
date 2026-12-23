@@ -141,7 +141,9 @@ impl Draft {
 /// may nudge: two days since it began to wait, or since the last nudge
 /// (NOD-44). `said` is the latest comment, or note with a decision
 /// (NOD-45). `rated` is how the requester rated what else they bought in its
-/// category, or null with none rated (NOD-49).
+/// category, or null with none rated (NOD-49). `can_ask_time` is whether the
+/// requester may ask for more time to buy it, and `can_give_time` whether
+/// their partner may give it (NOD-52).
 pub const REQUEST_JSON: &str = "jsonb_build_object(
     'id', r.id, 'requester_id', r.requester_id,
     'requester', (SELECT name FROM members WHERE id = r.requester_id),
@@ -169,6 +171,14 @@ pub const REQUEST_JSON: &str = "jsonb_build_object(
             jsonb_build_object('n', count(*), 'avg', round(avg(o.worth_rating), 1)::float8) END
         FROM requests o WHERE o.requester_id = r.requester_id AND o.category = r.category
             AND o.id <> r.id AND o.state = 'bought' AND o.worth_rating IS NOT NULL),
+    'time_asked', r.time_asked,
+    'can_ask_time', r.requester_id = $1 AND NOT r.time_asked AND (
+        (r.state = 'approved' AND r.approval_ends <= now() + interval '2 days')
+        OR (r.state = 'expired' AND r.ended_at > now() - interval '7 days'
+            AND NOT EXISTS (SELECT 1 FROM requests n WHERE n.prior_id = r.id))),
+    'can_give_time', r.requester_id <> $1 AND (r.state = 'approved'
+        OR (r.state = 'expired' AND r.ended_at > now() - interval '7 days'
+            AND NOT EXISTS (SELECT 1 FROM requests n WHERE n.prior_id = r.id))),
     'nudge_after', CASE WHEN r.requester_id = $1 AND r.state = 'waiting' THEN (
         SELECT max(e.at) + interval '2 days' FROM request_events e
         WHERE e.request_id = r.id AND e.kind IN
@@ -319,26 +329,22 @@ pub async fn event(
     Ok(())
 }
 
-/// Tell `to` that a request of `requester` can be decided on (NOD-27).
-pub async fn notify_waiting(
-    conn: &mut PgConnection,
+/// What tells `to` that a request of `requester` can be decided on
+/// (NOD-27).
+pub fn waiting_note(
     to: i64,
     requester: &str,
     request: i64,
     title: &str,
     body: String,
-) -> Result<()> {
-    notify::add(
-        conn,
-        Note {
-            member: to,
-            kind: "waiting",
-            request: Some(request),
-            title: format!("{requester} asked for {title}"),
-            body,
-        },
-    )
-    .await
+) -> Note<'static> {
+    Note {
+        member: to,
+        kind: "waiting",
+        request: Some(request),
+        title: format!("{requester} asked for {title}"),
+        body,
+    }
 }
 
 /// Insert a request from `me` with `wait_hours` of cooling off, returning
@@ -390,15 +396,9 @@ async fn insert(
     .await?;
     if waiting {
         let partner = me.partner()?;
-        notify_waiting(
-            conn,
-            partner.id,
-            &me.member.name,
-            id,
-            &d.title,
-            dollars(d.price_cents),
-        )
-        .await?;
+        let price = dollars(d.price_cents);
+        let note = waiting_note(partner.id, &me.member.name, id, &d.title, price);
+        notify::add(conn, note).await?;
     }
     Ok((id, waiting))
 }
@@ -498,15 +498,9 @@ pub async fn edit(db: &DbPool, me: &Me, id: i64, draft: &Draft) -> Result<()> {
     .await?;
     if r.state == "cooling" && state == "waiting" {
         let partner = me.partner()?;
-        notify_waiting(
-            &mut tx,
-            partner.id,
-            &me.member.name,
-            id,
-            &d.title,
-            dollars(d.price_cents),
-        )
-        .await?;
+        let price = dollars(d.price_cents);
+        let note = waiting_note(partner.id, &me.member.name, id, &d.title, price);
+        notify::add(&mut tx, note).await?;
     }
     tx.commit().await?;
     Ok(())
@@ -620,7 +614,7 @@ pub async fn decide(db: &DbPool, me: &Me, id: i64, d: &Decision) -> Result<()> {
             };
             let rules = rules::load(&mut tx, r.requester_id).await?;
             sqlx::query(
-                "UPDATE requests SET state = 'approved', approved_cents = $2,
+                "UPDATE requests SET state = 'approved', approved_cents = $2, time_asked = false,
                      approval_ends = now() + make_interval(days => $3),
                      ending_notified = make_interval(days => $3) <= make_interval(hours => $4)
                  WHERE id = $1",
@@ -742,7 +736,7 @@ pub async fn reopen(db: &DbPool, me: &Me, id: i64) -> Result<()> {
         "UPDATE requests SET
              state = CASE WHEN decide_after > now() THEN 'cooling' ELSE 'waiting' END,
              approved_cents = NULL, approval_ends = NULL, ending_notified = false,
-             parked_until = NULL, ended_at = NULL
+             time_asked = false, parked_until = NULL, ended_at = NULL
          WHERE id = $1",
     )
     .bind(id)
@@ -915,6 +909,111 @@ pub async fn not_bought(db: &DbPool, me: &Me, id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Whether `me` may do what `flag` of [`REQUEST_JSON`] says, so an action
+/// is allowed exactly when the page offers it.
+async fn offered(conn: &mut PgConnection, me: &Me, id: i64, flag: &str) -> Result<bool> {
+    let sql = format!(
+        "SELECT coalesce(({REQUEST_JSON}->>$3::text)::boolean, false) FROM requests r WHERE r.id = $2"
+    );
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(me.id())
+        .bind(id)
+        .bind(flag)
+        .fetch_one(&mut *conn)
+        .await?)
+}
+
+/// Ask the partner for more time on an approval that is about to end, or
+/// ended lately (NOD-52).
+pub async fn ask_time(db: &DbPool, me: &Me, id: i64) -> Result<()> {
+    let mut tx = db.begin().await?;
+    let r = lock(&mut tx, me, id).await?;
+    own_only(&r, me)?;
+    if !r.is(&["approved", "expired"]) {
+        return Err(not_now(&r));
+    }
+    if !offered(&mut tx, me, id, "can_ask_time").await? {
+        return Err(ApiError::conflict(
+            "more time can be asked for once, from two days before the approval ends to a week after",
+        ));
+    }
+    sqlx::query("UPDATE requests SET time_asked = true WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    event(&mut tx, id, Some(me.id()), "ask_time", json!({})).await?;
+    let partner = me.partner()?;
+    let price = dollars(r.approved_cents.unwrap_or(r.price_cents));
+    notify::add(
+        &mut tx,
+        Note {
+            member: partner.id,
+            kind: "ask_time",
+            request: Some(id),
+            title: format!("{} wants more time to buy {}", me.member.name, r.title),
+            body: if r.state == "expired" {
+                format!("{price}. Your yes has ended.")
+            } else {
+                format!("{price}. Your yes is about to end.")
+            },
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Let a partner's approval last its full time again from now, one that
+/// ended lately included (NOD-52).
+pub async fn give_time(db: &DbPool, me: &Me, id: i64) -> Result<()> {
+    let mut tx = db.begin().await?;
+    let r = lock(&mut tx, me, id).await?;
+    partner_only(&r, me)?;
+    if !r.is(&["approved", "expired"]) {
+        return Err(not_now(&r));
+    }
+    if r.has_next {
+        return Err(ApiError::conflict("that request was already asked again"));
+    }
+    if !offered(&mut tx, me, id, "can_give_time").await? {
+        return Err(ApiError::conflict("that approval ended over a week ago"));
+    }
+    let days = rules::load(&mut tx, r.requester_id).await?.approval_days;
+    // an approval given under a longer rule keeps what it has
+    sqlx::query(
+        "UPDATE requests SET state = 'approved', ended_at = NULL, time_asked = false,
+             approval_ends = greatest(approval_ends, now() + make_interval(days => $2)),
+             ending_notified = make_interval(days => $2) <= make_interval(hours => $3)
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(days)
+    .bind(crate::sweep::ENDING_NOTICE_HOURS)
+    .execute(&mut *tx)
+    .await?;
+    event(
+        &mut tx,
+        id,
+        Some(me.id()),
+        "give_time",
+        json!({ "days": days }),
+    )
+    .await?;
+    notify::add(
+        &mut tx,
+        Note {
+            member: r.requester_id,
+            kind: "give_time",
+            request: Some(id),
+            title: format!("{} gave you more time to buy {}", me.member.name, r.title),
+            body: format!("{} from now.", days_text(days)),
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Mark a purchase returned for its money (NOD-46). It no longer counts as
 /// spent or as a purchase.
 pub async fn returned(db: &DbPool, me: &Me, id: i64) -> Result<()> {
@@ -1011,7 +1110,7 @@ pub async fn send_back(db: &DbPool, me: &Me, id: i64, price_cents: i64) -> Resul
     }
     sqlx::query(
         "UPDATE requests SET state = 'waiting', price_cents = $2, approved_cents = NULL,
-             approval_ends = NULL, ending_notified = false
+             approval_ends = NULL, ending_notified = false, time_asked = false
          WHERE id = $1",
     )
     .bind(id)
@@ -1028,15 +1127,9 @@ pub async fn send_back(db: &DbPool, me: &Me, id: i64, price_cents: i64) -> Resul
     )
     .await?;
     let partner = me.partner()?;
-    notify_waiting(
-        &mut tx,
-        partner.id,
-        &me.member.name,
-        id,
-        &r.title,
-        format!("Sent back at {}.", dollars(price)),
-    )
-    .await?;
+    let body = format!("Sent back at {}.", dollars(price));
+    let note = waiting_note(partner.id, &me.member.name, id, &r.title, body);
+    notify::add(&mut tx, note).await?;
     tx.commit().await?;
     Ok(())
 }

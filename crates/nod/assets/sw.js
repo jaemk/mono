@@ -29,11 +29,22 @@
       return;
     }
     await Promise.all(notifications.map((n) => {
-      const about = n.decide || n.let_go;
-      const ask = about ? { id: n.request_id, price_cents: about.price_cents, price: about.price } : null;
-      const actions = n.decide ? buttons(ask) : n.let_go ? [{ action: "let_go", title: "never mind, let it go" }] : [];
+      const [ask, actions] = offer(n);
       return show(n.title, { body: n.body, tag: "nod-" + n.id, data: { url: n.url, ask }, actions });
     }));
+  }
+
+  /** What a notification's buttons need to know, and the buttons. */
+  function offer(n) {
+    const about = n.decide || n.let_go;
+    if (about) {
+      const ask = { id: n.request_id, price_cents: about.price_cents, price: about.price };
+      return [ask, n.decide ? buttons(ask) : [{ action: "let_go", title: "never mind, let it go" }]];
+    }
+    // more time to buy (NOD-52): asked for by one, given by the other
+    if (n.ask_time) return [{ id: n.request_id }, [{ action: "ask_time", title: "ask for more time" }]];
+    if (n.more_time) return [{ id: n.request_id, days: n.more_time }, [{ action: "give_time", title: `give ${n.more_time} more` }]];
+    return [null, []];
   }
 
   /** Tell open pages something changed, so they show it without waiting. */
@@ -69,6 +80,12 @@
         // done cooling off, and not wanted after all (NOD-47)
         const r = await post(`/requests/${ask.id}/withdraw`, {});
         await show(`Let go: ${r.title}`, { body: `${ask.price} not spent.`, tag, silent: true, data: { url } });
+      } else if (action === "ask_time") {
+        const r = await post(`/requests/${ask.id}/ask-time`, {});
+        await show(`Asked for more time: ${r.title}`, { body: "You'll hear if you get it.", tag, silent: true, data: { url } });
+      } else if (action === "give_time") {
+        const r = await post(`/requests/${ask.id}/give-time`, {});
+        await show(`More time: ${r.title}`, { body: `${r.requester} has ${ask.days} to buy it.`, tag, silent: true, data: { url } });
       } else {
         const yes = action === "yes";
         const r = await post(`/requests/${ask.id}/decide`, yes ? { decision: "yes", price_cents: ask.price_cents } : { decision: "later", days: 7 });

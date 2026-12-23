@@ -140,6 +140,29 @@ test("something slept on can be let go from its notification", async () => {
   assert.equal(sw.shown[0].actions, undefined, "withdrawing can't be undone");
 });
 
+test("more time to buy is asked for and given from notifications", async () => {
+  const cases = [
+    [{ ask_time: true }, { action: "ask_time", title: "ask for more time" }, { id: 4 },
+      "/nod/api/requests/4/ask-time", "Asked for more time: Lamp", "You'll hear if you get it."],
+    [{ more_time: "14 days" }, { action: "give_time", title: "give 14 days more" }, { id: 4, days: "14 days" },
+      "/nod/api/requests/4/give-time", "More time: Lamp", "Alex has 14 days to buy it."],
+  ];
+  for (const [fields, button, ask, url, title, body] of cases) {
+    const got = worker({ fetch: async () => ({ ok: true, json: async () => ({ notifications: [
+      { id: 9, request_id: 4, title: "About the lamp", body: "$45", url: "/nod/r/4", ...fields },
+    ] }) }) });
+    await got.fire("push");
+    assert.deepEqual(got.shown[0].actions, [button]);
+    assert.deepEqual(got.shown[0].data, { url: "/nod/r/4", ask });
+    const sw = await press(button.action, async () => ({ ok: true, json: async () => ({ title: "Lamp", requester: "Alex" }) }), got.shown[0].data);
+    assert.deepEqual(sw.posts, [{ url, type: "application/json", body: {} }]);
+    assert.equal(sw.shown[0].title, title);
+    assert.equal(sw.shown[0].body, body);
+    assert.equal(sw.shown[0].silent, true);
+    assert.equal(sw.told.length, 1);
+  }
+});
+
 test("a button that fails says why, and a tap goes to the request", async () => {
   const cases = [
     [async () => ({ ok: false, status: 409, json: async () => ({ code: "changed", message: "the price is $49 now, look again" }) }), "the price is $49 now, look again. Tap to look."],

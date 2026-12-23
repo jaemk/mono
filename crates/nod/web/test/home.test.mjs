@@ -78,6 +78,22 @@ test("worth it? is answered with a tap, or skipped", async (t) => {
   assert.equal(page.toast(), "Skipped.");
 });
 
+test("worth it? is asked about one purchase at a time", async (t) => {
+  const due = [7, 8, 9].map((id) => req({ id, title: "Thing " + id, state: "bought", actual_cents: 18900, bought_at: "2026-11-14T17:00:00Z" }));
+  const page = await boot({ routes: {
+    "GET /nod/api/home": [200, home({ worth_due: due })],
+    "POST /nod/api/requests/7/worth": () => {
+      page.route("GET /nod/api/home", [200, home({ worth_due: due.slice(2) })]);
+      return [200, due[0]];
+    },
+  } });
+  t.after(page.stop);
+  assert.equal(page.qa(".worth").length, 1);
+  assert.match(page.text(".worth"), /^Thing 7.* 2 more to rate after this\.$/);
+  await page.click("4", ".worth");
+  assert.match(page.text(".worth"), /^Thing 9.* skip$/);
+});
+
 test("links change the page without a reload, and back returns", async (t) => {
   const page = await boot({ routes: { "GET /nod/api/home": [200, home({ mine: MINE })], "GET /nod/api/requests/3": [200, req({ id: 3 })] } });
   t.after(page.stop);
@@ -282,6 +298,11 @@ test("yes, up to takes an amount and a note", async (t) => {
   await page.click("approve", drawer);
   assert.deepEqual(page.last("POST /nod/api/requests/20/decide").body, { decision: "up_to", amount_cents: 35000, note: "the smaller bowl", price_cents: 43000 });
   assert.equal(page.toast(), "Approved up to $350. Alex has until Dec 30 to buy it.");
+  // up to what was asked for is a yes
+  await page.click("yes, up to...", ".card");
+  await page.click("approve", ".card");
+  assert.deepEqual(page.last("POST /nod/api/requests/20/decide").body, { decision: "yes", note: "", price_cents: 43000 });
+  assert.equal(page.toast(), "Approved. Alex has until Dec 30 to buy it.");
 });
 
 test("not now parks for a set time or until a date", async (t) => {
@@ -394,9 +415,12 @@ test("what was decided lately says how", async (t) => {
   const page = await boot({ path: "/nod/decide", routes: { "GET /nod/api/home": [200, home({ decided: [
     theirs({ id: 21, title: "Lens", state: "parked", parked_until: "2027-02-01T05:00:00Z" }),
     theirs({ id: 22, title: "Drone", state: "refused", ended_at: "2026-12-14T17:00:00Z" }),
+    theirs({ id: 23, title: "Boots", state: "expired", ended_at: "2026-12-13T17:00:00Z", time_asked: true }),
+    theirs({ id: 24, title: "Hat", state: "approved", approved_cents: 43000, approval_ends: at(D), time_asked: true }),
   ] })] } });
   t.after(page.stop);
   assert.match(page.text(), /Lens not now, back Feb 1, 2027 \$430 Drone no, Dec 14 \$430/);
+  assert.match(page.text(), /Boots approval ended Dec 13, wants more time \$430 Hat yes, 1 day left to buy, wants more time \$430/);
   // a server a deploy hasn't reached yet doesn't say
   page.route("GET /nod/api/home", [200, { ...home(), decided: undefined }]);
   await page.app.refresh();

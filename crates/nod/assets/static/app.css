@@ -147,6 +147,7 @@ p { margin: 0 0 12px; }
 /* worth it */
 .worth { background: var(--stock); border-radius: 10px; padding: 14px 16px; border: 2px dashed var(--line); margin-bottom: 10px; }
 .worth p { margin: 0 0 10px; }
+.worth .hint { margin: 10px 0 0; }
 .stars { display: flex; gap: 6px; align-items: center; }
 .stars button[aria-pressed] {
   width: 44px; height: 44px; border-radius: 50%; border: 2px solid var(--line); background: var(--paper);
@@ -270,6 +271,11 @@ fieldset.field { border: 0; margin: 0; padding: 0; min-width: 0; }
 .seg span { display: inline-block; padding: 8px 14px; border: 2px solid var(--line); border-radius: 999px; background: var(--stock); font-size: 15px; }
 .seg input:checked + span { border-color: var(--ink); background: var(--ink); color: var(--stock); }
 .seg input:focus-visible + span { outline: 3px solid var(--dusk); outline-offset: 2px; }
+/* an answer that is missing or can't be read, until it's changed */
+input[aria-invalid="true"], textarea[aria-invalid="true"], fieldset[aria-invalid="true"] .seg span { border-color: var(--plum) !important; }
+.often { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.often .hint { margin: 0; }
+.often .btn { white-space: normal; overflow-wrap: anywhere; font-weight: 550; }
 .price-in { position: relative; display: block; }
 .price-in input { padding-left: 30px; font-weight: 750; font-variant-numeric: tabular-nums; border: 2px solid var(--line); border-radius: 10px; min-height: 44px; background: var(--stock); width: 100%; }
 .field .price-in input { font-size: 22px; }
@@ -326,6 +332,19 @@ fieldset.field { border: 0; margin: 0; padding: 0; min-width: 0; }
 .smalls .meta { color: var(--muted); font-size: 14px; grid-column: 1; }
 .smalls .amt { grid-row: 1 / span 2; grid-column: 2; font-weight: 750; font-variant-numeric: tabular-nums; align-self: center; }
 .smalls .link-btn { grid-column: 1; justify-self: start; margin: 2px 0 0; padding: 0; font-size: 14px; }
+.chart { background: var(--stock); border-radius: 12px; padding: 12px 12px 8px; margin-top: 10px; }
+.chart-figure { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin: 0 0 10px; font-size: 15px; font-variant-numeric: tabular-nums; }
+.chart-figure .part { color: var(--muted); font-size: 14px; white-space: nowrap; }
+.chart-figure b { font-size: 22px; font-weight: 800; font-variation-settings: "CASL" .6; }
+.columns { display: flex; }
+/* the whole height of a column can be tapped, not only what is filled */
+.columns button { appearance: none; flex: 1; min-width: 0; background: none; border: 0; padding: 0; cursor: pointer; }
+.col { display: flex; align-items: flex-end; justify-content: center; height: 110px; border-bottom: 1px solid var(--muted); }
+.col span { width: calc(100% - 4px); max-width: 24px; border-radius: 4px 4px 0 0; background: var(--muted); opacity: .75; }
+.columns button:hover .col span { opacity: 1; }
+.columns button[aria-pressed="true"] .col span { background: var(--ink); opacity: 1; }
+.col-name { display: block; font-size: 12px; line-height: 1; padding: 6px 0 4px; color: var(--muted); }
+.columns button[aria-pressed="true"] .col-name { color: var(--ink); font-weight: 750; }
 .stats { width: 100%; border-collapse: collapse; background: var(--stock); border-radius: 12px; margin-top: 10px; font-size: 15px; font-variant-numeric: tabular-nums; }
 .stats th, .stats td { padding: 7px 12px; text-align: right; border-bottom: 1px solid var(--line); }
 .stats th:first-child { text-align: left; white-space: nowrap; }

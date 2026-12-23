@@ -375,6 +375,7 @@ pub async fn get_rules(AxumState(state): AxumState<State>, jar: CookieJar) -> Re
         "buys": summary::buys(&mut conn, me.id(), &me).await?,
         "rated": summary::rated(&mut conn, me.id()).await?,
         "earlier": summary::earlier(&mut conn, me.id()).await?,
+        "often": summary::often(&mut conn, me.id()).await?,
     });
     Ok((jar, Json(body)).into_response())
 }
@@ -509,6 +510,30 @@ pub async fn returned(
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
     requests::returned(&state.db, &me, id).await?;
+    state.kick();
+    request_response(&state, &me, jar, id).await
+}
+
+pub async fn ask_time(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Path(id): Path<i64>,
+    Json(_): Json<Empty>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    requests::ask_time(&state.db, &me, id).await?;
+    state.kick();
+    request_response(&state, &me, jar, id).await
+}
+
+pub async fn give_time(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Path(id): Path<i64>,
+    Json(_): Json<Empty>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    requests::give_time(&state.db, &me, id).await?;
     state.kick();
     request_response(&state, &me, jar, id).await
 }

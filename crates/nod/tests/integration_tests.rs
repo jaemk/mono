@@ -19,6 +19,7 @@ fn config() -> Config {
         enabled: true,
         signup_code: CODE.to_string(),
         real_hostname: "https://nod.test".to_string(),
+        sweep: false,
         ..Config::load()
     }
 }
@@ -121,6 +122,18 @@ async fn notes(server: &TestServer) -> Vec<Value> {
         .as_array()
         .unwrap()
         .clone()
+}
+
+/// Sweep, with the quiet hours told it is `now`.
+async fn sweep_at(state: &State, now: &str) -> nod::sweep::Swept {
+    nod::sweep::run(&state.db, now.parse().unwrap())
+        .await
+        .unwrap()
+}
+
+/// Sweep by day, whatever hour the tests run at: noon in New York.
+async fn sweep(state: &State) -> nod::sweep::Swept {
+    sweep_at(state, "2030-01-15T17:00:00Z").await
 }
 
 async fn exec(state: &State, sql: &str, req: i64) {
@@ -421,9 +434,9 @@ async fn test_asking_cools_off_then_waits_for_the_partner() {
         id(&kb),
     )
     .await;
-    let swept = nod::sweep::run(&state.db).await.unwrap();
+    let swept = sweep(&state).await;
     assert_eq!(swept.ready, 1);
-    assert_eq!(nod::sweep::run(&state.db).await.unwrap().total(), 0);
+    assert_eq!(sweep(&state).await.total(), 0);
     let n = notes(&alex).await;
     assert_eq!(n.len(), 1);
     assert_eq!(n[0]["body"], "$180, done sleeping on it.");
@@ -579,7 +592,7 @@ async fn test_not_now_parks_until_the_sweep_brings_it_back() {
         lens,
     )
     .await;
-    assert_eq!(nod::sweep::run(&state.db).await.unwrap().back, 1);
+    assert_eq!(sweep(&state).await.back, 1);
     let n = notes(&alex).await;
     assert_eq!(n.last().unwrap()["title"], "Back from later: lens");
     assert_eq!(n.last().unwrap()["body"], "$49");
@@ -737,7 +750,7 @@ async fn test_a_short_approval_is_not_ending_at_once() {
         .await
         .assert_status_ok();
     assert_eq!(notes(&james).await[0]["body"], "1 day to buy it.");
-    assert_eq!(nod::sweep::run(&state.db).await.unwrap().total(), 0);
+    assert_eq!(sweep(&state).await.total(), 0);
 }
 
 #[tokio::test]
@@ -800,7 +813,7 @@ async fn test_kept_money_counts_each_chain_once() {
         c,
     )
     .await;
-    let s = nod::sweep::run(&state.db).await.unwrap();
+    let s = sweep(&state).await;
     assert_eq!(s.ending, 1);
     let n = notes(&james).await;
     assert_eq!(
@@ -813,7 +826,7 @@ async fn test_kept_money_counts_each_chain_once() {
         c,
     )
     .await;
-    assert_eq!(nod::sweep::run(&state.db).await.unwrap().expired, 1);
+    assert_eq!(sweep(&state).await.expired, 1);
     assert_eq!(home(&james).await["kept_year_cents"], 21_000);
     act(&james, c, "bought", json!({}))
         .await
@@ -910,7 +923,7 @@ async fn test_a_notification_to_decide_carries_what_its_buttons_need() {
         socks,
     )
     .await;
-    nod::sweep::run(&state.db).await.unwrap();
+    sweep(&state).await;
     assert!(notes(&alex).await[0]["decide"].is_object());
     let n = notes(&james).await;
     assert_eq!(n.last().unwrap()["title"], "Still want socks?");
@@ -1366,7 +1379,7 @@ async fn test_what_ended_lately_stays_on_the_requesters_home() {
         cap,
     )
     .await;
-    nod::sweep::run(&state.db).await.unwrap();
+    sweep(&state).await;
     assert_eq!(ended(home(&james).await), ["cap", "hat"]);
     // not once it's asked again, nor after a week
     act(&james, hat, "again", json!({}))
@@ -1420,7 +1433,7 @@ async fn test_bought_by_mistake_can_be_taken_back_for_a_day() {
     let n = notes(&alex).await;
     assert_eq!(n.len(), 1);
     assert_eq!(n[0]["title"], "James hasn't bought hat after all");
-    assert_eq!(nod::sweep::run(&state.db).await.unwrap().expired, 0);
+    assert_eq!(sweep(&state).await.expired, 0);
 
     act(&james, hat, "bought", json!({}))
         .await
@@ -1500,7 +1513,7 @@ async fn test_a_returned_purchase_no_longer_counts_as_spent() {
         hat,
     )
     .await;
-    assert_eq!(nod::sweep::run(&state.db).await.unwrap().worth, 0);
+    assert_eq!(sweep(&state).await.worth, 0);
 }
 
 #[tokio::test]
@@ -1528,7 +1541,7 @@ async fn test_worth_it_is_asked_a_month_after_buying() {
         shell,
     )
     .await;
-    assert_eq!(nod::sweep::run(&state.db).await.unwrap().worth, 1);
+    assert_eq!(sweep(&state).await.worth, 1);
     assert_eq!(notes(&james).await[0]["title"], "Worth it? rain shell");
     assert_eq!(home(&james).await["worth_due"][0]["id"], shell);
     act(&alex, shell, "worth", json!({ "rating": 4 }))
@@ -1657,8 +1670,253 @@ async fn test_a_recap_of_last_month_goes_out_once_on_the_first() {
     assert_eq!(n[0]["body"], "1 purchase.");
 }
 
-/// Cleaning locks every table while the state's own sweeper runs, which
-/// locks them in another order.
+#[tokio::test]
+async fn test_a_late_recap_waits_for_the_day() {
+    let state = get_state().await;
+    let (james, _) = household(&state).await;
+    let coffee = json!({ "title": "coffee", "price_cents": 850, "category": "food and drink" });
+    post(&james, "/api/small-buys", coffee)
+        .await
+        .assert_status_ok();
+    let me = home(&james).await["member"]["id"].as_i64().unwrap();
+    let sql = "UPDATE small_buys SET at = '2030-01-15T12:00:00Z' WHERE member_id = $1";
+    exec(&state, sql, me).await;
+    let at = |now: &str| nod::sweep::recaps(&state.db, now.parse().unwrap());
+    // 10 pm on the 2nd in New York, 3 am on the 3rd, then 9 am
+    assert_eq!(at("2030-02-03T03:00:00Z").await.unwrap(), 0);
+    assert_eq!(at("2030-02-03T08:00:00Z").await.unwrap(), 0);
+    assert_eq!(at("2030-02-03T14:00:00Z").await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn test_what_ends_at_night_is_said_in_the_morning() {
+    let push = PushService::start().await;
+    let state = get_state_with(push_config()).await;
+    let (james, alex) = household(&state).await;
+    settled(&state).await;
+    subscribe(&alex, &push.endpoint("phone"))
+        .await
+        .assert_status_ok();
+    let mut asked = vec![];
+    for title in ["keyboard", "mug", "hat"] {
+        let r = id(&ask(&james, title, 18_000).await);
+        let sql = "UPDATE requests SET decide_after = now() - interval '1 minute' WHERE id = $1";
+        exec(&state, sql, r).await;
+        asked.push(r);
+    }
+    // half past two at night in New York: they can be decided on, quietly
+    assert_eq!(sweep_at(&state, "2030-01-15T07:30:00Z").await.ready, 3);
+    assert_eq!(home(&alex).await["decide"].as_array().unwrap().len(), 3);
+    assert!(notes(&alex).await.is_empty());
+    assert!(notes(&james).await.is_empty());
+    assert_eq!(nod::push::run(&state).await.unwrap(), 0);
+    assert!(push.hits().is_empty());
+
+    // what a person does still goes out at once, and moves the device past
+    // the ones held
+    ask(&james, "socks", 3_200).await;
+    push.wait_for(1).await;
+    assert_eq!(notes(&alex).await[0]["title"], "James asked for socks");
+    // settled before morning, so there is nothing left to say about them
+    decide(&alex, asked[1], json!({ "decision": "no" }))
+        .await
+        .assert_status_ok();
+    act(&james, asked[2], "withdraw", json!({}))
+        .await
+        .assert_status_ok();
+    assert_eq!(notes(&james).await[0]["title"], "Alex said no to mug");
+
+    assert_eq!(sweep_at(&state, "2030-01-15T12:59:59Z").await.total(), 0);
+    assert_eq!(sweep_at(&state, "2030-01-15T13:00:00Z").await.released, 2);
+    assert_eq!(sweep_at(&state, "2030-01-15T13:00:15Z").await.total(), 0);
+    nod::push::run(&state).await.unwrap();
+    push.wait_for(2).await;
+    let n = notes(&alex).await;
+    assert_eq!(n.len(), 1);
+    assert_eq!(n[0]["title"], "James asked for keyboard");
+    assert_eq!(n[0]["decide"]["price"], "$180");
+    let n = notes(&james).await;
+    assert_eq!(n.len(), 1);
+    assert_eq!(n[0]["title"], "Still want keyboard?");
+}
+
+#[tokio::test]
+async fn test_an_approval_can_be_given_more_time() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let lamp = id(&ask(&james, "lamp", 4_500).await);
+    // not one still to be decided on
+    for (who, what) in [(&james, "ask-time"), (&alex, "give-time")] {
+        act(who, lamp, what, json!({}))
+            .await
+            .assert_status(StatusCode::CONFLICT);
+    }
+    decide(&alex, lamp, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    let get = |server: &TestServer, r: i64| {
+        let req = server.get(&format!("/api/requests/{r}"));
+        async move { req.await.json::<Value>() }
+    };
+    // two weeks left is plenty
+    assert_eq!(get(&james, lamp).await["can_ask_time"], false);
+    act(&james, lamp, "ask-time", json!({}))
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    exec(
+        &state,
+        "UPDATE requests SET approval_ends = now() + interval '1 day' WHERE id = $1",
+        lamp,
+    )
+    .await;
+    assert_eq!(sweep(&state).await.ending, 1);
+    let n = notes(&james).await;
+    assert_eq!(
+        n.last().unwrap()["title"],
+        "Your approval for lamp ends soon"
+    );
+    assert_eq!(n.last().unwrap()["ask_time"], true);
+    assert_eq!(get(&james, lamp).await["can_ask_time"], true);
+    assert_eq!(get(&alex, lamp).await["can_ask_time"], false);
+    notes(&alex).await;
+
+    // each does their own part, and asking is once
+    act(&alex, lamp, "ask-time", json!({}))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    act(&james, lamp, "give-time", json!({}))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    let v: Value = act(&james, lamp, "ask-time", json!({})).await.json();
+    assert_eq!(v["time_asked"], true);
+    assert_eq!(v["can_ask_time"], false);
+    act(&james, lamp, "ask-time", json!({}))
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    let n = notes(&alex).await;
+    assert_eq!(n.len(), 1);
+    assert_eq!(n[0]["title"], "James wants more time to buy lamp");
+    assert_eq!(n[0]["body"], "$45. Your yes is about to end.");
+    assert_eq!(n[0]["more_time"], "14 days");
+    assert_eq!(n[0]["ask_time"], false);
+
+    // it ends before Alex gets to it, and can still be given
+    exec(
+        &state,
+        "UPDATE requests SET approval_ends = now() - interval '1 minute' WHERE id = $1",
+        lamp,
+    )
+    .await;
+    assert_eq!(sweep(&state).await.expired, 1);
+    let decided = home(&alex).await["decided"][0].clone();
+    assert_eq!(decided["state"], "expired");
+    assert_eq!(decided["time_asked"], true);
+    assert_eq!(decided["can_give_time"], true);
+    let v: Value = act(&alex, lamp, "give-time", json!({})).await.json();
+    assert_eq!(v["state"], "approved");
+    assert_eq!(v["time_asked"], false);
+    assert_eq!(v["ended_at"], Value::Null);
+    assert_eq!(v["approved_cents"], 4_500);
+    let fresh: bool = sqlx::query_scalar(
+        "SELECT approval_ends > now() + interval '13 days' FROM requests WHERE id = $1",
+    )
+    .bind(lamp)
+    .fetch_one(&state.db)
+    .await
+    .unwrap();
+    assert!(fresh);
+    let n = notes(&james).await;
+    assert_eq!(n[0]["title"], "Alex gave you more time to buy lamp");
+    assert_eq!(n[0]["body"], "14 days from now.");
+    assert_eq!(home(&james).await["kept_year_cents"], 0);
+
+    // asked for after it ended, the notification says so
+    exec(
+        &state,
+        "UPDATE requests SET state = 'expired', ended_at = now() - interval '6 days' WHERE id = $1",
+        lamp,
+    )
+    .await;
+    act(&james, lamp, "ask-time", json!({}))
+        .await
+        .assert_status_ok();
+    assert_eq!(notes(&alex).await[0]["body"], "$45. Your yes has ended.");
+    // over a week later, or asked again, it's too late
+    exec(
+        &state,
+        "UPDATE requests SET time_asked = false, ended_at = now() - interval '8 days' WHERE id = $1",
+        lamp,
+    )
+    .await;
+    for (who, what) in [(&james, "ask-time"), (&alex, "give-time")] {
+        act(who, lamp, what, json!({}))
+            .await
+            .assert_status(StatusCode::CONFLICT);
+    }
+    exec(
+        &state,
+        "UPDATE requests SET ended_at = now() WHERE id = $1",
+        lamp,
+    )
+    .await;
+    act(&james, lamp, "again", json!({}))
+        .await
+        .assert_status_ok();
+    let resp = act(&alex, lamp, "give-time", json!({})).await;
+    resp.assert_status(StatusCode::CONFLICT);
+    assert_eq!(
+        resp.json::<Value>()["message"],
+        "that request was already asked again"
+    );
+}
+
+#[tokio::test]
+async fn test_small_buys_logged_often_are_offered_again() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    for (title, cents) in [("coffee", 850), ("tea", 400), ("Coffee", 900), ("gum", 200)] {
+        let s = json!({ "title": title, "price_cents": cents, "category": "food and drink" });
+        post(&james, "/api/small-buys", s).await.assert_status_ok();
+    }
+    let often = |server: &TestServer| {
+        let req = server.get("/api/rules");
+        async move { req.await.json::<Value>()["often"].clone() }
+    };
+    // as it was last logged
+    let coffee = json!({ "title": "Coffee", "price_cents": 900, "category": "food and drink" });
+    assert_eq!(often(&james).await, json!([coffee]));
+    assert_eq!(often(&alex).await, json!([]));
+    let me = home(&james).await["member"]["id"].as_i64().unwrap();
+    let sql = "UPDATE small_buys SET at = at - interval '91 days' WHERE member_id = $1";
+    exec(&state, sql, me).await;
+    assert_eq!(often(&james).await, json!([]));
+}
+
+/// The rest of the tests sweep by hand; a server does it by itself.
+#[tokio::test]
+async fn test_a_server_sweeps_in_the_background() {
+    let state = get_state().await;
+    let (james, _) = household(&state).await;
+    let keyboard = id(&ask(&james, "keyboard", 18_000).await);
+    let sql = "UPDATE requests SET decide_after = now() - interval '1 minute' WHERE id = $1";
+    exec(&state, sql, keyboard).await;
+    let _server = service::init(Config {
+        sweep: true,
+        ..config()
+    })
+    .await
+    .unwrap();
+    for _ in 0..100 {
+        if home(&james).await["mine"][0]["state"] == "waiting" {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    panic!("the request was never swept");
+}
+
+/// Cleaning locks every table while a sweeper may run, which locks them in
+/// another order.
 #[tokio::test]
 async fn test_cleaning_the_database_outlasts_a_sweep() {
     let state = get_state().await;
@@ -1983,10 +2241,11 @@ async fn subscribe(server: &TestServer, endpoint: &str) -> TestResponse {
 /// Wait until the pusher has claimed every notification written so far.
 async fn settled(state: &State) {
     for _ in 0..100 {
-        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM notifications WHERE NOT pushed")
-            .fetch_one(&state.db)
-            .await
-            .unwrap();
+        // the pusher leaves one a fetch holds just then for its next look,
+        // which is a while off
+        nod::push::run(state).await.unwrap();
+        let sql = "SELECT count(*) FROM notifications WHERE NOT pushed AND hold_until IS NULL";
+        let left: i64 = sqlx::query_scalar(sql).fetch_one(&state.db).await.unwrap();
         if left == 0 {
             return;
         }
