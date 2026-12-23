@@ -90,12 +90,15 @@ p { margin: 0 0 12px; }
 .unspent { font-size: 17px; margin: 4px 0 0; }
 .unspent b { font-weight: 750; }
 .allow { margin-top: 8px; }
-.allow-row { display: flex; justify-content: space-between; font-size: 15px; }
+.allow-row { display: flex; justify-content: space-between; gap: 12px; font-size: 15px; }
+.allow-row span:last-child { text-align: right; }
 .allow-bar { display: flex; height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; margin-top: 6px; }
 .allow-bar span { display: block; height: 100%; background: var(--ink); }
 .allow-bar span.over { background: var(--plum); }
 /* approved and not bought yet, green as the tags under it are */
 .allow-bar span.more { background: var(--nod); }
+/* what subscriptions will still take this month */
+.allow-bar span.due { background: var(--muted); }
 .links { display: flex; flex-wrap: wrap; gap: 0 18px; margin-top: 20px; color: var(--muted); font-size: 15px; }
 .links a { padding: 10px 0; }
 .empty { text-align: center; color: var(--muted); padding: 40px 0; font-size: 18px; font-variation-settings: "CASL" 1; }
@@ -130,6 +133,10 @@ p { margin: 0 0 12px; }
 .tag .price .d { font-size: .62em; vertical-align: .48em; margin-right: 1px; font-weight: 600; }
 .tag .meta .go { color: var(--nod); font-weight: 650; }
 .tag .meta .sleep { color: var(--dusk); font-weight: 650; }
+/* how often it's paid, beside the price */
+.price .u, .big .u { font-size: 13px; font-weight: 500; letter-spacing: 0; color: var(--muted); font-variation-settings: "CASL" 0; }
+.tag .price { text-align: right; line-height: 1.1; }
+.tag .price .u { display: block; line-height: 1.3; }
 /* what the partner said, at most two lines of it */
 .tag .said {
   grid-column: 1 / -1; font-size: 14px; margin-top: 6px; overflow: hidden; overflow-wrap: anywhere;
@@ -144,10 +151,11 @@ p { margin: 0 0 12px; }
 .tag .actions { grid-column: 1 / -1; display: flex; gap: 8px; margin-top: 10px; }
 .gift-row { padding: 6px 0 0 46px; }
 
-/* worth it */
+/* worth it, and still using it */
 .worth { background: var(--stock); border-radius: 10px; padding: 14px 16px; border: 2px dashed var(--line); margin-bottom: 10px; }
 .worth p { margin: 0 0 10px; }
 .worth .hint { margin: 10px 0 0; }
+.pick { display: flex; flex-wrap: wrap; gap: 8px; }
 .stars { display: flex; gap: 6px; align-items: center; }
 .stars button[aria-pressed] {
   width: 44px; height: 44px; border-radius: 50%; border: 2px solid var(--line); background: var(--paper);
@@ -193,6 +201,8 @@ p { margin: 0 0 12px; }
 .card .big.long { font-size: 44px; }
 .card .big .d { font-size: .5em; vertical-align: .62em; font-weight: 650; margin-right: 2px; }
 .card .big .c { font-size: .42em; vertical-align: .95em; margin-left: 2px; }
+.card .big .u { font-size: 18px; }
+.card .year { font-size: 17px; font-weight: 650; margin: 6px 0 0; }
 .card h3 { font-size: 21px; margin: 10px 0 2px; font-weight: 700; font-variation-settings: "CASL" 1; }
 .card h3 a { text-decoration: none; }
 .card .sub { color: var(--muted); font-size: 14px; margin: 0; }
@@ -212,10 +222,17 @@ p { margin: 0 0 12px; }
 .choices { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 18px; }
 .choices .three { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
 .choices .actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; }
+.choices .wide, .choices .ask-still { grid-column: 1 / -1; }
+.choices .ask-still { margin: 0; font-weight: 600; }
 .tag .drawer { margin-top: 8px; }
 .drawer { grid-column: 1 / -1; display: grid; gap: 8px; padding: 12px; background: var(--paper); border-radius: 10px; }
 .drawer .row, .link-box .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .drawer .hint { margin: 0; color: var(--plum); }
+.drawer .field .hint { color: var(--muted); }
+.drawer .field input { padding: 9px 12px; }
+.drawer .tell { margin: 0; font-size: 15px; }
+.check { display: flex; gap: 10px; align-items: center; min-height: 44px; font-size: 15px; cursor: pointer; }
+.check input { width: 20px; height: 20px; flex: none; accent-color: var(--ink); }
 .drawer .btn.dusk.small { flex: 1; padding: 4px 6px; }
 .grow { flex: 1; min-width: 120px; }
 .note, .drawer input[type="date"], .link-out {

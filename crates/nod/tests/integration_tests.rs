@@ -894,7 +894,7 @@ async fn test_a_notification_to_decide_carries_what_its_buttons_need() {
     assert_eq!(n[0]["body"], "$20");
     assert_eq!(
         n[0]["decide"],
-        json!({ "price_cents": 2_550, "price": "$25.50" })
+        json!({ "price_cents": 2_550, "every": null, "price": "$25.50" })
     );
     assert!(n[0].get("price_cents").is_none());
     let v: Value = decide(
@@ -1868,6 +1868,420 @@ async fn test_an_approval_can_be_given_more_time() {
         resp.json::<Value>()["message"],
         "that request was already asked again"
     );
+}
+
+/// Ask for a subscription, paid every `every`.
+async fn ask_every(server: &TestServer, title: &str, cents: i64, every: &str) -> i64 {
+    let mut d = draft(title, cents);
+    d["every"] = json!(every);
+    let resp = post(server, "/api/requests", d).await;
+    resp.assert_status_ok();
+    id(&resp.json())
+}
+
+/// A monthly subscription of James's that Alex said yes to and has started.
+async fn subscribed(state: &State, james: &TestServer, alex: &TestServer, cents: i64) -> i64 {
+    let r = ask_every(james, "Netflix", cents, "month").await;
+    let ready = "UPDATE requests SET state = 'waiting' WHERE id = $1";
+    exec(state, ready, r).await;
+    decide(alex, r, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    act(james, r, "bought", json!({})).await.assert_status_ok();
+    notes(james).await;
+    notes(alex).await;
+    r
+}
+
+async fn view(server: &TestServer, req: i64) -> Value {
+    let resp = server.get(&format!("/api/requests/{req}")).await;
+    resp.assert_status_ok();
+    resp.json()
+}
+
+/// Today where the test household is, plus `days`.
+fn day(days: i64) -> String {
+    let tz = jiff::tz::TimeZone::get("America/New_York").unwrap();
+    let today = jiff::Timestamp::now().to_zoned_datetime(tz).date();
+    today
+        .checked_add(jiff::Span::new().days(days))
+        .unwrap()
+        .to_string()
+}
+
+/// Make the next payment of a subscription due today.
+const DUE: &str = "UPDATE requests SET renews_on = (now() AT TIME ZONE 'America/New_York')::date
+     WHERE id = $1";
+
+#[tokio::test]
+async fn test_a_subscription_is_asked_for_by_what_it_costs_a_year() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    // $5 is under what needs asking, and $60 a year waits a day
+    let r = ask_every(&james, "Spotify", 500, "month").await;
+    let v = view(&james, r).await;
+    assert_eq!(v["every"], "month");
+    assert_eq!(v["state"], "cooling");
+    assert_eq!(v["events"][0]["data"]["wait_hours"], 24);
+    assert_eq!(v["events"][0]["data"]["every"], "month");
+    let mut d = draft("a domain", 800);
+    d["every"] = json!("year");
+    let resp = post(&james, "/api/requests", d.clone()).await;
+    assert_eq!(code(&resp), "small");
+    d["every"] = json!("week");
+    let resp = post(&james, "/api/requests", d).await;
+    assert_eq!(code(&resp), "invalid");
+
+    // paid once a year instead, it's $5 and needs no asking; at $40, no wait
+    let mut e = draft("Spotify", 500);
+    e["every"] = json!("year");
+    assert_eq!(code(&act(&james, r, "edit", e.clone()).await), "small");
+    e["price_cents"] = json!(4_000);
+    let v: Value = act(&james, r, "edit", e.clone()).await.json();
+    assert_eq!(v["state"], "waiting");
+    let n = notes(&alex).await;
+    assert_eq!(n[0]["title"], "James asked for Spotify");
+    assert_eq!(n[0]["body"], "$40 a year");
+    assert_eq!(
+        n[0]["decide"],
+        json!({ "price_cents": 4_000, "every": "year", "price": "$40 a year" })
+    );
+    // the same price, but every month, sets the wait again
+    e["every"] = json!("month");
+    let v: Value = act(&james, r, "edit", e).await.json();
+    assert_eq!(v["state"], "cooling");
+    act(&alex, r, "skip-wait", json!({}))
+        .await
+        .assert_status_ok();
+    let n = notes(&james).await;
+    assert_eq!(n[0]["body"], "$40 a month, $480 a year");
+
+    // a yes to $40 a year, or to $40, isn't one to $40 a month
+    for shown in [
+        json!({ "decision": "yes", "price_cents": 4_000, "every": "year" }),
+        json!({ "decision": "yes", "price_cents": 4_000 }),
+    ] {
+        let resp = decide(&alex, r, shown).await;
+        resp.assert_status(StatusCode::CONFLICT);
+        assert_eq!(code(&resp), "changed");
+        assert_eq!(
+            resp.json::<Value>()["message"],
+            "the price is $40 a month now, look again"
+        );
+    }
+    let yes = json!({ "decision": "yes", "price_cents": 4_000, "every": "month" });
+    decide(&alex, r, yes).await.assert_status_ok();
+    let n = notes(&james).await;
+    assert_eq!(n[0]["title"], "Alex said yes to Spotify");
+    assert_eq!(n[0]["body"], "14 days to start it.");
+
+    // let go, a year of it wasn't spent
+    act(&james, r, "withdraw", json!({}))
+        .await
+        .assert_status_ok();
+    assert_eq!(home(&james).await["kept_year_cents"], 48_000);
+}
+
+#[tokio::test]
+async fn test_a_subscription_counts_each_time_it_renews() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let mut rules: Value = alex.get("/api/rules").await.json::<Value>()["partner"].clone();
+    rules["allowance_cents"] = json!(20_000);
+    rules["buy_limit"] = json!({ "count": 5, "period": "year" });
+    post(&alex, "/api/rules", rules).await.assert_status_ok();
+    let r = subscribed(&state, &james, &alex, 1_500).await;
+    let v = view(&james, r).await;
+    assert_eq!(v["state"], "bought");
+    assert_eq!(v["renew_cents"], 1_500);
+    assert_eq!(v["paid_cents"], 1_500);
+    assert_eq!(v["renewed"], Value::Null);
+    let h = home(&james).await;
+    assert_eq!(h["subs"][0]["title"], "Netflix");
+    assert_eq!(h["allowance"]["spent_cents"], 1_500);
+    assert_eq!(h["allowance"]["due_cents"], 0);
+    assert_eq!(h["buys"]["bought"], 1);
+    assert_eq!(home(&alex).await["partner_subs"][0]["title"], "Netflix");
+    assert_eq!(sweep(&state).await.total(), 0);
+
+    // due today: until the sweep it's still to come, then it's spent, once
+    exec(&state, DUE, r).await;
+    assert_eq!(home(&james).await["allowance"]["due_cents"], 1_500);
+    assert_eq!(sweep(&state).await.renewed, 1);
+    assert_eq!(sweep(&state).await.total(), 0);
+    let v = view(&james, r).await;
+    assert_eq!(v["paid_cents"], 3_000);
+    assert_eq!(v["renewed"]["cents"], 1_500);
+    assert_eq!(
+        v["events"].as_array().unwrap().last().unwrap()["kind"],
+        "renewed"
+    );
+    let h = home(&james).await;
+    assert_eq!(h["allowance"]["spent_cents"], 3_000);
+    // not another purchase, and nobody is told
+    assert_eq!(h["buys"]["bought"], 1);
+    assert!(notes(&james).await.is_empty());
+    assert!(notes(&alex).await.is_empty());
+    let s: Value = james.get("/api/stats").await.json();
+    let month = s["mine"]["months"].as_array().unwrap().last().unwrap();
+    assert_eq!(month["bought_cents"], 3_000);
+    assert_eq!(month["small_cents"], 0);
+    assert_eq!(s["mine"]["categories"][0]["spent_cents"], 3_000);
+
+    // each payment missed while the server was down is made on its own day
+    let old = "UPDATE requests SET renews_on = (now() AT TIME ZONE 'America/New_York')::date
+         - interval '70 days' WHERE id = $1";
+    exec(&state, old, r).await;
+    assert_eq!(sweep(&state).await.renewed, 3);
+    let next = view(&james, r).await["renews_on"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(next > day(0) && next <= day(31), "{next}");
+
+    // the recap says how much of the month it was
+    exec(
+        &state,
+        "UPDATE renewals SET at = '2030-03-10T12:00:00Z' WHERE request_id = $1",
+        r,
+    )
+    .await;
+    let now = "2030-04-01T13:00:00Z".parse().unwrap();
+    assert_eq!(nod::sweep::recaps(&state.db, now).await.unwrap(), 1);
+    let n = notes(&james).await;
+    assert_eq!(n[0]["title"], "Your March: $60 spent");
+    assert_eq!(n[0]["body"], "$60 on subscriptions.");
+}
+
+#[tokio::test]
+async fn test_a_subscription_changes_price_within_the_slack() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let r = subscribed(&state, &james, &alex, 1_500).await;
+    let change = |cents: i64, on: Value| json!({ "price_cents": cents, "renews_on": on });
+    act(&alex, r, "change", change(1_600, Value::Null))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    let v: Value = act(&james, r, "change", change(1_600, json!(day(9))))
+        .await
+        .json();
+    assert_eq!(v["renew_cents"], 1_600);
+    assert_eq!(v["renews_on"], json!(day(9)));
+    // what was paid already stays as it was
+    assert_eq!(v["paid_cents"], 1_500);
+    let n = notes(&alex).await;
+    assert_eq!(n.len(), 1);
+    assert_eq!(n[0]["title"], "Netflix is $16 a month now");
+    assert_eq!(n[0]["body"], "James's subscription was $15.");
+    // only the day, or nothing at all, is not worth telling
+    act(&james, r, "change", change(1_600, json!(day(10))))
+        .await
+        .assert_status_ok();
+    let events = view(&james, r).await["events"].as_array().unwrap().len();
+    act(&james, r, "change", change(1_600, json!(day(10))))
+        .await
+        .assert_status_ok();
+    assert_eq!(
+        view(&james, r).await["events"].as_array().unwrap().len(),
+        events
+    );
+    assert!(notes(&alex).await.is_empty());
+    for bad in [day(0), day(400), "soon".to_string()] {
+        let resp = act(&james, r, "change", change(1_600, json!(bad))).await;
+        assert_eq!(code(&resp), "invalid", "{bad}");
+    }
+
+    // over the slack it's another request, and this goes on meanwhile
+    let resp = act(&james, r, "change", change(2_300, Value::Null)).await;
+    assert_eq!(code(&resp), "over_slack");
+    let mut d = draft("Netflix", 2_300);
+    d["every"] = json!("month");
+    let new = id(&act(&james, r, "again", json!({ "draft": d })).await.json());
+    act(&alex, new, "skip-wait", json!({}))
+        .await
+        .assert_status_ok();
+    assert_eq!(
+        view(&alex, new).await["instead_of"],
+        json!({ "cents": 1_600, "every": "month" })
+    );
+    decide(&alex, new, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    assert_eq!(home(&james).await["subs"][0]["id"], r);
+    act(&james, new, "bought", json!({}))
+        .await
+        .assert_status_ok();
+    let subs = home(&james).await["subs"].clone();
+    assert_eq!(subs.as_array().unwrap().len(), 1);
+    assert_eq!(subs[0]["id"], new);
+    // it was replaced, not cancelled, so only undoing that brings it back
+    let v = view(&james, r).await;
+    assert_eq!(
+        v["events"].as_array().unwrap().last().unwrap()["kind"],
+        "replaced"
+    );
+    assert_eq!(v["can_resume"], false);
+    act(&james, r, "resume", json!({}))
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    let v: Value = act(&james, new, "not-bought", json!({})).await.json();
+    assert_eq!(v["state"], "approved");
+    assert_eq!(v["renews_on"], Value::Null);
+    let subs = home(&james).await["subs"].clone();
+    assert_eq!(subs.as_array().unwrap().len(), 1);
+    assert_eq!(subs[0]["id"], r);
+}
+
+#[tokio::test]
+async fn test_a_cancelled_subscription_stops_renewing() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let r = subscribed(&state, &james, &alex, 1_500).await;
+    exec(&state, DUE, r).await;
+    assert_eq!(sweep(&state).await.renewed, 1);
+    act(&alex, r, "cancel", json!({}))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    let resp = act(&james, r, "returned", json!({})).await;
+    resp.assert_status(StatusCode::CONFLICT);
+
+    // cancelled before the renewal was charged
+    let v: Value = act(&james, r, "cancel", json!({ "not_charged": true }))
+        .await
+        .json();
+    assert_eq!(v["paid_cents"], 1_500);
+    assert_eq!(v["can_resume"], true);
+    assert_eq!(view(&alex, r).await["can_resume"], false);
+    let n = notes(&alex).await;
+    assert_eq!(n[0]["title"], "James cancelled Netflix");
+    assert_eq!(n[0]["body"], "It was $15 a month, $180 a year.");
+    assert!(home(&james).await["subs"].as_array().unwrap().is_empty());
+    exec(&state, DUE, r).await;
+    assert_eq!(sweep(&state).await.total(), 0);
+    for what in ["cancel", "keep"] {
+        act(&james, r, what, json!({}))
+            .await
+            .assert_status(StatusCode::CONFLICT);
+    }
+
+    // taken back, the renewal counts again and the one due since is paid
+    let v: Value = act(&james, r, "resume", json!({})).await.json();
+    assert_eq!(v["paid_cents"], 3_000);
+    assert_eq!(
+        notes(&alex).await[0]["title"],
+        "James still has Netflix after all"
+    );
+    assert_eq!(sweep(&state).await.renewed, 1);
+
+    // for a day
+    let v: Value = act(&james, r, "cancel", json!({})).await.json();
+    assert_eq!(v["paid_cents"], 4_500);
+    let sql = "UPDATE requests SET cancelled_at = now() - interval '25 hours' WHERE id = $1";
+    exec(&state, sql, r).await;
+    act(&james, r, "resume", json!({}))
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    // something bought once is nothing to cancel
+    let hat = id(&ask(&james, "hat", 2_000).await);
+    act(&james, hat, "cancel", json!({}))
+        .await
+        .assert_status(StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn test_still_using_it_is_asked_now_and_then() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let r = subscribed(&state, &james, &alex, 1_500).await;
+    let ask_now = "UPDATE requests SET check_on = (now() AT TIME ZONE 'America/New_York')::date
+         WHERE id = $1";
+    exec(&state, ask_now, r).await;
+    assert_eq!(sweep(&state).await.still, 1);
+    assert_eq!(sweep(&state).await.total(), 0);
+    let n = notes(&james).await;
+    assert_eq!(n[0]["kind"], "still");
+    assert_eq!(n[0]["title"], "Still using Netflix?");
+    let body = n[0]["body"].as_str().unwrap();
+    assert!(
+        body.starts_with("$15 a month, $180 a year. The next payment is "),
+        "{body}"
+    );
+    assert_eq!(n[0]["still"], true);
+    assert!(notes(&alex).await.is_empty());
+    assert_eq!(home(&james).await["subs"][0]["check_due"], true);
+
+    // answering twice is fine, and is in the history once
+    for _ in 0..2 {
+        let v: Value = act(&james, r, "keep", json!({})).await.json();
+        assert_eq!(v["check_due"], false);
+    }
+    let kept = view(&james, r).await["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"] == "kept")
+        .count();
+    assert_eq!(kept, 1);
+
+    // due at night, it waits for morning, and one answered by then says nothing
+    exec(&state, ask_now, r).await;
+    assert_eq!(sweep_at(&state, "2030-01-15T07:30:00Z").await.still, 1);
+    assert!(notes(&james).await.is_empty());
+    assert_eq!(sweep_at(&state, "2030-01-15T13:00:00Z").await.released, 1);
+    assert_eq!(notes(&james).await.len(), 1);
+    exec(&state, ask_now, r).await;
+    assert_eq!(sweep_at(&state, "2030-01-15T07:30:00Z").await.still, 1);
+    act(&james, r, "keep", json!({})).await.assert_status_ok();
+    assert_eq!(sweep_at(&state, "2030-01-15T13:00:00Z").await.total(), 0);
+    assert!(notes(&james).await.is_empty());
+}
+
+#[tokio::test]
+async fn test_a_free_trial_costs_nothing_until_it_ends() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let r = ask_every(&james, "a course", 4_000, "year").await;
+    decide(&alex, r, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    notes(&alex).await;
+    for bad in [day(0), day(400)] {
+        let resp = act(&james, r, "bought", json!({ "first_on": bad })).await;
+        assert_eq!(code(&resp), "invalid");
+    }
+    let v: Value = act(&james, r, "bought", json!({ "first_on": day(14) }))
+        .await
+        .json();
+    assert_eq!(v["renews_on"], json!(day(14)));
+    assert_eq!(v["paid_cents"], 0);
+    assert_eq!(v["renew_cents"], 4_000);
+    let n = notes(&alex).await;
+    assert_eq!(n[0]["title"], "James started a course");
+    let body = n[0]["body"].as_str().unwrap();
+    assert!(
+        body.starts_with("$40 a year. The first payment is "),
+        "{body}"
+    );
+    // asked about three days before it's paid for
+    let check: String = sqlx::query_scalar("SELECT check_on::text FROM requests WHERE id = $1")
+        .bind(r)
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(check, day(11));
+    // and still is when the trial turns out longer
+    let longer = json!({ "price_cents": 4_000, "renews_on": day(30) });
+    act(&james, r, "change", longer).await.assert_status_ok();
+    let check: String = sqlx::query_scalar("SELECT check_on::text FROM requests WHERE id = $1")
+        .bind(r)
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(check, day(27));
+    exec(&state, DUE, r).await;
+    assert_eq!(sweep(&state).await.renewed, 1);
+    let v = view(&james, r).await;
+    assert_eq!(v["paid_cents"], 4_000);
 }
 
 #[tokio::test]

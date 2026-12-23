@@ -163,6 +163,28 @@ test("more time to buy is asked for and given from notifications", async () => {
   }
 });
 
+test("a subscription is approved as it was shown, and kept, from notifications", async () => {
+  const push = async (fields) => {
+    const got = worker({ fetch: async () => ({ ok: true, json: async () => ({ notifications: [
+      { id: 9, request_id: 4, title: "About Netflix", body: "$15 a month, $180 a year", url: "/nod/r/4", ...fields },
+    ] }) }) });
+    await got.fire("push");
+    return got.shown[0];
+  };
+  const netflix = async () => ({ ok: true, json: async () => ({ title: "Netflix", requester: "Alex", every: "month" }) });
+  let n = await push({ decide: { price_cents: 1500, every: "month", price: "$15 a month" } });
+  assert.equal(n.actions[0].title, "yes, $15 a month");
+  let sw = await press("yes", netflix, n.data);
+  assert.deepEqual(sw.posts[0].body, { decision: "yes", price_cents: 1500, every: "month" });
+  assert.equal(sw.shown[0].body, "$15 a month. Alex can start it.");
+
+  n = await push({ still: true });
+  assert.deepEqual(n.actions, [{ action: "keep", title: "yes, keep it" }]);
+  sw = await press("keep", netflix, n.data);
+  assert.deepEqual(sw.posts, [{ url: "/nod/api/requests/4/keep", type: "application/json", body: {} }]);
+  assert.equal(sw.shown[0].title, "Keeping Netflix");
+});
+
 test("a button that fails says why, and a tap goes to the request", async () => {
   const cases = [
     [async () => ({ ok: false, status: 409, json: async () => ({ code: "changed", message: "the price is $49 now, look again" }) }), "the price is $49 now, look again. Tap to look."],

@@ -1,6 +1,7 @@
 // nod service worker. A push carries nothing, so on each push this fetches
 // what this device hasn't shown and shows it (NOD-28); a tap opens the page
-// it is about, and its buttons act without opening anything (NOD-43, NOD-47).
+// it is about, and its buttons act without opening anything (NOD-43, NOD-47,
+// NOD-52, NOD-57).
 // Nothing is cached.
 (function (self) {
   "use strict";
@@ -38,12 +39,14 @@
   function offer(n) {
     const about = n.decide || n.let_go;
     if (about) {
-      const ask = { id: n.request_id, price_cents: about.price_cents, price: about.price };
+      const ask = { id: n.request_id, price_cents: about.price_cents, every: about.every, price: about.price };
       return [ask, n.decide ? buttons(ask) : [{ action: "let_go", title: "never mind, let it go" }]];
     }
     // more time to buy (NOD-52): asked for by one, given by the other
     if (n.ask_time) return [{ id: n.request_id }, [{ action: "ask_time", title: "ask for more time" }]];
     if (n.more_time) return [{ id: n.request_id, days: n.more_time }, [{ action: "give_time", title: `give ${n.more_time} more` }]];
+    // a subscription looked at now and then (NOD-57)
+    if (n.still) return [{ id: n.request_id }, [{ action: "keep", title: "yes, keep it" }]];
     return [null, []];
   }
 
@@ -86,11 +89,14 @@
       } else if (action === "give_time") {
         const r = await post(`/requests/${ask.id}/give-time`, {});
         await show(`More time: ${r.title}`, { body: `${r.requester} has ${ask.days} to buy it.`, tag, silent: true, data: { url } });
+      } else if (action === "keep") {
+        const r = await post(`/requests/${ask.id}/keep`, {});
+        await show(`Keeping ${r.title}`, { body: "You'll be asked again in a while.", tag, silent: true, data: { url } });
       } else {
         const yes = action === "yes";
-        const r = await post(`/requests/${ask.id}/decide`, yes ? { decision: "yes", price_cents: ask.price_cents } : { decision: "later", days: 7 });
+        const r = await post(`/requests/${ask.id}/decide`, yes ? { decision: "yes", price_cents: ask.price_cents, every: ask.every } : { decision: "later", days: 7 });
         await show(yes ? `Approved: ${r.title}` : `Not now: ${r.title}`, {
-          body: yes ? `${ask.price}. ${r.requester} can buy it.` : "It comes back in a week.",
+          body: yes ? `${ask.price}. ${r.requester} can ${r.every ? "start" : "buy"} it.` : "It comes back in a week.",
           tag, silent: true, data: { url, ask }, actions: [{ action: "undo", title: "undo" }] });
       }
     } catch (e) {

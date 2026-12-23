@@ -2,7 +2,7 @@ use crate::accounts::{self, Me, NewMember};
 use crate::error::{ApiError, Result};
 use crate::requests::{self, Decision, Draft, SmallBuy, Worth};
 use crate::rules::{self, Rules};
-use crate::{push, summary, State};
+use crate::{push, subs, summary, State};
 use axum::{
     extract::{Path, Query, State as AxumState},
     http::{header, HeaderMap, StatusCode},
@@ -476,6 +476,10 @@ pub async fn skip_wait(
 pub struct BoughtRequest {
     #[serde(default)]
     pub actual_cents: Option<i64>,
+    /// A subscription's first payment, `YYYY-MM-DD`, when it isn't now
+    /// (NOD-55).
+    #[serde(default)]
+    pub first_on: Option<String>,
 }
 
 pub async fn bought(
@@ -485,7 +489,14 @@ pub async fn bought(
     Json(req): Json<BoughtRequest>,
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
-    requests::bought(&state.db, &me, id, req.actual_cents).await?;
+    requests::bought(
+        &state.db,
+        &me,
+        id,
+        req.actual_cents,
+        req.first_on.as_deref(),
+    )
+    .await?;
     state.kick();
     request_response(&state, &me, jar, id).await
 }
@@ -510,6 +521,60 @@ pub async fn returned(
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
     requests::returned(&state.db, &me, id).await?;
+    state.kick();
+    request_response(&state, &me, jar, id).await
+}
+
+pub async fn change_subscription(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Path(id): Path<i64>,
+    Json(req): Json<subs::Change>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    subs::change(&state.db, &me, id, &req).await?;
+    state.kick();
+    request_response(&state, &me, jar, id).await
+}
+
+pub async fn keep_subscription(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Path(id): Path<i64>,
+    Json(_): Json<Empty>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    subs::keep(&state.db, &me, id).await?;
+    request_response(&state, &me, jar, id).await
+}
+
+#[derive(Deserialize)]
+pub struct CancelRequest {
+    /// The latest renewal wasn't charged (NOD-56).
+    #[serde(default)]
+    pub not_charged: bool,
+}
+
+pub async fn cancel_subscription(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Path(id): Path<i64>,
+    Json(req): Json<CancelRequest>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    subs::cancel(&state.db, &me, id, req.not_charged).await?;
+    state.kick();
+    request_response(&state, &me, jar, id).await
+}
+
+pub async fn resume_subscription(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Path(id): Path<i64>,
+    Json(_): Json<Empty>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    subs::resume(&state.db, &me, id).await?;
     state.kick();
     request_response(&state, &me, jar, id).await
 }

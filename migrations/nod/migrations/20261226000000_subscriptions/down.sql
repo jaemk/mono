@@ -1,0 +1,10 @@
+DROP TABLE renewals;
+DROP INDEX requests_renewing;
+ALTER TABLE requests
+    DROP COLUMN every,
+    DROP COLUMN renews_on,
+    DROP COLUMN renew_cents,
+    DROP COLUMN renew_day,
+    DROP COLUMN check_on,
+    DROP COLUMN check_due,
+    DROP COLUMN cancelled_at;
