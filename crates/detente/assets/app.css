@@ -286,6 +286,11 @@ p[role=status]:empty { display: none; }
   width: 100%; max-height: 50vh; overflow: auto; margin: 6px 0 0; padding: 8px; font-size: 0.8em;
   background: var(--panel); border: 1px solid var(--line); border-radius: 6px; white-space: pre;
 }
+.said-by { flex: 0 0 100%; min-width: 0; }
+.logged { margin-top: 8px; }
+.noted { margin: 8px 0; padding-left: 10px; border-left: 3px solid currentColor; font-size: 0.9em; }
+.noted > a { display: block; padding: 10px 0; overflow-wrap: anywhere; }
+.noted > b, .noted > .message { display: block; color: var(--text); overflow-wrap: anywhere; white-space: pre-wrap; }
 .tk { color: light-dark(#a0287a, #ff7bce); }
 .ts { color: light-dark(#0a6b3a, #7ee2a8); }
 .tc { color: var(--muted); font-style: italic; }

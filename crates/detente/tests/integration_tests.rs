@@ -514,6 +514,20 @@ async fn rest(
             "title": body["title"], "body": body["body"], "body_html": "<p>made</p>",
             "state": body["state"], "state_reason": body["state_reason"],
         }),
+        "11" if path.contains("/check-runs/") => json!({
+            "id": 11, "output": { "title": "2 problems", "summary": "**bad**" },
+        }),
+        "annotations" => {
+            let note = |path: &str, level: &str, message: &str| {
+                json!({ "path": path, "start_line": 3, "annotation_level": level,
+                        "title": null, "message": message, "blob_href": "x" })
+            };
+            json!([
+                note("src/a.rs", "warning", "too long"),
+                note(".github", "failure", "Process completed with exit code 1."),
+                note(".github", "failure", "Docker pull failed"),
+            ])
+        }
         "logs" => return axum::response::Redirect::to("/raw-log").into_response(),
         "runs" => {
             let query = uri.query().unwrap_or_default().to_owned();
@@ -768,6 +782,11 @@ async fn site_with(config: Config) -> (TestServer, GitHub) {
         .route(
             "/repos/{owner}/{repo}/actions/runs/{run}/approve",
             post(rest),
+        )
+        .route("/repos/{owner}/{repo}/check-runs/{id}", get(rest))
+        .route(
+            "/repos/{owner}/{repo}/check-runs/{id}/annotations",
+            get(rest),
         )
         .route("/repos/{owner}/{repo}/actions/runs", get(rest))
         .route("/repos/{owner}/{repo}/actions/runs/{run}", get(rest))
@@ -2145,8 +2164,12 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
     odd.assert_status_not_found();
     let log = server.get("/api/pull/o/r/7/log/11").await;
     let lines = log.json::<Value>()["lines"].as_array().unwrap().clone();
-    assert_eq!(lines.len(), 80);
-    assert_eq!(lines[78..], [json!("first"), json!("error: second")]);
+    // What is read of it holds fewer than are sent of the longest.
+    assert!((200..300).contains(&lines.len()), "{}", lines.len());
+    assert_eq!(
+        lines[lines.len() - 2..],
+        [json!("first"), json!("error: second")]
+    );
     // Only the end is asked for, and without the token: the log is kept elsewhere.
     assert_eq!(asked(&github, "log"), [json!(["bytes=-262144", false])]);
     let head = server.get("/api/pull/o/r/7/head").await;
@@ -2638,6 +2661,20 @@ async fn workflow_runs_are_listed_read_and_approved_as_the_user() {
         log["lines"].as_array().unwrap().last().unwrap(),
         "error: second"
     );
+    // DWEB-84: what a check noted, but for how its job ended.
+    let check: Value = server.get("/api/repo/o/r/check/11").await.json();
+    assert_eq!(check["title"], "2 problems");
+    assert_eq!(
+        check["notes"],
+        json!([
+            { "path": null, "line": null, "level": "failure", "title": null,
+              "message": "Docker pull failed" },
+            { "path": "src/a.rs", "line": 3, "level": "warning", "title": null,
+              "message": "too long" },
+        ])
+    );
+    let refused = (server.get("/api/repo/o/../check/11").expect_failure()).await;
+    refused.assert_status_not_found();
 
     github.lock().unwrap().asked.clear();
     let sent = |method: &str, path: &str, body: Value| {

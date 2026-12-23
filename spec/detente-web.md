@@ -195,8 +195,9 @@ them stays. While GitHub works out whether it can be merged the box says so, and
 again a few times.
 
 ### DWEB-29
-A failed GitHub Actions check (not another app's) shows the last 80 lines of its job's log, and re-runs the failed
-jobs of its workflow run. The lines are shown without timestamps, terminal color codes, and the
+A failed GitHub Actions check (not another app's) shows its job's log, and re-runs the failed
+jobs of its workflow run. The last 1000 lines are read, and shown from 60 before the last error, which is in
+view; the earlier ones are a tap away. The lines are shown without timestamps, terminal color codes, and the
 runner's `##[group]` markers; an `##[error]` line starts with `error:`.
 
 ### DWEB-30
@@ -570,3 +571,9 @@ the circle beside it marks it done, which takes it off the list. All can be mark
 for those that came since the list was read. What has no page here leads to GitHub. The first page has a
 bell with how many are not read. GitHub gives them to an OAuth app's token only (DWEB-48): signed in with
 the GitHub App there is no bell, and the page says so and offers the other sign in.
+
+### DWEB-84
+A failed check says what it noted (its annotations, the failures first, 50 at most) above its log, in a pull
+request and on the page of its run; another app's check, which has no log here, says that and its title
+and summary. One noted on a line leads to the line among the changes, or to the file at that commit when
+they do not show it. What Actions notes on every failed job ("Process completed with exit code 1.") is left out.

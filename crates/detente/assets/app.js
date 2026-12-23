@@ -1521,7 +1521,7 @@
           return said;
         }) } }, label);
         row.append(el("div", { class: "buttons" }, press, status));
-      } else if (how.className === "bad" && check.databaseId && run && page) row.append(failed(check, runs, page));
+      } else if (how.className === "bad" && check.databaseId && page) row.append(failed(check, runs, page));
       return { order: order[how.className], row, word: how.textContent };
     });
     rows.sort((a, b) => a.order - b.order);
@@ -1559,25 +1559,81 @@
     return holder;
   }
 
-  /** A failed job's log tail, and re-running the failed jobs of its run (once per run). */
-  function failed(check, runs, page) {
-    const status = el("span", { class: "small", role: "status" });
-    const log = el("pre", { class: "log", hidden: true });
-    const show = el("button", { type: "button", on: { click: () => {
-      if (!log.hidden) {
-        log.hidden = true;
+  /** How many lines of a log are shown before its last error, until the earlier ones are asked for. */
+  const BEFORE = 60;
+  /** A job's log, from a little before its last error, which it is scrolled to by `aim`. */
+  function logBox(lines) {
+    if (!lines.length) return { element: el("p", { class: "small muted" }, "The log is empty."), aim() {} };
+    const wrong = (line) => line.startsWith("error: ");
+    const last = lines.findLastIndex(wrong);
+    const from = Math.max(0, (last < 0 ? lines.length : last) - BEFORE);
+    const drawn = (some) => some.flatMap((line, i) => [i > 0 && "\n", wrong(line) ? el("span", { class: "bad" }, line) : line]);
+    const log = el("pre", { class: "log", tabindex: "0", "aria-label": "Log" }, drawn(lines.slice(from)));
+    const earlier = from > 0 && el("button", { type: "button", on: { click: () => {
+      const below = log.scrollHeight - log.scrollTop;
+      log.prepend(...present([drawn(lines.slice(0, from)), "\n"]));
+      log.scrollTop = log.scrollHeight - below;
+      earlier.remove();
+    } } }, plural(from, "earlier line"));
+    return { element: el("div", { class: "logged" }, earlier, log), aim() {
+      const error = [...log.querySelectorAll(".bad")].at(-1);
+      // What led to it is above it.
+      if (error) log.scrollTop += error.getBoundingClientRect().bottom - log.getBoundingClientRect().bottom + 24;
+      else log.scrollTop = log.scrollHeight;
+    } };
+  }
+
+  /**
+   * What the check `id` says besides its log (DWEB-84): what it noted on lines, each leading to
+   * its line in the changes where `toLine` finds it, else in the file as of `ref`.
+   */
+  async function noted(id, ref, toLine = () => false) {
+    const { title, summaryHTML, notes } = await ask(`/api/repo/${repoShown()}/check/${id}`);
+    const rows = notes.map(({ path, line, level, title, message }) => {
+      const href = path && `/code/${repoShown()}?${new URLSearchParams({ ref, path })}${line ? `#L${line}` : ""}`;
+      return el("div", { class: `noted ${level === "failure" ? "bad" : "wait"}` },
+        path && el("a", { href, on: { click: (event) => { if (toLine(path, line)) event.preventDefault(); } } }, filePath(path), line && `:${line}`),
+        title && el("b", {}, title), el("span", { class: "message" }, message));
+    });
+    return present([title && el("p", { class: "small" }, el("b", {}, title)), rows, summaryHTML && text(summaryHTML)]);
+  }
+
+  /** The button `label` that shows what `read` gives in `holder`, or takes it away again. */
+  function shows(label, holder, status, read) {
+    const button = el("button", { type: "button", "aria-expanded": String(holder.childNodes.length > 0), on: { click: () => {
+      if (holder.childNodes.length) {
+        holder.replaceChildren();
+        button.setAttribute("aria-expanded", "false");
         return null;
       }
-      return act([show], status, async () => {
-        const { lines } = await ask(`${page.api}/log/${check.databaseId}`).catch((error) => {
-          throw Object.assign(error, { github: check.detailsUrl });
-        });
-        log.textContent = lines.join("\n") || "The log is empty.";
-        log.hidden = false;
-        log.scrollTop = log.scrollHeight;
+      return act([button], status, async () => {
+        await read();
+        button.setAttribute("aria-expanded", "true");
       });
-    } } }, "Log");
-    const run = check.checkSuite.workflowRun.databaseId;
+    } } }, label);
+    return button;
+  }
+
+  /** What a failed check says, its job's log if it is one, and re-running its run's failed jobs (once per run). */
+  function failed(check, runs, page) {
+    const status = el("span", { class: "small", role: "status" });
+    const holder = el("div", { class: "said-by" });
+    const there = (error) => { throw Object.assign(error, { github: check.detailsUrl }); };
+    const notes = () => noted(check.databaseId, page.pull.headRefOid, (path, line) => page.toLine?.(path, line));
+    const run = check.checkSuite?.workflowRun?.databaseId;
+    if (!run) {
+      // Another app's has no log here, only what it says.
+      return el("div", { class: "buttons" }, shows("Details", holder, status, async () => {
+        const said = await notes().catch(there);
+        holder.replaceChildren(...(said.length ? said : [el("p", { class: "small muted" }, "It says nothing more.")]));
+      }), status, holder);
+    }
+    const show = shows("Log", holder, status, async () => {
+      const [said, { lines }] = await Promise.all([notes().catch(() => []), ask(`${page.api}/log/${check.databaseId}`).catch(there)]);
+      const log = logBox(lines);
+      holder.replaceChildren(...said, log.element);
+      log.aim();
+    });
     let again = null;
     if (!runs.has(run) && may(page.pull, "WRITE")) {
       runs.add(run);
@@ -1587,7 +1643,7 @@
         return "Started again.";
       }) } }, "Re-run failed jobs");
     }
-    return el("div", { class: "buttons" }, show, again, status, log);
+    return el("div", { class: "buttons" }, show, again, status, holder);
   }
 
   const offered = new Map();
@@ -3301,6 +3357,13 @@
       unfold: () => set(true, false),
       close: () => set(false),
       box: (t) => boxes.get(t),
+      /** The row of the new file's line `n`, its file opened, if the changes show it. */
+      line(n) {
+        const i = rowAt("RIGHT", n);
+        if (i < 0) return null;
+        set(true);
+        return lineAt.get(i);
+      },
     };
   }
 
@@ -3435,6 +3498,14 @@
     };
     page.go = (to) => goTo(to, sections);
     page.nextThread = () => nextComment();
+    /** Goes to `line` of `path`, and gives whether the changes show it. */
+    page.toLine = (path, line) => {
+      const s = sections.find((s) => s.file.path === path);
+      // Those of a range of commits may be shown instead.
+      const row = s?.element.isConnected && s.line(line);
+      if (row) goTo(belowName(s, row), sections);
+      return Boolean(row);
+    };
     refresh = () => {
       drawIndex();
       page.glance?.();
@@ -3898,28 +3969,23 @@
     const jobRow = (job) => {
       const ran = job.completedAt && job.state !== "SKIPPED";
       const said = el("span", { class: "small", role: "status" });
-      const log = el("pre", { class: "log", hidden: !logs.has(job.id) }, logs.get(job.id));
-      const show = ran && el("button", { type: "button", on: { click: () => {
-        if (!log.hidden) {
-          log.hidden = true;
-          logs.delete(job.id);
-          return null;
-        }
-        return act([show], said, async () => {
-          const { lines } = await ask(`${api}/job/${job.id}/log`).catch((error) => { throw Object.assign(error, { github: job.url }); });
-          logs.set(job.id, lines.join("\n") || "The log is empty.");
-          log.textContent = logs.get(job.id);
-          log.hidden = false;
-          log.scrollTop = log.scrollHeight;
-        });
-      } } }, "Log");
+      const holder = logs.get(job.id) || el("div", { class: "said-by" });
+      logs.set(job.id, holder);
+      const show = ran && shows("Log", holder, said, async () => {
+        const [notes, { lines }] = await Promise.all([
+          state(job.state).className === "bad" ? noted(job.id, found.run.head).catch(() => []) : [],
+          ask(`${api}/job/${job.id}/log`).catch((error) => { throw Object.assign(error, { github: job.url }); })]);
+        const log = logBox(lines);
+        holder.replaceChildren(...notes, log.element);
+        log.aim();
+      });
       const box = card(el("span", {}, job.name, " ", state(job.state), " ",
         job.startedAt && job.state !== "SKIPPED" && job.state !== "QUEUED" && el("span", { class: "muted small" }, took(job.startedAt, job.completedAt))),
       open.get(job.id) ?? state(job.state).className === "bad",
       job.steps.map((step) => el("div", { class: "check" }, step.name, " ", state(step.state))),
       !job.steps.length && el("p", { class: "muted small" }, "No steps."),
       el("div", { class: "buttons" }, show, !goes() && ran && found.canWrite && does("Re-run job", { action: "rerun_job", job: job.id }, "Started again."), said),
-      log);
+      holder);
       box.querySelector("summary").addEventListener("click", () => open.set(job.id, !box.open));
       return box;
     };

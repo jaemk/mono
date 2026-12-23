@@ -2320,8 +2320,8 @@ struct JobPath {
     job: u64,
 }
 
-/// How many lines of a failed job's log are shown.
-const LOG_LINES: usize = 80;
+/// How many lines of a job's log are sent; the page shows those around its last error.
+const LOG_LINES: usize = 1000;
 
 /// The end of a job's log, without its timestamps (DWEB-29).
 async fn log(
@@ -2872,7 +2872,7 @@ mod tests {
         let text =
             "2026-12-20T01:02:03.4567890Z one\nplain two\n2026-12-20T01:02:04.0000000Z  three";
         assert_eq!(log_tail(text), ["one", "plain two", " three"]);
-        let long: String = (0..100).map(|n| format!("{n}\n")).collect();
+        let long: String = (0..1020).map(|n| format!("{n}\n")).collect();
         assert_eq!(log_tail(&long).first().map(String::as_str), Some("20"));
         let marked = "\u{feff}2026-12-20T01:02:03.4567890Z ##[group]Run tests\n\
                       2026-12-20T01:02:03.4567890Z \u{1b}[36;1mcargo test\u{1b}[0m\n\

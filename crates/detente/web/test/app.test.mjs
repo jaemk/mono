@@ -1617,10 +1617,11 @@ test("checks show failed jobs' logs and run them again", async () => {
   assert.equal(button(test, "Re-run failed jobs"), undefined, "once per run");
   button(build, "Log").click();
   await settle(window);
-  const log = build.querySelector(".log");
-  assert.deepEqual([log.hidden, log.textContent], [false, "one\ntwo"]);
+  assert.equal(build.querySelector(".log").textContent, "one\ntwo");
+  assert.equal(button(build, "Log").getAttribute("aria-expanded"), "true");
   button(build, "Log").click();
-  assert.equal(log.hidden, true);
+  assert.equal(build.querySelector(".log"), null);
+  assert.equal(button(build, "Log").getAttribute("aria-expanded"), "false");
   button(test, "Log").click();
   await settle(window);
   assert.match(test.textContent, /no \/api\/pull\/o\/r\/7\/log\/12/);
@@ -1631,6 +1632,50 @@ test("checks show failed jobs' logs and run them again", async () => {
   await settle(window);
   assert.deepEqual(sent.at(-1).body, { action: "rerun", run: 5 });
   assert.match(build.textContent, /Started again\./);
+});
+
+test("a failed check says what it noted, and its log starts near the last error", async () => {
+  const failing = { __typename: "CheckRun", name: "lint", status: "COMPLETED", conclusion: "FAILURE", databaseId: 11, checkSuite: { workflowRun: { databaseId: 5 } } };
+  const other = { ...failing, name: "coverage", databaseId: 12, checkSuite: { workflowRun: null }, detailsUrl: "https://coverage.example/1" };
+  const silent = { ...other, name: "silent", databaseId: 13 };
+  const unread = { ...other, name: "unread", databaseId: 14 };
+  const rollup = { state: "FAILURE", contexts: { nodes: [failing, other, silent, unread] } };
+  const given = answers(pull({ headRefOid: COMMIT, commits: { nodes: [{ commit: { statusCheckRollup: rollup } }] } }), [file("src/a.rs")]);
+  const lines = Array.from({ length: 100 }, (_, i) => `line ${i}`);
+  given["/api/pull/o/r/7/log/11"] = { lines: [...lines, "error: it failed", "cleaning up"] };
+  const shown = Number(/\+(\d+)/.exec(file("src/a.rs").patch)[1]);
+  given["/api/repo/o/r/check/11"] = { title: null, summaryHTML: null, notes: [
+    { path: "src/a.rs", line: shown, level: "failure", title: "unused", message: "unused variable" },
+    { path: "src/b.rs", line: 4, level: "warning", title: null, message: "too long" },
+    { path: null, line: null, level: "failure", title: null, message: "Docker pull failed" }] };
+  given["/api/repo/o/r/check/12"] = { title: "80% covered", summaryHTML: "<p>Less than before</p>", notes: [] };
+  given["/api/repo/o/r/check/13"] = { title: null, summaryHTML: null, notes: [] };
+  const { view, window } = await page("/pr/o/r/7", given);
+  const [lint, coverage, quiet, failed] = view.querySelectorAll(".check");
+  button(lint, "Log").click();
+  await settle(window);
+  const log = lint.querySelector(".log");
+  assert.deepEqual([log.textContent.split("\n")[0], log.querySelector(".bad").textContent], ["line 40", "error: it failed"]);
+  button(lint, "40 earlier lines").click();
+  assert.deepEqual([log.textContent.split("\n").length, button(lint, "40 earlier lines")], [102, undefined]);
+  assert.match(log.textContent, /^line 0\n.*line 39\nline 40\n/s);
+  assert.deepEqual([...lint.querySelectorAll(".noted")].map((n) => n.textContent),
+    [`src/a.rs:${shown}unusedunused variable`, "src/b.rs:4too long", "Docker pull failed"]);
+  // A line among the changes is gone to, another is in its file.
+  let gone = null;
+  window.Element.prototype.scrollIntoView = function () { gone = this; };
+  const [here, there] = lint.querySelectorAll(".noted a");
+  here.click();
+  await settle(window);
+  assert.equal(gone.querySelector(".n").textContent, String(shown));
+  assert.equal(window.location.pathname, "/pr/o/r/7");
+  assert.equal(there.getAttribute("href"), `/code/o/r?ref=${COMMIT}&path=src%2Fb.rs#L4`);
+  // Another app's has no log, and says what it says.
+  for (const check of [coverage, quiet, failed]) button(check, "Details").click();
+  await settle(window);
+  assert.match(coverage.textContent, /80% coveredLess than before/);
+  assert.match(quiet.textContent, /It says nothing more\./);
+  assert.equal([...failed.querySelectorAll("a")].at(-1).href, "https://coverage.example/1");
 });
 
 test("an approval stands though its author commented since, and what is left out is told", async () => {

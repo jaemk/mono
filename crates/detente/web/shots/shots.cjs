@@ -106,6 +106,16 @@ function answer(url) {
     return { runs: url.searchParams.get("head") ? [RUN] : [RUN, { ...ended, state: "IN_PROGRESS" }, ended, { ...ended, id: 6, state: "FAILURE" }] };
   }
   if (at.endsWith("/run/9")) return { run: RUN, jobs: JOBS, gates: GATES, canWrite: true };
+  if (at.endsWith("/log")) {
+    const lines = Array.from({ length: 130 }, (_, i) => `test skills::test_${i} ... ok`);
+    return { lines: [...lines, "---- skills::install stdout ----", "thread 'skills::install' panicked at internal/skills/install.rs:42:9:", "assertion failed: tree.contains(\"SKILL.md\")",
+      "error: Process completed with exit code 1.", "Post job cleanup.", ...Array.from({ length: 14 }, () => "[command]/usr/bin/git config --local --unset-all http.https://github.com/.extraheader")] };
+  }
+  if (/\/check\/\d+$/.test(at)) {
+    return { title: null, summaryHTML: null, notes: [
+      { path: fixture.files[1].path, line: 42, level: "failure", title: "unused", message: "ineffectual assignment to err (ineffassign)" },
+      { path: null, line: null, level: "warning", title: null, message: "Node.js 20 actions are deprecated. The following actions run on Node.js 20 and may not work as expected: actions/checkout@v4." }] };
+  }
   if (at === "/api/me") return { login: "me", installed: true, wide, wider: true, repositories: "https://github.com/apps/x/installations/new", missing };
   if (at === "/api/who") return { login: "me", wide, wider: true };
   if (at === "/api/notifications") return { rows: NOTES, more: false };
@@ -295,6 +305,10 @@ function answer(url) {
   await shot("runs");
   await open("/run/cli/cli/9", "details.card");
   await shot("run");
+  await page.locator("details.card", { hasText: "binaries" }).getByRole("button", { name: "Log" }).click();
+  await page.locator(".log").waitFor();
+  await page.locator("details.card", { hasText: "binaries" }).evaluate((e) => e.scrollIntoView());
+  await shot("run-log");
   await page.getByRole("button", { name: "Approve" }).click();
   await shot("run-asked");
   missing = [{ account: "cli", url: "https://github.com/organizations/cli/settings/installations/1",
