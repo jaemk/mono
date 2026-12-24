@@ -21,14 +21,15 @@
 </head>
 <body>
 <main class="landing pad">
-<p class="small"><a href="/">detente</a></p>
+<p class="small links"><a href="/">Back to detente</a></p>
 <h1>About and privacy</h1>
 <p>detente is a site for reviewing GitHub pull requests on a phone. It shows what GitHub's API gives for your account and sends what you write back to GitHub. <a href="https://jaemk.github.io/detente/">detente for the desktop</a> is the app it comes from.</p>
 <h2>What is stored</h2>
 <ul>
 <li>On the server: nothing. There is no database. Its log holds errors and sign ins that were refused, and never tokens.</li>
 <li>In your browser: a cookie holding your sign in (GitHub's token for you), encrypted with a key only the server has. It lasts 30 days from your last visit and 180 days at most.</li>
-<li>In your browser: whether long lines wrap, and comments you are writing or holding for a review, until they are sent or you sign out.</li>
+<li>In your browser: comments you are writing or holding for a review, until they are sent or you sign out, and the pull requests and issues you opened last, until you sign out.</li>
+<li>In your browser: the theme, how code is shown, and whether you last signed in with the GitHub App or OAuth.</li>
 </ul>
 <h2>What the GitHub App may do</h2>
 <p>Signing in lets the site read what your account can read. Writing needs the app installed on the repository. GitHub lists these permissions when it is installed:</p>

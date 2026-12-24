@@ -224,12 +224,22 @@ fn open_page(state: &State, html: &str, cache: &'static str) -> Response {
     (headers, html.replace("{{origin}}", &state.config.origin)).into_response()
 }
 
+/// The other sign in, on the first page where it is offered (DWEB-48).
+const WIDER: &str =
+    "<p><a class=\"button\" href=\"/login?with=oauth\">Sign in with OAuth</a></p>\n\
+    <p class=\"small muted\">With OAuth it acts in every repository your account can, without \
+    installing the app, and shows your notifications.</p>";
+
 /// The first page: the app to one signed in, and what the site is to anyone else (DWEB-45).
 async fn first(AxumState(state): AxumState<State>, jar: CookieJar) -> Response {
     match session::session(&state, &jar) {
         Some(_) => index().await.into_response(),
         // Asked for anew each time: signed in, the same address is the app.
-        None => open_page(&state, include_str!("../assets/landing.html"), "no-cache"),
+        None => {
+            let page = include_str!("../assets/landing.html");
+            let page = page.replace("{{wider}}", if state.config.wider() { WIDER } else { "" });
+            open_page(&state, &page, "no-cache")
+        }
     }
 }
 
@@ -464,7 +474,8 @@ fn own_path(next: Option<String>) -> String {
 #[derive(Deserialize)]
 struct Login {
     next: Option<String>,
-    /// `oauth` to sign in with wider access, where that is offered (DWEB-48).
+    /// `oauth` to sign in with wider access, where that is offered, or `app` (DWEB-48). The way
+    /// last signed in with when it is neither.
     with: Option<String>,
 }
 
@@ -478,11 +489,17 @@ async fn login(
         return page_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Could not start signing in.",
+            "/login",
         );
     };
     let challenge = URL_SAFE_NO_PAD.encode(common::crypto::sha256(verifier.as_bytes()));
     let config = &state.config;
-    let wide = query.with.as_deref() == Some("oauth") && config.wider();
+    let wide = config.wider()
+        && match query.with.as_deref() {
+            Some("oauth") => true,
+            Some("app") => false,
+            _ => session::was_wide(&state, &jar),
+        };
     let mut url = reqwest::Url::parse(&config.github_url).expect("GitHub's url");
     url.set_path("/login/oauth/authorize");
     url.query_pairs_mut()
@@ -509,9 +526,16 @@ async fn login(
             page_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "Could not start signing in.",
+                &again(&signing_in),
             )
         }
     }
+}
+
+/// Where `signing_in` is started again, the same way and to the same page.
+fn again(signing_in: &SigningIn) -> String {
+    let way = if signing_in.wide { "oauth" } else { "app" };
+    format!("/login?with={way}&next={}", segment(&signing_in.next))
 }
 
 #[derive(Deserialize)]
@@ -527,9 +551,19 @@ async fn callback(
 ) -> Response {
     let (signing_in, jar) = session::take_signing_in(&state, jar);
     let signing_in = signing_in.filter(|s| query.state.as_ref() == Some(&s.state));
-    let (Some(signing_in), Some(code)) = (signing_in, query.code) else {
-        let said = "That sign in was cancelled or took too long.";
-        return (jar, page_error(StatusCode::BAD_REQUEST, said)).into_response();
+    let (signing_in, code) = match (signing_in, query.code) {
+        (Some(signing_in), Some(code)) => (signing_in, code),
+        // Still signed in, as when going back in the browser or not switching after all: on to
+        // the page, as nothing failed.
+        (left, _) if session::session(&state, &jar).is_some() => {
+            let next = left.map_or("/".into(), |s| s.next);
+            return (jar, Redirect::to(&next)).into_response();
+        }
+        (left, _) => {
+            let said = "That sign in was cancelled or took too long.";
+            let to = left.as_ref().map_or("/login".into(), again);
+            return (jar, page_error(StatusCode::BAD_REQUEST, said, &to)).into_response();
+        }
     };
     let signed_in = async {
         let wide = signing_in.wide;
@@ -546,7 +580,8 @@ async fn callback(
             state.counts.failed.fetch_add(1, Ordering::Relaxed);
             tracing::warn!("detente sign in: {e:?}");
             let said = "GitHub did not complete the sign in.";
-            return (jar, page_error(StatusCode::BAD_GATEWAY, said)).into_response();
+            let to = again(&signing_in);
+            return (jar, page_error(StatusCode::BAD_GATEWAY, said, &to)).into_response();
         }
     };
     if !state.config.allows(&session.login) {
@@ -554,14 +589,16 @@ async fn callback(
         tracing::warn!("detente refused {}", session.login);
         let _ = github::revoke(&state, session.wide, &session.token).await;
         let said = "This GitHub account may not use this site.";
-        return (jar, page_error(StatusCode::FORBIDDEN, said)).into_response();
+        let to = again(&signing_in);
+        return (jar, page_error(StatusCode::FORBIDDEN, said, &to)).into_response();
     }
     match session::put_session(&state, jar, &session) {
         Ok(jar) => {
             state.counts.signed_in.fetch_add(1, Ordering::Relaxed);
             // Without an installation, nothing private shows and nothing can be changed
-            // (DWEB-22); with wider access there is nothing to install.
-            let installed = match session.wide {
+            // (DWEB-22); with wider access there is nothing to install. One on the way to a page
+            // is let through to it: a public one shows, and the rest offer the installing.
+            let installed = match session.wide || signing_in.next != "/" {
                 true => Ok(1),
                 false => (github::installations(&state, &session.token).await).map(|i| i.count),
             };
@@ -573,14 +610,18 @@ async fn callback(
         }
         Err(e) => {
             tracing::error!("detente session cookie: {e}");
-            page_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not sign in.")
+            let to = again(&signing_in);
+            page_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not sign in.", &to)
         }
     }
 }
 
-fn page_error(status: StatusCode, said: &str) -> Response {
+/// A page saying what went wrong, with a button to try again at `again`, a path made here.
+fn page_error(status: StatusCode, said: &str, again: &str) -> Response {
     let html = [(header::CONTENT_TYPE, "text/html; charset=utf-8")];
-    let page = include_str!("../assets/error.html").replace("{{said}}", said);
+    let page = include_str!("../assets/error.html");
+    let page = page.replace("{{said}}", said);
+    let page = page.replace("{{again}}", &again.replace('&', "&amp;"));
     (status, html, page).into_response()
 }
 
@@ -625,9 +666,10 @@ impl FromRequestParts<State> for SignedIn {
             Ok(session) => session,
             Err(e) => return Err(refused(state, jar, e)),
         };
-        let jar = match session.token == was {
+        let renewed = session.renewed(session::now());
+        let jar = match renewed.is_none() && session.token == was {
             true => jar,
-            false => session::put_session(state, jar, &session)
+            false => session::put_session(state, jar, renewed.as_ref().unwrap_or(&session))
                 .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?,
         };
         Ok(SignedIn { session, jar })
@@ -647,14 +689,15 @@ fn minutes(seconds: u64) -> String {
 fn refused(state: &State, jar: CookieJar, error: github::Error) -> Response {
     let (status, kind, said) = match error {
         github::Error::SignedOut => {
-            let said = json!({ "error": "signed out", "kind": "signed_out" });
+            let wider = state.config.wider();
+            let said = json!({ "error": "signed out", "kind": "signed_out", "wider": wider });
             let jar = session::end(state, jar);
             return (StatusCode::UNAUTHORIZED, jar, Json(said)).into_response();
         }
         github::Error::NotFound => (
             StatusCode::NOT_FOUND,
             "not_found",
-            "Not found, or the GitHub App is not installed on its repository.".to_owned(),
+            "Not found, or your sign in does not reach it.".to_owned(),
         ),
         github::Error::TooLarge => (
             StatusCode::PAYLOAD_TOO_LARGE,

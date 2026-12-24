@@ -41,6 +41,10 @@ h2 { font-size: 15px; margin: 20px 16px 4px; }
   font-size: 14px; text-decoration: none; white-space: nowrap;
 }
 .tabs > [aria-selected=true], .tabs > [aria-current=page] { background: var(--fill); border-color: var(--fill); color: #fff; }
+/* A line of links, each tall enough to tap. */
+.links { display: flex; flex-wrap: wrap; gap: 0 20px; }
+.links a { display: inline-flex; align-items: center; min-height: 44px; }
+.center .links { justify-content: center; }
 /* What a list is cut down to, beside which list it is. */
 .tabs > .quick { max-width: 45vw; background: none; }
 .tabs > button.quick { max-width: none; flex: none; }
