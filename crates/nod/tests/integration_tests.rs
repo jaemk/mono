@@ -156,6 +156,7 @@ async fn test_pages_are_served_uncached_and_unindexed() {
         "/",
         "/ask",
         "/goal",
+        "/more",
         "/settings",
         "/r/12",
         "/join/abc",

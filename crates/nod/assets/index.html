@@ -19,14 +19,15 @@
   <div class="app">
     <header class="top">
       <a class="brand" href="/nod" data-nav>nod</a>
-      <div class="who" id="who" hidden><span id="who-name"></span><a href="/nod/settings" data-nav>settings</a></div>
     </header>
-    <nav class="tabs" id="tabs" aria-label="Views" hidden>
-      <a class="tab" href="/nod" data-nav data-tab="mine">mine</a>
-      <a class="tab" href="/nod/decide" data-nav data-tab="decide">to decide<span class="count" id="decide-count"></span></a>
-    </nav>
     <main id="view"><noscript><p class="empty">nod needs JavaScript.</p></noscript></main>
   </div>
+  <nav class="bar-nav" id="tabs" aria-label="nod" hidden>
+    <a href="/nod" data-nav data-tab="mine">mine</a>
+    <a href="/nod/decide" data-nav data-tab="decide">decide<span class="count" id="decide-count"></span></a>
+    <a class="ask" href="/nod/ask" data-nav data-tab="ask">ask</a>
+    <a href="/nod/more" data-nav data-tab="more">more</a>
+  </nav>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
   <script src="/nod/static/app.js"></script>
 </body>

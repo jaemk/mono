@@ -93,7 +93,7 @@ test("a server a deploy hasn't reached yet has no return days or goals", async (
   p.stop();
   const h = await boot();
   t.after(h.stop);
-  assert.doesNotMatch(h.text(), /save for something|Saving for/);
+  assert.doesNotMatch(h.text(), /Saving for/);
 });
 
 test("keeping it? is answered from home, the soonest first", async (t) => {
@@ -139,7 +139,8 @@ test("a goal is set, shown on home, and removed", async (t) => {
   } });
   t.after(p.stop);
   assert.equal(p.qa(".summary").length, 0);
-  await p.click("save for something");
+  await p.click("more", "#tabs");
+  await p.click(p.q('.panel [href="/nod/goal"]'));
   assert.equal(p.path(), "/nod/goal");
   assert.equal(p.doc.title, "saving for - nod");
   await p.submit("#view form");
@@ -156,10 +157,11 @@ test("a goal is set, shown on home, and removed", async (t) => {
 
   await p.click("back");
   await p.wentBack();
+  assert.equal(p.path(), "/nod/more");
+  await p.click("mine", "#tabs");
   assert.equal(p.confirms.length, 0, "it was saved");
   assert.match(p.text(".summary"), /Saving for A weekend away \$225 of \$900/);
   assert.equal(p.q(".goal .more").getAttribute("style"), "width:25.0%");
-  assert.doesNotMatch(p.text(), /save for something/);
 
   await p.click("A weekend away");
   await p.click("stop saving for it");

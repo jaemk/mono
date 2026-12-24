@@ -132,7 +132,7 @@ test("a subscribed device tells the server again once per load", async (t) => {
   assert.deepEqual(page.callsTo("POST /nod/api/push/subscribe").map((c) => c.body), [{ endpoint: ON }]);
   assert.deepEqual(push.unsubscribed, []);
   assert.equal(push.subscribed.length, 0);
-  await page.click("settings", "header");
+  await page.app.go("/nod/settings");
   assert.equal(page.callsTo("POST /nod/api/push/subscribe").length, 1);
 });
 

@@ -42,7 +42,7 @@ test("rules aren't left unsaved without asking", async (t) => {
   } });
   t.after(page.stop);
   assert.match(page.text("#my-rules"), /Cooling off no wait/);
-  const mine = page.q('.tab[data-tab="mine"]');
+  const mine = page.q('#tabs [data-tab="mine"]');
   for (const change of [
     () => page.type("[name=allowance]", "200"),
     () => page.click("add tier"),
@@ -177,7 +177,7 @@ test("settings work before the partner joins, without the rules", async (t) => {
     "POST /nod/api/push/subscribe": [200, {}],
   } });
   t.after(page.stop);
-  await page.click("settings", "header");
+  await page.click("settings", ".links");
   assert.equal(page.path(), "/nod/settings");
   assert.match(page.text(), /Once your partner joins, you set each other's rules here/);
   assert.equal(page.$("rules-form"), null);

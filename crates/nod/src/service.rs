@@ -14,7 +14,7 @@ use tracing::{debug, error, info};
 use crate::{handlers, sweep, State};
 
 /// Pages of the app, all served the same shell (NOD-1).
-const PAGES: [&str; 12] = [
+const PAGES: [&str; 13] = [
     "/",
     "/ask",
     "/decide",
@@ -23,6 +23,7 @@ const PAGES: [&str; 12] = [
     "/stats",
     "/gifts",
     "/goal",
+    "/more",
     "/account",
     "/r/{id}",
     "/join/{token}",

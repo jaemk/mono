@@ -29,7 +29,33 @@ test("mine groups open requests by what happens next", async (t) => {
   // nothing to sum up yet
   assert.equal(page.q(".summary"), null);
   assert.equal(page.q(".allow"), null);
-  assert.equal(page.button("gift ideas for Alex").getAttribute("href"), "/nod/gifts");
+});
+
+test("the bar goes everywhere and marks where they are", async (t) => {
+  const page = await boot({ routes: {
+    "GET /nod/api/home": [200, home({ decide: [theirs()] })],
+    "GET /nod/api/requests/20": [200, theirs()],
+    "GET /nod/api/gifts": [200, { requests: [] }],
+  } });
+  t.after(page.stop);
+  const marked = () => page.qa("#tabs [aria-current]").map((a) => [a.dataset.tab, a.getAttribute("aria-current")]);
+  assert.deepEqual(page.qa("#tabs a").map((a) => a.textContent), ["mine", "decide1", "ask", "more"]);
+  assert.deepEqual(marked(), [["mine", "page"]]);
+  for (const [tab, path] of [["decide", "/nod/decide"], ["ask", "/nod/ask"], ["more", "/nod/more"]]) {
+    await page.click(page.q(`#tabs [data-tab="${tab}"]`));
+    assert.equal(page.path(), path);
+    assert.deepEqual(marked(), [[tab, "page"]]);
+  }
+  assert.equal(page.doc.title, "more - nod");
+  assert.deepEqual(page.qa("#view a").map((a) => a.getAttribute("href")),
+    ["/nod/history", "/nod/stats", "/nod/gifts", "/nod/goal", "/nod/settings", "/nod/account"]);
+  assert.match(page.text(), /Gift ideas for Alex what Alex asked for and didn't buy .*Account James's password and devices$/);
+  // a page under more is marked as there, and a request's page nowhere
+  await page.click(page.q('#view [href="/nod/gifts"]'));
+  assert.deepEqual(marked(), [["more", "true"]]);
+  assert.equal(page.q(".back").getAttribute("href"), "/nod/more");
+  await page.app.go("/nod/r/20");
+  assert.deepEqual(marked(), []);
 });
 
 test("a tag with buttons opens from its title, and its buttons do their own thing", async (t) => {
@@ -137,7 +163,7 @@ test("links change the page without a reload, and back returns", async (t) => {
   t.after(page.stop);
   await page.click(page.q('.tag-wrap[data-id="3"] a'));
   assert.equal(page.path(), "/nod/r/3");
-  assert.equal(page.q(".tab[aria-current]"), null);
+  assert.equal(page.q("#tabs [aria-current]"), null);
   page.w.history.back();
   await page.wentBack();
   assert.equal(page.path(), "/nod");
@@ -152,7 +178,7 @@ test("going back returns to where a page was left", async (t) => {
   } });
   t.after(page.stop);
   page.env.scrollY = 900;
-  await page.click("history");
+  await page.app.go("/nod/history");
   assert.equal(page.env.scrollY, 0);
   page.env.scrollY = 400;
   await page.click(page.q('.tag-wrap[data-id="3"] a'));
@@ -167,7 +193,7 @@ test("going back returns to where a page was left", async (t) => {
   assert.equal(page.path(), "/nod");
   assert.equal(page.env.scrollY, 900);
   // going somewhere again starts at the top
-  await page.click("history");
+  await page.app.go("/nod/history");
   assert.equal(page.env.scrollY, 0);
 });
 
@@ -344,7 +370,7 @@ test("the decide tab lists the partner's waiting requests as cards", async (t) =
     partner_allowance: { cents: 15000, spent_cents: 6000, month: "December" },
   })] } });
   t.after(page.stop);
-  assert.equal(page.q(".tab[aria-current]").dataset.tab, "decide");
+  assert.equal(page.q("#tabs [aria-current]").dataset.tab, "decide");
   const card = page.text(".card");
   assert.match(card, /^\$430 Stand mixer home, asked 3 days ago see it at kitchenaid.com Bread every week\. The old one died\. Would be used weekly\. Replaces the old mixer\. Can't be found used or borrowed\./);
   assert.match(card, /Alex in December: \$60 of \$150. With this: \$490/);
