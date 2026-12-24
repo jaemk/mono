@@ -1224,6 +1224,153 @@ test("what came since the review is a tap away, and files changed since they wer
   assert.equal(button(own.view, "Changed since your review"), undefined);
 });
 
+const SINCE = "@@ -1,4 +1,4 @@\n a\n-was\n+b\n c\n d\n@@ -8,3 +8,3 @@\n h\n-i\n+I\n j\n@@ -40,1 +40,1 @@\n-x\n+from the base";
+/** A pull request reviewed at `c1`, whose one file changed since as `patch` says. */
+const since = (patch = SINCE, extra = {}) => {
+  const threads = [thread({ id: "T1", line: 9, comments: { totalCount: 1, nodes: [said("<p>use</p>", { id: "PRRC_1", body: "```suggestion\ni\n```" })] } }),
+    thread({ id: "T2", line: 2, diffSide: "LEFT" }), thread({ id: "T3", line: 30 }), thread({ id: "T4", line: null, isOutdated: true }), thread({ id: "T5", line: null, subjectType: "FILE" })];
+  // In all changes a, b, c are in one hunk, d to j in the next, and the last line is in none.
+  const all = "@@ -1,2 +1,3 @@\n a\n-B\n+b\n+c\n@@ -4,5 +4,7 @@\n d\n e\n f\n g\n+h\n+I\n j\n@@ -30,1 +30,1 @@\n-y\n+z";
+  const given = answers(pull({ id: "P1", headRefOid: COMMIT, changedFiles: 1, viewerLatestReview: { commit: { oid: "c1" } },
+    reviewThreads: { totalCount: threads.length, nodes: threads }, ...extra }), [file("a.rs", { patch: all })]);
+  given[`/api/pull/o/r/7/range?from=c1&to=${COMMIT}`] = { files: [file("a.rs", { patch }), file("base.rs")], diverged: true };
+  given["/api/pull/o/r/7/line"] = said("<p>here</p>", { id: "PRRC_9" });
+  given["/api/pull/o/r/7/threads"] = [{ id: "T9", comment: "PRRC_9" }];
+  return given;
+};
+/** Shows the changes `value` of the picker. */
+const pickRange = async ({ view, window }, value) => {
+  const select = view.querySelector(".range select");
+  select.value = value;
+  select.dispatchEvent(new window.Event("change"));
+  await settle(window);
+};
+
+test("the changes since a review take comments on the lines all changes have too", async () => {
+  const given = since();
+  const shown = await page("/pr/o/r/7", given);
+  const { view, window, sent, bar } = shown;
+  await settle(window);
+  await pickRange(shown, "since");
+  const [a, base] = view.querySelectorAll(".file");
+  assert.deepEqual([...a.querySelectorAll("button.n")].map((b) => b.textContent), ["1", "2", "3", "4", "8", "9", "10"]);
+  assert.equal(base.querySelector("button.n"), null);
+  assert.deepEqual([Boolean(button(a, "Comment on file")), button(base, "Comment on file"), button(a, "Mark viewed")], [true, undefined, undefined]);
+  // Threads on the lines shown, and on the file, are here; the others are under all changes.
+  assert.deepEqual([...a.querySelectorAll("details.thread > summary")].map((s) => s.textContent), ["file, open, 1 comment", "line 9, open, 1 comment"]);
+  assert.ok(button(a, "Commit suggestion"));
+  assert.ok(button(bar, "Threads (2)"));
+
+  const tap = (text, root = a) => [...root.querySelectorAll(".ln")].find((l) => l.querySelector(".c").textContent === text)
+    .querySelector(".c").dispatchEvent(new window.Event("click", { bubbles: true }));
+  const why = (root = a) => root.querySelector(".gap.note")?.textContent;
+  tap("was");
+  assert.equal(why(), "Removed lines take comments only under All changes.");
+  tap("from the base");
+  assert.equal(why(), "This line is not in the pull request's changes, so it takes no comments.");
+  assert.equal(a.querySelectorAll(".gap.note").length, 1);
+  tap("from the base");
+  assert.equal(why(), undefined, "tapped again, gone");
+  tap("one", base);
+  assert.equal(why(base), "This file is not in the pull request's changes, so it takes no comments.");
+  tap("was");
+  tap("a");
+  assert.equal(why(), undefined);
+  // The lines of a comment are in one hunk of all changes: d is in another.
+  tap("d");
+  assert.deepEqual([...a.querySelectorAll(".picked .n")].map((n) => n.textContent), ["4"]);
+  tap("a");
+  tap("c");
+  a.querySelector(".pick").click();
+  const box = [...a.querySelectorAll(".thread")].find((t) => button(t, "Suggest a change"));
+  assert.equal(box.querySelector("textarea").placeholder, "Comment on lines 1-3");
+  button(box, "Suggest a change").click();
+  assert.equal(box.querySelector("textarea").value, "```suggestion\na\nb\nc\n```");
+  box.querySelector("textarea").value = "all three";
+  button(box, "Comment").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1), { url: "/api/pull/o/r/7/line", body: { body: "all three", path: "a.rs", line: 3, start_line: 1, side: "RIGHT", commit: COMMIT } });
+  assert.match(a.textContent, /lines 1-3, open, 1 comment/);
+
+  tap("d");
+  a.querySelector(".pick").click();
+  const later = [...a.querySelectorAll(".thread")].find((t) => button(t, "Add to review"));
+  later.querySelector("textarea").value = "later";
+  button(later, "Add to review").click();
+  await settle(window);
+  assert.match(view.querySelector("#review").textContent, /1 pending comment will be sent with it/);
+  // They are in all changes too, and in these when shown again.
+  const here = () => [...view.querySelectorAll(".file .pending, .file details.thread > summary")].map((t) => t.textContent.match(/^(Pending on )?(lines? [-\d]+|file|outdated)/)?.[0]);
+  await pickRange(shown, "");
+  assert.deepEqual(here(), ["outdated", "file", "line 2", "lines 1-3", "Pending on line 4", "line 9", "line 30"]);
+  await pickRange(shown, "since");
+  assert.deepEqual(here(), ["file", "lines 1-3", "Pending on line 4", "line 9"]);
+  // A commit's are only read.
+  given["/api/pull/o/r/7/range?to=c1"] = { files: [file("a.rs", { patch: SINCE })] };
+  view.querySelector(".range select").append(new window.Option("c1", "c1"));
+  await pickRange(shown, "c1");
+  assert.deepEqual([view.querySelector(".file button.n"), here().length], [null, 0]);
+  tap("a", view.querySelector(".file"));
+  assert.equal(view.querySelector(".picked, .gap.note"), null);
+});
+
+test("what is written on lines the changes since a review do not show is kept for all changes", async () => {
+  const kept = { "a.rs\nRIGHT\n1\n3": { text: "three", code: "a\nc" }, "a.rs\nRIGHT\n9\n9": { text: "moved", code: "other\nother" },
+    "a.rs\nLEFT\n2\n2": { text: "left", code: "B\nB" }, "a.rs\nRIGHT\n30\n30": { text: "far", code: "z\nz" }, "a.rs\nFILE": "whole", "base.rs\nFILE": "none" };
+  const old = "0".repeat(40);
+  const waits = [{ id: "1", path: "a.rs", side: "RIGHT", line: 10, text: "j", body: "same", commit: old }, { id: "2", path: "a.rs", side: "LEFT", line: 2, text: "B", body: "removed", commit: COMMIT }];
+  // Picked while the conversation is still being read, they are what is shown first.
+  let talk;
+  const given = { ...since(), "/api/pull/o/r/7/said": new Promise((r) => { talk = r; }) };
+  const opening = page("/pr/o/r/7", given, (w) => {
+    w.localStorage.setItem("writing:o/r/7", JSON.stringify(kept));
+    w.localStorage.setItem("pending:o/r/7", JSON.stringify(waits));
+    w.setTimeout(() => {
+      [...w.document.querySelectorAll(".glance button")].find((b) => b.textContent === "Changed since your review").click();
+      talk(given["/api/pull/o/r/7"]);
+    }, 20);
+  });
+  const shown = await opening;
+  const { view, window } = shown;
+  await settle(window);
+  assert.equal(view.querySelector(".range select").value, "since");
+  const boxes = () => [...view.querySelectorAll(".file > .diff > .thread:not(details)")].map((t) => t.querySelector("textarea")?.value ?? t.querySelector(".draft").textContent);
+  assert.deepEqual(boxes(), ["whole", "three", "same"]);
+  assert.deepEqual(Object.keys(JSON.parse(window.localStorage.getItem("writing:o/r/7"))).sort(), Object.keys(kept).sort());
+  await pickRange(shown, "");
+  assert.deepEqual(boxes().sort(), ["far", "left", "moved", "removed", "same", "three", "whole"]);
+});
+
+test("the changes since a review are only read when all changes could not be, and lead to the threads elsewhere", async () => {
+  const given = since("@@ -40,1 +40,1 @@\n-x\n+y");
+  const all = given["/api/pull/o/r/7/files?page=1"];
+  given["/api/pull/o/r/7/files?page=1"] = [502, { error: "GitHub said 502" }];
+  const shown = await page("/pr/o/r/7", given);
+  const { view, window } = shown;
+  await settle(window);
+  await pickRange(shown, "since");
+  assert.equal(view.querySelectorAll(".file").length, 2);
+  assert.equal(view.querySelector(".file button.n"), null);
+  const progress = view.querySelector(".columns [role=status].pad");
+  assert.match(progress.textContent, /^No comments can be written here, as the pull request's files could not be read\. Try again Open on GitHub$/);
+  given["/api/pull/o/r/7/files?page=1"] = all;
+  button(progress, "Try again").click();
+  await settle(window);
+  assert.equal(progress.isConnected, false);
+  assert.ok(button(view.querySelector(".file"), "Comment on file"));
+
+  // None of the open threads on lines is here: the button to them shows all changes.
+  const nodes = [thread({ id: "T3", line: 30 })];
+  const elsewhere = since(undefined, { reviewThreads: { totalCount: 1, nodes } });
+  const other = await page("/pr/o/r/7", elsewhere);
+  await settle(other.window);
+  await pickRange(other, "since");
+  button(other.view.querySelector(".glance"), "1 open thread").click();
+  await settle(other.window);
+  assert.equal(other.view.querySelector(".range select").value, "");
+  assert.equal(other.scrolled.at(-1), other.view.querySelector("details.thread"));
+});
+
 test("lines are commented on in ranges, with suggestions, or kept for the review", async () => {
   const PATCH3 = "@@ -1,3 +1,3 @@\n one\n two\n-old\n+new\n@@ -9,1 +9,1 @@\n-x\n+y";
   const given = answers(pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 0, nodes: [] } }), [file("a.rs", { patch: PATCH3 })]);

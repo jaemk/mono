@@ -262,6 +262,17 @@
     return rows.findIndex((row) => row[side] === thread.line);
   }
 
+  /** The head's lines among a patch's `rows`, by number: the text of each and the `hunk` it is in. */
+  function headLinesOf(rows) {
+    const found = new Map();
+    let hunk = 0;
+    for (const { kind, now, text } of rows) {
+      if (kind === "@") hunk += 1;
+      else if (kind !== "-") found.set(now, { text, hunk });
+    }
+    return found;
+  }
+
   /** `window.fetch`, saying in words when the site is not reached. */
   // A thin line at the top of the page while anything is asked of the site.
   const under = el("div", { id: "progress", hidden: true });
@@ -1398,7 +1409,7 @@
     }
     if (comment.url) menu.append(el("a", { class: "button", href: comment.url, target: "_blank", rel: "noopener noreferrer" }, "Open on GitHub"));
     const suggested = suggestionOf(comment.body);
-    if (suggested !== null && thread && page && !page.read && thread.diffSide === "RIGHT" && !thread.isOutdated
+    if (suggested !== null && thread && page && (!page.read || page.whole) && thread.diffSide === "RIGHT" && !thread.isOutdated
       && thread.line && page.pull.state === "OPEN") {
       const batch = page.suggestions;
       const suggestion = {
@@ -2857,6 +2868,18 @@
     const rows = file.patch ? parsePatch(file.patch) : [];
     const picture = IMAGE.test(file.path);
     const head = page.head || page.pull.headRefOid;
+    // The changes since a review end at the head as all changes do, so a line of the head has
+    // the same number in both, and takes a comment where all changes show it too (DWEB-86).
+    const inAll = page.whole?.get(file.path);
+    const allLines = page.whole && headLinesOf(parsePatch(inAll?.patch || ""));
+    /** The hunk of all changes `row` is in, or 0 where no comment can be on it. */
+    const allHunk = (row) => {
+      const line = row.kind === "-" ? null : allLines?.get(row.now);
+      return line?.text === row.text ? line.hunk : 0;
+    };
+    const takes = (row) => !page.read || allHunk(row) > 0;
+    // Those on a removed line are of the base's lines, whose numbers are others here.
+    if (page.read) threads = threads.filter((t) => t.subjectType === "FILE" || (t.diffSide !== "LEFT" && rowOf(t, rows) >= 0));
     const image = picture && !file.patch;
     let open = !viewed && (Boolean(file.patch) || image) && lines <= LARGE;
     const found = grammar(file.path);
@@ -2878,8 +2901,8 @@
     };
     let made = false;
     const sideOf = (row) => (row.kind === "-" ? "LEFT" : "RIGHT");
-    /** Which hunk row `j` is in. */
-    const hunk = (j) => rows.slice(0, j + 1).filter((r) => r.kind === "@").length;
+    /** Which hunk row `j` is in: also of all changes, as a comment is on lines of one of those. */
+    const hunk = (j) => `${rows.slice(0, j + 1).filter((r) => r.kind === "@").length} ${page.read ? allHunk(rows[j]) : ""}`;
     /** Widens the number column to fit `number`: it is as wide as the largest shown. */
     const widest = (number) => {
       const digits = String(number).length;
@@ -2947,13 +2970,28 @@
       picked?.button.remove();
       for (const line of lineAt.values()) line.classList.remove("picked");
       picked = null;
+      refusal?.remove();
+      refusal = null;
     };
+    /** Why the line tapped takes no comment, under it. */
+    let refusal = null;
+    function refuse(i) {
+      const again = refusal?.previousSibling === lineAt.get(i);
+      unpick();
+      if (again) return;
+      const why = !inAll ? "This file is not in the pull request's changes, so it takes no comments."
+        : rows[i].kind === "-" ? "Removed lines take comments only under All changes."
+          : "This line is not in the pull request's changes, so it takes no comments.";
+      refusal = el("div", { class: "gap note", role: "status" }, why);
+      lineAt.get(i).after(refusal);
+    }
     /**
      * A tap on row `i`: it joins the comment box open on its side of its hunk; else it is
      * picked, with a Comment button at its end, or with the line picked before it (same side,
      * same hunk) the lines between them are. A tap on the one line picked lets it go.
      */
     function tap(i) {
+      if (!takes(rows[i])) return refuse(i);
       const side = sideOf(rows[i]);
       if (drafting(i)) return comment(i, lineAt.get(i));
       const alone = picked && picked.from === i && picked.to === i;
@@ -2975,10 +3013,15 @@
     /** The index of the row of `line` on `side`, or -1. */
     const rowAt = (side, line) => rows.findIndex((r) => r.kind !== "@"
       && (side === "LEFT" ? r.kind !== "+" && r.was === line : r.kind !== "-" && r.now === line));
+    /** The same, of a line that takes a comment here. */
+    const spot = (side, line) => {
+      const i = page.read && side === "LEFT" ? -1 : rowAt(side, line);
+      return i >= 0 && takes(rows[i]) ? i : -1;
+    };
     // A comment written on another commit is of this one when its line still says the same.
-    if (!page.read && page.pending) {
+    if (page.pending) {
       const moved = page.pending.of(file.path).filter((d) => page.pending.stale(d)
-        && rows[rowAt(d.side, d.line)]?.text === d.text);
+        && rows[spot(d.side, d.line)]?.text === d.text);
       for (const d of moved) d.commit = page.pull.headRefOid;
       if (moved.length) page.pending.keep();
     }
@@ -3075,8 +3118,10 @@
         if (row < 0) apart.push(box);
         else under.set(row, [...(under.get(row) || []), box]);
       }
-      for (const d of page.read ? [] : page.pending?.of(file.path) || []) {
-        const row = page.pending.stale(d) ? -1 : rowAt(d.side, d.line);
+      for (const d of page.pending?.of(file.path) || []) {
+        const row = page.pending.stale(d) ? -1 : spot(d.side, d.line);
+        // Those on what is not shown here are under all changes.
+        if (page.read && row < 0) continue;
         const box = draftBox(d, page);
         if (row < 0) apart.push(box);
         else under.set(row, [...(under.get(row) || []), box]);
@@ -3155,13 +3200,13 @@
           const hidden = page.read || file.status === "removed" ? 0 : row.skipped;
           if (hidden) body.append(gap(row.after, hidden, row.text));
           else if (row.skipped || row.text) {
-            const skipped = row.skipped ? `${plural(row.skipped, "unchanged line")} ` : "";
-            body.append(el("div", { class: "gap" }, skipped + row.text));
+            const skipped = row.skipped > 0 && `${plural(row.skipped, "unchanged line")} `;
+            body.append(el("div", { class: "gap" }, skipped, el("span", { class: skipped ? "after" : undefined }, row.text)));
           }
         } else {
           const kind = { "+": "ln add", "-": "ln del", " ": "ln" }[row.kind];
           const number = row.now || row.was;
-          const line = el("div", { class: kind }, page.read ? el("span", { class: "n" }, String(number)) :
+          const line = el("div", { class: kind }, !takes(row) ? el("span", { class: "n" }, String(number)) :
             el("button", {
               class: "n", type: "button", "aria-label": `Comment on line ${number}`,
               on: { click: () => comment(i, line) },
@@ -3169,7 +3214,7 @@
             el("span", { class: "s", "aria-hidden": "true" }, row.kind.trim()),
             code(row.text, found, carried(row.kind), changes.get(i)));
           // A tap anywhere on the line picks it; text being selected is not a tap.
-          if (!page.read) {
+          if (!page.read || page.whole) {
             line.addEventListener("click", (event) => {
               if (!event.target.closest("button, a") && !String(window.getSelection?.() || "")) tap(i);
             });
@@ -3187,6 +3232,8 @@
       // What follows the last hunk, of unknown length until it is read.
       const below = Math.max(0, ...rows.map((r) => r.now || 0)) + 1;
       if (below > 1 && !page.read && file.status !== "removed") body.append(gap(below, null, ""));
+      const about = el("button", { type: "button", on: { click: () => commentOnFile() } }, "Comment on file");
+      if (page.read && inAll) body.append(el("div", { class: "buttons pad" }, about));
       if (!page.read) {
         const status = el("span", { class: "small", role: "status" });
         marker.textContent = viewed ? "Mark not viewed" : "Mark viewed";
@@ -3194,7 +3241,6 @@
           await mark(!viewed, true);
           refresh();
         }));
-        const about = el("button", { type: "button", on: { click: () => commentOnFile() } }, "Comment on file");
         // Several open threads are resolved together, then the page read again.
         const waiting = threads.filter((t) => !t.isResolved && t.id);
         const settle = waiting.length > 1 && el("button", { type: "button", on: { click: () => act([settle], status, async () => {
@@ -3209,7 +3255,7 @@
       body.classList.remove("pending");
       hold(body, was);
       // The boxes that were being written in open again with their text.
-      const written = (page.read ? [] : page.writing?.names() || []).map((name) => [name, page.writing.of(name).get(), page.writing.of(name).code]);
+      const written = (page.read && !inAll ? [] : page.writing?.names() || []).map((name) => [name, page.writing.of(name).get(), page.writing.of(name).code]);
       for (const [name, text, code] of written) {
         const [path, side, start, line] = name.split("\n");
         if (path === file.path && side === "FILE") {
@@ -3217,10 +3263,12 @@
           continue;
         }
         if (path !== file.path) continue;
-        const [from, to] = [rowAt(side, Number(start)), rowAt(side, Number(line))];
+        const [from, to] = [spot(side, Number(start)), spot(side, Number(line))];
         const gone = from < 0 || to < 0;
         // Those numbers can be other lines now, after a push.
         const other = !gone && code !== undefined && code !== codeOf(from, to);
+        // What has no place in these changes is kept, and is under all of them.
+        if (page.read && (gone || other || hunk(from) !== hunk(to) || drafting(from))) continue;
         if (gone || other || drafting(from)) {
           // Its lines are gone, or another's box is open on them: the text is not.
           const forget = () => page.writing.of(name).set("");
@@ -3482,7 +3530,7 @@
   }
 
   /** The buttons going to the next open comment, the next file not viewed, and the review. */
-  function bar(sections, review, page, index) {
+  function bar(sections, review, page, index, range = null) {
     // An outdated thread is on code that is gone: it is told apart, and not gone to.
     const open = () => sections.flatMap((s) => s.threads.filter((t) => !t.isResolved && !t.isOutdated).map((thread) => ({ s, thread })));
     const files = () => sections.filter((s) => !s.viewed);
@@ -3529,9 +3577,9 @@
     // Beside the files it stays open, where there is room for it.
     const was = index.querySelector("details")?.open ?? wide();
     index.replaceChildren(el("details", { class: "card files", open: was }, summary,
-      el("div", { class: "body" }, el("div", { class: "buttons" }, !page.read && page.pull.id && markAll, fold, status), all)));
+      el("div", { class: "body" }, el("div", { class: "buttons" }, !range && page.pull.id && markAll, fold, status), all)));
     const drawIndex = () => {
-      summary.textContent = `Files (${sections.length})${page.read ? "" : `, ${sections.length - files().length} viewed`}`;
+      summary.textContent = `Files (${sections.length})${range ? "" : `, ${sections.length - files().length} viewed`}`;
       fold.textContent = sections.some((s) => s.isOpen) ? "Collapse all" : "Expand all";
       markAll.disabled = !files().length;
       all.replaceChildren(...sections.map((s) => {
@@ -3543,11 +3591,19 @@
       }));
     };
     page.go = (to) => goTo(to, sections);
-    page.nextThread = () => nextComment();
+    page.nextThread = async () => {
+      if (open().length) nextComment();
+      // The changes shown can have none of them.
+      else if (range) {
+        await page.all();
+        if (page.threads()) page.nextThread();
+      }
+    };
+    page.threads = () => open().length;
     /** Goes to `line` of `path`, and gives whether the changes show it. */
     page.toLine = (path, line) => {
-      const s = sections.find((s) => s.file.path === path);
-      // Those of a range of commits may be shown instead.
+      // The lines of an older commit are others.
+      const s = (!range || range.to === page.pull.headRefOid) && sections.find((s) => s.file.path === path);
       const row = s?.element.isConnected && s.line(line);
       if (row) goTo(belowName(s, row), sections);
       return Boolean(row);
@@ -3609,7 +3665,7 @@
         go(sections[at], () => sections[at].element);
       } else if (event.key === "n" && open().length) nextComment();
       else if (event.key === "p" && open().length) nextComment(-1);
-      else if (event.key === "v" && at >= 0 && !page.read && page.pull.id) {
+      else if (event.key === "v" && at >= 0 && !range && page.pull.id) {
         sections[at].mark(!sections[at].viewed).then(() => refresh(), () => {});
       } else return;
       event.preventDefault();
@@ -3679,8 +3735,19 @@
     const api = `/api/pull/${path}`;
     // Marks are no reason to show nothing.
     const marks = ask(`${api}/viewed?changed=true`).catch(() => ({ viewed: [], changed: [] }));
-    let first = ask(`${api}/files?page=1`);
-    first.catch(() => {});
+    const asked = [];
+    /** Asks for a page of the files, once: one that fails is said when it is its turn. */
+    const askFiles = (n) => {
+      asked[n] = asked[n] || ask(`${api}/files?page=${n}`);
+      asked[n].catch(() => {});
+      return asked[n];
+    };
+    /** A page of the files, asked for again after it failed. */
+    const filesOf = (n) => askFiles(n).catch((error) => {
+      asked[n] = null;
+      throw error;
+    });
+    askFiles(1);
     // The larger part, not waited for to show the rest (DWEB-61).
     const saying = ask(`${api}/said`);
     saying.catch(() => {});
@@ -3699,6 +3766,11 @@
     const progress = el("p", { class: "pad muted", role: "status" }, "Loading files...");
     const page = { api, pull, user, pending: pendingStore(known, () => page.pull.headRefOid, user), writing: writingStore(known, user), reload: () => visit((is) => pullPage(path, is)), parts: [], stacked: [], left: el("div", {}) };
     page.suggestions = suggestionsOf(page);
+    let sections = [];
+    let shown = 0;
+    // What was picked to be shown before the files could be.
+    let early = null;
+    let ready = false;
     let base = null;
     // Where the changes start, asked for once an image shows: the base branch may have moved on.
     page.base = () => {
@@ -3757,7 +3829,6 @@
     // The files hold the threads, so they are made once those are here.
     const talked = await saying;
     if (!current()) return;
-    let sections = [];
     Object.assign(pull, talked);
     const missing = pull.reviewThreads.totalCount - pull.reviewThreads.nodes.length;
     talk.replaceChildren(...present([conversation(pull, now, page),
@@ -3768,16 +3839,28 @@
     const viewed = new Set(marked.viewed);
     page.viewed = viewed;
     page.stale = new Set(marked.changed);
-    let shown = 0;
-    // A range's files are only read: their threads, marks, and lines are of all the changes.
+    // A range's files are only read, as marks, and most lines, are of all changes: but those
+    // since a review take comments on the lines all changes (`range.whole`) have too.
     const add = (file, range) => {
-      const threads = range ? [] : pull.reviewThreads.nodes.filter((t) => t.path === file.path);
-      const of = range ? { ...page, read: true, head: range.to, base: () => range.base } : page;
+      const threads = range && !range.whole ? [] : pull.reviewThreads.nodes.filter((t) => t.path === file.path);
+      const of = range ? { ...page, read: true, head: range.to, base: () => range.base, whole: range.whole } : page;
       sections.push(fileSection(file, threads, !range && viewed.has(file.path), now, of));
       list.append(sections.at(-1).element);
     };
+    /** The files of all changes at `paths`, by path. */
+    async function wholeOf(paths) {
+      const found = new Map();
+      for (let n = 1; n <= 30; n++) {
+        const files = await filesOf(n);
+        for (const file of files) if (paths.has(file.path)) found.set(file.path, file);
+        if (files.length < 100 || found.size === paths.size) break;
+      }
+      return found;
+    }
     /** Shows the files of `range`, or all: what fails is said in their place. */
     async function load(range) {
+      early = range;
+      if (!ready) return;
       const loading = ++shown;
       const wanted = () => loading === shown && current();
       try {
@@ -3805,24 +3888,24 @@
           list.append(el("p", { class: "pad small wait" },
             "The branch was rebased since then: these changes include the base's."));
         }
-        for (const file of files) add(file, { ...range, base });
-        bar(sections, review, { ...page, read: true }, index);
-        if (files.length >= 300) progress.textContent = "GitHub lists 300 files of a range at most.";
+        // Without all changes they can still be read.
+        const whole = range.from && await wholeOf(new Set(files.map((f) => f.path))).catch(() => null);
+        if (!wanted()) return;
+        for (const file of files) add(file, { ...range, base, whole });
+        bar(sections, review, page, index, range);
+        if (range.from && !whole) {
+          progress.replaceChildren("No comments can be written here, as the pull request's files could not be read. ",
+            el("button", { type: "button", on: { click: () => load(range) } }, "Try again"), " ", outside(`${pull.url}/files`, "Open on GitHub"));
+        } else if (files.length >= 300) progress.textContent = "GitHub lists 300 files of a range at most.";
         else if (!files.length) progress.textContent = "No files changed.";
         else progress.remove();
         return;
       }
       // A few pages are asked for at once, as many as there should be.
-      const asked = [first];
-      first = null;
       const pages = Math.min(30, Math.ceil(pull.changedFiles / 100));
       for (let n = 1; n <= 30; n++) {
-        for (let k = n; k === n || (k < n + 4 && k <= pages); k++) {
-          asked[k - 1] = asked[k - 1] || ask(`${api}/files?page=${k}`);
-          // One that fails is said when it is its turn.
-          asked[k - 1].catch(() => {});
-        }
-        const files = await asked[n - 1];
+        for (let k = n; k === n || (k < n + 4 && k <= pages); k++) askFiles(k);
+        const files = await filesOf(n);
         if (!wanted()) return;
         for (const file of files) add(file, null);
         bar(sections, review, page, index);
@@ -3833,7 +3916,8 @@
       if (left > 0) progress.replaceChildren(outside(`${pull.url}/files`, `${left} more files are on GitHub.`));
       else progress.remove();
     }
-    await load(null);
+    ready = true;
+    await load(early);
     if (!current()) return;
     aim = () => {
       const hash = commentIn(location.hash);
@@ -4729,6 +4813,11 @@
       pick();
       element.scrollIntoView({ block: "start" });
     } };
+    /** Shows all changes. */
+    page.all = () => {
+      select.value = "";
+      return load(null);
+    };
     page.glance?.();
     return element;
   }

@@ -152,6 +152,26 @@ test("a link to a comment in the files leads to it", async () => {
   assert.deepEqual(wrong, []);
 });
 
+test("a line changed since the review is commented on", async () => {
+  // Line 1087 is among the pull request's changes, and the first hunk is not.
+  const path = hub.reviewed("@@ -12,1 +12,1 @@\n-old\n+base\n@@ -1087,1 +1087,1 @@\n-\t\treg.Add(\n+\t\treg.Register(");
+  await signIn(`/pr/${hub.repo}/${hub.pull.number}`);
+  await page.locator(".file .ln").first().waitFor();
+  await page.getByRole("button", { name: /since your review$/ }).tap();
+  const line = (text) => page.locator(".file .ln", { hasText: text }).locator(".c");
+  await line("base").tap();
+  await page.getByText("This line is not in the pull request's changes, so it takes no comments.").waitFor();
+  await line("reg.Register(").tap();
+  await button("Comment", page.locator(".ln")).tap();
+  const box = page.locator(".thread", { has: button("Suggest a change") });
+  await box.locator("textarea").fill("Why this?");
+  await button("Comment", box).tap();
+  await page.locator(".file .said", { hasText: "Why this?" }).waitFor();
+  assert.deepEqual(did("POST", `/pulls/${hub.pull.number}/comments`).map((a) => a.body),
+    [{ body: "Why this?", commit_id: hub.pull.headRefOid, path, line: 1087, side: "RIGHT" }]);
+  assert.deepEqual(wrong, []);
+});
+
 test("a stack is merged with what is below it, and followed to its end", async () => {
   hub.stacked();
   await signIn(`/pr/${hub.repo}/${hub.pull.number}`);

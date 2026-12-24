@@ -57,6 +57,16 @@ const inStack = (number) => ({ ...fixture.pull, number, title: (number === STACK
 // The lists show where one is in its stack.
 fixture.pulls.requested.nodes[0].stackEntry = { position: 3, stack: { size: 5 } };
 
+/** The changes since the review: of lines the pull request changes, and of one the base does. */
+const SINCE = (() => {
+  const [first] = fixture.files;
+  const head = (kind, from, to = from) => first.patch.split("\n").slice(from - 1079, to - 1078).map((line) => kind + line.slice(1));
+  const patch = ["@@ -12,3 +12,4 @@ import (", ' \t"net/http"', '+\t"os"', ' \t"path/filepath"', ' \t"testing"',
+    "@@ -1083,7 +1084,8 @@ func TestDiscoverSkillsWithOptions(t *testing.T) {", ...head(" ", 1084, 1086),
+    '-\t\treg.Register(httpmock.REST("GET", "repos/monalisa/octocat-skills/git/trees/HEAD"),', ...head("+", 1087, 1088), ...head(" ", 1089, 1091)].join("\n");
+  return { files: [{ ...first, additions: 3, deletions: 1, patch }], diverged: false, base: "b".repeat(40) };
+})();
+
 const { author, comments, createdAt, bodyHTML } = fixture.pull;
 const TASKS = [["x", "Read the tree once"], [" ", "Batch the blobs with GraphQL, 100 at a time, and spill the largest ones to disk"], [" ", "Say how far along it is"]];
 const ISSUE = {
@@ -129,6 +139,7 @@ function answer(url) {
   if (/^\/api\/pull\/[^/]+\/[^/]+\/\d+(\/said)?$/.test(at)) return at.includes(STACKED) || at.includes(CHAINED) ? inStack(Number(at.split("/")[5])) : fixture.pull;
   if (at.startsWith("/api/repo/") && at.endsWith("/files")) return { files: FILES, more: false };
   if (at.endsWith("/files")) return fixture.files;
+  if (at.endsWith("/range")) return SINCE;
   if (at.endsWith("/history")) {
     const commits = [["a", "Merge pull request #15386 from cli/dependabot/codeql"], ["b", "Speed up `gh skill install` with GraphQL batching"], ["c", "Preserve published release lookup errors"]];
     return { rows: commits.map(([sha, message]) => ({ sha: sha.repeat(40), message, author: "BagToad", date: RUN.startedAt })), more: true };
@@ -283,6 +294,16 @@ function answer(url) {
   await page.locator("details.thread[open] textarea").first().fill("Done in the last commit.");
   await page.locator("details.thread[open] .compose").first().evaluate((e) => e.scrollIntoView({ block: "center" }));
   await shot("thread-reply");
+  await open(`/pr/cli/cli/${STACKED}`, "a.layer");
+  await page.waitForSelector(".ln");
+  await page.getByRole("button", { name: /since your review$/ }).click();
+  await page.locator(".ln", { hasText: "/git/trees/HEAD" }).locator(".c").click();
+  await shot("since");
+  await page.locator(".ln.add .n", { hasText: "1088" }).click();
+  await page.keyboard.type("Is this one still needed?");
+  await page.getByRole("button", { name: "Add to review" }).click();
+  await page.locator(".pending").evaluate((e) => e.scrollIntoView({ block: "center" }));
+  await shot("since-pending");
   await open(`/pr/cli/cli/${CHAINED}`, "a.layer");
   await page.waitForSelector(".ln");
   await shot("chain");
