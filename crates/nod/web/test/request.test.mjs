@@ -310,7 +310,7 @@ test("a request shows its card and its history in words", async (t) => {
   t.after(page.stop);
   assert.equal(page.text(".state"), "sleeping on it, 12 h left");
   assert.equal(page.q(".state").className, "state cooling");
-  assert.match(page.text(".card"), /\$180 Mechanical keyboard tech, asked 12 hours ago, keychron.com/);
+  assert.match(page.text(".card"), /\$180 Mechanical keyboard tech, asked 12 hours ago see it at keychron.com/);
   assert.match(page.text(".card"), /replaces the old keyboard/);
   assert.equal(page.button("the earlier ask").getAttribute("href"), "/nod/r/4");
   const lines = page.qa(".history li").map((li) => page.text(`.history li:nth-child(${page.qa(".history li").indexOf(li) + 1})`));

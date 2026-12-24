@@ -159,7 +159,8 @@ impl Draft {
 /// requester may ask for more time to buy it, and `can_give_time` whether
 /// their partner may give it (NOD-52). A subscription has its next payment
 /// and what was paid so far (NOD-55), and `instead_of` is the one that would
-/// end if this is bought.
+/// end if this is bought. `buyer` is the requester's partner, once they
+/// bought it for them (NOD-59).
 pub const REQUEST_JSON: &str = "(jsonb_build_object(
     'id', r.id, 'requester_id', r.requester_id,
     'requester', (SELECT name FROM members WHERE id = r.requester_id),
@@ -210,7 +211,9 @@ pub const REQUEST_JSON: &str = "(jsonb_build_object(
         FROM renewals p WHERE p.request_id = r.id AND NOT p.voided),
     'renewed', (SELECT jsonb_build_object('at', p.at, 'cents', p.cents) FROM renewals p
         WHERE p.request_id = r.id AND NOT p.voided ORDER BY p.at DESC, p.id DESC LIMIT 1)) END
-    || jsonb_build_object('instead_of', (
+    || jsonb_build_object('buyer_id', r.buyer_id,
+    'buyer', (SELECT name FROM members WHERE id = r.buyer_id),
+    'instead_of', (
         SELECT jsonb_build_object('cents', o.renew_cents, 'every', o.every) FROM requests o
         WHERE o.id = r.prior_id AND o.state = 'bought' AND o.every IS NOT NULL
             AND o.cancelled_at IS NULL)))";
@@ -219,12 +222,14 @@ pub const REQUEST_JSON: &str = "(jsonb_build_object(
 pub const FINAL_STATES: [&str; 5] = ["bought", "returned", "refused", "withdrawn", "expired"];
 
 /// How long after marking a request bought it can be unmarked (NOD-46).
-const UNBUY_HOURS: i32 = 24;
+pub const UNBUY_HOURS: i32 = 24;
 
 /// A locked request row, as an action needs it.
 pub struct Req {
     pub id: i64,
     requester_id: i64,
+    /// Who paid, when it was the requester's partner (NOD-59).
+    buyer_id: Option<i64>,
     pub title: String,
     pub price_cents: i64,
     pub every: Option<Every>,
@@ -281,6 +286,7 @@ pub async fn lock(conn: &mut PgConnection, me: &Me, id: i64) -> Result<Req> {
     Ok(Req {
         id: row.get("id"),
         requester_id: row.get("requester_id"),
+        buyer_id: row.get("buyer_id"),
         title: row.get("title"),
         price_cents: row.get("price_cents"),
         every: row
@@ -333,6 +339,16 @@ fn partner_only(r: &Req, me: &Me) -> Result<()> {
     if r.requester_id == me.id() {
         return Err(ApiError::forbidden(
             "only your partner can decide on your requests",
+        ));
+    }
+    Ok(())
+}
+
+/// Undoing or returning a purchase is up to whoever paid for it (NOD-46).
+fn buyer_only(r: &Req, me: &Me) -> Result<()> {
+    if r.is(&["bought"]) && r.buyer_id.unwrap_or(r.requester_id) != me.id() {
+        return Err(ApiError::forbidden(
+            "only the person who bought it can do that",
         ));
     }
     Ok(())
@@ -959,12 +975,68 @@ pub async fn bought(
     Ok(())
 }
 
+/// Buy a partner's open request for them (NOD-59). It is `me` who paid, so
+/// it counts toward `me`'s allowance and purchase limit, and the price slack
+/// of the requester's rules doesn't apply.
+pub async fn buy_for(db: &DbPool, me: &Me, id: i64, actual_cents: Option<i64>) -> Result<()> {
+    let mut tx = db.begin().await?;
+    let r = lock(&mut tx, me, id).await?;
+    if r.requester_id == me.id() {
+        return Err(ApiError::forbidden(
+            "only your partner can buy your request for you",
+        ));
+    }
+    if !r.is(&["cooling", "waiting", "parked", "approved"]) {
+        return Err(not_now(&r));
+    }
+    if r.every.is_some() {
+        return Err(ApiError::conflict(
+            "a subscription can't be bought for someone; they start it themselves",
+        ));
+    }
+    let actual = check_price(actual_cents.unwrap_or(r.price_cents), "actual price")?;
+    sqlx::query(
+        "UPDATE requests SET state = 'bought', bought_at = now(), ended_at = now(),
+             actual_cents = $2, buyer_id = $3
+         WHERE id = $1",
+    )
+    .bind(id)
+    .bind(actual)
+    .bind(me.id())
+    .execute(&mut *tx)
+    .await?;
+    subs::replace_earlier(&mut tx, me, id).await?;
+    event(
+        &mut tx,
+        id,
+        Some(me.id()),
+        "bought_for",
+        json!({ "actual_cents": actual }),
+    )
+    .await?;
+    notify::add(
+        &mut tx,
+        Note {
+            member: r.requester_id,
+            kind: "bought_for",
+            request: Some(id),
+            title: format!("{} bought {} for you", me.member.name, r.title),
+            body: format!("{}. It doesn't count as your spending.", dollars(actual)),
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Unmark a request marked bought by mistake within the last
 /// [`UNBUY_HOURS`] (NOD-46): it is approved again, for at least a day more.
+/// One bought for the requester before it was approved goes back to where it
+/// was (NOD-59).
 pub async fn not_bought(db: &DbPool, me: &Me, id: i64) -> Result<()> {
     let mut tx = db.begin().await?;
     let r = lock(&mut tx, me, id).await?;
-    own_only(&r, me)?;
+    buyer_only(&r, me)?;
     if !r.is(&["bought"]) {
         return Err(not_now(&r));
     }
@@ -972,8 +1044,12 @@ pub async fn not_bought(db: &DbPool, me: &Me, id: i64) -> Result<()> {
         subs::restore_replaced(&mut tx, me, id).await?;
     }
     let done = sqlx::query(
-        "UPDATE requests SET state = 'approved', bought_at = NULL, actual_cents = NULL,
-             ended_at = NULL, approval_ends = greatest(approval_ends, now() + interval '1 day')
+        "UPDATE requests SET state = CASE WHEN approved_cents IS NOT NULL THEN 'approved'
+                 WHEN parked_until > now() THEN 'parked'
+                 WHEN decide_after > now() THEN 'cooling' ELSE 'waiting' END,
+             bought_at = NULL, actual_cents = NULL, buyer_id = NULL, ended_at = NULL,
+             approval_ends = CASE WHEN approved_cents IS NOT NULL
+                 THEN greatest(approval_ends, now() + interval '1 day') END
          WHERE id = $1 AND bought_at > now() - make_interval(hours => $2)",
     )
     .bind(id)
@@ -1116,7 +1192,7 @@ pub async fn give_time(db: &DbPool, me: &Me, id: i64) -> Result<()> {
 pub async fn returned(db: &DbPool, me: &Me, id: i64) -> Result<()> {
     let mut tx = db.begin().await?;
     let r = lock(&mut tx, me, id).await?;
-    own_only(&r, me)?;
+    buyer_only(&r, me)?;
     if !r.is(&["bought"]) {
         return Err(not_now(&r));
     }
@@ -1459,6 +1535,11 @@ pub async fn view(db: &DbPool, me: &Me, id: i64) -> Result<Value> {
     let requester = v["requester_id"].as_i64().unwrap_or_else(|| me.id());
     v["allowance"] = crate::summary::allowance(&mut conn, requester, me).await?;
     v["buys"] = crate::summary::buys(&mut conn, requester, me).await?;
+    // what buying it for them would count toward (NOD-59)
+    if requester != me.id() {
+        v["my_allowance"] = crate::summary::allowance(&mut conn, me.id(), me).await?;
+        v["my_buys"] = crate::summary::buys(&mut conn, me.id(), me).await?;
+    }
     let to_decide: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM requests
          WHERE household_id = $1 AND requester_id <> $2 AND state = 'waiting'",

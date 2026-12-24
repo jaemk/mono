@@ -79,6 +79,7 @@ where
         .route("/api/requests/{id}/ask-time", post(handlers::ask_time))
         .route("/api/requests/{id}/give-time", post(handlers::give_time))
         .route("/api/requests/{id}/bought", post(handlers::bought))
+        .route("/api/requests/{id}/buy-for", post(handlers::buy_for))
         .route("/api/requests/{id}/not-bought", post(handlers::not_bought))
         .route("/api/requests/{id}/returned", post(handlers::returned))
         .route(

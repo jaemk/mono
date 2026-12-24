@@ -93,7 +93,7 @@ change is listed on their rules page with who changed it and when.
 
 ### NOD-13
 A request has a title (1-120 characters), price, how often it is paid (NOD-54), category, optional link (http or https, at most
-2000 characters, shown as text and opened in a new tab, never fetched by the server), and
+2000 characters, shown as a button that names the shop's host and opens it in a new tab, never fetched by the server), and
 answers to: why now (required, 1-500 characters), what it replaces (optional, at most 200),
 how often it will be used (daily, weekly, monthly, rarely), and whether it could be used or
 borrowed (yes, no, didn't check). Categories are a fixed list: clothes, tech, hobby, home, books,
@@ -104,11 +104,11 @@ A request moves through these states:
 
 | State | Meaning | Next |
 |-------|---------|------|
-| cooling | asked, waiting out its cooling off | waiting, refused, withdrawn |
-| waiting | the approver can decide | approved, refused, parked, withdrawn |
-| parked | "not now", until a date | waiting, withdrawn |
+| cooling | asked, waiting out its cooling off | waiting, refused, withdrawn, bought (NOD-59) |
+| waiting | the approver can decide | approved, refused, parked, withdrawn, bought (NOD-59) |
+| parked | "not now", until a date | waiting, withdrawn, bought (NOD-59) |
 | approved | may be bought | bought, expired, withdrawn, waiting (NOD-18) |
-| bought | done | returned, approved (NOD-46) |
+| bought | done | returned, approved (NOD-46), or where it was (NOD-59) |
 | returned | bought, and taken back for the money | |
 | refused | the approver said no | |
 | withdrawn | the requester took it back | |
@@ -180,6 +180,18 @@ the message shown after marking it or from its page. It is approved again, for a
 At any time after buying, the requester can mark it returned, which asks first and can't be undone.
 Returned, it no longer counts toward the allowance or the purchase limit of the period it was bought
 in. The approver is notified of either, and both are in the history.
+
+### NOD-59
+The approver can buy a partner's request for them, while it is cooling, waiting, parked, or approved,
+by saying what it cost; the price asked for is filled in, and the price slack doesn't apply. The
+request is bought, and the purchase is the approver's: it counts toward their allowance and purchase
+limit and is their spending in the stats and the recap, and none of it is the requester's. The form
+for it says what it would make of the approver's own allowance and limit; going over is allowed. The
+requester is notified, and still asked "worth it?" (NOD-24). For it, unmarking and returning (NOD-46)
+are the approver's to do and not the requester's; unmarked, the request goes back to the state it was
+in. It is in the history as bought by the approver for the requester; the requester's home page lists
+it for 7 days, and the approver's history page lists it apart from what they asked for. A
+subscription can't be bought for the partner.
 
 ### NOD-47
 When a request's cooling off ends, or it comes back from later, the requester is asked whether they
@@ -271,7 +283,7 @@ all the comments when there is more than one.
 ## Allowance, purchase limit, and money not spent
 
 ### NOD-22
-With an allowance set, a month's spend is the actual price of requests bought that month plus the
+With an allowance set, a month's spend is the actual price of requests the member paid for (NOD-59) that month plus the
 small buys logged and the subscription payments (NOD-55) of that month, by the household's time zone.
 Going over the allowance is allowed; the ask form, an open request's page, and the decision card show
 spend against the allowance and what this request would make it, and the home page shows spend
@@ -280,7 +292,7 @@ this request would make it. The ask form says that a request over the allowance 
 can still be asked.
 
 ### NOD-39
-With a purchase limit set, the purchases in its period are the requests bought in it plus the small
+With a purchase limit set, the purchases in its period are the requests the member paid for (NOD-59) in it plus the small
 buys logged in it. Periods are calendar ones in the household's time zone: the week from Monday,
 the month, or the year. The limit is a whole number from 1 to 1000. Like the allowance, going over
 it is allowed, and it shows in the same places: how many were made of how many, how many more are
@@ -337,6 +349,7 @@ A member is notified when:
 - their partner nudged them (NOD-44)
 - their request's cooling off ended, or it came back from later, asking whether they still want it
   (NOD-47)
+- their partner bought something for them (NOD-59)
 - a partner's purchase was returned, or wasn't bought after all (NOD-46)
 - a month ended that they did something in (NOD-50)
 - their partner asked for more time to buy something, or gave them more (NOD-52)
@@ -414,19 +427,19 @@ spent this year, if anything, this month's spend against the allowance, and this
 against the limit, for each that is set, each a bar with what is approved and not bought yet as a
 part of its own; and the member's requests grouped as approved (go buy, with time left), waiting on
 <partner>, sleeping on it (cooling, with time left and a bar filling toward `decide_after`), later
-(parked, with the date), subscriptions (NOD-58), and not this time (refused or expired in the last 7 days and not asked
+(parked, with the date), subscriptions (NOD-58), what <partner> bought for them in the last 7 days (NOD-59), and not this time (refused or expired in the last 7 days and not asked
 again). What happens soonest comes first in each open group, and what ended last in the last one.
-Each group hides when empty.
+Each group hides when empty. An approved request with a link has a button to buy it there.
 Below them are links to history, stats, and gift ideas. A fixed bottom button reads `ask for
 something`.
 
 ### NOD-32
 `to decide` shows the partner's waiting requests oldest first as full cards: title, price, link,
 category, the answers (NOD-13), how long ago it was asked, the last thing said (NOD-45), the partner's allowance and
-purchase limit with this request added, and the decision buttons (NOD-17). Under them, the partner's cooling requests are
-listed with time left and a `no` and `skip the wait` on each. `no` always opens a note first, so
-one tap refuses nothing. Then come the decisions that can still be changed (NOD-40, NOD-52): the
-partner's approved and parked requests, and ones refused or expired in the last 7 days, with those
+purchase limit with this request added, the decision buttons (NOD-17), and `buy it for <partner>` (NOD-59). Under them, the partner's cooling requests are
+listed with time left and a `no`, `skip the wait`, and `buy it for <partner>` on each. `no` always opens a note first, so
+one tap refuses nothing. Then come the decisions that can still be changed (NOD-40, NOD-52, NOD-59): the
+partner's approved and parked requests, ones bought for them in the last 24 hours, and ones refused or expired in the last 7 days, with those
 that more time was asked for first and marked, and last the partner's subscriptions (NOD-58). An empty list says "nothing to decide".
 
 ### NOD-33
