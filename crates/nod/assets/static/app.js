@@ -40,6 +40,10 @@
   const WORTH_DAYS = 30;
   // how long "bought" can be taken back (NOD-46)
   const UNBUY_MS = 24 * 3600000;
+  // how long typing in the history's search pauses before it's looked for,
+  // and how many more rows "show older" adds (NOD-63)
+  const FIND_MS = 250;
+  const HISTORY_ROWS = 100;
   // where a half-written ask is kept on this device (NOD-42)
   const DRAFT_KEY = "nod.draft";
   // the card animations, as in app.css
@@ -58,7 +62,7 @@
   const CHECKED_TEXT = { yes: "could be", no: "no", "didn't check": "didn't check" };
   // the window's title on each page; the rest are just "nod"
   const TITLES = { decide: "to decide", ask: "ask", request: "request", settings: "settings", account: "account",
-    history: "history", stats: "stats", gifts: "gift ideas" };
+    history: "history", stats: "stats", gifts: "gift ideas", goal: "saving for" };
 
   /** Cents as dollars: "$32", "$1,234.50" (as money.rs). */
   function dollars(cents) {
@@ -233,7 +237,7 @@
     const rest = pathname.slice(BASE.length).replace(/\/+$/, "") || "/";
     const params = new URLSearchParams(search || "");
     const pages = { "/": "mine", "/decide": "decide", "/ask": "ask", "/settings": "settings", "/account": "account",
-      "/history": "history", "/stats": "stats", "/gifts": "gifts" };
+      "/history": "history", "/stats": "stats", "/gifts": "gifts", "/goal": "goal" };
     if (pages[rest]) return { name: pages[rest], params };
     let m = /^\/r\/(\d+)$/.exec(rest);
     if (m) return { name: "request", id: Number(m[1]), params };
@@ -936,6 +940,70 @@
       });
     }
 
+    /** The last day to return a purchase, or null once it's over (NOD-61). */
+    function returnDay(r) {
+      return r.state === "bought" && r.return_by && r.return_by >= dayValue(0) ? r.return_by : null;
+    }
+
+    function lastDayText(r) {
+      return r.return_by === dayValue(0) ? "Today is the last day to return it." : `The last day to return it is ${dayText(r.return_by)}.`;
+    }
+
+    /** Keep a purchase that could be returned (NOD-61). */
+    function keepIt(r, button) {
+      return act(async () => {
+        await api("POST", `/requests/${r.id}/return-by`, { return_by: null });
+        clearNotes(`${BASE}/r/${r.id}`);
+        say(`Keeping ${r.title}.`);
+        await render();
+      }, button);
+    }
+
+    /** Mark a purchase returned, once they're sure (NOD-46). */
+    function returnIt(r, button) {
+      if (win.confirm && !win.confirm(`Mark ${r.title} returned? The ${dollars(r.actual_cents)} stops counting as spent.`)) return undefined;
+      return act(async () => {
+        await api("POST", `/requests/${r.id}/returned`);
+        clearNotes(`${BASE}/r/${r.id}`);
+        say(`Returned. ${dollars(r.actual_cents)} back.`);
+        await render();
+      }, button);
+    }
+
+    /** Asks whether I'm keeping what I can't return for much longer, one at a
+     *  time, the soonest first (NOD-61). */
+    function keepingIt(due) {
+      return due.slice().sort((a, b) => (a.return_by < b.return_by ? -1 : 1)).slice(0, 1).map((r) => {
+        const keep = el("button", { class: "btn small yes", type: "button" }, "yes, keep it");
+        keep.addEventListener("click", () => keepIt(r, keep));
+        const back = el("button", { class: "btn small", type: "button" }, "I returned it");
+        back.addEventListener("click", () => returnIt(r, back));
+        return el("section", { class: "worth", "aria-label": "Keeping it" },
+          el("p", {}, el("b", {}, nav(`${BASE}/r/${r.id}`, r.title)), `, bought ${dateText(r.bought_at)} for ${dollars(r.actual_cents)}. ${lastDayText(r)} Keeping it?`),
+          el("div", { class: "pick" }, keep, back),
+          due.length > 1 ? el("p", { class: "hint" }, `${due.length - 1} more to look at after this.`) : null);
+      });
+    }
+
+    /** What I'm saving for, and how far what I didn't spend goes toward it
+     *  (NOD-62). */
+    function goalLine(g, here) {
+      if (!g) return null;
+      const pct = Math.min(100, (g.kept_cents / g.price_cents) * 100);
+      return el("div", { class: "allow goal" },
+        el("div", { class: "allow-row" }, el("span", {}, "Saving for ", here ? g.title : nav(BASE + "/goal", g.title)),
+          el("span", {}, el("b", {}, dollars(g.kept_cents)), ` of ${dollars(g.price_cents)}`)),
+        el("div", { class: "allow-bar" }, el("span", { class: "more", style: `width:${pct.toFixed(1)}%` })),
+        pct === 100 ? el("p", { class: "hint" }, "That's enough for it. ", nav(`${BASE}/ask?title=${encodeURIComponent(g.title)}`, "ask for it")) : null);
+    }
+
+    /** What not buying my request puts toward what I'm saving for, as
+     *  "$180 toward A trip"; null without a goal, or when it is the goal. */
+    function toward(r) {
+      if (!r.goal || sameThing([r.goal], r.title)) return null;
+      return `${dollars(yearCents(r.price_cents, r.every))} toward ${r.goal.title}`;
+    }
+
     /** Mark a subscription cancelled, with a way back (NOD-56). */
     function cancelSub(r, body, button) {
       return act(async () => {
@@ -1012,11 +1080,13 @@
       const open = approved.length + waiting.length + cooling.length + parked.length;
       const subs = d.subs || [];
       return show(
+        // the one with a deadline first
+        keepingIt(d.returns_due || []),
         stillUsing(subs),
         worth,
-        d.kept_year_cents || d.allowance || d.buys ? el("section", { class: "group summary" },
+        d.kept_year_cents || d.goal || d.allowance || d.buys ? el("section", { class: "group summary" },
           d.kept_year_cents ? el("p", { class: "unspent" }, el("b", {}, dollars(d.kept_year_cents)), " asked for but not spent this year.") : null,
-          allowanceLine(d.allowance), buysLine(d.buys)) : null,
+          goalLine(d.goal), allowanceLine(d.allowance), buysLine(d.buys)) : null,
         group("Go buy it", "approved", approved),
         group(`Waiting on ${p}`, null, waiting),
         group("Sleeping on it", null, cooling),
@@ -1026,7 +1096,9 @@
         group(`${p} bought for you`, "the last week", boughtFor),
         group("Not this time", "the last week", ended),
         el("nav", { class: "links", "aria-label": "More" }, nav(BASE + "/history", "history"), nav(BASE + "/stats", "stats"),
-          nav(BASE + "/gifts", `gift ideas for ${p}`)),
+          nav(BASE + "/gifts", `gift ideas for ${p}`),
+          // with one, it's in the summary
+          d.goal === null ? nav(BASE + "/goal", "save for something") : null),
         nav(BASE + "/ask", "ask for something", { class: "ask-fab" }));
     }
 
@@ -1738,7 +1810,11 @@
           return ["Ended, as the new one started"];
         case "bought":
           if (d.every) return [`${who} started it at ${perText(d.actual_cents, d.every)}${d.first_on ? `, first paid ${dayText(d.first_on)}` : ""}`];
-          return [`${who} bought it for ${dollars(d.actual_cents)}`];
+          return [`${who} bought it for ${dollars(d.actual_cents)}${d.return_by ? `, to return by ${dayText(d.return_by)}` : ""}`];
+        case "return_by":
+          return [`${who} can return it until ${dayText(d.day)}`];
+        case "keeping":
+          return [who === "You" ? "You're keeping it" : `${who} is keeping it`];
         case "bought_for":
           return [`${who} bought it for ${r.mine ? "you" : r.requester}, ${dollars(d.actual_cents)}`];
         case "not_bought":
@@ -1783,7 +1859,7 @@
       };
       const withdraw = button("withdraw", "no", (b) => {
         if (win.confirm && !win.confirm("Withdraw this request? It can't be undone, but you can ask again.")) return undefined;
-        return post("withdraw", {}, b, "Withdrawn.");
+        return post("withdraw", {}, b, toward(r) ? `Withdrawn. ${toward(r)}.` : "Withdrawn.");
       });
       const again = nav(`${BASE}/ask?again=${r.id}`, "ask again", { class: "btn" });
       const notBought = (b) => post("not-bought", {}, b, r.every ? "Not started after all." : "Not bought after all.");
@@ -1791,11 +1867,27 @@
       const mine = { allowance: r.my_allowance, buys: r.my_buys };
       let buy = null;
       // whoever paid for it can take it back (NOD-46, NOD-59)
+      let returning = null;
       const boughtActions = () => {
-        extras.append(button("I returned it", "small", (b) => {
-          if (win.confirm && !win.confirm(`Mark ${r.title} returned? The ${dollars(r.actual_cents)} stops counting as spent.`)) return undefined;
-          return post("returned", {}, b, `Returned. ${dollars(r.actual_cents)} back.`);
-        }));
+        const by = returnDay(r);
+        if (r.return_due && by) {
+          out.append(el("p", { class: "ask-still" }, `${lastDayText(r)} Keeping it?`), button("yes, keep it", "yes wide", (b) => keepIt(r, b)));
+        }
+        extras.append(button("I returned it", "small", (b) => returnIt(r, b)));
+        // absent from a server a deploy hasn't reached yet
+        if (r.return_by !== undefined) {
+          const day = input({ type: "date", min: dayValue(1), max: dayValue(365), value: by, "aria-label": "Last day to return it" });
+          const save = button("save", "yes grow", (b) => {
+            if (!day.value) return wrong("Pick the last day to return it.", day);
+            return post("return-by", { return_by: day.value }, b, `Saved. The last day to return it is ${dayText(day.value)}.`);
+          });
+          returning = el("div", { class: "drawer", hidden: true, "data-drawer": "return_by" },
+            el("p", { class: "tell" }, "The last day to return it. nod asks 3 days before whether you're keeping it."),
+            el("div", { class: "row" }, day, save), by && !r.return_due ? button("I'm keeping it", "quiet", (b) => keepIt(r, b)) : null);
+          extras.append(button(by ? "change the return day" : "set a return day", "small", () => {
+            returning.hidden = !returning.hidden;
+          }));
+        }
         if (now() - Date.parse(r.bought_at) < UNBUY_MS) extras.append(button("not bought after all", "small quiet", notBought));
       };
       if (r.mine) {
@@ -1831,7 +1923,8 @@
             if (cents === null) return wrong(costHint, amount);
             return act(async () => {
               try {
-                await api("POST", `/requests/${r.id}/bought`, { actual_cents: cents, ...(first && first.value ? { first_on: first.value } : {}) });
+                await api("POST", `/requests/${r.id}/bought`, { actual_cents: cents, ...(first && first.value ? { first_on: first.value } : {}),
+                  ...(back && back.value ? { return_by: back.value } : {}) });
               } catch (e) {
                 if (e.code !== "over_slack") throw e;
                 problem.textContent = e.message;
@@ -1846,9 +1939,12 @@
           onEnter(amount, save);
           // a free trial is paid for later (NOD-55)
           const first = r.every ? input({ type: "date", min: dayValue(1), max: dayValue(365) }) : null;
+          // and a purchase may be returnable for a while (NOD-61)
+          const back = r.every ? null : input({ type: "date", min: dayValue(1), max: dayValue(365) });
           const drawer = el("div", { class: "drawer", hidden: true, "data-drawer": "bought" },
             el("div", { class: "row" }, el("span", { class: "price-in grow" }, amount), save), problem, sendBack,
-            first ? field("First payment, if it isn't today", first, "say, when a free trial ends") : null);
+            first ? field("First payment, if it isn't today", first, "say, when a free trial ends") : null,
+            back ? field("Last day to return it", back, "optional; nod asks 3 days before whether you're keeping it") : null);
           // the way to the shop comes first, and is the green one
           const bought = button(boughtLabel(r), r.link ? "" : "yes", () => {
             drawer.hidden = !drawer.hidden;
@@ -1895,6 +1991,7 @@
       }
       if (extras.childNodes.length) out.append(extras);
       if (buy) out.append(buy.drawer);
+      if (returning) out.append(returning);
       return out.childNodes.length ? out : null;
     }
 
@@ -2001,6 +2098,7 @@
         currentCents(r) === r.price_cents ? null : el("p", { class: "sub" }, `asked for ${perText(r.price_cents, r.every)}`),
         r.every && r.state === "bought" ? el("p", { class: "sub" }, `${r.paid_cents ? dollars(r.paid_cents) : "nothing"} paid since ${dateText(r.bought_at)}`) : null,
         open || r.state === "approved" ? insteadOf(r) : null,
+        returnDay(r) ? el("p", { class: "sub" }, `can be returned until ${dayText(r.return_by)}`) : null,
         r.time_asked && (r.state === "approved" || r.state === "expired")
           ? el("p", { class: "sub" }, `${r.mine ? "You" : r.requester} asked for more time to buy it.`) : null,
         open || r.state === "approved" ? giftLine(r, reload) : null,
@@ -2008,6 +2106,7 @@
         answers(r),
         chain.length ? el("p", { class: "sub chain" }, chain.flatMap((a, i) => (i ? [", ", a] : [a]))) : null,
         open ? withThis(r.mine ? "" : r.requester, r.allowance, r.buys, r.price_cents, r) : null,
+        open && toward(r) ? el("p", { class: "sub toward" }, `Not buying it puts ${toward(r)}.`) : null,
         worth,
         requestActions(r, wrap, reload)));
       const text = lines({ id: "comment", maxlength: "1000", placeholder: "comment", "aria-label": "Comment" });
@@ -2369,16 +2468,84 @@
       }
     }
 
+    /** What ended, found by its title, with older ones a tap away. What's
+     *  looked for and how far back are in the address, so coming back to it
+     *  finds the same (NOD-63). */
     async function historyPage(route) {
       setTab("");
       const who = route.params.get("who") === "partner" ? "partner" : "me";
-      const d = await load(`/history?who=${who}`);
+      let q = (route.params.get("q") || "").trim();
+      let rows = parseInt(route.params.get("rows"), 10) || HISTORY_ROWS;
+      const query = (of) => new URLSearchParams(Object.entries({ who: of, q, rows: rows > HISTORY_ROWS ? String(rows) : "" }).filter(([, v]) => v)).toString();
+      const path = (of) => {
+        const s = query(of === "partner" ? of : "");
+        return BASE + "/history" + (s ? "?" + s : "");
+      };
+      const d = await load(`/history?${query(who)}`);
       if (!d) return undefined;
       const p = partnerName();
-      const switcher = el("nav", { class: "tabs sub-tabs", "aria-label": "Whose history" },
-        nav(BASE + "/history", "mine", { class: "tab", "aria-current": who === "me" ? "page" : null }),
-        nav(BASE + "/history?who=partner", `${p}'s`, { class: "tab", "aria-current": who === "partner" ? "page" : null }));
+      const tabs = ["me", "partner"].map((of) => nav(path(of), of === "me" ? "mine" : `${p}'s`, { class: "tab", "aria-current": who === of ? "page" : null }));
+      const switcher = el("nav", { class: "tabs sub-tabs", "aria-label": "Whose history" }, tabs);
+      const found = el("div", {});
+      // only the results are drawn again, so the keyboard stays open
+      const page = seq;
+      let looking = 0;
+      const lookFor = (words, most, button) => act(async () => {
+        // left while it was being typed
+        if (page !== seq) return;
+        looking++;
+        const mine = looking;
+        const was = [q, rows];
+        [q, rows] = [words, most];
+        let more;
+        try {
+          more = await load(`/history?${query(who)}`);
+        } catch (e) {
+          // so it can be tried again
+          if (mine === looking) [q, rows] = was;
+          throw e;
+        }
+        if (!more || mine !== looking) return;
+        win.history.replaceState({ depth }, "", path(who));
+        shownAt = win.location.pathname + win.location.search;
+        tabs[0].setAttribute("href", path("me"));
+        tabs[1].setAttribute("href", path("partner"));
+        found.replaceChildren(...results(more));
+      }, button);
+      const older = () => {
+        const b = el("button", { class: "btn small quiet", type: "button" }, "show older");
+        b.addEventListener("click", () => lookFor(q, rows + HISTORY_ROWS, b));
+        return el("p", { class: "center older" }, b);
+      };
+      const results = (h) => historyLists(h, who, q, older);
+      found.append(...results(d));
+
+      const box = input({ type: "search", value: q, maxlength: "120", placeholder: "find by name", "aria-label": "Find by name", enterkeyhint: "search" });
+      const find = () => {
+        const words = box.value.trim();
+        return words === q ? undefined : lookFor(words, HISTORY_ROWS);
+      };
+      let timer = null;
+      box.addEventListener("input", () => {
+        win.clearTimeout(timer);
+        timer = win.setTimeout(find, FIND_MS);
+      });
+      const form = el("form", { class: "field find", role: "search" }, box);
+      form.addEventListener("submit", (e) => {
+        e.preventDefault();
+        win.clearTimeout(timer);
+        // out of the way of what was found
+        box.blur();
+        return find();
+      });
+      const any = d.requests.length || d.small_buys.length || (d.bought_for || []).length;
+      return show(nav(BASE, "back", { class: "back" }), switcher, any || q ? form : null, found);
+    }
+
+    function historyLists(d, who, q, older) {
+      const p = partnerName();
       // absent from a server a deploy hasn't reached yet
+      const more = d.more || {};
       const boughtFor = (d.bought_for || []).map((r) => tag(r, endedMeta(r)));
       const small = d.small_buys.map((s) => {
         const rm = who === "me" ? el("button", { class: "link-btn", type: "button" }, "remove") : null;
@@ -2393,12 +2560,60 @@
         return el("li", {}, el("span", { class: "title" }, s.title), el("span", { class: "meta" }, `${s.category}, ${dateText(s.at)}`),
           el("span", { class: "amt" }, dollars(s.price_cents)), rm);
       });
-      return show(nav(BASE, "back", { class: "back" }), switcher,
+      return [
         group("Asked", null, d.requests.map((r) => tag(r, endedMeta(r)))),
+        more.requests ? older() : null,
         group(`Bought for ${who === "me" ? p : "you"}`, `counted as ${who === "me" ? "yours" : `${p}'s`}`, boughtFor),
+        more.bought_for ? older() : null,
         small.length ? el("section", { class: "group" }, el("h2", {}, "Small buys", el("small", {}, "under the ask-over amount")),
           el("ul", { class: "smalls" }, small)) : null,
-        d.requests.length || boughtFor.length || small.length ? null : el("p", { class: "empty" }, "Nothing here yet."));
+        more.small_buys ? older() : null,
+        d.requests.length || boughtFor.length || small.length ? null
+          : el("p", { class: "empty", role: "status" }, q ? `Nothing called "${q}".` : "Nothing here yet."),
+      ].filter(Boolean);
+    }
+
+    /** What I'm saving for: what I ask for and don't buy counts toward it
+     *  from the day it's set (NOD-62). */
+    async function goalPage() {
+      setTab("");
+      const d = await load("/goal");
+      if (!d) return undefined;
+      const g = d.goal;
+      const title = input({ name: "title", maxlength: "120", placeholder: "e.g. a weekend away", value: g ? g.title : "" });
+      const priceBox = input({ name: "price", inputmode: "decimal", placeholder: "0", value: g ? priceInput(g.price_cents) : "" });
+      const save = el("button", { class: "btn yes", type: "submit" }, "save");
+      const f = el("form", { class: "form" }, field("What are you saving for?", title),
+        field("Price", el("span", { class: "price-in" }, priceBox)), el("div", { class: "form-actions" }, save));
+      f.addEventListener("input", () => unsaved(f));
+      f.addEventListener("submit", (e) => {
+        e.preventDefault();
+        if (!title.value.trim()) return wrong("Say what you're saving for.", title);
+        const cents = parseDollars(priceBox.value);
+        if (cents === null) return wrong("Type its price, like 300 or 299.99.", priceBox);
+        return act(async () => {
+          await api("POST", "/goal", { title: title.value, price_cents: cents });
+          f.removeAttribute("data-unsaved");
+          say(`Saving for ${title.value.trim()}.`);
+          await render();
+        }, save);
+      });
+      const remove = g ? el("button", { class: "btn small quiet", type: "button" }, "stop saving for it") : null;
+      if (remove) remove.addEventListener("click", () => {
+        if (win.confirm && !win.confirm(`Stop saving for ${g.title}? What counted toward it isn't kept for the next one.`)) return undefined;
+        return act(async () => {
+          await api("POST", "/goal/remove");
+          f.removeAttribute("data-unsaved");
+          say(`Not saving for ${g.title} anymore.`);
+          await render();
+        }, remove);
+      });
+      return show(nav(BASE, "back", { class: "back" }),
+        el("h1", { class: "lede" }, "Saving for something"),
+        el("p", {}, g ? `What you ask for and don't buy counts toward it, since ${dateText(g.started)}.`
+          : "What you ask for and don't buy counts toward it, from the day you set it."),
+        goalLine(g, true), f, remove ? el("p", { class: "center" }, remove) : null,
+        el("p", { class: "hint" }, `Only you see this, not ${partnerName()}.`));
     }
 
     /** What was spent each month as columns, oldest first, with the picked
@@ -2498,6 +2713,7 @@
       history: historyPage,
       stats: statsPage,
       gifts: giftsPage,
+      goal: goalPage,
     };
 
     // -----------------------------------------------------------------------

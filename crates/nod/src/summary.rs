@@ -4,6 +4,7 @@
 
 use crate::accounts::Me;
 use crate::error::Result;
+use crate::goals;
 use crate::money::dollars;
 use crate::requests::{REQUEST_JSON, UNBUY_HOURS};
 use crate::rules::{self, Period};
@@ -19,8 +20,11 @@ pub const WORTH_DAYS: i32 = 30;
 /// Days a no stays listed under what was decided lately, for the approver
 /// (NOD-32) and the requester (NOD-31).
 const DECIDED_DAYS: i32 = 7;
-/// Rows the history page lists of each kind.
+/// Rows the history page lists of each kind to start with, and the most it
+/// can be asked for (NOD-63).
 pub const HISTORY_ROWS: i64 = 100;
+const MAX_HISTORY_ROWS: i64 = 10_000;
+const MAX_FIND_WORDS: usize = 10;
 /// How far back small buys logged more than once are looked for, and how
 /// many the ask form offers (NOD-53).
 const OFTEN_DAYS: i32 = 90;
@@ -401,6 +405,27 @@ pub async fn home(db: &DbPool, me: &Me) -> Result<Value> {
         me.id(),
     )
     .await?;
+    // what I paid for and can still return, mine or bought for the partner
+    // (NOD-61)
+    let mut returns_due = vec![];
+    for (member, payer) in [
+        (Some(me.id()), "r.buyer_id IS NULL".to_string()),
+        (
+            me.partner.as_ref().map(|p| p.id),
+            format!("r.buyer_id = {}", me.id()),
+        ),
+    ] {
+        let Some(member) = member else { continue };
+        let due = list(
+            &mut conn,
+            me,
+            &format!("r.state = 'bought' AND r.return_due AND {payer}"),
+            "r.return_by, r.id",
+            member,
+        )
+        .await?;
+        returns_due.extend(due.as_array().cloned().unwrap_or_default());
+    }
     let subs = subscriptions(&mut conn, me, me.id()).await?;
     let kept_year = kept(&mut conn, me.id(), ys, ye).await?;
     let my_allowance = allowance(&mut conn, me.id(), me).await?;
@@ -429,6 +454,8 @@ pub async fn home(db: &DbPool, me: &Me) -> Result<Value> {
     let mut body = me.to_json();
     body["mine"] = mine;
     body["worth_due"] = worth_due;
+    body["returns_due"] = json!(returns_due);
+    body["goal"] = goals::load(&mut conn, me).await?;
     body["ended"] = ended;
     body["bought_for"] = bought_for;
     body["subs"] = subs;
@@ -470,55 +497,100 @@ async fn subscriptions(conn: &mut PgConnection, me: &Me, member: i64) -> Result<
     list(conn, me, subs::ACTIVE, "r.renews_on, r.id", member).await
 }
 
-/// A member's ended requests and small buys, newest first.
-pub async fn history(db: &DbPool, me: &Me, member: i64) -> Result<Value> {
+/// What of a member's history to show (NOD-63).
+#[derive(Debug, Default)]
+pub struct Find {
+    /// Lower case words that a title has all of, in any order.
+    words: Vec<String>,
+    /// Rows of each kind.
+    rows: i64,
+}
+
+impl Find {
+    pub fn new(q: Option<&str>, rows: Option<i64>) -> Find {
+        Find {
+            words: q
+                .unwrap_or_default()
+                .split_whitespace()
+                .take(MAX_FIND_WORDS)
+                .map(str::to_lowercase)
+                .collect(),
+            rows: rows
+                .unwrap_or(HISTORY_ROWS)
+                .clamp(HISTORY_ROWS, MAX_HISTORY_ROWS),
+        }
+    }
+
+    /// Cut a list fetched with one row too many: whether there are more.
+    fn cut(&self, list: &mut Value) -> bool {
+        let Some(list) = list.as_array_mut() else {
+            return false;
+        };
+        let more = list.len() as i64 > self.rows;
+        list.truncate(self.rows as usize);
+        more
+    }
+}
+
+/// The SQL for a title that has every word of `$n`.
+fn has_words(title: &str, n: u8) -> String {
+    format!("NOT EXISTS (SELECT 1 FROM unnest(${n}::text[]) w WHERE strpos(lower({title}), w) = 0)")
+}
+
+/// The ended requests whose `column` is `member`, newest first, one more
+/// than asked for if there are.
+async fn ended(
+    conn: &mut PgConnection,
+    me: &Me,
+    column: &str,
+    member: i64,
+    find: &Find,
+) -> Result<Value> {
+    let sql = format!(
+        "SELECT coalesce(jsonb_agg({REQUEST_JSON} ORDER BY r.ended_at DESC, r.id DESC), '[]')
+         FROM requests r WHERE r.id IN (
+             SELECT q.id FROM requests q
+             WHERE q.household_id = $2 AND q.{column} = $3 AND q.ended_at IS NOT NULL
+                 AND q.state IN ('bought', 'returned', 'refused', 'withdrawn', 'expired') AND {}
+             ORDER BY q.ended_at DESC, q.id DESC LIMIT $5)",
+        has_words("q.title", 4)
+    );
+    Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .bind(me.id())
+        .bind(me.household())
+        .bind(member)
+        .bind(&find.words)
+        .bind(find.rows + 1)
+        .fetch_one(&mut *conn)
+        .await?)
+}
+
+/// A member's ended requests, what they bought for the other member
+/// (NOD-59), and small buys, newest first, with which of them have older
+/// ones.
+pub async fn history(db: &DbPool, me: &Me, member: i64, find: &Find) -> Result<Value> {
     let mut conn = db.acquire().await?;
-    let requests = list(
-        &mut conn,
-        me,
-        &format!(
-            "r.state IN ('bought', 'returned', 'refused', 'withdrawn', 'expired')
-             AND r.id IN (SELECT id FROM requests WHERE requester_id = $3
-                          AND ended_at IS NOT NULL ORDER BY ended_at DESC LIMIT {HISTORY_ROWS})"
-        ),
-        "r.ended_at DESC",
-        member,
-    )
-    .await?;
-    let small: Value = sqlx::query_scalar(
+    let mut requests = ended(&mut conn, me, "requester_id", member, find).await?;
+    let mut bought_for = ended(&mut conn, me, "buyer_id", member, find).await?;
+    let mut small: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "SELECT coalesce(jsonb_agg(jsonb_build_object(
              'id', s.id, 'title', s.title, 'price_cents', s.price_cents,
-             'category', s.category, 'at', s.at) ORDER BY s.at DESC), '[]')
-         FROM (SELECT * FROM small_buys WHERE member_id = $1
-               ORDER BY at DESC LIMIT $2) s",
-    )
+             'category', s.category, 'at', s.at) ORDER BY s.at DESC, s.id DESC), '[]')
+         FROM (SELECT * FROM small_buys b WHERE b.member_id = $1 AND {}
+               ORDER BY b.at DESC, b.id DESC LIMIT $3) s",
+        has_words("b.title", 2)
+    )))
     .bind(member)
-    .bind(HISTORY_ROWS)
+    .bind(&find.words)
+    .bind(find.rows + 1)
     .fetch_one(&mut *conn)
     .await?;
-    // what they bought for the other member (NOD-59)
-    let other = if member == me.id() {
-        me.partner.as_ref().map(|p| p.id)
-    } else {
-        Some(me.id())
-    };
-    let bought_for = match other {
-        Some(other) => {
-            list(
-                &mut conn,
-                me,
-                &format!(
-                    "r.id IN (SELECT id FROM requests WHERE buyer_id = {member}
-                              ORDER BY ended_at DESC LIMIT {HISTORY_ROWS})"
-                ),
-                "r.ended_at DESC",
-                other,
-            )
-            .await?
-        }
-        None => json!([]),
-    };
-    Ok(json!({ "requests": requests, "bought_for": bought_for, "small_buys": small }))
+    let more = json!({
+        "requests": find.cut(&mut requests),
+        "bought_for": find.cut(&mut bought_for),
+        "small_buys": find.cut(&mut small),
+    });
+    Ok(json!({ "requests": requests, "bought_for": bought_for, "small_buys": small, "more": more }))
 }
 
 /// The partner's requests that could make gifts: refused, withdrawn,

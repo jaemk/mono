@@ -7,6 +7,7 @@ use crate::accounts::Me;
 use crate::error::{ApiError, Result};
 use crate::money::{check_price, days_text, dollars};
 use crate::notify::{self, Note};
+use crate::returns;
 use crate::rules;
 use crate::subs::{self, cost, per, year_cents, Every};
 use axum::http::StatusCode;
@@ -82,7 +83,7 @@ impl Clean {
 
 /// Trimmed text of `min..=max` characters. Line breaks are kept where
 /// `lines` allows them; other control characters are refused.
-fn text(raw: &str, what: &str, min: usize, max: usize, lines: bool) -> Result<String> {
+pub fn text(raw: &str, what: &str, min: usize, max: usize, lines: bool) -> Result<String> {
     let s = raw.trim();
     let n = s.chars().count();
     if n < min || n > max {
@@ -161,7 +162,8 @@ impl Draft {
 /// and what was paid so far (NOD-55), and `instead_of` is the one that would
 /// end if this is bought. `buyer` is the requester's partner, once they
 /// bought it for them (NOD-59). `prior` is how the request it was asked
-/// again from ended (NOD-16).
+/// again from ended (NOD-16). `return_by` is the last day to return it, and
+/// `return_due` whether keeping it is being asked about (NOD-61).
 pub const REQUEST_JSON: &str = "(jsonb_build_object(
     'id', r.id, 'requester_id', r.requester_id,
     'requester', (SELECT name FROM members WHERE id = r.requester_id),
@@ -213,6 +215,7 @@ pub const REQUEST_JSON: &str = "(jsonb_build_object(
     'renewed', (SELECT jsonb_build_object('at', p.at, 'cents', p.cents) FROM renewals p
         WHERE p.request_id = r.id AND NOT p.voided ORDER BY p.at DESC, p.id DESC LIMIT 1)) END
     || jsonb_build_object('buyer_id', r.buyer_id,
+    'return_by', r.return_by, 'return_due', r.return_due,
     'buyer', (SELECT name FROM members WHERE id = r.buyer_id),
     'prior', (SELECT jsonb_build_object('state', p.state, 'ended_at', p.ended_at)
         FROM requests p WHERE p.id = r.prior_id),
@@ -325,7 +328,7 @@ fn state_words(state: &str) -> &'static str {
 }
 
 /// `409` for an action the request's state doesn't allow.
-fn not_now(r: &Req) -> ApiError {
+pub fn not_now(r: &Req) -> ApiError {
     ApiError::conflict(format!("this request is {}", state_words(&r.state)))
 }
 
@@ -346,7 +349,7 @@ fn partner_only(r: &Req, me: &Me) -> Result<()> {
 }
 
 /// Undoing or returning a purchase is up to whoever paid for it (NOD-46).
-fn buyer_only(r: &Req, me: &Me) -> Result<()> {
+pub fn buyer_only(r: &Req, me: &Me) -> Result<()> {
     if r.is(&["bought"]) && r.buyer_id.unwrap_or(r.requester_id) != me.id() {
         return Err(ApiError::forbidden(
             "only the person who bought it can do that",
@@ -928,13 +931,15 @@ pub async fn skip_wait(db: &DbPool, me: &Me, id: i64) -> Result<()> {
 
 /// Mark an approved request bought (NOD-18). The actual price defaults to
 /// the approved amount and must be within the price slack of it. A
-/// subscription starts, with its first payment now or on `first_on` (NOD-55).
+/// subscription starts, with its first payment now or on `first_on` (NOD-55);
+/// anything else can have a last day to return it, `return_by` (NOD-61).
 pub async fn bought(
     db: &DbPool,
     me: &Me,
     id: i64,
     actual_cents: Option<i64>,
     first_on: Option<&str>,
+    return_by: Option<&str>,
 ) -> Result<()> {
     let mut tx = db.begin().await?;
     let r = lock(&mut tx, me, id).await?;
@@ -970,13 +975,14 @@ pub async fn bought(
         Some(every) => subs::start(&mut tx, me, &r, every, actual, first_on).await?,
         None => None,
     };
+    let return_by = returns::start(&mut tx, me, &r, return_by).await?;
     subs::replace_earlier(&mut tx, me, id).await?;
     event(
         &mut tx,
         id,
         Some(me.id()),
         "bought",
-        json!({ "actual_cents": actual, "every": r.every, "first_on": first }),
+        json!({ "actual_cents": actual, "every": r.every, "first_on": first, "return_by": return_by }),
     )
     .await?;
     if let Some(partner) = &me.partner {
@@ -1091,6 +1097,7 @@ pub async fn not_bought(db: &DbPool, me: &Me, id: i64) -> Result<()> {
                  WHEN parked_until > now() THEN 'parked'
                  WHEN decide_after > now() THEN 'cooling' ELSE 'waiting' END,
              bought_at = NULL, actual_cents = NULL, buyer_id = NULL, ended_at = NULL,
+             return_by = NULL, return_ask_on = NULL, return_due = false,
              approval_ends = CASE WHEN approved_cents IS NOT NULL
                  THEN greatest(approval_ends, now() + interval '1 day') END
          WHERE id = $1 AND bought_at > now() - make_interval(hours => $2)",
@@ -1245,7 +1252,8 @@ pub async fn returned(db: &DbPool, me: &Me, id: i64) -> Result<()> {
         ));
     }
     let actual: i64 = sqlx::query_scalar(
-        "UPDATE requests SET state = 'returned', ended_at = now()
+        "UPDATE requests SET state = 'returned', ended_at = now(),
+             return_by = NULL, return_ask_on = NULL, return_due = false
          WHERE id = $1 RETURNING coalesce(actual_cents, price_cents)",
     )
     .bind(id)
@@ -1599,6 +1607,9 @@ pub async fn view(db: &DbPool, me: &Me, id: i64) -> Result<Value> {
     if requester != me.id() {
         v["my_allowance"] = crate::summary::allowance(&mut conn, me.id(), me).await?;
         v["my_buys"] = crate::summary::buys(&mut conn, me.id(), me).await?;
+    } else {
+        // what letting it go would count toward (NOD-62)
+        v["goal"] = crate::goals::load(&mut conn, me).await?;
     }
     v["to_decide"] = json!(to_decide(&mut conn, me).await?);
     Ok(v)

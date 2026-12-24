@@ -185,6 +185,15 @@ At any time after buying, the requester can mark it returned, which asks first a
 Returned, it no longer counts toward the allowance or the purchase limit of the period it was bought
 in. The approver is notified of either, and both are in the history.
 
+### NOD-61
+Marking a purchase bought can say the last day to return it, from tomorrow to a year out. Whoever paid
+for it (NOD-59) can set, change, or clear that day on its page for as long as it is bought, and both
+members see it there until it is over. Three days before it, or the day after it was set when that is
+later, whoever paid is notified, asking whether they are keeping it, with a `yes, keep it` button
+that answers without opening nod. The home page asks too, one purchase at a time, the soonest first,
+with `yes, keep it` and `I returned it` (NOD-46), until it is answered or the day is over. Changing the
+day asks again. The day set and keeping it are in the history. A subscription has no such day.
+
 ### NOD-59
 The approver can buy a partner's request for them, while it is cooling, waiting, parked, or approved,
 by saying what it cost; the price asked for is filled in, and the price slack doesn't apply. The
@@ -281,6 +290,13 @@ change, edit, decision, and comment is kept in the request's history in order, w
 History is never edited or deleted. A comment being written is kept until it is sent, for as long as
 the app stays open, whatever else is done or looked at meanwhile.
 
+### NOD-63
+The history page lists a member's ended requests, what they bought for the other (NOD-59), and small
+buys, newest first, 100 of each, with `show older` under each that has more. Typing in its search box
+narrows all three to titles with every word typed, in any order and ignoring case. What is looked for
+is in the page's address, so going back returns to it, and it carries over between the two members'
+histories.
+
 ### NOD-45
 The last thing said about a request is its latest comment, or note with a yes, a "not now", or a no,
 whichever came later. A member's own requests show it, cut to two lines, where they are listed, when
@@ -311,6 +327,13 @@ approved amount), and what returned ones cost, in the period each ended. Request
 again (NOD-16) count once, by the last one in the chain: its price if it ended in one of those,
 nothing if it was bought or is still open. Parked requests count as nothing until they end. The api calls it `kept`; the interface says
 `asked for but not spent`.
+
+### NOD-62
+A member can name one thing they are saving for and its price. The money they don't spend (NOD-23)
+from when they set it counts toward it; changing its name or price keeps what counted, and removing it,
+which asks first, doesn't. The home page shows how much of the price that comes to as a bar, and
+once it is all of it, a link to ask for it. Their own open request says what not buying it would put
+toward it, unless it looks like (NOD-48) the thing itself. The partner never sees it.
 
 ## After buying
 
@@ -366,11 +389,12 @@ A member is notified when:
 - a month ended that they did something in (NOD-50)
 - their partner asked for more time to buy something, or gave them more (NOD-52)
 - a subscription of theirs is due for "still using it?" (NOD-57)
+- something they paid for can't be returned for much longer, asking whether they keep it (NOD-61)
 - a partner's subscription changed price, was cancelled, or wasn't cancelled after all (NOD-55, NOD-56)
 
 ### NOD-51
 Between 22:00 and 8:00, by the household's time zone, notifications that nobody just caused (a wait
-that ended, a request back from later, an approval about to end, "worth it?", and "still using it?") are held until 8:00:
+that ended, a request back from later, an approval about to end, "worth it?", "still using it?", and "keeping it?") are held until 8:00:
 not pushed, and not shown by a device that fetches meanwhile. The requests themselves move on time.
 One held about something settled by then is dropped. What a member does is notified at once at any
 hour.
@@ -434,8 +458,8 @@ outside. What is shown dims when the page that replaces it is slow to load. The 
 dark as the device is set.
 
 ### NOD-31
-`mine` shows, in order: a "still using it?" (NOD-57) and a "worth it?" prompt if one is due; what was asked for but not
-spent this year, if anything, this month's spend against the allowance, and this period's purchases
+`mine` shows, in order: a "keeping it?" (NOD-61), a "still using it?" (NOD-57), and a "worth it?" prompt if one is due; what was asked for but not
+spent this year, if anything, what they are saving for (NOD-62), this month's spend against the allowance, and this period's purchases
 against the limit, for each that is set, each a bar with what is approved and not bought yet as a
 part of its own; and the member's requests grouped as approved (go buy, with time left), waiting on
 <partner>, sleeping on it (cooling, with time left and a bar filling toward `decide_after`), later
@@ -443,7 +467,7 @@ part of its own; and the member's requests grouped as approved (go buy, with tim
 again). What happens soonest comes first in each open group, and what ended last in the last one.
 Each group hides when empty. An approved request has a button to buy it at its link, if
 it has one, and one to say it was bought, which opens its page at what it cost.
-Below them are links to history, stats, and gift ideas. A fixed bottom button reads `ask for
+Below them are links to history, stats, gift ideas, and, until something is, saving for something. A fixed bottom button reads `ask for
 something`.
 
 ### NOD-32
@@ -466,7 +490,7 @@ again, with a way to start over. Sending, logging, or cancelling it forgets it. 
 the app starts a new one. Edits and asking again are not kept (NOD-60).
 
 ### NOD-60
-Leaving an edit, asking again, or the rules form with changes not saved asks first, whether by a link
+Leaving an edit, asking again, the rules form, or the form for what they are saving for with changes not saved asks first, whether by a link
 or the browser's back; staying keeps what was typed. `cancel` doesn't ask. A background refresh never
 redraws the page while an action is being sent.
 
@@ -491,7 +515,7 @@ amount.
 A sweep every 15 seconds moves cooling requests to waiting, parked requests back to waiting, and
 approved requests to expired when due, renews subscriptions, each payment missed while the server was
 down included (NOD-55), and sends the notifications those changes call for and the
-approval-ending, "worth it?", "still using it?", and recap (NOD-50) ones. About once an hour it also deletes expired
+approval-ending, "worth it?", "still using it?", "keeping it?" (NOD-61), and recap (NOD-50) ones. About once an hour it also deletes expired
 sessions, invite and reset links, and lockouts, and notifications more than 30 days old, seen or
 not. The sweep holds a postgres advisory lock, so each change is made once even with more than one
 machine running it.

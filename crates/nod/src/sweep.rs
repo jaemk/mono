@@ -6,6 +6,7 @@
 use crate::error::Result;
 use crate::notify::{self, Note};
 use crate::requests::{self, day_text};
+use crate::returns;
 use crate::subs::{self, cost, Every};
 use crate::summary::{self, WORTH_DAYS};
 use common::db::DbPool;
@@ -33,6 +34,8 @@ pub struct Swept {
     /// NOD-57).
     pub renewed: u64,
     pub still: u64,
+    /// "Keeping it?" asked of what can still be returned (NOD-61).
+    pub keeping: u64,
     /// Notifications held overnight that went out (NOD-51).
     pub released: u64,
 }
@@ -46,6 +49,7 @@ impl Swept {
             + self.worth
             + self.renewed
             + self.still
+            + self.keeping
             + self.released
     }
 }
@@ -240,6 +244,7 @@ pub async fn run(db: &DbPool, now: Timestamp) -> Result<Swept> {
     swept.worth = rows.len() as u64;
 
     (swept.renewed, swept.still) = subs::sweep(&mut tx, now).await?;
+    swept.keeping = returns::sweep(&mut tx, now).await?;
 
     tx.commit().await?;
     Ok(swept)
