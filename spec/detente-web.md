@@ -26,12 +26,15 @@ and api responses are `Cache-Control: private, no-store`.
 ### DWEB-4
 `/login?next=<path>` goes to GitHub with a random state and a PKCE challenge, kept in a cookie
 for ten minutes and used once. `/callback` refuses an answer whose state is not the cookie's.
-After signing in the user is at `next`, when it is a path of the site.
+After signing in the user is at `next`, when it is a path of the site. One that failed says why, and
+trying again is the same sign in to the same page. While still signed in, one that was cancelled or
+is over (the browser's back button leads to it) goes on to the page instead of failing.
 
 ### DWEB-5
 There is no database. The session (login, tokens, and when it began) is in an encrypted
 `HttpOnly`, `SameSite=Lax` cookie, `__Host-` prefixed and `Secure` with https. It lasts 30 days from its last new token (a
-token lasts 8 hours, so from about its last use), and at most 180 days from the sign in.
+token lasts 8 hours, so from about its last use), and at most 180 days from the sign in. An OAuth
+app's token is never renewed, so its session is, once a day when used.
 
 ### DWEB-6
 Anyone with a GitHub account may sign in. When `DETENTE_ALLOWED_USERS` (comma separated) lists
@@ -45,7 +48,8 @@ before it had the new cookie. One login's refresh does not hold up another's. Wh
 cookie is cleared.
 
 ### DWEB-9
-`POST /logout` revokes the token and clears the cookie. It needs the site's own `Origin`.
+`POST /logout` revokes the token and clears the cookie. It needs the site's own `Origin`. The page
+asks first when comments not sent yet are kept in the browser, as they go with the sign in.
 
 ## Reading
 
@@ -133,11 +137,12 @@ A pull request's GitHub path on the site's host (`/<owner>/<repo>/pull/<number>`
 after it) redirects to its page, so changing only the host of a GitHub link opens it here.
 
 ### DWEB-22
-Signing in goes to the GitHub App's install page instead of `next` when the app has no
-installation the user can use. Until it has one, the first page starts with a box saying so, with
+Signing in goes to the GitHub App's install page instead of the first page when the app has no
+installation the user can use; on the way to another page it goes there, as a public one shows. Until it has one, the first page starts with a box saying so, with
 a button to install it. When GitHub refuses as the app is not installed on a repository, the
 error says that, and a pull request or repository not found offers "Install the app on this
-repository" under Try again.
+repository" under Try again, and signing in with OAuth where that is offered. Signed in with OAuth
+there is nothing to install, so neither is.
 
 ### DWEB-23
 `/pr/<owner>/<repo>` lists the repository's pull requests and `/issues/<owner>/<repo>` its issues,
@@ -289,7 +294,8 @@ open thread on outdated code is counted apart from the open ones the bar goes th
 ### DWEB-45
 Signed out, `/` says what the site is, what it keeps, and what it may do, with screenshots and
 a link to sign in; `/about` says what is stored, what the GitHub App's permissions are for, how
-to take its access away, and where to report a problem. Both may be listed by search engines
+to take its access away, and where to report a problem. Any other page signed out names what it is of,
+with the sign in that comes back to it and the same thing on GitHub. Both may be listed by search engines
 and carry Open Graph tags; every other page stays `noindex`. Signed in, `/` is the app.
 
 ### DWEB-46
@@ -315,6 +321,9 @@ app is not installed, the page says so at its top, for the rest of the visit to 
 repository or until a write goes through, with the links to install the app and (where offered) to sign in with OAuth.
 The foot of the first page names the sign in held, "with OAuth (all your repositories)" or "with the
 GitHub App (where it is installed)", and where both are offered has a link to switch to the other.
+Which was last signed in with is kept in a cookie for a year: `/login` without `with` is that one
+again (`with=app` names the GitHub App). The signed out pages offer both. What the page learned of a
+sign in during a visit is dropped when another starts.
 
 ### DWEB-49
 The Checks card shows the checks that failed or are running; more than five that passed or

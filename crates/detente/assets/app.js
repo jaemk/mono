@@ -308,6 +308,7 @@
     error.status = answer.status;
     error.kind = body.kind;
     error.retryAfter = body.retry_after;
+    error.wider = body.wider;
     throw error;
   }
 
@@ -380,11 +381,15 @@
     $("bar").hidden = true;
     if (error.signedOut) {
       $("masthead").hidden = true;
+      forgetVisit();
+      const [, kind, owner, repo, number] = location.pathname.split("/");
       show(el("div", { class: "center" },
         el("h1", {}, "detente"),
-        el("p", { class: "muted" }, "Review pull requests on your phone."),
-        el("p", {}, el("a", { class: "button", href: signIn() }, "Sign in with GitHub")),
-        el("p", { class: "small" }, el("a", { href: "/about" }, "About and privacy"))));
+        el("p", { class: "muted" }, UNDER[kind] && repo ? `Sign in to see ${owner}/${repo}${/^\d+$/.test(number) && kind !== "run" ? ` #${number}` : ""}.` : "Review pull requests on your phone."),
+        el("p", {}, el("a", { class: "button primary", href: signIn() }, "Sign in with GitHub")),
+        error.wider && el("p", {}, el("a", { class: "button", href: signInPath(true) }, "Sign in with OAuth")),
+        error.wider && el("p", { class: "small muted" }, WIDER),
+        el("p", { class: "small links" }, location.pathname !== "/" && outside(onGitHub(), "Open on GitHub"), " ", el("a", { href: "/about" }, "About and privacy"))));
       return;
     }
     // Not found is most often a repository the app is not installed on: where to change that.
@@ -393,7 +398,11 @@
       ask("/api/me").then((me) => {
         const [lacks] = ofShown(me.missing);
         if (lacks) install.append(el("a", { class: "button", href: lacks.url }, "Give the app the permissions it lacks"));
-        else if (me.repositories) install.append(el("a", { class: "button", href: me.repositories }, "Install the app on this repository"));
+        // With OAuth there is nothing to install: it is not there, or not theirs to see.
+        else if (!me.wide && me.repositories) {
+          install.append(el("a", { class: "button", href: me.repositories }, "Install the app on this repository"));
+          if (me.wider) install.after(el("p", {}, el("a", { class: "button", href: signInPath(true) }, "Sign in with OAuth")));
+        }
       }).catch(() => {});
     }
     show(el("div", { class: "center" },
@@ -920,7 +929,15 @@
       if (wanted) location.assign(named(wanted) || searchPath(wanted));
     };
     const leaving = el("span", { role: "status" });
-    const out = el("button", { type: "button", class: "plain", on: { click: () => act([out], leaving, async () => {
+    /** Whether comments not sent yet are kept, here or by another tab: they go with the sign in. */
+    const unsent = () => {
+      try {
+        return Object.entries(window.localStorage).some(([key, kept]) => /^\/(?:pending|writing):/.test(key.slice(me.login.length))
+          && key.startsWith(me.login) && !/^(?:\[\]|\{\}|null)$/.test(kept));
+      } catch { return false; }
+    };
+    const out = el("button", { type: "button", class: "plain", on: { click: () => (unsent() ? sure(out, "Comments you have not sent are deleted.", "Sign out", leave) : leave()) } }, "Sign out");
+    const leave = () => act([out], leaving, async () => {
       const answer = await reach("/logout", { method: "POST" });
       // Still signed in, so what is kept stays too.
       if (!answer.ok) throw new Error("Could not sign out. Try again.");
@@ -930,11 +947,11 @@
         for (const key of Object.keys(window.localStorage)) {
           if (key.startsWith(`${me.login}/`)) window.localStorage.removeItem(key);
         }
-        for (const key of Object.keys(window.sessionStorage)) window.sessionStorage.removeItem(key);
       } catch { /* nothing was kept */ }
+      forgetVisit();
       whoIs = null;
       start();
-    }) } }, "Sign out");
+    });
     // What finds each list again, to read more of it.
     const listed = "is:open sort:updated-desc";
     // One list shows at a time, the one last chosen or else the first with anything in it,
@@ -997,7 +1014,7 @@
       el("footer", { class: "pad small muted" },
         el("span", {}, `Signed in as ${me.login} with ${me.wide ? "OAuth (all your repositories)" : "the GitHub App (where it is installed)"}`),
         me.wider && el("a", { href: signInPath(!me.wide) }, me.wide ? "Switch to the GitHub App" : "Switch to OAuth"),
-        me.repositories && el("a", { href: me.repositories, rel: "noopener" }, "Choose the repositories shown"),
+        !me.wide && me.repositories && el("a", { href: me.repositories, rel: "noopener" }, "Choose the repositories shown"),
         el("a", { href: "/about" }, "About"), " ",
         out, " ", leaving));
     if (me.wide) bell();
@@ -2412,7 +2429,7 @@
       // In another tab, so what was written here stays to be sent again.
       if (error.signedOut) {
         status.replaceChildren("Signed out. ",
-          el("a", { href: "/login?next=%2F", target: "_blank", rel: "noopener" }, "Sign in again"), ", then send it again.");
+          el("a", { href: "/login", target: "_blank", rel: "noopener" }, "Sign in again"), ", then send it again.");
       }
       if (error.kind === "not_installed") readOnly(true);
       // What could not be shown here is on GitHub.
@@ -2537,7 +2554,7 @@
 
   const WIDER = "With OAuth, detente acts wherever your account can, on all your repositories, without the app being installed, and shows your notifications.";
   /** Signs in through the OAuth app, or the GitHub App, and comes back to the page shown. */
-  const signInPath = (oauth) => `/login?${oauth ? "with=oauth&" : ""}next=${shownAt()}`;
+  const signInPath = (oauth) => `/login?with=${oauth ? "oauth" : "app"}&next=${shownAt()}`;
   /** The repository of the page shown, as OWNER/NAME. */
   const repoShown = () => location.pathname.split("/").slice(2, 4).join("/");
   const wasReadOnly = () => {
@@ -2557,6 +2574,13 @@
       else window.sessionStorage.setItem("installed", me.installed ? "1" : "0");
     } catch { /* asked again */ }
   }
+  /** Drops what was learned of a sign in during this visit: the next one may reach other repositories. */
+  function forgetVisit() {
+    try {
+      for (const key of Object.keys(window.sessionStorage)) window.sessionStorage.removeItem(key);
+    } catch { /* nothing was kept */ }
+  }
+  document.addEventListener("click", (event) => { if (event.target.closest?.('a[href^="/login"]')) forgetVisit(); });
   /** Those of `missing` that are of the owner of the repository shown. */
   const ofShown = (missing) => (missing || []).filter((m) => m.account?.toLowerCase() === repoShown().split("/")[0].toLowerCase());
   /** What is missing as it is kept once put off: when something else is, it is said again. */

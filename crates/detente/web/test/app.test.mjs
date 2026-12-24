@@ -106,6 +106,48 @@ test("signed out, every page offers to sign in and come back", async () => {
   // A search comes back as it was asked.
   const search = await page("/search?q=is%3Aopen", { "/api/me": [401, { error: "signed out" }], "/api/search?q=is%3Aopen": [401, { error: "signed out" }] });
   assert.equal(search.view.querySelector("a.button").getAttribute("href"), "/login?next=%2Fsearch%3Fq%3Dis%253Aopen");
+  // It says what is behind the sign in, with the way to it on GitHub, and the other sign in where there is one.
+  const links = (v) => [...v.querySelectorAll("a")].map((a) => [a.textContent, a.getAttribute("href")]);
+  assert.match(view.textContent, /Sign in to see o\/r #7\./);
+  assert.deepEqual(links(view).slice(1), [["Open on GitHub", "https://github.com/o/r/pull/7"], ["About and privacy", "/about"]]);
+  const code = await page("/code/o/r", { "/api/repo/o/r/files": [401, { error: "signed out", wider: true }], "/api/repo/o/r/tree": [401, { error: "signed out", wider: true }] });
+  assert.match(code.view.textContent, /Sign in to see o\/r\./);
+  assert.deepEqual(links(code.view)[1], ["Sign in with OAuth", "/login?with=oauth&next=%2Fcode%2Fo%2Fr"]);
+  const first = await page("/", { "/api/me": [401, { error: "signed out" }], "/api/pulls": [401, { error: "signed out" }] });
+  assert.match(first.view.textContent, /Review pull requests on your phone\./);
+  assert.deepEqual(links(first.view), [["Sign in with GitHub", "/login?next=%2F"], ["About and privacy", "/about"]]);
+});
+
+test("what was learned of one sign in is not taken for another's", async () => {
+  const given = { "/api/me?installed=true": { login: "me", wide: true, wider: true, installed: true, repositories: "https://github.com/apps/x/installations/new" }, "/api/pulls": { requested: none, mine: none, reviewed: none } };
+  const { view, window } = await page("/", given, (w) => {
+    w.sessionStorage.setItem("installed", "1");
+    w.sessionStorage.setItem("repos", '["o/r"]');
+  });
+  const link = (text) => [...view.querySelectorAll("a")].find((a) => a.textContent === text);
+  assert.equal(link("Choose the repositories shown"), undefined, "with OAuth they are all shown");
+  window.document.querySelector(".brand").click();
+  assert.equal(window.sessionStorage.length, 2);
+  link("Switch to the GitHub App").click();
+  assert.equal(window.sessionStorage.length, 0, "whether the app is installed is asked again");
+});
+
+test("signing out asks first when comments not sent would go", async () => {
+  const given = { "/api/me": { login: "me" }, "/api/me?installed=true": { login: "me" }, "/api/pulls": { requested: none, mine: none, reviewed: none }, "/logout": [204, {}] };
+  const { view, window, asked } = await page("/", given, (w) => {
+    w.localStorage.setItem("me/writing:o/r/7", "{}");
+    w.localStorage.setItem("me/pending:o/r/7", '[{"body":"hold on"}]');
+  });
+  button(view, "Sign out").click();
+  const asks = view.querySelector("footer .sure");
+  assert.match(asks.textContent, /Comments you have not sent are deleted\./);
+  button(asks, "Cancel").click();
+  assert.ok(!asked.includes("POST /logout"));
+  button(view, "Sign out").click();
+  button(view.querySelector("footer .sure"), "Sign out").click();
+  await settle(window);
+  assert.ok(asked.includes("POST /logout"));
+  assert.equal(window.localStorage.length, 0);
 });
 
 test("the worker keeping the shell is registered, and a lost network is said in words", async () => {
@@ -198,6 +240,13 @@ test("a page that fails leads to the same thing on GitHub", async () => {
   const me = { "/api/me": { login: "me", repositories: "https://github.com/apps/x/installations/new" } };
   const refused = { ...me, "/api/issue/o/r/9": [403, { error: "The GitHub App is not installed on this repository.", kind: "not_installed" }] };
   assert.deepEqual((await there("/issue/o/r/9", refused)).slice(2), ["The GitHub App is not installed on this repository.", true]);
+  const ways = async (more) => {
+    const { view, window } = await page("/issue/o/r/9", { "/api/me": { ...me["/api/me"], ...more } });
+    await settle(window);
+    return [...view.querySelectorAll("a.button")].map((a) => a.textContent);
+  };
+  assert.deepEqual(await ways({ wider: true }), ["Install the app on this repository", "Sign in with OAuth"]);
+  assert.deepEqual(await ways({ wide: true, wider: true }), [], "with OAuth there is nothing to install");
   const limited = { ...me, "/api/pull/o/r/7": [429, { error: "GitHub's rate limit for your account is used up. Try again in 5 minutes.", kind: "rate_limited", retry_after: 300 }] };
   assert.deepEqual((await there("/pr/o/r/7", limited)).slice(2), ["GitHub's rate limit for your account is used up. Try again in 5 minutes.", false]);
 });
@@ -267,7 +316,7 @@ test("where the app is not installed the page says so, and offers OAuth", async 
   const held = await page("/", { "/api/me": { login: "me", installed: true, wide: true, wider: true }, "/api/pulls": lists });
   assert.equal(signedIn(held), "Signed in as me with OAuth (all your repositories)");
   const back = [...held.view.querySelectorAll("a")].filter((a) => /^Switch|OAuth/.test(a.textContent));
-  assert.deepEqual(back.map((a) => [a.textContent, a.getAttribute("href")]), [["Switch to the GitHub App", "/login?next=%2F"]]);
+  assert.deepEqual(back.map((a) => [a.textContent, a.getAttribute("href")]), [["Switch to the GitHub App", "/login?with=app&next=%2F"]]);
   // Where no OAuth app is set there is nothing to switch to.
   const only = await page("/", { "/api/me": { login: "me", installed: true, wide: false, wider: false }, "/api/pulls": lists });
   assert.equal(signedIn(only), "Signed in as me with the GitHub App (where it is installed)");
@@ -1855,7 +1904,7 @@ test("what is written is kept, pending comments are edited, and old ones are not
   button(thread, "Reply").click();
   await settle(window);
   const link = thread.querySelector("[role=status] a");
-  assert.deepEqual([link.getAttribute("href"), link.target, thread.querySelector("textarea").value], ["/login?next=%2F", "_blank", "more"]);
+  assert.deepEqual([link.getAttribute("href"), link.target, thread.querySelector("textarea").value], ["/login", "_blank", "more"]);
   assert.match(link.parentElement.textContent, /Signed out\. Sign in again, then send it again\./);
 
   // The review sends the two that stand, and keeps the old one.

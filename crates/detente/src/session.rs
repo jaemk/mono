@@ -12,12 +12,17 @@ use crate::{github, Config, Resources, State};
 
 const SESSION: &str = "detente";
 const SIGNING_IN: &str = "detente-signing-in";
+const WAY: &str = "detente-way";
 
 /// How long a session cookie lasts unused, how long a sign in lasts however much it is used
 /// (a refresh token's life), and how long one of signing in lasts.
 const SESSION_SECS: i64 = 30 * 24 * 60 * 60;
 const SIGNED_IN_SECS: i64 = 180 * 24 * 60 * 60;
 const SIGNING_IN_SECS: i64 = 10 * 60;
+/// How long the way last signed in with is remembered.
+const WAY_SECS: i64 = 365 * 24 * 60 * 60;
+/// How old a session whose token is never refreshed gets before its cookie is renewed.
+const RENEW_SECS: i64 = 24 * 60 * 60;
 
 /// How long a refreshed session is given to requests still holding the old one: a phone that
 /// lost the answer with the new cookie asks again with the old.
@@ -49,6 +54,17 @@ impl Session {
     /// within 180.
     fn stands(&self, now: i64) -> bool {
         now - self.since < SESSION_SECS && now - self.first.unwrap_or(self.since) < SIGNED_IN_SECS
+    }
+
+    /// The session used at `now`, when its cookie is to be put again so that it lasts on from
+    /// there: a token that is refreshed does that by itself, an OAuth app's never is (DWEB-5).
+    pub fn renewed(&self, now: i64) -> Option<Session> {
+        let due = self.expires.is_none() && now - self.since >= RENEW_SECS;
+        due.then(|| Session {
+            first: Some(self.first.unwrap_or(self.since)),
+            since: now,
+            ..self.clone()
+        })
     }
 }
 
@@ -113,8 +129,17 @@ fn read<T: DeserializeOwned>(state: &Resources, jar: &CookieJar, of: &'static st
     serde_json::from_slice(&json).ok()
 }
 
+/// Keeps who is signed in, and apart from it by which way, which outlasts the session.
 pub fn put_session(state: &Resources, jar: CookieJar, s: &Session) -> Result<CookieJar, String> {
+    let way = if s.wide { "oauth" } else { "app" };
+    let jar = jar.add(cookie(&state.config, WAY, way.to_owned(), WAY_SECS));
     put(state, jar, SESSION, s, SESSION_SECS)
+}
+
+/// Whether this browser last signed in through the OAuth app (DWEB-48).
+pub fn was_wide(state: &Resources, jar: &CookieJar) -> bool {
+    jar.get(&name(&state.config, WAY))
+        .is_some_and(|c| c.value() == "oauth")
 }
 
 pub fn put_signing_in(
@@ -200,5 +225,18 @@ mod tests {
             !session(170, Some(0)).stands(180 * day),
             "signed in 180 days ago"
         );
+
+        // A token that does not expire is not refreshed: the session is renewed by use itself.
+        let used = session(10, None);
+        assert!(used.renewed(10 * day + 60).is_none());
+        let renewed = used.renewed(35 * day).unwrap();
+        assert_eq!(
+            (renewed.since, renewed.first),
+            (35 * day, Some(10 * day)),
+            "from its first day"
+        );
+        let mut expiring = session(10, None);
+        expiring.expires = Some(20 * day);
+        assert!(expiring.renewed(15 * day).is_none());
     }
 }

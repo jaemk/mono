@@ -1045,9 +1045,22 @@ async fn signing_in_goes_to_github_and_back_to_the_page() {
     let choose = me["repositories"].as_str().unwrap();
     assert!(choose.ends_with("/apps/detente-test/installations/new"));
 
-    // Used once.
+    // Used once: coming back to it, as with the browser's back button, is no failure while
+    // signed in.
     let again = callback(&server, "good", &sent["state"]).await;
-    again.assert_status_bad_request();
+    again.assert_status(StatusCode::SEE_OTHER);
+    assert_eq!(location(&again), "/");
+    assert_eq!(asked(&github, "token").len(), 1);
+    // Nor is thinking better of another sign in.
+    let sent = login(&server, "/pr/o/r/8").await;
+    let kept = server
+        .get("/callback")
+        .add_query_param("error", "access_denied")
+        .add_query_param("state", &sent["state"])
+        .await;
+    assert_eq!(location(&kept), "/pr/o/r/8");
+    let me: Value = server.get("/api/me").await.json();
+    assert_eq!(me["login"], "Ann");
 }
 
 /// DWEB-4
@@ -1063,9 +1076,12 @@ async fn an_answer_to_another_sign_in_is_refused() {
         .assert_status_bad_request();
     assert!(asked(&github, "token").is_empty());
 
-    let sent = login(&server, "/").await;
+    let sent = login(&server, "/pr/o/r/7?a=1&b=2").await;
     let refused = callback(&server, "bad", &sent["state"]).await;
     refused.assert_status(StatusCode::BAD_GATEWAY);
+    // Trying again leads to the same page.
+    let to = "href=\"/login?with=app&amp;next=%2Fpr%2Fo%2Fr%2F7%3Fa%3D1%26b%3D2\"";
+    assert!(refused.text().contains(to), "{}", refused.text());
     server.get("/api/me").await.assert_status_unauthorized();
     // DWEB-56: sign ins are counted.
     sign_in(&server).await;
@@ -1358,7 +1374,7 @@ async fn a_token_github_no_longer_takes_signs_out() {
     github.lock().unwrap().refuse = Some(StatusCode::UNAUTHORIZED);
     let pulls = server.get("/api/pulls").await;
     pulls.assert_status_unauthorized();
-    pulls.assert_json(&json!({ "error": "signed out", "kind": "signed_out" }));
+    pulls.assert_json(&json!({ "error": "signed out", "kind": "signed_out", "wider": false }));
     server.get("/api/me").await.assert_status_unauthorized();
 }
 
@@ -1655,7 +1671,11 @@ async fn a_github_link_with_this_host_opens_its_pull_request() {
 async fn without_an_installation_signing_in_goes_to_install_it() {
     let (server, github) = site(ORIGIN).await;
     github.lock().unwrap().installations = 0;
+    // On the way to a page it is let through: a public one shows.
     let sent = login(&server, "/pr/o/r/7").await;
+    let back = callback(&server, "good", &sent["state"]).await;
+    assert_eq!(location(&back), "/pr/o/r/7");
+    let sent = login(&server, "/").await;
     let back = callback(&server, "good", &sent["state"]).await;
     let to = location(&back);
     assert!(to.ends_with("/apps/detente-test/installations/new"), "{to}");
@@ -2963,6 +2983,10 @@ async fn the_first_page_says_what_the_site_is_until_signed_in() {
     let landing = server.get("/").await;
     let text = landing.text();
     assert!(text.contains("href=\"/login\"") && text.contains("href=\"/about\""));
+    assert!(
+        !text.contains("with=oauth"),
+        "no OAuth app is set (DWEB-48)"
+    );
     assert!(!text.contains("/app.js") && !text.contains("noindex") && !text.contains("{{"));
     assert!(text.contains(&format!("<link rel=\"canonical\" href=\"{ORIGIN}/\">")));
     assert!(text.contains(&format!("content=\"{ORIGIN}/icon-512.png\"")));
@@ -3067,11 +3091,18 @@ async fn signing_in_with_wider_access_uses_the_oauth_app() {
     );
     assert_eq!(asked(&github, "revoked as"), [json!("Ov1.wide")]);
 
-    // The usual sign in is still the GitHub App's.
+    // The first page offers both, and signing in again is the way it was last.
+    assert!(server.get("/").await.text().contains("/login?with=oauth\""));
     let sent = login(&server, "/").await;
+    assert_eq!(sent["client_id"], "Ov1.wide");
+    // The GitHub App's is asked for by name, and is then the last.
+    let response = server.get("/login?with=app").await;
+    let url = reqwest::Url::parse(&location(&response)).unwrap();
+    let sent: HashMap<String, String> = url.query_pairs().into_owned().collect();
     assert_eq!(sent["client_id"], "Iv1.test");
     assert!(!sent.contains_key("scope"));
     callback(&server, "good", &sent["state"]).await;
+    assert_eq!(login(&server, "/").await["client_id"], "Iv1.test");
     let me: Value = server.get("/api/me").await.json();
     assert_eq!((&me["wide"], &me["wider"]), (&json!(false), &json!(true)));
 

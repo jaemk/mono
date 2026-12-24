@@ -105,6 +105,10 @@ const NOTES = [
 
 /** Whether the sign in is the OAuth app's. */
 let wide = false;
+/** Whether no one is signed in. */
+let signedOut = false;
+/** What the server puts in the signed out page where an OAuth app is set. */
+const WIDER = '<p><a class="button" href="/login?with=oauth">Sign in with OAuth</a></p><p class="small muted">With OAuth it acts in every repository your account can, without installing the app, and shows your notifications.</p>';
 /** What the app was not given where it is installed. */
 let missing = [];
 
@@ -202,13 +206,19 @@ function answer(url) {
       return route.fulfill({ contentType: "image/svg+xml", body: `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="hsl(${hue} 60% 55%)"/></svg>` });
     }
     if (url.host !== "detente.test") return route.abort();
+    if (url.pathname.startsWith("/api/") && signedOut) {
+      return route.fulfill({ status: 401, contentType: "application/json", body: JSON.stringify({ error: "signed out", kind: "signed_out", wider: true }) });
+    }
     if (url.pathname.startsWith("/api/")) {
       const body = answer(url);
       return route.fulfill({ status: body ? 200 : 404, contentType: "application/json", body: JSON.stringify(body || { error: "not in the fixture" }, pictured) });
     }
-    const name = { "/about": "about.html", "/landing": "landing.html" }[url.pathname] || url.pathname.slice(1);
+    const name = { "/about": "about.html", "/landing": "landing.html", "/callback": "error.html" }[url.pathname] || url.pathname.slice(1);
     const file = fs.existsSync(path.join(assets, name)) && name ? name : "index.html";
-    return route.fulfill({ contentType: kinds[file.split(".").pop()], body: fs.readFileSync(path.join(assets, file)) });
+    const body = fs.readFileSync(path.join(assets, file));
+    // What the server puts in its own pages.
+    const filled = () => String(body).replace("{{wider}}", WIDER).replace("{{again}}", "/login").replace("{{said}}", "That sign in was cancelled or took too long.");
+    return route.fulfill({ contentType: kinds[file.split(".").pop()], body: file.endsWith(".html") ? filled() : body });
   });
   const shot = async (name) => {
     await page.waitForTimeout(300);
@@ -259,6 +269,12 @@ function answer(url) {
   await shot("about");
   await open("/landing", "main");
   await shot("landing");
+  await open("/callback", "main");
+  await shot("error");
+  signedOut = true;
+  await open(`/pr/cli/cli/${fixture.pull.number}`, ".center");
+  await shot("signed-out");
+  signedOut = false;
   const { number } = fixture.pull;
   await open(`/pr/cli/cli/${number}`, ".ln");
   await shot("pull");
@@ -268,6 +284,10 @@ function answer(url) {
   await shot("thread");
   await page.locator(".thread .dots").first().click();
   await shot("comment-menu");
+  await open(`/pr/cli/cli/${number}`, ".ln");
+  await page.locator(".file .ln.add .n").nth(3).click();
+  await page.locator(".file .compose", { has: page.getByRole("button", { name: "Suggest a change" }) }).evaluate((e) => e.scrollIntoView({ block: "center" }));
+  await shot("line-comment");
   await open(`/pr/cli/cli/${number}#${new URL(fixture.pull.reviewThreads.nodes[1].comments.nodes[1].url).hash.slice(1)}`, ".aimed");
   await shot("comment-linked");
   if (size === "wide") {
