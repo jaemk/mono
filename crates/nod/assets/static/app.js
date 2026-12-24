@@ -922,14 +922,19 @@
         }), more ? el("p", { class: "hint" }, `${more} more to rate after this.`) : null));
       // in each group, what happens soonest comes first
       const by = (s, when) => d.mine.filter((r) => r.state === s).sort((a, b) => Date.parse(a[when]) - Date.parse(b[when]));
-      const approved = by("approved", "approval_ends").map((r) => tag(r, [el("span", { class: "go" }, untilText(r.approval_ends) + " left"), r.every ? " to start" : " to buy",
-        r.approved_cents !== r.price_cents ? `, up to ${dollars(r.approved_cents)}` : "", r.time_asked ? ", more time asked for" : ""]));
+      const approved = by("approved", "approval_ends").map((r) => {
+        const t = tag(r, [el("span", { class: "go" }, untilText(r.approval_ends) + " left"), r.every ? " to start" : " to buy",
+          r.approved_cents !== r.price_cents ? `, up to ${dollars(r.approved_cents)}` : "", r.time_asked ? ", more time asked for" : ""]);
+        if (r.link) t.append(el("div", { class: "shop-row" }, shopLink(r, "small")));
+        return t;
+      });
       const waiting = by("waiting", "asked_at").map((r) => tag(r, "asked " + ago(now() - Date.parse(r.asked_at)) + (canNudge(r) ? ", open it to nudge" : "")));
       const cooling = by("cooling", "decide_after").map((r) => tag(r, [el("span", { class: "sleep" }, untilText(r.decide_after)), ` until ${p} can say yes`], coolingBar(r)));
       const parked = by("parked", "parked_until").map((r) => tag(r, "back " + dateText(r.parked_until)));
       // absent from a server a deploy hasn't reached yet
       const ended = (d.ended || []).map((r) => tag(r, r.state === "refused" ? `${p} said no, ${dateText(r.ended_at)}`
         : endedMeta(r) + (r.time_asked ? ", more time asked for" : "")));
+      const boughtFor = (d.bought_for || []).map((r) => tag(r, dateText(r.bought_at)));
       const open = approved.length + waiting.length + cooling.length + parked.length;
       const subs = d.subs || [];
       return show(
@@ -944,6 +949,7 @@
         group("Later", "not now", parked),
         open ? null : el("p", { class: "empty" }, "Nothing open. Ask before you buy something."),
         subsGroup("Subscriptions", subs),
+        group(`${p} bought for you`, "the last week", boughtFor),
         group("Not this time", "the last week", ended),
         el("nav", { class: "links", "aria-label": "More" }, nav(BASE + "/history", "history"), nav(BASE + "/stats", "stats"),
           nav(BASE + "/gifts", `gift ideas for ${p}`)),
@@ -1007,8 +1013,21 @@
     }
 
     function sub(r, who) {
-      return el("p", { class: "sub" }, `${r.category}, ${who ? who + " " : ""}asked ${ago(now() - Date.parse(r.asked_at))}`,
-        r.link ? [", ", el("a", { href: r.link, target: "_blank", rel: "noopener noreferrer" }, linkHost(r.link))] : null);
+      return el("p", { class: "sub" }, `${r.category}, ${who ? who + " " : ""}asked ${ago(now() - Date.parse(r.asked_at))}`);
+    }
+
+    /** A button to the shop, for a request with a link (NOD-13): green once
+     *  it's mine to buy. */
+    function shopLink(r, cls) {
+      if (!r.link) return null;
+      const buy = r.mine && r.state === "approved";
+      return el("a", { class: `btn shop${buy ? " yes" : ""}${cls ? " " + cls : ""}`, href: r.link, target: "_blank", rel: "noopener noreferrer" },
+        `${buy ? (r.every ? "start it" : "buy it") : "see it"} at ${linkHost(r.link)}`);
+    }
+
+    /** Whether it was me who paid for a bought request (NOD-59). */
+    function boughtByMe(r) {
+      return r.buyer_id ? r.buyer_id === me.member.id : r.mine;
     }
 
     /** Wait for a card's animation, or not at all when motion is reduced. */
@@ -1072,8 +1091,48 @@
       }, button);
     }
 
+    /** `buy it for X` on a partner's request and its drawer, null for a
+     *  subscription (NOD-59). I pay, so the drawer says what it makes of
+     *  `mine`, my own `allowance` and `buys`. */
+    function buyForControls(r, wrap, after, mine, small) {
+      if (r.every) return null;
+      const p = r.requester;
+      const amount = input({ inputmode: "decimal", value: priceInput(r.price_cents), "aria-label": "What it cost" });
+      const standing = el("div", { class: "standing" });
+      const count = () => {
+        const cents = parseDollars(amount.value);
+        const line = cents === null ? null : withThis("", mine.allowance, mine.buys, cents);
+        standing.replaceChildren(...(line ? [line] : []));
+      };
+      amount.addEventListener("input", count);
+      count();
+      const save = el("button", { class: "btn yes", type: "button", "data-act": "buy_for-send" }, "save");
+      save.addEventListener("click", () => {
+        const cents = parseDollars(amount.value);
+        if (cents === null) return wrong("Type what it cost, like 32 or 31.99.", amount);
+        return act(async () => {
+          await api("POST", `/requests/${r.id}/buy-for`, { actual_cents: cents });
+          wrap.setAttribute("inert", "");
+          clearNotes(`${BASE}/r/${r.id}`);
+          await animate(wrap, "nodding");
+          say(`Bought for ${p}, and counted as yours.`, () => act(async () => {
+            await api("POST", `/requests/${r.id}/not-bought`, {});
+            say("Not bought after all.");
+            await render();
+          }));
+          await after();
+        }, save);
+      });
+      onEnter(amount, save);
+      const drawer = el("div", { class: "drawer", hidden: true, "data-drawer": "buy_for" },
+        el("p", { class: "tell" }, `Once you've bought it, say what it cost. It counts as yours, not ${p}'s.`),
+        el("div", { class: "row" }, el("span", { class: "price-in grow" }, amount), save), standing);
+      const open = el("button", { class: "btn " + (small ? "small" : "quiet wide"), type: "button", "data-act": "buy_for" }, `buy it for ${p}`);
+      return { open, drawer };
+    }
+
     /** The decision buttons and their drawers (NOD-17). */
-    function decisionControls(r, wrap, after) {
+    function decisionControls(r, wrap, after, mine) {
       const p = r.requester;
       const drawers = {};
       const choices = el("div", { class: "choices" });
@@ -1149,16 +1208,28 @@
       drawers.ask = el("div", { class: "drawer", hidden: true, "data-drawer": "ask" }, question, el("div", { class: "row" }, sendQ));
 
       choices.append(yes, upTo, drawers.up_to, el("div", { class: "three" }, later, no, ask), drawers.later, drawers.no, drawers.ask);
+      const buy = buyForControls(r, wrap, after, mine);
+      if (buy) {
+        drawers.buy_for = buy.drawer;
+        buy.open.addEventListener("click", () => toggle("buy_for"));
+        choices.append(buy.open, buy.drawer);
+      }
       return choices;
     }
 
-    /** `no`, with its drawer, and `skip the wait` on a partner's cooling
-     *  request. */
-    function coolingControls(r, wrap, after) {
+    /** `no`, with its drawer, `skip the wait`, and `buy it for X` on a
+     *  partner's cooling request. */
+    function coolingControls(r, wrap, after, mine) {
       const no = el("button", { class: "btn small no", "data-act": "no" }, "no");
       const drawer = noDrawer(r, decider(r, wrap, after));
+      const buy = buyForControls(r, wrap, after, mine, true);
       no.addEventListener("click", () => {
         drawer.hidden = !drawer.hidden;
+        if (buy) buy.drawer.hidden = true;
+      });
+      if (buy) buy.open.addEventListener("click", () => {
+        buy.drawer.hidden = !buy.drawer.hidden;
+        drawer.hidden = true;
       });
       const skip = el("button", { class: "btn small dusk", "data-act": "skip" }, "skip the wait");
       skip.addEventListener("click", () => act(async () => {
@@ -1166,17 +1237,17 @@
         say(`${r.title} is ready to decide.`);
         await after();
       }, skip));
-      return [el("div", { class: "actions" }, no, skip), drawer];
+      return [el("div", { class: "actions" }, no, skip, buy && buy.open), drawer, buy && buy.drawer].filter(Boolean);
     }
 
-    function decideCard(r, allowance, buys) {
+    function decideCard(r, allowance, buys, mine) {
       const wrap = el("div", { class: "card-wrap", "data-id": String(r.id) });
       wrap.append(el("article", { class: "card" },
         bigPrice(r.price_cents, r.every),
         el("h3", {}, nav(`${BASE}/r/${r.id}`, r.title)),
         sub(r), insteadOf(r), r.prior_id ? el("p", { class: "sub" }, nav(`${BASE}/r/${r.prior_id}`, "asked for before")) : null,
-        answers(r), lastWord(r), withThis(r.requester, allowance, buys, r.price_cents, r),
-        decisionControls(r, wrap, () => render())));
+        shopLink(r), answers(r), lastWord(r), withThis(r.requester, allowance, buys, r.price_cents, r),
+        decisionControls(r, wrap, () => render(), mine)));
       return wrap;
     }
 
@@ -1189,7 +1260,7 @@
         const wrap = el("div", { class: "tag-wrap", "data-id": String(r.id) });
         wrap.append(el("div", { class: "tag cooling" }, el("span", { class: "title" }, nav(`${BASE}/r/${r.id}`, r.title)),
           el("span", { class: "meta" }, el("span", { class: "sleep" }, untilText(r.decide_after)), " until you can say yes"),
-          price(r.price_cents, "price", r.every), coolingBar(r), coolingControls(r, wrap, () => render())));
+          price(r.price_cents, "price", r.every), coolingBar(r), coolingControls(r, wrap, () => render(), d)));
         return wrap;
       });
       // absent from a server a deploy hasn't reached yet
@@ -1197,7 +1268,7 @@
         : r.state === "parked" ? `not now, back ${dateText(r.parked_until)}` : endedMeta(r),
         r.time_asked ? [", ", el("span", { class: "sleep" }, "wants more time")] : null]));
       return show(
-        d.decide.length ? el("div", { class: "decide" }, d.decide.map((r) => decideCard(r, d.partner_allowance, d.partner_buys)))
+        d.decide.length ? el("div", { class: "decide" }, d.decide.map((r) => decideCard(r, d.partner_allowance, d.partner_buys, d)))
           : el("p", { class: "empty" }, "Nothing to decide."),
         group(`${p} is sleeping on`, null, sleeping),
         group("You decided", "open one to change your mind", decided),
@@ -1246,9 +1317,10 @@
           return `${p} already said yes to ${r.title}.`;
         case "bought":
           if (r.every) return r.cancelled_at ? `You had ${r.title} until ${dateText(r.cancelled_at)}.` : `You already have ${r.title}, ${perText(r.renew_cents, r.every)}.`;
+          if (r.buyer_id) return `${p} bought you ${r.title} ${dateText(r.bought_at)}${r.worth_rating ? `, and you rated it ${r.worth_rating} of 5` : ""}.`;
           return `You bought ${r.title} ${dateText(r.bought_at)} for ${dollars(r.actual_cents)}${r.worth_rating ? `, and rated it ${r.worth_rating} of 5` : ""}.`;
         case "returned":
-          return `You bought ${r.title} and returned it ${dateText(r.ended_at)}.`;
+          return `${r.buyer_id ? `${p} bought you` : "You bought"} ${r.title} and returned it ${dateText(r.ended_at)}.`;
         case "refused":
           return `You asked for ${r.title}, and ${p} said no ${dateText(r.ended_at)}.`;
         case "withdrawn":
@@ -1466,6 +1538,7 @@
             + `, ${untilText(r.approval_ends)} left to ${r.every ? "start" : "buy"}`;
         case "bought":
           if (r.every) return r.cancelled_at ? endedMeta(r) : r.paid_cents ? `next paid ${dayText(r.renews_on)}` : `free until ${dayText(r.renews_on)}`;
+          if (r.buyer_id) return `${boughtByMe(r) ? `you bought it for ${r.requester}` : `${r.buyer} bought it for you`}, ${dateText(r.bought_at)}`;
           return `bought for ${dollars(r.actual_cents)}, ${dateText(r.bought_at)}`;
         case "returned":
           return `returned ${dateText(r.ended_at)}, ${dollars(r.actual_cents)} back`;
@@ -1476,8 +1549,8 @@
       }
     }
 
-    /** One history line: its text, and a quoted part if any. */
-    function eventText(e) {
+    /** One line of `r`'s history: its text, and a quoted part if any. */
+    function eventText(e, r) {
       const who = e.by_id === me.member.id ? "You" : e.by;
       const d = e.data || {};
       const withNote = (text) => [text, d.note || null];
@@ -1529,6 +1602,8 @@
         case "bought":
           if (d.every) return [`${who} started it at ${perText(d.actual_cents, d.every)}${d.first_on ? `, first paid ${dayText(d.first_on)}` : ""}`];
           return [`${who} bought it for ${dollars(d.actual_cents)}`];
+        case "bought_for":
+          return [`${who} bought it for ${r.mine ? "you" : r.requester}, ${dollars(d.actual_cents)}`];
         case "not_bought":
           return [`${who} hadn't bought it after all`];
         case "returned":
@@ -1548,7 +1623,7 @@
 
     function historyList(r) {
       return el("ol", { class: "history" }, r.events.map((e) => {
-        const [text, quote] = eventText(e);
+        const [text, quote] = eventText(e, r);
         return el("li", { class: e.kind === "comment" ? "comment" : null }, text, quote ? el("q", {}, quote) : null,
           el("span", { class: "when" }, whenText(e.at)));
       }));
@@ -1573,6 +1648,17 @@
       });
       const again = nav(`${BASE}/ask?again=${r.id}`, "ask again", { class: "btn" });
       const notBought = (b) => post("not-bought", {}, b, r.every ? "Not started after all." : "Not bought after all.");
+      // on a partner's request, where I stand if I buy it for them (NOD-59)
+      const mine = { allowance: r.my_allowance, buys: r.my_buys };
+      let buy = null;
+      // whoever paid for it can take it back (NOD-46, NOD-59)
+      const boughtActions = () => {
+        extras.append(button("I returned it", "small", (b) => {
+          if (win.confirm && !win.confirm(`Mark ${r.title} returned? The ${dollars(r.actual_cents)} stops counting as spent.`)) return undefined;
+          return post("returned", {}, b, `Returned. ${dollars(r.actual_cents)} back.`);
+        }));
+        if (now() - Date.parse(r.bought_at) < UNBUY_MS) extras.append(button("not bought after all", "small quiet", notBought));
+      };
       if (r.mine) {
         if (r.state === "cooling" || r.state === "waiting") {
           const edit = button("edit", "quiet", () => act(async () => {
@@ -1624,7 +1710,8 @@
           const drawer = el("div", { class: "drawer", hidden: true, "data-drawer": "bought" },
             el("div", { class: "row" }, el("span", { class: "price-in grow" }, amount), save), problem, sendBack,
             first ? field("First payment, if it isn't today", first, "say, when a free trial ends") : null);
-          const bought = button(r.every ? "I started it" : "I bought it", "yes", () => {
+          // the way to the shop comes first, and is the green one
+          const bought = button(r.every ? "I started it" : "I bought it", r.link ? "" : "yes", () => {
             drawer.hidden = !drawer.hidden;
             if (!drawer.hidden) amount.focus();
           });
@@ -1633,21 +1720,20 @@
           subActions(r, out, extras, button, post);
           if (now() - Date.parse(r.bought_at) < UNBUY_MS) extras.append(button("not started after all", "small quiet", notBought));
         } else if (r.state === "bought") {
-          extras.append(button("I returned it", "small", (b) => {
-            if (win.confirm && !win.confirm(`Mark ${r.title} returned? The ${dollars(r.actual_cents)} stops counting as spent.`)) return undefined;
-            return post("returned", {}, b, `Returned. ${dollars(r.actual_cents)} back.`);
-          }));
-          if (now() - Date.parse(r.bought_at) < UNBUY_MS) extras.append(button("not bought after all", "small quiet", notBought));
+          if (boughtByMe(r)) boughtActions();
         } else if (["refused", "withdrawn", "expired"].includes(r.state) && !r.next_id) {
           out.append(again);
         }
         // more time to buy (NOD-52)
         if (r.can_ask_time) extras.append(button("ask for more time", "small", (b) => post("ask-time", {}, b, `Asked ${partnerName()} for more time.`)));
       } else if (r.state === "waiting") {
-        return decisionControls(r, wrap, reload);
+        return decisionControls(r, wrap, reload, mine);
       } else if (r.state === "cooling") {
-        out.append(...coolingControls(r, wrap, reload));
+        out.append(...coolingControls(r, wrap, reload, mine));
+      } else if (r.state === "bought" && boughtByMe(r)) {
+        boughtActions();
       } else if (["approved", "parked", "refused"].includes(r.state) && !r.next_id) {
+        if (r.state !== "refused") buy = buyForControls(r, wrap, reload, mine, true);
         const label = { approved: "take back your yes", parked: "decide now", refused: "take back your no" }[r.state];
         extras.append(button(label, "small", (b) => {
           if (r.state === "approved" && win.confirm
@@ -1662,7 +1748,14 @@
       if (!r.mine && GIFTABLE.includes(r.state) && !r.next_id) {
         extras.append(giftButton(r, reload));
       }
+      if (buy) {
+        extras.prepend(buy.open);
+        buy.open.addEventListener("click", () => {
+          buy.drawer.hidden = !buy.drawer.hidden;
+        });
+      }
       if (extras.childNodes.length) out.append(extras);
+      if (buy) out.append(buy.drawer);
       return out.childNodes.length ? out : null;
     }
 
@@ -1763,6 +1856,7 @@
         open || r.state === "approved" ? insteadOf(r) : null,
         r.time_asked && (r.state === "approved" || r.state === "expired")
           ? el("p", { class: "sub" }, `${r.mine ? "You" : r.requester} asked for more time to buy it.`) : null,
+        shopLink(r),
         answers(r),
         chain.length ? el("p", { class: "sub chain" }, chain.flatMap((a, i) => (i ? [", ", a] : [a]))) : null,
         open ? withThis(r.mine ? "" : r.requester, r.allowance, r.buys, r.price_cents, r) : null,
@@ -1779,7 +1873,7 @@
           await reload();
         }, send);
       });
-      const back = !r.mine && (open || ["approved", "parked", "refused", "expired"].includes(r.state)) ? BASE + "/decide" : BASE;
+      const back = !r.mine && (open || ["approved", "parked", "refused", "expired"].includes(r.state) || r.buyer_id) ? BASE + "/decide" : BASE;
       return show(nav(back, "back", { class: "back" }), wrap,
         el("section", { class: "group" }, el("h2", {}, "History"), historyList(r), reply));
     }
@@ -2090,7 +2184,7 @@
       switch (r.state) {
         case "bought":
           if (r.every) return r.cancelled_at ? `cancelled ${dateText(r.cancelled_at)}` : `started ${day}`;
-          return `bought ${day}`;
+          return `bought ${r.buyer_id ? `by ${boughtByMe(r) ? "you" : r.buyer} ` : ""}${day}`;
         case "returned":
           return `returned ${day}`;
         case "refused":
@@ -2111,6 +2205,8 @@
       const switcher = el("nav", { class: "tabs sub-tabs", "aria-label": "Whose history" },
         nav(BASE + "/history", "mine", { class: "tab", "aria-current": who === "me" ? "page" : null }),
         nav(BASE + "/history?who=partner", `${p}'s`, { class: "tab", "aria-current": who === "partner" ? "page" : null }));
+      // absent from a server a deploy hasn't reached yet
+      const boughtFor = (d.bought_for || []).map((r) => tag(r, endedMeta(r)));
       const small = d.small_buys.map((s) => {
         const rm = who === "me" ? el("button", { class: "link-btn", type: "button" }, "remove") : null;
         if (rm) rm.addEventListener("click", () => {
@@ -2126,9 +2222,10 @@
       });
       return show(nav(BASE, "back", { class: "back" }), switcher,
         group("Asked", null, d.requests.map((r) => tag(r, endedMeta(r)))),
+        group(`Bought for ${who === "me" ? p : "you"}`, `counted as ${who === "me" ? "yours" : `${p}'s`}`, boughtFor),
         small.length ? el("section", { class: "group" }, el("h2", {}, "Small buys", el("small", {}, "under the ask-over amount")),
           el("ul", { class: "smalls" }, small)) : null,
-        d.requests.length || small.length ? null : el("p", { class: "empty" }, "Nothing here yet."));
+        d.requests.length || boughtFor.length || small.length ? null : el("p", { class: "empty" }, "Nothing here yet."));
     }
 
     /** What was spent each month as columns, oldest first, with the picked

@@ -5,7 +5,7 @@
 use crate::accounts::Me;
 use crate::error::Result;
 use crate::money::dollars;
-use crate::requests::REQUEST_JSON;
+use crate::requests::{REQUEST_JSON, UNBUY_HOURS};
 use crate::rules::{self, Period};
 use crate::subs;
 use common::db::DbPool;
@@ -78,7 +78,7 @@ pub async fn buys(conn: &mut PgConnection, member: i64, me: &Me) -> Result<Value
     };
     let (bought, open): (i64, i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM requests
-                 WHERE requester_id = $1 AND state = 'bought' AND bought_at >= $2 AND bought_at < $3)
+                 WHERE coalesce(buyer_id, requester_id) = $1 AND state = 'bought' AND bought_at >= $2 AND bought_at < $3)
              + (SELECT count(*) FROM small_buys WHERE member_id = $1 AND at >= $2 AND at < $3),
              (SELECT count(*) FROM requests WHERE requester_id = $1 AND state = 'approved')",
     )
@@ -91,11 +91,17 @@ pub async fn buys(conn: &mut PgConnection, member: i64, me: &Me) -> Result<Value
 }
 
 /// The SQL for each payment made: a bought request at its actual price, a
-/// subscription's renewals (NOD-55), and small buys.
+/// subscription's renewals (NOD-55), and small buys. It is by who paid: the
+/// rating of a request bought for its requester (NOD-59) is theirs, in a row
+/// that cost them nothing.
 const PAID_SQL: &str = "(
-    SELECT requester_id AS member_id, 'bought' AS kind, actual_cents AS cents, bought_at AS at,
-        category, every IS NOT NULL AS sub, worth_rating AS rating
+    SELECT coalesce(buyer_id, requester_id) AS member_id, 'bought' AS kind, actual_cents AS cents,
+        bought_at AS at, category, every IS NOT NULL AS sub,
+        CASE WHEN buyer_id IS NULL THEN worth_rating END AS rating
     FROM requests WHERE state = 'bought'
+    UNION ALL
+    SELECT requester_id, 'rated', 0, bought_at, category, false, worth_rating
+    FROM requests WHERE state = 'bought' AND buyer_id IS NOT NULL AND worth_rating IS NOT NULL
     UNION ALL
     SELECT r.requester_id, 'renewal', p.cents, p.at, r.category, true, NULL
     FROM renewals p JOIN requests r ON r.id = p.request_id AND r.state = 'bought'
@@ -175,7 +181,7 @@ pub async fn recap(
 ) -> Result<Recap> {
     let (buys, rated, rated_avg): (i64, i64, Option<f64>) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM requests
-                 WHERE requester_id = $1 AND state = 'bought' AND bought_at >= $2 AND bought_at < $3)
+                 WHERE coalesce(buyer_id, requester_id) = $1 AND state = 'bought' AND bought_at >= $2 AND bought_at < $3)
              + (SELECT count(*) FROM small_buys WHERE member_id = $1 AND at >= $2 AND at < $3),
              w.n, w.avg
          FROM (SELECT count(*) AS n, round(avg(r.worth_rating), 1)::float8 AS avg
@@ -286,6 +292,7 @@ pub async fn earlier(conn: &mut PgConnection, member: i64) -> Result<Value> {
         "SELECT coalesce(jsonb_agg(jsonb_build_object(
              'id', r.id, 'title', r.title, 'state', r.state, 'ended_at', r.ended_at,
              'bought_at', r.bought_at, 'actual_cents', r.actual_cents, 'every', r.every,
+             'buyer_id', r.buyer_id,
              'renew_cents', r.renew_cents, 'cancelled_at', r.cancelled_at,
              'parked_until', r.parked_until, 'worth_rating', r.worth_rating) ORDER BY r.id DESC), '[]')
          FROM (SELECT * FROM requests q WHERE q.requester_id = $1
@@ -378,6 +385,18 @@ pub async fn home(db: &DbPool, me: &Me) -> Result<Value> {
         me.id(),
     )
     .await?;
+    // what the partner bought for them lately (NOD-59)
+    let bought_for = list(
+        &mut conn,
+        me,
+        &format!(
+            "r.state = 'bought' AND r.buyer_id IS NOT NULL
+             AND r.bought_at > now() - make_interval(days => {DECIDED_DAYS})"
+        ),
+        "r.bought_at DESC",
+        me.id(),
+    )
+    .await?;
     let subs = subscriptions(&mut conn, me, me.id()).await?;
     let kept_year = kept(&mut conn, me.id(), ys, ye).await?;
     let my_allowance = allowance(&mut conn, me.id(), me).await?;
@@ -407,6 +426,7 @@ pub async fn home(db: &DbPool, me: &Me) -> Result<Value> {
     body["mine"] = mine;
     body["worth_due"] = worth_due;
     body["ended"] = ended;
+    body["bought_for"] = bought_for;
     body["subs"] = subs;
     body["kept_year_cents"] = json!(kept_year);
     body["allowance"] = my_allowance;
@@ -424,7 +444,10 @@ pub async fn home(db: &DbPool, me: &Me) -> Result<Value> {
                 &mut conn,
                 me,
                 &format!(
-                    "(r.state IN ('approved', 'parked') OR (r.state IN ('refused', 'expired')
+                    "(r.state IN ('approved', 'parked')
+                     OR (r.state = 'bought' AND r.buyer_id IS NOT NULL
+                         AND r.bought_at > now() - make_interval(hours => {UNBUY_HOURS}))
+                     OR (r.state IN ('refused', 'expired')
                          AND r.ended_at > now() - make_interval(days => {DECIDED_DAYS})
                          AND NOT EXISTS (SELECT 1 FROM requests n WHERE n.prior_id = r.id)))"
                 ),
@@ -469,7 +492,29 @@ pub async fn history(db: &DbPool, me: &Me, member: i64) -> Result<Value> {
     .bind(HISTORY_ROWS)
     .fetch_one(&mut *conn)
     .await?;
-    Ok(json!({ "requests": requests, "small_buys": small }))
+    // what they bought for the other member (NOD-59)
+    let other = if member == me.id() {
+        me.partner.as_ref().map(|p| p.id)
+    } else {
+        Some(me.id())
+    };
+    let bought_for = match other {
+        Some(other) => {
+            list(
+                &mut conn,
+                me,
+                &format!(
+                    "r.id IN (SELECT id FROM requests WHERE buyer_id = {member}
+                              ORDER BY ended_at DESC LIMIT {HISTORY_ROWS})"
+                ),
+                "r.ended_at DESC",
+                other,
+            )
+            .await?
+        }
+        None => json!([]),
+    };
+    Ok(json!({ "requests": requests, "bought_for": bought_for, "small_buys": small }))
 }
 
 /// The partner's requests that could make gifts: refused, withdrawn,

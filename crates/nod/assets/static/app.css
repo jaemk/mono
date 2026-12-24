@@ -148,8 +148,8 @@ p { margin: 0 0 12px; }
 .last-word a { display: inline-block; padding: 8px 0 4px; color: var(--muted); font-size: 14px; }
 .tag .bar { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: var(--dusk-soft); margin-top: 8px; overflow: hidden; }
 .tag .bar span { display: block; height: 100%; background: var(--dusk); }
-.tag .actions { grid-column: 1 / -1; display: flex; gap: 8px; margin-top: 10px; }
-.gift-row { padding: 6px 0 0 46px; }
+.tag .actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.gift-row, .shop-row { padding: 6px 0 0 46px; }
 
 /* worth it, and still using it */
 .worth { background: var(--stock); border-radius: 10px; padding: 14px 16px; border: 2px dashed var(--line); margin-bottom: 10px; }
@@ -176,6 +176,9 @@ p { margin: 0 0 12px; }
 .btn.no { border-color: var(--plum); color: var(--plum); }
 .btn.quiet { border-color: var(--line); }
 .btn.dusk { border-color: var(--dusk); color: var(--dusk); }
+/* to the shop, the whole width; a long name wraps */
+.btn.shop { width: 100%; margin-top: 14px; white-space: normal; overflow-wrap: anywhere; text-align: center; line-height: 1.25; }
+.shop-row .btn.shop { margin-top: 0; }
 .btn.gift[aria-pressed="true"] { background: var(--plum-soft); border-color: var(--plum); color: var(--plum); }
 .ask-fab {
   position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom)); transform: translateX(-50%); width: min(448px, calc(100% - 32px));
@@ -231,6 +234,8 @@ p { margin: 0 0 12px; }
 .drawer .field .hint { color: var(--muted); }
 .drawer .field input { padding: 9px 12px; }
 .drawer .tell { margin: 0; font-size: 15px; }
+.drawer .standing:empty { display: none; }
+.drawer .money { margin: 0; padding: 0; border: 0; }
 .check { display: flex; gap: 10px; align-items: center; min-height: 44px; font-size: 15px; cursor: pointer; }
 .check input { width: 20px; height: 20px; flex: none; accent-color: var(--ink); }
 .drawer .btn.dusk.small { flex: 1; padding: 4px 6px; }

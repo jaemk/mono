@@ -1516,6 +1516,204 @@ async fn test_a_returned_purchase_no_longer_counts_as_spent() {
     assert_eq!(sweep(&state).await.worth, 0);
 }
 
+/// Both members with a $200 allowance and 2 purchases a year.
+async fn limited(james: &TestServer, alex: &TestServer) {
+    for setter in [alex, james] {
+        let mut rules: Value = setter.get("/api/rules").await.json::<Value>()["partner"].clone();
+        rules["allowance_cents"] = json!(20_000);
+        rules["buy_limit"] = json!({ "count": 2, "period": "year" });
+        post(setter, "/api/rules", rules).await.assert_status_ok();
+    }
+}
+
+#[tokio::test]
+async fn test_what_the_approver_buys_counts_as_theirs() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    limited(&james, &alex).await;
+    let hat = id(&ask(&james, "hat", 2_000).await);
+    act(&james, hat, "buy-for", json!({}))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    act(&alex, hat, "buy-for", json!({ "actual_cents": 0 }))
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+    let v = view(&alex, hat).await;
+    assert_eq!(v["my_allowance"]["cents"], 20_000);
+    assert_eq!(v["my_buys"]["bought"], 0);
+    assert_eq!(view(&james, hat).await["my_allowance"], Value::Null);
+    notes(&james).await;
+
+    // well over the price asked for: the slack is for the requester
+    let v: Value = act(&alex, hat, "buy-for", json!({ "actual_cents": 2_950 }))
+        .await
+        .json();
+    assert_eq!(v["state"], "bought");
+    assert_eq!(v["buyer"], "Alex");
+    assert_eq!(v["actual_cents"], 2_950);
+    let last = v["events"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last["kind"], "bought_for");
+    assert_eq!(last["by"], "Alex");
+    let n = notes(&james).await;
+    assert_eq!(n.len(), 1);
+    assert_eq!(n[0]["title"], "Alex bought hat for you");
+    assert_eq!(n[0]["body"], "$29.50. It doesn't count as your spending.");
+    assert_eq!(n[0]["url"], format!("/nod/r/{hat}"));
+
+    // spent and counted by alex, and not by james
+    let (h, a) = (home(&james).await, home(&alex).await);
+    for (side, spent, bought) in [(&h, 0, 0), (&a, 2_950, 1)] {
+        assert_eq!(side["allowance"]["spent_cents"], spent);
+        assert_eq!(side["buys"]["bought"], bought);
+    }
+    assert_eq!(a["partner_allowance"]["spent_cents"], 0);
+    assert_eq!(h["bought_for"][0]["title"], "hat");
+    assert_eq!(h["mine"], json!([]));
+    assert_eq!(a["decided"][0]["title"], "hat");
+    assert_eq!(a["bought_for"], json!([]));
+
+    // the opinion of it is james's, and what it cost is alex's
+    exec(
+        &state,
+        "UPDATE requests SET bought_at = now() - interval '31 days' WHERE id = $1",
+        hat,
+    )
+    .await;
+    act(&alex, hat, "worth", json!({ "rating": 1 }))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    act(&james, hat, "worth", json!({ "rating": 4 }))
+        .await
+        .assert_status_ok();
+    let stats: Value = james.get("/api/stats").await.json();
+    let of = |who: &str| stats[who]["categories"][0].clone();
+    assert_eq!(of("mine")["spent_cents"], 0);
+    assert_eq!(of("mine")["worth_avg"], 4.0);
+    assert_eq!(of("partner")["spent_cents"], 2_950);
+    assert_eq!(of("partner")["worth_n"], 0);
+    let sum = |who: &str, field: &str| -> i64 {
+        let months = stats[who]["months"].as_array().unwrap();
+        months.iter().map(|m| m[field].as_i64().unwrap()).sum()
+    };
+    assert_eq!(sum("mine", "bought_cents"), 0);
+    assert_eq!(sum("partner", "bought_cents"), 2_950);
+    assert_eq!(sum("mine", "approved"), 1);
+
+    // in james's history as asked for, and in alex's as bought for him
+    let hist = |who: &'static str| {
+        let server = &alex;
+        async move {
+            server
+                .get(&format!("/api/history?who={who}"))
+                .await
+                .json::<Value>()
+        }
+    };
+    let (own, partner) = (hist("me").await, hist("partner").await);
+    assert_eq!(own["requests"], json!([]));
+    assert_eq!(own["bought_for"][0]["title"], "hat");
+    assert_eq!(partner["requests"][0]["buyer"], "Alex");
+    assert_eq!(partner["bought_for"], json!([]));
+
+    // returning it is up to whoever paid
+    act(&james, hat, "returned", json!({}))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    act(&alex, hat, "returned", json!({}))
+        .await
+        .assert_status_ok();
+    assert_eq!(notes(&james).await[0]["title"], "Alex returned hat");
+    assert_eq!(home(&alex).await["buys"]["bought"], 0);
+}
+
+#[tokio::test]
+async fn test_what_the_approver_buys_is_in_their_recap() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let hat = id(&ask(&james, "hat", 2_000).await);
+    act(&alex, hat, "buy-for", json!({}))
+        .await
+        .assert_status_ok();
+    exec(
+        &state,
+        "UPDATE requests SET bought_at = '2030-03-10T12:00:00Z' WHERE id = $1",
+        hat,
+    )
+    .await;
+    notes(&james).await;
+    notes(&alex).await;
+    let now = "2030-04-01T13:00:00Z".parse().unwrap();
+    assert_eq!(nod::sweep::recaps(&state.db, now).await.unwrap(), 1);
+    let n = notes(&alex).await;
+    assert_eq!(n[0]["title"], "Your March: $20 spent");
+    assert_eq!(n[0]["body"], "1 purchase.");
+    assert!(notes(&james).await.is_empty());
+}
+
+#[tokio::test]
+async fn test_what_the_approver_buys_can_be_undone_to_where_it_was() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    limited(&james, &alex).await;
+    // one of each open state
+    let waiting = id(&ask(&james, "hat", 2_000).await);
+    let cooling = id(&ask(&james, "keyboard", 18_000).await);
+    let parked = id(&ask(&james, "mug", 2_500).await);
+    decide(&alex, parked, json!({ "decision": "later", "days": 7 }))
+        .await
+        .assert_status_ok();
+    let approved = id(&ask(&james, "socks", 3_200).await);
+    let up_to = json!({ "decision": "up_to", "amount_cents": 3_000 });
+    decide(&alex, approved, up_to).await.assert_status_ok();
+    for (req, was) in [
+        (waiting, "waiting"),
+        (cooling, "cooling"),
+        (parked, "parked"),
+        (approved, "approved"),
+    ] {
+        let before = view(&james, req).await;
+        assert_eq!(before["state"], was);
+        let v: Value = act(&alex, req, "buy-for", json!({})).await.json();
+        assert_eq!(v["state"], "bought", "{was}");
+        // without an amount it's the price asked for
+        assert_eq!(v["actual_cents"], before["price_cents"], "{was}");
+        act(&james, req, "not-bought", json!({}))
+            .await
+            .assert_status(StatusCode::FORBIDDEN);
+        let v: Value = act(&alex, req, "not-bought", json!({})).await.json();
+        for same in ["state", "approved_cents", "approval_ends", "parked_until"] {
+            assert_eq!(v[same], before[same], "{was} {same}");
+        }
+        for gone in ["buyer_id", "actual_cents", "bought_at", "ended_at"] {
+            assert_eq!(v[gone], Value::Null, "{was} {gone}");
+        }
+    }
+    let a = home(&alex).await;
+    assert_eq!(a["allowance"]["spent_cents"], 0);
+    // james buying it himself after that counts as his
+    act(&james, approved, "bought", json!({}))
+        .await
+        .assert_status_ok();
+    assert_eq!(home(&james).await["allowance"]["spent_cents"], 3_000);
+    act(&alex, approved, "not-bought", json!({}))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+
+    // what has ended can't be bought, nor a subscription
+    act(&james, waiting, "withdraw", json!({}))
+        .await
+        .assert_status_ok();
+    for ended in [waiting, approved] {
+        act(&alex, ended, "buy-for", json!({}))
+            .await
+            .assert_status(StatusCode::CONFLICT);
+    }
+    let gym = ask_every(&james, "gym", 1_500, "month").await;
+    act(&alex, gym, "buy-for", json!({}))
+        .await
+        .assert_status(StatusCode::CONFLICT);
+}
+
 #[tokio::test]
 async fn test_worth_it_is_asked_a_month_after_buying() {
     let state = get_state().await;

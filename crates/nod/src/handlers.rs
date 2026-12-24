@@ -501,6 +501,24 @@ pub async fn bought(
     request_response(&state, &me, jar, id).await
 }
 
+#[derive(Deserialize)]
+pub struct BuyForRequest {
+    #[serde(default)]
+    pub actual_cents: Option<i64>,
+}
+
+pub async fn buy_for(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Path(id): Path<i64>,
+    Json(req): Json<BuyForRequest>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    requests::buy_for(&state.db, &me, id, req.actual_cents).await?;
+    state.kick();
+    request_response(&state, &me, jar, id).await
+}
+
 pub async fn not_bought(
     AxumState(state): AxumState<State>,
     jar: CookieJar,

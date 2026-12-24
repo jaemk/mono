@@ -4,7 +4,7 @@ import { boot, fakePush, flush, home, req, theirs, at, H, D } from "../helpers.m
 
 const MINE = [
   req({ id: 1, title: "Merino socks", price_cents: 3200, state: "approved", approved_cents: 3200, approval_ends: at(6 * D) }),
-  req({ id: 2, title: "Rain shell", price_cents: 20000, state: "approved", approved_cents: 15000, approval_ends: at(2 * H) }),
+  req({ id: 2, title: "Rain shell", price_cents: 20000, state: "approved", approved_cents: 15000, approval_ends: at(2 * H), link: null }),
   req({ id: 3, title: "Kindle Scribe", price_cents: 39900, state: "waiting", asked_at: at(-2 * H) }),
   req({ id: 4, title: "Keyboard", price_cents: 18000, state: "cooling", asked_at: at(-D), decide_after: at(D) }),
   req({ id: 5, title: "Lens", price_cents: 65000, state: "parked", parked_until: "2027-02-01T05:00:00Z" }),
@@ -17,7 +17,7 @@ test("mine groups open requests by what happens next", async (t) => {
   assert.deepEqual(groups, ["Go buy itapproved", "Waiting on Alex", "Sleeping on it", "Laternot now"]);
   const tag = (id) => page.text(`.tag-wrap[data-id="${id}"]`);
   assert.equal(page.q(".said"), null);
-  assert.equal(tag(1), "Merino socks 6 days left to buy $32");
+  assert.equal(tag(1), "Merino socks 6 days left to buy $32 buy it at keychron.com");
   assert.equal(tag(2), "Rain shell 2 h left to buy, up to $150 $150");
   assert.equal(tag(3), "Kindle Scribe asked 2 hours ago $399");
   assert.equal(tag(4), "Keyboard 1 day until Alex can say yes $180");
@@ -176,7 +176,7 @@ test("what the partner said shows on my requests until I answer", async (t) => {
     req({ id: 2, title: "Lamp", said: { mine: true, by: "James", text: "It broke." }, comments: 2 }),
   ] })] } });
   t.after(page.stop);
-  assert.equal(page.text('.tag-wrap[data-id="1"]'), "Socks 1 day left to buy $180 Alex: get the grey ones");
+  assert.equal(page.text('.tag-wrap[data-id="1"]'), "Socks 1 day left to buy $180 Alex: get the grey ones buy it at keychron.com");
   assert.equal(page.text('.tag-wrap[data-id="2"]'), "Lamp asked 2 hours ago $180");
 });
 
@@ -225,11 +225,12 @@ test("the decide tab lists the partner's waiting requests as cards", async (t) =
   t.after(page.stop);
   assert.equal(page.q(".tab[aria-current]").dataset.tab, "decide");
   const card = page.text(".card");
-  assert.match(card, /^\$430 Stand mixer home, asked 3 days ago, kitchenaid.com/);
+  assert.match(card, /^\$430 Stand mixer home, asked 3 days ago see it at kitchenaid.com why now/);
   assert.match(card, /why now Bread every week. The old one died. replaces the old mixer use weekly used or borrowed no/);
   assert.match(card, /Alex in December: \$60 of \$150. With this: \$490/);
   assert.equal(page.q(".money .over").textContent, "$490");
-  const link = page.q(".card .sub a");
+  const link = page.button("see it at kitchenaid.com");
+  assert.equal(link.getAttribute("href"), "https://www.kitchenaid.com/mixer");
   assert.equal(link.getAttribute("target"), "_blank");
   assert.equal(link.getAttribute("rel"), "noopener noreferrer");
 });
