@@ -1179,6 +1179,9 @@ async fn test_small_buys_and_the_allowance() {
     let v: Value = james.get(&format!("/api/requests/{hat}")).await.json();
     assert_eq!(v["allowance"]["cents"], 20_000);
     assert_eq!(v["to_decide"], 0);
+    // the first thing any page loads has it, for the tab
+    assert_eq!(alex.get("/api/me").await.json::<Value>()["to_decide"], 1);
+    assert_eq!(james.get("/api/me").await.json::<Value>()["to_decide"], 0);
 
     let hist: Value = alex.get("/api/history?who=partner").await.json();
     assert_eq!(hist["small_buys"][0]["title"], "coffee");
@@ -1209,7 +1212,10 @@ async fn test_the_purchase_limit_counts_what_was_bought_in_its_period() {
     assert_eq!(rules["buy_limit"], Value::Null);
     rules["buy_limit"] = json!({ "count": 2, "period": "week" });
     let resp: Value = post(&alex, "/api/rules", rules.clone()).await.json();
-    assert_eq!(resp["changes"], json!(["purchase limit off -> 2 a week"]));
+    assert_eq!(
+        resp["changes"],
+        json!(["purchase limit 2 a week (was off)"])
+    );
     for bad in [
         json!({ "count": 0, "period": "week" }),
         json!({ "count": 2, "period": "day" }),
@@ -2648,6 +2654,41 @@ async fn test_gift_marks_are_hidden_from_the_requester() {
     assert_eq!(g["requests"][0]["gift"], true);
     let g: Value = james.get("/api/gifts").await.json();
     assert!(g["requests"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn test_a_gift_mark_is_still_there_when_asked_again() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let lens = id(&ask(&james, "lens", 4_900).await);
+    decide(&alex, lens, json!({ "decision": "no" }))
+        .await
+        .assert_status_ok();
+    act(&alex, lens, "gift", json!({ "gift": true }))
+        .await
+        .assert_status_ok();
+    let again: Value = act(&james, lens, "again", json!({})).await.json();
+    let new = id(&again);
+    assert_eq!(again["state"], "waiting");
+    assert_eq!(again["gift"], Value::Null, "still a surprise");
+    assert_eq!(again["prior"]["state"], "refused");
+    assert_eq!(home(&james).await["mine"][0]["gift"], Value::Null);
+
+    // the approver sees it where they decide, with how it ended before
+    let card = home(&alex).await["decide"][0].clone();
+    assert_eq!(card["gift"], true);
+    assert_eq!(card["prior"]["state"], "refused");
+    assert!(card["prior"]["ended_at"].is_string());
+    // and can unmark it there, but not mark one still open
+    for (gift, status) in [(false, StatusCode::OK), (true, StatusCode::CONFLICT)] {
+        act(&alex, new, "gift", json!({ "gift": gift }))
+            .await
+            .assert_status(status);
+    }
+    assert_eq!(home(&alex).await["decide"][0]["gift"], false);
+    // one asked for the first time has neither
+    let hat = ask(&james, "hat", 2_000).await;
+    assert_eq!(hat["prior"], Value::Null);
 }
 
 #[tokio::test]

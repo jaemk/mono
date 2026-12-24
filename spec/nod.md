@@ -97,7 +97,8 @@ A request has a title (1-120 characters), price, how often it is paid (NOD-54), 
 answers to: why now (required, 1-500 characters), what it replaces (optional, at most 200),
 how often it will be used (daily, weekly, monthly, rarely), and whether it could be used or
 borrowed (yes, no, didn't check). Categories are a fixed list: clothes, tech, hobby, home, books,
-media, food and drink, health, other.
+media, food and drink, health, other. The ask form adds the `https://` to a web address typed
+without it, takes the link out of text pasted with one in it, and refuses anything else as a link.
 
 ### NOD-14
 A request moves through these states:
@@ -121,7 +122,8 @@ moves from cooling to waiting within a minute, and one with no wait starts in wa
 While cooling or waiting, the requester can edit every field. A price edit sets `decide_after`
 from the original asked time and the new price's wait; any other edit leaves the wait and state as
 they are. Edits are listed in the request's history
-with the old and new values. Withdrawing is allowed from any state before bought and can't be
+with the old and new values; of a link, why now, and what it replaces only the old one, as the card
+has the new. Withdrawing is allowed from any state before bought and can't be
 undone.
 
 ### NOD-16
@@ -204,7 +206,8 @@ request that looks like the same thing, with a link to it: still open, bought (w
 and its "worth it?" rating), returned, refused, let go, or not bought in time. Two titles look alike
 when every word of one is in the other, ignoring case, words under three letters, and a plural "s".
 It is a reminder and stops nothing. The last 100 requests are looked through, the last of each chain
-(NOD-16). A card to decide on links to the earlier ask when it was asked again.
+(NOD-16). A card to decide on links to the earlier ask when it was asked again, and says when the
+approver said no to it or it wasn't bought in time.
 
 ### NOD-49
 The ask form, an open request's page, and the decision card say how many purchases in the request's
@@ -316,7 +319,9 @@ one purchase at a time, the earliest bought first, and says how many more there 
 ### NOD-25
 The approver can mark a partner's refused, withdrawn, expired, or parked request `got it as a
 gift`. The requester never sees the mark, and it changes nothing they see. The approver's gift
-ideas page lists the partner's requests in those states, with the marked ones last.
+ideas page lists the partner's requests in those states, with the marked ones last. The mark carries
+over when the request is asked again; the approver sees it on the open request, where it can be
+unmarked.
 
 ## Notifications
 
@@ -392,7 +397,7 @@ silently, with an `undo` (NOD-40); a failure says why, and a tap on it opens the
 ### NOD-44
 The requester can nudge the approver about a waiting request from two days after it began to wait
 or was last edited or nudged. It notifies the approver, with the buttons of NOD-43, and is in the
-history. The home page says when a request can be nudged; its page has the button.
+history. The button is on the home page and on the request's page.
 
 ### NOD-50
 At 9:00 on the 1st, by the household's time zone, each member is sent a recap of their own last
@@ -414,7 +419,7 @@ has shortcuts to asking and to `to decide`.
 ### NOD-30
 The app is built for phone screens first and stays one column at most 480px wide on larger ones.
 The header has the app name, the member's display name, and two tabs: `mine` and `to decide`, the
-latter with a count of the partner's waiting requests. The two tabs and a request's page refresh
+latter with a count of the partner's waiting requests, on every page. The two tabs and a request's page refresh
 every minute while visible and untouched, keeping the scroll position, and keep what they show when
 the server can't be reached. A new page starts at the top, and going back returns to where the page
 was left; a page's `back` goes to the page they came from, or to its tab when it was opened from
@@ -429,7 +434,8 @@ part of its own; and the member's requests grouped as approved (go buy, with tim
 <partner>, sleeping on it (cooling, with time left and a bar filling toward `decide_after`), later
 (parked, with the date), subscriptions (NOD-58), what <partner> bought for them in the last 7 days (NOD-59), and not this time (refused or expired in the last 7 days and not asked
 again). What happens soonest comes first in each open group, and what ended last in the last one.
-Each group hides when empty. An approved request with a link has a button to buy it there.
+Each group hides when empty. An approved request has a button to buy it at its link, if
+it has one, and one to say it was bought, which opens its page at what it cost.
 Below them are links to history, stats, and gift ideas. A fixed bottom button reads `ask for
 something`.
 
@@ -450,7 +456,12 @@ which, marks it, and goes to it; the rules form (NOD-35) does the same with a va
 ### NOD-42
 A half-written new ask is kept on the device, per member, and is there when the ask form is opened
 again, with a way to start over. Sending, logging, or cancelling it forgets it. Something shared to
-the app starts a new one. Edits and asking again are not kept.
+the app starts a new one. Edits and asking again are not kept (NOD-60).
+
+### NOD-60
+Leaving an edit, asking again, or the rules form with changes not saved asks first, whether by a link
+or the browser's back; staying keeps what was typed. `cancel` doesn't ask. A background refresh never
+redraws the page while an action is being sent.
 
 ### NOD-34
 A request page shows its card, its state, and its history and comments, with the actions its state

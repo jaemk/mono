@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { boot, fakePush, home, req, rules, theirs, at, H, D } from "../helpers.mjs";
+import { boot, fakePush, flush, home, req, rules, theirs, at, H, D } from "../helpers.mjs";
 
 function fill(page, fields) {
   const f = page.$("ask-form");
@@ -278,12 +278,72 @@ test("a request with no wait says the partner can decide now", async (t) => {
 });
 
 test("the server's refusal shows", async (t) => {
-  const page = await boot({ path: "/nod/ask", routes: { "POST /nod/api/requests": [400, { code: "invalid", message: "link must be http or https" }] } });
+  const page = await boot({ path: "/nod/ask", routes: { "POST /nod/api/requests": [400, { code: "invalid", message: "title is too long" }] } });
   t.after(page.stop);
-  fill(page, { title: "Socks", price: "32", category: "clothes", why: "holes", use: "daily", checked: "no", link: "ftp://x" });
+  fill(page, { title: "Socks", price: "32", category: "clothes", why: "holes", use: "daily", checked: "no" });
   await page.submit("#ask-form");
-  assert.equal(page.toast(), "link must be http or https");
+  assert.equal(page.toast(), "title is too long");
   assert.equal(page.$("ask-send").disabled, false);
+});
+
+test("a link typed without its https is sent with it, and no link is caught", async (t) => {
+  const page = await boot({ path: "/nod/ask", routes: { "POST /nod/api/requests": [200, req()], "GET /nod/api/requests/10": [200, req()] } });
+  t.after(page.stop);
+  fill(page, { title: "Socks", price: "32", category: "clothes", why: "holes", use: "daily", checked: "no", link: "the shop in town" });
+  await page.submit("#ask-form");
+  assert.equal(page.toast(), "Paste a web address, or leave the link blank.");
+  assert.equal(page.doc.activeElement, page.$("ask-form").elements.link);
+  assert.equal(page.callsTo("POST /nod/api/requests").length, 0);
+  fill(page, { link: "darntough.com/socks" });
+  await page.submit("#ask-form");
+  assert.equal(page.last("POST /nod/api/requests").body.link, "https://darntough.com/socks");
+});
+
+test("an edit isn't left unsaved without asking, unless cancelled", async (t) => {
+  const page = await boot({ routes: {
+    "GET /nod/api/home": [200, home({ mine: [req()] })],
+    "GET /nod/api/requests/10": [200, req()],
+    "POST /nod/api/requests/10/edit": [200, req()],
+  } });
+  t.after(page.stop);
+  await page.click(page.q('.tag-wrap[data-id="10"] a'));
+  let stay = true;
+  page.env.confirm = (msg) => {
+    page.confirms.push(msg);
+    return !stay;
+  };
+  await page.click("edit");
+  const editing = page.path();
+  // nothing changed yet, so nothing to ask
+  await page.click("cancel", "#full-form");
+  await page.click("edit");
+  await page.type("[name=title]", "Keyboard");
+  await page.click(page.q('.tab[data-tab="decide"]'));
+  assert.deepEqual(page.confirms, ["Leave without saving your changes?"]);
+  assert.equal(page.path(), editing);
+  // the browser's back asks too, and staying keeps what was typed
+  page.w.history.back();
+  await page.wentBack();
+  assert.equal(page.confirms.length, 2);
+  assert.equal(page.path(), editing);
+  assert.equal(page.q("[name=title]").value, "Keyboard");
+  stay = false;
+  page.w.history.back();
+  await page.wentBack();
+  assert.equal(page.path(), "/nod");
+  assert.equal(page.confirms.length, 3);
+  // cancel says it already, and saving leaves nothing to lose
+  await page.click(page.q('.tag-wrap[data-id="10"] a'));
+  await page.click("edit");
+  await page.type("[name=title]", "Keyboard");
+  await page.click("cancel", "#full-form");
+  assert.equal(page.path(), "/nod/r/10");
+  await page.click("edit");
+  await page.type("[name=title]", "Keyboard");
+  await page.submit("#ask-form");
+  await page.click(page.q('.tab[data-tab="decide"]'));
+  assert.equal(page.path(), "/nod/decide");
+  assert.equal(page.confirms.length, 3);
 });
 
 function event(kind, data, by = "James", by_id = 1, at_ = "2026-12-14T02:12:00Z") {
@@ -303,6 +363,8 @@ test("a request shows its card and its history in words", async (t) => {
       event("comment", { text: "Could you fix the spacebar?" }, "Alex", 2),
       event("comment", { text: "It's soldered." }),
       event("edited", {}),
+      event("edited", { changes: [{ field: "title", from: "Keyboard", to: "Mechanical keyboard" }, { field: "why", from: "I want it.", to: "Spacebar sticks." },
+        { field: "every", from: null, to: "month" }, { field: "checked", from: "yes", to: "didn't check" }] }),
       event("mystery_kind", {}),
     ],
   });
@@ -316,10 +378,12 @@ test("a request shows its card and its history in words", async (t) => {
   const lines = page.qa(".history li").map((li) => page.text(`.history li:nth-child(${page.qa(".history li").indexOf(li) + 1})`));
   assert.deepEqual(lines, [
     "You asked again for $210, 1 day wait Dec 13, 9:12 pm",
-    "You changed the price from $210 to $180, what it replaces, how often, future Dec 13, 9:12 pm",
+    "You changed the price from $210 to $180, what it replaces, how often you'd use it from weekly to daily, future Dec 13, 9:12 pm",
     "Alex Could you fix the spacebar? Dec 13, 9:12 pm",
     "You It's soldered. Dec 13, 9:12 pm",
     "You changed it Dec 13, 9:12 pm",
+    'You changed the title from "Keyboard" to "Mechanical keyboard", why now, how often it\'s paid from once to monthly, '
+      + "the used or borrowed answer from could be to didn't check why now was: I want it. Dec 13, 9:12 pm",
     "mystery kind Dec 13, 9:12 pm",
   ]);
   assert.equal(page.qa(".history li.comment").length, 2);
@@ -720,12 +784,18 @@ test("a request that has waited a while can be nudged", async (t) => {
     },
   } });
   t.after(page.stop);
-  assert.match(page.text(), /Mechanical keyboard asked 2 hours ago, open it to nudge \$180/);
-  assert.match(page.text(), /Socks asked 2 hours ago \$180/);
+  assert.equal(page.text('.tag-wrap[data-id="10"]'), "Mechanical keyboard asked 2 hours ago $180 nudge Alex");
+  assert.equal(page.text('.tag-wrap[data-id="11"]'), "Socks asked 2 hours ago $180");
+  await page.click("nudge Alex", '.tag-wrap[data-id="10"]');
+  assert.equal(page.callsTo("POST /nod/api/requests/10/nudge").length, 1);
+  assert.equal(page.toast(), "Nudged Alex.");
+  assert.equal(page.path(), "/nod");
+  // and from its page
+  r = req({ nudge_after: at(-H), events: [event("nudged", {})] });
   await page.click(page.q('.tag-wrap[data-id="10"] a'));
   assert.match(page.text(".history"), /You sent a nudge/);
   await page.click("nudge Alex");
-  assert.equal(page.callsTo("POST /nod/api/requests/10/nudge").length, 1);
+  assert.equal(page.callsTo("POST /nod/api/requests/10/nudge").length, 2);
   assert.equal(page.toast(), "Nudged Alex.");
   assert.doesNotMatch(page.text(".card"), /nudge/, "not again for a while");
 });
@@ -870,10 +940,23 @@ test("comments are sent from the request page", async (t) => {
   t.after(page.stop);
   await page.submit(".reply");
   assert.equal(page.callsTo("POST /nod/api/requests/10/comment").length, 0);
-  page.q(".reply input").value = "found it cheaper";
+  page.q(".reply textarea").value = "found it cheaper";
   await page.submit(".reply");
   assert.deepEqual(page.last("POST /nod/api/requests/10/comment").body, { text: "found it cheaper" });
   assert.equal(page.callsTo("GET /nod/api/requests/10").length, 2);
+  // enter sends it, and with shift is a new line
+  const box = page.q(".reply textarea");
+  box.value = "and in blue";
+  const enter = async (shiftKey) => {
+    const e = new page.w.KeyboardEvent("keydown", { key: "Enter", shiftKey, bubbles: true, cancelable: true });
+    box.dispatchEvent(e);
+    await flush();
+    return e.defaultPrevented;
+  };
+  assert.equal(await enter(true), false);
+  assert.equal(page.callsTo("POST /nod/api/requests/10/comment").length, 1);
+  assert.equal(await enter(false), true);
+  assert.deepEqual(page.last("POST /nod/api/requests/10/comment").body, { text: "and in blue" });
 });
 
 test("a missing request says so", async (t) => {

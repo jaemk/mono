@@ -208,7 +208,7 @@ test("a subscription's life reads in the history", async (t) => {
   const by = { by: "James", by_id: 1, at: at(-D) };
   const events = [
     ["asked", { price_cents: 1500, every: "month", wait_hours: 24 }, "You asked for $15 a month, 1 day wait"],
-    ["edited", { changes: [{ field: "every", from: "year", to: "month" }] }, "You changed how often it's paid"],
+    ["edited", { changes: [{ field: "every", from: "year", to: "month" }] }, "You changed how often it's paid from yearly to monthly"],
     ["bought", { actual_cents: 1500, every: "month", first_on: null }, "You started it at $15 a month"],
     ["bought", { actual_cents: 1500, every: "month", first_on: "2026-12-30" }, "You started it at $15 a month, first paid Dec 30"],
     ["renewed", { cents: 1500, on: "2026-12-14" }, "Paid $15 for Dec 14"],
