@@ -662,7 +662,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       author { login avatarUrl }
       baseRefName baseRefOid headRefName headRefOid additions deletions changedFiles
       reviewDecision mergeable mergeStateStatus isCrossRepository viewerCanUpdateBranch
-      viewerDidAuthor locked viewerSubscription viewerCanSubscribe
+      viewerCanEnableAutoMerge viewerDidAuthor locked viewerSubscription viewerCanSubscribe
       isMergeQueueEnabled isInMergeQueue mergeQueueEntry { position }
       milestone { number title }
       linked: closingIssuesReferences(first: 20) {
@@ -675,6 +675,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       labels(first: 30) { nodes { name color } }
       repository {
         mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed autoMergeAllowed viewerPermission
+        viewerDefaultMergeMethod deleteBranchOnMerge allowUpdateBranch
       }
       reviewRequests(first: 30) {
         nodes { requestedReviewer {
@@ -683,8 +684,10 @@ query($owner: String!, $name: String!, $number: Int!) {
           ... on Mannequin { login avatarUrl } ... on Team { name avatarUrl }
         } }
       }
-      latestReviews(first: 30) { nodes { databaseId state author { login avatarUrl } } }
-      latestOpinionatedReviews(first: 30) { nodes { databaseId state author { login avatarUrl } } }
+      latestReviews(first: 30) { nodes { databaseId state author { __typename login avatarUrl } } }
+      latestOpinionatedReviews(first: 30) {
+        nodes { databaseId state author { __typename login avatarUrl } }
+      }
       commits(last: 1) { nodes { commit { statusCheckRollup {
         state
         contexts(first: 100) { totalCount nodes {
@@ -694,6 +697,13 @@ query($owner: String!, $name: String!, $number: Int!) {
             checkSuite { workflowRun { databaseId } }
           }
           ... on StatusContext { context state targetUrl }
+        } }
+      } } } }
+      # Apart from them, so the checks are there where this is refused.
+      required: commits(last: 1) { nodes { commit { statusCheckRollup {
+        contexts(first: 100) { nodes {
+          ... on CheckRun { databaseId isRequired(pullRequestNumber: $number) }
+          ... on StatusContext { context isRequired(pullRequestNumber: $number) }
         } }
       } } } }
     }
@@ -711,7 +721,9 @@ query($owner: String!, $name: String!, $number: Int!) {
       timelineItems(last: 80, itemTypes: [
         PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT, REVIEW_REQUESTED_EVENT, LABELED_EVENT,
         UNLABELED_EVENT, MERGED_EVENT, CLOSED_EVENT, REOPENED_EVENT, READY_FOR_REVIEW_EVENT,
-        CONVERT_TO_DRAFT_EVENT, RENAMED_TITLE_EVENT
+        CONVERT_TO_DRAFT_EVENT, RENAMED_TITLE_EVENT, REVIEW_DISMISSED_EVENT, BASE_REF_CHANGED_EVENT,
+        AUTO_MERGE_ENABLED_EVENT, AUTO_SQUASH_ENABLED_EVENT, AUTO_REBASE_ENABLED_EVENT,
+        AUTO_MERGE_DISABLED_EVENT, ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT
         ADDED_TO_STACK_EVENT, REMOVED_FROM_STACK_EVENT # preview
       ]) {
         pageInfo { hasPreviousPage }
@@ -741,6 +753,16 @@ query($owner: String!, $name: String!, $number: Int!) {
           ... on ReadyForReviewEvent { createdAt actor { login } }
           ... on ConvertToDraftEvent { createdAt actor { login } }
           ... on RenamedTitleEvent { createdAt actor { login } previousTitle currentTitle }
+          ... on ReviewDismissedEvent {
+            createdAt actor { login } dismissalMessage review { author { login } }
+          }
+          ... on BaseRefChangedEvent { createdAt actor { login } previousRefName currentRefName }
+          ... on AutoMergeEnabledEvent { createdAt actor { login } }
+          ... on AutoSquashEnabledEvent { createdAt actor { login } }
+          ... on AutoRebaseEnabledEvent { createdAt actor { login } }
+          ... on AutoMergeDisabledEvent { createdAt actor { login } reason }
+          ... on AddedToMergeQueueEvent { createdAt actor { login } }
+          ... on RemovedFromMergeQueueEvent { createdAt actor { login } reason }
         }
       }
       reviewThreads(first: 100) {
@@ -998,7 +1020,7 @@ pub const HEAD: &str = r#"
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      headRefOid state
+      headRefOid state isDraft reviewDecision mergeStateStatus isInMergeQueue
       commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
     }
   }

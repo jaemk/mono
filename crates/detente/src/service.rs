@@ -2472,15 +2472,15 @@ enum Act {
         message: Option<String>,
     },
     Edit {
-        title: String,
+        /// Left out, it stays as it is.
+        title: Option<String>,
         body: String,
         /// Whether it is an issue, not a pull request, that is edited.
         #[serde(default)]
         issue: bool,
         /// The branch a pull request is to be merged into, when that is changed.
         base: Option<String>,
-        /// The description the change was made to: only the description is changed, and only
-        /// while it is still that.
+        /// The description the change was made to: nothing is changed unless it is still that.
         was: Option<String>,
     },
     State {
@@ -2600,6 +2600,11 @@ fn merging(
     Ok(sent)
 }
 
+/// A user who can be asked to review, or an app that reviews, whose login ends in `[bot]` here.
+fn reviewer_ok(login: &str) -> bool {
+    login_ok(login.strip_suffix("[bot]").unwrap_or(login))
+}
+
 fn login_ok(login: &str) -> bool {
     // An enterprise's users have its name after a `_`.
     let plain = |c: char| c.is_ascii_alphanumeric() || "-_".contains(c);
@@ -2664,7 +2669,7 @@ async fn act(
         Act::Reviewers { reviewers, remove } => {
             if reviewers.is_empty()
                 || reviewers.len() > 15
-                || !reviewers.iter().all(|r| login_ok(r))
+                || !reviewers.iter().all(|r| reviewer_ok(r))
             {
                 return bad(jar, "Not a GitHub user.");
             }
@@ -2711,8 +2716,8 @@ async fn act(
             base,
             was,
         } => {
-            let title = title.trim();
-            if !title_ok(title) {
+            let title = title.as_deref().map(str::trim);
+            if title.is_some_and(|title| !title_ok(title)) {
                 return bad(jar, "A title is one line.");
             }
             if body.chars().count() > LONGEST {
@@ -2721,7 +2726,10 @@ async fn act(
             if (base.as_deref()).is_some_and(|base| issue || ref_path(base).is_none()) {
                 return bad(jar, "That is not a branch.");
             }
-            let mut sent = json!({ "title": title, "body": body });
+            let mut sent = json!({ "body": body });
+            if let Some(title) = title {
+                sent["title"] = title.into();
+            }
             if let Some(base) = base {
                 sent["base"] = base.into();
             }
@@ -2735,7 +2743,6 @@ async fn act(
                     }
                     Err(e) => return refused(&state, jar, e),
                 }
-                sent = json!({ "body": body });
             }
             let kind = if issue { "issues" } else { "pulls" };
             let done = github::patch(&state, token, &format!("{repo}/{kind}/{n}"), sent).await;

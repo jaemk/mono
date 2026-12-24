@@ -2090,9 +2090,14 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
     act(json!({ "action": "reviewers", "reviewers": ["cy"] }))
         .await
         .assert_json(&json!(["cy"]));
-    act(json!({ "action": "reviewers", "reviewers": ["../x"] }))
+    for wrong in ["../x", "[bot]", "x[bot]y"] {
+        act(json!({ "action": "reviewers", "reviewers": [wrong] }))
+            .await
+            .assert_status_bad_request();
+    }
+    act(json!({ "action": "reviewers", "reviewers": ["copilot-pull-request-reviewer[bot]"] }))
         .await
-        .assert_status_bad_request();
+        .assert_status_ok();
     act(json!({ "action": "reviewers", "reviewers": ["cy"], "remove": true }))
         .await
         .assert_status_ok();
@@ -2167,6 +2172,11 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
         json!(["PUT", "/repos/o/r/pulls/7/merge", { "merge_method": "squash", "sha": commit }])
     );
     assert_eq!(sent[1][1], "/repos/o/r/pulls/7/requested_reviewers");
+    let again = sent.remove(2);
+    assert_eq!(
+        again[2],
+        json!({ "reviewers": ["copilot-pull-request-reviewer[bot]"] })
+    );
     let taken = sent.remove(2);
     assert_eq!(
         taken,
@@ -2385,19 +2395,20 @@ async fn templates_are_read_tasks_ticked_and_the_base_changed() {
 
     let act = |body: Value| write(&server, "/api/pull/o/r/7/act", body);
     let edit = |body: &str, more: Value| {
-        let mut of = json!({ "action": "edit", "title": "It", "body": body });
+        let mut of = json!({ "action": "edit", "body": body });
         of.as_object_mut()
             .unwrap()
             .extend(more.as_object().unwrap().clone());
         act(of)
     };
-    // Only the description is sent, and only when it is still what the change was made to.
+    // Without a title only the description is sent, and only when it is still what the change was
+    // made to.
     let ticked = edit("- [x] one", json!({ "was": "- [ ] one" })).await;
     ticked.assert_status_ok();
     let late = edit("- [x] two", json!({ "was": "- [ ] two" })).await;
     assert_eq!(late.status_code(), StatusCode::CONFLICT);
     assert!(late.text().contains("It was edited since"));
-    edit("", json!({ "base": "lower" }))
+    edit("", json!({ "title": "It", "base": "lower" }))
         .await
         .assert_status_ok();
     for wrong in [

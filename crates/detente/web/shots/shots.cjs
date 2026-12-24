@@ -73,6 +73,19 @@ const SINCE = (() => {
   return { files: [{ ...first, additions: 3, deletions: 1, patch }], diverged: false, base: "b".repeat(40) };
 })();
 
+// One held up: by a check its base asks for, a review, and the base's own commits.
+const HELD = 15240;
+const [checked] = fixture.pull.commits.nodes;
+const held = () => {
+  const { contexts } = checked.commit.statusCheckRollup;
+  const nodes = contexts.nodes.map((c, i) => (i === 2 ? { ...c, databaseId: 77, conclusion: "FAILURE", checkSuite: { workflowRun: { databaseId: 9 } } } : c));
+  const rollup = (more) => ({ nodes: [{ commit: { statusCheckRollup: { state: "FAILURE", contexts: { totalCount: nodes.length, nodes: more } } } }] });
+  return { ...fixture.pull, number: HELD, mergeStateStatus: "BLOCKED", reviewDecision: "REVIEW_REQUIRED", viewerCanUpdate: true, viewerCanEnableAutoMerge: true, viewerCanUpdateBranch: true,
+    commits: rollup(nodes), required: rollup([{ databaseId: 77, isRequired: true }]), repository: { ...RULES, viewerDefaultMergeMethod: "SQUASH" },
+    labels: { nodes: [{ name: "enhancement", color: "a2eeef" }, { name: "gh-skill", color: "5319e7" }] },
+    latestReviews: { nodes: [{ databaseId: 8, state: "COMMENTED", author: { __typename: "Bot", login: "copilot-pull-request-reviewer" } }] }, latestOpinionatedReviews: null };
+};
+
 const { author, comments, createdAt, bodyHTML } = fixture.pull;
 const TASKS = [["x", "Read the tree once"], [" ", "Batch the blobs with GraphQL, 100 at a time, and spill the largest ones to disk"], [" ", "Say how far along it is"]];
 const ISSUE = {
@@ -146,7 +159,7 @@ function answer(url) {
   if (at === "/api/notifications") return { rows: NOTES, more: false };
   if (at === "/api/pulls") return fixture.pulls;
   if (at.endsWith("/stack")) return { [STACKED]: STACK, [CHAINED]: CHAIN }[at.split("/").at(-2)];
-  if (/^\/api\/pull\/[^/]+\/[^/]+\/\d+(\/said)?$/.test(at)) return at.includes(STACKED) || at.includes(CHAINED) ? inStack(Number(at.split("/")[5])) : fixture.pull;
+  if (/^\/api\/pull\/[^/]+\/[^/]+\/\d+(\/said)?$/.test(at)) return at.includes(HELD) ? held() : at.includes(STACKED) || at.includes(CHAINED) ? inStack(Number(at.split("/")[5])) : fixture.pull;
   if (at.startsWith("/api/repo/") && at.endsWith("/files")) return { files: FILES, more: false };
   if (at.endsWith("/files")) return fixture.files;
   if (at.endsWith("/range")) return SINCE;
@@ -164,7 +177,7 @@ function answer(url) {
     return { rows: [{ ...release, tag: "v2.109.0-pre", name: "2.109.0 preview", isPrerelease: true }, release, { ...release, tag: "v2.107.0", name: "GitHub CLI 2.107.0" }], more: true };
   }
   if (at.endsWith("/people")) return ["babakks", "BagToad", "williammartin"];
-  if (at.endsWith("/labels")) return ["bug", "enhancement", "gh-skill"].map((name) => ({ name }));
+  if (at.endsWith("/labels")) return [["bug", "d73a4a"], ["enhancement", "a2eeef"], ["gh-skill", "5319e7"]].map(([name, color]) => ({ name, color }));
   if (at.endsWith("/refs")) return { default: "trunk", branches: ["babakks/expiring-tokens", "bagtoad/speed-up-skill-add", "trunk"], tags: ["v2.90.0", "v2.89.1", "v2.89.0"], more: true };
   if (at.endsWith("/latest")) return { sha: "c".repeat(40), message: "Speed up `gh skill install` with GraphQL batching", author: "BagToad", date: RUN.startedAt };
   if (at.endsWith("/rendered")) return { html: README };
@@ -337,6 +350,14 @@ function answer(url) {
   await open(`/pr/cli/cli/${CHAINED}`, "a.layer");
   await page.waitForSelector(".ln");
   await shot("chain");
+  await open(`/pr/cli/cli/${HELD}`, ".ln");
+  await page.locator("details.card > summary", { hasText: "Labels" }).click();
+  await page.locator("details.card > summary", { hasText: "Reviewers" }).click();
+  await page.locator("details.card > summary", { hasText: "Checks" }).click();
+  await page.locator("details.card", { hasText: "Checks" }).last().evaluate((e) => e.scrollIntoView());
+  await shot("held-checks");
+  await page.locator("#merge").evaluate((e) => e.scrollIntoView());
+  await shot("held-merge");
   await open("/commit/cli/cli/ccccccc", ".ln");
   await shot("commit");
   await open("/code/cli/cli?find=NewClient", ".piece");
