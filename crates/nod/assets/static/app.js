@@ -50,7 +50,9 @@
   const DAY = 24 * HOUR;
   // a request's fields as the edit history names them (requests.rs diff)
   const FIELDS = { title: "the title", every: "how often it's paid", category: "the category", link: "the link", why: "why now",
-    replaces: "what it replaces", use: "how often", checked: "the used or borrowed answer" };
+    replaces: "what it replaces", use: "how often you'd use it", checked: "the used or borrowed answer" };
+  // the ones too long to say from what to what in a line
+  const LONG_FIELDS = ["link", "why", "replaces"];
   const GIFTABLE = ["refused", "withdrawn", "expired", "parked"];
   // "could it be used or borrowed?" as the approver reads it (NOD-13)
   const CHECKED_TEXT = { yes: "could be", no: "no", "didn't check": "didn't check" };
@@ -126,7 +128,7 @@
   /** Time left: "1 day 4 h", "3 h", "20 min". */
   function left(ms) {
     if (ms <= MIN) return "a minute";
-    if (ms < HOUR) return Math.ceil(ms / MIN) + " min";
+    if (ms <= 59 * MIN) return Math.ceil(ms / MIN) + " min";
     const hours = Math.ceil(ms / HOUR);
     const days = Math.floor(hours / 24);
     const rest = hours % 24;
@@ -180,13 +182,29 @@
     return have.length === bytes.length && have.every((b, i) => b === bytes[i]);
   }
 
+  /** A link found in a sentence, without the punctuation after it. */
+  function bareLink(link) {
+    return link.replace(/[.,;:!?'"]+$/, "");
+  }
+
+  /** The link typed or pasted in the form (NOD-13): the one in it if there
+   *  are other words, or with the https:// left out of it. Blank is "", and
+   *  null is no web address. */
+  function cleanLink(text) {
+    const t = text.trim();
+    if (!t || /^https?:\/\/\S+$/i.test(t)) return t;
+    const found = /https?:\/\/\S+/i.exec(t);
+    if (found) return bareLink(found[0]);
+    return /^([\w-]+\.)+[a-z]{2,}(:\d+)?([/?#]\S*)?$/i.test(t) ? "https://" + t : null;
+  }
+
   /** What another app shared (NOD-41), as the start of an ask. Android puts
    *  the link in `text`, often after the page's name; null when nothing
    *  useful came. */
   function sharedAsk(params) {
     const text = params.get("text") || "";
     const found = /https?:\/\/\S+/i.exec(params.get("url") || "") || /https?:\/\/\S+/i.exec(text);
-    const link = found ? found[0] : "";
+    const link = found ? bareLink(found[0]) : "";
     const words = (s) => s.replace(/https?:\/\/\S+/gi, "").replace(/\s+/g, " ").trim();
     const title = (words(params.get("title") || "") || words(text)).slice(0, 120);
     return link || title ? { title, link } : null;
@@ -234,6 +252,8 @@
     let seq = 0;
     // the render that is a background refresh, if the latest one is
     let quietSeq = 0;
+    // actions being sent or played out, which a refresh waits for
+    let acting = 0;
     // whether this device's push subscription was sent since the page loaded
     let pushSynced = false;
     // the path last drawn, so only a new one scrolls
@@ -334,6 +354,12 @@
 
     function input(attrs) {
       return el("input", { autocomplete: "off", ...attrs });
+    }
+
+    /** A box for a note or a comment: one line that grows as it's typed in
+     *  (app.css), so all of it can be read before it's sent. */
+    function lines(attrs) {
+      return el("textarea", { autocomplete: "off", rows: "1", ...attrs });
     }
 
     /** A row of pill radios; `name` must be unique on the page. */
@@ -453,6 +479,7 @@
      *  and one the server refused because things moved on draws the page
      *  again as they are now. */
     async function act(fn, button) {
+      acting++;
       if (button) button.disabled = true;
       try {
         return await fn();
@@ -470,6 +497,7 @@
         }
         return undefined;
       } finally {
+        acting--;
         if (button) button.disabled = false;
       }
     }
@@ -493,8 +521,28 @@
       return render();
     }
 
+    /** Mark `form` as having changes that leaving it would lose. */
+    function unsaved(form) {
+      form.setAttribute("data-unsaved", "");
+    }
+
+    /** Whether the page can be left: nothing in it is unsaved, or they say to
+     *  leave it anyway (NOD-60). */
+    function leaving() {
+      const form = $("view").querySelector("form[data-unsaved]");
+      if (!form) return true;
+      if (win.confirm && !win.confirm("Leave without saving your changes?")) return false;
+      form.removeAttribute("data-unsaved");
+      return true;
+    }
+
     /** The browser went back or forward. */
     function onPop(e) {
+      if (!leaving()) {
+        // back to where they still are
+        win.history.pushState({ depth }, "", shownAt);
+        return undefined;
+      }
       places.set(depth, win.scrollY || 0);
       depth = (e.state && e.state.depth) || 0;
       place = places.get(depth) || 0;
@@ -506,6 +554,7 @@
       const a = e.target.closest && e.target.closest("a[data-nav]");
       if (!a || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       e.preventDefault();
+      if (!leaving()) return;
       // back to the page they came from; the link's own is for a page opened
       // straight from a notification
       if (a.classList.contains("back") && depth > 0) win.history.back();
@@ -555,6 +604,8 @@
           const m = await api("GET", "/me");
           if (mine !== seq) return undefined;
           me = m;
+          // absent from a server a deploy hasn't reached yet
+          if (m.to_decide !== undefined) setCount(m.to_decide);
         }
         chrome(true);
         setTab(route.name);
@@ -838,7 +889,7 @@
 
     /** Stars for "worth it?" (NOD-24); `done` runs after saving. */
     function worthPicker(r, withNote, done) {
-      const note = withNote ? input({ class: "note", maxlength: "500", placeholder: "a note (optional)", "aria-label": "Note" }) : null;
+      const note = withNote ? lines({ class: "note", maxlength: "500", placeholder: "a note (optional)", "aria-label": "Note" }) : null;
       let rating = 0;
       const save = async (body, button) => act(async () => {
         await api("POST", `/requests/${r.id}/worth`, body);
@@ -925,10 +976,23 @@
       const approved = by("approved", "approval_ends").map((r) => {
         const t = tag(r, [el("span", { class: "go" }, untilText(r.approval_ends) + " left"), r.every ? " to start" : " to buy",
           r.approved_cents !== r.price_cents ? `, up to ${dollars(r.approved_cents)}` : "", r.time_asked ? ", more time asked for" : ""]);
-        if (r.link) t.append(el("div", { class: "shop-row" }, shopLink(r, "small")));
+        t.append(el("div", { class: "shop-row" }, shopLink(r, "small"),
+          nav(`${BASE}/r/${r.id}?bought=1`, boughtLabel(r), { class: "btn small" })));
         return t;
       });
-      const waiting = by("waiting", "asked_at").map((r) => tag(r, "asked " + ago(now() - Date.parse(r.asked_at)) + (canNudge(r) ? ", open it to nudge" : "")));
+      const waiting = by("waiting", "asked_at").map((r) => {
+        const t = tag(r, "asked " + ago(now() - Date.parse(r.asked_at)));
+        if (canNudge(r)) {
+          const nudge = el("button", { class: "btn small", type: "button" }, `nudge ${p}`);
+          nudge.addEventListener("click", () => act(async () => {
+            await api("POST", `/requests/${r.id}/nudge`);
+            say(`Nudged ${p}.`);
+            await render();
+          }, nudge));
+          t.append(el("div", { class: "shop-row" }, nudge));
+        }
+        return t;
+      });
       const cooling = by("cooling", "decide_after").map((r) => tag(r, [el("span", { class: "sleep" }, untilText(r.decide_after)), ` until ${p} can say yes`], coolingBar(r)));
       const parked = by("parked", "parked_until").map((r) => tag(r, "back " + dateText(r.parked_until)));
       // absent from a server a deploy hasn't reached yet
@@ -1025,6 +1089,33 @@
         `${buy ? (r.every ? "start it" : "buy it") : "see it"} at ${linkHost(r.link)}`);
     }
 
+    /** What says that an approved request of mine is done. */
+    function boughtLabel(r) {
+      return r.every ? "I started it" : "I bought it";
+    }
+
+    /** To the earlier ask, with how it ended (NOD-32). */
+    function priorLink(r) {
+      if (!r.prior_id) return null;
+      // absent from a server a deploy hasn't reached yet
+      const { state, ended_at: ended } = r.prior || {};
+      return el("p", { class: "sub" }, nav(`${BASE}/r/${r.prior_id}`, state === "refused" ? `asked for before, and you said no ${dateText(ended)}`
+        : state === "expired" ? `asked for before, and not bought by ${dateText(ended)}` : "asked for before"));
+    }
+
+    /** On a partner's open request that I marked as a gift: said before I
+     *  approve something they already have coming (NOD-25). */
+    function giftLine(r, after) {
+      if (r.mine || !r.gift) return null;
+      const b = el("button", { class: "link-btn", type: "button" }, "unmark");
+      b.addEventListener("click", () => act(async () => {
+        await api("POST", `/requests/${r.id}/gift`, { gift: false });
+        say("Unmarked.");
+        await after();
+      }, b));
+      return el("p", { class: "gift-line" }, el("span", {}, `You got this for ${r.requester} as a gift.`), b);
+    }
+
     /** Whether it was me who paid for a bought request (NOD-59). */
     function boughtByMe(r) {
       return r.buyer_id ? r.buyer_id === me.member.id : r.mine;
@@ -1038,10 +1129,12 @@
       return new Promise((resolve) => win.setTimeout(resolve, cls === "nodding" ? NOD_MS : LEAVE_MS));
     }
 
-    /** Press `button` on enter in `input`, as a phone's keyboard sends it. */
+    /** Press `button` on enter in `input`, as a phone's keyboard sends it.
+     *  Shift and enter is a new line where there can be one. */
     function onEnter(input, button) {
+      input.setAttribute("enterkeyhint", "send");
       input.addEventListener("keydown", (e) => {
-        if (e.key !== "Enter" || e.isComposing) return;
+        if (e.key !== "Enter" || e.isComposing || (e.shiftKey && input.tagName === "TEXTAREA")) return;
         e.preventDefault();
         if (!button.disabled) button.click();
       });
@@ -1070,7 +1163,7 @@
 
     /** Saying no: a drawer with a note, so one stray tap refuses nothing. */
     function noDrawer(r, decide) {
-      const note = input({ class: "note", maxlength: "500", placeholder: `note for ${r.requester} (optional)`, "aria-label": "Note" });
+      const note = lines({ class: "note", maxlength: "500", placeholder: `note for ${r.requester} (optional)`, "aria-label": "Note" });
       const send = el("button", { class: "btn no", "data-act": "no-send" }, "say no");
       send.addEventListener("click", () => decide({ decision: "no", note: note.value }, send, "leaving",
         () => (note.value.trim() ? `Said no. ${r.requester} will see your note.` : `Said no to ${r.title}.`)));
@@ -1139,13 +1232,13 @@
       const toggle = (name) => {
         for (const [k, d] of Object.entries(drawers)) d.hidden = k !== name || !d.hidden;
         // only where typing is the point, so the keyboard covers no buttons
-        if ((name === "up_to" || name === "ask") && !drawers[name].hidden) drawers[name].querySelector("input").focus();
+        if ((name === "up_to" || name === "ask") && !drawers[name].hidden) drawers[name].querySelector("input, textarea").focus();
       };
       const decide = decider(r, wrap, after);
       // the price on the card; the server refuses a yes to one edited since
       const seen = { price_cents: r.price_cents, every: r.every || undefined };
       const todo = r.every ? "start" : "buy";
-      const note = (placeholder) => input({ class: "note", maxlength: "500", placeholder, "aria-label": "Note" });
+      const note = (placeholder) => lines({ class: "note", maxlength: "500", placeholder, "aria-label": "Note" });
 
       const yes = el("button", { class: "btn yes", "data-act": "yes" }, "yes");
       yes.addEventListener("click", () => decide({ decision: "yes", ...seen }, yes, "nodding",
@@ -1194,7 +1287,7 @@
 
       drawers.no = noDrawer(r, decide);
 
-      const question = input({ class: "note", maxlength: "1000", placeholder: `question for ${p}`, "aria-label": "Question" });
+      const question = lines({ class: "note", maxlength: "1000", placeholder: `question for ${p}`, "aria-label": "Question" });
       const sendQ = el("button", { class: "btn", "data-act": "ask-send" }, "send question");
       sendQ.addEventListener("click", () => act(async () => {
         if (!question.value.trim()) return wrong("Type a question first.", question);
@@ -1245,7 +1338,7 @@
       wrap.append(el("article", { class: "card" },
         bigPrice(r.price_cents, r.every),
         el("h3", {}, nav(`${BASE}/r/${r.id}`, r.title)),
-        sub(r), insteadOf(r), r.prior_id ? el("p", { class: "sub" }, nav(`${BASE}/r/${r.prior_id}`, "asked for before")) : null,
+        sub(r), insteadOf(r), priorLink(r), giftLine(r, () => render()),
         shopLink(r), answers(r), lastWord(r), withThis(r.requester, allowance, buys, r.price_cents, r),
         decisionControls(r, wrap, () => render(), mine)));
       return wrap;
@@ -1254,13 +1347,15 @@
     async function decidePage() {
       const d = await load("/home");
       if (!d) return undefined;
+      me = { member: d.member, partner: d.partner, tz: d.tz };
+      chrome(true);
       setCount(d.decide.length);
       const p = partnerName();
       const sleeping = d.sleeping.map((r) => {
         const wrap = el("div", { class: "tag-wrap", "data-id": String(r.id) });
         wrap.append(el("div", { class: "tag cooling" }, el("span", { class: "title" }, nav(`${BASE}/r/${r.id}`, r.title)),
           el("span", { class: "meta" }, el("span", { class: "sleep" }, untilText(r.decide_after)), " until you can say yes"),
-          price(r.price_cents, "price", r.every), coolingBar(r), coolingControls(r, wrap, () => render(), d)));
+          price(r.price_cents, "price", r.every), giftLine(r, () => render()) || "", coolingBar(r), coolingControls(r, wrap, () => render(), d)));
         return wrap;
       });
       // absent from a server a deploy hasn't reached yet
@@ -1344,7 +1439,8 @@
       const priceBox = input({ name: "price", inputmode: "decimal", placeholder: "0", value: from.price });
       const cancel = () => {
         const a = nav(r ? `${BASE}/r/${r.id}` : BASE, "cancel", { class: "btn quiet" });
-        if (!r) a.addEventListener("click", () => keepDraft(null));
+        // said to be given up, so it isn't asked about
+        a.addEventListener("click", () => (r ? f.removeAttribute("data-unsaved") : keepDraft(null)));
         return a;
       };
       const wait = el("div", { class: "wait none", id: "wait", "aria-live": "polite" });
@@ -1439,13 +1535,13 @@
       categories.addEventListener("change", update);
       pays.addEventListener("change", update);
       update();
-      if (!r) f.addEventListener("input", keep);
+      f.addEventListener("input", r ? () => unsaved(f) : keep);
       const draft = () => ({
         title: title.value,
         price_cents: parseDollars(priceBox.value),
         every: every() || undefined,
         category: picked(f, "category"),
-        link: f.elements.link.value,
+        link: cleanLink(f.elements.link.value),
         why: f.elements.why.value,
         replaces: f.elements.replaces.value,
         use: picked(f, "use"),
@@ -1464,7 +1560,7 @@
         // enter on a small price, with the questions hidden
         if (full.hidden) return logIt();
         const d = draft();
-        const problem = missing(d) || (!d.why.trim() ? ["Say why now.", f.elements.why] : !d.use ? ["Say how often you'll use it.", group("use")]
+        const problem = missing(d) || (d.link === null ? ["Paste a web address, or leave the link blank.", f.elements.link] : !d.why.trim() ? ["Say why now.", f.elements.why] : !d.use ? ["Say how often you'll use it.", group("use")]
           : !d.checked ? ["Say whether it could be used or borrowed.", group("checked")] : null);
         if (problem) return wrong(...problem);
         const send = f.querySelector("#ask-send");
@@ -1549,6 +1645,14 @@
       }
     }
 
+    /** A field's value as the history of edits says it. */
+    function fieldText(field, value) {
+      if (field === "price_cents") return dollars(value);
+      if (field === "every") return Object.keys(PAYS).find((k) => PAYS[k] === (value || null));
+      if (field === "title") return `"${value}"`;
+      return field === "checked" ? CHECKED_TEXT[value] || value : value;
+    }
+
     /** One line of `r`'s history: its text, and a quoted part if any. */
     function eventText(e, r) {
       const who = e.by_id === me.member.id ? "You" : e.by;
@@ -1558,12 +1662,18 @@
         case "asked":
           return [`${who} asked${d.again_from ? " again" : ""} for ${perText(d.price_cents, d.every)}, ${d.wait_hours ? waitText(d.wait_hours) + " wait" : "no wait"}`];
         case "edited": {
-          const parts = (d.changes || []).map((c) => c.field === "price_cents"
-            ? `the price from ${dollars(c.from)} to ${dollars(c.to)}` : FIELDS[c.field] || c.field);
-          return [`${who} changed ${parts.join(", ") || "it"}`];
+          const changes = d.changes || [];
+          const parts = changes.map((c) => {
+            const name = c.field === "price_cents" ? "the price" : FIELDS[c.field];
+            if (!name || LONG_FIELDS.includes(c.field)) return name || c.field;
+            return `${name} from ${fieldText(c.field, c.from)} to ${fieldText(c.field, c.to)}`;
+          });
+          // the card has what a long one says now; here is what it said
+          const was = changes.filter((c) => LONG_FIELDS.includes(c.field) && c.from).map((c) => `${FIELDS[c.field]} was: ${c.from}`);
+          return [`${who} changed ${parts.join(", ") || "it"}`, was.join("\n") || null];
         }
         case "approved":
-          return withNote(`${who} said yes${d.up_to ? `, up to ${dollars(d.amount_cents)}` : ""}`);
+          return withNote(`${who} said yes${d.up_to ? `, up to ${perText(d.amount_cents, r.every)}` : ""}`);
         case "parked":
           return withNote(`${who} said not now, until ${dateText(d.until)}`);
         case "refused":
@@ -1711,7 +1821,7 @@
             el("div", { class: "row" }, el("span", { class: "price-in grow" }, amount), save), problem, sendBack,
             first ? field("First payment, if it isn't today", first, "say, when a free trial ends") : null);
           // the way to the shop comes first, and is the green one
-          const bought = button(r.every ? "I started it" : "I bought it", r.link ? "" : "yes", () => {
+          const bought = button(boughtLabel(r), r.link ? "" : "yes", () => {
             drawer.hidden = !drawer.hidden;
             if (!drawer.hidden) amount.focus();
           });
@@ -1856,14 +1966,16 @@
         open || r.state === "approved" ? insteadOf(r) : null,
         r.time_asked && (r.state === "approved" || r.state === "expired")
           ? el("p", { class: "sub" }, `${r.mine ? "You" : r.requester} asked for more time to buy it.`) : null,
+        open || r.state === "approved" ? giftLine(r, reload) : null,
         shopLink(r),
         answers(r),
         chain.length ? el("p", { class: "sub chain" }, chain.flatMap((a, i) => (i ? [", ", a] : [a]))) : null,
         open ? withThis(r.mine ? "" : r.requester, r.allowance, r.buys, r.price_cents, r) : null,
         worth,
         requestActions(r, wrap, reload)));
-      const text = input({ id: "comment", maxlength: "1000", placeholder: "comment", "aria-label": "Comment" });
+      const text = lines({ id: "comment", maxlength: "1000", placeholder: "comment", "aria-label": "Comment" });
       const send = el("button", { class: "btn small", type: "submit" }, "send");
+      onEnter(text, send);
       const reply = el("form", { class: "reply" }, text, send);
       reply.addEventListener("submit", (e) => {
         e.preventDefault();
@@ -1874,8 +1986,21 @@
         }, send);
       });
       const back = !r.mine && (open || ["approved", "parked", "refused", "expired"].includes(r.state) || r.buyer_id) ? BASE + "/decide" : BASE;
-      return show(nav(back, "back", { class: "back" }), wrap,
+      // from the home page's "I bought it", straight to what it cost; once
+      // only, so a page drawn again stays as it is
+      let cost = null;
+      if (route.params.has("bought")) {
+        win.history.replaceState({ depth }, "", `${BASE}/r/${r.id}`);
+        const drawer = wrap.querySelector('[data-drawer="bought"]');
+        if (drawer) {
+          drawer.hidden = false;
+          cost = drawer.querySelector("input");
+        }
+      }
+      show(nav(back, "back", { class: "back" }), wrap,
         el("section", { class: "group" }, el("h2", {}, "History"), historyList(r), reply));
+      if (cost) cost.focus();
+      return undefined;
     }
 
     // -----------------------------------------------------------------------
@@ -1895,7 +2020,10 @@
         const floor = input({ class: "floor", inputmode: "decimal", value: priceInput(t.floor_cents), "aria-label": "From" });
         const rm = el("button", { class: "link-btn", type: "button", "aria-label": "Remove tier" }, "remove");
         const row = el("tr", {}, el("td", {}, "$ ", floor), el("td", {}, waitSelect(t.wait_hours)), el("td", {}, rm));
-        rm.addEventListener("click", () => row.remove());
+        rm.addEventListener("click", () => {
+          row.remove();
+          unsaved(f);
+        });
         body.append(row);
       };
       rules.tiers.forEach(addTier);
@@ -1903,6 +2031,7 @@
       add.addEventListener("click", () => {
         const floors = [...body.querySelectorAll(".floor")].map((i) => parseDollars(i.value) || 0);
         addTier({ floor_cents: floors.length ? Math.max(...floors) * 2 : 5000, wait_hours: 24 });
+        unsaved(f);
       });
       const allowance = input({ name: "allowance", inputmode: "decimal", placeholder: "off", "aria-label": "Monthly allowance",
         value: rules.allowance_cents === null ? "" : priceInput(rules.allowance_cents) });
@@ -1927,6 +2056,7 @@
         el("div", { class: "setting" }, el("span", { class: "k" }, "Price slack", el("small", {}, "how far over the approved amount is fine, in percent")), slack),
         el("div", { class: "setting" }, el("span", { class: "k" }, "Approval lasts"), approval)),
         el("div", { class: "form-actions" }, save));
+      f.addEventListener("input", () => unsaved(f));
       f.addEventListener("submit", (e) => {
         e.preventDefault();
         // zero asks for everything
@@ -1957,11 +2087,11 @@
       return f;
     }
 
-    function readonlyRules(rules, text) {
+    function readonlyRules(rules) {
       const row = (k, v) => el("div", { class: "setting" }, el("span", { class: "k" }, k), el("span", { class: "v" }, v));
       return el("div", { class: "panel readonly", id: "my-rules" },
         row("Ask over", dollars(rules.ask_over_cents)),
-        row("Cooling off", text.tiers),
+        row("Cooling off", rules.tiers.length ? rules.tiers.map((t) => el("div", {}, `${waitText(t.wait_hours)} from ${dollars(t.floor_cents)}`)) : "no wait"),
         row("Monthly allowance", rules.allowance_cents === null ? "none" : dollars(rules.allowance_cents)),
         row("Purchase limit", rules.buy_limit ? `${rules.buy_limit.count} a ${rules.buy_limit.period}` : "none"),
         row("Price slack", rules.slack_pct + "%"),
@@ -2084,6 +2214,8 @@
       const here = deviceTz();
       const useHere = el("button", { class: "btn small", type: "button", id: "tz-btn" }, `use ${here}`);
       useHere.addEventListener("click", () => act(async () => {
+        // drawing the page again would lose rules being edited
+        if (!leaving()) return;
         await api("POST", "/household/tz", { tz: here });
         me = null;
         say(`Time zone set to ${here}.`);
@@ -2093,7 +2225,7 @@
         rr ? [
           el("section", { class: "group first" }, el("h2", {}, `Rules for ${p}`, el("small", {}, "you set these")), rulesForm(rr.partner)),
           el("section", { class: "group" }, el("h2", {}, "My rules", el("small", {}, `${p} sets these`)),
-            readonlyRules(rr.mine, rr.mine_text),
+            readonlyRules(rr.mine),
             rr.changes.length ? el("ul", { class: "changes" }, rr.changes.map((c) => el("li", {}, `${dateText(c.at)}, ${c.by}: ${c.what}`))) : null),
         ] : el("section", { class: "group first" }, el("h2", {}, "Rules"),
           el("p", {}, "Once your partner joins, you set each other's rules here. ", nav(BASE, "Invite your partner"))),
@@ -2343,6 +2475,7 @@
 
     /** Whether nobody is in the middle of something on the page. */
     function untouched() {
+      if (acting) return false;
       const view = $("view");
       const active = doc.activeElement;
       if (active && active !== doc.body && view.contains(active)) return false;
@@ -2389,7 +2522,7 @@
   }
 
   if (typeof module === "object" && module.exports) {
-    module.exports = { createNod, dollars, perText, yearCents, costText, parseDollars, daysText, priceInput, waitText, waitHours, left, ago, deviceName, linkHost, sharedAsk, sameThing, parseRoute, keyBytes, sameKey };
+    module.exports = { createNod, dollars, perText, yearCents, costText, parseDollars, daysText, priceInput, waitText, waitHours, left, ago, deviceName, linkHost, cleanLink, sharedAsk, sameThing, parseRoute, keyBytes, sameKey };
   } else {
     createNod(root).start();
   }

@@ -12,7 +12,7 @@ test("settings edit the partner's rules and show mine read only", async (t) => {
   } });
   t.after(page.stop);
   assert.match(page.text(), /Rules for Alex you set these/);
-  assert.equal(page.text("#my-rules"), "Ask over $10 Cooling off 1 day from $50, 3 days from $200, 7 days from $1,000 Monthly allowance $200 Purchase limit none Price slack 10% Approval lasts 14 days");
+  assert.equal(page.text("#my-rules"), "Ask over $10 Cooling off 1 day from $50 3 days from $200 7 days from $1,000 Monthly allowance $200 Purchase limit none Price slack 10% Approval lasts 14 days");
   assert.equal(page.text(".changes"), "Dec 1, Alex: allowance $250 -> $200");
   const f = page.$("rules-form");
   assert.equal(f.elements.ask_over.value, "10");
@@ -33,6 +33,37 @@ test("settings edit the partner's rules and show mine read only", async (t) => {
     approval_days: 30,
   });
   assert.equal(page.toast(), "Saved. Alex will be told.");
+});
+
+test("rules aren't left unsaved without asking", async (t) => {
+  const page = await boot({ path: "/nod/settings", confirmAnswer: false, me: { ...JAMES, tz: "Pacific/Chatham" }, routes: {
+    "GET /nod/api/rules": [200, rules({ mine: { ...RULES, tiers: [] } })],
+    "POST /nod/api/rules": [200, { changes: ["allowance $200 (was off)"] }],
+  } });
+  t.after(page.stop);
+  assert.match(page.text("#my-rules"), /Cooling off no wait/);
+  const mine = page.q('.tab[data-tab="mine"]');
+  for (const change of [
+    () => page.type("[name=allowance]", "200"),
+    () => page.click("add tier"),
+    () => page.click(page.q("#rules-form [aria-label='Remove tier']")),
+  ]) {
+    page.confirms.length = 0;
+    await change();
+    await page.click(mine);
+    assert.deepEqual(page.confirms, ["Leave without saving your changes?"]);
+    assert.equal(page.path(), "/nod/settings");
+    // the time zone draws the page again, so it asks as well
+    await page.click(page.$("tz-btn"));
+    assert.equal(page.confirms.length, 2);
+    assert.equal(page.callsTo("POST /nod/api/household/tz").length, 0);
+    await page.submit("#rules-form");
+    assert.equal(page.q("form[data-unsaved]"), null);
+  }
+  page.confirms.length = 0;
+  await page.click(mine);
+  assert.equal(page.path(), "/nod");
+  assert.deepEqual(page.confirms, []);
 });
 
 test("ask over can be nothing, so everything is asked for", async (t) => {

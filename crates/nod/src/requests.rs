@@ -160,7 +160,8 @@ impl Draft {
 /// their partner may give it (NOD-52). A subscription has its next payment
 /// and what was paid so far (NOD-55), and `instead_of` is the one that would
 /// end if this is bought. `buyer` is the requester's partner, once they
-/// bought it for them (NOD-59).
+/// bought it for them (NOD-59). `prior` is how the request it was asked
+/// again from ended (NOD-16).
 pub const REQUEST_JSON: &str = "(jsonb_build_object(
     'id', r.id, 'requester_id', r.requester_id,
     'requester', (SELECT name FROM members WHERE id = r.requester_id),
@@ -213,6 +214,8 @@ pub const REQUEST_JSON: &str = "(jsonb_build_object(
         WHERE p.request_id = r.id AND NOT p.voided ORDER BY p.at DESC, p.id DESC LIMIT 1)) END
     || jsonb_build_object('buyer_id', r.buyer_id,
     'buyer', (SELECT name FROM members WHERE id = r.buyer_id),
+    'prior', (SELECT jsonb_build_object('state', p.state, 'ended_at', p.ended_at)
+        FROM requests p WHERE p.id = r.prior_id),
     'instead_of', (
         SELECT jsonb_build_object('cents', o.renew_cents, 'every', o.every) FROM requests o
         WHERE o.id = r.prior_id AND o.state = 'bought' AND o.every IS NOT NULL
@@ -408,7 +411,8 @@ pub fn waiting_note(
 }
 
 /// Insert a request from `me` with `wait_hours` of cooling off, returning
-/// its id and whether it starts waiting.
+/// its id and whether it starts waiting. A gift mark on `prior` carries over
+/// (NOD-25).
 async fn insert(
     conn: &mut PgConnection,
     me: &Me,
@@ -418,10 +422,11 @@ async fn insert(
 ) -> Result<(i64, bool)> {
     let row = sqlx::query(
         "INSERT INTO requests (household_id, requester_id, title, price_cents, category, link,
-             why, replaces, use_freq, checked_used, state, decide_after, prior_id, every)
+             why, replaces, use_freq, checked_used, state, decide_after, prior_id, every, gift)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
              CASE WHEN $11 > 0 THEN 'cooling' ELSE 'waiting' END,
-             now() + make_interval(hours => $11), $12, $13)
+             now() + make_interval(hours => $11), $12, $13,
+             coalesce((SELECT p.gift FROM requests p WHERE p.id = $12), false))
          RETURNING id, state",
     )
     .bind(me.household())
@@ -1446,13 +1451,13 @@ pub async fn worth(db: &DbPool, me: &Me, id: i64, w: &Worth) -> Result<()> {
     Ok(())
 }
 
-/// Mark or unmark a partner's ended or parked request as given as a gift
-/// (NOD-25). No history entry: the requester never sees it.
+/// Mark a partner's ended or parked request as given as a gift, or unmark
+/// one in any state (NOD-25). No history entry: the requester never sees it.
 pub async fn gift(db: &DbPool, me: &Me, id: i64, gift: bool) -> Result<()> {
     let mut tx = db.begin().await?;
     let r = lock(&mut tx, me, id).await?;
     partner_only(&r, me)?;
-    if !r.is(&["refused", "withdrawn", "expired", "parked"]) {
+    if gift && !r.is(&["refused", "withdrawn", "expired", "parked"]) {
         return Err(not_now(&r));
     }
     sqlx::query("UPDATE requests SET gift = $2 WHERE id = $1")
@@ -1540,16 +1545,21 @@ pub async fn view(db: &DbPool, me: &Me, id: i64) -> Result<Value> {
         v["my_allowance"] = crate::summary::allowance(&mut conn, me.id(), me).await?;
         v["my_buys"] = crate::summary::buys(&mut conn, me.id(), me).await?;
     }
-    let to_decide: i64 = sqlx::query_scalar(
+    v["to_decide"] = json!(to_decide(&mut conn, me).await?);
+    Ok(v)
+}
+
+/// How many of the partner's requests wait for `me` to decide, for the tab's
+/// count (NOD-30).
+pub async fn to_decide(conn: &mut PgConnection, me: &Me) -> Result<i64> {
+    Ok(sqlx::query_scalar(
         "SELECT count(*) FROM requests
          WHERE household_id = $1 AND requester_id <> $2 AND state = 'waiting'",
     )
     .bind(me.household())
     .bind(me.id())
     .fetch_one(&mut *conn)
-    .await?;
-    v["to_decide"] = json!(to_decide);
-    Ok(v)
+    .await?)
 }
 
 #[cfg(test)]

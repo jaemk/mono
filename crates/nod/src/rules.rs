@@ -207,52 +207,42 @@ impl Rules {
     }
 
     /// What changed from `self` to `new`, one line per rule, for the change
-    /// list (NOD-12).
+    /// list (NOD-12): `ask over $20 (was $10)`.
     pub fn changes(&self, new: &Rules) -> Vec<String> {
         let mut out = vec![];
-        if self.ask_over_cents != new.ask_over_cents {
-            out.push(format!(
-                "ask over {} -> {}",
-                dollars(self.ask_over_cents),
-                dollars(new.ask_over_cents)
-            ));
-        }
-        if self.tiers != new.tiers {
-            out.push(format!(
-                "cooling off {} -> {}",
-                self.tiers_text(),
-                new.tiers_text()
-            ));
-        }
-        if self.allowance_cents != new.allowance_cents {
-            let text = |a: Option<i64>| a.map_or("off".to_string(), dollars);
-            out.push(format!(
-                "allowance {} -> {}",
-                text(self.allowance_cents),
-                text(new.allowance_cents)
-            ));
-        }
-        if self.buy_limit != new.buy_limit {
-            let text = |l: Option<BuyLimit>| l.map_or("off".to_string(), BuyLimit::text);
-            out.push(format!(
-                "purchase limit {} -> {}",
-                text(self.buy_limit),
-                text(new.buy_limit)
-            ));
-        }
-        if self.slack_pct != new.slack_pct {
-            out.push(format!(
-                "price slack {}% -> {}%",
-                self.slack_pct, new.slack_pct
-            ));
-        }
-        if self.approval_days != new.approval_days {
-            out.push(format!(
-                "approval lasts {} -> {}",
-                days_text(self.approval_days),
-                days_text(new.approval_days)
-            ));
-        }
+        let mut line = |rule: &str, was: String, is: String| {
+            if was != is {
+                out.push(format!("{rule} {is} (was {was})"));
+            }
+        };
+        let allowance = |a: Option<i64>| a.map_or("off".to_string(), dollars);
+        let limit = |l: Option<BuyLimit>| l.map_or("off".to_string(), BuyLimit::text);
+        line(
+            "ask over",
+            dollars(self.ask_over_cents),
+            dollars(new.ask_over_cents),
+        );
+        line("cooling off", self.tiers_text(), new.tiers_text());
+        line(
+            "allowance",
+            allowance(self.allowance_cents),
+            allowance(new.allowance_cents),
+        );
+        line(
+            "purchase limit",
+            limit(self.buy_limit),
+            limit(new.buy_limit),
+        );
+        line(
+            "price slack",
+            format!("{}%", self.slack_pct),
+            format!("{}%", new.slack_pct),
+        );
+        line(
+            "approval lasts",
+            days_text(self.approval_days),
+            days_text(new.approval_days),
+        );
         out
     }
 }
@@ -526,12 +516,12 @@ mod tests {
         assert_eq!(
             old.changes(&new),
             vec![
-                "ask over $10 -> $20",
-                "cooling off 1 day from $50, 3 days from $200, 7 days from $1,000 -> 2 days from $50",
-                "allowance off -> $200",
-                "purchase limit off -> 3 a week",
-                "price slack 10% -> 5%",
-                "approval lasts 14 days -> 7 days",
+                "ask over $20 (was $10)",
+                "cooling off 2 days from $50 (was 1 day from $50, 3 days from $200, 7 days from $1,000)",
+                "allowance $200 (was off)",
+                "purchase limit 3 a week (was off)",
+                "price slack 5% (was 10%)",
+                "approval lasts 7 days (was 14 days)",
             ]
         );
     }

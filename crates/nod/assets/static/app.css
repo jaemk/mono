@@ -150,6 +150,11 @@ p { margin: 0 0 12px; }
 .tag .bar span { display: block; height: 100%; background: var(--dusk); }
 .tag .actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .gift-row, .shop-row { padding: 6px 0 0 46px; }
+.shop-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+/* already got as a gift, on the partner's open request */
+.gift-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 10px 0 0; padding: 2px 6px 2px 12px; border-radius: 10px; background: var(--plum-soft); color: var(--plum); font-size: 15px; font-weight: 600; }
+.gift-line .link-btn { color: inherit; font-weight: 450; }
+.tag .gift-line { grid-column: 1 / -1; }
 
 /* worth it, and still using it */
 .worth { background: var(--stock); border-radius: 10px; padding: 14px 16px; border: 2px dashed var(--line); margin-bottom: 10px; }
@@ -178,7 +183,7 @@ p { margin: 0 0 12px; }
 .btn.dusk { border-color: var(--dusk); color: var(--dusk); }
 /* to the shop, the whole width; a long name wraps */
 .btn.shop { width: 100%; margin-top: 14px; white-space: normal; overflow-wrap: anywhere; text-align: center; line-height: 1.25; }
-.shop-row .btn.shop { margin-top: 0; }
+.shop-row .btn.shop { margin-top: 0; width: auto; max-width: 100%; flex: 1 1 auto; }
 .btn.gift[aria-pressed="true"] { background: var(--plum-soft); border-color: var(--plum); color: var(--plum); }
 .ask-fab {
   position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom)); transform: translateX(-50%); width: min(448px, calc(100% - 32px));
@@ -209,8 +214,9 @@ p { margin: 0 0 12px; }
 .card h3 { font-size: 21px; margin: 10px 0 2px; font-weight: 700; font-variation-settings: "CASL" 1; }
 .card h3 a { text-decoration: none; }
 .card .sub { color: var(--muted); font-size: 14px; margin: 0; }
-.card .sub a { color: var(--dusk); overflow-wrap: anywhere; }
-.card .chain { margin-top: 10px; }
+.card .sub a { display: inline-block; padding: 6px 0; color: var(--dusk); overflow-wrap: anywhere; }
+.card .chain { margin-top: 8px; }
+.qa + .sub { margin-top: 12px; }
 .qa { margin: 16px 0 0; display: grid; grid-template-columns: fit-content(76px) minmax(0, 1fr); gap: 6px 14px; font-size: 15px; }
 .qa dt { color: var(--muted); }
 .qa dd { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
@@ -243,6 +249,8 @@ p { margin: 0 0 12px; }
 .note, .drawer input[type="date"], .link-out {
   border: 2px solid var(--line); border-radius: 10px; padding: 9px 12px; background: var(--stock); min-height: 44px; width: 100%;
 }
+/* a line that grows with what is typed in it */
+textarea.note, .reply textarea { display: block; resize: none; field-sizing: content; max-height: 40vh; }
 .drawer input[type="date"] { width: auto; flex: 1; }
 .link-out { flex: 1; width: auto; min-width: 0; }
 .state {
@@ -284,7 +292,7 @@ p { margin: 0 0 12px; }
 .field input, .field select, .field textarea {
   border: 2px solid var(--line); background: var(--stock); border-radius: 10px; padding: 11px 12px; min-height: 46px; width: 100%;
 }
-.field input:focus, .field select:focus, .field textarea:focus, .note:focus, .reply input:focus { border-color: var(--ink); outline: none; }
+.field input:focus, .field select:focus, .field textarea:focus, .note:focus, .reply input:focus, .reply textarea:focus { border-color: var(--ink); outline: none; }
 .field textarea { min-height: 76px; resize: vertical; }
 fieldset.field { border: 0; margin: 0; padding: 0; min-width: 0; }
 .seg { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -321,8 +329,9 @@ input[aria-invalid="true"], textarea[aria-invalid="true"], fieldset[aria-invalid
 .history li.comment::before { background: var(--ink); border-color: var(--ink); }
 .history .when { color: var(--muted); font-size: 13px; display: block; }
 .history q { display: block; quotes: none; background: var(--stock); border-radius: 0 10px 10px 10px; padding: 8px 12px; margin-top: 4px; white-space: pre-line; overflow-wrap: anywhere; }
-.reply { display: flex; gap: 8px; margin-top: 6px; }
-.reply input { flex: 1; min-width: 0; border: 2px solid var(--line); background: var(--stock); border-radius: 999px; padding: 9px 14px; }
+.reply { display: flex; gap: 8px; margin-top: 6px; align-items: flex-end; }
+.reply input, .reply textarea { flex: 1; min-width: 0; border: 2px solid var(--line); background: var(--stock); border-radius: 22px; padding: 9px 14px; }
+.reply .btn { min-height: 45px; }
 
 /* settings and account */
 .panel { background: var(--stock); border-radius: 12px; padding: 4px 16px; }

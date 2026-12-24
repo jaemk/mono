@@ -101,7 +101,10 @@ pub async fn index() -> Response {
 
 pub async fn me(AxumState(state): AxumState<State>, jar: CookieJar) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
-    Ok((jar, Json(me.to_json())).into_response())
+    let mut body = me.to_json();
+    let mut conn = state.db.acquire().await?;
+    body["to_decide"] = json!(requests::to_decide(&mut conn, &me).await?);
+    Ok((jar, Json(body)).into_response())
 }
 
 #[derive(Deserialize)]

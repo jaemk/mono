@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { boot, fakePush, flush, home, req, theirs, at, H, D } from "../helpers.mjs";
+import { boot, fakePush, flush, home, req, theirs, at, H, D, JAMES } from "../helpers.mjs";
 
 const MINE = [
   req({ id: 1, title: "Merino socks", price_cents: 3200, state: "approved", approved_cents: 3200, approval_ends: at(6 * D) }),
@@ -17,8 +17,8 @@ test("mine groups open requests by what happens next", async (t) => {
   assert.deepEqual(groups, ["Go buy itapproved", "Waiting on Alex", "Sleeping on it", "Laternot now"]);
   const tag = (id) => page.text(`.tag-wrap[data-id="${id}"]`);
   assert.equal(page.q(".said"), null);
-  assert.equal(tag(1), "Merino socks 6 days left to buy $32 buy it at keychron.com");
-  assert.equal(tag(2), "Rain shell 2 h left to buy, up to $150 $150");
+  assert.equal(tag(1), "Merino socks 6 days left to buy $32 buy it at keychron.comI bought it");
+  assert.equal(tag(2), "Rain shell 2 h left to buy, up to $150 $150 I bought it");
   assert.equal(tag(3), "Kindle Scribe asked 2 hours ago $399");
   assert.equal(tag(4), "Keyboard 1 day until Alex can say yes $180");
   assert.equal(tag(5), "Lens back Feb 1, 2027 $650");
@@ -176,8 +176,91 @@ test("what the partner said shows on my requests until I answer", async (t) => {
     req({ id: 2, title: "Lamp", said: { mine: true, by: "James", text: "It broke." }, comments: 2 }),
   ] })] } });
   t.after(page.stop);
-  assert.equal(page.text('.tag-wrap[data-id="1"]'), "Socks 1 day left to buy $180 Alex: get the grey ones buy it at keychron.com");
+  assert.equal(page.text('.tag-wrap[data-id="1"]'), "Socks 1 day left to buy $180 Alex: get the grey ones buy it at keychron.comI bought it");
   assert.equal(page.text('.tag-wrap[data-id="2"]'), "Lamp asked 2 hours ago $180");
+});
+
+test("what was bought is said from home, straight to what it cost", async (t) => {
+  const page = await boot({ routes: {
+    "GET /nod/api/home": [200, home({ mine: MINE })],
+    "GET /nod/api/requests/1": [200, MINE[0]],
+  } });
+  t.after(page.stop);
+  await page.click("I bought it", '.tag-wrap[data-id="1"]');
+  const drawer = () => page.q('[data-drawer="bought"]');
+  assert.equal(drawer().hidden, false);
+  assert.equal(page.doc.activeElement, drawer().querySelector("input"));
+  // drawn again, it's the request's page like any other
+  assert.equal(page.path(), "/nod/r/1");
+  await page.app.go("/nod/r/1");
+  assert.equal(drawer().hidden, true);
+});
+
+test("asking for what was bought already just shows it", async (t) => {
+  const page = await boot({ path: "/nod/r/1?bought=1", routes: { "GET /nod/api/requests/1": [200, req({ id: 1, state: "bought", actual_cents: 3200, bought_at: at(-H) })] } });
+  t.after(page.stop);
+  assert.equal(page.path(), "/nod/r/1");
+  assert.match(page.text(".state"), /^bought for \$32/);
+});
+
+test("the partner's request marked as a gift says so before it's approved", async (t) => {
+  let gift = true;
+  const page = await boot({ path: "/nod/decide", routes: {
+    "GET /nod/api/home": () => [200, home({ decide: [theirs({ gift })], sleeping: [theirs({ id: 21, gift, state: "cooling", decide_after: at(D) })] })],
+    "GET /nod/api/requests/20": () => [200, theirs({ gift })],
+    "POST /nod/api/requests/20/gift": (body) => {
+      gift = body.gift;
+      return [200, theirs({ gift })];
+    },
+  } });
+  t.after(page.stop);
+  assert.equal(page.text(".card .gift-line"), "You got this for Alex as a gift. unmark");
+  assert.equal(page.text(".tag.cooling .gift-line"), "You got this for Alex as a gift. unmark");
+  await page.app.go("/nod/r/20");
+  assert.equal(page.qa(".gift-line").length, 1);
+  await page.click("unmark");
+  assert.deepEqual(page.last("POST /nod/api/requests/20/gift").body, { gift: false });
+  assert.equal(page.toast(), "Unmarked.");
+  assert.equal(page.q(".gift-line"), null);
+});
+
+test("a card says how the earlier ask ended", async (t) => {
+  const cases = [
+    [{ state: "refused", ended_at: "2026-12-10T17:00:00Z" }, "asked for before, and you said no Dec 10"],
+    [{ state: "expired", ended_at: "2026-12-10T17:00:00Z" }, "asked for before, and not bought by Dec 10"],
+    [{ state: "withdrawn", ended_at: "2026-12-10T17:00:00Z" }, "asked for before"],
+  ];
+  const page = await boot({ path: "/nod/decide" });
+  t.after(page.stop);
+  for (const [prior, words] of cases) {
+    page.route("GET /nod/api/home", [200, home({ decide: [theirs({ prior_id: 4, prior })] })]);
+    await page.app.go("/nod/decide");
+    assert.equal(page.button(words).getAttribute("href"), "/nod/r/4");
+  }
+});
+
+test("the count to decide is on every page", async (t) => {
+  const page = await boot({ path: "/nod/ask", me: { ...JAMES, to_decide: 2 } });
+  t.after(page.stop);
+  assert.equal(page.$("decide-count").textContent, "2");
+});
+
+test("a refresh waits for what is being sent", async (t) => {
+  let release;
+  const page = await boot({ path: "/nod/decide", routes: {
+    "GET /nod/api/home": [200, home({ decide: [theirs()] })],
+    "POST /nod/api/requests/20/decide": () => new Promise((r) => (release = r)),
+  } });
+  t.after(page.stop);
+  await page.click("yes", ".card");
+  page.doc.activeElement.blur();
+  await page.app.refresh();
+  assert.equal(page.callsTo("GET /nod/api/home").length, 1);
+  release([200, theirs({ state: "approved", approval_ends: at(14 * D) })]);
+  await flush();
+  assert.equal(page.callsTo("GET /nod/api/home").length, 2);
+  await page.app.refresh();
+  assert.equal(page.callsTo("GET /nod/api/home").length, 3);
 });
 
 test("a no and an approval that ran out stay on mine for a week", async (t) => {

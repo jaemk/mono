@@ -48,6 +48,8 @@ test("time left rounds up to the minute and the hour", () => {
   assert.equal(left(-5), "a minute");
   assert.equal(left(MIN), "a minute");
   assert.equal(left(20 * MIN), "20 min");
+  assert.equal(left(59 * MIN), "59 min");
+  assert.equal(left(59 * MIN + 1), "1 h");
   assert.equal(left(3 * H), "3 h");
   assert.equal(left(D), "1 day");
   assert.equal(left(D + 4 * H - 1), "1 day 4 h");
@@ -78,8 +80,21 @@ test("links show their host", () => {
   assert.equal(linkHost("not a url"), "not a url");
 });
 
+test("a typed link is cleaned, and what isn't one is caught", () => {
+  const { cleanLink } = nod;
+  assert.equal(cleanLink("  "), "");
+  assert.equal(cleanLink(" https://a.example/x "), "https://a.example/x");
+  // as it was pasted, whatever it ends with
+  assert.equal(cleanLink("https://a.example/what?"), "https://a.example/what?");
+  assert.equal(cleanLink("Desk lamp https://a.example/x."), "https://a.example/x");
+  assert.equal(cleanLink("www.a.example"), "https://www.a.example");
+  assert.equal(cleanLink("a.example/lamp?c=1"), "https://a.example/lamp?c=1");
+  for (const bad of ["the shop in town", "ftp://x.example", "lamp", "a.example lamp", "javascript:alert(1)"]) assert.equal(cleanLink(bad), null, bad);
+});
+
 test("a share becomes a title and a link, however the app sent it", () => {
   const share = (o) => nod.sharedAsk(new URLSearchParams(o));
+  assert.deepEqual(share({ text: "Look: https://a.example/lamp!" }), { title: "Look:", link: "https://a.example/lamp" });
   // chrome on android: the page's title, and the link as text
   assert.deepEqual(share({ title: "Desk lamp", text: "https://a.example/lamp" }), { title: "Desk lamp", link: "https://a.example/lamp" });
   // a shop's app: all in the text
