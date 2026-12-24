@@ -301,6 +301,13 @@ function answer(url) {
   await page.locator(".file .ln.add .n").nth(3).click();
   await page.locator(".file .compose", { has: page.getByRole("button", { name: "Suggest a change" }) }).evaluate((e) => e.scrollIntoView({ block: "center" }));
   await shot("line-comment");
+  // Long lines that do not wrap, scrolled, with some picked.
+  await page.evaluate(() => window.localStorage.setItem("detente:wrap", "off"));
+  await open(`/pr/cli/cli/${number}`, ".ln");
+  for (const n of [1, 3]) await page.locator(".file .ln.add .c").nth(n).evaluate((e) => e.click());
+  await page.locator(".file .diff").first().evaluate((e) => { e.scrollLeft = 160; e.scrollIntoView(); });
+  await shot("not-wrapped");
+  await page.evaluate(() => window.localStorage.removeItem("detente:wrap"));
   await open(`/pr/cli/cli/${number}#${new URL(fixture.pull.reviewThreads.nodes[1].comments.nodes[1].url).hash.slice(1)}`, ".aimed");
   await shot("comment-linked");
   if (size === "wide") {

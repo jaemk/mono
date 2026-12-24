@@ -92,6 +92,8 @@
       if (line[0] === "+") rows.push({ kind: "+", now: newLine++, text });
       else if (line[0] === "-") rows.push({ kind: "-", was: oldLine++, text });
       else if (line[0] === " ") rows.push({ kind: " ", was: oldLine++, now: newLine++, text });
+      // "\\ No newline at end of file" is about the line before it.
+      else if (line[0] === "\\" && rows.length) rows.at(-1).cut = true;
     }
     return rows;
   }
@@ -520,6 +522,8 @@
 
   /** What names a comment in an address, here as on GitHub. */
   const COMMENT = /^#(issuecomment-|discussion_r|pullrequestreview-)\d+$/;
+  /** What names a changed file, by the SHA-256 of its path, and lines of its old (L) or new (R) side. */
+  const CHANGE = /#diff-([0-9a-f]{64})(?:([LR])(\d+)(?:-[LR](\d+))?)?$/;
   /** The end of the address `url` that names a comment, or "". GitHub's files tab writes a thread's shorter. */
   const commentIn = (url) => {
     const hash = url.trim().replace(/^[^#]*/, "").replace(/^#r(\d+)$/, "#discussion_r$1");
@@ -537,7 +541,7 @@
     if (!name) return null;
     const [, owner, repo, number, rest = ""] = name;
     const at = `${owner}/${repo.replace(/\.git$/, "")}`;
-    if (number) return `/pr/${at}/${number}${commentIn(text)}`;
+    if (number) return `/pr/${at}/${number}${commentIn(text) || (CHANGE.exec(text.trim()) || [""])[0]}`;
     const [, kind, what] = /^(\w+)\/([^?#]+)/.exec(rest) || [];
     if (kind === "issues" && /^\d+/.test(what)) return `/issue/${at}/${parseInt(what, 10)}${commentIn(text)}`;
     const pushed = kind === "pull" && /^new\/(.+)/.exec(what);
@@ -2895,10 +2899,6 @@
     return box;
   }
 
-  /**
-   * A line of code. Its indent is kept in `--tabs` and `--spaces`, so the rest of a wrapped
-   * line is set in from where its code starts.
-   */
   /** Whether the window is as wide as a desktop's (DWEB-60). */
   const wide = () => Boolean(window.matchMedia?.("(min-width: 1000px)").matches);
   /** Whether the old and new code are side by side: chosen, and only where there is room. */
@@ -2915,8 +2915,12 @@
     }));
   };
 
+  /**
+   * A line of code. Its indent is kept in `--tabs` and `--spaces`, so the rest of a wrapped
+   * line is set in from where its code starts. An empty line is a break, which is copied as one.
+   */
   function code(text, found, carry, changed = []) {
-    const cell = el("span", { class: "c" }, ...(text ? marked(highlight(text, found, carry), changed) : [" "]));
+    const cell = el("span", { class: "c" }, ...(text ? marked(highlight(text, found, carry), changed) : [el("br", {})]));
     const indent = /^[\t ]*/.exec(text)[0];
     const tabs = indent.split("\t").length - 1;
     if (tabs) cell.style.setProperty("--tabs", String(tabs));
@@ -2924,7 +2928,6 @@
     return cell;
   }
 
-  /** A file's section, whose rows are made when it is first near the screen or opened. */
   /** How many file sections were made, to name each one's body. */
   let made_files = 0;
   /** What is said of a file viewed before its last change. */
@@ -2964,6 +2967,7 @@
       } };
   }
 
+  /** A file's section, whose rows are made when it is first near the screen or opened. */
   function fileSection(file, threads, viewed, now, page) {
     const boxes = new Map();
     const body = el("div", { class: "diff" });
@@ -2993,9 +2997,11 @@
     let source = null;
     /** The head's lines of the file, asked for once. */
     const headLines = () => {
-      source = source || reach(raw(file.path, page.pull.headRefOid)).then(async (answer) => {
+      source = source || reach(raw(file.path, head)).then(async (answer) => {
         if (!answer.ok) throw new Error((await answer.json().catch(() => ({}))).error || `GitHub said ${answer.status}`);
-        return (await answer.text()).split("\n");
+        const text = await answer.text();
+        if (text.includes("\0")) throw new Error("This file is not text.");
+        return text.split("\n");
       }).catch((error) => {
         throw Object.assign(error, { github: blob });
       });
@@ -3108,7 +3114,7 @@
         unpick();
         comment(from, lineAt.get(from));
         if (to !== from) comment(to, lineAt.get(to));
-      } } }, from === to ? "Comment" : "Comment on these");
+      } } }, from === to ? "Comment" : `Comment on ${body.querySelectorAll(".picked").length} lines`);
       lineAt.get(to).append(button);
       picked = { side, from, to, button };
       return null;
@@ -3187,6 +3193,12 @@
 
     /** The head's whole file, shown in place of the diff. */
     let whole = null;
+    /** Shows the diff again. */
+    function changes() {
+      whole?.remove();
+      whole = null;
+      body.hidden = !open;
+    }
     async function viewFile() {
       const all = await headLines();
       // A last line break leaves an empty last entry, which is no line.
@@ -3194,9 +3206,7 @@
       const shown = Math.min(last, WHOLE);
       const added = new Set(rows.filter((r) => r.kind === "+").map((r) => r.now));
       const back = () => el("div", { class: "buttons pad" }, el("button", { type: "button", on: { click: () => {
-        whole.remove();
-        whole = null;
-        body.hidden = !open;
+        changes();
         element.scrollIntoView({ block: "start" });
       } } }, "View changes"));
       const carry = {};
@@ -3260,16 +3270,16 @@
         body.append(el("div", { class: "buttons pad" }, toggle));
       } else if (!file.patch) {
         const why = file.status === "renamed" && !lines
-          ? "Renamed without changes." : "GitHub gives no diff: the file is binary or too large.";
+          ? "Renamed without changes." : ["GitHub gives no diff: the file is binary or too large. ", outside(file.status === "removed" ? page.pull.url : blob, "Open on GitHub")];
         body.append(el("div", { class: "gap note" }, why));
       }
-      widest(Math.max(1, ...rows.map((r) => Math.max(r.now || 0, r.was || 0))));
+      widest(rows.reduce((most, r) => Math.max(most, r.now || 0, r.was || 0), 1));
       // What a line of the old file and of the new one are in the middle of (a comment, a
       // string), within a hunk: a line both have moves both on.
       const open = { old: {}, now: {} };
       const carried = (kind) => (kind === "-" ? open.old : open.now);
       // The words changed in each removed line whose place an added line takes.
-      const changes = new Map();
+      const differ = new Map();
       for (let i = 0; i < rows.length; i++) {
         if (rows[i].kind !== "-") continue;
         const removed = i;
@@ -3279,11 +3289,13 @@
         while (rows[added + adds]?.kind === "+") adds += 1;
         for (let k = 0; k < Math.min(added - removed, adds, 50); k++) {
           const [was, now] = wordChanges(rows[removed + k].text, rows[added + k].text);
-          changes.set(removed + k, was);
-          changes.set(added + k, now);
+          differ.set(removed + k, was);
+          differ.set(added + k, now);
         }
       }
       const sides = split();
+      // What is selected is of the side it was begun on: the other's lines are between its own.
+      if (sides) body.addEventListener("pointerdown", ({ target }) => { body.dataset.side = target.closest(".twin, .pair > :last-child") ? "new" : "old"; });
       // Side by side, the lines removed and those added in their place.
       let pair = null;
       const place = (kind) => {
@@ -3302,7 +3314,7 @@
         if (row.kind === "@") {
           open.old = {};
           open.now = {};
-          const hidden = page.read || file.status === "removed" ? 0 : row.skipped;
+          const hidden = file.status === "removed" ? 0 : row.skipped;
           if (hidden) body.append(gap(row.after, hidden, row.text));
           else if (row.skipped || row.text) {
             const skipped = row.skipped > 0 && `${plural(row.skipped, "unchanged line")} `;
@@ -3311,13 +3323,15 @@
         } else {
           const kind = { "+": "ln add", "-": "ln del", " ": "ln" }[row.kind];
           const number = row.now || row.was;
+          const cell = code(row.text, found, carried(row.kind), differ.get(i));
+          if (row.cut) cell.append(el("span", { class: "cut" }, " no newline at end"));
           const line = el("div", { class: kind }, !takes(row) ? el("span", { class: "n" }, String(number)) :
             el("button", {
               class: "n", type: "button", "aria-label": `Comment on line ${number}`,
               on: { click: () => (page.newest?.over() ? refuse(i) : comment(i, line)) },
             }, String(number)),
             el("span", { class: "s", "aria-hidden": "true" }, row.kind.trim()),
-            code(row.text, found, carried(row.kind), changes.get(i)));
+            cell);
           // A tap anywhere on the line picks it; text being selected is not a tap.
           if (!page.read || page.whole) {
             line.addEventListener("click", (event) => {
@@ -3335,12 +3349,15 @@
         into.append(...(under.get(i) || []));
       });
       // What follows the last hunk, of unknown length until it is read.
-      const below = Math.max(0, ...rows.map((r) => r.now || 0)) + 1;
-      if (below > 1 && !page.read && file.status !== "removed") body.append(gap(below, null, ""));
+      const below = rows.reduce((most, r) => Math.max(most, r.now || 0), 0) + 1;
+      if (below > 1 && !["added", "removed"].includes(file.status) && !rows.at(-1).cut) body.append(gap(below, null, ""));
       const about = el("button", { type: "button", on: { click: () => commentOnFile() } }, "Comment on file");
-      if (page.read && inAll) body.append(el("div", { class: "buttons pad" }, about));
-      if (!page.read) {
-        const status = el("span", { class: "small", role: "status" });
+      const status = el("span", { class: "small", role: "status" });
+      const view = file.status !== "removed" && !image
+        && el("button", { type: "button", on: { click: () => act([view], status, viewFile) } }, "View file");
+      if (page.read) {
+        if (inAll || view) body.append(el("div", { class: "buttons pad" }, inAll && about, view, status));
+      } else {
         marker.textContent = viewed ? "Mark not viewed" : "Mark viewed";
         marker.addEventListener("click", () => act([marker], status, async () => {
           await mark(!viewed, true);
@@ -3352,9 +3369,7 @@
           for (const thread of waiting) await send(`/api/thread/${thread.id}/resolve`, { resolved: true });
           await page.reload();
         }) } }, `Resolve all ${waiting.length} threads`);
-        const view = el("button", { type: "button", on: { click: () => act([view], status, viewFile) } }, "View file");
-        body.append(el("div", { class: "buttons pad" }, page.pull.id && marker, about,
-          file.status !== "removed" && !image && view, settle, status));
+        body.append(el("div", { class: "buttons pad" }, page.pull.id && marker, about, view, settle, status));
       }
       body.style.minHeight = "";
       body.classList.remove("pending");
@@ -3550,15 +3565,19 @@
         if (waited) make();
         return waited;
       },
-      open: () => set(true),
+      /** Opens it at its changes. */
+      open() {
+        changes();
+        set(true);
+      },
       unfold: () => set(true, false),
       close: () => set(false),
       box: (t) => boxes.get(t),
-      /** The row of the new file's line `n`, its file opened, if the changes show it. */
-      line(n) {
-        const i = rowAt("RIGHT", n);
+      /** The row of line `n` of the new file, or of the old one, its file opened, if the changes show it. */
+      line(n, side = "RIGHT") {
+        const i = rowAt(side, n);
         if (i < 0) return null;
-        set(true);
+        this.open();
         return lineAt.get(i);
       },
     };
@@ -3627,13 +3646,45 @@
     go(element);
     return true;
   }
-  /** Says the comment the address names is not on the page of `url`, which may show it on GitHub. */
-  function missed(url) {
+  /** Says `what` the address names is not on the page of `url`, which may show it on GitHub. */
+  function missed(url, what = "comment") {
     const there = url + location.hash;
     aimed();
     $("view").querySelector(".missed")?.remove();
-    $("view").prepend(el("p", { class: "pad small wait missed", role: "status" }, "The comment linked to is not shown here. ", outside(there, "Open on GitHub")));
+    $("view").prepend(el("p", { class: "pad small wait missed", role: "status" }, `The ${what} linked to is not shown here. `, outside(there, "Open on GitHub")));
     $("view").scrollIntoView({ block: "start" });
+  }
+
+  /** The row of `s` in a list of the files, which goes to it, with `facts` of it. */
+  const toFile = (s, go, ...facts) => el("button", { type: "button", class: "to", on: { click: go } },
+    el("span", { class: "path" }, filePath(s.file.path)), el("span", { class: "facts small" }, ...facts));
+
+  /**
+   * Goes to the changed file the address names, and to the lines of it that it names, where they
+   * are shown (DWEB-88): gives whether the file is there.
+   */
+  async function toChange(sections, page) {
+    const [, name, side, from, till = from] = CHANGE.exec(location.hash) || [];
+    if (!name) return true;
+    const named = async ({ file }) => {
+      const sum = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(file.path));
+      return [...new Uint8Array(sum)].map((n) => n.toString(16).padStart(2, "0")).join("") === name;
+    };
+    const are = await Promise.all(sections.map(named)).catch(() => []);
+    const s = sections[are.indexOf(true)];
+    if (!s) return false;
+    aimed();
+    s.open();
+    for (const old of $("view").querySelectorAll(".ln.at")) old.classList.remove("at");
+    let first = null;
+    // The first is what the line numbers may be far from: not all of a long range is looked for.
+    for (let n = Number(from); n <= Math.min(Number(till), Number(from) + 1000); n++) {
+      const line = s.line(n, side === "L" ? "LEFT" : "RIGHT");
+      line?.classList.add("at");
+      first = first || line;
+    }
+    page.go(first ? belowName(s, first) : s.element);
+    return true;
   }
 
   /** The buttons going to the next open comment, the next file not viewed, and the review. */
@@ -3684,19 +3735,28 @@
     }).then(() => refresh()) } }, "Mark all viewed");
     // Beside the files it stays open, where there is room for it.
     const was = index.querySelector("details")?.open ?? wide();
+    const wanted = el("input", { type: "search", placeholder: "Find a file", "aria-label": "Find a file", hidden: sections.length <= 10,
+      autocapitalize: "off", autocorrect: "off", spellcheck: "false", on: { input: () => drawIndex(), keydown: (event) => {
+        if (event.key !== "Enter") return;
+        event.preventDefault();
+        all.firstElementChild?.click();
+      } } });
+    // More of the files being read makes this anew.
+    wanted.value = index.querySelector("input")?.value || "";
     index.replaceChildren(el("details", { class: "card files", open: was }, summary,
-      el("div", { class: "body" }, el("div", { class: "buttons" }, !range && page.pull.id && markAll, fold, status), all)));
+      el("div", { class: "body" }, el("div", { class: "buttons" }, !range && page.pull.id && markAll, fold, status), wanted, all)));
     const drawIndex = () => {
       summary.textContent = `Files (${sections.length})${range ? "" : `, ${sections.length - files().length} viewed`}`;
       fold.textContent = sections.some((s) => s.isOpen) ? "Collapse all" : "Expand all";
       markAll.disabled = !files().length;
-      all.replaceChildren(...sections.map((s) => {
+      const words = wanted.value.toLowerCase().split(/\s+/).filter(Boolean);
+      const shown = sections.filter(({ file }) => words.every((word) => file.path.toLowerCase().includes(word)));
+      all.replaceChildren(...shown.map((s) => {
         const waiting = s.threads.filter((t) => !t.isResolved && !t.isOutdated).length;
-        return el("button", { type: "button", class: "to", on: { click: () => go(s, () => s.element) } },
-          el("span", { class: "path" }, filePath(s.file.path)),
-          el("span", { class: "facts small" }, waiting > 0 && el("span", { class: "wait" }, `${waiting} open`), counts(s.file),
-            s.viewed && el("span", { class: "good" }, "viewed"), s.stale && el("span", { class: "wait" }, CHANGED)));
+        return toFile(s, () => go(s, () => s.element), waiting > 0 && el("span", { class: "wait" }, `${waiting} open`), counts(s.file),
+          s.viewed && el("span", { class: "good" }, "viewed"), s.stale && el("span", { class: "wait" }, CHANGED));
       }));
+      if (!shown.length && words.length) all.append(el("p", { class: "small muted" }, "No changed file is named so."));
     };
     page.go = (to) => goTo(to, sections);
     page.nextThread = async () => {
@@ -4057,7 +4117,10 @@
     if (!current()) return;
     aim = () => {
       const hash = commentIn(location.hash);
-      if (!hash) return;
+      if (!hash) {
+        toChange(sections, page).then((there) => { if (!there && current()) missed(pull.url, "file"); });
+        return;
+      }
       const s = sections.find((s) => s.threads.some((t) => t.comments.nodes.some((c) => c.url?.endsWith(hash))));
       s?.open();
       if (!reveal((to) => goTo(s ? belowName(s, to) : to, sections))) missed(pull.url);
@@ -4109,10 +4172,10 @@
     const page = { api, read: true, parts: [], pull: { url: home, headRefOid: found.head }, base: () => found.base };
     const sections = found.files.map((file) => fileSection(file, [], false, now, page));
     const list = el("div", {}, sections.map((s) => s.element));
-    const go = (s) => el("button", { type: "button", class: "plain", on: { click: () => {
+    const go = (s) => toFile(s, () => {
       s.open();
       goTo(s.element, sections);
-    } } }, s.file.path);
+    }, counts(s.file));
     const facts = el("div", { class: "facts small" },
       found.author && by({ login: found.author, avatarUrl: found.avatarUrl }, found.date, now),
       range.from ? el("span", {}, plural(found.total ?? found.commits.length, "commit")) : el("code", {}, String(found.head).slice(0, 7)),
@@ -4139,7 +4202,7 @@
           el("span", { class: "facts small muted" }, el("code", {}, c.sha.slice(0, 7)), el("span", {}, avatar(c), c.author)))),
       found.total > found.commits.length && el("p", { class: "pad muted small" },
         outside(found.url || home, `${found.total - found.commits.length} older commits are on GitHub.`))),
-      sections.length > 1 && card(`Files (${sections.length})`, false, sections.map((s) => el("div", { class: "check" }, go(s)))),
+      sections.length > 1 && el("div", { class: "files" }, card(`Files (${sections.length})`, false, sections.map(go))),
       wrapToggle(list, "diff"), list,
       !sections.length ? el("p", { class: "pad muted" }, "No files changed.")
         : sections.length >= 300 && el("p", { class: "pad muted" }, outside(found.url || home, "GitHub lists 300 files at most; the rest are there.")));
