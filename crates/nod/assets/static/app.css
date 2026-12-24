@@ -99,6 +99,13 @@ p { margin: 0 0 12px; }
 .allow-bar span.more { background: var(--nod); }
 /* what subscriptions will still take this month */
 .allow-bar span.due { background: var(--muted); }
+/* what they're saving for, which can be a long name */
+.goal { margin-bottom: 14px; }
+.goal .allow-row span:first-child { min-width: 0; overflow-wrap: anywhere; }
+.goal .allow-row span:last-child { flex: none; }
+.goal a { padding: 10px 0; }
+.goal + .form { margin-top: 22px; }
+.card .sub.toward { margin-top: 10px; overflow-wrap: anywhere; }
 .links { display: flex; flex-wrap: wrap; gap: 0 18px; margin-top: 20px; color: var(--muted); font-size: 15px; }
 .links a { padding: 10px 0; }
 .empty { text-align: center; color: var(--muted); padding: 40px 0; font-size: 18px; font-variation-settings: "CASL" 1; }
@@ -360,6 +367,8 @@ input[aria-invalid="true"], textarea[aria-invalid="true"], fieldset[aria-invalid
 .panel + p, .panel + .form-actions { margin-top: 12px; }
 
 /* history and stats */
+.find { margin: 14px 0 18px; }
+.older { margin: 12px 0 0; }
 .smalls { list-style: none; margin: 0; padding: 0; background: var(--stock); border-radius: 12px; }
 .smalls li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; padding: 10px 16px; border-bottom: 1px solid var(--line); }
 .smalls li:last-child { border-bottom: 0; }

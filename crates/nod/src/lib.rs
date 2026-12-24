@@ -3,11 +3,13 @@
 pub mod accounts;
 pub mod config;
 pub mod error;
+pub mod goals;
 pub mod handlers;
 pub mod money;
 pub mod notify;
 pub mod push;
 pub mod requests;
+pub mod returns;
 pub mod rules;
 pub mod service;
 pub mod subs;

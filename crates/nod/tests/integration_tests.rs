@@ -152,7 +152,15 @@ fn code(resp: &TestResponse) -> String {
 async fn test_pages_are_served_uncached_and_unindexed() {
     let state = get_state().await;
     let server = client(&state);
-    for page in ["/", "/ask", "/settings", "/r/12", "/join/abc", "/reset/abc"] {
+    for page in [
+        "/",
+        "/ask",
+        "/goal",
+        "/settings",
+        "/r/12",
+        "/join/abc",
+        "/reset/abc",
+    ] {
         let resp = server.get(page).await;
         resp.assert_status_ok();
         resp.assert_header("x-robots-tag", "noindex");
@@ -2591,6 +2599,296 @@ async fn test_small_buys_logged_often_are_offered_again() {
     let sql = "UPDATE small_buys SET at = at - interval '91 days' WHERE member_id = $1";
     exec(&state, sql, me).await;
     assert_eq!(often(&james).await, json!([]));
+}
+
+/// Ask about keeping a purchase from today.
+const ASK_TO_KEEP: &str = "UPDATE requests
+     SET return_ask_on = (now() AT TIME ZONE 'America/New_York')::date WHERE id = $1";
+
+/// Something of James's that Alex said yes to and he bought, to return by
+/// `return_by`.
+async fn returnable(james: &TestServer, alex: &TestServer, title: &str, return_by: Value) -> i64 {
+    let r = id(&ask(james, title, 2_000).await);
+    decide(alex, r, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    act(james, r, "bought", json!({ "return_by": return_by }))
+        .await
+        .assert_status_ok();
+    notes(james).await;
+    notes(alex).await;
+    r
+}
+
+#[tokio::test]
+async fn test_keeping_it_is_asked_before_it_cant_be_returned() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let hat = returnable(&james, &alex, "hat", json!(day(30))).await;
+    let v = view(&alex, hat).await;
+    assert_eq!(v["return_by"], json!(day(30)));
+    assert_eq!(v["return_due"], false);
+    let last = v["events"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last["data"]["return_by"], json!(day(30)));
+    let ask_on: String = sqlx::query_scalar("SELECT return_ask_on::text FROM requests")
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(ask_on, day(27));
+    assert_eq!(sweep(&state).await.total(), 0);
+    assert_eq!(home(&james).await["returns_due"], json!([]));
+
+    exec(&state, ASK_TO_KEEP, hat).await;
+    assert_eq!(sweep(&state).await.keeping, 1);
+    assert_eq!(sweep(&state).await.total(), 0);
+    let n = notes(&james).await;
+    assert_eq!(n.len(), 1);
+    assert_eq!(n[0]["title"], "Keeping hat?");
+    assert_eq!(n[0]["keeping"], true);
+    let body = n[0]["body"].as_str().unwrap();
+    assert!(
+        body.starts_with("$20. The last day to return it is "),
+        "{body}"
+    );
+    assert!(notes(&alex).await.is_empty());
+    assert_eq!(home(&james).await["returns_due"][0]["title"], "hat");
+    assert_eq!(home(&alex).await["returns_due"], json!([]));
+
+    // keeping it, from the notification and the page, is in the history once
+    act(&alex, hat, "return-by", json!({}))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    for _ in 0..2 {
+        let v: Value = act(&james, hat, "return-by", json!({ "return_by": null }))
+            .await
+            .json();
+        assert_eq!(v["return_by"], Value::Null);
+        assert_eq!(v["return_due"], false);
+    }
+    let kinds: Vec<Value> = view(&james, hat).await["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["kind"].clone())
+        .collect();
+    assert_eq!(kinds, ["asked", "approved", "bought", "keeping"]);
+
+    // a day set later, moved, and over unanswered
+    for days in [20, 10] {
+        act(&james, hat, "return-by", json!({ "return_by": day(days) }))
+            .await
+            .assert_status_ok();
+    }
+    exec(&state, ASK_TO_KEEP, hat).await;
+    assert_eq!(sweep(&state).await.keeping, 1);
+    let over = "UPDATE requests SET return_by = return_by - 11 WHERE id = $1";
+    exec(&state, over, hat).await;
+    sweep(&state).await;
+    assert_eq!(home(&james).await["returns_due"], json!([]));
+
+    // returned, there is nothing left to ask
+    let mug = returnable(&james, &alex, "mug", json!(day(2))).await;
+    act(&james, mug, "returned", json!({}))
+        .await
+        .assert_status_ok();
+    exec(&state, ASK_TO_KEEP, mug).await;
+    assert_eq!(sweep(&state).await.keeping, 0);
+    assert_eq!(view(&james, mug).await["return_by"], Value::Null);
+    let resp = act(&james, mug, "return-by", json!({ "return_by": day(5) })).await;
+    assert_eq!(code(&resp), "conflict");
+}
+
+#[tokio::test]
+async fn test_a_return_day_missed_or_wrong_asks_nothing() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let hat = id(&ask(&james, "hat", 2_000).await);
+    decide(&alex, hat, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    for bad in [day(0), day(400), "soon".to_string()] {
+        let resp = act(&james, hat, "bought", json!({ "return_by": bad })).await;
+        assert_eq!(code(&resp), "invalid");
+    }
+    assert_eq!(view(&james, hat).await["state"], "approved");
+    act(&james, hat, "bought", json!({ "return_by": day(5) }))
+        .await
+        .assert_status_ok();
+    // not bought after all, and then without a day
+    act(&james, hat, "not-bought", json!({}))
+        .await
+        .assert_status_ok();
+    assert_eq!(view(&james, hat).await["return_by"], Value::Null);
+    act(&james, hat, "bought", json!({ "return_by": "" }))
+        .await
+        .assert_status_ok();
+    assert_eq!(view(&james, hat).await["return_by"], Value::Null);
+    notes(&james).await;
+
+    // the server was down from before the day to ask until the last one passed
+    let missed =
+        "UPDATE requests SET return_by = current_date - 3, return_ask_on = current_date - 6
+         WHERE id = $1";
+    exec(&state, missed, hat).await;
+    assert_eq!(sweep(&state).await.keeping, 0);
+    assert_eq!(home(&james).await["returns_due"], json!([]));
+
+    // asked at night, it waits for morning, unless it's settled by then
+    act(&james, hat, "return-by", json!({ "return_by": day(3) }))
+        .await
+        .assert_status_ok();
+    exec(&state, ASK_TO_KEEP, hat).await;
+    assert_eq!(sweep_at(&state, "2030-01-15T07:30:00Z").await.keeping, 1);
+    assert!(notes(&james).await.is_empty());
+    act(&james, hat, "return-by", json!({}))
+        .await
+        .assert_status_ok();
+    assert_eq!(sweep_at(&state, "2030-01-15T13:00:00Z").await.total(), 0);
+    assert!(notes(&james).await.is_empty());
+
+    // a subscription has none
+    let r = subscribed(&state, &james, &alex, 1_500).await;
+    let resp = act(&james, r, "return-by", json!({ "return_by": day(5) })).await;
+    assert_eq!(code(&resp), "invalid");
+}
+
+#[tokio::test]
+async fn test_whoever_paid_is_asked_about_returning_it() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let hat = id(&ask(&james, "hat", 2_000).await);
+    act(&alex, hat, "buy-for", json!({}))
+        .await
+        .assert_status_ok();
+    let by = json!({ "return_by": day(10) });
+    act(&james, hat, "return-by", by.clone())
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    act(&alex, hat, "return-by", by).await.assert_status_ok();
+    notes(&james).await;
+    notes(&alex).await;
+    exec(&state, ASK_TO_KEEP, hat).await;
+    assert_eq!(sweep(&state).await.keeping, 1);
+    assert!(notes(&james).await.is_empty());
+    assert_eq!(notes(&alex).await[0]["keeping"], true);
+    assert_eq!(home(&james).await["returns_due"], json!([]));
+    assert_eq!(home(&alex).await["returns_due"][0]["title"], "hat");
+}
+
+#[tokio::test]
+async fn test_what_isnt_spent_counts_toward_a_goal_from_when_it_is_set() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let early = id(&ask(&james, "early", 5_000).await);
+    act(&james, early, "withdraw", json!({}))
+        .await
+        .assert_status_ok();
+    assert_eq!(home(&james).await["goal"], Value::Null);
+    for bad in [
+        json!({ "title": " ", "price_cents": 100 }),
+        json!({ "title": "x", "price_cents": 0 }),
+    ] {
+        let resp = post(&james, "/api/goal", bad).await;
+        assert_eq!(code(&resp), "invalid");
+    }
+    let trip = json!({ "title": " A trip ", "price_cents": 120_000 });
+    let v: Value = post(&james, "/api/goal", trip).await.json();
+    assert_eq!(v["goal"]["title"], "A trip");
+    assert_eq!(v["goal"]["kept_cents"], 0);
+
+    let hat = id(&ask(&james, "hat", 2_000).await);
+    let v = view(&james, hat).await;
+    assert_eq!(v["goal"]["title"], "A trip");
+    // only their own
+    assert_eq!(view(&alex, hat).await["goal"], Value::Null);
+    assert_eq!(home(&alex).await["goal"], Value::Null);
+    decide(&alex, hat, json!({ "decision": "no" }))
+        .await
+        .assert_status_ok();
+    assert_eq!(home(&james).await["goal"]["kept_cents"], 2_000);
+
+    // changing it keeps what counted; one removed and set again starts over
+    let bike = json!({ "title": "A bike", "price_cents": 80_000 });
+    let v: Value = post(&james, "/api/goal", bike.clone()).await.json();
+    assert_eq!(v["goal"]["title"], "A bike");
+    assert_eq!(v["goal"]["kept_cents"], 2_000);
+    let v: Value = post(&james, "/api/goal/remove", json!({})).await.json();
+    assert_eq!(v["goal"], Value::Null);
+    post(&james, "/api/goal", bike).await.assert_status_ok();
+    let v: Value = james.get("/api/goal").await.json();
+    assert_eq!(v["goal"]["kept_cents"], 0);
+}
+
+#[tokio::test]
+async fn test_history_is_searched_and_goes_back_all_the_way() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    for title in ["Blue rain shell", "Rain boots", "100% wool_hat"] {
+        let r = id(&ask(&james, title, 2_000).await);
+        act(&james, r, "withdraw", json!({}))
+            .await
+            .assert_status_ok();
+    }
+    let gift = id(&ask(&alex, "Umbrella for rain", 2_000).await);
+    act(&james, gift, "buy-for", json!({}))
+        .await
+        .assert_status_ok();
+    for title in ["Rain check stub", "Gum"] {
+        let s = json!({ "title": title, "price_cents": 300, "category": "other" });
+        post(&james, "/api/small-buys", s).await.assert_status_ok();
+    }
+    let find = |server: &TestServer, query: &str| {
+        let req = server.get(&format!("/api/history?{query}"));
+        async move { req.await.json::<Value>() }
+    };
+    let titles = |v: &Value| -> Vec<String> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["title"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let v = find(&james, "q=RAIN").await;
+    assert_eq!(titles(&v["requests"]), ["Rain boots", "Blue rain shell"]);
+    assert_eq!(titles(&v["bought_for"]), ["Umbrella for rain"]);
+    assert_eq!(titles(&v["small_buys"]), ["Rain check stub"]);
+    // every word, in any order, and signs are only signs
+    for (q, found) in [
+        ("shell%20blue", vec!["Blue rain shell"]),
+        ("shell%20boots", vec![]),
+        ("0%25", vec!["100% wool_hat"]),
+        ("l_h", vec!["100% wool_hat"]),
+        ("%25", vec!["100% wool_hat"]),
+        (
+            "%20",
+            vec!["100% wool_hat", "Rain boots", "Blue rain shell"],
+        ),
+    ] {
+        let v = find(&james, &format!("q={q}")).await;
+        assert_eq!(titles(&v["requests"]), found, "{q}");
+    }
+    let v = find(&alex, "who=partner&q=boots").await;
+    assert_eq!(titles(&v["requests"]), ["Rain boots"]);
+    let v = find(&alex, "q=boots").await;
+    assert_eq!(v["requests"], json!([]));
+
+    // more than are shown to start with
+    let me = home(&james).await["member"]["id"].as_i64().unwrap();
+    let many = "INSERT INTO small_buys (member_id, title, price_cents, category, at)
+         SELECT $1, 'Old gum ' || n, 100, 'other', now() - make_interval(days => n)
+         FROM generate_series(1, 120) n";
+    exec(&state, many, me).await;
+    let v = find(&james, "").await;
+    assert_eq!(v["small_buys"].as_array().unwrap().len(), 100);
+    assert_eq!(
+        v["more"],
+        json!({ "requests": false, "bought_for": false, "small_buys": true })
+    );
+    let v = find(&james, "rows=200").await;
+    assert_eq!(v["small_buys"].as_array().unwrap().len(), 122);
+    assert_eq!(v["more"]["small_buys"], false);
+    let v = find(&james, "q=gum%20120").await;
+    assert_eq!(titles(&v["small_buys"]), ["Old gum 120"]);
 }
 
 /// The rest of the tests sweep by hand; a server does it by itself.

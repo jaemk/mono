@@ -143,22 +143,24 @@ fn first_check(every: Every, first: Date, today: Date) -> Result<Date> {
     next_check(every, first, first.day(), today)
 }
 
-/// A day the member picked for the next payment: after today and within a
-/// year.
-fn picked_day(raw: &str, today: Date) -> Result<Date> {
+const NEXT_PAYMENT: &str = "the next payment";
+
+/// A day the member picked for `what`: after today and within a year.
+pub fn picked_day(raw: &str, today: Date, what: &str) -> Result<Date> {
     let day: Date = raw
         .trim()
         .parse()
-        .map_err(|_| ApiError::invalid("the next payment must be a date like 2027-01-31"))?;
+        .map_err(|_| ApiError::invalid(format!("{what} must be a date like 2027-01-31")))?;
     if day <= today || day > today.checked_add(MAX_NEXT_DAYS.days())? {
-        return Err(ApiError::invalid(
-            "pick a day after today and within a year for the next payment",
-        ));
+        return Err(ApiError::invalid(format!(
+            "pick a day after today and within a year for {what}"
+        )));
     }
     Ok(day)
 }
 
-fn today(me: &Me) -> Date {
+/// Today where the household is.
+pub fn today(me: &Me) -> Date {
     Timestamp::now().to_zoned_datetime(me.time_zone()).date()
 }
 
@@ -176,7 +178,7 @@ pub async fn start(
     let today = today(me);
     let first = first_on
         .filter(|d| !d.trim().is_empty())
-        .map(|d| picked_day(d, today))
+        .map(|d| picked_day(d, today, NEXT_PAYMENT))
         .transpose()?;
     let anchor = first.unwrap_or(today).day();
     let renews_on = match first {
@@ -293,7 +295,7 @@ pub async fn change(db: &DbPool, me: &Me, id: i64, c: &Change) -> Result<()> {
     let old_price: i64 = row.get("renew_cents");
     let day = match c.renews_on.as_deref().filter(|d| !d.trim().is_empty()) {
         // the day it has may be today, about to be paid
-        Some(d) if d.trim() != old_day.to_string() => picked_day(d, today(me))?,
+        Some(d) if d.trim() != old_day.to_string() => picked_day(d, today(me), NEXT_PAYMENT)?,
         _ => old_day,
     };
     if day == old_day && price == old_price {
@@ -627,9 +629,10 @@ mod tests {
     #[test]
     fn a_picked_day_is_after_today_and_within_a_year() {
         let today = day("2026-12-23");
-        assert_eq!(picked_day("2027-01-06", today).unwrap(), day("2027-01-06"));
+        let picked_day = |d| picked_day(d, today, NEXT_PAYMENT);
+        assert_eq!(picked_day("2027-01-06").unwrap(), day("2027-01-06"));
         for bad in ["2026-12-23", "2028-01-01", "soon", ""] {
-            assert_eq!(picked_day(bad, today).unwrap_err().code, "invalid", "{bad}");
+            assert_eq!(picked_day(bad).unwrap_err().code, "invalid", "{bad}");
         }
     }
 

@@ -1,8 +1,9 @@
 use crate::accounts::{self, Me, NewMember};
 use crate::error::{ApiError, Result};
+use crate::goals::{self, Goal};
 use crate::requests::{self, Decision, Draft, SmallBuy, Worth};
 use crate::rules::{self, Rules};
-use crate::{push, subs, summary, State};
+use crate::{push, returns, subs, summary, State};
 use axum::{
     extract::{Path, Query, State as AxumState},
     http::{header, HeaderMap, StatusCode},
@@ -483,6 +484,9 @@ pub struct BoughtRequest {
     /// (NOD-55).
     #[serde(default)]
     pub first_on: Option<String>,
+    /// The last day to return it, `YYYY-MM-DD` (NOD-61).
+    #[serde(default)]
+    pub return_by: Option<String>,
 }
 
 pub async fn bought(
@@ -498,9 +502,28 @@ pub async fn bought(
         id,
         req.actual_cents,
         req.first_on.as_deref(),
+        req.return_by.as_deref(),
     )
     .await?;
     state.kick();
+    request_response(&state, &me, jar, id).await
+}
+
+#[derive(Deserialize)]
+pub struct ReturnByRequest {
+    /// `YYYY-MM-DD`, or none to keep it.
+    #[serde(default)]
+    pub return_by: Option<String>,
+}
+
+pub async fn return_by(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Path(id): Path<i64>,
+    Json(req): Json<ReturnByRequest>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    returns::change(&state.db, &me, id, req.return_by.as_deref()).await?;
     request_response(&state, &me, jar, id).await
 }
 
@@ -750,15 +773,20 @@ pub async fn remove_small(
 }
 
 #[derive(Deserialize)]
-pub struct WhoQuery {
+pub struct HistoryQuery {
     #[serde(default)]
     pub who: Option<String>,
+    /// Words to find in titles.
+    #[serde(default)]
+    pub q: Option<String>,
+    #[serde(default)]
+    pub rows: Option<i64>,
 }
 
 pub async fn history(
     AxumState(state): AxumState<State>,
     jar: CookieJar,
-    Query(q): Query<WhoQuery>,
+    Query(q): Query<HistoryQuery>,
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
     let member = match q.who.as_deref() {
@@ -766,8 +794,41 @@ pub async fn history(
         Some("partner") => me.partner()?.id,
         Some(_) => return Err(ApiError::invalid("who must be me or partner")),
     };
-    let body = summary::history(&state.db, &me, member).await?;
+    let find = summary::Find::new(q.q.as_deref(), q.rows);
+    let body = summary::history(&state.db, &me, member, &find).await?;
     Ok((jar, Json(body)).into_response())
+}
+
+/// The member's goal, for its page (NOD-62).
+async fn goal_response(state: &State, me: &Me, jar: CookieJar) -> Result<Response> {
+    let mut conn = state.db.acquire().await?;
+    let goal = goals::load(&mut conn, me).await?;
+    Ok((jar, Json(json!({ "goal": goal }))).into_response())
+}
+
+pub async fn goal(AxumState(state): AxumState<State>, jar: CookieJar) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    goal_response(&state, &me, jar).await
+}
+
+pub async fn set_goal(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Json(req): Json<Goal>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    goals::set(&state.db, &me, &req).await?;
+    goal_response(&state, &me, jar).await
+}
+
+pub async fn remove_goal(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Json(_): Json<Empty>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    goals::remove(&state.db, &me).await?;
+    goal_response(&state, &me, jar).await
 }
 
 pub async fn stats(AxumState(state): AxumState<State>, jar: CookieJar) -> Result<Response> {

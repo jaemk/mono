@@ -185,6 +185,18 @@ test("a subscription is approved as it was shown, and kept, from notifications",
   assert.equal(sw.shown[0].title, "Keeping Netflix");
 });
 
+test("a purchase that can be returned is kept from its notification", async () => {
+  const got = worker({ fetch: async () => ({ ok: true, json: async () => ({ notifications: [
+    { id: 9, request_id: 4, title: "Keeping Lamp?", body: "$45. The last day to return it is Jan 4.", url: "/nod/r/4", keeping: true },
+  ] }) }) });
+  await got.fire("push");
+  assert.deepEqual(got.shown[0].actions, [{ action: "keeping", title: "yes, keep it" }]);
+  const sw = await press("keeping", async () => ({ ok: true, json: async () => ({ title: "Lamp" }) }), got.shown[0].data);
+  assert.deepEqual(sw.posts, [{ url: "/nod/api/requests/4/return-by", type: "application/json", body: { return_by: null } }]);
+  assert.equal(sw.shown[0].title, "Keeping Lamp");
+  assert.equal(sw.shown[0].body, "You won't be asked again.");
+});
+
 test("a button that fails says why, and a tap goes to the request", async () => {
   const cases = [
     [async () => ({ ok: false, status: 409, json: async () => ({ code: "changed", message: "the price is $49 now, look again" }) }), "the price is $49 now, look again. Tap to look."],

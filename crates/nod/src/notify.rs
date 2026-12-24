@@ -96,6 +96,7 @@ pub async fn release(conn: &mut PgConnection, now: Timestamp) -> Result<u64> {
              WHEN 'ending' THEN r.state = 'approved' AND r.ending_notified
              WHEN 'worth' THEN r.state = 'bought' AND r.worth_rating IS NULL AND NOT r.worth_dismissed
              WHEN 'still' THEN r.check_due AND r.cancelled_at IS NULL
+             WHEN 'return' THEN r.state = 'bought' AND r.return_due
              ELSE r.state = 'waiting' END",
     )
     .bind(now.to_sqlx())
@@ -121,7 +122,7 @@ pub async fn release(conn: &mut PgConnection, now: Timestamp) -> Result<u64> {
 /// approval they are asked for more time on, and `ask_time` whether they may
 /// ask for it on their own one about to end (NOD-52). `every` is how often
 /// what it's about is paid, and `still` whether "still using it?" waits for
-/// an answer (NOD-57).
+/// an answer (NOD-57), as `keeping` is for something to return soon (NOD-61).
 pub const NOTE_JSON: &str = "jsonb_build_object(
     'id', n.id, 'kind', n.kind, 'request_id', n.request_id, 'title', n.title,
     'body', n.body, 'url', n.url, 'created', n.created,
@@ -142,7 +143,10 @@ pub const NOTE_JSON: &str = "jsonb_build_object(
     'every', (SELECT r.every FROM requests r WHERE r.id = n.request_id),
     'still', n.kind = 'still' AND EXISTS (
         SELECT 1 FROM requests r WHERE r.id = n.request_id AND r.check_due
-            AND r.cancelled_at IS NULL AND r.requester_id = n.member_id))";
+            AND r.cancelled_at IS NULL AND r.requester_id = n.member_id),
+    'keeping', n.kind = 'return' AND EXISTS (
+        SELECT 1 FROM requests r WHERE r.id = n.request_id AND r.return_due
+            AND r.state = 'bought' AND coalesce(r.buyer_id, r.requester_id) = n.member_id))";
 
 /// Turn each notification's `price_cents` into `decide`, and its
 /// `let_go_cents` into `let_go`, what its buttons need: the price as it is
