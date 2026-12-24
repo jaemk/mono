@@ -2516,6 +2516,8 @@ enum Act {
     },
     UpdateBranch {
         commit: String,
+        /// The pull request's id, when its commits are put on the base's instead of merging it in.
+        rebase: Option<String>,
     },
     Rerun {
         run: u64,
@@ -2605,6 +2607,14 @@ fn reviewer_ok(login: &str) -> bool {
     login_ok(login.strip_suffix("[bot]").unwrap_or(login))
 }
 
+/// The slug of a team written as `OWNER/SLUG`, or nothing: GitHub takes only the owner's.
+fn team_of<'a>(owner: &str, name: &'a str) -> Option<&'a str> {
+    let (org, slug) = name.split_once('/')?;
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
+    let ok = !slug.is_empty() && slug.len() <= 100 && slug.chars().all(plain);
+    (ok && org.eq_ignore_ascii_case(owner)).then_some(slug)
+}
+
 fn login_ok(login: &str) -> bool {
     // An enterprise's users have its name after a `_`.
     let plain = |c: char| c.is_ascii_alphanumeric() || "-_".contains(c);
@@ -2667,14 +2677,22 @@ async fn act(
             done.map(|mut d| d[field]["pullRequest"].take())
         }
         Act::Reviewers { reviewers, remove } => {
-            if reviewers.is_empty()
-                || reviewers.len() > 15
-                || !reviewers.iter().all(|r| reviewer_ok(r))
+            let (teams, users): (Vec<_>, Vec<_>) =
+                reviewers.iter().partition(|name| name.contains('/'));
+            if reviewers.is_empty() || reviewers.len() > 15 || !users.iter().all(|r| reviewer_ok(r))
             {
                 return bad(jar, "Not a GitHub user.");
             }
+            let slugs = teams.iter().map(|name| team_of(&named.owner, name));
+            let Some(slugs) = slugs.collect::<Option<Vec<_>>>() else {
+                return bad(jar, "A team is of the repository's owner: owner/team.");
+            };
             let path = format!("{repo}/pulls/{n}/requested_reviewers");
-            let sent = json!({ "reviewers": reviewers });
+            // Taking a request back, GitHub asks for the users even when there are none.
+            let mut sent = json!({ "reviewers": users });
+            if !slugs.is_empty() {
+                sent["team_reviewers"] = json!(slugs);
+            }
             let done = match remove {
                 true => github::delete_with(&state, token, &path, sent).await,
                 false => github::post(&state, token, &path, sent).await,
@@ -2782,10 +2800,14 @@ async fn act(
                 json!(all.iter().map(|u| u["login"].clone()).collect::<Vec<_>>())
             })
         }
-        // Merges the base into the branch, when it is still at the commit that was read.
-        Act::UpdateBranch { commit } => {
-            if !commit_ok(&commit) {
+        // Brings the base into the branch, when it is still at the commit that was read.
+        Act::UpdateBranch { commit, rebase } => {
+            if !commit_ok(&commit) || rebase.as_deref().is_some_and(|id| !id_ok(id)) {
                 return bad(jar, "Not a commit.");
+            }
+            if let Some(id) = rebase {
+                let done = mutate(github::REBASE, json!({ "id": id, "head": commit })).await;
+                return answer(&state, jar, done.map(|_| json!({ "updating": true })));
             }
             let path = format!("{repo}/pulls/{n}/update-branch");
             let sent = json!({ "expected_head_sha": commit });

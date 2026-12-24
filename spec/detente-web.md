@@ -198,7 +198,8 @@ written stays. The way to merge is at first the one the user merged with last in
 whether the branch goes too as it was left the last time; it is not asked where the repository deletes
 it. Auto-merge is offered for what GitHub takes it for: not one that can be merged already. A merged or closed one's branch, when in the same repository, can be deleted.
 One behind its base can be brought up to date (`update-branch`, of the commit the page read), also
-when something else blocks it, or the repository always offers that.
+when something else blocks it, or the repository always offers that: by merging the base in, or by
+rebasing, which asks first as it replaces the branch's commits.
 Merging, deleting a branch, and deleting a comment ask first in the page ("Squash into main?"
 with Merge and Cancel in place of the buttons), not in a dialog. After a review, a merge, a
 draft change, auto-merge, or a reviewer request, the pull request is read again and its state,
@@ -214,14 +215,15 @@ runner's `##[group]` markers; an `##[error]` line starts with `error:`.
 
 ### DWEB-30
 Reviewers can be requested by login, with the users the repository's issues can be assigned to
-offered as it is typed; one who reviewed can be asked again (of apps, only Copilot), and a request to a user taken
+offered as it is typed, and so can a team of the repository's owner, as `owner/team`; one who reviewed can be asked again (of apps, only Copilot), and a request to a user or a team taken
 back. One who approved or requested changes is shown so though they commented since. Labels are added from the repository's or removed, one
 label at a time, so labels the page did not read stay. The picker lists only labels not on the
 pull request.
 
 ### DWEB-31
 While a pull request is shown, it is checked every minute, and when the page is shown again, for
-new commits or a change of state; a banner then offers to reload it. Its checks' combined state,
+new commits or a change of state; a banner then offers to reload it. It also says when someone else
+commented or reviewed, which can be put off. Its checks' combined state,
 its review, and whether it can be merged are asked with that, every 30 seconds while checks run, and
 the checks, reviewers, and merge box are shown again when one changes, the card staying open.
 

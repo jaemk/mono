@@ -681,7 +681,7 @@ query($owner: String!, $name: String!, $number: Int!) {
         nodes { requestedReviewer {
           __typename
           ... on User { login avatarUrl } ... on Bot { login avatarUrl }
-          ... on Mannequin { login avatarUrl } ... on Team { name avatarUrl }
+          ... on Mannequin { login avatarUrl } ... on Team { name combinedSlug avatarUrl }
         } }
       }
       latestReviews(first: 30) { nodes { databaseId state author { __typename login avatarUrl } } }
@@ -1021,6 +1021,9 @@ query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       headRefOid state isDraft reviewDecision mergeStateStatus isInMergeQueue
+      comments(last: 10) { nodes { id viewerDidAuthor author { login } } }
+      # One on a line, or a reply to it, is in a review of its own.
+      reviews(last: 10) { nodes { id state viewerDidAuthor author { login } } }
       commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
     }
   }
@@ -1038,6 +1041,13 @@ mutation($id: ID!) {
   disablePullRequestAutoMerge(input: { pullRequestId: $id }) {
     pullRequest { autoMergeRequest { mergeMethod } }
   }
+}"#;
+
+pub const REBASE: &str = r#"
+mutation($id: ID!, $head: GitObjectID!) {
+  updatePullRequestBranch(
+    input: { pullRequestId: $id, expectedHeadOid: $head, updateMethod: REBASE }
+  ) { clientMutationId }
 }"#;
 
 pub const READY: &str = r#"
