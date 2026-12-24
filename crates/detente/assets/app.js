@@ -580,12 +580,13 @@
     return el("span", { class: "stacked muted", role: "img", "aria-label": said, title: said }, icon("stack"), `${at.position}/${at.stack.size}`);
   }
 
-  /** The labels of a row, each with a dot of its color. */
-  const tags = (labels) => (labels?.nodes || []).map(({ name, color }) => {
+  /** A label's name with a dot of its color. */
+  const tagged = ({ name, color }) => {
     const tag = el("span", { class: "tag" }, name);
     if (/^[0-9a-f]{6}$/i.test(color)) tag.style.setProperty("--label", `#${color}`);
     return tag;
-  });
+  };
+  const tags = (labels) => (labels?.nodes || []).map(tagged);
 
   /** A pull request in a list; in one `waiting` for a review, or of one repository, that is not said of each. */
   function pullRow(pull, { waiting, within } = {}) {
@@ -1195,7 +1196,7 @@
           let done = false;
           // The others wait: each is a change to the whole description.
           await act(boxes, status, async () => {
-            await send(`${page.api}/act`, { action: "edit", title: pull.title, body, was: pull.body, issue: page.issue });
+            await send(`${page.api}/act`, { action: "edit", body, was: pull.body, issue: page.issue });
             pull.body = body;
             done = true;
           });
@@ -1536,6 +1537,8 @@
     const found = rollup(pull);
     if (!found) return null;
     const order = { bad: 0, wait: 1, good: 2, muted: 3 };
+    // Those the base branch asks for, by their id or name.
+    const required = new Set((rollup({ commits: pull.required })?.contexts?.nodes || []).filter((c) => c?.isRequired).map((c) => c.databaseId || c.context));
     const runs = new Set();
     const rows = (found.contexts?.nodes || []).filter(Boolean).map((check) => {
       const done = check.__typename !== "CheckRun" || check.status === "COMPLETED";
@@ -1545,7 +1548,8 @@
       const run = check.checkSuite?.workflowRun?.databaseId;
       const link = run && page ? el("a", { href: `/run/${repoShown()}/${run}` }, name)
         : url && el("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, name);
-      const row = el("div", { class: "check" }, link || name, " ", how);
+      const needed = required.has(check.databaseId || check.context);
+      const row = el("div", { class: "check" }, link || name, " ", how, needed && [" ", el("span", { class: "muted small" }, "required")]);
       const waits = check.conclusion === "ACTION_REQUIRED";
       // A run under way can be stopped, and one waiting for leave to run given it, once each.
       if (run && page && may(page.pull, "WRITE") && (waits || how.className === "wait") && !runs.has(run)) {
@@ -1559,9 +1563,9 @@
         }) } }, label);
         row.append(el("div", { class: "buttons" }, press, status));
       } else if (how.className === "bad" && check.databaseId && page) row.append(failed(check, runs, page));
-      return { order: order[how.className], row, word: how.textContent };
+      return { order: order[how.className], needed, row, word: how.textContent };
     });
-    rows.sort((a, b) => a.order - b.order);
+    rows.sort((a, b) => a.order - b.order || b.needed - a.needed);
     // What failed or runs is what is looked for: many that passed or were skipped are a line.
     const quiet = rows.filter((r) => r.order >= order.good);
     const loud = rows.filter((r) => r.order < order.good).map((r) => r.row);
@@ -1711,7 +1715,10 @@
       }
       const write = composer("Description", [["Save", async (body) => {
         const base = into && into.value !== pull.baseRefName ? into.value : undefined;
-        const done = await send(`${page.api}/act`, { action: "edit", title: title.value, body, issue: page.issue, base });
+        // What someone else wrote meanwhile is not written over.
+        const done = await send(`${page.api}/act`, { action: "edit", title: title.value, body, was: pull.body || "", issue: page.issue, base }).catch((error) => {
+          throw error.status === 409 ? new Error("The description was edited meanwhile, so nothing was saved. Copy what you wrote before you refresh.") : error;
+        });
         if (base) return page.reload();
         Object.assign(pull, done);
         document.title = `${pull.title} #${pull.number}`;
@@ -1812,7 +1819,10 @@
       } } }, "Cancel"));
     };
     const rows = reviewsOf(pull).map((review) => {
-      const again = open && review.author && !asked.some((a) => a.login === review.author.login);
+      // An app is asked as `NAME[bot]`; of those, GitHub takes only Copilot.
+      const app = review.author?.__typename === "Bot";
+      const again = open && review.author && (!app || review.author.login === "copilot-pull-request-reviewer")
+        && !asked.some((a) => a.login === review.author.login);
       const stands = open && may(pull, "WRITE") && review.databaseId && ["APPROVED", "CHANGES_REQUESTED"].includes(review.state);
       const asks = el("div", {}, stands && page.dismissing?.review === review.databaseId && dismissal(review));
       return el("div", { class: "check" }, avatar(review.author), `${who(review.author)} `, state(review.state),
@@ -1824,7 +1834,7 @@
             why.querySelector("input").focus();
           } } }, "Dismiss"),
         again && el("button", { type: "button", class: "plain", "aria-label": `Ask ${review.author.login} to review again`,
-          on: { click: function () { request([this], review.author.login); } } }, "Re-request"), asks);
+          on: { click: function () { request([this], `${review.author.login}${app ? "[bot]" : ""}`); } } }, "Re-request"), asks);
     });
     // A team is requested by name, and not taken back from here.
     for (const a of asked) rows.push(requested(a.login || a.name || "someone", Boolean(a.login) && !["Bot", "Mannequin"].includes(a.__typename), a));
@@ -1856,6 +1866,7 @@
     const status = el("span", { class: "small", role: "status" });
     const title = el("span", {});
     const pick = el("select", { "aria-label": "Label to add" });
+    const colors = new Map((pull.labels?.nodes || []).map((l) => [l.name, l.color]));
     let all = [];
     // One label at a time, so those not read here (past the first 30) stay.
     const save = (name, on) => act([pick], status, async () => {
@@ -1867,7 +1878,7 @@
     if (!names.length && !can) return null;
     function draw() {
       title.textContent = `Labels (${names.length})`;
-      chips.replaceChildren(...names.map((name) => el("span", { class: can ? "label" : "label only" }, name,
+      chips.replaceChildren(...names.map((name) => el("span", { class: can ? "label" : "label only" }, tagged({ name, color: colors.get(name) }),
         can && el("button", { type: "button", "aria-label": `Remove ${name}`, on: { click: () => save(name, false) } }, "x"))));
       // Rebuilt, as a phone's picker lists hidden options too.
       const left = all.filter((name) => !names.includes(name));
@@ -1886,6 +1897,7 @@
       loaded = true;
       ask(`${page.api}/labels`).then((listed) => {
         all = listed.map((l) => l.name);
+        for (const l of listed) if (l.color) colors.set(l.name, l.color);
         status.textContent = "";
         draw();
       }).catch((error) => {
@@ -2153,8 +2165,8 @@
       if (open) run();
       else sure(this.parentElement, "Close this pull request?", "Close", run);
     } } }, open ? "Reopen" : "Close");
-    /** How to merge, as last picked. */
-    let picked = null;
+    /** How to merge, as last picked here or, at first, by the user in the repository. */
+    let picked = repo.viewerDefaultMergeMethod;
     /** Whether the pull request changed while a merge was being confirmed. */
     let late = false;
     /** Whether its stack is being merged, which takes a while. */
@@ -2193,7 +2205,12 @@
           value: method === "SQUASH" ? `${pull.title} (#${pull.number})` : "" });
         const message = el("textarea", { "aria-label": "Commit message", placeholder: "Message (GitHub's own when empty)", rows: 3 });
         // The branch of one with another on it stays until GitHub has moved that one.
-        const tidy = !queues && pull.headRef?.id && !pull.isCrossRepository && !stacked?.above && el("input", { type: "checkbox" });
+        // Some repositories delete it by themselves. Whether it was ticked is kept for the next one.
+        const tidy = !queues && pull.headRef?.id && !pull.isCrossRepository && !stacked?.above && !repo.deleteBranchOnMerge
+          && el("input", { type: "checkbox", on: { change: () => {
+            try { window.localStorage.setItem("detente:tidy", tidy.checked ? "on" : "off"); } catch { /* not kept */ }
+          } } });
+        try { if (tidy) tidy.checked = window.localStorage.getItem("detente:tidy") === "on"; } catch { /* not ticked */ }
         const back = () => asked.replaceWith(row);
         const go = el("button", { type: "button", class: "primary", on: { click: () => {
           back();
@@ -2247,7 +2264,8 @@
         await page.changed();
       }) } }, queued ? "Remove from the merge queue" : "Add to the merge queue");
       const auto = pull.autoMergeRequest;
-      const toggleAuto = repo.autoMergeAllowed && el("button", { type: "button", on: { click: () => act([toggleAuto], status, async () => {
+      // GitHub takes it only for one that can not be merged yet. With a queue it is how one is queued once ready.
+      const toggleAuto = repo.autoMergeAllowed && (auto || (pull.viewerCanEnableAutoMerge ?? !queue)) && el("button", { type: "button", on: { click: () => act([toggleAuto], status, async () => {
         const done = await send(`${page.api}/act`, { action: "auto_merge", id: pull.id, method: auto ? null : how.value });
         pull.autoMergeRequest = done.autoMergeRequest;
         await page.changed();
@@ -2258,7 +2276,9 @@
         await page.changed();
       }) } }, pull.isDraft ? "Ready for review" : "Convert to draft");
       // One in a stack is rebased with it: a merge of its base would not leave it in a line.
-      const behind = pull.mergeStateStatus === "BEHIND" && !stacked && (pull.viewerCanUpdateBranch ?? writer);
+      // One held for another reason, or in a repository that always offers it, may be behind too.
+      const must = pull.mergeStateStatus === "BEHIND";
+      const behind = !stacked && (must || pull.mergeStateStatus === "BLOCKED" || repo.allowUpdateBranch) && (pull.viewerCanUpdateBranch ?? (must && writer));
       const update = behind && el("button", { type: "button", on: { click: () => act([update], status, async () => {
         await send(`${page.api}/act`, { action: "update_branch", commit: page.tip || pull.headRefOid });
         // The new commit shows as the banner's, once GitHub has made it.
@@ -2267,8 +2287,10 @@
       }) } }, "Update branch");
       // What leads is what can be done now: not a merge that is held.
       if (held) {
+        const first = (must && update) || (!auto && toggleAuto) || merge;
         merge.classList.remove("primary");
-        (update || (!auto && toggleAuto) || merge).classList.add("primary");
+        if (queue && first !== merge) queue.classList.remove("primary");
+        first.classList.add("primary");
       }
       const missing = wanted(pull.reviewDecision, rollup(pull)?.state);
       const blocked = missing.length ? `Merging is blocked: ${missing.join(", ")}.` : "Merging is blocked by the branch's rules.";
@@ -2276,10 +2298,11 @@
         DIRTY: "The branch has conflicts.", UNSTABLE: rollup(pull)?.state === "PENDING" ? "Some checks are still running." : "Some checks failed.", DRAFT: "Drafts can not be merged.", HAS_HOOKS: "Ready to merge.",
         UNKNOWN: "GitHub is working out whether it can be merged." };
       body.replaceChildren(...present([
-        el("p", { class: "small muted" }, queued ? `In the merge queue${pull.mergeQueueEntry ? `, number ${pull.mergeQueueEntry.position}` : ""}.` : said[pull.mergeStateStatus] || ""),
+        el("p", { class: "small muted" }, queued ? `In the merge queue${pull.mergeQueueEntry ? `, number ${pull.mergeQueueEntry.position}` : ""}.` : said[pull.mergeStateStatus] || "",
+          update && !must && ` The branch is behind ${pull.baseRefName}.`),
         pull.mergeStateStatus === "DIRTY" && pull.viewerCanUpdate && el("p", { class: "small" }, outside(`${pull.url}/conflicts`, "Resolve the conflicts on GitHub")),
         stacked && !queued && stackSaid(stacked),
-        writer && methods.length && !pull.isDraft ? el("div", { class: "buttons" }, queue || [!queues && how, merge, toggleAuto]) : null,
+        writer && methods.length && !pull.isDraft ? el("div", { class: "buttons" }, queue || [!queues && how, merge], !queued && toggleAuto) : null,
         el("div", { class: "buttons" }, update, draft, toggle(false), status)]));
     }
     /** What its stack has to say of merging it: what goes with it, and what is in the way. */
@@ -2307,9 +2330,13 @@
   /** Stops watching the pull request shown before. */
   let unwatch = () => {};
 
+  /** Whether how a pull request stands is another `now` than what `pull` was read as: its review, say. */
+  const turned = (now, pull) => ["isDraft", "reviewDecision", "mergeStateStatus", "isInMergeQueue"]
+    .some((name) => now[name] !== undefined && now[name] !== "UNKNOWN" && (now[name] ?? null) !== (pull[name] ?? null));
+
   /**
    * Says when the pull request gets new commits or is merged or closed while it is shown, and
-   * shows its checks as they change: asked every minute, and every half while checks run.
+   * shows its checks, review, and whether it can be merged as they change: asked every minute, and every half while checks run.
    */
   function watch(page, banner) {
     unwatch();
@@ -2326,7 +2353,7 @@
         if (moved || now.state !== page.pull.state) {
           banner.firstChild.textContent = moved ? "New commits were pushed. " : `It was ${now.state.toLowerCase()}. `;
           banner.hidden = false;
-        } else if (rollup(now)?.state !== rollup(page.pull)?.state) await page.changed();
+        } else if (rollup(now)?.state !== rollup(page.pull)?.state || turned(now, page.pull)) await page.changed();
       } catch (error) {
         // Tried again later: after the wait, when it is the limit.
         if (error.kind === "rate_limited") limitedUntil = Date.now() + (error.retryAfter || 300) * 1000;
@@ -2376,6 +2403,12 @@
       case "AddedToStackEvent": return [at, `${actor} added this to a stack`];
       case "RemovedFromStackEvent": return [at, `${actor} removed this from its stack`];
       case "ConvertToDraftEvent": return [at, `${actor} made this a draft`];
+      case "ReviewDismissedEvent": return [at, `${actor} dismissed the review of ${who(item.review?.author)}${item.dismissalMessage ? `: ${item.dismissalMessage}` : ""}`];
+      case "BaseRefChangedEvent": return [at, `${actor} changed the base from ${item.previousRefName} to ${item.currentRefName}`];
+      case "AutoMergeEnabledEvent": case "AutoSquashEnabledEvent": case "AutoRebaseEnabledEvent": return [at, `${actor} enabled auto-merge`];
+      case "AutoMergeDisabledEvent": return [at, `${actor} disabled auto-merge${item.reason ? `: ${item.reason}` : ""}`];
+      case "AddedToMergeQueueEvent": return [at, `${actor} added this to the merge queue`];
+      case "RemovedFromMergeQueueEvent": return [at, `${actor} removed this from the merge queue${item.reason ? `: ${item.reason}` : ""}`];
       case "CrossReferencedEvent": {
         const from = item.source;
         if (!from?.number) return null;
@@ -3862,7 +3895,8 @@
         const now = await ask(api);
         for (const name of ["state", "isDraft", "mergeable", "mergeStateStatus", "reviewDecision", "latestReviews", "latestOpinionatedReviews",
           "reviewRequests", "viewerLatestReview", "autoMergeRequest", "viewerCanUpdateBranch", "headRef"]) pull[name] = now[name];
-        if (now.headRefOid === (page.tip || pull.headRefOid)) pull.commits = now.commits;
+        for (const name of ["isInMergeQueue", "mergeQueueEntry", "viewerCanEnableAutoMerge"]) if (now[name] !== undefined) pull[name] = now[name];
+        if (now.headRefOid === (page.tip || pull.headRefOid)) [pull.commits, pull.required] = [now.commits, now.required];
       } catch { /* shown as it was */ }
       for (const draw of page.parts) draw();
       if (pull.stackEntry) readStack(page);
@@ -3904,8 +3938,18 @@
     settled();
 
     // The files hold the threads, so they are made once those are here.
-    const talked = await saying;
+    // Where it can not be read, what is here stays (DWEB-47).
+    const talked = await saying.catch((error) => {
+      if (error.signedOut) throw error;
+      return { error };
+    });
     if (!current()) return;
+    if (talked.error) {
+      progress.remove();
+      talk.replaceChildren(el("p", { class: "pad" }, el("span", { role: "alert" }, `The conversation and files could not be read: ${talked.error.message}`), " ",
+        el("button", { type: "button", on: { click: () => page.reload() } }, "Try again"), " ", outside(pull.url, "Open on GitHub")));
+      return;
+    }
     Object.assign(pull, talked);
     const missing = pull.reviewThreads.totalCount - pull.reviewThreads.nodes.length;
     talk.replaceChildren(...present([conversation(pull, now, page),
