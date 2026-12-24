@@ -216,7 +216,10 @@ p { margin: 0 0 12px; }
 .card .sub { color: var(--muted); font-size: 14px; margin: 0; }
 .card .sub a { display: inline-block; padding: 6px 0; color: var(--dusk); overflow-wrap: anywhere; }
 .card .chain { margin-top: 8px; }
-.qa + .sub { margin-top: 12px; }
+.qa + .sub, .worth-line { margin-top: 12px; }
+/* the link beside a bare rating, and under one with a note */
+.worth-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; }
+.worth-line .link-btn { margin-left: 0; padding: 0; white-space: nowrap; }
 .qa { margin: 16px 0 0; display: grid; grid-template-columns: fit-content(76px) minmax(0, 1fr); gap: 6px 14px; font-size: 15px; }
 .qa dt { color: var(--muted); }
 .qa dd { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }

@@ -249,7 +249,6 @@ pub struct Req {
     pub state: String,
     pub approved_cents: Option<i64>,
     worth_rating: Option<i32>,
-    worth_dismissed: bool,
     has_next: bool,
 }
 
@@ -306,7 +305,6 @@ pub async fn lock(conn: &mut PgConnection, me: &Me, id: i64) -> Result<Req> {
         state: row.get("state"),
         approved_cents: row.get("approved_cents"),
         worth_rating: row.get("worth_rating"),
-        worth_dismissed: row.get("worth_dismissed"),
         has_next: row.get("has_next"),
     })
 }
@@ -470,11 +468,51 @@ async fn insert(
     Ok((id, waiting))
 }
 
-/// Ask for something (NOD-13, NOD-14). Returns the new request's id.
+/// Minutes in which the very same ask is the same one, sent again by a phone
+/// that never heard the first was saved.
+const SAME_ASK_MINUTES: i32 = 5;
+
+/// The open request `me` just made with exactly `d`'s answers, if any.
+async fn just_asked(conn: &mut PgConnection, me: &Me, d: &Clean) -> Result<Option<i64>> {
+    Ok(sqlx::query_scalar(
+        "SELECT id FROM requests
+         WHERE requester_id = $1 AND state IN ('cooling', 'waiting') AND prior_id IS NULL
+             AND asked_at > now() - make_interval(mins => $2)
+             AND title = $3 AND price_cents = $4 AND category = $5
+             AND link IS NOT DISTINCT FROM $6 AND why = $7
+             AND replaces IS NOT DISTINCT FROM $8 AND use_freq = $9 AND checked_used = $10
+             AND every IS NOT DISTINCT FROM $11
+         ORDER BY id DESC LIMIT 1",
+    )
+    .bind(me.id())
+    .bind(SAME_ASK_MINUTES)
+    .bind(&d.title)
+    .bind(d.price_cents)
+    .bind(&d.category)
+    .bind(&d.link)
+    .bind(&d.why)
+    .bind(&d.replaces)
+    .bind(&d.use_freq)
+    .bind(&d.checked)
+    .bind(d.every.map(Every::as_str))
+    .fetch_optional(&mut *conn)
+    .await?)
+}
+
+/// Ask for something (NOD-13, NOD-14). Returns the new request's id, or that
+/// of the same one asked moments ago.
 pub async fn create(db: &DbPool, me: &Me, draft: &Draft) -> Result<i64> {
     me.partner()?;
     let d = draft.clean()?;
     let mut tx = db.begin().await?;
+    // one at a time, so a second try waits to see the first
+    sqlx::query("SELECT 1 FROM members WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(me.id())
+        .execute(&mut *tx)
+        .await?;
+    if let Some(id) = just_asked(&mut tx, me, &d).await? {
+        return Ok(id);
+    }
     let rules = rules::load(&mut tx, me.id()).await?;
     if d.year_cents() <= rules.ask_over_cents {
         return Err(too_small(rules.ask_over_cents));
@@ -1400,7 +1438,8 @@ pub async fn comment(db: &DbPool, me: &Me, id: i64, raw: &str) -> Result<()> {
     Ok(())
 }
 
-/// A "worth it?" answer, or dismissing the prompt (NOD-24).
+/// A "worth it?" answer, dismissing the prompt, or taking either back so it's
+/// asked again (NOD-24).
 #[derive(Debug, Deserialize)]
 pub struct Worth {
     #[serde(default)]
@@ -1409,6 +1448,8 @@ pub struct Worth {
     pub note: Option<String>,
     #[serde(default)]
     pub dismiss: bool,
+    #[serde(default)]
+    pub undo: bool,
 }
 
 pub async fn worth(db: &DbPool, me: &Me, id: i64, w: &Worth) -> Result<()> {
@@ -1418,10 +1459,21 @@ pub async fn worth(db: &DbPool, me: &Me, id: i64, w: &Worth) -> Result<()> {
     if !r.is(&["bought"]) {
         return Err(not_now(&r));
     }
-    if r.worth_rating.is_some() || r.worth_dismissed {
-        return Err(ApiError::conflict("this was already answered"));
-    }
-    if w.dismiss {
+    if w.undo {
+        sqlx::query(
+            "UPDATE requests SET worth_rating = NULL, worth_note = NULL, worth_dismissed = false
+             WHERE id = $1",
+        )
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+        if r.worth_rating.is_some() {
+            event(&mut tx, id, Some(me.id()), "unrated", json!({})).await?;
+        }
+    } else if w.dismiss {
+        if r.worth_rating.is_some() {
+            return Err(ApiError::conflict("this was already answered"));
+        }
         sqlx::query("UPDATE requests SET worth_dismissed = true WHERE id = $1")
             .bind(id)
             .execute(&mut *tx)
@@ -1432,12 +1484,15 @@ pub async fn worth(db: &DbPool, me: &Me, id: i64, w: &Worth) -> Result<()> {
             .filter(|r| (1..=5).contains(r))
             .ok_or_else(|| ApiError::invalid("rating must be 1 to 5"))?;
         let note = optional(w.note.as_deref(), "note", MAX_NOTE_CHARS, true)?;
-        sqlx::query("UPDATE requests SET worth_rating = $2, worth_note = $3 WHERE id = $1")
-            .bind(id)
-            .bind(rating)
-            .bind(&note)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "UPDATE requests SET worth_rating = $2, worth_note = $3, worth_dismissed = false
+             WHERE id = $1",
+        )
+        .bind(id)
+        .bind(rating)
+        .bind(&note)
+        .execute(&mut *tx)
+        .await?;
         event(
             &mut tx,
             id,

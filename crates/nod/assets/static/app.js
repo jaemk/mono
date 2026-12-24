@@ -254,6 +254,8 @@
     let quietSeq = 0;
     // actions being sent or played out, which a refresh waits for
     let acting = 0;
+    // comments being written, by request, until they're sent
+    const typed = new Map();
     // whether this device's push subscription was sent since the page loaded
     let pushSynced = false;
     // the path last drawn, so only a new one scrolls
@@ -667,6 +669,8 @@
 
     function signInPage() {
       chrome(false);
+      // the next one to sign in may be someone else
+      typed.clear();
       const signIn = el("form", { class: "form", id: "signin-form" }, accountFields("old"),
         el("div", { class: "form-actions" }, el("button", { class: "btn yes", type: "submit" }, "sign in")));
       signIn.addEventListener("submit", (e) => {
@@ -887,16 +891,18 @@
       return b ? usage("This " + b.period, b.bought, b.count, b.open || 0, 0, (n, all) => (all ? purchases(n) : String(n))) : null;
     }
 
-    /** Stars for "worth it?" (NOD-24); `done` runs after saving. */
+    /** Stars for "worth it?" (NOD-24), starting from an answer to change if
+     *  there is one; `done` runs after saving. */
     function worthPicker(r, withNote, done) {
       const note = withNote ? lines({ class: "note", maxlength: "500", placeholder: "a note (optional)", "aria-label": "Note" }) : null;
-      let rating = 0;
+      let rating = r.worth_rating || 0;
+      if (note) note.value = r.worth_note || "";
       const save = async (body, button) => act(async () => {
         await api("POST", `/requests/${r.id}/worth`, body);
         await done(body);
       }, button);
-      const stars = [1, 2, 3, 4, 5].map((n) => el("button", { type: "button", "aria-pressed": "false", "aria-label": `${n} of 5` }, String(n)));
-      const send = withNote ? el("button", { class: "btn small", type: "button", disabled: true }, "save") : null;
+      const stars = [1, 2, 3, 4, 5].map((n) => el("button", { type: "button", "aria-pressed": String(n <= rating), "aria-label": `${n} of 5` }, String(n)));
+      const send = withNote ? el("button", { class: "btn small", type: "button", disabled: !rating }, "save") : null;
       stars.forEach((b, i) => b.addEventListener("click", () => {
         rating = i + 1;
         stars.forEach((o, j) => o.setAttribute("aria-pressed", String(j <= i)));
@@ -904,8 +910,8 @@
         else save({ rating }, b);
       }));
       if (send) send.addEventListener("click", () => save({ rating, note: note.value }, send));
-      const skip = el("button", { type: "button", class: "link-btn" }, "skip");
-      skip.addEventListener("click", () => save({ dismiss: true }, skip));
+      const skip = r.worth_rating || r.worth_dismissed ? null : el("button", { type: "button", class: "link-btn" }, "skip");
+      if (skip) skip.addEventListener("click", () => save({ dismiss: true }, skip));
       return el("div", { class: "worth-pick" }, el("div", { class: "stars", role: "group", "aria-label": "Rating" }, stars, skip),
         note ? el("div", { class: "reply" }, note, send) : null);
     }
@@ -968,7 +974,11 @@
         el("p", {}, el("b", {}, r.title), r.every ? `, started ${dateText(r.bought_at)}, ${perText(r.renew_cents, r.every)}. Worth it?`
           : `, bought ${dateText(r.bought_at)} for ${dollars(r.actual_cents)}. Worth it?`),
         worthPicker(r, false, (body) => {
-          say(body.dismiss ? "Skipped." : `Saved: ${r.title}, ${body.rating} of 5.`);
+          say(body.dismiss ? "Skipped." : `Saved: ${r.title}, ${body.rating} of 5.`, () => act(async () => {
+            await api("POST", `/requests/${r.id}/worth`, { undo: true });
+            say(`Back to rating ${r.title}.`);
+            await render();
+          }));
           return render();
         }), more ? el("p", { class: "hint" }, `${more} more to rate after this.`) : null));
       // in each group, what happens soonest comes first
@@ -1359,9 +1369,22 @@
         return wrap;
       });
       // absent from a server a deploy hasn't reached yet
-      const decided = (d.decided || []).map((r) => tag(r, [r.state === "approved" ? [el("span", { class: "go" }, "yes"), `, ${untilText(r.approval_ends)} left to ${r.every ? "start" : "buy"}`]
-        : r.state === "parked" ? `not now, back ${dateText(r.parked_until)}` : endedMeta(r),
-        r.time_asked ? [", ", el("span", { class: "sleep" }, "wants more time")] : null]));
+      const decided = (d.decided || []).map((r) => {
+        const t = tag(r, [r.state === "approved" ? [el("span", { class: "go" }, "yes"), `, ${untilText(r.approval_ends)} left to ${r.every ? "start" : "buy"}`]
+          : r.state === "parked" ? `not now, back ${dateText(r.parked_until)}` : endedMeta(r),
+          r.time_asked ? [", ", el("span", { class: "sleep" }, "wants more time")] : null]);
+        if (r.time_asked && r.can_give_time) {
+          const give = el("button", { class: "btn small yes", type: "button" }, "give more time");
+          give.addEventListener("click", () => act(async () => {
+            const v = await api("POST", `/requests/${r.id}/give-time`);
+            clearNotes(`${BASE}/r/${r.id}`);
+            say(`${p} has until ${dateText(v.approval_ends)} to buy it.`);
+            await render();
+          }, give));
+          t.append(el("div", { class: "shop-row" }, give));
+        }
+        return t;
+      });
       return show(
         d.decide.length ? el("div", { class: "decide" }, d.decide.map((r) => decideCard(r, d.partner_allowance, d.partner_buys, d)))
           : el("p", { class: "empty" }, "Nothing to decide."),
@@ -1577,9 +1600,13 @@
         const problem = missing(d);
         if (problem) return wrong(...problem);
         return act(async () => {
-          await api("POST", "/small-buys", { title: d.title, price_cents: d.price_cents, category: d.category });
+          const { id } = await api("POST", "/small-buys", { title: d.title, price_cents: d.price_cents, category: d.category });
           if (!r) keepDraft(null);
-          say(`Logged ${d.title.trim()}.`);
+          say(`Logged ${d.title.trim()}.`, () => act(async () => {
+            await api("POST", `/small-buys/${id}/remove`);
+            say("Not logged after all.");
+            await render();
+          }));
           await go(BASE, true);
         }, logSmall);
       };
@@ -1726,6 +1753,8 @@
           return [who, d.text];
         case "worth":
           return [`${who} rated it ${d.rating} of 5`, d.note || null];
+        case "unrated":
+          return [`${who} took the rating back`];
         default:
           return [e.kind.replace(/_/g, " ")];
       }
@@ -1949,13 +1978,21 @@
         r.prior_id ? nav(`${BASE}/r/${r.prior_id}`, "the earlier ask") : null,
         r.next_id ? nav(`${BASE}/r/${r.next_id}`, "asked again") : null,
       ].filter(Boolean);
-      const worth = r.worth_rating ? el("p", { class: "sub" }, `Worth it: ${r.worth_rating} of 5`, r.worth_note ? `. ${r.worth_note}` : "")
-        : r.mine && r.state === "bought" && !r.worth_dismissed && now() - Date.parse(r.bought_at) >= WORTH_DAYS * DAY
-          ? el("div", { class: "money" }, el("p", {}, "Worth it?"), worthPicker(r, true, (body) => {
-            say(body.dismiss ? "Skipped." : "Saved.");
-            return reload();
-          }))
-          : null;
+      const rate = () => el("div", { class: "money" }, el("p", {}, "Worth it?"), worthPicker(r, true, (body) => {
+        say(body.dismiss ? "Skipped." : "Saved.");
+        return reload();
+      }));
+      // an answer can change: things break, or grow on people
+      const rateAgain = (label) => {
+        if (!r.mine || r.state !== "bought") return null;
+        const b = el("button", { class: "link-btn", type: "button" }, label);
+        b.addEventListener("click", () => b.closest(".worth-line").replaceWith(rate()));
+        return b;
+      };
+      const worth = r.worth_rating ? el("div", { class: "worth-line" },
+        el("p", { class: "sub" }, `Worth it: ${r.worth_rating} of 5`, r.worth_note ? `. ${r.worth_note}` : ""), rateAgain("rate it again"))
+        : r.mine && r.state === "bought" && r.worth_dismissed ? el("div", { class: "worth-line" }, rateAgain("rate it after all"))
+          : r.mine && r.state === "bought" && now() - Date.parse(r.bought_at) >= WORTH_DAYS * DAY ? rate() : null;
       wrap.append(el("article", { class: "card " + look(r) },
         el("span", { class: "state " + look(r) }, stateText(r)),
         bigPrice(currentCents(r), r.every),
@@ -1976,12 +2013,16 @@
       const text = lines({ id: "comment", maxlength: "1000", placeholder: "comment", "aria-label": "Comment" });
       const send = el("button", { class: "btn small", type: "submit" }, "send");
       onEnter(text, send);
+      // still there after deciding, or looking at another page
+      text.value = typed.get(r.id) || "";
+      text.addEventListener("input", () => typed.set(r.id, text.value));
       const reply = el("form", { class: "reply" }, text, send);
       reply.addEventListener("submit", (e) => {
         e.preventDefault();
         if (!text.value.trim()) return undefined;
         return act(async () => {
           await api("POST", `/requests/${r.id}/comment`, { text: text.value });
+          typed.delete(r.id);
           await reload();
         }, send);
       });

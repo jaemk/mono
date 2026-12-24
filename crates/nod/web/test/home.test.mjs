@@ -76,6 +76,23 @@ test("worth it? is answered with a tap, or skipped", async (t) => {
   await page.click("skip", ".worth");
   assert.deepEqual(page.last("POST /nod/api/requests/7/worth").body, { dismiss: true });
   assert.equal(page.toast(), "Skipped.");
+  await page.click("undo", "#toast");
+  assert.deepEqual(page.last("POST /nod/api/requests/7/worth").body, { undo: true });
+  assert.equal(page.toast(), "Back to rating Rain shell.");
+});
+
+test("more time is given from the list of what was decided", async (t) => {
+  const asked = theirs({ state: "expired", ended_at: at(-D), approved_cents: 43000, time_asked: true, can_give_time: true });
+  const page = await boot({ path: "/nod/decide", routes: {
+    "GET /nod/api/home": [200, home({ decided: [asked, theirs({ id: 21, state: "approved", approval_ends: at(D), can_give_time: true })] })],
+    "POST /nod/api/requests/20/give-time": [200, theirs({ state: "approved", approval_ends: at(14 * D) })],
+  } });
+  t.after(page.stop);
+  // only where it was asked for
+  assert.equal(page.qa(".shop-row").length, 1);
+  await page.click("give more time", '.tag-wrap[data-id="20"]');
+  assert.equal(page.callsTo("POST /nod/api/requests/20/give-time").length, 1);
+  assert.equal(page.toast(), "Alex has until Dec 30 to buy it.");
 });
 
 test("worth it? is asked about one purchase at a time", async (t) => {

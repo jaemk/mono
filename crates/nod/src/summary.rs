@@ -185,8 +185,12 @@ pub async fn recap(
              + (SELECT count(*) FROM small_buys WHERE member_id = $1 AND at >= $2 AND at < $3),
              w.n, w.avg
          FROM (SELECT count(*) AS n, round(avg(r.worth_rating), 1)::float8 AS avg
-               FROM requests r JOIN request_events e ON e.request_id = r.id AND e.kind = 'worth'
-               WHERE r.requester_id = $1 AND r.state = 'bought' AND e.at >= $2 AND e.at < $3) w",
+               FROM requests r
+               -- a rating changed since counts once, when it was first given
+               JOIN LATERAL (SELECT min(at) AS at FROM request_events
+                             WHERE request_id = r.id AND kind = 'worth') e ON true
+               WHERE r.requester_id = $1 AND r.state = 'bought' AND r.worth_rating IS NOT NULL
+                   AND e.at >= $2 AND e.at < $3) w",
     )
     .bind(member)
     .bind(start.to_sqlx())
