@@ -1365,10 +1365,138 @@ test("the changes since a review are only read when all changes could not be, an
   const other = await page("/pr/o/r/7", elsewhere);
   await settle(other.window);
   await pickRange(other, "since");
-  button(other.view.querySelector(".glance"), "1 open thread").click();
+  button(other.view.querySelector(".glance"), "1 open thread in all changes").click();
   await settle(other.window);
   assert.equal(other.view.querySelector(".range select").value, "");
   assert.equal(other.scrolled.at(-1), other.view.querySelector("details.thread"));
+});
+
+test("the newest commit's changes take comments until a newer one is pushed", async () => {
+  const given = since();
+  const c2 = "c2".padEnd(40, "0");
+  const head = "/api/pull/o/r/7/head";
+  given["/api/pull/o/r/7/commits"] = [{ sha: COMMIT, message: "third" }, { sha: c2, message: "second" }, { sha: "c1", message: "first" }];
+  for (const sha of [COMMIT, c2]) given[`/api/pull/o/r/7/range?to=${sha}`] = { files: [file("a.rs", { patch: SINCE })] };
+  given[head] = { headRefOid: COMMIT, state: "OPEN" };
+  given["/api/pull/o/r/7/file"] = said("<p>whole</p>", { id: "PRRC_9" });
+  const shown = await page("/pr/o/r/7", given);
+  const { view, window, sent } = shown;
+  await settle(window);
+  await pickRange(shown, c2);
+  assert.equal(view.querySelector(".file button.n"), null, "an older commit's are only read");
+  await pickRange(shown, COMMIT);
+  const a = view.querySelector(".file");
+  const numbers = () => [...a.querySelectorAll("button.n")];
+  assert.deepEqual(numbers().map((b) => b.textContent), ["1", "2", "3", "4", "8", "9", "10"]);
+  assert.ok(button(a, "Commit suggestion"));
+  const open = async (n, label, text) => {
+    numbers()[n].click();
+    const box = [...a.querySelectorAll(".thread")].find((t) => button(t, "Suggest a change"));
+    box.querySelector("textarea").value = text;
+    box.querySelector("textarea").dispatchEvent(new window.Event("input"));
+    button(box, label).click();
+    await settle(window);
+    return box;
+  };
+  await open(1, "Comment", "in time");
+  assert.deepEqual(sent.at(-1).body, { body: "in time", path: "a.rs", line: 2, side: "RIGHT", commit: COMMIT });
+
+  // Pushed to since: what is sent is held back, with its text, and nothing more is taken.
+  given[head] = { headRefOid: "d".repeat(40), state: "OPEN" };
+  const count = sent.length;
+  const late = await open(5, "Comment", "too late");
+  assert.match(late.textContent, /New commits were pushed, so this was not sent\. Reload to comment: what you wrote is kept\./);
+  assert.equal(late.querySelector("textarea").value, "too late");
+  assert.match(window.localStorage.getItem("writing:o/r/7"), /too late/);
+  button(late, "Add to review").click();
+  button(a, "Comment on file").click();
+  const whole = [...a.querySelectorAll(".thread")].find((t) => t.querySelector("textarea")?.placeholder === "Comment on the file");
+  whole.querySelector("textarea").value = "whole";
+  button(whole, "Comment").click();
+  await settle(window);
+  assert.match(whole.textContent, /this was not sent/);
+  assert.equal(sent.length, count);
+  assert.equal(window.localStorage.getItem("pending:o/r/7"), null);
+  const why = () => a.querySelector(".gap.note")?.textContent;
+  numbers()[0].click();
+  assert.equal(why(), "New commits were pushed, so this takes no comments. Reload to comment.");
+  numbers()[0].closest(".ln").querySelector(".c").dispatchEvent(new window.Event("click", { bubbles: true }));
+  assert.equal(why(), undefined, "tapped again, gone");
+  assert.equal(a.querySelector(".picked"), null);
+  assert.equal(view.querySelector(".banner").hidden, false);
+  // A head that could not be asked for is no reason to send it.
+  const lost = await page("/pr/o/r/7", { ...given, [head]: [502, { error: "GitHub said 502" }] });
+  await settle(lost.window);
+  await pickRange(lost, COMMIT);
+  lost.view.querySelector(".file button.n").click();
+  const box = [...lost.view.querySelectorAll(".file .thread")].find((t) => button(t, "Suggest a change"));
+  box.querySelector("textarea").value = "x";
+  button(box, "Comment").click();
+  await settle(lost.window);
+  assert.match(box.textContent, /GitHub said 502/);
+  assert.equal(lost.sent.length, 0);
+});
+
+test("the reader's outdated threads are over the changes since their review", async () => {
+  const by = (login, html, extra = {}) => said(html, { author: { login }, ...extra });
+  const old = (id, comments, extra = {}) => thread({ id, line: null, isOutdated: true, hunk: { nodes: [{ diffHunk: "@@ -1,2 +1,2 @@\n a\n+b" }] },
+    comments: { totalCount: comments.length, nodes: comments }, ...extra });
+  const nodes = [old("T1", [by("Me", "<p>settled</p>")], { isResolved: true, path: "gone/x.rs" }), old("T2", [by("bo", "<p>not mine</p>")]),
+    old("T3", [by("bo", "<p>asked</p>"), by("me", "<p>and me</p>")], { path: "gone/x.rs" }), old("T4", [by("me", "<p>rename <code>it</code></p>", { id: "PRRC_4", viewerCanDelete: true })]),
+    old("T5", [by("me", "<p>file</p>")], { subjectType: "FILE" }), thread({ id: "T6", line: 9 }), thread({ id: "T7", line: 30 })];
+  const given = { ...since(undefined, { reviewThreads: { totalCount: nodes.length, nodes } }), "/api/who": { login: "me" } };
+  given["/api/thread/T3/reply"] = by("me", "<p>fixed</p>", { id: "PRRC_8" });
+  given["/api/thread/T3/resolve"] = { isResolved: true };
+  given["/api/comment/PRRC_4/delete"] = { deleted: true };
+  const shown = await page("/pr/o/r/7", given);
+  const { view, window, bar, sent, scrolled } = shown;
+  await settle(window);
+  const glance = () => [...view.querySelectorAll(".glance button")].map((b) => b.textContent).find((t) => /thread/.test(t));
+  assert.equal(view.querySelector(".own"), null, "not over all changes");
+  assert.equal(glance(), "2 open threads");
+  await pickRange(shown, "since");
+  const own = view.querySelector(".own");
+  assert.equal(own.nextElementSibling.className, "file");
+  const title = () => own.querySelector("summary").textContent;
+  assert.equal(title(), "Your outdated threads (3 open)");
+  const boxes = [...own.querySelectorAll("details.thread")];
+  assert.deepEqual(boxes.map((b) => [...b.querySelector("summary").children].map((c) => c.textContent)),
+    [["gone/x.rs", "open, 2 comments", "asked"], ["a.rs", "open", "rename it"], ["a.rs", "file, open", "file"], ["gone/x.rs", "resolved", "settled"]]);
+  assert.deepEqual([own.open, ...boxes.map((b) => b.open)], [true, false, false, false, false]);
+
+  // Both buttons count and go through them, then those on the lines shown.
+  assert.deepEqual([glance(), Boolean(button(bar, "Threads (4)"))], ["4 open threads", true]);
+  own.open = false;
+  button(view, "4 open threads").click();
+  assert.deepEqual([scrolled.at(-1) === boxes[0], own.open, boxes[0].open], [true, true, true]);
+  button(bar, "Threads (4)").click();
+  assert.equal(scrolled.at(-1), boxes[1]);
+  button(bar, "Threads (4)").click();
+  button(bar, "Threads (4)").click();
+  assert.equal(scrolled.at(-1).closest(".file") !== null, true);
+
+  const reply = boxes[0].querySelector(".compose textarea");
+  reply.value = "fixed";
+  reply.dispatchEvent(new window.Event("input"));
+  button(boxes[0], "Reply and resolve").click();
+  await settle(window);
+  assert.deepEqual(sent.slice(-2).map((s) => s.url), ["/api/thread/T3/reply", "/api/thread/T3/resolve"]);
+  assert.deepEqual([title(), glance(), Boolean(button(bar, "Threads (3)"))], ["Your outdated threads (2 open)", "3 open threads", true]);
+  // The last comment of one takes it along.
+  button(boxes[1], "Delete").click();
+  button(boxes[1].querySelector(".sure"), "Delete").click();
+  await settle(window);
+  assert.deepEqual([title(), glance(), boxes[1].isConnected], ["Your outdated threads (1 open)", "2 open threads", false]);
+  await pickRange(shown, "");
+  assert.deepEqual([view.querySelector(".own"), glance()], [null, "2 open threads"]);
+  nodes.find((t) => t.id === "T5").isResolved = true;
+  await pickRange(shown, "since");
+  assert.equal(view.querySelector(".own").open, false, "all resolved, it is closed");
+  // One who wrote none has no such card.
+  const other = await page("/pr/o/r/7", { ...given, "/api/who": { login: "cy" } });
+  await settle(other.window);
+  await pickRange(other, "since");
+  assert.equal(other.view.querySelector(".own"), null);
 });
 
 test("lines are commented on in ranges, with suggestions, or kept for the review", async () => {

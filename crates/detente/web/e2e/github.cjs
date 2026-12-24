@@ -38,6 +38,14 @@ async function github(login = "ann") {
   const updated = (at = new Date()) => { pull.updatedAt = at.toISOString(); };
 
   function graphql({ query, variables }) {
+    const outdated = pull.reviewThreads.nodes.find((t) => t.id === variables.id && t.isOutdated);
+    if (outdated && query.includes("addPullRequestReviewThreadReply")) {
+      return { addPullRequestReviewThreadReply: { comment: { id: "PRRC_reply", createdAt: new Date().toISOString(), body: variables.body, bodyHTML: `<p>${variables.body}</p>`, author: user } } };
+    }
+    if (outdated && query.includes("resolveReviewThread")) {
+      outdated.isResolved = true;
+      return { resolveReviewThread: { thread: { isResolved: true } } };
+    }
     if (/^\s*mutation/.test(query)) {
       if (variables.id !== pull.id) return null;
       if (query.includes("unmarkFileAsViewed")) viewed.delete(variables.path);
@@ -90,6 +98,8 @@ async function github(login = "ann") {
     if (since && at === `GET /repos/${REPO}/compare/${since.from}...${pull.headRefOid}`) {
       return { status: "ahead", merge_base_commit: { sha: since.from }, files: [since.file] };
     }
+    if (since && at === `GET /repos/${REPO}/pulls/${pull.number}/commits`) return [since.from, pull.headRefOid].map((sha) => ({ sha, commit: { message: `at ${sha[0]}` } }));
+    if (since && at === `GET /repos/${REPO}/commits/${pull.headRefOid}`) return { parents: [{ sha: since.from }], files: [since.file] };
     if (at === `POST /repos/${REPO}/pulls/${pull.number}/comments`) return { ...written(body.body), node_id: "PRRC_new" };
     if (at === `PUT /repos/${REPO}/pulls/${pull.number}/merge-async`) return { status: "pending", details: { message: "Under way.", uuid: "ab-1" } };
     if (at === `GET /repos/${REPO}/pulls/${pull.number}/merge-async/ab-1`) {
@@ -171,6 +181,15 @@ async function github(login = "ann") {
       Object.assign(pull, { viewerLatestReview: { commit: { oid: since.from } }, state: "OPEN" });
       return filename;
     },
+    /** Starts a thread as the user, on code that is gone since. */
+    outdate: (body) => {
+      const said = { id: "PRRC_old", createdAt: pull.createdAt, body, bodyHTML: `<p>${body}</p>`, author: user };
+      pull.reviewThreads.nodes.push({ id: "PRRT_old", path: "gone.go", isResolved: false, isOutdated: true, line: null, startLine: null, diffSide: "RIGHT", subjectType: "LINE",
+        hunk: { nodes: [{ diffHunk: "@@ -1,1 +1,1 @@\n+gone" }] }, comments: { totalCount: 1, nodes: [said] } });
+      pull.reviewThreads.totalCount += 1;
+    },
+    /** Pushes a commit. */
+    push: () => { pull.headRefOid = "e".repeat(40); },
     touch: () => updated(new Date(Date.now() + 60_000)),
     close: () => { server.closeAllConnections(); server.close(); },
   };

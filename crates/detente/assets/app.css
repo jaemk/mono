@@ -610,6 +610,13 @@ h1.crumbs a { text-decoration: none; }
   background: var(--bg); font: 15px/1.45 system-ui, sans-serif; scroll-margin-top: 60px;
 }
 .thread.done { opacity: .7; }
+/* The reader's own threads, over the files: a line for the file and one for how it starts. */
+.own .thread { margin: 8px 0; scroll-margin-top: 8px; }
+.own .thread > summary { flex-wrap: wrap; gap: 0 8px; padding: 6px 0; }
+.own .thread .path { min-width: 0; overflow-wrap: anywhere; }
+.own .starts { flex: 1 1 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.own .thread[open] .starts { display: none; }
+.hide-done .own:not(:has(.thread:not(.done))) { display: none; }
 .thread .was { margin: 4px 0 8px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 .check .plain { margin: -6px 0 -6px 8px; padding: 11px 0; font-size: 0.9em; }
 .thread > summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-size: 13px; }
