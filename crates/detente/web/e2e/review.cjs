@@ -172,6 +172,48 @@ test("a line changed since the review is commented on", async () => {
   assert.deepEqual(wrong, []);
 });
 
+test("the reader's outdated thread is answered and resolved from the changes since the review", async () => {
+  hub.reviewed("@@ -1087,1 +1087,1 @@\n-\t\treg.Add(\n+\t\treg.Register(");
+  hub.outdate("Rename this.");
+  await signIn(`/pr/${hub.repo}/${hub.pull.number}`);
+  await page.locator(".file .ln").first().waitFor();
+  await page.getByRole("button", { name: /since your review$/ }).tap();
+  const own = page.locator(".own");
+  await own.getByText("Your outdated threads (1 open)").waitFor();
+  await own.locator(".thread > summary", { hasText: "Rename this." }).tap();
+  await own.locator(".thread textarea").fill("Better now.");
+  await button("Reply and resolve", own).tap();
+  await own.getByText("Your outdated threads (1 resolved)").waitFor();
+  const [replied] = hub.asked.filter((a) => a.path === "/graphql" && a.body.query.includes("addPullRequestReviewThreadReply"));
+  assert.deepEqual(replied.body.variables, { id: "PRRT_old", body: "Better now." });
+  assert.deepEqual(wrong, []);
+});
+
+test("the newest commit takes comments until another is pushed", async () => {
+  const path = hub.reviewed("@@ -1087,1 +1087,1 @@\n-\t\treg.Add(\n+\t\treg.Register(");
+  const { headRefOid } = hub.pull;
+  await signIn(`/pr/${hub.repo}/${hub.pull.number}`);
+  await page.locator(".file .ln").first().waitFor();
+  await page.locator(".range option", { hasText: "at f" }).waitFor({ state: "attached" });
+  await page.locator(".range select").selectOption(headRefOid);
+  const write = async (text) => {
+    await page.locator(".file .ln.add .n", { hasText: "1087" }).tap();
+    const box = page.locator(".thread", { has: button("Suggest a change") });
+    await box.locator("textarea").fill(text);
+    await button("Comment", box).tap();
+    return box;
+  };
+  await write("Why this?");
+  await page.locator(".file .said", { hasText: "Why this?" }).waitFor();
+  hub.push();
+  const box = await write("And this?");
+  await box.getByText("New commits were pushed, so this was not sent.").waitFor();
+  await page.locator(".banner").getByText("New commits were pushed.").waitFor();
+  assert.deepEqual(did("POST", `/pulls/${hub.pull.number}/comments`).map((a) => a.body),
+    [{ body: "Why this?", commit_id: headRefOid, path, line: 1087, side: "RIGHT" }]);
+  assert.deepEqual(wrong, []);
+});
+
 test("a stack is merged with what is below it, and followed to its end", async () => {
   hub.stacked();
   await signIn(`/pr/${hub.repo}/${hub.pull.number}`);

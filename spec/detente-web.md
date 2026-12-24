@@ -149,8 +149,8 @@ host redirect there, and the first page's box also opens `owner/repo`.
 ### DWEB-24
 A menu above the files shows all changes, the changes since the user's last review (when the
 head has moved since), or one commit's (the commits listed newest first). A commit's
-changes are only read: no threads, viewed marks, or line comments. Those since a review take
-comments (DWEB-86), but have no viewed marks. When the branch was
+changes are only read: no threads, viewed marks, or line comments. Those since a review and those
+of the newest commit take comments (DWEB-86), but have no viewed marks. When the branch was
 rebased since the review (the two commits diverged), the page says the changes include the
 base's. What was done to the files before another range was shown (comments, marks, a batch of
 suggestions) is there when all changes are shown again.
@@ -589,12 +589,22 @@ with the pieces they are in, the words marked. A piece leads to its line in the 
 which takes 10 of these a minute from an account; its qualifiers (`path:`, `language:`) can be used.
 
 ### DWEB-86
-In the changes since the reader's last review a line takes a comment, as in all changes, when it is a line
-of the head that all changes show too, with the same text: both end at the head, so its number is the same
-in both, and it is one GitHub takes. The lines of one comment are in one hunk of each. Threads, pending
+In the changes since the reader's last review, and in the newest commit's, a line takes a comment, as in
+all changes, when it is a line of the head that all changes show too, with the same text: both end at the
+head, so its number is the same in both, and it is one GitHub takes. The lines of one comment are in one hunk of each. Threads, pending
 comments, and what is being written on those lines are shown, and suggestions offered; a file of the pull
 request has "Comment on file". The rest is under all changes. A removed line takes none, as its number is of
 the commit reviewed and not of the base, nor does a line all changes do not show (the base's, after a merge
 or a rebase, or one put back as it was away from any change); tapping it says so. When the pull request's
-files could not be read the page says that, and these changes are only read. The button to the next open
-thread under the title shows all changes when those shown have none.
+files could not be read the page says that, and these changes are only read. The newest commit's stop
+taking comments once a newer one is pushed: the head is asked for as a comment is sent, which then stays
+in its box, and a line tapped says to reload.
+
+### DWEB-87
+Above the files of the changes since the reader's last review are their outdated threads: those they
+started or commented in, the open ones first, resolved ones left out with "Hide resolved threads". Closed,
+each says its file, how it stands, and how it starts; opened, it shows the last lines of the code it was
+on, and is replied to and resolved as elsewhere. Without any there is no such card. The "Threads" button
+at the bottom goes through the open ones first, then those on the lines shown, and the button for open
+threads under the title counts and goes to the same ones; when those shown have none it says how many are
+in all changes, and shows those.

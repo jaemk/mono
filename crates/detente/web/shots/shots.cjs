@@ -50,8 +50,14 @@ const STACK = { number: 15260, base: "trunk", offered: null, layers: LAYERS, bra
 const CHAIN = { number: null, base: "trunk", branches: [], offered: { action: "link", pulls: [15250, CHAINED] },
   layers: [layer(15250, LAYERS[2].title, null), layer(CHAINED, "Name the account in `gh auth status`", null)] };
 const RULES = { mergeCommitAllowed: true, squashMergeAllowed: true, rebaseMergeAllowed: true, autoMergeAllowed: true, viewerPermission: "WRITE" };
+/** Threads on code that is gone, two of them the reader's and one resolved. */
+const OUTDATED = [["PRRT_o1", "internal/skills/installer/installer.go", false, "Can this hold more than one blob of 20 MiB at once? The cache keeps the bytes until the end."],
+  ["PRRT_o2", "internal/skills/discovery/discovery.go", false, "Rename this: it is not a tree."], ["PRRT_o3", "go.mod", true, "Is this one needed?"]]
+  .map(([id, path, isResolved, body]) => ({ id, path, isResolved, isOutdated: true, line: null, startLine: null, diffSide: "RIGHT", subjectType: "LINE",
+    hunk: { nodes: [{ diffHunk: "@@ -40,3 +40,4 @@\n func install(opts *Options) error {\n+\tcache := map[string][]byte{}\n+\tfor _, skill := range opts.Skills {" }] },
+    comments: { totalCount: 1, nodes: [{ id: `PRRC_${id}`, createdAt: fixture.pull.createdAt, body, bodyHTML: `<p>${body}</p>`, author: { login: "me" } }] } }));
 /** The fixture's pull request as `number` of a stack or a chain. */
-const inStack = (number) => ({ ...fixture.pull, number, title: (number === STACKED ? LAYERS[2] : CHAIN.layers[1]).title, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN",
+const inStack = (number) => ({ ...fixture.pull, ...(number === STACKED && { reviewThreads: { totalCount: 6, nodes: [...fixture.pull.reviewThreads.nodes, ...OUTDATED] } }), number, title: (number === STACKED ? LAYERS[2] : CHAIN.layers[1]).title, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN",
   viewerLatestReview: { commit: { oid: "b".repeat(40) } }, reviewDecision: "APPROVED", latestReviews: { nodes: [{ databaseId: 9, state: "APPROVED", author: { login: "babakks" } }] }, latestOpinionatedReviews: null, isDraft: false, state: "OPEN", repository: { ...fixture.pull.repository, ...RULES }, baseRefName: "b15248",
   stackEntry: number === STACKED ? { position: 3, stack: { number: 15260, size: 5 } } : null });
 // The lists show where one is in its stack.
@@ -297,6 +303,10 @@ function answer(url) {
   await open(`/pr/cli/cli/${STACKED}`, "a.layer");
   await page.waitForSelector(".ln");
   await page.getByRole("button", { name: /since your review$/ }).click();
+  await page.locator(".own").waitFor();
+  await shot("since-threads");
+  await page.locator(".own .thread > summary").first().click();
+  await shot("since-thread");
   await page.locator(".ln", { hasText: "/git/trees/HEAD" }).locator(".c").click();
   await shot("since");
   await page.locator(".ln.add .n", { hasText: "1088" }).click();

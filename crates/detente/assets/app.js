@@ -1487,6 +1487,8 @@
       const bad = (found?.contexts?.nodes || []).filter((c) => c && STATES[c.conclusion || c.state]?.[0] === "bad").length;
       const decided = { APPROVED: "Approved", CHANGES_REQUESTED: "Changes requested", REVIEW_REQUIRED: "Review required" }[pull.reviewDecision];
       const threads = (pull.reviewThreads?.nodes || []).filter((t) => !t.isResolved && !t.isOutdated).length;
+      // With other changes shown it is of the threads there, as the bar's button is, or leads to the rest.
+      const here = page.range ? page.threads() : threads;
       const stacked = stackedMerge(page);
       const merge = pull.isInMergeQueue ? ["wait", "In the merge queue"]
         : pull.autoMergeRequest ? ["wait", "Auto-merge on"]
@@ -1501,7 +1503,8 @@
         since && pill("wait", since.commits ? `${plural(since.commits, "new commit")} since your review` : "Changed since your review", since.show),
         word && pill(color, bad ? `${plural(bad, "check")} failed` : `Checks ${word}`, go(() => unfolded("Checks"))),
         decided && pill(STATES[pull.reviewDecision][0], decided, go(() => unfolded("Reviewers"))),
-        threads > 0 && page.nextThread && pill("wait", plural(threads, "open thread"), () => page.nextThread()),
+        (here || threads) > 0 && page.nextThread
+          && pill("wait", here ? plural(here, "open thread") : `${plural(threads, "open thread")} in all changes`, () => page.nextThread()),
         merge && pill(...merge, go(() => $("view").querySelector("#merge"))),
       ]));
     };
@@ -2302,6 +2305,7 @@
       try {
         const now = await ask(`${page.api}/head`);
         const moved = now.headRefOid !== (page.tip || page.pull.headRefOid);
+        if (moved) page.moved = true;
         if (moved || now.state !== page.pull.state) {
           banner.firstChild.textContent = moved ? "New commits were pushed. " : `It was ${now.state.toLowerCase()}. `;
           banner.hidden = false;
@@ -2760,8 +2764,11 @@
   /** What the bottom bar counts changed. */
   let refresh = () => {};
 
-  /** A review thread; `gone` is called when its last comment is deleted, which ends it. */
-  function threadBox(thread, now, page, gone) {
+  /**
+   * A review thread; `gone` is called when its last comment is deleted, which ends it. One not
+   * among its file's lines is `named`: closed, it says its file and how it starts.
+   */
+  function threadBox(thread, now, page, gone, named = false) {
     const found = thread.comments.nodes;
     const more = thread.comments.totalCount - found.length;
     const summary = el("summary", {});
@@ -2787,8 +2794,13 @@
     const update = () => {
       const lines = thread.startLine && thread.startLine !== thread.line ? `lines ${thread.startLine}-${thread.line}` : `line ${thread.line}`;
       const at = thread.line ? lines : thread.subjectType === "FILE" ? "file" : "";
-      summary.textContent = [at, thread.isOutdated && "outdated", thread.isResolved ? "resolved" : "open",
-        plural(thread.comments.totalCount, "comment")].filter(Boolean).join(", ");
+      summary.textContent = [at, thread.isOutdated && !named && "outdated", thread.isResolved ? "resolved" : "open",
+        !(named && thread.comments.totalCount === 1) && plural(thread.comments.totalCount, "comment")].filter(Boolean).join(", ");
+      if (named) {
+        const first = found.find((c) => !c.deleted)?.bodyHTML;
+        summary.replaceChildren(el("span", { class: "path" }, filePath(thread.path)), el("span", { class: "muted" }, summary.textContent),
+          el("span", { class: "starts" }, first ? text(first).textContent.trim().slice(0, 200) : ""));
+      }
       box.classList.toggle("done", thread.isResolved);
       const to = thread.isResolved ? "Unresolve" : "Resolve";
       resolve.textContent = reply?.text.value.trim() ? `Reply and ${to.toLowerCase()}` : to;
@@ -2860,6 +2872,40 @@
   let made_files = 0;
   /** What is said of a file viewed before its last change. */
   const CHANGED = "changed since viewed";
+
+  /**
+   * The outdated threads the reader started or commented in: what to check again after a review
+   * (DWEB-87). Null when there are none.
+   */
+  function ownThreads(page, now) {
+    const me = page.user?.toLowerCase();
+    const mine = (t) => me && t.comments.nodes.some((c) => c.author?.login?.toLowerCase() === me);
+    const all = page.pull.reviewThreads.nodes.filter((t) => t.isOutdated && mine(t));
+    if (!all.length) return null;
+    const threads = [...all.filter((t) => !t.isResolved), ...all.filter((t) => t.isResolved)];
+    const title = el("span", {});
+    const boxes = new Map(threads.map((t) => [t, threadBox(t, now, page, () => {
+      threads.splice(threads.indexOf(t), 1);
+      const nodes = page.pull.reviewThreads.nodes;
+      if (nodes.includes(t)) nodes.splice(nodes.indexOf(t), 1);
+      if (!threads.length) element.remove();
+      refresh();
+    }, true)]));
+    const element = card(title, threads.some((t) => !t.isResolved), ...boxes.values());
+    element.classList.add("own");
+    const count = () => {
+      const open = threads.filter((t) => !t.isResolved).length;
+      title.textContent = `Your outdated threads (${open ? `${open} open` : `${threads.length} resolved`})`;
+    };
+    count();
+    return { threads, element, count,
+      /** The box of `t`, opened. */
+      box(t) {
+        element.open = true;
+        boxes.get(t).open = true;
+        return boxes.get(t);
+      } };
+  }
 
   function fileSection(file, threads, viewed, now, page) {
     const boxes = new Map();
@@ -2979,7 +3025,8 @@
       const again = refusal?.previousSibling === lineAt.get(i);
       unpick();
       if (again) return;
-      const why = !inAll ? "This file is not in the pull request's changes, so it takes no comments."
+      const why = page.newest?.over() ? "New commits were pushed, so this takes no comments. Reload to comment."
+        : !inAll ? "This file is not in the pull request's changes, so it takes no comments."
         : rows[i].kind === "-" ? "Removed lines take comments only under All changes."
           : "This line is not in the pull request's changes, so it takes no comments.";
       refusal = el("div", { class: "gap note", role: "status" }, why);
@@ -2991,7 +3038,7 @@
      * same hunk) the lines between them are. A tap on the one line picked lets it go.
      */
     function tap(i) {
-      if (!takes(rows[i])) return refuse(i);
+      if (!takes(rows[i]) || page.newest?.over()) return refuse(i);
       const side = sideOf(rows[i]);
       if (drafting(i)) return comment(i, lineAt.get(i));
       const alone = picked && picked.from === i && picked.to === i;
@@ -3068,6 +3115,7 @@
         onFile.remove();
       } } }, "Cancel");
       const write = composer("Comment on the file", [["Comment", async (text) => {
+        await page.newest?.check();
         const posted = await send(`${page.api}/file`, { body: text, path: file.path, commit: page.pull.headRefOid });
         const box = await started(posted, { subjectType: "FILE" });
         onFile.replaceWith(box);
@@ -3209,7 +3257,7 @@
           const line = el("div", { class: kind }, !takes(row) ? el("span", { class: "n" }, String(number)) :
             el("button", {
               class: "n", type: "button", "aria-label": `Comment on line ${number}`,
-              on: { click: () => comment(i, line) },
+              on: { click: () => (page.newest?.over() ? refuse(i) : comment(i, line)) },
             }, String(number)),
             el("span", { class: "s", "aria-hidden": "true" }, row.kind.trim()),
             code(row.text, found, carried(row.kind), changes.get(i)));
@@ -3340,6 +3388,7 @@
         write.text.focus();
       } } }, "Suggest a change");
       const write = composer("Comment", [["Comment", async (body) => {
+        await page.newest?.check();
         const { line, start_line } = lines();
         const commit = page.pull.headRefOid;
         const posted = await send(`${page.api}/line`, { body, path: file.path, line, start_line, side, commit });
@@ -3349,6 +3398,7 @@
         box.querySelector("summary").focus();
         refresh();
       }], ["Add to review", async (body) => {
+        await page.newest?.check();
         const made = page.pending.add({ path: file.path, side, body, text: rows[d.to].text, ...lines() });
         holder.replaceWith(draftBox(made, page));
       }]], [side === "RIGHT" && suggest, cancel], kept);
@@ -3530,9 +3580,11 @@
   }
 
   /** The buttons going to the next open comment, the next file not viewed, and the review. */
-  function bar(sections, review, page, index, range = null) {
-    // An outdated thread is on code that is gone: it is told apart, and not gone to.
-    const open = () => sections.flatMap((s) => s.threads.filter((t) => !t.isResolved && !t.isOutdated).map((thread) => ({ s, thread })));
+  function bar(sections, review, page, index, range = null, own = null) {
+    // An outdated thread is on code that is gone: it is told apart, and not gone to, but for
+    // the reader's own where those are listed.
+    const open = () => [...(own?.threads || []).filter((t) => !t.isResolved).map((thread) => ({ thread })),
+      ...sections.flatMap((s) => s.threads.filter((t) => !t.isResolved && !t.isOutdated).map((thread) => ({ s, thread })))];
     const files = () => sections.filter((s) => !s.viewed);
     const go = (s, to) => {
       s.open();
@@ -3544,9 +3596,8 @@
       const from = all.findIndex((o) => o.thread === last);
       const { s, thread } = all[(Math.max(from, step > 0 ? -1 : 0) + step + all.length) % all.length];
       last = thread;
-      go(s, () => {
-        return belowName(s, s.box(thread));
-      });
+      if (!s) goTo(own.box(thread), sections);
+      else go(s, () => belowName(s, s.box(thread)));
     };
     const nextFile = () => {
       // The first below the one at the top of the screen, else around to the first.
@@ -3600,6 +3651,7 @@
       }
     };
     page.threads = () => open().length;
+    page.range = range;
     /** Goes to `line` of `path`, and gives whether the changes show it. */
     page.toLine = (path, line) => {
       // The lines of an older commit are others.
@@ -3613,6 +3665,7 @@
       page.glance?.();
       const [comments, unviewed, pending] = [open().length, files().length, page.pending.ready.length];
       for (const s of sections) s.count();
+      own?.count();
       comment.textContent = `Threads (${comments})`;
       comment.setAttribute("aria-label", `Next open thread (${comments})`);
       comment.disabled = !comments;
@@ -3839,11 +3892,23 @@
     const viewed = new Set(marked.viewed);
     page.viewed = viewed;
     page.stale = new Set(marked.changed);
+    // The newest commit's changes take comments while it is the newest: asked as one is sent,
+    // as what was pushed is otherwise known within a minute.
+    const newest = {
+      over: () => Boolean(page.moved || (page.tip && page.tip !== pull.headRefOid)),
+      async check() {
+        if (!newest.over() && (await ask(`${api}/head`)).headRefOid !== pull.headRefOid) {
+          page.moved = true;
+          page.check();
+        }
+        if (newest.over()) throw new Error("New commits were pushed, so this was not sent. Reload to comment: what you wrote is kept.");
+      },
+    };
     // A range's files are only read, as marks, and most lines, are of all changes: but those
-    // since a review take comments on the lines all changes (`range.whole`) have too.
+    // that end at the head take comments on the lines all changes (`range.whole`) have too.
     const add = (file, range) => {
-      const threads = range && !range.whole ? [] : pull.reviewThreads.nodes.filter((t) => t.path === file.path);
-      const of = range ? { ...page, read: true, head: range.to, base: () => range.base, whole: range.whole } : page;
+      const threads = range && !range.whole ? [] : pull.reviewThreads.nodes.filter((t) => t.path === file.path && !range?.own?.threads.includes(t));
+      const of = range ? { ...page, read: true, head: range.to, base: () => range.base, whole: range.whole, newest: range.from ? null : newest } : page;
       sections.push(fileSection(file, threads, !range && viewed.has(file.path), now, of));
       list.append(sections.at(-1).element);
     };
@@ -3888,12 +3953,15 @@
           list.append(el("p", { class: "pad small wait" },
             "The branch was rebased since then: these changes include the base's."));
         }
+        const ends = range.to === pull.headRefOid;
         // Without all changes they can still be read.
-        const whole = range.from && await wholeOf(new Set(files.map((f) => f.path))).catch(() => null);
+        const whole = ends ? await wholeOf(new Set(files.map((f) => f.path))).catch(() => null) : null;
         if (!wanted()) return;
-        for (const file of files) add(file, { ...range, base, whole });
-        bar(sections, review, page, index, range);
-        if (range.from && !whole) {
+        const own = range.from ? ownThreads(page, now) : null;
+        if (own) list.append(own.element);
+        for (const file of files) add(file, { ...range, base, whole, own });
+        bar(sections, review, page, index, range, own);
+        if (ends && !whole) {
           progress.replaceChildren("No comments can be written here, as the pull request's files could not be read. ",
             el("button", { type: "button", on: { click: () => load(range) } }, "Try again"), " ", outside(`${pull.url}/files`, "Open on GitHub"));
         } else if (files.length >= 300) progress.textContent = "GitHub lists 300 files of a range at most.";
