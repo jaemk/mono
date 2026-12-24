@@ -99,6 +99,8 @@ how often it will be used (daily, weekly, monthly, rarely), and whether it could
 borrowed (yes, no, didn't check). Categories are a fixed list: clothes, tech, hobby, home, books,
 media, food and drink, health, other. The ask form adds the `https://` to a web address typed
 without it, takes the link out of text pasted with one in it, and refuses anything else as a link.
+The very same ask sent again within 5 minutes, while the first is still cooling or waiting, is the
+same request and not a second one.
 
 ### NOD-14
 A request moves through these states:
@@ -262,7 +264,8 @@ what they cost a year together. `to decide` lists the partner's the same way, la
 ### NOD-20
 A purchase at or under the `ask over` rule needs no request. The requester can log one (title,
 price, category) so it counts toward the allowance; logging is optional, and the partner sees
-logged small buys in the history. Removing one asks first. A small buy over `ask over` is refused with "over <amount>, ask
+logged small buys in the history. The message shown after logging one has an `undo`; removing one
+from the history asks first. A small buy over `ask over` is refused with "over <amount>, ask
 for it".
 
 ### NOD-53
@@ -275,7 +278,8 @@ fills in the title, price, and category as it was last logged, to change or log.
 ### NOD-21
 Either member can comment on any request, in any state, at most 1000 characters. Every state
 change, edit, decision, and comment is kept in the request's history in order, with who and when.
-History is never edited or deleted.
+History is never edited or deleted. A comment being written is kept until it is sent, for as long as
+the app stays open, whatever else is done or looked at meanwhile.
 
 ### NOD-45
 The last thing said about a request is its latest comment, or note with a yes, a "not now", or a no,
@@ -314,7 +318,10 @@ nothing if it was bought or is still open. Parked requests count as nothing unti
 30 days after a request is bought the requester is asked "worth it?" with a 1-5 rating and an
 optional note. The prompt stays on the home page until answered or dismissed, and is on the
 request's page from then too; the answer shows on the request and in stats. The home page asks about
-one purchase at a time, the earliest bought first, and says how many more there are.
+one purchase at a time, the earliest bought first, and says how many more there are. The message
+shown after rating or skipping has an `undo`, which asks again. From the request's page a rating can
+be changed at any time, and a skipped one given after all. A rating changed or taken back is in the
+history; the recap (NOD-50) counts a purchase once, in the month it was first rated.
 
 ### NOD-25
 The approver can mark a partner's refused, withdrawn, expired, or parked request `got it as a
@@ -446,7 +453,7 @@ purchase limit with this request added, the decision buttons (NOD-17), and `buy 
 listed with time left and a `no`, `skip the wait`, and `buy it for <partner>` on each. `no` always opens a note first, so
 one tap refuses nothing. Then come the decisions that can still be changed (NOD-40, NOD-52, NOD-59): the
 partner's approved and parked requests, ones bought for them in the last 24 hours, and ones refused or expired in the last 7 days, with those
-that more time was asked for first and marked, and last the partner's subscriptions (NOD-58). An empty list says "nothing to decide".
+that more time was asked for first and marked, with a button to give it (NOD-52), and last the partner's subscriptions (NOD-58). An empty list says "nothing to decide".
 
 ### NOD-33
 The ask form shows, as the price is typed, the wait it will get and, under `ask over`, that it

@@ -1782,6 +1782,86 @@ async fn test_worth_it_is_asked_a_month_after_buying() {
 }
 
 #[tokio::test]
+async fn test_a_rating_can_change_or_be_taken_back() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let shell = id(&ask(&james, "rain shell", 4_900).await);
+    decide(&alex, shell, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    act(&james, shell, "bought", json!({}))
+        .await
+        .assert_status_ok();
+    exec(
+        &state,
+        "UPDATE requests SET bought_at = now() - interval '31 days' WHERE id = $1",
+        shell,
+    )
+    .await;
+    let due = |v: Value| v["worth_due"].as_array().unwrap().len();
+    // skipped, asked again, and rated after being skipped
+    for (body, left) in [
+        (json!({ "dismiss": true }), 0),
+        (json!({ "undo": true }), 1),
+        (json!({ "dismiss": true }), 0),
+        (json!({ "rating": 2, "note": "leaks" }), 0),
+    ] {
+        act(&james, shell, "worth", body).await.assert_status_ok();
+        assert_eq!(due(home(&james).await), left);
+    }
+    let v: Value = act(&james, shell, "worth", json!({ "rating": 5 }))
+        .await
+        .json();
+    assert_eq!(v["worth_rating"], 5);
+    assert_eq!(v["worth_note"], Value::Null);
+    assert_eq!(v["worth_dismissed"], false);
+    act(&alex, shell, "worth", json!({ "undo": true }))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    let v: Value = act(&james, shell, "worth", json!({ "undo": true }))
+        .await
+        .json();
+    assert_eq!(v["worth_rating"], Value::Null);
+    assert_eq!(due(home(&james).await), 1);
+    let kinds: Vec<&str> = v["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["kind"].as_str())
+        .collect();
+    // a skip and its undo leave no trace
+    assert!(kinds.ends_with(&["bought", "worth", "worth", "unrated"]));
+}
+
+#[tokio::test]
+async fn test_the_same_ask_sent_twice_is_one_request() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let first = id(&ask(&james, "lamp", 4_500).await);
+    assert_eq!(id(&ask(&james, "lamp", 4_500).await), first);
+    assert_eq!(home(&alex).await["decide"].as_array().unwrap().len(), 1);
+    // at the same moment too
+    let (a, b) = tokio::join!(ask(&james, "hat", 2_000), ask(&james, "hat", 2_000));
+    assert_eq!(id(&a), id(&b));
+    // any other answer is another ask, and so is one a while later
+    let other = id(&ask(&james, "lamp", 4_600).await);
+    assert_ne!(other, first);
+    exec(
+        &state,
+        "UPDATE requests SET asked_at = now() - interval '6 minutes' WHERE id = $1",
+        first,
+    )
+    .await;
+    let later = id(&ask(&james, "lamp", 4_500).await);
+    assert_ne!(later, first);
+    // and one already decided
+    decide(&alex, later, json!({ "decision": "no" }))
+        .await
+        .assert_status_ok();
+    assert_ne!(id(&ask(&james, "lamp", 4_500).await), later);
+}
+
+#[tokio::test]
 async fn test_a_recap_of_last_month_goes_out_once_on_the_first() {
     let state = get_state().await;
     let (james, alex) = household(&state).await;
@@ -1797,9 +1877,12 @@ async fn test_a_recap_of_last_month_goes_out_once_on_the_first() {
     act(&james, lamp, "bought", json!({}))
         .await
         .assert_status_ok();
-    act(&james, lamp, "worth", json!({ "rating": 4 }))
-        .await
-        .assert_status_ok();
+    // changed since, it's still one rating
+    for rating in [2, 4] {
+        act(&james, lamp, "worth", json!({ "rating": rating }))
+            .await
+            .assert_status_ok();
+    }
     let hat = id(&ask(&james, "hat", 2_000).await);
     decide(&alex, hat, json!({ "decision": "no" }))
         .await

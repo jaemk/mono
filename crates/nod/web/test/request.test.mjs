@@ -78,6 +78,20 @@ test("a small buy logged often fills the form in", async (t) => {
   assert.equal(page.$("often").hidden, true);
 });
 
+test("a small buy logged by mistake is undone from its message", async (t) => {
+  const page = await boot({ path: "/nod/ask", routes: {
+    "POST /nod/api/small-buys": [200, { id: 3 }],
+    "POST /nod/api/small-buys/3/remove": [200, { ok: true }],
+  } });
+  t.after(page.stop);
+  fill(page, { title: "Coffee beans", category: "food and drink" });
+  await page.type("[name=price]", "8.50");
+  await page.click(page.$("log-small"));
+  await page.click("undo", "#toast");
+  assert.equal(page.callsTo("POST /nod/api/small-buys/3/remove").length, 1);
+  assert.equal(page.toast(), "Not logged after all.");
+});
+
 test("enter on a small price logs it, not the hidden questions", async (t) => {
   const page = await boot({ path: "/nod/ask", routes: { "POST /nod/api/small-buys": [200, { id: 3 }] } });
   t.after(page.stop);
@@ -930,6 +944,55 @@ test("worth it? on a bought request takes a note", async (t) => {
   assert.equal(page.toast(), "Saved.");
   await page.click("skip", ".worth-pick");
   assert.equal(page.toast(), "Skipped.");
+});
+
+test("a rating is changed, and a skipped one given after all", async (t) => {
+  let r = req({ state: "bought", actual_cents: 18000, bought_at: at(-40 * D), worth_rating: 4, worth_note: "dry",
+    events: [event("unrated", {})] });
+  const page = await boot({ path: "/nod/r/10", routes: {
+    "GET /nod/api/requests/10": () => [200, r],
+    "POST /nod/api/requests/10/worth": () => [200, r],
+  } });
+  t.after(page.stop);
+  assert.match(page.text(".history"), /You took the rating back/);
+  assert.equal(page.text(".worth-line"), "Worth it: 4 of 5. dry rate it again");
+  await page.click("rate it again");
+  assert.equal(page.qa(".stars [aria-pressed=true]").length, 4);
+  assert.equal(page.q(".worth-pick .note").value, "dry");
+  assert.throws(() => page.button("skip", ".worth-pick"));
+  await page.click("1", ".worth-pick");
+  await page.click("save", ".worth-pick");
+  assert.deepEqual(page.last("POST /nod/api/requests/10/worth").body, { rating: 1, note: "dry" });
+  r = req({ state: "bought", actual_cents: 18000, bought_at: at(-40 * D), worth_dismissed: true });
+  await page.app.go("/nod/r/10");
+  await page.click("rate it after all");
+  assert.equal(page.button("save", ".worth-pick").disabled, true);
+  // the partner only reads it
+  r = theirs({ id: 10, state: "bought", actual_cents: 18000, bought_at: at(-40 * D), worth_rating: 4 });
+  await page.app.go("/nod/r/10");
+  assert.equal(page.text(".worth-line"), "Worth it: 4 of 5");
+});
+
+test("a comment being written is still there after deciding or leaving", async (t) => {
+  const page = await boot({ path: "/nod/r/20", routes: {
+    "GET /nod/api/requests/20": [200, theirs()],
+    "GET /nod/api/requests/10": [200, req()],
+    "POST /nod/api/requests/20/decide": [200, theirs({ state: "parked", parked_until: at(7 * D) })],
+    "POST /nod/api/requests/20/comment": [200, theirs()],
+  } });
+  t.after(page.stop);
+  const box = () => page.q("#comment");
+  await page.type("#comment", "maybe for your birthday");
+  await page.click("not now", ".card");
+  await page.click("1 week", ".card");
+  assert.equal(box().value, "maybe for your birthday");
+  await page.app.go("/nod/r/10");
+  assert.equal(box().value, "");
+  await page.app.go("/nod/r/20");
+  assert.equal(box().value, "maybe for your birthday");
+  await page.submit(".reply");
+  assert.deepEqual(page.last("POST /nod/api/requests/20/comment").body, { text: "maybe for your birthday" });
+  assert.equal(box().value, "");
 });
 
 test("comments are sent from the request page", async (t) => {
