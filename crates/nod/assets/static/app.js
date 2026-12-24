@@ -840,12 +840,15 @@
       return r.state === "bought" && r.cancelled_at ? "withdrawn" : r.state;
     }
 
-    function tag(r, meta, extra) {
+    /** A request in a list. The whole tag opens it; with `actions`, buttons
+     *  on the tag, its title is the link and covers the rest (app.css). */
+    function tag(r, meta, extra, actions) {
       const cls = "tag " + look(r);
-      const inner = [el("span", { class: "title" }, r.title), el("span", { class: "meta" }, meta), price(currentCents(r), "price", r.every),
-        r.mine ? saidLine(r) : null, extra];
+      const href = `${BASE}/r/${r.id}`;
+      const inner = [el("span", { class: "title" }, actions ? nav(href, r.title, { class: "cover" }) : r.title), el("span", { class: "meta" }, meta),
+        price(currentCents(r), "price", r.every), r.mine ? saidLine(r) : null, extra, actions ? el("span", { class: "actions" }, actions) : null];
       return el("div", { class: "tag-wrap", "data-id": String(r.id) },
-        el("a", { class: cls, href: `${BASE}/r/${r.id}`, "data-nav": true }, inner));
+        actions ? el("div", { class: cls }, inner) : el("a", { class: cls, href, "data-nav": true }, inner));
     }
 
     function coolingBar(r) {
@@ -1052,24 +1055,21 @@
       // in each group, what happens soonest comes first
       const by = (s, when) => d.mine.filter((r) => r.state === s).sort((a, b) => Date.parse(a[when]) - Date.parse(b[when]));
       const approved = by("approved", "approval_ends").map((r) => {
-        const t = tag(r, [el("span", { class: "go" }, untilText(r.approval_ends) + " left"), r.every ? " to start" : " to buy",
-          r.approved_cents !== r.price_cents ? `, up to ${dollars(r.approved_cents)}` : "", r.time_asked ? ", more time asked for" : ""]);
-        t.append(el("div", { class: "shop-row" }, shopLink(r, "small"),
-          nav(`${BASE}/r/${r.id}?bought=1`, boughtLabel(r), { class: "btn small" })));
-        return t;
+        // where it's sold is beside the time left, so both buttons fit a line
+        return tag(r, [el("span", { class: "go" }, untilText(r.approval_ends) + " left"), r.every ? " to start" : " to buy",
+          r.link ? ` at ${linkHost(r.link)}` : "",
+          r.approved_cents !== r.price_cents ? `, up to ${dollars(r.approved_cents)}` : "", r.time_asked ? ", more time asked for" : ""], null, [
+          r.link ? el("a", { class: "btn small yes", href: r.link, target: "_blank", rel: "noopener noreferrer" }, "open the shop") : null,
+          nav(`${BASE}/r/${r.id}?bought=1`, boughtLabel(r), { class: "btn small" })]);
       });
       const waiting = by("waiting", "asked_at").map((r) => {
-        const t = tag(r, "asked " + ago(now() - Date.parse(r.asked_at)));
-        if (canNudge(r)) {
-          const nudge = el("button", { class: "btn small", type: "button" }, `nudge ${p}`);
-          nudge.addEventListener("click", () => act(async () => {
-            await api("POST", `/requests/${r.id}/nudge`);
-            say(`Nudged ${p}.`);
-            await render();
-          }, nudge));
-          t.append(el("div", { class: "shop-row" }, nudge));
-        }
-        return t;
+        const nudge = canNudge(r) ? el("button", { class: "btn small", type: "button" }, `nudge ${p}`) : null;
+        if (nudge) nudge.addEventListener("click", () => act(async () => {
+          await api("POST", `/requests/${r.id}/nudge`);
+          say(`Nudged ${p}.`);
+          await render();
+        }, nudge));
+        return tag(r, "asked " + ago(now() - Date.parse(r.asked_at)), null, nudge);
       });
       const cooling = by("cooling", "decide_after").map((r) => tag(r, [el("span", { class: "sleep" }, untilText(r.decide_after)), ` until ${p} can say yes`], coolingBar(r)));
       const parked = by("parked", "parked_until").map((r) => tag(r, "back " + dateText(r.parked_until)));
@@ -1106,23 +1106,34 @@
     // to decide (NOD-17, NOD-32)
     // -----------------------------------------------------------------------
 
+    /** The answers (NOD-13): why now as it was written, then the rest as
+     *  short sentences with what was answered standing out. */
     function answers(r) {
-      return el("dl", { class: "qa" },
-        el("dt", {}, "why now"), el("dd", {}, r.why),
-        el("dt", {}, "replaces"), el("dd", {}, r.replaces || "nothing"),
-        el("dt", {}, "use"), el("dd", {}, r.use),
-        el("dt", {}, "used or borrowed"), el("dd", {}, CHECKED_TEXT[r.checked] || r.checked));
+      const fact = (before, answer, after) => [before, el("b", {}, answer), after];
+      return el("div", { class: "answers" }, el("p", { class: "why" }, r.why),
+        el("p", { class: "facts" }, fact("Would be used ", r.use, ". "),
+          r.replaces ? fact("Replaces ", r.replaces.replace(/\.+$/, ""), ". ") : fact("Replaces ", "nothing", ". "),
+          r.checked === "yes" ? fact("", "Could be", " found used or borrowed.")
+            : r.checked === "no" ? fact("", "Can't be", " found used or borrowed.")
+              : fact("", "Didn't check", " for a used or borrowed one.")));
     }
 
     /** What buying something at `cents` makes of the month's allowance
      *  (NOD-22) and the purchase limit (NOD-39), with what is approved but
      *  not bought yet and what subscriptions will still take, and how what was bought in its category was rated
      *  (NOD-49); null with none of them. `asking` says that going over stops
-     *  nobody. */
+     *  nobody. Each has a bar like the home page's, with this one's part at
+     *  its end, plum when it goes over. */
     function withThis(name, a, b, cents, { category, rated, asking } = {}) {
       const line = (text, more, over, after, due) => el("p", { class: "line" }, text + (more ? `, ${more} more approved` : "")
         + (due ? `, ${due} to renew` : "") + ". With this: ",
         el("span", { class: over ? "over" : null }, after));
+      const bar = (most, used, more, due, adds) => {
+        const total = used + more + due + adds;
+        const all = Math.max(most, total);
+        const part = (n, cls) => (n > 0 ? el("span", { class: cls, style: `width:${((n / all) * 100).toFixed(1)}%` }) : null);
+        return el("div", { class: "allow-bar" }, part(used, null), part(more, "more"), part(due, "due"), part(adds, total > most ? "over" : "this"));
+      };
       // absent from a server a deploy hasn't reached yet
       const spent = a ? a.spent_cents + (a.open_cents || 0) + (a.due_cents || 0) + cents : 0;
       const count = b ? b.bought + (b.open || 0) + 1 : 0;
@@ -1130,7 +1141,9 @@
       const lines = [
         a && line(`${name ? name + " in " : ""}${a.month}: ${dollars(a.spent_cents)} of ${dollars(a.cents)}`, a.open_cents ? dollars(a.open_cents) : null,
           spent > a.cents, dollars(spent), a.due_cents ? dollars(a.due_cents) : null),
+        a && bar(a.cents, a.spent_cents, a.open_cents || 0, a.due_cents || 0, cents),
         b && line(`${name ? name + " this " : "This "}${b.period}: ${b.bought} of ${purchases(b.count)}`, b.open, count > b.count, String(count)),
+        b && bar(b.count, b.bought, b.open || 0, 0, 1),
         asking && over ? el("p", { class: "line" }, "That's over, but you can still ask.") : null,
         rated ? el("p", { class: "line" }, rated.n === 1 ? `${name || "You"} rated a buy in ${category} ${rated.avg} of 5.`
           : `${name || "You"} rated ${rated.n} buys in ${category} ${rated.avg} of 5 on average.`) : null,
@@ -1164,10 +1177,10 @@
 
     /** A button to the shop, for a request with a link (NOD-13): green once
      *  it's mine to buy. */
-    function shopLink(r, cls) {
+    function shopLink(r) {
       if (!r.link) return null;
       const buy = r.mine && r.state === "approved";
-      return el("a", { class: `btn shop${buy ? " yes" : ""}${cls ? " " + cls : ""}`, href: r.link, target: "_blank", rel: "noopener noreferrer" },
+      return el("a", { class: `btn shop${buy ? " yes" : ""}`, href: r.link, target: "_blank", rel: "noopener noreferrer" },
         `${buy ? (r.every ? "start it" : "buy it") : "see it"} at ${linkHost(r.link)}`);
     }
 
@@ -1435,27 +1448,23 @@
       const p = partnerName();
       const sleeping = d.sleeping.map((r) => {
         const wrap = el("div", { class: "tag-wrap", "data-id": String(r.id) });
-        wrap.append(el("div", { class: "tag cooling" }, el("span", { class: "title" }, nav(`${BASE}/r/${r.id}`, r.title)),
+        wrap.append(el("div", { class: "tag cooling" }, el("span", { class: "title" }, nav(`${BASE}/r/${r.id}`, r.title, { class: "cover" })),
           el("span", { class: "meta" }, el("span", { class: "sleep" }, untilText(r.decide_after)), " until you can say yes"),
           price(r.price_cents, "price", r.every), giftLine(r, () => render()) || "", coolingBar(r), coolingControls(r, wrap, () => render(), d)));
         return wrap;
       });
       // absent from a server a deploy hasn't reached yet
       const decided = (d.decided || []).map((r) => {
-        const t = tag(r, [r.state === "approved" ? [el("span", { class: "go" }, "yes"), `, ${untilText(r.approval_ends)} left to ${r.every ? "start" : "buy"}`]
+        const give = r.time_asked && r.can_give_time ? el("button", { class: "btn small yes", type: "button" }, "give more time") : null;
+        if (give) give.addEventListener("click", () => act(async () => {
+          const v = await api("POST", `/requests/${r.id}/give-time`);
+          clearNotes(`${BASE}/r/${r.id}`);
+          say(`${p} has until ${dateText(v.approval_ends)} to buy it.`);
+          await render();
+        }, give));
+        return tag(r, [r.state === "approved" ? [el("span", { class: "go" }, "yes"), `, ${untilText(r.approval_ends)} left to ${r.every ? "start" : "buy"}`]
           : r.state === "parked" ? `not now, back ${dateText(r.parked_until)}` : endedMeta(r),
-          r.time_asked ? [", ", el("span", { class: "sleep" }, "wants more time")] : null]);
-        if (r.time_asked && r.can_give_time) {
-          const give = el("button", { class: "btn small yes", type: "button" }, "give more time");
-          give.addEventListener("click", () => act(async () => {
-            const v = await api("POST", `/requests/${r.id}/give-time`);
-            clearNotes(`${BASE}/r/${r.id}`);
-            say(`${p} has until ${dateText(v.approval_ends)} to buy it.`);
-            await render();
-          }, give));
-          t.append(el("div", { class: "shop-row" }, give));
-        }
-        return t;
+          r.time_asked ? [", ", el("span", { class: "sleep" }, "wants more time")] : null], null, give);
       });
       return show(
         d.decide.length ? el("div", { class: "decide" }, d.decide.map((r) => decideCard(r, d.partner_allowance, d.partner_buys, d)))
@@ -2193,7 +2202,7 @@
           el("span", { class: "price-in" }, allowance)),
         el("div", { class: "setting" }, el("span", { class: "k" }, "Purchase limit", el("small", {}, "blank for none; small buys count")),
           el("span", { class: "limit" }, buys, period)),
-        el("div", { class: "setting" }, el("span", { class: "k" }, "Price slack", el("small", {}, "how far over the approved amount is fine, in percent")), slack),
+        el("div", { class: "setting" }, el("span", { class: "k" }, "Price slack", el("small", {}, "how far over the approved amount is fine")), el("span", { class: "pct-in" }, slack)),
         el("div", { class: "setting" }, el("span", { class: "k" }, "Approval lasts"), approval)),
         el("div", { class: "form-actions" }, save));
       f.addEventListener("input", () => unsaved(f));
@@ -2386,7 +2395,7 @@
       const a = await load("/account");
       if (!a) return undefined;
       const name = input({ name: "name", maxlength: "40", value: a.member.name, "aria-label": "Name" });
-      const nameForm = el("form", { class: "reply", id: "name-form" }, name, el("button", { class: "btn small", type: "submit" }, "save"));
+      const nameForm = el("form", { class: "field name-form", id: "name-form" }, name, el("button", { class: "btn", type: "submit" }, "save"));
       nameForm.addEventListener("submit", (e) => {
         e.preventDefault();
         act(async () => {
@@ -2444,7 +2453,7 @@
         el("section", { class: "group" }, el("h2", {}, "Password"), pw),
         reset ? el("section", { class: "group" }, el("h2", {}, `${a.partner.name} forgot their password?`), el("p", {}, reset), resetOut) : null,
         el("section", { class: "group" }, el("h2", {}, "Devices"), devices, el("p", {}, others)),
-        el("p", { class: "center" }, signOut));
+        el("p", { class: "center apart" }, signOut));
     }
 
     // -----------------------------------------------------------------------
@@ -2694,9 +2703,7 @@
       const g = await load("/gifts");
       if (!g) return undefined;
       const p = partnerName();
-      // the gift button sits under the tag, outside its link
-      const rows = g.requests.map((r) => el("div", { class: "gift-item" }, tag(r, r.state === "parked" ? "not now" : endedMeta(r)),
-        el("div", { class: "gift-row" }, giftButton(r, () => render()))));
+      const rows = g.requests.map((r) => tag(r, r.state === "parked" ? "not now" : endedMeta(r), null, giftButton(r, () => render())));
       return show(nav(BASE, "back", { class: "back" }),
         el("h1", { class: "lede" }, `Gift ideas for ${p}`),
         el("p", { class: "hint" }, `What ${p} asked for and didn't buy. ${p} never sees these marks.`),

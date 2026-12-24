@@ -154,7 +154,7 @@ test("what is approved and not bought yet counts toward what asking would make",
     "December: $60 of $200, $75 more approved. With this: $185 This week: 1 of 3 purchases, 1 more approved. With this: 3");
   assert.equal(page.q("#ask-month .over"), null);
   await page.type("[name=price]", "80");
-  assert.deepEqual(page.qa("#ask-month .over").map((x) => x.textContent), ["$215"]);
+  assert.deepEqual(page.qa("#ask-month .line .over").map((x) => x.textContent), ["$215"]);
 });
 
 test("over a limit the ask form says it can still be asked for", async (t) => {
@@ -387,7 +387,7 @@ test("a request shows its card and its history in words", async (t) => {
   assert.equal(page.text(".state"), "sleeping on it, 12 h left");
   assert.equal(page.q(".state").className, "state cooling");
   assert.match(page.text(".card"), /\$180 Mechanical keyboard tech, asked 12 hours ago see it at keychron.com/);
-  assert.match(page.text(".card"), /replaces the old keyboard/);
+  assert.match(page.text(".card"), /Replaces the old keyboard\./);
   assert.equal(page.button("the earlier ask").getAttribute("href"), "/nod/r/4");
   const lines = page.qa(".history li").map((li) => page.text(`.history li:nth-child(${page.qa(".history li").indexOf(li) + 1})`));
   assert.deepEqual(lines, [
@@ -833,7 +833,7 @@ test("more time to buy is asked for", async (t) => {
   assert.match(page.text(".card"), /You asked for more time to buy it\./);
   assert.match(page.text(".history"), /^You asked for more time/);
   await page.app.go("/nod");
-  assert.match(page.text(), /1 day left to buy, more time asked for/);
+  assert.match(page.text(), /1 day left to buy at keychron\.com, more time asked for/);
   assert.match(page.text(), /Lamp approval ended Dec 15, more time asked for/);
 });
 
