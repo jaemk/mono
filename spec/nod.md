@@ -266,7 +266,7 @@ is in the history.
 
 ### NOD-58
 `mine` lists the member's subscriptions after their open requests, the next to be paid first, with
-what they cost a year together. `to decide` lists the partner's the same way, last.
+what they cost a year together. `decide` lists the partner's the same way, last.
 
 ## Small buys
 
@@ -450,12 +450,14 @@ has shortcuts to asking and to `to decide`.
 
 ### NOD-30
 The app is built for phone screens first and stays one column at most 480px wide on larger ones.
-The header has the app name, the member's display name, and two tabs: `mine` and `to decide`, the
-latter with a count of the partner's waiting requests, on every page. The two tabs and a request's page refresh
+The header has the app name. A bar fixed to the bottom of every page has `mine`, `decide`, with a count
+of the partner's waiting requests, `ask`, and `more` (NOD-64), and marks the one that is open or that
+the open page is under. It is not shown until there are two of them, and is out of the way while the
+keyboard is open. `mine`, `decide`, and a request's page refresh
 every minute while visible and untouched, keeping the scroll position, and keep what they show when
 the server can't be reached. A new page starts at the top, and going back returns to where the page
-was left; a page's `back` goes to the page they came from, or to its tab when it was opened from
-outside. What is shown dims when the page that replaces it is slow to load. The app is light or
+was left; a page's `back` goes to the page they came from, or to the page of the bar it is under when it was
+opened from outside. What is shown dims when the page that replaces it is slow to load. The app is light or
 dark as the device is set.
 
 ### NOD-31
@@ -469,11 +471,14 @@ again). What happens soonest comes first in each open group, and what ended last
 Each group hides when empty. A request opens from anywhere on it but its buttons. An approved one says
 where it is sold and has a button that opens the shop, if it has a link, and one to say it was
 bought, which opens its page at what it cost.
-Below them are links to history, stats, gift ideas, and, until something is, saving for something. A fixed bottom button reads `ask for
-something`.
+
+### NOD-64
+`more` lists the other pages, each with a line on what it holds: history, stats (NOD-36), gift ideas,
+saving for something (NOD-62), settings (NOD-35), and the account (NOD-9) with the member's display
+name. Before the partner joins, the invite page links to settings and the account instead.
 
 ### NOD-32
-`to decide` shows the partner's waiting requests oldest first as full cards: title, price, link,
+`decide` shows the partner's waiting requests oldest first as full cards: title, price, link,
 category, the answers (NOD-13; why now as it was written, the rest as short sentences), how long ago it was asked, the last thing said (NOD-45), the partner's allowance and
 purchase limit with this request added, the decision buttons (NOD-17), and `buy it for <partner>` (NOD-59). Under them, the partner's cooling requests are
 listed with time left and a `no`, `skip the wait`, and `buy it for <partner>` on each. `no` always opens a note first, so

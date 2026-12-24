@@ -62,7 +62,9 @@
   const CHECKED_TEXT = { yes: "could be", no: "no", "didn't check": "didn't check" };
   // the window's title on each page; the rest are just "nod"
   const TITLES = { decide: "to decide", ask: "ask", request: "request", settings: "settings", account: "account",
-    history: "history", stats: "stats", gifts: "gift ideas", goal: "saving for" };
+    history: "history", stats: "stats", gifts: "gift ideas", goal: "saving for", more: "more" };
+  // the pages `more` leads to (NOD-64)
+  const UNDER_MORE = ["history", "stats", "gifts", "goal", "settings", "account"];
 
   /** Cents as dollars: "$32", "$1,234.50" (as money.rs). */
   function dollars(cents) {
@@ -237,7 +239,7 @@
     const rest = pathname.slice(BASE.length).replace(/\/+$/, "") || "/";
     const params = new URLSearchParams(search || "");
     const pages = { "/": "mine", "/decide": "decide", "/ask": "ask", "/settings": "settings", "/account": "account",
-      "/history": "history", "/stats": "stats", "/gifts": "gifts", "/goal": "goal" };
+      "/history": "history", "/stats": "stats", "/gifts": "gifts", "/goal": "goal", "/more": "more" };
     if (pages[rest]) return { name: pages[rest], params };
     let m = /^\/r\/(\d+)$/.exec(rest);
     if (m) return { name: "request", id: Number(m[1]), params };
@@ -567,17 +569,24 @@
       else go(a.getAttribute("href"));
     }
 
+    /** Show the bar, once there are two of them. */
     function chrome(signedIn) {
-      $("who").hidden = !signedIn;
       $("tabs").hidden = !signedIn || !me.partner;
-      if (signedIn) $("who-name").textContent = me.member.name;
     }
 
+    /** Mark the page in the bar, or `more` for one that is under it. */
     function setTab(name) {
-      for (const t of doc.querySelectorAll(".tab")) {
+      for (const t of $("tabs").querySelectorAll("[data-tab]")) {
         if (t.dataset.tab === name) t.setAttribute("aria-current", "page");
+        else if (t.dataset.tab === "more" && UNDER_MORE.includes(name)) t.setAttribute("aria-current", "true");
         else t.removeAttribute("aria-current");
       }
+    }
+
+    /** The way back from a page under `more`, which there is once there are
+     *  two of them. */
+    function backToMore() {
+      return nav(me.partner ? BASE + "/more" : BASE, "back", { class: "back" });
     }
 
     function setCount(n) {
@@ -796,7 +805,6 @@
     }
 
     async function invitePage() {
-      setTab("");
       const invite = await load("/invite");
       if (!invite) return undefined;
       const out = el("div", { id: "invite-out" }, invite.expires ? el("p", { class: "hint" },
@@ -811,7 +819,7 @@
       return show(el("h1", { class: "lede" }, "Invite your partner."),
         el("p", {}, "Ask them to be your second opinion. Once they join, you check with them before buying something for yourself, they check with you, and each of you sets when the other asks."),
         el("p", {}, make), out,
-        el("nav", { class: "links" }, nav(BASE + "/account", "account")));
+        el("nav", { class: "links" }, nav(BASE + "/settings", "settings"), nav(BASE + "/account", "account")));
     }
 
     // -----------------------------------------------------------------------
@@ -1094,12 +1102,26 @@
         open ? null : el("p", { class: "empty" }, "Nothing open. Ask before you buy something."),
         subsGroup("Subscriptions", subs),
         group(`${p} bought for you`, "the last week", boughtFor),
-        group("Not this time", "the last week", ended),
-        el("nav", { class: "links", "aria-label": "More" }, nav(BASE + "/history", "history"), nav(BASE + "/stats", "stats"),
-          nav(BASE + "/gifts", `gift ideas for ${p}`),
-          // with one, it's in the summary
-          d.goal === null ? nav(BASE + "/goal", "save for something") : null),
-        nav(BASE + "/ask", "ask for something", { class: "ask-fab" }));
+        group("Not this time", "the last week", ended));
+    }
+
+    // -----------------------------------------------------------------------
+    // more (NOD-64)
+    // -----------------------------------------------------------------------
+
+    /** Everything that isn't asking or deciding. */
+    function morePage() {
+      const p = partnerName();
+      const row = (path, name, about) => nav(BASE + path, el("span", { class: "k" }, name, el("small", {}, about)), { class: "setting" });
+      return show(
+        el("nav", { class: "panel", "aria-label": "Looking back and ahead" },
+          row("/history", "History", "what was asked for, and how it ended"),
+          row("/stats", "Stats", "spending by month and by category"),
+          row("/gifts", `Gift ideas for ${p}`, `what ${p} asked for and didn't buy`),
+          row("/goal", "Saving for something", "what you don't buy counts toward it")),
+        el("nav", { class: "panel", "aria-label": "Settings and account" },
+          row("/settings", "Settings", "rules, notifications, and time zone"),
+          row("/account", "Account", `${me.member.name}'s password and devices`)));
     }
 
     // -----------------------------------------------------------------------
@@ -1698,7 +1720,6 @@
     /** A new ask: empty, from what another app shared, from where a
      *  half-written one was left, or again from an earlier request. */
     async function askPage(route) {
-      setTab("");
       const rr = await load("/rules");
       if (!rr) return undefined;
       const id = route.params.get("again");
@@ -2071,7 +2092,6 @@
     }
 
     async function requestPage(route) {
-      setTab("");
       const r = await load(`/requests/${route.id}`);
       if (!r) return undefined;
       doc.title = `${r.title} - nod`;
@@ -2352,7 +2372,6 @@
     }
 
     async function settingsPage() {
-      setTab("");
       const turn = seq;
       // the rules wait for the partner; the rest of the page doesn't
       const rr = me.partner ? await load("/rules") : null;
@@ -2370,7 +2389,7 @@
         say(`Time zone set to ${here}.`);
         await render();
       }, useHere));
-      return show(nav(BASE, "back", { class: "back" }),
+      return show(backToMore(),
         rr ? [
           el("section", { class: "group first" }, el("h2", {}, `Rules for ${p}`, el("small", {}, "you set these")), rulesForm(rr.partner)),
           el("section", { class: "group" }, el("h2", {}, "My rules", el("small", {}, `${p} sets these`)),
@@ -2391,7 +2410,6 @@
     // -----------------------------------------------------------------------
 
     async function accountPage() {
-      setTab("");
       const a = await load("/account");
       if (!a) return undefined;
       const name = input({ name: "name", maxlength: "40", value: a.member.name, "aria-label": "Name" });
@@ -2448,7 +2466,7 @@
         const v = await api("POST", "/reset");
         resetOut.replaceChildren(linkBox(v.url, `It sets a new password for ${a.partner.name} and works once, for ${v.hours} hours.`));
       }, reset));
-      return show(nav(BASE + "/settings", "back", { class: "back" }),
+      return show(backToMore(),
         el("section", { class: "group first" }, el("h2", {}, "Name", el("small", {}, `signed in as ${a.member.username}`)), nameForm),
         el("section", { class: "group" }, el("h2", {}, "Password"), pw),
         reset ? el("section", { class: "group" }, el("h2", {}, `${a.partner.name} forgot their password?`), el("p", {}, reset), resetOut) : null,
@@ -2481,7 +2499,6 @@
      *  looked for and how far back are in the address, so coming back to it
      *  finds the same (NOD-63). */
     async function historyPage(route) {
-      setTab("");
       const who = route.params.get("who") === "partner" ? "partner" : "me";
       let q = (route.params.get("q") || "").trim();
       let rows = parseInt(route.params.get("rows"), 10) || HISTORY_ROWS;
@@ -2548,7 +2565,7 @@
         return find();
       });
       const any = d.requests.length || d.small_buys.length || (d.bought_for || []).length;
-      return show(nav(BASE, "back", { class: "back" }), switcher, any || q ? form : null, found);
+      return show(backToMore(), switcher, any || q ? form : null, found);
     }
 
     function historyLists(d, who, q, older) {
@@ -2585,7 +2602,6 @@
     /** What I'm saving for: what I ask for and don't buy counts toward it
      *  from the day it's set (NOD-62). */
     async function goalPage() {
-      setTab("");
       const d = await load("/goal");
       if (!d) return undefined;
       const g = d.goal;
@@ -2617,7 +2633,7 @@
           await render();
         }, remove);
       });
-      return show(nav(BASE, "back", { class: "back" }),
+      return show(backToMore(),
         el("h1", { class: "lede" }, "Saving for something"),
         el("p", {}, g ? `What you ask for and don't buy counts toward it, since ${dateText(g.started)}.`
           : "What you ask for and don't buy counts toward it, from the day you set it."),
@@ -2692,19 +2708,17 @@
     }
 
     async function statsPage() {
-      setTab("");
       const s = await load("/stats");
       if (!s) return undefined;
-      return show(nav(BASE, "back", { class: "back" }), statsFor("You", s.mine), s.partner ? statsFor(partnerName(), s.partner) : null);
+      return show(backToMore(), statsFor("You", s.mine), s.partner ? statsFor(partnerName(), s.partner) : null);
     }
 
     async function giftsPage() {
-      setTab("");
       const g = await load("/gifts");
       if (!g) return undefined;
       const p = partnerName();
       const rows = g.requests.map((r) => tag(r, r.state === "parked" ? "not now" : endedMeta(r), null, giftButton(r, () => render())));
-      return show(nav(BASE, "back", { class: "back" }),
+      return show(backToMore(),
         el("h1", { class: "lede" }, `Gift ideas for ${p}`),
         el("p", { class: "hint" }, `What ${p} asked for and didn't buy. ${p} never sees these marks.`),
         rows.length ? el("div", { class: "tags" }, rows) : el("p", { class: "empty" }, "Nothing yet."));
@@ -2721,6 +2735,7 @@
       stats: statsPage,
       gifts: giftsPage,
       goal: goalPage,
+      more: morePage,
     };
 
     // -----------------------------------------------------------------------

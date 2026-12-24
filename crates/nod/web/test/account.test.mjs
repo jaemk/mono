@@ -9,7 +9,6 @@ test("without a session the page offers sign in and hides the tabs", async (t) =
   t.after(page.stop);
   assert.ok(page.$("signin-form"));
   assert.equal(page.$("tabs").hidden, true);
-  assert.equal(page.$("who").hidden, true);
   assert.equal(page.$("household-form").hidden, true);
 });
 
@@ -24,9 +23,8 @@ test("signing in posts the username and password, then shows home", async (t) =>
   await page.submit("#signin-form");
   assert.deepEqual(page.last("POST /nod/api/login").body, { username: "james", password: "correct horse" });
   assert.equal(page.last("POST /nod/api/login").headers["Content-Type"], "application/json");
-  assert.equal(page.$("who-name").textContent, "James");
   assert.equal(page.$("tabs").hidden, false);
-  assert.equal(page.q(".tab[aria-current=page]").dataset.tab, "mine");
+  assert.equal(page.q("#tabs [aria-current=page]").dataset.tab, "mine");
 });
 
 test("a wrong password says why and stays on sign in", async (t) => {
@@ -295,7 +293,7 @@ test("the account page works before the partner joins", async (t) => {
   const page = await boot({ path: "/nod/account", me: ALONE, routes: { "GET /nod/api/account": [200, account({ partner: null })] } });
   t.after(page.stop);
   assert.equal(page.$("reset-btn"), null);
-  assert.equal(page.q(".back").getAttribute("href"), "/nod/settings");
+  assert.equal(page.q(".back").getAttribute("href"), "/nod");
 });
 
 test("signing out ends the session and shows sign in", async (t) => {

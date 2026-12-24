@@ -332,7 +332,7 @@ test("an edit isn't left unsaved without asking, unless cancelled", async (t) =>
   await page.click("cancel", "#full-form");
   await page.click("edit");
   await page.type("[name=title]", "Keyboard");
-  await page.click(page.q('.tab[data-tab="decide"]'));
+  await page.click(page.q('#tabs [data-tab="decide"]'));
   assert.deepEqual(page.confirms, ["Leave without saving your changes?"]);
   assert.equal(page.path(), editing);
   // the browser's back asks too, and staying keeps what was typed
@@ -355,7 +355,7 @@ test("an edit isn't left unsaved without asking, unless cancelled", async (t) =>
   await page.click("edit");
   await page.type("[name=title]", "Keyboard");
   await page.submit("#ask-form");
-  await page.click(page.q('.tab[data-tab="decide"]'));
+  await page.click(page.q('#tabs [data-tab="decide"]'));
   assert.equal(page.path(), "/nod/decide");
   assert.equal(page.confirms.length, 3);
 });
