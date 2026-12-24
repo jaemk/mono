@@ -17,7 +17,7 @@ test("mine groups open requests by what happens next", async (t) => {
   assert.deepEqual(groups, ["Go buy itapproved", "Waiting on Alex", "Sleeping on it", "Laternot now"]);
   const tag = (id) => page.text(`.tag-wrap[data-id="${id}"]`);
   assert.equal(page.q(".said"), null);
-  assert.equal(tag(1), "Merino socks 6 days left to buy $32 buy it at keychron.comI bought it");
+  assert.equal(tag(1), "Merino socks 6 days left to buy at keychron.com $32 open the shopI bought it");
   assert.equal(tag(2), "Rain shell 2 h left to buy, up to $150 $150 I bought it");
   assert.equal(tag(3), "Kindle Scribe asked 2 hours ago $399");
   assert.equal(tag(4), "Keyboard 1 day until Alex can say yes $180");
@@ -30,6 +30,27 @@ test("mine groups open requests by what happens next", async (t) => {
   assert.equal(page.q(".summary"), null);
   assert.equal(page.q(".allow"), null);
   assert.equal(page.button("gift ideas for Alex").getAttribute("href"), "/nod/gifts");
+});
+
+test("a tag with buttons opens from its title, and its buttons do their own thing", async (t) => {
+  const page = await boot({ routes: { "GET /nod/api/home": [200, home({ mine: MINE })], "GET /nod/api/requests/1": [200, MINE[0]] } });
+  t.after(page.stop);
+  const tag = page.q('.tag-wrap[data-id="1"] .tag');
+  // no button is inside a link
+  assert.equal(tag.tagName, "DIV");
+  assert.equal(page.qa("a a, a button").length, 0);
+  const shop = page.button("open the shop", tag);
+  assert.match(shop.getAttribute("href"), /^https:\/\/(www\.)?keychron\.com/);
+  assert.equal(shop.getAttribute("target"), "_blank");
+  assert.equal(shop.getAttribute("rel"), "noopener noreferrer");
+  assert.ok(!shop.hasAttribute("data-nav"));
+  // one without a link to buy it at has no shop button
+  assert.throws(() => page.button("open the shop", '.tag-wrap[data-id="2"]'));
+  // and one without buttons is a link itself
+  assert.equal(page.q('.tag-wrap[data-id="5"] .tag').tagName, "A");
+  await page.click(tag.querySelector(".title a"));
+  assert.equal(page.path(), "/nod/r/1");
+  assert.equal(page.q('[data-drawer="bought"]').hidden, true);
 });
 
 test("money not spent and the allowance show on top", async (t) => {
@@ -89,7 +110,7 @@ test("more time is given from the list of what was decided", async (t) => {
   } });
   t.after(page.stop);
   // only where it was asked for
-  assert.equal(page.qa(".shop-row").length, 1);
+  assert.equal(page.qa(".tag .actions").length, 1);
   await page.click("give more time", '.tag-wrap[data-id="20"]');
   assert.equal(page.callsTo("POST /nod/api/requests/20/give-time").length, 1);
   assert.equal(page.toast(), "Alex has until Dec 30 to buy it.");
@@ -193,7 +214,7 @@ test("what the partner said shows on my requests until I answer", async (t) => {
     req({ id: 2, title: "Lamp", said: { mine: true, by: "James", text: "It broke." }, comments: 2 }),
   ] })] } });
   t.after(page.stop);
-  assert.equal(page.text('.tag-wrap[data-id="1"]'), "Socks 1 day left to buy $180 Alex: get the grey ones buy it at keychron.comI bought it");
+  assert.equal(page.text('.tag-wrap[data-id="1"]'), "Socks 1 day left to buy at keychron.com $180 Alex: get the grey ones open the shopI bought it");
   assert.equal(page.text('.tag-wrap[data-id="2"]'), "Lamp asked 2 hours ago $180");
 });
 
@@ -325,14 +346,50 @@ test("the decide tab lists the partner's waiting requests as cards", async (t) =
   t.after(page.stop);
   assert.equal(page.q(".tab[aria-current]").dataset.tab, "decide");
   const card = page.text(".card");
-  assert.match(card, /^\$430 Stand mixer home, asked 3 days ago see it at kitchenaid.com why now/);
-  assert.match(card, /why now Bread every week. The old one died. replaces the old mixer use weekly used or borrowed no/);
+  assert.match(card, /^\$430 Stand mixer home, asked 3 days ago see it at kitchenaid.com Bread every week\. The old one died\. Would be used weekly\. Replaces the old mixer\. Can't be found used or borrowed\./);
   assert.match(card, /Alex in December: \$60 of \$150. With this: \$490/);
   assert.equal(page.q(".money .over").textContent, "$490");
   const link = page.button("see it at kitchenaid.com");
   assert.equal(link.getAttribute("href"), "https://www.kitchenaid.com/mixer");
   assert.equal(link.getAttribute("target"), "_blank");
   assert.equal(link.getAttribute("rel"), "noopener noreferrer");
+});
+
+test("the answers read as sentences", async (t) => {
+  const cases = [
+    [{ replaces: null, checked: "yes" }, "Would be used daily. Replaces nothing. Could be found used or borrowed.", ["daily", "nothing", "Could be"]],
+    [{ replaces: "the old one.", checked: "no" }, "Would be used daily. Replaces the old one. Can't be found used or borrowed.", ["daily", "the old one", "Can't be"]],
+    [{ replaces: null, checked: "didn't check" }, "Would be used daily. Replaces nothing. Didn't check for a used or borrowed one.", ["daily", "nothing", "Didn't check"]],
+  ];
+  const page = await boot({ path: "/nod/decide" });
+  t.after(page.stop);
+  for (const [answers, words, bold] of cases) {
+    page.route("GET /nod/api/home", [200, home({ decide: [theirs({ use: "daily", ...answers })] })]);
+    await page.app.go("/nod/decide");
+    assert.equal(page.text(".facts"), words);
+    assert.deepEqual(page.qa(".facts b").map((b) => b.textContent), bold);
+  }
+});
+
+test("a card's bars show this request's part of the limits", async (t) => {
+  const page = await boot({ path: "/nod/decide" });
+  t.after(page.stop);
+  const bars = async (extra) => {
+    page.route("GET /nod/api/home", [200, home({ decide: [theirs({ price_cents: 5000 })], ...extra })]);
+    await page.app.go("/nod/decide");
+    return page.qa(".card .allow-bar").map((b) => [...b.children].map((s) => `${s.className} ${s.getAttribute("style")}`.trim()));
+  };
+  assert.deepEqual(await bars({ partner_allowance: { cents: 20000, spent_cents: 6000, open_cents: 4000, due_cents: 2000, month: "December" },
+    partner_buys: { count: 4, period: "week", bought: 1, open: 1 } }), [
+    ["width:30.0%", "more width:20.0%", "due width:10.0%", "this width:25.0%"],
+    ["width:25.0%", "more width:25.0%", "this width:25.0%"],
+  ]);
+  // over it, the bar is all of what it would come to, and nothing spent has no part
+  assert.deepEqual(await bars({ partner_allowance: { cents: 4000, spent_cents: 0, month: "December" }, partner_buys: { count: 1, period: "week", bought: 1 } }), [
+    ["over width:100.0%"],
+    ["width:50.0%", "over width:50.0%"],
+  ]);
+  assert.deepEqual(await bars({}), []);
 });
 
 test("nothing to decide says so", async (t) => {

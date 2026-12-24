@@ -53,7 +53,8 @@ a { color: inherit; }
 .form + .center, p + .form { margin-top: 18px; }
 .hint + .tags { margin-top: 14px; }
 .lede { font-size: 26px; font-weight: 800; line-height: 1.15; margin: 18px 0 12px; font-variation-settings: "CASL" 1; }
-p { margin: 0 0 12px; }
+/* no word left alone on a last line */
+p { margin: 0 0 12px; text-wrap: pretty; }
 
 /* header */
 .top { display: flex; align-items: baseline; justify-content: space-between; padding: 18px 2px 10px; }
@@ -92,13 +93,15 @@ p { margin: 0 0 12px; }
 .allow { margin-top: 8px; }
 .allow-row { display: flex; justify-content: space-between; gap: 12px; font-size: 15px; }
 .allow-row span:last-child { text-align: right; }
-.allow-bar { display: flex; height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; margin-top: 6px; }
+.allow-bar { display: flex; gap: 2px; height: 8px; border-radius: 4px; background: var(--line); overflow: hidden; margin-top: 6px; }
 .allow-bar span { display: block; height: 100%; background: var(--ink); }
 .allow-bar span.over { background: var(--plum); }
 /* approved and not bought yet, green as the tags under it are */
 .allow-bar span.more { background: var(--nod); }
 /* what subscriptions will still take this month */
 .allow-bar span.due { background: var(--muted); }
+/* what is being decided on */
+.allow-bar span.this { background: var(--dusk); }
 /* what they're saving for, which can be a long name */
 .goal { margin-bottom: 14px; }
 .goal .allow-row span:first-child { min-width: 0; overflow-wrap: anywhere; }
@@ -156,8 +159,11 @@ p { margin: 0 0 12px; }
 .tag .bar { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: var(--dusk-soft); margin-top: 8px; overflow: hidden; }
 .tag .bar span { display: block; height: 100%; background: var(--dusk); }
 .tag .actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-.gift-row, .shop-row { padding: 6px 0 0 46px; }
-.shop-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+/* a tag with buttons opens from anywhere else on it */
+.tag .cover::after { content: ""; position: absolute; inset: 0; }
+.tag .cover:focus-visible { outline: none; }
+.tag .cover:focus-visible::after { outline: 3px solid var(--dusk); outline-offset: -5px; border-radius: 10px; }
+.tag .actions .btn, .tag .drawer, .tag .gift-line .link-btn { position: relative; z-index: 1; }
 /* already got as a gift, on the partner's open request */
 .gift-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 10px 0 0; padding: 2px 6px 2px 12px; border-radius: 10px; background: var(--plum-soft); color: var(--plum); font-size: 15px; font-weight: 600; }
 .gift-line .link-btn { color: inherit; font-weight: 450; }
@@ -190,7 +196,6 @@ p { margin: 0 0 12px; }
 .btn.dusk { border-color: var(--dusk); color: var(--dusk); }
 /* to the shop, the whole width; a long name wraps */
 .btn.shop { width: 100%; margin-top: 14px; white-space: normal; overflow-wrap: anywhere; text-align: center; line-height: 1.25; }
-.shop-row .btn.shop { margin-top: 0; width: auto; max-width: 100%; flex: 1 1 auto; }
 .btn.gift[aria-pressed="true"] { background: var(--plum-soft); border-color: var(--plum); color: var(--plum); }
 .ask-fab {
   position: fixed; left: 50%; bottom: calc(18px + env(safe-area-inset-bottom)); transform: translateX(-50%); width: min(448px, calc(100% - 32px));
@@ -198,6 +203,13 @@ p { margin: 0 0 12px; }
   font-size: 18px; font-weight: 700; font-variation-settings: "CASL" 1;
   box-shadow: 0 6px 18px rgba(34,48,47,.25); text-decoration: none; display: flex; align-items: center; justify-content: center;
 }
+/* what scrolls under the button fades out before it */
+.app:has(.ask-fab)::after {
+  content: ""; position: fixed; left: 0; right: 0; bottom: 0; height: calc(112px + env(safe-area-inset-bottom));
+  background: linear-gradient(to top, var(--paper) 45%, transparent); pointer-events: none;
+}
+.ask-fab { z-index: 1; }
+.toast { z-index: 2; }
 
 /* the decide card: a bigger tag */
 .decide { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px; }
@@ -223,16 +235,18 @@ p { margin: 0 0 12px; }
 .card .sub { color: var(--muted); font-size: 14px; margin: 0; }
 .card .sub a { display: inline-block; padding: 6px 0; color: var(--dusk); overflow-wrap: anywhere; }
 .card .chain { margin-top: 8px; }
-.qa + .sub, .worth-line { margin-top: 12px; }
+.answers { margin-top: 16px; overflow-wrap: anywhere; }
+.answers .why { font-size: 17px; line-height: 1.4; margin: 0; white-space: pre-line; }
+.answers .facts { margin: 8px 0 0; color: var(--muted); font-size: 15px; }
+.answers b { color: var(--ink); font-weight: 600; }
+.answers + .sub, .worth-line { margin-top: 12px; }
 /* the link beside a bare rating, and under one with a note */
 .worth-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; }
 .worth-line .link-btn { margin-left: 0; padding: 0; white-space: nowrap; }
-.qa { margin: 16px 0 0; display: grid; grid-template-columns: fit-content(76px) minmax(0, 1fr); gap: 6px 14px; font-size: 15px; }
-.qa dt { color: var(--muted); }
-.qa dd { margin: 0; white-space: pre-line; overflow-wrap: anywhere; }
 .money { margin-top: 16px; padding-top: 14px; border-top: 1px dashed var(--line); font-size: 15px; }
 .money .over { color: var(--plum); font-weight: 650; }
 .money .line { margin: 0; }
+.money .allow-bar + .line { margin-top: 12px; }
 .money .line + .line { margin-top: 4px; }
 #ask-month:empty, #before:empty { display: none; }
 .before { margin: -6px 0 0; font-size: 15px; overflow-wrap: anywhere; }
@@ -241,6 +255,8 @@ p { margin: 0 0 12px; }
 .choices { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 18px; }
 .choices .three { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
 .choices .actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; }
+/* each line of small buttons fills the card */
+.choices .actions .btn { flex: 1 1 auto; }
 .choices .wide, .choices .ask-still { grid-column: 1 / -1; }
 .choices .ask-still { margin: 0; font-weight: 600; }
 .tag .drawer { margin-top: 8px; }
@@ -308,7 +324,7 @@ fieldset.field { border: 0; margin: 0; padding: 0; min-width: 0; }
 .seg { display: flex; flex-wrap: wrap; gap: 6px; }
 .seg label { cursor: pointer; position: relative; }
 .seg input { position: absolute; left: 0; top: 0; width: 1px; height: 1px; min-height: 0; opacity: 0; pointer-events: none; }
-.seg span { display: inline-block; padding: 8px 14px; border: 2px solid var(--line); border-radius: 999px; background: var(--stock); font-size: 15px; }
+.seg span { display: inline-block; padding: 8px 12px; border: 2px solid var(--line); border-radius: 999px; background: var(--stock); font-size: 15px; }
 .seg input:checked + span { border-color: var(--ink); background: var(--ink); color: var(--stock); }
 .seg input:focus-visible + span { outline: 3px solid var(--dusk); outline-offset: 2px; }
 /* an answer that is missing or can't be read, until it's changed */
@@ -352,6 +368,11 @@ input[aria-invalid="true"], textarea[aria-invalid="true"], fieldset[aria-invalid
 .setting .k small { display: block; font-weight: 420; color: var(--muted); font-size: 13px; }
 .setting > input, .setting > select, .setting .price-in { width: 120px; flex: none; }
 .setting > input, .setting > select, .limit input, .limit select { border: 2px solid var(--line); border-radius: 8px; padding: 7px 9px; background: var(--paper); text-align: right; }
+.pct-in { position: relative; width: 120px; flex: none; }
+.pct-in input { width: 100%; border: 2px solid var(--line); border-radius: 10px; min-height: 38px; padding: 7px 30px 7px 9px; background: var(--paper); text-align: right; font-weight: 750; font-variant-numeric: tabular-nums; }
+.pct-in::after { content: "%"; position: absolute; right: 12px; top: 50%; transform: translateY(-50%); color: var(--muted); }
+.name-form { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.apart { margin-top: 32px; }
 .limit { display: flex; gap: 6px; flex: none; }
 .limit input { width: 54px; }
 .setting .price-in input { min-height: 38px; background: var(--paper); text-align: right; padding: 7px 9px 7px 26px; }

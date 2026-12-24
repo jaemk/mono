@@ -311,7 +311,8 @@ small buys logged and the subscription payments (NOD-55) of that month, by the h
 Going over the allowance is allowed; the ask form, an open request's page, and the decision card show
 spend against the allowance and what this request would make it, and the home page shows spend
 against it. What is approved and not bought yet is shown apart from the spend and counted in what
-this request would make it. The ask form says that a request over the allowance or the limit (NOD-39)
+this request would make it. Under each is a bar like the home page's (NOD-31), with this request as a
+part of its own, marked when it goes over. The ask form says that a request over the allowance or the limit (NOD-39)
 can still be asked.
 
 ### NOD-39
@@ -465,14 +466,15 @@ part of its own; and the member's requests grouped as approved (go buy, with tim
 <partner>, sleeping on it (cooling, with time left and a bar filling toward `decide_after`), later
 (parked, with the date), subscriptions (NOD-58), what <partner> bought for them in the last 7 days (NOD-59), and not this time (refused or expired in the last 7 days and not asked
 again). What happens soonest comes first in each open group, and what ended last in the last one.
-Each group hides when empty. An approved request has a button to buy it at its link, if
-it has one, and one to say it was bought, which opens its page at what it cost.
+Each group hides when empty. A request opens from anywhere on it but its buttons. An approved one says
+where it is sold and has a button that opens the shop, if it has a link, and one to say it was
+bought, which opens its page at what it cost.
 Below them are links to history, stats, gift ideas, and, until something is, saving for something. A fixed bottom button reads `ask for
 something`.
 
 ### NOD-32
 `to decide` shows the partner's waiting requests oldest first as full cards: title, price, link,
-category, the answers (NOD-13), how long ago it was asked, the last thing said (NOD-45), the partner's allowance and
+category, the answers (NOD-13; why now as it was written, the rest as short sentences), how long ago it was asked, the last thing said (NOD-45), the partner's allowance and
 purchase limit with this request added, the decision buttons (NOD-17), and `buy it for <partner>` (NOD-59). Under them, the partner's cooling requests are
 listed with time left and a `no`, `skip the wait`, and `buy it for <partner>` on each. `no` always opens a note first, so
 one tap refuses nothing. Then come the decisions that can still be changed (NOD-40, NOD-52, NOD-59): the
