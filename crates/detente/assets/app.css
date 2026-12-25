@@ -840,6 +840,7 @@ button.good.primary.busy::after { border-color: var(--bg) transparent var(--bg) 
 :is(.thread, #review, .ending) .compose:not(.used) > textarea:placeholder-shown { min-height: 44px; height: 44px; }
 .compose.quiet:not(.used):has(> textarea:placeholder-shown) > .buttons { display: none; }
 .lead { display: flex; margin-top: 8px; }
+.ending > input { display: block; width: 100%; margin-top: 8px; }
 .lead > :is(button, a) { flex: 1; min-width: 0; min-height: 48px; padding: 8px 4px; font-size: clamp(14px, 4vw, 16px); }
 /* How to merge, at the side of what merges. */
 .way { position: relative; order: 1; flex: none; display: flex; align-items: center; justify-content: center; width: 44px;

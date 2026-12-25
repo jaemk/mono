@@ -4890,6 +4890,45 @@ test("an issue is read, commented on, edited, labeled, assigned, closed, and reo
   await settle(window);
   assert.deepEqual(sent.at(-1).body, { action: "state", open: false, issue: true, reason: "completed" });
   assert.deepEqual([view.querySelector(".chip").textContent, view.querySelector(".chip").className], ["closed, done", "chip done"]);
+  given["/api/pull/o/r/8/act"] = { state: "open", stateReason: null };
+  turns.click();
+  await settle(window);
+
+  // Closed as a duplicate, it may be said of which: by number, name, or address, there or here.
+  const first = view.querySelector(".ending > input");
+  assert.equal(first.hidden, true);
+  choose(window, why, "duplicate");
+  assert.deepEqual([first.hidden, window.document.activeElement, turns.textContent], [false, first, "Close as duplicate"]);
+  const sends = sent.length;
+  box.value = "see there";
+  first.value = "the other one";
+  turns.click();
+  await settle(window);
+  assert.equal(view.querySelector(".ending > [role=status]").textContent, "Name the issue as #12, owner/name#12, or by its address.");
+  assert.equal(sent.length, sends, "nor is what is written sent");
+  box.value = "";
+  const names = { 12: ["o", "r", 12], "#12": ["o", "r", 12], "a/b#3": ["a", "b", 3], "https://github.com/a/b/issues/4#issuecomment-1": ["a", "b", 4], "https://detente.example/issue/a/b/5": ["a", "b", 5] };
+  for (const [text, [owner, repo, number]] of Object.entries(names)) {
+    given["/api/pull/o/r/8/act"] = { state: "CLOSED", stateReason: "DUPLICATE", duplicateOf: { number, repository: { nameWithOwner: `${owner}/${repo}` } } };
+    first.value = text;
+    first.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter" }));
+    await settle(window);
+    assert.deepEqual(sent.at(-1).body, { action: "duplicate", id: "I1", of: { owner, repo, number } });
+    const facts = view.querySelector("header .facts");
+    assert.match(facts.textContent, owner === "o" ? /^closed, duplicateof #12/ : new RegExp(`^closed, duplicateof ${owner}/${repo}#${number}`));
+    assert.equal(facts.querySelector("a").getAttribute("href"), `/issue/${owner}/${repo}/${number}`);
+    assert.equal(first.hidden, true);
+    given["/api/pull/o/r/8/act"] = { state: "open", stateReason: null };
+    turns.click();
+    await settle(window);
+    assert.match(view.querySelector("header .facts").textContent, /^open/);
+  }
+  first.value = "";
+  given["/api/pull/o/r/8/act"] = { state: "closed", stateReason: "duplicate" };
+  turns.click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { action: "state", open: false, issue: true, reason: "duplicate" });
+  assert.equal(view.querySelector(".chip").textContent, "closed, duplicate");
 
   // Its title and description are edited as an issue's.
   given["/api/pull/o/r/8/act"] = { title: "Fixed", body: "now", bodyHTML: "<p>now</p>" };

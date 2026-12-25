@@ -151,6 +151,7 @@ const LONG = (() => {
   const label = (n, kind, name) => event(n, kind, "cliAutomation", { label: { name } });
   const mention = (n) => event(n, "CrossReferenced", "BagToad", { source: { __typename: "PullRequest", number: 15300 + n, title: "Read the tree once", repository: { nameWithOwner: "cli/cli" } } });
   return { ...ISSUE, id: "I2", number: 44930, title: "Tracking issue for installing skills", blockedBy: null,
+    state: "CLOSED", stateReason: "DUPLICATE", duplicateOf: { number: 44929, repository: { nameWithOwner: "cli/cli" } },
     comments: { totalCount: 6, nodes: [said(2, "BagToad", "This tracks what is left."), said(4, "github-actions", "Nothing happened here for 30 days.", "OUTDATED"), said(6, "babakks", "The tree is read once now."),
       ...[20, 21, 22].map((n) => said(n, "a-triage-bot-of-a-long-name", "Nothing happened here for 30 days.", "OUTDATED")), said(40, "williammartin", "What is left is the lock file.")] },
     timelineItems: { nodes: [label(1, "Labeled", "enhancement"), label(1, "Labeled", "gh-skill"), label(1, "Unlabeled", "needs-triage"), event(3, "Assigned", "BagToad", { assignee: { login: "babakks" } }), ...[10, 11, 12, 13, 14, 41, 42].map(mention)] } };
@@ -390,11 +391,14 @@ function answer(url) {
   await page.locator(".ending select").selectOption("not_planned");
   await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
   await shot("issue-end");
+  await page.locator(".ending select").selectOption("duplicate");
+  await shot("issue-duplicate");
   await page.locator("#bar button", { hasText: "Comment" }).click();
   await page.keyboard.type("Thanks @b");
   await page.locator(".mentions button").first().waitFor();
   await shot("mention");
   await open("/issue/cli/cli/44930", "textarea");
+  await shot("issue-closed");
   await page.locator("details.card > summary", { hasText: "Conversation" }).evaluate((e) => e.scrollIntoView());
   await shot("conversation");
   await page.locator(".lull > summary").click();
