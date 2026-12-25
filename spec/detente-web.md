@@ -72,8 +72,8 @@ Times are relative (`3h ago`, `2w ago`, `5mo ago`, `2y ago`) with the date as th
 colored chip (open, draft, merged, closed), and what a title has between backticks is code.
 
 ### DWEB-11
-A pull request's page shows its title, state, branches, checks (failed first), reviewers,
-description, and conversation, then its files in one scroll. A description of more than about 12
+A pull request's page shows its title, state, branches,
+description, conversation, checks (failed first), and details (DWEB-105), then its files in one scroll. A description of more than about 12
 lines is cut until "Show all". A file's name stays
 at the top of the screen while its lines are scrolled. Each line has its number (the column as
 wide as the file's largest), a `+` or `-` sign, and its code. Long lines wrap where a word ends
@@ -169,7 +169,7 @@ archived but not of a repository named. GitHub's `/<owner>/<repo>/pulls` and `/i
 host redirect there, and the first page's box also opens `owner/repo`.
 
 ### DWEB-24
-A menu above the files shows all changes, the changes since the user's last review (when the
+A menu above the files, where there is more than one commit, shows all changes, the changes since the user's last review (when the
 head has moved since), or one commit's (the commits listed newest first). A commit's
 changes are only read: no threads, viewed marks, or line comments. Those since a review and those
 of the newest commit take comments (DWEB-86), but have no viewed marks. When the branch was
@@ -522,9 +522,9 @@ where it is installed; the refusal without it says so, and leads to where it is 
 
 ### DWEB-65
 What GitHub's own pages of a pull request and an issue offer besides, by what the user may do
-there. A card, "Milestone and notifications", puts it in one of the open milestones or takes it out, subscribes to it or
-not, and locks the conversation (asked about first) or unlocks it. Cards list the issues a pull
-request closes, and for an issue its pull requests, the issue it is part of, its sub-issues, and the
+there. The details (DWEB-105) put it in one of the open milestones or take it out, subscribe to it or
+not, and lock the conversation (asked about first) or unlock it. They list the issues a pull
+request closes; cards list for an issue its pull requests, the issue it is part of, its sub-issues, and the
 issues it is blocked by. The description takes reactions as a comment does. A
 comment can be hidden for everyone, with one of GitHub's reasons, and unhidden; a hidden one is a
 line saying why until it is asked for. A merged pull request can be reverted, which opens a pull
@@ -841,6 +841,15 @@ A pull request read again on the page, by the banner, Refresh, "Resolve all", or
 comments, shows the same line of the same file as before at the same height, or the review when that was in
 sight. Where the line is gone it is the file, and where the file is, the start of the files. A reader who
 moves on while it is read stays there.
+
+### DWEB-105
+What is set on a pull request or an issue is in one fold, "Details", whose line says only what is set: the
+review's state (else how many reviewers), who is assigned, labels, milestone, the issues it closes, and that
+it is locked, by name when there is one and counted when there are more. In it each has a row, with what sets it
+at the end of the row for who may, and what is set under it; what is neither set nor the reader's to set has
+none. What can be picked is read when the fold first opens. The conversation comes right after the description;
+where nobody said anything it is "Activity", and where nothing happened either it is not there. "Hide resolved
+threads" is there once a thread is resolved.
 
 ### DWEB-120
 A run says beside how it stands how many of its jobs failed, or are done while it goes on ("failed: 2 of 14

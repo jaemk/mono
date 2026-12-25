@@ -389,9 +389,9 @@ function answer(url) {
     await shot("split");
   }
   await open(`/pr/cli/cli/${number}`, ".ln");
-  for (const name of ["Linked issues", "Milestone and"]) await page.locator("details.card > summary", { hasText: name }).click();
-  await page.locator("details.card", { hasText: "Linked issues" }).evaluate((e) => e.scrollIntoView());
-  await shot("more");
+  await page.locator("details.card > summary", { hasText: "Details" }).click();
+  await page.locator("details.card:has(.detail)").evaluate((e) => e.scrollIntoView());
+  await shot("details");
   await to("#review");
   await shot("review");
   await unfold();
@@ -405,9 +405,9 @@ function answer(url) {
   await page.locator("#merge").getByRole("button", { name: "Merge 2 pull requests" }).click();
   await to("#merge");
   await shot("stack-merge");
-  await page.locator("details.card > summary", { hasText: "Reviewers" }).click();
+  await page.locator("details.card > summary", { hasText: "Details" }).click();
   await page.getByRole("button", { name: /^Dismiss the review/ }).first().click();
-  await page.locator("details.card > summary", { hasText: "Reviewers" }).evaluate((e) => e.scrollIntoView());
+  await page.locator("details.card:has(.detail)").evaluate((e) => e.scrollIntoView());
   await shot("dismiss");
   await page.locator("details.thread[open] textarea").first().fill("Done in the last commit.");
   await page.locator("details.thread[open] .compose").first().evaluate((e) => e.scrollIntoView({ block: "center" }));
@@ -458,8 +458,8 @@ function answer(url) {
   await to("#merge");
   await shot("merged");
   await open(`/pr/cli/cli/${HELD}`, ".ln");
-  await page.locator("details.card > summary", { hasText: "Labels" }).click();
-  await page.locator("details.card > summary", { hasText: "Reviewers" }).click();
+  await page.locator("details.card:has(.detail)").evaluate((e) => e.scrollIntoView({ block: "center" }));
+  await shot("folds");
   await page.locator("details.card > summary", { hasText: "Checks" }).click();
   await page.locator("details.quiet > summary", { hasText: "cancelled" }).click();
   await page.locator("details.card:has(.quiet)").evaluate((e) => e.scrollIntoView());

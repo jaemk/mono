@@ -251,12 +251,23 @@ details.card > .body .row:last-child { border-bottom: 0; }
 .check > .chip { font-size: 13px; }
 /* What it is on the left, what can be done to it at the end of its line, and what that shows under both. */
 .check.with { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; min-height: 40px; padding: 4px 0; }
-.with > :first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.with > :first-child { flex: 1 1 120px; min-width: 0; overflow-wrap: anywhere; }
+.check.with, .detail { max-width: 640px; }
 .beside { display: contents; }
 .beside > button { min-height: 40px; padding: 4px 14px; font-size: 14px; }
 .beside > .buttons { margin: 0; }
 .beside > :not(button) { flex: 0 0 100%; }
 .beside > :empty { display: none; }
+/* What is set on a pull request, a row each: its name, what sets it at the end of the line, and what is set under both. */
+.detail { display: flex; flex-wrap: wrap; gap: 0 12px; align-items: center; min-height: 52px; padding: 3px 0; }
+.detail + .detail { border-top: 1px solid var(--line); }
+.detail > b { flex: 1 0 84px; font-weight: 500; }
+.detail > .buttons { flex: 0 1 auto; min-width: 0; margin: 0; }
+.detail > .buttons:has(> input) { flex: 4 1 220px; flex-wrap: nowrap; justify-content: end; }
+.detail > .buttons > select { min-width: 0; max-width: min(56vw, 340px); }
+.detail > :is(div:not(.buttons), .sure, [role=status]) { flex: 0 0 100%; }
+.detail > :empty, .detail > .buttons > input:placeholder-shown ~ button { display: none; }
+.detail > .labels { margin: 0 0 6px; }
 .avatar { width: 20px; height: 20px; border-radius: 50%; vertical-align: -5px; margin-right: 6px; background: var(--panel); }
 .who { color: var(--text); font-weight: 600; text-decoration: none; }
 /* A person or an organization (DWEB-96). */
@@ -727,6 +738,7 @@ h1.crumbs a { text-decoration: none; }
 .hide-done .own:not(:has(.thread:not(.done))) { display: none; }
 .thread .was { margin: 4px 0 8px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 .check .plain { margin: -6px 0 -6px 8px; padding: 11px 0; font-size: 0.9em; }
+.beside > .plain { margin: 0; }
 .thread > summary {
   position: relative; min-height: 44px; display: flex; flex-wrap: wrap; align-items: center; align-content: center; gap: 0 8px;
   padding: 6px 24px 6px 0; cursor: pointer; font-size: 13px;

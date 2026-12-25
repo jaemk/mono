@@ -2042,7 +2042,7 @@
       holder.replaceChildren(...present([
         since && pill("wait", since.commits ? `${plural(since.commits, "new commit")} since your review` : "Changed since your review", since.show),
         word && pill(color, some || `Checks ${word}`, go(() => unfolded("Checks"))),
-        decided && pill(STATES[pull.reviewDecision][0], decided, go(() => unfolded("Reviewers"))),
+        decided && pill(STATES[pull.reviewDecision][0], decided, go(() => unfolded("Details"))),
         (here || threads) > 0 && page.nextThread
           && pill("wait", here ? plural(here, "open thread") : `${plural(threads, "open thread")} in all changes`, () => page.nextThread()),
         merge && pill(...merge, go(() => $("view").querySelector("#merge"))),
@@ -2312,16 +2312,55 @@
     return holder;
   }
 
+  /** A row of the details: its name, what sets it at the end of its line, and what is set under both. */
+  const detail = (name, control, ...set) => el("div", { class: "detail" }, el("b", {}, name), control, ...set);
+
+  /**
+   * What is set on a pull request or an issue, and setting it: a fold whose line says what is, with
+   * a row for each. A part gives its `row`, what the line says of it by `set`, and by `offer`
+   * reads what can be picked once the fold opens.
+   */
+  function details(page, ...parts) {
+    const rows = present(parts);
+    if (!rows.length) return null;
+    const title = el("span", {});
+    const box = card(title, false, rows.map(({ row }) => row));
+    page.detailed = () => {
+      const said = present(rows.map(({ set }) => set && set()));
+      title.replaceChildren("Details", ...(said.length ? [" ", el("span", { class: "muted small within" }, said.flatMap((one, i) => (i ? [", ", one] : [one])))] : []));
+      box.hidden = rows.every(({ row }) => row.hidden);
+    };
+    box.addEventListener("toggle", () => { if (box.open) for (const { offer } of rows) if (offer) offer(); });
+    page.detailed();
+    page.parts.push(page.detailed);
+    return box;
+  }
+
+  /** Gives `use` what `url` answers, once: what goes wrong `status` says, and then it is asked for again the next time. */
+  function once(url, status, use) {
+    let asked = false;
+    return () => {
+      if (asked) return;
+      asked = true;
+      ask(url).then((found) => {
+        status.textContent = "";
+        use(found);
+      }).catch((error) => {
+        asked = false;
+        status.textContent = error.message;
+      });
+    };
+  }
+
   /** Who the pull request is assigned to, and changing that. */
   function assignees(pull, page) {
     let names = (pull.assignees?.nodes || []).map((a) => a.login);
     const faces = new Map((pull.assignees?.nodes || []).map((a) => [a.login, a]));
-    const can = page && may(pull, "TRIAGE");
+    const can = may(pull, "TRIAGE");
     if (!names.length && !can) return null;
     let all = [];
     const chips = el("div", { class: "labels" });
     const status = el("span", { class: "small", role: "status" });
-    const title = el("span", {});
     const options = el("datalist", { id: "assignees-offered" });
     const login = el("input", { type: "text", placeholder: "GitHub user", "aria-label": "User to assign", autocapitalize: "none", list: options.id });
     const save = (buttons, name, on) => act(buttons, status, async () => {
@@ -2334,23 +2373,24 @@
       const name = login.value.trim().replace(/^@/, "");
       return name ? save([add], name, true) : null;
     } } }, "Assign");
-    const self = page?.user && el("button", { type: "button", on: { click: () => save([self], page.user, true) } }, "Assign yourself");
+    const self = el("button", { type: "button", class: "plain", on: { click: () => save([self], page.user, true) } }, "Assign yourself");
     function draw() {
-      if (self) self.hidden = names.some((name) => name.toLowerCase() === page.user.toLowerCase());
-      title.replaceChildren(`Assignees (${names.length})`, ...(names.length ? [" ", el("span", { class: "muted small within" }, names.join(", "))] : []));
-      chips.replaceChildren(...names.map((name) => el("span", { class: "label" }, avatar(faces.get(name)), name,
-        can && el("button", { type: "button", "aria-label": `Unassign ${name}`, on: { click: function () { save([this], name, false); } } }, "x"))));
+      const mine = names.some((name) => name.toLowerCase() === page.user?.toLowerCase());
+      chips.replaceChildren(...names.map((name) => el("span", { class: can ? "label" : "label only" }, avatar(faces.get(name)), name,
+        can && el("button", { type: "button", "aria-label": `Unassign ${name}`, on: { click: function () { save([this], name, false); } } }, "x"))),
+      ...present([can && page.user && !mine && self]));
       options.replaceChildren(...all.filter((name) => !names.includes(name)).map((name) => el("option", { value: name })));
+      page.detailed?.();
     }
-    const box = card(title, false, chips, can && el("div", { class: "buttons" }, self, login, options, add, status));
-    box.addEventListener("toggle", () => {
-      if (box.open && can) people(page.api).then((found) => {
+    draw();
+    return {
+      row: detail("Assignees", can && el("div", { class: "buttons" }, login, options, add), status, chips),
+      set: () => names.length > 0 && (names.length > 1 ? plural(names.length, "assignee") : `assigned to ${names[0]}`),
+      offer: can && (() => people(page.api).then((found) => {
         all = found;
         draw();
-      });
-    });
-    draw();
-    return box;
+      })),
+    };
   }
 
   /** Each reviewer's review that counts: one approving or refusing stands though they said more since. */
@@ -2373,7 +2413,8 @@
       if (!remove) login.value = "";
       await page.changed();
     });
-    const requested = (login, user, face) => el("div", { class: "check" }, avatar(face), `${login} `, el("span", { class: "wait" }, "requested"),
+    const reviewer = (user, name, stands, ...acts) => el("div", { class: "check with" }, el("span", {}, avatar(user), `${name} `, stands), el("div", { class: "beside" }, ...acts));
+    const requested = (login, user, face) => reviewer(face, login, el("span", { class: "wait" }, "requested"),
       open() && user && el("button", { type: "button", class: "plain", "aria-label": `Take back the request to ${login}`,
         on: { click: function () { request([this], login, true); } } }, "Take back"));
     /** Whether it is being asked why a review is dismissed: what is written for it is not taken away. */
@@ -2392,7 +2433,6 @@
         draw();
       } } }, "Cancel"));
     };
-    const title = el("span", {});
     const list = el("div", {});
     const names = el("datalist", { id: "reviewers-offered" });
     const login = el("input", { type: "text", placeholder: "User or org/team", "aria-label": "Reviewer to request", autocapitalize: "none", list: names.id });
@@ -2401,13 +2441,12 @@
       if (!name) return null;
       return request([ask], name);
     } } }, "Request");
-    const adding = el("div", { class: "buttons" }, login, names, ask, status);
-    const box = card(title, false, list, adding);
-    const holder = el("div", {});
+    const adding = el("div", { class: "buttons" }, login, names, ask);
+    const row = detail("Reviewers", adding, status, list);
+    let many = 0;
     // Only who reviews is drawn anew when it changes: the box to ask one in may be being written in.
     const draw = () => {
       if (dismissing) return;
-      title.replaceChildren(...present(["Reviewers ", state(pull.reviewDecision)]));
       const asked = (pull.reviewRequests?.nodes || []).map((r) => r.requestedReviewer).filter(Boolean);
       const rows = reviewsOf(pull).map((review) => {
         // An app is asked as `NAME[bot]`; of those, GitHub takes only Copilot.
@@ -2416,7 +2455,7 @@
           && !asked.some((a) => a.login === review.author.login);
         const stands = open() && may(pull, "WRITE") && review.databaseId && ["APPROVED", "CHANGES_REQUESTED"].includes(review.state);
         const asks = el("div", {});
-        return el("div", { class: "check" }, avatar(review.author), `${who(review.author)} `, state(review.state),
+        return reviewer(review.author, who(review.author), state(review.state),
           stands && el("button", { type: "button", class: "plain", "aria-label": `Dismiss the review of ${who(review.author)}`,
             on: { click: () => {
               dismissing = true;
@@ -2431,18 +2470,20 @@
       for (const a of asked) {
         rows.push(requested(a.login || a.combinedSlug || a.name || "someone", Boolean(a.login || a.combinedSlug) && !["Bot", "Mannequin"].includes(a.__typename), a));
       }
+      many = rows.length;
       list.replaceChildren(...rows);
       adding.hidden = !open();
-      if (!rows.length && !open()) box.remove();
-      else if (!box.parentElement) holder.append(box);
+      row.hidden = !rows.length && !open();
     };
-    // Who can be asked is read when the card first opens, and offered as the name is typed.
-    const offer = () => people(page.api).then((all) => names.replaceChildren(
-      ...all.filter((name) => name !== who(pull.author)).map((name) => el("option", { value: name }))));
-    box.addEventListener("toggle", () => { if (box.open && open()) offer(); });
     draw();
     page.parts.push(draw);
-    return holder;
+    return {
+      row,
+      set: () => state(pull.reviewDecision) || (many > 0 && plural(many, "reviewer")),
+      // Offered as the name is typed.
+      offer: () => open() && people(page.api).then((found) => names.replaceChildren(
+        ...found.filter((name) => name !== who(pull.author)).map((name) => el("option", { value: name })))),
+    };
   }
 
   /** The pull request's labels, and changing them. */
@@ -2450,7 +2491,6 @@
     let names = (pull.labels?.nodes || []).map((l) => l.name);
     const chips = el("div", { class: "labels" });
     const status = el("span", { class: "small", role: "status" });
-    const title = el("span", {});
     const pick = el("select", { "aria-label": "Label to add" });
     const colors = new Map((pull.labels?.nodes || []).map((l) => [l.name, l.color]));
     let all = [];
@@ -2463,100 +2503,112 @@
     const can = may(pull, "TRIAGE");
     if (!names.length && !can) return null;
     function draw() {
-      title.replaceChildren(`Labels (${names.length})`, ...(names.length ? [" ", el("span", { class: "small within" }, names.map((name) => tagged({ name, color: colors.get(name) })))] : []));
       chips.replaceChildren(...names.map((name) => el("span", { class: can ? "label" : "label only" }, tagged({ name, color: colors.get(name) }),
         can && el("button", { type: "button", "aria-label": `Remove ${name}`, on: { click: () => save(name, false) } }, "x"))));
       // Rebuilt, as a phone's picker lists hidden options too.
       const left = all.filter((name) => !names.includes(name));
       pick.replaceChildren(el("option", { value: "" }, "Add a label"),
         ...left.map((name) => el("option", { value: name }, name)));
+      page.detailed?.();
     }
     pick.addEventListener("change", () => {
       const name = pick.value;
       pick.value = "";
       if (name) save(name, true);
     });
-    let loaded = false;
-    const box = card(title, false, chips, can && el("div", { class: "buttons" }, pick, status));
-    box.addEventListener("toggle", () => {
-      if (!box.open || loaded || !can) return;
-      loaded = true;
-      ask(`${page.api}/labels`).then((listed) => {
+    draw();
+    return {
+      row: detail("Labels", can && el("div", { class: "buttons" }, pick), status, chips),
+      set: () => names.length > 0 && (names.length > 1 ? plural(names.length, "label") : tagged({ name: names[0], color: colors.get(names[0]) })),
+      offer: can && once(`${page.api}/labels`, status, (listed) => {
         all = listed.map((l) => l.name);
         for (const l of listed) if (l.color) colors.set(l.name, l.color);
-        status.textContent = "";
         draw();
-      }).catch((error) => {
-        // Asked again when the card is next opened.
-        loaded = false;
-        status.textContent = error.message;
-      });
-    });
-    draw();
-    return box;
+      }),
+    };
+  }
+
+  /** How issues or pull requests beside the one shown are called and stand. */
+  const besides = (nodes, kind) => nodes.map((of) => el("div", { class: "check" }, chip(of), " ",
+    el("a", { href: `/${kind}/${of.repository.nameWithOwner}/${of.number}` }, numbered(of)), " ", titled(of.title)));
+  const numbered = ({ repository: { nameWithOwner: repo }, number }) => (repo.toLowerCase() === repoShown().toLowerCase() ? `#${number}` : `${repo}#${number}`);
+
+  /** The issues that merging the pull request closes. */
+  function closes(pull) {
+    const nodes = present(pull.linked?.nodes || []);
+    if (!nodes.length) return null;
+    return {
+      row: detail("Linked issues", null, el("div", {}, besides(nodes, "issue"))),
+      set: () => `closes ${nodes.length > 1 ? plural(nodes.length, "issue") : numbered(nodes[0])}`,
+    };
   }
 
   /** Issues or pull requests beside the one shown, by `title`, with how each stands. */
   function linked(title, found, kind, total) {
-    const nodes = (found?.nodes || []).filter(Boolean);
-    if (!nodes.length) return null;
-    return card(`${title} (${total ?? nodes.length})`, false, nodes.map((of) => {
-      const repo = of.repository.nameWithOwner;
-      return el("div", { class: "check" }, chip(of), " ",
-        el("a", { href: `/${kind}/${repo}/${of.number}` }, repo.toLowerCase() === repoShown().toLowerCase() ? `#${of.number}` : `${repo}#${of.number}`), " ", titled(of.title));
-    }));
+    const nodes = present(found?.nodes || []);
+    return nodes.length > 0 && card(`${title} (${total ?? nodes.length})`, false, besides(nodes, kind));
   }
 
-  /** The milestone it is in, whether its reader is told of what happens on it, and locking it. */
-  function more(pull, page) {
-    const status = el("span", { class: "small", role: "status" });
-    const title = el("span", {});
+  /** The milestone it is in. */
+  function milestone(pull, page) {
     const can = may(pull, "TRIAGE");
-    const writes = may(pull, "WRITE");
+    if (!pull.milestone && !can) return null;
+    const status = el("span", { class: "small", role: "status" });
     let all = [];
     const pick = el("select", { "aria-label": "Milestone", on: { change: () => act([pick], status, async () => {
       const done = await send(`${page.api}/act`, { action: "milestone", number: pick.value ? Number(pick.value) : null });
       pull.milestone = done.milestone;
     }).then(draw) } });
-    const tell = el("button", { type: "button", on: { click: () => act([tell], status, async () => {
-      Object.assign(pull, await send(`${page.api}/act`, { action: "subscribe", id: pull.id, on: pull.viewerSubscription !== "SUBSCRIBED" }));
-      draw();
-    }) } });
-    const lock = el("button", { type: "button", on: { click: () => {
-      const turn = () => act([lock], status, async () => {
-        Object.assign(pull, await send(`${page.api}/act`, { action: "lock", on: !pull.locked }));
-        draw();
-      });
-      if (pull.locked) turn();
-      else sure(row, "Lock the conversation? Only those with write access can comment.", "Lock", turn);
-    } } });
     function draw() {
-      const about = [pull.milestone?.title, pull.viewerSubscription === "SUBSCRIBED" && "subscribed", pull.locked && "locked"].filter(Boolean);
-      title.replaceChildren("Milestone and notifications", ...(about.length ? [" ", el("span", { class: "muted small" }, about.join(", "))] : []));
       const offered = [...(pull.milestone && !all.some((m) => m.number === pull.milestone.number) ? [pull.milestone] : []), ...all];
       pick.replaceChildren(el("option", { value: "" }, "No milestone"), ...offered.map((m) => el("option", { value: m.number }, m.title)));
       pick.value = pull.milestone?.number ?? "";
-      tell.textContent = pull.viewerSubscription === "SUBSCRIBED" ? "Unsubscribe" : "Subscribe";
-      lock.textContent = pull.locked ? "Unlock conversation" : "Lock conversation";
+      page.detailed?.();
     }
-    const row = el("div", { class: "buttons" }, can && pick, pull.viewerCanSubscribe && tell, writes && lock, status);
-    if (!pull.milestone && !can && !pull.viewerCanSubscribe) return null;
-    const box = card(title, false, !can && pull.milestone && el("p", { class: "small" }, `Milestone: ${pull.milestone.title}`), row);
-    let read = false;
-    box.addEventListener("toggle", () => {
-      if (!box.open || read || !can) return;
-      read = true;
-      ask(`${page.api}/milestones`).then((found) => {
+    draw();
+    return {
+      row: detail("Milestone", can ? el("div", { class: "buttons" }, pick) : el("span", {}, pull.milestone.title), status),
+      set: () => pull.milestone && `milestone ${pull.milestone.title}`,
+      offer: can && once(`${page.api}/milestones`, status, (found) => {
         all = found;
         draw();
-      }).catch((error) => {
-        // Asked again when the card is next opened.
-        read = false;
-        status.textContent = error.message;
-      });
-    });
+      }),
+    };
+  }
+
+  /** Whether its reader is told of what happens on it. */
+  function notified(pull, page) {
+    if (!pull.viewerCanSubscribe) return null;
+    const status = el("span", { class: "small", role: "status" });
+    const turn = el("button", { type: "button", on: { click: () => act([turn], status, async () => {
+      Object.assign(pull, await send(`${page.api}/act`, { action: "subscribe", id: pull.id, on: pull.viewerSubscription !== "SUBSCRIBED" }));
+      draw();
+    }) } });
+    const draw = () => { turn.textContent = pull.viewerSubscription === "SUBSCRIBED" ? "Unsubscribe" : "Subscribe"; };
     draw();
-    return box;
+    return { row: detail("Notifications", el("div", { class: "buttons" }, turn), status) };
+  }
+
+  /** Whether only those with write access may comment. */
+  function locking(pull, page) {
+    const can = may(pull, "WRITE");
+    if (!can && !pull.locked) return null;
+    const status = el("span", { class: "small", role: "status" });
+    const turn = () => act([lock], status, async () => {
+      Object.assign(pull, await send(`${page.api}/act`, { action: "lock", on: !pull.locked }));
+      draw();
+    });
+    const lock = el("button", { type: "button", on: { click: () => {
+      if (pull.locked) turn();
+      else sure(row, "Lock the conversation? Only those with write access can comment.", "Lock", turn);
+    } } });
+    const row = el("div", { class: "buttons" }, lock);
+    const draw = () => {
+      lock.textContent = pull.locked ? "Unlock" : "Lock";
+      page.detailed?.();
+    };
+    draw();
+    return { row: detail("Conversation", can ? row : el("span", { class: "muted" }, "locked"), status), set: () => pull.locked && "locked" };
   }
 
   /** What a pull request's branch rules wait for, of its review and checks. */
@@ -3205,7 +3257,8 @@
       box.replaceWith(conversation(pull, Date.now(), page, true));
       window.scrollTo(0, document.documentElement.scrollHeight - under);
     }) } }, `Load older comments (${left})`);
-    const box = card(`Conversation (${comments.length}${more ? ` of ${comments.length + left}` : ""})`, open,
+    // Without a word said it is only what happened.
+    const box = card(comments.length || more ? `Conversation (${comments.length}${more ? ` of ${comments.length + left}` : ""})` : "Activity", open,
       more && el("p", { class: "buttons" }, more, status),
       (older || before) && el("p", { class: "muted small" },
         outside(pull.url, `Older ${older ? "comments" : "events"} are on GitHub.`)),
@@ -4620,6 +4673,7 @@
     refresh = () => {
       drawIndex();
       page.glance?.();
+      page.hideable?.();
       const [comments, unviewed, pending] = [open().length, files().length, page.pending.ready.length];
       for (const s of sections) s.count();
       own?.count();
@@ -4910,10 +4964,10 @@
         pull.viewerCanUpdate && editPull(page)),
       stackMap(page),
       live(page, () => pull.bodyHTML && description(page), () => pull.bodyHTML),
-      waitingRuns(pull, page), live(page, () => checks(pull, page), () => JSON.stringify([rollup(pull), pull.required])), reviewers(pull, page), assignees(pull, page), labels(pull, page),
-      linked("Linked issues", pull.linked, "issue"), more(pull, page), talk,
+      talk, waitingRuns(pull, page), live(page, () => checks(pull, page), () => JSON.stringify([rollup(pull), pull.required])),
+      details(page, reviewers(pull, page), assignees(pull, page), labels(pull, page), milestone(pull, page), closes(pull), notified(pull, page), locking(pull, page)),
       ranges.commits, ranges.element,
-      el("div", { class: "columns" }, index, el("div", {}, wrapToggle(list), page.suggestions.box, list, progress)),
+      el("div", { class: "columns" }, index, el("div", {}, wrapToggle(list, false, page), page.suggestions.box, list, progress)),
       ranges.steps, stackSteps(page), review, mergeBox(page), banner);
     readerAt = placed;
     ranges.open(!again && !location.hash);
@@ -5062,8 +5116,8 @@
     if (!found) aim();
   }
 
-  /** Whether long lines of code wrap or scroll sideways, kept for the next visit. */
-  function wrapToggle(list, plain = false) {
+  /** Whether long lines of code wrap or scroll sideways, kept for the next visit, and of the pull request of `page` what else is shown. */
+  function wrapToggle(list, plain = false, page = null) {
     const kept = () => {
       try { return window.localStorage.getItem("detente:wrap") !== "off"; } catch { return true; }
     };
@@ -5087,12 +5141,17 @@
     } } });
     beside.checked = split();
     const sides = el("label", { class: "wide-only" }, beside, " Side by side");
+    const hiding = el("label", {}, hide, " Hide resolved threads");
+    if (page) {
+      page.hideable = () => { hiding.hidden = !(page.pull.reviewThreads?.nodes || []).some((t) => t.isResolved); };
+      page.hideable();
+    }
     // Beside buttons there is no room for more than a word on a phone.
     const label = plain === "short" ? el("label", { title: "Wrap long lines" }, box, " Wrap") : el("label", {}, box, " Wrap long lines");
     if (plain) return el("div", { class: "wrap small muted" }, label, " ", plain === "diff" && sides);
     return el("div", { class: "wrap small muted" },
       el("label", {}, box, " Wrap long lines"), " ", sides, " ",
-      el("label", {}, hide, " Hide resolved threads"),
+      hiding,
       el("p", { class: "keys" }, "Keys: j and k files, n and p open threads, v viewed."));
   }
 
@@ -6369,7 +6428,7 @@
     const list = el("div", { class: "commits" });
     const commits = card(title, false, list);
     const one = el("section", { class: "one", "aria-label": "The commit shown", hidden: true });
-    const element = el("div", { class: "pad range" }, select, one);
+    const element = el("div", { class: "range" }, select, one);
     const steps = el("div", {});
 
     /** What the address with `search` shows: "" for all, "since" the review, or a commit's SHA or the start of it. */
@@ -6432,8 +6491,11 @@
         select.append(other);
       } else other.remove();
       select.value = !is ? shown : n < 0 ? "other" : listed[n].sha;
+      // One commit is all the changes.
+      select.hidden = !shown && !since && total() === 1;
       [...list.querySelectorAll("a.row")].forEach((row, i) => (i === n ? row.setAttribute("aria-current", "true") : row.removeAttribute("aria-current")));
       one.hidden = !is;
+      element.classList.toggle("pad", is || !select.hidden);
       if (!is) {
         steps.replaceChildren();
         return;
@@ -6583,6 +6645,7 @@
       draw();
     });
     drawTitle();
+    draw();
     readCommits();
     return { commits, element, steps, read,
       /** Shows what the address names, and goes to it when `there`. */
@@ -6682,11 +6745,11 @@
         live(page, () => el("div", { class: "facts small" }, chip(issue), issue.issueType && el("span", {}, issue.issueType.name), by(issue.author, issue.createdAt, Date.now(), true))),
         issue.viewerCanUpdate && editPull(page)),
       live(page, () => issue.bodyHTML && description(page), () => issue.bodyHTML),
-      assignees(issue, page), labels(issue, page),
+      details(page, assignees(issue, page), labels(issue, page), milestone(issue, page), notified(issue, page), locking(issue, page)),
       linked("Part of", issue.parent && { nodes: [issue.parent] }, "issue"),
       linked("Blocked by", issue.blockedBy, "issue", issue.blockedBy?.totalCount),
       linked("Sub-issues", issue.subIssues, "issue", issue.subIssues?.totalCount),
-      linked("Linked pull requests", issue.linked, "pr"), more(issue, page),
+      linked("Linked pull requests", issue.linked, "pr"),
       live(page, () => conversation(issue, Date.now(), page, true)),
       mute ? el("p", { class: "pad muted" }, "The conversation is locked: only those with write access can comment.") : el("div", { class: "pad" }, write.element), banner);
     redraw();
