@@ -292,6 +292,9 @@ details.card > .body .row:last-child { border-bottom: 0; }
 }
 .dots .icon { width: 20px; height: 20px; }
 .dots[aria-expanded=true] { color: var(--accent); }
+/* A comment hidden on GitHub is the line of who wrote it. */
+.said.folded > :not(.about-it), .folded > .about-it > .dots { display: none; }
+.about-it > .shows { flex: none; min-height: 44px; margin: -10px 0 -10px auto; padding: 0; }
 .menu { margin: 6px 0; padding: 8px; border-radius: 8px; background: var(--panel); }
 .menu > * { padding: 4px 12px; background: var(--bg); }
 .menu > :not(select) { font-size: 14px; }
@@ -757,7 +760,9 @@ h1.crumbs a { text-decoration: none; }
 }
 .files input { width: 100%; margin-top: 8px; }
 .files .to .path { flex: 1 1 60%; min-width: 0; overflow-wrap: anywhere; }
-.event { padding: 6px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.event, .lull { padding: 6px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.lull { padding: 0; }
+.lull:nth-child(1 of .lull, .said, .event) { border-top: 0; }
 .event:first-child { border-top: 0; }
 .event code { font-size: 12px; }
 

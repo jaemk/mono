@@ -4414,7 +4414,7 @@ test("a file is commented on and viewed whole, and the conversation says what ha
   assert.deepEqual(events, [
     "aaaaaaa add f by Ann", "bbbbbbb more by ann", "bbbbbbb less by ghost",
     "ann force-pushed a commit -> bbbbbbb", "ann asked core to review", "ghost asked for a review",
-    "ann asked bo to review", "ann added the label bug", "ann removed the label bug",
+    "ann asked bo to review", "ann added the label bug and removed bug",
     "ann marked this ready for review", "ann made this a draft", "ann changed the title from a to b", "ann dismissed the review of bo: stale", "ann changed the base from main to next", "ann enabled auto-merge",
     "ann disabled auto-merge: Head changed", "ann added this to the merge queue", "ann removed this from the merge queue",
     "ann closed this", "ann reopened this", "ann merged this into main",
@@ -4840,7 +4840,7 @@ test("an issue is read, commented on, edited, labeled, assigned, closed, and reo
   assert.match(talk.textContent, /Older events are on GitHub\./);
   const events = [...talk.querySelectorAll(".event")];
   assert.deepEqual(events.map((e) => e.textContent.replace(/ \d+\w+ ago$/, "")),
-    ["ann added the label bug", "ann mentioned this in o/r#7 Fix x", "ann mentioned this in o/other#3 Same"]);
+    ["ann added the label bug", "ann mentioned this in #7 Fix x", "ann mentioned this in o/other#3 Same"]);
   assert.deepEqual(events.slice(1).map((e) => e.querySelector("a").getAttribute("href")), ["/pr/o/r/7", "/issue/o/other/3"]);
 
   // A comment is sent as to a pull request, and shows.
@@ -5615,22 +5615,56 @@ test("a comment is hidden for everyone, and one hidden is a line until asked for
   const of = (words) => [...view.querySelectorAll(".said")].find((s) => s.textContent.includes(words));
   const old = of("old news");
   const body = [...old.querySelectorAll("p")].find((p) => p.textContent === "old news");
-  const hidden = () => Boolean(body.closest("[hidden]"));
+  const hidden = () => Boolean(body.closest(".folded"));
   assert.equal(hidden(), true);
-  button(old, "Hidden as off topic. Show").click();
+  assert.match(old.querySelector(".about-it").textContent, /^ann, 3h ago hidden as off topicShow$/);
+  button(old, "Show").click();
   assert.equal(hidden(), false);
-  button(old, "Hidden as off topic. Fold").click();
+  button(old, "Fold").click();
   assert.equal(hidden(), true);
   button(old, "Unhide").click();
   await settle(window);
   assert.deepEqual(sent.at(-1).body, { why: null });
   assert.equal(hidden(), false);
-  assert.doesNotMatch(old.textContent, /Hidden as/);
+  assert.doesNotMatch(old.textContent, /hidden as/);
   const plain = of("plain");
   choose(window, plain.querySelector("select[aria-label='Hide as']"), "OUTDATED");
   await settle(window);
   assert.deepEqual(sent.at(-1).body, { why: "OUTDATED" });
-  assert.ok(button(plain, "Hidden as outdated. Show"));
+  assert.match(plain.querySelector(".about-it").textContent, /hidden as outdatedShow$/);
+});
+
+test("where nothing was said, a conversation is a line that counts what happened and what is hidden", async () => {
+  const at = (day, hour = 0) => `2019-01-${String(day).padStart(2, "0")}T${String(hour).padStart(2, "0")}:00:00Z`;
+  const event = (kind, day, actor, extra) => ({ __typename: `${kind}Event`, createdAt: at(day), actor: { login: actor }, ...extra });
+  const label = (kind, day, actor, name) => event(kind, day, actor, { label: { name } });
+  const asks = (day, login) => event("ReviewRequested", day, "ann", { requestedReviewer: login && { login } });
+  const commit = (day, n) => ({ __typename: "PullRequestCommit", commit: { oid: n.repeat(40), abbreviatedOid: n.repeat(7), messageHeadline: "more", committedDate: at(day), author: { name: "Ann" } } });
+  const push = (day, before, after) => event("HeadRefForcePushed", day, "ann", { beforeCommit: { oid: before.repeat(40), abbreviatedOid: before.repeat(7) }, afterCommit: { oid: after.repeat(40), abbreviatedOid: after.repeat(7) } });
+  const hidden = (id, day) => said(`<p>${id}</p>`, { id, url: `https://github.com/o/r/pull/7#issuecomment-${id.slice(3)}`, createdAt: at(day), isMinimized: true, minimizedReason: "OUTDATED", reactionGroups: [] });
+  const comments = { totalCount: 5, nodes: [said("<p>first</p>", { id: "IC_1", createdAt: at(3) }), hidden("IC_2", 4), said("<p>second</p>", { id: "IC_3", createdAt: at(5) }), hidden("IC_4", 10), hidden("IC_5", 11)] };
+  const timelineItems = { nodes: [
+    label("Labeled", 1, "ann", "bug"), label("Labeled", 1, "ann", "cli"), label("Unlabeled", 1, "ann", "triage"), label("Labeled", 2, "bo", "p1"),
+    label("Unlabeled", 6, "ann", "a"), label("Unlabeled", 6, "ann", "b"), asks(6, "bo"), asks(6, "cy"), asks(6, null), push(6, "a", "b"), push(6, "b", "c"),
+    event("Merged", 7, "ann", { mergeRefName: "main" }), commit(8, "d"), commit(8, "e"), event("Assigned", 8, "cy", { assignee: { login: "cy" } }), event("Unassigned", 8, "cy", { assignee: { login: "cy" } }),
+  ] };
+  const given = answers(pull({ comments, timelineItems, reviews: { nodes: [] }, reviewThreads: { totalCount: 0, nodes: [] } }), [file("a.rs")]);
+  const { view, window } = await page("/pr/o/r/7", given);
+  const talk = card(view, "Conversation");
+  const shown = (of) => [...of.children].map((e) => (e.matches("details") ? e.querySelector("summary").textContent : e.matches(".said") ? e.querySelector(".text").textContent : e.textContent.replace(/ \w+ ago$/, "")));
+  assert.deepEqual(shown(talk.querySelector(".body")), [
+    // What one person did at once is one, and up to three of those in a row are shown.
+    "ann added the labels bug, cli and removed triage", "bo added the label p1", "first", "IC_2", "second",
+    "ann removed the labels a, b", "ann asked bo, cy to review", "ann force-pushed 2 times aaaaaaa -> ccccccc",
+    "ann merged this into main", "2 hidden comments, 2 commits, 2 events"]);
+  const lull = talk.querySelector("details");
+  assert.equal(lull.open, false);
+  assert.deepEqual(shown(lull).slice(1), ["ddddddd more by Ann", "eeeeeee more by Ann", "cy self-assigned this", "cy removed their assignment", "IC_4", "IC_5"]);
+  // The address of one that is folded away and hidden shows it.
+  window.location.hash = "#issuecomment-5";
+  await settle(window);
+  const [meant] = view.querySelectorAll(".aimed");
+  assert.deepEqual([lull.open, meant.querySelector("p").textContent, meant.classList.contains("folded")], [true, "IC_5", false]);
 });
 
 test("a merged pull request is reverted, and its branch restored", async () => {
@@ -6040,7 +6074,7 @@ test("a long issue reads its older comments, says what became of it, and tells o
   assert.equal(card(view, "Details").querySelector("summary .within .tag").textContent, "bug", "read without opening it");
   // Said without the time each has at its end.
   assert.deepEqual([...view.querySelectorAll(".event")].map((e) => e.textContent.replace(/ \w+ ago$/, "")), [
-    "ann self-assigned this", "ann assigned bo", "ann unassigned bo", "ann removed their assignment", "ann added this to the milestone 1.0", "ann took this out of the milestone 1.0",
+    "ann assigned ann, bo", "ann unassigned bo, ann", "ann added this to the milestone 1.0", "ann took this out of the milestone 1.0",
     "ann marked this as a duplicate of o/other#3", "ann marked this as a duplicate", "ann moved this here from o/old", "ann moved this here", "ann locked the conversation", "ann unlocked the conversation",
     "ann closed this as not planned", "ann closed this by #7", "ann closed this as a duplicate", "ann closed this by ccccccc"]);
   assert.deepEqual([...view.querySelectorAll(".event a")].map((a) => a.getAttribute("href")), ["/issue/o/other/3", "/pr/o/r/7", `/commit/o/r/${COMMIT}`]);

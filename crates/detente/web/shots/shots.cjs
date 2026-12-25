@@ -142,6 +142,20 @@ const ISSUE = {
   timelineItems: { nodes: [{ __typename: "AssignedEvent", createdAt, actor: author, assignee: { login: "bo" } }, { __typename: "MilestonedEvent", createdAt, actor: author, milestoneTitle: "2.90" }] },
 };
 
+/** An issue where more happened and was hidden than said. */
+const LONG = (() => {
+  const day = (n) => new Date(Date.now() - (60 - n) * 24 * 3600e3).toISOString();
+  const said = (n, login, body, why) => ({ id: `IC_l${n}`, url: `https://github.com/cli/cli/issues/44930#issuecomment-${n}`, createdAt: day(n), author: { login }, bodyHTML: `<p>${body}</p>`, body,
+    isMinimized: Boolean(why), minimizedReason: why, viewerCanMinimize: true, reactionGroups: [] });
+  const event = (n, kind, login, more) => ({ __typename: `${kind}Event`, createdAt: day(n), actor: { login }, ...more });
+  const label = (n, kind, name) => event(n, kind, "cliAutomation", { label: { name } });
+  const mention = (n) => event(n, "CrossReferenced", "BagToad", { source: { __typename: "PullRequest", number: 15300 + n, title: "Read the tree once", repository: { nameWithOwner: "cli/cli" } } });
+  return { ...ISSUE, id: "I2", number: 44930, title: "Tracking issue for installing skills", blockedBy: null,
+    comments: { totalCount: 6, nodes: [said(2, "BagToad", "This tracks what is left."), said(4, "github-actions", "Nothing happened here for 30 days.", "OUTDATED"), said(6, "babakks", "The tree is read once now."),
+      ...[20, 21, 22].map((n) => said(n, "a-triage-bot-of-a-long-name", "Nothing happened here for 30 days.", "OUTDATED")), said(40, "williammartin", "What is left is the lock file.")] },
+    timelineItems: { nodes: [label(1, "Labeled", "enhancement"), label(1, "Labeled", "gh-skill"), label(1, "Unlabeled", "needs-triage"), event(3, "Assigned", "BagToad", { assignee: { login: "babakks" } }), ...[10, 11, 12, 13, 14, 41, 42].map(mention)] } };
+})();
+
 const FILES = [".github/CONTRIBUTING.md", ".github/workflows/release.yml", ".gitignore", ".golangci.yml", "LICENSE", "Makefile", "README.md",
   "cmd/gen-docs/main.go", "cmd/gh/main.go", "docs/README.md", "docs/images/install.png", "docs/install_linux.md", "go.mod", "go.sum",
   "internal/browser/browser.go", "internal/config/config.go", "internal/config/config_test.go", "internal/greet.go", "pkg/cmd/skill/install.go",
@@ -277,7 +291,7 @@ function answer(url) {
     return { found: url.searchParams.get("issues") ? { issueCount: 1, nodes: [issue] }
       : { ...fixture.pulls.requested, nodes: fixture.pulls.requested.nodes.map((p, i) => ({ ...p, ...(i % 2 === 0 && { labels }) })) } };
   }
-  if (at.startsWith("/api/issue/")) return ISSUE;
+  if (at.startsWith("/api/issue/")) return at.endsWith("/44930") ? LONG : ISSUE;
   if (at.endsWith("/tree")) return url.searchParams.get("path") ? { file: { ...fixture.blob.file, sha: "b".repeat(40) } } : fixture.tree;
   return null;
 }
@@ -377,6 +391,12 @@ function answer(url) {
   await page.keyboard.type("Thanks @b");
   await page.locator(".mentions button").first().waitFor();
   await shot("mention");
+  await open("/issue/cli/cli/44930", "textarea");
+  await page.locator("details.card > summary", { hasText: "Conversation" }).evaluate((e) => e.scrollIntoView());
+  await shot("conversation");
+  await page.locator(".lull > summary").click();
+  await page.locator(".lull").evaluate((e) => e.scrollIntoView());
+  await shot("conversation-lull");
   await open("/about", "main");
   await shot("about");
   await open("/landing", "main");
@@ -502,7 +522,7 @@ function answer(url) {
   await shot("folds");
   await page.locator("details.card > summary", { hasText: "Checks" }).click();
   await page.locator("details.quiet > summary", { hasText: "cancelled" }).click();
-  await page.locator("details.card:has(.quiet)").evaluate((e) => e.scrollIntoView());
+  await page.locator("details.card > summary", { hasText: "Checks" }).evaluate((e) => e.scrollIntoView());
   await shot("held-checks");
   await page.locator(".file").first().evaluate((e) => e.scrollIntoView());
   await page.locator(".head > .dots").first().click();
