@@ -476,6 +476,10 @@ test("detente answers on its host when enabled", { skip: !HOSTS }, async (t) => 
   await expectStatus(await c.get("/api/search?q=x"), 401, "anonymous detente search");
   assert.match(await expectStatus(await c.get("/run/jaemk/mono/1"), 200, "detente run page"), /id="view"/);
   await expectStatus(await c.get("/api/repo/jaemk/mono/run/1"), 401, "anonymous detente run");
+  await expectStatus(await c.get("/api/pull/jaemk/mono/1/commits/checks"), 401, "anonymous detente commit checks");
+  // GitHub's path of a pull request's commit opens that commit.
+  const commit = await c.get("/jaemk/mono/pull/1/commits/abc1234");
+  assert.deepEqual([commit.status, commit.headers.get("location")], [303, "/pr/jaemk/mono/1?commit=abc1234"]);
   // The home screen app: its manifest, each icon it names, and the worker keeping the shell.
   const manifestResp = await c.get("/manifest.webmanifest");
   assert.equal(manifestResp.headers.get("content-type"), "application/manifest+json");

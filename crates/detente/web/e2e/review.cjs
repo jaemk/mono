@@ -274,6 +274,90 @@ test("the newest commit takes comments until another is pushed", async () => {
   assert.deepEqual(wrong, []);
 });
 
+test("the commits are listed, each is a tap away, and going back comes back to the list", async () => {
+  const [first, second] = ["a", "9"].map((c) => c.repeat(40));
+  const where = `/pr/${hub.repo}/${hub.pull.number}`;
+  await signIn(where);
+  await page.locator(".file .ln").first().waitFor();
+  await button("3 commits", page.locator("header.pad")).tap();
+  const list = page.locator(".commits");
+  await list.locator("a.row", { hasText: "checks failed" }).waitFor();
+  assert.deepEqual(await list.locator("a.row b").allInnerTexts(), ["Lock the file once", "Test the frontmatter", "Read the tree once"]);
+  const place = () => page.evaluate(() => Math.round(window.scrollY));
+  await page.waitForFunction(() => window.scrollY > 0);
+  const left = await place();
+
+  const one = page.locator(".one");
+  const files = () => page.locator("section.file").count();
+  /** Waits for the commit `title`, shown with its one file from its start. */
+  const shows = async (title) => {
+    await one.locator("h2", { hasText: title }).waitFor();
+    await page.waitForFunction(() => document.querySelectorAll(".file .ln").length && !document.querySelector(".filling"));
+    assert.equal(await files(), 1);
+  };
+  const top = async () => Math.round((await page.locator(".range").boundingBox()).y);
+  await list.locator("a.row", { hasText: "Read the tree once" }).tap();
+  await shows("Read the tree once");
+  assert.equal(page.url(), `${origin}${where}?commit=${first}`);
+  assert.ok(Math.abs(await top()) < 3, `at ${await top()}`);
+  assert.equal(await one.locator(".message").innerText(), "It was read for <b>every</b> skill.");
+  assert.match(await one.locator(".facts").innerText(), /1 of 3/);
+  assert.match(await page.locator("section.file").innerText(), /frontmatter\.go/);
+  await one.getByRole("link", { name: "Next commit" }).tap();
+  await shows("Test the frontmatter");
+  assert.equal(page.url(), `${origin}${where}?commit=${second}`);
+  assert.ok(Math.abs(await top()) < 3, `at ${await top()}`);
+
+  // Back through them, to where the list was left.
+  await page.goBack();
+  await shows("Read the tree once");
+  await page.goBack();
+  await one.waitFor({ state: "hidden" });
+  await page.waitForFunction((all) => document.querySelectorAll("section.file").length === all, fixture.files.length);
+  assert.equal(page.url(), origin + where);
+  assert.ok(Math.abs(await place() - left) < 3, `at ${await place()}, left at ${left}`);
+  assert.equal(await list.isVisible(), true);
+
+  // A commit's address stays its own, here and as GitHub has it.
+  await page.goForward();
+  await shows("Read the tree once");
+  await page.reload();
+  await shows("Read the tree once");
+  await one.getByRole("link", { name: "All changes" }).tap();
+  await page.waitForFunction((all) => document.querySelectorAll("section.file").length === all, fixture.files.length);
+  await page.goto(`${origin}/${hub.repo}/pull/${hub.pull.number}/commits/${second}`);
+  await shows("Test the frontmatter");
+  assert.equal(page.url(), `${origin}${where}?commit=${second}`);
+  // Nothing is wider than the phone.
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), page.viewportSize().width);
+  assert.deepEqual(wrong, []);
+});
+
+test("merging says how many commits it is of", async () => {
+  hub.ready();
+  await signIn(`/pr/${hub.repo}/${hub.pull.number}`);
+  const merge = page.locator("#merge");
+  await page.locator("#review h2", { hasText: "Your review of 3 commits" }).waitFor();
+  await page.setViewportSize({ width: 360, height: 640 });
+  const says = async (method, label, question) => {
+    await merge.locator("select").selectOption(method);
+    const go = button(label, merge);
+    assert.ok((await go.boundingBox()).height < 50, `${label} is on one line`);
+    await go.tap();
+    await merge.getByText(question, { exact: true }).waitFor();
+  };
+  await says("MERGE", "Merge 3 commits", "Merge 3 commits into trunk?");
+  await button("Cancel", merge).tap();
+  await says("REBASE", "Rebase 3 commits and merge", "Rebase 3 commits onto trunk?");
+  await button("Cancel", merge).tap();
+  await says("SQUASH", "Squash 3 commits and merge", "Squash 3 commits into trunk?");
+  await button("Merge", merge).tap();
+  await merge.getByText("This pull request is merged.").waitFor();
+  const [asked] = did("PUT", "/merge");
+  assert.deepEqual([asked.body.merge_method, asked.body.sha], ["squash", hub.pull.headRefOid]);
+  assert.deepEqual(wrong, []);
+});
+
 test("a stack is merged with what is below it, and followed to its end", async () => {
   hub.stacked();
   await signIn(`/pr/${hub.repo}/${hub.pull.number}`);
@@ -282,7 +366,7 @@ test("a stack is merged with what is below it, and followed to its end", async (
   assert.deepEqual(await map.locator("a.layer b").allInnerTexts(), [`#${hub.pull.number} ${hub.pull.title.replaceAll("`", "")}`, "#11 The lower half", "trunk"]);
   const merge = page.locator("#merge");
   await button("Merge 2 pull requests", merge).tap();
-  await merge.getByText(`Merge #11, #${hub.pull.number} into trunk`).waitFor();
+  await merge.getByText(`Merge 5 commits of #11, #${hub.pull.number} into trunk`).waitFor();
   await button("Merge", merge).tap();
   await merge.getByText("Merged 2 pull requests.").waitFor();
   const [asked] = did("PUT", "/merge-async");

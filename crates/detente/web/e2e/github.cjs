@@ -9,6 +9,12 @@ const REPO = "cli/cli";
 const FILES = {
   "README.md": "# Tools\n", "cmd/gen/main.go": "package main\n", "internal/greet.go": "package internal\n\nfunc Greet() {}\n",
 };
+/** The commits of its pull request, oldest first, each with one of its files and how its checks went. */
+const COMMITS = [
+  { sha: "a".repeat(40), message: "Read the tree once\n\nIt was read for <b>every</b> skill.", file: fixture.files[1], checks: "SUCCESS" },
+  { sha: "9".repeat(40), message: "Test the frontmatter", file: fixture.files[2], checks: "FAILURE" },
+  { sha: fixture.pull.headRefOid, message: "Lock the file once", file: fixture.files[4], checks: "SUCCESS" },
+];
 const README = '<h1>Tools</h1><p><a href="internal/greet.go#L3">greet</a></p>';
 
 /** Starts one: its `url`, what it was `asked`, and `touch`, someone else updating the pull request. */
@@ -16,6 +22,7 @@ async function github(login = "ann") {
   const pull = structuredClone(fixture.pull);
   pull.updatedAt = "2026-12-18T14:20:30Z";
   pull.viewerDidAuthor = false;
+  pull.commits.totalCount = COMMITS.length;
   const viewed = new Set();
   const asked = [];
   const tokens = new Set();
@@ -38,6 +45,8 @@ async function github(login = "ann") {
     node_id: `IC_${made += 1}`, body, body_html: `<p>${body}</p>`, created_at: new Date().toISOString(), user,
     html_url: `https://github.com/${REPO}/pull/${pull.number}`,
   });
+  /** A changed file, as the REST api has it. */
+  const changed = ({ path: filename, from, ...file }) => ({ ...file, filename, previous_filename: from });
   const updated = (at = new Date()) => { pull.updatedAt = at.toISOString(); };
 
   function graphql({ query, variables }) {
@@ -79,6 +88,10 @@ async function github(login = "ann") {
       return { repository: { defaultBranchRef: { name: "trunk" }, viewerPermission: "WRITE", isArchived: false, branches: names("fix/it", "trunk"), tags: names("v1") } };
     }
     if (`${variables.owner}/${variables.name}` !== REPO || variables.number !== pull.number) return { repository: null };
+    if (query.includes("commits(last: 100)")) {
+      const nodes = COMMITS.map((c) => ({ commit: { oid: c.sha, statusCheckRollup: { state: c.checks } } }));
+      return { repository: { pullRequest: { commits: { nodes } } } };
+    }
     if (query.includes("viewerViewedState")) {
       const nodes = fixture.files.map(({ path }) => ({ path, viewerViewedState: viewed.has(path) ? "VIEWED" : "UNVIEWED" }));
       return { repository: { pullRequest: { files: { pageInfo: { hasNextPage: false }, nodes } } } };
@@ -104,13 +117,21 @@ async function github(login = "ann") {
     if (at === "GET /user") return user;
     if (at === "GET /user/installations") return { total_count: 1, installations: [{ id: 1 }] };
     if (at === `GET /repos/${REPO}/pulls/${pull.number}/files`) {
-      return fixture.files.map(({ path: filename, from, ...file }) => ({ ...file, filename, previous_filename: from }));
+      return fixture.files.map(changed);
     }
+    const committed = (c) => ({ sha: c.sha, commit: { message: c.message, author: { name: login, date: "2026-12-18T14:20:30Z" } }, author: user });
     if (since && at === `GET /repos/${REPO}/compare/${since.from}...${pull.headRefOid}`) {
       return { status: "ahead", merge_base_commit: { sha: since.from }, files: [since.file] };
     }
     if (since && at === `GET /repos/${REPO}/pulls/${pull.number}/commits`) return [since.from, pull.headRefOid].map((sha) => ({ sha, commit: { message: `at ${sha[0]}` } }));
-    if (since && at === `GET /repos/${REPO}/commits/${pull.headRefOid}`) return { parents: [{ sha: since.from }], files: [since.file] };
+    if (since && at === `GET /repos/${REPO}/commits/${pull.headRefOid}`) return { ...committed({ sha: pull.headRefOid, message: "at f" }), parents: [{ sha: since.from }], files: [since.file] };
+    if (at === `GET /repos/${REPO}/pulls/${pull.number}/commits`) return COMMITS.map(committed);
+    const commit = COMMITS.find((c) => at === `GET /repos/${REPO}/commits/${c.sha}`);
+    if (commit) return { ...committed(commit), parents: [{ sha: "0".repeat(40) }], files: [changed(commit.file)] };
+    if (at === `PUT /repos/${REPO}/pulls/${pull.number}/merge`) {
+      pull.state = "MERGED";
+      return { merged: true, sha: "d".repeat(40) };
+    }
     if (at === `POST /repos/${REPO}/pulls/${pull.number}/comments`) return { ...written(body.body), node_id: "PRRC_new" };
     if (at === `PUT /repos/${REPO}/pulls/${pull.number}/merge-async`) return { status: "pending", details: { message: "Under way.", uuid: "ab-1" } };
     if (at === `GET /repos/${REPO}/pulls/${pull.number}/merge-async/ab-1`) {
@@ -175,21 +196,24 @@ async function github(login = "ann") {
     const found = rest(request.method, url.pathname, body, request.headers.accept);
     return found === undefined ? say(404, { message: "Not Found" }) : say(200, found);
   });
+  const ready = { state: "OPEN", isDraft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviewDecision: "APPROVED" };
   await new Promise((listening) => { server.listen(0, "127.0.0.1", listening); });
   return {
     url: `http://127.0.0.1:${server.address().port}`, repo: REPO, pull, viewed, asked, tokens,
+    /** Makes the pull request one that can be merged. */
+    ready: () => Object.assign(pull, ready),
     /** Puts the pull request second in a stack of two. */
     stacked: () => {
       const entry = (position) => ({ position, stack: { number: 9, size: 2 } });
-      const ready = { state: "OPEN", isDraft: false, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", reviewDecision: "APPROVED" };
       Object.assign(pull, ready, { baseRefName: "lower", stackEntry: entry(2), repository: { ...pull.repository, viewerPermission: "WRITE", squashMergeAllowed: true } });
-      below = { ...ready, number: 11, title: "The lower half", baseRefName: "trunk", headRefName: "lower", isCrossRepository: false, stackEntry: entry(1) };
+      below = { ...ready, number: 11, title: "The lower half", baseRefName: "trunk", headRefName: "lower", isCrossRepository: false, stackEntry: entry(1), commits: { totalCount: 2, nodes: [] } };
     },
     /** Reviewed by the user at an older commit, with the first file changed by `patch` since. */
     reviewed: (patch) => {
       const [{ path: filename }] = fixture.files;
       since = { from: "b".repeat(40), file: { filename, status: "modified", additions: 1, deletions: 1, patch } };
       Object.assign(pull, { viewerLatestReview: { commit: { oid: since.from } }, state: "OPEN" });
+      pull.commits.totalCount = 2;
       return filename;
     },
     /** Starts a thread as the user, on code that is gone since. */

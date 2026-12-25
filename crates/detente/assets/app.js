@@ -47,6 +47,7 @@
     ellipsis: `${dot(5, 12, 1)}${dot(12, 12, 1)}${dot(19, 12, 1)}`,
     past: "M4.5 8.5A8.3 8.3 0 1 1 3.7 13M4 3.5v5h5M12 8v4.5l3 2",
     release: `${dot(7.5, 7.5, 1)}M3 11V4a1 1 0 0 1 1-1h7l9.5 9.5a1 1 0 0 1 0 1.4l-6.6 6.6a1 1 0 0 1-1.4 0z`,
+    commit: `${dot(12, 12, 3.5)}M2.5 12h6M15.5 12h6`,
     stack: "M12 3l9 5-9 5-9-5zM3.5 12.5 12 17l8.5-4.5M3.5 16.5 12 21l8.5-4.5",
   };
   /** An icon, which says nothing: what it is on has a name. */
@@ -428,7 +429,8 @@
     if (kind === "runs") return `${at}/${owner}/${repo}/actions`;
     if (kind === "branches") return `${at}/${owner}/${repo}/branches`;
     if (kind === "pr" && number === "new") return `${at}/${owner}/${repo}/compare`;
-    if (kind === "pr") return number ? `${at}/${owner}/${repo}/pull/${number}` : `${at}/${owner}/${repo}/pulls`;
+    if (kind === "pr" && number) return `${at}/${owner}/${repo}/pull/${number}${asked.get("commit") ? `/commits/${encodeURIComponent(asked.get("commit"))}` : ""}`;
+    if (kind === "pr") return `${at}/${owner}/${repo}/pulls`;
     if (kind === "issue") return `${at}/${owner}/${repo}/issues/${number}`;
     if (kind === "issues") return `${at}/${owner}/${repo}/issues`;
     if (kind === "notifications") return `${at}/notifications${asked.get("repo") ? `?${new URLSearchParams({ query: `repo:${asked.get("repo")}` })}` : ""}`;
@@ -584,6 +586,12 @@
     if (user?.login) met.add(user.login);
     return el("span", { class: "muted", title: new Date(when).toLocaleString() }, avatar(user), `${who(user)}, ${ago(when, now)}`);
   };
+  /** The author of commit `c`, who may be no user of GitHub, and how long ago it was made. */
+  const madeBy = (c) => el("span", { title: c.date && new Date(c.date).toLocaleString() }, avatar(c),
+    [c.author || "ghost", c.date && ago(c.date, Date.now())].filter(Boolean).join(", "));
+  /** Commit `c` in a list, which leads to `href`, with `more` said of it. */
+  const commitRow = (c, href, ...more) => el("a", { class: "row", href }, el("b", {}, titled(c.message)),
+    el("span", { class: "facts small muted" }, madeBy(c), el("code", {}, c.sha.slice(0, 7)), more));
   /** Who the page shown names, to be mentioned in what is written on it. */
   const met = new Set();
   /** A title, with what it has between backticks as code. */
@@ -606,6 +614,8 @@
     else if (right > row.scrollLeft + row.clientWidth) row.scrollLeft = right - row.clientWidth;
   }
   const rollup = (pull) => pull.commits?.nodes?.[0]?.commit?.statusCheckRollup;
+  /** How many commits `pull` has, in words, or nothing where that is not known. */
+  const commitsOf = (pull) => (pull.commits?.totalCount >= 0 ? plural(pull.commits.totalCount, "commit") : "");
 
   // -------------------------------------------------------------------------
   // The pull requests
@@ -632,7 +642,9 @@
     if (!name) return null;
     const [, owner, repo, number, rest = ""] = name;
     const at = `${owner}/${repo.replace(/\.git$/, "")}`;
-    if (number) return `/pr/${at}/${number}${commentIn(text) || (CHANGE.exec(text.trim()) || [""])[0]}`;
+    // One of its commits is shown on its page (DWEB-93).
+    const [, one] = /\/pull\/\d+\/(?:commits|changes)\/([0-9a-f]{7,40})(?![^/?#])/.exec(text) || [];
+    if (number) return `/pr/${at}/${number}${one ? `?commit=${one}` : ""}${commentIn(text) || (CHANGE.exec(text.trim()) || [""])[0]}`;
     const [, kind, what] = /^(\w+)\/([^?#]+)/.exec(rest) || [];
     const fresh = kind === "issues" && /^new\/?$/.test(what);
     if (fresh) return `/issue/${at}/new${/\?[^#]+/.exec(rest)?.[0] || ""}`;
@@ -720,17 +732,14 @@
   function here(href) {
     let url;
     try { url = new URL(href); } catch { return null; }
-    const [, owner, repo, kind, what = "", sub, sha = ""] = url.pathname.replace(/\/$/, "").split("/");
+    const [, owner, repo, kind, what = "", sub] = url.pathname.replace(/\/$/, "").split("/");
     // What a new issue starts as is in its address.
     if (url.hostname !== "github.com" || (url.search && !(kind === "issues" && what === "new"))) return null;
-    const at = `${owner}/${repo}`;
     const numbered = /^\d+$/.test(what);
-    const hex = /^[0-9a-f]{7,40}$/;
-    if (kind === "pull" && numbered && sub === "commits" && hex.test(sha)) return `/commit/${at}/${sha}`;
     const known = {
       pull: () => numbered && (!sub || ["files", "changes", "commits", "checks"].includes(sub)),
       pulls: () => !what,
-      commit: () => !sub && !url.hash && hex.test(what),
+      commit: () => !sub && !url.hash && /^[0-9a-f]{7,40}$/.test(what),
       compare: () => what.includes("..."),
       blob: () => what,
       tree: () => what,
@@ -1670,6 +1679,13 @@
     return found;
   }
 
+  /** What goes to the part of the page that `find` gives. */
+  const leads = (page, find) => () => {
+    const to = find();
+    if (page.go) page.go(to);
+    else to?.scrollIntoView({ block: "start" });
+  };
+
   /**
    * How an open pull request stands, under its title: its checks, review, open threads, and
    * whether it can be merged, each leading to where that is shown (DWEB-72).
@@ -1677,11 +1693,7 @@
   function glance(page) {
     const { pull } = page;
     const holder = el("div", { class: "glance" });
-    const go = (find) => () => {
-      const to = find();
-      if (page.go) page.go(to);
-      else to?.scrollIntoView({ block: "start" });
-    };
+    const go = (find) => leads(page, find);
     const pill = (color, label, run) => el("button", { type: "button", class: color, on: { click: run } }, label);
     const draw = () => {
       if (pull.state !== "OPEN") {
@@ -2312,6 +2324,9 @@
   }
 
   const MERGE = { MERGE: "Merge commit", SQUASH: "Squash", REBASE: "Rebase" };
+  /** What each does with the commits, and to which side of the base. */
+  const DOES = { MERGE: ["Merge", "into"], SQUASH: ["Squash", "into"], REBASE: ["Rebase", "onto"] };
+  const worded = (...words) => words.filter(Boolean).join(" ");
 
   /** Merging, auto-merge, draft or ready, and deleting the branch once merged or closed. */
   function mergeBox(page) {
@@ -2373,10 +2388,15 @@
       const methods = Object.keys(MERGE).filter((m) => repo[`${m === "MERGE" ? "mergeCommit" : m.toLowerCase() + "Merge"}Allowed`]);
       const how = el("select", { "aria-label": "How to merge" }, methods.map((m) => el("option", { value: m }, MERGE[m])));
       if (methods.includes(picked)) how.value = picked;
-      how.addEventListener("change", () => { picked = how.value; });
+      how.addEventListener("change", () => {
+        picked = how.value;
+        label();
+      });
       const stacked = stackedMerge(page);
       const several = stacked?.count > 1;
       const base = stacked?.base || pull.baseRefName;
+      const total = several && stacked.all.reduce((sum, layer) => sum + (layer.commits ?? NaN), 0);
+      const commits = !several ? commitsOf(pull) : total >= 0 ? plural(total, "commit") : "";
       /** Merges it with those below, which GitHub does in the background, and says how it went. */
       const mergeStack = async (method, said) => {
         const begun = await send(`${page.api}/stack`, { action: "merge", method, commit: page.tip || pull.headRefOid, ...said, ...(anyway ? { bypass: true } : {}) });
@@ -2425,8 +2445,11 @@
           });
         } } }, queues ? "Add" : "Merge");
         const names = several && [...stacked.below, pull].map((of) => `#${of.number}`).join(", ");
-        const question = queues ? `Add ${names || "it"} to the merge queue of ${base}?`
-          : several ? `Merge ${names} into ${base} (${MERGE[method].toLowerCase()})?` : `${MERGE[method]} into ${base}?`;
+        const what = worded(commits, commits && names && "of", names);
+        const [does, side] = DOES[method];
+        const question = queues ? `Add ${what || "it"} to the merge queue of ${base}?`
+          : several ? `Merge ${what} into ${base} (${MERGE[method].toLowerCase()})?`
+            : commits ? `${does} ${commits} ${side} ${base}?` : `${MERGE[method]} into ${base}?`;
         const asked = el("div", { class: "sure merging", role: "group" },
           el("span", {}, question),
           written && title, written && message,
@@ -2444,15 +2467,21 @@
       merge.disabled = ["DIRTY", "DRAFT"].includes(pull.mergeStateStatus) || (held && !admin)
         || merging || Boolean(stacked && (stacked.reading || stacked.lag?.length || stacked.held?.some((of) => !of.rules)));
       const queues = Boolean(stacked && pull.isMergeQueueEnabled);
-      const which = several ? ` ${stacked.count} pull requests` : "";
-      merge.textContent = queues ? `Queue${which || " to merge"}` : `Merge${which}${anyway ? " anyway" : ""}`;
+      function label() {
+        const past = anyway && "anyway";
+        const { value } = how;
+        merge.textContent = several ? worded(queues ? "Queue" : "Merge", `${stacked.count} pull requests`, !queues && past)
+          : queues ? worded("Queue", commits, "to merge")
+            : commits ? worded(DOES[value]?.[0], commits, past || (value !== "MERGE" && "and merge")) : worded("Merge", past);
+      }
+      label();
       // A branch with a merge queue is merged into by the queue alone.
       const queued = pull.isInMergeQueue;
       const queue = pull.isMergeQueueEnabled && (queued || !stacked) && el("button", { type: "button", class: queued ? undefined : "primary", on: { click: () => act([queue], status, async () => {
         const done = await send(`${page.api}/act`, { action: "queue", id: pull.id, on: !queued, commit: page.tip || pull.headRefOid });
         Object.assign(pull, done, { isInMergeQueue: !queued });
         await page.changed();
-      }) } }, queued ? "Remove from the merge queue" : "Add to the merge queue");
+      }) } }, queued ? "Remove from the merge queue" : worded("Add", commits, "to the merge queue"));
       const auto = pull.autoMergeRequest;
       // GitHub takes it only for one that can not be merged yet. With a queue it is how one is queued once ready.
       const toggleAuto = repo.autoMergeAllowed && (auto || (pull.viewerCanEnableAutoMerge ?? !queue)) && el("button", { type: "button", on: { click: () => act([toggleAuto], status, async () => {
@@ -2611,7 +2640,8 @@
     switch (item.__typename) {
       case "PullRequestCommit": {
         const c = item.commit;
-        return [c.committedDate, commit(c), " ", titled(c.messageHeadline), ` by ${c.author?.user?.login || c.author?.name || "ghost"}`];
+        const at = `/pr/${repoShown()}/${pull.number}?commit=${c.oid}`;
+        return [c.committedDate, el("a", { href: at }, el("code", {}, c.abbreviatedOid)), " ", titled(c.messageHeadline), ` by ${c.author?.user?.login || c.author?.name || "ghost"}`];
       }
       case "HeadRefForcePushedEvent":
         return [at, `${actor} force-pushed `, commit(item.beforeCommit), " -> ", commit(item.afterCommit)];
@@ -4047,7 +4077,7 @@
       to("Top", "up", () => $("view")), to("Files", "file", () => {
         index.querySelector("details").open = true;
         return index;
-      }), to("Checks", "done", () => unfolded("Checks")), stack, to("Merge", "pulls", () => $("view").querySelector("#merge")), share,
+      }), to("Commits", "commit", () => unfolded("Commits")), to("Checks", "done", () => unfolded("Checks")), stack, to("Merge", "pulls", () => $("view").querySelector("#merge")), share,
       el("button", { type: "button", on: { click: () => page.reload() } }, icon("refresh"), "Refresh"),
       page.pull.url && outside(page.pull.url, icon("github"), "GitHub"),
       // Where there can be a desktop: the app's link to it is `detente://pr/OWNER/NAME/N`.
@@ -4129,7 +4159,12 @@
       !pull.viewerDidAuthor && ["Request changes", review("REQUEST_CHANGES"), false, "bad"],
     ].filter(Boolean), [], page.writing.of("review"));
     page.quote = write.quote;
-    return el("section", { id: "review" }, el("h2", {}, "Your review"), page.left, el("div", { class: "pad" }, posted, waiting, write.element));
+    // It is of all of them, though one is shown.
+    const of = el("span", { class: "muted" });
+    const says = () => { of.textContent = commitsOf(pull) && ` of ${commitsOf(pull)}`; };
+    says();
+    page.parts.push(says);
+    return el("section", { id: "review" }, el("h2", {}, "Your review", of), page.left, el("div", { class: "pad" }, posted, waiting, write.element));
   }
 
   /** Which reading of the page is the last asked for: one before it no longer shows. */
@@ -4146,7 +4181,8 @@
     }, (error) => { if (current() && (!again || error.signedOut)) fail(error); });
   }
 
-  async function pullPage(path, current) {
+  /** The pull request at `path`, or it read `again` in place of what is shown of it. */
+  async function pullPage(path, current, again = false) {
     const api = `/api/pull/${path}`;
     // Marks are no reason to show nothing.
     const marks = ask(`${api}/viewed?changed=true`).catch(() => ({ viewed: [], changed: [] }));
@@ -4178,14 +4214,17 @@
     remember(user, { path: `/pr/${known}`, repo: known.replace(/\/\d+$/, ""), number: pull.number, title: pull.title, updated: pull.updatedAt });
     const list = el("div", {});
     const index = el("div", {});
-    const progress = el("p", { class: "pad muted", role: "status" }, "Loading files...");
-    const page = { api, pull, user, pending: pendingStore(known, () => page.pull.headRefOid, user), writing: writingStore(known, user), reload: () => (outdated ? location.reload() : visit((is) => pullPage(path, is))), parts: [], stacked: [], left: el("div", {}) };
+    // As high as the screen, so what is over the files is gone to before they are here.
+    const progress = el("p", { class: "pad muted filling", role: "status" }, "Loading files...");
+    const page = { api, pull, user, pending: pendingStore(known, () => page.pull.headRefOid, user), writing: writingStore(known, user), reload: () => (outdated ? location.reload() : visit((is) => pullPage(path, is, true))), parts: [], stacked: [], left: el("div", {}) };
     page.suggestions = suggestionsOf(page);
     let sections = [];
     let shown = 0;
     // What was picked to be shown before the files could be.
     let early = null;
     let ready = false;
+    let opened;
+    const opening = new Promise((done) => { opened = done; });
     let base = null;
     // Where the changes start, asked for once an image shows: the base branch may have moved on.
     page.base = () => {
@@ -4220,6 +4259,7 @@
       el("button", { type: "button", on: { click: () => page.reload() } }, "Reload"));
     page.check = watch(page, banner);
     const talk = el("div", {}, el("p", { class: "pad muted" }, "Loading the conversation..."));
+    const ranges = rangePicker(page, (range) => load(range));
     show(
       el("header", { class: "pad" },
         live(page, () => el("h1", {}, titled(pull.title), " ", el("span", { class: "muted" }, `#${pull.number}`))),
@@ -4228,6 +4268,7 @@
           by(pull.author, pull.createdAt, now),
           el("span", { class: "muted" }, el("a", { href: `/code/${path.split("/").slice(0, 2).join("/")}?ref=${pull.headRefOid}`, title: "Browse the code" },
             pull.headRefName), ` -> ${pull.baseRefName}`),
+          commitsOf(pull) && el("button", { type: "button", class: "plain", on: { click: leads(page, () => unfolded("Commits")) } }, commitsOf(pull)),
           el("span", {}, plural(pull.changedFiles, "file")), counts(pull))),
         glance(page),
         pull.viewerCanUpdate && editPull(page)),
@@ -4235,9 +4276,10 @@
       live(page, () => pull.bodyHTML && description(page), () => pull.bodyHTML),
       waitingRuns(pull, page), live(page, () => checks(pull, page)), live(page, () => reviewers(pull, page)), assignees(pull, page), labels(pull, page),
       linked("Linked issues", pull.linked, "issue"), more(pull, page), talk,
-      rangePicker(page, (range) => load(range)),
+      ranges.commits, ranges.element,
       el("div", { class: "columns" }, index, el("div", {}, wrapToggle(list), page.suggestions.box, list, progress)),
-      stackSteps(page), review, mergeBox(page), banner);
+      ranges.steps, stackSteps(page), review, mergeBox(page), banner);
+    ranges.open(!again && !location.hash);
     readStack(page, stacking);
     if (wasReadOnly()) readOnly();
     settled();
@@ -4298,7 +4340,7 @@
     /** Shows the files of `range`, or all: what fails is said in their place. */
     async function load(range) {
       early = range;
-      if (!ready) return;
+      if (!ready) return opening;
       const loading = ++shown;
       const wanted = () => loading === shown && current();
       try {
@@ -4312,28 +4354,31 @@
         progress.replaceChildren(el("span", { role: "alert" }, error.message), " ",
           el("button", { type: "button", on: { click: () => load(range) } }, "Try again"), " ", outside(`${pull.url}/files`, "Open on GitHub"));
       }
+      if (wanted()) progress.classList.remove("filling");
     }
     async function read(range, wanted) {
       sections = [];
       list.replaceChildren();
       progress.textContent = "Loading files...";
+      progress.classList.add("filling");
       list.after(progress);
       if (range) {
-        const from = range.from ? `from=${range.from}&` : "";
-        const { files, diverged, base } = await ask(`${api}/range?${from}to=${range.to}`);
+        const { files, diverged, base, commit } = await ranges.read(range);
         if (!wanted()) return;
+        // An address may have only the start of a commit's.
+        const to = commit?.sha || range.to;
         if (diverged) {
           list.append(el("p", { class: "pad small wait" },
             "The branch was rebased since then: these changes include the base's."));
         }
-        const ends = range.to === pull.headRefOid;
+        const ends = to === pull.headRefOid;
         // Without all changes they can still be read.
         const whole = ends ? await wholeOf(new Set(files.map((f) => f.path))).catch(() => null) : null;
         if (!wanted()) return;
         const own = range.from ? ownThreads(page, now) : null;
         if (own) list.append(own.element);
-        for (const file of files) add(file, { ...range, base, whole, own });
-        bar(sections, review, page, index, range, own);
+        for (const file of files) add(file, { ...range, to, base, whole, own });
+        bar(sections, review, page, index, { ...range, to }, own);
         if (ends && !whole) {
           progress.replaceChildren("No comments can be written here, as the pull request's files could not be read. ",
             el("button", { type: "button", on: { click: () => load(range) } }, "Try again"), " ", outside(`${pull.url}/files`, "Open on GitHub"));
@@ -4359,6 +4404,7 @@
     }
     ready = true;
     await load(early);
+    opened();
     if (!current()) return;
     aim = () => {
       const hash = commentIn(location.hash);
@@ -4462,9 +4508,7 @@
         el("h1", {}, titled(found.title)), facts, place),
       found.body && card("Message", true, el("pre", { class: "message" }, found.body)),
       found.diverged && el("p", { class: "pad small wait" }, "The two have diverged: these are the changes since their common commit."),
-      found.commits.length > 0 && card(`Commits (${found.total ?? found.commits.length})`, false, found.commits.map((c) =>
-        el("a", { class: "row", href: `/commit/${owner}/${repo}/${c.sha}` }, el("b", {}, titled(c.message)),
-          el("span", { class: "facts small muted" }, el("code", {}, c.sha.slice(0, 7)), el("span", {}, avatar(c), c.author)))),
+      found.commits.length > 0 && card(`Commits (${found.total ?? found.commits.length})`, false, found.commits.map((c) => commitRow(c, `/commit/${owner}/${repo}/${c.sha}`)),
       found.total > found.commits.length && el("p", { class: "pad muted small" },
         outside(found.url || home, `${found.total - found.commits.length} older commits are on GitHub.`))),
       sections.length > 1 && el("div", { class: "files" }, card(`Files (${sections.length})`, false, sections.map(go))),
@@ -5438,8 +5482,7 @@
     const of = (is, name = path) => new URLSearchParams({ ...(is && { ref: is }), ...(name && { path: name }) });
     const to = (is, name = path) => `/commits/${at}${String(of(is, name)) && `?${of(is, name)}`}`;
     const made = await refRead(at, ref, path, () => paged((page) => ask(`/api/repo/${at}/history?${new URLSearchParams([...of(ref), ["page", page]])}`), (c) =>
-      el("div", { class: "two" }, el("a", { class: "row", href: `/commit/${at}/${c.sha}` }, el("b", {}, titled(c.message)),
-        el("span", { class: "facts small muted" }, by({ login: c.author, avatarUrl: c.avatarUrl }, c.date, Date.now()), el("code", {}, c.sha.slice(0, 7)))),
+      el("div", { class: "two" }, commitRow(c, `/commit/${at}/${c.sha}`),
       path && el("a", { class: "then", href: `/code/${at}?${of(c.sha)}`, title: "As it was then", "aria-label": `${path} at ${c.sha.slice(0, 7)}` }, icon("file"))), "No commits."), to);
     if (!made) return;
     document.title = `History${path && ` of ${path}`} - ${at}`;
@@ -5524,45 +5567,249 @@
     show(el("header", { class: "pad" }, el("h1", {}, tag ? "Release" : "Releases"), tag && el("div", { class: "facts small" }, el("a", { href: `/releases/${at}` }, "All releases"))), made, tags);
   }
 
-  /** Which changes the files show: all, those since the user's last review, or a commit's. */
+  /**
+   * Which changes the files show, as the address says: all, those since the user's last review, or
+   * a commit's (DWEB-24). With that the list of the commits, what the one shown says, and the steps
+   * to those beside it (DWEB-93). `load` shows the files of a range, or all.
+   */
   function rangePicker(page, load) {
     const { api, pull } = page;
+    const { history } = window;
     const reviewed = pull.viewerLatestReview?.commit?.oid;
     const head = pull.headRefOid;
     const since = reviewed && reviewed !== head && el("option", { value: "since" }, "Since your last review");
+    const group = el("optgroup", {});
+    // The one shown while it is not listed, or not at all: a push may have taken it away.
+    const other = el("option", { value: "other" });
     const select = el("select", { "aria-label": "Changes shown" },
       el("option", { value: "" }, "All changes"), since);
-    ask(`${api}/commits`).then((found) => {
-      const group = el("optgroup", { label: `Commits (${found.length})` });
-      for (const c of found) group.append(el("option", { value: c.sha }, `${c.sha.slice(0, 7)} ${c.message}`));
-      select.append(group);
-      // Newest first, so the reviewed one's place is how many came after.
-      const after = found.findIndex((c) => c.sha === reviewed);
-      if (since && after > 0) {
-        since.textContent = `Since your last review (${plural(after, "new commit")})`;
-        page.since.commits = after;
-        page.glance?.();
+    const title = el("span", {});
+    const list = el("div", { class: "commits" });
+    const commits = card(title, false, list);
+    const one = el("section", { class: "one", "aria-label": "The commit shown", hidden: true });
+    const element = el("div", { class: "pad range" }, select, one);
+    const steps = el("div", {});
+
+    /** What the address with `search` shows: "" for all, "since" the review, or a commit's SHA or the start of it. */
+    const valueOf = (search) => {
+      const asked = new URLSearchParams(search);
+      if (asked.get("since")) return since ? "since" : "";
+      return /^[0-9a-f]{7,40}$/.exec(asked.get("commit") || "")?.[0] || "";
+    };
+    const to = (value) => location.pathname + (value === "since" ? "?since=review" : value && `?commit=${value}`);
+    let shown = "";
+    /** The commits, newest first, once they are here, and how the checks of each went. */
+    let listed = null;
+    let went = {};
+    const total = () => pull.commits?.totalCount ?? listed?.length;
+    const checksOf = (sha) => state(sha === head ? rollup(pull)?.state : went[sha], "checks ");
+
+    const marks = new Map();
+    const mark = () => { for (const [sha, holder] of marks) holder.replaceChildren(...present([checksOf(sha)])); };
+    const drawTitle = () => { title.textContent = total() === undefined ? "Commits" : `Commits (${total()})`; };
+    function drawList() {
+      marks.clear();
+      list.classList.toggle("many", listed.length > 10);
+      const after = since ? listed.findIndex((c) => c.sha === reviewed) : -1;
+      list.replaceChildren(...present([listed.map((c, i) => {
+        marks.set(c.sha, el("span", {}));
+        return commitRow(c, to(c.sha), i < after && el("span", { class: "wait" }, "since your review"), marks.get(c.sha));
+      }),
+      !listed.length && el("p", { class: "muted" }, "No commits."),
+      total() > listed.length && el("p", { class: "small muted" }, `GitHub gives ${listed.length} of them here. `, outside(`${pull.url}/commits`, `All ${total()} are on GitHub`))]));
+      mark();
+    }
+
+    /** What was read of a range, by what it was asked with: it stays so. */
+    const reads = new Map();
+    const whole = new Map();
+    function read({ from, to }) {
+      const asks = `${from ? `from=${from}&` : ""}to=${to}`;
+      if (!reads.has(asks)) {
+        reads.set(asks, ask(`${api}/range?${asks}`).then((found) => {
+          if (!from) whole.set(to, found);
+          if (shown === to) draw();
+          return found;
+        }, (error) => {
+          reads.delete(asks);
+          throw error;
+        }));
       }
-    }).catch(() => {});
-    const pick = () => {
-      const to = select.value;
-      load(to === "" ? null : to === "since" ? { from: reviewed, to: head } : { to });
+      return reads.get(asks);
+    }
+
+    /** Shows what is picked, and of a commit what it says. */
+    function draw() {
+      const is = shown !== "" && shown !== "since";
+      const n = is && listed ? listed.findIndex((c) => c.sha.startsWith(shown)) : -1;
+      const { files, commit } = whole.get(shown) || {};
+      const c = { sha: shown, message: "", ...listed?.[n], ...commit };
+      const short = c.sha.slice(0, 7);
+      if (is && n < 0) {
+        other.textContent = `${short} ${c.message}`;
+        select.append(other);
+      } else other.remove();
+      select.value = !is ? shown : n < 0 ? "other" : listed[n].sha;
+      [...list.querySelectorAll("a.row")].forEach((row, i) => (i === n ? row.setAttribute("aria-current", "true") : row.removeAttribute("aria-current")));
+      one.hidden = !is;
+      if (!is) {
+        steps.replaceChildren();
+        return;
+      }
+      const [older, newer] = n < 0 ? [] : [listed[n + 1], listed[n - 1]];
+      const step = (beside, label) => (beside ? el("a", { class: "button", href: to(beside.sha), "aria-label": `${label} commit` }, label)
+        : el("button", { type: "button", disabled: true, "aria-label": `${label} commit` }, label));
+      const sum = (of) => files.reduce((sum, file) => sum + (file[of] || 0), 0);
+      // The keyboard stays on the step it took.
+      const held = one.contains(document.activeElement) && document.activeElement.textContent;
+      one.replaceChildren(...present([
+        el("div", { class: "buttons" }, step(older, "Previous"), step(newer, "Next"), el("a", { class: "button", href: to("") }, "All changes")),
+        el("h2", {}, c.message ? titled(c.message) : short),
+        el("div", { class: "facts small" }, (c.author || c.date) && madeBy(c),
+          outside(`${pull.url}/commits/${c.sha}`, el("code", {}, short), " on GitHub"),
+          n >= 0 && listed.length === total() && el("span", { class: "muted" }, `${listed.length - n} of ${listed.length}`),
+          files && [el("span", {}, plural(files.length, "file")), ...counts({ additions: sum("additions"), deletions: sum("deletions") })],
+          checksOf(c.sha)),
+        listed && n < 0 && listed.length === total() && el("p", { class: "small wait" }, "This commit is not one of the pull request's any more."),
+        c.body && clamped(el("pre", { class: "message" }, c.body)),
+      ]));
+      if (held) [...one.querySelectorAll("a, button")].find((b) => b.textContent === held)?.focus({ preventScroll: true });
+      const last = (value, label, name) => el("a", { class: "button", href: to(value) }, el("span", { class: "small muted" }, label), el("span", { class: "name" }, name));
+      steps.replaceChildren(el("nav", { class: "steps", "aria-label": "Commits" },
+        older && last(older.sha, "Previous commit", titled(older.message)),
+        newer ? last(newer.sha, "Next commit", titled(newer.message)) : last("", "Back to", "All changes")));
+    }
+
+    /** How the checks of the commits before the head went, asked for once a commit is looked for. */
+    let asked = null;
+    const readChecks = () => {
+      if (total() === 1) return;
+      asked = asked || ask(`${api}/commits/checks`).then((found) => {
+        went = found;
+        mark();
+        draw();
+      }, () => {});
     };
-    select.addEventListener("change", pick);
-    const element = el("div", { class: "pad range" }, select);
+    commits.addEventListener("toggle", () => {
+      if (!commits.open) return;
+      readChecks();
+      // The one shown is in sight among many.
+      const row = list.querySelector("[aria-current]");
+      if (row) list.scrollTop = row.offsetTop - 60;
+    });
+
+    const readCommits = () => {
+      if (!listed) list.replaceChildren(el("p", { class: "muted" }, "Loading the commits..."));
+      ask(`${api}/commits`).then((found) => {
+        listed = found;
+        group.label = `Commits (${found.length})`;
+        group.replaceChildren(...found.map((c) => el("option", { value: c.sha }, `${c.sha.slice(0, 7)} ${c.message}`)));
+        select.append(group);
+        // Newest first, so the reviewed one's place is how many came after.
+        const after = found.findIndex((c) => c.sha === reviewed);
+        if (since && after > 0) {
+          since.textContent = `Since your last review (${plural(after, "new commit")})`;
+          page.since.commits = after;
+          page.glance?.();
+        }
+        drawTitle();
+        drawList();
+        draw();
+      }).catch((error) => {
+        if (listed) return;
+        list.replaceChildren(el("p", { class: "bad" }, error.message), el("p", { class: "buttons" },
+          el("button", { type: "button", on: { click: readCommits } }, "Try again"), outside(`${pull.url}/commits`, "Open on GitHub")));
+      });
+    };
+
+    const pick = (value) => {
+      shown = value;
+      draw();
+      if (value && value !== "since") readChecks();
+      return load(value === "" ? null : value === "since" ? { from: reviewed, to: head } : { to: value });
+    };
+    /** Goes to the start of what is picked. */
+    const start = () => element.scrollIntoView({ block: "start" });
+    /**
+     * Goes where `goes` does, and again once `loading` is done: the page may have been too short
+     * for it, or what is above it had another height. A reader who moved meanwhile stays there.
+     */
+    async function place(goes, loading) {
+      const above = () => element.getBoundingClientRect().top + window.scrollY;
+      const picked = shown;
+      goes();
+      const [from, was] = [window.scrollY, above()];
+      await loading;
+      if (shown !== picked || !element.isConnected) return;
+      const moved = window.scrollY - from;
+      // Some browsers keep what is in sight in its place, which is no one's doing.
+      if (Math.abs(moved) < 2 || Math.abs(moved - (above() - was)) < 2) goes();
+    }
+    /** Shows the changes `value` names, where `goes` goes to. */
+    async function turn(value, goes = start) {
+      const loading = value !== shown && pick(value);
+      await place(goes, loading);
+      if (location.hash && element.isConnected) aim();
+    }
+    /** Follows `href`, to other changes of this pull request, so going back comes back to here. */
+    const follow = (href, goes) => {
+      if (new URL(href, location.href).href !== location.href) {
+        history.replaceState({ top: window.scrollY }, "");
+        history.pushState(null, "", href);
+      }
+      return turn(valueOf(location.search), goes);
+    };
+    select.addEventListener("change", () => follow(to(select.value), () => {}));
+    const back = (event) => {
+      const top = event.state?.top;
+      const goes = () => window.scrollTo(0, top);
+      const value = valueOf(location.search);
+      if (value !== shown) turn(value, top === undefined ? start : goes);
+    };
+    // Those in the conversation and the list, too.
+    const lead = (event) => {
+      const link = event.target.closest?.("a[href]");
+      if (!link || event.defaultPrevented || event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || link.target) return;
+      if (link.origin !== location.origin || link.pathname !== location.pathname) return;
+      // To a place among the changes shown, or to the page itself, the browser goes.
+      if (link.search === location.search && (link.hash || !link.search)) return;
+      event.preventDefault();
+      follow(link.href);
+    };
+    window.addEventListener("popstate", back);
+    document.addEventListener("click", lead);
+    const gone = unwatch;
+    unwatch = () => {
+      gone();
+      window.removeEventListener("popstate", back);
+      document.removeEventListener("click", lead);
+    };
+
     // What came after the review is what is left to read: a tap away under the title.
-    page.since = since && { of: reviewed, commits: 0, show() {
-      select.value = "since";
-      pick();
-      element.scrollIntoView({ block: "start" });
-    } };
+    page.since = since && { of: reviewed, commits: 0, show: () => follow(to("since")) };
     /** Shows all changes. */
-    page.all = () => {
-      select.value = "";
-      return load(null);
-    };
-    page.glance?.();
-    return element;
+    page.all = () => follow(to(""));
+    // One made from here, of suggestions, is among them once it is known.
+    let known = pull.commits?.totalCount;
+    page.parts.push(() => {
+      if (pull.commits?.totalCount !== known) {
+        known = pull.commits?.totalCount;
+        readCommits();
+      }
+      drawTitle();
+      mark();
+      draw();
+    });
+    drawTitle();
+    readCommits();
+    return { commits, element, steps, read,
+      /** Shows what the address names, and goes to it when `there`. */
+      open(there) {
+        const value = valueOf(location.search);
+        if (!value) return;
+        const loading = pick(value);
+        if (there) place(start, loading);
+      } };
   }
 
   /** Whether the page shown is a list, which is read again when come back to. */

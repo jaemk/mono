@@ -139,7 +139,8 @@ The end of an open file marks it viewed on GitHub, which closes it, or not viewe
 
 ### DWEB-21
 A pull request's GitHub path on the site's host (`/<owner>/<repo>/pull/<number>`, with anything
-after it) redirects to its page, so changing only the host of a GitHub link opens it here.
+after it) redirects to its page, so changing only the host of a GitHub link opens it here. That of
+one of its commits (`/commits/SHA`) opens that commit there (DWEB-93).
 
 ### DWEB-22
 Signing in goes to the GitHub App's install page instead of the first page when the app has no
@@ -163,7 +164,8 @@ changes are only read: no threads, viewed marks, or line comments. Those since a
 of the newest commit take comments (DWEB-86), but have no viewed marks. When the branch was
 rebased since the review (the two commits diverged), the page says the changes include the
 base's. What was done to the files before another range was shown (comments, marks, a batch of
-suggestions) is there when all changes are shown again.
+suggestions) is there when all changes are shown again. The address names what is shown
+(`?since=review`, `?commit=SHA`), so it survives a reload, and going back shows what was there before.
 
 ### DWEB-25
 A review comment on the head's lines holding a ` ```suggestion ` block offers "Commit
@@ -195,7 +197,11 @@ headings, and the red and green of suggestions and diff blocks.
 Under the review, an open pull request can be merged (with the methods the repository allows,
 of the commit the page read), have auto-merge enabled or disabled, and be made a draft or ready
 for review. A merge or squash offers the commit's title (a squash's filled as `Title (#N)`)
-and message to change, GitHub's own when left empty, and to delete the branch after. One the
+and message to change, GitHub's own when left empty, and to delete the branch after. The button says
+how many commits it is of and what is done with them ("Merge 3 commits", "Squash 3 commits and merge",
+"Rebase 1 commit and merge"), the question also where they go ("Squash 3 commits into main?"), and the
+review's heading how many are reviewed. Auto-merge names no number, as it takes the commits pushed
+until then too. One the
 user may change can be closed (asked first) and opened again, its title and description
 edited under the header, and users assigned or unassigned, with the repository's assignable
 users offered. An edit is refused when the description was edited since the page read it, and what was
@@ -537,7 +543,7 @@ stack to it, and take a stack apart (asked about first).
 ### DWEB-71
 A pull request in a stack is merged with the open ones below it, by GitHub in the background
 (`merge-async`), and the page follows that to its end and says how it went. The button says how many
-("Merge 3 pull requests"), and which are said before. What holds one below up is named: its review or
+("Merge 3 pull requests"), which are said before, and the question of how many commits. What holds one below up is named: its review or
 checks, which an admin may merge past, or being a draft or having conflicts, which no one may. When a
 layer lacks commits of the one below, the stack must be rebased first: that is said, and leads to
 GitHub, which has no API for it. The commits the base branch has gained are only mentioned. Several
@@ -694,3 +700,16 @@ file is opened again; when the file is another by then it is shown to be copied,
 line endings are kept, and one with more than one kind of them is left to GitHub, as is one over 512 KB
 or not text. An open pull request whose files the reader may change leads there from each file, on the
 branch it is from. So does GitHub's own path (`/OWNER/NAME/edit/REF/PATH`).
+
+### DWEB-93
+A pull request says under its title how many commits it has, which opens the list of them above the
+files (as "Commits" under "More" at the bottom does). Newest first, each has its title, author, age,
+short SHA, and how its checks went (`/commits/checks`, for the last 100, asked for once the list is
+opened), and says when it came since the user's review. A tap shows that commit alone: its whole
+message as it was written, author, age, SHA with a link to it on GitHub, its place among them
+("2 of 5"), checks, and the changes of its files. "Previous", "Next", and "All changes" are over it, and
+the commits beside it by name after its files. Going back returns to where the list was left.
+
+GitHub lists 250 commits at most. With more the list says how many it has of them all and links to
+GitHub, and the number is that of all. A commit that is no longer one of the pull request's is still
+shown by its address, which says so. The commits in the conversation lead to the same view.

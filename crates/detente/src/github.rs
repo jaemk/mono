@@ -718,7 +718,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       latestOpinionatedReviews(first: 30) {
         nodes { databaseId state author { __typename login avatarUrl } }
       }
-      commits(last: 1) { nodes { commit { statusCheckRollup {
+      commits(last: 1) { totalCount nodes { commit { statusCheckRollup {
         state
         contexts(first: 100) { totalCount nodes {
           __typename
@@ -809,6 +809,16 @@ query($owner: String!, $name: String!, $number: Int!) {
   }
 }"#;
 
+/// How the checks of a pull request's last commits went (DWEB-93).
+pub const COMMIT_CHECKS: &str = r#"
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      commits(last: 100) { nodes { commit { oid statusCheckRollup { state } } } }
+    }
+  }
+}"#;
+
 /// A pull request with the stack it is in, and the branch most are merged into (DWEB-69).
 pub const STACK: &str = r#"
 query($owner: String!, $name: String!, $number: Int!) {
@@ -840,7 +850,7 @@ pub const LAYER: &str = r#"
 fragment layer on PullRequest {
   number title state isDraft baseRefName headRefName isCrossRepository
   reviewDecision mergeable mergeStateStatus isInMergeQueue
-  commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+  commits(last: 1) { totalCount nodes { commit { statusCheckRollup { state } } } }
   stackEntry { position stack { number size } }
 }"#;
 
