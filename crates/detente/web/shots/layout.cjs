@@ -52,7 +52,7 @@ function layout() {
     const style = getComputedStyle(e);
     if (box.right > width + 1 && !held(e)) wrong.add(`${px(box.right - width)}px past the edge: ${label(e)}`);
     // What GitHub made of someone's text is as they wrote it, and a line's number is as high as the line.
-    if (e.matches("button, a, summary, select, input, textarea") && !e.closest(".text, .ln, p, h1, .landing li")) {
+    if (e.matches("button, a, summary, select, input, textarea") && !e.closest(".text, .message, .log, .ln, p, h1, h2, .landing li")) {
       const target = (e.matches("input[type=checkbox]") && e.closest("label")) || e;
       const { height } = target.getBoundingClientRect();
       if (height < 40) wrong.add(`${px(height)}px high to tap: ${label(target)}`);

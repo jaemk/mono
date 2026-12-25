@@ -198,6 +198,7 @@ header .facts { margin-top: 6px; }
 .facts > * { min-width: 0; overflow-wrap: anywhere; }
 /* A finger's height, without setting the lines apart. */
 .facts a, .facts > button.plain, .check a, .event a { padding: 14px 0; margin: -14px 0; }
+.log a, .message a { padding: 6px 0; }
 .event a { display: inline-block; }
 details.card { border-top: 1px solid var(--line); }
 /* A notification, and its button to be done with it (DWEB-83). */

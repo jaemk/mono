@@ -595,9 +595,30 @@
     el("span", { class: "facts small muted" }, madeBy(c), el("code", {}, c.sha.slice(0, 7)), more));
   /** Who the page shown names, to be mentioned in what is written on it. */
   const met = new Set();
-  /** A title, with what it has between backticks as code. */
-  const titled = (text) => text.split(/(`[^`]+`)/).filter(Boolean)
-    .map((part) => (/^`[^`]+`$/.test(part) ? el("code", {}, part.slice(1, -1)) : part));
+  /** A title, with what it has between backticks as code, and what it names as links where `linking`. */
+  const titled = (text, linking = false) => text.split(/(`[^`]+`)/).filter(Boolean)
+    .flatMap((part) => (/^`[^`]+`$/.test(part) ? el("code", {}, part.slice(1, -1)) : linking ? leading(part) : part));
+  /**
+   * Plain `text` with its addresses as links and, unless `only` those, what it names of the
+   * repository shown: `#12`, `owner/name#12`, and commits by their whole SHA (DWEB-95).
+   */
+  function leading(text, only = false) {
+    const found = only ? /\bhttps?:\/\/[^\s<>"'`]+/g
+      : /\bhttps?:\/\/[^\s<>"'`]+|(?<![\w/#&.-])(?:[\w-]+\/[\w.-]+)?#[1-9]\d{0,6}\b|(?<![\w/-])[0-9a-f]{40}\b/g;
+    const parts = [];
+    let from = 0;
+    for (const { 0: name, index } of text.matchAll(found)) {
+      const address = name.startsWith("http");
+      // What ends the sentence, or shuts the brackets it is in, is not of the address.
+      let said = address ? name.replace(/[.,;:!?*]+$/, "") : name;
+      while (address && said.endsWith(")") && said.split(")").length > said.split("(").length) said = said.slice(0, -1).replace(/[.,;:!?*]+$/, "");
+      const at = repoShown();
+      const path = address ? here(said) : /^[0-9a-f]{40}$/.test(said) ? `/commit/${at}/${said}` : named(said.startsWith("#") ? `${at}${said}` : said);
+      parts.push(text.slice(from, index), path ? el("a", { href: path }, said) : outside(said, said));
+      from = index + said.length;
+    }
+    return [...parts, text.slice(from)].filter(Boolean);
+  }
   /** A pull request's or issue's state, as a colored word. */
   function chip(of) {
     const state = of.state || "OPEN";
@@ -1834,7 +1855,8 @@
     const wrong = (line) => line.startsWith("error: ");
     const last = lines.findLastIndex(wrong);
     const from = Math.max(0, (last < 0 ? lines.length : last) - BEFORE);
-    const drawn = (some) => some.flatMap((line, i) => [i > 0 && "\n", wrong(line) ? el("span", { class: "bad" }, line) : line]);
+    const said = (line) => (line.includes("://") ? leading(line, true) : [line]);
+    const drawn = (some) => some.flatMap((line, i) => [i > 0 && "\n", ...(wrong(line) ? [el("span", { class: "bad" }, said(line))] : said(line))]);
     const log = el("pre", { class: "log", tabindex: "0", "aria-label": "Log" }, drawn(lines.slice(from)));
     const earlier = from > 0 && el("button", { type: "button", on: { click: () => {
       const below = log.scrollHeight - log.scrollTop;
@@ -1860,7 +1882,7 @@
       const href = path && `/code/${repoShown()}?${new URLSearchParams({ ref, path })}${line ? `#L${line}` : ""}`;
       return el("div", { class: `noted ${level === "failure" ? "bad" : "wait"}` },
         path && el("a", { href, on: { click: (event) => { if (toLine(path, line)) event.preventDefault(); } } }, filePath(path), line && `:${line}`),
-        title && el("b", {}, title), el("span", { class: "message" }, message));
+        title && el("b", {}, title), el("span", { class: "message" }, leading(message, true)));
     });
     return present([title && el("p", { class: "small" }, el("b", {}, title)), rows, summaryHTML && text(summaryHTML)]);
   }
@@ -4288,7 +4310,7 @@
     const ranges = rangePicker(page, (range) => load(range));
     show(
       el("header", { class: "pad" },
-        live(page, () => el("h1", {}, titled(pull.title), " ", el("span", { class: "muted" }, `#${pull.number}`))),
+        live(page, () => el("h1", {}, titled(pull.title, true), " ", el("span", { class: "muted" }, `#${pull.number}`))),
         live(page, () => el("div", { class: "facts small" },
           chip(pull),
           by(pull.author, pull.createdAt, now),
@@ -4531,8 +4553,8 @@
     }
     show(
       el("header", { class: "pad" },
-        el("h1", {}, titled(found.title)), facts, place),
-      found.body && card("Message", true, el("pre", { class: "message" }, found.body)),
+        el("h1", {}, titled(found.title, !range.from)), facts, place),
+      found.body && card("Message", true, el("pre", { class: "message" }, leading(found.body))),
       found.diverged && el("p", { class: "pad small wait" }, "The two have diverged: these are the changes since their common commit."),
       found.commits.length > 0 && card(`Commits (${found.total ?? found.commits.length})`, false, found.commits.map((c) => commitRow(c, `/commit/${owner}/${repo}/${c.sha}`)),
       found.total > found.commits.length && el("p", { class: "pad muted small" },
@@ -4696,7 +4718,7 @@
     document.title = `${found.run.workflow} #${found.run.number} - ${at}`;
     show(
       el("header", { class: "pad" },
-        live(page, () => el("h1", {}, titled(found.run.title || found.run.workflow))),
+        live(page, () => el("h1", {}, titled(found.run.title || found.run.workflow, true))),
         live(page, () => el("div", { class: "facts small" }, state(found.run.state),
           el("span", {}, `${found.run.workflow} #${found.run.number}`, found.run.attempt > 1 && `, attempt ${found.run.attempt}`),
           by(found.run.actor, found.run.startedAt, Date.now()),
@@ -5690,14 +5712,14 @@
       const held = one.contains(document.activeElement) && document.activeElement.textContent;
       one.replaceChildren(...present([
         el("div", { class: "buttons" }, step(older, "Previous"), step(newer, "Next"), el("a", { class: "button", href: to("") }, "All changes")),
-        el("h2", {}, c.message ? titled(c.message) : short),
+        el("h2", {}, c.message ? titled(c.message, true) : short),
         el("div", { class: "facts small" }, (c.author || c.date) && madeBy(c),
           outside(`${pull.url}/commits/${c.sha}`, el("code", {}, short), " on GitHub"),
           n >= 0 && listed.length === total() && el("span", { class: "muted" }, `${listed.length - n} of ${listed.length}`),
           files && [el("span", {}, plural(files.length, "file")), ...counts({ additions: sum("additions"), deletions: sum("deletions") })],
           checksOf(c.sha)),
         listed && n < 0 && listed.length === total() && el("p", { class: "small wait" }, "This commit is not one of the pull request's any more."),
-        c.body && clamped(el("pre", { class: "message" }, c.body)),
+        c.body && clamped(el("pre", { class: "message" }, leading(c.body))),
       ]));
       if (held) [...one.querySelectorAll("a, button")].find((b) => b.textContent === held)?.focus({ preventScroll: true });
       const last = (value, label, name) => el("a", { class: "button", href: to(value) }, el("span", { class: "small muted" }, label), el("span", { class: "name" }, name));
@@ -5922,7 +5944,7 @@
     page.check = watch(page, banner);
     show(
       el("header", { class: "pad" },
-        live(page, () => el("h1", {}, titled(issue.title), " ", el("span", { class: "muted" }, `#${issue.number}`))),
+        live(page, () => el("h1", {}, titled(issue.title, true), " ", el("span", { class: "muted" }, `#${issue.number}`))),
         live(page, () => el("div", { class: "facts small" }, chip(issue), issue.issueType && el("span", {}, issue.issueType.name), by(issue.author, issue.createdAt, Date.now()))),
         issue.viewerCanUpdate && editPull(page)),
       live(page, () => issue.bodyHTML && description(page), () => issue.bodyHTML),
