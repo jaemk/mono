@@ -1,3 +1,9 @@
+# strata's page
+FROM node:24-bookworm-slim AS strata-page
+WORKDIR /web
+COPY crates/strata/web/package.json crates/strata/web/package-lock.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+
 FROM rust:1.100.1-bookworm AS builder
 
 RUN apt-get update && apt-get install --yes ca-certificates curl pkg-config libssl-dev libpq-dev
@@ -23,6 +29,7 @@ COPY crates/tick/Cargo.toml crates/tick/Cargo.toml
 COPY crates/santa-run/Cargo.toml crates/santa-run/Cargo.toml
 COPY crates/nod/Cargo.toml crates/nod/Cargo.toml
 COPY crates/detente/Cargo.toml crates/detente/Cargo.toml
+COPY crates/strata/Cargo.toml crates/strata/Cargo.toml
 
 # Generate stub source files for every workspace member so cargo can
 # compile and cache all third-party dependencies without the real source.
@@ -59,6 +66,8 @@ COPY --from=builder /app/crates/komino/assets ./crates/komino/assets
 COPY --from=builder /app/crates/tick/assets ./crates/tick/assets
 COPY --from=builder /app/crates/santa-run/assets ./crates/santa-run/assets
 COPY --from=builder /app/crates/nod/assets ./crates/nod/assets
+COPY --from=builder /app/crates/strata/assets ./crates/strata/assets
+COPY --from=strata-page /web/node_modules/@jaemk/strata/web ./crates/strata/web/node_modules/@jaemk/strata/web
 COPY --from=builder /app/commit_hash.txt ./commit_hash.txt
 COPY --from=builder /app/migrations ./migrations
 COPY --from=builder /app/bin ./bin

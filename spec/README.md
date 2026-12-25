@@ -27,6 +27,8 @@ can be built). Keep each row's status current with `spec.py set`.
 | Paste | done | [paste.md](paste.md) |
 | Nod | done | [nod.md](nod.md) |
 | Detente for phones | done | [detente-web.md](detente-web.md) |
+| Strata | done | [strata.md](strata.md) |
+| Threeway and Tidepool | done | [side-projects.md](side-projects.md) |
 
 ## Conventions
 

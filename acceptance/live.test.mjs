@@ -136,6 +136,9 @@ const SITES = [
   "https://kominick.com/flip",
   "https://spotie.app",
   "https://outside.kominick.com",
+  "https://kominick.com/strata/",
+  "https://kominick.com/threeway/",
+  "https://kominick.com/tidepool/",
   "https://ip.kominick.com",
 ];
 
@@ -147,7 +150,9 @@ test("the homepage links every site, and each one answers", async () => {
     const u = new URL(url);
     if (u.host === "kominick.com") {
       // a path on this deploy, so it also runs against a local base
-      await expectStatus(await new Client().get(u.pathname), 200, url);
+      // (strata leads to its own host when it has a sign in)
+      const resp = await new Client().get(u.pathname, { redirect: "follow" });
+      await expectStatus(resp, 200, url);
     } else if (HOSTS) {
       const resp = await new Client(u.origin).get("/", { redirect: "follow" });
       await expectStatus(resp, 200, url);
@@ -441,6 +446,46 @@ test("santa-run serves the 2026 page", async () => {
   }
   expectRedirect(await c.get("/santa-run/2026/"), "/santa-run/2026", "santa-run trailing slash");
   expectRedirect(await c.get("/santa-run"), "/santa-run/2026", "santa-run current year");
+});
+
+// ---------------------------------------------------------------------------
+// threeway, tidepool, strata (its sign in only when STRATA_ENABLED=true)
+// ---------------------------------------------------------------------------
+
+test("threeway and tidepool serve their pages and files", async () => {
+  const c = new Client();
+  for (const [name, title, file, kind] of [
+    ["threeway", "Threeway", "puzzles.json", "application/json"],
+    ["tidepool", "Tide pool", "tidepool.wasm", "application/wasm"],
+  ]) {
+    expectRedirect(await c.get(`/${name}`), `/${name}/`, `/${name}`);
+    const page = await expectStatus(await c.get(`/${name}/`), 200, name);
+    assert.ok(page.includes(`<title>${title}</title>`), name);
+    const resp = await c.get(`/${name}/${file}`);
+    await expectStatus(resp, 200, file);
+    assert.equal(resp.headers.get("content-type"), kind);
+  }
+});
+
+test("strata draws its examples, and signs in on its own host when that is on", async () => {
+  const c = new Client();
+  const examples = await c.json("GET", "/strata/data/index.json");
+  for (const example of examples) {
+    const section = await c.json("GET", `/strata/data/${example}.json`);
+    assert.equal(section.name, example);
+  }
+  const page = await c.get("/strata/");
+  if (page.status === 200) {
+    assert.match(await page.text(), /<title>strata/);
+    return;
+  }
+  expectRedirect(page, "https://strata.kominick.com/", "/strata/");
+  if (!HOSTS) return;
+  const own = new Client("https://strata.kominick.com");
+  assert.match(await expectStatus(await own.get("/"), 200, "strata's host"), /<title>strata/);
+  assert.equal((await own.json("GET", "/api/me")).login, undefined);
+  assert.equal((await own.json("GET", "/api/repos", {}, 401)).kind, "signed_out");
+  expectRedirect(await own.get("/login"), /^https:\/\/github\.com\/login\/oauth\/authorize\?/, "/login");
 });
 
 // ---------------------------------------------------------------------------

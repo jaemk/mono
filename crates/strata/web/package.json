@@ -1,0 +1,7 @@
+{
+  "name": "strata-page",
+  "private": true,
+  "dependencies": {
+    "@jaemk/strata": "0.1.0"
+  }
+}

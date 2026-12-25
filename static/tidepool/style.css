@@ -1,0 +1,427 @@
+@font-face {
+  font-family: "Alegreya Sans";
+  src: url("alegreya-sans.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Alegreya Sans";
+  src: url("alegreya-sans-bold.woff2") format("woff2");
+  font-weight: 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Alegreya Sans";
+  src: url("alegreya-sans-italic.woff2") format("woff2");
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+}
+
+/* The colors of a nautical chart: buff for land, blue for shoal water, white for
+   deep water, magenta for notes. As on a chart, what is in the water is in italics. */
+:root {
+  --land: #f3dc98;
+  --shoal: #9fcbe3;
+  --deep: #fbfdfc;
+  --note: #97226b;
+  --ink: #17242b;
+  --margin: 1rem;
+  color: var(--ink);
+  background: #12302f;
+  font: 400 1.0625rem/1.35 "Alegreya Sans", "Gill Sans", "Optima", sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body {
+  height: 100dvh;
+  margin: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+#pool {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  outline: 0;
+  cursor: grab;
+}
+
+#pool.over {
+  cursor: pointer;
+}
+
+.paper {
+  position: fixed;
+  background: var(--land);
+}
+
+:focus-visible {
+  outline: 3px solid var(--note);
+  outline-offset: 2px;
+}
+
+button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--note);
+  font: inherit;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+
+button:hover {
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+
+h1,
+h2,
+p,
+ol {
+  margin: 0;
+}
+
+ol {
+  padding: 0;
+  list-style: none;
+}
+
+header {
+  top: var(--margin);
+  left: var(--margin);
+  width: min(21rem, calc(100vw - 2 * var(--margin)));
+  padding: 0.7rem 1rem 0.8rem;
+}
+
+h1 {
+  font-size: 2.1rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+#status {
+  margin-top: 0.35rem;
+}
+
+#news {
+  margin-top: 0.45rem;
+  font-style: italic;
+}
+
+#open-log {
+  margin-top: 0.45rem;
+  min-height: 1.75rem;
+}
+
+.close {
+  float: right;
+  min-height: 1.75rem;
+  margin-left: 1rem;
+}
+
+#log {
+  top: var(--margin);
+  right: var(--margin);
+  bottom: 11.5rem;
+  width: min(23rem, calc(100vw - 2 * var(--margin)));
+  padding: 0.8rem 1rem 1rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+#log > p {
+  margin-bottom: 0.4rem;
+}
+
+#log h3 {
+  margin: 0.9rem 0 0.15rem;
+  font-size: 1.0625rem;
+}
+
+#log li button,
+#card li button {
+  display: grid;
+  grid-template-columns: 4.6rem 1fr;
+  width: 100%;
+  padding: 0.22rem 0;
+  color: inherit;
+  font-weight: 400;
+}
+
+#card li button {
+  grid-template-columns: 8.2rem 1fr;
+}
+
+li button time {
+  color: var(--note);
+}
+
+li button span {
+  font-style: italic;
+}
+
+li.big span {
+  font-weight: 700;
+  font-style: normal;
+}
+
+li.ahead {
+  opacity: 0.45;
+}
+
+#card {
+  left: var(--margin);
+  bottom: 11.5rem;
+  width: min(25rem, calc(100vw - 2 * var(--margin)));
+  max-height: 38vh;
+  padding: 0.7rem 1rem 0.8rem;
+  overflow-y: auto;
+}
+
+#card h2 {
+  font-size: 1.5rem;
+  font-style: italic;
+  font-weight: 400;
+  line-height: 1.1;
+}
+
+#card ol {
+  margin-top: 0.4rem;
+}
+
+#mark {
+  position: fixed;
+  top: 0;
+  left: 0;
+  border: 2.5px solid #ff5fbf;
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+#mark span {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  padding: 0.1rem 0.5rem 0.15rem;
+  translate: -50% 0.4rem;
+  background: var(--land);
+  font-style: italic;
+  white-space: nowrap;
+}
+
+footer {
+  right: 0;
+  bottom: 0;
+  left: 0;
+  padding: 0.5rem var(--margin) max(0.4rem, env(safe-area-inset-bottom));
+}
+
+#clock {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.1rem 1.4rem;
+  align-items: baseline;
+}
+
+#when {
+  min-width: 13.5rem;
+  font-size: 1.2rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+#replay {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.1rem 1.2rem;
+}
+
+#clock button {
+  min-height: 1.9rem;
+}
+
+#replay [aria-pressed="true"] {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.25em;
+}
+
+#tide {
+  position: relative;
+  height: 5rem;
+  margin: 0.35rem calc(-1 * var(--margin)) 0;
+}
+
+#tide svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+#tide path,
+#tide line {
+  vector-effect: non-scaling-stroke;
+}
+
+#tide .water {
+  fill: var(--shoal);
+}
+
+#tide .line {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 1.2;
+}
+
+/* Below this the pool is on its own. */
+#tide .rim {
+  stroke: var(--note);
+  stroke-width: 1.2;
+  stroke-dasharray: 7 5;
+}
+
+#later {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  background: var(--land);
+  opacity: 0.62;
+}
+
+#marks i {
+  position: absolute;
+  top: 0.1rem;
+  width: 0.5rem;
+  height: 0.5rem;
+  translate: -50% 0;
+  background: var(--note);
+  border-radius: 50%;
+}
+
+#head {
+  position: absolute;
+  top: -0.3rem;
+  bottom: 0;
+  width: 3px;
+  translate: -50% 0;
+  background: var(--ink);
+}
+
+#time {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: ew-resize;
+}
+
+#tide:has(:focus-visible) {
+  outline: 3px solid var(--note);
+}
+
+#dates {
+  position: relative;
+  height: 1.3rem;
+  font-size: 0.95rem;
+}
+
+#dates span {
+  position: absolute;
+  translate: -50% 0;
+  white-space: nowrap;
+}
+
+#dates .moon {
+  top: 0.15rem;
+  width: 0.95rem;
+  height: 0.95rem;
+  border: 1.5px solid var(--ink);
+  border-radius: 50%;
+}
+
+#dates .full {
+  background: var(--deep);
+}
+
+#dates .waxing {
+  background: linear-gradient(90deg, var(--ink) 50%, var(--deep) 50%);
+}
+
+#dates .waning {
+  background: linear-gradient(90deg, var(--deep) 50%, var(--ink) 50%);
+}
+
+#trouble {
+  top: 40%;
+  left: 50%;
+  width: min(24rem, 90vw);
+  padding: 1rem 1.2rem;
+  translate: -50% 0;
+}
+
+@media (max-width: 40rem) {
+  :root {
+    --margin: 0.6rem;
+    font-size: 1rem;
+  }
+
+  header {
+    width: auto;
+    max-width: calc(100vw - 2 * var(--margin));
+    padding: 0.5rem 0.75rem 0.45rem;
+  }
+
+  h1 {
+    font-size: 1.5rem;
+  }
+
+  #status,
+  #news,
+  #open-log {
+    margin-top: 0.2rem;
+  }
+
+  #log,
+  #card {
+    right: var(--margin);
+    bottom: 10.4rem;
+    left: var(--margin);
+    width: auto;
+  }
+
+  #log {
+    z-index: 1;
+  }
+
+  #tide {
+    height: 3.8rem;
+  }
+
+  #clock button {
+    min-height: 2.5rem;
+  }
+
+  #when {
+    min-width: 0;
+  }
+}

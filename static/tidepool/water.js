@@ -1,0 +1,370 @@
+// The rock, the water over it, and the light, in WebGL. The animals come in as
+// a picture that draw.js made.
+
+import { COLUMNS, HEIGHT, ROWS, WIDTH } from "./sim.js";
+
+/** Pixels of the baked rock for each millimeter. */
+const BAKED = 2;
+
+const VERTEX = `#version 300 es
+in vec2 corner;
+out vec2 at;
+void main() {
+  at = corner * 0.5 + 0.5;
+  gl_Position = vec4(corner, 0.0, 1.0);
+}`;
+
+const NOISE = `
+float dice(vec2 p) {
+  vec3 q = fract(vec3(p.xyx) * 0.1031);
+  q += dot(q, q.yzx + 33.33);
+  return fract((q.x + q.y) * q.z);
+}
+vec2 dice2(vec2 p) {
+  vec3 q = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+  q += dot(q, q.yzx + 33.33);
+  return fract((q.xx + q.yz) * q.zy);
+}
+float noise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(dice(i), dice(i + vec2(1, 0)), f.x),
+             mix(dice(i + vec2(0, 1)), dice(i + vec2(1, 1)), f.x), f.y);
+}
+float rough(vec2 p) {
+  float sum = 0.0, weight = 0.5;
+  for (int i = 0; i < 5; i++) {
+    sum += weight * noise(p);
+    p = mat2(1.6, 1.2, -1.2, 1.6) * p;
+    weight *= 0.5;
+  }
+  return sum;
+}`;
+
+// Roxbury puddingstone: pebbles of many rocks in a gray cement. It is what
+// much of the shore of Boston Harbor is made of.
+const ROCK = `#version 300 es
+precision highp float;
+in vec2 at;
+out vec4 color;
+uniform sampler2D heights;
+uniform float seed;
+${NOISE}
+// The pebble at p: how far inside, a number of its own, and how round it is there.
+vec3 pebbles(vec2 p, float share) {
+  vec2 cell = floor(p);
+  vec3 found = vec3(-1.0, 0.0, 0.0);
+  for (int y = -1; y <= 1; y++)
+    for (int x = -1; x <= 1; x++) {
+      vec2 c = cell + vec2(x, y);
+      vec2 r = dice2(c + seed);
+      if (dice(c * 1.7 + seed) > share) continue;
+      vec2 d = p - c - 0.2 - 0.6 * r;
+      float turn = r.x * 6.3;
+      d = mat2(cos(turn), -sin(turn), sin(turn), cos(turn)) * d;
+      d.y *= 1.2 + r.y * 0.9;
+      float size = 0.22 + 0.32 * dice(c + 7.7);
+      d += 0.09 * (vec2(noise(p * 3.1 + c), noise(p * 3.1 - c)) - 0.5);
+      float inside = 1.0 - length(d) / size;
+      if (inside > found.x) found = vec3(inside, dice(c + 3.3), sqrt(max(0.0, inside * (2.0 - inside))));
+    }
+  return found;
+}
+vec3 stone(float n) {
+  if (n < 0.24) return vec3(0.52, 0.47, 0.45);
+  if (n < 0.42) return vec3(0.60, 0.44, 0.40);
+  if (n < 0.56) return vec3(0.42, 0.44, 0.45);
+  if (n < 0.68) return vec3(0.66, 0.60, 0.51);
+  if (n < 0.80) return vec3(0.45, 0.48, 0.43);
+  if (n < 0.92) return vec3(0.38, 0.33, 0.35);
+  return vec3(0.76, 0.73, 0.69);
+}
+void main() {
+  vec2 p = at * vec2(${WIDTH}.0, ${HEIGHT}.0);
+  float z = texture(heights, at).r;
+  vec3 base = vec3(0.37, 0.36, 0.35) * (0.7 + 0.6 * rough(p * 0.06 + seed));
+  base = mix(base, vec3(0.43, 0.38, 0.33), 0.5 * smoothstep(0.4, 0.7, rough(p * 0.012 + seed)));
+  float bump = 0.32 + 0.14 * rough(p * 0.25);
+  // Large pebbles last, on top.
+  for (int i = 0; i < 3; i++) {
+    float scale = i == 0 ? 0.085 : i == 1 ? 0.034 : 0.0135;
+    vec3 pebble = pebbles(p * scale + float(i) * 17.0, i == 2 ? 0.55 : 0.75);
+    float edge = smoothstep(0.0, 0.07, pebble.x);
+    vec3 its = stone(pebble.y) * (0.78 + 0.4 * rough(p * 0.12 + pebble.y * 90.0));
+    its *= 0.92 + 0.16 * noise(p * vec2(0.5, 0.08) + pebble.y * 50.0);
+    base = mix(base * (1.0 - 0.35 * smoothstep(-0.16, 0.0, pebble.x)), its, edge);
+    bump = mix(bump, 0.35 + 0.5 * pebble.z, edge);
+  }
+  // Coralline algae, pink, where it never dries.
+  float crust = smoothstep(0.50, 0.62, rough(p * 0.021 + 40.0 + seed));
+  crust *= smoothstep(-25.0, -55.0, z) * smoothstep(-165.0, -140.0, z);
+  vec3 pink = mix(vec3(0.70, 0.44, 0.50), vec3(0.86, 0.68, 0.70), noise(p * 0.35));
+  base = mix(base, pink, crust * 0.75);
+  // Sand with broken shell in the deepest part.
+  float sandy = smoothstep(-152.0, -163.0, z + 14.0 * (rough(p * 0.05) - 0.5));
+  float ripple = 0.5 + 0.5 * sin(p.y * 0.22 + 5.0 * rough(p * 0.014 + seed));
+  vec3 grains = vec3(0.68, 0.61, 0.50) * (0.74 + 0.36 * noise(p * 1.1) + 0.12 * ripple);
+  vec3 bit = pebbles(p * 0.16 + 60.0, 0.06);
+  grains = mix(grains, vec3(0.93, 0.90, 0.86), smoothstep(0.35, 0.5, bit.x) * 0.8);
+  base = mix(base, grains, sandy);
+  bump = mix(bump, 0.3 + 0.07 * ripple + 0.04 * noise(p * 1.1), sandy);
+  color = vec4(base, bump);
+}`;
+
+const WATER = `#version 300 es
+precision highp float;
+in vec2 at;
+out vec4 color;
+uniform sampler2D rock, heights, film, animals;
+uniform vec2 corner;    // of the view, in millimeters
+uniform vec2 span;      // of the view, in millimeters
+uniform float time, level, wetline, swell, calm;
+uniform vec3 sun, sunlight, skylight; // where it is, and its color and the sky's
+uniform vec4 lamp;      // place in millimeters, reach, strength
+uniform vec4 gull;      // place in millimeters, heading, strength
+${NOISE}
+float ground(vec2 p) { return texture(heights, p / vec2(${WIDTH}.0, ${HEIGHT}.0)).r; }
+vec4 stone(vec2 p) { return texture(rock, p / vec2(${WIDTH}.0, ${HEIGHT}.0)); }
+vec4 life(vec2 p) {
+  vec2 uv = (p - corner) / span;
+  if (uv.x < 0.0 || uv.y < 0.0 || uv.x > 1.0 || uv.y > 1.0) return vec4(0.0);
+  return texture(animals, uv);
+}
+// The slope of the surface.
+vec2 slope(vec2 p) {
+  vec2 sum = vec2(0.0);
+  float t = time;
+  for (int i = 0; i < 5; i++) {
+    float k = 0.011 * pow(1.55, float(i));
+    float turn = float(i) * 2.399 + 0.6;
+    vec2 way = vec2(cos(turn), sin(turn));
+    float bent = dot(p, way) * k + 2.2 * noise(p * 0.006 + float(i) * 9.0 + t * 0.05);
+    sum += way * cos(bent + t * (0.75 + 0.33 * float(i))) * (0.55 - 0.07 * float(i));
+  }
+  return sum * calm;
+}
+// Light bent by the surface and gathered on the bottom.
+float caustic(vec2 p) {
+  vec2 q = mod(p * 0.021, 6.2831853) - 250.0;
+  vec2 i = q;
+  float c = 1.0;
+  float t = time * 0.55 + 23.0;
+  for (int n = 0; n < 4; n++) {
+    float s = t * (1.0 - 3.5 / float(n + 1));
+    i = q + vec2(cos(s - i.x) + sin(s + i.y), sin(s - i.y) + cos(s + i.x));
+    c += 1.0 / length(vec2(q.x / (sin(i.x + s) / 0.005), q.y / (cos(i.y + s) / 0.005)));
+  }
+  c = 1.17 - pow(c / 4.0, 1.4);
+  return pow(abs(c), 8.0);
+}
+float wing(vec2 p, vec2 a, vec2 b, float wide) {
+  vec2 pa = p - a, ba = b - a;
+  float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+  return length(pa - ba * h) - wide * (1.0 - 0.75 * h);
+}
+float bird(vec2 p) {
+  float c = cos(gull.z), s = sin(gull.z);
+  p = mat2(c, -s, s, c) * (p - gull.xy);
+  p.y = abs(p.y);
+  float flap = 40.0 * sin(time * 3.0);
+  float d = wing(p, vec2(130.0, 0.0), vec2(-190.0, 0.0), 58.0);
+  d = min(d, wing(p, vec2(40.0, 20.0), vec2(95.0, 250.0), 62.0));
+  d = min(d, wing(p, vec2(95.0, 250.0), vec2(-60.0 + flap, 560.0), 44.0));
+  return 1.0 - smoothstep(-30.0, 45.0, d);
+}
+void main() {
+  // The pool counts from the top, as the picture of the animals does.
+  vec2 p = corner + vec2(at.x, 1.0 - at.y) * span;
+  float z = ground(p);
+  // The waterline goes up and down when there are waves.
+  float lap = (6.0 * sin(time * 0.8 + p.x * 0.006) + 16.0 * (noise(p * 0.012 + time * 0.2) - 0.5));
+  float top = level + lap * (0.12 + 0.9 * swell * step(1.0, level));
+  float depth = top - z - 14.0 * (stone(p).a - 0.45);
+  float under = smoothstep(0.0, 4.0, depth);
+  vec2 lean = slope(p) * under;
+  vec2 bent = p + lean * min(depth, 260.0) * 0.045;
+
+  // The bottom, or dry rock.
+  vec4 here = stone(bent);
+  float zb = ground(bent);
+  const float e = 1.2;
+  vec2 steep = vec2(stone(bent + vec2(e, 0)).a - stone(bent - vec2(e, 0)).a,
+                    stone(bent + vec2(0, e)).a - stone(bent - vec2(0, e)).a) * 3.4;
+  const float w = 9.0;
+  steep += vec2(ground(bent + vec2(w, 0)) - ground(bent - vec2(w, 0)),
+                ground(bent + vec2(0, w)) - ground(bent - vec2(0, w))) / (2.0 * w) * 0.8;
+  vec3 normal = normalize(vec3(-steep, 1.0));
+
+  vec3 base = here.rgb;
+  float green = texture(film, bent / vec2(${WIDTH}.0, ${HEIGHT}.0)).r;
+  float fuzz = rough(bent * 0.13);
+  float grown = smoothstep(0.03, 0.42, green * (0.45 + 1.1 * fuzz));
+  vec3 algae = mix(vec3(0.30, 0.31, 0.13), vec3(0.22, 0.30, 0.10), noise(bent * 0.03));
+  base = mix(base, algae * (0.65 + 0.7 * fuzz), grown * 0.86);
+
+  // Still dark where the sea was not long ago.
+  float dry = smoothstep(wetline - 4.0, wetline + 26.0, z + 24.0 * (fuzz - 0.5));
+  base *= mix(mix(0.6, 1.22, dry), 1.0, under);
+
+  float shade = 0.0;
+  vec2 away = -sun.xy * 9.0;
+  // Turned by another angle at each pixel, which softens the edge.
+  float spin = dice(gl_FragCoord.xy) * 6.2831853;
+  for (int i = 0; i < 6; i++) {
+    float turn = float(i) * 2.399 + spin;
+    float out_ = 3.6 * sqrt((float(i) + 0.5) / 6.0);
+    shade += life(bent - away + out_ * vec2(cos(turn), sin(turn))).a / 6.0;
+  }
+  vec4 alive = life(bent);
+
+  float lit = max(0.0, dot(normal, normalize(sun)));
+  float web = caustic(bent + lean * 9.0) * under;
+  float reach = 0.45 + 0.55 * exp(-depth / 700.0);
+  vec3 direct = sunlight * mix(1.0, 0.72 * reach, under);
+  direct *= 1.0 - 0.8 * bird(bent) * gull.w;
+  float focus = mix(1.0, 0.60 + 1.9 * web, under * reach);
+  float open = 0.62 + 0.38 * normal.z - 0.35 * smoothstep(0.45, 0.2, here.a);
+  vec3 light = direct * lit * focus * (1.0 - 0.72 * shade) + skylight * open * (1.0 - 0.45 * shade);
+  vec3 onlife = direct * (0.55 + 0.45 * focus) * 0.8 + skylight;
+
+  vec2 d = bent - lamp.xy;
+  float glow = lamp.w * exp(-dot(d, d) / (lamp.z * lamp.z));
+  glow += lamp.w * 0.10 * exp(-dot(d, d) / (lamp.z * lamp.z * 6.0));
+  vec3 warm = vec3(1.0, 0.80, 0.54) * glow;
+  vec3 beam = normalize(vec3(-d, 260.0));
+  light += warm * (0.35 + 0.85 * max(0.0, dot(normal, beam))) * (1.0 - 0.6 * shade);
+  onlife += warm;
+
+  vec3 seen = base * light;
+  seen = mix(seen, alive.rgb / max(alive.a, 0.001) * onlife, alive.a);
+
+  // Water takes the red first, and the harbor is not clear.
+  // At high tide it would hide everything, so what is far down counts for less.
+  float far = 340.0 * (1.0 - exp(-max(depth, 0.0) / 340.0));
+  seen *= exp(-far * vec3(0.0031, 0.0009, 0.0011));
+  vec3 murk = vec3(0.055, 0.155, 0.150) * (sunlight * 0.5 + skylight * 1.3) + warm * vec3(0.03, 0.05, 0.04);
+  seen = mix(seen, murk, (1.0 - exp(-far / 1050.0)) * under);
+
+  // The sky in the surface, and the sun or the moon in its small waves.
+  vec2 fine = lean + 0.35 * calm * (vec2(noise(p * 0.05 + time * 0.5), noise(p * 0.05 - time * 0.4 + 9.0)) - 0.5);
+  vec3 face = normalize(vec3(-fine * 0.16, 1.0));
+  float glance = pow(1.0 - face.z, 1.5) * 5.0 + 0.025;
+  seen += skylight * glance * under * 0.5;
+  vec3 half_way = normalize(normalize(sun) + vec3(0.0, 0.0, 1.0));
+  seen += sunlight * pow(max(0.0, dot(face, half_way)), 420.0) * 0.55 * under;
+
+  // The edge of the water, and foam when the sea comes in.
+  float line = smoothstep(5.0, 1.0, abs(depth - 2.5));
+  seen += (skylight * 0.16 + sunlight * 0.10) * line;
+  float wash = step(1.0, level) * smoothstep(420.0, 20.0, level) * (0.35 + swell);
+  float foam = smoothstep(0.60, 0.72, rough(p * 0.02 + vec2(time * 0.10, -time * 0.06) + lean * 0.15));
+  foam *= smoothstep(70.0, 0.0, depth) * under * smoothstep(0.35, 0.6, noise(p * 0.22 + time * 0.3));
+  seen = mix(seen, (sunlight + skylight) * 0.72 + warm * 0.4, clamp(foam * wash, 0.0, 0.85));
+
+  seen = seen / (1.0 + 0.22 * seen);
+  color = vec4(pow(seen, vec3(1.0 / 1.45)), 1.0);
+}`;
+
+export function createWater(canvas) {
+  const gl = canvas.getContext("webgl2", { antialias: false, alpha: false });
+  if (!gl) return null;
+
+  const build = (fragment) => {
+    const program = gl.createProgram();
+    for (const [type, source] of [
+      [gl.VERTEX_SHADER, VERTEX],
+      [gl.FRAGMENT_SHADER, fragment],
+    ]) {
+      const shader = gl.createShader(type);
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS) && !gl.isContextLost())
+        throw new Error(gl.getShaderInfoLog(shader));
+      gl.attachShader(program, shader);
+    }
+    gl.bindAttribLocation(program, 0, "corner");
+    gl.linkProgram(program);
+    const places = {};
+    const count = gl.getProgramParameter(program, gl.ACTIVE_UNIFORMS);
+    for (let i = 0; i < count; i++) {
+      const { name } = gl.getActiveUniform(program, i);
+      places[name] = gl.getUniformLocation(program, name);
+    }
+    return { program, places };
+  };
+
+  const texture = () => {
+    const made = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, made);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return made;
+  };
+
+  const rockProgram = build(ROCK);
+  const water = build(WATER);
+  const [rock, heights, film, animals] = [texture(), texture(), texture(), texture()];
+  const corners = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, corners);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+
+  return {
+    /** Paints the rock of a pool, once. */
+    setRock(values, seed) {
+      gl.bindTexture(gl.TEXTURE_2D, heights);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, COLUMNS, ROWS, 0, gl.RED, gl.FLOAT, values);
+      const [w, h] = [WIDTH * BAKED, HEIGHT * BAKED];
+      gl.bindTexture(gl.TEXTURE_2D, rock);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      const target = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, target);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, rock, 0);
+      gl.viewport(0, 0, w, h);
+      gl.useProgram(rockProgram.program);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, heights);
+      gl.uniform1i(rockProgram.places.heights, 0);
+      gl.uniform1f(rockProgram.places.seed, seed);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.deleteFramebuffer(target);
+      gl.bindTexture(gl.TEXTURE_2D, rock);
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    },
+
+    setFilm(cells) {
+      gl.bindTexture(gl.TEXTURE_2D, film);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, COLUMNS, ROWS, 0, gl.RED, gl.UNSIGNED_BYTE, cells);
+    },
+
+    /** Draws the picture of the animals under the water of the moment. */
+    draw(picture, scene) {
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.useProgram(water.program);
+      gl.activeTexture(gl.TEXTURE3);
+      gl.bindTexture(gl.TEXTURE_2D, animals);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, picture);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      [rock, heights, film].forEach((made, unit) => {
+        gl.activeTexture(gl.TEXTURE0 + unit);
+        gl.bindTexture(gl.TEXTURE_2D, made);
+      });
+      ["rock", "heights", "film", "animals"].forEach((name, unit) =>
+        gl.uniform1i(water.places[name], unit),
+      );
+      for (const [name, value] of Object.entries(scene)) {
+        const place = water.places[name];
+        if (typeof value === "number") gl.uniform1f(place, value);
+        else gl[`uniform${value.length}fv`](place, value);
+      }
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    },
+  };
+}

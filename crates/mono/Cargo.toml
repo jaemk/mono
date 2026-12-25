@@ -14,6 +14,7 @@ tick.workspace = true
 santa-run.workspace = true
 nod.workspace = true
 detente.workspace = true
+strata.workspace = true
 tokio.workspace = true
 axum.workspace = true
 axum-extra.workspace = true

@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Tide pool</title>
+    <meta
+      name="description"
+      content="A tide pool in Boston Harbor that is the same for everyone who looks."
+    />
+    <meta name="theme-color" content="#12302f" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-10 -10 20 20'%3E%3Cpath fill='%239b2a6b' stroke='%239b2a6b' stroke-width='3' stroke-linejoin='round' d='M0-8 2-2.6 7.6-2.5 3.2 1.1 4.7 6.5 0 3.3-4.7 6.5-3.2 1.1-7.6-2.5-2-2.6z'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <canvas id="pool" tabindex="0" role="img" aria-label="The pool, seen from above"></canvas>
+    <div id="mark" hidden><span></span></div>
+
+    <header class="paper">
+      <h1>Tide pool</h1>
+      <p id="status"></p>
+      <p id="news"></p>
+      <button id="open-log" aria-expanded="false" aria-controls="log">Everything that happened</button>
+    </header>
+
+    <aside id="log" class="paper" aria-label="Log" hidden>
+      <button class="close" aria-label="Close the log">Close</button>
+      <p>
+        Everyone who looks sees this same pool. It keeps to the tide, the sun, and the moon of
+        Boston Harbor, and nobody can touch it. When the moon is new, the sea washes it clean and
+        another pool begins.
+      </p>
+      <ol></ol>
+    </aside>
+
+    <section id="card" class="paper" aria-label="An animal" hidden>
+      <button class="close" aria-label="Close">Close</button>
+      <h2></h2>
+      <p id="card-now"></p>
+      <p id="card-facts"></p>
+      <ol></ol>
+    </section>
+
+    <footer class="paper">
+      <div id="clock">
+        <output id="when"></output>
+        <span id="replay" hidden>
+          <button data-speed="1">Real time</button>
+          <button data-speed="60">A minute a second</button>
+          <button data-speed="600">10 minutes a second</button>
+          <button id="now">Back to now</button>
+        </span>
+        <button id="play">Play the last day</button>
+      </div>
+      <div id="tide">
+        <svg preserveAspectRatio="none" aria-hidden="true">
+          <path class="water" />
+          <path class="line" />
+          <line class="rim" />
+        </svg>
+        <div id="later" aria-hidden="true"></div>
+        <div id="marks" aria-hidden="true"></div>
+        <div id="head" aria-hidden="true"></div>
+        <input id="time" type="range" step="1" min="0" aria-label="Time" />
+      </div>
+      <div id="dates" aria-hidden="true"></div>
+    </footer>
+
+    <p id="trouble" class="paper" hidden></p>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,976 @@
+// The animals, drawn from above, in millimeters, on a 2D canvas. Everything
+// faces right (along +x) at heading 0. What differs from one animal to the next
+// comes from its id, so it looks the same to everyone.
+
+const TAU = Math.PI * 2;
+const { sin, cos, PI, max, abs } = Math;
+
+/** A number from 0 to 1 that belongs to an id. */
+function dice(id, n = 0) {
+  let x = Math.imul(id ^ (n * 0x9e3779b9), 0x85ebca6b);
+  x = Math.imul(x ^ (x >>> 13), 0xc2b2ae35);
+  return ((x ^ (x >>> 16)) >>> 0) / 2 ** 32;
+}
+
+const pick = (list, id, n) => list[Math.floor(dice(id, n) * list.length)];
+const mix = (a, b, t) => a + (b - a) * t;
+
+/** Where the surge pushes things at a place, about -1 to 1. */
+function surge(scene, x, y) {
+  const t = scene.time;
+  return (
+    scene.surge *
+    (0.7 * sin(t * 0.62 + x * 0.004 + y * 0.003) + 0.3 * sin(t * 1.13 + x * 0.009 - y * 0.006))
+  );
+}
+
+// ---- things that do not change get painted once
+
+const sprites = new Map();
+
+/** Calls `paint` for a picture `span` millimeters wide, once for each key. */
+function sprite(key, span, paint) {
+  let made = sprites.get(key);
+  if (!made) {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 256;
+    const c = canvas.getContext("2d");
+    c.scale(256 / span, 256 / span);
+    c.translate(span / 2, span / 2);
+    paint(c);
+    made = { canvas, span };
+    sprites.set(key, made);
+  }
+  return made;
+}
+
+/** Draws a sprite made for something `of` millimeters long at another size. */
+function stamp(c, { canvas, span }, scale) {
+  const wide = span * scale;
+  c.drawImage(canvas, -wide / 2, -wide / 2, wide, wide);
+}
+
+function speckle(c, seed, count, reach, color, size) {
+  c.fillStyle = color;
+  for (let i = 0; i < count; i++) {
+    const turn = dice(seed, i * 3) * TAU;
+    const out = Math.sqrt(dice(seed, i * 3 + 1)) * reach;
+    c.beginPath();
+    c.arc(cos(turn) * out, sin(turn) * out, size * (0.4 + dice(seed, i * 3 + 2)), 0, TAU);
+    c.fill();
+  }
+}
+
+const PERIWINKLE = [
+  ["#4b4740", "#777063", "#2c2a26"],
+  ["#5b4a36", "#8f7753", "#33291e"],
+  ["#4d5140", "#7f8464", "#2b2e24"],
+  ["#6b5f55", "#a39584", "#3b342e"],
+];
+const WHELK = [
+  ["#c9c0ab", "#efe8d7", "#8b8270"],
+  ["#b98f4a", "#e0bd76", "#75572a"],
+  ["#6e4a34", "#d8c7a8", "#40291c"],
+  ["#a7a08f", "#d9d3c2", "#6a6455"],
+];
+
+/** A snail shell 100 long, mouth to the right, tip to the left. */
+function snail(kind, variant) {
+  const whelk = kind === "whelk";
+  const [body, light, dark] = (whelk ? WHELK : PERIWINKLE)[variant];
+  return sprite(`${kind}${variant}`, 130, (c) => {
+    // Whorls, from the last and largest to the tip.
+    const whorls = whelk
+      ? [
+          [16, 0, 33],
+          [-9, -3, 25],
+          [-26, -4, 17],
+          [-38, -3, 10],
+          [-46, -2, 5.5],
+        ]
+      : [
+          [11, 3, 38],
+          [-14, -5, 26],
+          [-29, -6, 15.5],
+          [-38, -5, 8],
+          [-43, -4, 4],
+        ];
+    for (const [i, [x, y, r]] of whorls.entries()) {
+      const shade = c.createRadialGradient(x - r * 0.2, y - r * 0.45, r * 0.1, x, y, r * 1.05);
+      shade.addColorStop(0, light);
+      shade.addColorStop(0.55, body);
+      shade.addColorStop(1, dark);
+      c.fillStyle = shade;
+      c.beginPath();
+      c.ellipse(x, y, r * (whelk && i === 0 ? 1.12 : 1), r * (whelk ? 0.86 : 0.94), 0.1, 0, TAU);
+      c.fill();
+      // Bands around the whorl.
+      c.save();
+      c.clip();
+      c.globalAlpha = whelk && variant === 2 ? 0.75 : 0.3;
+      c.strokeStyle = whelk && variant === 2 ? light : dark;
+      c.lineWidth = r * (whelk ? 0.13 : 0.06);
+      for (let band = -2; band <= 2; band++) {
+        c.beginPath();
+        c.ellipse(x - r * 1.5, y, r * (1.5 + band * 0.32), r * 1.5, 0, -1.2, 1.2);
+        c.stroke();
+      }
+      c.restore();
+    }
+    // The lip of the mouth.
+    c.strokeStyle = whelk ? "#efe6d2" : "#b3a894";
+    c.lineWidth = 3;
+    c.beginPath();
+    c.ellipse(20, 3, whelk ? 31 : 29, whelk ? 25 : 32, 0.1, -0.9, 0.9);
+    c.stroke();
+    speckle(c, variant + 40, 14, 34, "rgba(255,255,255,0.13)", 2);
+  });
+}
+
+const variantOf = (kind, id) =>
+  Math.floor(dice(id, 1) * (kind === "whelk" ? WHELK : PERIWINKLE).length);
+
+function mussel(state, variant) {
+  return sprite(`mussel${state}${variant}`, 120, (c) => {
+    const valve = (side, open) => {
+      c.save();
+      c.scale(1, side);
+      c.rotate(open);
+      const shade = c.createLinearGradient(-50, 0, 50, 20);
+      shade.addColorStop(0, "#5d6a8a");
+      shade.addColorStop(0.35, ["#232a40", "#1d2233", "#2f2a33"][variant]);
+      shade.addColorStop(1, "#11141f");
+      c.fillStyle = shade;
+      c.beginPath();
+      c.moveTo(-50, 0);
+      c.bezierCurveTo(-34, 18, 6, 27, 34, 22);
+      c.bezierCurveTo(54, 17, 54, 4, 46, 0);
+      c.closePath();
+      c.fill();
+      c.strokeStyle = "rgba(150,165,205,0.28)";
+      c.lineWidth = 1.1;
+      for (let ring = 1; ring < 6; ring++) {
+        const k = ring / 6;
+        c.beginPath();
+        c.moveTo(-50 + 6 * k, 1);
+        c.bezierCurveTo(-50 + 18 * k, 18 * k, -40 + 50 * k, 28 * k, -40 + 78 * k, 20 * k);
+        c.stroke();
+      }
+      c.restore();
+    };
+    if (state === "empty") {
+      // Two halves lying open, blue white inside.
+      for (const side of [1, -1]) {
+        c.save();
+        c.scale(1, side);
+        c.rotate(0.22);
+        const inside = c.createLinearGradient(-40, 0, 40, 24);
+        inside.addColorStop(0, "#e6e9ee");
+        inside.addColorStop(0.7, "#b8c0d2");
+        inside.addColorStop(1, "#57607c");
+        c.fillStyle = inside;
+        c.strokeStyle = "#1a1f2e";
+        c.lineWidth = 2.5;
+        c.beginPath();
+        c.moveTo(-48, 0);
+        c.bezierCurveTo(-34, 24, 6, 36, 34, 30);
+        c.bezierCurveTo(54, 24, 54, 6, 44, 0);
+        c.closePath();
+        c.fill();
+        c.stroke();
+        c.restore();
+      }
+      return;
+    }
+    if (state === "open") {
+      c.fillStyle = "#b98d5c";
+      c.beginPath();
+      c.ellipse(18, 0, 34, 6.5, 0, 0, TAU);
+      c.fill();
+      c.strokeStyle = "#e0bd8a";
+      c.lineWidth = 1.6;
+      c.beginPath();
+      for (let x = -12; x <= 48; x += 3) c.lineTo(x, (x / 3) % 2 ? 3 : -3);
+      c.stroke();
+    }
+    const gap = state === "open" ? 0.09 : 0;
+    valve(1, gap);
+    valve(-1, gap);
+    c.strokeStyle = "rgba(0,0,0,0.6)";
+    c.lineWidth = 1.2;
+    c.beginPath();
+    c.moveTo(-50, 0);
+    c.lineTo(state === "open" ? -20 : 46, 0);
+    c.stroke();
+  });
+}
+
+function barnacle(variant, empty) {
+  return sprite(`barnacle${variant}${empty}`, 120, (c) => {
+    const plates = 6;
+    const rim = (i) => 44 * (0.86 + 0.24 * dice(variant + 70, i % plates));
+    for (let i = 0; i < plates; i++) {
+      const [from, to] = [(i / plates) * TAU, ((i + 1) / plates) * TAU];
+      const lit = 0.5 + 0.5 * cos((from + to) / 2 + 2.2);
+      const tone = 150 + lit * 85;
+      c.fillStyle = `rgb(${tone},${tone * 0.97},${tone * 0.9})`;
+      c.beginPath();
+      c.moveTo(cos(from) * 17, sin(from) * 13);
+      c.lineTo(cos(from) * rim(i), sin(from) * rim(i));
+      const middle = (from + to) / 2;
+      c.lineTo(cos(middle) * rim(i) * 1.08, sin(middle) * rim(i) * 1.08);
+      c.lineTo(cos(to) * rim(i + 1), sin(to) * rim(i + 1));
+      c.lineTo(cos(to) * 17, sin(to) * 13);
+      c.closePath();
+      c.fill();
+      c.strokeStyle = "rgba(70,64,54,0.55)";
+      c.lineWidth = 2.2;
+      c.stroke();
+      c.lineWidth = 1;
+      for (const k of [0.3, 0.6]) {
+        const turn = mix(from, to, k);
+        c.beginPath();
+        c.moveTo(cos(turn) * 20, sin(turn) * 16);
+        c.lineTo(cos(turn) * rim(i) * 0.96, sin(turn) * rim(i) * 0.96);
+        c.stroke();
+      }
+    }
+    c.fillStyle = "#1d1a17";
+    c.beginPath();
+    c.ellipse(0, 0, 18, 13.5, 0, 0, TAU);
+    c.fill();
+    if (empty) return;
+    c.fillStyle = "#c9c2b2";
+    for (const side of [1, -1]) {
+      c.beginPath();
+      c.moveTo(-16, 0);
+      c.quadraticCurveTo(0, side * 13, 16, 0);
+      c.quadraticCurveTo(0, side * 2, -16, 0);
+      c.fill();
+    }
+  });
+}
+
+// ---- the animals
+
+const draw = {
+  barnacle(c, a, scene) {
+    c.rotate(dice(a.id, 2) * TAU);
+    stamp(c, barnacle(a.id % 5, false), a.size / 90);
+    if (a.doing !== "open" || a.size < 6) return;
+    // A net of legs that sweeps, rests, and sweeps again.
+    const beat = (scene.time * (0.5 + 0.35 * dice(a.id, 3)) + dice(a.id, 4) * 9) % 2.4;
+    const out = beat < 1 ? sin(beat * PI) : 0;
+    if (out < 0.05) return;
+    c.strokeStyle = "rgba(60,48,40,0.8)";
+    c.lineWidth = a.size * 0.022;
+    c.beginPath();
+    for (let i = -3; i <= 3; i++) {
+      const turn = i * 0.2 + (beat - 0.5) * 0.7;
+      const long = a.size * 0.62 * out * (1 - abs(i) * 0.07);
+      c.moveTo(0, 0);
+      c.quadraticCurveTo(
+        long * 0.6 * cos(turn),
+        long * 0.6 * sin(turn),
+        long * cos(turn + 0.25 * i),
+        long * sin(turn + 0.25 * i),
+      );
+    }
+    c.stroke();
+  },
+
+  mussel(c, a) {
+    c.rotate(a.heading);
+    stamp(c, mussel(a.doing === "open" ? "open" : "shut", a.id % 3), a.size / 100);
+  },
+
+  shell(c, a) {
+    c.rotate(a.heading);
+    c.globalAlpha = 0.92;
+    if (a.grewIt === "mussel") stamp(c, mussel("empty", 0), a.size / 100);
+    else if (a.grewIt === "barnacle") stamp(c, barnacle(a.id % 5, true), a.size / 90);
+    else {
+      stamp(c, snail(a.grewIt, variantOf(a.grewIt, a.id)), a.size / 88);
+      c.fillStyle = "rgba(10,8,6,0.75)";
+      c.beginPath();
+      c.ellipse(a.size * 0.3, a.size * 0.04, a.size * 0.13, a.size * 0.2, 0.1, 0, TAU);
+      c.fill();
+    }
+  },
+
+  periwinkle(c, a, scene) {
+    c.rotate(a.heading);
+    const s = a.size;
+    if (a.doing === "graze" || a.doing === "wander") {
+      const nod = sin(scene.time * 0.9 + a.id) * 0.12;
+      c.fillStyle = "#3a352d";
+      c.beginPath();
+      c.ellipse(s * 0.42, 0, s * 0.24, s * 0.2, 0, 0, TAU);
+      c.fill();
+      c.strokeStyle = "#4b4438";
+      c.lineWidth = s * 0.045;
+      c.beginPath();
+      for (const side of [1, -1]) {
+        c.moveTo(s * 0.56, side * s * 0.09);
+        c.quadraticCurveTo(s * 0.7, side * s * 0.14, s * 0.84, side * s * (0.24 + nod * side));
+      }
+      c.stroke();
+    }
+    stamp(c, snail("periwinkle", variantOf("periwinkle", a.id)), s / 88);
+  },
+
+  whelk(c, a, scene) {
+    c.rotate(a.heading);
+    const s = a.size;
+    if (a.doing !== "shut" && a.doing !== "rest") {
+      c.fillStyle = "#d9d0bb";
+      c.beginPath();
+      c.ellipse(s * 0.4, 0, s * 0.22, s * 0.17, 0, 0, TAU);
+      c.fill();
+      // The siphon, tasting the water.
+      c.strokeStyle = "#e8e0cd";
+      c.lineWidth = s * 0.075;
+      c.lineCap = "round";
+      c.beginPath();
+      c.moveTo(s * 0.45, 0);
+      c.lineTo(s * 0.8, s * 0.14 * sin(scene.time * 0.7 + a.id));
+      c.stroke();
+    }
+    stamp(c, snail("whelk", variantOf("whelk", a.id)), s / 92);
+  },
+
+  urchin(c, a, scene) {
+    const r = a.size / 2;
+    const count = 76;
+    const push = surge(scene, a.x, a.y) * 0.05;
+    for (const layer of [0, 1]) {
+      c.strokeStyle = layer ? "#93a06b" : "#4c5a3a";
+      c.lineWidth = r * (layer ? 0.036 : 0.05);
+      c.beginPath();
+      for (let i = layer; i < count; i += 2) {
+        const turn = (i / count) * TAU + 0.05 * sin(scene.time * 0.5 + i * 1.7 + a.id);
+        const long = r * (layer ? 0.86 : 1) * (0.86 + 0.18 * dice(a.id, i));
+        const from = r * (layer ? 0.16 : 0.45);
+        c.moveTo(cos(turn) * from, sin(turn) * from);
+        c.lineTo(cos(turn + push) * long, sin(turn + push) * long);
+      }
+      c.stroke();
+      if (!layer) {
+        const shade = c.createRadialGradient(-r * 0.15, -r * 0.2, 0, 0, 0, r * 0.62);
+        shade.addColorStop(0, "#8e8f6a");
+        shade.addColorStop(1, "#39422c");
+        c.fillStyle = shade;
+        c.beginPath();
+        c.arc(0, 0, r * 0.6, 0, TAU);
+        c.fill();
+      }
+    }
+    // Green urchins carry bits of shell around.
+    for (let i = 0; i < 4; i++) {
+      const turn = dice(a.id, 200 + i) * TAU;
+      const out = r * (0.2 + 0.45 * dice(a.id, 210 + i));
+      c.fillStyle = ["#d8d2c4", "#6f6a88", "#c7a9a2", "#a7a58f"][i];
+      c.beginPath();
+      c.ellipse(cos(turn) * out, sin(turn) * out, r * 0.15, r * 0.09, turn * 3, 0, TAU);
+      c.fill();
+    }
+  },
+
+  star(c, a, scene) {
+    const long = a.size / 2;
+    const tone = pick(
+      [
+        ["#a4502f", "#d88a5a", "#6b2f1c"],
+        ["#7d4a63", "#b98299", "#4d2a3d"],
+        ["#9a6a3a", "#d3a56a", "#5f3f20"],
+      ],
+      a.id,
+      5,
+    );
+    const walking = a.moving ? 1 : 0.25;
+    const arms = Array.from({ length: 5 }, (_, i) => {
+      const turn = a.heading + (i / 5) * TAU;
+      const reach = long * (0.93 + 0.12 * dice(a.id, i + 20));
+      const bend =
+        0.34 * (dice(a.id, i + 30) - 0.5) + 0.16 * walking * sin(scene.time * 0.23 + i * 2.2 + a.id);
+      const spots = [];
+      for (let k = 0; k <= 8; k++) {
+        const t = k / 8;
+        const at = turn + bend * t * t * 1.6;
+        const wide = long * 0.19 * (1 - t * 0.72) * (t > 0.9 ? 0.75 : 1);
+        spots.push([cos(at) * reach * t, sin(at) * reach * t, at, wide]);
+      }
+      return spots;
+    });
+    // Around all five arms in one line.
+    c.beginPath();
+    for (const spots of arms) {
+      for (const [x, y, at, wide] of spots.slice(1))
+        c.lineTo(x + cos(at - PI / 2) * wide, y + sin(at - PI / 2) * wide);
+      const [x, y, at, wide] = spots[8];
+      c.arc(x, y, wide, at - PI / 2, at + PI / 2);
+      for (const [x, y, at, wide] of spots.slice(1).reverse())
+        c.lineTo(x + cos(at + PI / 2) * wide, y + sin(at + PI / 2) * wide);
+    }
+    c.closePath();
+    const shade = c.createRadialGradient(0, 0, 0, 0, 0, long);
+    shade.addColorStop(0, tone[1]);
+    shade.addColorStop(0.45, tone[0]);
+    shade.addColorStop(1, tone[2]);
+    // The outline crosses itself where arms meet. The fill hides that.
+    c.strokeStyle = tone[2];
+    c.lineWidth = long * 0.04;
+    c.stroke();
+    c.fillStyle = shade;
+    c.fill();
+    c.fillStyle = "rgba(255,236,210,0.62)";
+    c.beginPath();
+    for (const spots of arms)
+      for (const [k, [x, y, at, wide]] of spots.entries())
+        for (const side of k < 7 ? [-0.55, 0, 0.55] : [0]) {
+          const [px, py] = [x + cos(at + PI / 2) * wide * side, y + sin(at + PI / 2) * wide * side];
+          c.moveTo(px + long * 0.018, py);
+          c.arc(px, py, long * 0.018, 0, TAU);
+        }
+    c.fill();
+    // The bright spot that sets Forbes' sea star apart.
+    c.fillStyle = "#f08a2c";
+    c.beginPath();
+    c.arc(cos(a.heading + 0.6) * long * 0.11, sin(a.heading + 0.6) * long * 0.11, long * 0.035, 0, TAU);
+    c.fill();
+  },
+
+  crab(c, a, scene) {
+    c.rotate(a.heading + PI / 2);
+    crab(c, a, scene, false);
+  },
+
+  husk(c, a, scene) {
+    c.rotate(a.heading + PI / 2);
+    c.globalAlpha = 0.6;
+    crab(c, a, scene, true);
+  },
+
+  hermit(c, a, scene) {
+    c.rotate(a.heading);
+    const s = a.size;
+    const inside = a.doing === "shut";
+    if (!inside) {
+      const step = a.stride * 0.55;
+      c.lineCap = "round";
+      c.strokeStyle = "#a5613b";
+      c.lineWidth = s * 0.13;
+      for (const side of [1, -1])
+        for (let i = 0; i < 2; i++) {
+          const swing = a.moving ? sin(step + i * PI + (side > 0 ? 0 : PI)) * 0.35 : 0;
+          const turn = side * (0.75 + i * 0.5) + swing * side;
+          const [kx, ky] = [s * (0.35 + 0.62 * cos(turn)), s * 0.75 * sin(turn)];
+          c.beginPath();
+          c.moveTo(s * 0.35, side * s * 0.12);
+          c.lineTo(kx, ky);
+          c.lineTo(kx + s * 0.42, ky + side * s * 0.1);
+          c.stroke();
+        }
+      // The right claw is the large one.
+      for (const [side, big] of [
+        [1, 1],
+        [-1, 0.62],
+      ]) {
+        const reach = a.doing === "inspect" ? 0.2 * sin(scene.time * 3 + side) : 0;
+        c.save();
+        c.translate(s * (0.95 + reach), side * s * 0.33);
+        c.rotate(-side * 0.25);
+        c.fillStyle = big === 1 ? "#c98a5c" : "#b77648";
+        c.beginPath();
+        c.ellipse(0, 0, s * 0.36 * big, s * 0.2 * big, 0, 0, TAU);
+        c.fill();
+        c.beginPath();
+        c.moveTo(s * 0.2 * big, -s * 0.17 * big);
+        c.lineTo(s * 0.62 * big, -s * 0.02);
+        c.lineTo(s * 0.2 * big, s * 0.02);
+        c.lineTo(s * 0.58 * big, s * 0.08);
+        c.lineTo(s * 0.18 * big, s * 0.18 * big);
+        c.fill();
+        c.restore();
+      }
+      c.fillStyle = "#b9744a";
+      c.beginPath();
+      c.ellipse(s * 0.55, 0, s * 0.34, s * 0.24, 0, 0, TAU);
+      c.fill();
+      c.lineWidth = s * 0.06;
+      c.strokeStyle = "#c98a5c";
+      for (const side of [1, -1]) {
+        const flick = 0.2 * sin(scene.time * 5 + a.id * side) * max(0, sin(scene.time * 0.7 + a.id));
+        c.beginPath();
+        c.moveTo(s * 0.8, side * s * 0.07);
+        c.lineTo(s * 1.02, side * s * 0.13);
+        c.stroke();
+        c.save();
+        c.lineWidth = s * 0.03;
+        c.beginPath();
+        c.moveTo(s * 0.8, side * s * 0.12);
+        c.quadraticCurveTo(s * 1.3, side * s * 0.4, s * 1.75, side * s * (0.45 + flick));
+        c.stroke();
+        c.restore();
+        c.fillStyle = "#15120f";
+        c.beginPath();
+        c.arc(s * 1.04, side * s * 0.13, s * 0.06, 0, TAU);
+        c.fill();
+      }
+    }
+    c.translate(-a.shell * 0.28, 0);
+    c.rotate(0.12 * (a.moving ? sin(a.stride * 0.5) : 0));
+    stamp(c, snail(a.grewIt, variantOf(a.grewIt, a.id)), a.shell / 88);
+  },
+
+  shrimp(c, a, scene) {
+    c.rotate(a.heading);
+    const s = a.size;
+    const curl = a.moving ? 0.5 : 0.08 * sin(scene.time * 0.8 + a.id);
+    c.lineCap = "round";
+    // Glass, with rust colored lines.
+    for (let i = 0; i < 7; i++) {
+      const t = i / 6;
+      c.fillStyle = `rgba(214,206,186,${0.5 - t * 0.16})`;
+      c.beginPath();
+      c.ellipse(s * (0.22 - t * 0.62), curl * t * t * s * 0.5, s * 0.1, s * (0.085 - t * 0.04), 0, 0, TAU);
+      c.fill();
+    }
+    c.strokeStyle = "rgba(142,84,52,0.65)";
+    c.lineWidth = s * 0.014;
+    c.beginPath();
+    for (let i = 0; i < 6; i++) {
+      const t = i / 6;
+      c.moveTo(s * (0.2 - t * 0.6), -s * 0.06 + curl * t * t * s * 0.5);
+      c.lineTo(s * (0.16 - t * 0.6), s * 0.06 + curl * t * t * s * 0.5);
+    }
+    for (const side of [1, -1]) {
+      const wave = 0.08 * sin(scene.time * 1.3 + a.id + side);
+      c.moveTo(s * 0.3, side * s * 0.03);
+      c.quadraticCurveTo(s * 0.6, side * s * 0.12, s * 1.05, side * s * (0.3 + wave));
+      for (let i = 0; i < 3; i++) {
+        c.moveTo(s * (0.18 - i * 0.09), side * s * 0.05);
+        c.lineTo(s * (0.24 - i * 0.1), side * s * 0.17);
+      }
+    }
+    c.stroke();
+    c.fillStyle = "rgba(214,206,186,0.5)";
+    for (const turn of [-0.35, 0, 0.35]) {
+      c.beginPath();
+      c.ellipse(-s * 0.47, curl * s * 0.5 + turn * s * 0.2, s * 0.09, s * 0.03, -turn, 0, TAU);
+      c.fill();
+    }
+    c.fillStyle = scene.lamp > 0.2 ? "#ffb45e" : "#1a1512";
+    for (const side of [1, -1]) {
+      c.beginPath();
+      c.arc(s * 0.29, side * s * 0.055, s * 0.024, 0, TAU);
+      c.fill();
+    }
+  },
+
+  fish(c, a, scene) {
+    c.rotate(a.heading);
+    const long = a.size;
+    const points = 18;
+    const swim = a.moving ? 1 : 0.16;
+    const hiding = a.doing === "hide" ? 0.5 : 0.18;
+    const spine = [];
+    for (let i = 0; i <= points; i++) {
+      const t = i / points;
+      const wave = sin(t * 7 - scene.time * (a.moving ? 14 : 1.1) + a.id) * long * 0.045 * t * swim;
+      const rest = sin(t * 3.4 + dice(a.id, 6) * TAU) * long * hiding * t * 0.45 * (1 - swim * 0.6);
+      spine.push([long * (0.5 - t), wave + rest]);
+    }
+    const width = (t) => long * 0.052 * (t < 0.12 ? 0.62 + t * 3.2 : 1 - (t - 0.12) * 0.72);
+    const ribbon = (k, color) => {
+      c.fillStyle = color;
+      c.beginPath();
+      spine.forEach(([x, y], i) => c.lineTo(x, y - width(i / points) * k));
+      [...spine].reverse().forEach(([x, y], i) => c.lineTo(x, y + width(1 - i / points) * k));
+      c.closePath();
+      c.fill();
+    };
+    ribbon(1.35, "rgba(150,132,84,0.5)");
+    ribbon(1, "#6f5b36");
+    ribbon(0.5, "#8c7648");
+    // A row of dark spots, each in a pale ring.
+    for (let i = 3; i < points; i += 1.35) {
+      const [x, y] = spine[Math.floor(i)];
+      c.fillStyle = "#d9c793";
+      c.beginPath();
+      c.arc(x, y, long * 0.0155, 0, TAU);
+      c.fill();
+      c.fillStyle = "#1d1710";
+      c.beginPath();
+      c.arc(x, y, long * 0.0105, 0, TAU);
+      c.fill();
+    }
+    c.fillStyle = "#17120c";
+    for (const side of [1, -1]) {
+      c.beginPath();
+      c.arc(long * 0.455, spine[1][1] + side * long * 0.022, long * 0.009, 0, TAU);
+      c.fill();
+    }
+  },
+
+  slug(c, a, scene) {
+    c.rotate(a.heading);
+    const s = a.size;
+    c.fillStyle = "#cfc3ad";
+    c.beginPath();
+    c.ellipse(0, 0, s * 0.5, s * 0.13, 0, 0, TAU);
+    c.fill();
+    // The shag: rows of soft fingers on its back.
+    c.lineCap = "round";
+    const push = surge(scene, a.x, a.y);
+    for (let row = 0; row < 13; row++) {
+      const x = s * (0.3 - row * 0.062);
+      const wide = s * 0.21 * sin((PI * (row + 2)) / 16);
+      for (const side of [1, -1])
+        for (let k = 0; k < 4; k++) {
+          const grey = 104 + 60 * dice(a.id, row * 9 + k);
+          c.strokeStyle = `rgb(${grey + 12},${grey},${grey - 14})`;
+          c.lineWidth = s * 0.028;
+          const from = side * (0.02 + k * 0.03) * s;
+          const sway = 0.03 * sin(scene.time * 0.9 + row + k) + 0.05 * push;
+          c.beginPath();
+          c.moveTo(x, from);
+          c.lineTo(x - s * (0.07 + sway), from + side * wide * (0.35 + k * 0.17));
+          c.stroke();
+        }
+    }
+    c.fillStyle = "#efe6d6";
+    c.beginPath();
+    c.ellipse(s * 0.4, 0, s * 0.09, s * 0.07, 0, 0, TAU);
+    c.fill();
+    c.strokeStyle = "#d8ccb6";
+    c.lineWidth = s * 0.022;
+    c.beginPath();
+    for (const side of [1, -1]) {
+      c.moveTo(s * 0.45, side * s * 0.04);
+      c.lineTo(s * 0.62, side * s * (0.15 + 0.02 * sin(scene.time + side)));
+      c.moveTo(s * 0.37, side * s * 0.02);
+      c.lineTo(s * 0.42, side * s * 0.09);
+    }
+    c.stroke();
+  },
+
+  anemone(c, a, scene) {
+    const r = a.size / 2;
+    const [foot, arm, mouth] = pick(
+      [
+        ["#7a4a2c", "#d9a878", "#a65f34"],
+        ["#8f8a7c", "#efe9da", "#c9a48a"],
+        ["#5f4630", "#b88f63", "#7d5030"],
+        ["#8a4433", "#e2a08a", "#a9523d"],
+      ],
+      a.id,
+      7,
+    );
+    const open = scene.openness(a.id, a.doing === "open" ? 1 : a.doing === "shut" ? 0 : 1);
+    const wet = a.doing === "shut" && open < 0.3 ? 0.5 : 0.62;
+    const base = r * mix(wet, 0.5, open);
+    const shade = c.createRadialGradient(-base * 0.3, -base * 0.35, 0, 0, 0, base);
+    shade.addColorStop(0, arm);
+    shade.addColorStop(0.5, foot);
+    shade.addColorStop(1, "#2c1d12");
+    c.fillStyle = shade;
+    c.beginPath();
+    c.arc(0, 0, base, 0, TAU);
+    c.fill();
+    if (open < 0.04) {
+      c.strokeStyle = "rgba(0,0,0,0.45)";
+      c.lineWidth = r * 0.05;
+      c.beginPath();
+      c.arc(0, 0, base * 0.16, 0, TAU);
+      c.stroke();
+      return;
+    }
+    const push = surge(scene, a.x, a.y);
+    const lean = [push * r * 0.32, push * r * 0.14];
+    c.lineCap = "round";
+    for (const [ring, count, reach, wide] of [
+      [0, 34, 1.08, 0.05],
+      [1, 26, 0.84, 0.055],
+      [2, 16, 0.58, 0.06],
+    ]) {
+      c.strokeStyle = arm;
+      c.globalAlpha = 0.62 + ring * 0.16;
+      c.lineWidth = r * wide;
+      c.beginPath();
+      for (let i = 0; i < count; i++) {
+        const turn = ((i + ring * 0.4) / count) * TAU + 0.1 * dice(a.id, i + ring * 50);
+        const wave = 0.16 * sin(scene.time * 0.55 + i * 1.9 + ring + a.id);
+        const long = r * reach * open * (0.84 + 0.24 * dice(a.id, i + ring * 40));
+        const from = r * 0.28 * open;
+        const [bx, by] = [cos(turn) * from, sin(turn) * from];
+        const [ex, ey] = [
+          cos(turn + wave) * long + lean[0] * reach,
+          sin(turn + wave) * long + lean[1] * reach,
+        ];
+        c.moveTo(bx, by);
+        c.quadraticCurveTo(cos(turn - wave) * long * 0.62, sin(turn - wave) * long * 0.62, ex, ey);
+      }
+      c.stroke();
+    }
+    c.globalAlpha = 1;
+    c.fillStyle = mouth;
+    c.beginPath();
+    c.arc(lean[0] * 0.2, lean[1] * 0.2, r * 0.3 * open, 0, TAU);
+    c.fill();
+    c.strokeStyle = "rgba(50,20,10,0.6)";
+    c.lineWidth = r * 0.05;
+    c.beginPath();
+    c.ellipse(lean[0] * 0.2, lean[1] * 0.2, r * 0.12 * open, r * 0.05 * open, dice(a.id) * PI, 0, TAU);
+    c.stroke();
+  },
+
+  weed(c, a, scene) {
+    // Bladder wrack: flat olive fronds that fork, with floats in pairs.
+    const flat = a.doing === "shut";
+    const push = flat ? 0 : surge(scene, a.x, a.y);
+    const fronds = 5 + (a.id % 3);
+    c.lineCap = "round";
+    c.lineJoin = "round";
+    const [dark, light] = pick(
+      [
+        ["#3b3d17", "#6b6a2a"],
+        ["#463a18", "#7d6a2c"],
+        ["#2f3a19", "#5d6d2f"],
+      ],
+      a.id,
+      8,
+    );
+    const main = dice(a.id, 9) * TAU;
+    const parts = [];
+    const tips = [];
+    const floats = [];
+    const branch = (x, y, turn, long, wide, depth, seed) => {
+      const sway = push * (0.24 + 0.16 * (3 - depth)) + 0.05 * sin(scene.time * 0.4 + seed);
+      const to = turn + (flat ? 0 : sway);
+      const [ex, ey] = [x + cos(to) * long, y + sin(to) * long];
+      const bend = turn + (dice(seed, 1) - 0.5) * 0.7;
+      const [mx, my] = [x + cos(bend) * long * 0.55, y + sin(bend) * long * 0.55];
+      parts.push([x, y, mx, my, ex, ey, wide]);
+      if (depth === 0) {
+        tips.push([ex, ey, wide, to]);
+        return;
+      }
+      if (depth === 1 && dice(seed, 2) > 0.4)
+        for (const side of [1, -1])
+          floats.push([mx - sin(to) * side * wide * 0.5, my + cos(to) * side * wide * 0.5, wide * 0.42]);
+      for (const side of [1, -1])
+        branch(
+          ex,
+          ey,
+          to + side * (0.3 + 0.22 * dice(seed, 3)),
+          long * (0.68 + 0.2 * dice(seed, 4 + side)),
+          wide * 0.82,
+          depth - 1,
+          seed * 2 + (side > 0 ? 1 : 0) + 11,
+        );
+    };
+    for (let i = 0; i < fronds; i++) {
+      const turn = main + (i / fronds - 0.5) * 3.4 + 0.5 * dice(a.id, i + 60);
+      const long = a.size * 0.3 * (0.75 + 0.5 * dice(a.id, i + 70));
+      branch(0, 0, turn, long, a.size * 0.066, 2, a.id * 97 + i * 13);
+    }
+    // All of the blade first, then all of its midrib, so that forks have no seams.
+    for (const [color, share] of [
+      [dark, 1.12],
+      [light, 0.88],
+      [dark, 0.2],
+    ]) {
+      c.strokeStyle = color;
+      for (const [x, y, mx, my, ex, ey, wide] of parts) {
+        c.lineWidth = wide * share;
+        c.beginPath();
+        c.moveTo(x, y);
+        c.quadraticCurveTo(mx, my, ex, ey);
+        c.stroke();
+      }
+    }
+    // Floats in pairs, and swollen, paler tips.
+    c.strokeStyle = dark;
+    c.lineWidth = a.size * 0.006;
+    c.fillStyle = "#85813c";
+    for (const [x, y, r] of floats) {
+      c.beginPath();
+      c.arc(x, y, r, 0, TAU);
+      c.fill();
+      c.stroke();
+    }
+    c.fillStyle = "#a09a4e";
+    for (const [x, y, wide, to] of tips) {
+      c.beginPath();
+      c.ellipse(x, y, wide * 0.95, wide * 0.52, to, 0, TAU);
+      c.fill();
+    }
+    c.fillStyle = dark;
+    c.beginPath();
+    c.arc(0, 0, a.size * 0.045, 0, TAU);
+    c.fill();
+  },
+};
+
+/** A green crab, facing up, `a.size` wide. */
+function crab(c, a, scene, empty) {
+  const s = a.size;
+  const [shell, light, dark] = pick(
+    [
+      ["#4c5a35", "#87935a", "#262e1a"],
+      ["#5d5a34", "#a09a5b", "#312f19"],
+      ["#6b4a2e", "#b0844f", "#382514"],
+    ],
+    a.id,
+    10,
+  );
+  const low = a.doing === "hide" || empty;
+  const step = a.stride * 0.13;
+  c.lineCap = "round";
+  c.lineJoin = "round";
+  for (const side of [1, -1])
+    for (let i = 0; i < 4; i++) {
+      const swing = a.moving && !empty ? sin(step + i * 1.7 + (side > 0 ? 0 : PI)) : 0;
+      const turn = 0.5 - i * 0.42 + swing * 0.16;
+      const [hx, hy] = [side * s * 0.4, s * (-0.06 + i * 0.09)];
+      const out = low ? 0.26 : 0.36;
+      const [kx, ky] = [hx + side * s * out * cos(turn), hy - s * out * sin(turn) - s * 0.05];
+      const tip = turn - 0.75;
+      const reach = (low ? 0.2 : 0.34) + swing * 0.03;
+      c.strokeStyle = i === 3 ? dark : shell;
+      c.lineWidth = s * 0.075;
+      c.beginPath();
+      c.moveTo(hx, hy);
+      c.lineTo(kx, ky);
+      c.stroke();
+      c.lineWidth = s * 0.042;
+      c.beginPath();
+      c.moveTo(kx, ky);
+      c.lineTo(kx + side * s * reach * cos(tip), ky - s * reach * sin(tip));
+      c.stroke();
+    }
+  for (const side of [1, -1]) {
+    if (!empty && a.claw === (side < 0 ? 1 : 2)) continue;
+    const eat = a.doing === "eat" ? 0.12 * sin(scene.time * 2.2 + side) : 0;
+    const [ex, ey] = [side * s * 0.5, -s * 0.34];
+    const [cx, cy] = [side * s * (0.24 + eat), -s * (0.54 - abs(eat))];
+    c.strokeStyle = shell;
+    c.lineWidth = s * 0.12;
+    c.beginPath();
+    c.moveTo(side * s * 0.34, -s * 0.12);
+    c.lineTo(ex, ey);
+    c.lineTo(cx, cy);
+    c.stroke();
+    c.save();
+    c.translate(cx, cy);
+    c.scale(side, 1);
+    c.rotate(-0.5);
+    c.fillStyle = light;
+    c.beginPath();
+    c.ellipse(-s * 0.06, 0, s * 0.17, s * 0.1, 0, 0, TAU);
+    c.fill();
+    c.fillStyle = dark;
+    const gape = 0.03 + (a.doing === "eat" ? 0.03 * (1 + sin(scene.time * 3 + side)) : 0.02);
+    for (const jaw of [1, -1]) {
+      c.beginPath();
+      c.moveTo(-s * 0.16, jaw * s * 0.08);
+      c.quadraticCurveTo(-s * 0.32, jaw * s * 0.1, -s * 0.36, jaw * s * gape);
+      c.quadraticCurveTo(-s * 0.26, jaw * s * 0.02, -s * 0.16, jaw * s * 0.01);
+      c.fill();
+    }
+    c.restore();
+  }
+  // The shell: five teeth on each side of the front, three between the eyes.
+  c.beginPath();
+  c.moveTo(0, -s * 0.36);
+  const front = [
+    [0.06, -0.335],
+    [0.11, -0.355],
+    [0.16, -0.315],
+    [0.25, -0.33],
+    [0.28, -0.28],
+    [0.36, -0.285],
+    [0.37, -0.225],
+    [0.45, -0.215],
+    [0.44, -0.155],
+    [0.51, -0.125],
+    [0.47, -0.05],
+  ];
+  for (const [x, y] of front) c.lineTo(x * s, y * s);
+  c.bezierCurveTo(s * 0.42, s * 0.16, s * 0.28, s * 0.3, s * 0.15, s * 0.32);
+  c.lineTo(-s * 0.15, s * 0.32);
+  c.bezierCurveTo(-s * 0.28, s * 0.3, -s * 0.42, s * 0.16, -s * 0.47, -s * 0.05);
+  for (const [x, y] of [...front].reverse().slice(1)) c.lineTo(-x * s, y * s);
+  c.closePath();
+  const shade = c.createRadialGradient(-s * 0.08, -s * 0.14, s * 0.02, 0, 0, s * 0.52);
+  shade.addColorStop(0, light);
+  shade.addColorStop(0.5, shell);
+  shade.addColorStop(1, dark);
+  c.fillStyle = shade;
+  c.fill();
+  c.strokeStyle = dark;
+  c.lineWidth = s * 0.014;
+  c.stroke();
+  c.save();
+  c.clip();
+  speckle(c, a.id + 300, 34, s * 0.42, "rgba(22,24,10,0.42)", s * 0.02);
+  speckle(c, a.id + 400, 20, s * 0.4, "rgba(232,226,160,0.4)", s * 0.014);
+  c.strokeStyle = "rgba(20,20,8,0.45)";
+  c.lineWidth = s * 0.014;
+  c.beginPath();
+  c.moveTo(-s * 0.12, -s * 0.06);
+  c.quadraticCurveTo(-s * 0.05, s * 0.06, -s * 0.09, s * 0.2);
+  c.moveTo(s * 0.12, -s * 0.06);
+  c.quadraticCurveTo(s * 0.05, s * 0.06, s * 0.09, s * 0.2);
+  c.stroke();
+  c.restore();
+  if (empty) return;
+  for (const side of [1, -1]) {
+    c.fillStyle = "#0f0d08";
+    c.beginPath();
+    c.arc(side * s * 0.135, -s * 0.35, s * 0.026, 0, TAU);
+    c.fill();
+  }
+}
+
+/** From the bottom up. */
+const ORDER = [
+  "barnacle",
+  "mussel",
+  "shell",
+  "husk",
+  "anemone",
+  "urchin",
+  "periwinkle",
+  "whelk",
+  "star",
+  "slug",
+  "hermit",
+  "shrimp",
+  "fish",
+  "crab",
+  "weed",
+];
+
+/**
+ * Draws the animals of `sim.animals` on a cleared canvas whose units are
+ * millimeters. `scene` has the time in seconds, how strong the surge and the
+ * lamp are, what is `inView`, and the `openness` of an anemone.
+ */
+export function drawAnimals(c, animals, scene) {
+  const layers = new Map(ORDER.map((kind) => [kind, []]));
+  for (const animal of animals)
+    if (scene.inView(animal.x, animal.y, animal.size * 1.6)) layers.get(animal.kind).push(animal);
+  for (const [kind, layer] of layers)
+    for (const animal of layer) {
+      c.save();
+      c.translate(animal.x, animal.y);
+      draw[kind](c, animal, scene);
+      c.restore();
+    }
+}
+
+/** How far from its middle an animal can be tapped. */
+export const reachOf = (animal) =>
+  max(9, animal.size * (animal.kind === "hermit" ? 0.9 : animal.kind === "weed" ? 0.2 : 0.5));

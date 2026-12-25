@@ -114,7 +114,10 @@ jobs:
           for bucket in kom-paste kom-mapour; do
             curl -sS -f --aws-sigv4 "aws:amz:us-east-1:s3" --user testkey:testsecret -X PUT "http://localhost:9000/$bucket"
           done
-      - run: ./bin/test-db.sh
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: make test-rust
 
   web:
     runs-on: ubuntu-latest
@@ -146,6 +149,21 @@ jobs:
           node-version: 24
       # the runner's preinstalled chrome is the browser
       - run: ./bin/detente-e2e.sh
+        env:
+          CHROME: /usr/bin/google-chrome
+
+  strata-e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      # the runner's preinstalled chrome is the browser
+      - run: ./bin/strata-e2e.sh
         env:
           CHROME: /usr/bin/google-chrome
 

@@ -47,6 +47,9 @@ primary_region = "ewr"
   NOD_SIGNUP_OPEN = "true"
   # served once bin/detente-setup.sh sets DETENTE_ENABLED=true with the secrets
   DETENTE_ORIGIN = "https://detente.kominick.com"
+  # the examples are at kominick.com/strata/ until bin/strata-setup.sh sets
+  # STRATA_ENABLED=true with the secrets
+  STRATA_ORIGIN = "https://strata.kominick.com"
   AWS_ENDPOINT_URL_S3 = "https://t3.storage.dev"
   AWS_ENDPOINT_URL_IAM = "https://iam.storage.dev"
   AWS_REGION = "auto"
@@ -105,6 +108,10 @@ primary_region = "ewr"
 #      DETENTE_GITHUB_APP_SLUG, DETENTE_SESSION_KEY, DETENTE_ALLOWED_USERS (optional)
 #      (all set by bin/detente-setup.sh), and DETENTE_OAUTH_CLIENT_ID,
 #      DETENTE_OAUTH_CLIENT_SECRET (optional; bin/detente-setup.sh wider)
+#  - STRATA_ENABLED, STRATA_GITHUB_CLIENT_ID, STRATA_GITHUB_CLIENT_SECRET,
+#      STRATA_GITHUB_APP_SLUG, STRATA_SESSION_KEY, STRATA_ALLOWED_USERS (optional)
+#      (all set by bin/strata-setup.sh), and STRATA_OAUTH_CLIENT_ID,
+#      STRATA_OAUTH_CLIENT_SECRET (optional; bin/strata-setup.sh wider)
 #  - AWS_ACCESS_KEY_ID
 #  - AWS_SECRET_ACCESS_KEY
 
