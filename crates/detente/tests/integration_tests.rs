@@ -3410,14 +3410,28 @@ async fn workflow_runs_are_listed_read_and_approved_as_the_user() {
     let some: Value = server.get(some).await.json();
     assert_eq!(some["more"], false);
     assert_eq!(ids(some), [9, 7, 5]);
+    let going = server.get("/api/repo/o/r/runs?state=going").await.json();
+    assert_eq!(ids(going), [9, 7, 5]);
+    let asked_for = asked(&github, "runs");
+    let mut asked_for: Vec<&str> = asked_for.iter().map(|q| q.as_str().unwrap()).collect();
+    // Those of one list are asked for at once.
+    asked_for[1..3].sort();
+    asked_for[4..7].sort();
+    asked_for[7..].sort();
     assert_eq!(
-        asked(&github, "runs"),
+        asked_for,
         [
-            json!("per_page=50"),
-            json!("per_page=50&status=waiting"),
-            json!("per_page=50&status=action_required"),
-            json!(format!("per_page=50&head_sha={head}")),
-            json!("per_page=50&status=failure&branch=fix/a%26b&page=2"),
+            "per_page=50",
+            "per_page=50&status=action_required",
+            "per_page=50&status=waiting",
+            &format!("per_page=50&head_sha={head}"),
+            "per_page=50&status=failure&branch=fix/a%26b&page=2",
+            "per_page=50&status=startup_failure&branch=fix/a%26b&page=2",
+            "per_page=50&status=timed_out&branch=fix/a%26b&page=2",
+            "per_page=50&status=in_progress",
+            "per_page=50&status=pending",
+            "per_page=50&status=queued",
+            "per_page=50&status=requested",
         ]
     );
     for (path, status) in [

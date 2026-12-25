@@ -133,12 +133,21 @@ async fn runs(
     SignedIn { session, jar }: SignedIn,
 ) -> Response {
     let named = repo.named();
-    // GitHub takes one status at a time.
+    // GitHub takes one status, or how it ended, at a time.
     let statuses: &[&str] = match which.state.as_deref() {
         None => &[""],
         Some("waiting") => &["&status=waiting", "&status=action_required"],
-        Some("going") => &["&status=in_progress", "&status=queued"],
-        Some("failed") => &["&status=failure"],
+        Some("going") => &[
+            "&status=in_progress",
+            "&status=queued",
+            "&status=pending",
+            "&status=requested",
+        ],
+        Some("failed") => &[
+            "&status=failure",
+            "&status=timed_out",
+            "&status=startup_failure",
+        ],
         Some(_) => return bad(jar, "Not a state of runs."),
     };
     let head = which.head.as_deref();
@@ -163,14 +172,17 @@ async fn runs(
         of += &format!("&page={}", which.page);
     }
     let workflow = (which.workflow).map_or(String::new(), |id| format!("/workflows/{id}"));
+    let runs = format!("{}/actions{workflow}/runs", named.repo_path());
+    let paths: Vec<String> = (statuses.iter())
+        .map(|status| format!("{runs}?per_page={LISTED}{status}{of}"))
+        .collect();
+    let each = paths
+        .iter()
+        .map(|path| github::get(&state, &session.token, path));
     let mut found: Vec<Value> = Vec::new();
     let mut more = false;
-    for status in statuses {
-        let path = format!(
-            "{}/actions{workflow}/runs?per_page={LISTED}{status}{of}",
-            named.repo_path()
-        );
-        match github::get(&state, &session.token, &path).await {
+    for read in github::together(each).await {
+        match read {
             Ok(read) => {
                 let listed = read["workflow_runs"]
                     .as_array()

@@ -498,7 +498,7 @@ job, and let start when a first-time contributor's. While it goes on it is read 
 seconds, and a few times after something was done to it. It says what started it and how long it, its
 jobs, and their steps took, and once it ended lists its artifacts, which GitHub's page of each
 downloads. `/runs/OWNER/NAME` lists a repository's runs, 50 at a time: all, those waiting for
-approval, running, or failed, of any workflow and branch or of one chosen (`workflow`, an id, and
+approval, running (or yet to start), or failed (or timed out, or not started for an error), of any workflow and branch or of one chosen (`workflow`, an id, and
 `branch` in the address). GitHub's own paths for both lead there. An open pull request says which runs of its head wait for a person.
 
 Approving a deployment needs the GitHub App's Deployments permission (read and write), accepted

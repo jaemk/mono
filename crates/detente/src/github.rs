@@ -1474,6 +1474,19 @@ mutation($id: ID!) { deleteRef(input: { refId: $id }) { clientMutationId } }"#;
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn what_is_asked_together_does_not_wait_for_one_another() {
+        let both = tokio::sync::Barrier::new(2);
+        let one = |name: &'static str| {
+            let both = &both;
+            async move {
+                both.wait().await;
+                name
+            }
+        };
+        assert_eq!(together([one("a"), one("b")]).await, ["a", "b"]);
+    }
+
     #[test]
     fn the_last_page_of_a_list_is_the_one_its_link_names() {
         let to = |page: u32, rel: &str| {
