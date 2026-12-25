@@ -46,7 +46,7 @@ h2 { font-size: 15px; margin: 20px 16px 4px; }
 .links a { display: inline-flex; align-items: center; min-height: 44px; }
 .center .links { justify-content: center; }
 /* What a list is cut down to, beside which list it is. */
-.tabs > .quick { max-width: 45vw; background: none; }
+.tabs > .quick { max-width: min(45vw, 260px); background: none; }
 .tabs > button.quick { max-width: none; flex: none; }
 .tabs > .quick[aria-current=true] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
 .tabs > select.quick { padding-right: 6px; font-size: 16px; }
@@ -54,7 +54,7 @@ h2 { font-size: 15px; margin: 20px 16px 4px; }
 .listed > h2 { display: none; }
 .tag { display: inline-flex; gap: 5px; align-items: center; color: var(--muted); }
 .tag::before { content: ""; flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--label, var(--muted)); box-shadow: 0 0 0 1px var(--line); }
-.places { margin: 4px 16px 8px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.places { margin: 8px 16px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 .places[hidden] { display: none; }
 .places .row { min-height: 44px; padding: 10px 14px; overflow-wrap: anywhere; }
 .places .row b { display: inline; }
@@ -171,10 +171,6 @@ h1 code, .row code, .layer code {
 .range select { width: 100%; }
 form.open { display: flex; gap: 8px; padding: 4px 16px; }
 form.open input { flex: 1; min-width: 0; }
-form.search { flex-wrap: wrap; }
-form.search input { flex: 1 1 100%; }
-form.search select { flex: 1; }
-@media (min-width: 600px) { form.search { flex-wrap: nowrap; } form.search input { flex: 1; } form.search select { flex: none; } }
 ::placeholder { color: var(--muted); opacity: 1; }
 .row {
   display: block; padding: 12px 16px; border-bottom: 1px solid var(--line);
@@ -195,6 +191,10 @@ details.card { border-top: 1px solid var(--line); }
 .note > .tick { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 56px; padding: 0; border: 0; background: none; cursor: pointer; }
 .note > .tick .icon { color: var(--muted); }
 .note > .bad { align-self: center; max-width: 30%; }
+.again .heading { padding-bottom: 4px; }
+.again h2 { margin: 0; padding: 0; }
+.again .row { min-height: 44px; }
+.again .row > span:first-child { overflow-wrap: anywhere; }
 .bell { position: relative; }
 .bell > span {
   position: absolute; top: 3px; left: 23px; min-width: 18px; padding: 0 4px; border-radius: 9px; background: var(--fill); color: #fff;

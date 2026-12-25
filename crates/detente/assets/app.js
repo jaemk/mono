@@ -320,6 +320,9 @@
     $("view").replaceChildren(...present(children));
   }
 
+  /** GitHub's own page of what a search for `q` finds. */
+  const searchThere = (q, issues) => `https://github.com/search?${new URLSearchParams({ q, type: issues ? "issues" : "pullrequests" })}`;
+
   /** The page on GitHub of what the page here shows: where to go when it fails (DWEB-47). */
   function onGitHub() {
     const [, kind, owner, repo, number, ...more] = location.pathname.split("/");
@@ -338,9 +341,9 @@
     if (kind === "pr") return number ? `${at}/${owner}/${repo}/pull/${number}` : `${at}/${owner}/${repo}/pulls`;
     if (kind === "issue") return `${at}/${owner}/${repo}/issues/${number}`;
     if (kind === "issues") return `${at}/${owner}/${repo}/issues`;
-    if (kind === "notifications") return `${at}/notifications`;
+    if (kind === "notifications") return `${at}/notifications${asked.get("repo") ? `?${new URLSearchParams({ query: `repo:${asked.get("repo")}` })}` : ""}`;
     if (kind === "search" && asked.get("q")) {
-      return `${at}/search?${new URLSearchParams({ q: asked.get("q"), type: asked.get("issues") ? "issues" : "pullrequests" })}`;
+      return searchThere(asked.get("q"), Boolean(asked.get("issues")));
     }
     return `${at}/pulls`;
   }
@@ -672,7 +675,9 @@
     const draw = () => {
       const left = Math.max(found.issueCount - shown, 0);
       more.textContent = `Load more (${left} left)`;
-      foot.replaceChildren(...present([after && search ? [more, status] : left > 0 && `${left} more on GitHub`]));
+      foot.replaceChildren(...present([after && search ? [more, status]
+        // GitHub gives the first 1000 of a search.
+        : left > 0 && (search ? outside(searchThere(search.q, search.issues), `${left} more on GitHub`) : `${left} more on GitHub`)]));
       foot.hidden = !foot.childNodes.length;
     };
     draw();
@@ -683,13 +688,32 @@
     ];
   }
 
+  /** What `words` of a search are, with one in quotes whole. */
+  const partsOf = (words) => words.match(/(?:[^\s"]|"[^"]*")+/g) || [];
+
+  /** How a list can be sorted, by GitHub's qualifier for it. */
+  const SORTS = [["updated-desc", "Updated last"], ["created-desc", "Newest"], ["created-asc", "Oldest"], ["comments-desc", "Most comments"], ["updated-asc", "Longest quiet"]];
+  /** The order of what `parts` find: `usual` is what it is when they do not say. `go` is given the parts with the one chosen. */
+  function sorter(parts, usual, go) {
+    const on = parts.find((part) => part.startsWith("sort:"));
+    const is = on?.slice(5);
+    const known = SORTS.some(([sort]) => sort === is);
+    const pick = el("select", { class: "quick", "aria-label": "Order", "aria-current": on ? "true" : undefined, on: { change: () =>
+      go([...parts.filter((part) => part !== on), ...(pick.value ? [`sort:${pick.value}`] : [])]) } },
+    el("option", { value: "" }, usual), SORTS.filter(([, label]) => label !== usual).map(([sort, label]) => el("option", { value: sort }, label)), on && !known && el("option", { value: is }, is));
+    pick.value = known && !pick.querySelector(`option[value="${is}"]`) ? "" : is || "";
+    return pick;
+  }
+
   /** A repository's pull requests or issues, open or closed, and those of them a search finds. */
   async function listPage(owner, repo, issues) {
     const at = `${owner}/${repo}`;
     const asked = new URLSearchParams(location.search);
     const closed = asked.get("state") === "closed";
     const words = (asked.get("q") || "").trim();
-    const q = `repo:${at} is:${closed ? "closed" : "open"} sort:updated-desc${words && ` ${words}`}`;
+    const parts = partsOf(words);
+    // Of two orders GitHub takes the first.
+    const q = [`repo:${at}`, `is:${closed ? "closed" : "open"}`, !parts.some((p) => p.startsWith("sort:")) && "sort:updated-desc", words].filter(Boolean).join(" ");
     const [found, user] = await Promise.all([ask(`/api/search?${new URLSearchParams(issues ? { q, issues: "true" } : { q })}`), login()]);
     opened = lastSeen(user);
     const kind = issues ? "Issues" : "Pull requests";
@@ -702,11 +726,11 @@
       autocapitalize: "off", autocorrect: "off", spellcheck: "false" });
     const go = (event) => {
       event.preventDefault();
-      location.assign(to(closed && "closed", input.value.trim()));
+      const [, number] = /^#(\d+)$/.exec(input.value.trim()) || [];
+      location.assign(number ? `/${issues ? "issue" : "pr"}/${at}/${number}` : to(closed && "closed", input.value.trim()));
     };
     // What a list is most often cut down to is a tap: each adds its qualifier to the filter, or
     // takes it out (DWEB-75).
-    const parts = words.match(/(?:[^\s"]|"[^"]*")+/g) || [];
     const without = (part) => parts.filter((p) => p !== part);
     const turn = (part) => to(closed && "closed", (parts.includes(part) ? without(part) : [...parts, part]).join(" "));
     const quick = !user ? [] : [
@@ -726,7 +750,7 @@
     const which = el("nav", { class: "tabs", "aria-label": "Which" }, [["", "Open"], ["closed", "Closed"]].map(([state, label]) => {
       const shown = (state === "closed") === closed;
       return el("a", { href: to(state, words), "aria-current": shown ? "page" : undefined }, shown ? `${label} (${found.found.issueCount})` : label);
-    }), label ? [pick, quick] : [quick, pick]);
+    }), label ? [pick, quick] : [quick, pick], sorter(parts, "Updated last", (some) => location.assign(to(closed && "closed", some.join(" ")))));
     show(
       el("header", { class: "pad heading" }, el("h1", {}, kind),
         el("a", { class: "button primary", href: `/${issues ? "issue" : "pr"}/${at}/new`, "aria-label": issues ? undefined : "New pull request" }, issues ? "New issue" : "New")),
@@ -739,19 +763,48 @@
 
   const searchPath = (q, issues = false) => `/search?${new URLSearchParams(issues ? { q, issues: "true" } : { q })}`;
 
-  /** The search box: GitHub's search with its qualifiers, of pull requests or issues. */
+  /**
+   * The search box: GitHub's search with its qualifiers, of pull requests or issues, which
+   * another tap has instead. What names one of them, or its address, is opened.
+   */
   function searchForm(q = "", issues = false) {
     const input = el("input", {
       type: "search", name: "q", value: q, placeholder: "Search, e.g. repo:owner/name is:open fix",
       "aria-label": "Search", autocapitalize: "off", autocorrect: "off", spellcheck: "false",
     });
-    const kind = el("select", { name: "issues", "aria-label": "What to search" },
-      el("option", { value: "" }, "Pull requests"), el("option", { value: "true", selected: issues }, "Issues"));
     const go = (event) => {
       event.preventDefault();
-      if (input.value.trim()) location.assign(searchPath(input.value.trim(), kind.value === "true"));
+      const wanted = input.value.trim();
+      if (wanted) location.assign((/github\.com\/|#\d+$/.test(wanted) && named(wanted)) || searchPath(wanted, issues));
     };
-    return el("form", { class: "open search", role: "search", on: { submit: go } }, input, kind, el("button", {}, "Search"));
+    const parts = partsOf(q);
+    const turn = (part) => searchPath((parts.includes(part) ? parts.filter((p) => p !== part) : [...parts, part]).join(" "), issues);
+    const which = el("nav", { class: "tabs", "aria-label": "Which" }, [["Pull requests", false], ["Issues", true]].map(([label, is]) =>
+      // With what is typed by then.
+      el("a", { href: searchPath(q, is), "aria-current": is === issues ? "page" : undefined, on: { click: function () { this.href = searchPath(input.value.trim(), is); } } }, label)),
+    q && [["Open", "is:open"], ["Closed", "is:closed"]].map(([label, part]) => el("a", { class: "quick", href: turn(part), "aria-current": parts.includes(part) ? "true" : undefined }, label)),
+    q && sorter(parts, "Best match", (some) => location.assign(searchPath(some.join(" "), issues))));
+    return { input, element: el("div", {}, el("form", { class: "open", role: "search", on: { submit: go } }, input, el("button", {}, "Search")), which) };
+  }
+
+  /** What `user` searched for lately, the last first. */
+  function searches(user) {
+    try { return JSON.parse(window.localStorage.getItem(own(user, "searches"))) || []; } catch { return []; }
+  }
+  const keepSearches = (user, kept) => {
+    try { window.localStorage.setItem(own(user, "searches"), JSON.stringify(kept)); } catch { /* not kept */ }
+  };
+  /** The searches of `user` to do again, or nothing. */
+  function searched(user) {
+    const kept = searches(user);
+    if (!kept.length) return null;
+    const box = el("section", { class: "again" }, el("div", { class: "pad heading" }, el("h2", {}, "Recent searches"),
+      el("button", { type: "button", on: { click: () => {
+        keepSearches(user, []);
+        box.remove();
+      } } }, "Clear")),
+    kept.map(({ q, issues }) => el("a", { class: "row", href: searchPath(q, issues) }, el("span", {}, q), el("span", { class: "facts small muted" }, issues ? "Issues" : "Pull requests"))));
+    return box;
   }
 
   async function searchPage() {
@@ -764,11 +817,13 @@
     if (!q.trim()) {
       const form = searchForm("", issues);
       const user = await login();
-      return show(header, form, places(form.querySelector("input"), user, true));
+      return show(header, form.element, places(form.input, user, true), searched(user));
     }
     const [found, user] = await Promise.all([ask(`/api/search?${new URLSearchParams(issues ? { q, issues: "true" } : { q })}`), login()]);
     opened = lastSeen(user);
-    return show(header, searchForm(q, issues),
+    // The way here from a repository is no search yet.
+    if (!/^repo:\S+$/.test(q.trim())) keepSearches(user, [{ q: q.trim(), issues }, ...searches(user).filter((kept) => kept.q !== q.trim() || kept.issues !== issues)].slice(0, 8));
+    return show(header, searchForm(q, issues).element,
       section("Found", found.found, issues ? "No issues found." : "No pull requests found.", { q, issues }));
   }
 
@@ -1054,7 +1109,15 @@
           wider && el("p", { class: "small muted" }, WIDER)));
     }
     const which = new URLSearchParams(location.search).get("show") || "";
-    const asks = { mine: "participating=true&", all: "all=true&" }[which] || "";
+    const of = new URLSearchParams(location.search).get("repo") || "";
+    const asks = `${{ mine: "participating=true&", all: "all=true&" }[which] || ""}${of && `${new URLSearchParams({ repo: of })}&`}`;
+    const to = (is, repo) => {
+      const query = new URLSearchParams({ ...(is && { show: is }), ...(repo && { repo }) });
+      return `/notifications${String(query) && `?${query}`}`;
+    };
+    // Those of one repository, of the ones listed.
+    const repos = new Set(of && [of]);
+    const only = el("select", { class: "quick", "aria-label": "Repository", "aria-current": of ? "true" : undefined, on: { change: () => location.assign(to(which, only.value)) } });
     const until = new Date().toISOString();
     const first = await ask(`/api/notifications?${asks}page=1`);
     if (!current()) return null;
@@ -1107,6 +1170,9 @@
       const fresh = found.rows.filter(({ id }) => !listed.has(id));
       for (const { id } of fresh) listed.set(id, true);
       list.append(...fresh.map(row));
+      for (const { repo } of fresh) repos.add(repo);
+      only.replaceChildren(el("option", { value: "" }, of ? "Every repository" : "Repository"), ...[...repos].sort().map((repo) => el("option", { value: repo, selected: repo === of }, repo)));
+      only.hidden = !of && repos.size < 2;
       longer = found.more;
       draw();
     };
@@ -1115,8 +1181,8 @@
       const there = [...listed.values()].filter(Boolean).length;
       add(await ask(`/api/notifications?${asks}page=${Math.floor(there / 50) + 1}`));
     }) } }, "Load more");
-    const all = el("button", { type: "button", on: { click: () => sure(all.parentElement, "Mark all as read?", "Mark as read", () => act([all], status, async () => {
-      await send("/api/notifications", { until });
+    const all = el("button", { type: "button", on: { click: () => sure(all.parentElement, `Mark all${of && ` of ${of}`} as read?`, "Mark as read", () => act([all], status, async () => {
+      await send("/api/notifications", { until, ...(of && { repo: of }) });
       await start();
     })) } }, "Mark all as read");
     const nothing = el("p", { class: "pad muted" }, which === "all" ? "No notifications." : "Nothing unread.");
@@ -1126,8 +1192,8 @@
       all.hidden = !list.querySelector(".note:not(.seen)");
     };
     const tabs = [["", "Unread"], ["mine", "Participating"], ["all", "All"]].map(([is, label]) =>
-      el("a", { href: `/notifications${is && `?show=${is}`}`, "aria-current": is === which ? "page" : undefined }, label));
-    show(el("header", { class: "pad" }, el("h1", {}, "Notifications"), el("nav", { class: "tabs", "aria-label": "Which" }, tabs)),
+      el("a", { href: to(is, of), "aria-current": is === which ? "page" : undefined }, label));
+    show(el("header", { class: "pad" }, el("h1", {}, "Notifications"), el("nav", { class: "tabs", "aria-label": "Which" }, tabs, only)),
       list, nothing, el("div", { class: "pad" }, el("div", { class: "buttons" }, more, all), status));
     return add(first);
   }
@@ -3831,14 +3897,15 @@
   /** Which reading of the page is the last asked for: one before it no longer shows. */
   let visits = 0;
   /** Shows what `read` reads, given whether it is still what was asked for last. */
-  function visit(read) {
+  function visit(read, again = false) {
     visits += 1;
     const mine = visits;
     const current = () => mine === visits;
     return read(current).then(() => {
       // Not waited for: the page is there to be read. A read-only one looks itself.
       if (current() && !wasReadOnly()) permitted(false);
-    }, (error) => { if (current()) fail(error); });
+      // A list that can not be read again stays as it was.
+    }, (error) => { if (current() && (!again || error.signedOut)) fail(error); });
   }
 
   async function pullPage(path, current) {
@@ -4961,9 +5028,12 @@
   /** Whether the page shown is a list, which is read again when come back to. */
   let listed = false;
   let hiddenAt = null;
-  /** Reads a list again when the page shows after `away` ms: it has likely changed. */
+  /**
+   * Reads a list again when the page shows after `away` ms: it has likely changed. What is shown
+   * stays until then, and so does the place in it.
+   */
   function resumed(away) {
-    if (listed && away > 5 * 60000) start();
+    if (listed && away > 5 * 60000) start({ again: true });
   }
   // A page the browser kept and shows again on going back is as old as when it was left.
   window.addEventListener("pageshow", (event) => {
@@ -5197,14 +5267,15 @@
       open.length > 0 && card(`With a pull request (${open.length})`, false, open.map((b) => row(b, `/pr/${at}/${b.pull}`))));
   }
 
-  function start() {
+  /** Reads the page of the address: a list `again`, in place of what is shown of it. */
+  function start({ again = false } = {}) {
     unkey();
     met.clear();
     aim = () => {};
     $("bar").hidden = true;
-    masthead();
+    if (!again) masthead();
     // Where the page will be, until it is read.
-    show(el("div", { class: "skeleton pad", role: "status", "aria-label": "Loading" },
+    if (!again) show(el("div", { class: "skeleton pad", role: "status", "aria-label": "Loading" },
       el("div", { class: "bone wide" }), el("div", { class: "bone" }), el("div", { class: "bone short" }),
       el("div", { class: "bone" }), el("div", { class: "bone short" })));
     const pull = /^\/pr\/([^/]+\/[^/]+\/\d+)$/.exec(location.pathname);
@@ -5228,7 +5299,7 @@
       : browse ? codePage(browse[1], browse[2], current)
       : past ? (past[1] === "commits" ? commitsPage : releasesPage)(past[2], past[3])
       : run ? runPage(run[1], run[2], run[3], current) : runs ? runsPage(runs[1], runs[2])
-      : location.pathname === "/search" ? searchPage() : location.pathname === "/notifications" ? inboxPage(current) : home()));
+      : location.pathname === "/search" ? searchPage() : location.pathname === "/notifications" ? inboxPage(current) : home()), again);
   }
 
   // The menu over the bar goes when something else is touched.

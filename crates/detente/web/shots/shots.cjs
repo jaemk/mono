@@ -272,6 +272,9 @@ function answer(url) {
   await shot("issues-cut");
   await open("/search?q=repo:cli/cli+is:open", "a.row");
   await shot("search");
+  await open("/search?q=label:bug&issues=true", "a.row");
+  await open("/search", ".again a");
+  await shot("search-again");
   await open("/issue/cli/cli/12", "textarea");
   await shot("issue");
   await page.locator("#bar button", { hasText: "Comment" }).click();

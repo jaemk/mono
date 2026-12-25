@@ -116,6 +116,19 @@ test("signing in, commenting, and approving", async () => {
   assert.deepEqual(wrong, []);
 });
 
+test("a list gone back to is read again where it was left", async () => {
+  await signIn(`/pr/${hub.repo}`);
+  await page.locator("a.row").first().waitFor();
+  await page.setViewportSize({ width: 390, height: 200 });
+  await page.evaluate(() => window.scrollTo(0, 90));
+  const row = await page.locator("a.row").first().elementHandle();
+  // As the browser does with a page it kept.
+  await page.evaluate(() => { window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })); });
+  await page.waitForFunction((old) => !old.isConnected && document.querySelector("a.row"), row);
+  assert.equal(await page.evaluate(() => window.scrollY), 90);
+  assert.deepEqual(wrong, []);
+});
+
 test("a file marked viewed stays so", async () => {
   const where = `/pr/${hub.repo}/${hub.pull.number}`;
   await signIn(where);
