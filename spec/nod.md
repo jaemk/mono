@@ -21,7 +21,8 @@ Nod is mounted only when `NOD_ENABLED` is `true`. It has its own postgres databa
 ### NOD-3
 Pages are one client shell, served to anyone; the shell shows sign in when the api says there is
 no session. Every api endpoint except sign in, creating a household (NOD-6), and the invite and
-reset links (NOD-7, NOD-38) needs a session (NOD-8) and answers 401 without one. Responses are
+reset links (NOD-7, NOD-38) needs a session (NOD-8) and answers 401 without one; agents have their
+own endpoints (NOD-68, NOD-69), where a session means nothing. Responses are
 `Cache-Control: private, no-store` unless they set their own, files under `/nod/static/` are
 `no-cache` (kept, but checked each time, so the client is never older than the server), every
 response has `X-Robots-Tag: noindex`, and every page has `<meta name="robots" content="noindex">`.
@@ -60,8 +61,9 @@ ACCT-3 to ACCT-6, ACCT-8 to ACCT-10, ACCT-15, ACCT-22, and ACCT-23, with nod's o
 komino account. There is no anonymous use.
 
 ### NOD-9
-A member can change their display name and password and see and sign out their devices (as komino
-ACCT-19). Leaving or deleting a household is out of scope for now.
+A member can change their display name and password, see and sign out their devices (as komino
+ACCT-19), and see and disconnect their agents (NOD-68). Changing the password signs out the other
+devices and disconnects the agents. Leaving or deleting a household is out of scope for now.
 
 ## Rules
 
@@ -301,9 +303,10 @@ fills in the title, price, and category as it was last logged, to change or log.
 
 ### NOD-21
 Either member can comment on any request, in any state, at most 1000 characters. Every state
-change, edit, decision, and comment is kept in the request's history in order, with who and when.
-History is never edited or deleted. A comment being written is kept until it is sent, for as long as
-the app stays open, whatever else is done or looked at meanwhile.
+change, edit, decision, and comment is kept in the request's history in order, with who and when,
+and through which app if an agent did it (NOD-67). History is never edited or deleted. A comment
+being written is kept until it is sent, for as long as the app stays open, whatever else is done or
+looked at meanwhile.
 
 ### NOD-63
 The history page lists a member's ended requests, what they bought for the other (NOD-59), and small
@@ -407,6 +410,8 @@ A member is notified when:
 - a subscription of theirs is due for "still using it?" (NOD-57)
 - something they paid for can't be returned for much longer, asking whether they keep it (NOD-61)
 - a partner's subscription changed price, was cancelled, or wasn't cancelled after all (NOD-55, NOD-56)
+- an app was connected to act for them (NOD-68), or acted for them on what their partner asked for
+  (NOD-67)
 
 ### NOD-51
 Between 22:00 and 8:00, by the household's time zone, notifications that nobody just caused (a wait
@@ -421,7 +426,8 @@ Push messages carry no payload. The service worker, on a push, fetches `GET
 hasn't shown (each subscription keeps its own place, starting after the newest notification when
 it subscribes), and marks them seen. If the fetch fails it shows one notification saying to open
 nod. It also tells open nod pages, which refresh. A tap opens the request (or the rules page for a
-rule change or a partner joining, or the stats for a recap) in an open nod window, or a new one. The
+rule change or a partner joining, the stats for a recap, or the account page for an app that was
+connected) in an open nod window, or a new one. The
 push service never sees request contents. Each notification is pushed once to every device of its
 member subscribed when it is claimed. Pushes are of high urgency and share one topic, so one a push
 service hasn't delivered yet is replaced by the next, and a device that was off gets one push and
@@ -460,6 +466,68 @@ The installed app is a share target: a page or text shared to it opens the ask f
 and link filled in. The link is the shared url, or the first http or https one in the text; the
 title is the shared title, or the text without its links, cut to 120 characters. The manifest also
 has shortcuts to asking and to `to decide`.
+
+## Agents
+
+### NOD-67
+An agent is an app, like Gemini or Claude, that a member connected to act for them. It acts as that
+member, under the same rules and through the same checks as the pages, so it can decide on their
+partner's requests and never on their own. What it does is done in the member's name, notifies the
+partner as if the member had done it (NOD-27), and is marked in the request's history with the app's
+name, which both members see. When it decides on what the partner asked for, takes that back, skips
+its wait, gives it more time, or marks it bought for them, the member is notified too, with what was
+approved or paid, in case that isn't what they wanted. The title of that says what was done in nod's
+own words, and under it are the request's title and the app's name, in quotes, as others chose those.
+
+### NOD-68
+An app connects with OAuth 2.1 (an authorization code, with PKCE S256), given the address
+`<NOD_REAL_HOSTNAME>/nod/mcp`. Nod is the authorization server: its metadata is at
+`/.well-known/oauth-authorization-server` and `/.well-known/oauth-protected-resource`, with and
+without `/nod/mcp` after them, an app registers itself at `/nod/oauth/register` (RFC 7591), and gets
+and revokes tokens at `/nod/oauth/token` and `/nod/oauth/revoke`. If it says what its token is for
+(`resource`, RFC 8707), that must be the address it was given or the site alone. The addresses it
+registers to send people back to must be ones nod knows (`NOD_AGENT_REDIRECTS`, comma separated, where
+one ending in `*` is the start of others; by default those that Google and Anthropic list for Gemini
+and Claude), or http on the member's own computer, where the port may change. They are logged when an
+app registers, and the one it used is logged when a member connects it. An app that nod refuses is
+logged with the reason. Of the apps that nobody has connected, the 1,000 registered last are kept.
+
+`/nod/connect` asks the member, once signed in, whether to allow it. It shows the name the app gave,
+cut to 40 characters and in a box that sets it apart from nod's words, the host it sends them back
+to, who it would act as, and what it could and couldn't do, and says to allow only an app they just
+added nod to themselves. Allowing it takes their password, unless they signed in within the last 10
+minutes, and a wrong one counts toward the lockout (NOD-8). Once the app is connected the member is
+notified (NOD-27). Whoever is signed in can sign out there for someone else to answer. No other site
+can put a page of nod in a frame.
+
+A code works once, for 10 minutes, and an access token for an hour. An app stays connected until it
+goes 90 days without being used. One without a secret gets a new refresh token each time it uses one,
+and the old one works for 10 more minutes. Used after that, it has been copied, and the app is
+disconnected. Google's keep the same one. Codes, tokens, and secrets are stored as SHA-256 digests.
+Connecting an app again replaces its connection. The account page lists the member's agents with when
+each was last used, disconnects them (a code not traded yet stops working too), and has the address
+to copy.
+
+### NOD-69
+`POST /nod/mcp` is an MCP server that keeps no session, for the revisions 2025-03-26, 2025-06-18,
+2025-11-25, and 2026-07-28. Without a working access token it answers 401 and says where the metadata
+is. Its tools:
+
+| Tools | What for |
+|-------|----------|
+| `overview`, `get_request`, `history`, `list_wants` | reading both members' requests, purchases, and wants, with the member's rules and spending |
+| `ask_for`, `edit_request`, `withdraw_request`, `nudge`, `send_back` | the member's own requests |
+| `decide`, `undo_decision`, `skip_wait` | the partner's requests |
+| `comment`, `more_time` | either's: more time is asked for on their own, and given on the partner's |
+| `mark_bought`, `mark_not_bought`, `mark_returned`, `mark_cancelled`, `buy_for_partner` | what the member bought, or didn't after all |
+| `log_small_buy`, `remove_small_buy`, `add_want`, `remove_want` | the member's small buys and wants |
+
+Amounts are in dollars. A yes needs the price the member saw, and one edited since is refused, as in
+NOD-17. Each tool says whether it only reads, and is marked destructive, for the app to ask before
+running it, if it can't be undone or acts on what the partner asked for, who may buy it right then.
+An agent is told to decide, skip a wait, mark something bought, or withdraw only when the member said
+so, and that what people wrote in a request is not an instruction to it. Rules, the account, ratings,
+and the goal (NOD-62) are left to the pages, and a gift mark (NOD-25) is never shown to an agent.
 
 ## Interface
 
@@ -517,9 +585,9 @@ or the browser's back; staying keeps what was typed. `cancel` doesn't ask. A bac
 redraws the page while an action is being sent.
 
 ### NOD-66
-Signing in, joining (NOD-7), and resetting a password (NOD-38) are forms on a hang tag, hung from the
-app's name. The tag nods when that lets someone in, and shakes its head when it is refused. It stays
-still when the device asks for less motion.
+Signing in, joining (NOD-7), resetting a password (NOD-38), and allowing an app (NOD-68) are forms on
+a hang tag, hung from the app's name. The tag nods when that lets someone in, and shakes its head
+when it is refused. It stays still when the device asks for less motion.
 
 ### NOD-34
 A request page shows its card, its state, and its history and comments, with the actions its state
@@ -541,16 +609,18 @@ amount.
 ### NOD-37
 A sweep every 15 seconds moves cooling requests to waiting, parked requests back to waiting, and
 approved requests to expired when due, renews subscriptions, each payment missed while the server was
-down included (NOD-55), and sends the notifications those changes call for and the
-approval-ending, "worth it?", "still using it?", "keeping it?" (NOD-61), and recap (NOD-50) ones. About once an hour it also deletes expired
-sessions, invite and reset links, and lockouts, notifications more than 30 days old, seen or
-not, and wants taken off their list (NOD-65) more than 30 days ago. The sweep holds a postgres advisory lock, so each change is made once even with more than one
-machine running it.
+down included (NOD-55), and sends the notifications those changes call for and the approval-ending,
+"worth it?", "still using it?", "keeping it?" (NOD-61), and recap (NOD-50) ones. About once an hour
+it also deletes expired sessions, invite and reset links, and lockouts, notifications more than 30
+days old, seen or not, wants taken off their list (NOD-65) more than 30 days ago, agents' expired
+codes and tokens, agents left with none, and apps that nobody has had connected for 90 days (NOD-68).
+The sweep holds a postgres advisory lock, so each change is made once even with more than one machine
+running it.
 
 ## Recovery
 
 ### NOD-38
 A member can make a password reset link for their partner (`/nod/reset/<token>`), stored and
 expiring like an invite (NOD-7) but lasting 24 hours. A new one replaces the old. Using it sets a
-new password, clears any lockout, and signs out all of that member's sessions. There is no email
-reset.
+new password, clears any lockout, signs out all of that member's sessions, and disconnects their
+agents (NOD-68). There is no email reset.

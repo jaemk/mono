@@ -49,7 +49,7 @@ test("the bar goes everywhere and marks where they are", async (t) => {
   assert.equal(page.doc.title, "more - nod");
   assert.deepEqual(page.qa("#view a").map((a) => a.getAttribute("href")),
     ["/nod/wants", "/nod/history", "/nod/stats", "/nod/gifts", "/nod/goal", "/nod/settings", "/nod/account"]);
-  assert.match(page.text(), /Gift ideas for Alex what Alex wants, or asked for and didn't buy .*Account James's password and devices$/);
+  assert.match(page.text(), /Gift ideas for Alex what Alex wants, or asked for and didn't buy .*Account James's password, devices, and agents$/);
   // a page under more is marked as there, and a request's page nowhere
   await page.click(page.q('#view [href="/nod/gifts"]'));
   assert.deepEqual(marked(), [["more", "true"]]);

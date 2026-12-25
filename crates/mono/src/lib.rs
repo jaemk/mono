@@ -132,6 +132,7 @@ pub fn app(
     if state.nod_state.is_some() {
         router = router
             .nest("/nod", nod::service::router(state.clone()))
+            .merge(nod::service::well_known(state.clone()))
             .route(
                 "/nod/",
                 get(|| async { axum::response::Redirect::permanent("/nod") }),

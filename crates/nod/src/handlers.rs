@@ -1,4 +1,5 @@
 use crate::accounts::{self, Me, NewMember};
+use crate::agents::{self, Asked};
 use crate::error::{ApiError, Result};
 use crate::goals::{self, Goal};
 use crate::requests::{self, Decision, Draft, SmallBuy, Worth};
@@ -51,7 +52,7 @@ async fn signed_in(state: &State, jar: CookieJar) -> Result<(Me, CookieJar)> {
     }
 }
 
-fn client_addr(headers: &HeaderMap) -> Option<&str> {
+pub fn client_addr(headers: &HeaderMap) -> Option<&str> {
     headers.get(CLIENT_IP_HEADER).and_then(|v| v.to_str().ok())
 }
 
@@ -281,7 +282,64 @@ pub async fn account(AxumState(state): AxumState<State>, jar: CookieJar) -> Resu
     let token = session_token(&jar).unwrap_or_default();
     let mut body = me.to_json();
     body["devices"] = accounts::devices(&state.db, &me, &token).await?;
+    body["agents"] = agents::list(&state.db, &me).await?;
+    body["agent_url"] = json!(state.config.mcp_url());
     Ok((jar, Json(body)).into_response())
+}
+
+/// Whether connecting an app takes the member's password: not right after
+/// signing in, which took it.
+async fn needs_password(state: &State, session: &str) -> Result<bool> {
+    let mut conn = state.db.acquire().await?;
+    Ok(accounts::just_signed_in(&mut conn, session).await? != Some(true))
+}
+
+/// What the page that asks whether to connect an app shows (NOD-68).
+pub async fn connect_info(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Query(asked): Query<Asked>,
+) -> Result<Response> {
+    let (_, jar) = signed_in(&state, jar).await?;
+    let session = session_token(&jar).unwrap_or_default();
+    let mut body = agents::asked_info(&state, &asked).await?;
+    body["password"] = json!(needs_password(&state, &session).await?);
+    Ok((jar, Json(body)).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct ConnectAnswer {
+    pub allow: bool,
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(flatten)]
+    pub asked: Asked,
+}
+
+pub async fn connect(
+    AxumState(state): AxumState<State>,
+    headers: HeaderMap,
+    jar: CookieJar,
+    Json(req): Json<ConnectAnswer>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    let session = session_token(&jar).unwrap_or_default();
+    if req.allow && needs_password(&state, &session).await? {
+        let client = limit(&state, &headers)?;
+        accounts::confirm_password(&state.db, &me, req.password.as_deref(), &client).await?;
+    }
+    let to = agents::answer(&state, &me, &session, &req.asked, req.allow).await?;
+    Ok((jar, no_store(), Json(json!({ "to": to }))).into_response())
+}
+
+pub async fn disconnect_agent(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Json(req): Json<DeviceRequest>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    agents::disconnect(&state.db, &me, req.id).await?;
+    Ok((jar, ok()).into_response())
 }
 
 #[derive(Deserialize)]

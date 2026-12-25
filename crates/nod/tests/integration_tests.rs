@@ -159,6 +159,7 @@ async fn test_pages_are_served_uncached_and_unindexed() {
         "/wants",
         "/more",
         "/settings",
+        "/connect",
         "/r/12",
         "/join/abc",
         "/reset/abc",
@@ -3356,6 +3357,1435 @@ async fn test_mutations_need_a_json_body() {
         .post(&format!("/api/requests/{socks}/withdraw"))
         .await
         .assert_status(StatusCode::UNSUPPORTED_MEDIA_TYPE);
+}
+
+// ---------------------------------------------------------------------------
+// Agents (NOD-67 to NOD-69)
+// ---------------------------------------------------------------------------
+
+const CLAUDE: &str = "https://claude.ai/api/mcp/auth_callback";
+const GEMINI: &str = "https://oauth-redirect.googleusercontent.com/r/some-project";
+const VERIFIER: &str = "only-the-app-that-asked-knows-this-verifier";
+
+/// The site as an app sees it: whole paths, and no cookies.
+fn site(state: &State) -> TestServer {
+    TestServer::new(
+        axum::Router::new()
+            .nest("/nod", service::router(state.clone()))
+            .merge(service::well_known(state.clone()))
+            .with_state(state.clone()),
+    )
+}
+
+async fn register(site: &TestServer, body: Value) -> TestResponse {
+    site.post("/nod/oauth/register").json(&body).await
+}
+
+async fn run_sql(state: &State, sql: &'static str) {
+    sqlx::query(sql).execute(&state.db).await.unwrap();
+}
+
+/// A query parameter of the address in `url`.
+fn query_of(url: &Value, key: &str) -> Option<String> {
+    let url = reqwest::Url::parse(url.as_str().unwrap()).unwrap();
+    let found = url.query_pairs().find(|(k, _)| k == key);
+    found.map(|(_, v)| v.to_string())
+}
+
+/// The access and refresh tokens an app was given.
+fn tokens(resp: &TestResponse) -> (String, String) {
+    resp.assert_status_ok();
+    let body: Value = resp.json();
+    let token = |key: &str| body[key].as_str().unwrap().to_string();
+    (token("access_token"), token("refresh_token"))
+}
+
+fn oauth_error(resp: &TestResponse) -> String {
+    resp.assert_status(StatusCode::BAD_REQUEST);
+    resp.json::<Value>()["error"].as_str().unwrap().to_string()
+}
+
+/// An app that registered itself.
+struct App {
+    site: TestServer,
+    callback: &'static str,
+    id: String,
+    secret: Option<String>,
+}
+
+impl App {
+    async fn new(state: &State, name: &str, callback: &'static str, auth: &str) -> App {
+        let site = site(state);
+        let resp = register(
+            &site,
+            json!({ "client_name": name, "redirect_uris": [callback],
+                    "token_endpoint_auth_method": auth }),
+        )
+        .await;
+        resp.assert_status(StatusCode::CREATED);
+        let body: Value = resp.json();
+        App {
+            site,
+            callback,
+            id: body["client_id"].as_str().unwrap().to_string(),
+            secret: body["client_secret"].as_str().map(String::from),
+        }
+    }
+
+    /// What it sends a member to the page that asks them with.
+    fn asked(&self) -> Value {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
+        let challenge = B64.encode(common::crypto::sha256(VERIFIER.as_bytes()));
+        json!({ "client_id": self.id, "redirect_uri": self.callback, "response_type": "code",
+                "code_challenge": challenge, "code_challenge_method": "S256",
+                "state": "a b&c", "resource": "https://nod.test/nod/mcp" })
+    }
+
+    /// The code it gets when `member` allows it.
+    async fn allowed(&self, member: &TestServer) -> String {
+        let mut answer = self.asked();
+        answer["allow"] = json!(true);
+        let resp = post(member, "/api/connect", answer).await;
+        resp.assert_status_ok();
+        query_of(&resp.json::<Value>()["to"], "code").unwrap()
+    }
+
+    async fn token(&self, fields: &[(&str, &str)]) -> TestResponse {
+        let mut form = vec![("client_id", self.id.as_str())];
+        if let Some(secret) = &self.secret {
+            form.push(("client_secret", secret));
+        }
+        form.extend(fields);
+        self.site.post("/nod/oauth/token").form(&form).await
+    }
+
+    async fn trade(&self, code: &str) -> TestResponse {
+        self.token(&[
+            ("grant_type", "authorization_code"),
+            ("code", code),
+            ("code_verifier", VERIFIER),
+            ("redirect_uri", self.callback),
+        ])
+        .await
+    }
+
+    async fn refresh(&self, token: &str) -> TestResponse {
+        self.token(&[("grant_type", "refresh_token"), ("refresh_token", token)])
+            .await
+    }
+
+    async fn connect(&self, member: &TestServer) -> (String, String) {
+        let code = self.allowed(member).await;
+        tokens(&self.trade(&code).await)
+    }
+
+    async fn rpc(&self, access: &str, method: &str, params: Value) -> TestResponse {
+        self.site
+            .post("/nod/mcp")
+            .authorization_bearer(access)
+            .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }))
+            .await
+    }
+
+    /// Neither of its tokens works any more.
+    async fn assert_out(&self, (access, refresh): &(String, String)) {
+        self.rpc(access, "ping", json!({}))
+            .await
+            .assert_status(StatusCode::UNAUTHORIZED);
+        assert_eq!(oauth_error(&self.refresh(refresh).await), "invalid_grant");
+    }
+}
+
+/// An app connected for a member.
+struct Agent {
+    app: App,
+    access: String,
+}
+
+impl Agent {
+    async fn of(state: &State, name: &str, member: &TestServer) -> Agent {
+        let app = App::new(state, name, CLAUDE, "none").await;
+        let (access, _) = app.connect(member).await;
+        Agent { app, access }
+    }
+
+    async fn result(&self, method: &str, params: Value) -> Value {
+        let resp = self.app.rpc(&self.access, method, params).await;
+        resp.assert_status_ok();
+        let body: Value = resp.json();
+        assert_eq!(body["id"], 1);
+        assert!(body["result"].is_object(), "{method}: {body}");
+        body["result"].clone()
+    }
+
+    async fn call(&self, tool: &str, args: Value) -> (bool, String) {
+        let params = json!({ "name": tool, "arguments": args });
+        let result = self.result("tools/call", params).await;
+        let text = result["content"][0]["text"].as_str().unwrap().to_string();
+        (result["isError"].as_bool().unwrap(), text)
+    }
+
+    /// What `tool` says.
+    async fn does(&self, tool: &str, args: Value) -> Value {
+        let (failed, text) = self.call(tool, args).await;
+        assert!(!failed, "{tool}: {text}");
+        serde_json::from_str(&text).unwrap()
+    }
+
+    /// Why `tool` refuses.
+    async fn cant(&self, tool: &str, args: Value) -> String {
+        let (failed, text) = self.call(tool, args).await;
+        assert!(failed, "{tool}: {text}");
+        text
+    }
+}
+
+fn titles(list: &Value) -> Vec<&str> {
+    let list = list.as_array().unwrap();
+    list.iter().map(|v| v["title"].as_str().unwrap()).collect()
+}
+
+#[tokio::test]
+async fn test_an_app_finds_out_how_to_connect() {
+    let state = get_state().await;
+    let (james, _) = household(&state).await;
+    let site = site(&state);
+    for path in [
+        "/.well-known/oauth-authorization-server",
+        "/.well-known/oauth-authorization-server/nod/mcp",
+        "/nod/mcp/.well-known/oauth-authorization-server",
+    ] {
+        let resp = site.get(path).await;
+        resp.assert_status_ok();
+        let body: Value = resp.json();
+        assert_eq!(body["issuer"], "https://nod.test", "{path}");
+        for (key, at) in [
+            ("authorization_endpoint", "/nod/connect"),
+            ("token_endpoint", "/nod/oauth/token"),
+            ("registration_endpoint", "/nod/oauth/register"),
+            ("revocation_endpoint", "/nod/oauth/revoke"),
+        ] {
+            assert_eq!(body[key], format!("https://nod.test{at}"));
+        }
+        assert_eq!(body["response_types_supported"], json!(["code"]));
+        assert_eq!(body["code_challenge_methods_supported"], json!(["S256"]));
+    }
+    for path in [
+        "/.well-known/oauth-protected-resource",
+        "/.well-known/oauth-protected-resource/nod/mcp",
+    ] {
+        let resp = site.get(path).await;
+        resp.assert_status_ok();
+        let body: Value = resp.json();
+        assert_eq!(body["resource"], "https://nod.test/nod/mcp", "{path}");
+        assert_eq!(body["authorization_servers"], json!(["https://nod.test"]));
+    }
+
+    let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+    let how = "Bearer resource_metadata=\"https://nod.test/.well-known/oauth-protected-resource/nod/mcp\", scope=\"nod\"";
+    // a member's own session is no token
+    let resp = james.post("/mcp").json(&ping).await;
+    resp.assert_status(StatusCode::UNAUTHORIZED);
+    resp.assert_header("www-authenticate", how);
+    let resp = site
+        .post("/nod/mcp")
+        .authorization_bearer("nope")
+        .json(&ping)
+        .await;
+    resp.assert_status(StatusCode::UNAUTHORIZED);
+    resp.assert_header(
+        "www-authenticate",
+        format!("{how}, error=\"invalid_token\""),
+    );
+    site.get("/nod/mcp")
+        .await
+        .assert_status(StatusCode::METHOD_NOT_ALLOWED);
+    // nobody can put the page that asks in a frame of theirs
+    site.get("/nod/connect")
+        .await
+        .assert_header("x-frame-options", "DENY");
+}
+
+#[tokio::test]
+async fn test_only_an_app_that_sends_people_to_a_known_place_registers() {
+    let state = get_state().await;
+    let site = site(&state);
+    let evil = "https://evil.example/callback";
+    let many = vec![CLAUDE; 11];
+    let google = "https://oauth-redirect.googleusercontent.com";
+    for uris in [
+        json!([]),
+        json!([evil]),
+        json!([CLAUDE, evil]),
+        json!(many),
+        // anyone's page may be at another address there
+        json!(["https://claude.ai/public/artifacts/x"]),
+        json!([format!("{google}/x/some-project")]),
+        json!([format!("{google}/r/../x/some-project")]),
+    ] {
+        let resp = register(&site, json!({ "redirect_uris": uris })).await;
+        assert_eq!(oauth_error(&resp), "invalid_redirect_uri", "{uris}");
+    }
+    let key = json!({ "redirect_uris": [CLAUDE], "token_endpoint_auth_method": "private_key_jwt" });
+    let resp = register(&site, key).await;
+    assert_eq!(oauth_error(&resp), "invalid_client_metadata");
+    let resp = site.post("/nod/oauth/register").text("hello").await;
+    assert_eq!(oauth_error(&resp), "invalid_client_metadata");
+
+    // one that doesn't say how it proves itself gets a secret
+    let resp = register(&site, json!({ "redirect_uris": [GEMINI] })).await;
+    resp.assert_status(StatusCode::CREATED);
+    let body: Value = resp.json();
+    assert_eq!(body["client_name"], "an app");
+    assert_eq!(body["token_endpoint_auth_method"], "client_secret_basic");
+    assert!(body["client_secret"].is_string());
+    assert_eq!(body["client_secret_expires_at"], 0);
+
+    let name = format!(" Claude\u{7}\n{}", "e".repeat(100));
+    let resp = register(
+        &site,
+        json!({ "client_name": name, "redirect_uris": ["http://localhost/callback"],
+                "token_endpoint_auth_method": "none", "logo_uri": "https://evil.example/x.png" }),
+    )
+    .await;
+    resp.assert_status(StatusCode::CREATED);
+    let body: Value = resp.json();
+    assert_eq!(body["client_name"], format!("Claude{}", "e".repeat(33)));
+    assert_eq!(body.get("client_secret"), None);
+
+    // every address that Google says it may use
+    for host in [
+        "oauth-redirect",
+        "oauth-redirect-sandbox",
+        "oauth-redirect-test",
+    ] {
+        for kind in ["r", "a"] {
+            let uri = format!("https://{host}.googleusercontent.com/{kind}/some-project");
+            let resp = register(&site, json!({ "redirect_uris": [uri] })).await;
+            resp.assert_status(StatusCode::CREATED);
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_apps_nobody_connects_make_room_for_new_ones() {
+    let state = get_state().await;
+    let (james, _) = household(&state).await;
+    let claude = App::new(&state, "Claude", CLAUDE, "none").await;
+    let (access, _) = claude.connect(&james).await;
+    run_sql(
+        &state,
+        "UPDATE agent_clients SET used = now() - interval '2 days'",
+    )
+    .await;
+    run_sql(
+        &state,
+        "INSERT INTO agent_clients (id, name, redirects, used)
+         SELECT 'x' || n, 'x', '[]', now() - interval '1 day' FROM generate_series(1, 1200) n",
+    )
+    .await;
+    let newest = App::new(&state, "Newest", CLAUDE, "none").await;
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM agent_clients")
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    // with the one that is connected, however long ago that was
+    assert_eq!(left, 1_001);
+    claude
+        .rpc(&access, "ping", json!({}))
+        .await
+        .assert_status_ok();
+    newest.connect(&james).await;
+}
+
+#[tokio::test]
+async fn test_a_member_says_whether_an_app_connects() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let claude = App::new(&state, "Claude", CLAUDE, "none").await;
+    let asked = claude.asked();
+    let answer = |asked: &Value, allow: bool| {
+        let mut body = asked.clone();
+        body["allow"] = json!(allow);
+        body
+    };
+
+    let anon = client(&state);
+    anon.get("/api/connect")
+        .add_query_params(&asked)
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    post(&anon, "/api/connect", answer(&asked, true))
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+
+    let resp = james.get("/api/connect").add_query_params(&asked).await;
+    resp.assert_status_ok();
+    assert_eq!(
+        resp.json::<Value>(),
+        json!({ "name": "Claude", "host": "claude.ai", "here": false, "password": false })
+    );
+
+    // nothing is sent anywhere for an app that asks wrong
+    james
+        .get("/api/connect")
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+    for (key, wrong) in [
+        ("client_id", "nobody"),
+        ("redirect_uri", "https://claude.ai/other"),
+        ("redirect_uri", "https://evil.example/callback"),
+        ("response_type", "token"),
+        ("code_challenge", ""),
+        ("code_challenge_method", "plain"),
+        ("resource", "https://other.test/mcp"),
+        ("resource", "https://nod.test/paste"),
+    ] {
+        let mut asked = asked.clone();
+        asked[key] = json!(wrong);
+        let resp = james.get("/api/connect").add_query_params(&asked).await;
+        resp.assert_status(StatusCode::BAD_REQUEST);
+        post(&james, "/api/connect", answer(&asked, true))
+            .await
+            .assert_status(StatusCode::BAD_REQUEST);
+    }
+    // it may only know which site it's for, or leave that empty
+    for vague in ["https://nod.test", "https://nod.test/nod/mcp/", ""] {
+        let mut asked = asked.clone();
+        asked["resource"] = json!(vague);
+        let resp = james.get("/api/connect").add_query_params(&asked).await;
+        resp.assert_status_ok();
+    }
+
+    let resp = post(&james, "/api/connect", answer(&asked, false)).await;
+    let to = &resp.json::<Value>()["to"];
+    assert!(to.as_str().unwrap().starts_with(CLAUDE));
+    assert_eq!(query_of(to, "error").unwrap(), "access_denied");
+    assert_eq!(query_of(to, "code"), None);
+
+    let resp = post(&james, "/api/connect", answer(&asked, true)).await;
+    resp.assert_header("cache-control", "no-store");
+    let to = &resp.json::<Value>()["to"];
+    assert!(to.as_str().unwrap().starts_with(CLAUDE));
+    assert_eq!(query_of(to, "state").unwrap(), "a b&c");
+    assert_eq!(query_of(to, "iss").unwrap(), "https://nod.test");
+    let code = query_of(to, "code").unwrap();
+
+    let resp = claude.trade(&code).await;
+    resp.assert_header("cache-control", "no-store");
+    let body: Value = resp.json();
+    assert_eq!(body["token_type"], "Bearer");
+    assert_eq!(body["expires_in"], 3_600);
+    let (access, _) = tokens(&resp);
+    claude
+        .rpc(&access, "ping", json!({}))
+        .await
+        .assert_status_ok();
+
+    let acct: Value = james.get("/api/account").await.json();
+    assert_eq!(acct["agent_url"], "https://nod.test/nod/mcp");
+    assert_eq!(acct["agents"].as_array().unwrap().len(), 1);
+    assert_eq!(acct["agents"][0]["name"], "Claude");
+    let acct: Value = alex.get("/api/account").await.json();
+    assert_eq!(acct["agents"], json!([]));
+
+    // an app on their own computer says so, on whatever port it's at
+    let here = App::new(&state, "Claude Code", "http://localhost/callback", "none").await;
+    let mut asked = here.asked();
+    asked["redirect_uri"] = json!("http://localhost:3118/callback");
+    let info: Value = james
+        .get("/api/connect")
+        .add_query_params(&asked)
+        .await
+        .json();
+    assert_eq!(
+        info,
+        json!({ "name": "Claude Code", "host": "localhost", "here": true, "password": false })
+    );
+}
+
+#[tokio::test]
+async fn test_connecting_an_app_takes_the_password() {
+    let state = get_state().await;
+    let (james, _) = household(&state).await;
+    let claude = App::new(&state, "Claude", CLAUDE, "none").await;
+    let asked = claude.asked();
+    let answer = async |allow: bool, password: Option<&str>| {
+        let mut body = asked.clone();
+        body["allow"] = json!(allow);
+        if let Some(p) = password {
+            body["password"] = json!(p);
+        }
+        post(&james, "/api/connect", body).await
+    };
+    let needed = async || {
+        let resp = james.get("/api/connect").add_query_params(&asked).await;
+        resp.json::<Value>()["password"].clone()
+    };
+
+    // signing in just now took it already
+    assert_eq!(needed().await, false);
+    run_sql(
+        &state,
+        "UPDATE sessions SET created = now() - interval '11 minutes'",
+    )
+    .await;
+    assert_eq!(needed().await, true);
+    for none in [None, Some("")] {
+        let resp = answer(true, none).await;
+        resp.assert_status(StatusCode::FORBIDDEN);
+        assert_eq!(code(&resp), "password");
+    }
+    // Alex's is no good, on James's phone
+    let resp = answer(true, Some("password2")).await;
+    resp.assert_status(StatusCode::UNAUTHORIZED);
+    assert_eq!(code(&resp), "wrong_password");
+    // it isn't needed to say no
+    answer(false, None).await.assert_status_ok();
+
+    let resp = answer(true, Some("password1")).await;
+    resp.assert_status_ok();
+    assert!(notes(&james).await.is_empty());
+    let code_given = query_of(&resp.json::<Value>()["to"], "code").unwrap();
+    tokens(&claude.trade(&code_given).await);
+    // James hears of it, whoever that was
+    let told = notes(&james).await;
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0]["title"], "An app can act for you in nod now");
+    assert_eq!(
+        told[0]["body"],
+        "It calls itself \"Claude\". If you didn't allow that, disconnect it and change your password."
+    );
+    assert_eq!(told[0]["url"], "/nod/account");
+
+    // guesses lock it, as they do signing in
+    for _ in 0..5 {
+        let resp = answer(true, Some("nope-nope")).await;
+        assert_eq!(code(&resp), "wrong_password");
+    }
+    let resp = answer(true, Some("password1")).await;
+    resp.assert_status(StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(code(&resp), "locked");
+}
+
+#[tokio::test]
+async fn test_a_code_works_once_for_the_app_that_asked() {
+    let state = get_state().await;
+    let (james, _) = household(&state).await;
+    let claude = App::new(&state, "Claude", CLAUDE, "none").await;
+    let other = App::new(&state, "Other", CLAUDE, "none").await;
+
+    // not for another app, which doesn't use it up
+    let code = claude.allowed(&james).await;
+    assert_eq!(oauth_error(&other.trade(&code).await), "invalid_grant");
+    tokens(&claude.trade(&code).await);
+    assert_eq!(oauth_error(&claude.trade(&code).await), "invalid_grant");
+
+    // nor for someone who only saw it go by, who does
+    for (key, wrong) in [
+        ("code_verifier", "a-guess"),
+        ("redirect_uri", "https://claude.ai/"),
+    ] {
+        let code = claude.allowed(&james).await;
+        let mut form = vec![
+            ("grant_type", "authorization_code"),
+            ("code", code.as_str()),
+            ("code_verifier", VERIFIER),
+            ("redirect_uri", CLAUDE),
+        ];
+        form.iter_mut().find(|(k, _)| *k == key).unwrap().1 = wrong;
+        let resp = claude.token(&form).await;
+        assert_eq!(oauth_error(&resp), "invalid_grant", "{key}");
+        assert_eq!(oauth_error(&claude.trade(&code).await), "invalid_grant");
+    }
+
+    let code = claude.allowed(&james).await;
+    run_sql(&state, "UPDATE agent_codes SET expires = now()").await;
+    assert_eq!(oauth_error(&claude.trade(&code).await), "invalid_grant");
+
+    let resp = claude.token(&[("grant_type", "password")]).await;
+    assert_eq!(oauth_error(&resp), "unsupported_grant_type");
+    let resp = claude
+        .token(&[("resource", "https://other.test/mcp")])
+        .await;
+    assert_eq!(oauth_error(&resp), "invalid_target");
+    let resp = claude.site.post("/nod/oauth/token").json(&json!({})).await;
+    assert_eq!(oauth_error(&resp), "invalid_request");
+}
+
+#[tokio::test]
+async fn test_an_agent_stays_connected_by_refreshing() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let state = get_state().await;
+    let (james, _) = household(&state).await;
+    let claude = App::new(&state, "Claude", CLAUDE, "none").await;
+    let (access, first) = claude.connect(&james).await;
+    run_sql(
+        &state,
+        "UPDATE agent_tokens SET expires = now() WHERE kind = 'access'",
+    )
+    .await;
+    claude
+        .rpc(&access, "ping", json!({}))
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    let (access, second) = tokens(&claude.refresh(&first).await);
+    assert_ne!(first, second);
+    claude
+        .rpc(&access, "ping", json!({}))
+        .await
+        .assert_status_ok();
+    // an app that never heard the answer asks again, for a while
+    tokens(&claude.refresh(&first).await);
+    let later = "UPDATE agent_tokens SET replaced = replaced - interval '6 minutes'";
+    run_sql(&state, later).await;
+    tokens(&claude.refresh(&first).await);
+
+    // neither token does for the other
+    assert_eq!(oauth_error(&claude.refresh(&access).await), "invalid_grant");
+    claude
+        .rpc(&second, "ping", json!({}))
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+
+    // after that it was copied, and nobody can say who has the newer one
+    let newest = tokens(&claude.refresh(&second).await);
+    run_sql(&state, later).await;
+    assert_eq!(oauth_error(&claude.refresh(&first).await), "invalid_grant");
+    claude.assert_out(&newest).await;
+
+    // Google's keeps its first one, and its secret says who it is
+    let gemini = App::new(&state, "Gemini", GEMINI, "client_secret_post").await;
+    let (_, first) = gemini.connect(&james).await;
+    let (_, second) = tokens(&gemini.refresh(&first).await);
+    assert_eq!(first, second);
+    assert_eq!(oauth_error(&claude.refresh(&first).await), "invalid_grant");
+    // only connecting is worth telling
+    let told = notes(&james).await;
+    assert_eq!(
+        titles(&json!(told)),
+        ["An app can act for you in nod now"; 2]
+    );
+    for (n, name) in told.iter().zip(["Claude", "Gemini"]) {
+        let named = format!("It calls itself \"{name}\". ");
+        assert!(n["body"].as_str().unwrap().starts_with(&named), "{n}");
+    }
+    let form = [
+        ("grant_type", "refresh_token"),
+        ("refresh_token", first.as_str()),
+    ];
+    let id = gemini.id.as_str();
+    for secret in [None, Some("wrong")] {
+        let mut form = vec![("client_id", id), form[0], form[1]];
+        form.extend(secret.map(|s| ("client_secret", s)));
+        let resp = gemini.site.post("/nod/oauth/token").form(&form).await;
+        resp.assert_status(StatusCode::UNAUTHORIZED);
+        assert_eq!(resp.json::<Value>()["error"], "invalid_client");
+    }
+    let basic = STANDARD.encode(format!("{id}:{}", gemini.secret.as_ref().unwrap()));
+    let resp = gemini
+        .site
+        .post("/nod/oauth/token")
+        .authorization(format!("Basic {basic}"))
+        .form(&form)
+        .await;
+    tokens(&resp);
+}
+
+#[tokio::test]
+async fn test_an_agent_can_be_disconnected() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let claude = App::new(&state, "Claude", CLAUDE, "none").await;
+    let agents = async |member: &TestServer| {
+        let acct: Value = member.get("/api/account").await.json();
+        acct["agents"].as_array().unwrap().clone()
+    };
+
+    // on the account page, by whoever connected it
+    let out = claude.connect(&james).await;
+    let body = json!({ "id": agents(&james).await[0]["id"] });
+    let path = "/api/account/disconnect-agent";
+    post(&alex, path, body.clone())
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    claude
+        .rpc(&out.0, "ping", json!({}))
+        .await
+        .assert_status_ok();
+    // with what was allowed and not picked up yet
+    let code = claude.allowed(&james).await;
+    post(&james, path, body.clone()).await.assert_status_ok();
+    claude.assert_out(&out).await;
+    assert_eq!(oauth_error(&claude.trade(&code).await), "invalid_grant");
+    post(&james, path, body)
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+
+    // connected again, it's in place of the earlier time
+    let first = claude.connect(&james).await;
+    let second = claude.connect(&james).await;
+    claude.assert_out(&first).await;
+    assert_eq!(agents(&james).await.len(), 1);
+
+    // from the app, and only that one
+    let other = App::new(&state, "Other", CLAUDE, "none").await;
+    let revoke = async |app: &App, token: &str| {
+        let form = [("client_id", app.id.as_str()), ("token", token)];
+        let resp = app.site.post("/nod/oauth/revoke").form(&form).await;
+        resp.assert_status_ok();
+    };
+    revoke(&other, &second.1).await;
+    claude
+        .rpc(&second.0, "ping", json!({}))
+        .await
+        .assert_status_ok();
+    // an app connecting again may do so before it picks up what is new
+    let code = claude.allowed(&james).await;
+    revoke(&claude, &second.1).await;
+    claude.assert_out(&second).await;
+    revoke(&claude, &second.1).await;
+    tokens(&claude.trade(&code).await);
+
+    // by a new password, with what was allowed as well
+    let out = claude.connect(&james).await;
+    let alexs = claude.connect(&alex).await;
+    let code = claude.allowed(&james).await;
+    let change = json!({ "current": "password1", "new": "password9" });
+    post(&james, "/api/account/password", change)
+        .await
+        .assert_status_ok();
+    claude.assert_out(&out).await;
+    assert_eq!(oauth_error(&claude.trade(&code).await), "invalid_grant");
+    claude
+        .rpc(&alexs.0, "ping", json!({}))
+        .await
+        .assert_status_ok();
+
+    // by a reset
+    let link: Value = post(&james, "/api/reset", json!({})).await.json();
+    let token = token_of(link["url"].as_str().unwrap());
+    let reset = json!({ "token": token, "password": "new-password" });
+    post(&client(&state), "/api/reset/use", reset)
+        .await
+        .assert_status_ok();
+    claude.assert_out(&alexs).await;
+
+    // and by not being used, which forgets the app too
+    let out = claude.connect(&james).await;
+    run_sql(&state, "UPDATE agent_tokens SET expires = now()").await;
+    run_sql(
+        &state,
+        "UPDATE agent_clients SET used = now() - interval '91 days'",
+    )
+    .await;
+    nod::sweep::cleanup(&state.db).await.unwrap();
+    assert!(agents(&james).await.is_empty());
+    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM agent_clients")
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+    claude
+        .rpc(&out.0, "ping", json!({}))
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+}
+
+/// Run `sql` in one transaction, and end it only once `asked` waits for it.
+async fn while_waiting(
+    state: &State,
+    sql: &[&'static str],
+    asked: impl std::future::Future<Output = TestResponse>,
+) -> TestResponse {
+    let mut tx = state.db.begin().await.unwrap();
+    for sql in sql {
+        sqlx::query(*sql).execute(&mut *tx).await.unwrap();
+    }
+    let end = async {
+        for _ in 0..200 {
+            let waits: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                     WHERE datname = current_database() AND wait_event_type = 'Lock')",
+            )
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+            if waits {
+                return tx.commit().await.unwrap();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("it didn't wait");
+    };
+    tokio::join!(asked, end).0
+}
+
+#[tokio::test]
+async fn test_disconnecting_an_agent_holds_against_what_it_does_meanwhile() {
+    let state = get_state().await;
+    let (james, _) = household(&state).await;
+    let claude = App::new(&state, "Claude", CLAUDE, "none").await;
+    let agents = async || {
+        let acct: Value = james.get("/api/account").await.json();
+        acct["agents"].as_array().unwrap().len()
+    };
+
+    // what a new password does, begun before a code is traded
+    let code = claude.allowed(&james).await;
+    let changed = [
+        "UPDATE members SET password_hash = password_hash WHERE username = 'james'",
+        "DELETE FROM agent_codes",
+        "DELETE FROM agents",
+    ];
+    let resp = while_waiting(&state, &changed, claude.trade(&code)).await;
+    assert_eq!(oauth_error(&resp), "invalid_grant");
+    assert_eq!(agents().await, 0);
+    // and before one is allowed, by a session that it ended
+    let mut answer = claude.asked();
+    answer["allow"] = json!(true);
+    let allow = post(&james, "/api/connect", answer);
+    let changed = [changed[0], "DELETE FROM sessions"];
+    let resp = while_waiting(&state, &changed, allow).await;
+    resp.assert_status(StatusCode::UNAUTHORIZED);
+    let login = json!({ "username": "james", "password": "password1" });
+    post(&james, "/api/login", login).await.assert_status_ok();
+
+    // a disconnect, begun before its token is refreshed
+    let (_, refresh) = claude.connect(&james).await;
+    let gone = ["DELETE FROM agents"];
+    let resp = while_waiting(&state, &gone, claude.refresh(&refresh)).await;
+    assert_eq!(oauth_error(&resp), "invalid_grant");
+    assert_eq!(agents().await, 0);
+
+    // a copied token used while the app is connected again ends only what it
+    // was copied from
+    let (_, copied) = claude.connect(&james).await;
+    tokens(&claude.refresh(&copied).await);
+    run_sql(
+        &state,
+        "UPDATE agent_tokens SET replaced = replaced - interval '11 minutes'",
+    )
+    .await;
+    let again = [
+        "UPDATE agents SET created = now()",
+        "DELETE FROM agent_tokens",
+    ];
+    let resp = while_waiting(&state, &again, claude.refresh(&copied)).await;
+    assert_eq!(oauth_error(&resp), "invalid_grant");
+    assert_eq!(agents().await, 1);
+}
+
+#[tokio::test]
+async fn test_an_agent_speaks_the_protocol_that_begins_with_initialize() {
+    let state = get_state().await;
+    let (james, _) = household(&state).await;
+    let agent = Agent::of(&state, "Claude", &james).await;
+    for (asked, given) in [
+        ("2025-11-25", "2025-11-25"),
+        ("2025-06-18", "2025-06-18"),
+        ("2025-03-26", "2025-03-26"),
+        // one it doesn't know is answered with the latest it does
+        ("2024-11-05", "2025-11-25"),
+        ("2031-01-01", "2025-11-25"),
+    ] {
+        let params = json!({ "protocolVersion": asked, "capabilities": {},
+                             "clientInfo": { "name": "test", "version": "1" } });
+        let r = agent.result("initialize", params).await;
+        assert_eq!(r["protocolVersion"], given);
+        assert_eq!(r["capabilities"], json!({ "tools": {} }));
+        assert_eq!(r["serverInfo"]["name"], "nod");
+        assert!(r["instructions"].is_string());
+        assert_eq!(r.get("resultType"), None);
+    }
+    assert_eq!(agent.result("ping", json!({})).await, json!({}));
+
+    let r = agent.result("tools/list", json!({})).await;
+    let names: Vec<&str> = r["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    for tool in ["overview", "ask_for", "decide", "mark_bought"] {
+        assert!(names.contains(&tool), "{tool}");
+    }
+
+    let send = async |body: &str, version: &str| {
+        let req = agent.app.site.post("/nod/mcp");
+        req.authorization_bearer(&agent.access)
+            .add_header("mcp-protocol-version", version)
+            .content_type("application/json")
+            .bytes(body.to_string().into())
+            .await
+    };
+    let resp = send(
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        "2025-06-18",
+    )
+    .await;
+    resp.assert_status(StatusCode::ACCEPTED);
+    assert_eq!(resp.text(), "");
+    let ping = r#"{"jsonrpc":"2.0","id":"a","method":"ping"}"#;
+    let resp = send(ping, "2025-06-18").await;
+    assert_eq!(
+        resp.json::<Value>(),
+        json!({ "jsonrpc": "2.0", "id": "a", "result": {} })
+    );
+    for (body, version, status, error) in [
+        (ping, "1999-01-01", StatusCode::BAD_REQUEST, -32022),
+        ("{", "2025-06-18", StatusCode::BAD_REQUEST, -32700),
+        ("[]", "2025-06-18", StatusCode::BAD_REQUEST, -32600),
+        (
+            r#"{"jsonrpc":"2.0","id":1,"method":"resources/list"}"#,
+            "2025-06-18",
+            StatusCode::OK,
+            -32601,
+        ),
+        (
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"set_rules"}}"#,
+            "2025-06-18",
+            StatusCode::OK,
+            -32602,
+        ),
+    ] {
+        let resp = send(body, version).await;
+        resp.assert_status(status);
+        assert_eq!(resp.json::<Value>()["error"]["code"], error, "{body}");
+    }
+}
+
+#[tokio::test]
+async fn test_an_agent_speaks_the_protocol_that_says_its_version_each_time() {
+    let state = get_state().await;
+    let (james, _) = household(&state).await;
+    let agent = Agent::of(&state, "Claude", &james).await;
+    let version = "2026-07-28";
+    let meta = json!({ "io.modelcontextprotocol/protocolVersion": version,
+                       "io.modelcontextprotocol/clientCapabilities": {} });
+    let send = async |method: &str, params: Value, headers: &[(&str, &str)]| {
+        let mut req = agent
+            .app
+            .site
+            .post("/nod/mcp")
+            .authorization_bearer(&agent.access)
+            .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }));
+        for (name, value) in headers {
+            req = req.add_header(*name, *value);
+        }
+        req.await
+    };
+    let said = |method| [("mcp-protocol-version", version), ("mcp-method", method)];
+
+    let resp = send(
+        "server/discover",
+        json!({ "_meta": meta }),
+        &said("server/discover"),
+    )
+    .await;
+    resp.assert_status_ok();
+    let r = &resp.json::<Value>()["result"];
+    assert_eq!(r["resultType"], "complete");
+    assert_eq!(r["supportedVersions"][0], version);
+    assert_eq!(r["capabilities"], json!({ "tools": {} }));
+    let server = &r["_meta"]["io.modelcontextprotocol/serverInfo"];
+    assert_eq!(server["name"], "nod");
+
+    let resp = send("tools/list", json!({ "_meta": meta }), &said("tools/list")).await;
+    let r = &resp.json::<Value>()["result"];
+    assert!(r["tools"].as_array().unwrap().len() > 20);
+    assert_eq!(r["cacheScope"], "public");
+    assert!(r["ttlMs"].is_number());
+
+    let call = json!({ "_meta": meta, "name": "overview", "arguments": {} });
+    let mut headers = said("tools/call").to_vec();
+    // the tool isn't named beside the body, as it must be
+    let resp = send("tools/call", call.clone(), &headers).await;
+    resp.assert_status(StatusCode::BAD_REQUEST);
+    assert_eq!(resp.json::<Value>()["error"]["code"], -32020);
+    headers.push(("mcp-name", "overview"));
+    let resp = send("tools/call", call, &headers).await;
+    resp.assert_status_ok();
+    let r = &resp.json::<Value>()["result"];
+    assert_eq!(r["isError"], false);
+    assert_eq!(r["resultType"], "complete");
+
+    let mut old = meta.clone();
+    old["io.modelcontextprotocol/protocolVersion"] = json!("2026-01-01");
+    let mut unable = meta.clone();
+    unable["io.modelcontextprotocol/clientCapabilities"] = Value::Null;
+    for (method, meta, headers, status, error) in [
+        ("ping", &meta, said("ping"), StatusCode::NOT_FOUND, -32601),
+        (
+            "tools/list",
+            &meta,
+            said("tools/call"),
+            StatusCode::BAD_REQUEST,
+            -32020,
+        ),
+        (
+            "tools/list",
+            &old,
+            said("tools/list"),
+            StatusCode::BAD_REQUEST,
+            -32022,
+        ),
+        (
+            "tools/list",
+            &unable,
+            said("tools/list"),
+            StatusCode::BAD_REQUEST,
+            -32602,
+        ),
+        (
+            "tools/list",
+            &json!({}),
+            said("tools/list"),
+            StatusCode::BAD_REQUEST,
+            -32602,
+        ),
+    ] {
+        let resp = send(method, json!({ "_meta": meta }), &headers).await;
+        resp.assert_status(status);
+        let body: Value = resp.json();
+        assert_eq!(body["error"]["code"], error, "{method} {meta}");
+        if error == -32022 {
+            assert_eq!(body["error"]["data"]["requested"], "2026-01-01");
+            assert_eq!(body["error"]["data"]["supported"][0], version);
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_an_agent_asks_and_buys_for_its_member() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let gemini = Agent::of(&state, "Gemini", &james).await;
+    let r = gemini
+        .does(
+            "ask_for",
+            json!({ "title": "keyboard", "price": 45.5, "category": "tech", "use": "daily",
+                    "why": "the old one sticks", "checked": "didn't check",
+                    "link": "https://keychron.com/k2" }),
+        )
+        .await;
+    assert_eq!(r["state"], "waiting");
+    assert_eq!(r["price"], 45.5);
+    assert_eq!(r["requester"], "James");
+    assert_eq!(r["mine"], true);
+    let req = id(&r);
+    assert_eq!(r["page"], format!("https://nod.test/nod/r/{req}"));
+
+    // Alex hears of it as of any other, and the history says what was used
+    assert_eq!(
+        titles(&json!(notes(&alex).await)),
+        ["James asked for keyboard"]
+    );
+    act(&james, req, "comment", json!({ "text": "for work" }))
+        .await
+        .assert_status_ok();
+    let events = view(&alex, req).await["events"].clone();
+    assert_eq!(events[0]["by"], "James");
+    assert_eq!(events[0]["agent"], "Gemini");
+    assert_eq!(events[1]["by"], "James");
+    assert_eq!(events[1]["agent"], Value::Null);
+
+    // only what it gives changes
+    let r = gemini
+        .does("edit_request", json!({ "id": req, "price": 49 }))
+        .await;
+    assert_eq!(r["price"], 49.0);
+    assert_eq!(r["why"], "the old one sticks");
+    assert_eq!(r["link"], "https://keychron.com/k2");
+    let r = gemini
+        .does(
+            "edit_request",
+            json!({ "id": req as f64, "link": "", "replaces": "the old one" }),
+        )
+        .await;
+    assert_eq!(r.get("link"), None);
+    assert_eq!(r["replaces"], "the old one");
+    let r = gemini.does("get_request", json!({ "id": req })).await;
+    assert_eq!(r["history"][2]["what"], "edited");
+    assert_eq!(
+        r["history"][2]["details"]["changes"][0],
+        json!({ "field": "price", "from": 45.5, "to": 49.0 })
+    );
+
+    // what is James's to ask isn't his to decide, whoever does it for him
+    let yes = json!({ "id": req, "decision": "yes", "price": 49 });
+    for (tool, args) in [
+        ("decide", yes),
+        ("skip_wait", json!({ "id": req })),
+        ("undo_decision", json!({ "id": req })),
+        ("buy_for_partner", json!({ "id": req })),
+    ] {
+        let why = gemini.cant(tool, args).await;
+        assert!(why.starts_with("only your partner can"), "{tool}: {why}");
+    }
+    let one = json!({ "id": req });
+    assert_eq!(
+        gemini.cant("mark_bought", one.clone()).await,
+        "this request is waiting for a decision"
+    );
+
+    decide(&alex, req, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    let bought = json!({ "id": req, "price": 50.25, "return_by": day(20) });
+    let r = gemini.does("mark_bought", bought).await;
+    assert_eq!(r["state"], "bought");
+    assert_eq!(r["approved_price"], 49.0);
+    assert_eq!(r["cost"], 50.25);
+    assert_eq!(r["return_by"], day(20));
+    let r = gemini.does("mark_not_bought", one.clone()).await;
+    assert_eq!(r["state"], "approved");
+
+    // it costs more than the yes was to
+    let more = json!({ "id": req, "price": 80 });
+    let why = gemini.cant("mark_bought", more.clone()).await;
+    assert!(why.ends_with("send it back with the new price"), "{why}");
+    let r = gemini.does("send_back", more).await;
+    assert_eq!(
+        (&r["state"], &r["price"]),
+        (&json!("waiting"), &json!(80.0))
+    );
+    decide(&alex, req, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    gemini.does("mark_bought", one.clone()).await;
+    let r = gemini.does("mark_returned", one).await;
+    assert_eq!(r["state"], "returned");
+}
+
+#[tokio::test]
+async fn test_an_agent_follows_up_on_what_its_member_asked_for() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let gemini = Agent::of(&state, "Gemini", &james).await;
+    let claude = Agent::of(&state, "Claude", &alex).await;
+    let hat = id(&ask(&james, "hat", 4_000).await);
+    let one = json!({ "id": hat });
+    let why = gemini.cant("nudge", one.clone()).await;
+    assert_eq!(why, "give them a couple of days first");
+    let earlier = "UPDATE request_events SET at = at - interval '3 days' WHERE request_id = $1";
+    exec(&state, earlier, hat).await;
+    notes(&alex).await;
+    gemini.does("nudge", one.clone()).await;
+    assert_eq!(
+        titles(&json!(notes(&alex).await)),
+        ["James is still waiting on hat"]
+    );
+
+    // more time is asked for by one and given by the other
+    decide(&alex, hat, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    let ending = "UPDATE requests SET approval_ends = now() + interval '1 day' WHERE id = $1";
+    exec(&state, ending, hat).await;
+    let r = gemini.does("more_time", one.clone()).await;
+    assert_eq!(r["time_asked"], true);
+    notes(&alex).await;
+    let r = claude.does("more_time", one.clone()).await;
+    assert_eq!(r["time_asked"], false);
+    assert_eq!(
+        titles(&json!(notes(&alex).await)),
+        ["An agent gave your partner more time"]
+    );
+    let events = view(&james, hat).await["events"].clone();
+    let last = events.as_array().unwrap().last().unwrap();
+    assert_eq!(last["kind"], "give_time");
+    assert_eq!(
+        (&last["by"], &last["agent"]),
+        (&json!("Alex"), &json!("Claude"))
+    );
+
+    // let go of, then asked for again
+    let r = gemini.does("withdraw_request", one.clone()).await;
+    assert_eq!(r["state"], "withdrawn");
+    let mut again = json!({ "title": "warm hat", "price": 42, "category": "clothes",
+                            "why": "it got cold", "use": "daily", "checked": "yes",
+                            "again_from": hat });
+    let r = gemini.does("ask_for", again.clone()).await;
+    assert_eq!(r["prior_id"], hat);
+    assert_eq!(
+        gemini.cant("ask_for", again.clone()).await,
+        "that request was already asked again"
+    );
+    again["want_id"] = json!(1);
+    assert_eq!(
+        gemini.cant("ask_for", again).await,
+        "give want_id or again_from, not both"
+    );
+}
+
+#[tokio::test]
+async fn test_an_agent_decides_for_its_member() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    post(
+        &alex,
+        "/api/rules",
+        json!({ "ask_over_cents": 1_000, "tiers": [{ "floor_cents": 5_000, "wait_hours": 24 }],
+                "allowance_cents": 20_000, "buy_limit": { "count": 5, "period": "month" },
+                "slack_pct": 10, "approval_days": 14 }),
+    )
+    .await
+    .assert_status_ok();
+    let claude = Agent::of(&state, "Claude", &alex).await;
+    let hat = id(&ask(&james, "hat", 4_000).await);
+    let bike = id(&ask(&james, "bike", 60_000).await);
+
+    let o = claude.does("overview", json!({})).await;
+    assert_eq!(
+        (&o["member"], &o["partner"]),
+        (&json!("Alex"), &json!("James"))
+    );
+    assert_eq!(o["today"], day(0));
+    assert_eq!(titles(&o["to_decide"]), ["hat"]);
+    assert_eq!(o["to_decide"][0]["price"], 40.0);
+    assert_eq!(o["to_decide"][0]["why"], "the old one broke");
+    assert_eq!(titles(&o["partner_cooling"]), ["bike"]);
+    // Alex's own rules, and how far James is into his
+    assert_eq!(o["rules"]["ask_over"], 10.0);
+    assert_eq!(
+        o["rules"]["cooling_off"][0],
+        json!({ "floor": 50.0, "wait_hours": 24 })
+    );
+    assert_eq!(o.get("allowance"), None);
+    assert_eq!(o["partner_allowance"]["amount"], 200.0);
+    assert_eq!(
+        o["partner_purchase_limit"],
+        json!({ "most": 5, "each": "month", "bought": 0, "approved_not_bought": 0 })
+    );
+
+    // a yes says to what price
+    let decide = async |args: Value| {
+        let mut body = args;
+        body["id"] = json!(hat);
+        claude.does("decide", body).await
+    };
+    let undo = async || {
+        let r = claude.does("undo_decision", json!({ "id": hat })).await;
+        assert_eq!(r["state"], "waiting");
+    };
+    let mut yes = json!({ "id": hat, "decision": "yes" });
+    let why = claude.cant("decide", yes.clone()).await;
+    assert_eq!(why, "say the request's price as the member saw it");
+    yes["price"] = json!(39);
+    let why = claude.cant("decide", yes).await;
+    assert_eq!(why, "the price is $40 now, look again");
+    notes(&james).await;
+    notes(&alex).await;
+    let r = decide(json!({ "decision": "yes", "price": 40, "note": "go for it" })).await;
+    assert_eq!(r["state"], "approved");
+    assert_eq!(r["approved_price"], 40.0);
+    assert_eq!(r["said"]["text"], "go for it");
+    assert_eq!(
+        titles(&json!(notes(&james).await)),
+        ["Alex said yes to hat"]
+    );
+    let o = claude.does("overview", json!({})).await;
+    assert_eq!(titles(&o["decided_lately"]), ["hat"]);
+    assert_eq!(o["partner_allowance"]["approved_not_bought"], 40.0);
+    undo().await;
+    let r = decide(json!({ "decision": "up_to", "price": 40, "up_to": 30 })).await;
+    assert_eq!(r["approved_price"], 30.0);
+    undo().await;
+    let r = decide(json!({ "decision": "later", "days": 7, "until": "" })).await;
+    assert_eq!(r["state"], "parked");
+    undo().await;
+    let r = decide(json!({ "decision": "later", "until": day(10) })).await;
+    assert_eq!(r["state"], "parked");
+    undo().await;
+    assert_eq!(
+        decide(json!({ "decision": "no" })).await["state"],
+        "refused"
+    );
+    let events = view(&james, hat).await["events"].clone();
+    for e in events.as_array().unwrap().iter().skip(1) {
+        assert_eq!((&e["by"], &e["agent"]), (&json!("Alex"), &json!("Claude")));
+    }
+    // Alex hears of each, in case it wasn't what Alex said
+    let told = notes(&alex).await;
+    let (yes, later, no, back) = (
+        "An agent said yes for you",
+        "An agent said not now for you",
+        "An agent said no for you",
+        "An agent took back your answer",
+    );
+    assert_eq!(
+        titles(&json!(told)),
+        [yes, back, yes, back, later, back, later, back, no]
+    );
+    let sure = "through \"Claude\". If that isn't what you wanted, tap to change it.";
+    assert_eq!(told[0]["body"], format!("\"hat\" for $40, {sure}"));
+    assert_eq!(told[0]["url"], format!("/nod/r/{hat}"));
+    // the most that a "yes, up to" was to
+    assert_eq!(told[2]["body"], format!("\"hat\" for $30, {sure}"));
+    assert_eq!(told[4]["body"], format!("\"hat\", {sure}"));
+
+    // the wait holds for an agent too, until it's skipped
+    let one = json!({ "id": bike });
+    let yes = json!({ "id": bike, "decision": "yes", "price": 600 });
+    assert_eq!(
+        claude.cant("decide", yes).await,
+        "this request is still sleeping on it"
+    );
+    claude
+        .does("comment", json!({ "id": bike, "text": "which one?" }))
+        .await;
+    let r = claude.does("skip_wait", one.clone()).await;
+    assert_eq!(
+        (&r["state"], &r["comments"]),
+        (&json!("waiting"), &json!(1))
+    );
+    let buy = json!({ "id": bike, "price": 580 });
+    let r = claude.does("buy_for_partner", buy).await;
+    assert_eq!((&r["buyer"], &r["cost"]), (&json!("Alex"), &json!(580.0)));
+    let r = claude.does("mark_not_bought", one.clone()).await;
+    assert_eq!(r["state"], "waiting");
+    let told = notes(&alex).await;
+    assert_eq!(
+        titles(&json!(told)),
+        [
+            "An agent skipped a wait for you",
+            "An agent marked something as bought by you"
+        ]
+    );
+    assert_eq!(told[1]["body"], format!("\"bike\" for $580, {sure}"));
+
+    // what James asked for is his to change and buy
+    for tool in ["edit_request", "withdraw_request", "mark_bought", "nudge"] {
+        assert_eq!(
+            claude.cant(tool, one.clone()).await,
+            "only the person who asked can do that",
+            "{tool}"
+        );
+    }
+    assert_eq!(
+        claude.cant("get_request", json!({ "id": 999 })).await,
+        "no such request"
+    );
+}
+
+#[tokio::test]
+async fn test_an_agent_keeps_small_buys_and_wants() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let gemini = Agent::of(&state, "Gemini", &james).await;
+    let claude = Agent::of(&state, "Claude", &alex).await;
+
+    let small = json!({ "title": "coffee beans", "price": 9.75, "category": "food and drink" });
+    let beans = gemini.does("log_small_buy", small.clone()).await;
+    let mut dear = small.clone();
+    dear["price"] = json!(19.75);
+    assert_eq!(
+        gemini.cant("log_small_buy", dear.clone()).await,
+        "over $10, ask for it"
+    );
+    dear["price"] = json!(9.755);
+    assert_eq!(
+        gemini.cant("log_small_buy", dear).await,
+        "write amounts in dollars and cents, like 129.99"
+    );
+    // either sees it in the history, by its name
+    let find = json!({ "who": "partner", "find": "BEANS" });
+    let h = claude.does("history", find).await;
+    assert_eq!(h["small_buys"][0]["price"], 9.75);
+    assert_eq!(h["small_buys"][0]["id"], beans["id"]);
+    assert_eq!(h["older_not_shown"], false);
+    let h = claude.does("history", json!({})).await;
+    assert_eq!(h["small_buys"], json!([]));
+    let one = json!({ "id": beans["id"] });
+    assert_eq!(
+        claude.cant("remove_small_buy", one.clone()).await,
+        "no such small buy"
+    );
+    gemini.does("remove_small_buy", one).await;
+
+    let lamp = gemini
+        .does(
+            "add_want",
+            json!({ "title": "lamp", "price": 35, "note": "the brass one" }),
+        )
+        .await;
+    let rug = gemini.does("add_want", json!({ "title": "rug" })).await;
+    let gift = format!("/api/wants/{}/gift", lamp["id"]);
+    post(&alex, &gift, json!({ "gift": true }))
+        .await
+        .assert_status_ok();
+    // Alex's agent could give it away in a comment, so it isn't told
+    let list = claude.does("list_wants", json!({ "who": "partner" })).await;
+    assert_eq!(titles(&list["wants"]), ["rug", "lamp"]);
+    assert_eq!(list["wants"][1]["price"], 35.0);
+    assert!(!list.to_string().contains("gift"));
+    gemini.does("remove_want", json!({ "id": rug["id"] })).await;
+    let r = gemini
+        .does(
+            "ask_for",
+            json!({ "title": "lamp", "price": 35, "category": "home", "why": "it's dark",
+                    "use": "daily", "checked": "no", "want_id": lamp["id"] }),
+        )
+        .await;
+    let list = gemini.does("list_wants", json!({ "who": "me" })).await;
+    assert_eq!(list["wants"], json!([]));
+    let r = claude.does("get_request", json!({ "id": r["id"] })).await;
+    assert!(!r.to_string().contains("gift"));
+
+    for (tool, args, why) in [
+        (
+            "list_wants",
+            json!({ "who": "Alex" }),
+            "who must be me or partner",
+        ),
+        (
+            "overview",
+            json!({ "id": 1 }),
+            "unknown field `id`, there are no fields",
+        ),
+        ("get_request", json!({}), "missing field `id`"),
+    ] {
+        assert_eq!(gemini.cant(tool, args).await, why, "{tool}");
+    }
+}
+
+#[tokio::test]
+async fn test_an_agent_starts_and_ends_a_subscription() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let gemini = Agent::of(&state, "Gemini", &james).await;
+    let claude = Agent::of(&state, "Claude", &alex).await;
+    let r = gemini
+        .does(
+            "ask_for",
+            json!({ "title": "Netflix", "price": 3.5, "every": "month", "category": "media",
+                    "why": "winter", "use": "weekly", "checked": "no" }),
+        )
+        .await;
+    assert_eq!(r["every"], "month");
+    let req = id(&r);
+    // a yes says how often as well
+    let mut yes = json!({ "id": req, "decision": "yes", "price": 3.5 });
+    assert_eq!(
+        claude.cant("decide", yes.clone()).await,
+        "the price is $3.50 a month now, look again"
+    );
+    yes["every"] = json!("month");
+    claude.does("decide", yes).await;
+    let start = json!({ "id": req, "first_on": day(7) });
+    let r = gemini.does("mark_bought", start).await;
+    assert_eq!(r["renews_on"], day(7));
+    assert_eq!(r["next_payment"], 3.5);
+    let o = claude.does("overview", json!({})).await;
+    assert_eq!(titles(&o["partner_subscriptions"]), ["Netflix"]);
+    let one = json!({ "id": req });
+    assert_eq!(
+        gemini.cant("mark_returned", one.clone()).await,
+        "a subscription can't be returned; mark it cancelled"
+    );
+    let r = gemini.does("mark_cancelled", one).await;
+    assert!(r["cancelled_at"].is_string());
 }
 
 // ---------------------------------------------------------------------------

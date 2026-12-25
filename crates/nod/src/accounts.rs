@@ -23,6 +23,8 @@ pub const SESSION_DAYS: i64 = 30;
 const SESSION_REFRESH_DAYS: i64 = 29;
 /// A session's last use is written at most this often.
 const LAST_USED_SECS: f64 = 3_600.0;
+/// How long after signing in the password isn't asked for again (NOD-68).
+const JUST_SIGNED_IN_MINUTES: i32 = 10;
 
 /// Wrong passwords in a row from one address before the account locks for
 /// that address.
@@ -51,9 +53,40 @@ pub struct Me {
     pub member: Member,
     pub partner: Option<Member>,
     pub tz: String,
+    /// The connected app acting for them, by name (NOD-67); none when it's
+    /// them.
+    pub agent: Option<String>,
 }
 
+/// The columns [`Me::from_row`] reads, from [`ME_JOINS`].
+pub const ME_COLUMNS: &str = "m.id, m.household_id, m.name, m.username, h.tz,
+    p.id AS p_id, p.name AS p_name, p.username AS p_username";
+/// What joins a member `m` to their household and partner.
+pub const ME_JOINS: &str = "JOIN households h ON h.id = m.household_id
+    LEFT JOIN members p ON p.household_id = m.household_id AND p.id <> m.id";
+
 impl Me {
+    pub fn from_row(row: &sqlx::postgres::PgRow) -> Me {
+        let household_id: i64 = row.get("household_id");
+        let partner = row.get::<Option<i64>, _>("p_id").map(|id| Member {
+            id,
+            household_id,
+            name: row.get("p_name"),
+            username: row.get("p_username"),
+        });
+        Me {
+            member: Member {
+                id: row.get("id"),
+                household_id,
+                name: row.get("name"),
+                username: row.get("username"),
+            },
+            partner,
+            tz: row.get("tz"),
+            agent: None,
+        }
+    }
+
     pub fn id(&self) -> i64 {
         self.member.id
     }
@@ -493,8 +526,8 @@ pub async fn reset_info(db: &DbPool, token: &str) -> Result<Value> {
 }
 
 /// Set a new password with a reset link (NOD-38): every session of that
-/// member ends, every lock lifts, the link is used up, and this browser
-/// signs in.
+/// member ends, every agent is disconnected, every lock lifts, the link is
+/// used up, and this browser signs in.
 pub async fn use_reset(
     db: &DbPool,
     token: &str,
@@ -517,6 +550,8 @@ pub async fn use_reset(
         "DELETE FROM sessions WHERE member_id = $1",
         "DELETE FROM login_locks WHERE member_id = $1",
         "DELETE FROM links WHERE kind = 'reset' AND member_id = $1",
+        "DELETE FROM agent_codes WHERE member_id = $1",
+        "DELETE FROM agents WHERE member_id = $1",
     ] {
         sqlx::query(sql).bind(member).execute(&mut *tx).await?;
     }
@@ -589,6 +624,50 @@ async fn check_password(db: &DbPool, id: i64, password: &str, client: &Client) -
     Ok(true)
 }
 
+/// Whether the session began so lately that whoever holds it just gave the
+/// password, or none if it has ended.
+pub async fn just_signed_in(conn: &mut PgConnection, token: &str) -> Result<Option<bool>> {
+    Ok(sqlx::query_scalar(
+        "SELECT created > now() - make_interval(mins => $2)
+         FROM sessions WHERE token_hash = $1 AND expires > now()",
+    )
+    .bind(common::auth::token_hash(token))
+    .bind(JUST_SIGNED_IN_MINUTES)
+    .fetch_optional(&mut *conn)
+    .await?)
+}
+
+/// Check that whoever answers for the member knows their password, as a
+/// session may just be a phone left unlocked (NOD-68).
+pub async fn confirm_password(
+    db: &DbPool,
+    me: &Me,
+    password: Option<&str>,
+    client: &Client,
+) -> Result<()> {
+    let password = password.filter(|p| !p.is_empty()).ok_or_else(|| {
+        ApiError::new(
+            StatusCode::FORBIDDEN,
+            "password",
+            "enter your nod password to allow this",
+        )
+    })?;
+    if !check_password(db, me.id(), password, client).await? {
+        return Err(wrong_password());
+    }
+    Ok(())
+}
+
+/// Hold off a change of the member's password, which ends their sessions and
+/// disconnects their agents, until the transaction `conn` is in ends.
+pub async fn hold_password(conn: &mut PgConnection, member: i64) -> Result<()> {
+    sqlx::query("SELECT 1 FROM members WHERE id = $1 FOR SHARE")
+        .bind(member)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
 /// Check a username and password and start a session. An unknown username
 /// costs a hash too, so the two failures look alike.
 pub async fn login(db: &DbPool, username: &str, password: &str, client: &Client) -> Result<String> {
@@ -618,8 +697,9 @@ pub async fn logout(db: &DbPool, token: &str) -> Result<()> {
     Ok(())
 }
 
-/// Change the password given the current one. Every session ends, and the
-/// one returned replaces this browser's.
+/// Change the password given the current one. Every session ends and every
+/// agent is disconnected (NOD-67), and the session returned replaces this
+/// browser's.
 pub async fn change_password(
     db: &DbPool,
     me: &Me,
@@ -638,10 +718,13 @@ pub async fn change_password(
         .bind(&hash)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("DELETE FROM sessions WHERE member_id = $1")
-        .bind(me.id())
-        .execute(&mut *tx)
-        .await?;
+    for sql in [
+        "DELETE FROM sessions WHERE member_id = $1",
+        "DELETE FROM agent_codes WHERE member_id = $1",
+        "DELETE FROM agents WHERE member_id = $1",
+    ] {
+        sqlx::query(sql).bind(me.id()).execute(&mut *tx).await?;
+    }
     let token = new_session(&mut tx, me.id(), client).await?;
     tx.commit().await?;
     Ok(token)
@@ -716,7 +799,7 @@ pub async fn end_other_sessions(db: &DbPool, me: &Me, token: &str) -> Result<u64
 /// zone, and whether the session was just extended so its cookie should be
 /// sent again.
 pub async fn session_me(db: &DbPool, token: &str) -> Result<Option<(Me, bool)>> {
-    let row = sqlx::query(
+    let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "WITH s AS (
              SELECT member_id, expires < now() + make_interval(days => $2) AS stale,
                  last_used < now() - make_interval(secs => $4) AS idle
@@ -727,40 +810,16 @@ pub async fn session_me(db: &DbPool, token: &str) -> Result<Option<(Me, bool)>> 
                      THEN now() + make_interval(days => $3) ELSE expires END
              WHERE token_hash = $1 AND ((SELECT stale FROM s) OR (SELECT idle FROM s))
          )
-         SELECT m.id, m.household_id, m.name, m.username, h.tz, s.stale,
-             p.id AS p_id, p.name AS p_name, p.username AS p_username
-         FROM s JOIN members m ON m.id = s.member_id
-             JOIN households h ON h.id = m.household_id
-             LEFT JOIN members p ON p.household_id = m.household_id AND p.id <> m.id",
-    )
+         SELECT {ME_COLUMNS}, s.stale
+         FROM s JOIN members m ON m.id = s.member_id {ME_JOINS}"
+    )))
     .bind(common::auth::token_hash(token))
     .bind(SESSION_REFRESH_DAYS as i32)
     .bind(SESSION_DAYS as i32)
     .bind(LAST_USED_SECS)
     .fetch_optional(db)
     .await?;
-    Ok(row.map(|row| {
-        let household_id: i64 = row.get("household_id");
-        let partner = row.get::<Option<i64>, _>("p_id").map(|id| Member {
-            id,
-            household_id,
-            name: row.get("p_name"),
-            username: row.get("p_username"),
-        });
-        (
-            Me {
-                member: Member {
-                    id: row.get("id"),
-                    household_id,
-                    name: row.get("name"),
-                    username: row.get("username"),
-                },
-                partner,
-                tz: row.get("tz"),
-            },
-            row.get("stale"),
-        )
-    }))
+    Ok(row.map(|row| (Me::from_row(&row), row.get("stale"))))
 }
 
 /// Delete expired sessions and links, and wrong password counts gone quiet,

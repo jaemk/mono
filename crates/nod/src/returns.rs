@@ -89,7 +89,7 @@ pub async fn change(db: &DbPool, me: &Me, id: i64, raw: Option<&str>) -> Result<
         Some(day) => ("return_by", json!({ "day": day })),
         None => ("keeping", json!({})),
     };
-    requests::event(&mut tx, id, Some(me.id()), kind, data).await?;
+    requests::event(&mut tx, id, Some(me), kind, data).await?;
     tx.commit().await?;
     Ok(())
 }

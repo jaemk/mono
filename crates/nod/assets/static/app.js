@@ -63,7 +63,8 @@
   const CHECKED_TEXT = { yes: "could be", no: "no", "didn't check": "didn't check" };
   // the window's title on each page; the rest are just "nod"
   const TITLES = { decide: "to decide", ask: "ask", request: "request", settings: "settings", account: "account",
-    history: "history", stats: "stats", gifts: "gift ideas", goal: "saving for", wants: "things you want", more: "more" };
+    history: "history", stats: "stats", gifts: "gift ideas", goal: "saving for", wants: "things you want", more: "more",
+    connect: "connect an app" };
   // the pages `more` leads to (NOD-64)
   const UNDER_MORE = ["wants", "history", "stats", "gifts", "goal", "settings", "account"];
 
@@ -240,7 +241,8 @@
     const rest = pathname.slice(BASE.length).replace(/\/+$/, "") || "/";
     const params = new URLSearchParams(search || "");
     const pages = { "/": "mine", "/decide": "decide", "/ask": "ask", "/settings": "settings", "/account": "account",
-      "/history": "history", "/stats": "stats", "/gifts": "gifts", "/goal": "goal", "/wants": "wants", "/more": "more" };
+      "/history": "history", "/stats": "stats", "/gifts": "gifts", "/goal": "goal", "/wants": "wants", "/more": "more",
+      "/connect": "connect" };
     if (pages[rest]) return { name: pages[rest], params };
     let m = /^\/r\/(\d+)$/.exec(rest);
     if (m) return { name: "request", id: Number(m[1]), params };
@@ -253,6 +255,8 @@
     const doc = win.document;
     const $ = (id) => doc.getElementById(id);
     const now = () => (win.now ? win.now() : Date.now());
+    // to another site, with no way back to a page that is done with
+    const leaveFor = (url) => (win.leaveFor ? win.leaveFor(url) : win.location.replace(url));
 
     let me = null;
     // bumped on every render, so a slow load for a page already left is dropped
@@ -500,7 +504,7 @@
           return undefined;
         }
         say(e.message);
-        if (e.code === "conflict" || e.code === "changed") {
+        if (["conflict", "changed", "password"].includes(e.code)) {
           me = null;
           await render();
         }
@@ -630,7 +634,7 @@
           syncPush();
         }
         // the rest is between two people
-        if (!me.partner && route.name !== "account" && route.name !== "settings") return await invitePage();
+        if (!me.partner && !["account", "settings", "connect"].includes(route.name)) return await invitePage();
         return await PAGES[route.name](route);
       } catch (e) {
         // a page left while it loaded has nothing more to say
@@ -700,7 +704,7 @@
           }
           await animate(wrap, "nodding");
           await after();
-        }, form.querySelector("button"));
+        }, form.querySelector("[type=submit]"));
       });
     }
 
@@ -708,6 +712,8 @@
       chrome(false);
       // the next one to sign in may be someone else
       typed.clear();
+      // sent here by an app, which is asked about next
+      const connecting = parseRoute(win.location.pathname).name === "connect";
       const signIn = el("form", { class: "form", id: "signin-form" }, accountFields("old"),
         el("div", { class: "form-actions" }, el("button", { class: "btn yes", type: "submit" }, "sign in")));
       const create = el("form", { class: "form", id: "household-form", hidden: true },
@@ -715,7 +721,7 @@
         field("Sign-up code", input({ name: "code", required: true })),
         accountFields("new"),
         el("div", { class: "form-actions" }, el("button", { class: "btn yes", type: "submit" }, "start a household")));
-      const wrap = door("Ask before you buy.", signIn, create);
+      const wrap = door(connecting ? "Sign in to connect an app." : "Ask before you buy.", signIn, create);
       knock(wrap, signIn, () => api("POST", "/login", values(signIn, ["username", "password"])), () => {
         me = null;
         pushSynced = false;
@@ -728,7 +734,7 @@
         signIn.hidden = !create.hidden;
         toggle.textContent = create.hidden ? "start a household" : "sign in instead";
       });
-      show(wrap, el("p", { class: "center" }, toggle));
+      show(wrap, connecting ? null : el("p", { class: "center" }, toggle));
     }
 
     async function joinPage(token) {
@@ -778,7 +784,7 @@
         field("New password", input({ name: "password", type: "password", minlength: "8", autocomplete: "new-password", required: true })),
         el("div", { class: "form-actions" }, el("button", { class: "btn yes", type: "submit" }, "set password")));
       const wrap = door(`New password for ${info.name}`,
-        el("p", {}, `${info.from} made this link for ${info.username}. It signs out every other device.`), form);
+        el("p", {}, `${info.from} made this link for ${info.username}. It signs out every other device and disconnects any agents.`), form);
       knock(wrap, form, () => api("POST", "/reset/use", { token, password: form.elements.password.value }), async () => {
         await signedInAgain();
         say("Password set.");
@@ -786,13 +792,68 @@
       return show(wrap);
     }
 
+    /** An app asking to act for me, and my answer, which it's sent back with
+     *  (NOD-68). It names itself, so its name is set apart from nod's words,
+     *  and where it's sent back to is shown too. Allowing it takes my
+     *  password, unless I just signed in with it. */
+    async function connectPage(route) {
+      chrome(false);
+      let app;
+      try {
+        app = await load("/connect?" + route.params);
+      } catch (e) {
+        // the app has to ask again, so there is nothing to try here
+        if (e.code !== "invalid") throw e;
+        return show(el("p", { class: "empty" }, e.message), el("p", { class: "center" }, nav(BASE, "back to nod", { class: "btn quiet" })));
+      }
+      if (!app) return undefined;
+      const name = me.member.name;
+      const p = partnerName();
+      const password = app.password ? input({ name: "password", type: "password", autocomplete: "current-password", required: true }) : null;
+      let to = null;
+      const answer = async (allow) => {
+        to = (await api("POST", "/connect", { ...Object.fromEntries(route.params), allow,
+          password: allow && password ? password.value : undefined })).to;
+      };
+      const no = el("button", { class: "btn quiet", type: "button" }, "don't allow");
+      no.addEventListener("click", () => act(async () => {
+        await answer(false);
+        leaveFor(to);
+      }, no));
+      const form = el("form", { class: "form", id: "connect-form" }, password ? field("Your nod password", password) : null,
+        el("div", { class: "form-actions" }, no, el("button", { class: "btn yes", type: "submit" }, "allow")));
+      // a long host breaks between its parts
+      const host = String(app.host).split(/(?<=\.)/).flatMap((part, i) => (i ? [el("wbr"), part] : [part]));
+      const wrap = door(["Let ", el("span", { class: "app-name" }, app.name), " use nod?"],
+        el("p", {}, `Acting as ${name}, it can:`),
+        el("ul", {}, el("li", {}, `see what you and ${p} ask for, buy, and want`),
+          el("li", {}, `ask for things, and decide on what ${p} asks for`),
+          el("li", {}, "comment, and mark things bought or not bought")),
+        el("p", {}, "It can't approve what you ask for, or change the rules."),
+        el("p", {}, "Only allow this if you just added nod to it yourself. ",
+          app.here ? "You go back to an app on this computer." : ["You go back to ", el("b", {}, host), "."]),
+        form);
+      knock(wrap, form, () => answer(true), () => leaveFor(to));
+      // whoever is asked may not be who is signed in here
+      const out = el("button", { class: "link-btn", type: "button" }, `not ${name}? sign out`);
+      out.addEventListener("click", () => act(async () => {
+        await api("POST", "/logout");
+        me = null;
+        pushSynced = false;
+        await render();
+      }, out));
+      return show(wrap, el("p", { class: "center" }, out));
+    }
+
     /** Show a link to pass on, with a share or copy button. `text` goes with
-     *  it when shared, for the sender to edit. */
-    function linkBox(url, note, text) {
+     *  it when shared, for the sender to edit; `copy` is for one to paste
+     *  rather than send. */
+    function linkBox(url, note, { text, copy } = {}) {
       const box = el("input", { class: "link-out", readonly: true, value: url, "aria-label": "link" });
-      const share = el("button", { class: "btn", type: "button" }, win.navigator.share ? "share" : "copy");
+      const sharing = win.navigator.share && !copy;
+      const share = el("button", { class: "btn", type: "button" }, sharing ? "share" : "copy");
       share.addEventListener("click", () => act(async () => {
-        if (win.navigator.share) {
+        if (sharing) {
           try {
             await win.navigator.share(text ? { text, url } : { url });
           } catch (e) {
@@ -820,7 +881,7 @@
       make.addEventListener("click", () => act(async () => {
         const r = await api("POST", "/invite");
         out.replaceChildren(linkBox(r.url, `It works once, for ${daysText(r.days)}. A new link replaces this one.`,
-          "I'd like to check with you before I buy things. Would you be my second opinion?"));
+          { text: "I'd like to check with you before I buy things. Would you be my second opinion?" }));
         make.textContent = "make a new link";
       }, make));
       return show(el("h1", { class: "lede" }, "Invite your partner."),
@@ -1129,7 +1190,7 @@
           row("/goal", "Saving for something", "what you don't buy counts toward it")),
         el("nav", { class: "panel", "aria-label": "Settings and account" },
           row("/settings", "Settings", "rules, notifications, and time zone"),
-          row("/account", "Account", `${me.member.name}'s password and devices`)));
+          row("/account", "Account", `${me.member.name}'s password, devices, and agents`)));
     }
 
     // -----------------------------------------------------------------------
@@ -1903,11 +1964,13 @@
       }
     }
 
+    /** What happened to a request, with the app it was done through if an
+     *  agent did it (NOD-67). */
     function historyList(r) {
       return el("ol", { class: "history" }, r.events.map((e) => {
         const [text, quote] = eventText(e, r);
         return el("li", { class: e.kind === "comment" ? "comment" : null }, text, quote ? el("q", {}, quote) : null,
-          el("span", { class: "when" }, whenText(e.at)));
+          el("span", { class: "when" }, whenText(e.at) + (e.agent ? `, through ${e.agent}` : "")));
       }));
     }
 
@@ -2445,12 +2508,31 @@
     }
 
     // -----------------------------------------------------------------------
-    // account (NOD-9, NOD-38)
+    // account (NOD-9, NOD-38, NOD-68)
     // -----------------------------------------------------------------------
+
+    /** The apps that act for me, and the address that connects one. */
+    function agentsGroup(agents, url) {
+      const rows = agents.map((g) => {
+        const end = el("button", { class: "btn small quiet", type: "button" }, "disconnect");
+        end.addEventListener("click", () => act(async () => {
+          await api("POST", "/account/disconnect-agent", { id: g.id });
+          say(`Disconnected ${g.name}.`);
+          await render();
+        }, end));
+        return el("div", { class: "setting" }, el("span", { class: "k" }, g.name, el("small", {}, "used " + ago(now() - Date.parse(g.last_used)))), end);
+      });
+      return el("section", { class: "group", id: "agents" }, el("h2", {}, "Agents", el("small", {}, "apps that use nod for you")),
+        rows.length ? el("div", { class: "panel" }, rows) : null,
+        linkBox(url, "The address of nod's MCP server. Add it to Gemini, Claude, or another assistant, and it can ask, decide, and mark things bought for you.",
+          { copy: true }));
+    }
 
     async function accountPage() {
       const a = await load("/account");
       if (!a) return undefined;
+      // absent from a server a deploy hasn't reached yet
+      const agents = a.agents || [];
       const name = input({ name: "name", maxlength: "40", value: a.member.name, "aria-label": "Name" });
       const nameForm = el("form", { class: "field name-form", id: "name-form" }, name, el("button", { class: "btn", type: "submit" }, "save"));
       nameForm.addEventListener("submit", (e) => {
@@ -2472,7 +2554,7 @@
           await api("POST", "/account/password", values(pw, ["current", "new"]));
           // the new session has no push subscription until it's sent again
           pushSynced = false;
-          say("Password changed. Other devices are signed out.");
+          say(`Password changed. Other devices are signed out${agents.length ? ", and agents disconnected" : ""}.`);
           await render();
         }, pw.querySelector("button"));
       });
@@ -2510,6 +2592,7 @@
         el("section", { class: "group" }, el("h2", {}, "Password"), pw),
         reset ? el("section", { class: "group" }, el("h2", {}, `${a.partner.name} forgot their password?`), el("p", {}, reset), resetOut) : null,
         el("section", { class: "group" }, el("h2", {}, "Devices"), devices, el("p", {}, others)),
+        a.agent_url ? agentsGroup(agents, a.agent_url) : null,
         el("p", { class: "center apart" }, signOut));
     }
 
@@ -2910,6 +2993,7 @@
       goal: goalPage,
       wants: wantsPage,
       more: morePage,
+      connect: connectPage,
     };
 
     // -----------------------------------------------------------------------

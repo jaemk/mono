@@ -406,6 +406,38 @@ test("nod answers when enabled, and is not mounted otherwise", async () => {
   await c.json("GET", "/nod/api/wants", {}, 401);
 });
 
+test("nod tells agents how to connect, and lets none in without that", async () => {
+  const c = new Client();
+  const meta = await c.get("/.well-known/oauth-protected-resource/nod/mcp");
+  if (meta.status === 404) {
+    await meta.text();
+    await expectStatus(await c.get("/nod"), 404, "disabled nod");
+    return;
+  }
+  const resource = JSON.parse(await expectStatus(meta, 200, "nod resource metadata"));
+  const [issuer] = resource.authorization_servers;
+  if (HOSTS) assert.equal(issuer, BASE);
+  assert.equal(resource.resource, `${issuer}/nod/mcp`);
+  const server = await c.json("GET", "/.well-known/oauth-authorization-server");
+  assert.equal(server.issuer, issuer);
+  assert.equal(server.authorization_endpoint, `${issuer}/nod/connect`);
+  assert.deepEqual(server.code_challenge_methods_supported, ["S256"]);
+
+  const ask = { json: { jsonrpc: "2.0", id: 1, method: "tools/list" } };
+  const mcp = await c.post("/nod/mcp", ask);
+  assert.equal(mcp.headers.get("www-authenticate"),
+    `Bearer resource_metadata="${issuer}/.well-known/oauth-protected-resource/nod/mcp", scope="nod"`);
+  await expectStatus(mcp, 401, "nod mcp without a token");
+  // an app that sends people somewhere else can't register
+  const refused = await c.json("POST", "/nod/oauth/register", { json: { redirect_uris: ["https://example.com/callback"] } }, 400);
+  assert.equal(refused.error, "invalid_redirect_uri");
+
+  const page = await c.get("/nod/connect?client_id=x");
+  assert.equal(page.headers.get("x-frame-options"), "DENY");
+  await expectStatus(page, 200, "nod connect page");
+  await c.json("GET", "/nod/api/connect?client_id=x", {}, 401);
+});
+
 // ---------------------------------------------------------------------------
 // detente for phones (on its own host, only when DETENTE_ENABLED=true; reading
 // needs a GitHub sign in, so this stops at the redirect to it)

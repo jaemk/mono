@@ -234,12 +234,14 @@ export async function boot({
   const shared = [];
   const confirms = [];
   const scrolls = [];
+  const left = [];
   const env = {
     document: w.document,
     location: w.location,
     history: w.history,
     fetch,
     now: () => NOW,
+    leaveFor: (url) => left.push(url),
     setTimeout: (fn, ms) => {
       const t = globalThis.setTimeout(fn, ms);
       if (t.unref) t.unref();
@@ -300,6 +302,8 @@ export async function boot({
     shared,
     confirms,
     scrolls,
+    /** The other sites the page went to. */
+    left,
     storage,
     table,
     push,
