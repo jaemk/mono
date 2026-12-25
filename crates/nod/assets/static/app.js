@@ -2530,14 +2530,15 @@
       });
       return el("section", { class: "group", id: "agents" }, el("h2", {}, "Agents", el("small", {}, "apps that use nod for you")),
         rows.length ? el("div", { class: "panel" }, rows) : null,
-        linkBox(url, "The address of nod's MCP server. Add it to Claude or Gemini, and it can ask, decide, and mark things bought for you.",
+        linkBox(url, "The address of nod's MCP server. Add it to Claude, ChatGPT, or Gemini, and it can ask, decide, and mark things bought for you.",
           { copy: true }),
         el("nav", { class: "links" }, nav(BASE + "/agents", "how to connect one")));
     }
 
     /** How to connect an agent and what it can do, for anyone, signed in or
-     *  not (NOD-70). The steps are the ones Claude and Google give:
-     *  claude.com/docs/connectors/custom/remote-mcp and
+     *  not (NOD-70). The steps are the ones Claude, OpenAI, and Google give:
+     *  claude.com/docs/connectors/custom/remote-mcp,
+     *  help.openai.com/en/articles/12584461, and
      *  support.google.com/gemini/answer/17209137. */
     function guidePage() {
       const url = win.location.origin + BASE + "/mcp";
@@ -2556,6 +2557,13 @@
           ["Press ", b("Connect"), " if nod doesn't open by itself. Check that it says you go back to ", b("claude.ai"), ", and allow it."],
           ["Ask it something in a new chat. If it doesn't use nod, turn nod on under ", b("+"), ", then ", b("Connectors"), "."],
         ]), el("p", { class: "hint" }, "A free Claude account can have one custom connector.")),
+        part("ChatGPT", list("ol", [
+          ["In a browser, open ", out("https://chatgpt.com/plugins", "ChatGPT's plugins"), ". Press ", b("+"), ", then ", b("Add custom MCP server"), "."],
+          ["Name it nod, and paste the address under ", b("Connection"), ". It signs in with OAuth, if it asks how."],
+          ["Tick ", b("I understand and want to continue"), " and press ", b("Create as a plugin"), "."],
+          ["Check that nod says you go back to ", b("chatgpt.com"), ", and allow it."],
+          ["In a chat on the web, type ", b("@"), " and pick nod."],
+        ]), el("p", { class: "hint" }, "OpenAI has this for Business, Enterprise, and Edu workspaces. In a Business one, an admin or the owner adds it.")),
         part("Gemini", list("ol", [
           ["In a browser, not the phone app, open ", out("https://gemini.google.com", "Gemini"), ". Go to ", b("Settings"), ", then ", b("Connected Apps"), ", which may be under ", b("Personal Intelligence"), "."],
           ["Under ", b("Custom apps"), ", press ", b("Add a custom app"), ". Paste the address and press ", b("Next"), "."],
@@ -2566,7 +2574,7 @@
           ["Run this in a terminal:", code(`claude mcp add --transport http nod ${url}`)],
           ["Then this, and allow it in the browser:", code("claude mcp login nod")],
         ])),
-        part("Another app", el("p", {}, "One on your own computer can connect if it works with remote MCP servers that you sign in to. Give it the address above. Of the ones on the web, nod only knows Claude and Gemini so far, so others, like ChatGPT, can't connect yet.")),
+        part("Another app", el("p", {}, "One on your own computer, like Codex, can connect if it works with remote MCP servers that you sign in to. Give it the address above. Of the ones on the web, nod only knows Claude, ChatGPT, and Gemini, so others can't connect yet.")),
         part("What to say to it", el("ul", { class: "says" }, [
           "What's waiting in nod?",
           "Find a desk lamp under $60 and ask for it in nod. The old one flickers.",

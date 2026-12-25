@@ -487,8 +487,9 @@ without `/nod/mcp` after them, an app registers itself at `/nod/oauth/register` 
 and revokes tokens at `/nod/oauth/token` and `/nod/oauth/revoke`. If it says what its token is for
 (`resource`, RFC 8707), that must be the address it was given or the site alone. The addresses it
 registers to send people back to must be ones nod knows (`NOD_AGENT_REDIRECTS`, comma separated, where
-one ending in `*` is the start of others; by default those that Google and Anthropic list for Gemini
-and Claude), or http on the member's own computer, where the port may change. They are logged when an
+one ending in `*` is the start of others; by default Claude's, ChatGPT's, and, of Google's, only those
+of an app that someone added to Gemini themselves, as any developer's project has one there), or http
+on the member's own computer, where the port may change. They are logged when an
 app registers, and the one it used is logged when a member connects it. An app that nod refuses is
 logged with the reason. Of the apps that nobody has connected, the 1,000 registered last are kept.
 
@@ -534,9 +535,9 @@ A `GET` with `Sec-Fetch-Dest: document`, from someone who opened the address in 
 
 ### NOD-70
 `/nod/agents` is a guide to connecting an agent, shown to anyone, signed in or not. It has the
-address to copy, the steps for Claude, Gemini, and Claude Code, which other apps can connect, what to
-say to one, what it can and can't do (NOD-67, NOD-69), how to keep an eye on it and disconnect it, and
-what to do when it doesn't work. The account page's list of agents links to it, and so does
+address to copy, the steps for Claude, ChatGPT, Gemini, and Claude Code, which other apps can connect,
+what to say to one, what it can and can't do (NOD-67, NOD-69), how to keep an eye on it and disconnect
+it, and what to do when it doesn't work. The account page's list of agents links to it, and so does
 `/nod/connect` when nod can't connect the app that asked. A change to what agents can do, or to which
 apps can connect, changes it too.
 
