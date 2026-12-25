@@ -240,6 +240,8 @@ for new commits or a change of state; a banner then offers to reload it. It also
 commented or reviewed, which can be put off. A pull request's checks' combined state,
 its review, and whether it can be merged are asked with that, every 30 seconds while checks run, and
 the checks, reviewers, and merge box are shown again when one changes, the card staying open.
+Of a workflow run more than once for the same commit by the same event only the last run's checks are
+shown and counted, though GitHub counts the cancelled ones of the run before as failed.
 
 ### DWEB-32
 The "N unchanged lines" row before a hunk, one line high with the hunk's heading, shows those
@@ -249,7 +251,8 @@ diff shows where the file ends. The files of a range, a commit, or a comparison 
 
 ### DWEB-33
 Code is highlighted (comments, strings, numbers, keywords) by the file's extension, by the page's
-own tokenizer. Keywords are those of the file's language. A block comment or a string of three
+own tokenizer. Keywords are those of the file's language. In Markdown its headings, list marks, code,
+and comments are told apart, in HTML and XML the tags' names and attributes. A block comment or a string of three
 quotes goes on over the lines of a hunk, on each side. Where added lines take the place of
 removed ones, the words that differ between each pair are marked, words that follow each other
 as one, unless the two share less than a third of their words.
@@ -434,7 +437,8 @@ shows what was there, as far down as it was left.
   read when it is opened.
 - "Go to file" (or `t`) finds files by the words in their paths, and offers to find the text in the
   code (DWEB-85).
-- The branch or tag is chosen from a list; any other, or a commit, by its name.
+- The branch or tag is chosen from a list; any other, or a commit, by its name. GitHub gives branches
+  by name, 100 at once: the first and the last 100 are listed, with the default one.
 - A directory shows its entries and its README, a file its text with highlighting. A line's
   number names it in the address (`#L12`), and with shift, or by touch with "To line", a range
   (`#L3-L12`). "Share" gives the link to those lines at the commit that last changed the file, so
@@ -683,8 +687,8 @@ An address that names a changed file as GitHub does (`#diff-` and the SHA-256 of
 lines marked where the changes show them. A file that is not on the page is linked to on GitHub.
 
 ### DWEB-89
-`/branches/OWNER/NAME` lists a repository's branches, the default one first and then the one committed to
-last, found by a part of the name. Each leads to its code, and to its open pull request or else to its
+`/branches/OWNER/NAME` lists a repository's branches (those of DWEB-58), the default one first and then the
+one committed to last, found by a part of the name. Each leads to its code, and to its open pull request or else to its
 comparison with the default branch, from which one is opened. The top of a repository's code leads there.
 
 ### DWEB-90

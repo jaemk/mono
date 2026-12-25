@@ -130,15 +130,26 @@
     "#": /(\.(py|rb|sh|bash|zsh|ya?ml|toml|pl|r|nix|tf|conf|ex|exs)|(^|\/)(Makefile|Dockerfile|\.gitignore))$/,
     "--": /\.(sql|lua|hs)$/ };
 
+  /** Prose has quotes and slashes of its own: only what these mark in it is told from the rest. */
+  const PROSE = [
+    // A heading or a list's mark, and code.
+    [/\.(md|markdown|mdx)$/i, "(<!--.*?(?:-->|$))|(`+[^`]+`+)|((?!))|(^#{1,6} .*|^\\s*(?:[-*+]|\\d+[.)])(?= ))"],
+    // A tag's name, and what an attribute is.
+    [/\.(html?|xhtml|xml|svg)$/i, "(<!--.*?(?:-->|$))|((?<==)(?:\"[^\"]*\"?|'[^']*'?))|((?!))|((?<=<\\/?)[A-Za-z][\\w:.-]*)"],
+  ];
+
   /**
    * How to find a file's comments, strings, numbers, and words, or null for plain text: a
    * pattern, with the file's keywords as its `words` (compared in lowercase when `lower`).
    */
   function grammar(path) {
+    const prose = PROSE.find(([paths]) => paths.test(path));
+    if (prose) return Object.assign(new RegExp(prose[1], "g"), { words: { has: () => true } });
     const comment = Object.keys(LINE_COMMENT).find((c) => LINE_COMMENT[c].test(path));
-    if (!comment && !/\.(css|json|html|xml|md)$/.test(path)) return null;
+    if (!comment && !/\.(css|json)$/.test(path)) return null;
     const line = comment ? `${comment.replace(/[/]/g, "\\/")}.*|` : "";
-    const quote = /\.rs$/.test(path) ? "'(?:\\\\.|[^'\\\\])'" : "'(?:\\\\.|[^'\\\\])*'?";
+    // Unquoted text of settings has apostrophes, after a letter.
+    const quote = /\.rs$/.test(path) ? "'(?:\\\\.|[^'\\\\])'" : `${/\.(ya?ml|toml|conf)$/.test(path) ? "(?<!\\w)" : ""}'(?:\\\\.|[^'\\\\])*'?`;
     // A string of three quotes can go on over lines.
     const triple = /\.py$/.test(path) ? `"""[\\s\\S]*?(?:"""|$)|'''[\\s\\S]*?(?:'''|$)|` : "";
     const found = new RegExp(`(${line}\\/\\*.*?(?:\\*\\/|$))|(${triple}"(?:\\\\.|[^"\\\\])*"?|${quote}|\`[^\`]*\`?)|(\\b(?:0x[\\da-fA-F_]+|\\d[\\d_]*(?:\\.\\d+)?(?:[eE][+-]?\\d+)?)\\b)|([A-Za-z_]\\w*)`, "g");
@@ -149,7 +160,7 @@
 
   /** What ends a comment or string `match` (of `kind`) left open at its line's end, if it did. */
   function leftOpen(match, kind) {
-    for (const [start, end, of] of [["/*", "*/", "tc"], ['"""', '"""', "ts"], ["'''", "'''", "ts"]]) {
+    for (const [start, end, of] of [["/*", "*/", "tc"], ["<!--", "-->", "tc"], ['"""', '"""', "ts"], ["'''", "'''", "ts"]]) {
       if (kind === of && match.startsWith(start) && !(match.length >= start.length + end.length && match.endsWith(end))) return [end, of];
     }
     return null;
@@ -570,10 +581,10 @@
     return el("span", { class: color }, before + said);
   }
 
-  const counts = (of) => [
+  /** How many lines `of` adds and removes, which stay on one line together. */
+  const counts = (of) => el("span", { class: "counts" },
     (of.additions > 0 || !of.deletions) && el("span", { class: "good" }, `+${of.additions}`),
-    of.deletions > 0 && el("span", { class: "bad" }, `-${of.deletions}`),
-  ];
+    of.deletions > 0 && [of.additions > 0 && " ", el("span", { class: "bad" }, `-${of.deletions}`)]);
   /** `name`, a branch's or a path's, which a line ends after a part of rather than within. */
   const parted = (name) => name.split(/(?<=[/_.-])/).flatMap((word, i) => (i ? [el("wbr", {}), word] : [word]));
   /** A file's path, its name told from its directories, which breaks where a word in it ends. */
@@ -2685,7 +2696,7 @@
       const missing = wanted(pull.reviewDecision, rollup(pull)?.state);
       const blocked = missing.length ? `Merging is blocked: ${missing.join(", ")}.` : "Merging is blocked by the branch's rules.";
       const said = { CLEAN: "Ready to merge.", BLOCKED: blocked, BEHIND: "The branch is behind its base.",
-        DIRTY: "The branch has conflicts.", UNSTABLE: rollup(pull)?.state === "PENDING" ? "Some checks are still running." : "Some checks failed.", DRAFT: "Drafts can not be merged.", HAS_HOOKS: "Ready to merge.",
+        DIRTY: "The branch has conflicts.", UNSTABLE: { PENDING: "Some checks are still running.", SUCCESS: "Can be merged." }[rollup(pull)?.state] || "Some checks failed.", DRAFT: "Drafts can not be merged.", HAS_HOOKS: "Ready to merge.",
         UNKNOWN: "GitHub is working out whether it can be merged." };
       body.replaceChildren(...present([
         el("p", { class: "small muted" }, queued ? `In the merge queue${pull.mergeQueueEntry ? `, number ${pull.mergeQueueEntry.position}` : ""}.` : said[pull.mergeStateStatus] || "",
@@ -5856,7 +5867,7 @@
         el("div", { class: "facts small" }, (c.author || c.date) && madeBy(c),
           outside(`${pull.url}/commits/${c.sha}`, el("code", {}, short), " on GitHub"),
           n >= 0 && listed.length === total() && el("span", { class: "muted" }, `${listed.length - n} of ${listed.length}`),
-          files && [el("span", {}, plural(files.length, "file")), ...counts({ additions: sum("additions"), deletions: sum("deletions") })],
+          files && [el("span", {}, plural(files.length, "file")), counts({ additions: sum("additions"), deletions: sum("deletions") })],
           checksOf(c.sha)),
         listed && n < 0 && listed.length === total() && el("p", { class: "small wait" }, "This commit is not one of the pull request's any more."),
         c.body && clamped(el("pre", { class: "message" }, leading(c.body))),
@@ -6299,7 +6310,7 @@
       pullOf(base) && el("p", { class: "pad small" }, "This goes on top of ", pullLink(pullOf(base)), "."),
       el("a", { class: "row", href: `/compare/${at}/${encodeURIComponent(base)}...${encodeURIComponent(head)}` },
         el("b", {}, `${plural(total, "commit")}, ${plural(changed.files.length, "file")}`),
-        el("span", { class: "facts small" }, el("span", { class: "good" }, `+${sum("additions")}`), el("span", { class: "bad" }, `-${sum("deletions")}`), el("span", { class: "muted" }, "See the changes"))),
+        el("span", { class: "facts small" }, counts({ additions: sum("additions"), deletions: sum("deletions") }), el("span", { class: "muted" }, "See the changes"))),
       startFrom(starts, (t) => fill(t.body)),
       el("div", { class: "pad edit" }, title, write.element));
     if (wasReadOnly()) readOnly();
@@ -6323,7 +6334,7 @@
         said ? el("p", { class: "small bad", role: "alert" }, said) : el("p", { class: "small muted" }, "From which branch?")),
       el("form", { class: "open", on: { submit: go } }, input, el("button", {}, "Next")),
       fresh.length ? fresh.map((b) => row(b, to(b.name))) : el("p", { class: "pad muted" }, "No branch is without a pull request."),
-      more && el("p", { class: "pad small muted" }, "This repository has more than 100 branches: type the name of one not listed."),
+      more && el("p", { class: "pad small muted" }, "Not all branches are listed: type the name of another."),
       open.length > 0 && card(`With a pull request (${open.length})`, false, open.map((b) => row(b, `/pr/${at}/${b.pull}`))));
   }
 

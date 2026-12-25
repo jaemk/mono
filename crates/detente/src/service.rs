@@ -1055,7 +1055,12 @@ async fn pull(
     let read = github::graphql(&state, &session.token, github::PULL, named.variables()).await;
     let pull = read.and_then(|mut data| match data["repository"]["pullRequest"].take() {
         Value::Null => Err(github::Error::NotFound),
-        pull => Ok(pull),
+        mut pull => {
+            if let Some(last) = pull.pointer_mut("/commits/nodes/0/commit/statusCheckRollup") {
+                github::latest_checks(last);
+            }
+            Ok(pull)
+        }
     });
     answer(&state, jar, pull)
 }
@@ -1545,13 +1550,12 @@ async fn refs(
     let read = github::graphql(&state, &session.token, github::REFS, variables).await;
     let found = read.map(|r| {
         let r = &r["repository"];
-        let names = |of: &str| {
-            let nodes = r[of]["nodes"].as_array().cloned().unwrap_or_default();
-            nodes.iter().map(|n| n["name"].clone()).collect::<Vec<_>>()
-        };
+        let names = |of: &[Value]| of.iter().map(|n| n["name"].clone()).collect::<Vec<_>>();
+        let (branches, others) = github::branches(r);
+        let tags = r["tags"]["nodes"].as_array().cloned().unwrap_or_default();
         json!({
-            "default": r["defaultBranchRef"]["name"], "branches": names("branches"), "tags": names("tags"),
-            "more": r["branches"]["totalCount"].as_u64() > Some(100) || r["tags"]["totalCount"].as_u64() > Some(50),
+            "default": r["defaultBranchRef"]["name"], "branches": names(&branches), "tags": names(&tags),
+            "more": others || r["tags"]["totalCount"].as_u64() > Some(50),
             "canWrite": r["isArchived"] != true
                 && matches!(r["viewerPermission"].as_str(), Some("ADMIN" | "MAINTAIN" | "WRITE")),
         })
@@ -3128,6 +3132,95 @@ async fn act(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_checks_are_of_each_workflows_last_run() {
+        let check = |name: &str, run: u32, event: &str, went: &str| {
+            let of = json!({ "databaseId": run, "event": event, "workflow": { "name": "ci" } });
+            json!({
+                "__typename": "CheckRun", "name": name, "checkSuite": { "workflowRun": of },
+                "status": if went.is_empty() { "IN_PROGRESS" } else { "COMPLETED" },
+                "conclusion": if went.is_empty() { Value::Null } else { went.into() },
+            })
+        };
+        let of = |total: usize, nodes: Vec<Value>| {
+            let mut all =
+                json!({ "state": "FAILURE", "contexts": { "totalCount": total, "nodes": nodes } });
+            github::latest_checks(&mut all);
+            let left = all["contexts"]["nodes"].as_array().unwrap().iter();
+            let left = left.map(|c| c["checkSuite"]["workflowRun"]["databaseId"].as_u64());
+            let left: Vec<_> = left.map(Option::unwrap_or_default).collect();
+            let state = all["state"].as_str().unwrap().to_owned();
+            (left, state, all["contexts"]["totalCount"].as_u64().unwrap())
+        };
+        let status =
+            |state: &str| json!({ "__typename": "StatusContext", "context": "x", "state": state });
+        let replaced = || check("test", 1, "push", "CANCELLED");
+
+        let went = |last: Value| of(2, vec![last, replaced()]);
+        for (how, state) in [
+            ("SUCCESS", "SUCCESS"),
+            ("SKIPPED", "SUCCESS"),
+            ("", "PENDING"),
+            ("TIMED_OUT", "FAILURE"),
+        ] {
+            let left = went(check("test", 2, "push", how));
+            assert_eq!(left, (vec![2], state.to_owned(), 1), "{how}");
+        }
+        // The worst of those left is what they all come to, with what no workflow ran.
+        for (other, state) in [
+            ("SUCCESS", "SUCCESS"),
+            ("PENDING", "PENDING"),
+            ("ERROR", "FAILURE"),
+        ] {
+            let nodes = vec![
+                replaced(),
+                check("test", 2, "push", "SUCCESS"),
+                status(other),
+            ];
+            assert_eq!(of(3, nodes), (vec![2, 0], state.to_owned(), 2), "{other}");
+        }
+        // One of another name or event is not replaced, and then the state is GitHub's.
+        let apart = [
+            replaced(),
+            check("lint", 2, "push", "SUCCESS"),
+            check("test", 2, "pull_request", "SUCCESS"),
+        ];
+        assert_eq!(
+            of(3, apart.to_vec()),
+            (vec![1, 2, 2], "FAILURE".to_owned(), 3)
+        );
+        // So it is where some of the checks are not known.
+        let some = vec![replaced(), check("test", 2, "push", "SUCCESS")];
+        assert_eq!(of(120, some), (vec![2], "FAILURE".to_owned(), 119));
+        // None, or none that are said.
+        let mut none = json!({ "state": "PENDING" });
+        github::latest_checks(&mut none);
+        assert_eq!(none, json!({ "state": "PENDING" }));
+    }
+
+    #[test]
+    fn branches_are_of_both_ends_and_the_default_one() {
+        let named = |names: &[&str]| -> Value {
+            names.iter().map(|name| json!({ "name": name })).collect()
+        };
+        let of = |total: u32, last: &[&str]| {
+            let (found, more) = github::branches(&json!({
+                "defaultBranchRef": { "name": "main" },
+                "branches": { "totalCount": total, "nodes": named(&["a", "b"]) },
+                "last": { "nodes": named(last) },
+            }));
+            let names = found.iter().map(|b| b["name"].as_str().unwrap().to_owned());
+            (names.collect::<Vec<_>>().join(" "), more)
+        };
+        assert_eq!(of(4, &["b", "main", "z"]), ("main a b z".to_owned(), false));
+        assert_eq!(of(9, &["y", "z"]), ("main a b y z".to_owned(), true));
+        // One without a commit has none.
+        assert_eq!(
+            github::branches(&json!({ "defaultBranchRef": null })),
+            (Vec::new(), false)
+        );
+    }
 
     #[test]
     fn a_limit_used_up_is_told_from_other_refusals() {

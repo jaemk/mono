@@ -1642,7 +1642,7 @@ test("a commit is a tap away, says the whole of itself, and leads to those besid
   assert.deepEqual([one.hidden, scrolled.at(-1), paths(view)], [false, view.querySelector(".range"), ["2b.rs"]]);
   assert.equal(one.querySelector("h2").textContent, "Read the list");
   assert.equal(one.querySelector(".message").textContent, "It was <b>not</b> read.\n\nFixes #3", "as it was written");
-  assert.deepEqual([...one.querySelector(".facts").children].map((c) => c.textContent), ["Bo Li, 3h ago", "2b2b2b2 on GitHub", "2 of 3", "1 file", "+5", "-2", "checks failed"]);
+  assert.deepEqual([...one.querySelector(".facts").children].map((c) => c.textContent), ["Bo Li, 3h ago", "2b2b2b2 on GitHub", "2 of 3", "1 file", "+5 -2", "checks failed"]);
   assert.equal(one.querySelector(".facts a").href, `https://github.com/o/r/pull/7/commits/${SECOND}`);
   assert.equal(view.querySelector(".range select").value, SECOND);
   assert.equal(listOf(view).querySelector("[aria-current]").getAttribute("href"), `/pr/o/r/7?commit=${SECOND}`);
@@ -2738,6 +2738,8 @@ test("pull requests are merged, auto-merged, made drafts, and their branches del
   const running = (state) => held({ mergeStateStatus: "UNSTABLE", commits: { nodes: [{ commit: { statusCheckRollup: { state, contexts: { nodes: [] } } } }] } });
   assert.match((await running("PENDING")).textContent, /Some checks are still running\./);
   assert.match((await running("FAILURE")).textContent, /Some checks failed\./);
+  // GitHub holds a replaced run's cancelled checks against it, which do not matter.
+  assert.match((await running("SUCCESS")).textContent, /Can be merged\./);
   const lagging = await held({ mergeStateStatus: "BEHIND", viewerCanUpdateBranch: true });
   assert.deepEqual([button(lagging, "Merge").disabled, button(lagging, "Update branch").className], [true, "primary"]);
   // One who may not change it is not offered to make it a draft.
@@ -3454,6 +3456,16 @@ test("code is highlighted by the file's kind", async () => {
   assert.equal(marks("def f(): return 'it''s' # no", "a.py"), "[tk:def] f(): [tk:return] [ts:'it'][ts:'s'] [tc:# no]");
   assert.equal(marks("select 1 -- why", "q.sql"), "[tk:select] [tn:1] [tc:-- why]");
   assert.equal(marks("a /* b */ c", "x.css"), "a [tc:/* b */] c");
+  // Prose has apostrophes and slashes, which start nothing.
+  assert.equal(marks("a tab's name, `x's` and 2 */ /* it's", "a.md"), "a tab's name, [ts:`x's`] and 2 */ /* it's");
+  assert.equal(marks("## It's `x`", "a.md"), "[tk:## It's `x`]");
+  assert.equal(marks("  - one # two", "a.md"), "[tk:  -] one # two");
+  assert.equal(marks("a <!-- b", "a.md"), "a [tc:<!-- b]");
+  assert.equal(marks("<a href=\"/x\" id='y'>Don't</a>", "a.html"), "<[tk:a] href=[ts:\"/x\"] id=[ts:'y']>Don't</[tk:a]>");
+  assert.equal(marks("name: don't 'do' 1", "a.yml"), "name: don't [ts:'do'] [tn:1]");
+  const carry = {};
+  made.highlight("a <!-- b", made.grammar("a.md"), carry);
+  assert.equal(made.highlight("c --> d", made.grammar("a.md"), carry)[0].textContent, "c -->", "a comment goes on over lines");
   assert.equal(made.grammar("README"), null);
   assert.equal(marks("let", "README"), "let");
   assert.equal(marks("x".repeat(2001), "a.rs").length, 2001, "long lines are left plain");
@@ -3708,7 +3720,7 @@ test("long gaps open 20 lines at a time, and the files are listed to go to", asy
   const index = view.querySelector("details.files");
   assert.equal(index.querySelector("summary").textContent, "Files (3), 1 viewed");
   const rows = [...index.querySelectorAll(".to")];
-  assert.deepEqual(rows.map((r) => r.textContent), ["a.rs+3-2", "b.rs1 open+3-2", "c.rs+3-2viewed"]);
+  assert.deepEqual(rows.map((r) => r.textContent), ["a.rs+3 -2", "b.rs1 open+3 -2", "c.rs+3 -2viewed"]);
   rows[1].click();
   assert.equal(scrolled.at(-1), b);
   // Folding and unfolding all of them.
@@ -4295,7 +4307,7 @@ test("a commit and a comparison show their files without a pull request", async 
   // The files are gone to by name.
   const files = [...view.querySelectorAll("details.card")].find((c) => /^Files \(2\)/.test(c.textContent));
   const [, second] = files.querySelectorAll(".to");
-  assert.equal(second.textContent, "b.rs+3-2");
+  assert.equal(second.textContent, "b.rs+3 -2");
   second.click();
   assert.equal(scrolled.at(-1), view.querySelectorAll(".file")[1]);
 
@@ -5423,7 +5435,7 @@ test("the branch of a new pull request is picked from those without one, or type
   const rows = [...view.querySelectorAll("a.row")].map((a) => [a.querySelector("b").textContent, a.getAttribute("href")]);
   assert.deepEqual(rows, [["feat/x", "/pr/o/r/new?head=feat%2Fx&base=main"], ["lower", "/pr/o/r/8"]]);
   assert.equal(card(view, "With a pull request (1)").open, false);
-  assert.match(view.textContent, /more than 100 branches/);
+  assert.match(view.textContent, /Not all branches are listed/);
   assert.equal(view.querySelector("form input").getAttribute("aria-label"), "Another branch");
   view.querySelector("form").dispatchEvent(new window.Event("submit", { cancelable: true }));
   view.querySelector("form input").value = "bo:fix";

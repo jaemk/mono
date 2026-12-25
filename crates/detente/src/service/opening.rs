@@ -57,7 +57,8 @@ async fn branches(
             });
             pictured(row, &author["user"]["avatarUrl"])
         };
-        let mut rows: Vec<Value> = list(&read["refs"]["nodes"]).iter().map(row).collect();
+        let (branches, more) = github::branches(read);
+        let mut rows: Vec<Value> = branches.iter().map(row).collect();
         // Times of one form and zone, so their text sorts as they do.
         let date = |row: &Value| row["date"].as_str().unwrap_or_default().to_owned();
         rows.sort_by_key(|row| std::cmp::Reverse(date(row)));
@@ -71,7 +72,7 @@ async fn branches(
         });
         Ok(json!({
             "base": read["defaultBranchRef"]["name"], "branches": rows,
-            "more": read["refs"]["totalCount"].as_u64() > Some(100),
+            "more": more,
             "template": usual.map(|t| &t["body"]), "templates": templates,
         }))
     });

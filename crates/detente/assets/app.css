@@ -70,7 +70,7 @@ button, .button, input, select {
   font: inherit; color: inherit; min-height: 44px; padding: 8px 14px;
   border: 1px solid var(--line); border-radius: 8px; background: var(--panel);
 }
-.button { display: inline-block; text-decoration: none; }
+.button { display: inline-flex; gap: 0 6px; align-items: center; justify-content: center; text-decoration: none; }
 .button.primary { background: var(--fill); border-color: var(--fill); color: #fff; font-weight: 600; }
 .install { margin: 12px 16px; padding: 12px 16px 16px; border: 2px solid var(--wait); border-radius: 10px; }
 .install h2 { margin: 0 0 4px; }
@@ -167,7 +167,7 @@ h1 code, .row code, .layer code {
 .spot.base::after { border-radius: 2px; }
 .layers.skeleton .bone { flex: 1; align-self: center; margin: 0; }
 .steps { display: flex; gap: 8px; padding: 16px 16px 4px; }
-.steps > a { flex: 1; min-width: 0; }
+.steps > a { display: block; flex: 1; min-width: 0; }
 .steps .small, .steps .name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (hover: hover) { .layer:not([aria-current]):hover { background: var(--panel); } }
 .clamp { max-height: 17.5em; overflow: hidden; mask-image: linear-gradient(#000 80%, transparent); }
@@ -207,6 +207,7 @@ form.open input { flex: 1; min-width: 0; }
 header .facts { margin-top: 6px; }
 .facts { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
 .facts > * { min-width: 0; overflow-wrap: anywhere; }
+.counts { white-space: nowrap; }
 /* A finger's height, without setting the lines apart. */
 .facts a, .facts > button.plain, .check a, .event a, .who { padding: 14px 0; margin: -14px 0; }
 .log a, .message a { padding: 6px 0; }
@@ -262,7 +263,7 @@ details.card > .body .row:last-child { border-bottom: 0; }
 .said.aimed { margin: 0 -8px; padding: 10px 8px; border-radius: 8px; background: var(--panel); box-shadow: inset 3px 0 var(--accent); }
 .acts { margin-top: 6px; }
 .acts button, .acts .button { padding: 4px 8px; font-size: 0.85em; }
-.acts .button { min-height: 44px; display: inline-flex; align-items: center; }
+.acts .button { min-height: 44px; }
 .about-it { display: flex; gap: 8px; align-items: center; justify-content: space-between; min-height: 24px; }
 .dots {
   display: inline-flex; flex: none; align-items: center; justify-content: center; width: 44px; min-height: 40px;
@@ -273,7 +274,7 @@ details.card > .body .row:last-child { border-bottom: 0; }
 .menu { margin: 6px 0; padding: 8px; border-radius: 8px; background: var(--panel); }
 .menu > * { padding: 4px 12px; background: var(--bg); }
 .menu > :not(select) { font-size: 14px; }
-.menu .button { display: inline-flex; align-items: center; min-height: 44px; }
+.menu .button { min-height: 44px; }
 button.primary { background: var(--fill); border-color: var(--fill); color: #fff; font-weight: 600; }
 button.good, button.bad { border-color: currentColor; font-weight: 600; }
 button.good.primary { background: var(--good); border-color: var(--good); color: var(--bg); }
@@ -457,7 +458,7 @@ p[role=status]:empty { display: none; }
   color: var(--muted); user-select: none; font: inherit;
   min-height: 0; border: 0; border-radius: 0; background: none; cursor: pointer;
 }
-.ln .s { flex: none; width: 1.5ch; text-align: center; color: var(--muted); user-select: none; }
+.ln .s { flex: none; width: 2ch; text-align: center; color: var(--muted); user-select: none; }
 /* Wrapped where a word ends when it can, the rest of a line set in from its start: by whole tabs,
    as a line's tabs are counted from where the rest of it starts. */
 .ln .c {
