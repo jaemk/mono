@@ -499,6 +499,11 @@ function answer(url) {
   await open(`/pr/cli/cli/${OWN}`, ".ln");
   await page.locator("details.card", { hasText: "Description" }).locator("summary").first().click();
   await shot("own");
+  await page.getByRole("button", { name: /^Edit title/ }).click();
+  await page.locator(".edit > input").fill("Speed up skill installs, add nested files");
+  await page.locator(".edit").getByRole("button", { name: "Cancel" }).click();
+  await shot("title-edit");
+  await page.getByRole("button", { name: "Discard" }).click();
   await to(".file:has(.fours)");
   await shot("deep");
   await page.locator("#bar > button", { hasText: "More" }).click();
