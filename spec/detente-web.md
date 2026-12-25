@@ -418,8 +418,9 @@ Settings are kept in the browser and offered on the first page: the theme (the s
 light, or dark), the code's size, and the tab width. A pull request's bar has More: the top, and of
 the conversation, checks, commits, files, stack, review, and merge box those there are and the bar does not lead to, sharing the page's link (the system's share sheet, else
 the clipboard), reading it again, GitHub, and on a wide screen the desktop app
-(`detente://pr/...`). With a keyboard, `j` and `k` go through the
-files, `n` and `p` the open threads, and `v` marks the file gone to as viewed or not, and `/` finds (DWEB-110). Resolved
+(`detente://pr/...`). With a keyboard, `j` and `k` go to the next and the previous file as the bar does
+(DWEB-14), `n` and `p` through the open threads, `v` marks the file on the screen as viewed or not, and `/`
+finds (DWEB-110). The file gone to last is the one on the screen until the page is scrolled. Resolved
 threads can be hidden, and a file's open threads resolved together, asked about first. A page is a skeleton
 until it is read; the page is not announced whole on every change, a file's header names the
 body it opens, and the keys stay on a comment once it is posted.
