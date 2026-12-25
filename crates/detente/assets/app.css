@@ -463,13 +463,24 @@ p[role=status]:empty { display: none; }
   /* The files stay beside what is read, above the bar. */
   .columns > :first-child { position: sticky; top: 0; max-height: calc(100vh - 64px); overflow-y: auto; }
   .columns .files .to .path { flex-basis: 100%; }
+  /* Folded, they are a strip that says what it is, and the code has the rest. */
+  .columns:has(.files:not([open])) { grid-template-columns: 48px minmax(0, 1fr); }
+  .columns .files:not([open]) > summary { writing-mode: vertical-rl; }
+  /* What is written is no wider than a readme is. */
+  main:has(.columns) :is(.thread, details.card:not(.files) > .body, .edit, #review > .pad) { max-width: 1000px; }
   .ln .twin { display: block; }
-  .pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  .pair > :first-child, .ln .c:has(~ .twin) { border-right: 1px solid var(--line); }
+  /* What is under a line is under it on its side, whichever comes first. */
+  .pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-auto-flow: dense; background: var(--panel); }
+  .pair > .del { grid-area: 1 / 1; }
+  .pair > .add { grid-area: 1 / 2; }
+  .pair > :not(.ln) { grid-column: 1; }
+  .pair > .add ~ :not(.ln) { grid-column: 2; }
+  .pair > .del, .ln .c:has(~ .twin) { border-right: 1px solid var(--line); }
+  .pair > .add:first-child { border-left: 1px solid var(--line); }
   /* Long lines wrap: two halves do not scroll as one. */
   .nowrap .diff:has(.twin, .pair) { display: block; }
   /* Selecting code keeps to the side it was begun on. */
-  [data-side=old] .twin, [data-side=old] .pair > :last-child, [data-side=new] .c:has(~ .twin), [data-side=new] .pair > :first-child { user-select: none; }
+  [data-side=old] .twin, [data-side=old] .pair > .add, [data-side=new] .c:has(~ .twin), [data-side=new] .pair > .del { user-select: none; }
   .nowrap .ln:has(.twin) .c, .nowrap .pair .ln .c { white-space: pre-wrap; overflow-wrap: anywhere; }
 }
 .preview { min-height: 88px; padding: 8px 10px; border: 1px dashed var(--line); border-radius: 8px; }
@@ -727,14 +738,18 @@ h1.crumbs a { text-decoration: none; }
   .what .pad.readme { max-width: 1000px; padding: 12px 28px 24px; }
 }
 .ln.picked { box-shadow: inset 3px 0 0 var(--accent); filter: brightness(0.96); }
-.ln .pick {
-  position: absolute; right: 6px; top: -4px; z-index: 1; min-height: 30px; padding: 2px 12px;
-  background: var(--fill); border-color: var(--fill); color: #fff;
-  font: 600 13px/1.4 system-ui, sans-serif; box-shadow: 0 1px 4px #0005;
+.ln .pick { position: absolute; right: 6px; top: -4px; z-index: 1; display: flex; gap: 8px; }
+.pick > * {
+  display: flex; align-items: center; min-height: 30px; padding: 2px 12px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--bg); color: inherit; font: 600 13px/1.4 system-ui, sans-serif; text-decoration: none; white-space: nowrap; box-shadow: 0 1px 4px #0005;
 }
+.pick > .primary { background: var(--fill); border-color: var(--fill); color: #fff; }
 /* Over the lines after it. */
 .ln:has(> .pick) { z-index: 1; }
-@media (pointer: coarse) { .ln .pick { top: calc(50% - 22px); min-height: 44px; padding: 2px 16px; } }
+@media (pointer: coarse) {
+  .ln .pick { top: calc(50% - 22px); }
+  .pick > * { min-height: 44px; padding: 2px 16px; }
+}
 .files .to {
   display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: center; width: 100%; min-height: 44px;
   text-align: left; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: none;
@@ -795,6 +810,7 @@ button.good.primary.busy::after { border-color: var(--bg) transparent var(--bg) 
 /* The names of branches have nowhere to break. */
 #merge > .pad { overflow-wrap: anywhere; }
 #review .compose { padding: 0; }
+#review .sure { margin-bottom: 12px; }
 #merge { margin-top: 20px; border-top: 1px solid var(--line); }
 #merge p { margin: 0 0 8px; }
 #merge p[role=status] { margin: 8px 0 0; }
