@@ -6,6 +6,7 @@ use crate::accounts::Me;
 use crate::error::Result;
 use crate::goals;
 use crate::money::dollars;
+use crate::no_buy;
 use crate::requests::{REQUEST_JSON, UNBUY_HOURS};
 use crate::rules::{self, Period};
 use crate::subs;
@@ -138,6 +139,26 @@ pub async fn spent(
     .fetch_one(&mut *conn)
     .await?;
     Ok(cents)
+}
+
+/// How many purchases `member` made from `start` to `end` (NOD-39), and for
+/// how much, without what subscriptions renewed at.
+pub async fn bought(
+    conn: &mut PgConnection,
+    member: i64,
+    start: Timestamp,
+    end: Timestamp,
+) -> Result<(i64, i64)> {
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT count(*), coalesce(sum(x.cents), 0)::bigint
+         FROM {PAID_SQL} x WHERE x.member_id = $1 AND x.at >= $2 AND x.at < $3
+             AND x.kind IN ('bought', 'small')"
+    )))
+    .bind(member)
+    .bind(start.to_sqlx())
+    .bind(end.to_sqlx())
+    .fetch_one(&mut *conn)
+    .await?)
 }
 
 /// The SQL for kept money (NOD-23): ended refused, withdrawn, and expired
@@ -498,6 +519,11 @@ pub async fn home(db: &DbPool, me: &Me) -> Result<Value> {
     body["sleeping"] = sleeping;
     body["partner_allowance"] = partner_allowance;
     body["buys"] = buys(&mut conn, me.id(), me).await?;
+    body["no_buy"] = no_buy::load(&mut conn, me, me.id()).await?;
+    body["partner_no_buy"] = match &me.partner {
+        Some(p) => no_buy::load(&mut conn, me, p.id).await?,
+        None => Value::Null,
+    };
     (body["partner_subs"], body["partner_buys"], body["decided"]) = match &me.partner {
         Some(p) => (
             subscriptions(&mut conn, me, p.id).await?,

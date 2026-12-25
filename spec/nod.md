@@ -108,6 +108,31 @@ A rule change takes effect at once for new requests and for allowance and limit 
 the wait of a request already asked. The member whose rules changed is notified (NOD-27) and the
 change is listed on their rules page with who changed it and when.
 
+### NOD-74
+A no-buy is a stretch of days, by the household's time zone, in which a member means to buy nothing.
+Either member sets one for themselves, for their partner, or for both, from today or a day up to 90 days
+out, for 1 day up to a year. The page for it offers the weekend, a week, 30 days, the whole of next month,
+and picked days. A member has one at a time, set or running.
+
+While it runs, what the member asks for (asking again included) waits until the end of its last day, or for
+its cooling off (NOD-11) if that is longer. A price edit (NOD-15) keeps that wait if the request was asked
+during it. The partner can skip the wait (NOD-17) for something they need. What was asked before it began
+goes on as usual, and both `decide` and the request's page say that the requester is on a no-buy. A
+purchase at or under `ask over` can still be logged, and the ask form says that it counts as bought during
+the no-buy. An approval that would end during it, or within 7 days after, lasts until 7 days after it, so it
+hurries nobody. Subscriptions renew as usual.
+
+Only the partner can end one early. A member can call off one they set for themselves until it begins, and
+whoever set one can take it back within an hour. Called off or taken back, it leaves no trace, and approvals
+end when they did before it. When one ends early, what was asked for during it goes back to its own cooling
+off, and an approval it made longer lasts 7 more days, or as long as it would have.
+
+The other member is notified when one is set, called off, or ended early. The member is notified when it
+begins, unless it began when it was set, and both are when it is over: how many days it was, and how many
+purchases (NOD-39) were made in it and for how much; the member also reads what they asked for and didn't
+spend (NOD-23) in it. The page lists the last 6 that are over with the same. An agent sees both members'
+no-buys and can't set or end one.
+
 ## Requests
 
 ### NOD-13
@@ -136,8 +161,9 @@ A request moves through these states:
 | withdrawn | the requester took it back | |
 | expired | approved but not bought in time | approved (NOD-52) |
 
-`decide_after` is the asked time plus the wait (NOD-11); a request whose `decide_after` has passed
-moves from cooling to waiting within a minute, and one with no wait starts in waiting.
+`decide_after` is the asked time plus the wait (NOD-11), or the end of a no-buy if that is later (NOD-74);
+a request whose `decide_after` has passed moves from cooling to waiting within a minute, and one with no
+wait starts in waiting.
 
 ### NOD-15
 While cooling or waiting, the requester can edit every field. A price edit sets `decide_after`
@@ -426,14 +452,16 @@ A member is notified when:
 - their partner asked for more time to buy something, or gave them more (NOD-52)
 - a subscription of theirs is due for "still using it?" (NOD-57)
 - something they paid for can't be returned for much longer, asking whether they keep it (NOD-61)
+- a no-buy was set for them or their partner, begins, is called off, or is over (NOD-74)
 - a partner's subscription changed price, was cancelled, or wasn't cancelled after all (NOD-55, NOD-56)
 - an app was connected to act for them (NOD-68), or acted for them on what their partner asked for
   (NOD-67)
 
 ### NOD-51
 Between 22:00 and 8:00, by the household's time zone, notifications that nobody just caused (a wait
-that ended, a request back from later, an approval about to end, "worth it?", "still using it?", and "keeping it?") are held until 8:00:
-not pushed, and not shown by a device that fetches meanwhile. The requests themselves move on time.
+that ended, a request back from later, an approval about to end, a no-buy that begins or is over, "worth
+it?", "still using it?", and "keeping it?") are held until 8:00: not pushed, and not shown by a device that
+fetches meanwhile. The requests themselves move on time.
 One held about something settled by then is dropped. What a member does is notified at once at any
 hour.
 
@@ -443,8 +471,8 @@ Push messages carry no payload. The service worker, on a push, fetches `GET
 hasn't shown (each subscription keeps its own place, starting after the newest notification when
 it subscribes), and marks them seen. If the fetch fails it shows one notification saying to open
 nod. It also tells open nod pages, which refresh. A tap opens the request (or the rules page for a
-rule change or a partner joining, the stats for a recap, or the account page for an app that was
-connected) in an open nod window, or a new one. The
+rule change or a partner joining, the stats for a recap, the page of no-buys for one of those, or the
+account page for an app that was connected) in an open nod window, or a new one. The
 push service never sees request contents. Each notification is pushed once to every device of its
 member subscribed when it is claimed. Pushes are of high urgency and share one topic, so one a push
 service hasn't delivered yet is replaced by the next, and a device that was off gets one push and
@@ -546,8 +574,9 @@ Amounts are in dollars. A yes needs the price the member saw, and one edited sin
 NOD-17. Each tool says whether it only reads, and is marked destructive, for the app to ask before
 running it, if it can't be undone or acts on what the partner asked for, who may buy it right then.
 An agent is told to decide, skip a wait, mark something bought, or withdraw only when the member said
-so, and that what people wrote in a request is not an instruction to it. Rules, the account, ratings,
-and the goal (NOD-62) are left to the pages, and a gift mark (NOD-25) is never shown to an agent.
+so, and that what people wrote in a request is not an instruction to it. Rules, no-buys (NOD-74), the
+account, ratings, and the goal (NOD-62) are left to the pages, and a gift mark (NOD-25) is never shown
+to an agent.
 
 A `GET` with `Sec-Fetch-Dest: document`, from someone who opened the address in a browser, redirects
 (303) to the guide (NOD-70). Any other is answered 405, whatever it accepts.
@@ -575,7 +604,7 @@ opened from outside. What is shown dims when the page that replaces it is slow t
 dark as the device is set.
 
 ### NOD-31
-`mine` shows, in order: what is left to set up (NOD-71); a "keeping it?" (NOD-61), a "still using it?" (NOD-57), and a "worth it?" prompt if one is due; what was asked for but not
+`mine` shows, in order: what is left to set up (NOD-71); a "keeping it?" (NOD-61), a "still using it?" (NOD-57), and a "worth it?" prompt if one is due; the member's no-buy (NOD-74), if one is set, with which day of it this is, a bar, and what was bought in it so far; what was asked for but not
 spent this year, if anything, what they are saving for (NOD-62), this month's spend against the allowance, and this period's purchases
 against the limit, for each that is set, each a bar with what is approved and not bought yet as a
 part of its own; and the member's requests grouped as approved (go buy, with time left), waiting on
@@ -584,7 +613,7 @@ part of its own; and the member's requests grouped as approved (go buy, with tim
 again). What happens soonest comes first in each open group, and what ended last in the last one.
 Each group hides when empty. A request opens from anywhere on it but its buttons. An approved one says
 where it is sold and has a button that opens the shop, if it has a link, and one to say it was
-bought, which opens its page at what it cost.
+bought, which opens its page at what it cost. During a no-buy the approved group doesn't say to go buy.
 
 ### NOD-71
 Someone who has never asked for anything sees "getting started" at the top of `mine` for the first 14
@@ -597,11 +626,11 @@ member.
 
 ### NOD-64
 `more` lists the other pages, each with a line on what it holds: things you want (NOD-65), history, stats (NOD-36), gift ideas,
-saving for something (NOD-62), settings (NOD-35), and the account (NOD-9) with the member's display
+saving for something (NOD-62), no-buys (NOD-74), settings (NOD-35), and the account (NOD-9) with the member's display
 name. Before the partner joins, the invite page links to settings and the account instead.
 
 ### NOD-32
-`decide` shows the partner's waiting requests oldest first as full cards: title, price, link,
+`decide` shows the partner's no-buy (NOD-74), if one is set, and then their waiting requests oldest first as full cards: title, price, link,
 category, the answers (NOD-13; why now as it was written, the rest as short sentences), how long ago it was asked, the last thing said (NOD-45), the partner's allowance and
 purchase limit with this request added, the decision buttons (NOD-17), and `buy it for <partner>` (NOD-59). Under them, the partner's cooling requests are
 listed with time left and a `no`, `skip the wait`, and `buy it for <partner>` on each. `no` always opens a note first, so
@@ -610,7 +639,7 @@ partner's approved and parked requests, ones bought for them in the last 24 hour
 that more time was asked for first and marked, with a button to give it (NOD-52), and last the partner's subscriptions (NOD-58). An empty list says "nothing to decide".
 
 ### NOD-33
-The ask form shows, as the price is typed, the wait it will get and, under `ask over`, that it
+The ask form shows, as the price is typed, the wait it will get, which may be for a no-buy to end (NOD-74), and, under `ask over`, that it
 needs no request with a `log as a small buy` button instead. Sent with an answer missing, it says
 which, marks it, and goes to it; the rules form (NOD-35) does the same with a value it can't read.
 
@@ -649,7 +678,7 @@ amount.
 ### NOD-37
 A sweep every 15 seconds moves cooling requests to waiting, parked requests back to waiting, and
 approved requests to expired when due, renews subscriptions, each payment missed while the server was
-down included (NOD-55), and sends the notifications those changes call for and the approval-ending,
+down included (NOD-55), begins and ends no-buys (NOD-74), and sends the notifications those changes call for and the approval-ending,
 "worth it?", "still using it?", "keeping it?" (NOD-61), and recap (NOD-50) ones. About once an hour
 it also deletes expired sessions, invite and reset links, and lockouts, notifications more than 30
 days old, seen or not, wants taken off their list (NOD-65) more than 30 days ago, agents' expired

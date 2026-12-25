@@ -131,6 +131,12 @@ html { scroll-padding-bottom: calc(80px + env(safe-area-inset-bottom)); }
 .goal .allow-row span:last-child { flex: none; }
 .goal a { padding: 10px 0; }
 .goal + .form { margin-top: 22px; }
+/* a no-buy, and on its own page the button that ends it */
+.no-buy a { padding: 10px 0; }
+.no-buy .hint { margin-top: 4px; }
+.summary .no-buy { margin-bottom: 14px; }
+.no-buy-now + .no-buy-now { margin-top: 24px; }
+.no-buy-now > .btn { margin-top: 12px; }
 .card .sub.toward { margin-top: 10px; overflow-wrap: anywhere; }
 .links { display: flex; flex-wrap: wrap; gap: 0 18px; margin-top: 20px; color: var(--muted); font-size: 15px; }
 .links a { padding: 10px 0; }
@@ -387,6 +393,10 @@ textarea.note, .reply textarea { display: block; resize: none; field-sizing: con
 .field input:focus, .field select:focus, .field textarea:focus, .note:focus, .reply input:focus, .reply textarea:focus { border-color: var(--ink); outline: none; }
 .field textarea { min-height: 76px; resize: vertical; }
 fieldset.field { border: 0; margin: 0; padding: 0; min-width: 0; }
+/* two short fields side by side, one above the other where they don't fit */
+.pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 16px 8px; }
+.pair .field { grid-template-columns: minmax(0, 1fr); min-width: 0; }
+.pair .field input { padding-inline: 8px; }
 .seg { display: flex; flex-wrap: wrap; gap: 6px; }
 .seg label { cursor: pointer; position: relative; }
 .seg input { position: absolute; left: 0; top: 0; width: 1px; height: 1px; min-height: 0; opacity: 0; pointer-events: none; }

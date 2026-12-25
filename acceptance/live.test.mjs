@@ -508,11 +508,13 @@ test("nod answers when enabled, and is not mounted otherwise", async () => {
   assert.equal(manifest.start_url, "/nod");
   for (const icon of manifest.icons) await expectStatus(await c.get(icon.src), 200, icon.src);
   const script = await expectStatus(await c.get("/nod/static/app.js"), 200, "nod app.js");
-  for (const word of ["/push/subscribe", "createNod", "not-bought", "I returned it", "sameThing", "Things you want", "Getting started"]) assert.ok(script.includes(word), `nod app.js ${word}`);
+  for (const word of ["/push/subscribe", "createNod", "not-bought", "I returned it", "sameThing", "Things you want", "Getting started", "no-buy-form"]) assert.ok(script.includes(word), `nod app.js ${word}`);
   await c.json("GET", "/nod/api/push/key", {}, 401);
   await nodPage(c, "/nod/wants", "nod wants page");
   await nodPage(c, "/nod/ask?title=a%20lamp", "nod ask page");
   await c.json("GET", "/nod/api/wants", {}, 401);
+  await nodPage(c, "/nod/no-buy", "nod no-buy page");
+  await c.json("GET", "/nod/api/no-buy", {}, 401);
 });
 
 test("nod tells agents how to connect, and lets none in without that", async () => {

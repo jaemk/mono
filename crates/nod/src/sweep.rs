@@ -1,9 +1,10 @@
 //! The sweep (NOD-37): cooling off ends, parked requests come back,
-//! approvals expire, subscriptions renew, and the reminders go out. Every
-//! change is one conditional update, or of rows locked first, so it happens
-//! once even if two machines sweep.
+//! approvals expire, subscriptions renew, no-buys begin and end, and the
+//! reminders go out. Every change is one conditional update, or of rows locked
+//! first, so it happens once even if two machines sweep.
 
 use crate::error::Result;
+use crate::no_buy;
 use crate::notify::{self, Note};
 use crate::requests::{self, day_text};
 use crate::returns;
@@ -40,6 +41,8 @@ pub struct Swept {
     pub still: u64,
     /// "Keeping it?" asked of what can still be returned (NOD-61).
     pub keeping: u64,
+    /// No-buys that began or were over (NOD-74).
+    pub no_buys: u64,
     /// Notifications held overnight that went out (NOD-51).
     pub released: u64,
 }
@@ -54,6 +57,7 @@ impl Swept {
             + self.renewed
             + self.still
             + self.keeping
+            + self.no_buys
             + self.released
     }
 }
@@ -87,6 +91,15 @@ pub async fn run(db: &DbPool, now: Timestamp) -> Result<Swept> {
     let mut tx = db.begin().await?;
     swept.released = notify::release(&mut tx, now).await?;
     tx.commit().await?;
+    // first, so a no-buy is said to be over before what waited for that
+    let mut no_buys_after = Some(0);
+    while let Some(after) = no_buys_after {
+        let mut tx = db.begin().await?;
+        let changed;
+        (changed, no_buys_after) = no_buy::sweep(&mut tx, now, after).await?;
+        swept.no_buys += changed;
+        tx.commit().await?;
+    }
     // where the steps that look at rows not yet due are
     let (mut subs_after, mut returns_after) = (Some(0), Some(0));
     loop {

@@ -68,10 +68,12 @@
   const CHECKED_TEXT = { yes: "could be", no: "no", "didn't check": "didn't check" };
   // the window's title on each page; the rest have just the app's name
   const TITLES = { decide: "to decide", ask: "ask", request: "request", settings: "settings", account: "account",
-    history: "history", stats: "stats", gifts: "gift ideas", goal: "saving for", wants: "things you want", more: "more",
+    history: "history", stats: "stats", gifts: "gift ideas", goal: "saving for", no_buy: "no-buy", wants: "things you want", more: "more",
     connect: "connect an app", agents: "connect an agent" };
   // the pages `more` leads to (NOD-64)
-  const UNDER_MORE = ["wants", "history", "stats", "gifts", "goal", "settings", "account", "agents"];
+  const UNDER_MORE = ["wants", "history", "stats", "gifts", "goal", "no_buy", "settings", "account", "agents"];
+  // how far out a no-buy may begin, in days (NOD-74)
+  const NO_BUY_AHEAD = 90;
 
   /** Cents as dollars: "$32", "$1,234.50" (as money.rs). */
   function dollars(cents) {
@@ -241,12 +243,43 @@
     }) || null;
   }
 
+  /** The day `days` after `day`, both as "2027-01-14". */
+  function addDays(day, days) {
+    const d = new Date(day + "T12:00:00Z");
+    d.setUTCDate(d.getUTCDate() + days);
+    return d.toISOString().slice(0, 10);
+  }
+
+  /** How many days there are from `first` to `last`, both counted. */
+  function countDays(first, last) {
+    return Math.round((Date.parse(last) - Date.parse(first)) / DAY) + 1;
+  }
+
+  /** The no-buys offered on `today`, each as its name, first, and last day
+   *  (NOD-74). */
+  function noBuySpans(today) {
+    const [year, month, date] = today.split("-").map(Number);
+    const weekday = new Date(today + "T12:00:00Z").getUTCDay();
+    // a weekend with only its Sunday left isn't one
+    const saturday = weekday === 6 ? today : addDays(today, 6 - weekday);
+    // this month on its first day, and the next one after that
+    const first = new Date(Date.UTC(year, date === 1 ? month - 1 : month, 1, 12));
+    const name = new Intl.DateTimeFormat("en-US", { month: "long", timeZone: "UTC" }).format(first);
+    const from = first.toISOString().slice(0, 10);
+    return [
+      [weekday ? "this weekend" : "next weekend", saturday, addDays(saturday, 1)],
+      ["a week", today, addDays(today, 6)],
+      ["30 days", today, addDays(today, 29)],
+      ["all of " + name, from, new Date(Date.UTC(first.getUTCFullYear(), first.getUTCMonth() + 1, 0, 12)).toISOString().slice(0, 10)],
+    ];
+  }
+
   /** Which page a path under `base` is, and its parameter. */
   function parseRoute(pathname, search, base = "/nod") {
     const rest = pathname.slice(base.length).replace(/\/+$/, "") || "/";
     const params = new URLSearchParams(search || "");
     const pages = { "/": "mine", "/decide": "decide", "/ask": "ask", "/settings": "settings", "/account": "account",
-      "/history": "history", "/stats": "stats", "/gifts": "gifts", "/goal": "goal", "/wants": "wants", "/more": "more",
+      "/history": "history", "/stats": "stats", "/gifts": "gifts", "/goal": "goal", "/no-buy": "no_buy", "/wants": "wants", "/more": "more",
       "/connect": "connect", "/agents": "agents" };
     if (pages[rest]) return { name: pages[rest], params };
     let m = /^\/r\/(\d+)$/.exec(rest);
@@ -390,11 +423,12 @@
       return el("textarea", { autocomplete: "off", rows: "1", ...attrs });
     }
 
-    /** A row of pill radios; `name` must be unique on the page. */
+    /** A row of pill radios; `name` must be unique on the page. An option is
+     *  its value, or a value and what to call it. */
     function seg(legend, name, options, checked) {
       return el("fieldset", { class: "field", role: "radiogroup" }, el("legend", {}, legend),
-        el("div", { class: "seg" }, options.map((o) =>
-          el("label", {}, el("input", { type: "radio", name, value: o, checked: o === checked }), el("span", {}, o)))));
+        el("div", { class: "seg" }, options.map((o) => (Array.isArray(o) ? o : [o, o])).map(([value, text]) =>
+          el("label", {}, el("input", { type: "radio", name, value, checked: value === checked }), el("span", {}, text)))));
     }
 
     function picked(form, name) {
@@ -1219,6 +1253,41 @@
         pct === 100 ? el("p", { class: "hint" }, "That's enough for it. ", nav(`${BASE}/ask?title=${encodeURIComponent(g.title)}`, "ask for it")) : null);
     }
 
+    /** Whether no-buy `n` runs today; absent from a server a deploy hasn't
+     *  reached yet. */
+    function onNoBuy(n) {
+      return Boolean(n) && n.day > 0;
+    }
+
+    /** Whose no-buy it is: "Your no-buy", or with a `name`, theirs. */
+    function whoseNoBuy(name) {
+      return name ? `${name}'s no-buy` : "Your no-buy";
+    }
+
+    /** What was bought in a no-buy: "nothing bought", "2 purchases for $45". */
+    function boughtText(n) {
+      return n.buys ? `${purchases(n.buys)} for ${dollars(n.spent_cents)}` : "nothing bought";
+    }
+
+    /** The days of a no-buy: "Dec 25", "Dec 25 to Jan 31". */
+    function spanText(first, last) {
+      return first === last ? dayText(first) : `${dayText(first)} to ${dayText(last)}`;
+    }
+
+    /** A no-buy, mine or that of `name`, with how far along it is and what
+     *  was bought in it (NOD-74). */
+    function noBuyLine(n, name, here) {
+      if (!n) return null;
+      const whose = here ? whoseNoBuy(name) : nav(BASE + "/no-buy", whoseNoBuy(name));
+      if (!onNoBuy(n)) {
+        return el("div", { class: "allow no-buy" }, el("div", { class: "allow-row" }, el("span", {}, whose), el("span", {}, spanText(n.first_on, n.last_on))));
+      }
+      return el("div", { class: "allow no-buy" },
+        el("div", { class: "allow-row" }, el("span", {}, whose), el("span", {}, el("b", {}, `day ${n.day}`), ` of ${n.days}`)),
+        el("div", { class: "allow-bar" }, el("span", { class: "this", style: `width:${((n.day / n.days) * 100).toFixed(1)}%` })),
+        el("p", { class: "hint" }, `Until ${n.day === n.days ? "tonight" : dayText(n.last_on)}, ${boughtText(n)} so far.`));
+    }
+
     /** What not buying my request puts toward what I'm saving for, as
      *  "$180 toward A trip"; null without a goal, or when it is the goal. */
     function toward(r) {
@@ -1276,12 +1345,14 @@
         }), more ? el("p", { class: "hint" }, `${more} more to rate after this.`) : null));
       // in each group, what happens soonest comes first
       const by = (s, when) => d.mine.filter((r) => r.state === s).sort((a, b) => Date.parse(a[when]) - Date.parse(b[when]));
+      // on a no-buy, nothing says to go buy
+      const holding = onNoBuy(d.no_buy);
       const approved = by("approved", "approval_ends").map((r) => {
         // where it's sold is beside the time left, so both buttons fit a line
         return tag(r, [el("span", { class: "go" }, untilText(r.approval_ends) + " left"), r.every ? " to start" : " to buy",
           r.link ? ` at ${linkHost(r.link)}` : "",
           r.approved_cents !== r.price_cents ? `, up to ${dollars(r.approved_cents)}` : "", r.time_asked ? ", more time asked for" : ""], null, [
-          r.link ? el("a", { class: "btn small yes", href: r.link, target: "_blank", rel: "noopener noreferrer" }, "open the shop") : null,
+          r.link ? el("a", { class: `btn small${holding ? "" : " yes"}`, href: r.link, target: "_blank", rel: "noopener noreferrer" }, "open the shop") : null,
           nav(`${BASE}/r/${r.id}?bought=1`, boughtLabel(r), { class: "btn small" })]);
       });
       const waiting = by("waiting", "asked_at").map((r) => {
@@ -1293,7 +1364,8 @@
         }, nudge));
         return tag(r, "asked " + ago(now() - Date.parse(r.asked_at)), null, nudge);
       });
-      const cooling = by("cooling", "decide_after").map((r) => tag(r, [el("span", { class: "sleep" }, untilText(r.decide_after)), ` until ${p} can say yes`], coolingBar(r)));
+      const cooling = by("cooling", "decide_after").map((r) => tag(r, [el("span", { class: "sleep" }, untilText(r.decide_after)),
+        r.waits_for_no_buy ? " until your no-buy is over" : ` until ${p} can say yes`], coolingBar(r)));
       const parked = by("parked", "parked_until").map((r) => tag(r, "back " + dateText(r.parked_until)));
       // absent from a server a deploy hasn't reached yet
       const ended = (d.ended || []).map((r) => tag(r, r.state === "refused" ? `${p} said no, ${dateText(r.ended_at)}`
@@ -1307,10 +1379,11 @@
         keepingIt(d.returns_due || []),
         stillUsing(subs),
         worth,
-        d.kept_year_cents || d.goal || d.allowance || d.buys ? el("section", { class: "group summary" },
+        d.no_buy || d.kept_year_cents || d.goal || d.allowance || d.buys ? el("section", { class: "group summary" },
+          noBuyLine(d.no_buy),
           d.kept_year_cents ? el("p", { class: "unspent" }, el("b", {}, dollars(d.kept_year_cents)), " asked for but not spent this year.") : null,
           goalLine(d.goal), allowanceLine(d.allowance), buysLine(d.buys)) : null,
-        group("Go buy it", "approved", approved),
+        holding ? group("Approved", "good until after your no-buy", approved) : group("Go buy it", "approved", approved),
         group(`Waiting on ${p}`, null, waiting),
         group("Sleeping on it", null, cooling),
         group("Later", "not now", parked),
@@ -1334,7 +1407,8 @@
           row("/history", "History", "what was asked for, and how it ended"),
           row("/stats", "Stats", "spending by month and by category"),
           row("/gifts", `Gift ideas for ${p}`, `what ${p} wants, or asked for and didn't buy`),
-          row("/goal", "Saving for something", "what you don't buy counts toward it")),
+          row("/goal", "Saving for something", "what you don't buy counts toward it"),
+          row("/no-buy", "No-buy", "days without buying, alone or together")),
         el("nav", { class: "panel", "aria-label": "Settings and account" },
           row("/settings", "Settings", "rules, notifications, and time zone"),
           row("/account", "Account", `${me.member.name}'s password, devices, and agents`)));
@@ -1689,7 +1763,7 @@
       const sleeping = d.sleeping.map((r) => {
         const wrap = el("div", { class: "tag-wrap", "data-id": String(r.id) });
         wrap.append(el("div", { class: "tag cooling" }, el("span", { class: "title" }, nav(`${BASE}/r/${r.id}`, r.title, { class: "cover" })),
-          el("span", { class: "meta" }, el("span", { class: "sleep" }, untilText(r.decide_after)), " until you can say yes"),
+          el("span", { class: "meta" }, el("span", { class: "sleep" }, untilText(r.decide_after)), r.waits_for_no_buy ? ` until ${p}'s no-buy is over` : " until you can say yes"),
           price(r.price_cents, "price", r.every), giftLine(r, () => render()) || "", coolingBar(r), coolingControls(r, wrap, () => render(), d)));
         return wrap;
       });
@@ -1707,6 +1781,7 @@
           r.time_asked ? [", ", el("span", { class: "sleep" }, "wants more time")] : null], null, give);
       });
       return show(
+        d.partner_no_buy ? el("section", { class: "group summary" }, noBuyLine(d.partner_no_buy, p)) : null,
         d.decide.length ? el("div", { class: "decide" }, d.decide.map((r) => decideCard(r, d.partner_allowance, d.partner_buys, d)))
           : el("p", { class: "empty" }, "Nothing to decide."),
         group(`${p} is sleeping on`, null, sleeping),
@@ -1804,6 +1879,9 @@
       const month = el("div", { id: "ask-month" });
       const pays = seg("How often is it paid?", "pays", Object.keys(PAYS), from.pays || "once");
       const every = () => PAYS[picked(f, "pays")] || null;
+      // a no-buy holds what is asked for in it, and an edit of that (NOD-74)
+      const noBuy = onNoBuy(rr.no_buy) && (!editing || Date.parse(r.asked_at) >= Date.parse(rr.no_buy.starts_at)) ? rr.no_buy : null;
+      const holds = (hours) => Boolean(noBuy) && Date.parse(noBuy.ends_at) > (editing ? Date.parse(r.asked_at) : now()) + hours * HOUR;
       const update = () => {
         const cents = parseDollars(priceBox.value);
         // the rules go by a year of it (NOD-54)
@@ -1824,11 +1902,16 @@
         } else if (yearly <= rules.ask_over_cents) {
           wait.className = "wait small";
           wait.replaceChildren(el("b", {}, `${dollars(rules.ask_over_cents)}${every() ? " a year" : ""} or under`),
-            editing ? " doesn't need asking. Withdraw this and log it as a small buy." : " doesn't need asking. Log it so it counts toward your spending.");
+            editing ? " doesn't need asking. Withdraw this and log it as a small buy."
+              : noBuy ? ` doesn't need asking, but you're on a no-buy until ${dayText(noBuy.last_on)}, and it counts as bought in it.`
+                : " doesn't need asking. Log it so it counts toward your spending.");
         } else {
           const hours = waitHours(rules, yearly);
           const comes = every() === "month" ? [el("b", {}, perText(yearly, "year")), ". "] : [];
-          if (hours === 0) {
+          if (holds(hours)) {
+            wait.className = "wait";
+            wait.replaceChildren(...comes, "You're on a no-buy ", el("b", {}, `until ${dayText(noBuy.last_on)}`), `. ${p} can decide after that, or skip the wait for something you need.`);
+          } else if (hours === 0) {
             wait.className = "wait none";
             wait.replaceChildren(...comes, el("b", {}, "No wait."), ` ${p} can decide as soon as you ask.`);
           } else {
@@ -1928,7 +2011,8 @@
           const v = again ? await api("POST", `/requests/${r.id}/again`, { draft: d })
             : await api("POST", editing ? `/requests/${r.id}/edit` : "/requests", d);
           if (!r) keepDraft(null);
-          say(editing ? "Saved." : v.state === "waiting" ? `Asked. ${p} can decide now.` : `Asked. You'll sleep on it first.`);
+          say(editing ? "Saved." : v.state === "waiting" ? `Asked. ${p} can decide now.`
+            : v.waits_for_no_buy ? "Asked. It waits until your no-buy is over." : "Asked. You'll sleep on it first.");
           await go(`${BASE}/r/${v.id}`, true);
         }, send);
       });
@@ -1999,7 +2083,7 @@
       const p = r.mine ? partnerName() : "you";
       switch (r.state) {
         case "cooling":
-          return `sleeping on it, ${untilText(r.decide_after)} left`;
+          return `${r.waits_for_no_buy ? "no-buy" : "sleeping on it"}, ${untilText(r.decide_after)} left`;
         case "waiting":
           return `waiting on ${p}`;
         case "parked":
@@ -2035,7 +2119,7 @@
       const withNote = (text) => [text, d.note || null];
       switch (e.kind) {
         case "asked":
-          return [`${who} asked${d.again_from ? " again" : ""} for ${perText(d.price_cents, d.every)}, ${d.wait_hours ? waitText(d.wait_hours) + " wait" : "no wait"}`];
+          return [`${who} asked${d.again_from ? " again" : ""} for ${perText(d.price_cents, d.every)}, ${d.no_buy_until ? `on a no-buy until ${dayText(d.no_buy_until)}` : d.wait_hours ? waitText(d.wait_hours) + " wait" : "no wait"}`];
         case "edited": {
           const changes = d.changes || [];
           const parts = changes.map((c) => {
@@ -2377,6 +2461,9 @@
         currentCents(r) === r.price_cents ? null : el("p", { class: "sub" }, `asked for ${perText(r.price_cents, r.every)}`),
         r.every && r.state === "bought" ? el("p", { class: "sub" }, `${r.paid_cents ? dollars(r.paid_cents) : "nothing"} paid since ${dateText(r.bought_at)}`) : null,
         open || r.state === "approved" ? insteadOf(r) : null,
+        // said where it's decided on, or bought (NOD-74)
+        (open || r.state === "approved") && onNoBuy(r.no_buy)
+          ? el("p", { class: "sub" }, `${r.mine ? "You're" : `${r.requester} is`} on a `, nav(BASE + "/no-buy", "no-buy"), ` until ${dayText(r.no_buy.last_on)}.`) : null,
         returnDay(r) ? el("p", { class: "sub" }, `can be returned until ${dayText(r.return_by)}`) : null,
         r.time_asked && (r.state === "approved" || r.state === "expired")
           ? el("p", { class: "sub" }, `${r.mine ? "You" : r.requester} asked for more time to buy it.`) : null,
@@ -2741,7 +2828,7 @@
           "Ask for things, change or withdraw what you asked for, and comment.",
           "Decide on what your partner asks for, or skip its wait.",
           "Mark things bought, not bought, or returned, log small buys, and keep your list of things you want.",
-        ]), el("p", {}, "It can't approve what you ask for, or change the rules, your account, your ratings, or what you're saving for. It isn't shown what is marked as a gift. It doesn't buy anything: it only tells nod what you did.")),
+        ]), el("p", {}, "It can't approve what you ask for, or change the rules, a no-buy, your account, your ratings, or what you're saving for. It isn't shown what is marked as a gift. It doesn't buy anything: it only tells nod what you did.")),
         part("Keeping an eye on it", list("ul", [
           "What it does is done as you. Your partner hears of it as usual, and the request's history names the app.",
           "You get a notification when an app is connected, and when one acts on what your partner asked for.",
@@ -2991,6 +3078,99 @@
         el("p", { class: "hint" }, `Only you see this, not ${partnerName()}.`));
     }
 
+    /** The form that starts a no-buy, for whichever of us has none, with the
+     *  days it would have as they're picked. */
+    function noBuyForm(free) {
+      const p = partnerName();
+      const today = dayValue(0);
+      const spans = noBuySpans(today);
+      const f = el("form", { class: "form", id: "no-buy-form" });
+      const who = free.length > 1 ? seg("Who is it for?", "who", [["me", "me"], ["partner", p], ["both", "both of us"]], "me") : null;
+      const when = seg("When?", "when", [...spans.map(([name]) => name), "pick days"], "a week");
+      const first = input({ type: "date", value: today, min: today, max: addDays(today, NO_BUY_AHEAD) });
+      const last = input({ type: "date", value: addDays(today, 13), min: today, max: addDays(today, NO_BUY_AHEAD + 365) });
+      const days = el("div", { class: "pair", hidden: true }, field("First day", first), field("Last day", last));
+      const text = el("div", { class: "wait", "aria-live": "polite" });
+      const send = el("button", { class: "btn yes", type: "submit" }, "start it");
+      const members = () => (!who || picked(f, "who") === "both" ? free : [picked(f, "who")]);
+      const span = () => {
+        const found = spans.find(([name]) => name === picked(f, "when"));
+        return found ? found.slice(1) : [first.value, last.value];
+      };
+      const update = () => {
+        const [from, to] = span();
+        const whom = members();
+        days.hidden = picked(f, "when") !== "pick days";
+        send.textContent = from > today ? "plan it" : "start it";
+        const ends = whom.length > 1 ? "Neither of you can end your own early, only the other's."
+          : whom[0] === "me" ? `Only ${p} can end it early.` : `Only you can end it early, not ${p}.`;
+        const n = from && to && to >= from ? countDays(from, to) : 0;
+        text.replaceChildren(...(n ? [el("b", {}, spanText(from, to)), `, ${daysText(n)}. ${ends}`] : ["Pick the first day and the last one."]));
+      };
+      f.append(who || "", when, days, text, el("div", { class: "form-actions" }, send));
+      f.addEventListener("input", update);
+      f.addEventListener("change", update);
+      update();
+      f.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const [from, to] = span();
+        if (!from) return wrong("Pick the first day.", first);
+        if (!to || to < from) return wrong("Pick a last day that isn't before the first.", last);
+        const whom = members();
+        return act(async () => {
+          const v = await api("POST", "/no-buy", { first_on: from, last_on: to,
+            members: whom.map((m) => (m === "me" ? me.member.id : me.partner.id)) });
+          say(from > today ? `Planned. It begins ${dayText(from)}.` : `Started. It runs until ${dayText(to)}.`, () => act(async () => {
+            for (const id of v.set) await api("POST", `/no-buy/${id}/end`);
+            say("Called off.");
+            await render();
+          }));
+          await render();
+        }, send);
+      });
+      return f;
+    }
+
+    /** No-buys: days in which one or both of us mean to buy nothing
+     *  (NOD-74). */
+    async function noBuyPage() {
+      const d = await load("/no-buy");
+      if (!d) return undefined;
+      clearNotes(BASE + "/no-buy");
+      const p = partnerName();
+      const status = (n, name) => {
+        if (!n) return null;
+        const early = n.can === "end";
+        const b = n.can ? el("button", { class: "btn small", type: "button" }, early ? "end it early" : "call it off") : null;
+        if (b) b.addEventListener("click", () => {
+          if (win.confirm && !win.confirm(early ? `End ${name}'s no-buy early? What ${name} asked for in it no longer waits for it to be over.`
+            : `Call off ${name ? `${name}'s` : "your"} no-buy?`)) return undefined;
+          return act(async () => {
+            await api("POST", `/no-buy/${n.id}/end`);
+            say(early ? "Ended." : "Called off.");
+            await render();
+          }, b);
+        });
+        return el("div", { class: "no-buy-now" }, noBuyLine(n, name, true),
+          b || el("p", { class: "hint" }, onNoBuy(n) ? `Only ${p} can end it early.` : `Only ${p} can call it off.`));
+      };
+      const free = [d.no_buy ? null : "me", d.partner_no_buy ? null : "partner"].filter(Boolean);
+      const past = d.past.map((n) => {
+        const notSpent = n.kept_cents ? `, ${dollars(n.kept_cents)} asked for but not spent` : "";
+        return el("li", {}, el("span", { class: "title" }, spanText(n.first_on, n.last_on)),
+          el("span", { class: "meta" }, `${n.early ? "ended early after " : ""}${daysText(n.days)}, ${boughtText(n)}${notSpent}`),
+          el("span", { class: "amt" }, n.member_id === me.member.id ? "you" : p));
+      });
+      const set = [status(d.no_buy), status(d.partner_no_buy, p)].filter(Boolean);
+      return show(backToMore(),
+        el("h1", { class: "lede" }, "No-buy"),
+        el("p", {}, "Days in which one or both of you mean to buy nothing. What is asked for waits until they're over, and the other one can skip that wait for something needed."),
+        el("p", { class: "hint" }, "Subscriptions renew as usual, and approvals last until at least a week after."),
+        set.length ? el("section", { class: "group" }, set) : null,
+        free.length ? el("section", { class: "group" }, el("h2", {}, free.length > 1 ? "Start one" : free[0] === "me" ? "One for you" : `One for ${p}`), noBuyForm(free)) : null,
+        past.length ? el("section", { class: "group" }, el("h2", {}, "Past"), el("ul", { class: "smalls" }, past)) : null);
+    }
+
     /** What was spent each month as columns, oldest first, with the picked
      *  month's figure above them; the newest to start with (NOD-36). Null
      *  until there are two months to compare. */
@@ -3219,6 +3399,7 @@
       stats: statsPage,
       gifts: giftsPage,
       goal: goalPage,
+      no_buy: noBuyPage,
       wants: wantsPage,
       more: morePage,
       connect: connectPage,
@@ -3293,7 +3474,7 @@
   }
 
   if (typeof module === "object" && module.exports) {
-    module.exports = { createNod, dollars, perText, yearCents, costText, parseDollars, daysText, priceInput, waitText, waitHours, left, ago, deviceName, linkHost, cleanLink, sharedAsk, sameThing, parseRoute, keyBytes, sameKey };
+    module.exports = { createNod, dollars, perText, yearCents, costText, parseDollars, daysText, priceInput, waitText, waitHours, left, ago, deviceName, linkHost, cleanLink, sharedAsk, sameThing, noBuySpans, parseRoute, keyBytes, sameKey };
   } else {
     createNod(root).start();
   }

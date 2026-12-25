@@ -9,6 +9,7 @@ pub mod goals;
 pub mod handlers;
 pub mod mcp;
 pub mod money;
+pub mod no_buy;
 pub mod notify;
 pub mod push;
 pub mod requests;
