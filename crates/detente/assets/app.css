@@ -357,6 +357,7 @@ p[role=status]:empty { display: none; }
 .held > .copy[aria-label=Copied] { color: var(--good); }
 .text pre { overflow-x: auto; padding: 8px; background: var(--panel); border-radius: 6px; font-size: 13px; }
 .text code { font: 0.9em ui-monospace, Menlo, Consolas, monospace; padding: 1px 4px; border-radius: 4px; background: var(--panel); }
+.text code.whole { white-space: nowrap; }
 .text pre code { padding: 0; background: none; font-size: inherit; }
 .text .held > pre { min-height: 36px; margin: 0; padding-right: 44px; }
 .text h1, .text h2, .text h3, .text h4, .text h5, .text h6 { margin: 16px 0 6px; line-height: 1.3; }
@@ -376,7 +377,9 @@ p[role=status]:empty { display: none; }
 .text th, .text td { padding: 4px 10px; border: 1px solid var(--line); }
 .text th { background: var(--panel); }
 .text kbd { padding: 1px 5px; border: 1px solid var(--line); border-radius: 4px; font-size: 0.85em; }
-.text details > summary { cursor: pointer; }
+/* As tall as a finger needs. */
+.text details > summary { padding: 9px 0; cursor: pointer; }
+.text details[open] > summary { margin-bottom: -6px; }
 /* GitHub's suggestion and diff blocks, and the code it highlights. */
 .text .blob-code-addition, .text .pl-mi1 { background: var(--add); }
 .text .blob-code-deletion, .text .pl-md { background: var(--del); }

@@ -4689,7 +4689,7 @@ test("a mention is finished with a tap, and an issue has a bar", async () => {
 
 test("a block of code in what was written is copied by its button", async () => {
   const issue = { id: "I_9", number: 9, title: "Nine", url: "https://github.com/o/r/issues/9", state: "OPEN", createdAt: when, updatedAt: when, author: { login: "ann" },
-    bodyHTML: "<ul><li>Run<pre><code>make <span>it</span>\n  now\n</code></pre></li></ul><p><code>inline</code></p>", comments: { totalCount: 0, nodes: [] }, repository: { viewerPermission: "READ" } };
+    bodyHTML: "<ul><li>Run<pre><code>make <span>it</span>\n  now\n</code></pre></li></ul><p><code>--inline</code> <code>cargo test --workspace --all</code></p>", comments: { totalCount: 0, nodes: [] }, repository: { viewerPermission: "READ" } };
   const later = [];
   const { view, window } = await page("/issue/o/r/9", { "/api/issue/o/r/9": issue }, (w) => {
     const real = w.setTimeout.bind(w);
@@ -4697,6 +4697,8 @@ test("a block of code in what was written is copied by its button", async () => 
   });
   const copies = view.querySelectorAll("button.copy");
   assert.equal(copies.length, 1);
+  // What is short is not cut between lines.
+  assert.deepEqual([...view.querySelectorAll("code.whole")].map((code) => code.textContent), ["--inline"]);
   const [copy] = copies;
   // Not allowed by the browser: it is selected.
   copy.click();

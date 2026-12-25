@@ -1486,6 +1486,8 @@
       link.target = "_blank";
       link.rel = "noopener noreferrer";
     }
+    // A name or a flag is on one line: `--dry-run` would be cut at its dashes.
+    for (const code of body.querySelectorAll(":not(pre) > code")) if (code.textContent.length < 24) code.classList.add("whole");
     for (const code of body.querySelectorAll("pre")) {
       const held = el("div", { class: "held" });
       code.replaceWith(held);

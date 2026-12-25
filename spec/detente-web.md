@@ -735,7 +735,8 @@ shown by its address, which says so. The commits in the conversation lead to the
 ### DWEB-94
 A block of code in anything GitHub renders (descriptions, comments, READMEs, releases, previews) has a
 button in its corner that copies it, and says so for two seconds. Where the browser does not allow it,
-the block is selected to be copied by hand.
+the block is selected to be copied by hand. Code of under 24 characters within a line stays on one, so
+a flag is not cut at its dashes, and the line that folds a `<details>` is as tall as a finger needs.
 
 ### DWEB-95
 A commit's message, and the title of the page of a commit, pull request, issue, or run, link what they
