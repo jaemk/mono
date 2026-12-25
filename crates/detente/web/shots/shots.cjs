@@ -408,7 +408,8 @@ function answer(url) {
   if (size === "wide") {
     await page.evaluate(() => window.localStorage.setItem("detente:split", "on"));
     await open(`/pr/cli/cli/${number}`, ".pair");
-    await page.locator(".file").nth(3).evaluate((e) => e.scrollIntoView());
+    await page.locator(".file").nth(4).evaluate((e) => e.scrollIntoView());
+    await page.locator(".pair:has(.del + .add)").first().evaluate((e) => e.scrollIntoView({ block: "center" }));
     await shot("split");
   }
   await open(`/pr/cli/cli/${number}`, ".ln");

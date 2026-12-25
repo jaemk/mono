@@ -464,12 +464,18 @@ p[role=status]:empty { display: none; }
   .columns > :first-child { position: sticky; top: 0; max-height: calc(100vh - 64px); overflow-y: auto; }
   .columns .files .to .path { flex-basis: 100%; }
   .ln .twin { display: block; }
-  .pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  .pair > :first-child, .ln .c:has(~ .twin) { border-right: 1px solid var(--line); }
+  /* What is under a line is under it on its side, whichever comes first. */
+  .pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-auto-flow: dense; background: var(--panel); }
+  .pair > .del { grid-area: 1 / 1; }
+  .pair > .add { grid-area: 1 / 2; }
+  .pair > :not(.ln) { grid-column: 1; }
+  .pair > .add ~ :not(.ln) { grid-column: 2; }
+  .pair > .del, .ln .c:has(~ .twin) { border-right: 1px solid var(--line); }
+  .pair > .add:first-child { border-left: 1px solid var(--line); }
   /* Long lines wrap: two halves do not scroll as one. */
   .nowrap .diff:has(.twin, .pair) { display: block; }
   /* Selecting code keeps to the side it was begun on. */
-  [data-side=old] .twin, [data-side=old] .pair > :last-child, [data-side=new] .c:has(~ .twin), [data-side=new] .pair > :first-child { user-select: none; }
+  [data-side=old] .twin, [data-side=old] .pair > .add, [data-side=new] .c:has(~ .twin), [data-side=new] .pair > .del { user-select: none; }
   .nowrap .ln:has(.twin) .c, .nowrap .pair .ln .c { white-space: pre-wrap; overflow-wrap: anywhere; }
 }
 .preview { min-height: 88px; padding: 8px 10px; border: 1px dashed var(--line); border-radius: 8px; }

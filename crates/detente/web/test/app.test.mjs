@@ -7390,10 +7390,9 @@ test("a wide window has the files beside the code, and the two sides beside each
   assert.deepEqual([one.isConnected, view.querySelector(".skeleton")], [true, null], "the page stays until it is made anew");
   await settle(window);
   assert.equal(one.isConnected, false);
-  const texts = (root) => [...root.querySelectorAll(":scope > .ln")].map((l) => l.querySelector(".c").textContent);
-  const pairs = [...view.querySelectorAll(".pair")].map((p) => [...p.children].map(texts));
-  assert.deepEqual(pairs, [[["two"], ["TWO", "<script>"]], [["x"], ["y no newline at end"]]]);
-  assert.ok(view.querySelector(".pair > :last-child > .thread"), "a thread is on its side");
+  // Each line removed is in a row with the one in its place, so they stay level when one wraps.
+  const pairs = [...view.querySelectorAll(".pair")].map((p) => [...p.children].map((l) => (l.matches(".ln") ? `${l.classList[1]} ${l.querySelector(".c").textContent}` : "thread")));
+  assert.deepEqual(pairs, [["del two", "add TWO", "thread"], ["add <script>"], ["del x", "add y no newline at end"]]);
   const both = view.querySelector(".ln:has(.twin)");
   assert.deepEqual([...both.querySelectorAll(".n")].map((n) => n.textContent), ["1", "1"]);
   assert.equal(both.querySelectorAll("[aria-hidden=true].c").length, 1, "the copy is not read out");
@@ -7403,7 +7402,7 @@ test("a wide window has the files beside the code, and the two sides beside each
     on.dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
     return diff.dataset.side;
   };
-  assert.deepEqual([begin(both.querySelector(".c")), begin(both.querySelector(".c.twin")), begin(view.querySelector(".pair > :first-child .c")), begin(view.querySelector(".pair > :last-child .c"))],
+  assert.deepEqual([begin(both.querySelector(".c")), begin(both.querySelector(".c.twin")), begin(view.querySelector(".pair > .del .c")), begin(view.querySelector(".pair > .add .c"))],
     ["old", "new", "old", "new"]);
   // Lines the diff leaves out are on both sides when shown, numbered as the new file's.
   const text = Array.from({ length: 30 }, (_, n) => `line ${n + 1}`).join("\n");
@@ -7414,6 +7413,15 @@ test("a wide window has the files beside the code, and the two sides beside each
   await settle(window);
   const shown = [...view.querySelectorAll(".ln")].find((l) => /line 5/.test(l.textContent));
   assert.deepEqual([...shown.querySelectorAll(".n, .c")].map((n) => n.textContent), ["", "line 5", "5", "line 5"]);
+  // A line without one in its place is alone in its row, and a file of one side only is as wide as the page.
+  const runs = { patch: "@@ -1,4 +1,3 @@\n-a\n-b\n+c\n-d\n+e\n f" };
+  const files = answers(pull(), [file("a.rs", runs), file("b.rs", { ...runs, status: "added" }), file("c.rs", { ...runs, status: "removed" })]);
+  const more = await page("/pr/o/r/7", files, (w) => {
+    wide(w);
+    w.localStorage.setItem("detente:split", "on");
+  });
+  const drawn = [...more.view.querySelectorAll(".file .diff")].map((f) => [...f.querySelectorAll(".pair, .diff > .ln")].map((l) => [...l.querySelectorAll(".c")].map((c) => c.textContent).join(" ")));
+  assert.deepEqual(drawn, [["a c", "b", "d e", "f f"], ["a", "b", "c", "d", "e", "f"], ["a", "b", "c", "d", "e", "f"]]);
   // Kept, but one column where there is no room.
   const narrow = await page("/pr/o/r/7", given, (w) => w.localStorage.setItem("detente:split", "on"));
   assert.equal(narrow.view.querySelector(".pair"), null);

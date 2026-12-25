@@ -3993,7 +3993,7 @@
           const shown = [];
           for (let n = a; n <= b; n++) {
             const line = el("div", { class: "ln" }, el("span", { class: "n" }, String(n)), el("span", { class: "s" }), code(all[n - 1] ?? "", found));
-            if (split()) {
+            if (beside) {
               // The number is the new file's.
               twin(line, n);
               line.firstChild.textContent = "";
@@ -4191,6 +4191,35 @@
       element.scrollIntoView({ block: "start" });
     }
 
+    /** Whether the old and new code are side by side: a file that has only one of them is as wide as the page. */
+    const beside = split() && !["added", "removed"].includes(file.status);
+    /** The runs of changed lines: in each those removed, and those added in their place. */
+    function runs() {
+      const all = [];
+      rows.forEach((row, i) => {
+        if (!"+-".includes(row.kind)) return;
+        const before = rows[i - 1]?.kind;
+        if (row.kind !== before && !(row.kind === "+" && before === "-")) all.push({ was: [], now: [] });
+        all.at(-1)[row.kind === "-" ? "was" : "now"].push(lineAt.get(i));
+      });
+      return all;
+    }
+    /** `line` with the threads and boxes under it. */
+    const along = (line) => {
+      const all = [line];
+      while (all.at(-1).nextElementSibling?.matches(".thread, .note")) all.push(all.at(-1).nextElementSibling);
+      return all;
+    };
+    /** Puts each line removed beside the one added in its place, in a row of their own, which keeps them level. */
+    function pairUp() {
+      for (const { was, now } of runs()) {
+        const place = el("div", {});
+        (was[0] || now[0]).before(place);
+        place.replaceWith(...Array.from({ length: Math.max(was.length, now.length) }, (_, n) =>
+          el("div", { class: "pair" }, present([was[n], now[n]]).flatMap(along))));
+      }
+    }
+
     function make() {
       if (made) return;
       made = true;
@@ -4249,24 +4278,9 @@
       const open = { old: {}, now: {} };
       const carried = (kind) => (kind === "-" ? open.old : open.now);
       const differ = wordsIn(rows);
-      const sides = split();
       // What is selected is of the side it was begun on: the other's lines are between its own.
-      if (sides) body.addEventListener("pointerdown", ({ target }) => { body.dataset.side = target.closest(".twin, .pair > :last-child") ? "new" : "old"; });
-      // Side by side, the lines removed and those added in their place.
-      let pair = null;
-      const place = (kind) => {
-        if (!sides || !"+-".includes(kind)) {
-          pair = null;
-          return body;
-        }
-        if (!pair || (kind === "-" && pair.now.childNodes.length)) {
-          pair = { was: el("div", {}), now: el("div", {}) };
-          body.append(el("div", { class: "pair" }, pair.was, pair.now));
-        }
-        return kind === "-" ? pair.was : pair.now;
-      };
+      if (beside) body.addEventListener("pointerdown", ({ target }) => { body.dataset.side = target.closest(".twin, .pair > .add") ? "new" : "old"; });
       rows.forEach((row, i) => {
-        const into = place(row.kind);
         if (row.kind === "@") {
           open.old = {};
           open.now = {};
@@ -4295,15 +4309,16 @@
             });
           }
           if (row.kind === " ") open.old = { open: open.now.open };
-          if (sides && row.kind === " ") {
+          if (beside && row.kind === " ") {
             twin(line, row.now);
             line.firstChild.textContent = String(row.was);
           }
-          into.append(line);
+          body.append(line);
           lineAt.set(i, line);
         }
-        into.append(...(under.get(i) || []));
+        body.append(...(under.get(i) || []));
       });
+      if (beside) pairUp();
       // What follows the last hunk, of unknown length until it is read.
       const below = rows.reduce((most, r) => Math.max(most, r.now || 0), 0) + 1;
       if (below > 1 && !["added", "removed"].includes(file.status) && !rows.at(-1).cut) body.append(gap(below, null, ""));
