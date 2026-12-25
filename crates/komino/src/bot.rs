@@ -169,6 +169,9 @@ impl Mind {
         let at = |k: &str| p[k].as_u64().map(|n| n as usize);
         let actor = e.player.as_deref();
         match e.kind {
+            // a card taken on an earlier turn went back to the pile if that
+            // turn was skipped
+            "draw" => self.taken = None,
             "take" => {
                 if let (Some(player), Some(v)) = (actor, p["value"].as_i64()) {
                     self.taken = Some((player.to_string(), v as i8));
@@ -293,7 +296,10 @@ fn targets<'a>(g: &'a Game, me: usize) -> impl Iterator<Item = (usize, usize)> +
 pub fn turn_action(g: &Game, mind: &Mind, rng: &mut impl rand::Rng) -> Action {
     let me = mind.seat;
     let mut worst = mind.own_worst(g);
-    let worst_worth = worst.first().map_or(i32::MIN, |&s| mind.worth(me, s));
+    let worst_worth = worst.first().map(|&s| mind.worth(me, s));
+    // how much a card of value `v` saves over its worst card; with no cards
+    // there is nothing to swap it for
+    let saves = |v: i32| worst_worth.map_or(0, |w| w - v);
     // a weaker bot sometimes swaps into the wrong slot
     if chance(rng, mind.level.slip()) {
         if let Some(slot) = pick(&worst, rng) {
@@ -314,24 +320,21 @@ pub fn turn_action(g: &Game, mind: &Mind, rng: &mut impl rand::Rng) -> Action {
                 return Action::Komino;
             }
             match g.discard.last() {
-                Some(&top) if i32::from(top) <= 2 && worst_worth - i32::from(top) >= 4 => {
-                    Action::Take
-                }
+                Some(&top) if top <= 2 && saves(i32::from(top)) >= 4 => Action::Take,
                 _ => Action::Draw,
             }
         }
-        Stage::Drawn { card } => match worst.first() {
+        Stage::Drawn { card } => match (worst.first(), saves(i32::from(card))) {
             // a special card is worth more as a move than a middling swap
-            Some(&slot)
-                if i32::from(card) + 1 < worst_worth
-                    && (special(card).is_none() || worst_worth - i32::from(card) >= 4) =>
-            {
+            (Some(&slot), saved) if saved > 1 && (special(card).is_none() || saved >= 4) => {
                 Action::Swap { slot }
             }
             _ => Action::Discard,
         },
-        Stage::Taken { .. } => Action::Swap {
-            slot: worst.first().copied().unwrap_or(0),
+        // its last card can be given away while it holds this one (RULE-11)
+        Stage::Taken { .. } => match worst.first() {
+            Some(&slot) => Action::Swap { slot },
+            None => Action::Discard,
         },
         Stage::Earned { mv } => {
             if special_step(g, mind, mv, rng).is_some() {
@@ -344,7 +347,7 @@ pub fn turn_action(g: &Game, mind: &Mind, rng: &mut impl rand::Rng) -> Action {
         Stage::Looked { seat, slot } => {
             let seen = mind.get(seat, slot).map_or(UNSEEN, i32::from);
             match worst.first() {
-                Some(&mine) if seat != me && seen + 1 < worst_worth => {
+                Some(&mine) if seat != me && saves(seen) > 1 => {
                     Action::LookSwap { slot: Some(mine) }
                 }
                 _ => Action::LookSwap { slot: None },

@@ -58,7 +58,8 @@ A room with no member activity for 30 days is deleted along with its games and s
 ### ROOM-12
 A member is `present` while at least one websocket from their cookie is connected to the room,
 and `away` otherwise. Sockets refresh a 25 second presence lease every 10 seconds, and joining
-or opening the room grants one lease. Presence is shown next to each name.
+or opening the room grants one lease. A socket whose peer goes silent is closed (RT-22), so it
+stops refreshing the lease. Presence is shown next to each name.
 
 ### ROOM-13
 Leaving (closing the tab or navigating away) does not remove membership. A returning member

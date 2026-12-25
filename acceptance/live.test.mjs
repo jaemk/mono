@@ -627,6 +627,9 @@ test("komino plays a sealed round with an observer watching", async (t) => {
     assert.match(page, new RegExp(`id="${id}"`), `komino page #${id}`);
   }
   for (const word of ["memory_marks", "discard_recent", "miniFace", "match_over", "onKey"]) assert.match(script, new RegExp(word), `komino app.js ${word}`);
+  // the lobby, and keeping a phone's hand in view and its screen on (UI-45 - UI-47)
+  for (const id of ["lobby-hand", "create", "set-summary", "settings-form", "join-form"]) assert.match(page, new RegExp(`id="${id}"`), `komino page #${id}`);
+  for (const word of ["showHand", "wakeLock"]) assert.match(script, new RegExp(word), `komino app.js ${word}`);
 
   const server = await host.json("GET", "/komino/api/key");
   assert.match(server.kid, /^[0-9a-f]{16}$/);
@@ -694,7 +697,8 @@ test("komino plays a sealed round with an observer watching", async (t) => {
 
   const ws = socket(watcher, `/komino/r/${code}/watch/ws`);
   t.after(() => ws.close());
-  const first = await nextMessage(ws, (m) => m.type === "view");
+  // a beat follows the view, so a page can tell a dead socket (RT-22)
+  const [first] = await Promise.all(["view", "beat"].map((type) => nextMessage(ws, (m) => m.type === type)));
   assert.equal(first.view.observer, true);
   ws.send(JSON.stringify({ type: "ready", ref: 1 }));
   const refused = await nextMessage(ws, (m) => m.type === "result");

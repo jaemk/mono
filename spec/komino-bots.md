@@ -34,7 +34,9 @@ the draw for its worst card when it is lower by more than 1 (by 4 or more for a 
 else discarding it. It uses an earned move when it has a use for it: peeking at its unseen
 cards, then at unseen cards in other hands; blind swapping a known card of 7 or more for a
 known lower or unseen card; and after a look, swapping its worst card for the seen one when
-that is lower by more than 1.
+that is lower by more than 1. With no cards it draws and discards. It takes no step while a
+match window (RT-17) is open. When the game refuses a step it draws, else takes the discard,
+else passes, so a bot never holds up a game.
 
 ### BOT-5
 Each bot has a level, `easy`, `normal` (the default), or `hard`, chosen when it is added

@@ -60,7 +60,7 @@ test("hands lay out in two rows, wide ones marked to shrink", async (t) => {
   const g = makeGame({ hand_size: 9, seats: [seat("p0", nine), seat("p1", nine)] });
   const page = await boot({ view: makeView(g) });
   t.after(page.stop);
-  const grids = [...page.doc.querySelectorAll(".slots")];
+  const grids = [...page.doc.querySelectorAll("#table .slots")];
   assert.equal(grids.length, 2);
   for (const grid of grids) {
     assert.equal(grid.style.getPropertyValue("--cols").trim(), "5");
@@ -69,7 +69,7 @@ test("hands lay out in two rows, wide ones marked to shrink", async (t) => {
   }
   // a game without hand_size is a 4 card game
   page.push(makeView(makeGame()));
-  const grid = page.doc.querySelector(".slots");
+  const grid = page.doc.querySelector("#table .slots");
   assert.equal(grid.style.getPropertyValue("--cols").trim(), "2");
   assert.equal(grid.classList.contains("wide"), false);
 });

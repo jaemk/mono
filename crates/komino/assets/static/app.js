@@ -16,7 +16,11 @@
     blind_swap: { color: "#7b4bc9", label: "blind swap" },
     look_swap: { color: "#d0393b", label: "look and swap" },
   };
+  const MIN_BACKOFF = 500;
   const MAX_BACKOFF = 10000;
+  // the server beats every 10s (handlers.rs HEARTBEAT); a socket quiet for
+  // this long is dead, even if the browser hasn't noticed (RT-22)
+  const QUIET_MS = 25000;
   // how long a card stays marked after an event, and a flying card's trip
   const FX_MS = 1400;
   const FLY_MS = 700;
@@ -59,7 +63,7 @@
   const KEYS = {
     d: (l) => l === "draw",
     t: (l) => l.startsWith("take "),
-    x: (l) => l.startsWith("discard"),
+    x: (l) => l.startsWith("discard") || l.startsWith("put back "),
     u: (l) => l.startsWith("use "),
     e: (l) => l === "end turn" || l === "skip move" || l === "keep my cards",
     m: (l) => l.startsWith("match ") || l === "cancel match",
@@ -388,6 +392,7 @@
     // canonical upper-case code, so it must match the decrypt aad
     const code = path[1] && path[1].toUpperCase();
     const watching = Boolean(path[2]);
+    const title = code ? `room ${code} - ${TITLE}` : TITLE;
     const accountPage = /^\/komino\/account\/?$/.test(win.location.pathname);
     let view = null;
     let me = null;
@@ -397,7 +402,12 @@
     let defaultName = "";
     let accountMode = "signin";
     let ws = null;
-    let backoff = 500;
+    let backoff = MIN_BACKOFF;
+    // the pending reconnect, and whether the socket is down (RT-8)
+    let retry = null;
+    let offline = false;
+    // when this socket last carried anything, once it has carried a beat
+    let heard = null;
     let sel = null; // pending selection: { key, kind, ...fields }
     let matchMode = false;
     let ticker = null;
@@ -487,6 +497,14 @@
       const s = g.seats[seat] && g.seats[seat].slots[slot];
       return s !== null && s !== undefined;
     }
+    // with no card left there is nothing to swap or give
+    function holdsCard(g) {
+      return g.seats[g.me].slots.some((s) => s !== null);
+    }
+    // a taken discard has to be swapped in (RULE-11)
+    function canTake(g) {
+      return g.discard_top !== null && holdsCard(g);
+    }
     function turnKey(g) {
       return `t:${g.id}:${g.turn_seq}:${g.status}:${g.turn}:${JSON.stringify(g.stage)}`;
     }
@@ -516,6 +534,11 @@
     // hands are two rows, the second nearest the player (SET-5)
     function columns(g) {
       return Math.ceil((g.hand_size || 4) / 2);
+    }
+    // the row players see while peeking (RULE-7)
+    function nearRow(g) {
+      const near = (g.hand_size || 4) - columns(g);
+      return near === 2 ? "bottom two cards" : `bottom ${near} cards`;
     }
     // ---------------------------------------------------------------- secrets
 
@@ -582,8 +605,9 @@
           })
           .catch((err) => {
             if (closed) return;
-            // a peek is revealed once; anything else may be asked for again
-            if (!k.startsWith("p:")) asked.delete(k);
+            // a peek is revealed once, so only one the server never answered
+            // is worth asking for again
+            if (!k.startsWith("p:") || !["already_revealed", "forbidden"].includes(err.code)) asked.delete(k);
             if (err.code !== "already_revealed") toast(err.message || "could not reveal the card");
           });
       }
@@ -621,12 +645,18 @@
     }
 
     async function api(method, url, body) {
-      const resp = await win.fetch(url, {
-        method,
-        headers: body ? { "content-type": "application/json" } : {},
-        body: body ? JSON.stringify(body) : undefined,
-        credentials: "same-origin",
-      });
+      let resp;
+      try {
+        resp = await win.fetch(url, {
+          method,
+          headers: body ? { "content-type": "application/json" } : {},
+          body: body ? JSON.stringify(body) : undefined,
+          credentials: "same-origin",
+        });
+      } catch (_) {
+        // the browser's own message differs by browser and says little
+        throw Object.assign(new Error("can't reach komino, check your connection"), { code: "offline" });
+      }
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) throw Object.assign(new Error(data.message || "request failed"), { code: data.code });
       return data;
@@ -711,7 +741,7 @@
     function alertOff() {
       if (!waiting) return;
       waiting = false;
-      doc.title = TITLE;
+      doc.title = title;
       setIcon(ICON);
     }
     function navigatorOf() {
@@ -1004,38 +1034,41 @@
     // effects for the events newer than the last one seen in this game; the
     // first view only records where it starts (UI-23)
     function playEvents(before, g) {
-      if (!g) return;
       const events = view.events || [];
       const last = seenEvent;
-      seenEvent = { game: g.id, id: events.length ? events[0].id : 0 };
+      seenEvent = { game: g ? g.id : null, id: events.length ? events[0].id : 0 };
+      if (!last || !g) return;
+      const started = last.game !== g.id;
+      const fresh = events.filter((e) => started || e.id > last.id).reverse();
+      // marks follow every move, even ones too many to animate
+      if (!started && marksOn()) fresh.forEach(followMarks);
+      const lines = [];
+      const said = [];
       let at = 0;
-      if (last) {
-        const fresh = events.filter((e) => last.game !== g.id || e.id > last.id).reverse();
-        // marks follow every move, even ones too many to animate
-        if (last.game === g.id && marksOn()) fresh.forEach(followMarks);
-        const lines = [];
-        const said = [];
-        for (const e of fresh.slice(-6)) {
-          effect(e, g, at);
-          at += 0.25;
-          if (e.kind !== "ready") said.push(describe(e, g));
-          if (e.player !== me && e.kind !== "ready") lines.push({ text: describe(e, g), mine: aboutMe(e, g), seat: seatOfPlayer(g, e.player) });
-          if (e.player === me && e.kind === "match" && !(e.payload || {}).ok && navigatorOf().vibrate) navigatorOf().vibrate(200);
-        }
-        if (lines.length) caption(lines);
-        if (said.length) announce(said.join(". "));
+      for (const e of fresh.slice(-6)) {
+        effect(e, g, at);
+        at += 0.25;
+        if (e.kind !== "ready") said.push(describe(e, g));
+        if (e.player !== me && e.kind !== "ready") lines.push({ text: describe(e, g), mine: aboutMe(e, g), seat: seatOfPlayer(g, e.player) });
+        if (e.player === me && e.kind === "match" && !(e.payload || {}).ok && navigatorOf().vibrate) navigatorOf().vibrate(200);
       }
+      if (lines.length) caption(lines);
+      // the steps no event tells of
+      if (started && g.status === "peeking" && g.me !== null) said.push(`memorize your ${nearRow(g)}, then press ready`);
+      if (!started && g.status === "scoring" && before.status !== g.status) said.push("last chance to match");
       // a chime when your turn starts, and an alert if the page is hidden
-      if (before && before.id === g.id && myTurn(g) && !(inPlay(before) && before.turn === g.turn)) {
+      if (!started && myTurn(g) && !(inPlay(before) && before.turn === g.turn)) {
         play("turn", at);
-        announce("your turn");
+        said.push("your turn");
         alertOn("your turn");
       }
+      if (said.length) announce(said.join(". "));
       if (!myOwe(before) && myOwe(g)) alertOn("give a card for your match");
-      if (before && before.id !== g.id && g.me !== null) alertOn("a new game started");
+      if (started && g.me !== null) alertOn("a new game started");
     }
 
-    // screen readers hear each new event, your own included (UI-42)
+    // screen readers hear each new event, your own included, in one message
+    // per view, since a second would cut off the first (UI-42)
     function announce(text) {
       const el = $("announce");
       // a changed text is read again even when it repeats
@@ -1139,7 +1172,7 @@
         // a waiting move is not used by a tap; say so where it could be
         // mistaken for one (UI-22)
         const earned = myTurn(g) && g.stage.kind === "earned" ? ` this is a match attempt, not ${MOVE_INFO[g.stage.mv].label}.` : "";
-        if (!mine && !g.seats[g.me].slots.some((s) => s !== null)) return toast("you have no card to give");
+        if (!mine && !holdsCard(g)) return toast("you have no card to give");
         // fast match sends on the tap, with no confirm (UI-40)
         if (fast) {
           send(a);
@@ -1243,8 +1276,8 @@
       const s = g.seats[seat];
       const p = (view.members || []).find((m) => m.id === s.player) || {};
       let tag = "";
-      if (s.forfeited) tag = " (out)";
-      else if (g.status === "peeking") tag = s.ready ? " (ready)" : " (peeking)";
+      if (s.forfeited) tag = " <span>(out)</span>";
+      else if (g.status === "peeking") tag = ` <span>${s.ready ? "(ready)" : "(peeking)"}</span>`;
       if (s.score !== null && s.score !== undefined) tag = ` <span class="score${s.won ? " won" : ""}">${s.score}${s.won ? " won" : ""}</span>`;
       // the running total coming into this game, in a room playing to a target (SET-14)
       const target = view.room.settings && view.room.settings.target_score;
@@ -1252,7 +1285,7 @@
       const slots = s.slots.map((_, i) => slotButton(g, seat, i, slotPos(g, seat, i, s.slots.length))).join("");
       const cols = columns(g);
       return `<div class="hand${mine ? " mine" : ""}${g.turn === seat && inPlay(g) ? " turn" : ""}" data-hand="${seat}"${seatStyle(seat)}>` +
-        `<div class="who"><span class="dot${p.present ? " on" : ""}"></span>${esc(mine ? "you" : p.name || "?")}${tag}${total}</div>` +
+        `<div class="who"><span class="dot${p.present ? " on" : ""}"></span><span class="who-name">${esc(mine ? "you" : p.name || "?")}</span>${tag}${total}</div>` +
         `<div class="slots${cols > 3 ? " wide" : ""}" style="--cols: ${cols}">${slots}</div></div>`;
     }
 
@@ -1335,9 +1368,9 @@
       });
       $("discard").addEventListener("click", () => {
         const g = game();
-        if (myTurn(g) && g.stage.kind === "start" && g.discard_top !== null) {
-          confirmAction({ type: "take" }, `take the ${g.discard_top} from the discard pile?`, turnKey(g));
-        }
+        if (!myTurn(g) || g.stage.kind !== "start" || g.discard_top === null) return;
+        if (!canTake(g)) return toast("you have no card to swap it for");
+        confirmAction({ type: "take" }, `take the ${g.discard_top} from the discard pile?`, turnKey(g));
       });
       // a mark redrawn mid animation picks up where it was (UI-24)
       for (const [key, f] of fx) {
@@ -1353,17 +1386,18 @@
 
     function renderStatus(g) {
       const el = $("status");
-      if (!g) return (el.textContent = watching ? "watching. no game yet." : "");
+      el.classList.toggle("offline", offline);
+      el.classList.toggle("fx-flash", fx.has("status"));
+      if (offline) return paint(el, "reconnecting...");
+      if (!g) return paint(el, watching ? "watching. no game yet." : "");
       const seated = g.me !== null;
       const turnName = g.turn === g.me ? "your" : `${nameOf(g.seats[g.turn].player)}'s`;
       let text = "";
       if (g.status === "peeking") {
         const wait = `play starts in ${secondsLeft(g.ready_deadline)}s or when everyone is ready.`;
-        const near = (g.hand_size || 4) - columns(g);
-        const row = near === 2 ? "bottom two cards" : `bottom ${near} cards`;
-        if (!seated) text = `players are memorizing their ${row}. ${wait}`;
+        if (!seated) text = `players are memorizing their ${nearRow(g)}. ${wait}`;
         else if (g.seats[g.me].ready) text = `waiting for the others. ${wait}`;
-        else text = `memorize your ${row}. ${wait}`;
+        else text = `memorize your ${nearRow(g)}. ${wait}`;
       } else if (inPlay(g)) {
         text = `${turnName} turn`;
         if (g.turn_deadline) text += ` (${secondsLeft(g.turn_deadline)}s left)`;
@@ -1375,10 +1409,9 @@
         text = w.length ? `game over. winner: ${w.join(", ")}` : "game over";
       }
       let banner = g.caller !== null && g.status !== "scored"
-        ? `<span class="komino">KOMINO called by ${esc(g.caller === g.me ? "you" : nameOf(g.seats[g.caller].player))}, ${g.final_remaining.length} turn(s) left. </span>` : "";
+        ? `<span class="komino">KOMINO called by ${esc(g.caller === g.me ? "you" : nameOf(g.seats[g.caller].player))}, ${plural(g.final_remaining.length, "turn")} left. </span>` : "";
       if (g.calling) banner = `<span class="komino">you called KOMINO; it takes effect when your turn ends. </span>`;
-      el.innerHTML = banner + esc(text);
-      el.classList.toggle("fx-flash", fx.has("status"));
+      paint(el, banner + esc(text));
     }
 
     // what to do next, shown above the action buttons (UI-33); a card owed
@@ -1386,16 +1419,16 @@
     function hint(g) {
       const owe = myOwe(g);
       if (owe) {
-        return { owe: true, text: `your match was right: tap one of your cards to give to ${seatOwner(g, owe.seat)} card ${owe.slot + 1} ` +
-          `(${secondsLeft(owe.deadline)}s, then your highest card is given)` };
+        return { owe: true, text: `your match was right: tap one of your cards to give to ${seatOwner(g, owe.seat)} card ${owe.slot + 1}`,
+          left: ` (${secondsLeft(owe.deadline)}s, then your highest card is given)` };
       }
       if (!myTurn(g)) return null;
       const st = g.stage;
       const say = (text) => ({ text });
       if (sel && sel.blind) return say("now tap another player's card");
-      if (st.kind === "start") return say("draw from the deck or take the discard");
-      if (st.kind === "drawn") return say("tap one of your cards to swap, or discard");
-      if (st.kind === "taken") return say("tap one of your cards to swap");
+      if (st.kind === "start") return say(canTake(g) ? "draw from the deck or take the discard" : "draw from the deck");
+      if (st.kind === "drawn") return say(holdsCard(g) ? "tap one of your cards to swap, or discard" : "discard the card you drew");
+      if (st.kind === "taken") return say(holdsCard(g) ? "tap one of your cards to swap" : "you have no card left to swap, so put it back");
       if (st.kind === "earned") {
         const label = MOVE_INFO[st.mv].label;
         return say(`${label} is earned but not started: press use ${label} to start it, or end turn. ` +
@@ -1413,11 +1446,12 @@
       return null;
     }
 
+    // the words are a live region, so the seconds sit outside it (UI-42)
     function renderPrompt(g) {
       const h = !watching && g && g.me !== null && g.status !== "scored" ? hint(g) : null;
-      const el = $("prompt");
-      el.textContent = h ? h.text : "";
-      el.classList.toggle("owe", Boolean(h && h.owe));
+      paint($("prompt-text"), h ? esc(h.text) : "");
+      paint($("prompt-left"), h && h.left ? esc(h.left) : "");
+      $("prompt").classList.toggle("owe", Boolean(h && h.owe));
     }
 
     function button(label, onClick, opts) {
@@ -1455,7 +1489,11 @@
         const st = g.stage;
         if (st.kind === "start") {
           add("draw", () => confirmAction({ type: "draw" }, "draw from the deck?", k));
-          if (g.discard_top !== null) add(`take ${g.discard_top}`, () => confirmAction({ type: "take" }, `take the ${g.discard_top} from the discard pile?`, k));
+          if (canTake(g)) add(`take ${g.discard_top}`, () => confirmAction({ type: "take" }, `take the ${g.discard_top} from the discard pile?`, k));
+        }
+        // the last card it could go in for was given away (RULE-11)
+        if (st.kind === "taken" && !holdsCard(g)) {
+          add(`put back ${st.card}`, () => confirmAction({ type: "discard" }, `put ${heldName(g)} back and end your turn?`, k));
         }
         if (st.kind === "drawn") {
           const card = drawnCard(g);
@@ -1706,6 +1744,7 @@
       renderLog(g);
       renderStats();
       renderName();
+      renderAwake(g);
     }
 
     function applyView(v) {
@@ -1731,20 +1770,63 @@
       }
       playEvents(before, g);
       render();
+      if (g && g.me !== null && g.status !== "scored" && !(before && before.id === g.id)) showHand();
       launch();
+    }
+
+    // a phone shows the other hands first, so a new game scrolls until your
+    // own is clear of the action bar: the opening peek is timed (UI-45)
+    function showHand() {
+      const under = spot(`h:${game().me}`).getBoundingClientRect().bottom - $("actionbar").getBoundingClientRect().top;
+      if (under <= 0) return;
+      const calm = win.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      win.scrollBy({ top: under + 12, behavior: calm ? "auto" : "smooth" });
+    }
+
+    // a phone that locks its screen counts as away (ROOM-12), so the screen
+    // stays on while you are in a game (UI-46). `wake` is a promise of the
+    // lock, or of null when the browser refused
+    let wake = null;
+    function renderAwake(g) {
+      const locks = navigatorOf().wakeLock;
+      const want = Boolean(locks && g && g.me !== null && g.status !== "scored" && !closed && !pageHidden());
+      if (want === Boolean(wake)) return;
+      if (!want) {
+        wake.then((lock) => lock && lock.release());
+        wake = null;
+        return;
+      }
+      const mine = locks.request("screen").then((lock) => {
+        // the browser lets go of it when the page is hidden
+        lock.addEventListener("release", () => {
+          if (wake === mine) wake = null;
+        });
+        return lock;
+      }).catch(() => null);
+      wake = mine;
     }
 
     // ---------------------------------------------------------------- socket
 
+    // the status line and the live region both say when the socket is down
+    function setOffline(on) {
+      if (offline === on) return;
+      offline = on;
+      announce(on ? "connection lost, reconnecting" : "connected again");
+      renderStatus(game());
+    }
+
     function connect() {
       const proto = win.location.protocol === "https:" ? "wss" : "ws";
       ws = new win.WebSocket(`${proto}://${win.location.host}/komino/r/${code}${watching ? "/watch" : ""}/ws`);
+      heard = null;
       ws.onopen = () => {
-        backoff = 500;
-        $("status").classList.remove("offline");
+        backoff = MIN_BACKOFF;
+        setOffline(false);
       };
       ws.onmessage = (msg) => {
         const data = JSON.parse(msg.data);
+        if (heard !== null || data.type === "beat") heard = Date.now();
         if (data.type === "view") applyView(data.view);
         else if (data.type === "removed") gone("removed", "The host removed you from this room.");
         else if (data.type === "full") gone("room is full", `${data.message}. Try again later.`);
@@ -1753,19 +1835,37 @@
       };
       ws.onclose = () => {
         if (closed) return;
-        $("status").textContent = "reconnecting...";
-        $("status").classList.add("offline");
-        win.setTimeout(connect, backoff);
+        setOffline(true);
+        retry = win.setTimeout(connect, backoff);
         backoff = Math.min(backoff * 2, MAX_BACKOFF);
       };
     }
 
+    function dropSocket() {
+      win.clearTimeout(retry);
+      if (!ws) return;
+      ws.onclose = null;
+      ws.close();
+    }
+
+    function quiet() {
+      return heard !== null && Date.now() - heard > QUIET_MS;
+    }
+
+    // connect now instead of waiting out the backoff, once the page is back in
+    // view or online, or its socket has gone quiet (RT-8, RT-22)
+    function revive() {
+      if (closed || !ws || pageHidden() || !(offline || quiet())) return;
+      setOffline(true);
+      dropSocket();
+      backoff = MIN_BACKOFF;
+      connect();
+    }
+
     function disconnect() {
       closed = true;
-      if (ws) {
-        ws.onclose = null;
-        ws.close();
-      }
+      dropSocket();
+      renderAwake(null);
     }
 
     // ---------------------------------------------------------------- account
@@ -2100,12 +2200,14 @@
       $("guide").hidden = true;
     }
 
-    function gone(title, text) {
+    // nothing more to show here; `again` offers another try when it may pass
+    function gone(title, text, again = false) {
       $("lobby").hidden = true;
       $("room").hidden = true;
       $("gone").hidden = false;
       $("gone-title").textContent = title;
       $("gone-text").textContent = text;
+      $("gone-retry").hidden = !again;
       disconnect();
     }
 
@@ -2138,6 +2240,36 @@
           onSlot(g.me, slot);
         }
       }
+    }
+
+    // ---------------------------------------------------------------- lobby
+
+    // the settings chosen for a new room (SET-1)
+    function chosenSettings() {
+      // an empty choice is off (turn limit) or until hidden (peek time)
+      const secs = (id) => ($(id).value === "" ? null : Number($(id).value));
+      return {
+        hand_size: Number($("set-hand").value),
+        turn_limit_secs: secs("set-turn"),
+        away_grace_secs: Number($("set-away").value),
+        reveal_secs: secs("set-reveal"),
+        show_misses: $("set-misses").value === "shown",
+        target_score: secs("set-target"),
+        caller_penalty: Number($("set-penalty").value),
+        exact_reset: $("set-exact").value === "on",
+        memory_marks: $("set-marks").value === "on",
+      };
+    }
+    function renderChoices() {
+      $("set-summary").textContent = settingsText(chosenSettings());
+    }
+
+    // a hand as the opening peek shows it, with the best and the worst card
+    // face up (UI-47)
+    function showLobby() {
+      $("lobby-hand").innerHTML = [back(), back(), face(-1), face(13)].map((c) => `<span class="card">${c}</span>`).join("");
+      renderChoices();
+      $("lobby").hidden = false;
     }
 
     // ---------------------------------------------------------------- wiring
@@ -2182,8 +2314,12 @@
         render();
       });
       doc.addEventListener("visibilitychange", () => {
-        if (!pageHidden()) alertOff();
+        if (pageHidden()) return;
+        alertOff();
+        revive();
       });
+      win.addEventListener("online", revive);
+      $("gone-retry").addEventListener("click", () => go(win.location.pathname));
       $("guide-close").addEventListener("click", closeGuide);
       $("guide").addEventListener("click", (e) => {
         if (e.target === $("guide")) closeGuide();
@@ -2245,22 +2381,10 @@
         $("cookies").hidden = true;
       });
 
+      $("settings-form").addEventListener("change", renderChoices);
       $("create").addEventListener("click", async () => {
-        // an empty choice is off (turn limit) or until hidden (peek time)
-        const secs = (id) => ($(id).value === "" ? null : Number($(id).value));
-        const settings = {
-          hand_size: Number($("set-hand").value),
-          turn_limit_secs: secs("set-turn"),
-          away_grace_secs: Number($("set-away").value),
-          reveal_secs: secs("set-reveal"),
-          show_misses: $("set-misses").value === "shown",
-          target_score: secs("set-target"),
-          caller_penalty: Number($("set-penalty").value),
-          exact_reset: $("set-exact").value === "on",
-          memory_marks: $("set-marks").value === "on",
-        };
         try {
-          const v = await api("POST", "/komino/api/rooms", settings);
+          const v = await api("POST", "/komino/api/rooms", chosenSettings());
           go(`/komino/r/${v.room.code}`);
         } catch (err) {
           toast(err.message);
@@ -2285,7 +2409,8 @@
       $("add-bot").addEventListener("click", () =>
         api("POST", `/komino/api/rooms/${code}/bots`, { level: $("bot-level").value }).then((v) => {
           applyView(v);
-          toast("bot added; it plays from the next game");
+          const g = game();
+          toast(g && g.status !== "scored" ? "bot added; it plays from the next game" : "bot added");
         }).catch((e) => toast(e.message)));
       $("leave").addEventListener("click", async () => {
         if (!win.confirm("leave this room? if you are in a game you forfeit it.")) return;
@@ -2296,9 +2421,11 @@
     }
 
     async function start() {
+      doc.title = title;
       wire();
-      // countdowns and peek timeouts
+      // countdowns, peek timeouts, and a socket that died quietly
       ticker = win.setInterval(() => {
+        if (quiet()) revive();
         if (view && game() && game().status !== "scored") render();
       }, 1000);
       try {
@@ -2308,7 +2435,7 @@
         defaultName = who.name;
         $("name").value = who.name;
       } catch (err) {
-        return toast(err.message);
+        return gone("komino didn't load", err.message, true);
       }
       renderAccount();
       if (roomName()) {
@@ -2316,10 +2443,7 @@
         $("name").title = "your name in this room; leave blank for your default name";
       }
       if (accountPage) return showAccountPage();
-      if (!code) {
-        $("lobby").hidden = false;
-        return;
-      }
+      if (!code) return showLobby();
       $("room").hidden = false;
       if (watching) {
         doc.body.classList.add("watching");
@@ -2334,7 +2458,8 @@
           : await api("POST", `/komino/api/rooms/${code}/join`));
       } catch (err) {
         if (err.code === "removed") return gone("removed", "The host removed you from this room.");
-        return gone("room not found", `There is no room with code ${code}.`);
+        if (err.code === "not_found") return gone("room not found", `There is no room with code ${code}.`);
+        return gone("the room didn't load", err.message, true);
       }
       connect();
     }

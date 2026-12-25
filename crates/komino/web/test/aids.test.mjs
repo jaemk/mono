@@ -81,7 +81,7 @@ test("a hidden page shows whose turn it is in the title and icon, and notifies w
   const page = await boot({ view: makeView(makeGame({ turn: 1 })), storage: noTips(), Notification: n.N });
   t.after(page.stop);
   page.live();
-  assert.equal(page.doc.title, "komino");
+  assert.equal(page.doc.title, "room ABCDEF - komino");
   assert.equal(page.$("favicon").getAttribute("href"), ICON);
   page.$("alerts").click();
   assert.equal(page.$("alerts").textContent, "alerts on");
@@ -96,7 +96,7 @@ test("a hidden page shows whose turn it is in the title and icon, and notifies w
   assert.equal(page.vibrations.length, 1);
 
   page.setHidden(false);
-  assert.equal(page.doc.title, "komino");
+  assert.equal(page.doc.title, "room ABCDEF - komino");
   assert.equal(page.$("favicon").getAttribute("href"), ICON);
 });
 
@@ -111,12 +111,12 @@ test("alerts ask for permission once turned on, and stay quiet on a visible page
   assert.equal(page.$("alerts").textContent, "alerts off");
   // visible: a vibration but no title change or notification
   page.push(makeView(makeGame({ turn: 0, turn_seq: 6 })));
-  assert.equal(page.doc.title, "komino");
+  assert.equal(page.doc.title, "room ABCDEF - komino");
   assert.equal(n.shown.length, 0);
   assert.equal(page.vibrations.length, 1);
   // showing an unalerted page changes nothing
   page.setHidden(false);
-  assert.equal(page.doc.title, "komino");
+  assert.equal(page.doc.title, "room ABCDEF - komino");
 });
 
 test("an owed card and a new game also alert a hidden page; a refused notification is ignored", async (t) => {
@@ -409,13 +409,45 @@ test("screen readers hear each new event and the start of your turn (UI-42)", as
   assert.equal(page.$("announce").textContent, "bob drew a card");
   push(makeGame({ turn: 1 }), ev(3, "ready", "p1"), ev(2, "discard", "p1", { value: 3 }));
   assert.equal(page.$("announce").textContent, "bob discarded 3");
+  // one message, so neither part is cut off
   push(makeGame({ turn: 0, turn_seq: 6 }), ev(4, "skip", "p1"));
-  assert.equal(page.$("announce").textContent, "your turn");
+  assert.equal(page.$("announce").textContent, "bob skipped the move. your turn");
   push(makeGame({ turn: 0, turn_seq: 7 }), ev(5, "draw", "p0"));
   assert.equal(page.$("announce").textContent, "you drew a card");
   // the same words again are still read
   push(makeGame({ turn: 0, turn_seq: 7 }), ev(6, "draw", "p0"));
   assert.equal(page.$("announce").textContent, "you drew a card.");
+  // steps that come with no event of their own
+  push(makeGame({ status: "scoring", score_at: Date.now() + 2_000 }), ev(7, "discard", "p0", { value: 2 }));
+  assert.equal(page.$("announce").textContent, "you discarded 2. last chance to match");
+  push(makeGame({ id: 2, status: "peeking" }), ev(8, "start", "p1"));
+  assert.match(page.$("announce").textContent, /bob started a game\. memorize your bottom two cards, then press ready$/);
+});
+
+test("lines that change every second are not read out (UI-42)", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "Date"], now: 3_000_000 });
+  const page = await boot({
+    view: makeView(makeGame({ turn: 1, turn_deadline: 3_060_000, owed: [{ from: 0, seat: 1, slot: 0, deadline: 3_015_000 }] })),
+    storage: noTips(),
+  });
+  t.after(page.stop);
+  const live = [...page.doc.querySelectorAll("#room [aria-live]")];
+  const read = () => live.filter((el) => !el.closest('[aria-hidden="true"]')).map((el) => el.textContent);
+  const before = read();
+  assert.deepEqual(before, ["your match was right: tap one of your cards to give to bob's card 1"]);
+  t.mock.timers.tick(1000);
+  assert.equal(page.$("prompt").textContent, `${before[0]} (14s, then your highest card is given)`);
+  assert.deepEqual(read(), before);
+});
+
+test("the first game in a room is announced like any other", async (t) => {
+  const page = await boot({ view: makeView(null), storage: noTips() });
+  t.after(page.stop);
+  page.live();
+  page.setHidden(true);
+  page.push(makeView(makeGame({ status: "peeking", ready_deadline: Date.now() + 9_000 }), { events: [ev(1, "start", "p1")] }));
+  assert.equal(page.doc.title, "(!) a new game started - komino");
+  assert.match(page.$("announce").textContent, /^bob started a game/);
 });
 
 test("your own missed match buzzes the phone", async (t) => {

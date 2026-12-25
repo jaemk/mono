@@ -725,20 +725,29 @@ impl Game {
                 return;
             }
         }
+        // a match can empty the slot it means to use, so open claims go first
+        if !self.claims.is_empty() {
+            return;
+        }
         let player = self.seats[self.turn].player.clone();
         let Some(i) = self.minds.iter().position(|m| m.player == player) else {
             return;
         };
         let turn = self.turn;
         let seq = Some(self.turn_seq);
-        let a = bot::turn_action(self, &self.minds[i], rng);
-        let fallback = if self.stage == Stage::Start {
-            Action::Draw
-        } else {
-            Action::Skip
-        };
-        if !self.bot_act(&player, a, seq, now, rng, out) {
-            self.bot_act(&player, fallback, seq, now, rng, out);
+        let mut steps = vec![bot::turn_action(self, &self.minds[i], rng)];
+        if self.stage == Stage::Start {
+            // with nothing left to draw the discard is all there is
+            steps.extend([Action::Draw, Action::Take]);
+        }
+        let acted = steps
+            .into_iter()
+            .any(|a| self.bot_act(&player, a, seq, now, rng, out));
+        if !acted {
+            // a bot is always present, so nothing else would move the game on
+            let before = self.turn_marker();
+            self.skip_turn(&player, "skip", now, out);
+            self.bump_turn_seq(before);
         }
         self.bot_clock = Some((self.turn_seq, now));
         out.changed = true;
@@ -834,6 +843,10 @@ impl Game {
             return Err(Reject::new("not_your_turn", "it is not your turn"));
         }
         Ok(())
+    }
+
+    fn empty_handed(&self, seat: usize) -> bool {
+        self.seats[seat].slots.iter().all(Option::is_none)
     }
 
     fn require_filled(&self, seat: usize, slot: usize) -> Result<i8, Reject> {
@@ -1052,6 +1065,10 @@ impl Game {
                 if self.stage != Stage::Start {
                     return Err(Reject::invalid("you already drew"));
                 }
+                // a taken card has to be swapped in (RULE-11)
+                if self.empty_handed(me) {
+                    return Err(Reject::invalid("you have no card to swap it for"));
+                }
                 let card = self
                     .discard
                     .pop()
@@ -1085,15 +1102,21 @@ impl Game {
             }
             Action::Discard => {
                 self.require_turn(me)?;
-                let Stage::Drawn { card } = self.stage else {
-                    return Err(Reject::invalid(
-                        "only a card drawn from the deck can be discarded",
-                    ));
+                let (card, mv) = match self.stage {
+                    Stage::Drawn { card } => (card, special(card)),
+                    // the last card they could swap it for was given away
+                    // (RULE-11)
+                    Stage::Taken { card } if self.empty_handed(me) => (card, None),
+                    _ => {
+                        return Err(Reject::invalid(
+                            "only a card drawn from the deck can be discarded",
+                        ))
+                    }
                 };
                 self.push_discard(card, now);
                 out.stat(player, Stat::CardsInteracted, 1);
                 out.event(Some(player), "discard", json!({ "value": card }));
-                match special(card) {
+                match mv {
                     Some(mv) => self.stage = Stage::Earned { mv },
                     None => self.end_turn(now, &mut out),
                 }
@@ -1436,7 +1459,7 @@ impl Game {
                 Some(give) => {
                     self.require_filled(me, give)?;
                 }
-                None if self.seats[me].slots.iter().all(Option::is_none) => {
+                None if self.empty_handed(me) => {
                     return Err(Reject::invalid("you have no card to give"));
                 }
                 None => {}
@@ -2210,6 +2233,42 @@ mod tests {
         assert_eq!(g.seats[0].slots[0], Some(13));
         assert_eq!(g.stage, Stage::Start);
         assert_eq!(g.turn, 1);
+    }
+
+    /// With no card to swap it for, a taken discard would leave the turn with
+    /// no way to end.
+    #[test]
+    fn a_player_with_no_cards_cannot_take_the_discard() {
+        let mut g = playing(&[[1, 2, 3, 4], [5; 4]], 3, &[6]);
+        g.seats[0].slots = vec![None; 4];
+        let seq = g.discard_seq;
+        assert_eq!(reject(&mut g, "p0", Action::Take), "invalid");
+        // the pile is untouched and the turn is still theirs to draw
+        assert_eq!(g.discard, vec![3]);
+        assert_eq!((g.discard_seq, &g.stage), (seq, &Stage::Start));
+        act(&mut g, "p0", Action::Draw);
+        act(&mut g, "p0", Action::Discard);
+        assert_eq!(g.turn, 1);
+    }
+
+    /// A card owed for a match can be a player's last, given for them while
+    /// they hold a card they took.
+    #[test]
+    fn a_taken_card_goes_back_when_the_last_card_is_given_away() {
+        let mut g = owing();
+        act(&mut g, "p1", Action::Draw);
+        act(&mut g, "p1", Action::Discard);
+        g.seats[0].slots = vec![Some(1), None, None, None];
+        g.discard.push(7);
+        act(&mut g, "p0", Action::Take);
+        assert_eq!(reject(&mut g, "p0", Action::Discard), "invalid");
+        g.tick(OWED_DUE, &present, &mut rng());
+        assert_eq!(g.seats[0].slots, vec![None; 4]);
+        assert_eq!(g.stage, Stage::Taken { card: 7 });
+        // back on the pile, without the move a drawn 7 would earn
+        act(&mut g, "p0", Action::Discard);
+        assert_eq!(g.discard.last(), Some(&7));
+        assert_eq!((g.turn, &g.stage), (1, &Stage::Start));
     }
 
     #[test]
@@ -3222,6 +3281,95 @@ mod tests {
         assert_eq!(m.get(1, 0), Some(0));
     }
 
+    /// A bot that matched its whole hand away still gets its last turn after
+    /// a call. It has nothing to swap, so it draws whatever is on the pile.
+    #[test]
+    fn a_bot_with_no_cards_plays_out_its_final_turn() {
+        for top in -1..=13 {
+            let mut g = with_bot(&[[5, 2, 3, 4], [6, 7, 8, 9]], 0, &[4]);
+            for seat in g.seats.iter_mut() {
+                seat.turns = 1;
+            }
+            act(&mut g, "p0", Action::Komino);
+            assert_eq!((g.status, g.turn), (Status::Final, 1));
+            g.seats[1].slots = vec![None; 4];
+            g.minds[0].known.clear();
+            g.discard.push(top);
+            for i in 1..=8 {
+                g.tick(i * BOT_STEP_MS, &present, &mut rng());
+            }
+            assert_eq!(g.status, Status::Scored, "stuck with a {top} on the pile");
+        }
+    }
+
+    /// A bot always has a way to end its turn, whatever the table looks like.
+    #[test]
+    fn a_bot_never_holds_up_a_turn() {
+        let own = |g: &mut Game, slots: Vec<Option<i8>>| {
+            g.seats[1].slots = slots;
+            g.minds[0].known.clear();
+        };
+        let played = |g: &mut Game| {
+            for i in 1..=8 {
+                g.tick(i * BOT_STEP_MS, &present, &mut rng());
+            }
+            assert_eq!(g.turn, 0, "the bot kept the turn in {:?}", g.stage);
+        };
+        let start = || {
+            let mut g = with_bot(&[[5, 2, 3, 4], [6, 7, 8, 9]], 0, &[5]);
+            act(&mut g, "p0", Action::Draw);
+            act(&mut g, "p0", Action::Discard);
+            assert_eq!(g.turn, 1);
+            g
+        };
+
+        // nothing left to draw: it takes the 5 it would rather pass over
+        let mut g = start();
+        g.deck.clear();
+        g.discard = vec![5];
+        played(&mut g);
+        assert!(g.seats[1].slots.contains(&Some(5)));
+
+        // its last card was given away while it held one it took
+        let mut g = start();
+        g.stage = Stage::Taken { card: 1 };
+        own(&mut g, vec![None; 4]);
+        played(&mut g);
+        assert_eq!(g.discard.last(), Some(&1));
+
+        // nothing to draw and nothing to swap: its turn is passed over
+        let mut g = start();
+        g.deck.clear();
+        g.discard = vec![5];
+        own(&mut g, vec![None; 4]);
+        played(&mut g);
+    }
+
+    /// A match can empty the slot a bot means to swap, so the bot lets open
+    /// claims settle and picks again.
+    #[test]
+    fn a_bot_waits_for_open_claims_before_its_next_step() {
+        let mut g = with_bot(&[[5, 2, 3, 4], [13, 2, 8, 9]], 0, &[4, 1]);
+        act(&mut g, "p0", Action::Draw);
+        act(&mut g, "p0", Action::Discard);
+        for i in 1..=2 {
+            g.tick(i * BOT_STEP_MS, &present, &mut rng());
+        }
+        assert_eq!(g.stage, Stage::Drawn { card: 1 });
+        // p0 goes for the 13 the bot is about to swap out
+        let now = 3 * BOT_STEP_MS;
+        g.push_discard(13, now - 10);
+        let id = claim(&mut g, "p0", 100, now, 1, 0);
+        let out = g.tick(now, &present, &mut rng());
+        assert!(out.events.is_empty());
+        assert_eq!(g.claims.len(), 1);
+        let out = g.tick(now + MATCH_WINDOW_MS, &present, &mut rng());
+        let kinds: Vec<_> = out.events.iter().map(|e| e.kind).collect();
+        assert_eq!(kinds, ["match", "swap"]);
+        assert!(g.claim_result(&id).unwrap().is_ok());
+        assert_eq!(g.seats[1].slots[0], None);
+    }
+
     #[test]
     fn a_bot_matches_only_cards_it_knows_and_no_faster_than_its_reaction() {
         let mut g = with_bot(&[[5, 2, 3, 4], [6, 7, 8, 9]], 0, &[7]);
@@ -3562,6 +3710,17 @@ mod tests {
         });
         m.observe(&e("p2", "forfeit", json!({ "seat": 2 })), &g, &mut rng());
         assert_eq!(m.get(2, 0), None);
+        // a taken card that a skipped turn put back is not the one swapped in
+        // on the next turn
+        for (kind, payload) in [
+            ("take", json!({ "value": 0 })),
+            ("timeout_skip", json!({})),
+            ("draw", json!({})),
+            ("swap", json!({ "seat": 0, "slot": 1, "discarded": 2 })),
+        ] {
+            m.observe(&e("p0", kind, payload), &g, &mut rng());
+        }
+        assert_eq!(m.get(0, 1), None);
         // malformed events change nothing
         let before = m.clone();
         for kind in ["swap", "peek", "give", "match", "forfeit", "draw"] {

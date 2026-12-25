@@ -6,7 +6,7 @@ peeks stay up.
 ## Choosing settings
 
 ### SET-1
-The lobby's `create a room` form has five settings, each preset to its default:
+A new room's settings, chosen in the lobby (UI-47), each preset to its default:
 
 | Setting | Field | Allowed | Default |
 |---------|-------|---------|---------|
