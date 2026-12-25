@@ -19,6 +19,7 @@ fn config() -> Config {
         enabled: true,
         signup_code: CODE.to_string(),
         real_hostname: "https://nod.test".to_string(),
+        own_origin: "https://own.test".to_string(),
         sweep: false,
         ..Config::load()
     }
@@ -3657,6 +3658,193 @@ async fn test_an_app_finds_out_how_to_connect() {
     site.get("/nod/connect")
         .await
         .assert_header("x-frame-options", "DENY");
+}
+
+// ---------------------------------------------------------------------------
+// nod's own host (NOD-73)
+// ---------------------------------------------------------------------------
+
+/// A fresh browser at nod's own host.
+fn own(state: &State) -> TestServer {
+    let site = service::own_site(state.on_own_host().unwrap());
+    TestServer::builder().save_cookies().build(site)
+}
+
+#[tokio::test]
+async fn test_own_host_serves_pages_at_its_root() {
+    let state = get_state().await;
+    let site = own(&state);
+    for page in ["/", "/ask", "/r/12", "/join/abc", "/agents"] {
+        let resp = site.get(page).await;
+        resp.assert_status_ok();
+        resp.assert_header("x-robots-tag", "noindex");
+        resp.assert_header("x-frame-options", "DENY");
+        resp.assert_header("cache-control", "private, no-store");
+        let html = resp.text();
+        assert!(html.contains("<title>Need a Nod</title>"), "{page}");
+        assert!(!html.contains("\"/nod"), "{page}");
+    }
+    for file in ["/static/app.js", "/static/app.css", "/static/icon-192.png"] {
+        site.get(file).await.assert_status_ok();
+    }
+    let manifest: Value = site.get("/static/needanod.webmanifest").await.json();
+    assert_eq!(manifest["start_url"], "/");
+    let worker = site.get("/sw.js").await;
+    worker.assert_status_ok();
+    worker.assert_header("service-worker-allowed", "/");
+
+    for nowhere in ["/nowhere", "/nod", "/status", "/spot"] {
+        let resp = site.get(nowhere).await;
+        resp.assert_status(StatusCode::NOT_FOUND);
+        resp.assert_header("x-frame-options", "DENY");
+        assert!(resp.text().contains("<title>Need a Nod</title>"));
+    }
+
+    // where nod shares a host it is as it was
+    let shared = client(&state);
+    let html = shared.get("/").await.text();
+    assert!(html.contains("<title>nod</title>") && html.contains("\"/nod/static/app.js\""));
+    shared
+        .get("/sw.js")
+        .await
+        .assert_header("service-worker-allowed", "/nod");
+
+    let none = Config {
+        own_origin: String::new(),
+        ..config()
+    };
+    assert!(get_state_with(none).await.on_own_host().is_none());
+}
+
+#[tokio::test]
+async fn test_own_host_is_the_same_nod() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let site = own(&state);
+    site.get("/api/me")
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    let resp = post(
+        &site,
+        "/api/login",
+        json!({ "username": "alex", "password": "password2" }),
+    )
+    .await;
+    resp.assert_status_ok();
+    let cookie = resp.header("set-cookie");
+    let cookie = cookie.to_str().unwrap();
+    assert!(cookie.contains("Path=/;") || cookie.ends_with("Path=/"));
+
+    // what they hear of has the page's address where they asked
+    let mug = id(&ask(&james, "mug", 3_000).await);
+    assert_eq!(notes(&alex).await[0]["url"], format!("/nod/r/{mug}"));
+    let lamp = id(&ask(&james, "lamp", 4_500).await);
+    assert_eq!(notes(&site).await[0]["url"], format!("/r/{lamp}"));
+    let yes = json!({ "decision": "yes", "price_cents": 4_500 });
+    decide(&site, lamp, yes).await.assert_status_ok();
+    let lamp: Value = james.get(&format!("/api/requests/{lamp}")).await.json();
+    assert_eq!(lamp["state"], "approved");
+
+    let acct: Value = site.get("/api/account").await.json();
+    assert_eq!(acct["agent_url"], "https://own.test/mcp");
+    let reset: Value = post(&site, "/api/reset", json!({ "password": "password2" }))
+        .await
+        .json();
+    let url = reset["url"].as_str().unwrap();
+    assert!(url.starts_with("https://own.test/reset/"), "{url}");
+
+    // signing out there leaves the other one signed in
+    post(&site, "/api/logout", json!({}))
+        .await
+        .assert_status_ok();
+    site.get("/api/me")
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    alex.get("/api/me").await.assert_status_ok();
+}
+
+#[tokio::test]
+async fn test_apps_connect_at_the_own_host() {
+    let state = get_state().await;
+    let (james, _) = household(&state).await;
+    let site = own(&state);
+    for path in [
+        "/.well-known/oauth-authorization-server",
+        "/.well-known/oauth-authorization-server/mcp",
+        "/mcp/.well-known/oauth-authorization-server",
+    ] {
+        let body: Value = site.get(path).await.json();
+        assert_eq!(body["issuer"], "https://own.test", "{path}");
+        assert_eq!(body["authorization_endpoint"], "https://own.test/connect");
+        assert_eq!(body["token_endpoint"], "https://own.test/oauth/token");
+    }
+    for path in [
+        "/.well-known/oauth-protected-resource",
+        "/.well-known/oauth-protected-resource/mcp",
+    ] {
+        let body: Value = site.get(path).await.json();
+        assert_eq!(body["resource"], "https://own.test/mcp", "{path}");
+        assert_eq!(body["authorization_servers"], json!(["https://own.test"]));
+    }
+    let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
+    let resp = site.post("/mcp").json(&ping).await;
+    resp.assert_status(StatusCode::UNAUTHORIZED);
+    resp.assert_header(
+        "www-authenticate",
+        "Bearer resource_metadata=\"https://own.test/.well-known/oauth-protected-resource/mcp\", scope=\"nod\"",
+    );
+    let resp = site
+        .get("/mcp")
+        .add_header("accept", "text/html")
+        .add_header("sec-fetch-dest", "document")
+        .await;
+    resp.assert_status(StatusCode::SEE_OTHER);
+    resp.assert_header("location", "/agents");
+
+    // an app that connected at either address stays connected at both
+    let app = App::new(&state, "Claude", CLAUDE, "none").await;
+    let mut answer = app.asked();
+    answer["allow"] = json!(true);
+    // each address allows apps to be connected to itself only
+    post(
+        &site,
+        "/api/login",
+        json!({ "username": "james", "password": "password1" }),
+    )
+    .await
+    .assert_status_ok();
+    post(&site, "/api/connect", answer.clone())
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+    answer["resource"] = json!("https://own.test/mcp");
+    let resp = post(&site, "/api/connect", answer).await;
+    resp.assert_status_ok();
+    let to = resp.json::<Value>()["to"].clone();
+    assert_eq!(query_of(&to, "iss").unwrap(), "https://own.test");
+    let code = query_of(&to, "code").unwrap();
+    let form = [
+        ("client_id", app.id.as_str()),
+        ("grant_type", "authorization_code"),
+        ("code", code.as_str()),
+        ("code_verifier", VERIFIER),
+        ("redirect_uri", CLAUDE),
+        ("resource", "https://own.test/mcp"),
+    ];
+    let (access, _) = tokens(&site.post("/oauth/token").form(&form).await);
+    let resp = site
+        .post("/mcp")
+        .authorization_bearer(&access)
+        .json(&ping)
+        .await;
+    resp.assert_status_ok();
+    app.rpc(&access, "ping", json!({})).await.assert_status_ok();
+    let (old, _) = app.connect(&james).await;
+    let resp = site
+        .post("/mcp")
+        .authorization_bearer(&old)
+        .json(&ping)
+        .await;
+    resp.assert_status_ok();
 }
 
 #[tokio::test]

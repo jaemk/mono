@@ -76,7 +76,7 @@ fn bad(id: &Value, code: i64, message: &str) -> Response {
 
 fn server_info(state: &State) -> Value {
     json!({ "name": "nod", "title": "nod", "version": env!("CARGO_PKG_VERSION"),
-            "websiteUrl": format!("{}/nod", state.config.origin()) })
+            "websiteUrl": state.site.url("") })
 }
 
 fn header_text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
@@ -86,9 +86,10 @@ fn header_text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 /// `401`, saying where to find out how to connect (RFC 9728), and whether it
 /// was a token that didn't work.
 fn not_connected(state: &State, sent_token: bool) -> Response {
-    let origin = state.config.origin();
+    let origin = &state.site.origin;
+    let mcp = state.site.path("/mcp");
     let mut how = format!(
-        "Bearer resource_metadata=\"{origin}/.well-known/oauth-protected-resource/nod/mcp\", scope=\"{SCOPE}\""
+        "Bearer resource_metadata=\"{origin}/.well-known/oauth-protected-resource{mcp}\", scope=\"{SCOPE}\""
     );
     if sent_token {
         how.push_str(", error=\"invalid_token\"");
@@ -115,9 +116,9 @@ fn headers_match(headers: &HeaderMap, version: &str, method: &str, params: &Valu
 /// app, is taken to the guide on how that's done (NOD-70). An app gets a 405:
 /// nod sends nothing it wasn't asked for. `Accept` doesn't tell them apart, as
 /// some http clients say `text/html` by default.
-pub async fn visit(headers: HeaderMap) -> Response {
+pub async fn visit(AxumState(state): AxumState<State>, headers: HeaderMap) -> Response {
     if header_text(&headers, "sec-fetch-dest") == Some("document") {
-        return Redirect::to("/nod/agents").into_response();
+        return Redirect::to(&state.site.path("/agents")).into_response();
     }
     (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "POST")]).into_response()
 }
@@ -1041,7 +1042,7 @@ fn request_out(state: &State, r: &Value) -> Value {
         .map(|k| (k.to_string(), r[*k].clone()))
         .collect();
     let mut out = plain(Value::Object(picked));
-    out["page"] = json!(format!("{}/nod/r/{}", state.config.origin(), r["id"]));
+    out["page"] = json!(state.site.url(&format!("/r/{}", r["id"])));
     out
 }
 

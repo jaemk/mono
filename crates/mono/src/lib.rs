@@ -10,8 +10,9 @@ pub mod ugh;
 
 use axum::{
     extract::FromRef,
-    http::{header, HeaderValue},
+    http::{header, HeaderValue, Uri},
     middleware as axum_middleware,
+    response::Redirect,
     routing::get,
     Router,
 };
@@ -182,5 +183,26 @@ pub fn with_detente(app: Router, state: detente::State) -> Router {
     let host = state.config.host();
     let site = detente::service::router(state)
         .layer(axum_middleware::from_fn(middleware::trace_middleware));
+    detente::service::by_host(app, host, site)
+}
+
+/// `app`, with nod also answering on its own host, if it has one, where none of the others are.
+/// That host with `www.` leads to it (NOD-73).
+pub fn with_nod(app: Router, state: &nod::State) -> Router {
+    let Some(state) = state.on_own_host() else {
+        return app;
+    };
+    let Some(host) = state.site.host() else {
+        tracing::error!("nod has no own host: {:?} is no origin", state.site.origin);
+        return app;
+    };
+    let origin = state.site.origin.clone();
+    let www = Router::new().fallback(move |uri: Uri| async move {
+        let page = uri.path_and_query().map_or("/", |p| p.as_str());
+        Redirect::permanent(&format!("{origin}{page}"))
+    });
+    let site =
+        nod::service::own_site(state).layer(axum_middleware::from_fn(middleware::trace_middleware));
+    let app = detente::service::by_host(app, format!("www.{host}"), www);
     detente::service::by_host(app, host, site)
 }

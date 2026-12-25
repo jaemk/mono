@@ -1,7 +1,7 @@
 // nod client. The server holds every request, rule, and account; this page
 // renders the api's json and posts actions back. Pages are paths under
-// /nod, all served the same shell, and links between them change the path
-// without a reload.
+// /nod, or at the root of nod's own host (NOD-73), all served the same shell,
+// and links between them change the path without a reload.
 //
 // `createNod(win)` takes the window (document, location, history, fetch,
 // timers, navigator) so tests drive it under jsdom; a browser starts it at
@@ -9,8 +9,6 @@
 (function (root) {
   "use strict";
 
-  const BASE = "/nod";
-  const API = BASE + "/api";
   // NOD-13
   const CATEGORIES = ["clothes", "tech", "hobby", "home", "books", "media", "food and drink", "health", "other"];
   const USES = ["daily", "weekly", "monthly", "rarely"];
@@ -68,7 +66,7 @@
   const GIFTABLE = ["refused", "withdrawn", "expired", "parked"];
   // "could it be used or borrowed?" as the approver reads it (NOD-13)
   const CHECKED_TEXT = { yes: "could be", no: "no", "didn't check": "didn't check" };
-  // the window's title on each page; the rest are just "nod"
+  // the window's title on each page; the rest have just the app's name
   const TITLES = { decide: "to decide", ask: "ask", request: "request", settings: "settings", account: "account",
     history: "history", stats: "stats", gifts: "gift ideas", goal: "saving for", wants: "things you want", more: "more",
     connect: "connect an app", agents: "connect an agent" };
@@ -243,9 +241,9 @@
     }) || null;
   }
 
-  /** Which page a path is, and its parameter. */
-  function parseRoute(pathname, search) {
-    const rest = pathname.slice(BASE.length).replace(/\/+$/, "") || "/";
+  /** Which page a path under `base` is, and its parameter. */
+  function parseRoute(pathname, search, base = "/nod") {
+    const rest = pathname.slice(base.length).replace(/\/+$/, "") || "/";
     const params = new URLSearchParams(search || "");
     const pages = { "/": "mine", "/decide": "decide", "/ask": "ask", "/settings": "settings", "/account": "account",
       "/history": "history", "/stats": "stats", "/gifts": "gifts", "/goal": "goal", "/wants": "wants", "/more": "more",
@@ -264,6 +262,14 @@
     const now = () => (win.now ? win.now() : Date.now());
     // to another site, with no way back to a page that is done with
     const leaveFor = (url) => (win.leaveFor ? win.leaveFor(url) : win.location.replace(url));
+    // what every path starts with, as the shell says: nothing on nod's own
+    // host, where the first page is "/" (NOD-73)
+    const BASE = doc.documentElement.dataset.base ?? "/nod";
+    const HOME = BASE || "/";
+    const API = BASE + "/api";
+    // what the shell calls the app
+    const NAME = doc.title;
+    const routeNow = () => parseRoute(win.location.pathname, win.location.search, BASE);
 
     let me = null;
     // bumped on every render, so a slow load for a page already left is dropped
@@ -600,7 +606,7 @@
     /** The way back from a page under `more`, which there is once there are
      *  two of them. */
     function backToMore() {
-      return nav(me.partner ? BASE + "/more" : BASE, "back", { class: "back" });
+      return nav(me.partner ? BASE + "/more" : HOME, "back", { class: "back" });
     }
 
     function setCount(n) {
@@ -623,9 +629,9 @@
     }
 
     async function draw(quiet, mine) {
-      const route = parseRoute(win.location.pathname, win.location.search);
+      const route = routeNow();
       // a refresh is of the page already named
-      if (!quiet) doc.title = TITLES[route.name] ? `${TITLES[route.name]} - nod` : "nod";
+      if (!quiet) doc.title = TITLES[route.name] ? `${TITLES[route.name]} - ${NAME}` : NAME;
       try {
         if (route.name === "join") return await joinPage(route.token);
         if (route.name === "reset") return await resetPage(route.token);
@@ -697,7 +703,7 @@
     function signedInAgain() {
       me = null;
       pushSynced = false;
-      return go(BASE, true);
+      return go(HOME, true);
     }
 
     async function endSession() {
@@ -736,7 +742,7 @@
       // the next one to sign in may be someone else
       typed.clear();
       // sent here by an app, which is asked about next
-      const connecting = parseRoute(win.location.pathname).name === "connect";
+      const connecting = routeNow().name === "connect";
       const signIn = el("form", { class: "form", id: "signin-form" },
         connecting ? null : el("p", {}, "nod is for two people who check with each other before buying something for themselves."),
         accountFields("old"),
@@ -782,17 +788,17 @@
       const here = await whoIsHere();
       if (turn !== seq) return undefined;
       if (here) {
-        await go(BASE, true);
+        await go(HOME, true);
         return say(`That link has ended. You're signed in as ${here.member.name}.`);
       }
       return show(el("h1", { class: "lede" }, "This link has ended."), about.map((text) => el("p", {}, text)),
-        el("p", {}, nav(BASE, "open nod", { class: "btn yes" })));
+        el("p", {}, nav(HOME, "open nod", { class: "btn yes" })));
     }
 
     /** A link opened by someone it isn't for, who is signed in here. */
     function notForYou(here, about) {
       return show(el("h1", { class: "lede" }, `You're signed in as ${here.member.name}.`), el("p", {}, about),
-        el("nav", { class: "links" }, nav(BASE, "back to nod"), nav(BASE + "/account", "account")));
+        el("nav", { class: "links" }, nav(HOME, "back to nod"), nav(BASE + "/account", "account")));
     }
 
     async function joinPage(token) {
@@ -862,7 +868,7 @@
       } catch (e) {
         // the app has to ask again, so there is nothing to try here
         if (e.code !== "invalid") throw e;
-        return show(el("p", { class: "empty" }, e.message), el("p", { class: "center" }, nav(BASE, "back to nod", { class: "btn quiet" })),
+        return show(el("p", { class: "empty" }, e.message), el("p", { class: "center" }, nav(HOME, "back to nod", { class: "btn quiet" })),
           el("nav", { class: "links center" }, nav(BASE + "/agents", "how to connect an agent")));
       }
       if (!app) return undefined;
@@ -1480,7 +1486,7 @@
      *  seen. */
     async function clearNotes(path) {
       try {
-        const reg = pushSupported() ? await win.navigator.serviceWorker.getRegistration(BASE) : null;
+        const reg = pushSupported() ? await win.navigator.serviceWorker.getRegistration(HOME) : null;
         if (!reg || !reg.getNotifications) return;
         for (const n of await reg.getNotifications()) if (!path || (n.data && n.data.url === path)) n.close();
       } catch (e) {
@@ -1777,7 +1783,7 @@
       // the one of the things I want it's for, if any (NOD-65)
       const want = r ? "" : from.want || "";
       const cancel = () => {
-        const a = nav(r ? `${BASE}/r/${r.id}` : want ? BASE + "/wants" : BASE, "cancel", { class: "btn quiet" });
+        const a = nav(r ? `${BASE}/r/${r.id}` : want ? BASE + "/wants" : HOME, "cancel", { class: "btn quiet" });
         // said to be given up, so it isn't asked about
         a.addEventListener("click", () => (r ? f.removeAttribute("data-unsaved") : keepDraft(null)));
         return a;
@@ -1938,7 +1944,7 @@
             say("Not logged after all.");
             await render();
           }));
-          await go(BASE, true);
+          await go(HOME, true);
         }, logSmall);
       };
       logSmall.addEventListener("click", logIt);
@@ -1979,7 +1985,7 @@
         keepDraft(null);
         render();
       });
-      return show(nav(BASE, "back", { class: "back" }),
+      return show(nav(HOME, "back", { class: "back" }),
         draft ? el("p", { class: "resumed" }, "Picked up where you left off.", over) : null,
         askForm(rr, { start: shared || draft }));
     }
@@ -2337,7 +2343,7 @@
     async function requestPage(route) {
       const r = await load(`/requests/${route.id}`);
       if (!r) return undefined;
-      doc.title = `${r.title} - nod`;
+      doc.title = `${r.title} - ${NAME}`;
       clearNotes(`${BASE}/r/${r.id}`);
       setCount(r.to_decide);
       const reload = () => render();
@@ -2397,7 +2403,7 @@
           await reload();
         }, send);
       });
-      const back = !r.mine && (open || ["approved", "parked", "refused", "expired"].includes(r.state) || r.buyer_id) ? BASE + "/decide" : BASE;
+      const back = !r.mine && (open || ["approved", "parked", "refused", "expired"].includes(r.state) || r.buyer_id) ? BASE + "/decide" : HOME;
       // from the home page's "I bought it", straight to what it cost; once
       // only, so a page drawn again stays as it is
       let cost = null;
@@ -2520,12 +2526,12 @@
 
     /** The service worker's registration, once it is active. */
     async function registration() {
-      await win.navigator.serviceWorker.register(BASE + "/sw.js", { scope: BASE });
+      await win.navigator.serviceWorker.register(BASE + "/sw.js", { scope: HOME });
       return win.navigator.serviceWorker.ready;
     }
 
     async function currentSubscription() {
-      const reg = await win.navigator.serviceWorker.getRegistration(BASE);
+      const reg = await win.navigator.serviceWorker.getRegistration(HOME);
       return reg ? reg.pushManager.getSubscription() : null;
     }
 
@@ -2652,7 +2658,7 @@
             readonlyRules(rr.mine),
             rr.changes.length ? el("ul", { class: "changes" }, rr.changes.map((c) => el("li", {}, `${dateText(c.at)}, ${c.by}: ${c.what}`))) : null),
         ] : el("section", { class: "group first" }, el("h2", {}, "Rules"),
-          el("p", {}, "Once your partner joins, you set each other's rules here. ", nav(BASE, "Invite your partner"))),
+          el("p", {}, "Once your partner joins, you set each other's rules here. ", nav(HOME, "Invite your partner"))),
         el("section", { class: "group" }, el("h2", {}, "This device"), el("div", { class: "panel" }, installRow(), pushRow(push))),
         el("section", { class: "group" }, el("h2", {}, "Household"), el("div", { class: "panel" },
           el("div", { class: "setting" }, el("span", { class: "k" }, "Time zone", el("small", {}, "sets months and dates for both of you")),
@@ -2744,11 +2750,11 @@
           ["Disconnect one on ", me ? nav(BASE + "/account", "your account page") : "your account page", ". A new password disconnects them all, and one you don't use for 90 days is disconnected by itself."],
         ])),
         part("If it doesn't work", list("ul", [
-          [b("The app can't find nod."), " Check that the address ends in /nod/mcp."],
+          [b("The app can't find nod."), ` Check that the address ends in ${BASE}/mcp.`],
           [b("nod doesn't know the app."), " Remove nod from the app and add it again."],
           [b("It worked before."), " It was disconnected. Connect nod again in the app."],
         ])),
-        me ? null : el("nav", { class: "links" }, nav(BASE, "sign in to nod"))));
+        me ? null : el("nav", { class: "links" }, nav(HOME, "sign in to nod"))));
     }
 
     async function accountPage() {
@@ -2800,7 +2806,7 @@
       signOut.addEventListener("click", () => act(async () => {
         await endSession();
         setCount(0);
-        await go(BASE, true);
+        await go(HOME, true);
       }, signOut));
       const resetOut = el("div", {});
       const reset = a.partner ? el("button", { class: "btn small", type: "button", id: "reset-btn" }, `make a reset link for ${a.partner.name}`) : null;
@@ -3226,7 +3232,7 @@
      *  untouched, keeping what is shown if the server can't be reached. */
     async function refresh() {
       if (!me || doc.visibilityState === "hidden") return undefined;
-      const route = parseRoute(win.location.pathname, win.location.search);
+      const route = routeNow();
       if (!["mine", "decide", "request"].includes(route.name)) return undefined;
       if (!me.partner) return joined();
       return untouched() ? render(true) : undefined;

@@ -1,6 +1,6 @@
 # Nod
 
-Purchase approval for two people at `/nod`. Each partner asks the other before buying something
+Purchase approval for two people at `/nod`, and at the root of its own host (NOD-73). Each partner asks the other before buying something
 for themselves, and each sets the rules the other asks under: the amount that needs asking, how
 long a request waits before it can be approved, and a monthly allowance. Requests carry a reason,
 wait out a cooling-off period, and end bought, returned, refused, withdrawn, or expired; what was asked for
@@ -26,6 +26,17 @@ household (NOD-6), and the invite and reset links (NOD-7, NOD-38) needs a sessio
 `Cache-Control: private, no-store` unless they set their own, files under `/nod/static/` are
 `no-cache` (kept, but checked each time, so the client is never older than the server), every
 response has `X-Robots-Tag: noindex`, and every page has `<meta name="robots" content="noindex">`.
+
+### NOD-73
+`NOD_ORIGIN`, when set, is an origin of nod's own, where it is served at the root and no other site
+is: `/nod/ask` is also `<NOD_ORIGIN>/ask`, and so on for every path here. It is the same nod, with the
+same accounts, requests, and agents, at both. A session, an installed app, and a push subscription are
+each for the one they were made at. Invite and reset links, a notification's address, and the
+address for agents are at the one that was asked. There the app is called `Need a Nod` in its
+window titles and on the home screen (`/static/needanod.webmanifest`), the cookie, service worker,
+and manifest are for `/`, and nod is the authorization server for `<NOD_ORIGIN>/mcp`. An
+unknown path is answered 404 with the app's page. The host with `www.` before it redirects (308) to
+the same path without.
 
 ### NOD-4
 Amounts are US dollars, stored as integer cents. A price is from $0.01 to $100,000.00.

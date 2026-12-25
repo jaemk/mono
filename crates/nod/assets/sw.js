@@ -6,8 +6,12 @@
 (function (self) {
   "use strict";
 
-  const API = "/nod/api";
-  const LOOK = { icon: "/nod/static/icon-192.png", badge: "/nod/static/badge-96.png" };
+  // what every path starts with, from where this was served: "/nod", or
+  // nothing on nod's own host (NOD-73)
+  const BASE = self.location.pathname.replace(/\/sw\.js$/, "");
+  const HOME = BASE || "/";
+  const API = BASE + "/api";
+  const LOOK = { icon: BASE + "/static/icon-192.png", badge: BASE + "/static/badge-96.png" };
 
   function show(title, options) {
     return self.registration.showNotification(title, { ...LOOK, ...options });
@@ -26,7 +30,7 @@
       ({ notifications } = await res.json());
     } catch (e) {
       // a push has to show something; say where to look
-      await show("nod", { body: "Something changed. Open nod to see it.", tag: "nod", data: { url: "/nod" } });
+      await show("nod", { body: "Something changed. Open nod to see it.", tag: "nod", data: { url: HOME } });
       return;
     }
     await Promise.all(notifications.map((n) => {
@@ -113,7 +117,7 @@
   async function open(url) {
     const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     for (const w of windows) {
-      if (new URL(w.url).pathname.startsWith("/nod")) {
+      if (new URL(w.url).pathname.startsWith(HOME)) {
         try {
           await w.focus();
           await w.navigate(url);
@@ -132,6 +136,6 @@
   self.addEventListener("notificationclick", (e) => {
     e.notification.close();
     const data = e.notification.data || {};
-    e.waitUntil(e.action && data.ask ? press(e.action, data) : open(data.url || "/nod"));
+    e.waitUntil(e.action && data.ask ? press(e.action, data) : open(data.url || HOME));
   });
 })(self);

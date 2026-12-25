@@ -42,6 +42,7 @@ primary_region = "ewr"
   NOD_DB_HOST = "kom-db.flycast"
   NOD_DB_PORT = "5432"
   NOD_REAL_HOSTNAME = "https://kominick.com"
+  NOD_ORIGIN = "https://needanod.com"
   # served once bin/detente-setup.sh sets DETENTE_ENABLED=true with the secrets
   DETENTE_ORIGIN = "https://detente.kominick.com"
   AWS_ENDPOINT_URL_S3 = "https://t3.storage.dev"

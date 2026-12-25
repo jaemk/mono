@@ -10,8 +10,12 @@ pub struct Config {
     /// created (NOD-6).
     pub signup_code: String,
 
-    /// External origin used to build invite and reset links.
+    /// External origin of the host nod shares, where it is under `/nod`.
     pub real_hostname: String,
+
+    /// External origin of nod's own host, where it is at the root (NOD-73).
+    /// Empty means it has none.
+    pub own_origin: String,
 
     /// The VAPID key pair that signs pushes, base64url: the P-256 private
     /// scalar and the uncompressed public point. Both empty turns pushes off
@@ -82,6 +86,7 @@ impl Config {
             database_url: common::utils::env_or("NOD_DATABASE_URL", "postgres://localhost/nod"),
             signup_code: common::utils::env_or("NOD_SIGNUP_CODE", ""),
             real_hostname: common::utils::env_or("NOD_REAL_HOSTNAME", "http://localhost:3000"),
+            own_origin: common::utils::env_or("NOD_ORIGIN", ""),
             vapid_private_key: common::utils::env_or("NOD_VAPID_PRIVATE_KEY", ""),
             vapid_public_key: common::utils::env_or("NOD_VAPID_PUBLIC_KEY", ""),
             vapid_subject: common::utils::env_or("NOD_VAPID_SUBJECT", ""),

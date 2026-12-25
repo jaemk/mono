@@ -73,8 +73,12 @@ async fn main() {
         paste_state,
         mapour_state,
         komino_state,
-        nod_state,
+        nod_state.clone(),
     );
+    let app = match &nod_state {
+        Some(state) => mono::with_nod(app, state),
+        None => app,
+    };
     // A site that cannot start is left out, as it is no reason to stop the others.
     let detente_config = detente::Config::load();
     let app = if detente_config.enabled {
