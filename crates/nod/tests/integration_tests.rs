@@ -222,6 +222,41 @@ async fn test_a_household_needs_the_signup_code() {
 }
 
 #[tokio::test]
+async fn test_someone_new_is_told_where_to_begin() {
+    let state = get_state().await;
+    let solo = client(&state);
+    create_household(&solo, "sam", "Sam").await;
+    assert_eq!(home(&solo).await["start"], Value::Null);
+
+    let (james, alex) = household(&state).await;
+    let start =
+        json!({ "ask_over_cents": 1_000, "partner_ask_over_cents": 1_000, "rules_set": false });
+    assert_eq!(home(&james).await["start"], start);
+    assert_eq!(home(&alex).await["start"], start);
+    // until they've set the other's rules, and asked for something
+    let mut rules = alex.get("/api/rules").await.json::<Value>()["partner"].clone();
+    rules["ask_over_cents"] = json!(2_500);
+    post(&alex, "/api/rules", rules).await.assert_status_ok();
+    let start = home(&alex).await["start"].clone();
+    assert_eq!(start["rules_set"], true);
+    assert_eq!(start["partner_ask_over_cents"], 2_500);
+    let start = home(&james).await["start"].clone();
+    assert_eq!(start["rules_set"], false);
+    assert_eq!(start["ask_over_cents"], 2_500);
+    ask(&james, "hat", 4_200).await;
+    assert_eq!(home(&james).await["start"], Value::Null);
+    assert!(home(&alex).await["start"].is_object());
+    // or for two weeks
+    exec(
+        &state,
+        "UPDATE members SET created = now() - make_interval(days => $1::int)",
+        15,
+    )
+    .await;
+    assert_eq!(home(&alex).await["start"], Value::Null);
+}
+
+#[tokio::test]
 async fn test_an_invite_brings_in_the_second_member_once() {
     let state = get_state().await;
     let james = client(&state);

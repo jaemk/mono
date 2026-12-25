@@ -52,7 +52,8 @@ members makes no more invites. The join page reads as the first member
 asking for a second opinion on their own purchases, and says that it goes both ways. The invite
 page says when a link already out ends, since it can't be
 shown again, and moves on by itself once the partner has joined. Opened by someone signed in, the
-link says who they are signed in as instead of offering to sign up.
+link says who they are signed in as instead of offering to sign up. A link that has ended says so and
+leads to nod, and goes straight there for someone signed in, as whoever joined may keep using it.
 
 ### NOD-8
 Usernames, passwords, password storage, sign in, sessions, lockout, and rate limits follow komino
@@ -439,7 +440,9 @@ prints them), subject `NOD_VAPID_SUBJECT` (default `NOD_REAL_HOSTNAME` + `/nod`)
 The app has a web app manifest (name `nod`, start url `/nod`, scope `/nod`, standalone display) with
 192px, 512px, and maskable 512px icons so it can be installed to the home screen. Notifications use
 the 192px icon and a monochrome 96px badge. Opening or deciding a request clears that device's
-notifications about it.
+notifications about it, and signing out clears all of them. While the browser offers to install the
+app, settings has a button for it. On an iPhone or iPad, where only an app opened from the Home Screen
+gets notifications, settings says how to put it there.
 
 ### NOD-43
 A notification about a request the member can decide on now has two buttons: `yes, <price>`, which
@@ -556,7 +559,7 @@ opened from outside. What is shown dims when the page that replaces it is slow t
 dark as the device is set.
 
 ### NOD-31
-`mine` shows, in order: a "keeping it?" (NOD-61), a "still using it?" (NOD-57), and a "worth it?" prompt if one is due; what was asked for but not
+`mine` shows, in order: what is left to set up (NOD-71); a "keeping it?" (NOD-61), a "still using it?" (NOD-57), and a "worth it?" prompt if one is due; what was asked for but not
 spent this year, if anything, what they are saving for (NOD-62), this month's spend against the allowance, and this period's purchases
 against the limit, for each that is set, each a bar with what is approved and not bought yet as a
 part of its own; and the member's requests grouped as approved (go buy, with time left), waiting on
@@ -566,6 +569,15 @@ again). What happens soonest comes first in each open group, and what ended last
 Each group hides when empty. A request opens from anywhere on it but its buttons. An approved one says
 where it is sold and has a button that opens the shop, if it has a link, and one to say it was
 bought, which opens its page at what it cost.
+
+### NOD-71
+Someone who has never asked for anything sees "getting started" at the top of `mine` for the first 14
+days after there are two of them: installing the app while the browser offers it, turning on
+notifications on this device, looking at the rules they set for <partner> (until they change them or
+open settings), and asking for something, with the amounts each of them asks over. Anyone else sees
+only the row for notifications, on a device that can get them and doesn't. Before the partner joins,
+the invite page has that row, to hear when they do. `hide` puts the list away on that device, per
+member.
 
 ### NOD-64
 `more` lists the other pages, each with a line on what it holds: things you want (NOD-65), history, stats (NOD-36), gift ideas,
@@ -635,4 +647,6 @@ running it.
 A member can make a password reset link for their partner (`/nod/reset/<token>`), stored and
 expiring like an invite (NOD-7) but lasting 24 hours. A new one replaces the old. Using it sets a
 new password, clears any lockout, signs out all of that member's sessions, and disconnects their
-agents (NOD-68). There is no email reset.
+agents (NOD-68). There is no email reset. The sign in page says where the partner makes the link.
+Opened by someone signed in as another member, it says who it is for instead of the form; one that has
+ended does as an invite does (NOD-7).

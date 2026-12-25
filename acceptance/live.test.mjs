@@ -451,6 +451,7 @@ test("nod answers when enabled, and is not mounted otherwise", async () => {
   assert.equal(pageResp.headers.get("x-robots-tag"), "noindex");
   const page = await expectStatus(pageResp, 200, "nod page");
   assert.match(page, /<title>nod<\/title>/);
+  assert.match(page, /property="og:title"/, "an invite link says what nod is where it's sent");
   for (const id of ["view", "tabs", "toast"]) assert.ok(page.includes(`id="${id}"`), `nod page has #${id}`);
   expectRedirect(await c.get("/nod/"), "/nod", "nod trailing slash");
   const sw = await c.get("/nod/sw.js");
@@ -465,7 +466,7 @@ test("nod answers when enabled, and is not mounted otherwise", async () => {
   assert.equal(manifest.start_url, "/nod");
   for (const icon of manifest.icons) await expectStatus(await c.get(icon.src), 200, icon.src);
   const script = await expectStatus(await c.get("/nod/static/app.js"), 200, "nod app.js");
-  for (const word of ["/push/subscribe", "createNod", "not-bought", "I returned it", "sameThing", "Things you want"]) assert.ok(script.includes(word), `nod app.js ${word}`);
+  for (const word of ["/push/subscribe", "createNod", "not-bought", "I returned it", "sameThing", "Things you want", "Getting started"]) assert.ok(script.includes(word), `nod app.js ${word}`);
   await c.json("GET", "/nod/api/push/key", {}, 401);
   await expectStatus(await c.get("/nod/wants"), 200, "nod wants page");
   await c.json("GET", "/nod/api/wants", {}, 401);

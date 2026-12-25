@@ -21,6 +21,8 @@ pub const WORTH_DAYS: i32 = 30;
 /// Days a no stays listed under what was decided lately, for the approver
 /// (NOD-32) and the requester (NOD-31).
 const DECIDED_DAYS: i32 = 7;
+/// How long after there are two of them someone counts as new (NOD-71).
+const START_DAYS: i32 = 14;
 /// Rows the history page lists of each kind to start with, and the most it
 /// can be asked for (NOD-63).
 pub const HISTORY_ROWS: i64 = 100;
@@ -357,6 +359,33 @@ async fn list(
         .await?)
 }
 
+/// What someone new to nod is told to begin with (NOD-71): when each of them
+/// asks the other, and whether the member has set the partner's rules. Null
+/// once they've asked for something, or a while after there are two of them.
+async fn start(conn: &mut PgConnection, me: &Me) -> Result<Value> {
+    let Some(partner) = &me.partner else {
+        return Ok(Value::Null);
+    };
+    let v: Option<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object(
+             'ask_over_cents', mine.ask_over_cents,
+             'partner_ask_over_cents', theirs.ask_over_cents,
+             'rules_set', EXISTS (SELECT 1 FROM rule_changes c
+                 WHERE c.member_id = $2 AND c.changed_by = $1))
+         FROM rules mine JOIN rules theirs ON theirs.member_id = $2
+         WHERE mine.member_id = $1
+             AND NOT EXISTS (SELECT 1 FROM requests r WHERE r.requester_id = $1)
+             AND (SELECT max(m.created) FROM members m WHERE m.id IN ($1, $2))
+                 > now() - make_interval(days => $3)",
+    )
+    .bind(me.id())
+    .bind(partner.id)
+    .bind(START_DAYS)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(v.unwrap_or(Value::Null))
+}
+
 /// Everything the `mine` and `to decide` tabs show (NOD-31, NOD-32).
 pub async fn home(db: &DbPool, me: &Me) -> Result<Value> {
     let mut conn = db.acquire().await?;
@@ -453,6 +482,7 @@ pub async fn home(db: &DbPool, me: &Me) -> Result<Value> {
         None => (json!([]), json!([]), Value::Null),
     };
     let mut body = me.to_json();
+    body["start"] = start(&mut conn, me).await?;
     body["mine"] = mine;
     body["worth_due"] = worth_due;
     body["returns_due"] = json!(returns_due);

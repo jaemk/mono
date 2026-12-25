@@ -33,6 +33,9 @@
   // (NOD-56)
   const UNCHARGED_MS = 31 * 24 * 3600000;
   const MAX_CENTS = 10000000;
+  const PASSWORD_HINT = "at least 8 characters";
+  // how an iPhone gets notifications (NOD-29)
+  const HOME_SCREEN = "on an iPhone or iPad, press Share, then Add to Home Screen, and open nod from there";
   const REFRESH_MS = 60000;
   const TOAST_MS = 2600;
   const UNDO_MS = 7000;
@@ -46,6 +49,10 @@
   const HISTORY_ROWS = 100;
   // where a half-written ask is kept on this device (NOD-42)
   const DRAFT_KEY = "nod.draft";
+  // whose getting started list is hidden here, and who has seen the rules
+  // they set (NOD-71)
+  const SETUP_KEY = "nod.setup-hidden";
+  const RULES_KEY = "nod.rules-seen";
   // the card animations, as in app.css
   const NOD_MS = 900;
   const LEAVE_MS = 350;
@@ -276,6 +283,8 @@
     let depth = 0;
     const places = new Map();
     let place = 0;
+    // the browser's offer to install nod, until it's used (NOD-29)
+    let installer = null;
     let ticker = null;
     let toastTimer = null;
     const listeners = [];
@@ -671,9 +680,10 @@
     function accountFields(kind) {
       return [
         kind === "new" ? field("Your name", input({ name: "name", maxlength: "40", autocomplete: "nickname", required: true }), "what your partner sees") : null,
-        field("Username", input({ name: "username", maxlength: "24", autocomplete: "username", autocapitalize: "none", required: true })),
+        field("Username", input({ name: "username", minlength: kind === "new" ? "3" : null, maxlength: "24", autocomplete: "username", autocapitalize: "none", required: true }),
+          kind === "new" ? "to sign in with, no spaces" : null),
         field("Password", input({ name: "password", type: "password", minlength: "8",
-          autocomplete: kind === "new" ? "new-password" : "current-password", required: true })),
+          autocomplete: kind === "new" ? "new-password" : "current-password", required: true }), kind === "new" ? PASSWORD_HINT : null),
       ];
     }
 
@@ -688,6 +698,14 @@
       me = null;
       pushSynced = false;
       return go(BASE, true);
+    }
+
+    async function endSession() {
+      await api("POST", "/logout");
+      // what they say isn't for whoever is next on this device
+      clearNotes();
+      me = null;
+      pushSynced = false;
     }
 
     /** The way in: a hang tag on its string, with a form on it. */
@@ -719,8 +737,12 @@
       typed.clear();
       // sent here by an app, which is asked about next
       const connecting = parseRoute(win.location.pathname).name === "connect";
-      const signIn = el("form", { class: "form", id: "signin-form" }, accountFields("old"),
-        el("div", { class: "form-actions" }, el("button", { class: "btn yes", type: "submit" }, "sign in")));
+      const signIn = el("form", { class: "form", id: "signin-form" },
+        connecting ? null : el("p", {}, "nod is for two people who check with each other before buying something for themselves."),
+        accountFields("old"),
+        el("div", { class: "form-actions" }, el("button", { class: "btn yes", type: "submit" }, "sign in")),
+        el("details", { class: "forgot" }, el("summary", {}, "forgot your password?"),
+          el("p", {}, "Your partner can make you a link that sets a new one. In their nod, it's under more, then account.")));
       const create = el("form", { class: "form", id: "household-form", hidden: true },
         el("p", {}, "Start a household, then invite your partner. Each of you asks the other before buying."),
         field("Sign-up code", input({ name: "code", required: true })),
@@ -742,29 +764,53 @@
       show(wrap, connecting ? null : el("p", { class: "center" }, toggle));
     }
 
+    /** Who is signed in here, or null, for a page that is for anyone. */
+    async function whoIsHere() {
+      if (me) return me;
+      const turn = seq;
+      const m = await api("GET", "/me").catch(() => null);
+      if (turn === seq) me = m;
+      return m;
+    }
+
+    /** An invite or reset link that has ended: used, expired, or replaced.
+     *  Someone who joined with it goes on to nod, as the link is what they
+     *  have of it. Another failure can be tried again (draw). */
+    async function endedLink(e, ...about) {
+      if (e.status !== 404) throw e;
+      const turn = seq;
+      const here = await whoIsHere();
+      if (turn !== seq) return undefined;
+      if (here) {
+        await go(BASE, true);
+        return say(`That link has ended. You're signed in as ${here.member.name}.`);
+      }
+      return show(el("h1", { class: "lede" }, "This link has ended."), about.map((text) => el("p", {}, text)),
+        el("p", {}, nav(BASE, "open nod", { class: "btn yes" })));
+    }
+
+    /** A link opened by someone it isn't for, who is signed in here. */
+    function notForYou(here, about) {
+      return show(el("h1", { class: "lede" }, `You're signed in as ${here.member.name}.`), el("p", {}, about),
+        el("nav", { class: "links" }, nav(BASE, "back to nod"), nav(BASE + "/account", "account")));
+    }
+
     async function joinPage(token) {
       chrome(false);
+      const turn = seq;
       let info;
       try {
         info = await load("/invite/" + encodeURIComponent(token));
       } catch (e) {
-        return show(el("p", { class: "empty" }, e.message));
+        return endedLink(e, "An invite works once, for 7 days.", "If you joined with it, open nod and sign in. If you didn't, ask for a new one.");
       }
       if (!info) return undefined;
       // the one who made the link is likely to try it
-      if (!me) {
-        try {
-          const m = await load("/me");
-          if (!m) return undefined;
-          me = m;
-        } catch (e) {
-          // not signed in, as someone invited is
-        }
-      }
-      if (me) {
-        return show(el("h1", { class: "lede" }, `You're signed in as ${me.member.name}.`),
-          el("p", {}, "This invite is for your partner. Send them the link, or sign out in account to use it here."),
-          el("nav", { class: "links" }, nav(BASE, "back to nod"), nav(BASE + "/account", "account")));
+      const here = await whoIsHere();
+      if (turn !== seq) return undefined;
+      if (here) {
+        return notForYou(here, here.partner ? `You share nod with ${here.partner.name} already, and an invite is for someone who isn't in it yet.`
+          : "This invite is for your partner. Send them the link, or sign out in account to use it here.");
       }
       const form = el("form", { class: "form", id: "join-form" }, accountFields("new"),
         el("div", { class: "form-actions" }, el("button", { class: "btn yes", type: "submit" }, "join")));
@@ -778,15 +824,22 @@
 
     async function resetPage(token) {
       chrome(false);
+      const turn = seq;
       let info;
       try {
         info = await load("/reset/" + encodeURIComponent(token));
       } catch (e) {
-        return show(el("p", { class: "empty" }, e.message));
+        return endedLink(e, "A link to set a new password works once, for 24 hours.", "If you set one with it, open nod and sign in. If you didn't, ask your partner for a new link.");
       }
       if (!info) return undefined;
+      // using it would sign them out, and in as the other
+      const here = await whoIsHere();
+      if (turn !== seq) return undefined;
+      if (here && here.member.username !== info.username) {
+        return notForYou(here, `This link sets a new password for ${info.name}. Send it to them, or sign out in account to use it here.`);
+      }
       const form = el("form", { class: "form", id: "reset-form" },
-        field("New password", input({ name: "password", type: "password", minlength: "8", autocomplete: "new-password", required: true })),
+        field("New password", input({ name: "password", type: "password", minlength: "8", autocomplete: "new-password", required: true }), PASSWORD_HINT),
         el("div", { class: "form-actions" }, el("button", { class: "btn yes", type: "submit" }, "set password")));
       const wrap = door(`New password for ${info.name}`,
         el("p", {}, `${info.from} made this link for ${info.username}. It signs out every other device and disconnects any agents.`), form);
@@ -843,9 +896,7 @@
       // whoever is asked may not be who is signed in here
       const out = el("button", { class: "link-btn", type: "button" }, `not ${name}? sign out`);
       out.addEventListener("click", () => act(async () => {
-        await api("POST", "/logout");
-        me = null;
-        pushSynced = false;
+        await endSession();
         await render();
       }, out));
       return show(wrap, el("p", { class: "center" }, out));
@@ -879,8 +930,11 @@
     }
 
     async function invitePage() {
+      const turn = seq;
       const invite = await load("/invite");
       if (!invite) return undefined;
+      const setup = await setupList(null, "Hear when they join");
+      if (turn !== seq) return undefined;
       const out = el("div", { id: "invite-out" }, invite.expires ? el("p", { class: "hint" },
         `The link you made works until ${dateText(invite.expires)}. It can't be shown again, and a new one replaces it.`) : null);
       const make = el("button", { class: "btn yes", id: "invite-btn" }, invite.expires ? "make a new link" : "make an invite link");
@@ -892,8 +946,85 @@
       }, make));
       return show(el("h1", { class: "lede" }, "Invite your partner."),
         el("p", {}, "Ask them to be your second opinion. Once they join, you check with them before buying something for yourself, they check with you, and each of you sets when the other asks."),
-        el("p", {}, make), out,
+        el("p", {}, make), out, setup,
         el("nav", { class: "links" }, nav(BASE + "/settings", "settings"), nav(BASE + "/account", "account")));
+    }
+
+    // -----------------------------------------------------------------------
+    // getting started (NOD-71)
+    // -----------------------------------------------------------------------
+
+    /** Whether `key` was kept on this device by whoever is signed in. */
+    function kept(key) {
+      try {
+        return win.localStorage.getItem(key) === String(me.member.id);
+      } catch (e) {
+        return false;
+      }
+    }
+
+    function keep(key) {
+      try {
+        win.localStorage.setItem(key, String(me.member.id));
+      } catch (e) {
+        // then it is asked again next time
+      }
+    }
+
+    function setting(name, about, action, attrs) {
+      return el("div", { class: "setting", ...attrs }, el("span", { class: "k" }, name, el("small", {}, about)), action);
+    }
+
+    /** What is left to set up: notifications on this device, and for someone
+     *  new (`start`) what to do first. `hear` says what notifications are
+     *  good for here. Null with nothing left, or once it's hidden on this
+     *  device. */
+    async function setupList(start, hear) {
+      if (kept(SETUP_KEY)) return null;
+      const status = await pushStatus();
+      const p = partnerName();
+      const to = (path, text) => nav(BASE + path, text, { class: "btn small" });
+      const turnOn = el("button", { class: "btn small yes", type: "button" }, "turn on");
+      const rows = [
+        start ? installRow() : null,
+        status === "off" ? setting(hear, "notifications on this device", turnOn) : null,
+        status === "home-screen" ? setting(hear, HOME_SCREEN) : null,
+        start && !start.rules_set && !kept(RULES_KEY)
+          ? setting(`When ${p} asks you`, `over ${dollars(start.partner_ask_over_cents)}, until you change it`, to("/settings", "look")) : null,
+        start ? setting("Ask for something", `over ${dollars(start.ask_over_cents)} that you'd buy for yourself`, to("/ask", "ask")) : null,
+      ].filter(Boolean);
+      if (!rows.length) return null;
+      const hide = el("button", { class: "link-btn", type: "button" }, "hide");
+      const list = el("section", { class: "group setup", id: "setup" }, el("h2", {}, start ? "Getting started" : "On this device", hide),
+        el("div", { class: "panel" }, rows));
+      hide.addEventListener("click", () => {
+        keep(SETUP_KEY);
+        list.remove();
+      });
+      // on its own, so an invite link beside it stays
+      turnOn.addEventListener("click", () => act(() => turnOnPush(async () => {
+        const rest = await setupList(start, hear);
+        if (rest) list.replaceWith(rest);
+        else list.remove();
+      }), turnOn));
+      return list;
+    }
+
+    /** The offer to install nod, shown while the browser has one. */
+    function installRow() {
+      const b = el("button", { class: "btn small", type: "button" }, "install");
+      b.addEventListener("click", () => act(async () => {
+        const offer = installer;
+        // it can be used once; the browser makes another after a no
+        offered(null);
+        await offer.prompt();
+      }, b));
+      return setting("Install nod", "it opens like an app, and you can share a page from a shop to it", b, { "data-install": true, hidden: !installer });
+    }
+
+    function offered(offer) {
+      installer = offer;
+      for (const row of doc.querySelectorAll("[data-install]")) row.hidden = !offer;
     }
 
     // -----------------------------------------------------------------------
@@ -1115,12 +1246,15 @@
     }
 
     async function minePage() {
+      const turn = seq;
       const d = await load("/home");
       if (!d) return undefined;
       me = { member: d.member, partner: d.partner, tz: d.tz };
       chrome(true);
       setCount(d.decide.length);
       const p = partnerName();
+      const setup = await setupList(d.start, `Hear when ${p} asks or answers`);
+      if (turn !== seq) return undefined;
       // one at a time, so a busy month doesn't push everything else down
       const more = d.worth_due.length - 1;
       const worth = d.worth_due.slice(0, 1).map((r) => el("section", { class: "worth", "aria-label": "Worth it" },
@@ -1162,6 +1296,7 @@
       const open = approved.length + waiting.length + cooling.length + parked.length;
       const subs = d.subs || [];
       return show(
+        setup,
         // the one with a deadline first
         keepingIt(d.returns_due || []),
         stillUsing(subs),
@@ -1347,7 +1482,7 @@
       try {
         const reg = pushSupported() ? await win.navigator.serviceWorker.getRegistration(BASE) : null;
         if (!reg || !reg.getNotifications) return;
-        for (const n of await reg.getNotifications()) if (n.data && n.data.url === path) n.close();
+        for (const n of await reg.getNotifications()) if (!path || (n.data && n.data.url === path)) n.close();
       } catch (e) {
         // they can still be swiped away
       }
@@ -2427,8 +2562,18 @@
       }
     }
 
+    /** Whether this is an iPhone or iPad showing nod in its browser, where
+     *  only a page opened from the Home Screen gets notifications. */
+    function needsHomeScreen() {
+      const { userAgent, maxTouchPoints, standalone } = win.navigator;
+      const a = userAgent || "";
+      // an iPad says it's a Mac
+      return !standalone && (/iPhone|iPad|iPod/.test(a) || (/Mac OS/.test(a) && maxTouchPoints > 1));
+    }
+
+    /** Where notifications stand on this device. */
     async function pushStatus() {
-      if (!pushSupported()) return "unsupported";
+      if (!pushSupported()) return needsHomeScreen() ? "home-screen" : "unsupported";
       if (win.Notification.permission === "denied") return "blocked";
       try {
         return (await currentSubscription()) ? "on" : "off";
@@ -2437,16 +2582,17 @@
       }
     }
 
-    async function turnOnPush() {
+    /** Ask the browser for notifications, then draw where they stand. */
+    async function turnOnPush(redraw) {
       const permission = await win.Notification.requestPermission();
       if (permission !== "granted") {
         say("The browser said no, so notifications stay off.");
-        return redrawPush();
+        return redraw();
       }
       const { key } = await api("GET", "/push/key");
       await subscribeWith(await registration(), key);
       say("Notifications are on for this device.");
-      return redrawPush();
+      return redraw();
     }
 
     /** Draw the row again on its own, so rules being edited above it stay. */
@@ -2469,14 +2615,15 @@
     function pushRow(status) {
       const notes = {
         unsupported: "this browser can't get them",
+        "home-screen": HOME_SCREEN,
         blocked: "blocked for this site in the browser's settings",
         on: "requests, decisions, comments, and purchases; reminders wait from 10 pm to 8 am",
         off: "requests, decisions, comments, and purchases; reminders wait from 10 pm to 8 am",
       };
       const b = status === "on" || status === "off"
         ? el("button", { class: "btn small", type: "button", id: "push-btn" }, status === "on" ? "turn off" : "turn on") : null;
-      if (b) b.addEventListener("click", () => act(status === "on" ? turnOffPush : turnOnPush, b));
-      return el("div", { class: "setting", id: "push" }, el("span", { class: "k" }, "Notifications", el("small", {}, notes[status])), b);
+      if (b) b.addEventListener("click", () => act(status === "on" ? turnOffPush : () => turnOnPush(redrawPush), b));
+      return setting("Notifications", notes[status], b, { id: "push" });
     }
 
     async function settingsPage() {
@@ -2486,6 +2633,7 @@
       if (me.partner && !rr) return undefined;
       const push = await pushStatus();
       if (turn !== seq) return undefined;
+      if (rr) keep(RULES_KEY);
       const p = me.partner ? partnerName() : null;
       const here = deviceTz();
       const useHere = el("button", { class: "btn small", type: "button", id: "tz-btn" }, `use ${here}`);
@@ -2505,7 +2653,7 @@
             rr.changes.length ? el("ul", { class: "changes" }, rr.changes.map((c) => el("li", {}, `${dateText(c.at)}, ${c.by}: ${c.what}`))) : null),
         ] : el("section", { class: "group first" }, el("h2", {}, "Rules"),
           el("p", {}, "Once your partner joins, you set each other's rules here. ", nav(BASE, "Invite your partner"))),
-        el("section", { class: "group" }, el("h2", {}, "This device"), el("div", { class: "panel" }, pushRow(push))),
+        el("section", { class: "group" }, el("h2", {}, "This device"), el("div", { class: "panel" }, installRow(), pushRow(push))),
         el("section", { class: "group" }, el("h2", {}, "Household"), el("div", { class: "panel" },
           el("div", { class: "setting" }, el("span", { class: "k" }, "Time zone", el("small", {}, "sets months and dates for both of you")),
             el("span", { id: "tz" }, me.tz)),
@@ -2621,7 +2769,7 @@
       });
       const pw = el("form", { class: "form", id: "password-form" },
         field("Current password", input({ name: "current", type: "password", autocomplete: "current-password" })),
-        field("New password", input({ name: "new", type: "password", minlength: "8", autocomplete: "new-password" })),
+        field("New password", input({ name: "new", type: "password", minlength: "8", autocomplete: "new-password" }), PASSWORD_HINT),
         el("div", { class: "form-actions" }, el("button", { class: "btn", type: "submit" }, "change password")));
       pw.addEventListener("submit", (e) => {
         e.preventDefault();
@@ -2650,9 +2798,7 @@
       }, others));
       const signOut = el("button", { class: "btn no", type: "button", id: "sign-out" }, "sign out");
       signOut.addEventListener("click", () => act(async () => {
-        await api("POST", "/logout");
-        me = null;
-        pushSynced = false;
+        await endSession();
         setCount(0);
         await go(BASE, true);
       }, signOut));
@@ -3118,6 +3264,11 @@
       depth = (win.history.state && win.history.state.depth) || 0;
       on(win, "popstate", onPop);
       on(doc, "visibilitychange", refresh);
+      on(win, "beforeinstallprompt", (e) => {
+        // nod has a button for it, in settings and in getting started
+        e.preventDefault();
+        offered(e);
+      });
       // the worker says when a push came in
       const sw = win.navigator.serviceWorker;
       if (sw && sw.addEventListener) on(sw, "message", refresh);
