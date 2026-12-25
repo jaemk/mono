@@ -1626,8 +1626,8 @@
       sendQ.addEventListener("click", () => act(async () => {
         if (!question.value.trim()) return wrong("Type a question first.", question);
         await api("POST", `/requests/${r.id}/comment`, { text: question.value });
-        question.value = "";
-        toggle("");
+        // until the card is drawn again, which would close what they open
+        wrap.setAttribute("inert", "");
         say("Question sent. It stays here until you decide.");
         return after();
       }, sendQ));
@@ -1661,6 +1661,7 @@
       const skip = el("button", { class: "btn small dusk", "data-act": "skip" }, "skip the wait");
       skip.addEventListener("click", () => act(async () => {
         await api("POST", `/requests/${r.id}/skip-wait`);
+        wrap.setAttribute("inert", "");
         say(`${r.title} is ready to decide.`);
         await after();
       }, skip));
