@@ -169,7 +169,7 @@ function answer(url) {
   }
   if (at.endsWith("/blame")) {
     return [[1, "a", "Add greetings"], [6, "b", "Say more than hello when someone new comes by, in their language"], [9, "a", "Add greetings"]]
-      .map(([from, sha, message]) => ({ from, sha: sha.repeat(40), message, author: "BagToad", date: RUN.startedAt }));
+      .map(([from, sha, message]) => ({ from, sha: sha.repeat(40), before: "d".repeat(40), message, author: "BagToad", date: RUN.startedAt }));
   }
   if (at.endsWith("/releases")) {
     const release = { tag: "v2.108.0", name: "GitHub CLI 2.108.0", isDraft: false, isPrerelease: false, bodyHTML: README, author: "github-actions", date: RUN.startedAt,
@@ -187,7 +187,8 @@ function answer(url) {
     const comments = { nodes: at.includes(HELD) ? [{ id: "IC_new", viewerDidAuthor: false, author: { login: "BagToad" } }] : [] };
     return { headRefOid: fixture.pull.headRefOid, state: "OPEN", commits: at.includes(HELD) ? held().commits : fixture.pull.commits, comments };
   }
-  if (at.endsWith("/changes")) return { ...fixture.changes, ...(url.searchParams.get("from") && { commits: [{ sha: "a".repeat(40), message: fixture.changes.title, author: "BagToad" }], total: 1 }) };
+  if (/\/commit\/\w+$/.test(at)) return { checks: "SUCCESS", pulls: [{ number: 15380, title: "Speed up", state: "MERGED" }] };
+  if (at.endsWith("/changes")) return { ...fixture.changes, parents: ["d".repeat(40)], ...(url.searchParams.get("from") && { commits: [{ sha: "a".repeat(40), message: fixture.changes.title, author: "BagToad" }], total: 1 }) };
   if (at.endsWith("/templates")) return ["Bug report", "Submit a design proposal", "Submit a request"].map((name) => ({ name, title: "", body: "## Describe it", labels: ["bug"] }));
   if (at.endsWith("/branches")) {
     const branches = [["bagtoad/speed-up-skill-add", "Speed up `gh skill install` with GraphQL batching"], ["babakks/expiring-tokens", "Refresh tokens that expire while a long command is running"],
@@ -393,6 +394,10 @@ function answer(url) {
   await shot("blame");
   await open("/commits/cli/cli", "a.row");
   await shot("history");
+  await open("/commits/cli/cli?path=internal/greet.go&ref=bagtoad/speed-up-skill-add", "a.row");
+  await shot("history-file");
+  await open("/branches/cli/cli", "a.row");
+  await shot("branches");
   await open("/releases/cli/cli", "details.card");
   await shot("releases");
   await open("/pr/cli/cli/new", "a.row");

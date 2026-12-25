@@ -339,6 +339,7 @@
     if (kind === "releases") return `${at}/${owner}/${repo}/releases${asked.get("tag") ? `/tag/${encodeURIComponent(asked.get("tag"))}` : ""}`;
     if (kind === "run") return `${at}/${owner}/${repo}/actions/runs/${number}`;
     if (kind === "runs") return `${at}/${owner}/${repo}/actions`;
+    if (kind === "branches") return `${at}/${owner}/${repo}/branches`;
     if (kind === "pr" && number === "new") return `${at}/${owner}/${repo}/compare`;
     if (kind === "pr") return number ? `${at}/${owner}/${repo}/pull/${number}` : `${at}/${owner}/${repo}/pulls`;
     if (kind === "issue") return `${at}/${owner}/${repo}/issues/${number}`;
@@ -351,7 +352,7 @@
   }
 
   /** The tab of a repository each kind of page is under. */
-  const UNDER = { code: "code", commit: "code", commits: "code", compare: "code", releases: "code", issue: "issues", issues: "issues", pr: "pulls", run: "runs", runs: "runs" };
+  const UNDER = { code: "code", commit: "code", commits: "code", compare: "code", releases: "code", branches: "code", issue: "issues", issues: "issues", pr: "pulls", run: "runs", runs: "runs" };
 
   /**
    * The top of every page (DWEB-68): home, the repository the page is of with its code, issues,
@@ -399,7 +400,7 @@
     }
     // Not found is most often a repository the app is not installed on: where to change that.
     const install = el("p", {});
-    if ((error.status === 404 || error.kind === "not_installed") && /^\/(pr|issues?|commits?|compare|code|releases|runs?)\//.test(location.pathname)) {
+    if ((error.status === 404 || error.kind === "not_installed") && /^\/(pr|issues?|commits?|compare|code|branches|releases|runs?)\//.test(location.pathname)) {
       ask("/api/me").then((me) => {
         const [lacks] = ofShown(me.missing);
         if (lacks) install.append(el("a", { class: "button", href: lacks.url }, "Give the app the permissions it lacks"));
@@ -557,10 +558,11 @@
     if (kind === "compare" && what.includes("...")) return `/compare/${at}/${what}`;
     const tag = kind === "releases" && /^tag\/(.+)/.exec(what);
     if (tag) return `/releases/${at}?${new URLSearchParams({ tag: decoded(tag[1]) })}`;
-    if (/^releases\/?(?:[?#].*)?$/.test(rest)) return `/releases/${at}`;
+    if (/^(releases|tags)\/?(?:[?#].*)?$/.test(rest)) return `/releases/${at}`;
+    if (/^branches\/?(?:[?#].*)?$/.test(rest)) return `/branches/${at}`;
     if (/^commits\/?(?:[?#].*)?$/.test(rest)) return `/commits/${at}`;
     if (["blob", "tree", "blame", "commits"].includes(kind)) {
-      // A branch with a slash is not told from its path: what is not found leads to GitHub.
+      // A branch with a slash is not told from its path: the page looks for it (DWEB-58).
       const [ref, ...path] = what.split("/").map(decoded);
       const lines = /#L(\d+)(?:C\d+)?(?:-L(\d+))?/.exec(rest);
       const query = new URLSearchParams({ ref, ...(path.length && { path: path.join("/") }), ...(kind === "blame" && { blame: "1" }) });
@@ -645,6 +647,8 @@
       blame: () => what,
       commits: () => true,
       releases: () => !what || (what === "tag" && sub),
+      branches: () => !what,
+      tags: () => !what,
       issues: () => !what || (numbered && !sub),
       actions: () => !what || (what === "runs" && /^\d+$/.test(sub)),
     }[kind];
@@ -4282,6 +4286,24 @@
       range.from ? el("span", {}, plural(found.total ?? found.commits.length, "commit")) : el("code", {}, String(found.head).slice(0, 7)),
       el("span", {}, plural(found.files.length, "file")),
       el("a", { href: `/code/${owner}/${repo}?ref=${found.head}` }, "Browse code"));
+    // A commit's place: what it was made on, the pull request it came by, and its checks.
+    const place = !range.from && el("div", { class: "buttons leads" },
+      (found.parents || []).map((sha, i) => el("a", { class: "button", href: `/commit/${owner}/${repo}/${sha}` },
+        found.parents.length > 1 ? `Parent ${i + 1}` : "Parent", " ", el("code", {}, sha.slice(0, 7)))),
+      el("button", { type: "button", on: { click: function () {
+        act([this], copied, async () => {
+          await window.navigator.clipboard.writeText(found.head);
+          return "Copied.";
+        });
+      } } }, "Copy SHA"));
+    const copied = el("span", { class: "small muted", role: "status" });
+    if (place) {
+      place.append(copied);
+      ask(`${api}/commit/${found.head}`).then(({ checks, pulls }) => {
+        if (checks) facts.append(el("span", {}, "Checks: ", state(checks)));
+        place.prepend(...pulls.map((pull) => el("a", { class: "button", href: `/pr/${owner}/${repo}/${pull.number}`, title: pull.title }, icon("pulls"), ` #${pull.number}`)));
+      }, () => {});
+    }
     // One of branches can be made a pull request, or is one (DWEB-80).
     if (range.from && found.commits.length && !/^(HEAD|[0-9a-f]{40})$/.test(range.to)) {
       ask(`${api}/branches`).then(({ branches }) => {
@@ -4295,7 +4317,7 @@
     }
     show(
       el("header", { class: "pad" },
-        el("h1", {}, titled(found.title)), facts),
+        el("h1", {}, titled(found.title)), facts, place),
       found.body && card("Message", true, el("pre", { class: "message" }, found.body)),
       found.diverged && el("p", { class: "pad small wait" }, "The two have diverged: these are the changes since their common commit."),
       found.commits.length > 0 && card(`Commits (${found.total ?? found.commits.length})`, false, found.commits.map((c) =>
@@ -4549,6 +4571,72 @@
       results);
   }
 
+  const isSha = (name) => /^[0-9a-f]{40}$/.test(name);
+  const shortRef = (name) => (isSha(name) ? name.slice(0, 7) : name);
+
+  /**
+   * The branch or tag of `ref` (none is the default branch), and the others `refs` reads, each
+   * leading to where `to` says; one not listed is typed.
+   */
+  function refPicker(ref, refs, to) {
+    const shownAt = el("span", { class: "name" }, ref ? shortRef(ref) : "Default branch");
+    const others = el("div", { class: "others" });
+    const sought = el("input", { type: "search", placeholder: "Branch, tag, or commit", "aria-label": "Branch, tag, or commit", autocapitalize: "off", autocorrect: "off", spellcheck: "false" });
+    const picker = el("details", { class: "picker" }, el("summary", { title: "Choose a branch or tag" }, icon("branch"), shownAt, icon("twist")),
+      el("form", { class: "choices", on: { submit: (event) => {
+        event.preventDefault();
+        if (sought.value.trim()) location.assign(to(sought.value.trim()));
+      } } }, sought, others));
+    const choices = () => refs().then((known) => {
+      const words = sought.value.trim().toLowerCase();
+      const some = (title, names) => {
+        const of = names.filter((name) => name.toLowerCase().includes(words)).slice(0, 100);
+        return of.length > 0 && [el("h2", {}, title), ...of.map((name) => el("a", { href: to(name === known.default ? "" : name),
+          "aria-current": name === (ref || known.default) ? "true" : undefined }, name, name === known.default && el("span", { class: "muted small" }, " default")))];
+      };
+      const all = [some("Branches", [known.default, ...known.branches.filter((name) => name !== known.default)].filter(Boolean)), some("Tags", known.tags)];
+      others.replaceChildren(...present([...all, words && el("p", { class: "small muted" }, `Enter goes to ${sought.value.trim()}.`),
+        !words && known.more && el("p", { class: "small muted" }, "Not all are listed: type the name of another.")]));
+    }, (error) => others.replaceChildren(el("p", { class: "small bad" }, error.message)));
+    sought.addEventListener("input", choices);
+    picker.addEventListener("toggle", () => {
+      if (!picker.open) return;
+      choices();
+      if (window.matchMedia?.("(min-width: 800px)").matches) sought.focus();
+    });
+    if (!ref) refs().then((known) => { if (known.default) shownAt.textContent = known.default; }, () => {});
+    const away = (event) => { if (!picker.contains(event.target)) picker.open = false; };
+    const keyed = (event) => { if (event.key === "Escape") picker.open = false; };
+    document.addEventListener("click", away);
+    document.addEventListener("keydown", keyed);
+    const gone = unkey;
+    unkey = () => {
+      gone();
+      document.removeEventListener("click", away);
+      document.removeEventListener("keydown", keyed);
+    };
+    return picker;
+  }
+
+  /**
+   * Reads what is of `ref` and `path` with `read`. GitHub's addresses do not say where a branch
+   * with a slash in its name ends, so when there is none of `ref` it is looked for in both, and
+   * the page goes to where `to` says that it is.
+   */
+  async function refRead(at, ref, path, read, to) {
+    try {
+      return await read();
+    } catch (error) {
+      if (error.status !== 404 || !ref || !path || isSha(ref)) throw error;
+      const known = await ask(`/api/repo/${at}/refs`).catch(() => { throw error; });
+      const whole = `${ref}/${path}`;
+      const name = [...known.branches, ...known.tags].filter((is) => `${whole}/`.startsWith(`${is}/`)).sort((a, b) => b.length - a.length)[0];
+      if (!name) throw error;
+      window.history.replaceState(null, "", to(name, whole.slice(name.length + 1)) + location.hash);
+      return start().then(() => null);
+    }
+  }
+
   /** The directories open in the tree of `of`, so reading the page again leaves them so. */
   let grown = { of: "", open: new Set() };
 
@@ -4567,6 +4655,8 @@
     const named = () => (new URLSearchParams(location.search).get("path") || "").replace(/^\/+|\/+$/g, "");
     const query = (path, of = ref) => new URLSearchParams({ ...(of && { ref: of }), ...(path && { path }) });
     const to = (path, of = ref) => `/code/${at}${String(query(path, of)) && `?${query(path, of)}`}`;
+    // Whether who last changed each line is shown (DWEB-78).
+    let blamed = new URLSearchParams(location.search).get("blame") === "1";
     const raw = (path) => `${api}/raw?${query(path, ref || "HEAD")}`;
     const roomy = () => Boolean(window.matchMedia?.("(min-width: 800px)").matches);
     if (grown.of !== `${at} ${ref}`) grown = { of: `${at} ${ref}`, open: new Set() };
@@ -4580,8 +4670,8 @@
     const read = (path) => once(`${api}/tree?${query(path)}`);
     // Asked for along with the list, as it is most likely a file.
     if (named()) read(named()).catch(() => {});
-    const list = await ask(`${api}/files${ref && `?${new URLSearchParams({ ref })}`}`);
-    if (!current()) return;
+    const list = await refRead(at, ref, named(), () => ask(`${api}/files${ref && `?${new URLSearchParams({ ref })}`}`), (is, path) => `${to(path, is)}${blamed ? "&blame=1" : ""}`);
+    if (!list || !current()) return;
     // GitHub does not list all files of a very large repository: each directory is read then.
     const folders = list.more ? null : foldersOf(list.files);
     const entries = (dir) => (folders ? folders.get(dir) || [] : read(dir).then((found) => found.entries || []));
@@ -4715,35 +4805,7 @@
       tree.hidden = false;
     };
 
-    // The branch or tag shown, and the others.
-    const label = (name) => (/^[0-9a-f]{40}$/.test(name) ? name.slice(0, 7) : name);
-    const shownAt = el("span", { class: "name" }, ref ? label(ref) : "Default branch");
-    const others = el("div", { class: "others" });
-    const sought = el("input", { type: "search", placeholder: "Branch, tag, or commit", "aria-label": "Branch, tag, or commit", autocapitalize: "off", autocorrect: "off", spellcheck: "false" });
-    const picker = el("details", { class: "picker" }, el("summary", { title: "Choose a branch or tag" }, icon("branch"), shownAt, icon("twist")),
-      el("form", { class: "choices", on: { submit: (event) => {
-        event.preventDefault();
-        if (sought.value.trim()) location.assign(to(shown, sought.value.trim()));
-      } } }, sought, others));
-    const refs = () => once(`${api}/refs`);
-    const choices = () => refs().then((known) => {
-      const words = sought.value.trim().toLowerCase();
-      const some = (title, names) => {
-        const of = names.filter((name) => name.toLowerCase().includes(words)).slice(0, 100);
-        return of.length > 0 && [el("h2", {}, title), ...of.map((name) => el("a", { href: to(shown, name === known.default ? "" : name),
-          "aria-current": name === (ref || known.default) ? "true" : undefined }, name, name === known.default && el("span", { class: "muted small" }, " default")))];
-      };
-      const all = [some("Branches", [known.default, ...known.branches.filter((name) => name !== known.default)].filter(Boolean)), some("Tags", known.tags)];
-      others.replaceChildren(...present([...all, words && el("p", { class: "small muted" }, `Enter goes to ${sought.value.trim()}.`),
-        !words && known.more && el("p", { class: "small muted" }, "Not all are listed: type the name of another.")]));
-    }, (error) => others.replaceChildren(el("p", { class: "small bad" }, error.message)));
-    sought.addEventListener("input", choices);
-    picker.addEventListener("toggle", () => {
-      if (!picker.open) return;
-      choices();
-      if (roomy()) sought.focus();
-    });
-    if (!ref) refs().then((known) => { if (known.default) shownAt.textContent = known.default; }, () => {});
+    const picker = refPicker(ref, () => once(`${api}/refs`), (name) => to(shown, name));
 
     // What is chosen in the tree.
     const head = el("header", { class: "about" });
@@ -4786,9 +4848,37 @@
     }
     const rendered = (path) => once(`${api}/rendered?${query(path)}`).then(({ html }) => placed(html, path));
 
+    // What can be done with the lines the address names, in reach of the thumb.
+    const marked = el("div", { class: "marked", role: "group", "aria-label": "Chosen lines", hidden: true });
+    let reach = false;
+    function mark(hash) {
+      history.replaceState(history.state, "", `${location.pathname}${location.search}${hash}`);
+      markLines();
+    }
+    function drawMarked(from, till) {
+      marked.hidden = !from;
+      if (!from) return;
+      const said = el("span", { class: "small muted", role: "status" });
+      const [a, b] = [Math.min(from, till), Math.max(from, till)];
+      marked.replaceChildren(el("b", {}, a === b ? `Line ${a}` : `Lines ${a}-${b}`), said,
+        el("button", { type: "button", "aria-pressed": String(reach), on: { click: function () {
+          reach = !reach;
+          this.setAttribute("aria-pressed", String(reach));
+          said.textContent = reach ? "Tap the last line's number." : "";
+        } } }, "To line"),
+        el("button", { type: "button", on: { click: function () {
+          act([this], said, async () => {
+            // The file is the same at the commit that last changed it, and stays so there.
+            const last = !isSha(ref) && await once(`${api}/latest?${query(shown)}`).catch(() => null);
+            return shareLink(`${location.origin}${to(shown, last?.sha || ref)}${location.hash}`);
+          });
+        } } }, "Share"),
+        el("button", { type: "button", class: "plain", on: { click: () => mark("") } }, "Clear"));
+    }
     /** Marks the lines the address names, and gives the first. */
     function markLines() {
       const [, from, till = from] = /^#L(\d+)(?:-L(\d+))?$/.exec(location.hash) || [];
+      reach = false;
       let first = null;
       for (const line of body.querySelectorAll(".ln")) {
         const n = Number(line.id.slice(1));
@@ -4796,6 +4886,7 @@
         line.classList.toggle("at", is);
         if (is) first = first || line;
       }
+      drawMarked(first && Number(from), Number(till));
       return first;
     }
     function lines(path, content) {
@@ -4808,26 +4899,24 @@
         el("a", { class: "n", href: `#L${n + 1}` }, String(n + 1)), el("span", { class: "s" }), code(line, grammarOf, carry))),
       last > most && el("div", { class: "gap note" }, outside(onGitHub(), `${plural(last - most, "more line")} on GitHub`)));
       made.style.setProperty("--digits", String(String(most).length));
-      // A line's number names it in the address, and with shift all from the one before.
+      // A line's number names it in the address, and with shift or "To line" all from the one before.
       made.addEventListener("click", (event) => {
         const link = event.target.closest("a.n");
         if (!link || event.metaKey || event.ctrlKey) return;
         event.preventDefault();
-        const from = event.shiftKey && /^#L\d+/.exec(location.hash)?.[0];
-        history.replaceState(history.state, "", from && from !== link.hash ? `${from}-${link.hash.slice(1)}` : link.hash);
-        markLines();
+        const from = (event.shiftKey || reach) && /^#L\d+/.exec(location.hash)?.[0];
+        mark(from && from !== link.hash ? `${from}-${link.hash.slice(1)}` : link.hash);
       });
       return made;
     }
 
-    // Whether who last changed each line is shown (DWEB-78).
-    let blamed = new URLSearchParams(location.search).get("blame") === "1";
     /** Puts over each run of the lines of `made` the commit that last changed it, which it leads to. */
     async function blame(path, made) {
       const rows = [...made.querySelectorAll(".ln")];
-      for (const { from, sha, message, author, date, avatarUrl } of await once(`${api}/blame?${query(path)}`)) {
-        rows[from - 1]?.before(el("a", { class: "by", href: `/commit/${at}/${sha}`, title: message },
-          el("b", {}, avatar({ avatarUrl }), author || "ghost"), el("span", {}, ago(date, Date.now())), el("span", { class: "why" }, titled(message))));
+      for (const { from, sha, message, author, date, avatarUrl, before } of await once(`${api}/blame?${query(path)}`)) {
+        rows[from - 1]?.before(el("div", { class: "by" }, el("a", { href: `/commit/${at}/${sha}`, title: message },
+          el("b", {}, avatar({ avatarUrl }), author || "ghost"), el("span", {}, ago(date, Date.now())), el("span", { class: "why" }, titled(message))),
+        before && el("a", { class: "then", href: `${to(path, before)}&blame=1`, title: "Blame before this change", "aria-label": `Blame before ${sha.slice(0, 7)}` }, icon("past"))));
       }
     }
 
@@ -4914,7 +5003,7 @@
       try {
         const dir = await isDir(path);
         const missing = folders && !dir && !list.files.some(([name]) => name === path);
-        if (missing) throw new Error(`There is no ${path} here${ref ? ` at ${label(ref)}` : ""}.`);
+        if (missing) throw new Error(`There is no ${path} here${ref ? ` at ${shortRef(ref)}` : ""}.`);
         const module = folders && list.files.some(([name, bytes]) => name === path && bytes === null);
         if (/^#(L\d|find=)/.test(location.hash)) plain = true;
         const of = dir || module ? null : (await read(path)).file;
@@ -4924,7 +5013,7 @@
         if (!is()) return;
         if (of) facts.textContent = [typeof of.text === "string" && plural(of.text.split("\n").length - (of.text.endsWith("\n") ? 1 : 0), "line"), sized(of.size)].filter(Boolean).join(", ");
         box.classList.toggle("reading", !dir);
-        body.replaceChildren(...present([made]));
+        body.replaceChildren(...present([made, marked]));
       } catch (error) {
         if (!is()) return;
         if (error.signedOut) {
@@ -4939,8 +5028,9 @@
       head.replaceChildren(el("div", { class: "line" }, beside,
         el("h1", { class: "crumbs" }, parts.length ? el("a", { href: to("") }, repo) : repo,
           parts.flatMap((part, i) => [el("span", { class: "muted" }, " / "), i === parts.length - 1 ? part : el("a", { href: to(parts.slice(0, i + 1).join("/")) }, part)])),
-        facts), el("div", { class: "before" }, last, el("nav", { "aria-label": "Before this" },
+        ref && el("span", { class: "at-ref small muted" }, icon("branch"), " ", shortRef(ref)), facts), el("div", { class: "before" }, last, el("nav", { "aria-label": "Before this" },
         el("a", { href: `/commits/${at}${String(query(path)) && `?${query(path)}`}` }, icon("past"), "History"),
+        !path && el("a", { href: `/branches/${at}` }, icon("branch"), "Branches"),
         !path && el("a", { href: `/releases/${at}` }, icon("release"), "Releases"))));
       once(`${api}/latest?${query(path)}`).then((commit) => {
         if (!is() || !commit) return;
@@ -4992,20 +5082,18 @@
       else open(named(), { top: event.state?.top ?? 0 });
     };
     const keyed = (event) => {
-      if (event.key === "Escape") picker.open = false;
       if (event.key !== "t" || event.metaKey || event.ctrlKey || event.altKey || event.target.closest?.("input, textarea, select")) return;
       event.preventDefault();
       box.classList.remove("turned");
       wanted.focus();
     };
-    const away = (event) => { if (!picker.contains(event.target)) picker.open = false; };
     window.addEventListener("popstate", back);
     document.addEventListener("keydown", keyed);
-    document.addEventListener("click", away);
+    const gone = unkey;
     unkey = () => {
+      gone();
       window.removeEventListener("popstate", back);
       document.removeEventListener("keydown", keyed);
-      document.removeEventListener("click", away);
       history.scrollRestoration = "auto";
     };
     const top = fill(tree, "", 0);
@@ -5037,15 +5125,56 @@
     const asked = new URLSearchParams(location.search);
     const ref = asked.get("ref") || "";
     const path = (asked.get("path") || "").replace(/^\/+|\/+$/g, "");
-    const of = new URLSearchParams({ ...(ref && { ref }), ...(path && { path }) });
-    const made = await paged((page) => ask(`/api/repo/${at}/history?${new URLSearchParams([...of, ["page", page]])}`), (c) =>
-      el("a", { class: "row", href: `/commit/${at}/${c.sha}` }, el("b", {}, titled(c.message)),
+    const of = (is, name = path) => new URLSearchParams({ ...(is && { ref: is }), ...(name && { path: name }) });
+    const to = (is, name = path) => `/commits/${at}${String(of(is, name)) && `?${of(is, name)}`}`;
+    const made = await refRead(at, ref, path, () => paged((page) => ask(`/api/repo/${at}/history?${new URLSearchParams([...of(ref), ["page", page]])}`), (c) =>
+      el("div", { class: "two" }, el("a", { class: "row", href: `/commit/${at}/${c.sha}` }, el("b", {}, titled(c.message)),
         el("span", { class: "facts small muted" }, el("span", {}, avatar(c), c.author || "ghost"),
-          el("span", { title: new Date(c.date).toLocaleString() }, ago(c.date, Date.now())), el("code", {}, c.sha.slice(0, 7)))), "No commits.");
+          el("span", { title: new Date(c.date).toLocaleString() }, ago(c.date, Date.now())), el("code", {}, c.sha.slice(0, 7)))),
+      path && el("a", { class: "then", href: `/code/${at}?${of(c.sha)}`, title: "As it was then", "aria-label": `${path} at ${c.sha.slice(0, 7)}` }, icon("file"))), "No commits."), to);
+    if (!made) return;
     document.title = `History${path && ` of ${path}`} - ${at}`;
+    let known;
+    const refs = () => {
+      known = known || ask(`/api/repo/${at}/refs`).catch((error) => { known = null; throw error; });
+      return known;
+    };
     show(el("header", { class: "pad" }, el("h1", {}, "History"),
-      el("div", { class: "facts small" }, el("a", { href: `/code/${at}${String(of) && `?${of}`}` }, path ? filePath(path) : "All files"),
-        el("span", { class: "muted" }, icon("branch"), " ", /^[0-9a-f]{40}$/.test(ref) ? ref.slice(0, 7) : ref || "Default branch"))), made);
+      el("div", { class: "facts small" }, refPicker(ref, refs, (name) => to(name)),
+        el("a", { href: `/code/${at}${String(of(ref)) && `?${of(ref)}`}` }, path ? filePath(path) : "All files"))), made);
+  }
+
+  /** A repository's branches, the one committed to last first (DWEB-89). */
+  async function branchesPage(owner, repo) {
+    const at = `${owner}/${repo}`;
+    const { base, branches, more } = await ask(`/api/repo/${at}/branches`);
+    document.title = `Branches - ${at}`;
+    const now = Date.now();
+    const code = (name) => `/code/${at}${name === base ? "" : `?${new URLSearchParams({ ref: name })}`}`;
+    const row = (b) => el("div", { class: "two" },
+      el("a", { class: "row", href: code(b.name) }, el("b", {}, b.name, b.name === base && el("span", { class: "muted small" }, " default")),
+        el("span", { class: "facts small" }, by(b.author && { login: b.author, avatarUrl: b.avatarUrl }, b.date, now), el("span", { class: "muted" }, titled(b.message || "")))),
+      b.name !== base && (b.pull ? el("a", { class: "then", href: `/pr/${at}/${b.pull}` }, `#${b.pull}`)
+        : el("a", { class: "then", href: `/compare/${at}/${encodeURIComponent(base)}...${encodeURIComponent(b.name)}`, "aria-label": `Compare ${b.name}` }, "Compare")));
+    // The default one is where the others are from.
+    const ordered = [...branches.filter((b) => b.name === base), ...branches.filter((b) => b.name !== base)];
+    const list = el("div", {});
+    const input = el("input", { type: "search", placeholder: "Find a branch", "aria-label": "Find a branch", autocapitalize: "off", autocorrect: "off", spellcheck: "false" });
+    const draw = () => {
+      const words = input.value.trim().toLowerCase();
+      const some = ordered.filter((b) => b.name.toLowerCase().includes(words));
+      list.replaceChildren(...present([some.map(row),
+        !some.length && el("p", { class: "pad muted" }, words ? "None of these is named so." : "No branches."),
+        more && el("p", { class: "pad small muted" }, words ? `Not all are listed: Enter goes to ${input.value.trim()}.` : "Not all are listed: type the name of another.")]));
+    };
+    input.addEventListener("input", draw);
+    draw();
+    show(el("header", { class: "pad" }, el("h1", {}, "Branches")),
+      (more || branches.length > 5) && el("form", { class: "open", role: "search", on: { submit: (event) => {
+        event.preventDefault();
+        const name = input.value.trim();
+        if (name) location.assign(code(name));
+      } } }, input), list);
   }
 
   /** A repository's releases, or the one of a tag (DWEB-79). */
@@ -5077,8 +5206,13 @@
       return made;
     };
     const made = await paged((page) => ask(`/api/repo/${at}/releases?${new URLSearchParams(tag ? { tag } : { page })}`), row, "No releases yet.");
+    // One that only tags its versions has those to look at.
+    const tags = el("div", {});
+    if (!tag && !newer) ask(`/api/repo/${at}/refs`).then((known) => {
+      if (known.tags.length) tags.replaceChildren(card(`Tags (${known.tags.length})`, true, known.tags.map((name) => el("a", { class: "row", href: `/code/${at}?${new URLSearchParams({ ref: name })}` }, el("b", {}, name)))));
+    }, () => {});
     document.title = `${tag || "Releases"} - ${at}`;
-    show(el("header", { class: "pad" }, el("h1", {}, tag ? "Release" : "Releases"), tag && el("div", { class: "facts small" }, el("a", { href: `/releases/${at}` }, "All releases"))), made);
+    show(el("header", { class: "pad" }, el("h1", {}, tag ? "Release" : "Releases"), tag && el("div", { class: "facts small" }, el("a", { href: `/releases/${at}` }, "All releases"))), made, tags);
   }
 
   /** Which changes the files show: all, those since the user's last review, or a commit's. */
@@ -5367,6 +5501,7 @@
   /** Reads the page of the address: a list `again`, in place of what is shown of it. */
   function start({ again = false } = {}) {
     unkey();
+    unkey = () => {};
     met.clear();
     aim = () => {};
     $("bar").hidden = true;
@@ -5384,7 +5519,7 @@
     const commit = /^\/commit\/([^/]+)\/([^/]+)\/([0-9a-f]{7,40})$/.exec(location.pathname);
     const compare = /^\/compare\/([^/]+)\/([^/]+)\/(.+?)\.\.\.(.+)$/.exec(location.pathname);
     const browse = /^\/code\/([^/]+)\/([^/]+)$/.exec(location.pathname);
-    const past = /^\/(commits|releases)\/([^/]+)\/([^/]+)$/.exec(location.pathname);
+    const past = /^\/(commits|releases|branches)\/([^/]+)\/([^/]+)$/.exec(location.pathname);
     const run = /^\/run\/([^/]+)\/([^/]+)\/(\d+)$/.exec(location.pathname);
     const runs = /^\/runs\/([^/]+)\/([^/]+)$/.exec(location.pathname);
     listed = !pull && !issue && !commit && !compare && !browse && !run && !fresh && !opening;
@@ -5394,7 +5529,7 @@
       : commit ? changesPage(commit[1], commit[2], { to: commit[3] })
       : compare ? changesPage(compare[1], compare[2], { from: decoded(compare[3]), to: decoded(compare[4]) })
       : browse ? codePage(browse[1], browse[2], current)
-      : past ? (past[1] === "commits" ? commitsPage : releasesPage)(past[2], past[3])
+      : past ? { commits: commitsPage, releases: releasesPage, branches: branchesPage }[past[1]](past[2], past[3])
       : run ? runPage(run[1], run[2], run[3], current) : runs ? runsPage(runs[1], runs[2])
       : location.pathname === "/search" ? searchPage() : location.pathname === "/notifications" ? inboxPage(current) : home()), again);
   }
@@ -5410,7 +5545,7 @@
   const report = (error) => {
     if (reported >= 3) return;
     reported += 1;
-    const message = String(error?.message || error).replace(/\/(pr|issues?|api|search|commits?|compare|code|releases|runs?)\S*/g, "/$1...").slice(0, 200);
+    const message = String(error?.message || error).replace(/\/(pr|issues?|api|search|commits?|compare|code|branches|releases|runs?)\S*/g, "/$1...").slice(0, 200);
     const at = /app\.js:\d+:\d+/.exec(String(error?.stack || ""))?.[0] || "";
     window.fetch("/api/report", {
       method: "POST",

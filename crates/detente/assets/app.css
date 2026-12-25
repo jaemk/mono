@@ -482,6 +482,7 @@ h1.crumbs a { text-decoration: none; }
 .before nav .icon { color: var(--muted); }
 .leads { margin-bottom: 14px; }
 .leads:empty { display: none; }
+.leads .icon { width: 17px; height: 17px; vertical-align: -0.25em; }
 .release-name { display: inline-flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
 .facts .icon { vertical-align: -0.25em; }
 .latest a { flex: 0 1 auto; min-width: 0; line-height: 40px; overflow: hidden; color: inherit; text-decoration: none; text-overflow: ellipsis; }
@@ -566,11 +567,30 @@ h1.crumbs a { text-decoration: none; }
 .either [aria-pressed=true], .file-tools .acts > [aria-pressed=true] { background: var(--fill); border-color: var(--fill); color: #fff; }
 .whole { padding: 6px 0; }
 /* Who last changed the lines under it. */
-.whole .by {
-  display: flex; gap: 8px; align-items: center; min-height: 40px; max-width: 100vw; padding: 0 16px; border-top: 1px solid var(--line);
-  background: var(--panel); color: var(--muted); font: 13px/1.4 system-ui, sans-serif; text-decoration: none; white-space: nowrap;
+.whole .by { display: flex; max-width: 100vw; border-top: 1px solid var(--line); background: var(--panel); }
+.whole .by a {
+  display: flex; flex: 1; gap: 8px; align-items: center; min-width: 0; min-height: 44px; padding: 0 4px 0 16px;
+  color: var(--muted); font: 13px/1.4 system-ui, sans-serif; text-decoration: none; white-space: nowrap;
 }
-.whole .by > * { flex: none; }
+.whole .by a > * { flex: none; }
+.whole .by a.then { flex: none; padding: 0 14px; }
+.whole .by .icon { width: 18px; height: 18px; }
+/* The lines chosen in a file, and what to do with them. */
+.marked {
+  position: sticky; bottom: max(8px, env(safe-area-inset-bottom)); z-index: 2; display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  width: fit-content; max-width: calc(100% - 16px); margin: 8px auto; padding: 6px 6px 6px 14px;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--bg); box-shadow: 0 4px 16px #0003; font-size: 14px;
+}
+.marked[hidden] { display: none; }
+.marked button { min-height: 44px; padding: 4px 12px; }
+.marked [aria-pressed=true] { background: var(--fill); border-color: var(--fill); color: #fff; }
+/* A row that leads to two places. */
+.two { display: flex; border-bottom: 1px solid var(--line); }
+.two > .row { flex: 1; min-width: 0; border-bottom: 0; }
+.two > .then { display: flex; flex: none; align-items: center; justify-content: center; min-width: 52px; padding: 0 14px; font-size: 14px; text-decoration: none; }
+.two > .then .icon { width: 20px; height: 20px; }
+.at-ref { min-width: 0; overflow-wrap: anywhere; }
+.at-ref .icon { width: 15px; height: 15px; vertical-align: -0.2em; }
 .whole .by b { color: var(--text); font-weight: 600; }
 .whole .by .why { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ln.at { background: light-dark(#fff3c4, #3b3011); }
@@ -596,6 +616,7 @@ h1.crumbs a { text-decoration: none; }
   .picker { max-width: none; }
   .about, .what { padding-left: 24px; padding-right: 24px; }
   .about .side { display: inline-flex; }
+  .at-ref { display: none; }
   .turned, .turned.reading { grid-template-columns: 0 minmax(0, 1fr); }
   .turned .tree, .reading.turned .tree { display: none; }
   .what { border-top: 0; padding-bottom: 24px; }

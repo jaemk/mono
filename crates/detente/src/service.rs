@@ -308,9 +308,9 @@ async fn github_issue_path(Path(named): Path<Named>) -> Response {
 }
 
 /// The first part of the site's own paths, or what is left of a wrong one: not an owner there.
-const OWN: [&str; 12] = [
-    "api", "code", "commit", "commits", "compare", "issue", "issues", "pr", "pull", "releases",
-    "run", "runs",
+const OWN: [&str; 13] = [
+    "api", "branches", "code", "commit", "commits", "compare", "issue", "issues", "pr", "pull",
+    "releases", "run", "runs",
 ];
 
 /// A repository on GitHub, as when only the host of its link is changed (DWEB-58).
@@ -1195,11 +1195,13 @@ async fn changes(
             let message = r["commit"]["message"].as_str().unwrap_or_default();
             let (title, body) = message.split_once('\n').unwrap_or((message, ""));
             let row = commit_row(&r);
+            let parents = r["parents"].as_array().into_iter().flatten();
+            let parents: Vec<&Value> = parents.map(|p| &p["sha"]).collect();
             json!({
                 "title": title, "body": body.trim(), "files": files_of(&r["files"]),
                 "url": r["html_url"], "base": r["parents"][0]["sha"], "head": r["sha"],
                 "author": row["author"], "date": row["date"], "commits": [],
-                "avatarUrl": row["avatarUrl"],
+                "avatarUrl": row["avatarUrl"], "parents": parents,
             })
         }
     });

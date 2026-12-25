@@ -618,8 +618,26 @@ query($owner: String!, $name: String!, $at: String!, $path: String!) {
         blame(path: $path) {
           ranges {
             startingLine endingLine
-            commit { oid messageHeadline committedDate author { name user { login avatarUrl } } }
+            commit {
+              oid messageHeadline committedDate author { name user { login avatarUrl } }
+              parents(first: 1) { nodes { oid } }
+            }
           }
+        }
+      }
+    }
+  }
+}"#;
+
+/// The pull requests a commit is of, and how its checks went (DWEB-57).
+pub const COMMIT_OF: &str = r#"
+query($owner: String!, $name: String!, $at: String!) {
+  repository(owner: $owner, name: $name) {
+    object(expression: $at) {
+      ... on Commit {
+        statusCheckRollup { state }
+        associatedPullRequests(first: 10) {
+          nodes { number title state baseRepository { nameWithOwner } }
         }
       }
     }
