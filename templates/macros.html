@@ -23,6 +23,21 @@
 {% endmacro proj %}
 
 
+{# A project with a site to use besides its docs, which the rest of the card leads to. #}
+{% macro proj_app(name, docs, app, desc) %}
+    <li>
+        <div class="card card-split">
+            <span class="card-head"><span class="card-name">{{name}}</span></span>
+            <span class="card-text">{{desc}}</span>
+            <span class="card-links">
+                <a href="{{docs | safe}}" target="_blank" rel="noopener" class="card-main" aria-label="{{name}} docs">{{ self::icon(name="book") }}Docs</a>
+                <a href="{{app | safe}}" aria-label="{{name}} web app">{{ self::icon(name="language") }}Web app</a>
+            </span>
+        </div>
+    </li>
+{% endmacro proj_app %}
+
+
 {% macro site(name, url, label, icon, desc) %}
     <li>
         <a href="{{url | safe}}" class="card">
