@@ -542,6 +542,36 @@ test("ask sends a question as a comment and keeps the card", async (t) => {
   assert.equal(page.toast(), "Question sent. It stays here until you decide.");
 });
 
+test("a card can't be used while it's drawn again, which would close what was opened", async (t) => {
+  const waiting = theirs();
+  const cooling = theirs({ id: 21, title: "Rug", state: "cooling", decide_after: at(5 * H) });
+  const shown = [200, home({ decide: [waiting], sleeping: [cooling] })];
+  const page = await boot({ path: "/nod/decide", routes: {
+    "GET /nod/api/home": shown,
+    "POST /nod/api/requests/20/comment": [200, waiting],
+    "POST /nod/api/requests/21/skip-wait": [200, cooling],
+  } });
+  t.after(page.stop);
+  let answer;
+  const slowly = () => page.route("GET /nod/api/home", () => new Promise((res) => { answer = res; }));
+
+  slowly();
+  await page.click("ask", ".card .three");
+  page.q('[data-drawer="ask"] .note').value = "Which color?";
+  await page.click("send question");
+  assert.ok(page.q(".card").closest("[inert]"));
+  answer(shown);
+  await flush();
+  assert.equal(page.q("#view [inert]"), null);
+
+  slowly();
+  await page.click("skip the wait");
+  assert.ok(page.button("skip the wait").closest("[inert]"));
+  answer(shown);
+  await flush();
+  assert.equal(page.q("#view [inert]"), null);
+});
+
 test("a failed decision says why and keeps the card", async (t) => {
   const r = theirs();
   const page = await boot({ path: "/nod/decide", routes: {
