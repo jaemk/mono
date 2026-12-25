@@ -618,11 +618,16 @@
 
   /**
    * Asks `question` in place of the buttons of `row`, with `yes` and a way back, and runs `run`
-   * when it is `yes`. In the page, as a dialog may be suppressed.
+   * when it is `yes`. In the page, as a dialog may be suppressed. It has the focus, so that it is
+   * read out, and gives it back to the button pressed.
    */
   function sure(row, question, yes, run) {
-    const back = () => asked.replaceWith(row);
-    const asked = el("div", { class: "buttons sure", role: "group", "aria-label": question }, el("span", {}, question),
+    const from = pressed;
+    const back = () => {
+      asked.replaceWith(row);
+      from?.focus({ preventScroll: true });
+    };
+    const asked = el("div", { class: "buttons sure", role: "group", tabindex: "-1", "aria-label": question }, el("span", {}, question),
       el("button", { type: "button", class: "primary", on: { click: () => {
         back();
         run();
@@ -630,6 +635,7 @@
       // Beside "Cancel run", "Cancel" could be either.
       el("button", { type: "button", class: "plain", on: { click: back } }, yes.startsWith("Cancel") ? "Go back" : "Cancel"));
     row.replaceWith(asked);
+    asked.focus({ preventScroll: true });
   }
 
   /**
@@ -5836,6 +5842,7 @@
       const parts = path ? path.split("/") : [];
       const last = el("div", { class: "latest small muted" });
       const facts = el("span", { class: "muted small" });
+      const from = box.contains(document.activeElement);
       try {
         // Until all files are listed, what is read as one is known to be a file.
         if (!list && !(path && (await read(path).catch(() => ({}))).file)) {
@@ -5869,13 +5876,16 @@
           el("p", { class: "buttons" }, el("button", { type: "button", on: { click: () => open(path) } }, "Try again"), outside(onGitHub(), "Open on GitHub"))));
       }
       body.classList.remove("stale");
-      head.replaceChildren(el("div", { class: "line" }, beside,
-        el("h1", { class: "crumbs" }, parts.length ? el("a", { href: to("") }, repo) : repo,
-          parts.flatMap((part, i) => [el("span", { class: "muted" }, " / "), i === parts.length - 1 ? part : el("a", { href: to(parts.slice(0, i + 1).join("/")) }, part)])),
+      const heading = el("h1", { class: "crumbs", tabindex: "-1" }, parts.length ? el("a", { href: to("") }, repo) : repo,
+        parts.flatMap((part, i) => [el("span", { class: "muted" }, " / "), i === parts.length - 1 ? part : el("a", { href: to(parts.slice(0, i + 1).join("/")) }, part)]));
+      head.replaceChildren(el("div", { class: "line" }, beside, heading,
         ref && el("span", { class: "at-ref small muted" }, icon("branch"), " ", shortRef(ref)), facts), el("div", { class: "before" }, last, el("nav", { "aria-label": "Before this" },
         el("a", { href: `/commits/${at}${String(query(path)) && `?${query(path)}`}` }, icon("past"), "History"),
         !path && el("a", { href: `/branches/${at}` }, icon("branch"), "Branches"),
         !path && el("a", { href: `/releases/${at}` }, icon("release"), "Releases"))));
+      // What was pressed is gone, or hidden with the tree in a narrow window.
+      const hidden = !roomy() && box.classList.contains("reading") && side.contains(document.activeElement);
+      if (hidden || (from && document.activeElement === document.body)) heading.focus({ preventScroll: true });
       once(`${api}/latest?${query(path, asOf(path))}`).then((commit) => {
         if (!is() || !commit) return;
         last.replaceChildren(...present([avatar({ avatarUrl: commit.avatarUrl }), el("b", {}, commit.author || "ghost"),

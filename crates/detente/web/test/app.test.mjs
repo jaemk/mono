@@ -147,7 +147,9 @@ test("signing out asks first when comments not sent would go", async () => {
   button(view, "Sign out").click();
   const asks = view.querySelector("footer .sure");
   assert.match(asks.textContent, /Comments you have not sent are deleted\./);
+  assert.equal(window.document.activeElement, asks, "it is read out");
   button(asks, "Cancel").click();
+  assert.equal(window.document.activeElement, button(view, "Sign out"));
   assert.ok(!asked.includes("POST /logout"));
   button(view, "Sign out").click();
   button(view.querySelector("footer .sure"), "Sign out").click();
@@ -6081,6 +6083,27 @@ test("lines are chosen by touch, and shared as they are at the commit", async ()
     await settle(other.window);
     assert.equal(shared.at(-1), `https://detente.example/code/o/r?${ref}path=src%2Flib.rs#L2`);
   }
+});
+
+test("the heading of what is opened has the focus where what was pressed is gone or hidden", async () => {
+  const press = async ({ view, window }, link) => {
+    link.focus();
+    link.click();
+    await settle(window);
+    return window.document.activeElement;
+  };
+  const narrow = await page("/code/o/r", code());
+  await settle(narrow.window);
+  assert.equal(narrow.window.document.activeElement, narrow.window.document.body, "not as the page opens");
+  assert.equal((await press(narrow, nodeOf(narrow.view, "a.rs"))).textContent, "r / a.rs");
+  assert.equal((await press(narrow, narrow.view.querySelector("h1 a"))).textContent, "r");
+
+  // Beside the tree it stays there, so that the keys go on from it.
+  const beside = await page("/code/o/r", code(), wide);
+  await settle(beside.window);
+  assert.equal(await press(beside, nodeOf(beside.view, "a.rs")), nodeOf(beside.view, "a.rs"));
+  assert.equal((await press(beside, beside.view.querySelector("h1 a"))).textContent, "r");
+  assert.equal((await press(beside, beside.view.querySelector(".listing .entry[href*='a.rs']"))).textContent, "r / a.rs");
 });
 
 test("a file is gone to by its name, and the keys go through the tree", async () => {

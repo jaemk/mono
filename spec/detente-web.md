@@ -817,3 +817,8 @@ where it was. When it can not be read what is shown stays.
 So does any page when Refresh can not read it: a line over it says why, with "Try again" and "Later", and
 the page goes on as before. Refresh leaves what is shown until the new one is there; an error page has
 nothing to keep.
+
+### DWEB-111
+A question asked in place of buttons has the focus, so that a screen reader says it, and the button
+pressed has it again after Cancel. In a repository's files, the heading of what is opened has it when what
+was pressed is gone, or hidden with the tree.
