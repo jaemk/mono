@@ -1,9 +1,9 @@
-use crate::{dev, homepage, outside, ugh, CONFIG};
+use crate::{dev, homepage, outside, ugh, CONFIG, TERA};
 use axum::{
     body::Body,
     extract::Path,
-    http::{HeaderMap, Request, StatusCode},
-    response::IntoResponse,
+    http::{header, HeaderMap, Request, StatusCode},
+    response::{Html, IntoResponse, Response},
 };
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
@@ -94,34 +94,29 @@ pub async fn wildcard_handler(headers: HeaderMap, Path(path): Path<String>) -> i
         return axum::response::Redirect::temporary(&format!("https://github.com/jaemk/{path}"))
             .into_response();
     }
-    fallback_handler().await.into_response()
+    fallback_handler(headers).await.into_response()
 }
 
 pub async fn favicon_handler(headers: HeaderMap) -> impl IntoResponse {
     let host = extract_host(&headers);
-    if is_host(&host, &["spotie.app"]) {
-        return serve_file("crates/spot/assets/favicon.ico")
-            .await
-            .into_response();
-    }
-    if is_host(&host, &["ugh.kominick.com"]) {
-        return serve_file("static/think.jpg").await.into_response();
-    }
-    if is_host(&host, &["mapour.org", "www.mapour.org"]) {
-        return serve_file("crates/mapour/assets/favicon.svg")
-            .await
-            .into_response();
-    }
-    serve_file("static/assets/favicon.ico")
-        .await
-        .into_response()
+    let path = if is_host(&host, &["spotie.app"]) {
+        "crates/spot/assets/favicon.ico"
+    } else if is_host(&host, &["ugh.kominick.com"]) {
+        "static/think.jpg"
+    } else if is_host(&host, &["mapour.org", "www.mapour.org"]) {
+        "crates/mapour/assets/favicon.svg"
+    } else {
+        "static/assets/favicon.ico"
+    };
+    serve_file(path, headers).await
 }
 
-pub async fn serve_file(path: &'static str) -> impl IntoResponse {
-    match ServeFile::new(path)
-        .oneshot(Request::new(Body::empty()))
-        .await
-    {
+/// Takes the request's headers so a browser that has the file already gets a
+/// 304.
+pub async fn serve_file(path: &'static str, headers: HeaderMap) -> impl IntoResponse {
+    let mut request = Request::new(Body::empty());
+    *request.headers_mut() = headers;
+    match ServeFile::new(path).oneshot(request).await {
         Ok(res) => res.into_response(),
         Err(e) => {
             tracing::error!("error serving {}: {:?}", path, e);
@@ -130,7 +125,21 @@ pub async fn serve_file(path: &'static str) -> impl IntoResponse {
     }
 }
 
-pub async fn fallback_handler() -> impl IntoResponse {
+/// A browser asks for html; curl, scripts, and pages' own requests send `*/*`.
+pub fn wants_html(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::ACCEPT)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.contains("text/html"))
+}
+
+pub async fn fallback_handler(headers: HeaderMap) -> Response {
+    if wants_html(&headers) {
+        match TERA.render("not_found.html", &tera::Context::new()) {
+            Ok(page) => return (StatusCode::NOT_FOUND, Html(page)).into_response(),
+            Err(e) => tracing::error!("tera render error: {:?}", e),
+        }
+    }
     (
         StatusCode::NOT_FOUND,
         axum::Json(serde_json::json!({
@@ -138,11 +147,26 @@ pub async fn fallback_handler() -> impl IntoResponse {
             "message": "NOT_FOUND"
         })),
     )
+        .into_response()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_browsers_want_html_and_curl_does_not() {
+        let mut browser = HeaderMap::new();
+        browser.insert(
+            header::ACCEPT,
+            "text/html,application/xhtml+xml,*/*;q=0.8".parse().unwrap(),
+        );
+        assert!(wants_html(&browser));
+        let mut curl = HeaderMap::new();
+        curl.insert(header::ACCEPT, "*/*".parse().unwrap());
+        assert!(!wants_html(&curl));
+        assert!(!wants_html(&HeaderMap::new()));
+    }
 
     #[test]
     fn test_is_host_logic() {

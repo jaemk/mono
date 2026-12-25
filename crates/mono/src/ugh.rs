@@ -8,6 +8,7 @@ use cached::proc_macro::cached;
 use jiff::civil::Date;
 use jiff::Timestamp;
 
+/// Business days from `start` up to `end`, which isn't counted.
 #[cached(ttl_secs = 60, max_size = 5)]
 pub fn count_business_days(start: Date, end: Date) -> i64 {
     tracing::debug!("calculating business days");
@@ -23,6 +24,12 @@ pub fn count_business_days(start: Date, end: Date) -> i64 {
         }
     }
     count
+}
+
+/// Business days from `today` through December 31.
+pub fn business_days_left(today: Date) -> i64 {
+    let last = today.last_of_year();
+    count_business_days(today, last) + i64::from(is_business_day(last))
 }
 
 pub fn timedelta(start: &Timestamp, end: &Timestamp) -> (i64, i64, i64, i64) {
@@ -48,8 +55,7 @@ pub async fn index() -> impl IntoResponse {
         .start_date
         .to_zoned_datetime(CONFIG.ugh_tz.clone())
         .date();
-    let end_of_year = today.last_of_year();
-    let bdays_left = count_business_days(today, end_of_year);
+    let bdays_left = business_days_left(today);
     let bdays_done = count_business_days(start_day, today);
     Response::new(Body::from(format!(
         "business days left in year: {bdays_left}\nbusiness days done: {bdays_done}\ntenure: {days}d {hours}h {minutes}m {seconds}s\n"
@@ -135,6 +141,17 @@ mod tests {
         let start = date(2023, 6, 10); // Saturday
         let end = date(2023, 6, 12); // Monday
         assert_eq!(count_business_days(start, end), 0);
+    }
+
+    #[test]
+    fn test_the_last_day_of_the_year_counts() {
+        // Dec 31, 2026 is a Thursday
+        assert_eq!(business_days_left(date(2026, 12, 28)), 4);
+        assert_eq!(business_days_left(date(2026, 12, 31)), 1);
+        // Dec 31, 2027 is New Year's observed
+        assert_eq!(business_days_left(date(2027, 12, 30)), 1);
+        // Dec 31, 2023 is a Sunday
+        assert_eq!(business_days_left(date(2023, 12, 30)), 0);
     }
 
     #[test]

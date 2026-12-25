@@ -97,7 +97,7 @@ test("mono status reports ok and the deployed commit", async () => {
   if (VERSION) assert.equal(body.version, VERSION, "the live commit is not the expected one");
 });
 
-test("homepage, robots, favicon, and the json 404", async () => {
+test("homepage, robots, favicon, and both 404s", async () => {
   const c = new Client();
   const home = await expectStatus(await c.get("/"), 200, "homepage");
   assert.match(home, /<html/i);
@@ -107,12 +107,30 @@ test("homepage, robots, favicon, and the json 404", async () => {
   const missing = await c.get("/definitely/not/here");
   const text = await expectStatus(missing, 404, "unknown path");
   assert.deepEqual(JSON.parse(text), { code: 404, message: "NOT_FOUND" });
+  const browser = { headers: { accept: "text/html,*/*;q=0.8" } };
+  const page = await c.get("/definitely/not/here", browser);
+  assert.match(await expectStatus(page, 404, "unknown path in a browser"), /Page not found/);
+});
+
+test("the homepage's files load, and a browser checks its copies", async () => {
+  const c = new Client();
+  const home = await expectStatus(await c.get("/"), 200, "homepage");
+  const files = [...home.matchAll(/(?:href|src)="(\/static\/[^"]+)"/g)].map((m) => m[1]);
+  assert.ok(files.some((f) => f.includes(".css")), "the homepage has a stylesheet");
+  for (const file of files) {
+    const first = await c.get(file);
+    await expectStatus(first, 200, file);
+    assert.equal(first.headers.get("cache-control"), "no-cache", file);
+    const headers = { "if-modified-since": first.headers.get("last-modified") };
+    await expectStatus(await c.get(file, { headers }), 304, `${file} again`);
+  }
 });
 
 const hostTest = HOSTS ? test : test.skip;
 
 const SITES = [
   "https://kominick.com/komino",
+  "https://detente.kominick.com",
   "https://kominick.com/tick",
   "https://kominick.com/santa-run/2026",
   "https://kominick.com/flip",
@@ -123,7 +141,7 @@ const SITES = [
 
 test("the homepage links every site, and each one answers", async () => {
   const home = await expectStatus(await new Client().get("/"), 200, "homepage");
-  const linked = [...home.matchAll(/<a href="([^"]+)" class="card link-card site-card">/g)].map((m) => m[1]);
+  const linked = [...home.matchAll(/<a href="([^"]+)" class="card">/g)].map((m) => m[1]);
   assert.deepEqual(linked, SITES);
   for (const url of SITES) {
     const u = new URL(url);
@@ -135,6 +153,19 @@ test("the homepage links every site, and each one answers", async () => {
       await expectStatus(resp, 200, url);
     }
   }
+});
+
+test("the homepage links every project", async () => {
+  const home = await expectStatus(await new Client().get("/"), 200, "homepage");
+  const linked = [...home.matchAll(/<a href="([^"]+)" target="_blank"[^>]* class="card">/g)].map((m) => m[1]);
+  assert.deepEqual(linked, [
+    "https://github.com/jaemk/cached",
+    "https://github.com/jaemk/self_update",
+    "https://jaemk.github.io/mind/",
+    "https://jaemk.github.io/detente/",
+    "https://jaemk.github.io/sirene/",
+    "https://github.com/jaemk/migrant",
+  ]);
 });
 
 hostTest("every homepage host serves the homepage", async () => {
@@ -155,7 +186,9 @@ hostTest("ip, ugh, and outside are routed by host", async () => {
   const weather = new Client("https://outside.kominick.com");
   const text = await expectStatus(await weather.get("/"), 200, "outside text");
   assert.doesNotMatch(text, /<html/i, "curl gets plain text");
-  assert.match(text, /^\S[^\n]*: -?\d+ [FC], /, "plain text opens with a period line");
+  // any alerts come first
+  assert.match(text, /^\S[^\n]*: -?\d+ [FC], /m, "plain text has a line per period");
+  assert.doesNotMatch(text, /Couldn't check/, "the alerts were checked");
   const page = await expectStatus(
     await weather.get("/", { headers: { accept: "text/html,application/xhtml+xml" } }),
     200,

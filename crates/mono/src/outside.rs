@@ -1,8 +1,10 @@
-//! outside.kominick.com - the National Weather Service forecast for the coast
-//! in Charlestown, RI. Browsers get a page; anything else (curl) gets the
-//! forecast as plain text.
+//! outside.kominick.com - the National Weather Service forecast and alerts for
+//! the coast in Charlestown, RI. Browsers get a page; anything else (curl) gets
+//! both as plain text.
 
-use crate::TERA;
+mod alerts;
+
+use crate::{handlers::wants_html, TERA};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use cached::proc_macro::cached;
@@ -11,12 +13,26 @@ use tera::Context;
 
 const LAT: &str = "41.351691";
 const LONG: &str = "-71.718995";
+const ZONE: &str = "America/New_York";
 
 lazy_static::lazy_static! {
     static ref CLIENT: reqwest::Client = reqwest::Client::builder()
         .user_agent("https://outside.kominick.com")
+        .timeout(std::time::Duration::from_secs(10))
         .build()
         .expect("failed to build reqwest client");
+}
+
+/// Where to ask for the forecast, read per request so a test can point it at
+/// its own server.
+fn api_url() -> String {
+    common::utils::env_or("WEATHER_API_URL", "https://api.weather.gov")
+}
+
+/// The day and time in Charlestown.
+fn local(t: jiff::Timestamp, format: &str) -> String {
+    let tz = jiff::tz::TimeZone::get(ZONE).unwrap_or(jiff::tz::TimeZone::UTC);
+    t.to_zoned_datetime(tz).strftime(format).to_string()
 }
 
 #[derive(Deserialize)]
@@ -60,6 +76,10 @@ struct ForecastProperties {
 pub struct Period {
     pub name: String,
     #[serde(default)]
+    pub start_time: Option<jiff::Timestamp>,
+    #[serde(default)]
+    pub end_time: Option<jiff::Timestamp>,
+    #[serde(default)]
     pub is_daytime: bool,
     pub temperature: i32,
     pub temperature_unit: String,
@@ -93,17 +113,31 @@ pub struct Forecast {
     pub periods: Vec<Period>,
 }
 
-#[cached(
-    ttl_secs = 3600,
-    key = "String",
-    convert = r#"{ format!("{},{}", lat, long) }"#
-)]
-pub async fn get_forecast_cached(lat: &str, long: &str) -> Result<Forecast, String> {
-    get_forecast(lat, long).await.map_err(|e| e.to_string())
+impl Forecast {
+    /// Without the periods that are over: a forecast can be hours old, or days
+    /// when it stands in for one that couldn't be fetched.
+    fn without_past(mut self, now: jiff::Timestamp) -> Self {
+        self.periods.retain(|p| p.end_time.is_none_or(|t| t > now));
+        self
+    }
 }
 
-async fn get_forecast(lat: &str, long: &str) -> anyhow::Result<Forecast> {
-    let points_url = format!("https://api.weather.gov/points/{lat},{long}");
+/// The last forecast that worked, when the next one can't be fetched.
+#[cached(
+    ttl_secs = 3600,
+    result_fallback = true,
+    key = "String",
+    convert = r#"{ format!("{api}/{lat},{long}") }"#
+)]
+pub async fn get_forecast_cached(api: &str, lat: &str, long: &str) -> Result<Forecast, String> {
+    get_forecast(api, lat, long).await.map_err(|e| {
+        tracing::error!("failed to get weather: {e:#}");
+        e.to_string()
+    })
+}
+
+async fn get_forecast(api: &str, lat: &str, long: &str) -> anyhow::Result<Forecast> {
+    let points_url = format!("{api}/points/{lat},{long}");
     let points: PointsResponse = CLIENT
         .get(&points_url)
         .send()
@@ -183,22 +217,15 @@ pub struct View {
     pub scale_max: i32,
 }
 
-/// Short day name for a row: "Sunday" -> "Sun", but "Tonight" and holiday
-/// names like "Christmas Day" are kept as the forecast wrote them.
-fn short_name(name: &str) -> String {
-    const DAYS: [&str; 7] = [
-        "Sunday",
-        "Monday",
-        "Tuesday",
-        "Wednesday",
-        "Thursday",
-        "Friday",
-        "Saturday",
-    ];
-    if DAYS.contains(&name) {
-        name[..3].to_string()
-    } else {
-        name.to_string()
+/// Short name for the row that `p` leads: "Today" or "Tonight" for the first,
+/// then the day of the week. The forecast's own names can be long ("This
+/// Afternoon", "Christmas Day") and are kept for the details.
+fn short_name(p: &Period, first: bool) -> String {
+    match p.start_time {
+        _ if first && p.is_daytime => "Today".to_string(),
+        _ if first => "Tonight".to_string(),
+        Some(start) => local(start, "%a"),
+        None => p.name.clone(),
     }
 }
 
@@ -231,7 +258,7 @@ pub fn view(forecast: &Forecast) -> Option<View> {
         };
         let lead = day.as_ref().or(night.as_ref()).expect("one side is set");
         days.push(DayRow {
-            name: short_name(&lead.name),
+            name: short_name(lead, days.is_empty()),
             high: day.as_ref().map(|d| d.temperature),
             low: night.as_ref().map(|n| n.temperature),
             lo_band: band(night.as_ref().unwrap_or(lead).temperature),
@@ -263,10 +290,7 @@ pub fn view(forecast: &Forecast) -> Option<View> {
         d.bar_to = at(hi);
     }
 
-    let updated = forecast.updated.map(|t| {
-        let tz = jiff::tz::TimeZone::get("America/New_York").unwrap_or(jiff::tz::TimeZone::UTC);
-        t.to_zoned_datetime(tz).strftime("%a %-I:%M %p").to_string()
-    });
+    let updated = forecast.updated.map(|t| local(t, "%a %-I:%M %p"));
 
     Some(View {
         place: forecast
@@ -283,14 +307,6 @@ pub fn view(forecast: &Forecast) -> Option<View> {
     })
 }
 
-/// A browser asks for html; curl and friends send `*/*` and get text.
-fn wants_html(headers: &HeaderMap) -> bool {
-    headers
-        .get(header::ACCEPT)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.contains("text/html"))
-}
-
 fn render(context: &Context) -> Response {
     match TERA.render("outside.html", context) {
         Ok(s) => ([(header::CONTENT_TYPE, "text/html")], s).into_response(),
@@ -302,31 +318,41 @@ fn render(context: &Context) -> Response {
 }
 
 pub async fn index(headers: HeaderMap) -> Response {
-    let html = wants_html(&headers);
-    match get_forecast_cached(LAT, LONG).await {
-        Ok(forecast) if !html => (StatusCode::OK, plain_text(&forecast)).into_response(),
-        Ok(forecast) => {
-            let mut context = Context::new();
-            context.insert("view", &view(&forecast));
-            render(&context)
+    let api = api_url();
+    let (forecast, alerts) = tokio::join!(
+        get_forecast_cached(&api, LAT, LONG),
+        alerts::get_alerts_cached(&api, LAT, LONG)
+    );
+    let now = jiff::Timestamp::now();
+    let forecast = forecast
+        .map(|f| f.without_past(now))
+        .ok()
+        .filter(|f| !f.periods.is_empty());
+    let alerts = alerts::view(alerts.ok().as_ref(), now);
+
+    let mut response = if wants_html(&headers) {
+        let mut context = Context::new();
+        context.insert("view", &forecast.as_ref().and_then(view));
+        context.insert("alerts", &alerts);
+        render(&context)
+    } else {
+        let forecast = forecast.as_ref().map_or_else(
+            || {
+                "The National Weather Service did not answer. Try again in a few minutes.\n"
+                    .to_string()
+            },
+            plain_text,
+        );
+        match alerts::plain_text(&alerts) {
+            alerts if alerts.is_empty() => forecast,
+            alerts => format!("{alerts}\n\n{forecast}"),
         }
-        Err(e) => {
-            tracing::error!("failed to get weather: {}", e);
-            if html {
-                let mut context = Context::new();
-                context.insert("view", &None::<View>);
-                let mut response = render(&context);
-                *response.status_mut() = StatusCode::BAD_GATEWAY;
-                response
-            } else {
-                (
-                    StatusCode::BAD_GATEWAY,
-                    "The National Weather Service did not answer. Try again in a few minutes.\n",
-                )
-                    .into_response()
-            }
-        }
+        .into_response()
+    };
+    if forecast.is_none() && response.status() == StatusCode::OK {
+        *response.status_mut() = StatusCode::BAD_GATEWAY;
     }
+    response
 }
 
 #[cfg(test)]
@@ -337,6 +363,8 @@ mod tests {
     fn period(name: &str, is_daytime: bool, temperature: i32, precip: Option<i32>) -> Period {
         Period {
             name: name.to_string(),
+            start_time: None,
+            end_time: None,
             is_daytime,
             temperature,
             temperature_unit: "F".to_string(),
@@ -354,13 +382,24 @@ mod tests {
             place: Some("Charlestown, RI".to_string()),
             updated: Some("2026-12-05T20:12:00Z".parse().unwrap()),
             periods: vec![
-                period("Tonight", false, 35, None),
-                period("Sunday", true, 53, Some(20)),
-                period("Sunday Night", false, 44, Some(100)),
-                period("Monday", true, 64, Some(100)),
-                period("Monday Night", false, 30, None),
+                at("2026-12-05T18", period("Tonight", false, 35, None)),
+                at("2026-12-06T06", period("Sunday", true, 53, Some(20))),
+                at(
+                    "2026-12-06T18",
+                    period("Sunday Night", false, 44, Some(100)),
+                ),
+                at("2026-12-07T06", period("Monday", true, 64, Some(100))),
+                at("2026-12-07T18", period("Monday Night", false, 30, None)),
             ],
         }
+    }
+
+    /// `p` for the 12 hours from an hour in Charlestown.
+    fn at(hour: &str, mut p: Period) -> Period {
+        let start: jiff::Timestamp = format!("{hour}:00:00-05:00").parse().unwrap();
+        p.start_time = Some(start);
+        p.end_time = Some(start + jiff::SignedDuration::from_hours(12));
+        p
     }
 
     #[test]
@@ -421,16 +460,34 @@ mod tests {
     }
 
     #[test]
-    fn test_short_names() {
-        assert_eq!(short_name("Wednesday"), "Wed");
-        assert_eq!(short_name("Tonight"), "Tonight");
-        assert_eq!(short_name("Christmas Day"), "Christmas Day");
+    fn test_rows_have_short_names() {
+        let afternoon = at("2026-12-24T12", period("This Afternoon", true, 40, None));
+        assert_eq!(short_name(&afternoon, true), "Today");
+        let overnight = at("2026-12-25T00", period("Overnight", false, 40, None));
+        assert_eq!(short_name(&overnight, true), "Tonight");
+        let holiday = at("2026-12-25T06", period("Christmas Day", true, 40, None));
+        assert_eq!(short_name(&holiday, false), "Fri");
+        let undated = period("Christmas Day", true, 40, None);
+        assert_eq!(short_name(&undated, false), "Christmas Day");
+    }
+
+    #[test]
+    fn test_periods_that_are_over_are_left_out() {
+        let names = |at: &str| -> Vec<String> {
+            let left = evening().without_past(at.parse().unwrap());
+            left.periods.into_iter().map(|p| p.name).collect()
+        };
+        assert_eq!(names("2026-12-06T10:59:59Z").len(), 5);
+        assert_eq!(names("2026-12-06T11:00:00Z")[0], "Sunday");
+        assert_eq!(names("2026-12-08T10:00:00Z"), ["Monday Night"]);
+        assert!(names("2026-12-09T00:00:00Z").is_empty());
     }
 
     #[test]
     fn test_template_renders_the_forecast() {
         let mut context = Context::new();
         context.insert("view", &view(&evening()));
+        context.insert("alerts", &alerts::view(None, jiff::Timestamp::now()));
         let html = workspace_tera().render("outside.html", &context).unwrap();
         assert!(html.contains("Charlestown, RI"));
         assert!(html.contains("Tonight detail."));
@@ -442,21 +499,9 @@ mod tests {
     fn test_template_renders_the_outage() {
         let mut context = Context::new();
         context.insert("view", &None::<View>);
+        context.insert("alerts", &alerts::view(None, jiff::Timestamp::now()));
         let html = workspace_tera().render("outside.html", &context).unwrap();
         assert!(html.contains("did not answer"));
-    }
-
-    #[test]
-    fn test_browsers_get_html_and_curl_gets_text() {
-        let mut browser = HeaderMap::new();
-        browser.insert(
-            header::ACCEPT,
-            "text/html,application/xhtml+xml,*/*;q=0.8".parse().unwrap(),
-        );
-        assert!(wants_html(&browser));
-        let mut curl = HeaderMap::new();
-        curl.insert(header::ACCEPT, "*/*".parse().unwrap());
-        assert!(!wants_html(&curl));
-        assert!(!wants_html(&HeaderMap::new()));
+        assert!(html.contains("check for weather alerts."));
     }
 }
