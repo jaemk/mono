@@ -49,6 +49,7 @@
     release: `${dot(7.5, 7.5, 1)}M3 11V4a1 1 0 0 1 1-1h7l9.5 9.5a1 1 0 0 1 0 1.4l-6.6 6.6a1 1 0 0 1-1.4 0z`,
     commit: `${dot(12, 12, 3.5)}M2.5 12h6M15.5 12h6`,
     stack: "M12 3l9 5-9 5-9-5zM3.5 12.5 12 17l8.5-4.5M3.5 16.5 12 21l8.5-4.5",
+    copy: "M9 9h11v11H9zM5.5 15H4V4h11v1.5",
   };
   /** An icon, which says nothing: what it is on has a name. */
   function icon(name) {
@@ -1334,7 +1335,32 @@
       link.target = "_blank";
       link.rel = "noopener noreferrer";
     }
+    for (const code of body.querySelectorAll("pre")) {
+      const held = el("div", { class: "held" });
+      code.replaceWith(held);
+      held.append(code, copying(code));
+    }
     return body;
+  }
+
+  /** The button that copies `code`, and says so for two seconds (DWEB-94). */
+  function copying(code) {
+    const button = el("button", { type: "button", class: "copy", "aria-label": "Copy", title: "Copy", on: { click: async () => {
+      try {
+        await window.navigator.clipboard.writeText(code.textContent.replace(/\n$/, ""));
+      } catch {
+        // Not allowed here: chosen, it can be copied by hand.
+        window.getSelection().selectAllChildren(code);
+        return;
+      }
+      button.replaceChildren(icon("done"));
+      button.setAttribute("aria-label", "Copied");
+      window.setTimeout(() => {
+        button.replaceChildren(icon("copy"));
+        button.setAttribute("aria-label", "Copy");
+      }, 2000);
+    } } }, icon("copy"));
+    return button;
   }
 
   /**

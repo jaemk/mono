@@ -718,3 +718,8 @@ the commits beside it by name after its files. Going back returns to where the l
 GitHub lists 250 commits at most. With more the list says how many it has of them all and links to
 GitHub, and the number is that of all. A commit that is no longer one of the pull request's is still
 shown by its address, which says so. The commits in the conversation lead to the same view.
+
+### DWEB-94
+A block of code in anything GitHub renders (descriptions, comments, READMEs, releases, previews) has a
+button in its corner that copies it, and says so for two seconds. Where the browser does not allow it,
+the block is selected to be copied by hand.

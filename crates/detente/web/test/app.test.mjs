@@ -4448,6 +4448,31 @@ test("a mention is finished with a tap, and an issue has a bar", async () => {
   assert.equal(button(quiet.bar, "Latest (0)").disabled, true);
 });
 
+test("a block of code in what was written is copied by its button", async () => {
+  const issue = { id: "I_9", number: 9, title: "Nine", url: "https://github.com/o/r/issues/9", state: "OPEN", createdAt: when, updatedAt: when, author: { login: "ann" },
+    bodyHTML: "<ul><li>Run<pre><code>make <span>it</span>\n  now\n</code></pre></li></ul><p><code>inline</code></p>", comments: { totalCount: 0, nodes: [] }, repository: { viewerPermission: "READ" } };
+  const later = [];
+  const { view, window } = await page("/issue/o/r/9", { "/api/issue/o/r/9": issue }, (w) => {
+    const real = w.setTimeout.bind(w);
+    w.setTimeout = (f, ms) => (ms === 2000 ? later.push(f) : real(f, ms));
+  });
+  const copies = view.querySelectorAll("button.copy");
+  assert.equal(copies.length, 1);
+  const [copy] = copies;
+  // Not allowed by the browser: it is selected.
+  copy.click();
+  await settle(window);
+  assert.equal(window.getSelection().toString(), "make it\n  now\n");
+  assert.equal(copy.getAttribute("aria-label"), "Copy");
+  let copied = null;
+  Object.defineProperty(window.navigator, "clipboard", { value: { writeText: async (text) => { copied = text; } } });
+  copy.click();
+  await settle(window);
+  assert.deepEqual([copied, copy.getAttribute("aria-label")], ["make it\n  now", "Copied"]);
+  later.forEach((f) => f());
+  assert.equal(copy.getAttribute("aria-label"), "Copy");
+});
+
 test("an issue starts from a template, and is closed with what is written", async () => {
   const templates = [{ name: "Bug", title: "[Bug] ", about: "It breaks", body: "## Steps\r\n", labels: ["bug", "triage"] }, { name: "Idea", title: "", about: null, body: "## Why", labels: [] }];
   const given = { "/api/repo/o/r/templates": { templates, blank: true, links: [], viewerPermission: "READ" }, "/api/repo/o/r/issue": { number: 12 } };
