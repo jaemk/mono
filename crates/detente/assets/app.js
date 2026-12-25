@@ -6495,11 +6495,17 @@
     if (!from.get() && asked.get("labels")) from.set(asked.get("labels").split(",").map((name) => name.trim()).filter(Boolean).join("\n"));
     says();
     const into = filler(write);
+    /** The labels of the last template, but for those chosen before it. */
+    let added = null;
     const fill = (t) => {
+      const last = given();
       into(t.body);
-      if (t.title) title.value = t.title;
+      // What the last one gave makes way, what was written or chosen stays.
+      if (!title.value.trim() || title.value === last?.title) title.value = t.title || "";
       heading.set(title.value);
-      from.set(t.labels.join("\n"));
+      const chosen = named().filter((name) => !(added || last?.labels || []).includes(name));
+      added = t.labels.filter((name) => !chosen.includes(name));
+      from.set([...chosen, ...added].join("\n"));
       used.set(t.name);
       says();
       title.focus();

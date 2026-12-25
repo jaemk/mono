@@ -5018,6 +5018,18 @@ test("an issue starts from a template, and is closed with what is written", asyn
   button(labeler.view, "Open issue").click();
   await settle(labeler.window);
   assert.deepEqual(labeler.sent.at(-1).body, { title: "[Bug] ", body: "## Steps", labels: ["bug", "triage"] });
+  // What was written and chosen stays beside what a template gives, which goes with it.
+  const some = await page("/issue/o/r/new?labels=mine,bug", { ...given, "/api/repo/o/r/templates": { templates, blank: true, links: [], viewerPermission: "TRIAGE" }, "/api/repo/o/r/labels": [] });
+  await settle(some.window);
+  const heading = some.view.querySelector("input[type=text]");
+  const stands = () => [heading.value, [...some.view.querySelectorAll(".labels .tag")].map((t) => t.textContent)];
+  button(some.view, "Bug").click();
+  assert.deepEqual(stands(), ["[Bug] ", ["mine", "bug", "triage"]]);
+  button(some.view, "Idea").click();
+  assert.deepEqual(stands(), ["", ["mine", "bug"]]);
+  heading.value = "It breaks";
+  button(some.view, "Bug").click();
+  assert.deepEqual(stands(), ["It breaks", ["mine", "bug", "triage"]]);
   // Without a template nothing is said of labels, though the link asked for some.
   const bare = await page("/issue/o/r/new?title=Odd&labels=bug", given);
   await settle(bare.window);

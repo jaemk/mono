@@ -639,8 +639,8 @@ A task (`- [ ]`) in the description of a pull request or an issue is ticked, or 
 who may edit it. Only the description is sent, and it is refused when it was edited since the page read it.
 Editing an open pull request can put it into another branch, which reads its changes again. A new
 issue starts from one of the repository's templates (`/templates`), with its title, text, and labels; what
-was written already stays above it. The address can say how it starts, as GitHub's does (`title`, `body`,
-`labels`, `template`). One with triage access chooses labels and can take it on. For the others GitHub drops
+was written already stays above it, a title already written stays, and its labels go with those already
+chosen. The address can say how it starts, as GitHub's does (`title`, `body`, `labels`, `template`). One with triage access chooses labels and can take it on. For the others GitHub drops
 the labels they send, so the template's name is sent instead (`createIssue`'s `issueTemplate`), GitHub adds
 its labels, and the page says which. The repository's other places to ask are linked, and GitHub where it
 takes only its forms, which are not shown here. With something in an issue's comment box, closing or
