@@ -46,6 +46,11 @@ function layout() {
   if (document.documentElement.scrollWidth > width) wrong.add(`the page is ${document.documentElement.scrollWidth}px wide, the screen ${width}px`);
   const menu = document.querySelector(".sheet:not([hidden])");
   if (menu?.getBoundingClientRect().top < 0) wrong.add("the menu goes past the top");
+  const bar = document.getElementById("bar")?.getBoundingClientRect();
+  for (const e of document.querySelectorAll(".sure button")) {
+    const { top, bottom } = e.getBoundingClientRect();
+    if (bar?.height && top < bar.bottom && bottom > bar.top) wrong.add(`${px(bottom - bar.top)}px under the bar: ${label(e)}`);
+  }
   for (const e of document.querySelectorAll("body *")) {
     const box = e.getBoundingClientRect();
     if (!box.width || !box.height || !e.checkVisibility()) continue;
