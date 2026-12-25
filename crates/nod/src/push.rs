@@ -285,7 +285,9 @@ async fn send(state: &State, vapid: &Vapid, endpoint: &str) -> anyhow::Result<De
         )
         .header(reqwest::header::CONTENT_LENGTH, "0")
         .send()
-        .await?;
+        .await
+        // the address is the phone's own, so it isn't for the log
+        .map_err(|e| e.without_url())?;
     Ok(match res.status().as_u16() {
         200..=299 => Delivery::Sent,
         404 | 410 => Delivery::Gone,
@@ -327,7 +329,7 @@ pub async fn run(state: &State) -> anyhow::Result<usize> {
                     .await?;
             }
             Ok(Delivery::Failed(status)) => warn!("nod push to subscription {id}: {status}"),
-            Err(e) => warn!("nod push to subscription {id}: {e}"),
+            Err(e) => warn!("nod push to subscription {id}: {e:#}"),
         }
     }
     Ok(sent)

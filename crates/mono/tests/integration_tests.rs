@@ -528,6 +528,33 @@ async fn test_santa_run_app_serves() {
     }
 }
 
+/// What a site logs is dropped in production unless `LOG_LEVEL` names it.
+#[test]
+fn test_production_logs_what_the_sites_it_enables_say() {
+    let fly = include_str!("../../../fly.toml");
+    let vars: Vec<(&str, &str)> = fly
+        .lines()
+        .filter_map(|line| line.split_once(" = "))
+        .map(|(name, value)| (name.trim(), value.trim().trim_matches('"')))
+        .collect();
+    let levels = vars
+        .iter()
+        .find(|(name, _)| *name == "LOG_LEVEL")
+        .unwrap()
+        .1;
+    let enabled: Vec<String> = vars
+        .iter()
+        .filter(|(_, value)| *value == "true")
+        .filter_map(|(name, _)| name.strip_suffix("_ENABLED"))
+        .map(str::to_lowercase)
+        .collect();
+    assert!(enabled.contains(&"nod".to_string()), "{enabled:?}");
+    for site in enabled {
+        let level = format!("{site}=info");
+        assert!(levels.split(',').any(|l| l == level), "{site}: {levels}");
+    }
+}
+
 /// With mapour disabled (state None) the router is not mounted and the rest
 /// of the app still works.
 #[tokio::test]
