@@ -877,7 +877,8 @@ goes when something else is touched, or with Escape.
 Over each box a comment or a description is written in is a row of what marks up the text: code, a
 quote, a list, and a link, each around what is chosen or at the place written at, then "Suggest a
 change" where one can be made (DWEB-25), Preview (DWEB-54), and Cancel. It is one row at 360px, and
-only shows once a box that waits for an answer is written in. What sends the text is under the box.
+only shows once a box that waits for an answer is written in. What sends the text is under the box, and
+Ctrl or Cmd with Enter presses the button that leads there, but for Approve: in the review box it comments.
 
 ### DWEB-109
 Code set in by 4 spaces a level is drawn on a phone as if by 2, as a tab is, or by the chosen tab width
