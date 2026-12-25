@@ -4427,12 +4427,22 @@
     }
 
     // The same at the file's head, to leave one without reading to its end.
-    const tick = !page.read && page.pull.id && el("button", { type: "button", class: "tick", "aria-label": "Viewed", "aria-pressed": String(viewed), on: { click: () => {
+    const tick = !page.read && page.pull.id && el("button", { type: "button", class: "tick", "aria-label": "Viewed", "aria-pressed": String(viewed), on: { click: turn } }, icon("done"));
+    /** Marks it viewed, or no longer, at its head, which says when that failed. */
+    async function turn() {
+      if (tick.disabled) return;
       tick.disabled = true;
       wrong.className = "bad";
       wrong.textContent = "";
-      mark(!viewed, true).then(() => refresh(), (error) => { wrong.textContent = error.message; }).finally(() => { tick.disabled = false; });
-    } } }, icon("done"));
+      try {
+        await mark(!viewed, true);
+        refresh();
+      } catch (error) {
+        wrong.textContent = error.message;
+      } finally {
+        tick.disabled = false;
+      }
+    }
     const wrong = el("span", { class: "bad", role: "status" });
     const marker = el("button", { type: "button", class: "mark" });
     /** Marks the file viewed on GitHub, or not, closing one that is. */
@@ -4529,9 +4539,7 @@
       get viewed() { return viewed; },
       get stale() { return isStale(); },
       get isOpen() { return open; },
-      mark,
-      /** Marks it at its head, which says when that failed. */
-      tick: () => tick.click(),
+      mark, turn,
       /** Makes its rows if it is open: whether that was still to be done. */
       settle() {
         const waited = open && !made;
@@ -4785,12 +4793,18 @@
       ...sections.flatMap((s) => s.threads.filter((t) => !t.isOutdated).map((thread) => ({ s, thread })))];
     const open = () => threads().filter(({ thread }) => !thread.isResolved);
     const files = () => sections.filter((s) => !s.viewed);
-    // The file gone to last, which the keys go on from.
-    let at = -1;
+    const topOf = (s) => s.element.getBoundingClientRect().top;
+    // The file gone to or marked last, and where on the screen it was then.
+    let gone = null;
+    const stay = (s) => { gone = { s, top: topOf(s) }; };
+    /** The file gone to last, until the page is scrolled on from it. */
+    const still = () => (gone && Math.abs(topOf(gone.s) - gone.top) < 2 ? gone.s : null);
+    /** Where the files are gone on from: the top of the screen, or the one gone to where the end of the page keeps it from there. */
+    const from = () => (still() ? Math.max(0, gone.top) : 0);
     const go = (s, to) => {
-      at = sections.indexOf(s);
       s.open();
       goTo(to(), sections);
+      stay(s);
     };
     let last;
     const nextComment = (step = 1) => {
@@ -4806,16 +4820,26 @@
     };
     const nextFile = () => {
       // The first below the one at the top of the screen, else around to the first.
-      const left = files();
+      const [left, top] = [files(), from()];
       const all = left.length ? left : sections;
-      const next = all.find((s) => s.element.getBoundingClientRect().top > 8) || all[0];
+      const next = all.find((s) => topOf(s) > top + 8) || all[0];
       go(next, () => next.element);
     };
     const lastFile = () => {
       // Those above were mostly viewed on the way down, so it goes to them too. From within a
       // file it goes to its start.
-      const above = sections.findLast((s) => s.element.getBoundingClientRect().top < -8) || sections.at(-1);
+      const top = from();
+      const above = sections.findLast((s) => topOf(s) < top - 8) || sections.at(-1);
       go(above, () => above.element);
+    };
+    /** Marks the one of `all` that is read viewed, or no longer, or goes to the first while none is. */
+    const turn = (all) => {
+      const s = all.includes(still()) ? gone.s : all.find(({ element }) => {
+        const { top, bottom } = element.getBoundingClientRect();
+        return bottom > 80 && top < window.innerHeight / 2;
+      });
+      if (s) s.turn().then(() => stay(s));
+      else nextFile();
     };
     const toReview = () => goTo(review, sections);
     /** Two buttons in one, going back and on through what `name` says, with how many there are. */
@@ -4837,14 +4861,7 @@
     const toMerge = () => goTo($("view").querySelector("#merge"), sections);
     const reviewing = el("button", { on: { click: () => (merging() ? toMerge() : toReview()) } });
     // Without threads to go to, the file being read is marked from here, or gone to when none is yet.
-    const viewing = el("button", { type: "button", "aria-label": "Mark the file on the screen viewed", on: { click: () => {
-      const read = files().find(({ element }) => {
-        const { top, bottom } = element.getBoundingClientRect();
-        return bottom > 80 && top < window.innerHeight / 2;
-      });
-      if (read) read.tick();
-      else nextFile();
-    } } }, icon("done"), "Viewed");
+    const viewing = el("button", { type: "button", "aria-label": "Mark the file on the screen viewed", on: { click: () => turn(files()) } }, icon("done"), "Viewed");
     // The files, to see how far along the review is and to go to any of them.
     const status = el("span", { class: "small", role: "status" });
     const summary = el("summary", {});
@@ -4964,8 +4981,8 @@
     $("bar").replaceChildren(comment.element, file.element, viewing, reviewing, more, sheet);
     $("bar").hidden = false;
 
-    // With a keyboard: j and k go through the files, n and p the open threads, v marks the
-    // file gone to as viewed, or not.
+    // With a keyboard: j and k go through the files as the bar's buttons do, n and p the open
+    // threads, v marks the file on the screen as viewed, or not.
     unkey();
     const keyed = (event) => {
       const typing = event.target.closest?.("input, textarea, select, [contenteditable]");
@@ -4976,15 +4993,12 @@
         return;
       }
       if (event.key === "/") page.finder.open();
-      const step = { j: 1, k: -1 }[event.key];
-      if (step) {
-        const s = sections[Math.max(0, Math.min(sections.length - 1, at + step))];
-        go(s, () => s.element);
-      } else if (event.key === "n" && open().length) nextComment();
+      else if (event.key === "j") nextFile();
+      else if (event.key === "k") lastFile();
+      else if (event.key === "n" && open().length) nextComment();
       else if (event.key === "p" && open().length) nextComment(-1);
-      else if (event.key === "v" && at >= 0 && !range && page.pull.id) {
-        sections[at].mark(!sections[at].viewed).then(() => refresh(), () => {});
-      } else if (event.key !== "/") return;
+      else if (event.key === "v" && !range && page.pull.id) turn(sections);
+      else return;
       event.preventDefault();
     };
     document.addEventListener("keydown", keyed);

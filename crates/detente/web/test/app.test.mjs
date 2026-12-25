@@ -744,13 +744,9 @@ test("settings, keys, and the bar's other places", async () => {
   assert.equal(a.querySelector("button").getAttribute("aria-controls"), a.querySelector(".diff").id);
   assert.notEqual(a.querySelector(".diff").id, b.querySelector(".diff").id);
 
-  // The keys go through the files and the open threads, and mark the file gone to.
+  // The keys go to the files and through the open threads, and mark the file gone to.
   const key = (k, target = window.document.body, more = {}) => target.dispatchEvent(new window.KeyboardEvent("keydown", { key: k, bubbles: true, ...more }));
   key("j");
-  assert.equal(scrolled.at(-1), a);
-  key("j"); key("j");
-  assert.equal(scrolled.at(-1), b);
-  key("k"); key("k");
   assert.equal(scrolled.at(-1), a);
   key("n");
   const first = scrolled.at(-1);
@@ -5422,6 +5418,51 @@ test("the bar has what can be used: marking the file read without threads, mergi
     JSON.stringify([{ path: "a.rs", side: "RIGHT", line: 2, body: "hm", text: "TWO", commit: COMMIT }])));
   button(waits.bar, "Comment 1").click();
   assert.equal(waits.scrolled.at(-1).id, "review");
+});
+
+test("the keys go on from the file on the screen, not from the one gone to last", async () => {
+  const none = { id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 0, nodes: [] } };
+  const given = { ...answers(pull(none), ["a.rs", "b.rs", "c.rs", "d.rs", "e.rs"].map((path) => file(path)), ["b.rs"]), "/api/viewed": { viewed: true } };
+  const { view, window, sent } = await page("/pr/o/r/7", given);
+  const files = [...view.querySelectorAll(".file")];
+  // The files are 900 high, but for the last two, which the end of the page keeps from the top of the screen.
+  const tops = [500, 1400, 2300, 3200, 3240];
+  let y = 0;
+  files.forEach((f, i) => {
+    f.getBoundingClientRect = () => ({ top: tops[i] - y, bottom: (tops[i + 1] ?? 3280) - y, height: 0 });
+    f.scrollIntoView = () => { y = Math.min(3000, tops[i]); };
+  });
+  const goes = (...keys) => keys.map((key) => {
+    window.document.body.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true }));
+    return y;
+  });
+  assert.deepEqual(goes("j"), [500]);
+  // Scrolled on into the third: back is its start, then those before it, viewed or not.
+  y = 2600;
+  assert.deepEqual(goes("k", "k", "k"), [2300, 1400, 500]);
+  y = 2600;
+  assert.deepEqual(goes("j"), [3000]);
+  const marks = async () => {
+    goes("v");
+    await settle(window);
+    const { path, viewed } = sent.at(-1).body;
+    return [path, viewed];
+  };
+  // It is the one gone to that is marked, also where it is not at the top, and back again.
+  assert.deepEqual([await marks(), await marks()], [["d.rs", true], ["d.rs", false]]);
+  goes("j");
+  assert.deepEqual(await marks(), ["e.rs", true]);
+  goes("k");
+  assert.deepEqual(await marks(), ["d.rs", true]);
+  // Scrolled away from it, it is the one that is read.
+  y = 2400;
+  assert.deepEqual(await marks(), ["c.rs", true]);
+  // One that can not be marked says so at its head.
+  given["/api/viewed"] = [502, { error: "GitHub said no." }];
+  y = 700;
+  goes("v");
+  await settle(window);
+  assert.match(files[0].querySelector(".head").textContent, /GitHub said no\./);
 });
 
 test("threads are gone through as the page has them, from what is on the screen", async () => {
