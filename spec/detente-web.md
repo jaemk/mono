@@ -723,3 +723,8 @@ shown by its address, which says so. The commits in the conversation lead to the
 A block of code in anything GitHub renders (descriptions, comments, READMEs, releases, previews) has a
 button in its corner that copies it, and says so for two seconds. Where the browser does not allow it,
 the block is selected to be copied by hand.
+
+### DWEB-95
+A commit's message, and the title of the page of a commit, pull request, issue, or run, link what they
+name, as GitHub does: addresses, `#12` and `owner/name#12`, and other commits by their whole SHA. Those
+with a page here open it. Addresses are links in a job's log and in what a check notes, too.

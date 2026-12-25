@@ -2437,12 +2437,14 @@ test("a failed check says what it noted, and its log starts near the last error"
   const rollup = { state: "FAILURE", contexts: { nodes: [failing, other, silent, unread] } };
   const given = answers(pull({ headRefOid: COMMIT, commits: { nodes: [{ commit: { statusCheckRollup: rollup } }] } }), [file("src/a.rs")]);
   const lines = Array.from({ length: 100 }, (_, i) => `line ${i}`);
-  given["/api/pull/o/r/7/log/11"] = { lines: [...lines, "error: it failed", "cleaning up"] };
+  given["/api/pull/o/r/7/log/11"] = { lines };
+  lines.push("error: it failed", "cleaning up");
   const shown = Number(/\+(\d+)/.exec(file("src/a.rs").patch)[1]);
   given["/api/repo/o/r/check/11"] = { title: null, summaryHTML: null, notes: [
     { path: "src/a.rs", line: shown, level: "failure", title: "unused", message: "unused variable" },
     { path: "src/b.rs", line: 4, level: "warning", title: null, message: "too long" },
     { path: null, line: null, level: "failure", title: null, message: "Docker pull failed" }] };
+  lines[70] = "see https://ci.example/a#1, not #2";
   given["/api/repo/o/r/check/12"] = { title: "80% covered", summaryHTML: "<p>Less than before</p>", notes: [] };
   given["/api/repo/o/r/check/13"] = { title: null, summaryHTML: null, notes: [] };
   const { view, window } = await page("/pr/o/r/7", given);
@@ -2451,6 +2453,7 @@ test("a failed check says what it noted, and its log starts near the last error"
   await settle(window);
   const log = lint.querySelector(".log");
   assert.deepEqual([log.textContent.split("\n")[0], log.querySelector(".bad").textContent], ["line 40", "error: it failed"]);
+  assert.deepEqual([...log.querySelectorAll("a")].map((a) => [a.textContent, a.href, a.target]), [["https://ci.example/a#1", "https://ci.example/a#1", "_blank"]]);
   button(lint, "40 earlier lines").click();
   assert.deepEqual([log.textContent.split("\n").length, button(lint, "40 earlier lines")], [102, undefined]);
   assert.match(log.textContent, /^line 0\n.*line 39\nline 40\n/s);
@@ -4073,6 +4076,24 @@ test("pull requests and issues are searched for", async () => {
     empty.view.querySelector("form[role=search]").dispatchEvent(submit);
     assert.equal(submit.defaultPrevented, true);
   }
+});
+
+test("what a commit's message names is linked", async () => {
+  const other = "d".repeat(40);
+  const body = `See https://example.com/a_(b), (https://github.com/o/r/issues/4#issuecomment-9).
+Closes #12, x/y#3; not a#1, #0, &#39;, or v1.2#rc.
+This reverts commit ${other}.
+https://github.com/o/r/blob/main/a.rs#L3`;
+  const one = { title: "revert `#9` (#12)", body, author: "ann", date: when, head: COMMIT, base: other, url: "https://github.com/o/r/commit/c", commits: [], files: [], parents: [other] };
+  const { view } = await page("/commit/o/r/abc1234", { "/api/repo/o/r/changes?to=abc1234": one, [`/api/repo/o/r/commit/${COMMIT}`]: { checks: null, pulls: [] } });
+  const links = (of) => [...view.querySelector(of).querySelectorAll("a")].map((a) => [a.textContent, a.getAttribute("href")]);
+  assert.deepEqual(links("h1"), [["#12", "/pr/o/r/12"]], "code is not a reference");
+  assert.deepEqual(links("pre.message"), [
+    ["https://example.com/a_(b)", "https://example.com/a_(b)"],
+    ["https://github.com/o/r/issues/4#issuecomment-9", "/issue/o/r/4#issuecomment-9"],
+    ["#12", "/pr/o/r/12"], ["x/y#3", "/pr/x/y/3"], [other, `/commit/o/r/${other}`],
+    ["https://github.com/o/r/blob/main/a.rs#L3", "/code/o/r?ref=main&path=a.rs#L3"]]);
+  assert.equal(view.querySelector("pre.message").textContent, body);
 });
 
 test("a commit and a comparison show their files without a pull request", async () => {
