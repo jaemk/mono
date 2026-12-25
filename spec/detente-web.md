@@ -127,7 +127,8 @@ review box or a line's box is kept in the browser until it is sent or cancelled,
 opens it again. A box with something in it stays open when another is opened, and text whose lines
 or file the changes no longer have, or whose lines say something else since, is shown, on the
 file or by the review, to move or remove. A write refused as signed out offers "Sign in again" in
-a new tab, keeping the text. Two tabs on one pull request share what is kept.
+a new tab, keeping the text. Two tabs on one pull request share what is kept. It is kept for each login:
+when who is signed in can not be asked, for the one of last time, until they sign out.
 
 ### DWEB-18
 Tapping a line picks it and shows a Comment button at its end; tapping another line on the same

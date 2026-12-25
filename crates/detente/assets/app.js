@@ -3234,12 +3234,20 @@
     return list;
   }
 
-  /** Who is signed in, asked for once: what the browser keeps is kept apart for each login. */
+  /**
+   * Who is signed in, asked for once, or who was last when there is no answer: what the browser
+   * keeps is kept apart for each login.
+   */
   let whoIs = null;
   const account = () => {
-    whoIs = whoIs || ask("/api/who").catch(() => {
+    whoIs = whoIs || ask("/api/who").then((signedIn) => {
+      try { window.localStorage.setItem("detente:who", JSON.stringify(signedIn)); } catch { /* not kept */ }
+      return signedIn;
+    }, (error) => {
       whoIs = null;
-      return { login: "" };
+      if (error.signedOut) forgetVisit();
+      // Kept for nobody, what is written would not be found again.
+      try { return JSON.parse(window.localStorage.getItem("detente:who")) || { login: "" }; } catch { return { login: "" }; }
     });
     return whoIs;
   };
@@ -3271,6 +3279,7 @@
   function forgetVisit() {
     try {
       for (const key of Object.keys(window.sessionStorage)) window.sessionStorage.removeItem(key);
+      window.localStorage.removeItem("detente:who");
     } catch { /* nothing was kept */ }
   }
   document.addEventListener("click", (event) => { if (event.target.closest?.('a[href^="/login"]')) forgetVisit(); });

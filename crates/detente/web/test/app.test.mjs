@@ -445,6 +445,23 @@ test("what the browser keeps is kept for each login, and goes when they sign out
   assert.ok(first.asked.includes("GET /api/me"), "whether the app is installed is asked of the next one signed in");
 });
 
+test("what is written is kept for who was signed in last when that can not be asked", async () => {
+  const given = { ...answers(pull(), [file("a.rs")]), "/api/who": { login: "ann" } };
+  const first = await page("/pr/o/r/7", given);
+  write(first.window, first.view.querySelector("#review textarea"), "mine");
+  const keep = (w) => { for (const [key, kept] of Object.entries(first.window.localStorage)) w.localStorage.setItem(key, kept); };
+  given["/api/who"] = [502, {}];
+  const again = await page("/pr/o/r/7", given, keep);
+  const box = again.view.querySelector("#review textarea");
+  assert.equal(box.value, "mine");
+  write(again.window, box, "mine, and more");
+  assert.deepEqual(JSON.parse(again.window.localStorage.getItem("ann/writing:o/r/7")), { review: "mine, and more" });
+
+  // Nor is it shown to one who is signed out.
+  const out = await page("/issue/o/r/new", { "/api/who": [401, { error: "signed out" }] }, keep);
+  assert.equal(out.window.localStorage.getItem("detente:who"), null);
+});
+
 test("a page that fails leads to the same thing on GitHub", async () => {
   const there = async (path, answers = {}) => {
     const { view, window } = await page(path, answers);
@@ -5632,6 +5649,8 @@ test("each run of a file's lines says who last changed it", async () => {
 
 const BLOB = "b".repeat(40);
 const EDIT = "POST /api/repo/o/r/edit";
+/** The names that what is written is kept under. */
+const drafts = (window) => Object.keys(window.localStorage).filter((key) => key.includes("writing:"));
 /** The repository's code, which the reader may change, with `text` in src/lib.rs. */
 const mine = (text = TEXT, sha = BLOB) => ({
   ...code(), "/api/who": { login: "ann" }, [EDIT]: { commit: "d".repeat(40) },
@@ -5688,7 +5707,7 @@ test("a file is changed in place, and what that changes is committed to its bran
   button(view, "Cancel").click();
   await settle(window);
   assert.equal(view.querySelector("textarea"), null);
-  assert.deepEqual(Object.keys(window.localStorage), []);
+  assert.deepEqual(drafts(window), []);
 });
 
 test("each of the files changed is shown as of its own commit", async () => {
@@ -5756,13 +5775,13 @@ test("a change is kept until it is committed or discarded, and can go to a branc
   // The line endings are the file's own.
   assert.deepEqual(again.sent.at(-1).body, { branch: "main", path: "src/lib.rs", was: BLOB, message: "Update lib.rs", text: "a\r\nB", to: "fix/b" });
   assert.equal(again.left.length, 1, "to opening a pull request");
-  assert.deepEqual(Object.keys(again.window.localStorage), []);
+  assert.deepEqual(drafts(again.window), []);
 
   // One that got no answer but went through is the file's text by now, and is not gone on with.
   const through = await page("/code/o/r?path=src/lib.rs", mine("a\r\nB", "f".repeat(40)), keep);
   await settle(through.window);
   assert.equal(through.view.querySelector("textarea"), null);
-  assert.deepEqual(Object.keys(through.window.localStorage), []);
+  assert.deepEqual(drafts(through.window), []);
 
   // Of a file that is another by now it is shown, not sent.
   const moved = await page("/code/o/r?path=src/lib.rs", mine("c\n", "f".repeat(40)), keep);
