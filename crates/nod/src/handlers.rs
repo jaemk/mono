@@ -8,8 +8,8 @@ use crate::wants::{self, Want};
 use crate::{push, returns, subs, summary, Site, State};
 use axum::{
     extract::{Path, Query, State as AxumState},
-    http::{header, HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
+    http::{header, HeaderMap, StatusCode, Uri},
+    response::{IntoResponse, Redirect, Response},
     Json,
 };
 use axum_extra::extract::cookie::{Cookie, CookieJar, SameSite};
@@ -91,6 +91,18 @@ pub struct Empty {}
 // ---------------------------------------------------------------------------
 // Pages
 // ---------------------------------------------------------------------------
+
+/// A page: the shell, or, on the host nod shares, a redirect to the same page
+/// on its own if it has one (NOD-73).
+pub async fn page(state: AxumState<State>, uri: Uri) -> Response {
+    match state.moved_to() {
+        Some(own) => {
+            let page = uri.path_and_query().map_or("/", |p| p.as_str());
+            Redirect::permanent(&own.url(page)).into_response()
+        }
+        None => index(state).await,
+    }
+}
 
 /// The app shell for every page; the api decides what it shows.
 pub async fn index(AxumState(state): AxumState<State>) -> Response {

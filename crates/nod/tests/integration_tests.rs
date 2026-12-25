@@ -19,7 +19,7 @@ fn config() -> Config {
         enabled: true,
         signup_code: CODE.to_string(),
         real_hostname: "https://nod.test".to_string(),
-        own_origin: "https://own.test".to_string(),
+        own_origin: String::new(),
         sweep: false,
         ..Config::load()
     }
@@ -3664,6 +3664,14 @@ async fn test_an_app_finds_out_how_to_connect() {
 // nod's own host (NOD-73)
 // ---------------------------------------------------------------------------
 
+async fn get_state_with_own_host() -> State {
+    get_state_with(Config {
+        own_origin: "https://own.test".to_string(),
+        ..config()
+    })
+    .await
+}
+
 /// A fresh browser at nod's own host.
 fn own(state: &State) -> TestServer {
     let site = service::own_site(state.on_own_host().unwrap());
@@ -3672,7 +3680,7 @@ fn own(state: &State) -> TestServer {
 
 #[tokio::test]
 async fn test_own_host_serves_pages_at_its_root() {
-    let state = get_state().await;
+    let state = get_state_with_own_host().await;
     let site = own(&state);
     for page in ["/", "/ask", "/r/12", "/join/abc", "/agents"] {
         let resp = site.get(page).await;
@@ -3700,25 +3708,54 @@ async fn test_own_host_serves_pages_at_its_root() {
         assert!(resp.text().contains("<title>Need a Nod</title>"));
     }
 
-    // where nod shares a host it is as it was
-    let shared = client(&state);
-    let html = shared.get("/").await.text();
-    assert!(html.contains("<title>nod</title>") && html.contains("\"/nod/static/app.js\""));
-    shared
-        .get("/sw.js")
-        .await
-        .assert_header("service-worker-allowed", "/nod");
+    assert!(get_state().await.on_own_host().is_none());
+}
 
-    let none = Config {
-        own_origin: String::new(),
-        ..config()
-    };
-    assert!(get_state_with(none).await.on_own_host().is_none());
+#[tokio::test]
+async fn test_pages_move_to_the_own_host() {
+    let state = get_state_with_own_host().await;
+    let old = site(&state);
+    for (page, to) in [
+        ("/nod", "/"),
+        ("/nod/ask", "/ask"),
+        (
+            "/nod/ask?title=A%20lamp&url=https%3A%2F%2Fshop.test%2F1",
+            "/ask?title=A%20lamp&url=https%3A%2F%2Fshop.test%2F1",
+        ),
+        ("/nod/r/12?bought=1", "/r/12?bought=1"),
+        ("/nod/join/abc", "/join/abc"),
+        ("/nod/reset/abc", "/reset/abc"),
+        ("/nod/agents", "/agents"),
+    ] {
+        let resp = old.get(page).await;
+        resp.assert_status(StatusCode::PERMANENT_REDIRECT);
+        resp.assert_header("location", format!("https://own.test{to}"));
+        // so it can be taken back
+        resp.assert_header("cache-control", "private, no-store");
+    }
+
+    // what devices and apps set up there still use answers there
+    let worker = old.get("/nod/sw.js").await;
+    worker.assert_status_ok();
+    worker.assert_header("service-worker-allowed", "/nod");
+    for file in ["app.js", "app.css", "manifest.webmanifest", "badge-96.png"] {
+        let path = format!("/nod/static/{file}");
+        old.get(&path).await.assert_status_ok();
+    }
+    let asks = old.get("/nod/connect?client_id=x").await;
+    asks.assert_status_ok();
+    assert!(asks.text().contains("\"/nod/static/app.js\""));
+    let (james, _) = household(&state).await;
+    ask(&james, "lamp", 4_500).await;
+    let app = App::new(&state, "Claude", CLAUDE, "none").await;
+    let (access, _) = app.connect(&james).await;
+    let resp = app.rpc(&access, "ping", json!({})).await;
+    resp.assert_status_ok();
 }
 
 #[tokio::test]
 async fn test_own_host_is_the_same_nod() {
-    let state = get_state().await;
+    let state = get_state_with_own_host().await;
     let (james, alex) = household(&state).await;
     let site = own(&state);
     site.get("/api/me")
@@ -3765,7 +3802,7 @@ async fn test_own_host_is_the_same_nod() {
 
 #[tokio::test]
 async fn test_apps_connect_at_the_own_host() {
-    let state = get_state().await;
+    let state = get_state_with_own_host().await;
     let (james, _) = household(&state).await;
     let site = own(&state);
     for path in [

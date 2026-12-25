@@ -38,6 +38,11 @@ and manifest are for `/`, and nod is the authorization server for `<NOD_ORIGIN>/
 unknown path is answered 404 with the app's page. The host with `www.` before it redirects (308) to
 the same path without.
 
+With it set, each page under `/nod` redirects (308) to the same page there, query and all, so old
+links, notifications, and installed apps lead to it. `/nod/connect` doesn't, as an app is answered at
+the address it was given, and the api, service worker, agent endpoints, and files under `/nod` go on
+answering.
+
 ### NOD-4
 Amounts are US dollars, stored as integer cents. A price is from $0.01 to $100,000.00.
 
