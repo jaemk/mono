@@ -1,6 +1,5 @@
 use common::utils::env_or;
 use mono::{app, CONFIG};
-use std::sync::Arc;
 
 #[tokio::main]
 async fn main() {
@@ -18,14 +17,9 @@ async fn main() {
         tracing_subscriber::fmt().with_env_filter(filter).init();
     }
 
-    let spot_config = spot::Config::load();
-    let spot_pool = common::db::init_pool(&spot_config.db_url)
+    let spot_state = spot::service::init(spot::Config::load())
         .await
-        .expect("failed to initialize spot db pool");
-    let spot_state = Arc::new(spot::SpotResources {
-        pool: spot_pool,
-        config: spot_config,
-    });
+        .expect("failed to initialize spot state");
 
     tokio::spawn(spot::service::background_currently_playing_poll(
         spot_state.clone(),

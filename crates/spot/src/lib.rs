@@ -9,6 +9,7 @@ use std::sync::Arc;
 pub struct SpotResources {
     pub pool: sqlx::PgPool,
     pub config: Config,
+    pub http: reqwest::Client,
 }
 
 pub type SpotState = Arc<SpotResources>;

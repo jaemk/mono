@@ -30,7 +30,7 @@ make test
 ```
 `make test` needs no setup beyond docker and cargo: `bin/test-db.sh` uses a postgres
 reachable without a password (as in CI) or starts a throwaway `postgres:16` container, and
-`bin/test-js.sh` runs the client tests (`crates/{komino,tick,nod,detente}/web`) with node
+`bin/test-js.sh` runs the client tests (`crates/{komino,tick,spot,nod,detente}/web`) with node
 from PATH or nvm, or in a `node:24` container. `make test-rust` and `make test-js` run either half.
 
 `bin/detente-e2e.sh` drives detente's server and pages in a browser against a fake GitHub

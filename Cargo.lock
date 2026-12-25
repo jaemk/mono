@@ -3556,6 +3556,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "axum-extra",
+ "axum-test",
  "base64 0.23.1",
  "common",
  "hex",
@@ -3567,6 +3568,7 @@ dependencies = [
  "sqlx",
  "time",
  "tokio",
+ "tower-http 0.7.1",
  "tracing",
  "uuid",
 ]

@@ -44,11 +44,11 @@ pub struct NewPlay {
     pub modified: jiff::Timestamp,
 }
 
-#[derive(sqlx::FromRow, Debug, serde::Serialize)]
+/// How many plays started on a day.
+#[derive(Debug, serde::Serialize)]
 pub struct PlaySummary {
-    #[sqlx(try_from = "common::sql_time::NullableDate")]
-    pub date: Option<jiff::civil::Date>,
-    pub count: Option<i64>,
+    pub date: jiff::civil::Date,
+    pub count: i64,
 }
 
 #[derive(sqlx::FromRow, Debug, serde::Serialize)]

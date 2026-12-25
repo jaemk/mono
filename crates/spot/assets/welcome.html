@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f2f0f8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#16132a" media="(prefers-color-scheme: dark)">
+  <title>spotie: loop a passage of a song in Spotify</title>
+  <meta name="description" content="Pick a start and an end, and Spotify plays that part ten times on the device you are listening on.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://spotie.app/">
+  <meta property="og:title" content="spotie">
+  <meta property="og:description" content="Loop a passage of a song in Spotify, on the device you are listening on.">
+  <link rel="icon" href="/spot/favicon.ico">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@800&family=Red+Hat+Text:wght@400;600&display=swap">
+  <link rel="stylesheet" href="/spot/static/app.css">
+</head>
+<body>
+<main class="welcome">
+  <header class="top">
+    <span class="brand">spotie</span>
+  </header>
+  <!-- notice -->
+  <h1>Play the hard part again</h1>
+  <p class="lead">
+    Pick a start and an end, and Spotify plays that part ten times, on the
+    device you're listening on.
+  </p>
+
+  <div class="band demo" aria-hidden="true">
+    <div class="scrub">
+      <div class="minute" style="left: 24.3%"></div>
+      <div class="minute" style="left: 48.6%"></div>
+      <div class="minute" style="left: 72.9%"></div>
+      <div class="minute" style="left: 97.2%"></div>
+      <div class="region"></div>
+      <div class="playhead"></div>
+    </div>
+    <div class="handle start"></div>
+    <div class="handle end"></div>
+  </div>
+
+  <a class="button primary" href="/spot/login?redirect=/spot">Sign in with Spotify</a>
+
+  <ul class="terms">
+    <li>Controlling playback needs a Premium account.</li>
+    <li>Signing in also saves the last 50 songs you played, shown only to you.
+      Songs after that are saved if the history is turned on for your account,
+      until you remove spotie from the apps in Spotify's settings.</li>
+  </ul>
+</main>
+</body>
+</html>
