@@ -2,6 +2,7 @@
   "name": "detente",
   "short_name": "detente",
   "description": "GitHub pull request review",
+  "id": "/",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
@@ -13,5 +14,14 @@
     { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
     { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" },
     { "src": "/icon-maskable.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
-  ]
+  ],
+  "shortcuts": [
+    { "name": "Notifications", "url": "/notifications" },
+    { "name": "Search", "url": "/search" }
+  ],
+  "share_target": {
+    "action": "/search",
+    "method": "GET",
+    "params": { "title": "title", "text": "text", "url": "url" }
+  }
 }

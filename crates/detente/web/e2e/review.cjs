@@ -305,6 +305,34 @@ test("what is not there says so, and signing out ends the token", async () => {
   assert.deepEqual(wrong, []);
 });
 
+test("pages open from what the worker keeps, and with the site gone", async () => {
+  await signIn();
+  const ready = () => page.evaluate(async () => {
+    await navigator.serviceWorker.ready;
+    const cache = await caches.open((await caches.keys())[0]);
+    return (await cache.keys()).map((kept) => new URL(kept.url).pathname);
+  });
+  while ((await ready()).length < 5) {
+    // The first page is kept when it is next opened.
+    await page.goto(origin);
+    await page.locator("a.row").first().waitFor();
+  }
+  assert.deepEqual((await ready()).sort(), ["/", "/app.css", "/app.js", "/icon.svg", "/shell"]);
+  // The document, script, and styles of the next page are not waited for.
+  const served = [];
+  page.on("response", (answer) => served.push([new URL(answer.url()).pathname, answer.fromServiceWorker()]));
+  const pull = `/pr/${hub.repo}/${hub.pull.number}`;
+  await page.goto(origin + pull);
+  await page.locator(".file .ln").first().waitFor();
+  for (const name of [pull, "/app.js", "/app.css"]) {
+    assert.deepEqual(served.filter(([path]) => path === name), [[name, true]]);
+  }
+  site.kill();
+  await page.goto(origin);
+  await page.locator("#view [role=alert]", { hasText: "The site could not be reached." }).waitFor();
+  assert.deepEqual(wrong, []);
+});
+
 test("a repository's files are browsed without leaving the page", async () => {
   await signIn(`/code/${hub.repo}`);
   const node = (name) => page.locator(".tree").getByRole("treeitem", { name, exact: true });

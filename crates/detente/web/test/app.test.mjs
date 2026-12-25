@@ -4,7 +4,7 @@ import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { readFileSync } from "node:fs";
-import { JSDOM } from "jsdom";
+import { JSDOM, VirtualConsole } from "jsdom";
 
 const app = createRequire(import.meta.url)("../../assets/app.js");
 const html = readFileSync(new URL("../../assets/index.html", import.meta.url), "utf8");
@@ -15,7 +15,11 @@ afterEach(() => { for (const w of windows.splice(0)) w.close(); });
 
 /** The page at `path`, its requests answered by `answers` by their URL (or `POST URL`): a body, or `[status, body]`. */
 async function page(path, answers, prepare = () => {}) {
-  const { window } = new JSDOM(html, { url: `https://detente.example${path}` });
+  // Leaving the page, which jsdom does not do, is told as an error.
+  const left = [];
+  const virtualConsole = new VirtualConsole().forwardTo(console);
+  virtualConsole.on("jsdomError", (error) => left.push(error.message));
+  const { window } = new JSDOM(html, { url: `https://detente.example${path}`, virtualConsole });
   windows.push(window);
   const asked = [];
   const sent = [];
@@ -38,7 +42,7 @@ async function page(path, answers, prepare = () => {}) {
   const view = window.document.getElementById("view");
   const bar = window.document.getElementById("bar");
   const top = window.document.getElementById("masthead");
-  return { window, made, view, top, bar, asked, sent, scrolled };
+  return { window, made, view, top, bar, asked, sent, scrolled, left };
 }
 
 /** What the lists of a repository ask, which `found` answers. */
@@ -165,6 +169,66 @@ test("the worker keeping the shell is registered, and a lost network is said in 
   const away = await page("/", {}, lost(true));
   assert.equal(away.view.querySelector("[role=alert]").textContent, "The site could not be reached.");
   assert.deepEqual(registered, ["/sw.js", "/sw.js"]);
+});
+
+test("a page of an older version than the site's has the next ones opened as it is now", async () => {
+  const told = [];
+  let version = "{{version}}";
+  const given = answers(pull(), [file("a.rs")]);
+  const { view, top, window, asked, left } = await page("/pr/o/r/7", given, (w) => {
+    Object.defineProperty(w.navigator, "serviceWorker", { value: { register: async () => {}, controller: { postMessage: (said) => told.push(said) } } });
+    const fetch = w.fetch;
+    w.fetch = async (...of) => ({ ...await fetch(...of), headers: { get: (name) => (name === "x-detente-version" ? version : null) } });
+  });
+  const refresh = top.querySelector("[aria-label=Refresh]");
+  // Of the site's version, the page is read again in place.
+  refresh.click();
+  await settle(window);
+  assert.deepEqual([told, left], [[], []]);
+  version = "newer";
+  given["POST /api/pull/o/r/7/comment"] = [422, {}];
+  const box = view.querySelector("#review textarea");
+  box.value = "hello";
+  box.dispatchEvent(new window.Event("input"));
+  button(view, "Comment").click();
+  await settle(window);
+  assert.deepEqual(told, ["renew"], "once, however much is asked");
+  // What it asks may not be understood any more, which is said in words.
+  assert.match(view.querySelector("#review").textContent, /detente was updated since this page was opened: refresh it/);
+  const before = asked.length;
+  refresh.click();
+  assert.equal(asked.length, before);
+  assert.equal(left.length, 1, "the page itself is asked for again");
+});
+
+test("a link shared to the app, or searched for, opens what it is of", async () => {
+  const found = (q) => ({ "/api/me": { login: "me" }, [`/api/search?${new URLSearchParams({ q })}`]: { found: none } });
+  const pull = "https://github.com/o/r/pull/7#issuecomment-5";
+  for (const query of [{ q: pull }, { url: pull }, { text: `Look at ${pull}` }, { title: "Fix it", text: "x", url: pull }]) {
+    const { asked, left } = await page(`/search?${new URLSearchParams(query)}`, {});
+    assert.equal(left.length, 1, JSON.stringify(query));
+    assert.deepEqual(asked, [], "nothing is searched for");
+  }
+  // Words with a link among them, and what is no link, are searched for.
+  for (const query of [{ q: `is:open ${pull}` }, { text: "crash on start" }, { q: "https://example.com/o/r" }]) {
+    const { asked, left } = await page(`/search?${new URLSearchParams(query)}`, found(Object.values(query)[0]));
+    assert.deepEqual([left.length, asked.filter((a) => a.includes("/api/search"))], [0, [`GET /api/search?${new URLSearchParams({ q: Object.values(query)[0] })}`]]);
+  }
+});
+
+test("a page the browser kept is not read by who signed out since", async () => {
+  const given = { ...answers(pull(), [file("a.rs")]), "/api/who": { login: "ann" } };
+  const { view, window } = await page("/pr/o/r/7", given);
+  const back = async () => {
+    window.dispatchEvent(new window.PageTransitionEvent("pageshow", { persisted: true }));
+    await settle(window);
+  };
+  await back();
+  assert.match(view.textContent, /Fix <b>it<\/b>/);
+  given["/api/who"] = [401, { error: "signed out" }];
+  await back();
+  assert.doesNotMatch(view.textContent, /Fix <b>it<\/b>/);
+  assert.match(view.textContent, /Sign in with GitHub/);
 });
 
 test("a list the browser kept is read again, and approving and refusing look their part", async () => {

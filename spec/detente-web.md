@@ -262,7 +262,8 @@ searches are kept in the browser for each login, to be done again from the page 
 The search can be of issues instead (`&issues=true`), a tap away with what is typed.
 
 ### DWEB-37
-The site has a web app manifest and icons, so it can be added to a phone's home screen.
+The site has a web app manifest and icons, so it can be added to a phone's home screen. The icon
+there offers the notifications and searching when held.
 
 ### DWEB-38
 The server reads no more than it shows: a file over 10 MiB is answered 413, and only the last
@@ -283,9 +284,19 @@ author sees, say so.
 
 ### DWEB-41
 A service worker keeps the shell (the document, `app.js`, `app.css`, the icon) and nothing
-GitHub says. The network is asked first; what is kept is used when it or the site fails or takes
-over 3 seconds, so the home screen app opens offline and says "You are offline." where a page would
-have loaded.
+GitHub says. A page opens from what is kept, without waiting for the site, which is asked for the
+document meanwhile: a newer one is kept for the pages after, once its script and styles are here, so
+a page is always of one version. The first page is kept only while it is the app, which it is not to
+one signed out. With nothing kept the site's answer is given. The home screen app thus opens offline and says
+"You are offline." where a page would have loaded.
+
+The document names its script and styles by the version of the three (`/app.js?v=VERSION`), and the
+browser holds those for good. Every answer carries `x-detente-version`. A page that is told of another
+than its own has the worker fetch the new one, its Refresh and Try again load the page itself, and an
+answer it does not understand is said to be of an update.
+
+The document is the same for everyone and says nothing of the reader, so the browser may keep a page
+that is left and show it on going back. What needs a sign in is taken away then when there is none any more.
 
 ### DWEB-42
 `/issue/OWNER/NAME/N` shows an issue: its type, description, assignees, labels, comments, and what
@@ -349,7 +360,7 @@ for, as a long description is. A thread that is resolved, or on code that is gon
 to a line. Authors have their picture beside their name where GitHub gives one.
 
 ### DWEB-50
-`app.js`, `app.css`, and `sw.js` carry an `ETag` of their content and are answered 304 while
+The document, `app.js`, `app.css`, and `sw.js` carry an `ETag` of their content and are answered 304 while
 the browser holds them; text is sent gzipped to browsers that take it. `DETENTE_SESSION_KEY`
 may hold several keys separated by commas: the first seals cookies and each opens them, so
 `new,old` changes the key without signing anyone out.
@@ -664,3 +675,7 @@ comparison with the default branch, from which one is opened. The top of a repos
 ### DWEB-90
 A conversation is read from its last comments. Those before are read when asked for, 50 at a time
 (`/older?before=`), and put above the others, which stay where they are on the screen.
+
+### DWEB-91
+A link at GitHub shared from another app (Android, with the site on the home screen) opens what it is
+of, and other text is searched for. So does a link that is all of what is searched for (`/search?q=LINK`).

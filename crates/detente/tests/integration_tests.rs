@@ -1055,10 +1055,11 @@ async fn pages_run_only_their_own_script() {
         };
         assert_eq!(response.header("x-robots-tag"), listed, "{path}");
     }
-    assert_eq!(
-        server.get("/search").await.header("cache-control"),
-        "private, no-store"
-    );
+    // The document says nothing of the reader: going back shows the page as it was left.
+    let search = server.get("/search").await;
+    assert_eq!(search.header("cache-control"), "no-cache");
+    let me = server.get("/api/me").await;
+    assert_eq!(me.header("cache-control"), "private, no-store");
 }
 
 /// DWEB-4, DWEB-5
@@ -3023,8 +3024,16 @@ async fn searches_go_to_github_and_the_site_can_be_added_to_a_home_screen() {
     assert_eq!(manifest.header("content-type"), "application/manifest+json");
     assert_eq!(manifest.json::<Value>()["start_url"], "/");
     assert_eq!(server.get("/icon.png").await.as_bytes()[1..4], *b"PNG");
+    let manifest: Value = manifest.json();
+    // So are the pages it opens the site at.
+    let shortcuts = manifest["shortcuts"].as_array().unwrap().iter();
+    let share = &manifest["share_target"]["action"];
+    for url in shortcuts.map(|s| &s["url"]).chain([share]) {
+        let page = server.get(url.as_str().unwrap()).await;
+        assert_eq!(page.header("x-detente-page"), "app", "{url}");
+    }
     // Every icon the manifest names is served, at the size it says.
-    for icon in manifest.json::<Value>()["icons"].as_array().unwrap() {
+    for icon in manifest["icons"].as_array().unwrap() {
         let src = icon["src"].as_str().unwrap();
         let got = server.get(src).await;
         got.assert_status_ok();
@@ -3163,7 +3172,10 @@ async fn the_first_page_says_what_the_site_is_until_signed_in() {
     let app = server.get("/").await;
     assert!(app.text().contains("/app.js"));
     assert_eq!(app.header("x-robots-tag"), "noindex");
-    assert_eq!(app.header("cache-control"), "private, no-store");
+    assert_eq!(app.header("cache-control"), "no-cache");
+    // The worker keeps the app's document, and tells it from the page for anyone (DWEB-41).
+    assert_eq!(app.header("x-detente-page"), "app");
+    assert!(landing.maybe_header("x-detente-page").is_none());
     let who: Value = server.get("/api/who").await.json();
     let install = who["repositories"].as_str().unwrap();
     assert!(install.ends_with("/apps/detente-test/installations/new"));
@@ -3437,6 +3449,28 @@ async fn assets_are_tagged_and_compressed_and_the_session_key_can_change() {
         assert_eq!(packed.header("content-encoding"), "gzip", "{path}");
         assert!(packed.as_bytes().len() < first.as_bytes().len() / 2);
     }
+    // The document names them by its version, by which they are held for good (DWEB-41).
+    let page = server.get("/search").await;
+    let version = page.header("x-detente-version");
+    let version = version.to_str().unwrap();
+    assert!(page.maybe_header("etag").is_some());
+    let page = page.text();
+    assert!(!page.contains("{{"));
+    for path in ["/app.js", "/app.css"] {
+        let named = format!("{path}?v={version}");
+        assert!(page.contains(&format!("\"{named}\"")), "{named}");
+        let held = server.get(&named).await;
+        let forever = "public, max-age=31536000, immutable";
+        assert_eq!(held.header("cache-control"), forever);
+        assert_eq!(held.header("x-detente-version"), version);
+        // The files of another version are not here any more, so nothing is held as those.
+        let other = server.get(&format!("{path}?v=0123456789abcdef")).await;
+        assert_eq!(other.header("cache-control"), "no-cache");
+    }
+    // What the page asks for says so too.
+    let who = server.get("/api/who").await;
+    assert_eq!(who.header("x-detente-version"), version);
+
     // A picture is sent as it is.
     let icon = server
         .get("/icon-512.png")

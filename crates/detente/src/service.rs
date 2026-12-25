@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
-    sync::{atomic::Ordering, Arc},
+    sync::{atomic::Ordering, Arc, LazyLock},
     time::Duration,
 };
 use tower::ServiceExt;
@@ -195,6 +195,7 @@ pub fn router(state: State) -> Router {
         // The session cookie is only sent over https; this keeps the first request there too.
         .layer(set(header::STRICT_TRANSPORT_SECURITY, "max-age=31536000"))
         .layer(set(HeaderName::from_static("x-robots-tag"), "noindex"))
+        .layer(set(VERSION_HEADER, VERSION.as_str()))
         .with_state(state)
 }
 
@@ -211,9 +212,22 @@ pub fn by_host(others: Router, host: String, site: Router) -> Router {
     })
 }
 
-async fn index() -> impl IntoResponse {
-    let html = [(header::CONTENT_TYPE, "text/html; charset=utf-8")];
-    (html, include_str!("../assets/index.html"))
+const DOCUMENT: &str = include_str!("../assets/index.html");
+const APP_SCRIPT: &str = include_str!("../assets/app.js");
+const APP_STYLES: &str = include_str!("../assets/app.css");
+
+/// The version of the app's document, script, and styles, by what they say (DWEB-41). Every answer
+/// carries it, so a page tells that it is of another.
+static VERSION: LazyLock<String> =
+    LazyLock::new(|| tag_of([DOCUMENT, APP_SCRIPT, APP_STYLES].concat().as_bytes()));
+const VERSION_HEADER: HeaderName = HeaderName::from_static("x-detente-version");
+
+/// The app's document, which every page of it is. It names its script and styles by their
+/// version, so the browser holds those without asking about them again.
+async fn index(headers: HeaderMap) -> Response {
+    static HTML: LazyLock<String> = LazyLock::new(|| DOCUMENT.replace("{{version}}", &VERSION));
+    let app = [(HeaderName::from_static("x-detente-page"), "app")];
+    (app, asset(&headers, "text/html; charset=utf-8", &HTML)).into_response()
 }
 
 /// A page for anyone, which a search engine may list (DWEB-45): `html` with the site's origin.
@@ -233,9 +247,9 @@ const WIDER: &str =
     installing the app, and shows your notifications.</p>";
 
 /// The first page: the app to one signed in, and what the site is to anyone else (DWEB-45).
-async fn first(AxumState(state): AxumState<State>, jar: CookieJar) -> Response {
+async fn first(AxumState(state): AxumState<State>, headers: HeaderMap, jar: CookieJar) -> Response {
     match session::session(&state, &jar) {
-        Some(_) => index().await.into_response(),
+        Some(_) => index(headers).await,
         // Asked for anew each time: signed in, the same address is the app.
         None => {
             let page = include_str!("../assets/landing.html");
@@ -364,12 +378,16 @@ async fn github_new_issue_path(
     }
 }
 
+/// What tells `content` from other content.
+fn tag_of(content: &[u8]) -> String {
+    let digest = common::crypto::sha256(content);
+    digest.iter().take(8).map(|b| format!("{b:02x}")).collect()
+}
+
 /// A text asset, asked for anew each time and answered 304 while it is what the browser
 /// holds: its tag is of its content (DWEB-50).
 fn asset(headers: &HeaderMap, kind: &'static str, body: &'static str) -> Response {
-    let digest = common::crypto::sha256(body.as_bytes());
-    let tag: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
-    let tag = format!("\"{tag}\"");
+    let tag = format!("\"{}\"", tag_of(body.as_bytes()));
     let held = headers.get(header::IF_NONE_MATCH);
     let held = held.and_then(|h| h.to_str().ok()).unwrap_or_default();
     let same = (held.split(',')).any(|t| t.trim().trim_start_matches("W/") == tag);
@@ -386,8 +404,30 @@ fn asset(headers: &HeaderMap, kind: &'static str, body: &'static str) -> Respons
 
 const SCRIPT: &str = "text/javascript; charset=utf-8";
 
-async fn script(headers: HeaderMap) -> Response {
-    asset(&headers, SCRIPT, include_str!("../assets/app.js"))
+/// The version of a file of the app that is asked for.
+#[derive(Deserialize)]
+struct Versioned {
+    v: Option<String>,
+}
+
+/// [`asset`], held for good by who asked for it by the version it is of. Another version's name
+/// gets what there is now, not to be held as that.
+fn versioned(
+    asked: Versioned,
+    headers: &HeaderMap,
+    kind: &'static str,
+    body: &'static str,
+) -> Response {
+    let mut answer = asset(headers, kind, body);
+    if asked.v.as_deref() == Some(VERSION.as_str()) {
+        let held = HeaderValue::from_static("public, max-age=31536000, immutable");
+        answer.headers_mut().insert(header::CACHE_CONTROL, held);
+    }
+    answer
+}
+
+async fn script(Query(asked): Query<Versioned>, headers: HeaderMap) -> Response {
+    versioned(asked, &headers, SCRIPT, APP_SCRIPT)
 }
 
 /// The web app manifest and icon, to add the site to a home screen (DWEB-37).
@@ -417,9 +457,8 @@ async fn worker(headers: HeaderMap) -> Response {
     asset(&headers, SCRIPT, include_str!("../assets/sw.js"))
 }
 
-async fn styles(headers: HeaderMap) -> Response {
-    let css = "text/css; charset=utf-8";
-    asset(&headers, css, include_str!("../assets/app.css"))
+async fn styles(Query(asked): Query<Versioned>, headers: HeaderMap) -> Response {
+    versioned(asked, &headers, "text/css; charset=utf-8", APP_STYLES)
 }
 
 /// An error in the page, as the page tells it: what it said and where in the script.
