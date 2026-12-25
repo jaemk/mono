@@ -2534,12 +2534,14 @@
   /** Merging, auto-merge, draft or ready, and deleting the branch once merged or closed. */
   function mergeBox(page) {
     const { pull } = page;
-    const status = el("span", { class: "small", role: "status" });
+    const status = el("p", { class: "small", role: "status" });
     const body = el("div", { class: "pad" });
+    /** Runs `f` for `button`, with the others here waiting for it as well. */
+    const acting = (button, f) => act([button, ...[...body.querySelectorAll("button, select")].filter((of) => of !== button && !of.disabled)], status, f);
     const repo = pull.repository || {};
     const writer = ["WRITE", "MAINTAIN", "ADMIN"].includes(repo.viewerPermission);
     const branch = () => pull.headRef?.id && !pull.isCrossRepository && writer && el("button", { type: "button", on: { click: function () {
-      sure(this.parentElement, `Delete the branch ${pull.headRefName}?`, "Delete", () => act([this], status, async () => {
+      sure(this.parentElement, `Delete the branch ${pull.headRefName}?`, "Delete", () => acting(this, async () => {
         await send(`${page.api}/act`, { action: "delete_branch", id: pull.headRef.id });
         pull.headRef = null;
         draw();
@@ -2548,7 +2550,7 @@
     } } }, "Delete branch");
     /** Makes the branch again where it was, once it is gone. */
     const restore = () => !pull.headRef && !pull.isCrossRepository && writer && el("button", { type: "button", on: { click: function () {
-      act([this], status, async () => {
+      acting(this, async () => {
         pull.headRef = await send(`${page.api}/act`, { action: "restore_branch", branch: pull.headRefName, commit: pull.headRefOid });
         draw();
         return "Branch restored.";
@@ -2557,7 +2559,7 @@
     /** Opens a pull request taking this one back. */
     let reverted = null;
     const revert = () => pull.state === "MERGED" && writer && (reverted || el("button", { type: "button", on: { click: function () {
-      sure(this.parentElement, "Open a pull request that reverts this one?", "Revert", () => act([this], status, async () => {
+      sure(this.parentElement, "Open a pull request that reverts this one?", "Revert", () => acting(this, async () => {
         const { number } = await send(`${page.api}/act`, { action: "revert", id: pull.id });
         reverted = el("a", { class: "button", href: `/pr/${repoShown()}/${number}` }, `Reverted by #${number}`);
         draw();
@@ -2565,7 +2567,7 @@
     } } }, "Revert"));
     /** Closes the pull request, or opens it again. */
     const toggle = (open) => pull.viewerCanUpdate && el("button", { type: "button", on: { click: function () {
-      const run = () => act([this], status, async () => {
+      const run = () => acting(this, async () => {
         await send(`${page.api}/act`, { action: "state", open });
         pull.state = open ? "OPEN" : "CLOSED";
         await page.changed();
@@ -2575,17 +2577,28 @@
     } } }, open ? "Reopen" : "Close");
     /** How to merge, as last picked here or, at first, by the user in the repository. */
     let picked = repo.viewerDefaultMergeMethod;
-    /** Whether the pull request changed while a merge was being confirmed. */
-    let late = false;
-    /** Whether its stack is being merged, which takes a while. */
+    /** The commit's title and message as written, kept when it could not be merged. */
+    let written = {};
+    /** Whether a merge is being confirmed: what is written for it is not taken away. */
+    let asking = false;
+    /** Whether it is being merged, which takes a while for a stack: only that is shown then (DWEB-99). */
     let merging = false;
+    /** The less common things to do, open or not. */
+    let rest = null;
+    /** `buttons` out of the way until they are asked for. */
+    const folded = (...buttons) => {
+      const all = present(buttons);
+      const open = rest?.open;
+      rest = all.length ? el("details", { class: "rest", open }, el("summary", {}, "Other actions"), el("div", { class: "buttons" }, all)) : null;
+      return rest;
+    };
+    const stands = (tone, ...text) => el("p", { class: `stands ${tone}` }, tone === "good" || tone === "merged" ? icon("done") : null, el("span", {}, text));
     function draw() {
-      // The commit's title and message being written are not taken away.
-      late = pull.state === "OPEN" && Boolean(body.querySelector(".merging"));
-      if (late) return;
+      if (asking || merging) return;
       if (pull.state !== "OPEN") {
-        body.replaceChildren(el("p", { class: "small" }, `This pull request is ${pull.state.toLowerCase()}.`),
-          el("div", { class: "buttons" }, pull.state === "CLOSED" && toggle(true), revert(), branch(), restore(), status));
+        const merged = pull.state === "MERGED";
+        body.replaceChildren(...present([stands(merged ? "merged" : "bad", merged ? `Merged into ${stackedMerge(page)?.base || pull.baseRefName}.` : "Closed without being merged."),
+          status, el("div", { class: "buttons" }, !merged && toggle(true), revert(), branch(), restore())]));
         return;
       }
       const methods = Object.keys(MERGE).filter((m) => repo[`${m === "MERGE" ? "mergeCommit" : m.toLowerCase() + "Merge"}Allowed`]);
@@ -2603,20 +2616,59 @@
       /** Merges it with those below, which GitHub does in the background, and says how it went. */
       const mergeStack = async (method, said) => {
         const begun = await send(`${page.api}/stack`, { action: "merge", method, commit: page.tip || pull.headRefOid, ...said, ...(anyway ? { bypass: true } : {}) });
-        status.textContent = several ? `Merging ${stacked.count} pull requests...` : "Merging...";
         const how = await followed(page, begun, () => body.isConnected);
         if (how === "enqueued") pull.isInMergeQueue = true;
         return how;
       };
+      /** Merges it, or adds it to the queue, with nothing else to press until that has ended. */
+      const run = (method, said, tidy) => act([], status, async () => {
+        let tidied = false;
+        merging = true;
+        page.still(true);
+        status.textContent = queues ? "Adding to the merge queue..." : worded("Merging", several ? `${stacked.count} pull requests` : commits, "into", `${base}...`);
+        body.replaceChildren(el("div", { class: "doing" }, el("div", {}, status,
+          stacked && el("p", { class: "small muted" }, "This can take a few minutes. GitHub goes on with it if you leave."))));
+        body.scrollIntoView?.({ block: "nearest" });
+        try {
+          if (stacked) {
+            const how = await mergeStack(method, said);
+            if (how !== "merged") {
+              merging = false;
+              await page.changed();
+              return how === "enqueued" ? "Added to the merge queue." : "GitHub is still merging. Refresh to see how it went.";
+            }
+          } else await send(`${page.api}/act`, { action: "merge", method, commit: page.tip || pull.headRefOid, ...said });
+          pull.state = "MERGED";
+          // The repository may delete it by itself first: the merge stands either way.
+          if (tidy) {
+            status.textContent = "Merged. Deleting the branch...";
+            tidied = await send(`${page.api}/act`, { action: "delete_branch", id: pull.headRef.id }).then(() => true, () => false);
+          }
+        } catch (error) {
+          merging = false;
+          draw();
+          throw error;
+        } finally {
+          merging = false;
+          page.still(false);
+        }
+        if (tidied) pull.headRef = null;
+        await page.changed();
+        return worded(several && `Merged ${stacked.count} pull requests.`,
+          tidied ? `The branch ${pull.headRefName} is deleted.` : tidy && pull.headRef && `The branch ${pull.headRefName} was not deleted.`);
+      });
       // Merging asks first, with the commit's title and message to change (a rebase keeps
       // each commit's own) and whether the branch goes too.
-      const merge = el("button", { type: "button", class: "primary", on: { click: () => {
-        const [method, row] = [how.value, merge.parentElement];
+      const merge = el("button", { type: "button", on: { click: () => {
+        const method = how.value;
+        picked = method;
+        asking = true;
         // With several, each has GitHub's own.
-        const written = method !== "REBASE" && !several && !queues;
+        const own = method !== "REBASE" && !several && !queues;
         const title = el("input", { type: "text", "aria-label": "Commit title", placeholder: "Title (GitHub's own when empty)",
-          value: method === "SQUASH" ? `${pull.title} (#${pull.number})` : "" });
-        const message = el("textarea", { "aria-label": "Commit message", placeholder: "Message (GitHub's own when empty)", rows: 3 });
+          value: written.method === method ? written.title : method === "SQUASH" ? `${pull.title} (#${pull.number})` : "" });
+        const message = el("textarea", { "aria-label": "Commit message", placeholder: "Message (GitHub's own when empty)", rows: 2 });
+        message.value = written.message || "";
         // The branch of one with another on it stays until GitHub has moved that one.
         // Some repositories delete it by themselves. Whether it was ticked is kept for the next one.
         const tidy = !queues && pull.headRef?.id && !pull.isCrossRepository && !stacked?.above && !repo.deleteBranchOnMerge
@@ -2624,28 +2676,11 @@
             try { window.localStorage.setItem("detente:tidy", tidy.checked ? "on" : "off"); } catch { /* not kept */ }
           } } });
         try { if (tidy) tidy.checked = window.localStorage.getItem("detente:tidy") === "on"; } catch { /* not ticked */ }
-        const back = () => asked.replaceWith(row);
         const go = el("button", { type: "button", class: "primary", on: { click: () => {
-          back();
-          act([merge], status, async () => {
-            const said = written ? { title: title.value, message: message.value } : {};
-            if (stacked) {
-              merging = true;
-              const how = await mergeStack(method, said).finally(() => { merging = false; });
-              if (how !== "merged") {
-                await page.changed();
-                return how === "enqueued" ? "Added to the merge queue." : "GitHub is still merging. Refresh to see how it went.";
-              }
-            } else await send(`${page.api}/act`, { action: "merge", method, commit: page.tip || pull.headRefOid, ...said });
-            pull.state = "MERGED";
-            // The repository may delete it by itself first: the merge stands either way.
-            const tidied = !tidy?.checked || await send(`${page.api}/act`, { action: "delete_branch", id: pull.headRef.id }).then(() => true, () => false);
-            if (tidy?.checked && tidied) pull.headRef = null;
-            await page.changed();
-            if (several) return `Merged ${stacked.count} pull requests${tidy?.checked && tidied ? ", and this one's branch deleted" : ""}.`;
-            if (!tidied) return pull.headRef ? "Merged, but the branch was not deleted." : "Merged.";
-            return tidy?.checked ? "Merged, and the branch deleted." : "Merged.";
-          });
+          asking = false;
+          const said = own ? { title: title.value, message: message.value } : {};
+          written = { method, ...said };
+          run(method, said, Boolean(tidy?.checked));
         } } }, queues ? "Add" : "Merge");
         const names = several && [...stacked.below, pull].map((of) => `#${of.number}`).join(", ");
         const what = worded(commits, commits && names && "of", names);
@@ -2653,22 +2688,21 @@
         const question = queues ? `Add ${what || "it"} to the merge queue of ${base}?`
           : several ? `Merge ${what} into ${base} (${MERGE[method].toLowerCase()})?`
             : commits ? `${does} ${commits} ${side} ${base}?` : `${MERGE[method]} into ${base}?`;
-        const asked = el("div", { class: "sure merging", role: "group" },
+        offers.replaceChildren(el("div", { class: "sure merging", role: "group" },
           el("span", {}, question),
-          written && title, written && message,
+          own && title, own && message,
           tidy && el("label", { class: "small" }, tidy, several ? ` Delete ${pull.headRefName} after merging` : " Delete the branch after merging"),
-          el("div", { class: "buttons" }, go, el("button", { type: "button", class: "plain", on: { click: () => {
-            back();
-            if (late) draw();
-          } } }, "Cancel")));
-        row.replaceWith(asked);
+          el("div", { class: "buttons" }, go, el("button", { type: "button", on: { click: () => {
+            asking = false;
+            draw();
+          } } }, "Cancel"))));
       } } }, "Merge");
       const held = ["BLOCKED", "BEHIND"].includes(pull.mergeStateStatus) || Boolean(stacked?.held?.length);
       // An admin may merge past what the branch's rules ask for; no one past conflicts or a draft.
       const admin = repo.viewerPermission === "ADMIN";
       const anyway = held && admin;
       merge.disabled = ["DIRTY", "DRAFT"].includes(pull.mergeStateStatus) || (held && !admin)
-        || merging || Boolean(stacked && (stacked.reading || stacked.lag?.length || stacked.held?.some((of) => !of.rules)));
+        || Boolean(stacked && (stacked.reading || stacked.lag?.length || stacked.held?.some((of) => !of.rules)));
       const queues = Boolean(stacked && pull.isMergeQueueEnabled);
       function label() {
         const past = anyway && "anyway";
@@ -2676,23 +2710,24 @@
         merge.textContent = several ? worded(queues ? "Queue" : "Merge", `${stacked.count} pull requests`, !queues && past)
           : queues ? worded("Queue", commits, "to merge")
             : commits ? worded(DOES[value]?.[0], commits, past || (value !== "MERGE" && "and merge")) : worded("Merge", past);
+        if (toggleAuto && !auto) toggleAuto.textContent = queue ? "Enable auto-merge" : `Enable auto-merge (${MERGE[value].toLowerCase()})`;
       }
-      label();
       // A branch with a merge queue is merged into by the queue alone.
       const queued = pull.isInMergeQueue;
-      const queue = pull.isMergeQueueEnabled && (queued || !stacked) && el("button", { type: "button", class: queued ? undefined : "primary", on: { click: () => act([queue], status, async () => {
+      const queue = pull.isMergeQueueEnabled && (queued || !stacked) && el("button", { type: "button", on: { click: () => acting(queue, async () => {
         const done = await send(`${page.api}/act`, { action: "queue", id: pull.id, on: !queued, commit: page.tip || pull.headRefOid });
         Object.assign(pull, done, { isInMergeQueue: !queued });
         await page.changed();
       }) } }, queued ? "Remove from the merge queue" : worded("Add", commits, "to the merge queue"));
       const auto = pull.autoMergeRequest;
       // GitHub takes it only for one that can not be merged yet. With a queue it is how one is queued once ready.
-      const toggleAuto = repo.autoMergeAllowed && (auto || (pull.viewerCanEnableAutoMerge ?? !queue)) && el("button", { type: "button", on: { click: () => act([toggleAuto], status, async () => {
+      const toggleAuto = repo.autoMergeAllowed && (auto || (pull.viewerCanEnableAutoMerge ?? !queue)) && el("button", { type: "button", on: { click: () => acting(toggleAuto, async () => {
         const done = await send(`${page.api}/act`, { action: "auto_merge", id: pull.id, method: auto ? null : how.value });
         pull.autoMergeRequest = done.autoMergeRequest;
         await page.changed();
-      }) } }, auto ? `Disable auto-merge (${MERGE[auto.mergeMethod] || auto.mergeMethod})` : "Enable auto-merge");
-      const draft = pull.viewerCanUpdate && el("button", { type: "button", on: { click: () => act([draft], status, async () => {
+      }) } }, auto ? "Disable auto-merge" : "");
+      label();
+      const draft = pull.viewerCanUpdate && el("button", { type: "button", on: { click: () => acting(draft, async () => {
         const done = await send(`${page.api}/act`, { action: "draft", id: pull.id, draft: !pull.isDraft });
         pull.isDraft = done.isDraft;
         await page.changed();
@@ -2701,7 +2736,7 @@
       // One held for another reason, or in a repository that always offers it, may be behind too.
       const must = pull.mergeStateStatus === "BEHIND";
       const behind = !stacked && (must || pull.mergeStateStatus === "BLOCKED" || repo.allowUpdateBranch) && (pull.viewerCanUpdateBranch ?? (must && writer));
-      const updating = (rebase) => act([update, rebased], status, async () => {
+      const updating = (rebase) => acting(rebase ? rebased : update, async () => {
         await send(`${page.api}/act`, { action: "update_branch", commit: page.tip || pull.headRefOid, ...(rebase && { rebase: pull.id }) });
         // The new commit shows as the banner's, once GitHub has made it.
         window.setTimeout(() => page.check(), 3000);
@@ -2711,25 +2746,33 @@
       // It takes the place of the commits others may have, so it is asked first.
       const rebased = behind && el("button", { type: "button", on: { click: () => sure(rebased.parentElement,
         `Rebase ${pull.headRefName} onto ${pull.baseRefName}? Its commits are replaced.`, "Rebase", () => updating(true)) } }, "Rebase");
-      // What leads is what can be done now: not a merge that is held.
-      if (held) {
-        const first = (must && update) || (!auto && toggleAuto) || merge;
-        merge.classList.remove("primary");
-        if (queue && first !== merge) queue.classList.remove("primary");
-        first.classList.add("primary");
-      }
+      // What can be done now leads, two at most. A merge that is held is only shown when nothing else is.
+      const can = writer && methods.length > 0 && !pull.isDraft;
+      const conflicts = pull.mergeStateStatus === "DIRTY" && pull.viewerCanUpdate && outside(`${pull.url}/conflicts`, "Resolve the conflicts on GitHub");
+      conflicts && conflicts.classList.add("button");
+      const ways = pull.isDraft ? [draft, conflicts] : [conflicts, held && must && update, can && held && !must && !auto && !queued && toggleAuto,
+        can && (queue || (!merge.disabled && merge)), can && auto && !queued && toggleAuto];
+      const lead = ways.filter(Boolean).slice(0, 2);
+      if (!lead.length && can) lead.push(merge);
+      if (![queued && queue, auto && toggleAuto].includes(lead[0])) lead[0]?.classList.add("primary");
+      // The way to merge is picked at the side of the first that takes one.
+      const taking = methods.length > 1 && !queues && lead.find((of) => !of.disabled && (of === merge || (of === toggleAuto && !auto && !queue)));
+      const leading = (of) => el("div", { class: "lead" }, of === taking
+        && el("span", { class: `way${of === lead[0] ? " primary" : ""}` }, how, icon("below")), of);
+      const others = [can && !queued && toggleAuto, update, rebased, draft, toggle(false)].filter((of) => of && !lead.includes(of));
       const missing = wanted(pull.reviewDecision, rollup(pull)?.state);
       const blocked = missing.length ? `Merging is blocked: ${missing.join(", ")}.` : "Merging is blocked by the branch's rules.";
-      const said = { CLEAN: "Ready to merge.", BLOCKED: blocked, BEHIND: "The branch is behind its base.",
-        DIRTY: "The branch has conflicts.", UNSTABLE: { PENDING: "Some checks are still running.", SUCCESS: "Can be merged." }[rollup(pull)?.state] || "Some checks failed.", DRAFT: "Drafts can not be merged.", HAS_HOOKS: "Ready to merge.",
-        UNKNOWN: "GitHub is working out whether it can be merged." };
+      const checks = { PENDING: ["wait", "Some checks are still running."], SUCCESS: ["good", "Can be merged."] }[rollup(pull)?.state] || ["wait", "Some checks failed."];
+      const said = { CLEAN: ["good", "Ready to merge."], HAS_HOOKS: ["good", "Ready to merge."], BLOCKED: ["wait", blocked], BEHIND: ["wait", "The branch is behind its base."],
+        DIRTY: ["bad", "The branch has conflicts."], UNSTABLE: checks, DRAFT: ["muted", "Drafts can not be merged."],
+        UNKNOWN: ["muted", "GitHub is working out whether it can be merged."] }[pull.mergeStateStatus];
+      const offers = el("div", {}, lead.map(leading), status, folded(...others));
       body.replaceChildren(...present([
-        el("p", { class: "small muted" }, queued ? `In the merge queue${pull.mergeQueueEntry ? `, number ${pull.mergeQueueEntry.position}` : ""}.` : said[pull.mergeStateStatus] || "",
-          update && !must && ` The branch is behind ${pull.baseRefName}.`),
-        pull.mergeStateStatus === "DIRTY" && pull.viewerCanUpdate && el("p", { class: "small" }, outside(`${pull.url}/conflicts`, "Resolve the conflicts on GitHub")),
+        queued ? stands("wait", `In the merge queue${pull.mergeQueueEntry ? `, number ${pull.mergeQueueEntry.position}` : ""}.`)
+          : said && stands(said[0], said[1], update && !must && ` The branch is behind ${pull.baseRefName}.`,
+            auto && ` Auto-merge is on (${(MERGE[auto.mergeMethod] || auto.mergeMethod).toLowerCase()}).`),
         stacked && !queued && stackSaid(stacked),
-        writer && methods.length && !pull.isDraft ? el("div", { class: "buttons" }, queue || [!queues && how, merge], !queued && toggleAuto) : null,
-        el("div", { class: "buttons" }, update, rebased, draft, toggle(false), status)]));
+        offers]));
     }
     /** What its stack has to say of merging it: what goes with it, and what is in the way. */
     function stackSaid({ reading, below, held, lag, moved, all, base }) {
@@ -2935,11 +2978,17 @@
     return box;
   }
 
+  /** The button pressed last. */
+  let pressed = null;
+  document.addEventListener("click", (event) => { pressed = event.target.closest?.("button"); }, true);
+
   /**
-   * Runs `f` for `buttons`, saying in `status` that it is under way, then what went wrong or the
-   * text `f` gives.
+   * Runs `f` for `buttons`, saying in `status` that it is under way, which the one pressed shows as
+   * well (DWEB-99), then what went wrong or the text `f` gives.
    */
   async function act(buttons, status, f) {
+    const busy = buttons.find((button) => button === pressed) || buttons[0];
+    busy?.classList.add("busy");
     for (const button of buttons) button.disabled = true;
     status.className = "small muted";
     status.textContent = "One moment...";
@@ -2958,6 +3007,7 @@
       // What could not be shown here is on GitHub.
       if (error.github) status.append(" ", outside(error.github, "Open on GitHub"));
     } finally {
+      busy?.classList.remove("busy");
       for (const button of buttons) button.disabled = false;
     }
   }
@@ -3002,7 +3052,7 @@
     lead(buttons[0]);
     // What is written, as GitHub will draw it: asked for, in place of the box.
     const drawn = el("div", { class: "preview", hidden: true });
-    const look = el("button", { type: "button", class: "plain", "aria-pressed": "false", on: { click: () => {
+    const look = el("button", { type: "button", class: "plain look", "aria-pressed": "false", on: { click: () => {
       if (!drawn.hidden) return shown(false);
       if (!text.value.trim()) {
         status.className = "small bad";
@@ -3022,6 +3072,8 @@
       look.setAttribute("aria-pressed", String(on));
     };
     const element = el("div", { class: "compose" }, text, mentions(text), drawn, el("div", { class: "buttons" }, buttons, extra, look, status));
+    // It stays as high as it became: a button under it must not move while it is pressed.
+    text.addEventListener("focus", () => element.classList.add("used"), { once: true });
     /** Adds `body` quoted under what is written, to answer it. */
     const quote = (body) => {
       shown(false);
@@ -3856,7 +3908,7 @@
         const { pull } = page;
         const change = view && file.patch && pull.viewerCanEditFiles && pull.state === "OPEN" && pull.headRef && pull.headRepository
           && el("a", { class: "button", href: `/code/${pull.headRepository.nameWithOwner}?${new URLSearchParams({ ref: pull.headRefName, path: file.path, edit: "1" })}` }, "Edit");
-        body.append(el("div", { class: "buttons pad" }, page.pull.id && marker, about, view, change, settle, status));
+        body.append(el("div", { class: "buttons pad under" }, page.pull.id && marker, about, view, change, settle, status));
       }
       body.style.minHeight = "";
       body.classList.remove("pending");
@@ -4369,9 +4421,8 @@
         old ? `${plural(old, "comment")} written on an older commit will not: see ${old === 1 ? "it" : "them"} in the files.` : "",
       ].filter(Boolean).join(" ");
       waiting.hidden = !pending.all.length;
+      turn();
     };
-    pending.watch(count);
-    count();
     const review = (event) => async (body) => {
       const sent = pending.ready;
       const comments = sent.map(({ path, line, side, start_line, body }) => ({ path, line, side, start_line, body }));
@@ -4385,7 +4436,7 @@
         await page.reload();
       }
     };
-    const write = composer("Comment, or say why", [
+    const write = composer(pull.viewerDidAuthor ? "Comment" : "Comment, or say why", [
       ["Comment", async (body) => {
         if (pending.ready.length) return review("COMMENT")(body);
         return posted.append(said(await send(`${api}/comment`, { body }), Date.now(), { page }));
@@ -4395,6 +4446,17 @@
       !pull.viewerDidAuthor && ["Request changes", review("REQUEST_CHANGES"), false, "bad"],
     ].filter(Boolean), [], page.writing.of("review"));
     page.quote = write.quote;
+    const [comment, ...verdicts] = write.buttons;
+    /** Offers what there is to do: a merged pull request is commented on, and alone "Comment" waits for the text. */
+    function turn() {
+      const open = verdicts.length > 0 && pull.state !== "MERGED";
+      for (const button of verdicts) button.hidden = !open;
+      write.lead(open ? verdicts[0] : comment);
+      write.element.classList.toggle("quiet", !open && !pending.ready.length);
+    }
+    pending.watch(count);
+    count();
+    page.parts.push(turn);
     // It is of all of them, though one is shown.
     const of = el("span", { class: "muted" });
     const says = () => { of.textContent = commitsOf(pull) && ` of ${commitsOf(pull)}`; };
@@ -4494,6 +4556,8 @@
     };
     page.pending.watch(() => refresh());
     const review = reviewForm(page);
+    /** Keeps the review from being pressed while the pull request is merged. */
+    page.still = (on) => review.toggleAttribute("inert", on);
     const banner = el("div", { class: "banner", role: "status", hidden: true }, el("span", {}),
       el("button", { type: "button", on: { click: () => page.reload() } }, "Reload"));
     page.check = watch(page, banner);

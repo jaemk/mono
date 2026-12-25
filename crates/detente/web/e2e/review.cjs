@@ -351,8 +351,20 @@ test("merging says how many commits it is of", async () => {
   await says("REBASE", "Rebase 3 commits and merge", "Rebase 3 commits onto trunk?");
   await button("Cancel", merge).tap();
   await says("SQUASH", "Squash 3 commits and merge", "Squash 3 commits into trunk?");
+  // While it merges there is that to read, and nothing to press.
+  let go;
+  await page.route("**/act", async (route) => {
+    await new Promise((end) => { go = end; });
+    await route.continue();
+  });
   await button("Merge", merge).tap();
-  await merge.getByText("This pull request is merged.").waitFor();
+  await merge.getByText("Merging 3 commits into trunk...").waitFor();
+  assert.equal(await merge.locator("button, select, summary").count(), 0);
+  assert.equal(await page.locator("#review[inert]").count(), 1);
+  go();
+  await merge.getByText("Merged into trunk.").waitFor();
+  assert.equal(await page.locator("#review[inert]").count(), 0);
+  await page.unroute("**/act");
   const [asked] = did("PUT", "/merge");
   assert.deepEqual([asked.body.merge_method, asked.body.sha], ["squash", hub.pull.headRefOid]);
   assert.deepEqual(wrong, []);

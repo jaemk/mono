@@ -136,6 +136,9 @@ const NOTES = [
     path: null, url: "https://github.com/cli/cli/security/dependabot", repo: "an-organization-of-a-long-name/a-repository-of-a-long-name-too" }),
 ];
 
+/** Ends the merge being asked for, and whether one was. */
+let finish = null;
+let merged = false;
 /** Whether the sign in is the OAuth app's. */
 let wide = false;
 /** Whether no one is signed in. */
@@ -190,7 +193,7 @@ function answer(url) {
   if (at === "/api/notifications") return { rows: NOTES, more: false };
   if (at === "/api/pulls") return fixture.pulls;
   if (at.endsWith("/stack")) return { [STACKED]: STACK, [CHAINED]: CHAIN }[at.split("/").at(-2)];
-  if (/^\/api\/pull\/[^/]+\/[^/]+\/\d+(\/said)?$/.test(at)) return at.includes(HELD) ? held() : at.includes(STACKED) || at.includes(CHAINED) ? inStack(Number(at.split("/")[5])) : fixture.pull;
+  if (/^\/api\/pull\/[^/]+\/[^/]+\/\d+(\/said)?$/.test(at)) return at.includes(HELD) ? held() : at.includes(STACKED) || at.includes(CHAINED) ? { ...inStack(Number(at.split("/")[5])), ...(merged && { state: "MERGED" }) } : fixture.pull;
   if (at.startsWith("/api/repo/") && at.endsWith("/files")) return { files: FILES, more: false };
   if (at.endsWith("/files")) return fixture.files;
   if (at.endsWith("/range")) {
@@ -266,6 +269,12 @@ function answer(url) {
     if (url.pathname.startsWith("/api/") && signedOut) {
       return route.fulfill({ status: 401, contentType: "application/json", body: JSON.stringify({ error: "signed out", kind: "signed_out", wider: true }) });
     }
+    if (url.pathname.endsWith("/act")) {
+      return new Promise((end) => { finish = end; }).then(() => {
+        merged = true;
+        return route.fulfill({ contentType: "application/json", body: JSON.stringify({ merged }) });
+      });
+    }
     if (url.pathname.startsWith("/api/")) {
       const body = answer(url);
       return route.fulfill({ status: body ? 200 : 404, contentType: "application/json", body: JSON.stringify(body || { error: "not in the fixture" }, pictured) });
@@ -288,6 +297,14 @@ function answer(url) {
   const open = async (where, until) => {
     await page.goto(`https://detente.test${where}`);
     await page.waitForSelector(until);
+  };
+
+  // Files over it are only as high as they are once they have been in view.
+  const to = async (where) => {
+    for (let i = 0; i < 4; i++) {
+      await page.locator(where).evaluate((e) => e.scrollIntoView());
+      await page.waitForTimeout(100);
+    }
   };
 
   await open("/", "a.row");
@@ -371,7 +388,7 @@ function answer(url) {
   for (const name of ["Linked issues", "Milestone and"]) await page.locator("details.card > summary", { hasText: name }).click();
   await page.locator("details.card", { hasText: "Linked issues" }).evaluate((e) => e.scrollIntoView());
   await shot("more");
-  await page.locator("#review").evaluate((e) => e.scrollIntoView());
+  await to("#review");
   await shot("review");
   await unfold();
   await page.locator("#bar button", { hasText: "More" }).click();
@@ -382,7 +399,7 @@ function answer(url) {
   await page.locator(".steps").evaluate((e) => e.scrollIntoView());
   await shot("stack-steps");
   await page.locator("#merge").getByRole("button", { name: "Merge 2 pull requests" }).click();
-  await page.locator("#merge").evaluate((e) => e.scrollIntoView());
+  await to("#merge");
   await shot("stack-merge");
   await page.locator("details.card > summary", { hasText: "Reviewers" }).click();
   await page.getByRole("button", { name: /^Dismiss the review/ }).first().click();
@@ -422,18 +439,26 @@ function answer(url) {
   await page.waitForSelector(".ln");
   await shot("chain");
   await page.locator("#merge select").selectOption("SQUASH");
-  await page.locator("#merge").evaluate((e) => e.scrollIntoView());
+  await to("#merge");
   await shot("merge");
   await page.getByRole("button", { name: "Squash 5 commits and merge" }).click();
-  await page.locator("#merge").evaluate((e) => e.scrollIntoView());
+  await to("#merge");
   await shot("merge-asked");
+  // While it merges, and after.
+  await page.locator(".sure").getByRole("button", { name: "Merge" }).click();
+  await page.locator(".doing").waitFor();
+  await shot("merging");
+  finish();
+  await page.locator(".stands.merged").waitFor();
+  await to("#merge");
+  await shot("merged");
   await open(`/pr/cli/cli/${HELD}`, ".ln");
   await page.locator("details.card > summary", { hasText: "Labels" }).click();
   await page.locator("details.card > summary", { hasText: "Reviewers" }).click();
   await page.locator("details.card > summary", { hasText: "Checks" }).click();
   await page.locator("details.card", { hasText: "Checks" }).last().evaluate((e) => e.scrollIntoView());
   await shot("held-checks");
-  await page.locator("#merge").evaluate((e) => e.scrollIntoView());
+  await to("#merge");
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await page.locator(".banner").waitFor();
   await shot("held-merge");

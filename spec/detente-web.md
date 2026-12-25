@@ -324,8 +324,8 @@ issues in a search. The number of a pull request is shown as that, and the other
 ### DWEB-43
 What the reader may not do is not offered: labels, assignees, and reviewer requests take
 triage access, re-running jobs write access, making a draft the right to change the pull
-request, and approving or requesting changes a pull request that is not one's own. Merge is
-disabled while the branch has conflicts or is a draft, and while the branch's rules hold it
+request, and approving or requesting changes a pull request that is not one's own. Merge is not
+offered, or disabled, while the branch has conflicts or is a draft, and while the branch's rules hold it
 (blocked, or behind its base) for all but an admin, who is offered "Merge anyway"; what holds
 it is said.
 
@@ -768,3 +768,17 @@ it.
 An address there is no page for says so, with a button to the same path on GitHub, or to the first page
 when it is one of the site's own paths. A run's, an issue's, or a commit's address without its last part
 leads to the list of them.
+
+### DWEB-99
+The end of a pull request, where it is reviewed and merged, has little to press. The review's box is one
+line until it is written in, with Comment, Approve, and Request changes in one row under it; on one's own
+pull request, or a merged one, which are only commented on, "Comment" shows once the box is used. The
+merge box says how the pull request stands and shows at most two things to do, what can be done now
+first, each as wide as the screen; the way to merge is picked at the side of the button that takes one.
+The rest (updating or rebasing the branch, a draft, closing) is under "Other actions". "Preview" shows
+once there is something to preview.
+
+Once a merge is confirmed, only that it is being merged shows in the box, with what of and into where,
+and the review can not be pressed, until it has ended: then where it was merged into, or why it was not,
+with the buttons back and the title and message as written. Everywhere, the button that was pressed turns
+until what it does is done, and the others it goes with wait.
