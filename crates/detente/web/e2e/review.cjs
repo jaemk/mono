@@ -460,7 +460,7 @@ test("a repository's files are browsed without leaving the page", async () => {
 test("a file is changed on the phone and committed", async () => {
   await signIn(`/code/${hub.repo}?path=internal/greet.go#L3`);
   await page.locator("#L3.at").waitFor();
-  await button("Edit").tap();
+  await page.locator(".marked").getByRole("button", { name: "Edit" }).tap();
   const box = page.locator("textarea.source");
   const text = await box.inputValue();
   assert.equal(await box.evaluate((e) => e.value.slice(e.selectionStart)), "func Greet() {}\n", "at the line that was chosen");
