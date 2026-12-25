@@ -599,6 +599,18 @@ query($owner: String!, $name: String!) {
   }
 }"#;
 
+/// A repository's node id, to open an issue there.
+pub const REPOSITORY_ID: &str = r#"
+query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { id } }"#;
+
+/// Opens an issue from a template, whose labels and assignees GitHub adds itself (DWEB-81).
+pub const ISSUE_FROM_TEMPLATE: &str = r#"
+mutation($id: ID!, $title: String!, $body: String!, $template: String!) {
+  createIssue(input: { repositoryId: $id, title: $title, body: $body, issueTemplate: $template }) {
+    issue { number }
+  }
+}"#;
+
 /// The branches a pull request can be opened from, those one is open from, and what its
 /// description starts with (DWEB-80). GitHub sorts branches by name alone.
 pub const BRANCHES: &str = r#"
