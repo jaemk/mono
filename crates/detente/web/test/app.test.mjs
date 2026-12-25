@@ -1743,6 +1743,17 @@ test("commits GitHub does not list, and a list that can not be read, lead there"
   assert.ok(button(shown.view.querySelector("header"), "4 commits"));
 });
 
+test("a pull request's header leads to its files, and its branches end lines after a part", async () => {
+  const p = pull({ headRefName: "bot/go_modules/x-1.2", changedFiles: 1 });
+  const { view, scrolled } = await page("/pr/o/r/7", answers(p, [file("a.rs")]));
+  const header = view.querySelector("header");
+  assert.match(header.querySelector(".facts").innerHTML, />bot\/<wbr>go_<wbr>modules\/<wbr>x-<wbr>1\.<wbr>2<\/a> -&gt; main</);
+  const files = view.querySelector("details.files");
+  assert.equal(files.open, false);
+  button(header, "1 file").click();
+  assert.deepEqual([files.open, scrolled.at(-1) === files], [true, true]);
+});
+
 test("many commits scroll in their list, which opens at the one shown", async () => {
   const commits = Array.from({ length: 12 }, (_, i) => ({ sha: i.toString(16).repeat(40), message: `Change ${i}`, author: "ann", date: when }));
   const given = { ...committed({ commits: { totalCount: 12, nodes: [] } }, commits), [`/api/pull/o/r/7/range?to=${commits[9].sha}`]: { files: [file("nine.rs")], commit: { ...commits[9], body: "" } } };

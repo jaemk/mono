@@ -572,11 +572,12 @@
     (of.additions > 0 || !of.deletions) && el("span", { class: "good" }, `+${of.additions}`),
     of.deletions > 0 && el("span", { class: "bad" }, `-${of.deletions}`),
   ];
+  /** `name`, a branch's or a path's, which a line ends after a part of rather than within. */
+  const parted = (name) => name.split(/(?<=[/_.-])/).flatMap((word, i) => (i ? [el("wbr", {}), word] : [word]));
   /** A file's path, its name told from its directories, which breaks where a word in it ends. */
   function filePath(path) {
-    const breaks = (part) => part.split(/(?<=[/_.-])/).flatMap((word, i) => (i ? [el("wbr", {}), word] : [word]));
     const name = path.lastIndexOf("/") + 1;
-    return [name > 0 && el("span", { class: "muted" }, breaks(path.slice(0, name)), el("wbr", {})), ...breaks(path.slice(name))];
+    return [name > 0 && el("span", { class: "muted" }, parted(path.slice(0, name)), el("wbr", {})), ...parted(path.slice(name))];
   }
   const LEVELS = ["READ", "TRIAGE", "WRITE", "MAINTAIN", "ADMIN"];
   /** Whether the reader may do in the repository of `of` what takes `level` there. */
@@ -4431,9 +4432,9 @@
           chip(pull),
           by(pull.author, pull.createdAt, now, true),
           el("span", { class: "muted" }, el("a", { href: `/code/${path.split("/").slice(0, 2).join("/")}?ref=${pull.headRefOid}`, title: "Browse the code" },
-            pull.headRefName), ` -> ${pull.baseRefName}`),
+            parted(pull.headRefName)), " -> ", parted(pull.baseRefName)),
           commitsOf(pull) && el("button", { type: "button", class: "plain", on: { click: leads(page, () => unfolded("Commits")) } }, commitsOf(pull)),
-          el("span", {}, plural(pull.changedFiles, "file")), counts(pull))),
+          el("button", { type: "button", class: "plain", on: { click: leads(page, () => unfolded("Files")) } }, plural(pull.changedFiles, "file")), counts(pull))),
         glance(page),
         pull.viewerCanUpdate && editPull(page)),
       stackMap(page),
@@ -4717,7 +4718,7 @@
       el("b", {}, titled(run.title || run.workflow)),
       el("span", { class: "facts small" }, by(run.actor, run.startedAt, Date.now()), state(run.state),
         !underWay(run.state) && run.state !== "ACTION_REQUIRED" && el("span", { class: "muted" }, took(run.startedAt, run.updatedAt)),
-        el("span", { class: "muted" }, run.branch))), "No runs.");
+        el("span", { class: "muted" }, run.branch && parted(run.branch)))), "No runs.");
     document.title = `Actions - ${at}`;
     // The choices are read once the runs show: until then a list has what is chosen.
     const pick = (name, usual, any, label) => {
@@ -4841,7 +4842,7 @@
           el("span", { class: "muted" }, startedBy(found.run.event)),
           found.run.state === "IN_PROGRESS" ? el("span", { class: "muted" }, `for ${took(found.run.startedAt)}`)
             : !goes() && found.run.state !== "ACTION_REQUIRED" && el("span", { class: "muted" }, `took ${took(found.run.startedAt, found.run.updatedAt)}`),
-          found.run.branch && el("a", { href: `/runs/${at}?${new URLSearchParams({ branch: found.run.branch })}`, title: "The runs of this branch" }, found.run.branch),
+          found.run.branch && el("a", { href: `/runs/${at}?${new URLSearchParams({ branch: found.run.branch })}`, title: "The runs of this branch" }, parted(found.run.branch)),
           el("a", { href: `/commit/${at}/${found.run.head}` }, el("code", {}, String(found.run.head).slice(0, 7))),
           found.run.pulls.map((number) => el("a", { href: `/pr/${at}/${number}` }, `#${number}`))))),
       live(page, waits, () => JSON.stringify([found.gates, found.run.state, found.canWrite])),
@@ -5668,7 +5669,7 @@
     const now = Date.now();
     const code = (name) => `/code/${at}${name === base ? "" : `?${new URLSearchParams({ ref: name })}`}`;
     const row = (b) => el("div", { class: "two" },
-      el("a", { class: "row", href: code(b.name) }, el("b", {}, b.name, b.name === base && el("span", { class: "muted small" }, " default")),
+      el("a", { class: "row", href: code(b.name) }, el("b", {}, parted(b.name), b.name === base && el("span", { class: "muted small" }, " default")),
         el("span", { class: "facts small" }, by(b.author && { login: b.author, avatarUrl: b.avatarUrl }, b.date, now), el("span", { class: "muted" }, titled(b.message || "")))),
       b.name !== base && (b.pull ? el("a", { class: "then", href: `/pr/${at}/${b.pull}` }, `#${b.pull}`)
         : el("a", { class: "then", href: `/compare/${at}/${encodeURIComponent(base)}...${encodeURIComponent(b.name)}`, "aria-label": `Compare ${b.name}` }, "Compare")));

@@ -565,7 +565,7 @@ test("detente answers on its host when enabled", { skip: !HOSTS }, async (t) => 
   const to = new URL(login.headers.get("location"));
   assert.equal(to.origin + to.pathname, "https://github.com/login/oauth/authorize");
   assert.equal(to.searchParams.get("redirect_uri"), "https://detente.kominick.com/callback");
-  await expectStatus(await c.get("/status"), 404, "other sites on detente's host");
+  assert.match(await expectStatus(await c.get("/status"), 200, "detente status"), /"signed_in":/);
 });
 
 // ---------------------------------------------------------------------------
