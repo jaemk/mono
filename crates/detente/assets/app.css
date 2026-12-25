@@ -249,6 +249,14 @@ details.card > .body .row { margin: 0 -16px; }
 details.card > .body .row:last-child { border-bottom: 0; }
 .check { display: block; padding: 6px 0; }
 .check > .chip { font-size: 13px; }
+/* What it is on the left, what can be done to it at the end of its line, and what that shows under both. */
+.check.with { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; min-height: 40px; padding: 4px 0; }
+.with > :first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.beside { display: contents; }
+.beside > button { min-height: 40px; padding: 4px 14px; font-size: 14px; }
+.beside > .buttons { margin: 0; }
+.beside > :not(button) { flex: 0 0 100%; }
+.beside > :empty { display: none; }
 .avatar { width: 20px; height: 20px; border-radius: 50%; vertical-align: -5px; margin-right: 6px; background: var(--panel); }
 .who { color: var(--text); font-weight: 600; text-decoration: none; }
 /* A person or an organization (DWEB-96). */
@@ -330,10 +338,15 @@ p[role=status]:empty { display: none; }
 .label button { border: 0; background: none; padding: 0 6px; }
 .log {
   width: 100%; max-height: 50vh; overflow: auto; margin: 6px 0 0; padding: 8px; font-size: 0.8em;
-  background: var(--panel); border: 1px solid var(--line); border-radius: 6px; white-space: pre;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere;
 }
+.log.nowrap { white-space: pre; overflow-wrap: normal; }
+/* Its place until it is read. */
+.log:empty { height: 50vh; }
+.log > .plain { display: block; padding: 12px 0; user-select: none; }
 .said-by { flex: 0 0 100%; min-width: 0; }
 .logged { margin-top: 8px; }
+.logged .wrap { margin-left: auto; padding: 0; }
 .noted { margin: 8px 0; padding-left: 10px; border-left: 3px solid currentColor; font-size: 0.9em; }
 .noted > a { display: block; padding: 10px 0; overflow-wrap: anywhere; }
 .noted > b, .noted > .message { display: block; color: var(--text); overflow-wrap: anywhere; white-space: pre-wrap; }

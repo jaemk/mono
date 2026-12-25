@@ -667,7 +667,7 @@
   const STATES = {
     SUCCESS: ["good", "passed"], NEUTRAL: ["muted", "neutral"], SKIPPED: ["muted", "skipped"],
     FAILURE: ["bad", "failed"], ERROR: ["bad", "failed"], TIMED_OUT: ["bad", "timed out"],
-    CANCELLED: ["bad", "cancelled"], ACTION_REQUIRED: ["bad", "needs action"],
+    CANCELLED: ["muted", "cancelled"], ACTION_REQUIRED: ["bad", "needs action"],
     STARTUP_FAILURE: ["bad", "failed to start"], STALE: ["muted", "stale"],
     PENDING: ["wait", "running"], IN_PROGRESS: ["wait", "running"], QUEUED: ["wait", "queued"], WAITING: ["wait", "waiting"], EXPECTED: ["wait", "waiting"],
     APPROVED: ["good", "approved"], CHANGES_REQUESTED: ["bad", "changes requested"],
@@ -678,6 +678,19 @@
     if (!name) return null;
     const [color, said] = STATES[name] || ["muted", name.toLowerCase().replaceAll("_", " ")];
     return el("span", { class: color }, before + said);
+  }
+
+  /** How the check `c` stands, by its name in `STATES`. */
+  const standOf = (c) => (c.__typename === "CheckRun" && c.status !== "COMPLETED" ? "PENDING" : c.conclusion || c.state || "NEUTRAL");
+  /**
+   * What the checks `found` of a commit come to. GitHub counts cancelled ones as failed, which here
+   * they are not; where it did not give all of them it is as it says.
+   */
+  function outcome(found) {
+    const known = present(found?.contexts?.nodes || []).map(standOf);
+    if (!["FAILURE", "ERROR"].includes(found?.state) || known.length < found.contexts?.totalCount) return found?.state;
+    const some = (color) => known.some((name) => STATES[name]?.[0] === color);
+    return some("bad") || !known.includes("CANCELLED") ? found.state : some("wait") ? "PENDING" : "CANCELLED";
   }
 
   /** How many lines `of` adds and removes, which stay on one line together. */
@@ -2005,8 +2018,12 @@
         return;
       }
       const found = rollup(pull);
-      const [color, word] = STATES[found?.state] || [];
-      const bad = (found?.contexts?.nodes || []).filter((c) => c && STATES[c.conclusion || c.state]?.[0] === "bad").length;
+      const went = outcome(found);
+      const [color, word] = STATES[went] || [];
+      const all = present(found?.contexts?.nodes || []).map(standOf);
+      const bad = all.filter((name) => STATES[name]?.[0] === "bad").length;
+      const some = bad ? `${plural(bad, "check")} failed`
+        : went === "CANCELLED" && `${plural(all.filter((name) => name === went).length, "check")} cancelled`;
       const decided = { APPROVED: "Approved", CHANGES_REQUESTED: "Changes requested", REVIEW_REQUIRED: "Review required" }[pull.reviewDecision];
       const threads = (pull.reviewThreads?.nodes || []).filter((t) => !t.isResolved && !t.isOutdated).length;
       // With other changes shown it is of the threads there, as the bar's button is, or leads to the rest.
@@ -2024,7 +2041,7 @@
       const since = !pull.viewerDidAuthor && page.since?.of === pull.viewerLatestReview?.commit?.oid && page.since;
       holder.replaceChildren(...present([
         since && pill("wait", since.commits ? `${plural(since.commits, "new commit")} since your review` : "Changed since your review", since.show),
-        word && pill(color, bad ? `${plural(bad, "check")} failed` : `Checks ${word}`, go(() => unfolded("Checks"))),
+        word && pill(color, some || `Checks ${word}`, go(() => unfolded("Checks"))),
         decided && pill(STATES[pull.reviewDecision][0], decided, go(() => unfolded("Reviewers"))),
         (here || threads) > 0 && page.nextThread
           && pill("wait", here ? plural(here, "open thread") : `${plural(threads, "open thread")} in all changes`, () => page.nextThread()),
@@ -2041,30 +2058,34 @@
   function checks(pull, page) {
     const found = rollup(pull);
     if (!found) return null;
-    const order = { bad: 0, wait: 1, good: 2, muted: 3 };
+    const order = { bad: 0, wait: 1, good: 3, muted: 4 };
+    const placeOf = (stands) => (stands === "CANCELLED" ? 2 : order[STATES[stands]?.[0]] ?? order.muted);
     // Those the base branch asks for, by their id or name.
     const required = new Set((rollup({ commits: pull.required })?.contexts?.nodes || []).filter((c) => c?.isRequired).map((c) => c.databaseId || c.context));
-    const runs = new Set();
+    const all = present(found.contexts?.nodes || []).map((check) => {
+      const stands = standOf(check);
+      return { check, stands, place: placeOf(stands), needed: required.has(check.databaseId || check.context), run: check.checkSuite?.workflowRun?.databaseId };
+    }).sort((a, b) => a.place - b.place || b.needed - a.needed);
+    const going = new Set(all.filter(({ place }) => place === order.wait).map(({ run }) => run));
+    // What is done to a run is offered once, at the first of its checks.
+    const offered = new Set();
+    const first = (what, run) => Boolean(run) && !offered.has(what + run) && Boolean(offered.add(what + run));
     // What was opened or said under a check stays under it while it is shown.
     const under = new Map();
     const kept = (name, make) => {
       under.set(name, page.under?.get(name) || make());
       return under.get(name);
     };
-    const rows = (found.contexts?.nodes || []).filter(Boolean).map((check) => {
-      const done = check.__typename !== "CheckRun" || check.status === "COMPLETED";
+    const rows = all.map(({ check, stands, place, needed, run }) => {
       const name = check.name || check.context;
-      const how = state(done ? check.conclusion || check.state : "PENDING") || state("NEUTRAL");
+      const how = state(stands);
       const url = check.detailsUrl || check.targetUrl;
-      const run = check.checkSuite?.workflowRun?.databaseId;
       const link = run && page ? el("a", { href: `/run/${repoShown()}/${run}` }, name)
         : url && el("a", { href: url, target: "_blank", rel: "noopener noreferrer" }, name);
-      const needed = required.has(check.databaseId || check.context);
-      const row = el("div", { class: "check" }, link || name, " ", how, needed && [" ", el("span", { class: "muted small" }, "required")]);
-      const waits = check.conclusion === "ACTION_REQUIRED";
-      // A run under way can be stopped, and one waiting for leave to run given it, once each.
-      if (run && page && may(page.pull, "WRITE") && (waits || how.className === "wait") && !runs.has(run)) {
-        runs.add(run);
+      const row = el("div", { class: "check with" }, el("span", {}, link || name, " ", how, needed && [" ", el("span", { class: "muted small" }, "required")]));
+      const waits = stands === "ACTION_REQUIRED";
+      // A run under way can be stopped, and one waiting for leave to run given it.
+      if (page && may(page.pull, "WRITE") && (waits || place === order.wait) && first("run", run)) {
         const [action, label, said] = waits ? ["approve_run", "Approve and run", "Approved."] : ["cancel_run", "Cancel run", "Cancelling."];
         row.append(kept(`${action} ${run}`, () => {
           const status = el("span", { class: "small", role: "status" });
@@ -2073,27 +2094,27 @@
             page.changed();
             return said;
           }) } }, label);
-          return el("div", { class: "buttons" }, press, status);
+          return el("div", { class: "beside" }, press, status);
         }));
-      } else if (how.className === "bad" && check.databaseId && page) {
-        const first = run && !runs.has(run);
-        if (first) runs.add(run);
-        row.append(kept(`${check.databaseId} ${first}`, () => failed(check, first, page)));
+      } else if ((place === order.bad || stands === "CANCELLED") && check.databaseId && page) {
+        row.append(kept(check.databaseId, () => failed(check, page)));
+        // GitHub starts none of a run again while others of it go on.
+        if (may(page.pull, "WRITE") && !going.has(run) && first("again", run)) row.append(kept(`again ${run}`, () => rerun(run, page)));
       }
-      return { order: order[how.className], needed, row, word: how.textContent };
+      return { place, row, word: how.textContent };
     });
     if (page) page.under = under;
-    rows.sort((a, b) => a.order - b.order || b.needed - a.needed);
-    // What failed or runs is what is looked for: many that passed or were skipped are a line.
-    const quiet = rows.filter((r) => r.order >= order.good);
-    const loud = rows.filter((r) => r.order < order.good).map((r) => r.row);
+    // What failed or runs is what is looked for: many that passed, or were cancelled or skipped, are a line.
+    const quiet = rows.filter((r) => r.place > order.wait);
+    const loud = rows.filter((r) => r.place <= order.wait).map((r) => r.row);
     const left = found.contexts?.totalCount - rows.length;
     const more = left > 0 && el("p", { class: "muted small" }, outside(`${pull.url}/checks`, `${plural(left, "more check")} on GitHub`));
-    if (quiet.length <= 5) return card(el("span", {}, "Checks ", state(found.state)), false, more, ...rows.map((r) => r.row));
+    const title = el("span", {}, "Checks ", state(outcome(found)));
+    if (quiet.length <= 5) return card(title, false, more, ...rows.map((r) => r.row));
     const words = new Map();
     for (const r of quiet) words.set(r.word, (words.get(r.word) || 0) + 1);
     const tally = [...words].map(([word, count]) => `${count} ${word}`).join(", ");
-    return card(el("span", {}, "Checks ", state(found.state)), false, more, ...loud,
+    return card(title, false, more, ...loud,
       el("details", { class: "quiet" }, el("summary", { class: "small muted" }, tally), ...quiet.map((r) => r.row)));
   }
 
@@ -2141,13 +2162,13 @@
       if (start + i === first) error = shown;
       return [i > 0 && "\n", ...(shown ? [shown] : said)];
     });
-    const log = el("pre", { class: "log", tabindex: "0", "aria-label": "Log" }, drawn(from, lines.length));
-    const earlier = from > 0 && el("button", { type: "button", on: { click: () => {
+    // Those before it are asked for where they are missed: at its top.
+    const earlier = from > 0 && el("button", { type: "button", class: "plain", on: { click: () => {
       const below = log.scrollHeight - log.scrollTop;
-      log.prepend(...present([drawn(0, from), "\n"]));
+      earlier.replaceWith(...present([drawn(0, from), "\n"]));
       log.scrollTop = log.scrollHeight - below;
-      earlier.remove();
     } } }, plural(from, "earlier line"));
+    const log = el("pre", { class: "log", tabindex: "0", "aria-label": "Log" }, earlier, drawn(from, lines.length));
     // It is put a few lines down: what led to it is above, and what it says of itself below.
     const to = (line) => { log.scrollTop += line.getBoundingClientRect().top - log.getBoundingClientRect().top - log.clientHeight / 5; };
     let shown = 0;
@@ -2158,12 +2179,16 @@
       count.textContent = `${shown + 1} of ${errors.length}`;
     } } }, "Next error ");
     const count = el("span", { class: "small muted" }, `1 of ${errors.length}`);
-    return { element: el("div", { class: "logged" }, (earlier || next) && el("div", { class: "buttons" }, earlier, next, next && count), log), aim() {
+    const aim = () => {
       shown = Math.max(0, errors.indexOf(error));
       count.textContent = `${shown + 1} of ${errors.length}`;
       if (error) to(error);
       else log.scrollTop = log.scrollHeight;
-    } };
+    };
+    // Its lines wrap as the code's do, and are elsewhere once that is turned.
+    const wraps = wrapToggle(log, "short");
+    wraps.addEventListener("change", aim);
+    return { element: el("div", { class: "logged" }, el("div", { class: "buttons" }, next, next && count, wraps), log), aim };
   }
 
   /**
@@ -2197,16 +2222,15 @@
     return button;
   }
 
-  /** What a failed check says, its job's log if it is one, and re-running its run's failed jobs (at the `first` of the run). */
-  function failed(check, first, page) {
+  /** What a check that failed or was cancelled says, and its job's log if it is one. */
+  function failed(check, page) {
     const status = el("span", { class: "small", role: "status" });
     const holder = el("div", { class: "said-by" });
     const there = (error) => { throw Object.assign(error, { github: check.detailsUrl }); };
     const notes = () => noted(check.databaseId, page.pull.headRefOid, (path, line) => page.toLine?.(path, line));
-    const run = check.checkSuite?.workflowRun?.databaseId;
-    if (!run) {
+    if (!check.checkSuite?.workflowRun?.databaseId) {
       // Another app's has no log here, only what it says.
-      return el("div", { class: "buttons" }, shows("Details", holder, status, async () => {
+      return el("div", { class: "beside" }, shows("Details", holder, status, async () => {
         const said = await notes().catch(there);
         holder.replaceChildren(...(said.length ? said : [el("p", { class: "small muted" }, "It says nothing more.")]));
       }), status, holder);
@@ -2217,15 +2241,18 @@
       holder.replaceChildren(...said, log.element);
       log.aim();
     });
-    let again = null;
-    if (first && may(page.pull, "WRITE")) {
-      again = el("button", { type: "button", on: { click: () => act([again], status, async () => {
-        await send(`${page.api}/act`, { action: "rerun", run });
-        page.changed();
-        return "Started again.";
-      }) } }, "Re-run failed jobs");
-    }
-    return el("div", { class: "buttons" }, show, again, status, holder);
+    return el("div", { class: "beside" }, show, status, holder);
+  }
+
+  /** The button that runs the failed jobs of `run` again. */
+  function rerun(run, page) {
+    const status = el("span", { class: "small", role: "status" });
+    const again = el("button", { type: "button", on: { click: () => act([again], status, async () => {
+      await send(`${page.api}/act`, { action: "rerun", run });
+      page.changed();
+      return "Started again.";
+    }) } }, "Re-run failed jobs");
+    return el("div", { class: "beside" }, el("div", { class: "buttons" }, again, status));
   }
 
   const offered = new Map();
@@ -2535,7 +2562,7 @@
   /** What a pull request's branch rules wait for, of its review and checks. */
   const wanted = (decision, checks) => [
     { REVIEW_REQUIRED: "a review is required", CHANGES_REQUESTED: "changes were requested" }[decision],
-    { FAILURE: "checks failed", ERROR: "checks failed", PENDING: "checks are running", EXPECTED: "checks are awaited" }[checks],
+    { FAILURE: "checks failed", ERROR: "checks failed", CANCELLED: "checks were cancelled", PENDING: "checks are running", EXPECTED: "checks are awaited" }[checks],
   ].filter(Boolean);
 
   /**
@@ -2952,9 +2979,10 @@
       const leading = (of) => el("div", { class: "lead" }, of === taking
         && el("span", { class: `way${of === lead[0] ? " primary" : ""}` }, how, icon("below")), of);
       const others = [can && !queued && toggleAuto, update, rebased, draft, toggle(false)].filter((of) => of && !lead.includes(of));
-      const missing = wanted(pull.reviewDecision, rollup(pull)?.state);
+      const went = outcome(rollup(pull));
+      const missing = wanted(pull.reviewDecision, went);
       const blocked = missing.length ? `Merging is blocked: ${missing.join(", ")}.` : "Merging is blocked by the branch's rules.";
-      const checks = { PENDING: ["wait", "Some checks are still running."], SUCCESS: ["good", "Can be merged."] }[rollup(pull)?.state] || ["wait", "Some checks failed."];
+      const checks = { PENDING: ["wait", "Some checks are still running."], CANCELLED: ["wait", "Some checks were cancelled."], SUCCESS: ["good", "Can be merged."] }[went] || ["wait", "Some checks failed."];
       // GitHub says of a draft what would hold were it none.
       const said = pull.isDraft ? ["muted", worded("Drafts can not be merged.", pull.mergeStateStatus === "DIRTY" && "The branch has conflicts.")]
         : { CLEAN: ["good", "Ready to merge."], HAS_HOOKS: ["good", "Ready to merge."], BLOCKED: ["wait", blocked], BEHIND: ["wait", "The branch is behind its base."],
@@ -5142,6 +5170,8 @@
 
   /** Whether a run or job in `state` has not ended. */
   const underWay = (state) => ["QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED", "PENDING"].includes(state);
+  /** Whether one in `state` went wrong by itself: one cancelled was stopped, most often for another. */
+  const broke = (state) => state !== "CANCELLED" && STATES[state]?.[0] === "bad";
   /** What started a run, by the name GitHub has for it. */
   const STARTED = { workflow_dispatch: "started by hand", schedule: "on a schedule", pull_request: "for a pull request",
     pull_request_target: "for a pull request", merge_group: "for the merge queue", repository_dispatch: "started by an app" };
@@ -5251,44 +5281,85 @@
 
     const buttons = () => found.canWrite && el("div", { class: "pad" }, el("div", { class: "buttons" },
       goes() && asked("Cancel run", "Cancel this run? Its jobs stop where they are.", () => ({ action: "cancel" }), "Cancelling."),
-      ["FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE"].includes(found.run.state) && does("Re-run failed jobs", { action: "rerun_failed" }, "Started again."),
+      found.jobs.length > 0 && ["FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE"].includes(found.run.state) && does("Re-run failed jobs", { action: "rerun_failed" }, "Started again."),
       !goes() && found.run.state !== "ACTION_REQUIRED" && does("Re-run all jobs", { action: "rerun" }, "Started again.")));
 
+    /** How the run stands, and how many of its jobs say so. */
+    const standing = () => {
+      const { run: { state: is }, jobs: all } = found;
+      const how = state(is);
+      const failed = all.filter((job) => broke(job.state)).length;
+      const of = (n, what = "") => `: ${n} of ${all.length} jobs${what}`;
+      const count = all.length < 2 ? "" : failed ? of(failed, broke(is) ? "" : " failed")
+        : is === "IN_PROGRESS" ? of(all.filter((job) => !underWay(job.state)).length, " done") : "";
+      return el("span", { class: `chip ${how.className}` }, how.textContent, count);
+    };
+
     // What failed is why one looks: those jobs are first, then those still to finish.
-    const order = (job) => ({ bad: 0, wait: 1 })[STATES[job.state]?.[0]] ?? 2;
+    const order = (job) => (broke(job.state) ? 0 : underWay(job.state) ? 1 : job.state === "CANCELLED" ? 2 : 3);
     const inOrder = () => [...found.jobs].sort((a, b) => order(a) - order(b));
+    /** How a step stands: one that waits for those before it is pending to GitHub. */
+    const stateOf = (step) => (step.state === "PENDING" ? "QUEUED" : step.state);
+    /** Whether there is nothing to look at in a step. */
+    const calm = (step) => ["SUCCESS", "SKIPPED", "NEUTRAL", "QUEUED"].includes(stateOf(step));
+    const stepRow = (step) => el("div", { class: "check" }, step.name, " ", state(stateOf(step)), " ",
+      step.completedAt && step.state !== "SKIPPED" && el("span", { class: "muted small" }, took(step.startedAt, step.completedAt)));
     /** A job's card, which stays on the page with the log read in it while the run is read again. */
     const jobCard = () => {
-      let [job, drawn, byHand] = [null, null, false];
-      const [title, steps, tools] = [el("span", {}), el("div", {}), el("div", { class: "buttons" })];
+      let [job, drawn, asked] = [null, null, false];
+      const [title, steps, holder, tools] = [el("span", {}), el("div", {}), el("div", {}), el("div", { class: "buttons" })];
       const said = el("span", { class: "small", role: "status" });
-      const holder = el("div", { class: "said-by" });
-      const show = shows("Log", holder, said, async () => {
-        const [notes, read] = await Promise.all([
-          state(job.state).className === "bad" ? noted(job.id, found.run.head).catch(() => []) : [],
-          ask(`${api}/job/${job.id}/log`).catch((error) => { throw Object.assign(error, { github: job.url }); })]);
-        const log = logBox(read);
-        holder.replaceChildren(...notes, log.element);
-        log.aim();
+      const [tally, others] = [el("summary", { class: "small muted" }), el("div", {})];
+      const rest = el("details", { class: "quiet" }, tally, others);
+      const ran = () => job.completedAt && job.state !== "SKIPPED";
+      /** Shows the job's log, with its place kept until it is here. */
+      const readLog = () => act([], said, async () => {
+        asked = true;
+        show.hidden = true;
+        holder.replaceChildren(el("pre", { class: "log" }));
+        try {
+          const [notes, read] = await Promise.all([
+            broke(job.state) || job.state === "CANCELLED" ? noted(job.id, found.run.head).catch(() => []) : [],
+            ask(`${api}/job/${job.id}/log`).catch((error) => { throw Object.assign(error, { github: job.url }); })]);
+          const log = logBox(read);
+          holder.replaceChildren(...notes, log.element);
+          log.aim();
+          if (pressed === show) holder.querySelector(".log")?.focus({ preventScroll: true });
+        } catch (error) {
+          holder.replaceChildren();
+          show.hidden = false;
+          throw error;
+        }
       });
-      const box = card(title, false, steps, tools, holder);
-      box.querySelector("summary").addEventListener("click", () => { byHand = true; });
+      const show = el("button", { type: "button", on: { click: readLog } }, "Log");
+      const box = card(title, false, steps, said, holder, tools, rest);
+      /** Reads the log of one that failed once its card is open: that is what one opens it for. */
+      const look = () => { if (box.open && broke(job.state) && ran() && !asked) readLog(); };
+      box.addEventListener("toggle", look);
       const draw = (now) => {
         const is = JSON.stringify([now, goes(), found.canWrite]);
         if (is === drawn) return;
+        const first = !drawn;
         [job, drawn] = [now, is];
-        const ran = job.completedAt && job.state !== "SKIPPED";
         title.replaceChildren(...present([job.name, " ", state(job.state), " ",
           job.startedAt && job.state !== "SKIPPED" && job.state !== "QUEUED" && el("span", { class: "muted small" }, took(job.startedAt, job.completedAt))]));
-        steps.replaceChildren(...(job.steps.length ? job.steps.map((step) => el("div", { class: "check" }, step.name, " ", state(step.state), " ",
-          step.completedAt && step.state !== "SKIPPED" && el("span", { class: "muted small" }, took(step.startedAt, step.completedAt))))
-          : [el("p", { class: "muted small" }, "No steps.")]));
-        tools.replaceChildren(...present([ran && show, !goes() && ran && found.canWrite && does("Re-run job", { action: "rerun_job", job: job.id }, "Started again."), said]));
-        if (!byHand) box.open = state(job.state).className === "bad";
+        steps.replaceChildren(...(job.steps.length ? job.steps.filter((step) => !calm(step)).map(stepRow) : [el("p", { class: "muted small" }, "No steps.")]));
+        const quiet = job.steps.filter(calm);
+        const counted = new Map();
+        for (const step of quiet) counted.set(stateOf(step), (counted.get(stateOf(step)) || 0) + 1);
+        tally.textContent = [...counted].map(([is, count], at) => `${at ? count : plural(count, "step")} ${STATES[is][1]}`).join(", ");
+        others.replaceChildren(...quiet.map(stepRow));
+        rest.hidden = !quiet.length;
+        // Of one where nothing else is to be seen they are what it is opened for.
+        if (first) rest.open = quiet.length === job.steps.length;
+        tools.replaceChildren(...present([ran() && show, !goes() && ran() && found.canWrite && does("Re-run job", { action: "rerun_job", job: job.id }, "Started again.")]));
+        look();
       };
       return { box, draw, place: () => order(job) };
     };
     const jobs = el("div", {});
+    /** The job whose card was opened for the reader: the first that failed, as the others often say the same. */
+    let led = null;
     const cards = new Map();
     // A card that is moved loses its log's place, so only those of jobs that come elsewhere are.
     const drawJobs = () => {
@@ -5308,6 +5379,11 @@
         else jobs.insertBefore(box, next);
       }
       if (on !== document.activeElement && jobs.contains(on)) on.focus({ preventScroll: true });
+      const [first] = inOrder();
+      if (first && broke(first.state) && !cards.has(led)) {
+        led = first.id;
+        cards.get(led).box.open = true;
+      }
     };
     drawJobs();
     page.parts.push(drawJobs);
@@ -5316,7 +5392,7 @@
     show(
       el("header", { class: "pad" },
         live(page, () => el("h1", {}, titled(found.run.title || found.run.workflow, true))),
-        live(page, () => el("div", { class: "facts small" }, state(found.run.state),
+        live(page, () => el("div", { class: "facts small" }, standing(),
           el("span", {}, `${found.run.workflow} #${found.run.number}`, found.run.attempt > 1 && `, attempt ${found.run.attempt}`),
           by(found.run.actor, found.run.startedAt, Date.now(), true),
           el("span", { class: "muted" }, startedBy(found.run.event)),
@@ -5326,8 +5402,10 @@
           el("a", { href: `/commit/${at}/${found.run.head}` }, el("code", {}, String(found.run.head).slice(0, 7))),
           found.run.pulls.map((number) => el("a", { href: `/pr/${at}/${number}` }, `#${number}`))))),
       live(page, waits, () => JSON.stringify([found.gates, found.run.state, found.canWrite])),
-      live(page, buttons, () => JSON.stringify([found.run.state, found.canWrite])), status,
+      live(page, buttons, () => JSON.stringify([found.run.state, found.canWrite, found.jobs.length])), status,
       jobs,
+      live(page, () => !found.jobs.length && found.run.state !== "ACTION_REQUIRED" && el("p", { class: "pad muted" }, goes() ? "No job has started yet." : "No job ran.",
+        broke(found.run.state) && [" The workflow file may have a mistake. ", outside(found.run.url, "Open on GitHub")])),
       live(page, () => found.artifacts?.length > 0 && card(`Artifacts (${found.artifacts.length})`, false, found.artifacts.map((artifact) =>
         el("div", { class: "check" }, artifact.expired ? artifact.name : outside(artifact.url, artifact.name), " ",
           el("span", { class: "muted small" }, artifact.expired ? "expired" : sized(artifact.size))))), () => JSON.stringify(found.artifacts)));
@@ -6306,7 +6384,7 @@
     let listed = null;
     let went = {};
     const total = () => pull.commits?.totalCount ?? listed?.length;
-    const checksOf = (sha) => state(sha === head ? rollup(pull)?.state : went[sha], "checks ");
+    const checksOf = (sha) => state(sha === head ? outcome(rollup(pull)) : went[sha], "checks ");
 
     const marks = new Map();
     const mark = () => { for (const [sha, holder] of marks) holder.replaceChildren(...present([checksOf(sha)])); };
