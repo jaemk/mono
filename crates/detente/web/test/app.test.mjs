@@ -4245,6 +4245,13 @@ test("unchanged lines are shown, and images before and after", async () => {
   assert.deepEqual(held('    "a string as long as the line"', "a.rs"), [undefined, true]);
   assert.deepEqual(held('    "a_string_as_long_as_the_line"', "a.rs"), ["    ", true]);
   assert.deepEqual(held("a_name_as_long_as_the_line_is", "a.rs"), [undefined, true]);
+  // Code set in by 4 spaces a level is told from that by 2, for a phone to draw it narrower.
+  const set = async (...indents) => {
+    const patch = `@@ -1,1 +1,${indents.length} @@\n${indents.map((n) => `+${" ".repeat(n)}x`).join("\n")}`;
+    const { view } = await page("/pr/o/r/7", answers(p, [file("a.rs", { patch })]));
+    return view.querySelector(".file .diff").classList.contains("fours");
+  };
+  assert.deepEqual([await set(0, 4, 8, 5, 5, 5, 12), await set(4, 8, 2), await set(2, 4, 6), await set(0, 0)], [true, false, false, false]);
 
   // Long lines wrap unless that is turned off, which the next visit keeps.
   const wrap = view.querySelector(".wrap input");
@@ -4428,10 +4435,10 @@ test("long gaps open 20 lines at a time, and the files are listed to go to", asy
     button(row, label).click();
     await settle(window);
   };
-  assert.equal(gaps()[0].textContent, "78 unchanged lines 20 after 20 before fn far() {");
+  assert.equal(gaps()[0].textContent, "78 unchanged lines fn far() {");
   await press(gaps()[0], "20 after");
   assert.deepEqual(lines().slice(0, 4), ["1-a", "1+b", "2line 2", "3line 3"]);
-  assert.equal(gaps()[0].textContent, "58 unchanged lines 20 after 20 before fn far() {");
+  assert.equal(gaps()[0].textContent, "58 unchanged lines fn far() {");
   await press(gaps()[0], "20 before");
   assert.equal(gaps()[0].nextElementSibling.textContent, "60line 60");
   assert.ok(lines().includes("79line 79") && !lines().includes("59line 59"));
@@ -4439,11 +4446,11 @@ test("long gaps open 20 lines at a time, and the files are listed to go to", asy
   assert.deepEqual([gaps()[0].textContent, lines().filter((l) => /line/.test(l)).length], ["fn far() {", 78]);
   // After the last hunk: 20, then the count is known.
   await press(gaps()[1], "More of the file");
-  assert.equal(gaps()[1].textContent, "all 30 20 after ");
+  assert.equal(gaps()[1].textContent, "30 more lines ");
   assert.equal(a.querySelector(".diff").style.getPropertyValue("--digits"), "3");
   await press(gaps()[1], "20 after");
-  assert.equal(gaps()[1].textContent, "all 10 ");
-  await press(gaps()[1], "all 10");
+  assert.equal(gaps()[1].textContent, "10 more lines ");
+  await press(gaps()[1], "10 more lines");
   assert.equal(gaps().length, 1);
   assert.equal(lines().at(-1), "130line 130");
 

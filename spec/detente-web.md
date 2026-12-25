@@ -264,7 +264,7 @@ shown and counted, though GitHub counts the cancelled ones of the run before as 
 ### DWEB-32
 The "N unchanged lines" row before a hunk, one line high with the hunk's heading, shows those
 lines of the head's file: all of them, or with more than 20, 20 at a time after the code above
-or before the code below. A row after the last hunk shows the rest of the file the same way, unless the
+or before the code below, by an arrow for each, which the heading gives way to. A row after the last hunk shows the rest of the file the same way, unless the
 diff shows where the file ends. The files of a range, a commit, or a comparison have these too.
 
 ### DWEB-33
@@ -871,6 +871,10 @@ Over each box a comment or a description is written in is a row of what marks up
 quote, a list, and a link, each around what is chosen or at the place written at, then "Suggest a
 change" where one can be made (DWEB-25), Preview (DWEB-54), and Cancel. It is one row at 360px, and
 only shows once a box that waits for an answer is written in. What sends the text is under the box.
+
+### DWEB-109
+Code set in by 4 spaces a level is drawn on a phone as if by 2, as a tab is, or by the chosen tab width
+when that is less than 4. What is copied, and code set in by 2, stays as it is.
 
 ### DWEB-120
 A run says beside how it stands how many of its jobs failed, or are done while it goes on ("failed: 2 of 14
