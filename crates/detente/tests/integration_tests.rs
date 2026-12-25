@@ -4328,7 +4328,7 @@ async fn notifications_are_read_and_done_with_by_an_oauth_sign_in() {
             ]),
             json!([
                 "GET",
-                "/notifications?all=true&participating=true&per_page=50&page=2",
+                "/notifications?all=true&is_done=false&participating=true&per_page=50&page=2",
                 null
             ]),
             json!(["PATCH", "/notifications/threads/70", {}]),

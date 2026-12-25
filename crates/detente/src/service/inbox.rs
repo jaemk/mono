@@ -155,9 +155,13 @@ async fn listed(
     if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
         return refusal;
     }
+    // All are those done with too, unless they are left out.
+    let all = match which.all {
+        true => "true&is_done=false",
+        false => "false",
+    };
     let path = format!(
-        "{place}?all={}&participating={}&per_page={LISTED}&page={}",
-        which.all,
+        "{place}?all={all}&participating={}&per_page={LISTED}&page={}",
         which.participating,
         which.page.max(1)
     );
