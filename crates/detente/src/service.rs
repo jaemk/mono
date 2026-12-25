@@ -2280,6 +2280,9 @@ struct NewIssue {
     labels: Vec<String>,
     #[serde(default)]
     assignees: Vec<String>,
+    /// The template it was started from by one who may not label it: GitHub drops the labels they
+    /// send, and adds the template's itself.
+    template: Option<String>,
 }
 
 /// What a repository has for writing issues: its templates, where else it sends people, whether one
@@ -2336,6 +2339,7 @@ async fn new_issue(
         body,
         labels,
         assignees,
+        template,
     } = new;
     let title = title.trim();
     if !title_ok(title) {
@@ -2350,6 +2354,10 @@ async fn new_issue(
     if assignees.len() > 10 || !assignees.iter().all(|login| login_ok(login)) {
         return bad(jar, "Not a GitHub user.");
     }
+    if let Some(template) = template {
+        let opened = from_template(&state, &session.token, &named, title, &body, &template).await;
+        return answer(&state, jar, opened);
+    }
     let mut sent = json!({ "title": title, "body": body });
     if !labels.is_empty() {
         sent["labels"] = labels.into();
@@ -2360,6 +2368,23 @@ async fn new_issue(
     let path = format!("{}/issues", named.repo_path());
     let done = github::post(&state, &session.token, &path, sent).await;
     answer(&state, jar, done.map(|d| json!({ "number": d["number"] })))
+}
+
+/// Opens an issue from the template named `template`.
+async fn from_template(
+    state: &State,
+    token: &str,
+    named: &Named,
+    title: &str,
+    body: &str,
+    template: &str,
+) -> Result<Value, github::Error> {
+    let of = json!({ "owner": named.owner, "name": named.repo });
+    let read = github::graphql(state, token, github::REPOSITORY_ID, of).await?;
+    let id = &read["repository"]["id"];
+    let new = json!({ "id": id, "title": title, "body": body, "template": template });
+    let done = github::mutate(state, token, github::ISSUE_FROM_TEMPLATE, new).await?;
+    Ok(json!({ "number": done["createIssue"]["issue"]["number"] }))
 }
 
 /// Whether GitHub takes `title` for an issue or a pull request.

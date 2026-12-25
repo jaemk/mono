@@ -61,19 +61,39 @@ async fn branches(
         // Times of one form and zone, so their text sorts as they do.
         let date = |row: &Value| row["date"].as_str().unwrap_or_default().to_owned();
         rows.sort_by_key(|row| std::cmp::Reverse(date(row)));
-        let templates = list(&read["pullRequestTemplates"]);
-        // The others are those a link has to name.
+        let templates: Vec<Value> = (list(&read["pullRequestTemplates"]).iter())
+            .filter_map(template)
+            .collect();
+        // The others are chosen, or named by a link.
         let usual = templates.iter().find(|t| {
-            let name = t["filename"].as_str().unwrap_or_default().to_lowercase();
-            name.starts_with("pull_request_template.")
+            let file = t["filename"].as_str().unwrap_or_default().to_lowercase();
+            file.starts_with("pull_request_template.")
         });
         Ok(json!({
             "base": read["defaultBranchRef"]["name"], "branches": rows,
             "more": read["refs"]["totalCount"].as_u64() > Some(100),
-            "template": usual.map(|t| &t["body"]),
+            "template": usual.map(|t| &t["body"]), "templates": templates,
         }))
     });
     answer(&state, jar, found)
+}
+
+/// A pull request template as the page offers it: named by its file's name, "Bug fix" of
+/// `bug_fix.md`. None when it says nothing.
+fn template(of: &Value) -> Option<Value> {
+    let body = of["body"].as_str().filter(|body| !body.trim().is_empty())?;
+    let file = of["filename"].as_str().unwrap_or("pull_request_template");
+    let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+    let words = stem.to_lowercase().replace(['-', '_'], " ");
+    let own = words
+        .strip_suffix("pull request template")
+        .unwrap_or(&words)
+        .trim();
+    let name = match own.chars().next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), &own[first.len_utf8()..]),
+        None => "Template".to_owned(),
+    };
+    Some(json!({ "name": name, "filename": file, "body": body }))
 }
 
 #[derive(Deserialize)]

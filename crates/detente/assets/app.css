@@ -15,6 +15,8 @@
   --wait: light-dark(#8a5a00, #d29922);
 }
 * { box-sizing: border-box; }
+/* Over whatever a class lays out. */
+[hidden] { display: none !important; }
 html { -webkit-text-size-adjust: 100%; }
 body {
   margin: 0; background: var(--bg); color: var(--text);
@@ -50,13 +52,11 @@ h2 { font-size: 15px; margin: 20px 16px 4px; }
 .tabs > button.quick { max-width: none; flex: none; }
 .tabs > .quick[aria-current=true] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
 .tabs > select.quick { padding-right: 6px; font-size: 16px; }
-.tabs > .quick[hidden] { display: none; }
 .tabs.from { padding-bottom: 12px; }
 .listed > h2 { display: none; }
 .tag { display: inline-flex; gap: 5px; align-items: center; color: var(--muted); }
 .tag::before { content: ""; flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--label, var(--muted)); box-shadow: 0 0 0 1px var(--line); }
 .places { margin: 8px 16px; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
-.places[hidden] { display: none; }
 .places .row { min-height: 44px; padding: 10px 14px; overflow-wrap: anywhere; }
 .places .row b { display: inline; }
 .places .row:last-child { border-bottom: 0; }
@@ -66,7 +66,6 @@ form + .tabs { padding-top: 8px; }
 /* The chosen tab says which list it is. */
 .tabs ~ [role=tabpanel] { margin-top: 4px; }
 .tabs ~ [role=tabpanel] > h2 { display: none; }
-[role=tabpanel][hidden] { display: none; }
 button, .button, input, select {
   font: inherit; color: inherit; min-height: 44px; padding: 8px 14px;
   border: 1px solid var(--line); border-radius: 8px; background: var(--panel);
@@ -82,7 +81,6 @@ button, .button, input, select {
 .icon { flex: none; width: 1.25em; height: 1.25em; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 #masthead { padding: 6px 16px 0; background: var(--panel); border-bottom: 1px solid var(--line); }
-#masthead[hidden] { display: none; }
 #masthead a, #masthead button { color: inherit; text-decoration: none; }
 .top { display: flex; gap: 10px; align-items: center; min-height: 48px; }
 .top > a { display: flex; align-items: center; min-height: 44px; }
@@ -258,7 +256,6 @@ details.card > .body .row:last-child { border-bottom: 0; }
 .menu > * { padding: 4px 12px; background: var(--bg); }
 .menu > :not(select) { font-size: 14px; }
 .menu .button { display: inline-flex; align-items: center; min-height: 44px; }
-.menu[hidden] { display: none; }
 button.primary { background: var(--fill); border-color: var(--fill); color: #fff; font-weight: 600; }
 button.good, button.bad { border-color: currentColor; font-weight: 600; }
 button.good.primary { background: var(--good); border-color: var(--good); color: var(--bg); }
@@ -279,8 +276,8 @@ p[role=status]:empty { display: none; }
 .sure > input[type=text], .sure > textarea, .edit > input { display: block; width: 100%; margin: 8px 0; }
 .sure > label { display: block; margin: 8px 0; }
 .edit { margin-top: 8px; }
+.tabs.from:not([hidden]) + .edit { margin-top: 0; padding-top: 0; }
 .mentions { display: flex; gap: 8px; overflow-x: auto; padding: 4px 0; }
-.mentions[hidden] { display: none; }
 .mentions > button { flex: none; min-height: 44px; padding: 4px 12px; }
 /* The branches a pull request is opened from and into. */
 .ends { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
@@ -293,16 +290,14 @@ p[role=status]:empty { display: none; }
   justify-content: center; padding: calc(8px + env(safe-area-inset-top)) 16px 8px; background: var(--panel);
   border-bottom: 2px solid var(--wait);
 }
-.banner[hidden] { display: none; }
 #progress {
   position: fixed; top: 0; left: 0; right: 0; height: 3px; z-index: 30; pointer-events: none;
   background: linear-gradient(90deg, transparent, var(--accent), transparent);
   background-size: 50% 100%; background-repeat: no-repeat; animation: progress 1.1s linear infinite;
 }
-#progress[hidden] { display: none; }
 @keyframes progress { from { background-position: -50% 0; } to { background-position: 150% 0; } }
 @media (prefers-reduced-motion: reduce) { #progress { animation: none; background-size: 100% 100%; opacity: 0.6; } }
-.labels { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.labels { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; }
 .label { border: 1px solid var(--line); border-radius: 999px; padding: 2px 4px 2px 10px; font-size: 0.85em; }
 .label .tag { color: inherit; }
 .label button { border: 0; background: none; padding: 0 6px; }
@@ -388,7 +383,6 @@ p[role=status]:empty { display: none; }
   display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; padding: 8px 12px; width: max-content; max-width: calc(100% - 16px);
   background: var(--bg); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 2px 10px #0004;
 }
-.batch[hidden] { display: none; }
 .twin { display: none; }
 @media (min-width: 1000px) {
   main { max-width: 1100px; }
@@ -409,7 +403,6 @@ p[role=status]:empty { display: none; }
   .nowrap .ln:has(.twin) .c, .nowrap .pair .ln .c { white-space: pre-wrap; overflow-wrap: anywhere; }
 }
 .preview { min-height: 88px; padding: 8px 10px; border: 1px dashed var(--line); border-radius: 8px; }
-.preview[hidden], textarea[hidden] { display: none; }
 .settings { display: grid; gap: 8px; max-width: 360px; }
 .settings label { display: grid; grid-template-columns: 1fr 1fr; align-items: center; }
 .skeleton .bone { height: 14px; margin: 14px 0; border-radius: 4px; background: var(--panel); }
@@ -420,12 +413,11 @@ p[role=status]:empty { display: none; }
   padding: 6px; background: var(--bg); border: 1px solid var(--line); border-radius: 12px; box-shadow: 0 6px 24px #0004;
   max-height: calc(100dvh - 72px - env(safe-area-inset-bottom)); overflow-y: auto;
 }
-.sheet[hidden] { display: none; }
 .sheet > :is(button, a) {
   display: flex; gap: 12px; align-items: center; min-height: 44px; padding: 4px 12px; border: 0; border-radius: 8px;
   background: none; color: inherit; text-align: left; text-decoration: none; cursor: pointer;
 }
-.sheet > [hidden], .sheet > .wide-only { display: none; }
+.sheet > .wide-only { display: none; }
 .sheet .icon { width: 20px; height: 20px; padding: 0; color: var(--muted); }
 .sheet > span { padding: 0 12px; }
 .sheet > span:empty { display: none; }
@@ -452,7 +444,6 @@ p[role=status]:empty { display: none; }
    between them stay in view. */
 .nowrap { container-type: inline-size; }
 .nowrap .diff { display: grid; grid-template-columns: minmax(max-content, 1fr); overflow-x: auto; }
-.nowrap .diff[hidden] { display: none; }
 .nowrap .diff > :not(.ln) { position: sticky; left: 0; width: 100cqw; }
 .nowrap .diff > .thread { left: 8px; width: calc(100cqw - 16px); }
 .nowrap :where(.ln) { background: var(--bg); }
@@ -511,7 +502,6 @@ h1.crumbs a { text-decoration: none; }
 .reading.turned .tree { display: block; border-bottom: 1px solid var(--line); }
 .find { display: flex; gap: 8px; padding: 4px 8px 8px; }
 .find > input { flex: 1; min-width: 0; }
-.nodes[hidden] { display: none; }
 .nodes p { margin: 0; padding: 10px 12px; }
 .inside { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 4px 8px; font-size: 15px; text-decoration: none; }
 .inside span { min-width: 0; overflow-wrap: anywhere; }
@@ -600,7 +590,6 @@ h1.crumbs a { text-decoration: none; }
   width: fit-content; max-width: calc(100% - 16px); margin: 8px auto; padding: 6px 6px 6px 14px;
   border: 1px solid var(--line); border-radius: 12px; background: var(--bg); box-shadow: 0 4px 16px #0003; font-size: 14px;
 }
-.marked[hidden] { display: none; }
 .marked button { min-height: 44px; padding: 4px 12px; }
 .marked [aria-pressed=true] { background: var(--fill); border-color: var(--fill); color: #fff; }
 /* A row that leads to two places. */
@@ -700,7 +689,6 @@ textarea {
 .commit-to { display: flex; flex-wrap: wrap; gap: 0 20px; }
 .commit-to label { overflow-wrap: anywhere; }
 .commit-to input { flex: none; }
-.edit > input[hidden] { display: none; }
 .thread textarea:placeholder-shown:not(:focus) { min-height: 44px; height: 44px; }
 .acts > :empty { display: none; }
 .buttons { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
@@ -713,5 +701,4 @@ textarea {
   padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
   background: var(--bg); border-top: 1px solid var(--line);
 }
-#bar[hidden] { display: none; }
 #bar > button { flex: 1 1 auto; padding: 8px 2px; white-space: nowrap; font-size: 15px; }

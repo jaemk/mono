@@ -5943,17 +5943,25 @@
     title.addEventListener("input", () => heading.set(title.value));
     const write = composer("Description", [["Open issue", async (body) => {
       if (!title.value.trim()) throw new Error("Give it a title first.");
-      const { number } = await send(`/api/repo/${at}/issue`, { title: title.value, body, ...(from.get() && { labels: from.get().split("\n") }), ...(self.checked && { assignees: [user] }) });
+      // GitHub takes labels from those who may set them, and adds the template's for the others.
+      const more = labels ? { ...(from.get() && { labels: from.get().split("\n") }), ...(self.checked && { assignees: [user] }) } : given() && { template: given().name };
+      const { number } = await send(`/api/repo/${at}/issue`, { title: title.value, body, ...more });
       heading.set("");
       from.set("");
+      used.set("");
       location.assign(`/issue/${at}/${number}`);
     }, true]], [], kept.of("body"));
     write.text.rows = 10;
     // The labels of the template it was started from, which go with it.
     const from = kept.of("labels");
+    const used = kept.of("template");
+    let all = [];
+    let starts = [];
+    // Whether the reader may label it, supposed until it is known.
+    let labels = true;
+    const given = () => starts.find((t) => t.name === used.get());
     const labeled = el("div", { class: "labels" });
     const named = () => from.get().split("\n").filter(Boolean);
-    let all = [];
     /** What those who may label it choose from, and take on themselves. */
     const pick = el("select", { "aria-label": "Label to add", on: { change: () => {
       if (pick.value) from.set([...named(), pick.value].join("\n"));
@@ -5962,6 +5970,12 @@
     const self = el("input", { type: "checkbox" });
     const extra = el("div", { class: "buttons", hidden: true }, pick, el("label", {}, self, " Assign yourself"));
     const says = () => {
+      if (!labels) {
+        const adds = given()?.labels || [];
+        labeled.replaceChildren(el("span", { class: "small muted" }, "GitHub adds "), ...adds.map((name) => el("span", { class: "label" }, tagged({ name }))));
+        labeled.hidden = !adds.length;
+        return;
+      }
       const names = named();
       labeled.replaceChildren(...names.map((name) => el("span", { class: "label" }, tagged(all.find((l) => l.name === name) || { name }),
         el("button", { type: "button", "aria-label": `Remove ${name}`, on: { click: () => {
@@ -5976,25 +5990,22 @@
     if (!write.text.value) write.text.value = asked.get("body") || "";
     if (!from.get() && asked.get("labels")) from.set(asked.get("labels").split(",").map((name) => name.trim()).filter(Boolean).join("\n"));
     says();
-    let filled = "";
-    /** Fills in template `t`, under what was written already. */
+    const into = filler(write);
     const fill = (t) => {
-      const own = write.text.value.trim();
-      const body = (t.body || "").replace(/\r\n/g, "\n").trim();
-      write.text.value = own && own !== filled ? `${own}\n\n${body}` : body;
-      filled = own && own !== filled ? null : body;
-      write.text.dispatchEvent(new window.Event("input"));
+      into(t.body);
       if (t.title) title.value = t.title;
       heading.set(title.value);
       from.set(t.labels.join("\n"));
+      used.set(t.name);
       says();
       title.focus();
     };
-    const templates = el("nav", { class: "tabs from", "aria-label": "Start from", hidden: true });
     const elsewhere = el("div", {});
     ask(`/api/repo/${at}/templates`).then((found) => {
-      templates.append(...found.templates.map((t) => el("button", { type: "button", class: "quick", title: t.about || undefined, on: { click: () => fill(t) } }, t.name)));
-      templates.hidden = !found.templates.length;
+      starts = found.templates;
+      labels = may({ repository: found }, "TRIAGE");
+      elsewhere.before(startFrom(starts, fill));
+      says();
       const meant = found.templates.find((t) => t.filename && t.filename === asked.get("template"));
       if (meant && !write.text.value.trim()) fill(meant);
       // GitHub gives its forms to its own page only.
@@ -6002,19 +6013,38 @@
         outside(`https://github.com/${at}/issues/new/choose`, "on GitHub"), "."),
       found.links.length > 0 && card(`Not an issue? (${found.links.length})`, false, found.links.map((link) => el("a", { class: "row", href: link.url, target: "_blank", rel: "noopener noreferrer" },
         el("b", {}, link.name), el("span", { class: "small muted" }, link.about))))]));
-      if (!may({ repository: found }, "TRIAGE")) return;
+      if (!labels) return;
       extra.hidden = false;
-      ask(`/api/repo/${at}/labels`).then((labels) => {
-        all = labels;
+      ask(`/api/repo/${at}/labels`).then((listed) => {
+        all = listed;
         says();
       }, () => {});
     }, () => {});
     show(
       el("header", { class: "pad" },
         el("h1", {}, "New issue")),
-      templates, elsewhere,
+      elsewhere,
       el("div", { class: "pad edit" }, title, labeled, extra, write.element));
     if (wasReadOnly()) readOnly();
+  }
+
+  /** Fills the box `write` from templates, each after `lead`, in place of the last (`first` was there at first), or under what was written already. */
+  function filler(write, lead = "", first = "") {
+    const after = (over, text) => [over, text].filter(Boolean).join("\n\n").replace(/\r\n/g, "\n").trim();
+    let filled = after(lead, first);
+    return (text) => {
+      const own = write.text.value.trim();
+      const beside = own && own !== filled;
+      write.text.value = after(beside ? own : lead, text);
+      filled = beside ? null : write.text.value;
+      write.text.dispatchEvent(new window.Event("input"));
+    };
+  }
+
+  /** The buttons that start what is written from one of `starts`. */
+  function startFrom(starts, fill) {
+    return el("nav", { class: "tabs from", "aria-label": "Start from", hidden: !starts.length },
+      starts.map((t) => el("button", { type: "button", class: "quick", title: t.about || undefined, on: { click: () => fill(t) } }, t.name)));
   }
 
   /** Opening a pull request (DWEB-80): from which branch, then what it says. */
@@ -6023,7 +6053,8 @@
     const api = `/api/repo/${at}`;
     const asked = new URLSearchParams(location.search);
     const head = (asked.get("head") || "").trim();
-    const to = (from, into) => `/pr/${at}/new?${new URLSearchParams({ head: from, ...(into && { base: into }) })}`;
+    const template = asked.get("template");
+    const to = (from, into) => `/pr/${at}/new?${new URLSearchParams({ head: from, ...(into && { base: into }), ...(template && { template }) })}`;
     const compared = (into) => ask(`${api}/changes?${new URLSearchParams({ from: into, to: head })}`);
     document.title = `New pull request - ${at}`;
     // Both at once where the address says into what.
@@ -6066,14 +6097,22 @@
       location.assign(`/pr/${at}/${number}`);
     };
     const write = composer("Description", [["Open pull request", opens(false), true], ["Open as draft", opens(true), true]], [], kept.of("body"));
-    write.text.value = write.text.value || [changed.body, found.template].filter(Boolean).join("\n\n");
+    // A lone commit's message goes over the template, which a link can name as GitHub's does.
+    const named = (found.templates || []).find((t) => t.filename === template);
+    const first = named ? named.body : found.template;
+    write.text.value = write.text.value || [changed.body, first].filter(Boolean).join("\n\n");
     write.text.rows = 10;
+    const fill = filler(write, changed.body, first);
+    // Nothing to choose where GitHub's own choice is the only one.
+    const others = (found.templates || []).some((t) => t.body !== found.template);
+    const starts = others ? [...found.templates, { name: "No template", body: "" }] : [];
     show(top,
       pullOf(head) && el("p", { class: "pad small wait" }, pullLink(pullOf(head)), " is open from this branch already."),
       pullOf(base) && el("p", { class: "pad small" }, "This goes on top of ", pullLink(pullOf(base)), "."),
       el("a", { class: "row", href: `/compare/${at}/${encodeURIComponent(base)}...${encodeURIComponent(head)}` },
         el("b", {}, `${plural(total, "commit")}, ${plural(changed.files.length, "file")}`),
         el("span", { class: "facts small" }, el("span", { class: "good" }, `+${sum("additions")}`), el("span", { class: "bad" }, `-${sum("deletions")}`), el("span", { class: "muted" }, "See the changes"))),
+      startFrom(starts, (t) => fill(t.body)),
       el("div", { class: "pad edit" }, title, write.element));
     if (wasReadOnly()) readOnly();
   }

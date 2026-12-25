@@ -140,7 +140,9 @@ async fn graphql(
         let error = json!({ "message": said, "extensions": { "code": "undefinedField" } });
         return Json(json!({ "errors": [error] })).into_response();
     }
-    let data = if query.contains("issueOrPullRequest(number: 7)") {
+    let data = if query.contains("name: $name) { id } }") {
+        json!({ "repository": { "id": "R_1" } })
+    } else if query.contains("issueOrPullRequest(number: 7)") {
         let it = json!({ "state": "OPEN", "isDraft": false, "author": { "login": "ann" } });
         json!({ "n0": { "it": it } })
     } else if query.contains("fragment layer on") || query.contains("behindBy") {
@@ -219,7 +221,8 @@ async fn graphql(
             false => json!({ "repository": {
                 "defaultBranchRef": { "name": "main" },
                 "pullRequestTemplates": [
-                    { "filename": "bug.md", "body": "a bug" },
+                    { "filename": "bug_fix.md", "body": "a bug" },
+                    { "filename": "empty.md", "body": " " },
                     { "filename": "PULL_REQUEST_TEMPLATE.md", "body": "## Why" },
                 ],
                 "refs": { "totalCount": 3, "nodes": [
@@ -364,7 +367,8 @@ async fn stacking(
     (StatusCode::from_u16(status).unwrap(), Json(answer)).into_response()
 }
 
-const MUTATIONS: [&str; 25] = [
+const MUTATIONS: [&str; 26] = [
+    "createIssue",
     "updatePullRequestBranch",
     "unminimizeComment",
     "minimizeComment",
@@ -413,6 +417,7 @@ fn mutation(fake: &mut Fake, query: &str, variables: &Value) -> axum::response::
     }
     let done = match name {
         "addPullRequestReviewThreadReply" => json!({ "comment": { "bodyHTML": "<p>ok</p>" } }),
+        "createIssue" => json!({ "issue": { "number": 14 } }),
         "createCommitOnBranch" => json!({ "commit": { "oid": "d".repeat(40) } }),
         "resolveReviewThread" => json!({ "thread": { "isResolved": true } }),
         "minimizeComment" => {
@@ -2659,6 +2664,15 @@ async fn templates_are_read_tasks_ticked_and_the_base_changed() {
     };
     open(json!(["bug"])).await.assert_status_ok();
     open(json!([""])).await.assert_status_bad_request();
+    // GitHub drops the labels of one who may not set them, but adds those of the template it is told.
+    let of = json!({ "title": " x ", "body": "how", "template": "Bug" });
+    let opened = write(&server, "/api/repo/o/r/issue", of).await;
+    opened.assert_json(&json!({ "number": 14 }));
+    let variables = json!({ "id": "R_1", "title": "x", "body": "how", "template": "Bug" });
+    assert_eq!(
+        asked(&github, "mutation"),
+        [json!(["createIssue", variables])]
+    );
 
     let act = |body: Value| write(&server, "/api/pull/o/r/7/act", body);
     let edit = |body: &str, more: Value| {
@@ -2713,6 +2727,10 @@ async fn a_pull_request_is_opened_from_a_branch() {
     first["avatarUrl"] = json!("https://x/a");
     server.get(branches).await.assert_json(&json!({
         "base": "main", "more": false, "template": "## Why",
+        "templates": [
+            { "name": "Bug fix", "filename": "bug_fix.md", "body": "a bug" },
+            { "name": "Template", "filename": "PULL_REQUEST_TEMPLATE.md", "body": "## Why" },
+        ],
         "branches": [
             first,
             row("main", "10", "bo", Value::Null),

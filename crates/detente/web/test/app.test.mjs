@@ -4458,6 +4458,9 @@ test("an issue starts from a template, and is closed with what is written", asyn
   assert.deepEqual([view.querySelector("input").value, text.value], ["[Bug] ", "## Steps"]);
   const chips = () => [...view.querySelectorAll(".labels .tag")].map((t) => t.textContent);
   assert.deepEqual(chips(), ["bug", "triage"]);
+  // Who may not label it cannot take one away either.
+  assert.match(view.querySelector(".labels").textContent, /^GitHub adds/);
+  assert.equal(view.querySelector(".labels button"), null);
   // Another takes its place, but not that of what was written.
   button(view, "Idea").click();
   assert.equal(text.value, "## Why");
@@ -4467,7 +4470,20 @@ test("an issue starts from a template, and is closed with what is written", asyn
   assert.equal(text.value, "Mine\n\n## Steps");
   button(view, "Open issue").click();
   await settle(window);
-  assert.deepEqual(sent.at(-1).body, { title: "[Bug] ", body: "Mine\n\n## Steps", labels: ["bug", "triage"] });
+  assert.deepEqual(sent.at(-1).body, { title: "[Bug] ", body: "Mine\n\n## Steps", template: "Bug" });
+  const labeler = await page("/issue/o/r/new", { ...given, "/api/repo/o/r/templates": { templates, blank: true, links: [], viewerPermission: "TRIAGE" }, "/api/repo/o/r/labels": [] });
+  await settle(labeler.window);
+  button(labeler.view, "Bug").click();
+  button(labeler.view, "Open issue").click();
+  await settle(labeler.window);
+  assert.deepEqual(labeler.sent.at(-1).body, { title: "[Bug] ", body: "## Steps", labels: ["bug", "triage"] });
+  // Without a template nothing is said of labels, though the link asked for some.
+  const bare = await page("/issue/o/r/new?title=Odd&labels=bug", given);
+  await settle(bare.window);
+  assert.equal(bare.view.querySelector(".labels").hidden, true);
+  button(bare.view, "Open issue").click();
+  await settle(bare.window);
+  assert.deepEqual(bare.sent.at(-1).body, { title: "Odd", body: "" });
 
   const issue = { id: "I_9", number: 9, title: "Nine", url: "https://github.com/o/r/issues/9", state: "OPEN", createdAt: when, updatedAt: when, author: { login: "ann" },
     viewerCanUpdate: true, comments: { totalCount: 0, nodes: [] }, repository: { viewerPermission: "READ" } };
@@ -5239,6 +5255,34 @@ test("a pull request is written from what its branch says, kept, and opened", as
   await settle(again.window);
   assert.deepEqual(again.sent.at(-1).body, { title: "Kept", body: "mine", head: "feat/x", base: "main", draft: false });
   assert.equal(again.window.localStorage.getItem(key), null);
+});
+
+test("a new pull request starts from one of the templates there are, or none", async () => {
+  const templates = [{ name: "Bug fix", filename: "bug_fix.md", body: "## Cause\r\n" }, { name: "Template", filename: "pull_request_template.md", body: "## Testing" }];
+  const given = { "/api/who": { login: "ann" }, "/api/repo/o/r/branches": { ...BRANCHES, templates }, [comparing("main", "feat/x")]: differ };
+  const at = "/pr/o/r/new?head=feat/x&base=main";
+  const { view } = await page(at, given);
+  const text = view.querySelector("textarea");
+  const starts = (of) => [...of.querySelectorAll("nav.from button")].map((b) => b.textContent);
+  assert.deepEqual(starts(view), ["Bug fix", "Template", "No template"]);
+  assert.equal(text.value, "and why\n\n## Testing");
+  // Each goes in place of the last, under the commit's message.
+  button(view, "Bug fix").click();
+  assert.equal(text.value, "and why\n\n## Cause");
+  button(view, "No template").click();
+  assert.equal(text.value, "and why");
+  text.value = "Mine";
+  button(view, "Template").click();
+  assert.equal(text.value, "Mine\n\n## Testing");
+
+  // A link names one as GitHub's does, and it goes along into another branch.
+  const named = await page(`${at}&template=bug_fix.md`, given);
+  assert.equal(named.view.querySelector("textarea").value, "and why\n\n## Cause\n");
+  button(named.view, "Template").click();
+  assert.equal(named.view.querySelector("textarea").value, "and why\n\n## Testing");
+  // With only the one GitHub fills in there is nothing to choose.
+  const one = await page(at, { ...given, "/api/repo/o/r/branches": { ...BRANCHES, templates: templates.slice(1) } });
+  assert.equal(one.view.querySelector("nav.from").hidden, true);
 });
 
 test("a new pull request says what it goes on, what is open already, and when there is nothing", async () => {

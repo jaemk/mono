@@ -604,10 +604,13 @@ paths of all these lead to the pages.
 committed to last first, those with an open pull request apart; one not listed, or a fork's as
 `OWNER:BRANCH`, is typed. With `?head=&base=` it is written: into the default branch unless another
 is chosen, its title the first commit's, its description a lone commit's message and the
-repository's template. It is kept in the browser until it is opened, as a draft or not. It says when the
-branch has one open already, when it goes on top of another's, and when there is nothing to merge.
-Comparing two branches has "Open a pull request", and the path git prints for a pushed branch
-(`/OWNER/NAME/pull/new/BRANCH`) leads here. GitHub's refusal is shown as it says it.
+repository's template. Where there are other templates (a folder of them), it can start from any of them
+or from none (`/branches` gives them, named by their files), or from the one the address names
+(`template`, a file's name), under what was written already. It is kept in the browser until it is
+opened, as a draft or not. It says when the branch has one open already, when it goes on top of
+another's, and when there is nothing to merge. Comparing two branches has "Open a pull request", and
+the path git prints for a pushed branch (`/OWNER/NAME/pull/new/BRANCH`) leads here. GitHub's refusal is
+shown as it says it.
 
 ### DWEB-81
 A task (`- [ ]`) in the description of a pull request or an issue is ticked, or not, with a tap by one
@@ -615,9 +618,11 @@ who may edit it. Only the description is sent, and it is refused when it was edi
 Editing an open pull request can put it into another branch, which reads its changes again. A new
 issue starts from one of the repository's templates (`/templates`), with its title, text, and labels; what
 was written already stays above it. The address can say how it starts, as GitHub's does (`title`, `body`,
-`labels`, `template`). One with triage access chooses labels and can take it on. The repository's other
-places to ask are linked, and GitHub where it takes only its forms, which are not shown here. With something in an issue's comment box, closing or reopening it
-sends that first ("Comment and close").
+`labels`, `template`). One with triage access chooses labels and can take it on. For the others GitHub drops
+the labels they send, so the template's name is sent instead (`createIssue`'s `issueTemplate`), GitHub adds
+its labels, and the page says which. The repository's other places to ask are linked, and GitHub where it
+takes only its forms, which are not shown here. With something in an issue's comment box, closing or
+reopening it sends that first ("Comment and close").
 
 ### DWEB-82
 People have their picture beside their name wherever GitHub gives one: in lists, comments, reviewers,

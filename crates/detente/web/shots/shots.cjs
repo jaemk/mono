@@ -214,13 +214,14 @@ function answer(url) {
   if (/\/commit\/\w+$/.test(at)) return { checks: "SUCCESS", pulls: [{ number: 15380, title: "Speed up", state: "MERGED" }] };
   if (at.endsWith("/changes")) return { ...fixture.changes, parents: ["d".repeat(40)], ...(url.searchParams.get("from") && { commits: [{ sha: "a".repeat(40), message: fixture.changes.title, author: "BagToad" }], total: 1 }) };
   if (at.endsWith("/templates")) {
-    return { templates: ["Bug report", "Submit a design proposal", "Submit a request"].map((name) => ({ name, title: "", body: "## Describe it", labels: ["bug"] })), blank: true, viewerPermission: "TRIAGE",
+    return { templates: ["Bug report", "Submit a design proposal", "Submit a request"].map((name) => ({ name, title: "", body: "## Describe it", labels: ["bug"] })), blank: true, viewerPermission: at.includes("go-gh") ? "READ" : "TRIAGE",
       links: [{ name: "Ask a question on how to use GitHub CLI", about: "For general-purpose questions and answers, see the Discussions section.", url: "https://github.com/cli/cli/discussions" }] };
   }
   if (at.endsWith("/branches")) {
     const branches = [["bagtoad/speed-up-skill-add", "Speed up `gh skill install` with GraphQL batching"], ["babakks/expiring-tokens", "Refresh tokens that expire while a long command is running"],
       ["trunk", "Merge pull request #15386"], ["dependabot/go_modules/github.com/google/go-containerregistry-0.21.0", "Bump go-containerregistry", 15380]];
-    return { base: "trunk", template: "## Description\n\n## Testing", more: true, branches: branches.map(([name, message, pull = null]) => ({ name, message, pull, author: "BagToad", date: RUN.startedAt })) };
+    const templates = [["Bug fix", "bug_fix.md", "## Cause"], ["New command", "new_command.md", "## Usage"], ["Template", "pull_request_template.md", "## Description\n\n## Testing"]].map(([name, filename, body]) => ({ name, filename, body }));
+    return { base: "trunk", template: templates[2].body, templates, more: true, branches: branches.map(([name, message, pull = null]) => ({ name, message, pull, author: "BagToad", date: RUN.startedAt })) };
   }
   if (at === "/api/repos") return ["cli/cli", "cli/go-gh"].map((name) => ({ name, private: name !== "cli/cli", pushedAt: RUN.startedAt }));
   if (at.endsWith("/milestones")) return [{ number: 1, title: "2.90" }];
@@ -463,6 +464,9 @@ function answer(url) {
   await open("/issue/cli/cli/new", ".quick");
   await page.locator(".quick").first().click();
   await shot("new-issue");
+  await open("/issue/cli/go-gh/new", ".quick");
+  await page.locator(".quick").first().click();
+  await shot("new-issue-reader");
   await open("/runs/cli/cli", "a.row");
   await shot("runs");
   await open("/run/cli/cli/9", "details.card");
