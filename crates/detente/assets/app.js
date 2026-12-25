@@ -6487,7 +6487,11 @@
     const pullOf = (name) => found.branches.find((b) => b.name === name)?.pull;
     const pullLink = (number) => el("a", { href: `/pr/${at}/${number}` }, `#${number}`);
     const names = [...new Set([base, found.base, ...found.branches.map((b) => b.name)])].filter((name) => name && name !== head);
-    const into = el("select", { "aria-label": "Into", on: { change: () => location.assign(to(head, into.value)) } },
+    const into = el("select", { "aria-label": "Into", on: { change: () => {
+      location.assign(to(head, into.value));
+      // Come back to, the page is of what it was: the changes shown are of that.
+      window.addEventListener("pagehide", () => { into.value = base; }, { once: true });
+    } } },
       names.map((name) => el("option", { value: name, selected: name === base }, name)));
     const total = changed.total ?? changed.commits.length;
     const sum = (of) => changed.files.reduce((n, file) => n + (file[of] || 0), 0);
@@ -6506,7 +6510,7 @@
     title.addEventListener("input", () => heading.set(title.value));
     const opens = (draft) => async (body) => {
       if (!title.value.trim()) throw new Error("Give it a title first.");
-      const { number } = await send(`${api}/pull`, { title: title.value, body, head, base, draft });
+      const { number } = await send(`${api}/pull`, { title: title.value, body, head, base: into.value, draft });
       heading.set("");
       location.assign(`/pr/${at}/${number}`);
     };

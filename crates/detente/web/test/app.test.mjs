@@ -5812,6 +5812,24 @@ test("a pull request is written from what its branch says, kept, and opened", as
   assert.equal(again.window.localStorage.getItem(key), null);
 });
 
+test("a new pull request goes into the branch it says, also when come back to", async () => {
+  const given = { "/api/repo/o/r/branches": BRANCHES, [comparing("main", "feat/x")]: differ, "/api/repo/o/r/pull": [502, { error: "no" }] };
+  const { view, window, sent, left } = await page("/pr/o/r/new?head=feat/x&base=main", given);
+  const into = view.querySelector("select[aria-label=Into]");
+  const opens = async () => {
+    button(view, "Open pull request").click();
+    await settle(window);
+    return sent.at(-1).body.base;
+  };
+  choose(window, into, "lower");
+  assert.equal(left.length, 1, "the page of the other one is gone to");
+  assert.equal(await opens(), "lower", "pressed before that is there");
+  // Left and come back to, it is of the changes shown again.
+  window.dispatchEvent(new window.PageTransitionEvent("pagehide", { persisted: true }));
+  assert.equal(into.value, "main");
+  assert.equal(await opens(), "main");
+});
+
 test("a new pull request starts from one of the templates there are, or none", async () => {
   const templates = [{ name: "Bug fix", filename: "bug_fix.md", body: "## Cause\r\n" }, { name: "Template", filename: "pull_request_template.md", body: "## Testing" }];
   const given = { "/api/who": { login: "ann" }, "/api/repo/o/r/branches": { ...BRANCHES, templates }, [comparing("main", "feat/x")]: differ };

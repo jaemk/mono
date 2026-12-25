@@ -627,8 +627,9 @@ is chosen, its title the first commit's, its description a lone commit's message
 repository's template. Where there are other templates (a folder of them), it can start from any of them
 or from none (`/branches` gives them, named by their files), or from the one the address names
 (`template`, a file's name), under what was written already. It is kept in the browser until it is
-opened, as a draft or not. It says when the branch has one open already, when it goes on top of
-another's, and when there is nothing to merge. Comparing two branches has "Open a pull request", and
+opened, as a draft or not, into the branch that shows as chosen: gone back to from the page of another
+one, that is the one its changes are of again. It says when the branch has one open already, when it goes
+on top of another's, and when there is nothing to merge. Comparing two branches has "Open a pull request", and
 the path git prints for a pushed branch (`/OWNER/NAME/pull/new/BRANCH`) leads here. GitHub's refusal is
 shown as it says it.
 
