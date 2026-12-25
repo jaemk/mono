@@ -1321,6 +1321,9 @@ fn sha_ok(sha: &str) -> bool {
     (7..=40).contains(&sha.len()) && sha.chars().all(|c| c.is_ascii_hexdigit())
 }
 
+/// In how many hundreds a pull request's commits are read: GitHub lists 250 at most.
+const COMMIT_PAGES: u32 = 3;
+
 /// The pull request's commits, newest first (DWEB-24).
 async fn commits(
     AxumState(state): AxumState<State>,
@@ -1330,27 +1333,17 @@ async fn commits(
     if !named.ok() {
         return refused(&state, jar, github::Error::NotFound);
     }
-    let mut found = Vec::new();
-    // GitHub lists 250 at most.
-    for page in 1..=3 {
-        let path = format!(
-            "{}/pulls/{}/commits?per_page=100&page={page}",
-            named.repo_path(),
-            named.number
-        );
-        let read = match github::get(&state, &session.token, &path).await {
-            Ok(read) => read,
-            Err(e) => return refused(&state, jar, e),
-        };
-        let listed = read.as_array().cloned().unwrap_or_default();
-        let last = listed.len() < 100;
-        found.extend(listed.iter().map(commit_row));
-        if last {
-            break;
-        }
-    }
-    found.reverse();
-    (jar, Json(Value::Array(found))).into_response()
+    let path = format!("{}/pulls/{}/commits", named.repo_path(), named.number);
+    let rows = |page: Value| {
+        let commits = page.as_array().into_iter().flatten();
+        commits.map(commit_row).collect()
+    };
+    let read = github::get_all(&state, &session.token, &path, COMMIT_PAGES, rows).await;
+    let newest = read.map(|mut found| {
+        found.reverse();
+        found
+    });
+    answer(&state, jar, newest)
 }
 
 /// How the checks of the pull request's last 100 commits went, by their SHAs (DWEB-93).
@@ -2319,13 +2312,18 @@ async fn suggestions(
     for item in &items {
         files.entry(&item.path).or_default().push(item);
     }
-    let mut additions = Vec::new();
-    for (path, items) in &mut files {
+    let mut paths = Vec::new();
+    for path in files.keys() {
         let Some(file) = url_path(path) else {
             return bad(jar, "Not a file of this pull request.");
         };
-        let at = format!("/repos/{repo}/contents/{file}?ref={commit}");
-        let found = match github::get(&state, token, &at).await {
+        paths.push(format!("/repos/{repo}/contents/{file}?ref={commit}"));
+    }
+    let read = paths.iter().map(|at| github::get(&state, token, at));
+    let read = github::together(read).await;
+    let mut additions = Vec::new();
+    for ((path, items), found) in files.iter_mut().zip(read) {
+        let found = match found {
             Ok(found) => found,
             Err(e) => return refused(&state, jar, e),
         };

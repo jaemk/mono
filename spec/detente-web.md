@@ -795,3 +795,8 @@ and text, with the comments pending here added. With nothing written, Comment se
 something in it is refused, the comments that were added are taken back, and stay pending here. It is not
 submitted when the branch has commits the page did not read. A comment sent by itself is refused with
 what to do instead, "Add to review", which then is the first button of a line's box.
+
+### DWEB-121
+Requests to GitHub for one answer are made at once where none needs what another says: the pages of a list
+after its first, the runs in each state, a run with its jobs, what is below a pull request and on top of
+it, and the files that suggestions change.

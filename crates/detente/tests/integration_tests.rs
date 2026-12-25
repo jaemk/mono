@@ -4,6 +4,7 @@ use axum::{
     body::{Body, Bytes, HttpBody},
     extract::{Form, Path, Query, State as AxumState},
     http::{header, HeaderMap, Request, StatusCode, Uri},
+    middleware::{from_fn_with_state, Next},
     response::IntoResponse,
     routing::{delete, get, patch, post, put},
     Json, Router,
@@ -43,8 +44,9 @@ struct Fake {
     settled: bool,
     /// Whether the user has a review that is not submitted.
     begun: bool,
-    /// How many slow trees are being read, and the most there were.
-    trees: (usize, usize),
+    /// Whether it takes a while, with how many it is asked at once then, and the most there were.
+    slow: bool,
+    under_way: (usize, usize),
     /// Where a file sent in parts is ([`in_parts`]).
     parts: String,
 }
@@ -386,8 +388,8 @@ fn rerun(query: &str) -> Value {
 
 /// Pull requests with the branch each is into: 21 is merged, below 22 and 20 in stack 5, with 23
 /// on its top; 30 is on 31; 41 and 42 are on 40; 50 is alone; 60 is on 22, within the stack;
-/// and 70 is from the default branch.
-const CHAINED: [(u32, &str, u64); 12] = [
+/// 70 is from the default branch; and 80 and 81 are on one another, with 82 on 80.
+const CHAINED: [(u32, &str, u64); 15] = [
     (21, "main", 1),
     (22, "b21", 2),
     (20, "b22", 3),
@@ -400,6 +402,9 @@ const CHAINED: [(u32, &str, u64); 12] = [
     (50, "main", 0),
     (60, "b22", 0),
     (70, "release", 0),
+    (80, "b81", 0),
+    (81, "b80", 0),
+    (82, "b80", 0),
 ];
 
 fn chained((number, base, position): (u32, &str, u64)) -> Value {
@@ -616,7 +621,8 @@ async fn files(
 async fn commits(
     AxumState(fake): AxumState<GitHub>,
     Query(query): Query<HashMap<String, String>>,
-) -> Json<Value> {
+    uri: Uri,
+) -> axum::response::Response {
     (fake.lock().unwrap().asked).push(("commits".into(), json!(query["page"])));
     let commit = |n: usize| {
         json!({
@@ -624,12 +630,14 @@ async fn commits(
             "commit": { "message": format!("change {n}\n\nmore"), "author": { "name": "Ann", "date": "2026-12-20" } },
         })
     };
-    Json(match query["page"].as_str() {
+    let listed = match query["page"].as_str() {
         "1" => (0..100).map(commit).collect(),
+        "2" => (100..200).map(commit).collect(),
         _ => {
             json!([{ "sha": "f".repeat(40), "author": null, "commit": { "message": "last", "author": { "name": "Bo" } } }])
         }
-    })
+    };
+    (last_page(&uri, 3), Json(listed)).into_response()
 }
 
 async fn compared(
@@ -930,17 +938,23 @@ async fn in_parts(
     (url, go)
 }
 
-/// A tree that takes a while.
-async fn slow_tree(AxumState(fake): AxumState<GitHub>) -> Json<Value> {
+/// Takes a while to answer, when it is slow, counting what is asked meanwhile.
+async fn slowly(
+    AxumState(fake): AxumState<GitHub>,
+    request: Request<Body>,
+    next: Next,
+) -> axum::response::Response {
     let count = |by: isize| {
-        let (now, most) = &mut fake.lock().unwrap().trees;
+        let (now, most) = &mut fake.lock().unwrap().under_way;
         *now = now.wrapping_add_signed(by);
         *most = (*most).max(*now);
     };
-    count(1);
-    tokio::time::sleep(Duration::from_millis(50)).await;
-    count(-1);
-    Json(json!({ "truncated": false, "tree": [] }))
+    if fake.lock().unwrap().slow {
+        count(1);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        count(-1);
+    }
+    next.run(request).await
 }
 
 /// The files or commits of a repository, as what is asked for names.
@@ -1151,7 +1165,6 @@ async fn routes_with(config: Config) -> (Router, GitHub) {
             "/repos/o/vast/git/trees/HEAD",
             get(|| async { vec![b' '; detente::github::TREE_LIMIT + 1] }),
         )
-        .route("/repos/o/slow/git/trees/HEAD", get(slow_tree))
         .route(
             "/repos/{owner}/{repo}/contents/{*path}",
             get(contents).put(put_contents),
@@ -1171,6 +1184,7 @@ async fn routes_with(config: Config) -> (Router, GitHub) {
             post(posted),
         )
         .route("/repos/{owner}/{repo}/pulls/{number}/reviews", post(posted))
+        .layer(from_fn_with_state(github.clone(), slowly))
         .with_state(github.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -1644,11 +1658,44 @@ async fn a_file_is_passed_on_as_it_arrives() {
 async fn two_trees_are_read_at_once() {
     let (server, github) = site(ORIGIN).await;
     sign_in(&server).await;
-    let read = || async { server.get("/api/repo/o/slow/files").await };
+    github.lock().unwrap().slow = true;
+    let read = || async { server.get("/api/repo/o/r/files").await };
     for files in <[_; 4]>::from(tokio::join!(read(), read(), read(), read())) {
-        files.assert_json(&json!({ "files": [], "more": false }));
+        assert_eq!(files.json::<Value>()["more"], false);
     }
-    assert_eq!(github.lock().unwrap().trees, (0, 2));
+    assert_eq!(github.lock().unwrap().under_way, (0, 2));
+}
+
+/// DWEB-121
+#[tokio::test]
+async fn what_does_not_wait_for_another_answer_is_asked_for_at_once() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let one = |path: &str| json!({ "path": path, "start": 2, "end": 2, "text": "x" });
+    let applied = json!({ "commit": "c".repeat(40), "items": [one("a.rs"), one("b.rs")] });
+    for (path, body, most) in [
+        // The run, its jobs, and what the reader may do.
+        ("/api/repo/o/r/run/5", None, 3),
+        ("/api/repo/o/r/runs?state=going", None, 4),
+        // Down from the pull request, and up.
+        ("/api/pull/o/r/22/stack", None, 1),
+        ("/api/pull/o/r/30/stack", None, 2),
+        // The pages after the first.
+        ("/api/pull/o/r/7/commits", None, 2),
+        ("/api/repo/o/many/labels", None, 9),
+        ("/api/pull/o/r/7/suggestions", Some(applied), 2),
+    ] {
+        {
+            let mut fake = github.lock().unwrap();
+            (fake.slow, fake.under_way) = (true, (0, 0));
+        }
+        let answer = match body {
+            Some(body) => write(&server, path, body).await,
+            None => server.get(path).await,
+        };
+        answer.assert_status_ok();
+        assert_eq!(github.lock().unwrap().under_way, (0, most), "{path}");
+    }
 }
 
 /// DWEB-8
@@ -2389,14 +2436,14 @@ async fn commits_and_the_files_of_a_range_are_read() {
     sign_in(&server).await;
     let listed = server.get("/api/pull/o/r/7/commits").await.json::<Value>();
     let listed = listed.as_array().unwrap();
-    assert_eq!(listed.len(), 101);
-    assert_eq!(asked(&github, "commits"), [json!("1"), json!("2")]);
+    assert_eq!(listed.len(), 201);
+    assert_eq!(asked(&github, "commits").len(), 3);
     assert_eq!(
         listed[0],
         json!({ "sha": "f".repeat(40), "message": "last", "author": "Bo", "date": null })
     );
     assert_eq!(
-        listed[1]["message"], "change 99",
+        listed[1]["message"], "change 199",
         "newest first, first lines"
     );
     assert_eq!(listed[1]["author"], "ann");
@@ -3284,6 +3331,7 @@ async fn a_stack_is_read_from_the_bottom_up() {
     assert_eq!(read(60).await["offered"], Value::Null);
     let forked = read(40).await;
     assert_eq!(numbers(&forked, "branches"), [41, 42]);
+    assert_eq!(numbers(&read(80).await, "layers"), [81, 80, 82]);
     for alone in [50, 70] {
         assert_eq!(read(alone).await, Value::Null, "{alone}");
     }
