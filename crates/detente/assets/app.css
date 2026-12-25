@@ -718,6 +718,62 @@ h1.crumbs a { text-decoration: none; }
 .thread .starts { flex: 1 1 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
 .thread[open] .starts { display: none; }
 button:disabled { opacity: .5; }
+/* The button pressed, while what it does is under way: as wide as it was. */
+button.busy { position: relative; opacity: 1; color: transparent; }
+button.busy > * { visibility: hidden; }
+button.busy::after, .doing::before {
+  content: ""; width: 18px; height: 18px; border: 2.5px solid var(--accent); border-right-color: transparent; border-radius: 50%;
+  animation: turn 0.8s linear infinite;
+}
+button.busy::after { position: absolute; inset: 0; margin: auto; }
+button.primary.busy::after { border-color: #fff transparent #fff #fff; }
+button.good.primary.busy::after { border-color: var(--bg) transparent var(--bg) var(--bg); }
+@keyframes turn { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { button.busy::after, .doing::before { animation-duration: 4s; } }
+/* All there is of the merge box while it merges. */
+.doing { display: flex; gap: 14px; align-items: center; padding: 18px 16px; border: 1px solid var(--accent); border-radius: 10px; background: var(--panel); }
+.doing::before { flex: none; width: 24px; height: 24px; border-width: 3px; }
+#merge .doing p { margin: 0; }
+#merge .doing [role=status] { font-size: 17px; font-weight: 600; color: var(--text); }
+[inert] { opacity: .4; }
+/* The end of a pull request: what is thought of it, and merging it. */
+#review > .pad, #merge > .pad { padding-top: 4px; scroll-margin-bottom: 90px; }
+#review .compose { padding: 0; }
+#merge { margin-top: 20px; border-top: 1px solid var(--line); }
+#merge p { margin: 0 0 8px; }
+#merge p[role=status] { margin: 8px 0 0; }
+.stands { display: flex; gap: 8px; }
+.stands > .icon { flex: none; width: 20px; height: 20px; margin-top: 2px; stroke-width: 3; }
+.stands:not(.good, .merged)::before { content: ""; flex: none; width: 10px; height: 10px; margin: 7px 5px 0; border-radius: 50%; background: currentColor; }
+.stands.merged { color: light-dark(#7a3cc4, #b083f0); font-weight: 600; }
+.compose > .buttons > .look { min-height: 44px; padding: 8px 8px 8px 2px; }
+.compose:has(> textarea:placeholder-shown) > .buttons > .look { display: none; }
+:is(.thread, #review) .compose:not(.used) > textarea:placeholder-shown { min-height: 44px; height: 44px; }
+.compose.quiet:not(.used):has(> textarea:placeholder-shown) > .buttons { display: none; }
+.lead { display: flex; margin-top: 8px; }
+.lead > :is(button, a) { flex: 1; min-width: 0; min-height: 48px; padding: 8px; }
+/* How to merge, at the side of what merges. */
+.way { position: relative; order: 1; flex: none; display: flex; align-items: center; justify-content: center; width: 48px;
+  border: 1px solid var(--line); border-left: 0; border-radius: 0 8px 8px 0; background: var(--panel); }
+.way.primary { border-color: var(--fill); background: var(--fill); color: #fff; box-shadow: inset 1px 0 #fff6; }
+.way > select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.way > .icon { width: 20px; height: 20px; pointer-events: none; }
+.way:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+.way + button { border-radius: 8px 0 0 8px; }
+.rest { margin-top: 4px; }
+.rest > summary { display: inline-flex; gap: 8px; align-items: center; min-height: 44px; padding-right: 12px; color: var(--muted); cursor: pointer; list-style: none; }
+.rest > summary::-webkit-details-marker { display: none; }
+.rest > summary::before { content: ""; width: 7px; height: 7px; margin: 0 2px; border: solid; border-width: 0 2px 2px 0; transform: rotate(-45deg); transition: transform 0.12s; }
+.rest[open] > summary::before { transform: translateY(-2px) rotate(45deg); }
+.rest > .buttons { align-items: stretch; margin-top: 0; }
+.sure.merging > textarea { min-height: 66px; }
+@media (min-width: 600px) { .lead, .doing, .sure.merging { max-width: 480px; } }
+@media (max-width: 599px) {
+  .sure.merging > .buttons > *, #merge > .pad > .buttons > *, .rest > .buttons:not(.sure) > * { flex: 1 1 40%; }
+  /* In one row, as those under a file. */
+  #review .compose > .buttons, .buttons.under { gap: 6px; }
+  #review .compose > .buttons > button:not(.look), .buttons.under > button { flex: 1 1 auto; padding: 8px 4px; font-size: clamp(13px, 4vw, 16px); }
+}
 textarea {
   display: block; width: 100%; min-height: 88px; padding: 8px 10px; resize: vertical;
   font: 16px/1.4 system-ui, sans-serif; color: inherit;
@@ -734,8 +790,7 @@ textarea {
 .commit-to { display: flex; flex-wrap: wrap; gap: 0 20px; }
 .commit-to label { overflow-wrap: anywhere; }
 .commit-to input { flex: none; }
-.thread textarea:placeholder-shown:not(:focus) { min-height: 44px; height: 44px; }
-.acts > :empty { display: none; }
+.acts > :empty, .buttons > [role=status]:empty { display: none; }
 .buttons { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }
 /* With its button beside it, or alone on the line where that is long. */
 .buttons > input[type=text] { flex: 1 1 180px; min-width: 0; max-width: 400px; }

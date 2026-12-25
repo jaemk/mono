@@ -255,7 +255,7 @@ test("a list the browser kept is read again, and approving and refusing look the
   assert.match(home.view.textContent, /Sign in with GitHub/);
   const { view } = await page("/pr/o/r/7", answers(pull(), [file("a.rs")]));
   const review = view.querySelector("#review");
-  assert.deepEqual(["Comment", "Approve", "Request changes"].map((label) => button(review, label).className), ["primary", "good", "bad"]);
+  assert.deepEqual(["Comment", "Approve", "Request changes"].map((label) => button(review, label).className), ["", "good primary", "bad"]);
 });
 
 test("what the browser keeps is kept for each login, and goes when they sign out", async () => {
@@ -1846,7 +1846,7 @@ test("merging says how many commits it is of, by the way it is done", async () =
     const how = merge.querySelector("select");
     how.value = method;
     how.dispatchEvent(new (view.ownerDocument.defaultView.Event)("change"));
-    const go = merge.querySelector("select + button");
+    const go = merge.querySelector(".lead > button");
     const label = go.textContent;
     go.click();
     const asked = merge.querySelector(".sure > span").textContent;
@@ -2082,7 +2082,7 @@ test("lines are commented on in ranges, with suggestions, or kept for the review
   button(a.querySelector(".thread"), "Add to review").click();
   await settle(window);
   const review = view.querySelector("#review");
-  assert.deepEqual(leads(review), ["Comment"]);
+  assert.deepEqual(leads(review), ["Approve"]);
   assert.match(review.textContent, /1 pending comment will be sent with it/);
   const [{ id, ...waits }] = JSON.parse(window.localStorage.getItem("pending:o/r/7"));
   assert.ok(id);
@@ -2746,7 +2746,9 @@ test("pull requests are merged, auto-merged, made drafts, and their branches del
   const merge = view.querySelector("#merge");
   // A held merge says what holds it, and is not offered: what can be done leads.
   assert.match(merge.textContent, /Merging is blocked: changes were requested, checks failed\./);
-  assert.deepEqual([button(merge, "Merge").disabled, button(merge, "Merge").className, button(merge, "Enable auto-merge").className], [true, "", "primary"]);
+  assert.deepEqual([button(merge, "Merge"), button(merge, "Enable auto-merge (squash)").className], [undefined, "primary"]);
+  // What is rarely done is out of the way.
+  assert.deepEqual([...merge.querySelectorAll("details.rest button")].map((b) => b.textContent), ["Convert to draft", "Close"]);
   const held = async (extra) => {
     const blocked = await page("/pr/o/r/7", answers(pull({ id: "P1", headRefOid: COMMIT, repository, ...extra }), [file("a.rs")]));
     return blocked.view.querySelector("#merge");
@@ -2755,8 +2757,10 @@ test("pull requests are merged, auto-merged, made drafts, and their branches del
   const admin = await held({ mergeStateStatus: "BLOCKED", reviewDecision: null, commits: { nodes: [] }, repository: { ...repository, viewerPermission: "ADMIN", autoMergeAllowed: false } });
   assert.match(admin.textContent, /Merging is blocked by the branch's rules\./);
   assert.deepEqual([button(admin, "Merge anyway").disabled, button(admin, "Merge anyway").className], [false, "primary"]);
-  const dirty = await held({ mergeStateStatus: "DIRTY", repository: { ...repository, viewerPermission: "ADMIN" } });
+  const dirty = await held({ mergeStateStatus: "DIRTY", repository: { ...repository, viewerPermission: "ADMIN", autoMergeAllowed: false } });
   assert.ok(button(dirty, "Merge").disabled);
+  const mended = await held({ mergeStateStatus: "DIRTY", viewerCanUpdate: true });
+  assert.deepEqual([...mended.querySelectorAll(".lead")].map((e) => e.textContent), ["Resolve the conflicts on GitHub"]);
   // Checks no rule asks for may be running as well as failed.
   const running = (state) => held({ mergeStateStatus: "UNSTABLE", commits: { nodes: [{ commit: { statusCheckRollup: { state, contexts: { nodes: [] } } } }] } });
   assert.match((await running("PENDING")).textContent, /Some checks are still running\./);
@@ -2764,16 +2768,22 @@ test("pull requests are merged, auto-merged, made drafts, and their branches del
   // GitHub holds a replaced run's cancelled checks against it, which do not matter.
   assert.match((await running("SUCCESS")).textContent, /Can be merged\./);
   const lagging = await held({ mergeStateStatus: "BEHIND", viewerCanUpdateBranch: true });
-  assert.deepEqual([button(lagging, "Merge").disabled, button(lagging, "Update branch").className], [true, "primary"]);
+  assert.deepEqual([button(lagging, "Merge"), button(lagging, "Update branch").className], [undefined, "primary"]);
   // One who may not change it is not offered to make it a draft.
   assert.equal(button(lagging, "Convert to draft"), undefined);
   assert.deepEqual([...merge.querySelectorAll("select option")].map((o) => o.value), ["SQUASH", "REBASE"]);
   given["/api/pull/o/r/7/act"] = { autoMergeRequest: { mergeMethod: "SQUASH" } };
-  button(merge, "Enable auto-merge").click();
+  const enable = button(merge, "Enable auto-merge (squash)");
+  enable.click();
+  // The one pressed shows that it is under way, and the others wait for it.
+  assert.ok(enable.classList.contains("busy"));
+  assert.deepEqual([...merge.querySelectorAll("button, select")].filter((b) => !b.disabled), []);
   await settle(window);
+  assert.ok(!enable.classList.contains("busy"));
   assert.deepEqual(sent.at(-1).body, { action: "auto_merge", id: "P1", method: "SQUASH" });
   given["/api/pull/o/r/7/act"] = { autoMergeRequest: null };
-  button(merge, "Disable auto-merge (Squash)").click();
+  assert.match(merge.textContent, /checks failed\. Auto-merge is on \(squash\)\./);
+  button(merge, "Disable auto-merge").click();
   await settle(window);
   assert.deepEqual(sent.at(-1).body, { action: "auto_merge", id: "P1", method: null });
   p.mergeStateStatus = "CLEAN";
@@ -2798,7 +2808,7 @@ test("pull requests are merged, auto-merged, made drafts, and their branches del
   button(merge.querySelector(".sure"), "Merge").click();
   await settle(window);
   assert.deepEqual(sent.at(-1).body, { action: "merge", method: "REBASE", commit: COMMIT });
-  assert.match(merge.textContent, /is merged\..*Merged\./s);
+  assert.match(merge.textContent, /^MergeMerged into main\./);
   // What was done shows where the pull request's state does.
   assert.equal(view.querySelector("header .chip").textContent, "merged");
   given["/api/pull/o/r/7/act"] = { deleted: true };
@@ -2810,7 +2820,7 @@ test("pull requests are merged, auto-merged, made drafts, and their branches del
   assert.equal(button(merge, "Delete branch"), undefined);
 
   // Merged, though the branch could not be deleted: the repository had done it, or not.
-  for (const [headRef, said] of [[null, /Merged\.$/], [{ id: "R1" }, /Merged, but the branch was not deleted\.$/]]) {
+  for (const [headRef, said] of [[null, /Merged into main\.Revert/], [{ id: "R1" }, /The branch fix was not deleted\./]]) {
     const open = pull({ id: "P1", headRefOid: COMMIT, mergeStateStatus: "CLEAN", headRef: { id: "R1" }, isCrossRepository: false, repository });
     const tidy = answers(open, [file("a.rs")]);
     const one = await page("/pr/o/r/7", tidy);
@@ -2934,7 +2944,7 @@ test("merging one in a stack says what goes with it, and follows it to its end",
   for (let i = 0; i < 8; i++) await settle(window);
   assert.deepEqual(sent.at(-1), { url: "/api/pull/o/r/7/stack", body: { action: "merge", method: "SQUASH", commit: COMMIT } });
   assert.equal(polls, 3);
-  assert.match(merge.textContent, /is merged\..*Merged 2 pull requests\./s);
+  assert.match(merge.textContent, /Merged into main\..*Merged 2 pull requests\./s);
   assert.equal(view.querySelector("header .chip").textContent, "merged");
   assert.equal(view.querySelectorAll("#stack .chip.merged").length, 3);
 
@@ -3105,7 +3115,7 @@ test("what is being read or written stays when the checks change, and merging is
   assert.equal(merge.querySelector("textarea").value, "why");
   button(merge, "Cancel").click();
   assert.match(merge.textContent, /Ready to merge\./);
-  assert.equal(merge.querySelector("select").value, "REBASE", "as last picked");
+  assert.equal(merge.querySelector("select").value, "SQUASH", "as last picked");
   assert.equal(waits.length, 1, "known, so not asked again");
 
   // The sheet of places closes with Escape, and is told so.
@@ -3420,7 +3430,7 @@ test("a pull request is edited, assigned, closed, reopened, and merged with its 
   await settle(window);
   assert.deepEqual(sent.at(-2).body, { action: "merge", method: "SQUASH", commit: COMMIT, title: "New `title` (#7)", message: "Why it changed." });
   assert.deepEqual(sent.at(-1).body, { action: "delete_branch", id: "R1" });
-  assert.match(merge.textContent, /Merged, and the branch deleted\./);
+  assert.match(merge.textContent, /Merged into main\.The branch fix is deleted\./);
   assert.equal(button(merge, "Reopen"), undefined, "a merged one is not reopened");
 
   // One the user may not change has no Edit, Close, or assigning; its assignees still show.
@@ -5957,6 +5967,58 @@ test("a pull request's header shows before what was said on it", async () => {
   assert.match(out.view.textContent, /Sign in to see o\/r #7/);
 });
 
+test("while a pull request is merged there is nothing else to press, and what failed can be tried again", async () => {
+  const repository = { squashMergeAllowed: true, rebaseMergeAllowed: true, viewerPermission: "WRITE", viewerDefaultMergeMethod: "SQUASH" };
+  const p = pull({ id: "P1", headRefOid: COMMIT, mergeStateStatus: "CLEAN", viewerCanUpdate: true, repository, commits: { totalCount: 3, nodes: [] } });
+  const given = answers(p, [file("a.rs")]);
+  const { view, window, sent } = await page("/pr/o/r/7", given);
+  const [merge, review] = [view.querySelector("#merge"), view.querySelector("#review")];
+  let answer;
+  const fetch = window.fetch;
+  window.fetch = async (url, options) => {
+    if (/"merge"/.test(options?.body)) await new Promise((go) => { answer = go; });
+    return fetch(url, options);
+  };
+  const start = () => {
+    button(merge, "Squash 3 commits and merge").click();
+    const asked = merge.querySelector(".sure");
+    asked.querySelector("textarea").value = asked.querySelector("textarea").value || "Why it changed.";
+    const text = asked.querySelector("textarea").value;
+    button(asked, "Merge").click();
+    return text;
+  };
+  start();
+  await settle(window);
+  assert.deepEqual([...merge.querySelectorAll("button, select, details")], []);
+  assert.equal(merge.querySelector(".doing [role=status]").textContent, "Merging 3 commits into main...");
+  assert.ok(review.hasAttribute("inert"));
+  // The page being read again meanwhile brings nothing back.
+  window.document.dispatchEvent(new window.Event("visibilitychange"));
+  await settle(window);
+  assert.ok(merge.querySelector(".doing"));
+
+  // It failed: why is said, and what was written is there to be sent again.
+  given["/api/pull/o/r/7/act"] = [409, { error: "The base branch was changed." }];
+  answer();
+  await settle(window);
+  assert.deepEqual([merge.querySelector(".doing"), review.hasAttribute("inert")], [null, false]);
+  assert.equal(merge.querySelector("[role=status]").textContent, "The base branch was changed.");
+  given["/api/pull/o/r/7/act"] = { merged: true };
+  assert.equal(start(), "Why it changed.");
+  await settle(window);
+  given["/api/pull/o/r/7"] = { ...p, state: "MERGED" };
+  answer();
+  await settle(window);
+  assert.equal(sent.at(-1).body.message, "Why it changed.");
+  assert.match(merge.textContent, /^MergeMerged into main\./);
+  // It is commented on from now on, once there is a text.
+  assert.deepEqual([...review.querySelectorAll("button")].filter((b) => !b.hidden).map((b) => b.textContent), ["Comment", "Preview"]);
+  assert.ok(review.querySelector(".compose.quiet"));
+  assert.equal(review.querySelector(".compose.used"), null);
+  review.querySelector("textarea").focus();
+  assert.ok(review.querySelector(".compose.used"));
+});
+
 test("the merge box offers what GitHub takes, as it was done last", async () => {
   const repository = { mergeCommitAllowed: true, squashMergeAllowed: true, autoMergeAllowed: true, viewerPermission: "WRITE", viewerDefaultMergeMethod: "SQUASH" };
   const of = async (extra, rules = {}, prepare = undefined) => {
@@ -5969,11 +6031,11 @@ test("the merge box offers what GitHub takes, as it was done last", async () => 
   const ready = await of({ mergeStateStatus: "CLEAN", viewerCanEnableAutoMerge: false });
   assert.equal(ready.querySelector("select").value, "SQUASH");
   assert.deepEqual(labels(ready), ["Merge"]);
-  assert.deepEqual(labels(await of({ mergeStateStatus: "CLEAN", viewerCanEnableAutoMerge: false, autoMergeRequest: { mergeMethod: "MERGE" } })), ["Merge", "Disable auto-merge (Merge commit)"]);
+  assert.deepEqual(labels(await of({ mergeStateStatus: "CLEAN", viewerCanEnableAutoMerge: false, autoMergeRequest: { mergeMethod: "MERGE" } })), ["Merge", "Disable auto-merge"]);
   // One blocked may be behind as well, and one that is not where the repository always offers it.
   const blocked = await of({ mergeStateStatus: "BLOCKED", viewerCanEnableAutoMerge: true, viewerCanUpdateBranch: true });
   assert.match(blocked.textContent, /Merging is blocked.*\. The branch is behind main\./);
-  assert.deepEqual([button(blocked, "Enable auto-merge").className, button(blocked, "Update branch").className], ["primary", ""]);
+  assert.deepEqual([button(blocked, "Enable auto-merge (squash)").className, button(blocked, "Update branch").className], ["primary", ""]);
   assert.equal(button(await of({ mergeStateStatus: "BLOCKED", viewerCanUpdateBranch: false }), "Update branch"), undefined);
   assert.equal(button(await of({ mergeStateStatus: "BLOCKED", viewerCanUpdateBranch: false }), "Rebase"), undefined);
   assert.equal(button(await of({ mergeStateStatus: "CLEAN", viewerCanUpdateBranch: true }), "Update branch"), undefined);
