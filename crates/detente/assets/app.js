@@ -1049,6 +1049,11 @@
     const parts = partsOf(words);
     // Of two orders GitHub takes the first.
     const q = [`repo:${at}`, `is:${closed ? "closed" : "open"}`, !parts.some((p) => p.startsWith("sort:")) && "sort:updated-desc", words].filter(Boolean).join(" ");
+    // The list does not wait for it, and shows as well without.
+    const pushed = el("div", {});
+    if (!issues && !closed && !words) ask(`/api/repo/${at}/pushed`).then((branch) => {
+      if (branch) pushed.append(pushedTo(at, branch));
+    }, () => {});
     const [found, user] = await Promise.all([ask(`/api/search?${new URLSearchParams(issues ? { q, issues: "true" } : { q })}`), login()]);
     opened = lastSeen(user);
     const kind = issues ? "Issues" : "Pull requests";
@@ -1090,11 +1095,16 @@
       el("header", { class: "pad heading" }, el("h1", {}, kind),
         el("a", { class: "button primary", href: `/${issues ? "issue" : "pr"}/${at}/new`, "aria-label": issues ? undefined : "New pull request" }, issues ? "New issue" : "New")),
       el("form", { class: "open", role: "search", on: { submit: go } }, input, el("button", {}, "Filter")),
-      which,
+      which, pushed,
       el("div", { class: "listed" }, await section(closed ? "Closed" : "Open", found.found, `No ${closed ? "closed" : "open"} ${kind.toLowerCase()}${words ? " match" : ""}.`, { q, issues, within: true })));
     const on = which.querySelector("[aria-current=true]");
     if (on) inView(on);
   }
+
+  /** Offers a pull request from `branch` of `at`, which the reader pushed to (DWEB-124). */
+  const pushedTo = (at, { name, at: when }) => el("p", { class: "row pushed" },
+    el("span", {}, el("b", {}, name), el("span", { class: "small muted" }, `You pushed ${ago(when, Date.now())}`)),
+    el("a", { class: "button", href: `/pr/${at}/new?${new URLSearchParams({ head: name })}`, "aria-label": `Open a pull request from ${name}` }, "Open PR"));
 
   /** Where `q` is searched for: among pull requests, issues where `kind` is true, or "repos". */
   const searchPath = (q, kind = false) => `/search?${new URLSearchParams({ q, ...(kind === "repos" ? { repos: "true" } : kind && { issues: "true" }) })}`;

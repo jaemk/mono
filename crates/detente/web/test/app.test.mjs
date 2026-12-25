@@ -1147,6 +1147,7 @@ test("a repository's pull requests and issues are listed, open or closed, and fi
   assert.equal(view.querySelector("a.button").getAttribute("href"), "/pr/o/r/new");
   const empty = await page("/pr/o/r", listed("o/r", none));
   assert.match(empty.view.textContent, /No open pull requests\./);
+  assert.equal(empty.view.querySelector(".pushed"), null, "GitHub did not say");
 
   const issue = { __typename: "Issue", ...row(9), comments: { totalCount: 1 } };
   const closed = await page("/issues/o/r?state=closed&q=label:bug", listed("o/r", { issueCount: 1, nodes: [issue] }, { is: "closed", more: " label:bug", issues: true }));
@@ -4804,6 +4805,24 @@ test("a comment is quoted to answer it, where it was said, and its link is share
   button(whole, "Share").click();
   await settle(window);
   assert.deepEqual(shared, ["https://detente.example/pr/o/r/7#issuecomment-12"]);
+});
+
+test("a branch the reader pushed to is offered over the pull requests", async () => {
+  const fresh = { "/api/repo/o/r/pushed": { name: "fix/#1", at: new Date(Date.now() - 5 * 60000).toISOString() } };
+  const { view } = await page("/pr/o/r", { ...listed("o/r", none), ...fresh });
+  const row = view.querySelector(".pushed");
+  assert.match(row.textContent, /^fix\/#1You pushed 5m agoOpen PR$/);
+  assert.equal(row.querySelector("a").getAttribute("href"), "/pr/o/r/new?head=fix%2F%231");
+  const nothing = await page("/pr/o/r", { ...listed("o/r", none), "/api/repo/o/r/pushed": null });
+  assert.equal(nothing.view.querySelector(".pushed"), null);
+  // Only over all that are open, and not over issues.
+  const cut = await page("/pr/o/r?q=x", { ...listed("o/r", none, { more: " x" }), ...fresh });
+  const closed = await page("/pr/o/r?state=closed", { ...listed("o/r", none, { is: "closed" }), ...fresh });
+  const issues = await page("/issues/o/r", { ...listed("o/r", none, { issues: true }), ...fresh });
+  for (const other of [cut, closed, issues]) {
+    assert.match(other.view.textContent, /No (open|closed)/);
+    assert.ok(!other.asked.some((a) => a.includes("/pushed")));
+  }
 });
 
 test("an issue is read, commented on, edited, labeled, assigned, closed, and reopened", async () => {

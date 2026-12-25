@@ -284,6 +284,7 @@ function answer(url) {
     const templates = [["Bug fix", "bug_fix.md", "## Cause"], ["New command", "new_command.md", "## Usage"], ["Template", "pull_request_template.md", "## Description\n\n## Testing"]].map(([name, filename, body]) => ({ name, filename, body }));
     return { base: "trunk", template: templates[2].body, templates, more: true, branches: branches.map(([name, message, pull = null, merged = null]) => ({ name, message, pull, merged, author: "BagToad", date: RUN.startedAt })) };
   }
+  if (at.endsWith("/pushed")) return { name: "bagtoad/speed-up-skill-add-with-batches", at: RUN.startedAt };
   if (at === "/api/repos") return ["cli/cli", "cli/go-gh"].map((name) => ({ name, private: name !== "cli/cli", pushedAt: RUN.startedAt }));
   if (at.endsWith("/milestones")) return [{ number: 1, title: "2.90" }];
   if (at === "/api/search") {

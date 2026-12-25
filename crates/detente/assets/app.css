@@ -201,6 +201,8 @@ form.open input { flex: 1; min-width: 0; }
 }
 .news { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--accent); }
 .row b { display: block; font-weight: 600; overflow-wrap: anywhere; }
+.row.pushed { display: flex; gap: 12px; align-items: center; justify-content: space-between; margin: 12px 0 0; border-top: 1px solid var(--line); background: var(--panel); }
+.pushed > .button { flex: none; }
 /* The red of the page is too dark on it. */
 .row[aria-current], .layer[aria-current] { --bad: light-dark(#c0282d, #ff7b72); background: light-dark(#dfeafa, #1b2a41); }
 header .facts { margin-top: 6px; }
