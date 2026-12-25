@@ -88,6 +88,7 @@ async function github(login = "ann") {
       return { repository: { defaultBranchRef: { name: "trunk" }, viewerPermission: "WRITE", isArchived: false, branches: names("fix/it", "trunk"), tags: names("v1") } };
     }
     if (`${variables.owner}/${variables.name}` !== REPO || variables.number !== pull.number) return { repository: null };
+    if (query.includes("states: PENDING")) return { repository: { pullRequest: { headRefOid: pull.headRefOid, reviews: { nodes: [] } } } };
     if (query.includes("commits(last: 100)")) {
       const nodes = COMMITS.map((c) => ({ commit: { oid: c.sha, statusCheckRollup: { state: c.checks } } }));
       return { repository: { pullRequest: { commits: { nodes } } } };

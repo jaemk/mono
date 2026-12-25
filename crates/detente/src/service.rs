@@ -17,6 +17,7 @@ use base64::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     sync::{atomic::Ordering, Arc, LazyLock},
     time::Duration,
@@ -57,7 +58,8 @@ pub fn init(config: Config) -> Result<State, String> {
     }
     let http = reqwest::Client::builder()
         .user_agent("detente-web")
-        .timeout(Duration::from_secs(30))
+        .timeout(github::WAIT)
+        .read_timeout(github::WAIT)
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| e.to_string())?;
@@ -71,6 +73,7 @@ pub fn init(config: Config) -> Result<State, String> {
         refreshed: Default::default(),
         counts: Default::default(),
         reads: Default::default(),
+        whole: tokio::sync::Semaphore::new(2),
     }))
 }
 
@@ -548,12 +551,21 @@ async fn report(
 // Signing in
 // ---------------------------------------------------------------------------
 
-/// `next` when it is a path of this site, else the first page.
+/// The longest address gone back to: it is kept in a cookie, which browsers drop over 4096 bytes.
+const NEXT_BYTES: usize = 2500;
+
+/// `next` when it is a path of this site, by its path alone when it is too long, else the first
+/// page.
 fn own_path(next: Option<String>) -> String {
-    let own = |n: &String| {
+    let own = |n: &&str| {
         n.starts_with('/') && !n.starts_with("//") && !n.contains(['\\', '\r', '\n', '\t'])
     };
-    next.filter(own).unwrap_or_else(|| "/".into())
+    let next = next.as_deref().filter(own).unwrap_or("/");
+    let path = next.split(['?', '#']).next().unwrap_or("/");
+    // As it is in the cookie.
+    let fits = |n: &&str| json!(n).to_string().len() <= NEXT_BYTES;
+    let kept = [next, path].into_iter().find(fits);
+    kept.unwrap_or("/").to_owned()
 }
 
 #[derive(Deserialize)]
@@ -858,7 +870,7 @@ fn refused(state: &State, jar: CookieJar, error: github::Error) -> Response {
     (status, jar, Json(json!({ "error": said, "kind": kind }))).into_response()
 }
 
-fn answer(state: &State, jar: CookieJar, read: Result<Value, github::Error>) -> Response {
+fn answer(state: &State, jar: CookieJar, read: Result<impl Serialize, github::Error>) -> Response {
     match read {
         Ok(value) => (jar, Json(value)).into_response(),
         Err(e) => refused(state, jar, e),
@@ -944,8 +956,10 @@ async fn who(AxumState(state): AxumState<State>, signed_in: SignedIn) -> Respons
     (jar, Json(who)).into_response()
 }
 
-/// How many installations' repositories are read, and how many repositories are listed.
+/// How many installations' repositories are read, how many hundreds of each, as GitHub does not say
+/// which were pushed to last, and how many repositories are listed.
 const INSTALLATIONS: usize = 5;
+const REPO_PAGES: u32 = 5;
 const REPOS: usize = 30;
 
 /// The repositories the sign in reaches, the ones pushed to last first (DWEB-52): those the
@@ -956,37 +970,45 @@ async fn repos(AxumState(state): AxumState<State>, signed_in: SignedIn) -> Respo
         return refusal;
     }
     let token = &session.token;
-    let read = async {
-        let mut found: Vec<Value> = Vec::new();
-        if session.wide {
-            let path = format!("/user/repos?sort=pushed&per_page={REPOS}");
-            let listed = github::get(&state, token, &path).await?;
-            found.extend(listed.as_array().cloned().unwrap_or_default());
-        } else {
-            let installed = github::get(&state, token, "/user/installations?per_page=100").await?;
-            let installations = installed["installations"].as_array();
-            for installation in installations.into_iter().flatten().take(INSTALLATIONS) {
-                let Some(id) = installation["id"].as_u64() else {
-                    continue;
-                };
-                let path = format!("/user/installations/{id}/repositories?per_page=100");
-                let listed = github::get(&state, token, &path).await?;
-                let listed = listed["repositories"].as_array().cloned();
-                found.extend(listed.unwrap_or_default());
-            }
-        }
-        // Dates in GitHub's form sort as text.
-        found.sort_by(|a, b| b["pushed_at"].as_str().cmp(&a["pushed_at"].as_str()));
-        found.truncate(REPOS);
-        let rows = found.iter().map(|repo| {
+    let rows = |listed: &Value| -> Vec<Value> {
+        let row = |repo: &Value| {
             json!({
                 "name": repo["full_name"], "private": repo["private"],
                 "pushedAt": repo["pushed_at"], "description": repo["description"],
             })
-        });
-        Ok(Value::Array(rows.collect()))
+        };
+        listed.as_array().into_iter().flatten().map(row).collect()
     };
-    let listed = read.await;
+    let read = async {
+        if session.wide {
+            let path = format!("/user/repos?sort=pushed&per_page={REPOS}");
+            return Ok(rows(&github::get(&state, token, &path).await?));
+        }
+        let installed = github::get(&state, token, "/user/installations?per_page=100").await?;
+        let installations = installed["installations"].as_array().into_iter().flatten();
+        let ids = installations.filter_map(|one| one["id"].as_u64());
+        let each = github::together(ids.take(INSTALLATIONS).map(|id| {
+            let (state, rows) = (&state, |page: Value| rows(&page["repositories"]));
+            async move {
+                let path = format!("/user/installations/{id}/repositories");
+                github::get_all(state, token, &path, REPO_PAGES, rows).await
+            }
+        }));
+        // One that is refused (its organization wants a single sign on, say) leaves the others.
+        let (read, mut refused): (Vec<_>, Vec<_>) =
+            (each.await.into_iter()).partition(Result::is_ok);
+        if read.is_empty() {
+            refused.pop().unwrap_or(Ok(Vec::new()))
+        } else {
+            Ok(read.into_iter().flatten().flatten().collect())
+        }
+    };
+    let listed = read.await.map(|mut found| {
+        // Dates in GitHub's form sort as text.
+        found.sort_by(|a, b| b["pushedAt"].as_str().cmp(&a["pushedAt"].as_str()));
+        found.truncate(REPOS);
+        found
+    });
     answer(&state, jar, listed)
 }
 
@@ -1094,6 +1116,9 @@ impl Named {
     }
 }
 
+/// Where the checks of a pull request's last commit are in it.
+const LAST_CHECKS: &str = "/commits/nodes/0/commit/statusCheckRollup";
+
 async fn pull(
     AxumState(state): AxumState<State>,
     Path(named): Path<Named>,
@@ -1103,7 +1128,8 @@ async fn pull(
     let pull = read.and_then(|mut data| match data["repository"]["pullRequest"].take() {
         Value::Null => Err(github::Error::NotFound),
         mut pull => {
-            if let Some(last) = pull.pointer_mut("/commits/nodes/0/commit/statusCheckRollup") {
+            if let Some(last) = pull.pointer_mut(LAST_CHECKS) {
+                github::tally(last);
                 github::latest_checks(last);
             }
             Ok(pull)
@@ -1295,6 +1321,9 @@ fn sha_ok(sha: &str) -> bool {
     (7..=40).contains(&sha.len()) && sha.chars().all(|c| c.is_ascii_hexdigit())
 }
 
+/// In how many hundreds a pull request's commits are read: GitHub lists 250 at most.
+const COMMIT_PAGES: u32 = 3;
+
 /// The pull request's commits, newest first (DWEB-24).
 async fn commits(
     AxumState(state): AxumState<State>,
@@ -1304,27 +1333,17 @@ async fn commits(
     if !named.ok() {
         return refused(&state, jar, github::Error::NotFound);
     }
-    let mut found = Vec::new();
-    // GitHub lists 250 at most.
-    for page in 1..=3 {
-        let path = format!(
-            "{}/pulls/{}/commits?per_page=100&page={page}",
-            named.repo_path(),
-            named.number
-        );
-        let read = match github::get(&state, &session.token, &path).await {
-            Ok(read) => read,
-            Err(e) => return refused(&state, jar, e),
-        };
-        let listed = read.as_array().cloned().unwrap_or_default();
-        let last = listed.len() < 100;
-        found.extend(listed.iter().map(commit_row));
-        if last {
-            break;
-        }
-    }
-    found.reverse();
-    (jar, Json(Value::Array(found))).into_response()
+    let path = format!("{}/pulls/{}/commits", named.repo_path(), named.number);
+    let rows = |page: Value| {
+        let commits = page.as_array().into_iter().flatten();
+        commits.map(commit_row).collect()
+    };
+    let read = github::get_all(&state, &session.token, &path, COMMIT_PAGES, rows).await;
+    let newest = read.map(|mut found| {
+        found.reverse();
+        found
+    });
+    answer(&state, jar, newest)
 }
 
 /// How the checks of the pull request's last 100 commits went, by their SHAs (DWEB-93).
@@ -1542,18 +1561,46 @@ async fn all_files(
         return refusal;
     }
     let path = format!("{}/git/trees/{at}?recursive=1", named.repo_path());
-    let read = github::get(&state, &session.token, &path).await;
-    let found = read.map(|r| {
-        let more = r["truncated"] == true;
-        let none = Vec::new();
-        let files = r["tree"].as_array().unwrap_or(&none).iter();
-        let files: Vec<Value> = files
-            .filter(|f| f["type"] != "tree" && !more)
-            .map(|f| json!([f["path"], f["size"]]))
-            .collect();
-        json!({ "files": files, "more": more })
-    });
-    answer(&state, jar, found)
+    let _held = state.whole.acquire().await;
+    let read = match github::get_tree(&state, &session.token, &path).await {
+        // One larger than is read is as one GitHub cut short.
+        Err(github::Error::TooLarge) => br#"{ "truncated": true }"#.to_vec(),
+        Err(e) => return refused(&state, jar, e),
+        Ok(read) => read,
+    };
+    answer(&state, jar, github::understood(&read).map(files_in))
+}
+
+/// A repository's files, or that there are `more` than are listed at once.
+#[derive(Serialize)]
+struct Files<'a> {
+    files: Vec<(Cow<'a, str>, Option<u64>)>,
+    more: bool,
+}
+
+/// A tree as GitHub writes it, of which only what is shown is kept.
+#[derive(Deserialize)]
+struct Listing<'a> {
+    truncated: bool,
+    #[serde(borrow, default)]
+    tree: Vec<Listed<'a>>,
+}
+
+#[derive(Deserialize)]
+struct Listed<'a> {
+    #[serde(borrow)]
+    path: Cow<'a, str>,
+    #[serde(rename = "type")]
+    kind: &'a str,
+    size: Option<u64>,
+}
+
+fn files_in(Listing { truncated, tree }: Listing) -> Files {
+    let files = tree.into_iter().filter(|f| f.kind != "tree" && !truncated);
+    Files {
+        files: files.map(|f| (f.path, f.size)).collect(),
+        more: truncated,
+    }
 }
 
 /// Where the file or directory `path` is at the ref `at` in GitHub's API, or none when either
@@ -1810,10 +1857,10 @@ fn commit_ok(commit: &str) -> bool {
     commit.len() == 40 && commit.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-/// Whether `id` could be one of GitHub's node ids.
+/// Whether `id` could be one of GitHub's node ids. A branch's holds its name, of up to 255 bytes.
 fn id_ok(id: &str) -> bool {
     let plain = |c: char| c.is_ascii_alphanumeric() || "_-=".contains(c);
-    !id.is_empty() && id.len() <= 100 && id.chars().all(plain)
+    !id.is_empty() && id.len() <= 500 && id.chars().all(plain)
 }
 
 /// A comment as GitHub's REST api gives it, in the shape of its GraphQL one.
@@ -1889,6 +1936,55 @@ impl Draft {
     }
 }
 
+/// Submits the review `id`, begun on GitHub, as `review`, with its comments added. When that fails
+/// those added are taken back, as the page keeps them to be sent again (DWEB-100).
+async fn finish(
+    state: &State,
+    token: &str,
+    id: &Value,
+    review: &Review,
+) -> Result<Value, github::Error> {
+    let mut added = Vec::new();
+    let submitted = async {
+        for on in &review.comments {
+            let mut variables = json!({
+                "review": id, "body": on.body, "path": on.path, "line": on.line, "side": on.side,
+            });
+            if let Some(start) = on.start_line {
+                variables["from"] = start.into();
+                variables["fromSide"] = on.side.clone().into();
+            }
+            let done = github::mutate(state, token, github::ADD_COMMENT, variables).await?;
+            let made = &done["addPullRequestReviewThread"]["thread"]["comments"]["nodes"][0]["id"];
+            // GitHub makes none on a line it does not have, and does not say so.
+            if made.is_null() {
+                let (line, path) = (on.line, &on.path);
+                let said = format!("GitHub did not take the comment on line {line} of {path}.");
+                return Err(github::Error::Failed(said));
+            }
+            added.push(made.clone());
+        }
+        let mut variables = json!({ "review": id, "event": review.event });
+        if !review.body.trim().is_empty() {
+            variables["body"] = review.body.clone().into();
+        }
+        github::mutate(state, token, github::SUBMIT_REVIEW, variables).await
+    };
+    let submitted = submitted.await;
+    if submitted.is_err() {
+        for id in added {
+            let _ = github::mutate(
+                state,
+                token,
+                github::DELETE_REVIEW_COMMENT,
+                json!({ "id": id }),
+            )
+            .await;
+        }
+    }
+    submitted.map(|mut d| d["submitPullRequestReview"]["pullRequestReview"].take())
+}
+
 /// Approving or requesting changes, of the commit that was read (DWEB-19).
 async fn review(
     AxumState(state): AxumState<State>,
@@ -1899,21 +1995,37 @@ async fn review(
     if !named.ok() {
         return refused(&state, jar, github::Error::NotFound);
     }
-    let needs_text = match review.event.as_str() {
-        "APPROVE" => false,
-        "REQUEST_CHANGES" => true,
-        "COMMENT" => review.comments.is_empty(),
-        _ => return bad(jar, "Not a kind of review."),
-    };
+    if !["APPROVE", "REQUEST_CHANGES", "COMMENT"].contains(&review.event.as_str()) {
+        return bad(jar, "Not a kind of review.");
+    }
     if review.comments.len() > 100 || !review.comments.iter().all(Draft::ok) {
         return bad(jar, "Not a line of this pull request.");
     }
     let empty = review.body.trim().is_empty();
-    if (needs_text || !empty) && !text_ok(&review.body) {
+    if (review.event == "REQUEST_CHANGES" || !empty) && !text_ok(&review.body) {
         return bad(jar, "Write something first.");
     }
     if !commit_ok(&review.commit) {
         return bad(jar, "Not a commit.");
+    }
+    let token = &session.token;
+    // GitHub takes no second review beside one that is not submitted.
+    let read = match github::graphql(&state, token, github::BEGUN, named.variables()).await {
+        Ok(read) => read,
+        Err(e) => return refused(&state, jar, e),
+    };
+    let pull = &read["repository"]["pullRequest"];
+    let begun = &pull["reviews"]["nodes"][0]["id"];
+    if !begun.is_null() {
+        // It is submitted without naming a commit.
+        if pull["headRefOid"].as_str() != Some(review.commit.as_str()) {
+            return bad(jar, "The branch has new commits. Reload to see them.");
+        }
+        let done = finish(&state, token, begun, &review).await;
+        return answer(&state, jar, done);
+    }
+    if review.event == "COMMENT" && empty && review.comments.is_empty() {
+        return bad(jar, "Write something first.");
     }
     let path = format!("{}/pulls/{}/reviews", named.repo_path(), named.number);
     let mut sent = json!({ "event": review.event, "commit_id": review.commit });
@@ -1923,7 +2035,7 @@ async fn review(
     if !empty {
         sent["body"] = review.body.into();
     }
-    let posted = github::post(&state, &session.token, &path, sent).await;
+    let posted = github::post(&state, token, &path, sent).await;
     answer(&state, jar, posted.map(|r| json!({ "state": r["state"] })))
 }
 
@@ -2200,13 +2312,18 @@ async fn suggestions(
     for item in &items {
         files.entry(&item.path).or_default().push(item);
     }
-    let mut additions = Vec::new();
-    for (path, items) in &mut files {
+    let mut paths = Vec::new();
+    for path in files.keys() {
         let Some(file) = url_path(path) else {
             return bad(jar, "Not a file of this pull request.");
         };
-        let at = format!("/repos/{repo}/contents/{file}?ref={commit}");
-        let found = match github::get(&state, token, &at).await {
+        paths.push(format!("/repos/{repo}/contents/{file}?ref={commit}"));
+    }
+    let read = paths.iter().map(|at| github::get(&state, token, at));
+    let read = github::together(read).await;
+    let mut additions = Vec::new();
+    for ((path, items), found) in files.iter_mut().zip(read) {
+        let found = match found {
             Ok(found) => found,
             Err(e) => return refused(&state, jar, e),
         };
@@ -2597,7 +2714,7 @@ async fn raw_of(state: State, named: Named, raw: Raw, signed_in: SignedIn) -> Re
     }
     let at = format!("{}/contents/{file}?ref={at}", named.repo_path());
     match github::get_raw(&state, &session.token, &at).await {
-        Ok(bytes) => (
+        Ok(file) => (
             jar,
             [
                 (header::CONTENT_TYPE, kind_of(&path)),
@@ -2607,7 +2724,7 @@ async fn raw_of(state: State, named: Named, raw: Raw, signed_in: SignedIn) -> Re
                 ),
                 (header::CACHE_CONTROL, cache),
             ],
-            bytes,
+            Body::new(file),
         )
             .into_response(),
         Err(e) => refused(&state, jar, e),
@@ -2624,11 +2741,14 @@ async fn head(
         return refused(&state, jar, github::Error::NotFound);
     }
     let read = github::graphql(&state, &session.token, github::HEAD, named.variables()).await;
-    answer(
-        &state,
-        jar,
-        read.map(|mut d| d["repository"]["pullRequest"].take()),
-    )
+    let head = read.map(|mut d| {
+        let mut pull = d["repository"]["pullRequest"].take();
+        if let Some(last) = pull.pointer_mut(LAST_CHECKS) {
+            github::tally(last);
+        }
+        pull
+    });
+    answer(&state, jar, head)
 }
 
 /// The labels of a pull request's repository (DWEB-30).
@@ -2641,6 +2761,9 @@ async fn repo_labels(state: AxumState<State>, Path(repo): Path<Repo>, by: Signed
     labels_of(state, repo.named(), by).await
 }
 
+/// How many of a repository's labels are read, in hundreds.
+const LABEL_PAGES: u32 = 20;
+
 async fn labels_of(
     AxumState(state): AxumState<State>,
     named: Named,
@@ -2649,17 +2772,14 @@ async fn labels_of(
     if !named.ok() {
         return refused(&state, jar, github::Error::NotFound);
     }
-    let path = format!("{}/labels?per_page=100", named.repo_path());
-    let read = github::get(&state, &session.token, &path).await;
-    let names = |l: Value| {
-        let all = l.as_array().cloned().unwrap_or_default();
-        Value::Array(
-            all.into_iter()
-                .map(|l| json!({ "name": l["name"], "color": l["color"] }))
-                .collect(),
-        )
+    let path = format!("{}/labels", named.repo_path());
+    let names = |page: Value| -> Vec<Value> {
+        let all = page.as_array().into_iter().flatten();
+        all.map(|l| json!({ "name": l["name"], "color": l["color"] }))
+            .collect()
     };
-    answer(&state, jar, read.map(names))
+    let read = github::get_all(&state, &session.token, &path, LABEL_PAGES, names).await;
+    answer(&state, jar, read)
 }
 
 /// The users who can be asked to review: those the repository's issues can be assigned to
@@ -3292,6 +3412,54 @@ mod tests {
     }
 
     #[test]
+    fn a_tally_changes_with_any_check_and_says_whether_one_is_running() {
+        let of = |state: &str, runs: &[(&str, u32)], statuses: &[(&str, u32)]| {
+            let counts = |all: &[(&str, u32)]| -> Value {
+                let count =
+                    |(state, count): &(&str, u32)| json!({ "state": state, "count": count });
+                all.iter().map(count).collect()
+            };
+            let mut all = json!({ "state": state, "contexts": {
+                "checkRunCountsByState": counts(runs), "statusContextCountsByState": counts(statuses),
+            } });
+            github::tally(&mut all);
+            assert_eq!(all["contexts"], json!({}), "not sent on");
+            let tally = all["tally"].as_str().unwrap().to_owned();
+            (tally, all["running"].as_bool().unwrap())
+        };
+        // One failed, and the others go on.
+        let some = of(
+            "FAILURE",
+            &[("FAILURE", 1), ("QUEUED", 0), ("IN_PROGRESS", 2)],
+            &[],
+        );
+        assert_eq!(some, ("FAILURE FAILURE:1 IN_PROGRESS:2".to_owned(), true));
+        let more = of(
+            "FAILURE",
+            &[("FAILURE", 1), ("IN_PROGRESS", 1), ("SUCCESS", 1)],
+            &[],
+        );
+        assert!(more.0 != some.0 && more.1);
+        let done = of(
+            "FAILURE",
+            &[("FAILURE", 1), ("QUEUED", 0), ("SUCCESS", 2)],
+            &[],
+        );
+        assert!(done.0 != more.0 && !done.1);
+        assert!(of("FAILURE", &[("FAILURE", 1)], &[("PENDING", 1)]).1);
+        // Where they are not counted, their state together is what is known.
+        let mut plain = json!({ "state": "PENDING" });
+        github::tally(&mut plain);
+        assert_eq!(
+            plain,
+            json!({ "state": "PENDING", "tally": "PENDING", "running": true })
+        );
+        let mut none = Value::Null;
+        github::tally(&mut none);
+        assert_eq!(none, Value::Null);
+    }
+
+    #[test]
     fn branches_are_of_both_ends_and_the_default_one() {
         let named = |names: &[&str]| -> Value {
             names.iter().map(|name| json!({ "name": name })).collect()
@@ -3366,6 +3534,9 @@ mod tests {
         ] {
             assert_eq!(next(other), "/", "{other:?}");
         }
+        let long = "x".repeat(NEXT_BYTES);
+        assert_eq!(next(&format!("/issue/a/b/new#{long}")), "/issue/a/b/new");
+        assert_eq!(next(&format!("/{long}?a")), "/");
         assert_eq!(own_path(None), "/");
     }
 

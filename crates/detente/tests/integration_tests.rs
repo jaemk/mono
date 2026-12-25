@@ -1,8 +1,10 @@
 //! Drives the site against a fake GitHub (spec/detente-web.md).
 
 use axum::{
+    body::{Body, Bytes, HttpBody},
     extract::{Form, Path, Query, State as AxumState},
-    http::{header, HeaderMap, StatusCode, Uri},
+    http::{header, HeaderMap, Request, StatusCode, Uri},
+    middleware::{from_fn_with_state, Next},
     response::IntoResponse,
     routing::{delete, get, patch, post, put},
     Json, Router,
@@ -12,8 +14,15 @@ use detente::{service, Config};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
+    pin::Pin,
     sync::{Arc, Mutex},
+    time::Duration,
 };
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    sync::oneshot,
+};
+use tower::ServiceExt;
 
 const ORIGIN: &str = "http://detente.example";
 
@@ -33,6 +42,13 @@ struct Fake {
     url: String,
     /// Whether it no longer knows what was in preview.
     settled: bool,
+    /// Whether the user has a review that is not submitted.
+    begun: bool,
+    /// Whether it takes a while, with how many it is asked at once then, and the most there were.
+    slow: bool,
+    under_way: (usize, usize),
+    /// Where a file sent in parts is ([`in_parts`]).
+    parts: String,
 }
 type GitHub = Arc<Mutex<Fake>>;
 
@@ -81,20 +97,34 @@ async fn installations(AxumState(fake): AxumState<GitHub>) -> Json<Value> {
 }
 
 /// The repositories of an installation, or with `/user/repos` the user's own.
-async fn repositories(AxumState(fake): AxumState<GitHub>, uri: Uri) -> Json<Value> {
-    (fake.lock().unwrap().asked).push(("repositories".into(), json!(uri.to_string())));
+async fn repositories(AxumState(fake): AxumState<GitHub>, uri: Uri) -> axum::response::Response {
+    let mut fake = fake.lock().unwrap();
+    fake.asked
+        .push(("repositories".into(), json!(uri.to_string())));
+    if fake.refuse.is_some() || uri.path().contains("/3/") {
+        let said = json!({ "message": "Resource protected by organization SAML enforcement." });
+        return (StatusCode::FORBIDDEN, Json(said)).into_response();
+    }
     let repo = |name: &str, pushed: &str| {
         json!({
             "full_name": name, "private": name.ends_with("secret"), "pushed_at": pushed,
             "description": null, "id": 1,
         })
     };
-    match uri.path() {
-        "/user/repos" => Json(json!([repo("ann/own", "2026-12-01T00:00:00Z")])),
-        "/user/installations/1/repositories" => Json(json!({ "repositories": [
-            repo("o/old", "2026-01-01T00:00:00Z"), repo("o/secret", "2026-12-20T00:00:00Z"),
-        ] })),
-        _ => Json(json!({ "repositories": [repo("p/mid", "2026-06-01T00:00:00Z")] })),
+    let of = |repos: Vec<Value>| Json(json!({ "repositories": repos }));
+    match (uri.path(), uri.query().unwrap()) {
+        ("/user/repos", _) => {
+            Json(json!([repo("ann/own", "2026-12-01T00:00:00Z")])).into_response()
+        }
+        ("/user/installations/1/repositories", "per_page=100&page=1") => {
+            let old = repo("o/old", "2026-01-01T00:00:00Z");
+            let secret = repo("o/secret", "2026-12-20T00:00:00Z");
+            (last_page(&uri, 2), of(vec![old, secret])).into_response()
+        }
+        ("/user/installations/1/repositories", _) => {
+            of(vec![repo("o/new", "2026-12-24T00:00:00Z")]).into_response()
+        }
+        _ => of(vec![repo("p/mid", "2026-06-01T00:00:00Z")]).into_response(),
     }
 }
 
@@ -140,6 +170,24 @@ async fn graphql(
         let error = json!({ "message": said, "extensions": { "code": "undefinedField" } });
         return Json(json!({ "errors": [error] })).into_response();
     }
+    if body["variables"]["owner"] == "kept" {
+        let missing = json!({ "type": "NOT_FOUND", "message": "Could not resolve to a User" });
+        let kept = json!({
+            "type": "FORBIDDEN", "path": ["repository", "pullRequest"],
+            "message": "Resource protected by organization SAML enforcement.",
+        });
+        let (of, errors) = match body["variables"]["number"].as_u64() {
+            Some(1) => (Value::Null, vec![missing]),
+            Some(2) => (json!({ "pullRequest": null }), vec![missing, kept]),
+            // The checks alone.
+            _ => (
+                json!({ "pullRequest": { "title": "Three", "commits": null } }),
+                vec![kept],
+            ),
+        };
+        let answer = json!({ "data": { "repository": of }, "errors": errors });
+        return Json(answer).into_response();
+    }
     let data = if query.contains("name: $name) { id } }") {
         json!({ "repository": { "id": "R_1" } })
     } else if query.contains("issueOrPullRequest(number: 7)") {
@@ -147,6 +195,12 @@ async fn graphql(
         json!({ "n0": { "it": it } })
     } else if query.contains("fragment layer on") || query.contains("behindBy") {
         json!({ "repository": stacks(query, &body["variables"]) })
+    } else if query.contains("reviews(states: PENDING") {
+        let begun: &[Value] = &[json!({ "id": "PRR_5" })];
+        json!({ "repository": { "pullRequest": {
+            "headRefOid": "a1".repeat(20),
+            "reviews": { "nodes": if fake.begun { begun } else { &[] } },
+        } } })
     } else if query.contains("viewerViewedState") {
         let last = !body["variables"]["after"].is_null();
         let (a, b) = if last { ("c", "d") } else { ("a", "b") };
@@ -175,7 +229,11 @@ async fn graphql(
             { "id": "T2", "comments": { "nodes": [] } },
         ] } } } })
     } else if query.contains("headRefOid state") {
-        json!({ "repository": { "pullRequest": { "headRefOid": "c", "state": "OPEN" } } })
+        let commits = match body["variables"]["number"] == 6 {
+            true => rerun(query),
+            false => Value::Null,
+        };
+        json!({ "repository": { "pullRequest": { "headRefOid": "c", "state": "OPEN", "commits": commits } } })
     } else if query.contains("before: $before") {
         let comments =
             json!({ "totalCount": 3, "nodes": [], "pageInfo": { "hasPreviousPage": false } });
@@ -211,6 +269,9 @@ async fn graphql(
                 } } } })
             }
             true => json!({ "repository": { "pullRequest": { "title": "Seven" } } }),
+            false if body["variables"]["number"] == 6 => {
+                json!({ "repository": { "pullRequest": { "commits": rerun(query) } } })
+            }
             false => json!({ "repository": { "pullRequest": null } }),
         }
     } else if query.contains("issueTemplates") {
@@ -302,10 +363,33 @@ async fn graphql(
     Json(json!({ "data": data })).into_response()
 }
 
+/// The last commit of a pull request whose one workflow was run again, which passed. GitHub says it
+/// failed, for the check cancelled in the run before.
+fn rerun(query: &str) -> Value {
+    assert!(query.contains("checkRunCountsByState { state count }"));
+    let check = |run: u32, went: &str| {
+        let of = json!({ "databaseId": run, "event": "push", "workflow": { "name": "ci" } });
+        json!({
+            "__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": went,
+            "checkSuite": { "workflowRun": of },
+        })
+    };
+    let count = |state: &str, count: u32| json!({ "state": state, "count": count });
+    let mut contexts = json!({
+        "checkRunCountsByState": [count("CANCELLED", 1), count("QUEUED", 0), count("SUCCESS", 1)],
+        "statusContextCountsByState": [],
+    });
+    if query.contains("conclusion detailsUrl") {
+        contexts["totalCount"] = 2.into();
+        contexts["nodes"] = json!([check(1, "CANCELLED"), check(2, "SUCCESS")]);
+    }
+    json!({ "nodes": [{ "commit": { "statusCheckRollup": { "state": "FAILURE", "contexts": contexts } } }] })
+}
+
 /// Pull requests with the branch each is into: 21 is merged, below 22 and 20 in stack 5, with 23
 /// on its top; 30 is on 31; 41 and 42 are on 40; 50 is alone; 60 is on 22, within the stack;
-/// and 70 is from the default branch.
-const CHAINED: [(u32, &str, u64); 12] = [
+/// 70 is from the default branch; and 80 and 81 are on one another, with 82 on 80.
+const CHAINED: [(u32, &str, u64); 15] = [
     (21, "main", 1),
     (22, "b21", 2),
     (20, "b22", 3),
@@ -318,6 +402,9 @@ const CHAINED: [(u32, &str, u64); 12] = [
     (50, "main", 0),
     (60, "b22", 0),
     (70, "release", 0),
+    (80, "b81", 0),
+    (81, "b80", 0),
+    (82, "b80", 0),
 ];
 
 fn chained((number, base, position): (u32, &str, u64)) -> Value {
@@ -396,7 +483,7 @@ async fn stacking(
     (StatusCode::from_u16(status).unwrap(), Json(answer)).into_response()
 }
 
-const MUTATIONS: [&str; 26] = [
+const MUTATIONS: [&str; 28] = [
     "createIssue",
     "updatePullRequestBranch",
     "unminimizeComment",
@@ -412,6 +499,8 @@ const MUTATIONS: [&str; 26] = [
     "convertPullRequestToDraft",
     "deleteRef",
     "addPullRequestReviewThreadReply",
+    "addPullRequestReviewThread",
+    "submitPullRequestReview",
     "updateIssueComment",
     "updatePullRequestReviewComment",
     "updatePullRequestReview",
@@ -446,6 +535,15 @@ fn mutation(fake: &mut Fake, query: &str, variables: &Value) -> axum::response::
     }
     let done = match name {
         "addPullRequestReviewThreadReply" => json!({ "comment": { "bodyHTML": "<p>ok</p>" } }),
+        // A line it does not have is not an error.
+        "addPullRequestReviewThread" if variables["line"] == 999 => json!({ "thread": null }),
+        "addPullRequestReviewThread" => {
+            let id = format!("PRRC_{}", variables["line"]);
+            json!({ "thread": { "comments": { "nodes": [{ "id": id }] } } })
+        }
+        "submitPullRequestReview" => {
+            json!({ "pullRequestReview": { "state": variables["event"] } })
+        }
         "createIssue" => json!({ "issue": { "number": 14 } }),
         "createCommitOnBranch" => json!({ "commit": { "oid": "d".repeat(40) } }),
         "resolveReviewThread" => json!({ "thread": { "isResolved": true } }),
@@ -487,7 +585,13 @@ async fn posted(
 ) -> axum::response::Response {
     let accept = headers[header::ACCEPT].to_str().unwrap();
     let asked = json!([uri.path(), body, accept]);
-    fake.lock().unwrap().asked.push(("post".into(), asked));
+    let mut fake = fake.lock().unwrap();
+    fake.asked.push(("post".into(), asked));
+    if fake.begun && uri.path().contains("/pulls/") {
+        let said = "User can only have one pending review per pull request";
+        let said = json!({ "message": "Unprocessable Entity", "errors": [said] });
+        return (StatusCode::UNPROCESSABLE_ENTITY, Json(said)).into_response();
+    }
     if body["line"] == 999 {
         let errors = [json!({ "message": "line must be part of the diff" })];
         let said = json!({ "message": "Validation Failed", "errors": errors });
@@ -517,7 +621,8 @@ async fn files(
 async fn commits(
     AxumState(fake): AxumState<GitHub>,
     Query(query): Query<HashMap<String, String>>,
-) -> Json<Value> {
+    uri: Uri,
+) -> axum::response::Response {
     (fake.lock().unwrap().asked).push(("commits".into(), json!(query["page"])));
     let commit = |n: usize| {
         json!({
@@ -525,12 +630,14 @@ async fn commits(
             "commit": { "message": format!("change {n}\n\nmore"), "author": { "name": "Ann", "date": "2026-12-20" } },
         })
     };
-    Json(match query["page"].as_str() {
+    let listed = match query["page"].as_str() {
         "1" => (0..100).map(commit).collect(),
+        "2" => (100..200).map(commit).collect(),
         _ => {
             json!([{ "sha": "f".repeat(40), "author": null, "commit": { "message": "last", "author": { "name": "Bo" } } }])
         }
-    })
+    };
+    (last_page(&uri, 3), Json(listed)).into_response()
 }
 
 async fn compared(
@@ -559,6 +666,20 @@ async fn commit(
     }))
 }
 
+/// The header by which a list's page says there are pages up to `last`, as GitHub has it.
+fn last_page(uri: &Uri, last: u32) -> [(header::HeaderName, String); 1] {
+    let to = |page: u32| {
+        format!(
+            "<https://api.github.com{}?per_page=100&page={page}>",
+            uri.path()
+        )
+    };
+    [(
+        header::LINK,
+        format!("{}; rel=\"next\", {}; rel=\"last\"", to(2), to(last)),
+    )]
+}
+
 /// What the pull request's actions send to the REST api.
 async fn rest(
     AxumState(fake): AxumState<GitHub>,
@@ -584,6 +705,13 @@ async fn rest(
         }
         "pulls" => json!({ "number": 24, "title": body["title"] }),
         "refs" => json!({ "node_id": "REF_1", "ref": body["ref"] }),
+        "labels" if path.contains("/many/") => {
+            let page = uri.query().unwrap().rsplit('=').next().unwrap().to_owned();
+            // The first asked for is the last answered.
+            let wait = 30 - page.parse::<u64>().unwrap();
+            tokio::time::sleep(Duration::from_millis(wait)).await;
+            return (last_page(&uri, 22), Json(json!([label(&page)]))).into_response();
+        }
         "labels" => json!([label("bug"), label("docs")]),
         "assignees" if method == "GET" => {
             json!([{ "login": "ann", "id": 1 }, { "login": "cy", "id": 2 }])
@@ -751,6 +879,11 @@ async fn contents(
         let said = json!({ "message": "Resource not accessible by integration" });
         return (StatusCode::FORBIDDEN, Json(said)).into_response();
     }
+    if uri.path().ends_with("parts.png") {
+        let parts = fake.lock().unwrap().parts.clone();
+        let sent = reqwest::get(parts).await.unwrap();
+        return Body::new(reqwest::Body::from(sent)).into_response();
+    }
     if uri.path().ends_with("big.bin") {
         return vec![0u8; detente::github::RAW_LIMIT + 1].into_response();
     }
@@ -781,6 +914,47 @@ async fn contents(
         "html_url": "https://github.com/o/r/blob/main/a.rs",
     }))
     .into_response()
+}
+
+/// Where `first` is answered, and `rest` once told to, with `head` saying how long both are.
+async fn in_parts(
+    head: &'static str,
+    first: Vec<u8>,
+    rest: &'static str,
+) -> (String, oneshot::Sender<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (go, told) = oneshot::channel();
+    tokio::spawn(async move {
+        let (mut to, _) = listener.accept().await.unwrap();
+        let _ = to.read(&mut [0; 1024]).await;
+        let head = format!("HTTP/1.1 200 OK\r\n{head}\r\n\r\n");
+        to.write_all(head.as_bytes()).await.unwrap();
+        // Refused, more than it reads is not waited for.
+        if to.write_all(&first).await.is_ok() && told.await.is_ok() {
+            to.write_all(rest.as_bytes()).await.unwrap();
+        }
+    });
+    (url, go)
+}
+
+/// Takes a while to answer, when it is slow, counting what is asked meanwhile.
+async fn slowly(
+    AxumState(fake): AxumState<GitHub>,
+    request: Request<Body>,
+    next: Next,
+) -> axum::response::Response {
+    let count = |by: isize| {
+        let (now, most) = &mut fake.lock().unwrap().under_way;
+        *now = now.wrapping_add_signed(by);
+        *most = (*most).max(*now);
+    };
+    if fake.lock().unwrap().slow {
+        count(1);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        count(-1);
+    }
+    next.run(request).await
 }
 
 /// The files or commits of a repository, as what is asked for names.
@@ -844,6 +1018,12 @@ async fn site(origin: &str) -> (TestServer, GitHub) {
 
 /// The site `config` describes, as [`site`] makes it.
 async fn site_with(config: Config) -> (TestServer, GitHub) {
+    let (router, github) = routes_with(config).await;
+    (TestServer::builder().save_cookies().build(router), github)
+}
+
+/// The routes of the site `config` describes, with a GitHub of its own.
+async fn routes_with(config: Config) -> (Router, GitHub) {
     let github: GitHub = Arc::new(Mutex::new(Fake {
         login: "Ann".into(),
         expires_in: 28800,
@@ -976,6 +1156,15 @@ async fn site_with(config: Config) -> (TestServer, GitHub) {
             "/repos/o/cut/pulls/{number}/commits",
             get(|| async { r#"[{ "sha": "1", "com"# }),
         )
+        // Answers longer than are read.
+        .route(
+            "/repos/o/vast/pulls/{number}/commits",
+            get(|| async { vec![b' '; detente::github::JSON_LIMIT + 1] }),
+        )
+        .route(
+            "/repos/o/vast/git/trees/HEAD",
+            get(|| async { vec![b' '; detente::github::TREE_LIMIT + 1] }),
+        )
         .route(
             "/repos/{owner}/{repo}/contents/{*path}",
             get(contents).put(put_contents),
@@ -995,6 +1184,7 @@ async fn site_with(config: Config) -> (TestServer, GitHub) {
             post(posted),
         )
         .route("/repos/{owner}/{repo}/pulls/{number}/reviews", post(posted))
+        .layer(from_fn_with_state(github.clone(), slowly))
         .with_state(github.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -1006,8 +1196,7 @@ async fn site_with(config: Config) -> (TestServer, GitHub) {
         api_url: url,
         ..config
     });
-    let router = service::router(state.unwrap());
-    (TestServer::builder().save_cookies().build(router), github)
+    (service::router(state.unwrap()), github)
 }
 
 fn config(origin: &str) -> Config {
@@ -1167,6 +1356,25 @@ async fn signing_in_goes_to_github_and_back_to_the_page() {
     assert_eq!(location(&kept), "/pr/o/r/8");
     let me: Value = server.get("/api/me").await.json();
     assert_eq!(me["login"], "Ann");
+}
+
+/// DWEB-4
+#[tokio::test]
+async fn signing_in_from_a_long_address_goes_back_to_its_page() {
+    let (server, _) = site("https://detente.example").await;
+    let some = format!("/issue/o/r/new?body={}", "x".repeat(2400));
+    let more = format!("/issue/o/r/new?body={}", "\"".repeat(2400));
+    for (from, to) in [(&*some, &*some), (&more, "/issue/o/r/new")] {
+        let sent = server.get("/login").add_query_param("next", from).await;
+        let cookie = sent.header("set-cookie");
+        let kept = cookie.to_str().unwrap().split(';').next().unwrap();
+        // Browsers drop a longer one.
+        assert!(kept.len() <= 4096, "{}", kept.len());
+        let url = reqwest::Url::parse(&location(&sent)).unwrap();
+        let state = url.query_pairs().find(|(name, _)| name == "state");
+        let back = callback(&server, "good", &state.unwrap().1).await;
+        assert_eq!(location(&back), to);
+    }
 }
 
 /// DWEB-4
@@ -1373,9 +1581,22 @@ async fn large_files_are_refused_and_the_larger_reads_are_counted() {
         .await;
     big.assert_status(StatusCode::PAYLOAD_TOO_LARGE);
     big.assert_json(&json!({ "error": "Too large to show here.", "kind": "too_large" }));
+    // The same of one whose length GitHub does not say, and of any answer.
+    let most = vec![0; detente::github::RAW_LIMIT];
+    for (rest, status) in [("", StatusCode::OK), ("x", StatusCode::PAYLOAD_TOO_LARGE)] {
+        let (parts, go) = in_parts("connection: close", most.clone(), rest).await;
+        github.lock().unwrap().parts = parts;
+        go.send(()).unwrap();
+        let raw = server
+            .get(&format!("/api/pull/o/r/7/raw?path=parts.png&ref={commit}"))
+            .await;
+        raw.assert_status(status);
+    }
+    let vast = server.get("/api/pull/o/vast/7/commits").await;
+    vast.assert_status(StatusCode::PAYLOAD_TOO_LARGE);
 
-    // 120 a minute for each login: one was made above.
-    for _ in 0..119 {
+    // 120 a minute for each login: three were made above.
+    for _ in 0..117 {
         server.get("/api/search?q=x").await.assert_status_ok();
     }
     let over = server.get("/api/search?q=x").await;
@@ -1390,9 +1611,91 @@ async fn large_files_are_refused_and_the_larger_reads_are_counted() {
             .await
             .assert_status(StatusCode::TOO_MANY_REQUESTS);
     }
-    assert_eq!(asked(&github, "variables").len(), 119, "none sent on");
+    assert_eq!(asked(&github, "variables").len(), 117, "none sent on");
     // Other reads go on.
     server.get("/api/pulls").await.assert_status_ok();
+}
+
+/// DWEB-38
+#[tokio::test]
+async fn a_file_is_passed_on_as_it_arrives() {
+    let (router, github) = routes_with(config(ORIGIN)).await;
+    let server = TestServer::new(router.clone());
+    let sent = server.get("/login").await;
+    let to = reqwest::Url::parse(&location(&sent)).unwrap();
+    let (_, state) = to.query_pairs().find(|(name, _)| name == "state").unwrap();
+    let back = server.get("/callback").add_cookies(sent.cookies());
+    let back = back.add_query_params([("code", "good"), ("state", &state)]);
+    let session = back.await.cookie("detente");
+
+    let (parts, go) = in_parts("content-length: 10", b"first".to_vec(), "later").await;
+    github.lock().unwrap().parts = parts;
+    let raw = format!("/api/pull/o/r/7/raw?path=parts.png&ref={}", "c".repeat(40));
+    let raw = Request::get(raw).header("cookie", session.stripped().to_string());
+    let raw = router.oneshot(raw.body(Body::empty()).unwrap());
+    let soon = Duration::from_secs(20);
+    let raw = tokio::time::timeout(soon, raw)
+        .await
+        .expect("answered before all is here")
+        .unwrap();
+    assert_eq!(raw.status(), StatusCode::OK);
+    assert_eq!(raw.headers()["content-type"], "image/png");
+    let mut body = raw.into_body();
+    let mut next = async || -> Bytes {
+        let part = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx));
+        let part = tokio::time::timeout(soon, part)
+            .await
+            .expect("sent on at once");
+        part.unwrap().unwrap().into_data().unwrap()
+    };
+    assert_eq!(next().await, "first");
+    go.send(()).unwrap();
+    assert_eq!(next().await, "later");
+}
+
+/// DWEB-38
+#[tokio::test]
+async fn two_trees_are_read_at_once() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    github.lock().unwrap().slow = true;
+    let read = || async { server.get("/api/repo/o/r/files").await };
+    for files in <[_; 4]>::from(tokio::join!(read(), read(), read(), read())) {
+        assert_eq!(files.json::<Value>()["more"], false);
+    }
+    assert_eq!(github.lock().unwrap().under_way, (0, 2));
+}
+
+/// DWEB-101
+#[tokio::test]
+async fn what_does_not_wait_for_another_answer_is_asked_for_at_once() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let one = |path: &str| json!({ "path": path, "start": 2, "end": 2, "text": "x" });
+    let applied = json!({ "commit": "c".repeat(40), "items": [one("a.rs"), one("b.rs")] });
+    for (path, body, most) in [
+        // The run, its jobs, and what the reader may do.
+        ("/api/repo/o/r/run/5", None, 3),
+        ("/api/repo/o/r/runs?state=going", None, 4),
+        // Down from the pull request, and up.
+        ("/api/pull/o/r/22/stack", None, 1),
+        ("/api/pull/o/r/30/stack", None, 2),
+        // The pages after the first.
+        ("/api/pull/o/r/7/commits", None, 2),
+        ("/api/repo/o/many/labels", None, 19),
+        ("/api/pull/o/r/7/suggestions", Some(applied), 2),
+    ] {
+        {
+            let mut fake = github.lock().unwrap();
+            (fake.slow, fake.under_way) = (true, (0, 0));
+        }
+        let answer = match body {
+            Some(body) => write(&server, path, body).await,
+            None => server.get(path).await,
+        };
+        answer.assert_status_ok();
+        assert_eq!(github.lock().unwrap().under_way, (0, most), "{path}");
+    }
 }
 
 /// DWEB-8
@@ -1437,6 +1740,21 @@ async fn an_answer_cut_short_is_no_answer_and_a_file_refused_says_why() {
     let refused = server.get(&raw("refused.rs")).await;
     refused.assert_status_forbidden();
     assert_eq!(refused.json::<Value>()["kind"], "not_installed");
+}
+
+/// DWEB-8
+#[tokio::test]
+async fn what_github_refuses_to_show_is_told_from_what_it_does_not_find() {
+    let (server, _) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let missing = server.get("/api/pull/kept/r/1").await;
+    missing.assert_status_not_found();
+    let kept = server.get("/api/pull/kept/r/2").await;
+    kept.assert_status(StatusCode::BAD_GATEWAY);
+    let said = "GitHub refused: Resource protected by organization SAML enforcement.";
+    kept.assert_json(&json!({ "error": said, "kind": "failed" }));
+    let part = server.get("/api/pull/kept/r/3").await;
+    part.assert_json(&json!({ "title": "Three", "commits": null }));
 }
 
 /// DWEB-7
@@ -1745,6 +2063,65 @@ async fn comments_and_reviews_are_posted_as_the_user() {
     assert!(failed.text().contains("line must be part of the diff"));
 }
 
+/// DWEB-100
+#[tokio::test]
+async fn a_review_begun_on_github_is_submitted_with_what_is_added() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let commit = "a1".repeat(20);
+    let review = |body: Value| write(&server, "/api/pull/o/r/7/review", body);
+    // Without one, there is nothing to send.
+    let nothing = json!({ "event": "COMMENT", "commit": commit });
+    review(nothing.clone()).await.assert_status_bad_request();
+
+    github.lock().unwrap().begun = true;
+    let one = json!({ "body": "one", "path": "a.rs", "line": 3, "side": "LEFT" });
+    let two = json!({ "body": "two", "path": "b.rs", "line": 9, "side": "RIGHT", "start_line": 7 });
+    let sent =
+        json!({ "event": "APPROVE", "body": "ok", "commit": commit, "comments": [one, two] });
+    let done = review(sent).await;
+    done.assert_json(&json!({ "state": "APPROVE" }));
+    review(nothing).await.assert_status_ok();
+    // One comment is not taken: the one added before it goes, to be sent again.
+    let gone = json!({ "body": "three", "path": "c.rs", "line": 999, "side": "RIGHT" });
+    let sent = json!({ "event": "APPROVE", "commit": commit, "comments": [one, gone] });
+    let failed = review(sent).await;
+    failed.assert_status(StatusCode::BAD_GATEWAY);
+    failed.assert_text_contains("GitHub did not take the comment on line 999 of c.rs.");
+    // What was pushed since the page was read is not approved unread.
+    let moved = review(json!({ "event": "APPROVE", "commit": "b".repeat(40) })).await;
+    moved.assert_status_bad_request();
+
+    let add = "addPullRequestReviewThread";
+    let first = json!([add, { "review": "PRR_5", "body": "one", "path": "a.rs", "line": 3, "side": "LEFT" }]);
+    let last = json!([add, {
+        "review": "PRR_5", "body": "three", "path": "c.rs", "line": 999, "side": "RIGHT",
+    }]);
+    assert_eq!(
+        asked(&github, "mutation"),
+        [
+            first.clone(),
+            json!([add, {
+                "review": "PRR_5", "body": "two", "path": "b.rs", "line": 9, "side": "RIGHT",
+                "from": 7, "fromSide": "RIGHT",
+            }]),
+            json!(["submitPullRequestReview", { "review": "PRR_5", "event": "APPROVE", "body": "ok" }]),
+            json!(["submitPullRequestReview", { "review": "PRR_5", "event": "COMMENT" }]),
+            first,
+            last,
+            json!(["deletePullRequestReviewComment", { "id": "PRRC_3" }]),
+        ]
+    );
+    assert!(asked(&github, "post").is_empty());
+
+    // GitHub takes no comment on a line beside it, which is said with what to do.
+    let line =
+        json!({ "body": "here", "path": "a.rs", "line": 3, "side": "LEFT", "commit": commit });
+    let refused = write(&server, "/api/pull/o/r/7/line", line).await;
+    refused.assert_status(StatusCode::BAD_GATEWAY);
+    refused.assert_text_contains("Add this to your review, or send your review first.");
+}
+
 /// DWEB-17, DWEB-20
 #[tokio::test]
 async fn threads_are_replied_to_and_resolved_and_files_marked_viewed() {
@@ -1952,6 +2329,8 @@ async fn a_repositorys_files_are_listed_at_once_and_read_at_a_ref() {
     // One GitHub cut short is not half shown: its directories are read one by one.
     let huge = server.get("/api/repo/o/r/files?ref=feat/huge").await;
     huge.assert_json(&json!({ "files": [], "more": true }));
+    let vast = server.get("/api/repo/o/vast/files").await;
+    vast.assert_json(&json!({ "files": [], "more": true }));
 
     let last = server
         .get("/api/repo/o/r/latest?ref=v1&path=/src/a.rs")
@@ -2057,14 +2436,14 @@ async fn commits_and_the_files_of_a_range_are_read() {
     sign_in(&server).await;
     let listed = server.get("/api/pull/o/r/7/commits").await.json::<Value>();
     let listed = listed.as_array().unwrap();
-    assert_eq!(listed.len(), 101);
-    assert_eq!(asked(&github, "commits"), [json!("1"), json!("2")]);
+    assert_eq!(listed.len(), 201);
+    assert_eq!(asked(&github, "commits").len(), 3);
     assert_eq!(
         listed[0],
         json!({ "sha": "f".repeat(40), "message": "last", "author": "Bo", "date": null })
     );
     assert_eq!(
-        listed[1]["message"], "change 99",
+        listed[1]["message"], "change 199",
         "newest first, first lines"
     );
     assert_eq!(listed[1]["author"], "ann");
@@ -2441,7 +2820,9 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
     act(json!({ "action": "label", "name": " ", "on": true }))
         .await
         .assert_status_bad_request();
-    act(json!({ "action": "delete_branch", "id": "R1" }))
+    // The id of a branch grows with its name.
+    let long = format!("REF_{}", "k".repeat(400));
+    act(json!({ "action": "delete_branch", "id": long }))
         .await
         .assert_json(&json!({ "deleted": true }));
     act(json!({ "action": "rerun", "run": 5 }))
@@ -2572,6 +2953,15 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
     labels.assert_json(&bugs);
     // DWEB-75: and without one of its pull requests.
     server.get("/api/repo/o/r/labels").await.assert_json(&bugs);
+    // All of them, in their order, of the twenty hundreds that are read.
+    let many = server
+        .get("/api/repo/o/many/labels")
+        .await
+        .json::<Vec<Value>>();
+    let names: Vec<u32> = (many.iter())
+        .map(|l| l["name"].as_str().unwrap().parse().unwrap())
+        .collect();
+    assert_eq!(names, (1..=20).collect::<Vec<u32>>());
     let odd = server.get("/api/repo/o/%2E%2E/labels").await;
     odd.assert_status_not_found();
     let log = server.get("/api/pull/o/r/7/log/11").await;
@@ -2585,7 +2975,33 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
     // Only the end is asked for, and without the token: the log is kept elsewhere.
     assert_eq!(asked(&github, "log"), [json!(["bytes=-262144", false])]);
     let head = server.get("/api/pull/o/r/7/head").await;
-    head.assert_json(&json!({ "headRefOid": "c", "state": "OPEN" }));
+    head.assert_json(&json!({ "headRefOid": "c", "state": "OPEN", "commits": null }));
+}
+
+/// DWEB-31
+#[tokio::test]
+async fn the_checks_of_a_run_replaced_are_no_change_to_the_page() {
+    let (server, _) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let checks = async |path: &str| {
+        let read = server.get(path).await.json::<Value>();
+        read["commits"]["nodes"][0]["commit"]["statusCheckRollup"].clone()
+    };
+    let shown = checks("/api/pull/o/r/6").await;
+    assert_eq!(
+        (&shown["state"], &shown["contexts"]["totalCount"]),
+        (&json!("SUCCESS"), &json!(1))
+    );
+    let now = checks("/api/pull/o/r/6/head").await;
+    let tally = "FAILURE CANCELLED:1 SUCCESS:1";
+    assert_eq!(
+        now,
+        json!({ "state": "FAILURE", "contexts": {}, "tally": tally, "running": false })
+    );
+    assert_eq!(
+        (&shown["tally"], &shown["running"]),
+        (&json!(tally), &json!(false))
+    );
 }
 
 /// DWEB-32, DWEB-34
@@ -2915,6 +3331,7 @@ async fn a_stack_is_read_from_the_bottom_up() {
     assert_eq!(read(60).await["offered"], Value::Null);
     let forked = read(40).await;
     assert_eq!(numbers(&forked, "branches"), [41, 42]);
+    assert_eq!(numbers(&read(80).await, "layers"), [81, 80, 82]);
     for alone in [50, 70] {
         assert_eq!(read(alone).await, Value::Null, "{alone}");
     }
@@ -3060,14 +3477,28 @@ async fn workflow_runs_are_listed_read_and_approved_as_the_user() {
     let some: Value = server.get(some).await.json();
     assert_eq!(some["more"], false);
     assert_eq!(ids(some), [9, 7, 5]);
+    let going = server.get("/api/repo/o/r/runs?state=going").await.json();
+    assert_eq!(ids(going), [9, 7, 5]);
+    let asked_for = asked(&github, "runs");
+    let mut asked_for: Vec<&str> = asked_for.iter().map(|q| q.as_str().unwrap()).collect();
+    // Those of one list are asked for at once.
+    asked_for[1..3].sort();
+    asked_for[4..7].sort();
+    asked_for[7..].sort();
     assert_eq!(
-        asked(&github, "runs"),
+        asked_for,
         [
-            json!("per_page=50"),
-            json!("per_page=50&status=waiting"),
-            json!("per_page=50&status=action_required"),
-            json!(format!("per_page=50&head_sha={head}")),
-            json!("per_page=50&status=failure&branch=fix/a%26b&page=2"),
+            "per_page=50",
+            "per_page=50&status=action_required",
+            "per_page=50&status=waiting",
+            &format!("per_page=50&head_sha={head}"),
+            "per_page=50&status=failure&branch=fix/a%26b&page=2",
+            "per_page=50&status=startup_failure&branch=fix/a%26b&page=2",
+            "per_page=50&status=timed_out&branch=fix/a%26b&page=2",
+            "per_page=50&status=in_progress",
+            "per_page=50&status=pending",
+            "per_page=50&status=queued",
+            "per_page=50&status=requested",
         ]
     );
     for (path, status) in [
@@ -3829,23 +4260,22 @@ async fn errors_in_the_page_are_reported_a_few_at_a_time() {
 async fn the_repositories_reached_are_listed_and_installing_is_asked_about_once() {
     let (server, github) = site(ORIGIN).await;
     server.get("/api/repos").await.assert_status_unauthorized();
-    github.lock().unwrap().installations = 2;
+    github.lock().unwrap().installations = 3;
     sign_in(&server).await;
-    // Those of each installation, the ones pushed to last first.
+    // All those of each installation but the one refused, the ones pushed to last first.
     let listed: Value = server.get("/api/repos").await.json();
     let names: Vec<&str> = (listed.as_array().unwrap().iter())
         .map(|repo| repo["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["o/secret", "p/mid", "o/old"]);
-    assert_eq!(listed[0]["private"], true);
-    assert_eq!(listed[0]["pushedAt"], "2026-12-20T00:00:00Z");
-    assert_eq!(
-        asked(&github, "repositories"),
-        [
-            "/user/installations/1/repositories?per_page=100",
-            "/user/installations/2/repositories?per_page=100"
-        ]
-    );
+    assert_eq!(names, ["o/new", "o/secret", "p/mid", "o/old"]);
+    assert_eq!(listed[1]["private"], true);
+    assert_eq!(listed[1]["pushedAt"], "2026-12-20T00:00:00Z");
+    assert_eq!(asked(&github, "repositories").len(), 4);
+    github.lock().unwrap().refuse = Some(StatusCode::FORBIDDEN);
+    let refused = server.get("/api/repos").await;
+    refused.assert_status(StatusCode::BAD_GATEWAY);
+    refused.assert_text_contains("SAML enforcement");
+    github.lock().unwrap().refuse = None;
 
     // Once the page has seen the app installed, it is not asked about again.
     let before = asked(&github, "installations").len();

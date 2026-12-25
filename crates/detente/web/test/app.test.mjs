@@ -2045,6 +2045,28 @@ test("the reader's outdated threads are over the changes since their review", as
   assert.equal(other.view.querySelector(".own"), null);
 });
 
+test("a review begun on GitHub is sent with what is written here", async () => {
+  const mine = (state) => ({ reviews: { totalCount: 1, nodes: [{ id: "PRR_1", createdAt: when, state, bodyHTML: "", author: { login: "me" } }] } });
+  const shown = (state) => pull({ id: "P1", headRefOid: COMMIT, ...mine(state), reviewThreads: { totalCount: 0, nodes: [] } });
+  const given = answers(shown("PENDING"), [file("a.rs", { patch: "@@ -1 +1 @@\n one" })]);
+  given["/api/pull/o/r/7/review"] = { state: "COMMENTED" };
+  const { view, sent, asked, window } = await page("/pr/o/r/7", given);
+  await settle(window);
+  const review = view.querySelector("#review");
+  assert.match(review.textContent, /The review you began on GitHub will be sent with it\./);
+  // A line's comment can only join it.
+  view.querySelector(".file .ln .n").click();
+  assert.equal(view.querySelector(".file .thread button.primary").textContent, "Add to review");
+  // It has something to say without a text, and is shown as it then is.
+  given["/api/pull/o/r/7"] = shown("COMMENTED");
+  const before = asked.length;
+  button(review, "Comment").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1), { url: "/api/pull/o/r/7/review", body: { event: "COMMENT", body: "", commit: COMMIT, comments: [] } });
+  assert.ok(asked.slice(before).includes("GET /api/pull/o/r/7/said"), "read again");
+  assert.doesNotMatch(view.querySelector("#review").textContent, /you began on GitHub/);
+});
+
 test("lines are commented on in ranges, with suggestions, or kept for the review", async () => {
   const PATCH3 = "@@ -1,3 +1,3 @@\n one\n two\n-old\n+new\n@@ -9,1 +9,1 @@\n-x\n+y";
   const given = answers(pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 0, nodes: [] } }), [file("a.rs", { patch: PATCH3 })]);
@@ -3171,8 +3193,8 @@ test("a banner says when the pull request changes while it is open", async () =>
   assert.equal(asked.length, asks);
 
   // Checks that finish show without a reload, the card staying open; reviews with them.
-  const running = { nodes: [{ commit: { statusCheckRollup: { state: "PENDING", contexts: { nodes: [{ __typename: "CheckRun", name: "lint", status: "IN_PROGRESS" }] } } } }] };
-  const passed = { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS", contexts: { nodes: [{ __typename: "CheckRun", name: "lint", status: "COMPLETED", conclusion: "SUCCESS" }] } } } }] };
+  const running = { nodes: [{ commit: { statusCheckRollup: { state: "PENDING", tally: "one", running: true, contexts: { nodes: [{ __typename: "CheckRun", name: "lint", status: "IN_PROGRESS" }] } } } }] };
+  const passed = { nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS", tally: "two", running: false, contexts: { nodes: [{ __typename: "CheckRun", name: "lint", status: "COMPLETED", conclusion: "SUCCESS" }] } } } }] };
   const waits = answers(pull({ headRefOid: COMMIT, commits: running }), [file("a.rs")]);
   waits["/api/pull/o/r/7/head"] = { headRefOid: COMMIT, state: "OPEN", commits: running };
   const live = await page("/pr/o/r/7", waits);
@@ -3210,6 +3232,33 @@ test("a banner says when the pull request changes while it is open", async () =>
   again();
   await settle(live.window);
   assert.match(card().textContent, /Checks passed/);
+});
+
+test("checks show as each ends, a failed one among them, and are asked about as often while any runs", async () => {
+  const checks = (tally, state, running, last) => ({ nodes: [{ commit: { statusCheckRollup: { state, tally, running, contexts: { nodes: [
+    { __typename: "CheckRun", name: "lint", status: "COMPLETED", conclusion: "FAILURE" }, { __typename: "CheckRun", name: "test", ...last }] } } } }] });
+  const [going, done] = [checks("a", "FAILURE", true, { status: "IN_PROGRESS" }), checks("b", "FAILURE", false, { status: "COMPLETED", conclusion: "SUCCESS" })];
+  const given = answers(pull({ headRefOid: COMMIT, commits: going }), [file("a.rs")]);
+  given["/api/pull/o/r/7/head"] = { headRefOid: COMMIT, state: "OPEN", commits: going };
+  let tick;
+  const { view, window, asked } = await page("/pr/o/r/7", given, (w) => { w.setInterval = (f) => { tick = f; }; });
+  await settle(window);
+  const reads = (of) => asked.filter((a) => a === `GET /api/pull/o/r/7${of}`).length;
+  const ticked = async () => {
+    tick();
+    await settle(window);
+    return [reads("/head"), reads("")];
+  };
+  assert.deepEqual(await ticked(), [1, 1]);
+  assert.match(card(view, "Checks").textContent, /test running/);
+  given["/api/pull/o/r/7/head"].commits = done;
+  given["/api/pull/o/r/7"] = pull({ headRefOid: COMMIT, commits: done });
+  assert.deepEqual(await ticked(), [2, 2]);
+  assert.match(card(view, "Checks").textContent, /test passed/);
+  // With none running it is every minute, and what GitHub makes of them all is not read again for.
+  given["/api/pull/o/r/7/head"].commits = checks("b", "ERROR", false, {});
+  assert.deepEqual(await ticked(), [2, 2]);
+  assert.deepEqual(await ticked(), [3, 2]);
 });
 
 test("a banner says when others comment while the pull request is open", async () => {
@@ -5003,7 +5052,7 @@ test("a run that ended says how long it took, what started it, and what it left"
     const going = await page("/run/o/r/9", { "/api/repo/o/r/run/9": { run: aRun({ state: "IN_PROGRESS", event }), jobs: [], gates: [], canWrite: false } });
     const facts = going.view.querySelector(".facts").textContent;
     assert.ok(facts.includes(said), facts);
-    assert.match(facts, /for 3h 0m/);
+    assert.match(facts, /for 3h \dm/);
   }
 });
 

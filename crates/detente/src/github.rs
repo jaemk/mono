@@ -3,11 +3,19 @@
 use reqwest::Response;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::{
+    future::{poll_fn, Future},
+    task::Poll,
+    time::Duration,
+};
 
 use crate::{
     session::{now, Session},
     Resources,
 };
+
+/// How long GitHub may take to answer, and to go on with an answer.
+pub const WAIT: Duration = Duration::from_secs(30);
 
 #[derive(Debug)]
 pub enum Error {
@@ -35,10 +43,20 @@ impl From<reqwest::Error> for Error {
 
 /// What GitHub says when the app is not installed where it is asked about (DWEB-22).
 const NOT_INSTALLED: &str = "Resource not accessible by integration";
+/// What it says of a comment on a line or a file while the user has a review not submitted
+/// (DWEB-100).
+const BEGUN_ALREADY: &str = "can only have one pending review";
 
 fn refused(said: &str, how: &str) -> Error {
     if said.contains(NOT_INSTALLED) {
         return Error::NotInstalled;
+    }
+    if said.contains(BEGUN_ALREADY) {
+        return Error::Failed(
+            "You began a review on GitHub and did not submit it. Add this to your review, or \
+             send your review first."
+                .into(),
+        );
     }
     // What GraphQL says of either limit, in a 200.
     match said.to_ascii_lowercase().contains("rate limit") {
@@ -249,6 +267,21 @@ async fn reach(state: &Resources, sent: reqwest::RequestBuilder) -> Result<Respo
     }
 }
 
+/// What was wrong, as `body` of GitHub's REST API says: the first of its `errors`, which are texts
+/// or say a `message` or a `field` and a `code`, else that it was refused.
+fn reason(body: &Value) -> String {
+    let errors = &body["errors"];
+    let first = errors.get(0).unwrap_or(errors);
+    if let Some(text) = first.as_str().or(first["message"].as_str()) {
+        return text.to_owned();
+    }
+    let code = first["code"].as_str().map(|code| code.replace('_', " "));
+    match (first["field"].as_str(), code) {
+        (Some(field), Some(code)) => format!("{field} {code}"),
+        _ => (body["message"].as_str().unwrap_or("nothing more")).to_owned(),
+    }
+}
+
 /// What `answer`, which is not of a success, says went wrong.
 async fn refusal(answer: Response) -> Error {
     let status = answer.status();
@@ -265,12 +298,27 @@ async fn refusal(answer: Response) -> Error {
         (404 | 410, _) => Error::NotFound,
         (_, Some(wait)) => Error::RateLimited(wait),
         _ => {
-            let body: Value = answer.json().await.unwrap_or_default();
-            // What was wrong, when GitHub says, else that it was refused.
-            let wrong = body["errors"][0]["message"].as_str();
-            let said = wrong.or(body["message"].as_str()).unwrap_or("nothing more");
-            refused(said, &format!("GitHub said {status}"))
+            let body = body_of(answer).await.unwrap_or_default();
+            refused(&reason(&body), &format!("GitHub said {status}"))
         }
+    }
+}
+
+/// GitHub's answer to `sent`, when it is of a success.
+async fn answered(
+    state: &Resources,
+    sent: reqwest::RequestBuilder,
+    token: &str,
+    accept: &str,
+) -> Result<Response, Error> {
+    let sent = sent
+        .bearer_auth(token)
+        .header("accept", accept)
+        .header("x-github-api-version", "2022-11-28");
+    let answer = reach(state, sent).await?;
+    match answer.status().is_success() {
+        true => Ok(answer),
+        false => Err(refusal(answer).await),
     }
 }
 
@@ -280,15 +328,7 @@ async fn read(
     token: &str,
     accept: &str,
 ) -> Result<Value, Error> {
-    let sent = sent
-        .bearer_auth(token)
-        .header("accept", accept)
-        .header("x-github-api-version", "2022-11-28");
-    let answer = reach(state, sent).await?;
-    match answer.status().is_success() {
-        true => body_of(answer).await,
-        false => Err(refusal(answer).await),
-    }
+    body_of(answered(state, sent, token, accept).await?).await
 }
 
 /// Asks for one of the calls of stacked pull requests, which came with a later version of the
@@ -325,20 +365,100 @@ pub async fn stacked(
     }
 }
 
+/// The most of an answer in JSON that is read (DWEB-38).
+pub const JSON_LIMIT: usize = 16 * 1024 * 1024;
+
 async fn body_of(answer: Response) -> Result<Value, Error> {
-    let body = answer.bytes().await?;
+    let body = all_of(answer, JSON_LIMIT).await?;
     // Some are answered with nothing (a branch deleted, a run started again); one cut short
     // must not pass for that.
-    if body.is_empty() {
-        return Ok(Value::Null);
+    match body.is_empty() {
+        true => Ok(Value::Null),
+        false => understood(&body),
     }
-    serde_json::from_slice(&body)
+}
+
+/// `answer`'s bytes, when they are no more than `most`.
+async fn all_of(mut answer: Response, most: usize) -> Result<Vec<u8>, Error> {
+    let length = answer.content_length().unwrap_or(0);
+    if length > most as u64 {
+        return Err(Error::TooLarge);
+    }
+    let mut bytes = Vec::with_capacity(length as usize);
+    // The length may be unsaid.
+    while let Some(chunk) = answer.chunk().await? {
+        if bytes.len() + chunk.len() > most {
+            return Err(Error::TooLarge);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+/// What an answer in JSON says.
+pub fn understood<'a, T: Deserialize<'a>>(body: &'a [u8]) -> Result<T, Error> {
+    serde_json::from_slice(body)
         .map_err(|_| Error::Failed("GitHub's answer was not understood".into()))
 }
 
 pub async fn get(state: &Resources, token: &str, path: &str) -> Result<Value, Error> {
     let url = format!("{}{path}", state.config.api_url);
     read(state, state.http.get(url), token, JSON).await
+}
+
+/// What each of `asked` comes to, in their order, waiting for all of them at once.
+pub async fn together<F: Future>(asked: impl IntoIterator<Item = F>) -> Vec<F::Output> {
+    let asked = asked.into_iter().map(|one| (Box::pin(one), None));
+    let mut asked: Vec<_> = asked.collect();
+    poll_fn(|cx| {
+        for (one, done) in asked.iter_mut().filter(|(_, done)| done.is_none()) {
+            if let Poll::Ready(output) = one.as_mut().poll(cx) {
+                *done = Some(output);
+            }
+        }
+        match asked.iter().all(|(_, done)| done.is_some()) {
+            true => Poll::Ready(()),
+            false => Poll::Pending,
+        }
+    })
+    .await;
+    asked.into_iter().filter_map(|(_, done)| done).collect()
+}
+
+/// The number of a list's last page, as the `Link` header of its first says when there are more.
+fn last_page(link: &str) -> Option<u32> {
+    let last = link.split(',').find(|to| to.contains("rel=\"last\""))?;
+    let page = last
+        .split(['?', '&', '>'])
+        .find_map(|part| part.strip_prefix("page="))?;
+    page.parse().ok()
+}
+
+/// The `rows` of each page of the list at `path`, of `most` hundreds: the first page says how many
+/// there are, and the others are asked for at once.
+pub async fn get_all<F: Fn(Value) -> Vec<Value>>(
+    state: &Resources,
+    token: &str,
+    path: &str,
+    most: u32,
+    rows: F,
+) -> Result<Vec<Value>, Error> {
+    let rows = &rows;
+    let page = |number: u32| async move {
+        let url = format!("{}{path}?per_page=100&page={number}", state.config.api_url);
+        let answer = answered(state, state.http.get(url), token, JSON).await?;
+        let link = answer
+            .headers()
+            .get("link")
+            .and_then(|link| link.to_str().ok());
+        let last = link.and_then(last_page).unwrap_or(number);
+        Ok::<_, Error>((rows(body_of(answer).await?), last))
+    };
+    let (mut all, last) = page(1).await?;
+    for next in together((2..=last.min(most)).map(page)).await {
+        all.extend(next?.0);
+    }
+    Ok(all)
 }
 
 /// As [`get`], with what people wrote as the HTML GitHub makes of it (`body_html`).
@@ -421,15 +541,34 @@ pub async fn get_tail(state: &Resources, token: &str, path: &str) -> Result<Stri
     }
 }
 
-/// A file's bytes as GitHub keeps them, when it is no more than `RAW_LIMIT`.
-pub async fn get_raw(state: &Resources, token: &str, path: &str) -> Result<Vec<u8>, Error> {
-    get_as(state, token, path, "application/vnd.github.raw").await
+/// The most of a repository's tree that is read. GitHub gives up to 100,000 entries.
+pub const TREE_LIMIT: usize = 24 * 1024 * 1024;
+/// How long a file may take to pass through to a slow phone.
+const PASSING: Duration = Duration::from_secs(600);
+
+/// A file as GitHub keeps it, when it is no more than `RAW_LIMIT`: passed on as it arrives.
+pub async fn get_raw(state: &Resources, token: &str, path: &str) -> Result<reqwest::Body, Error> {
+    let answer = get_as(state, token, path, "application/vnd.github.raw", PASSING).await?;
+    match answer.content_length() {
+        // No more than that arrives.
+        Some(length) if length <= RAW_LIMIT as u64 => Ok(answer.into()),
+        _ => {
+            let _held = state.whole.acquire().await;
+            Ok(all_of(answer, RAW_LIMIT).await?.into())
+        }
+    }
 }
 
 /// The HTML GitHub makes of a file written in Markdown or another markup, which it has cleaned.
 pub async fn get_html(state: &Resources, token: &str, path: &str) -> Result<String, Error> {
-    let html = get_as(state, token, path, "application/vnd.github.html").await?;
+    let answer = get_as(state, token, path, "application/vnd.github.html", WAIT).await?;
+    let html = all_of(answer, RAW_LIMIT).await?;
     Ok(String::from_utf8_lossy(&html).into_owned())
+}
+
+/// The tree at `path` as GitHub writes it, when it is no more than `TREE_LIMIT`.
+pub async fn get_tree(state: &Resources, token: &str, path: &str) -> Result<Vec<u8>, Error> {
+    all_of(get_as(state, token, path, JSON, WAIT).await?, TREE_LIMIT).await
 }
 
 async fn get_as(
@@ -437,31 +576,10 @@ async fn get_as(
     token: &str,
     path: &str,
     accept: &str,
-) -> Result<Vec<u8>, Error> {
+    within: Duration,
+) -> Result<Response, Error> {
     let url = format!("{}{path}", state.config.api_url);
-    let sent = state.http.get(url).bearer_auth(token);
-    let sent = sent.header("accept", accept);
-    let mut answer = reach(state, sent).await?;
-    match answer.status().as_u16() {
-        200..=299 => {
-            if answer
-                .content_length()
-                .is_some_and(|n| n > RAW_LIMIT as u64)
-            {
-                return Err(Error::TooLarge);
-            }
-            // The length may be unsaid, or wrong.
-            let mut bytes = Vec::new();
-            while let Some(chunk) = answer.chunk().await? {
-                bytes.extend_from_slice(&chunk);
-                if bytes.len() > RAW_LIMIT {
-                    return Err(Error::TooLarge);
-                }
-            }
-            Ok(bytes)
-        }
-        _ => Err(refusal(answer).await),
-    }
+    answered(state, state.http.get(url).timeout(within), token, accept).await
 }
 
 pub async fn delete(state: &Resources, token: &str, path: &str) -> Result<Value, Error> {
@@ -520,8 +638,19 @@ fn without_preview(query: &str) -> Option<String> {
     })
 }
 
+/// Whether `data` holds nothing of what was asked for.
+fn nothing(data: &Value) -> bool {
+    match data {
+        Value::Null => true,
+        Value::Object(parts) => parts.values().all(nothing),
+        _ => false,
+    }
+}
+
 /// `query`'s data. Parts GitHub refuses (checks the app may not read, say) are null in it, and
-/// what is in preview is left out when it is why the query is refused.
+/// what is in preview is left out when it is why the query is refused. What it does not find is
+/// null too; when that is all, for another reason (an organization's single sign on, say), it is
+/// refused with that.
 pub async fn graphql(
     state: &Resources,
     token: &str,
@@ -539,9 +668,12 @@ pub async fn graphql(
         answer = ask(state, token, &settled, variables).await?;
         data = answer["data"].take();
     }
-    if data.is_null() {
-        let said = answer["errors"][0]["message"].as_str();
-        let said = said.unwrap_or("nothing more");
+    let errors = answer["errors"].as_array();
+    let mut errors = errors.into_iter().flatten();
+    let refusal = errors.find(|error| error["type"] != "NOT_FOUND");
+    if data.is_null() || (refusal.is_some() && nothing(&data)) {
+        let error = refusal.unwrap_or(&answer["errors"][0]);
+        let said = error["message"].as_str().unwrap_or("nothing more");
         return Err(refused(said, "GitHub refused"));
     }
     Ok(data)
@@ -578,6 +710,36 @@ pub fn branches(repository: &Value) -> (Vec<Value>, bool) {
     let total = repository["branches"]["totalCount"].as_u64().unwrap_or(0);
     let more = total > found.len() as u64;
     (found, more)
+}
+
+/// Puts in `rollup`, as [`PULL`] and [`HEAD`] ask for a commit's checks, what changes whenever one
+/// of them does (`tally`), and whether any is yet to end (`running`), in place of how many are in
+/// each state (DWEB-31).
+pub fn tally(rollup: &mut Value) {
+    let Some(rollup) = rollup.as_object_mut() else {
+        return;
+    };
+    let mut tally = rollup["state"].as_str().unwrap_or("").to_owned();
+    let mut running = tally == "PENDING";
+    let mut contexts = (rollup.get_mut("contexts")).and_then(Value::as_object_mut);
+    for of in ["checkRunCountsByState", "statusContextCountsByState"] {
+        let counts = contexts.as_mut().and_then(|all| all.remove(of));
+        for counted in counts
+            .as_ref()
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let (state, count) = (counted["state"].as_str(), counted["count"].as_u64());
+            if let (Some(state), Some(1..)) = (state, count) {
+                running |=
+                    ["EXPECTED", "IN_PROGRESS", "PENDING", "QUEUED", "WAITING"].contains(&state);
+                tally += &format!(" {state}:{}", counted["count"]);
+            }
+        }
+    }
+    rollup.insert("tally".into(), tally.into());
+    rollup.insert("running".into(), running.into());
 }
 
 /// Leaves `rollup`, what [`PULL`] says of a commit's checks, with those of the last run of each
@@ -825,14 +987,18 @@ query($owner: String!, $name: String!, $number: Int!) {
       }
       commits(last: 1) { totalCount nodes { commit { statusCheckRollup {
         state
-        contexts(first: 100) { totalCount nodes {
-          __typename
-          ... on CheckRun {
-            name status conclusion detailsUrl databaseId
-            checkSuite { workflowRun { databaseId event workflow { name } } }
+        contexts(first: 100) {
+          totalCount
+          checkRunCountsByState { state count } statusContextCountsByState { state count }
+          nodes {
+            __typename
+            ... on CheckRun {
+              name status conclusion detailsUrl databaseId
+              checkSuite { workflowRun { databaseId event workflow { name } } }
+            }
+            ... on StatusContext { context state targetUrl }
           }
-          ... on StatusContext { context state targetUrl }
-        } }
+        }
       } } } }
       # Apart from them, so the checks are there where this is refused.
       required: commits(last: 1) { nodes { commit { statusCheckRollup {
@@ -1132,6 +1298,29 @@ mutation($id: ID!, $body: String!) {
   }
 }"#;
 
+/// The head, and the review the user began and did not submit, which GitHub gives no one else.
+pub const BEGUN: &str = r#"
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) { headRefOid reviews(states: PENDING, first: 1) { nodes { id } } }
+  }
+}"#;
+
+/// Adds a comment on a line, or on those `$from` it, to a review not submitted.
+pub const ADD_COMMENT: &str = r#"
+mutation($review: ID!, $body: String!, $path: String!, $line: Int!, $side: DiffSide!, $from: Int, $fromSide: DiffSide) {
+  addPullRequestReviewThread(input: {
+    pullRequestReviewId: $review, body: $body, path: $path, line: $line, side: $side, startLine: $from, startSide: $fromSide
+  }) { thread { comments(first: 1) { nodes { id } } } }
+}"#;
+
+pub const SUBMIT_REVIEW: &str = r#"
+mutation($review: ID!, $event: PullRequestReviewEvent!, $body: String) {
+  submitPullRequestReview(input: { pullRequestReviewId: $review, event: $event, body: $body }) {
+    pullRequestReview { state }
+  }
+}"#;
+
 pub const RESOLVE: &str = r#"
 mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { isResolved } } }"#;
 
@@ -1239,7 +1428,10 @@ query($owner: String!, $name: String!, $number: Int!) {
       comments(last: 10) { nodes { id viewerDidAuthor author { login } } }
       # One on a line, or a reply to it, is in a review of its own.
       reviews(last: 10) { nodes { id state viewerDidAuthor author { login } } }
-      commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+      commits(last: 1) { nodes { commit { statusCheckRollup {
+        state
+        contexts { checkRunCountsByState { state count } statusContextCountsByState { state count } }
+      } } } }
     }
   }
 }"#;
@@ -1277,3 +1469,51 @@ mutation($id: ID!) {
 
 pub const DELETE_REF: &str = r#"
 mutation($id: ID!) { deleteRef(input: { refId: $id }) { clientMutationId } }"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn what_is_asked_together_does_not_wait_for_one_another() {
+        let both = tokio::sync::Barrier::new(2);
+        let one = |name: &'static str| {
+            let both = &both;
+            async move {
+                both.wait().await;
+                name
+            }
+        };
+        assert_eq!(together([one("a"), one("b")]).await, ["a", "b"]);
+    }
+
+    #[test]
+    fn the_last_page_of_a_list_is_the_one_its_link_names() {
+        let to = |page: u32, rel: &str| {
+            format!("<https://api.github.com/repositories/5/labels?per_page=100&page={page}>; rel=\"{rel}\"")
+        };
+        let more = [to(2, "next"), to(11, "last")].join(", ");
+        assert_eq!(last_page(&more), Some(11));
+        assert_eq!(last_page(&to(1, "first")), None);
+        assert_eq!(last_page("<https://x/labels>; rel=\"last\""), None);
+    }
+
+    #[test]
+    fn a_refusal_says_what_was_wrong() {
+        let said = |errors: Value| reason(&json!({ "message": "Refused", "errors": errors }));
+        assert_eq!(said(json!([{ "message": "not a line" }])), "not a line");
+        assert_eq!(said(json!(["one at a time", "x"])), "one at a time");
+        assert_eq!(said(json!("not now")), "not now");
+        let coded = json!([{ "resource": "Label", "field": "name", "code": "already_exists" }]);
+        assert_eq!(said(coded), "name already exists");
+        for nothing in [
+            Value::Null,
+            json!([]),
+            json!([{ "code": "custom" }]),
+            json!([7]),
+        ] {
+            assert_eq!(said(nothing), "Refused");
+        }
+        assert_eq!(reason(&Value::Null), "nothing more");
+    }
+}

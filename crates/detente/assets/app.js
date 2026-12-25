@@ -2850,7 +2850,7 @@
           const did = { APPROVED: "approved this", CHANGES_REQUESTED: "requested changes" }[state] || "commented";
           tell(fresh.length > 1 ? `${fresh.length} new comments. ` : `${who(author)} ${did}. `);
         }
-        if (rollup(now)?.state !== rollup(page.pull)?.state || turned(now, page.pull)) await page.changed();
+        if (rollup(now)?.tally !== rollup(page.pull)?.tally || turned(now, page.pull)) await page.changed();
       } catch (error) {
         // Tried again later: after the wait, when it is the limit.
         if (error.kind === "rate_limited") limitedUntil = Date.now() + (error.retryAfter || 300) * 1000;
@@ -2861,7 +2861,7 @@
     let ticks = 0;
     const every = window.setInterval(() => {
       ticks += 1;
-      if (ticks % 2 === 0 || rollup(page.pull)?.state === "PENDING") check();
+      if (ticks % 2 === 0 || rollup(page.pull)?.running) check();
     }, 30000);
     document.addEventListener("visibilitychange", check);
     unwatch = () => {
@@ -4014,7 +4014,7 @@
         holder.replaceWith(draftBox(made, page));
       }]], [side === "RIGHT" && suggest, cancel], kept);
       // With a review under way, a comment most likely joins it.
-      if (page.pending.ready.length) write.lead(write.buttons[1]);
+      if (page.waits()) write.lead(write.buttons[1]);
       d.label = () => {
         const { line, start_line } = lines();
         const said = start_line ? `Comment on lines ${start_line}-${line}` : `Comment on line ${line}`;
@@ -4414,13 +4414,17 @@
     const { api, pull, pending } = page;
     const posted = el("div", {});
     const waiting = el("p", { class: "small wait" });
+    // One begun on GitHub goes with what is sent here: GitHub takes no second beside it.
+    const begun = () => (pull.reviews?.nodes || []).some((r) => r.state === "PENDING");
+    const waits = () => pending.ready.length > 0 || begun();
     const count = () => {
       const [ready, old] = [pending.ready.length, pending.all.length - pending.ready.length];
       waiting.textContent = [
         ready ? `${plural(ready, "pending comment")} will be sent with it.` : "",
+        begun() ? "The review you began on GitHub will be sent with it." : "",
         old ? `${plural(old, "comment")} written on an older commit will not: see ${old === 1 ? "it" : "them"} in the files.` : "",
       ].filter(Boolean).join(" ");
-      waiting.hidden = !pending.all.length;
+      waiting.hidden = !waiting.textContent;
       turn();
     };
     const review = (event) => async (body) => {
@@ -4429,8 +4433,8 @@
       const done = await send(`${api}/review`, { event, body, commit: pull.headRefOid, comments });
       const said = { APPROVED: "You approved this.", CHANGES_REQUESTED: "You requested changes.", COMMENTED: "You reviewed this." };
       posted.append(el("p", { class: "small" }, said[done.state] || done.state));
-      if (!comments.length) await page.changed();
-      if (comments.length) {
+      if (!comments.length && !begun()) await page.changed();
+      else {
         // One added while they were sent waits for the next review.
         pending.clear(sent);
         await page.reload();
@@ -4438,9 +4442,9 @@
     };
     const write = composer(pull.viewerDidAuthor ? "Comment" : "Comment, or say why", [
       ["Comment", async (body) => {
-        if (pending.ready.length) return review("COMMENT")(body);
+        if (waits()) return review("COMMENT")(body);
         return posted.append(said(await send(`${api}/comment`, { body }), Date.now(), { page }));
-      }, () => pending.ready.length > 0],
+      }, waits],
       // GitHub takes neither on one's own pull request.
       !pull.viewerDidAuthor && ["Approve", review("APPROVE"), true, "good"],
       !pull.viewerDidAuthor && ["Request changes", review("REQUEST_CHANGES"), false, "bad"],
@@ -4452,10 +4456,11 @@
       const open = verdicts.length > 0 && pull.state !== "MERGED";
       for (const button of verdicts) button.hidden = !open;
       write.lead(open ? verdicts[0] : comment);
-      write.element.classList.toggle("quiet", !open && !pending.ready.length);
+      write.element.classList.toggle("quiet", !open && !waits());
     }
     pending.watch(count);
     count();
+    Object.assign(page, { counted: count, waits });
     page.parts.push(turn);
     // It is of all of them, though one is shown.
     const of = el("span", { class: "muted" });
@@ -4601,6 +4606,7 @@
       return;
     }
     Object.assign(pull, talked);
+    page.counted();
     const missing = pull.reviewThreads.totalCount - pull.reviewThreads.nodes.length;
     talk.replaceChildren(...present([conversation(pull, now, page),
       missing > 0 && el("p", { class: "pad muted small" }, outside(`${pull.url}/files`, `${missing} more review threads are on GitHub.`))]));

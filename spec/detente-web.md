@@ -26,7 +26,8 @@ and api responses are `Cache-Control: private, no-store`.
 ### DWEB-4
 `/login?next=<path>` goes to GitHub with a random state and a PKCE challenge, kept in a cookie
 for ten minutes and used once. `/callback` refuses an answer whose state is not the cookie's.
-After signing in the user is at `next`, when it is a path of the site. One that failed says why, and
+After signing in the user is at `next`, when it is a path of the site; of one too long for the
+cookie (2500 bytes) that is its page without the query. One that failed says why, and
 trying again is the same sign in to the same page. While still signed in, one that was cancelled or
 is over (the browser's back button leads to it) goes on to the page instead of failing.
 
@@ -56,7 +57,8 @@ asks first when comments not sent yet are kept in the browser, as they go with t
 ### DWEB-8
 GitHub is asked as the signed in user, so what is shown is what both they and the GitHub App can
 read. The api answers 404 for what GitHub does not find and 502 with GitHub's message for its
-other errors, an answer cut short among them. A repository that was renamed or moved is read and
+other errors, an answer cut short and an organization's single sign on or list of allowed addresses
+among them. A repository that was renamed or moved is read and
 written where it now is.
 
 ### DWEB-10
@@ -235,13 +237,13 @@ Reviewers can be requested by login, with the users the repository's issues can 
 offered as it is typed, and so can a team of the repository's owner, as `owner/team`; one who reviewed can be asked again (of apps, only Copilot), and a request to a user or a team taken
 back. One who approved or requested changes is shown so though they commented since. Labels are added from the repository's or removed, one
 label at a time, so labels the page did not read stay. The picker lists only labels not on the
-pull request.
+pull request, of the repository's first 2000.
 
 ### DWEB-31
 While a pull request or an issue is shown, it is checked every minute, and when the page is shown again,
 for new commits or a change of state; a banner then offers to reload it. It also says when someone else
-commented or reviewed, which can be put off. A pull request's checks' combined state,
-its review, and whether it can be merged are asked with that, every 30 seconds while checks run, and
+commented or reviewed, which can be put off. How many of a pull request's checks are in each state,
+its review, and whether it can be merged are asked with that, every 30 seconds while any check runs, and
 the checks, reviewers, and merge box are shown again when one changes, the card staying open.
 Of a workflow run more than once for the same commit by the same event only the last run's checks are
 shown and counted, though GitHub counts the cancelled ones of the run before as failed.
@@ -281,9 +283,11 @@ The site has a web app manifest and icons, so it can be added to a phone's home 
 there offers the notifications and searching when held.
 
 ### DWEB-38
-The server reads no more than it shows: a file over 10 MiB is answered 413, and only the last
-256 KiB of a job's log is asked for and kept. Each login may make 120 of the larger reads
-(files, logs, searches, ranges) a minute; more are answered 429 with `Retry-After`.
+The server reads no more than it shows: a file over 10 MiB is answered 413, as is an answer of
+GitHub's over 16 MiB, and only the last 256 KiB of a job's log is asked for and kept. A file is
+passed on as it arrives, not kept whole. Two repositories' trees are read at once, other readers
+waiting, and one over 24 MiB is as one GitHub cuts short. Each login may make 120 of the larger
+reads (files, logs, searches, ranges) a minute; more are answered 429 with `Retry-After`.
 
 ### DWEB-39
 A file's section has "Comment on file", which starts a thread on the file as a whole
@@ -295,7 +299,7 @@ gone to. The files of a range, a commit, or a comparison have "View file" too.
 The conversation tells what happened between what was said: commits, force pushes, review
 requests, labels, renames, and the pull request being made a draft, readied, closed, reopened,
 or merged (the last 80; with older ones it links to GitHub). Comments of a review begun on GitHub and not submitted, which only their
-author sees, say so.
+author sees, say so (DWEB-100).
 
 ### DWEB-41
 A service worker keeps the shell (the document, `app.js`, `app.css`, the icon) and nothing
@@ -389,8 +393,9 @@ logs them, 30 a minute at most, cut short and on one line.
 ### DWEB-52
 The first page lists the pull requests and issues opened lately in this browser (the last 30,
 kept for the login), and in a card read when it is opened, the repositories the sign in
-reaches, the ones pushed to last first (`/api/repos`: those of the GitHub App's installations,
-or with wider access the user's own), each leading to its pull requests. Once the page has
+reaches, the ones pushed to last first (`/api/repos`: those of the GitHub App's installations but
+one that is refused, up to 500 of each of the first 5, or with wider access the user's own), each
+leading to its pull requests. Once the page has
 seen the app installed, `/api/me?installed=true` does not ask GitHub about it again during
 the visit.
 
@@ -494,7 +499,7 @@ job, and let start when a first-time contributor's. While it goes on it is read 
 seconds, and a few times after something was done to it. It says what started it and how long it, its
 jobs, and their steps took, and once it ended lists its artifacts, which GitHub's page of each
 downloads. `/runs/OWNER/NAME` lists a repository's runs, 50 at a time: all, those waiting for
-approval, running, or failed, of any workflow and branch or of one chosen (`workflow`, an id, and
+approval, running (or yet to start), or failed (or timed out, or not started for an error), of any workflow and branch or of one chosen (`workflow`, an id, and
 `branch` in the address). GitHub's own paths for both lead there. An open pull request says which runs of its head wait for a person.
 
 Approving a deployment needs the GitHub App's Deployments permission (read and write), accepted
@@ -782,3 +787,16 @@ Once a merge is confirmed, only that it is being merged shows in the box, with w
 and the review can not be pressed, until it has ended: then where it was merged into, or why it was not,
 with the buttons back and the title and message as written. Everywhere, the button that was pressed turns
 until what it does is done, and the others it goes with wait.
+
+### DWEB-100
+GitHub takes no second review, and no comment on a line or a file, beside one that was begun there and not
+submitted. The review's box says when there is one, and what is sent from it submits that one: its verdict
+and text, with the comments pending here added. With nothing written, Comment sends it as it is. When
+something in it is refused, the comments that were added are taken back, and stay pending here. It is not
+submitted when the branch has commits the page did not read. A comment sent by itself is refused with
+what to do instead, "Add to review", which then is the first button of a line's box.
+
+### DWEB-101
+Requests to GitHub for one answer are made at once where none needs what another says: the pages of a list
+after its first, the runs in each state, a run with its jobs, what is below a pull request and on top of
+it, and the files that suggestions change.

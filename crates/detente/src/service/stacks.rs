@@ -110,6 +110,52 @@ fn offered(layers: &[Value]) -> Value {
     }
 }
 
+/// `layers`, one pull request, with the open ones its branch is chained to below it.
+async fn with_below(
+    state: &State,
+    token: &str,
+    named: &Named,
+    main: &Value,
+    mut layers: Vec<Value>,
+) -> Result<Vec<Value>, github::Error> {
+    for _ in 0..WALKED {
+        if layers[0]["base"] == *main {
+            break;
+        }
+        let base = layers[0]["base"].clone();
+        let mut below = beside(state, token, named, github::BELOW, &base, &layers).await?;
+        if below.is_empty() {
+            break;
+        }
+        layers.insert(0, below.swap_remove(0));
+    }
+    Ok(layers)
+}
+
+/// `layers` with the open ones chained on its top, and those there when they are several.
+async fn with_above(
+    state: &State,
+    token: &str,
+    named: &Named,
+    main: &Value,
+    mut layers: Vec<Value>,
+) -> Result<(Vec<Value>, Vec<Value>), github::Error> {
+    for _ in 0..WALKED {
+        let top = &layers[layers.len() - 1];
+        // What is made into the default branch is not on top of what merges it elsewhere.
+        if top["state"] != "OPEN" || top["branch"] == *main {
+            break;
+        }
+        let branch = top["branch"].clone();
+        let mut above = beside(state, token, named, github::ABOVE, &branch, &layers).await?;
+        if above.len() != 1 {
+            return Ok((layers, above));
+        }
+        layers.append(&mut above);
+    }
+    Ok((layers, Vec::new()))
+}
+
 /// The stack a pull request is in, or the open ones its branches chain it to: `layers` from the
 /// bottom up, the stack's `number` when they are one, the `base` it is merged into, what is
 /// `offered`, and the `branches` when several are on its top. Null when it is alone.
@@ -125,43 +171,31 @@ async fn read_stack(state: &State, token: &str, named: &Named) -> Result<Value, 
     }
     let stack = &pull["stackEntry"]["stack"];
     let entries = stack["entries"]["nodes"].as_array();
-    let mut layers: Vec<Value> = (entries.into_iter().flatten())
+    let layers: Vec<Value> = (entries.into_iter().flatten())
         .map(|entry| layer_of(&entry["pullRequest"]))
         .filter(|layer| layer["number"].is_number())
         .collect();
     let is_stack = !layers.is_empty();
-    if !is_stack {
+    let (mut layers, mut branches) = if is_stack {
+        with_above(state, token, named, main, layers).await?
+    } else {
         if pull["state"] != "OPEN" || pull["isCrossRepository"] == true {
             return Ok(Value::Null);
         }
-        layers.push(layer_of(pull));
-        for _ in 0..WALKED {
-            if layers[0]["base"] == *main {
-                break;
-            }
-            let base = layers[0]["base"].clone();
-            let mut below = beside(state, token, named, github::BELOW, &base, &layers).await?;
-            if below.is_empty() {
-                break;
-            }
-            layers.insert(0, below.swap_remove(0));
+        let alone = vec![layer_of(pull)];
+        let (mut below, (above, branches)) = tokio::try_join!(
+            with_below(state, token, named, main, alone.clone()),
+            with_above(state, token, named, main, alone),
+        )?;
+        let is_below = |layer: &Value| below.iter().any(|b| b["number"] == layer["number"]);
+        if above[1..].iter().chain(&branches).any(is_below) {
+            // The branches go in a circle: what is below is not above too.
+            with_above(state, token, named, main, below).await?
+        } else {
+            below.extend(above.into_iter().skip(1));
+            (below, branches)
         }
-    }
-    let mut branches = Vec::new();
-    for _ in 0..WALKED {
-        let top = &layers[layers.len() - 1];
-        // What is made into the default branch is not on top of what merges it elsewhere.
-        if top["state"] != "OPEN" || top["branch"] == *main {
-            break;
-        }
-        let branch = top["branch"].clone();
-        let mut above = beside(state, token, named, github::ABOVE, &branch, &layers).await?;
-        if above.len() != 1 {
-            branches = above;
-            break;
-        }
-        layers.append(&mut above);
-    }
+    };
     branches.truncate(if branches.len() > BRANCHES {
         0
     } else {

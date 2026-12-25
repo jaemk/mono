@@ -3,11 +3,9 @@
 
 use super::*;
 
-/// How many runs are listed, how many jobs are read at once (the most GitHub gives), and in how
-/// many pages at most.
+/// How many runs are listed, and how many hundreds of a run's jobs are read.
 const LISTED: usize = 50;
-const JOBS: usize = 100;
-const JOB_PAGES: usize = 5;
+const JOB_PAGES: u32 = 5;
 
 pub fn routes() -> Router<State> {
     Router::new()
@@ -133,12 +131,21 @@ async fn runs(
     SignedIn { session, jar }: SignedIn,
 ) -> Response {
     let named = repo.named();
-    // GitHub takes one status at a time.
+    // GitHub takes one status, or how it ended, at a time.
     let statuses: &[&str] = match which.state.as_deref() {
         None => &[""],
         Some("waiting") => &["&status=waiting", "&status=action_required"],
-        Some("going") => &["&status=in_progress", "&status=queued"],
-        Some("failed") => &["&status=failure"],
+        Some("going") => &[
+            "&status=in_progress",
+            "&status=queued",
+            "&status=pending",
+            "&status=requested",
+        ],
+        Some("failed") => &[
+            "&status=failure",
+            "&status=timed_out",
+            "&status=startup_failure",
+        ],
         Some(_) => return bad(jar, "Not a state of runs."),
     };
     let head = which.head.as_deref();
@@ -163,14 +170,17 @@ async fn runs(
         of += &format!("&page={}", which.page);
     }
     let workflow = (which.workflow).map_or(String::new(), |id| format!("/workflows/{id}"));
+    let runs = format!("{}/actions{workflow}/runs", named.repo_path());
+    let paths: Vec<String> = (statuses.iter())
+        .map(|status| format!("{runs}?per_page={LISTED}{status}{of}"))
+        .collect();
+    let each = paths
+        .iter()
+        .map(|path| github::get(&state, &session.token, path));
     let mut found: Vec<Value> = Vec::new();
     let mut more = false;
-    for status in statuses {
-        let path = format!(
-            "{}/actions{workflow}/runs?per_page={LISTED}{status}{of}",
-            named.repo_path()
-        );
-        match github::get(&state, &session.token, &path).await {
+    for read in github::together(each).await {
+        match read {
             Ok(read) => {
                 let listed = read["workflow_runs"]
                     .as_array()
@@ -235,43 +245,43 @@ async fn read_run(
 ) -> Result<Value, github::Error> {
     let repo = named.repo_path();
     let path = format!("{repo}/actions/runs/{id}");
-    let (run, about) = tokio::join!(
-        github::get(state, token, &path),
-        github::get(state, token, &repo)
-    );
-    let run = run_of(&run?);
-    let mut jobs: Vec<Value> = Vec::new();
-    for page in 1..=JOB_PAGES {
-        let path = format!("{path}/jobs?per_page={JOBS}&page={page}");
-        let read = github::get(state, token, &path).await?;
-        let listed = read["jobs"].as_array().map_or(0, Vec::len);
-        jobs.extend((read["jobs"].as_array().into_iter().flatten()).map(job_of));
-        if listed < JOBS {
-            break;
-        }
-    }
-    let gates = match run["state"] == "WAITING" {
-        true => github::get(state, token, &format!("{path}/pending_deployments")).await?,
-        false => Value::Null,
+    // What more is asked depends on how it stands.
+    let run = async {
+        let run = run_of(&github::get(state, token, &path).await?);
+        let gates = match run["state"] == "WAITING" {
+            true => github::get(state, token, &format!("{path}/pending_deployments")).await?,
+            false => Value::Null,
+        };
+        let gates: Vec<Value> = (gates.as_array().into_iter().flatten())
+            .map(gate_of)
+            .collect();
+        let ended = !matches!(
+            run["state"].as_str().unwrap_or_default(),
+            "QUEUED" | "IN_PROGRESS" | "WAITING" | "REQUESTED" | "PENDING" | "ACTION_REQUIRED"
+        );
+        // The run says enough without them.
+        let artifacts = match ended {
+            true => github::get(state, token, &format!("{path}/artifacts?per_page=100"))
+                .await
+                .unwrap_or_default(),
+            false => Value::Null,
+        };
+        let artifacts: Vec<Value> = (artifacts["artifacts"].as_array().into_iter().flatten())
+            .map(|node| artifact_of(node, &run))
+            .collect();
+        Ok((run, gates, artifacts))
     };
-    let gates: Vec<Value> = (gates.as_array().into_iter().flatten())
-        .map(gate_of)
-        .collect();
-    let ended = !matches!(
-        run["state"].as_str().unwrap_or_default(),
-        "QUEUED" | "IN_PROGRESS" | "WAITING" | "REQUESTED" | "PENDING" | "ACTION_REQUIRED"
-    );
-    // The run says enough without them.
-    let artifacts = match ended {
-        true => github::get(state, token, &format!("{path}/artifacts?per_page=100"))
-            .await
-            .unwrap_or_default(),
-        false => Value::Null,
+    let listed = format!("{path}/jobs");
+    let rows = |page: Value| {
+        let jobs = page["jobs"].as_array().into_iter().flatten();
+        jobs.map(job_of).collect()
     };
-    let artifacts: Vec<Value> = (artifacts["artifacts"].as_array().into_iter().flatten())
-        .map(|node| artifact_of(node, &run))
-        .collect();
-    let writes = about.is_ok_and(|about| about["permissions"]["push"] == true);
+    let jobs = github::get_all(state, token, &listed, JOB_PAGES, rows);
+    let writes = async {
+        let about = github::get(state, token, &repo).await;
+        Ok(about.is_ok_and(|about| about["permissions"]["push"] == true))
+    };
+    let ((run, gates, artifacts), jobs, writes) = tokio::try_join!(run, jobs, writes)?;
     Ok(json!({
         "run": run, "jobs": jobs, "gates": gates, "artifacts": artifacts, "canWrite": writes,
     }))
