@@ -44,6 +44,16 @@ test("an unknown room says so", async (t) => {
   t.after(page.stop);
   assert.equal(page.$("gone-title").textContent, "room not found");
   assert.equal(page.$("gone-text").textContent, "There is no room with code ABCDEF.");
+  assert.equal(page.$("gone-retry").hidden, true);
+});
+
+test("a room that fails to load is not called missing, and can be tried again", async (t) => {
+  const page = await boot({ routes: { "POST /komino/api/rooms/ABCDEF/join": [500, { code: "error", message: "database error" }] } });
+  t.after(page.stop);
+  assert.equal(page.$("gone-title").textContent, "the room didn't load");
+  assert.equal(page.$("gone-text").textContent, "database error");
+  assert.equal(page.$("gone-retry").hidden, false);
+  assert.equal(page.sockets.length, 0);
 });
 
 test("a dropped socket reconnects with growing backoff", async (t) => {
@@ -74,6 +84,73 @@ test("a dropped socket reconnects with growing backoff", async (t) => {
     t.mock.timers.tick(10_000);
   }
   assert.equal(page.sockets.length, 12);
+});
+
+test("a countdown does not cover up the reconnecting status", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 3_000_000 });
+  const page = await boot({ view: makeView(makeGame({ turn_deadline: 3_060_000 })) });
+  t.after(page.stop);
+  page.live();
+  t.mock.timers.tick(1000);
+  assert.equal(page.$("status").textContent, "your turn (59s left)");
+  page.socket.drop();
+  t.mock.timers.tick(3000);
+  assert.equal(page.$("status").textContent, "reconnecting...");
+  assert.equal(page.$("announce").textContent, "connection lost, reconnecting");
+  page.socket.open();
+  assert.equal(page.$("status").textContent, "your turn (56s left)");
+  assert.equal(page.$("announce").textContent, "connected again");
+});
+
+test("coming back to the page or online reconnects at once", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const page = await boot();
+  t.after(page.stop);
+  // a live socket is left alone
+  page.live();
+  page.setHidden(true);
+  page.setHidden(false);
+  page.w.dispatchEvent(new page.w.Event("online"));
+  assert.equal(page.sockets.length, 1);
+
+  for (let i = 0; i < 6; i++) {
+    page.socket.drop();
+    t.mock.timers.tick(10_000);
+  }
+  const before = page.sockets.length;
+  page.setHidden(true);
+  page.socket.drop();
+  // nobody is looking, so the backoff stands
+  page.w.dispatchEvent(new page.w.Event("online"));
+  assert.equal(page.sockets.length, before);
+  page.setHidden(false);
+  assert.equal(page.sockets.length, before + 1);
+  // the retry that was pending is gone
+  t.mock.timers.tick(10_000);
+  assert.equal(page.sockets.length, before + 1);
+  page.socket.open();
+  assert.equal(page.$("status").textContent, "your turn");
+});
+
+test("a socket that goes quiet is replaced", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval", "Date"], now: 3_000_000 });
+  const page = await boot();
+  t.after(page.stop);
+  const first = page.live();
+  // only a server that beats is expected to keep beating
+  t.mock.timers.tick(60_000);
+  assert.equal(page.sockets.length, 1);
+  first.receive({ type: "beat" });
+  t.mock.timers.tick(20_000);
+  page.push(makeView(makeGame()));
+  t.mock.timers.tick(25_000);
+  assert.equal(page.sockets.length, 1);
+  t.mock.timers.tick(1_000);
+  assert.equal(page.sockets.length, 2);
+  assert.equal(first.closed, true);
+  assert.equal(page.$("status").textContent, "reconnecting...");
+  page.socket.open();
+  assert.equal(page.$("status").textContent, "your turn");
 });
 
 test("the host starts games; others don't see the button", async (t) => {
@@ -324,6 +401,21 @@ test("a peek the server already handed out is not an error", async (t) => {
   // and it is not asked for again
   page.push(makeView(makeGame({ turn: 1, reveals: [reveal], deck_count: 3 })));
   assert.equal(page.reveals().length, 1);
+});
+
+test("a peek the server could not answer is asked for again", async (t) => {
+  const reveal = { id: "r9", seat: 1, slot: 0, until: Date.now() + 60_000 };
+  let reply = [500, { code: "error", message: "database error" }];
+  const page = await boot({
+    view: makeView(makeGame({ turn: 1, reveals: [reveal] })),
+    secrets: { "peek:r9": () => reply },
+  });
+  t.after(page.stop);
+  await page.settle(() => page.toast() === "database error");
+  reply = { cards: [{ seat: 1, slot: 0, v: 5 }] };
+  page.push(makeView(makeGame({ turn: 1, reveals: [reveal], deck_count: 3 })));
+  await page.settle(() => page.label(1, 0) === "bob's card 1: 5");
+  assert.equal(page.reveals().length, 2);
 });
 
 test("the slot light for someone else's peek fades after 5s", async (t) => {

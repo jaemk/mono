@@ -52,7 +52,15 @@ first view on connect loads its own.
 
 ### RT-8
 The client reconnects with backoff after a dropped socket and shows a `reconnecting` state
-while disconnected.
+while disconnected. Returning to the page or coming back online reconnects at once. A page or
+room that fails to load says why and offers another try, unless the code is wrong or the player
+was removed.
+
+### RT-22
+A socket whose peer leaves 7 pings (RT-18) in a row unanswered, about 15 seconds, is closed,
+so a phone that sleeps or loses its connection stops counting as present (ROOM-12). A page
+can't see pings, so the server also sends `{"type": "beat"}` every 10 seconds, and a page that
+hears nothing for 25 seconds after a beat replaces its socket.
 
 ## Matching race
 

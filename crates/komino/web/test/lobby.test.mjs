@@ -63,18 +63,35 @@ test("renaming saves the trimmed name, and shows a rejection", async (t) => {
   assert.equal(page.toast(), "name must not be blank");
 });
 
-test("a failed identity load stops with a message", async (t) => {
+test("a failed identity load says so and offers another try", async (t) => {
   const page = await boot({ routes: { "GET /komino/api/me": [500, {}] } });
   t.after(page.stop);
-  assert.equal(page.toast(), "request failed");
+  assert.equal(page.$("gone").hidden, false);
+  assert.equal(page.$("gone-title").textContent, "komino didn't load");
+  assert.equal(page.$("gone-text").textContent, "request failed");
   assert.equal(page.$("room").hidden, true);
   assert.equal(page.sockets.length, 0);
+  page.$("gone-retry").click();
+  assert.equal(page.location.href, "/komino/r/ABCDEF");
+});
+
+test("a request that never reaches the server says to check the connection", async (t) => {
+  const offline = () => {
+    throw new TypeError("Failed to fetch");
+  };
+  const page = await boot({ path: "/komino", routes: { "POST /komino/api/rooms": offline } });
+  t.after(page.stop);
+  page.$("create").click();
+  await flush();
+  assert.equal(page.toast(), "can't reach komino, check your connection");
 });
 
 test("toasts clear themselves", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const page = await boot({ routes: { "GET /komino/api/me": [500, { message: "down" }] } });
+  const page = await boot({ path: "/komino", routes: { "POST /komino/api/rooms": [500, { message: "down" }] } });
   t.after(page.stop);
+  page.$("create").click();
+  await flush();
   assert.equal(page.toast(), "down");
   t.mock.timers.tick(3000);
   assert.equal(page.toast(), null);

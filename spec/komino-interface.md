@@ -176,7 +176,10 @@ target as a dashed line.
 
 ### UI-42
 A visually hidden polite live region reads each new event aloud, your own included, and `your
-turn` when your turn starts.
+turn` when your turn starts, as one message per update. It also reads the start of the opening
+peek, the last chance to match, and a lost or restored connection. The prompt (UI-33) is a live
+region without its seconds. The status line and the captions are not live, since the first
+changes every second and the second repeats the events.
 
 ## Guide
 

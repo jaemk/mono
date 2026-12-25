@@ -312,6 +312,7 @@ export async function boot({
       return t;
     },
     clearInterval: (t) => globalThis.clearInterval(t),
+    addEventListener: (type, fn) => w.addEventListener(type, fn),
     performance: { now: () => clock.ms },
     AudioContext,
     localStorage: storage === undefined ? w.localStorage : storage,

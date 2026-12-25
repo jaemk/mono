@@ -75,7 +75,9 @@ waits do not use it up.
 
 ### RULE-11
 After taking the discard, the player must swap it into one of their slots, discarding the
-replaced card face up. A card taken from the discard pile never triggers a special move.
+replaced card face up. A card taken from the discard pile never triggers a special move. A
+player with no cards cannot take the discard. If a player's last card is given away while they
+hold a taken one (RULE-19), they put it back (`discard`), which ends the turn.
 
 ### RULE-12
 Peek own: the player looks at one of their own cards.

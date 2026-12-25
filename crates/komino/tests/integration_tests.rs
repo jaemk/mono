@@ -821,6 +821,59 @@ async fn test_member_sockets_ping() {
     .expect("no ping");
 }
 
+/// A page can't see pings, so its socket also carries beats (RT-22).
+#[tokio::test]
+async fn test_sockets_beat() {
+    let state = get_state().await;
+    let host = ws_client(&state);
+    let code = create_room(&host).await;
+    for path in ["ws", "watch/ws"] {
+        let mut socket = host
+            .get_websocket(&format!("/r/{code}/{path}"))
+            .await
+            .into_websocket()
+            .await;
+        assert_eq!(next(&mut socket).await["type"], "view");
+        next_matching(&mut socket, |m| m["type"] == "beat").await;
+    }
+}
+
+/// A peer that vanishes without closing, as a sleeping phone does, stops
+/// counting as present (RT-22).
+#[tokio::test]
+async fn test_a_silent_peer_goes_away() {
+    let state = get_state().await;
+    let host = ws_client(&state);
+    let code = create_room(&host).await;
+    let host_id = me(&host).await;
+    // a socket that is never read never answers a ping
+    let _silent = host
+        .get_websocket(&format!("/r/{code}/ws"))
+        .await
+        .into_websocket()
+        .await;
+    let watcher = client(&state);
+    let opened = std::time::Instant::now();
+    loop {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let view: Value = watcher
+            .get(&format!("/api/rooms/{code}/watch"))
+            .await
+            .json();
+        let host_present = view["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["id"] == host_id && m["present"] == true);
+        let secs = opened.elapsed().as_secs();
+        if !host_present {
+            assert!(secs >= 10, "gone after only {secs}s of silence");
+            return;
+        }
+        assert!(secs < 25, "still present after {secs}s of silence");
+    }
+}
+
 #[tokio::test]
 async fn test_host_removes_a_player_who_forfeits_and_cannot_rejoin() {
     let state = get_state().await;

@@ -145,6 +145,30 @@ test("a taken card must be swapped", async (t) => {
   assert.deepEqual(page.socket.sent, [{ ref: 1, type: "swap", slot: 0, turn_seq: 5 }]);
 });
 
+test("with no cards left you can only draw and discard", async (t) => {
+  const seats = [seat("p0", [null, null, null, null]), seat("p1")];
+  const page = await playing(t, { seats }, {}, { drawn: { card: 3 } });
+  assert.equal(page.$("prompt").textContent, "draw from the deck");
+  assert.deepEqual(page.controls(), ["draw", "KOMINO"]);
+  page.$("discard").click();
+  assert.equal(page.toast(), "you have no card to swap it for");
+  assert.equal(page.confirmOpen(), false);
+  page.push(makeView(makeGame({ seats, stage: { kind: "drawn", card: null } })));
+  await page.settle(() => page.control("discard 3"));
+  assert.equal(page.$("prompt").textContent, "discard the card you drew");
+});
+
+test("a taken card goes back when your last card was given away", async (t) => {
+  const page = await playing(t, { seats: [seat("p0", [null, null, null, null]), seat("p1")], stage: { kind: "taken", card: 7 } });
+  assert.equal(page.$("prompt").textContent, "you have no card left to swap, so put it back");
+  page.doc.body.dispatchEvent(new page.w.KeyboardEvent("keydown", { key: "x", bubbles: true }));
+  assert.equal(page.confirmText(), "put the 7 back and end your turn?");
+  page.$("confirm-cancel").click();
+  page.control("put back 7").click();
+  page.ok();
+  assert.deepEqual(page.socket.sent, [{ ref: 1, type: "discard", turn_seq: 5 }]);
+});
+
 test("peek own takes only your own card", async (t) => {
   const page = await playing(t, { stage: { kind: "special", mv: "peek_own" }, matchable: false });
   assert.equal(page.$("prompt").textContent, "tap one of your cards to peek, or skip");
@@ -346,7 +370,7 @@ test("forfeited, locked, and emptied seats render", async (t) => {
   });
   assert.equal(page.doc.querySelectorAll(".card.empty").length, 1);
   assert.equal(page.doc.querySelectorAll(".lock").length, 4);
-  assert.equal(page.$("status").querySelector(".komino").textContent, "KOMINO called by bob, 1 turn(s) left. ");
+  assert.equal(page.$("status").querySelector(".komino").textContent, "KOMINO called by bob, 1 turn left. ");
   assert.match(page.$("status").textContent, /bob's turn$/);
   page.push(makeView(makeGame({ seats: [seat("p0"), seat("p1", [], { forfeited: true })], caller: 0, final_remaining: [] })));
   assert.ok(page.doc.querySelectorAll(".hand .who")[0].textContent.includes("(out)"));

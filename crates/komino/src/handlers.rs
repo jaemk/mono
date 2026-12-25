@@ -20,11 +20,15 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::mpsc;
+use tokio::time::MissedTickBehavior;
 
 pub const PLAYER_COOKIE: &str = "komino_player";
 pub const SESSION_COOKIE: &str = "komino_session";
 const COOKIE_DAYS: i64 = 365;
 const HEARTBEAT: Duration = Duration::from_secs(10);
+/// Pings in a row a peer may leave unanswered before its socket is closed,
+/// about 15 seconds of silence. A phone that sleeps never says goodbye.
+const MAX_UNANSWERED: u32 = 7;
 
 // ---------------------------------------------------------------------------
 // Identity
@@ -857,33 +861,40 @@ async fn socket_loop(state: State, room: Room, who: Who, mut socket: WebSocket) 
     }
     let mut beat = tokio::time::interval(HEARTBEAT);
     let mut probe = tokio::time::interval(lag::PING_EVERY);
+    // after a stall here, wait for the answers already on their way
+    probe.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    // pings sent since the peer was last heard from
+    let mut unanswered = 0;
     let mut rtt = Rtt::default();
     let mut seen = Seen::default();
     let (later, mut settled) = mpsc::unbounded_channel::<Value>();
     if send_view(&state, &room, &who, &mut socket, &mut seen, false).await {
         loop {
             tokio::select! {
-                msg = socket.recv() => match msg {
-                    Some(Ok(Message::Text(text))) => {
-                        let timing = Timing {
-                            received: std::time::Instant::now(),
-                            rtt: rtt.estimate(),
-                            seen: &seen,
-                        };
-                        let reply =
-                            handle_text(&state, &room, &who, text.as_str(), timing, &later).await;
-                        if let Some(reply) = reply {
-                            if socket.send(Message::Text(reply.to_string().into())).await.is_err() {
-                                break;
+                msg = socket.recv() => {
+                    unanswered = 0;
+                    match msg {
+                        Some(Ok(Message::Text(text))) => {
+                            let timing = Timing {
+                                received: std::time::Instant::now(),
+                                rtt: rtt.estimate(),
+                                seen: &seen,
+                            };
+                            let reply =
+                                handle_text(&state, &room, &who, text.as_str(), timing, &later).await;
+                            if let Some(reply) = reply {
+                                if socket.send(Message::Text(reply.to_string().into())).await.is_err() {
+                                    break;
+                                }
                             }
                         }
+                        Some(Ok(Message::Pong(payload))) => {
+                            rtt.pong(&payload, std::time::Instant::now());
+                        }
+                        Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                        Some(Ok(_)) => {}
                     }
-                    Some(Ok(Message::Pong(payload))) => {
-                        rtt.pong(&payload, std::time::Instant::now());
-                    }
-                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
-                    Some(Ok(_)) => {}
-                },
+                }
                 reply = settled.recv() => {
                     let Some(reply) = reply else { break };
                     if socket.send(Message::Text(reply.to_string().into())).await.is_err() {
@@ -891,6 +902,10 @@ async fn socket_loop(state: State, room: Room, who: Who, mut socket: WebSocket) 
                     }
                 }
                 _ = probe.tick() => {
+                    if unanswered == MAX_UNANSWERED {
+                        break;
+                    }
+                    unanswered += 1;
                     // browsers answer pings on their own, no page code involved
                     let payload = rtt.ping(std::time::Instant::now());
                     if socket.send(Message::Ping(payload.into())).await.is_err() {
@@ -905,13 +920,20 @@ async fn socket_loop(state: State, room: Room, who: Who, mut socket: WebSocket) 
                     }
                     Err(RecvError::Closed) => break,
                 },
-                _ = beat.tick() => match heartbeat(&state, &room, &who).await {
-                    Ok(true) => {}
-                    // the page reconnects and claims a slot again, or hears the room is full
-                    Ok(false) => break,
-                    // a transient db error; the lease outlives a missed beat
-                    Err(e) => tracing::warn!("komino heartbeat error: {e:?}"),
-                },
+                _ = beat.tick() => {
+                    match heartbeat(&state, &room, &who).await {
+                        Ok(true) => {}
+                        // the page reconnects and claims a slot again, or hears the room is full
+                        Ok(false) => break,
+                        // a transient db error; the lease outlives a missed beat
+                        Err(e) => tracing::warn!("komino heartbeat error: {e:?}"),
+                    }
+                    // a page can't see pings, so tell it the socket is alive
+                    let msg = json!({ "type": "beat" }).to_string();
+                    if socket.send(Message::Text(msg.into())).await.is_err() {
+                        break;
+                    }
+                }
             }
         }
     }

@@ -107,10 +107,10 @@
         <a id="join-link" class="watch-only" href="/komino">join as player</a>
       </div>
     </section>
-    <div id="status" class="status" aria-live="polite"></div>
+    <div id="status" class="status"></div>
     <div class="table-wrap">
       <section id="table" class="table"></section>
-      <div id="caption" class="caption" aria-live="polite" hidden></div>
+      <div id="caption" class="caption" aria-hidden="true" hidden></div>
     </div>
     <section id="summary" class="panel summary" hidden></section>
     <div id="actionbar" class="actionbar" hidden>
@@ -121,7 +121,7 @@
           <button id="tip-off" class="small">no more tips</button>
         </span>
       </div>
-      <div id="prompt" class="prompt" aria-live="polite"></div>
+      <div id="prompt" class="prompt"><span id="prompt-text" aria-live="polite"></span><span id="prompt-left" aria-hidden="true"></span></div>
       <section id="controls" class="controls"></section>
     </div>
     <div id="marks" class="confirm-backdrop" hidden>
@@ -247,6 +247,7 @@
     <section class="panel">
       <h1 id="gone-title"></h1>
       <p id="gone-text"></p>
+      <p><button id="gone-retry" class="primary" hidden>try again</button></p>
       <a href="/komino">back to komino</a>
     </section>
   </main>
