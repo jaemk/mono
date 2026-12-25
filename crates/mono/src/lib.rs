@@ -16,7 +16,10 @@ use axum::{
     Router,
 };
 use tera::Tera;
-use tower_http::{services::ServeDir, set_header::SetResponseHeaderLayer};
+use tower::Layer;
+use tower_http::{
+    compression::CompressionLayer, services::ServeDir, set_header::SetResponseHeaderLayer,
+};
 
 pub use common::{Error, Result};
 pub use config::CONFIG;
@@ -148,11 +151,19 @@ pub fn app(
         .route("/", get(handlers::root_handler))
         .route("/status", get(handlers::status_handler))
         .route("/favicon.ico", get(handlers::favicon_handler))
+        .route("/outside/radar", get(outside::radar::index))
+        .route(
+            "/outside/radar/{frame}/{z}/{x}/{y}",
+            get(outside::radar::tile),
+        )
         .route(
             "/robots.txt",
             get(|headers| handlers::serve_file("static/robots.txt", headers)),
         )
-        .nest_service("/static", ServeDir::new("static"))
+        .nest_service(
+            "/static",
+            CompressionLayer::new().layer(ServeDir::new("static")),
+        )
         .route("/{*path}", get(handlers::wildcard_handler))
         .fallback(handlers::fallback_handler)
         // unless a handler says otherwise, a browser asks whether its copy is

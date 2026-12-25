@@ -209,6 +209,24 @@ hostTest("outside has the weather of another spot", async () => {
   await expectStatus(await weather.get("/?at=here"), 400, "outside nowhere");
 });
 
+hostTest("outside has the radar and its forecast", async () => {
+  const weather = new Client("https://outside.kominick.com");
+  const { frames } = JSON.parse(await expectStatus(await weather.get("/outside/radar"), 200, "the radar's frames"));
+  const seen = frames.filter((f) => !f.forecast);
+  assert.ok(seen.length >= 1, "there is radar from the last hour");
+  assert.ok(frames.length - seen.length > 40, `there are over 10 hours of forecast, not ${frames.length} frames`);
+  for (const { tiles } of [seen.at(-1), frames.at(-1)]) {
+    const tile = await weather.get(`${tiles}/6/19/23.png`);
+    assert.equal(tile.status, 200, tiles);
+    assert.equal(tile.headers.get("content-type"), "image/png");
+    assert.match(tile.headers.get("cache-control"), /immutable/, "browsers keep it");
+  }
+  await expectStatus(await weather.get("/outside/radar/seen-202001010000/6/19/23.png"), 404, "old radar");
+  const html = { headers: { accept: "text/html" } };
+  const honolulu = await expectStatus(await weather.get("/?at=21.31,-157.86", html), 200, "outside in Honolulu");
+  assert.doesNotMatch(honolulu, /id="radar"/, "there is only radar for the lower 48");
+});
+
 hostTest("git.jaemk.me redirects to github", async () => {
   const c = new Client("https://git.jaemk.me");
   expectRedirect(await c.get("/"), "https://github.com/jaemk/", "git root");

@@ -4,8 +4,12 @@ use axum::{body::Body, http::Request, middleware::Next, response::Response};
 const TOKEN_CHARS: usize = 64;
 
 /// `path` for the log, without the tokens in it: whoever has a link to join
-/// or to set a password can use it.
+/// or to set a password can use it. A radar tile's is left out too, as it says
+/// where a visitor to the weather page is.
 fn loggable(path: &str) -> String {
+    if path.starts_with("/outside/radar/") {
+        return "/outside/radar/(tile)".to_string();
+    }
     let parts: Vec<&str> = path
         .split('/')
         .map(|part| {
@@ -76,12 +80,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn links_that_let_someone_in_are_not_logged() {
+    fn what_is_private_in_a_path_is_not_logged() {
         let token = common::auth::new_token().unwrap();
         assert_eq!(loggable(&format!("/nod/join/{token}")), "/nod/join/(token)");
         assert_eq!(
             loggable(&format!("/nod/api/reset/{token}/")),
             "/nod/api/reset/(token)/"
+        );
+        assert_eq!(
+            loggable("/outside/radar/seen-202612251750/6/19/23.png"),
+            "/outside/radar/(tile)"
         );
         let commit = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
         for path in ["/", "/nod/api/reset/use", &format!("/pr/{commit}")] {
