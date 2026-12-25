@@ -7,6 +7,9 @@ pub struct Config {
     pub enc_key: common::crypto::Key,
     pub spotify_client_id: String,
     pub spotify_secret_id: String,
+    // where Spotify's sign in and api live; tests point these at a fake one
+    pub spotify_accounts_url: String,
+    pub spotify_api_url: String,
     pub auth_expiration_seconds: u32,
     pub poll_interval_seconds: u64,
     pub real_hostname: Option<String>,
@@ -35,7 +38,13 @@ impl Config {
                 .expect("SPOT_SPOTIFY_CLIENT_ID must be set"),
             spotify_secret_id: std::env::var("SPOT_SPOTIFY_SECRET_ID")
                 .expect("SPOT_SPOTIFY_SECRET_ID must be set"),
-            auth_expiration_seconds: env_or("SPOT_AUTH_EXPIRATION_SECONDS", "43200")
+            spotify_accounts_url: env_or(
+                "SPOT_SPOTIFY_ACCOUNTS_URL",
+                "https://accounts.spotify.com",
+            ),
+            spotify_api_url: env_or("SPOT_SPOTIFY_API_URL", "https://api.spotify.com"),
+            // 30 days
+            auth_expiration_seconds: env_or("SPOT_AUTH_EXPIRATION_SECONDS", "2592000")
                 .parse()
                 .expect("invalid SPOT_AUTH_EXPIRATION_SECONDS"),
             poll_interval_seconds: env_or("SPOT_POLL_INTERVAL_SECONDS", "10")

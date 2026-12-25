@@ -179,17 +179,34 @@ hostTest("spotie.app lands on spot", async () => {
   expectRedirect(await new Client("https://spotie.app").get("/"), "/spot", "spotie root");
 });
 
-test("spot is up and sends strangers to log in", async () => {
+test("spot shows strangers what it is, and keeps the api for whoever signed in", async () => {
   const c = new Client();
   const status = await c.json("GET", "/spot/status");
   assert.equal(status.ok, "ok");
-  for (const path of ["/spot", "/spot/api/current", "/spot/api/top"]) {
-    const resp = await c.get(path);
-    assert.ok(resp.status >= 300 && resp.status < 400, `${path}: got ${resp.status}`);
-    await resp.text();
+  const page = await c.get("/spot");
+  assert.equal(page.headers.get("cache-control"), "no-cache");
+  assert.match(await expectStatus(page, 200, "spot page"), /href="\/spot\/login\?redirect=\/spot"/);
+  for (const path of ["/spot/static/app.js", "/spot/static/app.css", "/spot/favicon.ico"]) {
+    await expectStatus(await c.get(path), 200, path);
   }
-  // login writes a one-time token to the db and hands off to spotify
-  expectRedirect(await c.get("/spot/login"), /^https:\/\/accounts\.spotify\.com\//, "spot login");
+  for (const path of ["current", "top", "recent", "summary", "token"]) {
+    expectRedirect(await c.get(`/spot/api/${path}`), /\/spot\/login\?redirect=\/spot/, path);
+  }
+});
+
+test("a spot sign in goes to spotify, and coming back without one says why", async () => {
+  const c = new Client();
+  // writes a one-time token to the db
+  const login = await c.get("/spot/login?redirect=//example.com");
+  expectRedirect(login, /^https:\/\/accounts\.spotify\.com\/authorize\?/, "spot login");
+  const state = new URL(login.headers.get("location")).searchParams.get("state");
+  const { redirect } = JSON.parse(Buffer.from(state, "base64url").toString());
+  assert.equal(redirect, null, "a sign in only leads back here");
+  // which cancel, on spotify's page, uses up
+  const back = `/spot/auth?error=access_denied&state=${encodeURIComponent(state)}`;
+  assert.match(await expectStatus(await c.get(back), 200, "canceled"), /Sign in was canceled/);
+  assert.match(await expectStatus(await c.get(back), 400, "used twice"), /already used/);
+  expectRedirect(await c.post("/spot/logout"), "/spot", "sign out");
 });
 
 // ---------------------------------------------------------------------------

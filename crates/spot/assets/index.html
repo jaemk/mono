@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f2f0f8" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#16132a" media="(prefers-color-scheme: dark)">
+  <title>spotie</title>
+  <link rel="icon" href="/spot/favicon.ico">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Red+Hat+Display:wght@800&family=Red+Hat+Text:wght@400;600&display=swap">
+  <link rel="stylesheet" href="/spot/static/app.css">
+  <script src="/spot/static/app.js" defer></script>
+</head>
+<body>
+<main>
+  <header class="top">
+    <h1>spotie</h1>
+    <form method="post" action="/spot/logout"><button class="link">Sign out</button></form>
+  </header>
+
+  <section aria-label="Now playing">
+    <div class="track">
+      <div class="art"><img id="art" alt="" width="104" height="104" hidden></div>
+      <div>
+        <p class="device" id="device">Asking Spotify what is playing...</p>
+        <p class="title" id="title"></p>
+        <p class="artists" id="artists"></p>
+      </div>
+    </div>
+
+    <div class="band" id="band">
+      <div class="scrub" id="scrub" role="slider" tabindex="0" aria-label="Song position"
+           aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
+        <div class="played"></div>
+        <div id="minutes"></div>
+        <div class="region" id="region" hidden></div>
+        <div class="playhead"></div>
+      </div>
+      <div class="handle start" id="handle-start" role="slider" tabindex="0" aria-label="Loop start" hidden></div>
+      <div class="handle end" id="handle-end" role="slider" tabindex="0" aria-label="Loop end" hidden></div>
+    </div>
+    <div class="times">
+      <span class="at" id="at">0:00</span>
+      <span class="span" id="loop-span"></span>
+      <span id="total">0:00</span>
+    </div>
+
+    <div class="transport">
+      <button type="button" id="back" aria-label="Back 5 seconds">-5s</button>
+      <button type="button" class="primary" id="toggle">Play</button>
+      <button type="button" id="fwd" aria-label="Forward 5 seconds">+5s</button>
+    </div>
+    <p class="notice" id="notice" role="status" hidden></p>
+  </section>
+
+  <section class="loop" aria-labelledby="loop-heading">
+    <h2 id="loop-heading">Loop a passage</h2>
+    <div class="fields">
+      <div class="field">
+        <label for="start">Start</label>
+        <div class="stepper">
+          <button type="button" id="start-less" aria-label="Start a second earlier">-</button>
+          <input id="start" type="text" autocomplete="off" maxlength="7">
+          <button type="button" id="start-more" aria-label="Start a second later">+</button>
+        </div>
+        <button type="button" id="start-here">Start here</button>
+      </div>
+      <div class="field">
+        <label for="end">End</label>
+        <div class="stepper">
+          <button type="button" id="end-less" aria-label="End a second earlier">-</button>
+          <input id="end" type="text" autocomplete="off" maxlength="7">
+          <button type="button" id="end-more" aria-label="End a second later">+</button>
+        </div>
+        <button type="button" id="end-here">End here</button>
+      </div>
+    </div>
+    <div class="go">
+      <button type="button" class="primary" id="loop-toggle">Start looping</button>
+      <div class="pips" id="pips" aria-hidden="true"></div>
+      <span class="count" id="count"></span>
+    </div>
+  </section>
+
+  <section class="history" aria-label="Listening history">
+    <div class="chart">
+      <div class="head">
+        <h2>Plays per day</h2>
+        <span class="note" id="day-note"></span>
+      </div>
+      <div class="days" id="days"></div>
+      <div class="axis"><span id="axis-from"></span><span>today</span></div>
+    </div>
+    <div class="latest">
+      <h2>Recently played</h2>
+      <ol class="rows" id="recent"></ol>
+    </div>
+    <div class="most">
+      <div class="head">
+        <h2>Most played artists</h2>
+        <span class="note">all time</span>
+      </div>
+      <ol class="rows ranked" id="top"></ol>
+    </div>
+  </section>
+</main>
+</body>
+</html>

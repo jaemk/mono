@@ -1,204 +1,224 @@
-use sqlx::PgPool;
+//! Calls to Spotify: its account service for tokens, and its web api.
 
-use crate::config::Config;
-use crate::models;
-use base64::Engine as _;
-use common::crypto;
-use common::utils;
-use common::Result;
+use std::time::Duration;
+
+use common::{crypto, utils, Result};
+use reqwest::header::RETRY_AFTER;
+use reqwest::StatusCode;
+
+use crate::{models, SpotResources};
+
+/// One client for every call, with timeouts: the listening poll asks about one
+/// user at a time, so a call that hangs would stop everybody's history.
+pub fn client() -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(15))
+        .build()?)
+}
+
+/// An answer from Spotify that isn't a success.
+#[derive(Debug)]
+pub struct SpotifyError {
+    call: &'static str,
+    pub status: StatusCode,
+    /// How long a 429 says to wait.
+    pub retry_after: Option<Duration>,
+    body: String,
+}
+
+impl SpotifyError {
+    /// The user took back their permission, or changed their password.
+    fn is_revoked(&self) -> bool {
+        serde_json::from_str::<serde_json::Value>(&self.body)
+            .is_ok_and(|b| b["error"] == "invalid_grant")
+    }
+}
+
+impl std::fmt::Display for SpotifyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let body: String = self.body.chars().take(200).collect();
+        write!(
+            f,
+            "{}: spotify answered {}: {body}",
+            self.call,
+            self.status.as_u16()
+        )
+    }
+}
+impl std::error::Error for SpotifyError {}
+
+/// Send a request, turning any answer but a success into a [`SpotifyError`].
+async fn send(call: &'static str, request: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+    let resp = request.send().await.map_err(|e| format!("{call}: {e}"))?;
+    let status = resp.status();
+    if status.is_success() {
+        return Ok(resp);
+    }
+    let retry_after = resp
+        .headers()
+        .get(RETRY_AFTER)
+        .and_then(|v| v.to_str().ok()?.parse().ok())
+        .map(Duration::from_secs);
+    Err(Box::new(SpotifyError {
+        call,
+        status,
+        retry_after,
+        body: resp.text().await.unwrap_or_default(),
+    }))
+}
+
+async fn json<T: serde::de::DeserializeOwned>(
+    call: &'static str,
+    resp: reqwest::Response,
+) -> Result<T> {
+    Ok(resp
+        .json()
+        .await
+        .map_err(|e| format!("{call}: unexpected answer: {e}"))?)
+}
 
 #[derive(serde::Deserialize, Debug)]
 pub struct SpotifyAccess {
     pub access_token: String,
-    pub token_type: String,
     pub scope: String,
     pub expires_in: u64,
     pub refresh_token: Option<String>,
 }
 
-#[derive(serde::Serialize)]
-struct SpotifyAccessParams {
-    grant_type: String,
-    code: String,
-    redirect_uri: String,
+/// Ask the account service for tokens, with a sign in's code or a refresh token.
+async fn token(
+    state: &SpotResources,
+    call: &'static str,
+    form: &[(&str, &str)],
+) -> Result<SpotifyAccess> {
+    let config = &state.config;
+    let request = state
+        .http
+        .post(format!("{}/api/token", config.spotify_accounts_url))
+        .basic_auth(&config.spotify_client_id, Some(&config.spotify_secret_id))
+        .form(form);
+    json(call, send(call, request).await?).await
 }
 
-impl SpotifyAccessParams {
-    fn from_code(code: &str, config: &Config) -> Self {
-        SpotifyAccessParams {
-            grant_type: "authorization_code".to_string(),
-            code: code.to_string(),
-            redirect_uri: config.spotify_redirect_url(),
+pub async fn new_spotify_access_token(state: &SpotResources, code: &str) -> Result<SpotifyAccess> {
+    let form = [
+        ("grant_type", "authorization_code"),
+        ("code", code),
+        ("redirect_uri", &state.config.spotify_redirect_url()),
+    ];
+    token(state, "new access token", &form).await
+}
+
+async fn refresh_access_token(state: &SpotResources, refresh_token: &str) -> Result<SpotifyAccess> {
+    let form = [
+        ("grant_type", "refresh_token"),
+        ("refresh_token", refresh_token),
+    ];
+    let access = token(state, "refresh access token", &form).await;
+    match &access {
+        Err(e)
+            if e.downcast_ref::<SpotifyError>()
+                .is_some_and(SpotifyError::is_revoked) =>
+        {
+            Err(Box::new(crate::UserAccessRevokedError))
         }
+        _ => access,
     }
-}
-
-pub async fn new_spotify_access_token(code: &str, config: &Config) -> Result<SpotifyAccess> {
-    let auth = base64::engine::general_purpose::STANDARD
-        .encode(format!("{}:{}", config.spotify_client_id, config.spotify_secret_id).as_bytes());
-    let client = reqwest::Client::new();
-    let resp = client
-        .post("https://accounts.spotify.com/api/token")
-        .form(&SpotifyAccessParams::from_code(code, config))
-        .header("authorization", format!("Basic {}", auth))
-        .send()
-        .await
-        .map_err(|e| format!("account request error {:?}", e))?;
-    let access: SpotifyAccess = resp
-        .json()
-        .await
-        .map_err(|e| crate::StringError(format!("json parse error {}", e)))?;
-    Ok(access)
-}
-
-#[derive(serde::Serialize)]
-struct RefreshParams {
-    grant_type: String,
-    refresh_token: String,
-}
-
-impl RefreshParams {
-    fn from_token(token: &str) -> Self {
-        RefreshParams {
-            grant_type: "refresh_token".to_string(),
-            refresh_token: token.to_string(),
-        }
-    }
-}
-
-pub async fn refresh_access_token(refresh_token: &str, config: &Config) -> Result<SpotifyAccess> {
-    let auth = base64::engine::general_purpose::STANDARD
-        .encode(format!("{}:{}", config.spotify_client_id, config.spotify_secret_id).as_bytes());
-    let client = reqwest::Client::new();
-    let resp = client
-        .post("https://accounts.spotify.com/api/token")
-        .form(&RefreshParams::from_token(refresh_token))
-        .header("authorization", format!("Basic {}", auth))
-        .send()
-        .await
-        .map_err(|e| format!("account refresh request error {:?}", e))?;
-    let access: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("account refresh json parse to value error {:?}", e))?;
-    let copy = access.clone();
-
-    if let Some(err) = access["error"].as_str() {
-        if err == "invalid_grant" {
-            return Err(Box::new(crate::UserAccessRevokedError));
-        }
-    }
-
-    let access: SpotifyAccess = serde_json::from_value(access)
-        .map_err(|e| format!("account refresh json parse error {:?}: {:?}", e, copy))?;
-    Ok(access)
 }
 
 #[derive(serde::Deserialize)]
 pub struct SpotifyNameEmail {
-    pub display_name: String,
+    /// Not every account has one.
+    pub display_name: Option<String>,
     pub email: String,
 }
 
-pub async fn get_new_user_name_email(access: &SpotifyAccess) -> Result<SpotifyNameEmail> {
-    let client = reqwest::Client::new();
-    let resp = client
-        .get("https://api.spotify.com/v1/me")
-        .header("authorization", format!("Bearer {}", access.access_token))
-        .send()
-        .await
-        .map_err(|e| crate::StringError(format!("get user error {}", e)))?;
-    Ok(resp
-        .json()
-        .await
-        .map_err(|e| crate::StringError(format!("json error {}", e)))?)
+pub async fn get_new_user_name_email(
+    state: &SpotResources,
+    access: &SpotifyAccess,
+) -> Result<SpotifyNameEmail> {
+    let call = "get user";
+    let request = state
+        .http
+        .get(format!("{}/v1/me", state.config.spotify_api_url))
+        .bearer_auth(&access.access_token);
+    json(call, send(call, request).await?).await
 }
 
-pub fn spotify_expiry_seconds_to_epoch_expiration(expires_in: u64) -> Result<i64> {
-    let now = std::time::SystemTime::now();
-    Ok(now
-        .checked_add(std::time::Duration::from_secs(expires_in - 60))
-        .ok_or_else(|| format!("can't add {:?} to time {:?}", expires_in - 60, now))?
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|e| format!("invalid duration {:?}", e))?
-        .as_secs() as i64)
+/// When to stop using a token that lasts `expires_in` seconds, as epoch
+/// seconds: a minute early, so that none runs out on its way.
+pub fn access_expires(expires_in: u64) -> Result<i64> {
+    Ok(utils::now_seconds()? + expires_in.saturating_sub(60) as i64)
 }
 
+/// What the user is playing, or `None` when it is nothing.
 pub async fn get_currently_playing(
-    pool: &PgPool,
+    state: &SpotResources,
     user: &models::User,
-    config: &Config,
 ) -> Result<Option<serde_json::Value>> {
-    let access_token = get_user_access_token(pool, user, config).await?;
-    let client = reqwest::Client::new();
-    let resp = client
-        .get("https://api.spotify.com/v1/me/player/currently-playing")
-        .header("authorization", format!("Bearer {}", access_token))
-        .send()
-        .await
-        .map_err(|e| format!("get currently playing error {:?}", e))?;
-    if resp.status() == reqwest::StatusCode::NO_CONTENT {
+    let call = "get currently playing";
+    let access_token = get_user_access_token(state, user).await?;
+    let request = state
+        .http
+        .get(format!(
+            "{}/v1/me/player/currently-playing",
+            state.config.spotify_api_url
+        ))
+        .bearer_auth(access_token);
+    let resp = send(call, request).await?;
+    if resp.status() == StatusCode::NO_CONTENT {
         return Ok(None);
     }
-    let resp: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("get currently playing json error {:?}", e))?;
-    Ok(Some(resp))
+    json(call, resp).await.map(Some)
 }
 
-pub async fn get_user_access_token(
-    pool: &PgPool,
-    user: &models::User,
-    config: &Config,
-) -> Result<String> {
-    let enc_key = config.enc_key.as_key_ref();
+pub async fn get_user_access_token(state: &SpotResources, user: &models::User) -> Result<String> {
+    let enc_key = state.config.enc_key.as_key_ref();
+    let decrypt = |token: &str| -> Result<String> {
+        let bytes = crypto::decrypt(&crypto::Encrypted::decode(token)?, &[enc_key])?;
+        Ok(String::from_utf8(bytes)?)
+    };
     if user.access_expires > utils::now_seconds()? {
-        let enc = crypto::Encrypted::decode(&user.access_token)?;
-        let bytes = crypto::decrypt(&enc, &[enc_key])?;
-        return Ok(
-            String::from_utf8(bytes).map_err(|e| crate::StringError(format!("utf8 error: {e}")))?
-        );
+        return decrypt(&user.access_token);
     }
 
     tracing::info!(user_id = %user.id, "refreshing access token for user");
-    let enc = crypto::Encrypted::decode(&user.refresh_token)?;
-    let bytes = crypto::decrypt(&enc, &[enc_key])?;
-    let refresh_token =
-        String::from_utf8(bytes).map_err(|e| crate::StringError(format!("utf8 error: {e}")))?;
-
-    let access = refresh_access_token(&refresh_token, config).await?;
+    let access = refresh_access_token(state, &decrypt(&user.refresh_token)?).await?;
     let enc_access = crypto::encrypt(access.access_token.as_bytes(), enc_key)?;
-    let access_expires = spotify_expiry_seconds_to_epoch_expiration(access.expires_in - 60)?;
-    sqlx::query_as::<_, models::User>(
-        "update spot.users set access_token = $1, access_expires = $2, modified = now() where id = $3 returning *",
+    // Spotify may hand out a new refresh token, and then the old one stops working
+    let enc_refresh = match &access.refresh_token {
+        Some(token) => Some(crypto::encrypt(token.as_bytes(), enc_key)?.encode()),
+        None => None,
+    };
+    sqlx::query(
+        "update spot.users
+            set access_token = $1,
+                access_expires = $2,
+                refresh_token = coalesce($3, refresh_token),
+                modified = now()
+            where id = $4",
     )
     .bind(enc_access.encode())
-    .bind(access_expires)
+    .bind(access_expires(access.expires_in)?)
+    .bind(enc_refresh)
     .bind(user.id)
-    .fetch_one(pool)
+    .execute(&state.pool)
     .await
-    .map_err(|e| crate::StringError(format!("db error {}", e)))?;
+    .map_err(|e| format!("error saving refreshed access token: {e}"))?;
 
     Ok(access.access_token)
 }
 
-pub async fn get_history(
-    pool: &PgPool,
-    user: &models::User,
-    config: &Config,
-) -> Result<serde_json::Value> {
-    let access_token = get_user_access_token(pool, user, config).await?;
-    let client = reqwest::Client::new();
-    let resp = client
-        .get("https://api.spotify.com/v1/me/player/recently-played?limit=50")
-        .header("authorization", format!("Bearer {}", access_token))
-        .send()
-        .await
-        .map_err(|e| format!("get history error {:?}", e))?;
-    let resp: serde_json::Value = resp
-        .json()
-        .await
-        .map_err(|e| format!("get history json error {:?}", e))?;
-    Ok(resp)
+pub async fn get_history(state: &SpotResources, user: &models::User) -> Result<serde_json::Value> {
+    let call = "get history";
+    let access_token = get_user_access_token(state, user).await?;
+    let request = state
+        .http
+        .get(format!(
+            "{}/v1/me/player/recently-played?limit=50",
+            state.config.spotify_api_url
+        ))
+        .bearer_auth(access_token);
+    json(call, send(call, request).await?).await
 }

@@ -100,7 +100,9 @@ pub async fn wildcard_handler(headers: HeaderMap, Path(path): Path<String>) -> i
 pub async fn favicon_handler(headers: HeaderMap) -> impl IntoResponse {
     let host = extract_host(&headers);
     if is_host(&host, &["spotie.app"]) {
-        return serve_file("static/spot/favicon.ico").await.into_response();
+        return serve_file("crates/spot/assets/favicon.ico")
+            .await
+            .into_response();
     }
     if is_host(&host, &["ugh.kominick.com"]) {
         return serve_file("static/think.jpg").await.into_response();

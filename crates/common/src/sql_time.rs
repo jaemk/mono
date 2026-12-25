@@ -3,8 +3,8 @@
 //! `jiff-sqlx` implements the sqlx traits on its own wrapper types. A non-null
 //! column decodes straight into a jiff field with
 //! `#[sqlx(try_from = "jiff_sqlx::Timestamp")]`; a nullable one uses
-//! `#[sqlx(try_from = "common::sql_time::NullableTimestamp")]` (or
-//! `NullableDate`) so the field can stay `Option<jiff::Timestamp>`.
+//! `#[sqlx(try_from = "common::sql_time::NullableTimestamp")]` so the field can
+//! stay `Option<jiff::Timestamp>`.
 
 use sqlx::decode::Decode;
 use sqlx::error::BoxDynError;
@@ -43,4 +43,3 @@ macro_rules! nullable {
 }
 
 nullable!(NullableTimestamp, jiff_sqlx::Timestamp, jiff::Timestamp);
-nullable!(NullableDate, jiff_sqlx::Date, jiff::civil::Date);

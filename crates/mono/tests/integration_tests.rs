@@ -2,7 +2,6 @@ use axum::http::{header, StatusCode};
 use axum_extra::extract::cookie::Cookie;
 use axum_test::TestServer;
 use mono::{app, CONFIG};
-use std::sync::Arc;
 
 /// Build the full app using ephemeral config loaded from the current
 /// environment (set by bin/test-db.sh during `make test`).
@@ -14,14 +13,9 @@ async fn get_server() -> TestServer {
         .unwrap();
     std::env::set_current_dir(workspace_root).unwrap();
 
-    let spot_config = spot::Config::load();
-    let spot_pool = common::db::init_pool(&spot_config.db_url)
+    let spot_state = spot::service::init(spot::Config::load())
         .await
-        .expect("failed to initialize spot db pool");
-    let spot_state = Arc::new(spot::SpotResources {
-        pool: spot_pool,
-        config: spot_config,
-    });
+        .expect("failed to initialize spot state");
 
     let paste_state = paste::service::init(paste::Config::load())
         .await
@@ -431,6 +425,24 @@ async fn test_ip_host() {
 }
 
 #[tokio::test]
+async fn test_spotie_host() {
+    let server = get_server().await;
+    let response = server.get("/").add_header(header::HOST, "spotie.app").await;
+    response.assert_status(StatusCode::TEMPORARY_REDIRECT);
+    response.assert_header(header::LOCATION, "/spot");
+
+    let response = server.get("/spot").await;
+    response.assert_status_ok();
+    assert!(response.text().contains("Sign in with Spotify"));
+
+    server
+        .get("/favicon.ico")
+        .add_header(header::HOST, "spotie.app")
+        .await
+        .assert_status_ok();
+}
+
+#[tokio::test]
 async fn test_mapour_host_redirect() {
     let server = get_server().await;
     let response = server.get("/").add_header(header::HOST, "mapour.org").await;
@@ -566,14 +578,9 @@ async fn test_mapour_disabled() {
         .unwrap();
     std::env::set_current_dir(workspace_root).unwrap();
 
-    let spot_config = spot::Config::load();
-    let spot_pool = common::db::init_pool(&spot_config.db_url)
+    let spot_state = spot::service::init(spot::Config::load())
         .await
-        .expect("failed to initialize spot db pool");
-    let spot_state = Arc::new(spot::SpotResources {
-        pool: spot_pool,
-        config: spot_config,
-    });
+        .expect("failed to initialize spot state");
     let paste_state = paste::service::init(paste::Config::load())
         .await
         .expect("failed to initialize paste state");

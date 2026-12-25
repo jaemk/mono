@@ -53,6 +53,7 @@ WORKDIR /app
 COPY --from=builder /app/target/release/mono ./mono
 COPY --from=builder /app/static ./static
 COPY --from=builder /app/templates ./templates
+COPY --from=builder /app/crates/spot/assets ./crates/spot/assets
 COPY --from=builder /app/crates/paste/assets ./crates/paste/assets
 COPY --from=builder /app/crates/paste/templates ./crates/paste/templates
 COPY --from=builder /app/crates/mapour/assets ./crates/mapour/assets
