@@ -616,7 +616,7 @@ async fn use_code(
     }
     let connected = connect(conn, client, member).await?;
     // what NOD_AGENT_REDIRECTS can be narrowed to
-    info!("a member connected {:?} at {redirect}", client.name);
+    info!("a member connected {:?} at {redirect:?}", client.name);
     Ok(Some(connected))
 }
 
