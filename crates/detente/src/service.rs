@@ -1937,7 +1937,7 @@ impl Draft {
 }
 
 /// Submits the review `id`, begun on GitHub, as `review`, with its comments added. When that fails
-/// those added are taken back, as the page keeps them to be sent again (DWEB-120).
+/// those added are taken back, as the page keeps them to be sent again (DWEB-100).
 async fn finish(
     state: &State,
     token: &str,
@@ -2762,7 +2762,7 @@ async fn repo_labels(state: AxumState<State>, Path(repo): Path<Repo>, by: Signed
 }
 
 /// How many of a repository's labels are read, in hundreds.
-const LABEL_PAGES: u32 = 10;
+const LABEL_PAGES: u32 = 20;
 
 async fn labels_of(
     AxumState(state): AxumState<State>,

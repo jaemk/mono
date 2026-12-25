@@ -237,7 +237,7 @@ Reviewers can be requested by login, with the users the repository's issues can 
 offered as it is typed, and so can a team of the repository's owner, as `owner/team`; one who reviewed can be asked again (of apps, only Copilot), and a request to a user or a team taken
 back. One who approved or requested changes is shown so though they commented since. Labels are added from the repository's or removed, one
 label at a time, so labels the page did not read stay. The picker lists only labels not on the
-pull request, of the repository's first 1000.
+pull request, of the repository's first 2000.
 
 ### DWEB-31
 While a pull request or an issue is shown, it is checked every minute, and when the page is shown again,
@@ -299,7 +299,7 @@ gone to. The files of a range, a commit, or a comparison have "View file" too.
 The conversation tells what happened between what was said: commits, force pushes, review
 requests, labels, renames, and the pull request being made a draft, readied, closed, reopened,
 or merged (the last 80; with older ones it links to GitHub). Comments of a review begun on GitHub and not submitted, which only their
-author sees, say so (DWEB-120).
+author sees, say so (DWEB-100).
 
 ### DWEB-41
 A service worker keeps the shell (the document, `app.js`, `app.css`, the icon) and nothing
@@ -788,7 +788,7 @@ and the review can not be pressed, until it has ended: then where it was merged 
 with the buttons back and the title and message as written. Everywhere, the button that was pressed turns
 until what it does is done, and the others it goes with wait.
 
-### DWEB-120
+### DWEB-100
 GitHub takes no second review, and no comment on a line or a file, beside one that was begun there and not
 submitted. The review's box says when there is one, and what is sent from it submits that one: its verdict
 and text, with the comments pending here added. With nothing written, Comment sends it as it is. When
@@ -796,7 +796,7 @@ something in it is refused, the comments that were added are taken back, and sta
 submitted when the branch has commits the page did not read. A comment sent by itself is refused with
 what to do instead, "Add to review", which then is the first button of a line's box.
 
-### DWEB-121
+### DWEB-101
 Requests to GitHub for one answer are made at once where none needs what another says: the pages of a list
 after its first, the runs in each state, a run with its jobs, what is below a pull request and on top of
 it, and the files that suggestions change.

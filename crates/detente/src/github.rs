@@ -44,7 +44,7 @@ impl From<reqwest::Error> for Error {
 /// What GitHub says when the app is not installed where it is asked about (DWEB-22).
 const NOT_INSTALLED: &str = "Resource not accessible by integration";
 /// What it says of a comment on a line or a file while the user has a review not submitted
-/// (DWEB-120).
+/// (DWEB-100).
 const BEGUN_ALREADY: &str = "can only have one pending review";
 
 fn refused(said: &str, how: &str) -> Error {

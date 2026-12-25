@@ -710,7 +710,7 @@ async fn rest(
             // The first asked for is the last answered.
             let wait = 30 - page.parse::<u64>().unwrap();
             tokio::time::sleep(Duration::from_millis(wait)).await;
-            return (last_page(&uri, 12), Json(json!([label(&page)]))).into_response();
+            return (last_page(&uri, 22), Json(json!([label(&page)]))).into_response();
         }
         "labels" => json!([label("bug"), label("docs")]),
         "assignees" if method == "GET" => {
@@ -1666,7 +1666,7 @@ async fn two_trees_are_read_at_once() {
     assert_eq!(github.lock().unwrap().under_way, (0, 2));
 }
 
-/// DWEB-121
+/// DWEB-101
 #[tokio::test]
 async fn what_does_not_wait_for_another_answer_is_asked_for_at_once() {
     let (server, github) = site(ORIGIN).await;
@@ -1682,7 +1682,7 @@ async fn what_does_not_wait_for_another_answer_is_asked_for_at_once() {
         ("/api/pull/o/r/30/stack", None, 2),
         // The pages after the first.
         ("/api/pull/o/r/7/commits", None, 2),
-        ("/api/repo/o/many/labels", None, 9),
+        ("/api/repo/o/many/labels", None, 19),
         ("/api/pull/o/r/7/suggestions", Some(applied), 2),
     ] {
         {
@@ -2063,7 +2063,7 @@ async fn comments_and_reviews_are_posted_as_the_user() {
     assert!(failed.text().contains("line must be part of the diff"));
 }
 
-/// DWEB-120
+/// DWEB-100
 #[tokio::test]
 async fn a_review_begun_on_github_is_submitted_with_what_is_added() {
     let (server, github) = site(ORIGIN).await;
@@ -2953,7 +2953,7 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
     labels.assert_json(&bugs);
     // DWEB-75: and without one of its pull requests.
     server.get("/api/repo/o/r/labels").await.assert_json(&bugs);
-    // All of them, in their order, of the ten hundreds that are read.
+    // All of them, in their order, of the twenty hundreds that are read.
     let many = server
         .get("/api/repo/o/many/labels")
         .await
@@ -2961,7 +2961,7 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
     let names: Vec<u32> = (many.iter())
         .map(|l| l["name"].as_str().unwrap().parse().unwrap())
         .collect();
-    assert_eq!(names, (1..=10).collect::<Vec<u32>>());
+    assert_eq!(names, (1..=20).collect::<Vec<u32>>());
     let odd = server.get("/api/repo/o/%2E%2E/labels").await;
     odd.assert_status_not_found();
     let log = server.get("/api/pull/o/r/7/log/11").await;
