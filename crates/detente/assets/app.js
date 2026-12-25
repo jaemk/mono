@@ -52,6 +52,8 @@
     commit: `${dot(12, 12, 3.5)}M2.5 12h6M15.5 12h6`,
     stack: "M12 3l9 5-9 5-9-5zM3.5 12.5 12 17l8.5-4.5M3.5 16.5 12 21l8.5-4.5",
     copy: "M9 9h11v11H9zM5.5 15H4V4h11v1.5",
+    pencil: "M4 20v-4L15.5 4.5l4 4L8 20zM13 7l4 4",
+    close: "M6 6l12 12M18 6 6 18",
   };
   /** An icon, which says nothing: what it is on has a name. */
   function icon(name) {
@@ -363,7 +365,6 @@
     return found;
   }
 
-  /** `window.fetch`, saying in words when the site is not reached. */
   // A thin line at the top of the page while anything is asked of the site.
   const under = el("div", { id: "progress", hidden: true });
   let asking = 0;
@@ -372,11 +373,24 @@
     if (!under.isConnected) document.body.append(under);
     under.hidden = asking === 0;
   };
-  const reach = (path, options) => {
+  const UNREACHED = "The site could not be reached.";
+  /**
+   * `window.fetch`, saying in words when the site is not reached, or `lost` when what was sent may
+   * have been. It waits a minute for an answer, as a phone's network can be slow, and two for a
+   * write, which is more to GitHub.
+   */
+  const reach = (path, options = {}, lost = UNREACHED) => {
     asks(1);
-    return window.fetch(path, options).then(versioned, () => {
-      throw new Error(window.navigator.onLine === false ? "You are offline." : "The site could not be reached.");
-    }).finally(() => asks(-1));
+    const off = () => window.navigator.onLine === false;
+    const unsent = off();
+    const patience = new window.AbortController();
+    const late = window.setTimeout(() => patience.abort(), options.method === "POST" ? 120000 : 60000);
+    return window.fetch(path, { ...options, signal: patience.signal }).then(versioned, () => {
+      throw new Error(unsent || (off() && lost === UNREACHED) ? "You are offline." : lost);
+    }).finally(() => {
+      window.clearTimeout(late);
+      asks(-1);
+    });
   };
   /** The version of this script, as the document names it (DWEB-41). */
   const version = new URLSearchParams(document.querySelector('script[src^="/app.js"]')?.getAttribute("src").split("?")[1]).get("v");
@@ -391,22 +405,28 @@
     }
     return answer;
   }
-  /** Reads the page again, as the site has it now. */
-  const refreshed = () => (outdated ? location.reload() : start());
-  const ask = (path) => reach(path, { headers: { accept: "application/json" } }).then(result);
-  const send = (path, body) => reach(path, {
+  /** Reads the page again, as the site has it now. What is shown stays until then, but for an error. */
+  const refreshed = () => (outdated ? location.reload() : start({ again: !$("view").querySelector(":scope > .skeleton, :scope > .center") }));
+  const ask = (path) => reach(path, { headers: { accept: "application/json" } }).then((answer) => result(answer));
+  /** What is said of a write that got no answer: tried again, it may be done twice. */
+  const LOST = "No answer came from the site. This may have gone through: look before you try again.";
+  const send = (path, body, lost = path === "/api/preview" ? UNREACHED : LOST) => reach(path, {
     method: "POST",
     headers: { accept: "application/json", "content-type": "application/json" },
     body: JSON.stringify(body),
-  }).then((answer) => {
+  }, lost).then((answer) => {
     // What the reader does to the page shown is no news to them (DWEB-62).
     if (answer.ok && !/^\/api\/(viewed|preview)$/.test(path)) caughtUp(Date.parse(answer.headers?.get("date")) || Date.now());
     if (answer.ok && /^\/api\/(pull|repo)\//.test(path)) writable();
-    return result(answer);
+    return result(answer, lost);
   });
 
-  async function result(answer) {
-    const body = await answer.json().catch(() => ({}));
+  async function result(answer, lost = UNREACHED) {
+    const body = await answer.json().catch((error) => {
+      // One without a body is an answer, one cut off is not.
+      if (answer.ok && error.name !== "SyntaxError") throw new Error(lost);
+      return {};
+    });
     if (answer.ok) return body;
     // The site says what is wrong of what it understood.
     const said = outdated ? "detente was updated since this page was opened: refresh it" : `the server said ${answer.status}`;
@@ -424,7 +444,63 @@
   const signIn = () => `/login?next=${shownAt()}`;
 
   function show(...children) {
+    const restore = stays && standing();
+    stays = false;
+    shownBy = visits;
+    if (held) {
+      held.unkey();
+      held.unwatch();
+      held = null;
+      aim = () => {};
+      $("bar").hidden = true;
+    }
     $("view").replaceChildren(...present(children));
+    if (restore) restore();
+  }
+
+  /** What ends the keys and the timers of the page shown, until the one being read takes its place. */
+  let held = null;
+
+  /** Whether what is shown next is the page shown, read again. */
+  let stays = false;
+  /** How many pages of each list are shown, by its name, once more than the first are: as many are read again. */
+  const deep = new Map();
+  /**
+   * How the page stands: its cards open or closed, long texts shown whole, what is typed, and the focus.
+   * Gives what puts the page made anew into the same state.
+   */
+  function standing() {
+    const all = (which) => [...$("view").querySelectorAll(which)];
+    const label = (node) => node.getAttribute("href") || node.getAttribute("aria-label") || node.textContent;
+    // How many are in a card may change.
+    const titleOf = (card) => card.querySelector("summary").textContent.replace(/ \([\d,]+\)$/, "");
+    const cardsOf = () => all("details.card").map((card) => {
+      const names = [];
+      for (let at = card; at; at = at.parentElement.closest("details.card")) names.unshift(titleOf(at));
+      return [names.join("\n"), card];
+    });
+    const fields = () => all("input[type=search], input[type=text]");
+    const says = (card, what) => [...card.querySelectorAll("button.plain")].find((button) => button.textContent === what);
+    const open = new Map(cardsOf().map(([name, card]) => [name, card.open]));
+    const whole = new Set(cardsOf().filter(([, card]) => says(card, "Show less")).map(([name]) => name));
+    const typed = new Map(fields().filter((field) => field.value !== field.defaultValue).map((field) => [label(field), field.value]));
+    const on = $("view").contains(document.activeElement) && document.activeElement;
+    const [named, from, till] = on ? [label(on), on.selectionStart, on.selectionEnd] : [];
+    return () => {
+      for (const [name, card] of cardsOf()) {
+        if (open.has(name)) card.open = open.get(name);
+        if (whole.has(name)) says(card, "Show all")?.click();
+      }
+      for (const field of fields()) {
+        if (!typed.has(label(field))) continue;
+        field.value = typed.get(label(field));
+        field.dispatchEvent(new window.Event("input"));
+      }
+      const again = on && all(on.tagName).find((node) => label(node) === named);
+      if (!again) return;
+      again.focus({ preventScroll: true });
+      if (typeof from === "number") again.setSelectionRange(from, till);
+    };
   }
 
   /** GitHub's own page of what a search for `q` finds. */
@@ -528,13 +604,30 @@
       location.pathname !== "/" && el("p", {}, el("a", { href: "/" }, "All pull requests"))));
   }
 
+  /** Says over the page as it was that it could not be read again. */
+  function unread(error) {
+    $("view").querySelector(".unread")?.remove();
+    const said = el("div", { class: "banner unread", role: "alert" }, el("span", {}, `${error.message.replace(/\.?$/, ".")} What is shown is from before.`),
+      el("button", { type: "button", on: { click: () => {
+        said.remove();
+        refreshed();
+      } } }, "Try again"),
+      el("button", { type: "button", class: "plain", on: { click: () => said.remove() } }, "Later"));
+    $("view").append(said);
+  }
+
   /**
    * Asks `question` in place of the buttons of `row`, with `yes` and a way back, and runs `run`
-   * when it is `yes`. In the page, as a dialog may be suppressed.
+   * when it is `yes`. In the page, as a dialog may be suppressed. It has the focus, so that it is
+   * read out, and gives it back to the button pressed.
    */
   function sure(row, question, yes, run) {
-    const back = () => asked.replaceWith(row);
-    const asked = el("div", { class: "buttons sure", role: "group", "aria-label": question }, el("span", {}, question),
+    const from = pressed;
+    const back = () => {
+      asked.replaceWith(row);
+      from?.focus({ preventScroll: true });
+    };
+    const asked = el("div", { class: "buttons sure", role: "group", tabindex: "-1", "aria-label": question }, el("span", {}, question),
       el("button", { type: "button", class: "primary", on: { click: () => {
         back();
         run();
@@ -542,6 +635,7 @@
       // Beside "Cancel run", "Cancel" could be either.
       el("button", { type: "button", class: "plain", on: { click: back } }, yes.startsWith("Cancel") ? "Go back" : "Cancel"));
     row.replaceWith(asked);
+    asked.focus({ preventScroll: true });
   }
 
   /**
@@ -848,7 +942,7 @@
    * A list of pull requests or issues under `title`. With `search` (GitHub's qualifiers that
    * find the same list, and whether issues), the rest is read 50 at a time by "Load more".
    */
-  function section(title, found, none, search) {
+  async function section(title, found, none, search) {
     // Those of a stack are together, unless the reader chose another order.
     const together = / sort:updated-desc( |$)/.test(search?.q);
     const rows = (nodes) => {
@@ -859,27 +953,33 @@
     // A list an older answer does not have is an empty one.
     const pulls = rows(found?.nodes || []);
     if (!pulls.length && !none) return [];
-    let shown = pulls.length;
+    let page = 1;
     let after = found?.pageInfo?.hasNextPage ? found.pageInfo.endCursor : null;
-    const status = el("span", { class: "small", role: "status" });
-    const more = el("button", { type: "button", on: { click: () => act([more], status, async () => {
+    const readOn = async () => {
       const params = new URLSearchParams({ q: search.q, after, ...(search.issues ? { issues: "true" } : {}) });
       const next = (await ask(`/api/search?${params}`)).found;
       const read = rows(next.nodes);
+      pulls.push(...read);
       foot.before(...read);
-      shown += read.length;
       after = next.pageInfo?.hasNextPage ? next.pageInfo.endCursor : null;
+      page += 1;
+    };
+    const status = el("span", { class: "small", role: "status" });
+    const more = el("button", { type: "button", on: { click: () => act([more], status, async () => {
+      await readOn();
+      deep.set(search.q, page);
       draw();
     }) } });
     const foot = el("p", { class: "pad muted small buttons" });
     const draw = () => {
-      const left = Math.max(found.issueCount - shown, 0);
+      const left = Math.max(found.issueCount - pulls.length, 0);
       more.textContent = `Load more (${left} left)`;
       foot.replaceChildren(...present([after && search ? [more, status]
         // GitHub gives the first 1000 of a search.
         : left > 0 && (search ? outside(searchThere(search.q, search.issues), `${left} more on GitHub`) : `${left} more on GitHub`)]));
       foot.hidden = !foot.childNodes.length;
     };
+    while (after && page < deep.get(search?.q)) await readOn();
     draw();
     return [
       el("h2", {}, `${title} (${found.issueCount})`),
@@ -957,7 +1057,7 @@
         el("a", { class: "button primary", href: `/${issues ? "issue" : "pr"}/${at}/new`, "aria-label": issues ? undefined : "New pull request" }, issues ? "New issue" : "New")),
       el("form", { class: "open", role: "search", on: { submit: go } }, input, el("button", {}, "Filter")),
       which,
-      el("div", { class: "listed" }, section(closed ? "Closed" : "Open", found.found, `No ${closed ? "closed" : "open"} ${kind.toLowerCase()}${words ? " match" : ""}.`, { q, issues, within: true })));
+      el("div", { class: "listed" }, await section(closed ? "Closed" : "Open", found.found, `No ${closed ? "closed" : "open"} ${kind.toLowerCase()}${words ? " match" : ""}.`, { q, issues, within: true })));
     const on = which.querySelector("[aria-current=true]");
     if (on) inView(on);
   }
@@ -981,7 +1081,8 @@
       if (wanted) location.assign((/github\.com\/|#\d+$|^@/.test(wanted) && named(wanted)) || searchPath(wanted, kind));
     };
     const parts = partsOf(q);
-    const turn = (part) => searchPath((parts.includes(part) ? parts.filter((p) => p !== part) : [...parts, part]).join(" "), kind);
+    // Nothing is open and closed: the one tapped takes the other's place.
+    const turn = (part) => searchPath([...parts.filter((p) => !/^(is|state):(open|closed)$/i.test(p)), ...(parts.includes(part) ? [] : [part])].join(" "), kind);
     const repos = kind === "repos";
     const which = el("nav", { class: "tabs", "aria-label": "Which" }, [["Pull requests", false], ["Issues", true], ["Repositories", "repos"]].map(([label, is]) =>
       // With what is typed by then.
@@ -1048,7 +1149,7 @@
         await repositoryList(found.found, async (after) => (await read(after)).found, "No repositories found."));
     }
     return show(header, searchForm(q, issues).element,
-      section("Found", found.found, issues ? "No issues found." : "No pull requests found.", { q, issues }));
+      await section("Found", found.found, issues ? "No issues found." : "No pull requests found.", { q, issues }));
   }
 
   /** A repository in a list, which leads to its code. */
@@ -1212,16 +1313,21 @@
     return list;
   }
 
+  /** The card of the repositories on the first page, and what reads them. */
+  let reachable = null;
   /** The repositories the sign in reaches, read when the card is opened. */
   function repositories() {
+    // The page read again keeps it with its rows, or it would be shorter until they are there.
+    if (reachable?.box.isConnected) {
+      if (reachable.box.open) reachable.read();
+      return reachable.box;
+    }
     const list = el("div", {});
     const status = el("p", { class: "muted small", role: "status" });
     const box = card("Repositories", false, list, status);
     let asked = false;
-    box.addEventListener("toggle", () => {
-      if (!box.open || asked) return;
+    const read = () => {
       asked = true;
-      status.textContent = "Loading...";
       ask("/api/repos").then((found) => {
         status.textContent = found.length ? "" : "None yet.";
         keepReached(found);
@@ -1232,7 +1338,13 @@
         asked = false;
         status.textContent = error.message;
       });
+    };
+    box.addEventListener("toggle", () => {
+      if (!box.open || asked) return;
+      status.textContent = "Loading...";
+      read();
     });
+    reachable = { box, read };
     return box;
   }
 
@@ -1284,14 +1396,14 @@
     const listed = "is:open sort:updated-desc";
     // One list shows at a time, the one last chosen or else the first with anything in it,
     // so the page stays short (DWEB-59).
-    const lists = [
+    const lists = (await Promise.all([
       ["requested", "To review", section("Waiting for your review", pulls.requested, "Nothing is waiting for you.", { q: `${listed} review-requested:${me.login}`, waiting: true })],
       ["mine", "Yours", section("Yours", pulls.mine, null, { q: `${listed} author:${me.login}` })],
       ["issues", "Issues", section("Issues you are part of", pulls.issues, null, { q: `${listed} involves:${me.login}`, issues: true })],
       ["mentioned", "Mentions", section("Mentioning you", pulls.mentioned, null, { q: `${listed} mentions:${me.login} -author:${me.login}` })],
       ["assigned", "Assigned", section("Assigned to you", pulls.assigned, null, { q: `${listed} assignee:${me.login}` })],
       ["reviewed", "Reviewed", section("Reviewed by you", pulls.reviewed, null, { q: `${listed} reviewed-by:${me.login} -author:${me.login} -review-requested:${me.login}` })],
-    ].filter(([, , made]) => made.length).map(([name, label, made]) => {
+    ].map(async ([name, label, made]) => [name, label, await made]))).filter(([, , made]) => made.length).map(([name, label, made]) => {
       const count = pulls[name]?.issueCount || 0;
       const panel = el("div", { role: "tabpanel", id: `list-${name}`, "aria-label": label }, made);
       const tab = el("button", { type: "button", role: "tab", "aria-controls": panel.id, on: { click: () => choose(name) } },
@@ -1319,7 +1431,9 @@
     }
     let last = null;
     try { last = window.localStorage.getItem(own(me.login, "list")); } catch { /* the first */ }
-    const first = lists.find((l) => l.name === last) || lists.find((l) => l.count) || lists[0];
+    // Read again, it stays the one that shows.
+    const on = $("view").querySelector("[role=tab][aria-selected=true]")?.getAttribute("aria-controls");
+    const first = lists.find((l) => l.panel.id === on) || lists.find((l) => l.name === last) || lists.find((l) => l.count) || lists[0];
     choose(first.name, false);
     show(
       el("h1", { class: "unseen" }, "Pull requests"),
@@ -1451,7 +1565,9 @@
     const more = el("button", { type: "button", on: { click: () => act([more], status, async () => {
       // Those read or done with left GitHub's list, so the rest moved up in it.
       const there = [...listed.values()].filter(Boolean).length;
-      add(await ask(`/api/notifications?${asks}page=${Math.floor(there / 50) + 1}`));
+      const page = Math.floor(there / 50) + 1;
+      add(await ask(`/api/notifications?${asks}page=${page}`));
+      deep.set("", page);
     }) } }, "Load more");
     const all = el("button", { type: "button", on: { click: () => sure(all.parentElement, `Mark all${of && ` of ${of}`} as read?`, "Mark as read", () => act([all], status, async () => {
       await send("/api/notifications", { until, ...(of && { repo: of }) });
@@ -1465,9 +1581,11 @@
     };
     const tabs = [["", "Unread"], ["mine", "Participating"], ["all", "All"]].map(([is, label]) =>
       el("a", { href: to(is, of), "aria-current": is === which ? "page" : undefined }, label));
-    show(el("header", { class: "pad" }, el("h1", {}, "Notifications"), el("nav", { class: "tabs", "aria-label": "Which" }, tabs, only)),
+    add(first);
+    for (let page = 2; longer && page <= deep.get(""); page++) add(await ask(`/api/notifications?${asks}page=${page}`));
+    if (!current()) return null;
+    return show(el("header", { class: "pad" }, el("h1", {}, "Notifications"), el("nav", { class: "tabs", "aria-label": "Which" }, tabs, only)),
       list, nothing, el("div", { class: "pad" }, el("div", { class: "buttons" }, more, all), status));
-    return add(first);
   }
 
   // -------------------------------------------------------------------------
@@ -3116,12 +3234,20 @@
     return list;
   }
 
-  /** Who is signed in, asked for once: what the browser keeps is kept apart for each login. */
+  /**
+   * Who is signed in, asked for once, or who was last when there is no answer: what the browser
+   * keeps is kept apart for each login.
+   */
   let whoIs = null;
   const account = () => {
-    whoIs = whoIs || ask("/api/who").catch(() => {
+    whoIs = whoIs || ask("/api/who").then((signedIn) => {
+      try { window.localStorage.setItem("detente:who", JSON.stringify(signedIn)); } catch { /* not kept */ }
+      return signedIn;
+    }, (error) => {
       whoIs = null;
-      return { login: "" };
+      if (error.signedOut) forgetVisit();
+      // Kept for nobody, what is written would not be found again.
+      try { return JSON.parse(window.localStorage.getItem("detente:who")) || { login: "" }; } catch { return { login: "" }; }
     });
     return whoIs;
   };
@@ -3153,6 +3279,7 @@
   function forgetVisit() {
     try {
       for (const key of Object.keys(window.sessionStorage)) window.sessionStorage.removeItem(key);
+      window.localStorage.removeItem("detente:who");
     } catch { /* nothing was kept */ }
   }
   document.addEventListener("click", (event) => { if (event.target.closest?.('a[href^="/login"]')) forgetVisit(); });
@@ -4472,16 +4599,32 @@
 
   /** Which reading of the page is the last asked for: one before it no longer shows. */
   let visits = 0;
-  /** Shows what `read` reads, given whether it is still what was asked for last. */
-  function visit(read, again = false) {
-    visits += 1;
-    const mine = visits;
+  let count = 0;
+  /** The reading that what is shown is of. */
+  let shownBy = 0;
+  /**
+   * Shows what `read` reads, given whether it is still what was asked for last. Read again, the page
+   * shown goes on when it fails, and `kept` is given why.
+   */
+  function visit(read, kept = null) {
+    count += 1;
+    const mine = count;
+    visits = mine;
     const current = () => mine === visits;
     return read(current).then(() => {
       // Not waited for: the page is there to be read. A read-only one looks itself.
       if (current() && !wasReadOnly()) permitted(false);
-      // A list that can not be read again stays as it was.
-    }, (error) => { if (current() && (!again || error.signedOut)) fail(error); });
+    }, (error) => {
+      if (!current()) return;
+      if (!kept || error.signedOut || shownBy === mine) {
+        fail(error);
+        return;
+      }
+      visits = shownBy;
+      if (held) ({ unkey, unwatch } = held);
+      held = null;
+      kept(error);
+    });
   }
 
   /** The pull request at `path`, or it read `again` in place of what is shown of it. */
@@ -4522,7 +4665,7 @@
     const index = el("div", {});
     // As high as the screen, so what is over the files is gone to before they are here.
     const progress = el("p", { class: "pad muted filling", role: "status" }, "Loading files...");
-    const page = { api, pull, user, pending: pendingStore(known, () => page.pull.headRefOid, user), writing: writingStore(known, user), reload: () => (outdated ? location.reload() : visit((is) => pullPage(path, is, true))), parts: [], stacked: [], left: el("div", {}) };
+    const page = { api, pull, user, pending: pendingStore(known, () => page.pull.headRefOid, user), writing: writingStore(known, user), reload: refreshed, parts: [], stacked: [], left: el("div", {}) };
     page.suggestions = suggestionsOf(page);
     let sections = [];
     let shown = 0;
@@ -4949,15 +5092,13 @@
     // What failed is why one looks: those jobs are first, then those still to finish.
     const order = (job) => ({ bad: 0, wait: 1 })[STATES[job.state]?.[0]] ?? 2;
     const inOrder = () => [...found.jobs].sort((a, b) => order(a) - order(b));
-    // The jobs shown or hidden by hand, and the logs read, stay so while the run is read again.
-    const open = new Map();
-    const logs = new Map();
-    const jobRow = (job) => {
-      const ran = job.completedAt && job.state !== "SKIPPED";
+    /** A job's card, which stays on the page with the log read in it while the run is read again. */
+    const jobCard = () => {
+      let [job, drawn, byHand] = [null, null, false];
+      const [title, steps, tools] = [el("span", {}), el("div", {}), el("div", { class: "buttons" })];
       const said = el("span", { class: "small", role: "status" });
-      const holder = logs.get(job.id) || el("div", { class: "said-by" });
-      logs.set(job.id, holder);
-      const show = ran && shows("Log", holder, said, async () => {
+      const holder = el("div", { class: "said-by" });
+      const show = shows("Log", holder, said, async () => {
         const [notes, read] = await Promise.all([
           state(job.state).className === "bad" ? noted(job.id, found.run.head).catch(() => []) : [],
           ask(`${api}/job/${job.id}/log`).catch((error) => { throw Object.assign(error, { github: job.url }); })]);
@@ -4965,17 +5106,46 @@
         holder.replaceChildren(...notes, log.element);
         log.aim();
       });
-      const box = card(el("span", {}, job.name, " ", state(job.state), " ",
-        job.startedAt && job.state !== "SKIPPED" && job.state !== "QUEUED" && el("span", { class: "muted small" }, took(job.startedAt, job.completedAt))),
-      open.get(job.id) ?? state(job.state).className === "bad",
-      job.steps.map((step) => el("div", { class: "check" }, step.name, " ", state(step.state), " ",
-        step.completedAt && step.state !== "SKIPPED" && el("span", { class: "muted small" }, took(step.startedAt, step.completedAt)))),
-      !job.steps.length && el("p", { class: "muted small" }, "No steps."),
-      el("div", { class: "buttons" }, show, !goes() && ran && found.canWrite && does("Re-run job", { action: "rerun_job", job: job.id }, "Started again."), said),
-      holder);
-      box.querySelector("summary").addEventListener("click", () => open.set(job.id, !box.open));
-      return box;
+      const box = card(title, false, steps, tools, holder);
+      box.querySelector("summary").addEventListener("click", () => { byHand = true; });
+      const draw = (now) => {
+        const is = JSON.stringify([now, goes(), found.canWrite]);
+        if (is === drawn) return;
+        [job, drawn] = [now, is];
+        const ran = job.completedAt && job.state !== "SKIPPED";
+        title.replaceChildren(...present([job.name, " ", state(job.state), " ",
+          job.startedAt && job.state !== "SKIPPED" && job.state !== "QUEUED" && el("span", { class: "muted small" }, took(job.startedAt, job.completedAt))]));
+        steps.replaceChildren(...(job.steps.length ? job.steps.map((step) => el("div", { class: "check" }, step.name, " ", state(step.state), " ",
+          step.completedAt && step.state !== "SKIPPED" && el("span", { class: "muted small" }, took(step.startedAt, step.completedAt))))
+          : [el("p", { class: "muted small" }, "No steps.")]));
+        tools.replaceChildren(...present([ran && show, !goes() && ran && found.canWrite && does("Re-run job", { action: "rerun_job", job: job.id }, "Started again."), said]));
+        if (!byHand) box.open = state(job.state).className === "bad";
+      };
+      return { box, draw, place: () => order(job) };
     };
+    const jobs = el("div", {});
+    const cards = new Map();
+    // A card that is moved loses its log's place, so only those of jobs that come elsewhere are.
+    const drawJobs = () => {
+      const on = document.activeElement;
+      for (const [id, { box, place }] of cards) {
+        const now = found.jobs.find((job) => job.id === id);
+        if (now && order(now) === place()) continue;
+        box.remove();
+        if (!now) cards.delete(id);
+      }
+      let next = jobs.firstChild;
+      for (const job of inOrder()) {
+        if (!cards.has(job.id)) cards.set(job.id, jobCard());
+        const { box, draw } = cards.get(job.id);
+        draw(job);
+        if (box === next) next = next.nextSibling;
+        else jobs.insertBefore(box, next);
+      }
+      if (on !== document.activeElement && jobs.contains(on)) on.focus({ preventScroll: true });
+    };
+    drawJobs();
+    page.parts.push(drawJobs);
 
     document.title = `${found.run.workflow} #${found.run.number} - ${at}`;
     show(
@@ -4992,8 +5162,7 @@
           found.run.pulls.map((number) => el("a", { href: `/pr/${at}/${number}` }, `#${number}`))))),
       live(page, waits, () => JSON.stringify([found.gates, found.run.state, found.canWrite])),
       live(page, buttons, () => JSON.stringify([found.run.state, found.canWrite])), status,
-      // `live` keeps one card open as it was, and here are many: each job keeps its own.
-      drawn(page, () => inOrder().map(jobRow), () => JSON.stringify([found.jobs, goes(), found.canWrite])),
+      jobs,
       live(page, () => found.artifacts?.length > 0 && card(`Artifacts (${found.artifacts.length})`, false, found.artifacts.map((artifact) =>
         el("div", { class: "check" }, artifact.expired ? artifact.name : outside(artifact.url, artifact.name), " ",
           el("span", { class: "muted small" }, artifact.expired ? "expired" : sized(artifact.size))))), () => JSON.stringify(found.artifacts)));
@@ -5020,20 +5189,6 @@
       window.clearInterval(every);
       document.removeEventListener("visibilitychange", check);
     };
-  }
-
-  /** What `make` makes, made again with `page` when what `of` gives changes. */
-  function drawn(page, make, of) {
-    const holder = el("div", {});
-    let made;
-    const draw = () => {
-      if (made === of()) return;
-      made = of();
-      holder.replaceChildren(...present(make()));
-    };
-    draw();
-    page.parts.push(draw);
-    return holder;
   }
 
   /** The kind of a file by its name, which its icon is colored by. */
@@ -5184,7 +5339,7 @@
    * chosen in it, which is read without leaving the page (DWEB-58). The address follows, so
    * going back does. In a narrow window the tree makes way for a file.
    */
-  async function codePage(owner, repo, current) {
+  async function codePage(owner, repo, current, again = false) {
     const { history } = window;
     const at = `${owner}/${repo}`;
     const words = new URLSearchParams(location.search).get("find")?.trim();
@@ -5196,9 +5351,9 @@
     const to = (path, of = ref) => `/code/${at}${String(query(path, of)) && `?${query(path, of)}`}`;
     // Whether who last changed each line is shown (DWEB-78).
     let blamed = new URLSearchParams(location.search).get("blame") === "1";
-    // A file changed here is read as of its commit, as the branch may be a moment behind.
-    let committed = {};
-    const asOf = (path) => (committed.path === path ? committed.sha : ref);
+    // The files changed here are each read as of its commit, as the branch may be a moment behind.
+    const committed = new Map();
+    const asOf = (path) => committed.get(path)?.sha ?? ref;
     const raw = (path) => `${api}/raw?${query(path, asOf(path) || "HEAD")}`;
     const roomy = () => Boolean(window.matchMedia?.("(min-width: 800px)").matches);
     if (grown.of !== `${at} ${ref}`) grown = { of: `${at} ${ref}`, open: new Set() };
@@ -5211,11 +5366,24 @@
     };
     const read = (path) => once(`${api}/tree?${query(path, asOf(path))}`);
     // Asked for along with the list, as it is most likely a file.
-    if (named()) read(named()).catch(() => {});
-    const list = await refRead(at, ref, named(), () => ask(`${api}/files${ref && `?${new URLSearchParams({ ref })}`}`), (is, path) => `${to(path, is)}${blamed ? "&blame=1" : ""}`);
-    if (!list || !current()) return;
+    const early = Boolean(named()) && read(named()).then((found) => Boolean(found.file), () => false);
+    let list = null;
     // GitHub does not list all files of a very large repository: each directory is read then.
-    const folders = list.more ? null : foldersOf(list.files);
+    let folders = null;
+    let listing = null;
+    const listAll = () => {
+      listing = listing || ask(`${api}/files${ref && `?${new URLSearchParams({ ref })}`}`).then((found) => {
+        list = found;
+        folders = list.more ? null : foldersOf(list.files);
+        return list;
+      }).catch((error) => {
+        listing = null;
+        throw error;
+      });
+      return listing;
+    };
+    const known = refRead(at, ref, named(), listAll, (is, path) => `${to(path, is)}${blamed ? "&blame=1" : ""}`);
+    known.catch(() => {});
     const entries = (dir) => (folders ? folders.get(dir) || [] : read(dir).then((found) => found.entries || []));
     const isDir = async (path) => (folders ? folders.has(path) : !path || Boolean((await read(path)).entries));
 
@@ -5275,12 +5443,17 @@
       // One shown as one with those under it is where the way ends too.
       const leads = ({ entry }) => entry.dir && `${path}/`.startsWith(`${entry.path}/`);
       const holds = ({ entry }) => entry.path === path || (entry.dir && entry.path.startsWith(`${path}/`));
-      for (let level = await top; path; level = await node.turn(true)) {
+      let level = await roots;
+      // The directories on the way are read at once, not each after the one before.
+      if (list?.more) path.split("/").slice(0, -1).forEach((_, i, on) => read(on.slice(0, i + 1).join("/")).catch(() => {}));
+      for (; path; level = await node.turn(true)) {
         const next = level.find(holds) || level.find(leads);
         if (!next) break;
         node = next;
         if (holds(node)) break;
       }
+      // Something else was gone to meanwhile.
+      if (path !== shown) return;
       if (node?.entry.dir) node.turn(true);
       for (const old of tree.querySelectorAll("[aria-selected=true]")) old.setAttribute("aria-selected", "false");
       for (const old of tree.querySelectorAll("[tabindex='0']")) old.tabIndex = -1;
@@ -5320,13 +5493,13 @@
 
     // Going to a file by its name, or by what is in it.
     const found = el("div", { class: "nodes", hidden: true });
-    const wanted = el("input", { type: "search", placeholder: folders ? "Go to file or text" : "Find text", "aria-label": folders ? "Go to file" : "Find text in the code", autocapitalize: "off", autocorrect: "off", spellcheck: "false",
+    const wanted = el("input", { type: "search", placeholder: "Go to file or text", "aria-label": "Go to file", autocapitalize: "off", autocorrect: "off", spellcheck: "false",
       on: {
         input: () => {
           const words = wanted.value.trim();
           found.hidden = !words;
           tree.hidden = Boolean(words);
-          const paths = words ? filesNamed(list.files, words) : [];
+          const paths = words && list ? filesNamed(list.files, words) : [];
           found.replaceChildren(...present([paths.length ? paths.map((path) => row({ path, dir: false }, 0, filePath(path)))
             : folders && el("p", { class: "small muted" }, "No file is named so."),
           words && el("a", { class: "inside", href: finds(at, words) }, icon("search"), el("span", {}, "Find ", el("b", {}, words), " in the code"))]));
@@ -5352,9 +5525,8 @@
     // What is chosen in the tree.
     const head = el("header", { class: "about" });
     const body = el("div", { class: "what" });
-    const side = el("aside", { class: "tree" }, el("div", { class: "find" }, picker, wanted),
-      !folders && el("p", { class: "small muted" }, "GitHub does not list all the files of a repository this large, so there is no going to one by name."),
-      found, tree);
+    const cut = el("p", { class: "small muted", hidden: true }, "GitHub does not list all the files of a repository this large, so there is no going to one by name.");
+    const side = el("aside", { class: "tree" }, el("div", { class: "find" }, picker, wanted), cut, found, tree);
     const box = el("div", { class: "browse" }, head, side, body);
     const beside = el("button", { type: "button", class: "side", title: "Show or hide the files", "aria-label": "Files", on: { click: () => {
       box.classList.toggle("turned");
@@ -5392,7 +5564,13 @@
 
     // What can be done with the lines the address names, in reach of the thumb.
     const marked = el("div", { class: "marked", role: "group", "aria-label": "Chosen lines", hidden: true });
+    const saying = el("span", { class: "small muted", role: "status" });
+    const tool = (name, label, f) => el("button", { type: "button", title: label, "aria-label": label, on: { click: function () { act([this], saying, f); } } }, icon(name));
     let reach = false;
+    /** The lines of the file shown, and what changes it from the one chosen on, where it may be. */
+    let written = [];
+    let toEdit = null;
+    const pencil = tool("pencil", "Edit", () => toEdit());
     function mark(hash) {
       history.replaceState(history.state, "", `${location.pathname}${location.search}${hash}`);
       markLines();
@@ -5400,22 +5578,27 @@
     function drawMarked(from, till) {
       marked.hidden = !from;
       if (!from) return;
-      const said = el("span", { class: "small muted", role: "status" });
+      saying.className = "small muted";
+      saying.textContent = "";
+      pencil.hidden = !toEdit;
       const [a, b] = [Math.min(from, till), Math.max(from, till)];
-      marked.replaceChildren(el("b", {}, a === b ? `Line ${a}` : `Lines ${a}-${b}`), said,
+      marked.replaceChildren(a === b ? el("b", {}, `Line ${a}`) : el("b", {}, el("span", { class: "word" }, "Lines "), `${a}-${b}`),
         el("button", { type: "button", "aria-pressed": String(reach), on: { click: function () {
           reach = !reach;
           this.setAttribute("aria-pressed", String(reach));
-          said.textContent = reach ? "Tap the last line's number." : "";
+          saying.className = "small muted";
+          saying.textContent = reach ? "Tap the last line's number." : "";
         } } }, "To line"),
-        el("button", { type: "button", on: { click: function () {
-          act([this], said, async () => {
-            // The file is the same at the commit that last changed it, and stays so there.
-            const last = !isSha(ref) && await once(`${api}/latest?${query(shown)}`).catch(() => null);
-            return shareLink(`${location.origin}${to(shown, last?.sha || ref)}${location.hash}`);
-          });
-        } } }, "Share"),
-        el("button", { type: "button", class: "plain", on: { click: () => mark("") } }, "Clear"));
+        tool("copy", "Copy", async () => {
+          await window.navigator.clipboard.writeText(written.slice(a - 1, b).join("\n").replace(/\r$/, ""));
+          return "Copied.";
+        }),
+        tool("share", "Share", async () => {
+          // The file is the same at the commit that last changed it, and stays so there.
+          const last = !isSha(ref) && await once(`${api}/latest?${query(shown)}`).catch(() => null);
+          return shareLink(`${location.origin}${to(shown, last?.sha || ref)}${location.hash}`);
+        }),
+        pencil, el("button", { type: "button", title: "Clear", "aria-label": "Clear", on: { click: () => mark("") } }, icon("close")), saying);
     }
     /** Marks the lines the address names, and gives the first. */
     function markLines() {
@@ -5433,6 +5616,7 @@
     }
     function lines(path, content) {
       const all = content.split("\n");
+      written = all;
       // A last line break leaves an empty last entry, which is no line.
       const last = all.length - (all.at(-1) === "" ? 1 : 0);
       const most = Math.min(last, WHOLE);
@@ -5516,16 +5700,21 @@
         if (!branch) return;
         const user = await login();
         const kept = writingStore(`edit/${at}/${branch}/${path}`, user).of("text", of.sha);
+        // What a commit without an answer did to the file is not to be done again.
+        if (kept.get() === of.text.replaceAll("\r\n", "\n")) kept.set("");
         const edit = () => editing({ path, of, branch, user, known, kept, tools, holder, back: () => draw().then(markLines) });
         change.addEventListener("click", () => act([change], said, edit));
         change.hidden = false;
+        if (shown === path) toEdit = edit;
+        pencil.hidden = !toEdit;
         // What was being written is gone on with, and an address can ask for it.
         const wanted = new URLSearchParams(location.search).get("edit") === "1";
         if (wanted) history.replaceState(history.state, "", to(path) + location.hash);
         if (shown === path && (wanted || kept.get())) await act([change], said, edit);
       }).catch(() => {});
-      const done = committed.path === path && el("p", { class: "pad small", role: "status" }, "Committed as ",
-        el("a", { href: `/commit/${at}/${committed.sha}` }, el("code", {}, committed.sha.slice(0, 7))), ` to ${committed.branch}.`);
+      const last = committed.get(path);
+      const done = last && el("p", { class: "pad small", role: "status" }, "Committed as ",
+        el("a", { href: `/commit/${at}/${last.sha}` }, el("code", {}, last.sha.slice(0, 7))), ` to ${last.branch}.`);
       return [done, tools, holder];
     }
     /** The branch that shows, where the reader may commit to the repository. */
@@ -5605,7 +5794,7 @@
             location.assign(`/pr/${at}/new?${new URLSearchParams({ head: fresh, base: branch })}`);
             return;
           }
-          committed = { path, sha, branch };
+          committed.set(path, { sha, branch });
           if (shown === path) await open(path);
         }) } }, "Commit");
         const again = el("button", { type: "button", class: "plain", on: { click: () => {
@@ -5662,15 +5851,22 @@
       const parts = path ? path.split("/") : [];
       const last = el("div", { class: "latest small muted" });
       const facts = el("span", { class: "muted small" });
+      const from = box.contains(document.activeElement);
       try {
+        // Until all files are listed, what is read as one is known to be a file.
+        if (!list && !(path && (await read(path).catch(() => ({}))).file)) {
+          if (!listing) roots = grow();
+          await listAll();
+        }
         const dir = await isDir(path);
         const missing = folders && !dir && !list.files.some(([name]) => name === path);
         if (missing) throw new Error(`There is no ${path} here${ref ? ` at ${shortRef(ref)}` : ""}.`);
         const module = folders && list.files.some(([name, bytes]) => name === path && bytes === null);
         if (/^#(L\d|find=)/.test(location.hash)) plain = true;
         const of = dir || module ? null : (await read(path)).file;
-        offer = null;
-        await reveal(path);
+        [offer, toEdit] = [null, null];
+        const revealed = reveal(path);
+        if (dir) await revealed;
         const made = module ? el("p", { class: "pad muted" }, outside(onGitHub(), "This is another repository, kept as a submodule: view it on GitHub."))
           : dir ? await directory(path, is) : await file(path, of);
         if (!is()) return;
@@ -5689,13 +5885,16 @@
           el("p", { class: "buttons" }, el("button", { type: "button", on: { click: () => open(path) } }, "Try again"), outside(onGitHub(), "Open on GitHub"))));
       }
       body.classList.remove("stale");
-      head.replaceChildren(el("div", { class: "line" }, beside,
-        el("h1", { class: "crumbs" }, parts.length ? el("a", { href: to("") }, repo) : repo,
-          parts.flatMap((part, i) => [el("span", { class: "muted" }, " / "), i === parts.length - 1 ? part : el("a", { href: to(parts.slice(0, i + 1).join("/")) }, part)])),
+      const heading = el("h1", { class: "crumbs", tabindex: "-1" }, parts.length ? el("a", { href: to("") }, repo) : repo,
+        parts.flatMap((part, i) => [el("span", { class: "muted" }, " / "), i === parts.length - 1 ? part : el("a", { href: to(parts.slice(0, i + 1).join("/")) }, part)]));
+      head.replaceChildren(el("div", { class: "line" }, beside, heading,
         ref && el("span", { class: "at-ref small muted" }, icon("branch"), " ", shortRef(ref)), facts), el("div", { class: "before" }, last, el("nav", { "aria-label": "Before this" },
         el("a", { href: `/commits/${at}${String(query(path)) && `?${query(path)}`}` }, icon("past"), "History"),
         !path && el("a", { href: `/branches/${at}` }, icon("branch"), "Branches"),
         !path && el("a", { href: `/releases/${at}` }, icon("release"), "Releases"))));
+      // What was pressed is gone, or hidden with the tree in a narrow window.
+      const hidden = !roomy() && box.classList.contains("reading") && side.contains(document.activeElement);
+      if (hidden || (from && document.activeElement === document.body)) heading.focus({ preventScroll: true });
       once(`${api}/latest?${query(path, asOf(path))}`).then((commit) => {
         if (!is() || !commit) return;
         last.replaceChildren(...present([avatar({ avatarUrl: commit.avatarUrl }), el("b", {}, commit.author || "ghost"),
@@ -5740,6 +5939,35 @@
     tree.addEventListener("keydown", walk);
     found.addEventListener("keydown", walk);
 
+    /** Fills the tree, once all files are listed, and gives what is at its top. */
+    const grow = () => {
+      const put = () => {
+        cut.hidden = !list.more;
+        if (list.more) {
+          wanted.placeholder = "Find text";
+          wanted.setAttribute("aria-label", "Find text in the code");
+        }
+        if (wanted.value) wanted.dispatchEvent(new window.Event("input"));
+        return fill(tree, "", 0);
+      };
+      if (list) return put();
+      tree.replaceChildren(el("p", { class: "small muted wait-here" }, "Loading..."));
+      return listAll().then(put, (error) => {
+        tree.replaceChildren(el("p", { class: "small bad" }, error.message), el("button", { type: "button", on: { click: () => {
+          roots = grow();
+          reveal(shown);
+        } } }, "Try again"));
+        return [];
+      });
+    };
+    // A file is shown as soon as it is here, before the list of all when that takes longer.
+    const first = !again && await Promise.race([early, known.then(() => false, () => early)]);
+    if (!first && !(await known)) return;
+    // Read again, what shows stays until all of it is here.
+    if (again && named()) await read(named()).catch((error) => { if (error.status !== 404) throw error; });
+    if (!current()) return;
+    let roots = grow();
+    show(box);
     history.scrollRestoration = "manual";
     const back = (event) => {
       if (named() === shown) markLines();
@@ -5760,8 +5988,6 @@
       document.removeEventListener("keydown", keyed);
       history.scrollRestoration = "auto";
     };
-    const top = fill(tree, "", 0);
-    show(box);
     await open(named());
   }
 
@@ -5769,17 +5995,20 @@
   async function paged(read, row, none) {
     const list = el("div", {});
     const status = el("span", { class: "small", role: "status" });
-    let page = 1;
+    let page = 0;
     const more = el("button", { type: "button", on: { click: () => act([more], status, async () => {
-      add(await read(page + 1));
-      page += 1;
+      await add();
+      deep.set("", page);
     }) } }, "Load more");
     const foot = el("p", { class: "pad buttons" }, more, status);
-    const add = (found) => {
+    const add = async () => {
+      const found = await read(page + 1);
       list.append(...found.rows.map(row));
       foot.hidden = !found.more;
+      page += 1;
     };
-    add(await read(1));
+    await add();
+    while (!foot.hidden && page < deep.get("")) await add();
     return [list.childNodes.length ? list : el("p", { class: "pad muted" }, none), foot];
   }
 
@@ -6130,7 +6359,7 @@
    * stays until then, and so does the place in it.
    */
   function resumed(away) {
-    if (listed && away > 5 * 60000) start({ again: true });
+    if (listed && away > 5 * 60000) start({ again: true, kept: () => {} });
   }
   // A page the browser kept and shows again on going back is as old as when it was left.
   window.addEventListener("pageshow", (event) => {
@@ -6202,7 +6431,7 @@
     });
     page.parts.push(offer);
     const banner = el("div", { class: "banner", role: "status", hidden: true }, el("span", {}),
-      el("button", { type: "button", on: { click: () => start() } }, "Reload"));
+      el("button", { type: "button", on: { click: refreshed } }, "Reload"));
     page.check = watch(page, banner);
     show(
       el("header", { class: "pad" },
@@ -6301,11 +6530,17 @@
     if (!from.get() && asked.get("labels")) from.set(asked.get("labels").split(",").map((name) => name.trim()).filter(Boolean).join("\n"));
     says();
     const into = filler(write);
+    /** The labels of the last template, but for those chosen before it. */
+    let added = null;
     const fill = (t) => {
+      const last = given();
       into(t.body);
-      if (t.title) title.value = t.title;
+      // What the last one gave makes way, what was written or chosen stays.
+      if (!title.value.trim() || title.value === last?.title) title.value = t.title || "";
       heading.set(title.value);
-      from.set(t.labels.join("\n"));
+      const chosen = named().filter((name) => !(added || last?.labels || []).includes(name));
+      added = t.labels.filter((name) => !chosen.includes(name));
+      from.set([...chosen, ...added].join("\n"));
       used.set(t.name);
       says();
       title.focus();
@@ -6383,7 +6618,11 @@
     const pullOf = (name) => found.branches.find((b) => b.name === name)?.pull;
     const pullLink = (number) => el("a", { href: `/pr/${at}/${number}` }, `#${number}`);
     const names = [...new Set([base, found.base, ...found.branches.map((b) => b.name)])].filter((name) => name && name !== head);
-    const into = el("select", { "aria-label": "Into", on: { change: () => location.assign(to(head, into.value)) } },
+    const into = el("select", { "aria-label": "Into", on: { change: () => {
+      location.assign(to(head, into.value));
+      // Come back to, the page is of what it was: the changes shown are of that.
+      window.addEventListener("pagehide", () => { into.value = base; }, { once: true });
+    } } },
       names.map((name) => el("option", { value: name, selected: name === base }, name)));
     const total = changed.total ?? changed.commits.length;
     const sum = (of) => changed.files.reduce((n, file) => n + (file[of] || 0), 0);
@@ -6402,7 +6641,7 @@
     title.addEventListener("input", () => heading.set(title.value));
     const opens = (draft) => async (body) => {
       if (!title.value.trim()) throw new Error("Give it a title first.");
-      const { number } = await send(`${api}/pull`, { title: title.value, body, head, base, draft });
+      const { number } = await send(`${api}/pull`, { title: title.value, body, head, base: into.value, draft });
       heading.set("");
       location.assign(`/pr/${at}/${number}`);
     };
@@ -6449,20 +6688,28 @@
       open.length > 0 && card(`With a pull request (${open.length})`, false, open.map((b) => row(b, `/pr/${at}/${b.pull}`))));
   }
 
-  /** Reads the page of the address: a list `again`, in place of what is shown of it. */
-  function start({ again = false } = {}) {
-    unkey();
+  /** Reads the page of the address, or it `again`: then what is shown of it stays until the new one is there, and `kept` is given why it can not be. */
+  function start({ again = false, kept = unread } = {}) {
+    // The site leads there too, but is not asked when the worker has the page (DWEB-98).
+    const short = /^\/(issue|commit|run)(\/[^/]+\/[^/]+)$/.exec(location.pathname);
+    if (short) window.history.replaceState(null, "", `/${short[1]}s${short[2]}`);
+    // Those of one that was being read go, those of the one shown are held.
+    if (held) {
+      unkey();
+      unwatch();
+    } else held = { unkey, unwatch };
     unkey = () => {};
-    unwatch();
     unwatch = () => {};
-    met.clear();
-    aim = () => {};
-    $("bar").hidden = true;
-    if (!again) masthead();
-    // Where the page will be, until it is read.
-    if (!again) show(el("div", { class: "skeleton pad", role: "status", "aria-label": "Loading" },
-      el("div", { class: "bone wide" }), el("div", { class: "bone" }), el("div", { class: "bone short" }),
-      el("div", { class: "bone" }), el("div", { class: "bone short" })));
+    stays = again;
+    if (!again) {
+      deep.clear();
+      met.clear();
+      masthead();
+      // Where the page will be, until it is read.
+      show(el("div", { class: "skeleton pad", role: "status", "aria-label": "Loading" },
+        el("div", { class: "bone wide" }), el("div", { class: "bone" }), el("div", { class: "bone short" }),
+        el("div", { class: "bone" }), el("div", { class: "bone short" })));
+    }
     const pull = /^\/pr\/([^/]+\/[^/]+\/\d+)$/.exec(location.pathname);
     const repo = /^\/pr\/([^/]+)\/([^/]+)$/.exec(location.pathname);
     const issues = /^\/issues\/([^/]+)\/([^/]+)$/.exec(location.pathname);
@@ -6477,6 +6724,8 @@
     const run = /^\/run\/([^/]+)\/([^/]+)\/(\d+)$/.exec(location.pathname);
     const runs = /^\/runs\/([^/]+)\/([^/]+)$/.exec(location.pathname);
     listed = !pull && !issue && !commit && !compare && !browse && !run && !fresh && !opening && !account;
+    // A pull request's cards are open by how it stands, and it keeps what is written in it.
+    if (pull) stays = false;
     /** A number that is of the other kind is shown as that, as at GitHub. */
     const either = (is, other, path, read) => read.catch(async (error) => {
       if (error.status !== 404) throw error;
@@ -6484,16 +6733,16 @@
       window.history.replaceState(null, "", location.href.replace(`/${is}/`, `/${other}/`));
       return start();
     });
-    return visit((current) => (pull ? either("pr", "issue", pull[1], pullPage(pull[1], current)) : repo ? listPage(repo[1], repo[2], false) : issues ? listPage(issues[1], issues[2], true) : issue ? either("issue", "pr", issue[1], issuePage(issue[1], current))
+    return visit((current) => (pull ? either("pr", "issue", pull[1], pullPage(pull[1], current, again)) : repo ? listPage(repo[1], repo[2], false) : issues ? listPage(issues[1], issues[2], true) : issue ? either("issue", "pr", issue[1], issuePage(issue[1], current))
       : fresh ? newIssuePage(fresh[1], fresh[2])
       : opening ? newPullPage(opening[1], opening[2])
       : commit ? changesPage(commit[1], commit[2], { to: commit[3] })
       : compare ? changesPage(compare[1], compare[2], { from: decoded(compare[3]), to: decoded(compare[4]) })
       : account ? accountPage(account[1])
-      : browse ? codePage(browse[1], browse[2], current)
+      : browse ? codePage(browse[1], browse[2], current, again)
       : past ? { commits: commitsPage, releases: releasesPage, branches: branchesPage }[past[1]](past[2], past[3])
       : run ? runPage(run[1], run[2], run[3], current) : runs ? runsPage(runs[1], runs[2])
-      : location.pathname === "/search" ? searchPage() : location.pathname === "/notifications" ? inboxPage(current) : home()), again);
+      : location.pathname === "/search" ? searchPage() : location.pathname === "/notifications" ? inboxPage(current) : home()), again && kept);
   }
 
   // The menu over the bar goes when something else is touched.

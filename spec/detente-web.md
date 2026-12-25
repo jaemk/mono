@@ -66,9 +66,9 @@ The first page lists the open pull requests waiting for the user's review, their
 ones they reviewed. Its one box opens what names a pull request or a repository (`owner/repo#number`,
 `owner/repo`, a GitHub URL, also of an issue, a commit, a comparison, or code) and searches for anything else (DWEB-35). Who is signed in,
 the repositories link, and signing out are at the foot. Every page has Refresh, as a home screen
-app has no reload, and a list is read again when the page shows after 5 minutes hidden or is gone back to,
-what is shown staying in place until then. Times are
-relative (`3h ago`, `2w ago`, `5mo ago`, `2y ago`) with the date as their title, a state is a
+app has no reload, and a list is read again when the page shows after 5 minutes hidden or is gone back to
+(DWEB-102).
+Times are relative (`3h ago`, `2w ago`, `5mo ago`, `2y ago`) with the date as their title, a state is a
 colored chip (open, draft, merged, closed), and what a title has between backticks is code.
 
 ### DWEB-11
@@ -115,7 +115,9 @@ the others. Of more than 100 checks, the rest are linked.
 ### DWEB-16
 Changes are `POST` json requests with the site's own `Origin`, refused with 403 otherwise. Text
 is refused with 400 before GitHub is asked when it is empty or over 65536 characters. Text that
-could not be sent stays in its box, with what went wrong under it.
+could not be sent stays in its box, with what went wrong under it. When no answer came to a write, in two
+minutes or as the network went, it may have gone through, and the page says to look before trying again; a
+read is given up after one minute.
 
 ### DWEB-17
 The page comments on the whole pull request, replies to a review thread, and resolves a thread or
@@ -125,7 +127,8 @@ review box or a line's box is kept in the browser until it is sent or cancelled,
 opens it again. A box with something in it stays open when another is opened, and text whose lines
 or file the changes no longer have, or whose lines say something else since, is shown, on the
 file or by the review, to move or remove. A write refused as signed out offers "Sign in again" in
-a new tab, keeping the text. Two tabs on one pull request share what is kept.
+a new tab, keeping the text. Two tabs on one pull request share what is kept. It is kept for each login:
+when who is signed in can not be asked, for the one of last time, until they sign out.
 
 ### DWEB-18
 Tapping a line picks it and shows a Comment button at its end; tapping another line on the same
@@ -272,7 +275,7 @@ One that fails to load is a link to GitHub.
 ### DWEB-35
 `/search?q=` searches pull requests with GitHub's search and its qualifiers (`repo:`, `label:`,
 `author:`, ...). The first page and a repository's page lead to it. A tap cuts what is found down to the
-open or the closed ones, and sorts them. The address of one, or `owner/repo#12`, is opened. The last 8
+open or the closed ones, one in place of the other, and sorts them. The address of one, or `owner/repo#12`, is opened. The last 8
 searches are kept in the browser for each login, to be done again from the page before one is typed.
 
 ### DWEB-36
@@ -442,7 +445,8 @@ shows what was there, as far down as it was left.
 - A tree of all files, listed in one request (`/api/repo/OWNER/NAME/files`). A directory opens
   and closes in it without a request; one with nothing but another in it is one with it. The
   arrow keys, Home, and End go through it. Where GitHub cuts the list short, each directory is
-  read when it is opened.
+  read when it is opened, and those down to a file all at once. A file does not wait for the list: it
+  shows as soon as it is read, and the tree says "Loading..." or what went wrong until it is there.
 - "Go to file" (or `t`) finds files by the words in their paths, and offers to find the text in the
   code (DWEB-85).
 - The branch or tag is chosen from a list; any other, or a commit, by its name. GitHub gives branches
@@ -450,7 +454,8 @@ shows what was there, as far down as it was left.
 - A directory shows its entries and its README, a file its text with highlighting. A line's
   number names it in the address (`#L12`), and with shift, or by touch with "To line", a range
   (`#L3-L12`). "Share" gives the link to those lines at the commit that last changed the file, so
-  that they stay the same ones. Markdown and other
+  that they stay the same ones, "Copy" their text, and "Edit" changes the file from there (DWEB-92): a bar
+  at the bottom of the screen has these. Markdown and other
   markup is shown as GitHub renders it, with links and images of the repository leading here, or
   as its text. Images are shown. A file can be copied, and opened as it is ("Raw").
 - The last commit that changed what is shown, linked.
@@ -496,7 +501,8 @@ still to finish) with their steps and the end of each log, and what it waits for
 to deploy to, with a comment, once they said they are sure; for others it says who may. With write
 access it can be cancelled (asked about first), started again whole, by its failed jobs, or by one
 job, and let start when a first-time contributor's. While it goes on it is read again every 10
-seconds, and a few times after something was done to it. It says what started it and how long it, its
+seconds, and a few times after something was done to it: only the jobs that changed are shown anew, and a
+log being read stays where it was. It says what started it and how long it, its
 jobs, and their steps took, and once it ended lists its artifacts, which GitHub's page of each
 downloads. `/runs/OWNER/NAME` lists a repository's runs, 50 at a time: all, those waiting for
 approval, running (or yet to start), or failed (or timed out, or not started for an error), of any workflow and branch or of one chosen (`workflow`, an id, and
@@ -624,8 +630,9 @@ is chosen, its title the first commit's, its description a lone commit's message
 repository's template. Where there are other templates (a folder of them), it can start from any of them
 or from none (`/branches` gives them, named by their files), or from the one the address names
 (`template`, a file's name), under what was written already. It is kept in the browser until it is
-opened, as a draft or not. It says when the branch has one open already, when it goes on top of
-another's, and when there is nothing to merge. Comparing two branches has "Open a pull request", and
+opened, as a draft or not, into the branch that shows as chosen: gone back to from the page of another
+one, that is the one its changes are of again. It says when the branch has one open already, when it goes
+on top of another's, and when there is nothing to merge. Comparing two branches has "Open a pull request", and
 the path git prints for a pushed branch (`/OWNER/NAME/pull/new/BRANCH`) leads here. GitHub's refusal is
 shown as it says it.
 
@@ -634,8 +641,8 @@ A task (`- [ ]`) in the description of a pull request or an issue is ticked, or 
 who may edit it. Only the description is sent, and it is refused when it was edited since the page read it.
 Editing an open pull request can put it into another branch, which reads its changes again. A new
 issue starts from one of the repository's templates (`/templates`), with its title, text, and labels; what
-was written already stays above it. The address can say how it starts, as GitHub's does (`title`, `body`,
-`labels`, `template`). One with triage access chooses labels and can take it on. For the others GitHub drops
+was written already stays above it, a title already written stays, and its labels go with those already
+chosen. The address can say how it starts, as GitHub's does (`title`, `body`, `labels`, `template`). One with triage access chooses labels and can take it on. For the others GitHub drops
 the labels they send, so the template's name is sent instead (`createIssue`'s `issueTemplate`), GitHub adds
 its labels, and the page says which. The repository's other places to ask are linked, and GitHub where it
 takes only its forms, which are not shown here. With something in an issue's comment box, closing or
@@ -719,7 +726,8 @@ was read (`was`, its blob); commits to other files do not matter. A branch made 
 refused is deleted.
 
 What is written is kept in the browser until it is committed or discarded, and is gone on with when the
-file is opened again; when the file is another by then it is shown to be copied, not committed. The file's
+file is opened again; when the file is another by then it is shown to be copied, not committed, and when it
+is what the file says by then it is dropped. The file's
 line endings are kept, and one with more than one kind of them is left to GitHub, as is one over 512 KB
 or not text. An open pull request whose files the reader may change leads there from each file, on the
 branch it is from. So does GitHub's own path (`/OWNER/NAME/edit/REF/PATH`).
@@ -772,7 +780,7 @@ it.
 ### DWEB-98
 An address there is no page for says so, with a button to the same path on GitHub, or to the first page
 when it is one of the site's own paths. A run's, an issue's, or a commit's address without its last part
-leads to the list of them.
+leads to the list of them, from the page too, as the site is not asked when the worker has the page.
 
 ### DWEB-99
 The end of a pull request, where it is reviewed and merged, has little to press. The review's box is one
@@ -800,3 +808,18 @@ what to do instead, "Add to review", which then is the first button of a line's 
 Requests to GitHub for one answer are made at once where none needs what another says: the pages of a list
 after its first, the runs in each state, a run with its jobs, what is below a pull request and on top of
 it, and the files that suggestions change.
+
+### DWEB-102
+A list read again, as it is when it is gone back to, stays as it is on the screen until the new one is
+there, and is then as it was left: as many pages of it are read as were shown ("Load more"), the cards
+that were open and the tab of the first page are, what was typed in a box is in it, and the focus is
+where it was. When it can not be read what is shown stays.
+
+So does any page when Refresh can not read it: a line over it says why, with "Try again" and "Later", and
+the page goes on as before. Refresh leaves what is shown until the new one is there; an error page has
+nothing to keep.
+
+### DWEB-103
+A question asked in place of buttons has the focus, so that a screen reader says it, and the button
+pressed has it again after Cancel. In a repository's files, the heading of what is opened has it when what
+was pressed is gone, or hidden with the tree.
