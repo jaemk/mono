@@ -28,6 +28,7 @@ use crate::{
     Config, Resources, State,
 };
 
+mod accounts;
 mod editing;
 mod finding;
 mod inbox;
@@ -141,6 +142,7 @@ pub fn router(state: State) -> Router {
             "/{owner}/{repo}/pull/{number}/{*rest}",
             get(github_path_within),
         )
+        .merge(accounts::routes())
         .merge(editing::routes())
         .merge(finding::routes())
         .merge(inbox::routes())

@@ -425,6 +425,7 @@
       const path = [asked.get("ref") || "HEAD", asked.get("path")?.replace(/^\/+|\/+$/g, "")].filter(Boolean).join("/");
       return `${at}/${owner}/${repo}/${kind === "code" ? "tree" : kind}/${path.split("/").map(encodeURIComponent).join("/")}`;
     }
+    if (kind === "user") return `${at}/${owner}`;
     if (kind === "releases") return `${at}/${owner}/${repo}/releases${asked.get("tag") ? `/tag/${encodeURIComponent(asked.get("tag"))}` : ""}`;
     if (kind === "run") return `${at}/${owner}/${repo}/actions/runs/${number}`;
     if (kind === "runs") return `${at}/${owner}/${repo}/actions`;
@@ -436,6 +437,7 @@
     if (kind === "issues") return `${at}/${owner}/${repo}/issues`;
     if (kind === "notifications") return `${at}/notifications${asked.get("repo") ? `?${new URLSearchParams({ query: `repo:${asked.get("repo")}` })}` : ""}`;
     if (kind === "search" && asked.get("q")) {
+      if (asked.get("repos")) return `${at}/search?${new URLSearchParams({ type: "repositories", q: asked.get("q") })}`;
       return searchThere(asked.get("q"), Boolean(asked.get("issues")));
     }
     return `${at}/pulls`;
@@ -462,7 +464,8 @@
       el("div", { class: "top" },
         el("a", { class: "brand", href: "/", "aria-label": "detente: all pull requests", title: "All pull requests" },
           el("img", { src: "/icon.svg", alt: "", width: 28, height: 28 }), !at && el("b", {}, "detente")),
-        at && el("a", { class: "where", href: `/code/${at}` }, el("span", { class: "muted" }, `${at.split("/")[0]}/`), el("wbr", {}), el("b", {}, at.split("/")[1])),
+        at && el("div", { class: "where" }, el("a", { href: `/user/${at.split("/")[0]}` }, el("span", { class: "muted" }, `${at.split("/")[0]}/`)),
+          el("a", { href: `/code/${at}` }, el("b", {}, at.split("/")[1]))),
         el("span", { class: "tools" },
           el("a", { href: at ? searchPath(`repo:${at} `, tab === "issues") : "/search", "aria-label": "Search", title: "Search" }, icon("search")),
           el("button", { type: "button", "aria-label": "Refresh", title: "Refresh", on: { click: refreshed } }, icon("refresh")),
@@ -583,10 +586,13 @@
     src: `${user.avatarUrl}${user.avatarUrl.includes("?") ? "&" : "?"}s=40`,
     // One that does not load is not missed.
     on: { error: (event) => event.target.remove() } });
-  const by = (user, when, now) => {
+  const by = (user, when, now, leads = false) => {
     if (user?.login) met.add(user.login);
-    return el("span", { class: "muted", title: new Date(when).toLocaleString() }, avatar(user), `${who(user)}, ${ago(when, now)}`);
+    return el("span", { class: "muted", title: new Date(when).toLocaleString() }, avatar(user), leads ? person(user) : who(user), `, ${ago(when, now)}`);
   };
+  /** The name of `user`, which leads to their page (DWEB-96). An app has none: its picture's address says it is one. */
+  const person = (user) => (/^[\w-]+$/.test(user?.login || "") && !/\/in\/\d/.test(user.avatarUrl || "")
+    ? el("a", { class: "who", href: `/user/${user.login}` }, user.login) : who(user));
   /** The author of commit `c`, who may be no user of GitHub, and how long ago it was made. */
   const madeBy = (c) => el("span", { title: c.date && new Date(c.date).toLocaleString() }, avatar(c),
     [c.author || "ghost", c.date && ago(c.date, Date.now())].filter(Boolean).join(", "));
@@ -653,13 +659,20 @@
     return COMMENT.test(hash) ? hash : "";
   };
 
+  /** Pages of GitHub's own, which no account is named. */
+  const OWN = new Set(["about", "account", "apps", "codespaces", "collections", "contact", "copilot", "customer-stories", "dashboard", "enterprise",
+    "events", "explore", "features", "issues", "join", "login", "logout", "marketplace", "mobile", "new", "organizations", "orgs", "pricing", "projects",
+    "pulls", "search", "security", "sessions", "settings", "site", "sponsors", "stars", "team", "topics", "trending", "watching"]);
   /**
    * The page here of what `text` names: a GitHub URL of a pull request, an issue, a commit, a
-   * comparison, code, a workflow run, or a repository, or `owner/name#12`, or `owner/name`.
+   * comparison, code, a workflow run, a repository, or an account, or `owner/name#12`, `owner/name`,
+   * or `@login`.
    */
   function named(text) {
     const url = /^(?:https?:\/\/)?(?:www\.)?github\.com(?:\/|$)(.*)$/i.exec(text.trim());
     if (url && /^notifications(?:[/?#]|$)/.test(url[1])) return "/notifications";
+    const [, login] = (url ? /^(?:orgs\/)?([A-Za-z\d][\w-]*)\/?(?:[?#].*)?$/.exec(url[1]) : /^@([A-Za-z\d][\w-]*)$/.exec(text.trim())) || [];
+    if (login) return OWN.has(login.toLowerCase()) ? null : `/user/${login}`;
     const name = /^([\w.-]+)\/([\w.-]+)(?:(?:#|\/pull\/)(\d+)(?:[/?#].*)?|\/(.*)|[?#].*)?$/.exec(url ? url[1] : text.trim());
     if (!name) return null;
     const [, owner, repo, number, rest = ""] = name;
@@ -823,14 +836,15 @@
 
   /** How a list can be sorted, by GitHub's qualifier for it. */
   const SORTS = [["updated-desc", "Updated last"], ["created-desc", "Newest"], ["created-asc", "Oldest"], ["comments-desc", "Most comments"], ["updated-asc", "Longest quiet"]];
+  const REPO_SORTS = [["stars-desc", "Most stars"], ["updated-desc", "Updated last"], ["forks-desc", "Most forks"]];
   /** The order of what `parts` find: `usual` is what it is when they do not say. `go` is given the parts with the one chosen. */
-  function sorter(parts, usual, go) {
+  function sorter(parts, usual, go, sorts = SORTS) {
     const on = parts.find((part) => part.startsWith("sort:"));
     const is = on?.slice(5);
-    const known = SORTS.some(([sort]) => sort === is);
+    const known = sorts.some(([sort]) => sort === is);
     const pick = el("select", { class: "quick", "aria-label": "Order", "aria-current": on ? "true" : undefined, on: { change: () =>
       go([...parts.filter((part) => part !== on), ...(pick.value ? [`sort:${pick.value}`] : [])]) } },
-    el("option", { value: "" }, usual), SORTS.filter(([, label]) => label !== usual).map(([sort, label]) => el("option", { value: sort }, label)), on && !known && el("option", { value: is }, is));
+    el("option", { value: "" }, usual), sorts.filter(([, label]) => label !== usual).map(([sort, label]) => el("option", { value: sort }, label)), on && !known && el("option", { value: is }, is));
     pick.value = known && !pick.querySelector(`option[value="${is}"]`) ? "" : is || "";
     return pick;
   }
@@ -891,13 +905,15 @@
     if (on) inView(on);
   }
 
-  const searchPath = (q, issues = false) => `/search?${new URLSearchParams(issues ? { q, issues: "true" } : { q })}`;
+  /** Where `q` is searched for: among pull requests, issues where `kind` is true, or "repos". */
+  const searchPath = (q, kind = false) => `/search?${new URLSearchParams({ q, ...(kind === "repos" ? { repos: "true" } : kind && { issues: "true" }) })}`;
 
   /**
-   * The search box: GitHub's search with its qualifiers, of pull requests or issues, which
-   * another tap has instead. What names one of them, or its address, is opened.
+   * The search box: GitHub's search with its qualifiers, of pull requests, issues, or
+   * repositories (`kind`), which another tap has instead. What names one of them, or its address,
+   * is opened.
    */
-  function searchForm(q = "", issues = false) {
+  function searchForm(q = "", kind = false) {
     const input = el("input", {
       type: "search", name: "q", value: q, placeholder: "Search, e.g. repo:owner/name is:open fix",
       "aria-label": "Search", autocapitalize: "off", autocorrect: "off", spellcheck: "false",
@@ -905,15 +921,16 @@
     const go = (event) => {
       event.preventDefault();
       const wanted = input.value.trim();
-      if (wanted) location.assign((/github\.com\/|#\d+$/.test(wanted) && named(wanted)) || searchPath(wanted, issues));
+      if (wanted) location.assign((/github\.com\/|#\d+$|^@/.test(wanted) && named(wanted)) || searchPath(wanted, kind));
     };
     const parts = partsOf(q);
-    const turn = (part) => searchPath((parts.includes(part) ? parts.filter((p) => p !== part) : [...parts, part]).join(" "), issues);
-    const which = el("nav", { class: "tabs", "aria-label": "Which" }, [["Pull requests", false], ["Issues", true]].map(([label, is]) =>
+    const turn = (part) => searchPath((parts.includes(part) ? parts.filter((p) => p !== part) : [...parts, part]).join(" "), kind);
+    const repos = kind === "repos";
+    const which = el("nav", { class: "tabs", "aria-label": "Which" }, [["Pull requests", false], ["Issues", true], ["Repositories", "repos"]].map(([label, is]) =>
       // With what is typed by then.
-      el("a", { href: searchPath(q, is), "aria-current": is === issues ? "page" : undefined, on: { click: function () { this.href = searchPath(input.value.trim(), is); } } }, label)),
-    q && [["Open", "is:open"], ["Closed", "is:closed"]].map(([label, part]) => el("a", { class: "quick", href: turn(part), "aria-current": parts.includes(part) ? "true" : undefined }, label)),
-    q && sorter(parts, "Best match", (some) => location.assign(searchPath(some.join(" "), issues))));
+      el("a", { href: searchPath(q, is), "aria-current": is === kind ? "page" : undefined, on: { click: function () { this.href = searchPath(input.value.trim(), is); } } }, label)),
+    q && !repos && [["Open", "is:open"], ["Closed", "is:closed"]].map(([label, part]) => el("a", { class: "quick", href: turn(part), "aria-current": parts.includes(part) ? "true" : undefined }, label)),
+    q && sorter(parts, "Best match", (some) => location.assign(searchPath(some.join(" "), kind)), repos ? REPO_SORTS : SORTS));
     return { input, element: el("div", {}, el("form", { class: "open", role: "search", on: { submit: go } }, input, el("button", {}, "Search")), which) };
   }
 
@@ -933,7 +950,8 @@
         keepSearches(user, []);
         box.remove();
       } } }, "Clear")),
-    kept.map(({ q, issues }) => el("a", { class: "row", href: searchPath(q, issues) }, el("span", {}, q), el("span", { class: "facts small muted" }, issues ? "Issues" : "Pull requests"))));
+    kept.map(({ q, issues }) => el("a", { class: "row", href: searchPath(q, issues) }, el("span", {}, q),
+      el("span", { class: "facts small muted" }, issues === "repos" ? "Repositories" : issues ? "Issues" : "Pull requests"))));
     return box;
   }
 
@@ -952,7 +970,7 @@
     const leads = shared(params);
     if (leads) return location.replace(leads);
     const q = params.get("q") || params.get("text") || params.get("title") || "";
-    const issues = params.get("issues") === "true";
+    const issues = params.get("repos") === "true" ? "repos" : params.get("issues") === "true";
     document.title = q ? `${q} - search` : "Search";
     const header = el("header", { class: "pad" },
       el("h1", {}, "Search"));
@@ -961,12 +979,67 @@
       const user = await login();
       return show(header, form.element, places(form.input, user, true), searched(user));
     }
-    const [found, user] = await Promise.all([ask(`/api/search?${new URLSearchParams(issues ? { q, issues: "true" } : { q })}`), login()]);
+    const repos = issues === "repos";
+    const read = (after) => ask(`/api/${repos ? "repositories" : "search"}?${new URLSearchParams({ q, ...(!repos && issues && { issues: "true" }), ...(after && { after }) })}`);
+    const [found, user] = await Promise.all([read(), login()]);
     opened = lastSeen(user);
     // The way here from a repository is no search yet.
     if (!/^repo:\S+$/.test(q.trim())) keepSearches(user, [{ q: q.trim(), issues }, ...searches(user).filter((kept) => kept.q !== q.trim() || kept.issues !== issues)].slice(0, 8));
+    if (repos) {
+      const { totalCount } = found.found;
+      return show(header, searchForm(q, issues).element, el("h2", {}, `Found (${totalCount.toLocaleString()})`),
+        await repositoryList(found.found, async (after) => (await read(after)).found, "No repositories found."));
+    }
     return show(header, searchForm(q, issues).element,
       section("Found", found.found, issues ? "No issues found." : "No pull requests found.", { q, issues }));
+  }
+
+  /** A repository in a list, which leads to its code. */
+  function repositoryRow(repo) {
+    const { nameWithOwner: at, primaryLanguage: language, stargazerCount: stars } = repo;
+    return el("a", { class: "row", href: `/code/${at}` }, el("b", {}, at),
+      repo.description && el("span", { class: "small about-repo" }, repo.description),
+      el("span", { class: "facts small muted" }, language && tagged({ name: language.name, color: language.color?.slice(1) }),
+        stars > 0 && el("span", { title: plural(stars, "star") }, `${stars < 1000 ? stars : `${(stars / 1000).toFixed(stars < 10000 ? 1 : 0)}k`} ${stars === 1 ? "star" : "stars"}`),
+        repo.isPrivate && el("span", {}, "private"), repo.isFork && el("span", {}, "fork"), repo.isArchived && el("span", { class: "wait" }, "archived"),
+        repo.pushedAt && el("span", {}, `pushed ${ago(repo.pushedAt, Date.now())}`)));
+  }
+
+  /** The repositories `found`, with the rest by "Load more": `read` gives those after a place in the list. */
+  function repositoryList(found, read, none) {
+    let next = found;
+    return paged(async (page) => {
+      if (page > 1) next = await read(next.pageInfo.endCursor);
+      return { rows: next.nodes.filter((repo) => repo?.nameWithOwner), more: next.pageInfo?.hasNextPage };
+    }, repositoryRow, none);
+  }
+
+  /** A person or an organization: who they are, their repositories, and what they have open (DWEB-96). */
+  async function accountPage(login) {
+    const read = (after) => ask(`/api/user/${login}${after ? `?${new URLSearchParams({ after })}` : ""}`);
+    const found = await read();
+    const { login: own, repositories: repos } = found;
+    const org = found.__typename === "Organization";
+    document.title = found.name && found.name !== own ? `${own} (${found.name})` : own;
+    const input = el("input", { type: "search", name: "q", placeholder: "Find a repository", "aria-label": `Find a repository of ${own}`,
+      autocapitalize: "off", autocorrect: "off", spellcheck: "false" });
+    const go = (event) => {
+      event.preventDefault();
+      const wanted = input.value.trim();
+      if (wanted) location.assign(searchPath(`user:${own} ${wanted}`, "repos"));
+    };
+    const open = `${org ? "org" : "author"}:${own} is:open sort:updated-desc`;
+    show(
+      el("header", { class: "pad" },
+        el("div", { class: "account" }, found.avatarUrl && el("img", { class: "avatar", alt: "", width: 56, height: 56, src: `${found.avatarUrl}${found.avatarUrl.includes("?") ? "&" : "?"}s=112` }),
+          el("div", {}, el("h1", {}, found.name || own),
+            el("div", { class: "facts small muted" }, el("span", {}, own), org && el("span", {}, "organization"), found.pronouns && el("span", {}, found.pronouns)))),
+        found.bio && el("p", {}, found.bio),
+        (found.company || found.location) && el("div", { class: "facts small muted" }, [found.company, found.location].filter(Boolean).map((said) => el("span", {}, said))),
+        el("div", { class: "buttons leads" }, el("a", { class: "button", href: searchPath(open) }, icon("pulls"), " Pull requests"), el("a", { class: "button", href: searchPath(open, true) }, icon("issues"), " Issues"))),
+      el("h2", {}, `Repositories (${repos.totalCount.toLocaleString()})`),
+      repos.totalCount > 10 && el("form", { class: "open", role: "search", on: { submit: go } }, input, el("button", {}, "Find")),
+      await repositoryList(repos, async (after) => (await read(after)).repositories, "No repositories that you can see."));
   }
 
   /** What the reader set for this browser (DWEB-53), each with the values it takes; the first is the default. */
@@ -1348,7 +1421,7 @@
     const body = el("div", { class: "text" });
     body.innerHTML = html;
     for (const link of body.querySelectorAll("a[href]")) {
-      const path = here(link.href);
+      const path = here(link.href) || (link.classList.contains("user-mention") && named(link.href));
       if (path) {
         link.setAttribute("href", path);
         continue;
@@ -1573,7 +1646,7 @@
     let body = shown(comment.bodyHTML);
     const status = el("span", { class: "small", role: "status" });
     const about = el("div", { class: "small muted about-it" }, el("span", {},
-        by(comment.author, comment.createdAt || comment.submittedAt, now), " ",
+        by(comment.author, comment.createdAt || comment.submittedAt, now, true), " ",
         // One of a review begun on GitHub, which only its author sees.
         [comment.state, comment.commentState].includes("PENDING") ? el("span", { class: "wait" }, "pending, not submitted on GitHub")
           : comment.state && comment.state !== "COMMENTED" && state(comment.state)));
@@ -4313,7 +4386,7 @@
         live(page, () => el("h1", {}, titled(pull.title, true), " ", el("span", { class: "muted" }, `#${pull.number}`))),
         live(page, () => el("div", { class: "facts small" },
           chip(pull),
-          by(pull.author, pull.createdAt, now),
+          by(pull.author, pull.createdAt, now, true),
           el("span", { class: "muted" }, el("a", { href: `/code/${path.split("/").slice(0, 2).join("/")}?ref=${pull.headRefOid}`, title: "Browse the code" },
             pull.headRefName), ` -> ${pull.baseRefName}`),
           commitsOf(pull) && el("button", { type: "button", class: "plain", on: { click: leads(page, () => unfolded("Commits")) } }, commitsOf(pull)),
@@ -4518,7 +4591,7 @@
       goTo(s.element, sections);
     }, counts(s.file));
     const facts = el("div", { class: "facts small" },
-      found.author && by({ login: found.author, avatarUrl: found.avatarUrl }, found.date, now),
+      found.author && by({ login: found.author, avatarUrl: found.avatarUrl }, found.date, now, Boolean(found.avatarUrl)),
       range.from ? el("span", {}, plural(found.total ?? found.commits.length, "commit")) : el("code", {}, String(found.head).slice(0, 7)),
       el("span", {}, plural(found.files.length, "file")),
       el("a", { href: `/code/${owner}/${repo}?ref=${found.head}` }, "Browse code"));
@@ -4721,7 +4794,7 @@
         live(page, () => el("h1", {}, titled(found.run.title || found.run.workflow, true))),
         live(page, () => el("div", { class: "facts small" }, state(found.run.state),
           el("span", {}, `${found.run.workflow} #${found.run.number}`, found.run.attempt > 1 && `, attempt ${found.run.attempt}`),
-          by(found.run.actor, found.run.startedAt, Date.now()),
+          by(found.run.actor, found.run.startedAt, Date.now(), true),
           el("span", { class: "muted" }, startedBy(found.run.event)),
           found.run.state === "IN_PROGRESS" ? el("span", { class: "muted" }, `for ${took(found.run.startedAt)}`)
             : !goes() && found.run.state !== "ACTION_REQUIRED" && el("span", { class: "muted" }, `took ${took(found.run.startedAt, found.run.updatedAt)}`),
@@ -5945,7 +6018,7 @@
     show(
       el("header", { class: "pad" },
         live(page, () => el("h1", {}, titled(issue.title, true), " ", el("span", { class: "muted" }, `#${issue.number}`))),
-        live(page, () => el("div", { class: "facts small" }, chip(issue), issue.issueType && el("span", {}, issue.issueType.name), by(issue.author, issue.createdAt, Date.now()))),
+        live(page, () => el("div", { class: "facts small" }, chip(issue), issue.issueType && el("span", {}, issue.issueType.name), by(issue.author, issue.createdAt, Date.now(), true))),
         issue.viewerCanUpdate && editPull(page)),
       live(page, () => issue.bodyHTML && description(page), () => issue.bodyHTML),
       assignees(issue, page), labels(issue, page),
@@ -6211,9 +6284,10 @@
     const compare = /^\/compare\/([^/]+)\/([^/]+)\/(.+?)\.\.\.(.+)$/.exec(location.pathname);
     const browse = /^\/code\/([^/]+)\/([^/]+)$/.exec(location.pathname);
     const past = /^\/(commits|releases|branches)\/([^/]+)\/([^/]+)$/.exec(location.pathname);
+    const account = /^\/user\/([\w-]+)$/.exec(location.pathname);
     const run = /^\/run\/([^/]+)\/([^/]+)\/(\d+)$/.exec(location.pathname);
     const runs = /^\/runs\/([^/]+)\/([^/]+)$/.exec(location.pathname);
-    listed = !pull && !issue && !commit && !compare && !browse && !run && !fresh && !opening;
+    listed = !pull && !issue && !commit && !compare && !browse && !run && !fresh && !opening && !account;
     /** A number that is of the other kind is shown as that, as at GitHub. */
     const either = (is, other, path, read) => read.catch(async (error) => {
       if (error.status !== 404) throw error;
@@ -6226,6 +6300,7 @@
       : opening ? newPullPage(opening[1], opening[2])
       : commit ? changesPage(commit[1], commit[2], { to: commit[3] })
       : compare ? changesPage(compare[1], compare[2], { from: decoded(compare[3]), to: decoded(compare[4]) })
+      : account ? accountPage(account[1])
       : browse ? codePage(browse[1], browse[2], current)
       : past ? { commits: commitsPage, releases: releasesPage, branches: branchesPage }[past[1]](past[2], past[3])
       : run ? runPage(run[1], run[2], run[3], current) : runs ? runsPage(runs[1], runs[2])
@@ -6243,7 +6318,7 @@
   const report = (error) => {
     if (reported >= 3) return;
     reported += 1;
-    const message = String(error?.message || error).replace(/\/(pr|issues?|api|search|commits?|compare|code|branches|releases|runs?)\S*/g, "/$1...").slice(0, 200);
+    const message = String(error?.message || error).replace(/\/(pr|issues?|api|search|commits?|compare|code|branches|releases|runs?|user)\S*/g, "/$1...").slice(0, 200);
     const at = /app\.js:\d+:\d+/.exec(String(error?.stack || ""))?.[0] || "";
     window.fetch("/api/report", {
       method: "POST",

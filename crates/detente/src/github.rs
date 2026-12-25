@@ -673,6 +673,33 @@ query($found: String!, $after: String) {
   }
 }"#;
 
+/// A person or an organization, and the repositories that are theirs.
+pub const ACCOUNT: &str = r#"
+query($login: String!, $after: String) {
+  account: repositoryOwner(login: $login) {
+    __typename login avatarUrl
+    ... on User { name bio pronouns company location }
+    ... on Organization { name bio: description location }
+    repositories(first: 50, after: $after, ownerAffiliations: [OWNER], orderBy: { field: PUSHED_AT, direction: DESC }) {
+      totalCount pageInfo { hasNextPage endCursor } nodes { ...repositoryRow }
+    }
+  }
+}"#;
+
+pub const SEARCH_REPOSITORIES: &str = r#"
+query($repositories: String!, $after: String) {
+  found: search(type: REPOSITORY, query: $repositories, first: 50, after: $after) {
+    totalCount: repositoryCount pageInfo { hasNextPage endCursor } nodes { ...repositoryRow }
+  }
+}"#;
+
+/// What a list shows of each repository, added to the queries listing them.
+pub const REPOSITORY_ROW: &str = r#"
+fragment repositoryRow on Repository {
+  nameWithOwner description isPrivate isFork isArchived pushedAt stargazerCount
+  primaryLanguage { name color }
+}"#;
+
 pub const ISSUE_ROW: &str = r#"
 fragment issueRow on Issue {
   number title url state updatedAt

@@ -19,7 +19,7 @@
   const opened = () => self.caches.open(CACHE);
 
   /** Whether `url` is a page of the app. */
-  const isPage = (url) => url.pathname === "/" || url.pathname === "/search" || url.pathname === "/notifications" || /^\/(pr|issues?|commits?|compare|code|branches|releases|runs?)\//.test(url.pathname);
+  const isPage = (url) => url.pathname === "/" || url.pathname === "/search" || url.pathname === "/notifications" || /^\/(pr|issues?|commits?|compare|code|branches|releases|runs?|user)\//.test(url.pathname);
 
   /**
    * Keeps the document `answer`, once its files are here, for the pages after this one: a kept

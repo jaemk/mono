@@ -728,3 +728,16 @@ the block is selected to be copied by hand.
 A commit's message, and the title of the page of a commit, pull request, issue, or run, link what they
 name, as GitHub does: addresses, `#12` and `owner/name#12`, and other commits by their whole SHA. Those
 with a page here open it. Addresses are links in a job's log and in what a check notes, too.
+
+### DWEB-96
+`/user/LOGIN` is the page of a person or an organization: their name, picture, and what they say of
+themselves, their repositories (the one pushed to last first, 50 at a time), and buttons for the pull
+requests and issues they have open, or that are open in the organization's repositories. With more than 10
+repositories a box finds one by name. GitHub's own address of it (`/LOGIN`) leads there.
+
+The owner in the header of a repository's pages leads to it, and so do the names over a pull request, an
+issue, a comment, a commit, and a run, and mentions in what is written. An app's name leads nowhere. `@LOGIN`
+or the address of an account, in the box of the first page or of the search, opens it.
+
+The search finds repositories too, sorted by the best match, stars, what was updated last, or forks. Within
+one account (`user:`, `org:`) it finds forks as well, which GitHub's leaves out.
