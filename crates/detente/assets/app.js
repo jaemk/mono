@@ -2850,7 +2850,7 @@
           const did = { APPROVED: "approved this", CHANGES_REQUESTED: "requested changes" }[state] || "commented";
           tell(fresh.length > 1 ? `${fresh.length} new comments. ` : `${who(author)} ${did}. `);
         }
-        if (rollup(now)?.state !== rollup(page.pull)?.state || turned(now, page.pull)) await page.changed();
+        if (rollup(now)?.tally !== rollup(page.pull)?.tally || turned(now, page.pull)) await page.changed();
       } catch (error) {
         // Tried again later: after the wait, when it is the limit.
         if (error.kind === "rate_limited") limitedUntil = Date.now() + (error.retryAfter || 300) * 1000;
@@ -2861,7 +2861,7 @@
     let ticks = 0;
     const every = window.setInterval(() => {
       ticks += 1;
-      if (ticks % 2 === 0 || rollup(page.pull)?.state === "PENDING") check();
+      if (ticks % 2 === 0 || rollup(page.pull)?.running) check();
     }, 30000);
     document.addEventListener("visibilitychange", check);
     unwatch = () => {

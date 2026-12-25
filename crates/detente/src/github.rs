@@ -634,6 +634,36 @@ pub fn branches(repository: &Value) -> (Vec<Value>, bool) {
     (found, more)
 }
 
+/// Puts in `rollup`, as [`PULL`] and [`HEAD`] ask for a commit's checks, what changes whenever one
+/// of them does (`tally`), and whether any is yet to end (`running`), in place of how many are in
+/// each state (DWEB-31).
+pub fn tally(rollup: &mut Value) {
+    let Some(rollup) = rollup.as_object_mut() else {
+        return;
+    };
+    let mut tally = rollup["state"].as_str().unwrap_or("").to_owned();
+    let mut running = tally == "PENDING";
+    let mut contexts = (rollup.get_mut("contexts")).and_then(Value::as_object_mut);
+    for of in ["checkRunCountsByState", "statusContextCountsByState"] {
+        let counts = contexts.as_mut().and_then(|all| all.remove(of));
+        for counted in counts
+            .as_ref()
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let (state, count) = (counted["state"].as_str(), counted["count"].as_u64());
+            if let (Some(state), Some(1..)) = (state, count) {
+                running |=
+                    ["EXPECTED", "IN_PROGRESS", "PENDING", "QUEUED", "WAITING"].contains(&state);
+                tally += &format!(" {state}:{}", counted["count"]);
+            }
+        }
+    }
+    rollup.insert("tally".into(), tally.into());
+    rollup.insert("running".into(), running.into());
+}
+
 /// Leaves `rollup`, what [`PULL`] says of a commit's checks, with those of the last run of each
 /// workflow: one started again for the same commit replaces the run before it, whose cancelled
 /// checks GitHub still counts as failed. Its state is then of the checks left, when all are known.
@@ -879,14 +909,18 @@ query($owner: String!, $name: String!, $number: Int!) {
       }
       commits(last: 1) { totalCount nodes { commit { statusCheckRollup {
         state
-        contexts(first: 100) { totalCount nodes {
-          __typename
-          ... on CheckRun {
-            name status conclusion detailsUrl databaseId
-            checkSuite { workflowRun { databaseId event workflow { name } } }
+        contexts(first: 100) {
+          totalCount
+          checkRunCountsByState { state count } statusContextCountsByState { state count }
+          nodes {
+            __typename
+            ... on CheckRun {
+              name status conclusion detailsUrl databaseId
+              checkSuite { workflowRun { databaseId event workflow { name } } }
+            }
+            ... on StatusContext { context state targetUrl }
           }
-          ... on StatusContext { context state targetUrl }
-        } }
+        }
       } } } }
       # Apart from them, so the checks are there where this is refused.
       required: commits(last: 1) { nodes { commit { statusCheckRollup {
@@ -1316,7 +1350,10 @@ query($owner: String!, $name: String!, $number: Int!) {
       comments(last: 10) { nodes { id viewerDidAuthor author { login } } }
       # One on a line, or a reply to it, is in a review of its own.
       reviews(last: 10) { nodes { id state viewerDidAuthor author { login } } }
-      commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
+      commits(last: 1) { nodes { commit { statusCheckRollup {
+        state
+        contexts { checkRunCountsByState { state count } statusContextCountsByState { state count } }
+      } } } }
     }
   }
 }"#;

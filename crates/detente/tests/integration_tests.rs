@@ -195,7 +195,11 @@ async fn graphql(
             { "id": "T2", "comments": { "nodes": [] } },
         ] } } } })
     } else if query.contains("headRefOid state") {
-        json!({ "repository": { "pullRequest": { "headRefOid": "c", "state": "OPEN" } } })
+        let commits = match body["variables"]["number"] == 6 {
+            true => rerun(query),
+            false => Value::Null,
+        };
+        json!({ "repository": { "pullRequest": { "headRefOid": "c", "state": "OPEN", "commits": commits } } })
     } else if query.contains("before: $before") {
         let comments =
             json!({ "totalCount": 3, "nodes": [], "pageInfo": { "hasPreviousPage": false } });
@@ -231,6 +235,9 @@ async fn graphql(
                 } } } })
             }
             true => json!({ "repository": { "pullRequest": { "title": "Seven" } } }),
+            false if body["variables"]["number"] == 6 => {
+                json!({ "repository": { "pullRequest": { "commits": rerun(query) } } })
+            }
             false => json!({ "repository": { "pullRequest": null } }),
         }
     } else if query.contains("issueTemplates") {
@@ -320,6 +327,29 @@ async fn graphql(
         json!({ "requested": { "issueCount": 0, "nodes": [] } })
     };
     Json(json!({ "data": data })).into_response()
+}
+
+/// The last commit of a pull request whose one workflow was run again, which passed. GitHub says it
+/// failed, for the check cancelled in the run before.
+fn rerun(query: &str) -> Value {
+    assert!(query.contains("checkRunCountsByState { state count }"));
+    let check = |run: u32, went: &str| {
+        let of = json!({ "databaseId": run, "event": "push", "workflow": { "name": "ci" } });
+        json!({
+            "__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": went,
+            "checkSuite": { "workflowRun": of },
+        })
+    };
+    let count = |state: &str, count: u32| json!({ "state": state, "count": count });
+    let mut contexts = json!({
+        "checkRunCountsByState": [count("CANCELLED", 1), count("QUEUED", 0), count("SUCCESS", 1)],
+        "statusContextCountsByState": [],
+    });
+    if query.contains("conclusion detailsUrl") {
+        contexts["totalCount"] = 2.into();
+        contexts["nodes"] = json!([check(1, "CANCELLED"), check(2, "SUCCESS")]);
+    }
+    json!({ "nodes": [{ "commit": { "statusCheckRollup": { "state": "FAILURE", "contexts": contexts } } }] })
 }
 
 /// Pull requests with the branch each is into: 21 is merged, below 22 and 20 in stack 5, with 23
@@ -2802,7 +2832,33 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
     // Only the end is asked for, and without the token: the log is kept elsewhere.
     assert_eq!(asked(&github, "log"), [json!(["bytes=-262144", false])]);
     let head = server.get("/api/pull/o/r/7/head").await;
-    head.assert_json(&json!({ "headRefOid": "c", "state": "OPEN" }));
+    head.assert_json(&json!({ "headRefOid": "c", "state": "OPEN", "commits": null }));
+}
+
+/// DWEB-31
+#[tokio::test]
+async fn the_checks_of_a_run_replaced_are_no_change_to_the_page() {
+    let (server, _) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let checks = async |path: &str| {
+        let read = server.get(path).await.json::<Value>();
+        read["commits"]["nodes"][0]["commit"]["statusCheckRollup"].clone()
+    };
+    let shown = checks("/api/pull/o/r/6").await;
+    assert_eq!(
+        (&shown["state"], &shown["contexts"]["totalCount"]),
+        (&json!("SUCCESS"), &json!(1))
+    );
+    let now = checks("/api/pull/o/r/6/head").await;
+    let tally = "FAILURE CANCELLED:1 SUCCESS:1";
+    assert_eq!(
+        now,
+        json!({ "state": "FAILURE", "contexts": {}, "tally": tally, "running": false })
+    );
+    assert_eq!(
+        (&shown["tally"], &shown["running"]),
+        (&json!(tally), &json!(false))
+    );
 }
 
 /// DWEB-32, DWEB-34

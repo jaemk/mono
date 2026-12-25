@@ -240,8 +240,8 @@ pull request.
 ### DWEB-31
 While a pull request or an issue is shown, it is checked every minute, and when the page is shown again,
 for new commits or a change of state; a banner then offers to reload it. It also says when someone else
-commented or reviewed, which can be put off. A pull request's checks' combined state,
-its review, and whether it can be merged are asked with that, every 30 seconds while checks run, and
+commented or reviewed, which can be put off. How many of a pull request's checks are in each state,
+its review, and whether it can be merged are asked with that, every 30 seconds while any check runs, and
 the checks, reviewers, and merge box are shown again when one changes, the card staying open.
 Of a workflow run more than once for the same commit by the same event only the last run's checks are
 shown and counted, though GitHub counts the cancelled ones of the run before as failed.

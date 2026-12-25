@@ -1097,6 +1097,9 @@ impl Named {
     }
 }
 
+/// Where the checks of a pull request's last commit are in it.
+const LAST_CHECKS: &str = "/commits/nodes/0/commit/statusCheckRollup";
+
 async fn pull(
     AxumState(state): AxumState<State>,
     Path(named): Path<Named>,
@@ -1106,7 +1109,8 @@ async fn pull(
     let pull = read.and_then(|mut data| match data["repository"]["pullRequest"].take() {
         Value::Null => Err(github::Error::NotFound),
         mut pull => {
-            if let Some(last) = pull.pointer_mut("/commits/nodes/0/commit/statusCheckRollup") {
+            if let Some(last) = pull.pointer_mut(LAST_CHECKS) {
+                github::tally(last);
                 github::latest_checks(last);
             }
             Ok(pull)
@@ -2720,11 +2724,14 @@ async fn head(
         return refused(&state, jar, github::Error::NotFound);
     }
     let read = github::graphql(&state, &session.token, github::HEAD, named.variables()).await;
-    answer(
-        &state,
-        jar,
-        read.map(|mut d| d["repository"]["pullRequest"].take()),
-    )
+    let head = read.map(|mut d| {
+        let mut pull = d["repository"]["pullRequest"].take();
+        if let Some(last) = pull.pointer_mut(LAST_CHECKS) {
+            github::tally(last);
+        }
+        pull
+    });
+    answer(&state, jar, head)
 }
 
 /// The labels of a pull request's repository (DWEB-30).
@@ -3385,6 +3392,54 @@ mod tests {
         let mut none = json!({ "state": "PENDING" });
         github::latest_checks(&mut none);
         assert_eq!(none, json!({ "state": "PENDING" }));
+    }
+
+    #[test]
+    fn a_tally_changes_with_any_check_and_says_whether_one_is_running() {
+        let of = |state: &str, runs: &[(&str, u32)], statuses: &[(&str, u32)]| {
+            let counts = |all: &[(&str, u32)]| -> Value {
+                let count =
+                    |(state, count): &(&str, u32)| json!({ "state": state, "count": count });
+                all.iter().map(count).collect()
+            };
+            let mut all = json!({ "state": state, "contexts": {
+                "checkRunCountsByState": counts(runs), "statusContextCountsByState": counts(statuses),
+            } });
+            github::tally(&mut all);
+            assert_eq!(all["contexts"], json!({}), "not sent on");
+            let tally = all["tally"].as_str().unwrap().to_owned();
+            (tally, all["running"].as_bool().unwrap())
+        };
+        // One failed, and the others go on.
+        let some = of(
+            "FAILURE",
+            &[("FAILURE", 1), ("QUEUED", 0), ("IN_PROGRESS", 2)],
+            &[],
+        );
+        assert_eq!(some, ("FAILURE FAILURE:1 IN_PROGRESS:2".to_owned(), true));
+        let more = of(
+            "FAILURE",
+            &[("FAILURE", 1), ("IN_PROGRESS", 1), ("SUCCESS", 1)],
+            &[],
+        );
+        assert!(more.0 != some.0 && more.1);
+        let done = of(
+            "FAILURE",
+            &[("FAILURE", 1), ("QUEUED", 0), ("SUCCESS", 2)],
+            &[],
+        );
+        assert!(done.0 != more.0 && !done.1);
+        assert!(of("FAILURE", &[("FAILURE", 1)], &[("PENDING", 1)]).1);
+        // Where they are not counted, their state together is what is known.
+        let mut plain = json!({ "state": "PENDING" });
+        github::tally(&mut plain);
+        assert_eq!(
+            plain,
+            json!({ "state": "PENDING", "tally": "PENDING", "running": true })
+        );
+        let mut none = Value::Null;
+        github::tally(&mut none);
+        assert_eq!(none, Value::Null);
     }
 
     #[test]
