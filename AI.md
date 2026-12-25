@@ -33,6 +33,9 @@ reachable without a password (as in CI) or starts a throwaway `postgres:16` cont
 `bin/test-js.sh` runs the client tests (`crates/{komino,tick,spot,paste,nod,detente}/web`) with node
 from PATH or nvm, or in a `node:24` container. `make test-rust` and `make test-js` run either half.
 
+`bin/santa-css.sh` rebuilds the santa-run page's `page.css` from the Tailwind classes on the page;
+run it after changing one.
+
 `bin/detente-e2e.sh` drives detente's server and pages in a browser against a fake GitHub
 (`crates/detente/web/e2e`), without a database. It needs a chromium (`CHROME` names one).
 

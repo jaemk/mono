@@ -159,7 +159,7 @@ test("santa-run draws the reviewed routes by default and credits OpenStreetMap",
   // the header names the department without a run count
   const subtitle = await page.$eval("aside h1", (h) => h.closest(".min-w-0").querySelector("p").textContent.trim());
   assert.equal(subtitle, "Charlestown-Richmond Fire Dept.");
-  // the event date and start time show in the header, the collapsed-panel button, and share previews
+  // the event's date shows in the header, the collapsed-panel button, and share previews
   const when = await page.evaluate(() => ({
     header: document.getElementById("eventWhen").textContent.trim(),
     datetime: document.querySelector("#eventWhen time").getAttribute("datetime"),
@@ -167,11 +167,17 @@ test("santa-run draws the reviewed routes by default and credits OpenStreetMap",
     title: document.title,
     og: document.querySelector('meta[property="og:description"]').content,
   }));
-  assert.equal(when.header, "Sat, Dec 19 · starts around 9:00 AM");
-  assert.equal(when.datetime, "2026-12-19T09:00");
-  assert.equal(when.collapsed, "Sat, Dec 19 · ~9:00 AM");
-  assert.match(when.title, /Sat Dec 19/);
-  assert.match(when.og, /^Saturday, December 19, starting around 9:00 AM\./);
+  assert.equal(when.header, "Held Saturday, December 19, 2026");
+  assert.equal(when.datetime, "2026-12-19");
+  assert.equal(when.collapsed, "Dec 19, 2026");
+  assert.match(when.title, /Route Map 2026/);
+  assert.match(when.og, /held Saturday, December 19, 2026\./);
+  // the header has room for its lines, and the run controls sit on one row
+  const fits = await page.evaluate(() => ({
+    cut: [...document.querySelectorAll("#panelHeader .truncate")].filter((e) => e.scrollWidth > e.clientWidth).map((e) => e.textContent.trim()),
+    sameRow: document.getElementById("btnShowAll").offsetTop === document.getElementById("btnShowNone").offsetTop,
+  }));
+  assert.deepEqual(fits, { cut: [], sameRow: true });
   // the moving truck marker carries Santa on the truck
   const truck = await page.evaluate(() => {
     openScrubberForRun(1);

@@ -22,7 +22,7 @@ can be built). Keep each row's status current with `spec.py set`.
 | Komino Bots | done | [komino-bots.md](komino-bots.md) |
 | Komino Accounts | done | [komino-accounts.md](komino-accounts.md) |
 | Tick | done | [tick.md](tick.md) |
-| Santa Run | pending | [santa-run.md](santa-run.md) |
+| Santa Run | done | [santa-run.md](santa-run.md) |
 | Spotie | done | [spotie.md](spotie.md) |
 | Paste | done | [paste.md](paste.md) |
 | Nod | done | [nod.md](nod.md) |

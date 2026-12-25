@@ -7,8 +7,9 @@ steps, street and address search, and a scrubber that plays a run back.
 ## Serving
 
 ### SANTA-1
-`GET /santa-run/2026` serves the 2026 page and `GET /santa-run/2026/routes.json` its
-reviewed routes. `GET /santa-run/2026/` redirects (308) to `/santa-run/2026`.
+`GET /santa-run/2026` serves the 2026 page, `GET /santa-run/2026/routes.json` its reviewed
+routes, and `GET /santa-run/2026/page.css` its Tailwind classes, built from the page by
+`bin/santa-css.sh`. `GET /santa-run/2026/` redirects (308) to `/santa-run/2026`.
 `GET /santa-run` and `GET /santa-run/` redirect (307) to the current year's page. No other
 route exists under `/santa-run`.
 
@@ -23,6 +24,10 @@ With `?source=live` (the `Load live` button sets it, `Use saved` clears it), or 
 browser from OpenStreetMap data (Overpass, falling back to Photon geocoding) and OSRM
 routing, and keeps a clean result in `localStorage` for 7 days. In live mode `Refresh`
 clears that cache and routes again.
+
+### SANTA-11
+The page's header, its title, and its share preview say when the runs were held. The 2026 runs
+were on Saturday, December 19, 2026; the page stays up as a record of them.
 
 ### SANTA-8
 The page credits OpenStreetMap contributors (linking the ODbL copyright page) in its footer

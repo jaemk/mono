@@ -4,6 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>tick</title>
+  <meta name="description" content="Time a mechanical watch with the microphone: its rate, beat error, and beat rate.">
+  <meta name="theme-color" content="#070b09">
   <link rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Ccircle%20cx%3D%2216%22%20cy%3D%2216%22%20r%3D%2214%22%20fill%3D%22%230b120e%22%20stroke%3D%22%237cfc9a%22%20stroke-width%3D%222%22%2F%3E%3Cpath%20d%3D%22M16%2016%20L16%206%20M16%2016%20L23%2019%22%20stroke%3D%22%237cfc9a%22%20stroke-width%3D%222.5%22%20stroke-linecap%3D%22round%22%2F%3E%3C%2Fsvg%3E">
   <link rel="stylesheet" href="/tick/static/app.css">
 </head>
@@ -113,12 +115,12 @@
           <span class="value"><span id="beat-error">--</span><span class="unit">ms</span></span>
         </div>
         <div class="metric">
-          <span class="label-row"><span class="label">beat rate</span><button class="info" data-info="bph" aria-label="about the beat rate">i</button></span>
-          <span class="value"><button id="bph" class="bph-button" aria-haspopup="dialog" title="choose the beat rate (b)">--</button><span class="unit">bph</span></span>
-        </div>
-        <div class="metric">
           <span class="label-row"><span class="label">beats</span><button class="info" data-info="beats" aria-label="about beats">i</button></span>
           <span class="value"><span id="beats">0</span></span>
+        </div>
+        <div class="metric wide">
+          <span class="label-row"><span class="label">beat rate</span><button class="info" data-info="bph" aria-label="about the beat rate">i</button></span>
+          <span class="value"><button id="bph" class="bph-button" aria-haspopup="dialog" title="choose the beat rate (b)">--</button><span class="unit">bph</span></span>
         </div>
         <div class="metric input-meter">
           <span class="label-row"><span class="label">input <span id="meter-db">--</span></span><button class="info" data-info="input" aria-label="about the input meter">i</button></span>
@@ -138,7 +140,7 @@
       </section>
 
       <section class="panel scope-panel">
-        <h2>beat scope <span class="hint">last 16, ms from onset</span>
+        <h2>beat scope <span class="hint">last 16, in ms</span>
           <button class="info" data-info="scope" aria-label="about the beat scope">i</button></h2>
         <canvas id="scope-canvas" width="300" height="170" aria-label="beat waveforms"></canvas>
       </section>
@@ -162,7 +164,7 @@
         </div>
         <table class="session">
           <thead>
-            <tr><th>position</th><th>rate s/d</th><th>beat error ms</th><th>beat rate</th><th></th></tr>
+            <tr><th>position</th><th>rate <span class="nowrap">s/d</span></th><th>beat error ms</th><th>beat rate</th><th></th></tr>
           </thead>
           <tbody id="session-body"></tbody>
           <tfoot>

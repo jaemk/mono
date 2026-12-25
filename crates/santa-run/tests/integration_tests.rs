@@ -24,9 +24,25 @@ async fn test_2026_serves_the_page() {
         .to_str()
         .unwrap()
         .starts_with("text/html"));
-    assert!(response
-        .text()
-        .contains("<title>CRFD Santa Run Interactive Route Map"));
+    let page = response.text();
+    assert!(page.contains("<title>CRFD Santa Run Interactive Route Map"));
+    // a visitor can zoom the page, and it brings its own css
+    assert!(!page.contains("user-scalable"));
+    assert!(page.contains(r#"href="/santa-run/2026/page.css""#));
+    assert!(!page.contains("cdn.tailwindcss.com"));
+}
+
+#[tokio::test]
+async fn test_2026_serves_its_css() {
+    let server = get_server();
+    let response = server.get("/santa-run/2026/page.css").await;
+    response.assert_status_ok();
+    response.assert_header(header::CONTENT_TYPE, "text/css");
+    // classes the page's script sets, which are easy to miss
+    let css = response.text();
+    for class in [".hidden", ".bg-amber-500\\/20", ".md\\:hidden"] {
+        assert!(css.contains(class), "{class}");
+    }
 }
 
 #[tokio::test]

@@ -402,6 +402,8 @@ test("santa-run serves the 2026 page", async () => {
   for (const id of ["map", "panel", "runsContainer", "routeScrubber", "loadingOverlay"]) {
     assert.ok(page.includes(`id="${id}"`), `santa-run page has #${id}`);
   }
+  const css = await expectStatus(await c.get("/santa-run/2026/page.css"), 200, "santa-run 2026 css");
+  assert.ok(css.includes(".hidden"), "santa-run css has the page's classes");
   const routes = JSON.parse(
     await expectStatus(await c.get("/santa-run/2026/routes.json"), 200, "santa-run 2026 routes"),
   );

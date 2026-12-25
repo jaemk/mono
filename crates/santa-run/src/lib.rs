@@ -21,6 +21,10 @@ where
             ServeFile::new("crates/santa-run/assets/2026/index.html"),
         )
         .route_service(
+            "/2026/page.css",
+            ServeFile::new("crates/santa-run/assets/2026/page.css"),
+        )
+        .route_service(
             "/2026/routes.json",
             ServeFile::new("crates/santa-run/assets/2026/routes.json"),
         )
