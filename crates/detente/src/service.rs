@@ -1889,6 +1889,55 @@ impl Draft {
     }
 }
 
+/// Submits the review `id`, begun on GitHub, as `review`, with its comments added. When that fails
+/// those added are taken back, as the page keeps them to be sent again (DWEB-120).
+async fn finish(
+    state: &State,
+    token: &str,
+    id: &Value,
+    review: &Review,
+) -> Result<Value, github::Error> {
+    let mut added = Vec::new();
+    let submitted = async {
+        for on in &review.comments {
+            let mut variables = json!({
+                "review": id, "body": on.body, "path": on.path, "line": on.line, "side": on.side,
+            });
+            if let Some(start) = on.start_line {
+                variables["from"] = start.into();
+                variables["fromSide"] = on.side.clone().into();
+            }
+            let done = github::mutate(state, token, github::ADD_COMMENT, variables).await?;
+            let made = &done["addPullRequestReviewThread"]["thread"]["comments"]["nodes"][0]["id"];
+            // GitHub makes none on a line it does not have, and does not say so.
+            if made.is_null() {
+                let (line, path) = (on.line, &on.path);
+                let said = format!("GitHub did not take the comment on line {line} of {path}.");
+                return Err(github::Error::Failed(said));
+            }
+            added.push(made.clone());
+        }
+        let mut variables = json!({ "review": id, "event": review.event });
+        if !review.body.trim().is_empty() {
+            variables["body"] = review.body.clone().into();
+        }
+        github::mutate(state, token, github::SUBMIT_REVIEW, variables).await
+    };
+    let submitted = submitted.await;
+    if submitted.is_err() {
+        for id in added {
+            let _ = github::mutate(
+                state,
+                token,
+                github::DELETE_REVIEW_COMMENT,
+                json!({ "id": id }),
+            )
+            .await;
+        }
+    }
+    submitted.map(|mut d| d["submitPullRequestReview"]["pullRequestReview"].take())
+}
+
 /// Approving or requesting changes, of the commit that was read (DWEB-19).
 async fn review(
     AxumState(state): AxumState<State>,
@@ -1899,21 +1948,37 @@ async fn review(
     if !named.ok() {
         return refused(&state, jar, github::Error::NotFound);
     }
-    let needs_text = match review.event.as_str() {
-        "APPROVE" => false,
-        "REQUEST_CHANGES" => true,
-        "COMMENT" => review.comments.is_empty(),
-        _ => return bad(jar, "Not a kind of review."),
-    };
+    if !["APPROVE", "REQUEST_CHANGES", "COMMENT"].contains(&review.event.as_str()) {
+        return bad(jar, "Not a kind of review.");
+    }
     if review.comments.len() > 100 || !review.comments.iter().all(Draft::ok) {
         return bad(jar, "Not a line of this pull request.");
     }
     let empty = review.body.trim().is_empty();
-    if (needs_text || !empty) && !text_ok(&review.body) {
+    if (review.event == "REQUEST_CHANGES" || !empty) && !text_ok(&review.body) {
         return bad(jar, "Write something first.");
     }
     if !commit_ok(&review.commit) {
         return bad(jar, "Not a commit.");
+    }
+    let token = &session.token;
+    // GitHub takes no second review beside one that is not submitted.
+    let read = match github::graphql(&state, token, github::BEGUN, named.variables()).await {
+        Ok(read) => read,
+        Err(e) => return refused(&state, jar, e),
+    };
+    let pull = &read["repository"]["pullRequest"];
+    let begun = &pull["reviews"]["nodes"][0]["id"];
+    if !begun.is_null() {
+        // It is submitted without naming a commit.
+        if pull["headRefOid"].as_str() != Some(review.commit.as_str()) {
+            return bad(jar, "The branch has new commits. Reload to see them.");
+        }
+        let done = finish(&state, token, begun, &review).await;
+        return answer(&state, jar, done);
+    }
+    if review.event == "COMMENT" && empty && review.comments.is_empty() {
+        return bad(jar, "Write something first.");
     }
     let path = format!("{}/pulls/{}/reviews", named.repo_path(), named.number);
     let mut sent = json!({ "event": review.event, "commit_id": review.commit });
@@ -1923,7 +1988,7 @@ async fn review(
     if !empty {
         sent["body"] = review.body.into();
     }
-    let posted = github::post(&state, &session.token, &path, sent).await;
+    let posted = github::post(&state, token, &path, sent).await;
     answer(&state, jar, posted.map(|r| json!({ "state": r["state"] })))
 }
 

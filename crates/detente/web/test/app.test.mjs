@@ -2045,6 +2045,28 @@ test("the reader's outdated threads are over the changes since their review", as
   assert.equal(other.view.querySelector(".own"), null);
 });
 
+test("a review begun on GitHub is sent with what is written here", async () => {
+  const mine = (state) => ({ reviews: { totalCount: 1, nodes: [{ id: "PRR_1", createdAt: when, state, bodyHTML: "", author: { login: "me" } }] } });
+  const shown = (state) => pull({ id: "P1", headRefOid: COMMIT, ...mine(state), reviewThreads: { totalCount: 0, nodes: [] } });
+  const given = answers(shown("PENDING"), [file("a.rs", { patch: "@@ -1 +1 @@\n one" })]);
+  given["/api/pull/o/r/7/review"] = { state: "COMMENTED" };
+  const { view, sent, asked, window } = await page("/pr/o/r/7", given);
+  await settle(window);
+  const review = view.querySelector("#review");
+  assert.match(review.textContent, /The review you began on GitHub will be sent with it\./);
+  // A line's comment can only join it.
+  view.querySelector(".file .ln .n").click();
+  assert.equal(view.querySelector(".file .thread button.primary").textContent, "Add to review");
+  // It has something to say without a text, and is shown as it then is.
+  given["/api/pull/o/r/7"] = shown("COMMENTED");
+  const before = asked.length;
+  button(review, "Comment").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1), { url: "/api/pull/o/r/7/review", body: { event: "COMMENT", body: "", commit: COMMIT, comments: [] } });
+  assert.ok(asked.slice(before).includes("GET /api/pull/o/r/7/said"), "read again");
+  assert.doesNotMatch(view.querySelector("#review").textContent, /you began on GitHub/);
+});
+
 test("lines are commented on in ranges, with suggestions, or kept for the review", async () => {
   const PATCH3 = "@@ -1,3 +1,3 @@\n one\n two\n-old\n+new\n@@ -9,1 +9,1 @@\n-x\n+y";
   const given = answers(pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 0, nodes: [] } }), [file("a.rs", { patch: PATCH3 })]);

@@ -35,10 +35,20 @@ impl From<reqwest::Error> for Error {
 
 /// What GitHub says when the app is not installed where it is asked about (DWEB-22).
 const NOT_INSTALLED: &str = "Resource not accessible by integration";
+/// What it says of a comment on a line or a file while the user has a review not submitted
+/// (DWEB-120).
+const BEGUN_ALREADY: &str = "can only have one pending review";
 
 fn refused(said: &str, how: &str) -> Error {
     if said.contains(NOT_INSTALLED) {
         return Error::NotInstalled;
+    }
+    if said.contains(BEGUN_ALREADY) {
+        return Error::Failed(
+            "You began a review on GitHub and did not submit it. Add this to your review, or \
+             send your review first."
+                .into(),
+        );
     }
     // What GraphQL says of either limit, in a 200.
     match said.to_ascii_lowercase().contains("rate limit") {
@@ -249,6 +259,21 @@ async fn reach(state: &Resources, sent: reqwest::RequestBuilder) -> Result<Respo
     }
 }
 
+/// What was wrong, as `body` of GitHub's REST API says: the first of its `errors`, which are texts
+/// or say a `message` or a `field` and a `code`, else that it was refused.
+fn reason(body: &Value) -> String {
+    let errors = &body["errors"];
+    let first = errors.get(0).unwrap_or(errors);
+    if let Some(text) = first.as_str().or(first["message"].as_str()) {
+        return text.to_owned();
+    }
+    let code = first["code"].as_str().map(|code| code.replace('_', " "));
+    match (first["field"].as_str(), code) {
+        (Some(field), Some(code)) => format!("{field} {code}"),
+        _ => (body["message"].as_str().unwrap_or("nothing more")).to_owned(),
+    }
+}
+
 /// What `answer`, which is not of a success, says went wrong.
 async fn refusal(answer: Response) -> Error {
     let status = answer.status();
@@ -266,10 +291,7 @@ async fn refusal(answer: Response) -> Error {
         (_, Some(wait)) => Error::RateLimited(wait),
         _ => {
             let body: Value = answer.json().await.unwrap_or_default();
-            // What was wrong, when GitHub says, else that it was refused.
-            let wrong = body["errors"][0]["message"].as_str();
-            let said = wrong.or(body["message"].as_str()).unwrap_or("nothing more");
-            refused(said, &format!("GitHub said {status}"))
+            refused(&reason(&body), &format!("GitHub said {status}"))
         }
     }
 }
@@ -1132,6 +1154,29 @@ mutation($id: ID!, $body: String!) {
   }
 }"#;
 
+/// The head, and the review the user began and did not submit, which GitHub gives no one else.
+pub const BEGUN: &str = r#"
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) { headRefOid reviews(states: PENDING, first: 1) { nodes { id } } }
+  }
+}"#;
+
+/// Adds a comment on a line, or on those `$from` it, to a review not submitted.
+pub const ADD_COMMENT: &str = r#"
+mutation($review: ID!, $body: String!, $path: String!, $line: Int!, $side: DiffSide!, $from: Int, $fromSide: DiffSide) {
+  addPullRequestReviewThread(input: {
+    pullRequestReviewId: $review, body: $body, path: $path, line: $line, side: $side, startLine: $from, startSide: $fromSide
+  }) { thread { comments(first: 1) { nodes { id } } } }
+}"#;
+
+pub const SUBMIT_REVIEW: &str = r#"
+mutation($review: ID!, $event: PullRequestReviewEvent!, $body: String) {
+  submitPullRequestReview(input: { pullRequestReviewId: $review, event: $event, body: $body }) {
+    pullRequestReview { state }
+  }
+}"#;
+
 pub const RESOLVE: &str = r#"
 mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { isResolved } } }"#;
 
@@ -1277,3 +1322,27 @@ mutation($id: ID!) {
 
 pub const DELETE_REF: &str = r#"
 mutation($id: ID!) { deleteRef(input: { refId: $id }) { clientMutationId } }"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refusal_says_what_was_wrong() {
+        let said = |errors: Value| reason(&json!({ "message": "Refused", "errors": errors }));
+        assert_eq!(said(json!([{ "message": "not a line" }])), "not a line");
+        assert_eq!(said(json!(["one at a time", "x"])), "one at a time");
+        assert_eq!(said(json!("not now")), "not now");
+        let coded = json!([{ "resource": "Label", "field": "name", "code": "already_exists" }]);
+        assert_eq!(said(coded), "name already exists");
+        for nothing in [
+            Value::Null,
+            json!([]),
+            json!([{ "code": "custom" }]),
+            json!([7]),
+        ] {
+            assert_eq!(said(nothing), "Refused");
+        }
+        assert_eq!(reason(&Value::Null), "nothing more");
+    }
+}

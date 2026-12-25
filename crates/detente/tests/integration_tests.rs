@@ -33,6 +33,8 @@ struct Fake {
     url: String,
     /// Whether it no longer knows what was in preview.
     settled: bool,
+    /// Whether the user has a review that is not submitted.
+    begun: bool,
 }
 type GitHub = Arc<Mutex<Fake>>;
 
@@ -147,6 +149,12 @@ async fn graphql(
         json!({ "n0": { "it": it } })
     } else if query.contains("fragment layer on") || query.contains("behindBy") {
         json!({ "repository": stacks(query, &body["variables"]) })
+    } else if query.contains("reviews(states: PENDING") {
+        let begun: &[Value] = &[json!({ "id": "PRR_5" })];
+        json!({ "repository": { "pullRequest": {
+            "headRefOid": "a1".repeat(20),
+            "reviews": { "nodes": if fake.begun { begun } else { &[] } },
+        } } })
     } else if query.contains("viewerViewedState") {
         let last = !body["variables"]["after"].is_null();
         let (a, b) = if last { ("c", "d") } else { ("a", "b") };
@@ -396,7 +404,7 @@ async fn stacking(
     (StatusCode::from_u16(status).unwrap(), Json(answer)).into_response()
 }
 
-const MUTATIONS: [&str; 26] = [
+const MUTATIONS: [&str; 28] = [
     "createIssue",
     "updatePullRequestBranch",
     "unminimizeComment",
@@ -412,6 +420,8 @@ const MUTATIONS: [&str; 26] = [
     "convertPullRequestToDraft",
     "deleteRef",
     "addPullRequestReviewThreadReply",
+    "addPullRequestReviewThread",
+    "submitPullRequestReview",
     "updateIssueComment",
     "updatePullRequestReviewComment",
     "updatePullRequestReview",
@@ -446,6 +456,15 @@ fn mutation(fake: &mut Fake, query: &str, variables: &Value) -> axum::response::
     }
     let done = match name {
         "addPullRequestReviewThreadReply" => json!({ "comment": { "bodyHTML": "<p>ok</p>" } }),
+        // A line it does not have is not an error.
+        "addPullRequestReviewThread" if variables["line"] == 999 => json!({ "thread": null }),
+        "addPullRequestReviewThread" => {
+            let id = format!("PRRC_{}", variables["line"]);
+            json!({ "thread": { "comments": { "nodes": [{ "id": id }] } } })
+        }
+        "submitPullRequestReview" => {
+            json!({ "pullRequestReview": { "state": variables["event"] } })
+        }
         "createIssue" => json!({ "issue": { "number": 14 } }),
         "createCommitOnBranch" => json!({ "commit": { "oid": "d".repeat(40) } }),
         "resolveReviewThread" => json!({ "thread": { "isResolved": true } }),
@@ -487,7 +506,13 @@ async fn posted(
 ) -> axum::response::Response {
     let accept = headers[header::ACCEPT].to_str().unwrap();
     let asked = json!([uri.path(), body, accept]);
-    fake.lock().unwrap().asked.push(("post".into(), asked));
+    let mut fake = fake.lock().unwrap();
+    fake.asked.push(("post".into(), asked));
+    if fake.begun && uri.path().contains("/pulls/") {
+        let said = "User can only have one pending review per pull request";
+        let said = json!({ "message": "Unprocessable Entity", "errors": [said] });
+        return (StatusCode::UNPROCESSABLE_ENTITY, Json(said)).into_response();
+    }
     if body["line"] == 999 {
         let errors = [json!({ "message": "line must be part of the diff" })];
         let said = json!({ "message": "Validation Failed", "errors": errors });
@@ -1743,6 +1768,65 @@ async fn comments_and_reviews_are_posted_as_the_user() {
     let failed = write(&server, "/api/pull/o/r/7/line", off).await;
     failed.assert_status(StatusCode::BAD_GATEWAY);
     assert!(failed.text().contains("line must be part of the diff"));
+}
+
+/// DWEB-120
+#[tokio::test]
+async fn a_review_begun_on_github_is_submitted_with_what_is_added() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let commit = "a1".repeat(20);
+    let review = |body: Value| write(&server, "/api/pull/o/r/7/review", body);
+    // Without one, there is nothing to send.
+    let nothing = json!({ "event": "COMMENT", "commit": commit });
+    review(nothing.clone()).await.assert_status_bad_request();
+
+    github.lock().unwrap().begun = true;
+    let one = json!({ "body": "one", "path": "a.rs", "line": 3, "side": "LEFT" });
+    let two = json!({ "body": "two", "path": "b.rs", "line": 9, "side": "RIGHT", "start_line": 7 });
+    let sent =
+        json!({ "event": "APPROVE", "body": "ok", "commit": commit, "comments": [one, two] });
+    let done = review(sent).await;
+    done.assert_json(&json!({ "state": "APPROVE" }));
+    review(nothing).await.assert_status_ok();
+    // One comment is not taken: the one added before it goes, to be sent again.
+    let gone = json!({ "body": "three", "path": "c.rs", "line": 999, "side": "RIGHT" });
+    let sent = json!({ "event": "APPROVE", "commit": commit, "comments": [one, gone] });
+    let failed = review(sent).await;
+    failed.assert_status(StatusCode::BAD_GATEWAY);
+    failed.assert_text_contains("GitHub did not take the comment on line 999 of c.rs.");
+    // What was pushed since the page was read is not approved unread.
+    let moved = review(json!({ "event": "APPROVE", "commit": "b".repeat(40) })).await;
+    moved.assert_status_bad_request();
+
+    let add = "addPullRequestReviewThread";
+    let first = json!([add, { "review": "PRR_5", "body": "one", "path": "a.rs", "line": 3, "side": "LEFT" }]);
+    let last = json!([add, {
+        "review": "PRR_5", "body": "three", "path": "c.rs", "line": 999, "side": "RIGHT",
+    }]);
+    assert_eq!(
+        asked(&github, "mutation"),
+        [
+            first.clone(),
+            json!([add, {
+                "review": "PRR_5", "body": "two", "path": "b.rs", "line": 9, "side": "RIGHT",
+                "from": 7, "fromSide": "RIGHT",
+            }]),
+            json!(["submitPullRequestReview", { "review": "PRR_5", "event": "APPROVE", "body": "ok" }]),
+            json!(["submitPullRequestReview", { "review": "PRR_5", "event": "COMMENT" }]),
+            first,
+            last,
+            json!(["deletePullRequestReviewComment", { "id": "PRRC_3" }]),
+        ]
+    );
+    assert!(asked(&github, "post").is_empty());
+
+    // GitHub takes no comment on a line beside it, which is said with what to do.
+    let line =
+        json!({ "body": "here", "path": "a.rs", "line": 3, "side": "LEFT", "commit": commit });
+    let refused = write(&server, "/api/pull/o/r/7/line", line).await;
+    refused.assert_status(StatusCode::BAD_GATEWAY);
+    refused.assert_text_contains("Add this to your review, or send your review first.");
 }
 
 /// DWEB-17, DWEB-20
