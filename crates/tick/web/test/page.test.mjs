@@ -2,7 +2,7 @@
 // TICK-19).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { boot, fakeAudio, settle, texts, callsOf, sets, tick, D } from "../helpers.mjs";
+import { boot, fakeAudio, settle, texts, frameCalls, callsOf, sets, tick, D } from "../helpers.mjs";
 
 const rateOf = (p) => Number(p.$("rate").textContent);
 
@@ -29,6 +29,13 @@ test("boots idle with defaults and an empty graph", () => {
     assert.ok(rate.includes(label), `rate graph labels ${label}`);
   }
   assert.deepEqual(texts(p.ctx("scope-canvas")), ["0", "10", "20", "30"]);
+});
+
+test("the time labels set their own baseline, whatever the last frame left", () => {
+  const calls = frameCalls(boot().ctx("rate-canvas"));
+  const label = calls.findIndex((c) => c[0] === "fillText" && c[1] === "now");
+  const baseline = calls.slice(0, label).filter((c) => c[0] === "set" && c[1] === "textBaseline").pop();
+  assert.deepEqual(baseline, ["set", "textBaseline", "alphabetic"]);
 });
 
 test("settings load from storage and fall back to defaults", () => {

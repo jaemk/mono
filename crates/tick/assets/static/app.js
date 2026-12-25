@@ -1003,6 +1003,8 @@
       ctx.fillStyle = C.gridText;
       ctx.lineWidth = 1;
       ctx.textAlign = "center";
+      // the context keeps the last frame's baseline, which can be the top
+      ctx.textBaseline = "alphabetic";
       for (let s = 0; s <= axis.span; s += step) {
         // live: back from now; a recording: on from its start
         const x = Math.round(axis.x(axis.fixed ? s : axis.t1 - s)) + 0.5;

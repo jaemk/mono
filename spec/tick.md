@@ -196,7 +196,8 @@ The rate graph plots readings against time over the visible span (30 s, 1 min, 5
 newest reading at the right edge. Readings more than 2 s apart are not joined. Zero is a fixed horizontal line in the middle; fast is
 up and slow is down. The vertical range is symmetric, the smallest of 5, 10, 20, 30, 60, 120,
 300, or 600 s/d that holds every visible reading with a 15% margin. The latest reading is
-marked with a dot at the head of the line.
+marked with a dot at the head of the line. Times before now are labeled along the bottom, or
+times from the start for a recording.
 
 ### TICK-16
 Under the rate graph, sharing its time axis, the beat trace plots one dot per beat: x is the

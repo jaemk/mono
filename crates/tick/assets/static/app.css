@@ -85,6 +85,7 @@ body {
   background: none;
   color: inherit;
   font: inherit;
+  white-space: nowrap;
   cursor: pointer;
 }
 
@@ -316,6 +317,10 @@ input {
   text-align: left;
 }
 
+.nowrap {
+  white-space: nowrap;
+}
+
 .session thead th,
 .session tfoot th {
   font: 11px var(--mono);
@@ -417,7 +422,8 @@ canvas {
   gap: 2px;
 }
 
-.metric.big {
+.metric.big,
+.metric.wide {
   grid-column: 1 / -1;
 }
 
@@ -516,6 +522,14 @@ button.info {
   letter-spacing: 0;
   vertical-align: middle;
   margin-left: 4px;
+  position: relative;
+}
+
+/* easier to hit than it looks */
+button.info::after {
+  content: "";
+  position: absolute;
+  inset: -10px;
 }
 
 button.info:hover,
@@ -711,6 +725,7 @@ button.info:focus-visible {
 
   .settings-box summary {
     display: list-item;
+    padding: 10px 0;
     cursor: pointer;
     font: 11px var(--mono);
     text-transform: uppercase;
@@ -718,13 +733,19 @@ button.info:focus-visible {
     color: var(--dim);
   }
 
-  .settings-box[open] summary {
-    margin-bottom: 6px;
-  }
-
   .session th,
   .session td {
     padding: 4px;
+  }
+
+  .session thead th,
+  .session tfoot th {
+    letter-spacing: 0;
+  }
+
+  /* on its own row, so the three buttons share the next */
+  .session-controls select {
+    flex: 1 0 100%;
   }
 
   #rate-canvas {
