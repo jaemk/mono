@@ -66,8 +66,8 @@ The first page lists the open pull requests waiting for the user's review, their
 ones they reviewed. Its one box opens what names a pull request or a repository (`owner/repo#number`,
 `owner/repo`, a GitHub URL, also of an issue, a commit, a comparison, or code) and searches for anything else (DWEB-35). Who is signed in,
 the repositories link, and signing out are at the foot. Every page has Refresh, as a home screen
-app has no reload, and a list is read again when the page shows after 5 minutes hidden or is gone back to,
-what is shown staying in place until then. Times are
+app has no reload, and a list is read again when the page shows after 5 minutes hidden or is gone back to
+(DWEB-110). Times are
 relative (`3h ago`, `2w ago`, `5mo ago`, `2y ago`) with the date as their title, a state is a
 colored chip (open, draft, merged, closed), and what a title has between backticks is code.
 
@@ -801,3 +801,9 @@ what to do instead, "Add to review", which then is the first button of a line's 
 Requests to GitHub for one answer are made at once where none needs what another says: the pages of a list
 after its first, the runs in each state, a run with its jobs, what is below a pull request and on top of
 it, and the files that suggestions change.
+
+### DWEB-110
+A list read again, as it is when it is gone back to, stays as it is on the screen until the new one is
+there, and is then as it was left: as many pages of it are read as were shown ("Load more"), the cards
+that were open and the tab of the first page are, what was typed in a box is in it, and the focus is
+where it was. When it can not be read what is shown stays.

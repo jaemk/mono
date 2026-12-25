@@ -424,7 +424,52 @@
   const signIn = () => `/login?next=${shownAt()}`;
 
   function show(...children) {
+    const restore = stays && standing();
+    stays = false;
     $("view").replaceChildren(...present(children));
+    if (restore) restore();
+  }
+
+  /** Whether what is shown next is the page shown, read again. */
+  let stays = false;
+  /** How many pages of each list are shown, by its name, once more than the first are: as many are read again. */
+  const deep = new Map();
+  /**
+   * How the page stands: its cards open or closed, long texts shown whole, what is typed, and the focus.
+   * Gives what puts the page made anew into the same state.
+   */
+  function standing() {
+    const all = (which) => [...$("view").querySelectorAll(which)];
+    const label = (node) => node.getAttribute("href") || node.getAttribute("aria-label") || node.textContent;
+    // How many are in a card may change.
+    const titleOf = (card) => card.querySelector("summary").textContent.replace(/ \([\d,]+\)$/, "");
+    const cardsOf = () => all("details.card").map((card) => {
+      const names = [];
+      for (let at = card; at; at = at.parentElement.closest("details.card")) names.unshift(titleOf(at));
+      return [names.join("\n"), card];
+    });
+    const fields = () => all("input[type=search], input[type=text]");
+    const says = (card, what) => [...card.querySelectorAll("button.plain")].find((button) => button.textContent === what);
+    const open = new Map(cardsOf().map(([name, card]) => [name, card.open]));
+    const whole = new Set(cardsOf().filter(([, card]) => says(card, "Show less")).map(([name]) => name));
+    const typed = new Map(fields().filter((field) => field.value !== field.defaultValue).map((field) => [label(field), field.value]));
+    const on = $("view").contains(document.activeElement) && document.activeElement;
+    const [named, from, till] = on ? [label(on), on.selectionStart, on.selectionEnd] : [];
+    return () => {
+      for (const [name, card] of cardsOf()) {
+        if (open.has(name)) card.open = open.get(name);
+        if (whole.has(name)) says(card, "Show all")?.click();
+      }
+      for (const field of fields()) {
+        if (!typed.has(label(field))) continue;
+        field.value = typed.get(label(field));
+        field.dispatchEvent(new window.Event("input"));
+      }
+      const again = on && all(on.tagName).find((node) => label(node) === named);
+      if (!again) return;
+      again.focus({ preventScroll: true });
+      if (typeof from === "number") again.setSelectionRange(from, till);
+    };
   }
 
   /** GitHub's own page of what a search for `q` finds. */
@@ -848,7 +893,7 @@
    * A list of pull requests or issues under `title`. With `search` (GitHub's qualifiers that
    * find the same list, and whether issues), the rest is read 50 at a time by "Load more".
    */
-  function section(title, found, none, search) {
+  async function section(title, found, none, search) {
     // Those of a stack are together, unless the reader chose another order.
     const together = / sort:updated-desc( |$)/.test(search?.q);
     const rows = (nodes) => {
@@ -859,27 +904,33 @@
     // A list an older answer does not have is an empty one.
     const pulls = rows(found?.nodes || []);
     if (!pulls.length && !none) return [];
-    let shown = pulls.length;
+    let page = 1;
     let after = found?.pageInfo?.hasNextPage ? found.pageInfo.endCursor : null;
-    const status = el("span", { class: "small", role: "status" });
-    const more = el("button", { type: "button", on: { click: () => act([more], status, async () => {
+    const readOn = async () => {
       const params = new URLSearchParams({ q: search.q, after, ...(search.issues ? { issues: "true" } : {}) });
       const next = (await ask(`/api/search?${params}`)).found;
       const read = rows(next.nodes);
+      pulls.push(...read);
       foot.before(...read);
-      shown += read.length;
       after = next.pageInfo?.hasNextPage ? next.pageInfo.endCursor : null;
+      page += 1;
+    };
+    const status = el("span", { class: "small", role: "status" });
+    const more = el("button", { type: "button", on: { click: () => act([more], status, async () => {
+      await readOn();
+      deep.set(search.q, page);
       draw();
     }) } });
     const foot = el("p", { class: "pad muted small buttons" });
     const draw = () => {
-      const left = Math.max(found.issueCount - shown, 0);
+      const left = Math.max(found.issueCount - pulls.length, 0);
       more.textContent = `Load more (${left} left)`;
       foot.replaceChildren(...present([after && search ? [more, status]
         // GitHub gives the first 1000 of a search.
         : left > 0 && (search ? outside(searchThere(search.q, search.issues), `${left} more on GitHub`) : `${left} more on GitHub`)]));
       foot.hidden = !foot.childNodes.length;
     };
+    while (after && page < deep.get(search?.q)) await readOn();
     draw();
     return [
       el("h2", {}, `${title} (${found.issueCount})`),
@@ -957,7 +1008,7 @@
         el("a", { class: "button primary", href: `/${issues ? "issue" : "pr"}/${at}/new`, "aria-label": issues ? undefined : "New pull request" }, issues ? "New issue" : "New")),
       el("form", { class: "open", role: "search", on: { submit: go } }, input, el("button", {}, "Filter")),
       which,
-      el("div", { class: "listed" }, section(closed ? "Closed" : "Open", found.found, `No ${closed ? "closed" : "open"} ${kind.toLowerCase()}${words ? " match" : ""}.`, { q, issues, within: true })));
+      el("div", { class: "listed" }, await section(closed ? "Closed" : "Open", found.found, `No ${closed ? "closed" : "open"} ${kind.toLowerCase()}${words ? " match" : ""}.`, { q, issues, within: true })));
     const on = which.querySelector("[aria-current=true]");
     if (on) inView(on);
   }
@@ -1048,7 +1099,7 @@
         await repositoryList(found.found, async (after) => (await read(after)).found, "No repositories found."));
     }
     return show(header, searchForm(q, issues).element,
-      section("Found", found.found, issues ? "No issues found." : "No pull requests found.", { q, issues }));
+      await section("Found", found.found, issues ? "No issues found." : "No pull requests found.", { q, issues }));
   }
 
   /** A repository in a list, which leads to its code. */
@@ -1212,16 +1263,21 @@
     return list;
   }
 
+  /** The card of the repositories on the first page, and what reads them. */
+  let reachable = null;
   /** The repositories the sign in reaches, read when the card is opened. */
   function repositories() {
+    // The page read again keeps it with its rows, or it would be shorter until they are there.
+    if (reachable?.box.isConnected) {
+      if (reachable.box.open) reachable.read();
+      return reachable.box;
+    }
     const list = el("div", {});
     const status = el("p", { class: "muted small", role: "status" });
     const box = card("Repositories", false, list, status);
     let asked = false;
-    box.addEventListener("toggle", () => {
-      if (!box.open || asked) return;
+    const read = () => {
       asked = true;
-      status.textContent = "Loading...";
       ask("/api/repos").then((found) => {
         status.textContent = found.length ? "" : "None yet.";
         keepReached(found);
@@ -1232,7 +1288,13 @@
         asked = false;
         status.textContent = error.message;
       });
+    };
+    box.addEventListener("toggle", () => {
+      if (!box.open || asked) return;
+      status.textContent = "Loading...";
+      read();
     });
+    reachable = { box, read };
     return box;
   }
 
@@ -1284,14 +1346,14 @@
     const listed = "is:open sort:updated-desc";
     // One list shows at a time, the one last chosen or else the first with anything in it,
     // so the page stays short (DWEB-59).
-    const lists = [
+    const lists = (await Promise.all([
       ["requested", "To review", section("Waiting for your review", pulls.requested, "Nothing is waiting for you.", { q: `${listed} review-requested:${me.login}`, waiting: true })],
       ["mine", "Yours", section("Yours", pulls.mine, null, { q: `${listed} author:${me.login}` })],
       ["issues", "Issues", section("Issues you are part of", pulls.issues, null, { q: `${listed} involves:${me.login}`, issues: true })],
       ["mentioned", "Mentions", section("Mentioning you", pulls.mentioned, null, { q: `${listed} mentions:${me.login} -author:${me.login}` })],
       ["assigned", "Assigned", section("Assigned to you", pulls.assigned, null, { q: `${listed} assignee:${me.login}` })],
       ["reviewed", "Reviewed", section("Reviewed by you", pulls.reviewed, null, { q: `${listed} reviewed-by:${me.login} -author:${me.login} -review-requested:${me.login}` })],
-    ].filter(([, , made]) => made.length).map(([name, label, made]) => {
+    ].map(async ([name, label, made]) => [name, label, await made]))).filter(([, , made]) => made.length).map(([name, label, made]) => {
       const count = pulls[name]?.issueCount || 0;
       const panel = el("div", { role: "tabpanel", id: `list-${name}`, "aria-label": label }, made);
       const tab = el("button", { type: "button", role: "tab", "aria-controls": panel.id, on: { click: () => choose(name) } },
@@ -1319,7 +1381,9 @@
     }
     let last = null;
     try { last = window.localStorage.getItem(own(me.login, "list")); } catch { /* the first */ }
-    const first = lists.find((l) => l.name === last) || lists.find((l) => l.count) || lists[0];
+    // Read again, it stays the one that shows.
+    const on = $("view").querySelector("[role=tab][aria-selected=true]")?.getAttribute("aria-controls");
+    const first = lists.find((l) => l.panel.id === on) || lists.find((l) => l.name === last) || lists.find((l) => l.count) || lists[0];
     choose(first.name, false);
     show(
       el("h1", { class: "unseen" }, "Pull requests"),
@@ -1451,7 +1515,9 @@
     const more = el("button", { type: "button", on: { click: () => act([more], status, async () => {
       // Those read or done with left GitHub's list, so the rest moved up in it.
       const there = [...listed.values()].filter(Boolean).length;
-      add(await ask(`/api/notifications?${asks}page=${Math.floor(there / 50) + 1}`));
+      const page = Math.floor(there / 50) + 1;
+      add(await ask(`/api/notifications?${asks}page=${page}`));
+      deep.set("", page);
     }) } }, "Load more");
     const all = el("button", { type: "button", on: { click: () => sure(all.parentElement, `Mark all${of && ` of ${of}`} as read?`, "Mark as read", () => act([all], status, async () => {
       await send("/api/notifications", { until, ...(of && { repo: of }) });
@@ -1465,9 +1531,11 @@
     };
     const tabs = [["", "Unread"], ["mine", "Participating"], ["all", "All"]].map(([is, label]) =>
       el("a", { href: to(is, of), "aria-current": is === which ? "page" : undefined }, label));
-    show(el("header", { class: "pad" }, el("h1", {}, "Notifications"), el("nav", { class: "tabs", "aria-label": "Which" }, tabs, only)),
+    add(first);
+    for (let page = 2; longer && page <= deep.get(""); page++) add(await ask(`/api/notifications?${asks}page=${page}`));
+    if (!current()) return null;
+    return show(el("header", { class: "pad" }, el("h1", {}, "Notifications"), el("nav", { class: "tabs", "aria-label": "Which" }, tabs, only)),
       list, nothing, el("div", { class: "pad" }, el("div", { class: "buttons" }, more, all), status));
-    return add(first);
   }
 
   // -------------------------------------------------------------------------
@@ -5782,17 +5850,20 @@
   async function paged(read, row, none) {
     const list = el("div", {});
     const status = el("span", { class: "small", role: "status" });
-    let page = 1;
+    let page = 0;
     const more = el("button", { type: "button", on: { click: () => act([more], status, async () => {
-      add(await read(page + 1));
-      page += 1;
+      await add();
+      deep.set("", page);
     }) } }, "Load more");
     const foot = el("p", { class: "pad buttons" }, more, status);
-    const add = (found) => {
+    const add = async () => {
+      const found = await read(page + 1);
       list.append(...found.rows.map(row));
       foot.hidden = !found.more;
+      page += 1;
     };
-    add(await read(1));
+    await add();
+    while (!foot.hidden && page < deep.get("")) await add();
     return [list.childNodes.length ? list : el("p", { class: "pad muted" }, none), foot];
   }
 
@@ -6471,6 +6542,8 @@
     met.clear();
     aim = () => {};
     $("bar").hidden = true;
+    stays = again;
+    if (!again) deep.clear();
     if (!again) masthead();
     // Where the page will be, until it is read.
     if (!again) show(el("div", { class: "skeleton pad", role: "status", "aria-label": "Loading" },

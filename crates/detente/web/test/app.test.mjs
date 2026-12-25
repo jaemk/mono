@@ -258,6 +258,101 @@ test("a list the browser kept is read again, and approving and refusing look the
   assert.deepEqual(["Comment", "Approve", "Request changes"].map((label) => button(review, label).className), ["", "good primary", "bad"]);
 });
 
+/** Shows the page again as the browser does when it is gone back to, which has the lists read again. */
+const cameBack = async (window) => {
+  window.dispatchEvent(new window.PageTransitionEvent("pageshow", { persisted: true }));
+  await settle(window);
+  await settle(window);
+};
+
+test("a list gone back to is as long as it was left", async () => {
+  const history = (n) => `/api/repo/o/r/history?page=${n}`;
+  const commits = (n, more = true) => ({ rows: [1, 2].map((i) => ({ sha: `${n}${i}`.repeat(20), message: `Do ${n}${i}`, author: "ann", date: when })), more });
+  const given = Object.fromEntries([1, 2, 3, 4].map((n) => [history(n), commits(n)]));
+  const { view, window, asked } = await page("/commits/o/r", given);
+  const rows = () => [...view.querySelectorAll("a.row b")].map((b) => b.textContent);
+  const load = async (root = view, at = window) => {
+    [...root.querySelectorAll("button")].find((b) => b.textContent.startsWith("Load more")).click();
+    await settle(at);
+  };
+  await load();
+  await load();
+  const link = view.querySelectorAll("a.row")[5];
+  link.focus();
+  given[history(1)] = { rows: [{ sha: "f".repeat(40), message: "Newer", author: "ann", date: when }], more: true };
+  const before = asked.length;
+  await cameBack(window);
+  assert.deepEqual(rows(), ["Newer", "Do 21", "Do 22", "Do 31", "Do 32"]);
+  assert.deepEqual(asked.slice(before).filter((a) => a.includes("/history")), [1, 2, 3].map((n) => `GET ${history(n)}`));
+  assert.notEqual(window.document.activeElement, link);
+  assert.equal(window.document.activeElement.getAttribute("href"), link.getAttribute("href"));
+  await load();
+  assert.equal(rows().length, 7, "the next ones are asked for from there");
+  // One of them that can not be read leaves all as it was, and a shorter list is read to its end.
+  given[history(3)] = [502, { error: "GitHub is away" }];
+  await cameBack(window);
+  assert.equal(rows().length, 7);
+  given[history(2)] = commits(2, false);
+  await cameBack(window);
+  assert.deepEqual(rows(), ["Newer", "Do 21", "Do 22"]);
+
+  // A search's go on from the end of each.
+  const q = "label:x";
+  const part = (after) => `/api/search?${new URLSearchParams({ q, ...(after && { after }) })}`;
+  const some = (n, end) => ({ found: { issueCount: 3, nodes: [row(n)], pageInfo: { hasNextPage: Boolean(end), endCursor: end } } });
+  const found = await page(`/search?q=${q}`, { [part()]: some(1, "A"), [part("A")]: some(2, "B"), [part("B")]: some(3) });
+  await load(found.view, found.window);
+  await cameBack(found.window);
+  assert.deepEqual([...found.view.querySelectorAll("a.row b")].map((b) => b.textContent), ["Change 1", "Change 2"]);
+  assert.ok(button(found.view, "Load more (1 left)"));
+
+  const note = (id) => ({ id, unread: true, reason: "mention", updatedAt: when, title: `Note ${id}`, kind: "Issue", repo: "o/r", number: 7, path: "/issue/o/r/7", url: null, state: "OPEN", author: null });
+  const notes = (from) => Array.from({ length: 50 }, (_, n) => note(String(from + n)));
+  const inbox = await page("/notifications", { "/api/who": { login: "me", wide: true }, "/api/notifications?page=1": { rows: notes(1), more: true }, "/api/notifications?page=2": { rows: notes(51), more: true } });
+  await load(inbox.view, inbox.window);
+  await cameBack(inbox.window);
+  assert.equal(inbox.view.querySelectorAll(".note").length, 100);
+});
+
+test("a list read again keeps what is open, chosen, and typed in it", async () => {
+  const given = { "/api/me": { login: "me" }, "/api/pulls": { requested: { issueCount: 1, nodes: [row(1)] }, mine: { issueCount: 1, nodes: [row(4)] } },
+    "/api/repos": [{ name: "o/r", pushedAt: when }, { name: "o/s", pushedAt: when }] };
+  const lately = (n) => JSON.stringify(Array.from({ length: n }, (_, i) => ({ path: `/pr/o/r/${i}`, repo: "o/r", number: i, title: "t", at: 1, updated: 1 })));
+  const { view, window, made } = await page("/", given, (w) => w.localStorage.setItem("me/recent", lately(1)));
+  for (const name of ["Recently viewed", "Repositories"]) card(view, name).querySelector("summary").click();
+  await settle(window);
+  const input = view.querySelector("input[type=search]");
+  input.focus();
+  write(window, input, "o/s");
+  input.setSelectionRange(1, 2);
+  window.localStorage.setItem("me/recent", lately(2));
+  // Nothing waits any more, but it is what is looked at.
+  given["/api/pulls"] = { ...given["/api/pulls"], requested: none };
+  given["/api/repos"] = { then: () => {} };
+  made.resumed(6 * 60e3);
+  await settle(window);
+  assert.deepEqual([...view.querySelectorAll("details.card")].map((c) => [c.querySelector("summary").textContent, c.open, c.querySelectorAll("a.row").length]),
+    [["Recently viewed (2)", true, 2], ["Repositories", true, 2], ["Settings", false, 0]]);
+  const now = view.querySelector("input[type=search]");
+  assert.notEqual(now, input);
+  assert.deepEqual([now.value, now.selectionStart, now.selectionEnd, window.document.activeElement], ["o/s", 1, 2, now]);
+  assert.deepEqual([...view.querySelectorAll(".places a")].map((a) => a.textContent), ["o/s"], "and what it leads to shows");
+  assert.equal(view.querySelector("[role=tab][aria-selected=true]").textContent, "To review");
+
+  // A release's text shown whole stays so, and one closed by hand closed.
+  const release = (tag) => ({ tag, name: null, isDraft: false, isPrerelease: true, bodyHTML: "<p>new</p>".repeat(20), author: "ann", url: "https://github.com/o/r", date: when, assets: [{ name: "a", size: 1, downloads: 0, url: "https://github.com/o/r" }] });
+  const releases = await page("/releases/o/r", { "/api/repo/o/r/releases?page=1": { rows: [release("v2"), release("v1")], more: false } });
+  const [second, assets] = [card(releases.view, "v1"), card(card(releases.view, "v1"), "Assets")];
+  second.open = true;
+  assets.open = false;
+  button(second, "Show all").click();
+  await cameBack(releases.window);
+  const [first, again] = [card(releases.view, "v2"), card(releases.view, "v1")];
+  assert.notEqual(again, second);
+  assert.deepEqual([first, card(first, "Assets"), again, card(again, "Assets")].map((c) => c.open), [false, true, true, false]);
+  assert.deepEqual([first, again].map((c) => Boolean(button(c, "Show less"))), [false, true]);
+});
+
 test("what the browser keeps is kept for each login, and goes when they sign out", async () => {
   const given = { ...answers(pull({ headRefOid: COMMIT }), [file("a.rs")]), "/api/who": { login: "ann" } };
   const { view, window } = await page("/pr/o/r/7", given, (w) => w.localStorage.setItem("writing:o/r/7", JSON.stringify({ review: "another's" })));
