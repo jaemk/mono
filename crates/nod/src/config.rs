@@ -30,6 +30,11 @@ pub struct Config {
     /// Let subscriptions use plain http, for a local push server in tests.
     pub push_allow_http: bool,
 
+    /// Addresses an app may send a member back to once they connect it,
+    /// besides their own computer (NOD-68). One that ends in `*` is the start
+    /// of one.
+    pub agent_redirects: Vec<String>,
+
     /// Sweep in the background (NOD-37). Tests turn it off and sweep when
     /// they mean to, at the hour they mean.
     pub sweep: bool,
@@ -38,6 +43,26 @@ pub struct Config {
 /// The push services of Chrome, Firefox, Safari, and Edge.
 pub const DEFAULT_PUSH_HOSTS: &str =
     "fcm.googleapis.com,updates.push.services.mozilla.com,*.push.apple.com,*.notify.windows.com";
+
+/// Where Gemini and Claude finish connecting, as Google and Anthropic list
+/// them: <https://developers.google.com/connected-apps/mcp/oauth> and
+/// <https://claude.com/docs/connectors/building/authentication>.
+pub const DEFAULT_AGENT_REDIRECTS: &str = "https://claude.ai/api/mcp/auth_callback,\
+https://oauth-redirect.googleusercontent.com/r/*,\
+https://oauth-redirect.googleusercontent.com/a/*,\
+https://oauth-redirect-sandbox.googleusercontent.com/r/*,\
+https://oauth-redirect-sandbox.googleusercontent.com/a/*,\
+https://oauth-redirect-test.googleusercontent.com/r/*,\
+https://oauth-redirect-test.googleusercontent.com/a/*";
+
+/// A comma separated list.
+fn list(name: &str, default: &str) -> Vec<String> {
+    common::utils::env_or(name, default)
+        .split(',')
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .collect()
+}
 
 impl Config {
     pub fn load() -> Self {
@@ -49,12 +74,12 @@ impl Config {
             vapid_private_key: common::utils::env_or("NOD_VAPID_PRIVATE_KEY", ""),
             vapid_public_key: common::utils::env_or("NOD_VAPID_PUBLIC_KEY", ""),
             vapid_subject: common::utils::env_or("NOD_VAPID_SUBJECT", ""),
-            push_hosts: common::utils::env_or("NOD_PUSH_HOSTS", DEFAULT_PUSH_HOSTS)
-                .split(',')
-                .map(|h| h.trim().to_ascii_lowercase())
-                .filter(|h| !h.is_empty())
+            push_hosts: list("NOD_PUSH_HOSTS", DEFAULT_PUSH_HOSTS)
+                .iter()
+                .map(|h| h.to_ascii_lowercase())
                 .collect(),
             push_allow_http: false,
+            agent_redirects: list("NOD_AGENT_REDIRECTS", DEFAULT_AGENT_REDIRECTS),
             sweep: true,
         }
     }

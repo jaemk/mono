@@ -1,10 +1,12 @@
 //! nod: purchase approval for two people at `/nod`. See `spec/nod.md`.
 
 pub mod accounts;
+pub mod agents;
 pub mod config;
 pub mod error;
 pub mod goals;
 pub mod handlers;
+pub mod mcp;
 pub mod money;
 pub mod notify;
 pub mod push;

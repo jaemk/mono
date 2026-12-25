@@ -11,10 +11,10 @@ use tower_http::services::ServeDir;
 use tower_http::set_header::SetResponseHeaderLayer;
 use tracing::{debug, error, info};
 
-use crate::{handlers, sweep, State};
+use crate::{agents, handlers, mcp, sweep, State};
 
 /// Pages of the app, all served the same shell (NOD-1).
-const PAGES: [&str; 14] = [
+const PAGES: [&str; 15] = [
     "/",
     "/ask",
     "/decide",
@@ -26,6 +26,7 @@ const PAGES: [&str; 14] = [
     "/wants",
     "/more",
     "/account",
+    "/connect",
     "/r/{id}",
     "/join/{token}",
     "/reset/{token}",
@@ -40,6 +41,11 @@ where
     for page in PAGES {
         pages = pages.route(page, get(handlers::index));
     }
+    // no other site may frame a page and have its buttons pressed (NOD-68)
+    pages = pages.layer(SetResponseHeaderLayer::overriding(
+        header::X_FRAME_OPTIONS,
+        HeaderValue::from_static("DENY"),
+    ));
     let api = Router::new()
         .route("/api/me", get(handlers::me))
         .route("/api/household", post(handlers::create_household))
@@ -66,6 +72,23 @@ where
             "/api/account/sign-out-others",
             post(handlers::sign_out_others),
         )
+        .route(
+            "/api/account/disconnect-agent",
+            post(handlers::disconnect_agent),
+        )
+        .route(
+            "/api/connect",
+            get(handlers::connect_info).post(handlers::connect),
+        )
+        .route("/oauth/register", post(agents::register))
+        .route("/oauth/token", post(agents::give_token))
+        .route("/oauth/revoke", post(agents::revoke))
+        // an app may look next to the address it was given
+        .route(
+            "/mcp/.well-known/oauth-authorization-server",
+            get(agents::server_metadata),
+        )
+        .route("/mcp", post(mcp::answer))
         .route(
             "/api/rules",
             get(handlers::get_rules).post(handlers::set_partner_rules),
@@ -139,6 +162,28 @@ where
             header::HeaderName::from_static("x-robots-tag"),
             HeaderValue::from_static("noindex"),
         ))
+}
+
+/// Where apps look for how to connect (NOD-68), at the site's root and not
+/// under `/nod`.
+pub fn well_known<S>(_state: S) -> Router<S>
+where
+    S: Clone + Send + Sync + 'static,
+    State: axum::extract::FromRef<S>,
+{
+    let mut router = Router::new();
+    for of in ["", "/nod/mcp"] {
+        router = router
+            .route(
+                &format!("/.well-known/oauth-authorization-server{of}"),
+                get(agents::server_metadata),
+            )
+            .route(
+                &format!("/.well-known/oauth-protected-resource{of}"),
+                get(agents::resource_metadata),
+            );
+    }
+    router
 }
 
 /// Advisory-lock id for the sweeper: "nod_swep" as big-endian bytes.

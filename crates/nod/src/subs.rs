@@ -223,7 +223,7 @@ pub async fn replace_earlier(conn: &mut PgConnection, me: &Me, id: i64) -> Resul
     .fetch_all(&mut *conn)
     .await?;
     for old in ended {
-        requests::event(conn, old, Some(me.id()), "replaced", json!({ "by": id })).await?;
+        requests::event(conn, old, Some(me), "replaced", json!({ "by": id })).await?;
     }
     Ok(())
 }
@@ -240,7 +240,7 @@ pub async fn restore_replaced(conn: &mut PgConnection, me: &Me, id: i64) -> Resu
     .fetch_all(&mut *conn)
     .await?;
     for old in back {
-        requests::event(conn, old, Some(me.id()), "resumed", json!({})).await?;
+        requests::event(conn, old, Some(me), "resumed", json!({})).await?;
     }
     sqlx::query("DELETE FROM renewals WHERE request_id = $1")
         .bind(id)
@@ -340,7 +340,7 @@ pub async fn change(db: &DbPool, me: &Me, id: i64, c: &Change) -> Result<()> {
     requests::event(
         &mut tx,
         id,
-        Some(me.id()),
+        Some(me),
         "changed",
         json!({ "from_cents": old_price, "price_cents": price, "every": every,
                 "renews_on": (day != old_day).then_some(day) }),
@@ -378,7 +378,7 @@ pub async fn keep(db: &DbPool, me: &Me, id: i64) -> Result<()> {
         .rows_affected();
     // answered twice, from the notification and the page, is answered
     if done > 0 {
-        requests::event(&mut tx, id, Some(me.id()), "kept", json!({})).await?;
+        requests::event(&mut tx, id, Some(me), "kept", json!({})).await?;
     }
     tx.commit().await?;
     Ok(())
@@ -412,7 +412,7 @@ pub async fn cancel(db: &DbPool, me: &Me, id: i64, not_charged: bool) -> Result<
     requests::event(
         &mut tx,
         id,
-        Some(me.id()),
+        Some(me),
         "cancelled",
         json!({ "voided_cents": voided }),
     )
@@ -453,7 +453,7 @@ pub async fn resume(db: &DbPool, me: &Me, id: i64) -> Result<()> {
         .bind(id)
         .execute(&mut *tx)
         .await?;
-    requests::event(&mut tx, id, Some(me.id()), "resumed", json!({})).await?;
+    requests::event(&mut tx, id, Some(me), "resumed", json!({})).await?;
     tell(
         &mut tx,
         me,

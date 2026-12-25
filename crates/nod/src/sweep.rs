@@ -311,5 +311,6 @@ pub async fn recaps(db: &DbPool, now: Timestamp) -> Result<u64> {
 pub async fn cleanup(db: &DbPool) -> Result<u64> {
     Ok(crate::accounts::sweep(db).await?
         + notify::sweep(db).await?
-        + crate::wants::sweep(db).await?)
+        + crate::wants::sweep(db).await?
+        + crate::agents::sweep(db).await?)
 }

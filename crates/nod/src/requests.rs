@@ -371,26 +371,78 @@ fn too_small(ask_over: i64) -> ApiError {
     )
 }
 
+/// What tells `me` that their agent acted on what their partner asked for, in
+/// case it misread them or was tricked into it (NOD-67). The app and the
+/// partner chose the names in it, so those are in quotes under a title that is
+/// all nod's.
+fn agent_note(
+    me: &Me,
+    request: i64,
+    title: &str,
+    every: Option<Every>,
+    kind: &str,
+    data: &Value,
+) -> Option<Note<'static>> {
+    let agent = me.agent.as_deref()?;
+    let did = match kind {
+        "approved" => "An agent said yes for you",
+        "parked" => "An agent said not now for you",
+        "refused" => "An agent said no for you",
+        "reopened" => "An agent took back your answer",
+        "skipped" => "An agent skipped a wait for you",
+        "give_time" => "An agent gave your partner more time",
+        "bought_for" => "An agent marked something as bought by you",
+        _ => return None,
+    };
+    // the most that was approved, or what was paid
+    let price = ["amount_cents", "actual_cents"]
+        .iter()
+        .find_map(|k| data[*k].as_i64())
+        .map(|cents| format!(" for {}", cost(cents, every)))
+        .unwrap_or_default();
+    Some(Note {
+        member: me.id(),
+        kind: "agent",
+        request: Some(request),
+        title: did.to_string(),
+        body: format!(
+            "\"{title}\"{price}, through \"{agent}\". If that isn't what you wanted, tap to change it."
+        ),
+    })
+}
+
+/// Add to a request's history: what `by` did, and with which agent if one
+/// did it for them (NOD-67), or what the sweep did without `by`.
 pub async fn event(
     conn: &mut PgConnection,
     request: i64,
-    member: Option<i64>,
+    by: Option<&Me>,
     kind: &str,
     data: Value,
 ) -> Result<()> {
     sqlx::query(
-        "INSERT INTO request_events (request_id, member_id, kind, data) VALUES ($1, $2, $3, $4)",
+        "INSERT INTO request_events (request_id, member_id, kind, data, agent)
+         VALUES ($1, $2, $3, $4, $5)",
     )
     .bind(request)
-    .bind(member)
+    .bind(by.map(Me::id))
     .bind(kind)
-    .bind(data)
+    .bind(&data)
+    .bind(by.and_then(|me| me.agent.as_deref()))
     .execute(&mut *conn)
     .await?;
-    sqlx::query("UPDATE requests SET updated = now() WHERE id = $1")
-        .bind(request)
-        .execute(&mut *conn)
-        .await?;
+    let row =
+        sqlx::query("UPDATE requests SET updated = now() WHERE id = $1 RETURNING title, every")
+            .bind(request)
+            .fetch_one(&mut *conn)
+            .await?;
+    let every: Option<String> = row.get("every");
+    let every = every.as_deref().map(Every::stored);
+    if let Some(note) =
+        by.and_then(|me| agent_note(me, request, row.get("title"), every, kind, &data))
+    {
+        notify::add(conn, note).await?;
+    }
     Ok(())
 }
 
@@ -457,7 +509,7 @@ async fn insert(
     event(
         conn,
         id,
-        Some(me.id()),
+        Some(me),
         "asked",
         json!({ "price_cents": d.price_cents, "every": d.every, "wait_hours": wait_hours,
                 "again_from": prior }),
@@ -614,7 +666,7 @@ pub async fn edit(db: &DbPool, me: &Me, id: i64, draft: &Draft) -> Result<()> {
     event(
         &mut tx,
         id,
-        Some(me.id()),
+        Some(me),
         "edited",
         json!({ "changes": changes, "state": state }),
     )
@@ -641,7 +693,7 @@ pub async fn withdraw(db: &DbPool, me: &Me, id: i64) -> Result<()> {
         .bind(id)
         .execute(&mut *tx)
         .await?;
-    event(&mut tx, id, Some(me.id()), "withdrawn", json!({})).await?;
+    event(&mut tx, id, Some(me), "withdrawn", json!({})).await?;
     tx.commit().await?;
     Ok(())
 }
@@ -762,7 +814,7 @@ pub async fn decide(db: &DbPool, me: &Me, id: i64, d: &Decision) -> Result<()> {
             event(
                 &mut tx,
                 id,
-                Some(me.id()),
+                Some(me),
                 "approved",
                 json!({ "amount_cents": amount, "up_to": d.decision == "up_to",
                         "days": rules.approval_days, "note": note }),
@@ -797,7 +849,7 @@ pub async fn decide(db: &DbPool, me: &Me, id: i64, d: &Decision) -> Result<()> {
             event(
                 &mut tx,
                 id,
-                Some(me.id()),
+                Some(me),
                 "parked",
                 json!({ "until": until, "note": note }),
             )
@@ -816,14 +868,7 @@ pub async fn decide(db: &DbPool, me: &Me, id: i64, d: &Decision) -> Result<()> {
                 .bind(id)
                 .execute(&mut *tx)
                 .await?;
-            event(
-                &mut tx,
-                id,
-                Some(me.id()),
-                "refused",
-                json!({ "note": note }),
-            )
-            .await?;
+            event(&mut tx, id, Some(me), "refused", json!({ "note": note })).await?;
             (
                 "refused",
                 format!("{} said no to {}", me.member.name, r.title),
@@ -882,7 +927,7 @@ pub async fn reopen(db: &DbPool, me: &Me, id: i64) -> Result<()> {
     event(
         &mut tx,
         id,
-        Some(me.id()),
+        Some(me),
         "reopened",
         json!({ "from": r.state }),
     )
@@ -925,7 +970,7 @@ pub async fn skip_wait(db: &DbPool, me: &Me, id: i64) -> Result<()> {
         .bind(id)
         .execute(&mut *tx)
         .await?;
-    event(&mut tx, id, Some(me.id()), "skipped", json!({})).await?;
+    event(&mut tx, id, Some(me), "skipped", json!({})).await?;
     notify::add(
         &mut tx,
         Note {
@@ -992,7 +1037,7 @@ pub async fn bought(
     event(
         &mut tx,
         id,
-        Some(me.id()),
+        Some(me),
         "bought",
         json!({ "actual_cents": actual, "every": r.every, "first_on": first, "return_by": return_by }),
     )
@@ -1070,7 +1115,7 @@ pub async fn buy_for(db: &DbPool, me: &Me, id: i64, actual_cents: Option<i64>) -
     event(
         &mut tx,
         id,
-        Some(me.id()),
+        Some(me),
         "bought_for",
         json!({ "actual_cents": actual }),
     )
@@ -1126,7 +1171,7 @@ pub async fn not_bought(db: &DbPool, me: &Me, id: i64) -> Result<()> {
             "that was bought over a day ago; mark it returned instead"
         }));
     }
-    event(&mut tx, id, Some(me.id()), "not_bought", json!({})).await?;
+    event(&mut tx, id, Some(me), "not_bought", json!({})).await?;
     if let Some(partner) = &me.partner {
         notify::add(
             &mut tx,
@@ -1176,7 +1221,7 @@ pub async fn ask_time(db: &DbPool, me: &Me, id: i64) -> Result<()> {
         .bind(id)
         .execute(&mut *tx)
         .await?;
-    event(&mut tx, id, Some(me.id()), "ask_time", json!({})).await?;
+    event(&mut tx, id, Some(me), "ask_time", json!({})).await?;
     let partner = me.partner()?;
     let price = cost(r.approved_cents.unwrap_or(r.price_cents), r.every);
     notify::add(
@@ -1226,14 +1271,7 @@ pub async fn give_time(db: &DbPool, me: &Me, id: i64) -> Result<()> {
     .bind(crate::sweep::ENDING_NOTICE_HOURS)
     .execute(&mut *tx)
     .await?;
-    event(
-        &mut tx,
-        id,
-        Some(me.id()),
-        "give_time",
-        json!({ "days": days }),
-    )
-    .await?;
+    event(&mut tx, id, Some(me), "give_time", json!({ "days": days })).await?;
     notify::add(
         &mut tx,
         Note {
@@ -1274,7 +1312,7 @@ pub async fn returned(db: &DbPool, me: &Me, id: i64) -> Result<()> {
     event(
         &mut tx,
         id,
-        Some(me.id()),
+        Some(me),
         "returned",
         json!({ "actual_cents": actual }),
     )
@@ -1322,7 +1360,7 @@ pub async fn nudge(db: &DbPool, me: &Me, id: i64) -> Result<()> {
             "give them a couple of days first",
         ));
     }
-    event(&mut tx, id, Some(me.id()), "nudged", json!({})).await?;
+    event(&mut tx, id, Some(me), "nudged", json!({})).await?;
     let partner = me.partner()?;
     notify::add(
         &mut tx,
@@ -1361,7 +1399,7 @@ pub async fn send_back(db: &DbPool, me: &Me, id: i64, price_cents: i64) -> Resul
     event(
         &mut tx,
         id,
-        Some(me.id()),
+        Some(me),
         "sent_back",
         json!({ "from_cents": r.price_cents, "approved_cents": r.approved_cents,
                 "price_cents": price }),
@@ -1404,7 +1442,7 @@ pub async fn again(db: &DbPool, me: &Me, id: i64, draft: Option<&Draft>) -> Resu
         event(
             &mut tx,
             id,
-            Some(me.id()),
+            Some(me),
             "withdrawn",
             json!({ "asked_again": true }),
         )
@@ -1427,14 +1465,7 @@ pub async fn comment(db: &DbPool, me: &Me, id: i64, raw: &str) -> Result<()> {
     let body = text(raw, "comment", 1, MAX_COMMENT_CHARS, true)?;
     let mut tx = db.begin().await?;
     let r = lock(&mut tx, me, id).await?;
-    event(
-        &mut tx,
-        id,
-        Some(me.id()),
-        "comment",
-        json!({ "text": body }),
-    )
-    .await?;
+    event(&mut tx, id, Some(me), "comment", json!({ "text": body })).await?;
     let to = if r.requester_id == me.id() {
         me.partner.as_ref().map(|p| p.id)
     } else {
@@ -1488,7 +1519,7 @@ pub async fn worth(db: &DbPool, me: &Me, id: i64, w: &Worth) -> Result<()> {
         .execute(&mut *tx)
         .await?;
         if r.worth_rating.is_some() {
-            event(&mut tx, id, Some(me.id()), "unrated", json!({})).await?;
+            event(&mut tx, id, Some(me), "unrated", json!({})).await?;
         }
     } else if w.dismiss {
         if r.worth_rating.is_some() {
@@ -1516,7 +1547,7 @@ pub async fn worth(db: &DbPool, me: &Me, id: i64, w: &Worth) -> Result<()> {
         event(
             &mut tx,
             id,
-            Some(me.id()),
+            Some(me),
             "worth",
             json!({ "rating": rating, "note": note }),
         )
@@ -1605,7 +1636,7 @@ pub async fn view(db: &DbPool, me: &Me, id: i64) -> Result<Value> {
         "SELECT {REQUEST_JSON} || jsonb_build_object('events', (
              SELECT coalesce(jsonb_agg(jsonb_build_object(
                  'id', e.id, 'kind', e.kind, 'by', m.name, 'by_id', e.member_id,
-                 'data', e.data, 'at', e.at) ORDER BY e.id), '[]')
+                 'data', e.data, 'at', e.at, 'agent', e.agent) ORDER BY e.id), '[]')
              FROM request_events e LEFT JOIN members m ON m.id = e.member_id
              WHERE e.request_id = r.id))
          FROM requests r WHERE r.id = $2 AND r.household_id = $3"

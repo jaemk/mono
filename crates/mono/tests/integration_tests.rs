@@ -474,7 +474,23 @@ async fn test_nod_app_serves() {
         .get("/nod/api/me")
         .await
         .assert_status(StatusCode::UNAUTHORIZED);
+
+    // agents look for how to connect at the site's root
+    for path in NOD_WELL_KNOWN {
+        server.get(path).await.assert_status_ok();
+    }
+    server
+        .post("/nod/mcp")
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
 }
+
+const NOD_WELL_KNOWN: [&str; 4] = [
+    "/.well-known/oauth-authorization-server",
+    "/.well-known/oauth-authorization-server/nod/mcp",
+    "/.well-known/oauth-protected-resource",
+    "/.well-known/oauth-protected-resource/nod/mcp",
+];
 
 #[tokio::test]
 async fn test_tick_app_serves() {
@@ -548,6 +564,9 @@ async fn test_mapour_disabled() {
         .get("/nod")
         .await
         .assert_status(StatusCode::NOT_FOUND);
+    for path in NOD_WELL_KNOWN {
+        server.get(path).await.assert_status(StatusCode::NOT_FOUND);
+    }
     server.get("/status").await.assert_status_ok();
 }
 
