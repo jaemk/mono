@@ -488,7 +488,8 @@ tab to tab.
 ### DWEB-60
 From 1000px wide, a pull request's files are listed in a column beside the code that stays
 while scrolling, and "Side by side" (kept in the browser) shows the old and new code next to
-each other, where the reader was. A line removed is level with the one in its place, also where one of
+each other. Nothing is read again for it, and the place, the lines shown around the changes, and what is
+being written stay. A line removed is level with the one in its place, also where one of
 them wraps, and a file added or deleted is one column, as wide as there is room. Narrower, there is one
 column whatever was chosen.
 
