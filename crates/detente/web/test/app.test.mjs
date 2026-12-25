@@ -437,6 +437,13 @@ test("what the browser keeps is kept for each login, and goes when they sign out
   await settle(first.window);
   assert.match(first.view.querySelector("footer").textContent, /Could not sign out\. Try again\./);
   assert.ok(first.window.localStorage.getItem("ann/writing:o/r/7"));
+  // Without an answer it may have gone through: it is not said that the site was not reached.
+  const { fetch } = first.window;
+  first.window.fetch = async () => { throw new TypeError("Failed to fetch"); };
+  button(first.view, "Sign out").click();
+  await settle(first.window);
+  assert.match(first.view.querySelector("footer").textContent, /No answer came from the site\. You may still be signed in: try again\./);
+  first.window.fetch = fetch;
   home["/logout"] = signOut;
   assert.equal(first.view.querySelector("footer a[href='/about'], .foot a[href='/about'], a[href='/about']").textContent, "About");
   button(first.view, "Sign out").click();

@@ -50,7 +50,8 @@ cookie is cleared.
 
 ### DWEB-9
 `POST /logout` revokes the token and clears the cookie. It needs the site's own `Origin`. The page
-asks first when comments not sent yet are kept in the browser, as they go with the sign in.
+asks first when comments not sent yet are kept in the browser, as they go with the sign in. Without an
+answer it says that they may still be signed in; to sign out again does no harm.
 
 ## Reading
 

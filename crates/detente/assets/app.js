@@ -1422,7 +1422,7 @@
     };
     const out = el("button", { type: "button", class: "plain", on: { click: () => (unsent() ? sure(out, "Comments you have not sent are deleted.", "Sign out", leave) : leave()) } }, "Sign out");
     const leave = () => act([out], leaving, async () => {
-      const answer = await reach("/logout", { method: "POST" });
+      const answer = await reach("/logout", { method: "POST" }, "No answer came from the site. You may still be signed in: try again.");
       // Still signed in, so what is kept stays too.
       if (!answer.ok) throw new Error("Could not sign out. Try again.");
       // What the browser kept for them goes with the sign in, and so does what it learned of
