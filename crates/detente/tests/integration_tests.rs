@@ -1346,6 +1346,25 @@ async fn signing_in_goes_to_github_and_back_to_the_page() {
 
 /// DWEB-4
 #[tokio::test]
+async fn signing_in_from_a_long_address_goes_back_to_its_page() {
+    let (server, _) = site("https://detente.example").await;
+    let some = format!("/issue/o/r/new?body={}", "x".repeat(2400));
+    let more = format!("/issue/o/r/new?body={}", "\"".repeat(2400));
+    for (from, to) in [(&*some, &*some), (&more, "/issue/o/r/new")] {
+        let sent = server.get("/login").add_query_param("next", from).await;
+        let cookie = sent.header("set-cookie");
+        let kept = cookie.to_str().unwrap().split(';').next().unwrap();
+        // Browsers drop a longer one.
+        assert!(kept.len() <= 4096, "{}", kept.len());
+        let url = reqwest::Url::parse(&location(&sent)).unwrap();
+        let state = url.query_pairs().find(|(name, _)| name == "state");
+        let back = callback(&server, "good", &state.unwrap().1).await;
+        assert_eq!(location(&back), to);
+    }
+}
+
+/// DWEB-4
+#[tokio::test]
 async fn an_answer_to_another_sign_in_is_refused() {
     let (server, github) = site(ORIGIN).await;
     callback(&server, "good", "x")

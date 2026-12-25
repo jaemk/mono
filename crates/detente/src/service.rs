@@ -551,12 +551,21 @@ async fn report(
 // Signing in
 // ---------------------------------------------------------------------------
 
-/// `next` when it is a path of this site, else the first page.
+/// The longest address gone back to: it is kept in a cookie, which browsers drop over 4096 bytes.
+const NEXT_BYTES: usize = 2500;
+
+/// `next` when it is a path of this site, by its path alone when it is too long, else the first
+/// page.
 fn own_path(next: Option<String>) -> String {
-    let own = |n: &String| {
+    let own = |n: &&str| {
         n.starts_with('/') && !n.starts_with("//") && !n.contains(['\\', '\r', '\n', '\t'])
     };
-    next.filter(own).unwrap_or_else(|| "/".into())
+    let next = next.as_deref().filter(own).unwrap_or("/");
+    let path = next.split(['?', '#']).next().unwrap_or("/");
+    // As it is in the cookie.
+    let fits = |n: &&str| json!(n).to_string().len() <= NEXT_BYTES;
+    let kept = [next, path].into_iter().find(fits);
+    kept.unwrap_or("/").to_owned()
 }
 
 #[derive(Deserialize)]
@@ -3527,6 +3536,9 @@ mod tests {
         ] {
             assert_eq!(next(other), "/", "{other:?}");
         }
+        let long = "x".repeat(NEXT_BYTES);
+        assert_eq!(next(&format!("/issue/a/b/new#{long}")), "/issue/a/b/new");
+        assert_eq!(next(&format!("/{long}?a")), "/");
         assert_eq!(own_path(None), "/");
     }
 

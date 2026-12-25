@@ -26,7 +26,8 @@ and api responses are `Cache-Control: private, no-store`.
 ### DWEB-4
 `/login?next=<path>` goes to GitHub with a random state and a PKCE challenge, kept in a cookie
 for ten minutes and used once. `/callback` refuses an answer whose state is not the cookie's.
-After signing in the user is at `next`, when it is a path of the site. One that failed says why, and
+After signing in the user is at `next`, when it is a path of the site; of one too long for the
+cookie (2500 bytes) that is its page without the query. One that failed says why, and
 trying again is the same sign in to the same page. While still signed in, one that was cancelled or
 is over (the browser's back button leads to it) goes on to the page instead of failing.
 
