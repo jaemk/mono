@@ -99,9 +99,11 @@ const held = () => {
   const { contexts } = checked.commit.statusCheckRollup;
   const job = (c, databaseId, conclusion) => ({ ...c, databaseId, conclusion, checkSuite: { workflowRun: { databaseId: 9 } } });
   const nodes = contexts.nodes.map((c, i) => (i === 2 ? job(c, 77, "FAILURE") : i > 2 && i < 6 ? job(c, 77 + i, "CANCELLED") : c));
+  const [first, ...threads] = fixture.pull.reviewThreads.nodes;
   const rollup = (more) => ({ totalCount: COMMITS.length, nodes: [{ commit: { statusCheckRollup: { state: "FAILURE", contexts: { totalCount: nodes.length, nodes: more } } } }] });
   return { ...fixture.pull, number: HELD, mergeStateStatus: "BLOCKED", reviewDecision: "REVIEW_REQUIRED", viewerCanUpdate: true, viewerCanEnableAutoMerge: true, viewerCanUpdateBranch: true,
     commits: rollup(nodes), required: rollup([{ databaseId: 77, isRequired: true }]), repository: { ...RULES, viewerDefaultMergeMethod: "SQUASH" },
+    reviewThreads: { totalCount: threads.length + 2, nodes: [first, { ...first, id: "PRRT_was", isOutdated: true, line: null }, ...threads] },
     labels: { nodes: [{ name: "enhancement", color: "a2eeef" }, { name: "gh-skill", color: "5319e7" }] },
     latestReviews: { nodes: [{ databaseId: 8, state: "COMMENTED", author: { __typename: "Bot", login: "copilot-pull-request-reviewer" } }] }, latestOpinionatedReviews: null };
 };
@@ -470,6 +472,13 @@ function answer(url) {
   await page.locator("details.quiet > summary", { hasText: "cancelled" }).click();
   await page.locator("details.card:has(.quiet)").evaluate((e) => e.scrollIntoView());
   await shot("held-checks");
+  await page.locator(".file").first().evaluate((e) => e.scrollIntoView());
+  await page.locator(".head > .dots").first().click();
+  await shot("file-menu");
+  await page.locator(".head > .sheet button", { hasText: "Resolve all" }).click();
+  await shot("file-asked");
+  await page.locator(".mark").first().evaluate((e) => e.scrollIntoView({ block: "center" }));
+  await shot("file-end");
   await to("#merge");
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await page.locator(".banner").waitFor();

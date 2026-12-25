@@ -803,9 +803,23 @@ test("settings, keys, and the bar's other places", async () => {
   hide.checked = true;
   hide.dispatchEvent(new window.Event("change"));
   assert.ok(a.parentElement.classList.contains("hide-done"));
-  assert.equal(button(b, "Resolve all 2 threads"), undefined);
+  assert.deepEqual(offers(b), ["Comment on file", "View file"]);
   const reads = asked.length;
-  button(a, "Resolve all 2 threads").click();
+  assert.deepEqual(offers(a), ["Comment on file", "View file", "Resolve all 2 threads"]);
+  const dots = button(a, "More on this file");
+  dots.click();
+  a.querySelector(".head > .sheet").click();
+  assert.equal(dots.getAttribute("aria-expanded"), "true");
+  button(b, "More on this file").click();
+  assert.deepEqual([a, b].map((f) => f.querySelector(".head > .sheet").hidden), [true, false], "one at a time");
+  key("Escape");
+  assert.equal(b.querySelector(".head > .sheet").hidden, true);
+  onFile(a, "Resolve all 2 threads");
+  assert.equal(a.querySelector(".head .sure > span").textContent, "Resolve all 2 threads of this file?", "asked about first");
+  button(a.querySelector(".head"), "Cancel").click();
+  assert.equal(sent.at(-1).url, "/api/viewed");
+  onFile(a, "Resolve all 2 threads");
+  button(a.querySelector(".head"), "Resolve").click();
   await settle(window);
   await settle(window);
   assert.deepEqual(sent.slice(-2).map((x) => x.url), ["/api/thread/T1/resolve", "/api/thread/T2/resolve"]);
@@ -1789,7 +1803,7 @@ test("the changes since a review take comments on the lines all changes have too
   const [a, base] = view.querySelectorAll(".file");
   assert.deepEqual([...a.querySelectorAll("button.n")].map((b) => b.textContent), ["1", "2", "3", "4", "8", "9", "10"]);
   assert.equal(base.querySelector("button.n"), null);
-  assert.deepEqual([Boolean(button(a, "Comment on file")), button(base, "Comment on file"), button(a, "Mark viewed")], [true, undefined, undefined]);
+  assert.deepEqual([offers(a), offers(base), button(a, "Mark viewed")], [["Comment on file", "View file"], ["View file"], undefined]);
   // Threads on the lines shown, and on the file, are here; the others are under all changes.
   assert.deepEqual([...a.querySelectorAll("details.thread > summary")].map((s) => s.querySelector(".muted").textContent), ["file, open, 1 comment", "line 9, open, 1 comment"]);
   assert.ok(button(a, "Commit suggestion"));
@@ -2197,7 +2211,7 @@ test("the changes since a review are only read when all changes could not be, an
   button(progress, "Try again").click();
   await settle(window);
   assert.equal(progress.isConnected, false);
-  assert.ok(button(view.querySelector(".file"), "Comment on file"));
+  assert.ok(offers(view.querySelector(".file")).includes("Comment on file"));
 
   // None of the open threads on lines is here: the button to them shows all changes.
   const nodes = [thread({ id: "T3", line: 30 })];
@@ -2249,7 +2263,7 @@ test("the newest commit's changes take comments until a newer one is pushed", as
   assert.equal(late.querySelector("textarea").value, "too late");
   assert.match(window.localStorage.getItem("writing:o/r/7"), /too late/);
   button(late, "Add to review").click();
-  button(a, "Comment on file").click();
+  onFile(a, "Comment on file");
   const whole = [...a.querySelectorAll(".thread")].find((t) => t.querySelector("textarea")?.placeholder === "Comment on the file");
   whole.querySelector("textarea").value = "whole";
   button(whole, "Comment").click();
@@ -2517,7 +2531,7 @@ test("what was done to the files stays when another range was shown between", as
     await settle(window);
   };
   await press(b, "Mark viewed");
-  await press(a, "Comment on file");
+  onFile(a, "Comment on file");
   a.querySelector(".thread textarea").value = "posted";
   await press(a.querySelector(".thread"), "Comment");
   one.querySelector(".compose textarea").value = "replied";
@@ -4317,8 +4331,8 @@ test("a file is commented on and viewed whole, and the conversation says what ha
 
   // A comment on the file as a whole starts a thread at its top.
   const [a, gone] = view.querySelectorAll(".file");
-  button(a, "Comment on file").click();
-  button(a, "Comment on file").click();
+  onFile(a, "Comment on file");
+  onFile(a, "Comment on file");
   const boxes = () => [...a.querySelectorAll("textarea")].filter((t) => t.placeholder === "Comment on the file");
   assert.equal(boxes().length, 1);
   assert.equal(a.querySelector(".diff").firstElementChild, boxes()[0].closest(".thread"));
@@ -4331,7 +4345,7 @@ test("a file is commented on and viewed whole, and the conversation says what ha
   button(a, "Cancel").click();
   assert.equal(boxes().length, 0);
   assert.equal(window.localStorage.getItem("writing:o/r/7"), null);
-  button(a, "Comment on file").click();
+  onFile(a, "Comment on file");
   write("whole");
   button(boxes()[0].closest(".thread"), "Comment").click();
   await settle(window);
@@ -4343,8 +4357,8 @@ test("a file is commented on and viewed whole, and the conversation says what ha
   assert.match(a.querySelector(".wait").textContent, /1 open comment/);
 
   // The whole file takes the diff's place, its added lines marked, until the changes are asked for.
-  assert.equal(button(gone, "View file"), undefined, "a removed file has no head");
-  button(a, "View file").click();
+  assert.deepEqual(offers(gone), ["Comment on file"], "a removed file has no head");
+  onFile(a, "View file");
   await settle(window);
   const whole = a.querySelector(".diff.whole");
   const diff = a.querySelector(".diff:not(.whole)");
@@ -4361,12 +4375,22 @@ test("a file is commented on and viewed whole, and the conversation says what ha
   assert.ok(diff.hidden && !whole.hidden);
   button(whole, "View changes").click();
   assert.ok(!diff.hidden && !a.querySelector(".diff.whole"));
+  // From its head as well, wherever it is read.
+  onFile(a, "View file");
+  await settle(window);
+  assert.deepEqual(offers(a), ["Comment on file", "View changes"]);
+  onFile(a, "View changes");
+  assert.ok(!diff.hidden && !a.querySelector(".diff.whole"));
+  // One marked viewed is opened for it.
+  a.querySelector("button").click();
+  onFile(a, "Comment on file");
+  assert.deepEqual([diff.hidden, window.document.activeElement], [false, boxes()[0]]);
 
   // A long file stops at 5000 lines, with the rest on GitHub.
   window.long = true;
   const again = await page("/pr/o/r/7", { ...answers(p, [file("dir/a b.rs")]) }, (w) => { raws(w); w.long = true; });
   const f = again.view.querySelector(".file");
-  button(f, "View file").click();
+  onFile(f, "View file");
   await settle(again.window);
   await settle(again.window);
   const rest = f.querySelector(".diff.whole .gap a");
@@ -4566,10 +4590,10 @@ test("a commit's files open what the diff leaves out, and more of a diff is told
   await settle(window);
   assert.ok([...a.querySelectorAll(".ln")].some((l) => l.textContent === "9line 9"));
   assert.equal(a.querySelector(".cut").textContent, " no newline at end");
-  button(a, "View file").click();
+  assert.deepEqual(offers(a), ["View file"]);
+  onFile(a, "View file");
   await settle(window);
   assert.equal(a.querySelectorAll(".diff.whole .ln").length, 21);
-  assert.equal(button(a, "Comment on file"), undefined);
   // Gone to by its name, it is at its changes again.
   view.querySelector(".files .to").click();
   assert.equal(a.querySelector(".diff.whole"), null);
@@ -4579,7 +4603,7 @@ test("a commit's files open what the diff leaves out, and more of a diff is told
   assert.equal(big.querySelector(".note a").href, `https://github.com/o/r/blob/${COMMIT}/big.bin`);
   assert.equal(old.querySelector(".note a").href, "https://github.com/o/r");
   assert.deepEqual([same.querySelector(".note").textContent, same.querySelector(".note a")], ["Renamed without changes.", null]);
-  button(big, "View file").click();
+  onFile(big, "View file");
   await settle(window);
   assert.match(big.textContent, /This file is not text\./);
   assert.equal(big.querySelector(".diff.whole"), null);
@@ -5127,6 +5151,21 @@ test("notifications are opened, done with, and marked read", async () => {
 });
 
 const card = (view, name) =>[...view.querySelectorAll("details.card")].find((c) => c.querySelector("summary").textContent.startsWith(name));
+/** Presses `label` in the menu at the head of `file`. */
+const onFile = (file, label) => {
+  button(file, "More on this file").click();
+  button(file.querySelector(".head > .sheet"), label).click();
+};
+/** What the menu at the head of `file` has. */
+const offers = (file) => {
+  if (!button(file, "More on this file")) return [];
+  button(file, "More on this file").click();
+  const sheet = file.querySelector(".head > .sheet");
+  const labels = [...sheet.children].map((of) => of.textContent);
+  button(file, "More on this file").click();
+  assert.equal(sheet.hidden, true);
+  return labels;
+};
 /** The row `name` of the details of what is shown. */
 const detail = (view, name) => [...view.querySelectorAll(".detail")].find((row) => !row.hidden && row.querySelector("b").textContent === name);
 /** What the line of the details says. */
@@ -6409,7 +6448,8 @@ test("changing a file is offered where it can be", async () => {
   const edits = async (extra) => {
     const given = answers(pull({ headRef: { id: "R" }, headRepository: { nameWithOwner: "ann/r" }, viewerCanEditFiles: true, ...extra }), [file("src/a b.rs")]);
     const { view } = await page("/pr/o/r/7", given);
-    return [...view.querySelectorAll("a.button")].find((a) => a.textContent === "Edit")?.getAttribute("href");
+    button(view, "More on this file").click();
+    return [...view.querySelectorAll(".head > .sheet a")].find((a) => a.textContent === "Edit")?.getAttribute("href");
   };
   assert.equal(await edits({}), "/code/ann/r?ref=fix&path=src%2Fa+b.rs&edit=1");
   for (const not of [{ state: "MERGED" }, { viewerCanEditFiles: false }, { headRepository: null }, { headRef: null }]) assert.equal(await edits(not), undefined);

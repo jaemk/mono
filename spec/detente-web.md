@@ -301,7 +301,7 @@ waiting, and one over 24 MiB is as one GitHub cuts short. Each login may make 12
 reads (files, logs, searches, ranges) a minute; more are answered 429 with `Retry-After`.
 
 ### DWEB-39
-A file's section has "Comment on file", which starts a thread on the file as a whole
+The menu at a file's head (DWEB-107) has "Comment on file", which starts a thread on the file as a whole
 (`subject_type: file`), and "View file", which shows the head's file (5000 lines at most, its
 added lines marked) in place of the diff until "View changes" or until the file or a thread in it is
 gone to. The files of a range, a commit, or a comparison have "View file" too.
@@ -418,7 +418,7 @@ the conversation, checks, commits, files, stack, review, and merge box those the
 the clipboard), reading it again, GitHub, and on a wide screen the desktop app
 (`detente://pr/...`). With a keyboard, `j` and `k` go through the
 files, `n` and `p` the open threads, and `v` marks the file gone to as viewed or not. Resolved
-threads can be hidden, and a file's open threads resolved together. A page is a skeleton
+threads can be hidden, and a file's open threads resolved together, asked about first. A page is a skeleton
 until it is read; the page is not announced whole on every change, a file's header names the
 body it opens, and the keys stay on a comment once it is posted.
 
@@ -857,6 +857,12 @@ What can not be used in a pull request's bar gives its place to what can. Withou
 of the screen on), which brings the next one up, and above the files it goes to the first. On one's own open
 pull request the button to the review is "Merge" and leads to the merge box, for who may merge it, until
 comments wait to be sent; there, and once a pull request is merged, the review is only a comment and called so.
+
+### DWEB-107
+A file ends in one button as wide as the screen, "Mark viewed". What else can be done to it is in a menu at its
+head, in reach wherever in it one reads: a comment on the file, the whole file or back to its changes, editing
+it, and resolving its open threads when there are several, which says how many of them are outdated. The menu
+goes when something else is touched, or with Escape.
 
 ### DWEB-120
 A run says beside how it stands how many of its jobs failed, or are done while it goes on ("failed: 2 of 14

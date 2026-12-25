@@ -3858,6 +3858,8 @@
     // Those on a removed line are of the base's lines, whose numbers are others here.
     if (page.read) threads = threads.filter((t) => t.subjectType === "FILE" || (t.diffSide !== "LEFT" && rowOf(t, rows) >= 0));
     const image = picture && !file.patch;
+    /** Whether it can be shown whole. */
+    const viewable = file.status !== "removed" && !image;
     let open = !viewed && (Boolean(file.patch) || image) && lines <= LARGE;
     const found = grammar(file.path);
     const raw = (path, ref) => `${page.api}/raw?path=${encodeURIComponent(path)}&ref=${ref}`;
@@ -4207,29 +4209,14 @@
       // What follows the last hunk, of unknown length until it is read.
       const below = rows.reduce((most, r) => Math.max(most, r.now || 0), 0) + 1;
       if (below > 1 && !["added", "removed"].includes(file.status) && !rows.at(-1).cut) body.append(gap(below, null, ""));
-      const about = el("button", { type: "button", on: { click: () => commentOnFile() } }, "Comment on file");
-      const status = el("span", { class: "small", role: "status" });
-      const view = file.status !== "removed" && !image
-        && el("button", { type: "button", on: { click: () => act([view], status, viewFile) } }, "View file");
-      if (page.read) {
-        if (inAll || view) body.append(el("div", { class: "buttons pad" }, inAll && about, view, status));
-      } else {
+      if (tick) {
+        const status = el("span", { class: "small", role: "status" });
         marker.textContent = viewed ? "Mark not viewed" : "Mark viewed";
         marker.addEventListener("click", () => act([marker], status, async () => {
           await mark(!viewed, true);
           refresh();
         }));
-        // Several open threads are resolved together, then the page read again.
-        const waiting = threads.filter((t) => !t.isResolved && t.id);
-        const settle = waiting.length > 1 && el("button", { type: "button", on: { click: () => act([settle], status, async () => {
-          for (const thread of waiting) await send(`/api/thread/${thread.id}/resolve`, { resolved: true });
-          await page.reload();
-        }) } }, `Resolve all ${waiting.length} threads`);
-        // The file is changed on the branch the pull request is from.
-        const { pull } = page;
-        const change = view && file.patch && pull.viewerCanEditFiles && pull.state === "OPEN" && pull.headRef && pull.headRepository
-          && el("a", { class: "button", href: `/code/${pull.headRepository.nameWithOwner}?${new URLSearchParams({ ref: pull.headRefName, path: file.path, edit: "1" })}` }, "Edit");
-        body.append(el("div", { class: "buttons pad under" }, page.pull.id && marker, about, view, change, settle, status));
+        body.append(el("div", { class: "buttons pad" }, marker, status));
       }
       body.style.minHeight = "";
       body.classList.remove("pending");
@@ -4358,6 +4345,7 @@
     // The same at the file's head, to leave one without reading to its end.
     const tick = !page.read && page.pull.id && el("button", { type: "button", class: "tick", "aria-label": "Viewed", "aria-pressed": String(viewed), on: { click: () => {
       tick.disabled = true;
+      wrong.className = "bad";
       wrong.textContent = "";
       mark(!viewed, true).then(() => refresh(), (error) => { wrong.textContent = error.message; }).finally(() => { tick.disabled = false; });
     } } }, icon("done"));
@@ -4388,7 +4376,46 @@
     const button = el("button", { "aria-expanded": String(open), "aria-controls": body.id, on: { click: () => set(!open) } },
       el("span", { class: "path" }, file.from && [...filePath(file.from), " -> "], filePath(file.path)),
       el("span", { class: "facts small" }, unresolved, counts(file), isStale() && stale, wrong));
-    const element = el("section", { class: "file" }, el("div", { class: "head" }, button, tick), body);
+    // What else can be done to it is behind one button at its head, made as it is asked for.
+    const more = el("div", { class: "sheet", hidden: true });
+    const dots = (tick || inAll || viewable) && el("button", { type: "button", class: "dots", "aria-label": "More on this file", "aria-expanded": "false", on: { click: () => {
+      if (more.hidden) more.replaceChildren(...others());
+      more.hidden = !more.hidden;
+      dots.setAttribute("aria-expanded", String(!more.hidden));
+      if (!more.hidden) more.scrollIntoView?.({ block: "nearest" });
+    } } }, icon("ellipsis"));
+    const element = el("section", { class: "file" }, el("div", { class: "head" }, button, dots, tick, more), body);
+    function others() {
+      const does = (label, look, run) => el("button", { type: "button", on: { click: () => {
+        dots.click();
+        run();
+      } } }, icon(look), label);
+      const { pull } = page;
+      const waiting = threads.filter((t) => !t.isResolved && t.id);
+      const old = waiting.filter((t) => t.isOutdated).length;
+      // Several are resolved together, then the page is read again.
+      const settle = () => act([dots], wrong, async () => {
+        for (const thread of waiting) await send(`/api/thread/${thread.id}/resolve`, { resolved: true });
+        await page.reload();
+      });
+      return present([
+        (!page.read || inAll) && does("Comment on file", "talk", () => {
+          changes();
+          set(true);
+          element.scrollIntoView({ block: "start" });
+          commentOnFile();
+        }),
+        viewable && (whole ? does("View changes", "file", changes) : does("View file", "file", () => {
+          set(true);
+          act([dots], wrong, viewFile);
+        })),
+        // It is changed on the branch the pull request is from.
+        !page.read && viewable && file.patch && pull.viewerCanEditFiles && pull.state === "OPEN" && pull.headRef && pull.headRepository
+          && el("a", { href: `/code/${pull.headRepository.nameWithOwner}?${new URLSearchParams({ ref: pull.headRefName, path: file.path, edit: "1" })}` }, icon("pencil"), "Edit"),
+        !page.read && waiting.length > 1 && does(`Resolve all ${waiting.length} threads`, "done",
+          () => sure(more, `Resolve all ${waiting.length} threads of this file${old ? `, ${old} of them outdated` : ""}?`, "Resolve", settle)),
+      ]);
+    }
 
     /** Its rows are made once it is near the screen: until then it is about their height. */
     function later() {
@@ -7089,10 +7116,12 @@
       : location.pathname === "/search" ? searchPage() : location.pathname === "/notifications" ? inboxPage(current) : home()), again && kept);
   }
 
-  // The menu over the bar goes when something else is touched.
-  const leaveMenu = () => $("bar").querySelector("button[aria-expanded=true]")?.click();
-  document.addEventListener("click", (event) => { if (!$("bar").contains(event.target)) leaveMenu(); });
-  document.addEventListener("keydown", (event) => { if (event.key === "Escape") leaveMenu(); });
+  // The menu over the bar, or at a file's head, goes when something else is touched.
+  const leaveMenus = (touched = null) => {
+    for (const open of document.querySelectorAll("#bar > [aria-expanded=true], .head > .dots[aria-expanded=true]")) if (!open.parentElement.contains(touched)) open.click();
+  };
+  document.addEventListener("click", ({ target }) => leaveMenus(target));
+  document.addEventListener("keydown", (event) => { if (event.key === "Escape") leaveMenus(); });
 
   // An error nothing caught is told to the server, a few at most and without what was being
   // read, so breakage on a phone shows somewhere (DWEB-51).

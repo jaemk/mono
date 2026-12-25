@@ -420,8 +420,14 @@ p[role=status]:empty { display: none; }
 .text .pl-c1, .text .pl-en { color: light-dark(#0b62c4, #79c0ff); }
 .file { border-top: 1px solid var(--line); }
 .file > .head {
-  position: sticky; top: env(safe-area-inset-top); z-index: 2; display: flex; background: var(--panel); border-bottom: 1px solid var(--line);
+  position: sticky; top: env(safe-area-inset-top); z-index: 2; display: flex; flex-wrap: wrap; background: var(--panel); border-bottom: 1px solid var(--line);
 }
+/* Over the heads of the files after it, and the bar. */
+.head:has(> .dots[aria-expanded=true]) { z-index: 3; }
+.head > .sheet { top: calc(100% - 4px); bottom: auto; max-height: none; scroll-margin-bottom: 8px; }
+.head > .dots { align-self: stretch; margin: 0; }
+.head > .dots:has(+ .tick) { margin-right: -10px; }
+.head > .sure { flex: 0 0 100%; margin: 0; padding: 4px 14px 12px; }
 .head > button { border: 0; border-radius: 0; background: none; font-size: 14px; }
 .head > button:first-child { display: flex; flex: 1; flex-wrap: wrap; gap: 0 8px; align-items: center; min-width: 0; text-align: left; }
 /* A circle to tick once the file is read. */
@@ -429,6 +435,7 @@ p[role=status]:empty { display: none; }
 .tick .icon { width: 24px; height: 24px; padding: 4px; border: 2px solid var(--muted); border-radius: 50%; stroke-width: 3; color: transparent; }
 .tick[aria-pressed=true] .icon { border-color: var(--good); background: var(--good); color: var(--bg); }
 @media (hover: hover) { .tick:not([aria-pressed=true]):hover .icon { color: var(--muted); } }
+.mark { flex: 1; max-width: 480px; }
 /* What it has beside a long name goes under it. */
 .file .path { flex: 1 1 60%; min-width: 0; overflow-wrap: anywhere; }
 .diff { font: var(--code-size, 12px)/1.5 ui-monospace, Menlo, Consolas, monospace; }
@@ -808,8 +815,8 @@ button.good.primary.busy::after { border-color: var(--bg) transparent var(--bg) 
 @media (max-width: 599px) {
   .sure.merging > .buttons > *, #merge > .pad > .buttons > *, .rest > .buttons:not(.sure) > * { flex: 1 1 40%; }
   /* In one row, as those under a file. */
-  #review .compose > .buttons, .buttons.under { gap: 6px; }
-  #review .compose > .buttons > button:not(.look), .buttons.under > button { flex: 1 1 auto; padding: 8px 4px; font-size: clamp(13px, 4vw, 16px); }
+  #review .compose > .buttons { gap: 6px; }
+  #review .compose > .buttons > button:not(.look) { flex: 1 1 auto; padding: 8px 4px; font-size: clamp(13px, 4vw, 16px); }
 }
 textarea {
   display: block; width: 100%; min-height: 88px; padding: 8px 10px; resize: vertical;
