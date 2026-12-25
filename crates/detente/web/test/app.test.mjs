@@ -2377,6 +2377,37 @@ test("a review begun on GitHub is sent with what is written here", async () => {
   assert.doesNotMatch(view.querySelector("#review").textContent, /you began on GitHub/);
 });
 
+test("a review begun on GitHub is discarded, asked about first", async () => {
+  const begun = { totalCount: 1, nodes: [{ id: "PRR_1", createdAt: when, state: "PENDING", bodyHTML: "", author: { login: "me" } }] };
+  const nodes = [thread({ id: "T1", comments: { totalCount: 2, nodes: [said("<p>hm</p>"), said("<p>so</p>", { id: "PRRC_1", commentState: "PENDING" })] } })];
+  const shown = (reviews) => pull({ id: "P1", headRefOid: COMMIT, reviews, reviewThreads: { totalCount: 1, nodes } });
+  const given = answers(shown(begun), [file("a.rs")]);
+  given["/api/pull/o/r/7/act"] = [502, { error: "GitHub said 502" }];
+  const { view, sent, window } = await page("/pr/o/r/7", given);
+  await settle(window);
+  const review = view.querySelector("#review");
+  button(review, "Discard it").click();
+  assert.match(review.textContent, /Discard the review you began on GitHub and its 1 comment\?/);
+  button(review, "Cancel").click();
+  assert.equal(sent.length, 0);
+  button(review, "Discard it").click();
+  button(review, "Discard").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1), { url: "/api/pull/o/r/7/act", body: { action: "discard_review", id: "PRR_1" } });
+  assert.match(review.textContent, /GitHub said 502/);
+  assert.equal(button(review, "Discard it").disabled, false);
+  // Once it is gone the page is read again, without its comments.
+  given["/api/pull/o/r/7/act"] = { discarded: true };
+  given["/api/pull/o/r/7"] = shown({ totalCount: 0, nodes: [] });
+  button(review, "Discard it").click();
+  button(review, "Discard").click();
+  await settle(window);
+  const now = view.querySelector("#review");
+  assert.notEqual(now, review);
+  assert.equal(button(now, "Discard it").closest("[hidden]") === null, false);
+  assert.doesNotMatch(now.textContent, /you began on GitHub/);
+});
+
 test("lines are commented on in ranges, with suggestions, or kept for the review", async () => {
   const PATCH3 = "@@ -1,3 +1,3 @@\n one\n two\n-old\n+new\n@@ -9,1 +9,1 @@\n-x\n+y";
   const given = answers(pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 0, nodes: [] } }), [file("a.rs", { patch: PATCH3 })]);

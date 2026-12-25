@@ -5002,18 +5002,28 @@
     const { api, pull, pending } = page;
     const did = (said) => el("p", { class: "small" }, said);
     const posted = el("div", {}, page.said && did(page.said));
-    const waiting = el("p", { class: "small wait" });
+    const awaits = el("span", {});
     // One begun on GitHub goes with what is sent here: GitHub takes no second beside it.
-    const begun = () => (pull.reviews?.nodes || []).some((r) => r.state === "PENDING");
-    const waits = () => pending.ready.length > 0 || begun();
+    const begun = () => (pull.reviews?.nodes || []).find((r) => r.state === "PENDING");
+    const discard = el("button", { type: "button", class: "plain", on: { click: () => {
+      const { id } = begun();
+      const said = (pull.reviewThreads?.nodes || []).flatMap((t) => t.comments.nodes).filter((c) => c.commentState === "PENDING").length;
+      sure(waiting, `Discard the review you began on GitHub${said ? ` and its ${plural(said, "comment")}` : ""}?`, "Discard", () => act([discard], write.status, async () => {
+        await send(`${api}/act`, { action: "discard_review", id });
+        await page.reload();
+      }));
+    } } }, "Discard it");
+    const waiting = el("p", { class: "small wait" }, awaits, " ", discard);
+    const waits = () => pending.ready.length > 0 || Boolean(begun());
     const count = () => {
       const [ready, old] = [pending.ready.length, pending.all.length - pending.ready.length];
-      waiting.textContent = [
+      awaits.textContent = [
         ready ? `${plural(ready, "pending comment")} will be sent with it.` : "",
         begun() ? "The review you began on GitHub will be sent with it." : "",
         old ? `${plural(old, "comment")} written on an older commit will not: see ${old === 1 ? "it" : "them"} in the files.` : "",
       ].filter(Boolean).join(" ");
-      waiting.hidden = !waiting.textContent;
+      waiting.hidden = !awaits.textContent;
+      discard.hidden = !begun();
       turn();
     };
     const review = (event) => async (body) => {

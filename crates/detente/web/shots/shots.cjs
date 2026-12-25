@@ -103,6 +103,7 @@ const held = () => {
   const rollup = (more) => ({ totalCount: COMMITS.length, nodes: [{ commit: { statusCheckRollup: { state: "FAILURE", contexts: { totalCount: nodes.length, nodes: more } } } }] });
   return { ...fixture.pull, number: HELD, mergeStateStatus: "BLOCKED", reviewDecision: "REVIEW_REQUIRED", viewerCanUpdate: true, viewerCanEnableAutoMerge: true, viewerCanUpdateBranch: true,
     commits: rollup(nodes), required: rollup([{ databaseId: 77, isRequired: true }]), repository: { ...RULES, viewerDefaultMergeMethod: "SQUASH" },
+    reviews: { totalCount: 1, nodes: [{ id: "PRR_9", state: "PENDING", bodyHTML: "", createdAt: fixture.pull.createdAt, author: { login: "bo" } }] },
     reviewThreads: { totalCount: threads.length + 2, nodes: [first, { ...first, id: "PRRT_was", isOutdated: true, line: null }, ...threads] },
     labels: { nodes: [{ name: "enhancement", color: "a2eeef" }, { name: "gh-skill", color: "5319e7" }] },
     latestReviews: { nodes: [{ databaseId: 8, state: "COMMENTED", author: { __typename: "Bot", login: "copilot-pull-request-reviewer" } }] }, latestOpinionatedReviews: null };
@@ -496,6 +497,10 @@ function answer(url) {
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await page.locator(".banner").waitFor();
   await shot("held-merge");
+  await page.getByRole("button", { name: "Discard it" }).click();
+  await to("#review");
+  await shot("review-begun");
+  await page.locator("#review .sure").getByRole("button", { name: "Cancel" }).click();
   await open(`/pr/cli/cli/${OWN}`, ".ln");
   await page.locator("details.card", { hasText: "Description" }).locator("summary").first().click();
   await shot("own");
