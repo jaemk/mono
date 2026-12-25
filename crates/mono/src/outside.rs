@@ -4,6 +4,7 @@
 
 mod alerts;
 mod hourly;
+pub mod radar;
 mod spot;
 
 use crate::{handlers::wants_html, TERA};
@@ -299,6 +300,11 @@ pub fn view(forecast: &Forecast, hours: &[Hour], place: String, zone: &TimeZone)
     })
 }
 
+/// The zone to tell the radar's times in, where there is radar.
+fn radar_zone<'a>(spot: &Spot, zone: &'a TimeZone) -> Option<&'a str> {
+    zone.iana_name().filter(|_| spot.has_radar())
+}
+
 fn render(context: &Context) -> Response {
     match TERA.render("outside.html", context) {
         Ok(s) => ([(header::CONTENT_TYPE, "text/html")], s).into_response(),
@@ -381,6 +387,7 @@ pub async fn index(headers: HeaderMap, uri: Uri) -> Response {
         context.insert("alerts", &alerts);
         context.insert("spot", &spot);
         context.insert("link", &spot.link());
+        context.insert("radar_zone", &radar_zone(&spot, &zone));
         render(&context)
     } else {
         let forecast_text = forecast.as_ref().map_or_else(
@@ -459,6 +466,7 @@ mod tests {
         context.insert("alerts", &alerts);
         context.insert("spot", &spot);
         context.insert("link", &spot.link());
+        context.insert("radar_zone", &radar_zone(&spot, &eastern()));
         workspace_tera().render("outside.html", &context).unwrap()
     }
 
@@ -662,6 +670,20 @@ mod tests {
         assert!(!html.contains("weather.gov/box/"));
         assert!(html.contains("MapClick.php?lat=39.74&amp;lon=-104.99\""));
         assert!(html.contains("curl 'outside.kominick.com/?at=39.74,-104.99'"));
+    }
+
+    #[test]
+    fn test_template_has_the_radar_where_there_is_some() {
+        let html = page(view(&evening()), denver());
+        assert!(html.contains("data-lat=\"39.74\" data-long=\"-104.99\""));
+        assert!(html.contains("data-zone=\"America/New_York\""));
+        assert!(html.contains("/static/outside/radar.js"));
+        let honolulu = Spot::asked(&"/?at=21.31,-157.86".parse().unwrap()).unwrap();
+        for html in [page(view(&evening()), honolulu), page(None, denver())] {
+            assert!(!html.contains("id=\"radar\""));
+            assert!(!html.contains("/static/outside/radar.js"));
+            assert!(!html.contains("Iowa"));
+        }
     }
 
     #[test]

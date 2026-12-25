@@ -2,6 +2,8 @@ use axum::http::{header, StatusCode};
 use axum_extra::extract::cookie::Cookie;
 use axum_test::TestServer;
 use mono::{app, CONFIG};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 /// Build the full app using ephemeral config loaded from the current
 /// environment (set by bin/test-db.sh during `make test`).
@@ -993,6 +995,164 @@ async fn test_outside_at_another_spot() {
     assert!(html.contains("<h1>Charlestown, RI</h1>"));
     assert!(html.contains(&until("America/New_York")));
     assert!(html.contains("Use my location"));
+}
+
+/// Run a stand-in for the radar's source, and have outside ask it. Its tiles
+/// are 30 dBZ all over. If the first one asked for is in row 24 the answer is
+/// an error, and in row 25 there is none.
+/// Returns how many tiles it was asked for, and when its radar is from.
+async fn fake_radar() -> (Arc<AtomicUsize>, jiff::Timestamp) {
+    let five_minutes = jiff::TimestampRound::new()
+        .smallest(jiff::Unit::Minute)
+        .increment(5)
+        .mode(jiff::RoundMode::Trunc);
+    let seen = jiff::Timestamp::now().round(five_minutes).unwrap();
+    let mut tile = Vec::new();
+    let mut encoder = png::Encoder::new(&mut tile, 256, 256);
+    encoder.set_color(png::ColorType::Rgba);
+    let mut writer = encoder.write_header().unwrap();
+    writer
+        .write_image_data(&[0x0b, 0x84, 0x0e, 0xff].repeat(256 * 256))
+        .unwrap();
+    writer.finish().unwrap();
+
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    let images = "/data/gis/images/4326";
+    let source = axum::Router::new()
+        .route(
+            &format!("{images}/USCOMP/n0q_0.json"),
+            axum::routing::get(move || async move {
+                axum::Json(serde_json::json!({"meta": {"valid": seen}}))
+            }),
+        )
+        .route(
+            &format!("{images}/hrrr/refd_1080.json"),
+            axum::routing::get(move || async move {
+                let run = seen - jiff::SignedDuration::from_hours(1);
+                axum::Json(serde_json::json!({"model_init_utc": run}))
+            }),
+        )
+        .route(
+            "/cache/tile.py/1.0.0/{layer}/{z}/{x}/{y}",
+            axum::routing::get(
+                move |axum::extract::Path((layer, _, _, y)): axum::extract::Path<(
+                    String,
+                    u32,
+                    u32,
+                    String,
+                )>| async move {
+                    let stamp = seen.strftime("%Y%m%d%H%M");
+                    assert_eq!(layer, format!("ridge::USCOMP-N0Q-{stamp}"));
+                    let before = count.fetch_add(1, Ordering::SeqCst);
+                    // long enough for a second request to come in
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                    match y.as_str() {
+                        "24.png" if before == 0 => return Err(StatusCode::SERVICE_UNAVAILABLE),
+                        "25.png" if before == 0 => std::future::pending().await,
+                        _ => {}
+                    }
+                    Ok(([(header::CONTENT_TYPE, "image/png")], tile))
+                },
+            ),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, source).await });
+    std::env::set_var("RADAR_API_URL", url);
+    (asked, seen)
+}
+
+#[tokio::test]
+async fn test_radar_lists_its_frames() {
+    let server = get_server().await;
+    let (_, seen) = fake_radar().await;
+    let list = server.get("/outside/radar").await;
+    list.assert_status_ok();
+    let list: serde_json::Value = list.json();
+    let frames = list["frames"].as_array().unwrap();
+    let forecast = |f: &&serde_json::Value| f["forecast"].as_bool().unwrap();
+    assert_eq!(frames.iter().filter(|f| !forecast(f)).count(), 5);
+    // the run began an hour before, and looks 18 ahead
+    assert_eq!(frames.iter().filter(forecast).count(), 17 * 4);
+    assert_eq!(frames[4]["time"], serde_json::json!(seen));
+    let tiles = format!("/outside/radar/seen-{}", seen.strftime("%Y%m%d%H%M"));
+    assert_eq!(frames[4]["tiles"], tiles);
+
+    // nothing listens on the discard port
+    std::env::set_var("RADAR_API_URL", "http://127.0.0.1:9");
+    let list = server.get("/outside/radar").await;
+    list.assert_status(StatusCode::BAD_GATEWAY);
+    assert_eq!(
+        list.json::<serde_json::Value>()["frames"],
+        serde_json::json!([])
+    );
+}
+
+#[tokio::test]
+async fn test_radar_tiles_are_fetched_once() {
+    let server = get_server().await;
+    let (asked, seen) = fake_radar().await;
+    let frame = format!("/outside/radar/seen-{}", seen.strftime("%Y%m%d%H%M"));
+    let get = |at: &str| {
+        let request = server.get(&format!("{frame}/{at}"));
+        async move { request.await }
+    };
+
+    // an error is told as one, and isn't kept
+    let failed = get("6/19/24.png").await;
+    failed.assert_status(StatusCode::BAD_GATEWAY);
+    failed.assert_header(header::CACHE_CONTROL, "no-store");
+    get("6/19/24.png").await.assert_status_ok();
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
+
+    // two at once, then a third
+    let (one, two) = tokio::join!(get("6/19/23.png"), get("6/19/23.png"));
+    let three = get("6/19/23.png").await;
+    assert_eq!(asked.load(Ordering::SeqCst), 3);
+    for tile in [&one, &two, &three] {
+        tile.assert_status_ok();
+        tile.assert_header(header::CONTENT_TYPE, "image/png");
+        tile.assert_header(header::CACHE_CONTROL, "public, max-age=43200, immutable");
+        assert!(tile.as_bytes().starts_with(b"\x89PNG"));
+        assert_eq!(tile.as_bytes(), one.as_bytes());
+    }
+
+    // what the page has no use for isn't asked for
+    for at in ["6/19/23", "6/19/x.png", "4/4/5.png", "9/154/190.png"] {
+        get(at).await.assert_status(StatusCode::NOT_FOUND);
+    }
+    let old = server
+        .get("/outside/radar/seen-202001010000/6/19/23.png")
+        .await;
+    old.assert_status(StatusCode::NOT_FOUND);
+    assert_eq!(asked.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn test_radar_tiles_that_take_long_are_asked_for_again() {
+    let server = get_server().await;
+    let (asked, seen) = fake_radar().await;
+    let stamp = seen.strftime("%Y%m%d%H%M");
+    let tile = server
+        .get(&format!("/outside/radar/seen-{stamp}/6/19/25.png"))
+        .await;
+    tile.assert_status_ok();
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn test_static_files_are_compressed() {
+    let server = get_server().await;
+    let map = server
+        .get("/static/outside/map.json")
+        .add_header(header::ACCEPT_ENCODING, "gzip")
+        .await;
+    map.assert_status_ok();
+    map.assert_header(header::CONTENT_ENCODING, "gzip");
+    let whole = server.get("/static/outside/map.json").await;
+    assert!(!whole.headers().contains_key(header::CONTENT_ENCODING));
+    assert!(map.as_bytes().len() * 2 < whole.as_bytes().len());
 }
 
 #[tokio::test]

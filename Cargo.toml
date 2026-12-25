@@ -42,6 +42,7 @@ anyhow = "1"
 sqlx = { version = "0.9", default-features = false, features = [ "runtime-tokio", "tls-rustls", "postgres", "macros", "migrate", "json" ] }
 uuid = { version = "1", features = ["v4"] }
 base64 = "0.23"
+png = "0.18"
 hex = "0.4"
 ring = "0.17"
 p521 = { version = "0.14", default-features = false, features = ["ecdh", "std"] }

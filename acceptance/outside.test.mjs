@@ -1,6 +1,6 @@
-// Post-deploy browser checks for the weather page: "Use my location", and a
-// day's hours. The browser's own location is a stand-in; the forecasts are
-// weather.gov's.
+// Post-deploy browser checks for the weather page: "Use my location", a day's
+// hours, and the radar. The browser's own location is a stand-in; the forecasts
+// are weather.gov's, and the radar is the Iowa Environmental Mesonet's.
 //
 //   make acceptance
 //   ACCEPTANCE_BASE=http://localhost:3000 node --test acceptance/outside.test.mjs
@@ -24,12 +24,14 @@ let base = `https://${HOST}`;
 /** The page is picked by hostname, so a local server is asked for it by name. */
 function byName(req, res) {
   const headers = { ...req.headers, host: HOST };
-  http
+  const asked = http
     .get(new URL(req.url, LOCAL), { headers }, (answer) => {
       res.writeHead(answer.statusCode, answer.headers);
       answer.pipe(res);
     })
     .on("error", () => res.writeHead(502).end());
+  // an answer that nobody reads would keep the tests from ending
+  res.on("close", () => asked.destroy());
 }
 
 before(async () => {
@@ -147,6 +149,97 @@ test("outside lists a day hour by hour when it is opened", async (t) => {
   }
   const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
   assert.ok(wide <= 0, `${wide}px wider than the screen`);
+});
+
+/** The radar's title, with plain spaces, once its picture is the one shown. */
+const radar = (page, like) =>
+  page
+    .waitForFunction(
+      (like) => {
+        const title = document.querySelector("#radar h2").textContent.replace(/\s/g, " ");
+        return !document.querySelector("#radar .busy") && new RegExp(like).test(title) && title;
+      },
+      {},
+      like,
+    )
+    .then((title) => title.jsonValue());
+const toRadar = (page) => page.$eval("#radar", (r) => r.scrollIntoView());
+const slideTo = (page, to) =>
+  page.$eval(
+    "#radar input",
+    (slider, to) => {
+      slider.value = to;
+      slider.dispatchEvent(new Event("input"));
+    },
+    to,
+  );
+
+test("outside plays the radar from the last hour into the forecast", async (t) => {
+  const page = await open(t, {});
+  await page.setViewport({ ...PHONE, width: 320 });
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  const asked = [];
+  page.on("request", (r) => asked.push(r.url()));
+  await toRadar(page);
+  const time = "\\w{3} \\d+:\\d\\d [AP]M$";
+  const now = await radar(page, `^Radar at ${time}`);
+  const colors = await page.$eval("#radar canvas", (c) => {
+    const { data } = c.getContext("2d").getImageData(0, 0, c.width, c.height);
+    return new Set(new Uint32Array(data.buffer)).size;
+  });
+  assert.ok(colors > 2, "the map is drawn");
+
+  await page.click("#radar .play");
+  assert.equal(await page.$eval("#radar .play", (b) => b.textContent), "Pause");
+  const ahead = await radar(page, `^Forecast for ${time}`);
+  await page.click("#radar .play");
+  assert.equal(await page.$eval("#radar .play", (b) => b.textContent), "Play");
+
+  await slideTo(page, 0);
+  const first = await radar(page, "^Radar at");
+  assert.equal(new Set([now, ahead, first]).size, 3, `${now}, ${ahead}, ${first}`);
+
+  await page.click("#radar .zoom button");
+  await radar(page, "^Radar at");
+  const tiles = asked.filter((url) => url.endsWith(".png"));
+  assert.ok(tiles.every((url) => url.startsWith(`${base}/outside/radar/`)), "the tiles are this site's");
+  const zooms = new Set(tiles.map((url) => url.split("/").at(-3)));
+  assert.deepEqual([...zooms], ["6", "7"]);
+  assert.equal(await page.$eval("#radar .trouble", (p) => p.textContent), "");
+  const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+  assert.ok(wide <= 0, `${wide}px wider than the screen`);
+  assert.deepEqual(errors, []);
+});
+
+test("outside says when there is no radar", async (t) => {
+  const page = await open(t, {});
+  const answer = (frames) =>
+    page.evaluateOnNewDocument((frames) => {
+      const { fetch } = window;
+      window.fetch = (url) =>
+        url === "/outside/radar" ? Promise.resolve(Response.json({ frames }, { status: frames.length ? 200 : 502 })) : fetch(url);
+    }, frames);
+  const controls = () => page.$eval("#radar .times", (c) => c.checkVisibility());
+
+  await answer([]);
+  await page.reload({ waitUntil: "load" });
+  await toRadar(page);
+  await radar(page, "^No radar right now$");
+  assert.equal(await controls(), false);
+
+  // a list whose pictures aren't there
+  const at = (minutes) => new Date(Date.now() + minutes * 60 * 1000).toISOString();
+  const tiles = "/outside/radar/seen-202001010000";
+  await answer([
+    { time: at(-15), forecast: false, tiles },
+    { time: at(0), forecast: false, tiles: `${tiles}x` },
+  ]);
+  await page.reload({ waitUntil: "load" });
+  await toRadar(page);
+  await radar(page, "^Radar at");
+  assert.match(await page.$eval("#radar .trouble", (p) => p.textContent), /couldn't be loaded/);
+  assert.equal(await controls(), true);
 });
 
 test("outside doesn't offer what the browser can't do", async (t) => {

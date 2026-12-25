@@ -75,6 +75,14 @@ impl Spot {
         format!("{}, {}", self.lat, self.long)
     }
 
+    /// Whether the radar covers it: the lower 48 states and a bit around them.
+    pub fn has_radar(&self) -> bool {
+        let within = |text: &str, from: f64, to: f64| {
+            text.parse::<f64>().is_ok_and(|n| (from..=to).contains(&n))
+        };
+        within(&self.lat, 24.0, 50.0) && within(&self.long, -125.0, -66.0)
+    }
+
     /// The time zone, when it is known without asking.
     pub fn zone(&self) -> Option<TimeZone> {
         self.home
@@ -197,6 +205,22 @@ mod tests {
         assert_eq!(at("39.7,-105"), "39.7,-105");
         assert_eq!(at("-0.001,0.001"), "0,0");
         assert_eq!(at("-90,180"), "-90,180");
+    }
+
+    #[test]
+    fn test_the_radar_covers_the_lower_48() {
+        assert!(Spot::home().has_radar());
+        let covered = |at: &str| Spot::parse(at).unwrap().has_radar();
+        assert!(covered("48.38,-124.72") && covered("44.81,-66.95") && covered("24.56,-81.78"));
+        // Anchorage, Honolulu, San Juan, and Guam
+        for at in [
+            "61.22,-149.9",
+            "21.31,-157.86",
+            "18.47,-66.11",
+            "13.44,144.79",
+        ] {
+            assert!(!covered(at), "{at}");
+        }
     }
 
     #[test]
