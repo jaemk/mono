@@ -5346,6 +5346,65 @@ test("notifications are opened, done with, and marked read", async () => {
   assert.equal(app.made.named("https://github.com/notifications?query=x"), "/notifications");
 });
 
+test("come back to, the notifications read are where they were, and those done with stay gone", async () => {
+  const hours = (n) => new Date(Date.now() - n * 3600e3).toISOString();
+  const note = (id, ago, extra = {}) => ({ id, unread: true, reason: "mention", updatedAt: hours(ago), title: `Note ${id}`, kind: "PullRequest", repo: "o/r", number: 7, path: `/pr/o/r/${id}`, url: null, state: "OPEN", ...extra });
+  const list = "/api/notifications?page=1";
+  const [one, two, three] = [note("1", 1), note("2", 2), note("3", 3)];
+  const given = { "/api/who": { login: "me", wide: true }, [list]: { rows: [one, two, three], more: false }, "/api/notifications/2": {}, "/api/notifications/3": {}, "/api/notifications/1": [502, { error: "GitHub said no" }] };
+  const { window, view, top } = await page("/notifications", given);
+  const shown = (of = view) => [...of.querySelectorAll(".note")].map((n) => `${n.querySelector("b").textContent.slice(5)}${n.classList.contains("seen") ? " read" : ""}`);
+  const comeBack = () => window.dispatchEvent(new window.PageTransitionEvent("pageshow", { persisted: true }));
+  window.document.addEventListener("click", (event) => event.preventDefault());
+  view.querySelectorAll(".note > a")[1].click();
+  assert.deepEqual(shown(), ["1", "2 read", "3"]);
+
+  // What GitHub had before one was read and another done with comes after both.
+  let old;
+  given[list] = new Promise((answer) => { old = () => answer({ rows: [one, two, three], more: false }); });
+  comeBack();
+  await settle(window);
+  button(view, "Done with Note 3").click();
+  await settle(window);
+  old();
+  await settle(window);
+  assert.deepEqual(shown(), ["1", "2 read"]);
+  // Then the one read is no longer in its list, and there is a later one.
+  given[list] = { rows: [note("4", 0), one], more: false };
+  comeBack();
+  await settle(window);
+  assert.deepEqual(shown(), ["4", "1", "2 read"]);
+  // A longer list has it once it is that far.
+  given[list] = { rows: [note("4", 0), one], more: true };
+  comeBack();
+  await settle(window);
+  assert.deepEqual(shown(), ["4", "1"]);
+  given[list] = { rows: [note("5", 5)], more: false };
+  button(view, "Load more").click();
+  await settle(window);
+  assert.deepEqual(shown(), ["4", "1", "2 read", "5"]);
+  // One that could not be marked is listed again, and so is one that something new is on.
+  given[list] = { rows: [note("3", 0), one, note("2", 0.5)], more: false };
+  button(view, "Done with Note 1").click();
+  await settle(window);
+  comeBack();
+  await settle(window);
+  assert.deepEqual(shown(), ["3", "1", "2"]);
+
+  // The browser may not have kept the page. Opened anew, or refreshed, it is what GitHub lists.
+  given[list] = { rows: [one], more: false };
+  const store = window.sessionStorage.getItem("inbox");
+  const opened = (type) => page("/notifications", given, (w) => {
+    w.sessionStorage.setItem("inbox", store);
+    w.performance.getEntriesByType = () => [{ type }];
+  });
+  assert.deepEqual(shown((await opened("back_forward")).view), ["1", "2 read"]);
+  assert.deepEqual(shown((await opened("navigate")).view), ["1"]);
+  button(top, "Refresh").click();
+  await settle(window);
+  assert.deepEqual(shown(), ["1"]);
+});
+
 const card = (view, name) =>[...view.querySelectorAll("details.card")].find((c) => c.querySelector("summary").textContent.startsWith(name));
 /** Presses `label` in the menu at the head of `file`. */
 const onFile = (file, label) => {

@@ -933,3 +933,8 @@ with a button to open a pull request from it: one pushed to in the last day, wit
 branch has not, and no pull request open from it or at its last commit. Of the branches pushed to the last
 five are looked at. The list does not wait for it, and there is no word of it when there is none or GitHub
 does not say.
+
+### DWEB-125
+Come back to in the same tab, the notifications (DWEB-83) read since are still where they were, drawn as read,
+though GitHub lists them no more, so that no row moves under a finger. Those done with stay gone when an
+answer from before comes later, until something new is on them. Refreshed or opened anew, the list is GitHub's.
