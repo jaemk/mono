@@ -446,6 +446,8 @@ test("many passed checks are a line, long comments are cut, and authors have the
 
   // A thread that is resolved, or on code that is gone, is a line until it is opened.
   assert.deepEqual([...view.querySelectorAll("details.thread")].map((t) => t.open), [false, false]);
+  assert.deepEqual([...view.querySelectorAll("details.thread > summary")].map((s) => [...s.children].map((c) => c.textContent)),
+    [["outdated, open, 1 comment", "ann why?"], ["line 2, resolved, 1 comment", "ann why?"]], "and says how it starts");
 });
 
 test("errors nothing caught are reported, a few at most and without what was read", async () => {
@@ -1428,7 +1430,7 @@ test("the changes since a review take comments on the lines all changes have too
   assert.equal(base.querySelector("button.n"), null);
   assert.deepEqual([Boolean(button(a, "Comment on file")), button(base, "Comment on file"), button(a, "Mark viewed")], [true, undefined, undefined]);
   // Threads on the lines shown, and on the file, are here; the others are under all changes.
-  assert.deepEqual([...a.querySelectorAll("details.thread > summary")].map((s) => s.textContent), ["file, open, 1 comment", "line 9, open, 1 comment"]);
+  assert.deepEqual([...a.querySelectorAll("details.thread > summary")].map((s) => s.querySelector(".muted").textContent), ["file, open, 1 comment", "line 9, open, 1 comment"]);
   assert.ok(button(a, "Commit suggestion"));
   assert.ok(button(bar, "Threads (2)"));
 
@@ -3203,6 +3205,8 @@ test("changed words are marked, and comments and strings go on over lines", asyn
     " still */ let x = 1;",
     "@@ -20,2 +20,2 @@",
     " in a comment? no: a hunk starts anew",
+    "-let a = one(x) + rest;",
+    "+let a = 12*\"b\" + rest;",
   ].join("\n");
   const p = pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 0, nodes: [] } });
   const { view, made } = await page("/pr/o/r/7", answers(p, [file("a.rs", { patch: PATCHW })]));
@@ -3211,14 +3215,17 @@ test("changed words are marked, and comments and strings go on over lines", asyn
     : `[${n.className || n.localName}:${[...n.childNodes].map((c) => (c.nodeType === 3 ? c.textContent : `<${c.textContent}>`)).join("")}]`)).join("");
   // The comment begun on the first line goes on through the lines of both sides.
   assert.equal(shown(lines[0]), "[tc:/* a comment]");
-  assert.equal(shown(lines[1]), "[tc:   let total = count(<items>); */]");
-  assert.equal(shown(lines[2]), "[tc:   let total = count(<things, 2>); */]");
+  assert.equal(shown(lines[1]), "[tc:   let total = count(][w:<items>][tc:); */]");
+  assert.equal(shown(lines[2]), "[tc:   let total = count(][w:<things, 2>][tc:); */]");
   // Lines that share too little are not one line changed: no words are marked.
   assert.equal(shown(lines[3]), "[tk:fn] old() { [tc:/* gone]");
   assert.equal(shown(lines[4]), "entirely different words here");
   // The line after is read as the new side's, which is in no comment.
   assert.equal(shown(lines[5]), "still */ [tk:let] x = [tn:1];");
   assert.equal(shown(lines[6]), "[tk:in] a comment? no: a hunk starts anew");
+  // One mark is over all that a change covers: a number, a string, and what is between them.
+  assert.equal(shown(lines[7]), "[tk:let] a = [w:one(x)] + rest;");
+  assert.equal(shown(lines[8]), "[tk:let] a = [w:<12>*<\"b\">] + rest;");
 
   assert.deepEqual(made.wordChanges("let a = one(x);", "let a = two(x, y);"), [[[8, 11]], [[8, 11], [13, 16]]]);
   assert.deepEqual(made.wordChanges("same", "same"), [[], []]);
@@ -3549,7 +3556,7 @@ test("a file is commented on and viewed whole, and the conversation says what ha
   await settle(window);
   assert.deepEqual(sent.at(-1), { url: "/api/pull/o/r/7/file", body: { body: "whole", path: "a.rs", commit: COMMIT } });
   const started = a.querySelector(".diff").firstElementChild;
-  assert.equal(started.querySelector("summary").textContent, "file, open, 1 comment");
+  assert.equal(started.querySelector("summary .muted").textContent, "file, open, 1 comment");
   assert.ok(button(started, "Reply") && button(started, "Resolve"));
   assert.equal(boxes().length, 0);
   assert.match(a.querySelector(".wait").textContent, /1 open comment/);

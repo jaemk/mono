@@ -301,26 +301,29 @@
     return [ranges(a, same), ranges(b, other)];
   }
 
-  /** `parts` (text and spans) with the characters in `ranges` marked as changed. */
+  /**
+   * `parts` (text and spans) with the characters in `ranges`, in order, marked as changed: one mark
+   * for each range, over all of its parts.
+   */
   function marked(parts, ranges) {
     if (!ranges.length) return parts;
     const made = [];
-    let at = 0;
+    let [at, n, mark] = [0, 0, null];
     for (const part of parts) {
-      const text = typeof part === "string" ? part : part.textContent;
-      const pieces = [];
-      let from = 0;
-      for (const [start, end] of ranges) {
-        const [a, b] = [Math.max(start - at, from), Math.min(end - at, text.length)];
-        if (a >= b) continue;
-        if (a > from) pieces.push(text.slice(from, a));
-        pieces.push(el("mark", { class: "w" }, text.slice(a, b)));
-        from = b;
-      }
-      if (!pieces.length) made.push(part);
-      else {
-        if (from < text.length) pieces.push(text.slice(from));
-        made.push(...(typeof part === "string" ? pieces : [el("span", { class: part.className }, ...pieces)]));
+      const plain = typeof part === "string";
+      const text = plain ? part : part.textContent;
+      for (let from = 0; from < text.length;) {
+        while (n < ranges.length && ranges[n][1] <= at + from) [n, mark] = [n + 1, null];
+        const [start, end] = ranges[n] || [Infinity, Infinity];
+        const inside = start <= at + from;
+        const to = Math.min((inside ? end : start) - at, text.length);
+        const cut = text.slice(from, to);
+        let piece = part;
+        if (cut !== text) piece = plain ? cut : el("span", { class: part.className }, cut);
+        if (inside && !mark) made.push(mark = el("mark", { class: "w" }));
+        if (inside) mark.append(piece);
+        else made.push(piece);
+        from = to;
       }
       at += text.length;
     }
@@ -3272,7 +3275,7 @@
 
   /**
    * A review thread; `gone` is called when its last comment is deleted, which ends it. One not
-   * among its file's lines is `named`: closed, it says its file and how it starts.
+   * among its file's lines is `named`: it says its file. Each closed says how it starts.
    */
   function threadBox(thread, now, page, gone, named = false) {
     const found = thread.comments.nodes;
@@ -3300,13 +3303,13 @@
     const update = () => {
       const lines = thread.startLine && thread.startLine !== thread.line ? `lines ${thread.startLine}-${thread.line}` : `line ${thread.line}`;
       const at = thread.line ? lines : thread.subjectType === "FILE" ? "file" : "";
-      summary.textContent = [at, thread.isOutdated && !named && "outdated", thread.isResolved ? "resolved" : "open",
-        !(named && thread.comments.totalCount === 1) && plural(thread.comments.totalCount, "comment")].filter(Boolean).join(", ");
-      if (named) {
-        const first = found.find((c) => !c.deleted)?.bodyHTML;
-        summary.replaceChildren(el("span", { class: "path" }, filePath(thread.path)), el("span", { class: "muted" }, summary.textContent),
-          el("span", { class: "starts" }, first ? text(first).textContent.trim().slice(0, 200) : ""));
-      }
+      const stands = [at, thread.isOutdated && !named && "outdated", el("span", { class: thread.isResolved ? "good" : "wait" }, thread.isResolved ? "resolved" : "open"),
+        !(named && thread.comments.totalCount === 1) && plural(thread.comments.totalCount, "comment")].filter(Boolean);
+      const first = found.find((c) => !c.deleted);
+      const starts = first?.bodyHTML ? text(first.bodyHTML).textContent.trim().slice(0, 200) : "";
+      summary.replaceChildren(...(named ? [el("span", { class: "path" }, filePath(thread.path))] : []),
+        el("span", { class: "muted" }, stands.flatMap((s, i) => (i ? [", ", s] : [s]))),
+        el("span", { class: "starts" }, named || !first ? starts : [el("b", {}, who(first.author)), " ", starts]));
       box.classList.toggle("done", thread.isResolved);
       const to = thread.isResolved ? "Unresolve" : "Resolve";
       resolve.textContent = reply?.text.value.trim() ? `Reply and ${to.toLowerCase()}` : to;

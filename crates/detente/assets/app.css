@@ -479,7 +479,8 @@ p[role=status]:empty { display: none; }
 .nowrap .ln .pick { position: sticky; flex: none; align-self: center; margin: -22px 0 -22px auto; }
 .nowrap .ln .c { white-space: pre; overflow-wrap: normal; padding-left: 0; text-indent: 0; }
 /* A keyword's or a string's color is hard to read on these. */
-mark.w { color: var(--text); border-radius: 2px; }
+mark.w, mark.w span { color: var(--text); }
+mark.w { border-radius: 2px; }
 .add mark.w { background: light-dark(#a6e9b8, #1f6f3b); }
 .del mark.w { background: light-dark(#f7b3b0, #8a2a2e); }
 .add { background: var(--add); }
@@ -692,14 +693,23 @@ h1.crumbs a { text-decoration: none; }
 .thread.done { opacity: .7; }
 /* The reader's own threads, over the files: a line for the file and one for how it starts. */
 .own .thread { margin: 8px 0; scroll-margin-top: 8px; }
-.own .thread > summary { flex-wrap: wrap; gap: 0 8px; padding: 6px 0; }
 .own .thread .path { min-width: 0; overflow-wrap: anywhere; }
-.own .starts { flex: 1 1 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
-.own .thread[open] .starts { display: none; }
 .hide-done .own:not(:has(.thread:not(.done))) { display: none; }
 .thread .was { margin: 4px 0 8px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 .check .plain { margin: -6px 0 -6px 8px; padding: 11px 0; font-size: 0.9em; }
-.thread > summary { min-height: 44px; display: flex; align-items: center; cursor: pointer; font-size: 13px; }
+.thread > summary {
+  position: relative; min-height: 44px; display: flex; flex-wrap: wrap; align-items: center; align-content: center; gap: 0 8px;
+  padding: 6px 24px 6px 0; cursor: pointer; font-size: 13px;
+}
+.thread[open] > summary { padding: 0 24px 0 0; margin-bottom: -6px; }
+.thread > summary::after {
+  content: ""; position: absolute; top: calc(50% - 5px); right: 3px; width: 7px; height: 7px;
+  border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(-45deg); transition: transform 0.12s;
+}
+.thread[open] > summary::after { transform: translateY(-2px) rotate(45deg); }
+/* How one starts, while it is closed. */
+.thread .starts { flex: 1 1 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+.thread[open] .starts { display: none; }
 button:disabled { opacity: .5; }
 textarea {
   display: block; width: 100%; min-height: 88px; padding: 8px 10px; resize: vertical;
