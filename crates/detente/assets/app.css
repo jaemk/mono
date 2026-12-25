@@ -261,6 +261,8 @@ details.card > .body .row:last-child { border-bottom: 0; }
 .said:first-child { border-top: 0; }
 /* The comment a link led to. */
 .said.aimed { margin: 0 -8px; padding: 10px 8px; border-radius: 8px; background: var(--panel); box-shadow: inset 3px 0 var(--accent); }
+/* Code and the like in it are told from it. */
+.said.aimed > * { --panel: light-dark(#e6e9ed, #262c34); }
 .acts { margin-top: 6px; }
 .acts button, .acts .button { padding: 4px 8px; font-size: 0.85em; }
 .acts .button { min-height: 44px; }

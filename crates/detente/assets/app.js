@@ -4125,6 +4125,8 @@
     $("view").querySelector(".aimed")?.classList.remove("aimed");
     $("view").querySelector(".missed")?.remove();
     element.classList.add("aimed");
+    // It is what was asked for: a long one is shown whole.
+    element.querySelector(".clamp + button")?.click();
     aimed();
     go(element);
     return true;

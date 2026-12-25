@@ -3975,11 +3975,14 @@ test("a link to a comment goes to it, wherever it is on the page", async () => {
   assert.equal(first.view.querySelector(".aimed").id, "discussion_r11");
   const issue = { id: "I1", number: 8, title: "Broken", url: "https://github.com/o/r/issues/8", state: "OPEN", createdAt: when, bodyHTML: "<p>It</p>", author: { login: "ann" },
     assignees: { nodes: [] }, labels: { nodes: [] }, timelineItems: { pageInfo: {}, nodes: [] },
-    comments: { totalCount: 1, nodes: [said("<p>same</p>", { id: "IC_5", body: "same", url: "https://github.com/o/r/issues/8#issuecomment-5" })] } };
+    comments: { totalCount: 2, nodes: [5, 6].map((n) => said("<p>same</p>".repeat(20), { id: `IC_${n}`, body: "same", url: `https://github.com/o/r/issues/8#issuecomment-${n}` })) } };
   const on = await page("/issue/o/r/8#issuecomment-5", { "/api/issue/o/r/8": issue });
   assert.equal(on.view.querySelector(".aimed").id, "issuecomment-5");
-  const off = await page("/issue/o/r/8#issuecomment-6", { "/api/issue/o/r/8": issue });
-  assert.equal(off.view.querySelector(".missed a").href, "https://github.com/o/r/issues/8#issuecomment-6");
+  // Long, it is whole, unlike the one after it.
+  const ends = [...on.view.querySelectorAll(".clamp ~ button, .said .text + button")].map((b) => b.textContent);
+  assert.deepEqual([on.view.querySelector(".aimed .clamp"), ends], [null, ["Show less", "Show all"]]);
+  const off = await page("/issue/o/r/8#issuecomment-7", { "/api/issue/o/r/8": issue });
+  assert.equal(off.view.querySelector(".missed a").href, "https://github.com/o/r/issues/8#issuecomment-7");
 });
 
 test("a comment is quoted to answer it, where it was said, and its link is shared", async () => {
