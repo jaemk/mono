@@ -6,6 +6,7 @@ pub fn routes() -> Router<State> {
     Router::new()
         .route("/{owner}/{repo}/pull/new/{*branch}", get(github_new_path))
         .route("/api/repo/{owner}/{repo}/branches", get(branches))
+        .route("/api/repo/{owner}/{repo}/pushed", get(pushed))
         .route("/api/repo/{owner}/{repo}/pull", post(open))
 }
 
@@ -21,8 +22,13 @@ async fn github_new_path(Path((owner, repo, branch)): Path<(String, String, Stri
     }
 }
 
+fn list(of: &Value) -> Vec<Value> {
+    of.as_array().cloned().unwrap_or_default()
+}
+
 /// A repository's branches, the one committed to last first, each with the number of the pull
-/// request open from it, or of the one that merged all it has; the default one; and what a pull request's description starts with.
+/// request open from it, or of the one that merged all it has; the default one; and what a pull
+/// request's description starts with.
 async fn branches(
     AxumState(state): AxumState<State>,
     Path(repo): Path<Repo>,
@@ -42,7 +48,6 @@ async fn branches(
         if read.is_null() {
             return Err(github::Error::NotFound);
         }
-        let list = |of: &Value| of.as_array().cloned().unwrap_or_default();
         let pulls = list(&read["pullRequests"]["nodes"]);
         let merged = list(&read["merged"]["nodes"]);
         let row = |branch: &Value| {
@@ -80,6 +85,70 @@ async fn branches(
             "more": more,
             "template": usual.map(|t| &t["body"]), "templates": templates,
         }))
+    });
+    answer(&state, jar, found)
+}
+
+/// How many of the branches pushed to last are looked at.
+const PUSHED: usize = 5;
+
+/// The branch the reader pushed to last, when, in the last day, of those with commits no pull
+/// request has; null when there is none (DWEB-124).
+async fn pushed(
+    AxumState(state): AxumState<State>,
+    Path(repo): Path<Repo>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    let named = repo.named();
+    if !named.ok() {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
+        return refusal;
+    }
+    let (at, by) = (named.repo_path(), segment(&session.login));
+    let path = format!("{at}/activity?actor={by}&time_period=day&per_page=50");
+    let done = match github::get(&state, &session.token, &path).await {
+        Ok(done) => done,
+        Err(e) => return refused(&state, jar, e),
+    };
+    let mut pushes: Vec<(String, Value)> = Vec::new();
+    for mut push in list(&done) {
+        let kind = push["activity_type"].as_str().unwrap_or_default();
+        let kept = ["branch_creation", "push", "force_push"].contains(&kind);
+        let name = push["ref"].as_str().filter(|_| kept);
+        let Some(name) = name.and_then(|name| name.strip_prefix("refs/heads/")) else {
+            continue;
+        };
+        if !pushes.iter().any(|(other, _)| other == name) {
+            pushes.push((name.to_owned(), push["timestamp"].take()));
+        }
+    }
+    pushes.truncate(PUSHED);
+    if pushes.is_empty() {
+        return answer(&state, jar, Ok(Value::Null));
+    }
+    let mut variables = json!({ "owner": named.owner, "name": named.repo });
+    for (n, (name, _)) in pushes.iter().enumerate() {
+        variables[format!("b{n}")] = name.as_str().into();
+    }
+    let query = github::pushed(pushes.len());
+    let read = github::graphql(&state, &session.token, &query, variables).await;
+    let found = read.map(|read| {
+        let read = &read["repository"];
+        let base = &read["defaultBranchRef"];
+        let fresh = pushes.iter().enumerate().find(|(n, (name, _))| {
+            // Null when the branch is gone.
+            let now = &base[format!("c{n}")];
+            let has = |p: &Value| {
+                p["isCrossRepository"] == false
+                    && (p["state"] == "OPEN" || p["headRefOid"] == now["headTarget"]["oid"])
+            };
+            base["name"] != name.as_str()
+                && now["aheadBy"].as_u64().is_some_and(|ahead| ahead > 0)
+                && !list(&read[format!("p{n}")]["nodes"]).iter().any(has)
+        });
+        json!(fresh.map(|(_, (name, at))| json!({ "name": name, "at": at })))
     });
     answer(&state, jar, found)
 }

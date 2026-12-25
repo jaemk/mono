@@ -195,6 +195,8 @@ async fn graphql(
         json!({ "n0": { "it": it } })
     } else if query.contains("fragment layer on") || query.contains("behindBy") {
         json!({ "repository": stacks(query, &body["variables"]) })
+    } else if query.contains("aheadBy") {
+        json!({ "repository": pushes(&body["variables"]) })
     } else if query.contains("reviews(states: PENDING") {
         let begun: &[Value] = &[json!({ "id": "PRR_5" })];
         json!({ "repository": { "pullRequest": {
@@ -433,6 +435,30 @@ fn chained((number, base, position): (u32, &str, u64)) -> Value {
         "isInMergeQueue": false,
         "commits": { "totalCount": 2, "nodes": [{ "commit": { "statusCheckRollup": { "state": "SUCCESS" } } }] },
         "stackEntry": if position == 0 { Value::Null } else { entry },
+    })
+}
+
+/// The branches pushed to: `main`, one with a pull request open, one that is gone, one with nothing
+/// on it, and `since`, where all but a commit was merged, and a fork's is open.
+fn pushes(variables: &Value) -> Value {
+    let given = ["b0", "b1", "b2", "b3", "b4", "b5"].map(|n| &variables[n]);
+    let none = &Value::Null;
+    let names = ["main", "open", "gone", "empty", "since"].map(|name| json!(name));
+    assert_eq!(given[..5], names.iter().collect::<Vec<_>>());
+    assert_eq!(given[5], none);
+    let ahead = |by: u32| json!({ "aheadBy": by, "headTarget": { "oid": "tip" } });
+    let pull = |state: &str, oid: &str, fork: bool| json!({ "state": state, "headRefOid": oid, "isCrossRepository": fork });
+    let from = |pulls: Vec<Value>| json!({ "nodes": pulls });
+    let last = match variables["name"] == "merged" {
+        true => "tip",
+        false => "before",
+    };
+    json!({
+        "defaultBranchRef": {
+            "name": "main", "c0": ahead(1), "c1": ahead(2), "c2": null, "c3": ahead(0), "c4": ahead(3),
+        },
+        "p0": from(vec![]), "p1": from(vec![pull("OPEN", "before", false)]), "p2": from(vec![]), "p3": from(vec![]),
+        "p4": from(vec![pull("MERGED", last, false), pull("OPEN", "tip", true)]),
     })
 }
 
@@ -723,6 +749,27 @@ async fn rest(
         }
         "pulls" => json!({ "number": 24, "title": body["title"] }),
         "refs" => json!({ "node_id": "REF_1", "ref": body["ref"] }),
+        "activity" => {
+            let asked = uri.query().unwrap();
+            assert!(asked.starts_with("actor=Ann&time_period=day"), "{asked}");
+            let did = |kind: &str, on: &str, at: u32| json!({ "activity_type": kind, "ref": format!("refs/heads/{on}"), "timestamp": format!("2026-12-25T{at:02}:00:00Z") });
+            match path.contains("/none/") {
+                true => json!([
+                    did("pr_merge", "main", 9),
+                    did("branch_deletion", "gone", 8)
+                ]),
+                false => json!([
+                    did("push", "main", 20),
+                    did("branch_deletion", "off", 19),
+                    did("force_push", "open", 18),
+                    did("push", "gone", 17),
+                    did("push", "empty", 16),
+                    did("push", "open", 15),
+                    did("push", "since", 14),
+                    did("branch_creation", "late", 13),
+                ]),
+            }
+        }
         "labels" if path.contains("/many/") => {
             let page = uri.query().unwrap().rsplit('=').next().unwrap().to_owned();
             // The first asked for is the last answered.
@@ -1102,6 +1149,7 @@ async fn routes_with(config: Config) -> (Router, GitHub) {
         )
         .route("/repos/{owner}/{repo}/labels", get(rest))
         .route("/repos/{owner}/{repo}/milestones", get(rest))
+        .route("/repos/{owner}/{repo}/activity", get(rest))
         .route("/repos/{owner}/{repo}/issues", post(rest))
         .route("/repos/{owner}/{repo}/pulls", post(rest))
         .route("/repos/{owner}/{repo}/git/refs", post(rest))
@@ -3230,6 +3278,28 @@ async fn templates_are_read_tasks_ticked_and_the_base_changed() {
             json!(["PATCH", "/repos/o/r/pulls/7", { "title": "It", "body": "", "base": "lower" }]),
         ]
     );
+}
+
+/// DWEB-124
+#[tokio::test]
+async fn a_branch_pushed_to_without_a_pull_request_is_told() {
+    let (server, github) = site(ORIGIN).await;
+    let pushed = "/api/repo/o/r/pushed";
+    server.get(pushed).await.assert_status_unauthorized();
+    sign_in(&server).await;
+    server
+        .get(pushed)
+        .await
+        .assert_json(&json!({ "name": "since", "at": "2026-12-25T14:00:00Z" }));
+    let merged = server.get("/api/repo/o/merged/pushed").await;
+    merged.assert_json(&Value::Null);
+    // Nothing more is asked for where nothing was pushed.
+    let before = asked(&github, "variables").len();
+    let none = server.get("/api/repo/o/none/pushed").await;
+    none.assert_json(&Value::Null);
+    assert_eq!(asked(&github, "variables").len(), before);
+    let wrong = server.get("/api/repo/o/r%20x/pushed").await;
+    wrong.assert_status_not_found();
 }
 
 /// DWEB-80

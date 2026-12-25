@@ -1156,6 +1156,24 @@ pub fn behind(layers: usize) -> String {
     )
 }
 
+/// How far each of the branches in the variables `b0`, `b1`, and so on is from the default one, as
+/// `c0` and so on, and the last pull requests from it, as `p0` and so on (DWEB-124).
+pub fn pushed(branches: usize) -> String {
+    let (mut given, mut ahead, mut pulls) = (String::new(), String::new(), String::new());
+    for n in 0..branches {
+        given += &format!(", $b{n}: String!");
+        ahead += &format!(" c{n}: compare(headRef: $b{n}) {{ aheadBy headTarget {{ oid }} }}");
+        pulls += &format!(
+            "    p{n}: pullRequests(headRefName: $b{n}, last: 5) {{ nodes {{ state headRefOid isCrossRepository }} }}\n"
+        );
+    }
+    format!(
+        "query($owner: String!, $name: String!{given}) {{\n  \
+         repository(owner: $owner, name: $name) {{\n    \
+         defaultBranchRef {{ name{ahead} }}\n{pulls}  }}\n}}"
+    )
+}
+
 /// An issue with its comments and what happened to it (DWEB-42).
 pub const ISSUE: &str = r#"
 query($owner: String!, $name: String!, $number: Int!) {

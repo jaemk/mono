@@ -919,3 +919,10 @@ one line ("added the labels a, b and removed c"). Where nothing was said for mor
 comments in a row are hidden, all of that is one closed line that counts it ("2 hidden comments, 3 commits,
 12 events"). It stays as the reader left it while the page is shown, and opens for a link to a comment in it.
 That it was merged, closed, or opened again is never folded.
+
+### DWEB-124
+Over a repository's open pull requests, when they are not cut down, is the branch the reader pushed to last,
+with a button to open a pull request from it: one pushed to in the last day, with commits that the default
+branch has not, and no pull request open from it or at its last commit. Of the branches pushed to the last
+five are looked at. The list does not wait for it, and there is no word of it when there is none or GitHub
+does not say.
