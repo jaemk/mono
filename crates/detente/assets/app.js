@@ -5394,7 +5394,7 @@
     // The rows are made anew for it, so the page is.
     const beside = el("input", { type: "checkbox", on: { change: () => {
       try { window.localStorage.setItem("detente:split", beside.checked ? "on" : "off"); } catch { /* not kept */ }
-      start();
+      refreshed();
     } } });
     beside.checked = split();
     const sides = el("label", { class: "wide-only" }, beside, " Side by side");
