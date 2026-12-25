@@ -133,6 +133,21 @@ A request may be asked again from a refused, withdrawn, expired, or parked one. 
 with its fields, to change or not; the new request links to the earlier one and gets a fresh wait.
 Asking again from a parked request withdraws the parked one.
 
+### NOD-65
+A member keeps a list of things they want without asking for them: each has a title, and optionally a
+price, how often it is paid (NOD-54), a link, and a note (at most 500 characters), checked as a
+request's are (NOD-13). Being on it is not a request: no rule applies, nobody is notified or decides,
+and it counts toward nothing. The owner adds, edits, and removes; the message shown after removing has
+an `undo`, which works for 30 days. The very same thing already on the list isn't added again. Each
+shows when it was added, newest first, with a button to its shop.
+
+`ask for it` opens the ask form with what is known filled in, the note as why now; sending it, or
+logging it as a small buy, takes it off the list, and undoing the small buy puts it back. A half-written
+one (NOD-42) stays tied to the list. The form for a new ask can add what is typed so far, which needs only
+a title, to the list instead of asking, also for what another app shared (NOD-41).
+
+The partner sees the list among their gift ideas (NOD-25), and the page says so.
+
 ## Decisions
 
 ### NOD-17
@@ -349,10 +364,10 @@ history; the recap (NOD-50) counts a purchase once, in the month it was first ra
 
 ### NOD-25
 The approver can mark a partner's refused, withdrawn, expired, or parked request `got it as a
-gift`. The requester never sees the mark, and it changes nothing they see. The approver's gift
-ideas page lists the partner's requests in those states, with the marked ones last. The mark carries
-over when the request is asked again; the approver sees it on the open request, where it can be
-unmarked.
+gift`, and anything the partner wants (NOD-65). The requester never sees the mark, and it changes nothing
+they see. The approver's gift ideas page lists what the partner wants, then their requests in those
+states, with the marked ones last in each. The mark carries over when the request is asked again, or
+something wanted is asked for; the approver sees it on the open request, where it can be unmarked.
 
 ## Notifications
 
@@ -473,7 +488,7 @@ where it is sold and has a button that opens the shop, if it has a link, and one
 bought, which opens its page at what it cost.
 
 ### NOD-64
-`more` lists the other pages, each with a line on what it holds: history, stats (NOD-36), gift ideas,
+`more` lists the other pages, each with a line on what it holds: things you want (NOD-65), history, stats (NOD-36), gift ideas,
 saving for something (NOD-62), settings (NOD-35), and the account (NOD-9) with the member's display
 name. Before the partner joins, the invite page links to settings and the account instead.
 
@@ -497,9 +512,14 @@ again, with a way to start over. Sending, logging, or cancelling it forgets it. 
 the app starts a new one. Edits and asking again are not kept (NOD-60).
 
 ### NOD-60
-Leaving an edit, asking again, the rules form, or the form for what they are saving for with changes not saved asks first, whether by a link
+Leaving an edit, asking again, the rules form, or the form for what they are saving for or want (NOD-65) with changes not saved asks first, whether by a link
 or the browser's back; staying keeps what was typed. `cancel` doesn't ask. A background refresh never
 redraws the page while an action is being sent.
+
+### NOD-66
+Signing in, joining (NOD-7), and resetting a password (NOD-38) are forms on a hang tag, hung from the
+app's name. The tag nods when that lets someone in, and shakes its head when it is refused. It stays
+still when the device asks for less motion.
 
 ### NOD-34
 A request page shows its card, its state, and its history and comments, with the actions its state
@@ -523,8 +543,8 @@ A sweep every 15 seconds moves cooling requests to waiting, parked requests back
 approved requests to expired when due, renews subscriptions, each payment missed while the server was
 down included (NOD-55), and sends the notifications those changes call for and the
 approval-ending, "worth it?", "still using it?", "keeping it?" (NOD-61), and recap (NOD-50) ones. About once an hour it also deletes expired
-sessions, invite and reset links, and lockouts, and notifications more than 30 days old, seen or
-not. The sweep holds a postgres advisory lock, so each change is made once even with more than one
+sessions, invite and reset links, and lockouts, notifications more than 30 days old, seen or
+not, and wants taken off their list (NOD-65) more than 30 days ago. The sweep holds a postgres advisory lock, so each change is made once even with more than one
 machine running it.
 
 ## Recovery

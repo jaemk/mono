@@ -3,6 +3,7 @@ use crate::error::{ApiError, Result};
 use crate::goals::{self, Goal};
 use crate::requests::{self, Decision, Draft, SmallBuy, Worth};
 use crate::rules::{self, Rules};
+use crate::wants::{self, Want};
 use crate::{push, returns, subs, summary, State};
 use axum::{
     extract::{Path, Query, State as AxumState},
@@ -409,13 +410,22 @@ async fn request_response(state: &State, me: &Me, jar: CookieJar, id: i64) -> Re
     Ok((jar, Json(body)).into_response())
 }
 
+/// Something asked for or logged, and the want it's from, if any (NOD-65).
+#[derive(Deserialize)]
+pub struct FromWant<T> {
+    #[serde(default)]
+    pub want: Option<i64>,
+    #[serde(flatten)]
+    pub it: T,
+}
+
 pub async fn create_request(
     AxumState(state): AxumState<State>,
     jar: CookieJar,
-    Json(req): Json<Draft>,
+    Json(req): Json<FromWant<Draft>>,
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
-    let id = requests::create(&state.db, &me, &req).await?;
+    let id = requests::create(&state.db, &me, &req.it, req.want).await?;
     state.kick();
     request_response(&state, &me, jar, id).await
 }
@@ -754,10 +764,10 @@ pub async fn gift(
 pub async fn log_small(
     AxumState(state): AxumState<State>,
     jar: CookieJar,
-    Json(req): Json<SmallBuy>,
+    Json(req): Json<FromWant<SmallBuy>>,
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
-    let id = requests::log_small(&state.db, &me, &req).await?;
+    let id = requests::log_small(&state.db, &me, &req.it, req.want).await?;
     Ok((jar, Json(json!({ "id": id }))).into_response())
 }
 
@@ -831,6 +841,72 @@ pub async fn remove_goal(
     goal_response(&state, &me, jar).await
 }
 
+/// What the member wants, for its page (NOD-65).
+async fn wants_response(state: &State, me: &Me, jar: CookieJar) -> Result<Response> {
+    let mut conn = state.db.acquire().await?;
+    let list = wants::list(&mut conn, me, me.id()).await?;
+    Ok((jar, Json(json!({ "wants": list }))).into_response())
+}
+
+pub async fn wants(AxumState(state): AxumState<State>, jar: CookieJar) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    wants_response(&state, &me, jar).await
+}
+
+pub async fn add_want(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Json(req): Json<Want>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    let id = wants::add(&state.db, &me, &req).await?;
+    Ok((jar, Json(json!({ "id": id }))).into_response())
+}
+
+pub async fn edit_want(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Path(id): Path<i64>,
+    Json(req): Json<Want>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    wants::edit(&state.db, &me, id, &req).await?;
+    wants_response(&state, &me, jar).await
+}
+
+pub async fn remove_want(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Path(id): Path<i64>,
+    Json(_): Json<Empty>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    wants::set_ended(&state.db, &me, id, true).await?;
+    wants_response(&state, &me, jar).await
+}
+
+pub async fn restore_want(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Path(id): Path<i64>,
+    Json(_): Json<Empty>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    wants::set_ended(&state.db, &me, id, false).await?;
+    wants_response(&state, &me, jar).await
+}
+
+pub async fn gift_want(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Path(id): Path<i64>,
+    Json(req): Json<GiftRequest>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    wants::gift(&state.db, &me, id, req.gift).await?;
+    Ok((jar, ok()).into_response())
+}
+
 pub async fn stats(AxumState(state): AxumState<State>, jar: CookieJar) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
     let body = summary::stats(&state.db, &me).await?;
@@ -840,7 +916,7 @@ pub async fn stats(AxumState(state): AxumState<State>, jar: CookieJar) -> Result
 pub async fn gifts(AxumState(state): AxumState<State>, jar: CookieJar) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
     let body = summary::gifts(&state.db, &me).await?;
-    Ok((jar, Json(json!({ "requests": body }))).into_response())
+    Ok((jar, Json(body)).into_response())
 }
 
 // ---------------------------------------------------------------------------
