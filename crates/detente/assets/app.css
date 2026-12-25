@@ -795,6 +795,7 @@ button.good.primary.busy::after { border-color: var(--bg) transparent var(--bg) 
 /* The names of branches have nowhere to break. */
 #merge > .pad { overflow-wrap: anywhere; }
 #review .compose { padding: 0; }
+#review .sure { margin-bottom: 12px; }
 #merge { margin-top: 20px; border-top: 1px solid var(--line); }
 #merge p { margin: 0 0 8px; }
 #merge p[role=status] { margin: 8px 0 0; }

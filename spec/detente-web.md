@@ -816,7 +816,8 @@ submitted. The review's box says when there is one, and what is sent from it sub
 and text, with the comments pending here added. With nothing written, Comment sends it as it is. When
 something in it is refused, the comments that were added are taken back, and stay pending here. It is not
 submitted when the branch has commits the page did not read. A comment sent by itself is refused with
-what to do instead, "Add to review", which then is the first button of a line's box.
+what to do instead, "Add to review", which then is the first button of a line's box. "Discard it" in the
+review's box drops the one begun and its comments, asked about first, with how many of them the page shows.
 
 ### DWEB-101
 Requests to GitHub for one answer are made at once where none needs what another says: the pages of a list

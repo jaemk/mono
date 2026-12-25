@@ -2971,6 +2971,10 @@ enum Act {
         review: u64,
         message: String,
     },
+    /// Drops the review the user began and did not submit (DWEB-100).
+    DiscardReview {
+        id: String,
+    },
     /// Stops a workflow run that is under way (DWEB-55).
     CancelRun {
         run: u64,
@@ -3271,6 +3275,13 @@ async fn act(
             let body = json!({ "message": message.trim(), "event": "DISMISS" });
             let done = github::put(&state, token, &path, body).await;
             done.map(|_| json!({ "dismissed": true }))
+        }
+        Act::DiscardReview { id } => {
+            if !id_ok(&id) || !id.starts_with("PRR_") {
+                return bad(jar, "Not a review.");
+            }
+            let done = mutate(github::DISCARD_REVIEW, json!({ "id": id })).await;
+            done.map(|_| json!({ "discarded": true }))
         }
         Act::CancelRun { run } => {
             let path = format!("{repo}/actions/runs/{run}/cancel");
