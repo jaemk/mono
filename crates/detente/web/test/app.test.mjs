@@ -1577,7 +1577,9 @@ test("files come a hundred at a time, and their rows as they come near", async (
   assert.equal(rows(70), 6);
 });
 
-const button = (root, label) => [...root.querySelectorAll("button")].find((b) => (b.textContent || b.getAttribute("aria-label")) === label);
+const button = (root, label) => [...root.querySelectorAll("button")].find((b) => [b.textContent, b.getAttribute("aria-label")].includes(label));
+/** The box commenting on lines of `file`, or on all of it. */
+const boxIn = (file) => file.querySelector("div.thread > .compose")?.parentElement;
 const settle = (window) => new Promise((r) => window.setTimeout(r, 5));
 const COMMIT = "c".repeat(40);
 
@@ -1656,7 +1658,7 @@ test("lines are commented on, and the pull request reviewed", async () => {
   const holder = a.querySelector(".thread");
   assert.equal(holder.previousSibling.textContent, "2-two");
   holder.querySelector("textarea").value = "why";
-  holder.querySelector("button").click();
+  button(holder, "Comment").click();
   await settle(window);
   assert.deepEqual(sent.at(-1), {
     url: "/api/pull/o/r/7/line", body: { body: "why", path: "a.rs", line: 2, side: "LEFT", commit: COMMIT },
@@ -1667,7 +1669,7 @@ test("lines are commented on, and the pull request reviewed", async () => {
   const review = view.querySelector("#review");
   button(bar, "Review").click();
   assert.equal(scrolled.at(-1), review);
-  const [comment, approve, changes] = review.querySelectorAll("button");
+  const [comment, approve, changes] = review.querySelectorAll(".buttons button");
   const text = review.querySelector("textarea");
   text.value = "looks good";
   comment.click();
@@ -1830,7 +1832,7 @@ test("the changes since a review take comments on the lines all changes have too
   tap("a");
   tap("c");
   a.querySelector(".pick").click();
-  const box = [...a.querySelectorAll(".thread")].find((t) => button(t, "Suggest a change"));
+  const box = boxIn(a);
   assert.equal(box.querySelector("textarea").placeholder, "Comment on lines 1-3");
   button(box, "Suggest a change").click();
   assert.equal(box.querySelector("textarea").value, "```suggestion\na\nb\nc\n```");
@@ -2245,7 +2247,7 @@ test("the newest commit's changes take comments until a newer one is pushed", as
   assert.ok(button(a, "Commit suggestion"));
   const open = async (n, label, text) => {
     numbers()[n].click();
-    const box = [...a.querySelectorAll(".thread")].find((t) => button(t, "Suggest a change"));
+    const box = boxIn(a);
     box.querySelector("textarea").value = text;
     box.querySelector("textarea").dispatchEvent(new window.Event("input"));
     button(box, label).click();
@@ -2283,7 +2285,7 @@ test("the newest commit's changes take comments until a newer one is pushed", as
   await settle(lost.window);
   await pickRange(lost, COMMIT);
   lost.view.querySelector(".file button.n").click();
-  const box = [...lost.view.querySelectorAll(".file .thread")].find((t) => button(t, "Suggest a change"));
+  const box = boxIn(lost.view);
   box.querySelector("textarea").value = "x";
   button(box, "Comment").click();
   await settle(lost.window);
@@ -2391,6 +2393,8 @@ test("lines are commented on in ranges, with suggestions, or kept for the review
   button(holder, "Suggest a change").click();
   assert.equal(holder.querySelector("textarea").value, "```suggestion\none\ntwo\nnew\n```");
   numbers()[5].click();
+  assert.equal(a.querySelectorAll(".thread").length, 2, "what is suggested is kept, as what is typed is");
+  button(holder, "Cancel").click();
   assert.equal(a.querySelectorAll(".thread").length, 1, "another hunk starts again");
   assert.equal(a.querySelector(".thread textarea").placeholder, "Comment on line 9");
   numbers()[2].click();
@@ -4042,8 +4046,24 @@ test("a pull request is edited, assigned, closed, reopened, and merged with its 
   button(view.querySelector("header"), "Edit title, description, or base").click();
   const form = view.querySelector("header .edit");
   assert.deepEqual([form.querySelector("input").value, form.querySelector("textarea").value], ["Old title", "old *text*"]);
+  // Not beside themselves as they were.
+  const seen = () => [view.querySelector("h1"), card(view, "Description")].map((part) => !part.closest("[hidden]"));
+  assert.deepEqual(seen(), [false, false]);
   button(form, "Cancel").click();
-  assert.equal(view.querySelector("header .edit"), null);
+  assert.deepEqual([view.querySelector("header .edit"), seen()], [null, [true, true]], "nothing was changed, so nothing is asked");
+  for (const field of ["input", "textarea", "select"]) {
+    button(view.querySelector("header"), "Edit title, description, or base").click();
+    const other = view.querySelector("header .edit");
+    if (field === "select") other.querySelector(field).append(new window.Option("next", "next", true, true));
+    else other.querySelector(field).value = "Changed";
+    button(other, "Cancel").click();
+    assert.match(other.textContent, /Discard your edit\?/, field);
+    button(other.querySelector(".sure"), "Cancel").click();
+    assert.ok(button(other, "Save"), "it goes on");
+    button(other, "Cancel").click();
+    button(other, "Discard").click();
+    assert.deepEqual([view.querySelector("header .edit"), seen()], [null, [true, true]]);
+  }
   button(view.querySelector("header"), "Edit title, description, or base").click();
   view.querySelector("header .edit input").value = "New `title`";
   view.querySelector("header .edit textarea").value = "";
@@ -4241,6 +4261,13 @@ test("unchanged lines are shown, and images before and after", async () => {
   assert.deepEqual(held('    "a string as long as the line"', "a.rs"), [undefined, true]);
   assert.deepEqual(held('    "a_string_as_long_as_the_line"', "a.rs"), ["    ", true]);
   assert.deepEqual(held("a_name_as_long_as_the_line_is", "a.rs"), [undefined, true]);
+  // Code set in by 4 spaces a level is told from that by 2, for a phone to draw it narrower.
+  const set = async (...indents) => {
+    const patch = `@@ -1,1 +1,${indents.length} @@\n${indents.map((n) => `+${" ".repeat(n)}x`).join("\n")}`;
+    const { view } = await page("/pr/o/r/7", answers(p, [file("a.rs", { patch })]));
+    return view.querySelector(".file .diff").classList.contains("fours");
+  };
+  assert.deepEqual([await set(0, 4, 8, 5, 5, 5, 12), await set(4, 8, 2), await set(2, 4, 6), await set(0, 0)], [true, false, false, false]);
 
   // Long lines wrap unless that is turned off, which the next visit keeps.
   const wrap = view.querySelector(".wrap input");
@@ -4424,10 +4451,10 @@ test("long gaps open 20 lines at a time, and the files are listed to go to", asy
     button(row, label).click();
     await settle(window);
   };
-  assert.equal(gaps()[0].textContent, "78 unchanged lines 20 after 20 before fn far() {");
+  assert.equal(gaps()[0].textContent, "78 unchanged lines fn far() {");
   await press(gaps()[0], "20 after");
   assert.deepEqual(lines().slice(0, 4), ["1-a", "1+b", "2line 2", "3line 3"]);
-  assert.equal(gaps()[0].textContent, "58 unchanged lines 20 after 20 before fn far() {");
+  assert.equal(gaps()[0].textContent, "58 unchanged lines fn far() {");
   await press(gaps()[0], "20 before");
   assert.equal(gaps()[0].nextElementSibling.textContent, "60line 60");
   assert.ok(lines().includes("79line 79") && !lines().includes("59line 59"));
@@ -4435,11 +4462,11 @@ test("long gaps open 20 lines at a time, and the files are listed to go to", asy
   assert.deepEqual([gaps()[0].textContent, lines().filter((l) => /line/.test(l)).length], ["fn far() {", 78]);
   // After the last hunk: 20, then the count is known.
   await press(gaps()[1], "More of the file");
-  assert.equal(gaps()[1].textContent, "all 30 20 after ");
+  assert.equal(gaps()[1].textContent, "30 more lines ");
   assert.equal(a.querySelector(".diff").style.getPropertyValue("--digits"), "3");
   await press(gaps()[1], "20 after");
-  assert.equal(gaps()[1].textContent, "all 10 ");
-  await press(gaps()[1], "all 10");
+  assert.equal(gaps()[1].textContent, "10 more lines ");
+  await press(gaps()[1], "10 more lines");
   assert.equal(gaps().length, 1);
   assert.equal(lines().at(-1), "130line 130");
 
@@ -5298,17 +5325,17 @@ test("the bar has what can be used: marking the file read without threads, mergi
     return { ...made, places: shown(made.bar.querySelector(".sheet")).slice(0, -5) };
   };
   const all = await places({});
-  assert.deepEqual(all.places, ["Top", "Conversation", "Checks", "Commits", "Files", "Merge"]);
+  assert.deepEqual(all.places, ["Top", "Conversation", "Checks", "Commits", "Files", "Find in the changes", "Merge"]);
   button(all.bar, "Conversation").click();
   assert.match(all.scrolled.at(-1).textContent, /^Conversation/);
   assert.equal(all.scrolled.at(-1).open, true);
   const nothing = { commits: { nodes: [] }, comments: { totalCount: 0, nodes: [] }, reviews: { nodes: [] } };
-  assert.deepEqual((await places(nothing)).places, ["Top", "Commits", "Files", "Merge"]);
+  assert.deepEqual((await places(nothing)).places, ["Top", "Commits", "Files", "Find in the changes", "Merge"]);
 
   // One's own is merged, or commented on by one who can not merge it, and once it is merged.
   const mine = await places({ viewerDidAuthor: true });
   assert.deepEqual([shown(mine.bar)[2], mine.view.querySelector("#review h2").textContent], ["Merge", "Comment"]);
-  assert.deepEqual(mine.places, ["Top", "Conversation", "Checks", "Commits", "Files", "Comment"]);
+  assert.deepEqual(mine.places, ["Top", "Conversation", "Checks", "Commits", "Files", "Find in the changes", "Comment"]);
   [...mine.bar.children].find((b) => b.textContent === "Merge").click();
   assert.equal(mine.scrolled.at(-1).id, "merge");
   button(mine.bar, "Comment").click();
@@ -5353,6 +5380,77 @@ test("threads are gone through as the page has them, from what is on the screen"
   b.getBoundingClientRect = () => ({ top: 300, bottom: 340, height: 40 });
   boxes.T4.getBoundingClientRect = () => ({ top: 0, bottom: 0, height: 0 });
   assert.deepEqual(through(on, 1), ["T4"]);
+});
+
+test("text is found in the changes, also in files that are closed", async () => {
+  const files = [file("a.rs", { patch: "@@ -1,2 +1,3 @@ fn needle() {\n let a = 1;\n-old Needle(a)\n+new needle(needle)\n+x" }), file("b.rs"), file("c.rs", { patch: "@@ -1,1 +1,1 @@\n-a\n+b needle" })];
+  const { view, bar, window, scrolled } = await page("/pr/o/r/7", answers(pull({ id: "P1", headRefOid: COMMIT }), files, ["c.rs"]), (w) => {
+    w.CSS.highlights = new Map();
+    w.Highlight = class { constructor(...ranges) { this.said = ranges.map(String); } };
+  });
+  const finding = view.querySelector(".finding");
+  const [input, status] = [finding.querySelector("input"), finding.querySelector("[role=status]")];
+  const [back, on, close] = finding.querySelectorAll("button");
+  const type = (text) => {
+    input.value = text;
+    input.dispatchEvent(new window.Event("input"));
+    return status.textContent;
+  };
+  const key = (key, extra = {}) => input.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...extra }));
+  const now = () => [status.textContent, view.querySelector(".ln.at")?.textContent, window.CSS.highlights.get("found")?.said];
+  assert.equal(finding.hidden, true);
+  button(bar, "More").click();
+  button(bar, "Find in the changes").click();
+  assert.deepEqual([finding.hidden, window.document.activeElement, bar.querySelector(".sheet").hidden], [false, input, true]);
+  assert.deepEqual([type(""), back.disabled, on.disabled], ["", true, true]);
+  assert.deepEqual([type("nothing of it"), on.disabled], ["None", true]);
+  key("Enter");
+  assert.deepEqual(now(), ["None", undefined, undefined]);
+  // The name of a hunk is of a line that is not among the changes.
+  assert.deepEqual([type("NEEDLE"), on.disabled], ["3 lines", false]);
+  key("Enter");
+  assert.deepEqual(now(), ["1 of 3", "2-old Needle(a)", ["Needle"]]);
+  assert.equal(scrolled.at(-1), view.querySelector(".ln.at"));
+  on.click();
+  assert.deepEqual(now(), ["2 of 3", "2+new needle(needle)", ["needle", "needle"]]);
+  // Into a file that is viewed, whose lines were not made.
+  const c = view.querySelectorAll(".file")[2];
+  assert.equal(c.querySelector(".ln"), null);
+  on.click();
+  assert.deepEqual(now(), ["3 of 3", "1+b needle", ["needle"]]);
+  assert.equal(c.querySelector(".diff").hidden, false);
+  on.click();
+  assert.equal(status.textContent, "1 of 3");
+  key("Enter", { shiftKey: true });
+  assert.equal(status.textContent, "3 of 3");
+  back.click();
+  assert.equal(status.textContent, "2 of 3");
+  // Read on by hand, it goes on from what is on the screen.
+  const [a, b] = view.querySelectorAll(".file");
+  const at = (element, top) => { element.getBoundingClientRect = () => ({ top, bottom: top + 100, height: 100 }); };
+  for (const line of a.querySelectorAll(".ln")) at(line, -500);
+  at(c.querySelector(".ln.add"), 2000);
+  at(b, 0);
+  on.click();
+  assert.equal(status.textContent, "3 of 3");
+  key("Escape");
+  assert.deepEqual([finding.hidden, now()], [true, ["3 of 3", undefined, undefined]]);
+  // With a keyboard; what was found is there to be found again.
+  const slash = new window.KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true });
+  view.dispatchEvent(slash);
+  assert.deepEqual([finding.hidden, status.textContent, slash.defaultPrevented], [false, "3 lines", true]);
+  close.click();
+  assert.equal(finding.hidden, true);
+
+  // On a phone its keyboard makes room for what is found, and a browser that can not mark it shows the line.
+  const phone = await page("/pr/o/r/7", answers(pull({ id: "P1", headRefOid: COMMIT }), files), (w) => { w.matchMedia = (query) => ({ matches: query === "(pointer: coarse)", addEventListener() {} }); });
+  button(phone.bar, "Find in the changes").click();
+  const box = phone.view.querySelector(".finding input");
+  box.value = "needle";
+  box.dispatchEvent(new phone.window.Event("input"));
+  button(phone.view, "Next line found").click();
+  assert.notEqual(phone.window.document.activeElement, box);
+  assert.equal(phone.view.querySelector(".ln.at").textContent, "2-old Needle(a)");
 });
 
 test("a comment is hidden for everyone, and one hidden is a line until asked for", async () => {
@@ -5534,9 +5632,72 @@ test("an edit that was not saved is offered again, and one put back to what it w
 
   // Cancel forgets it.
   button(second.view.querySelector(".edit"), "Cancel").click();
+  button(second.view.querySelector(".edit"), "Discard").click();
   button(second.view.querySelector("#issuecomment-1"), "Cancel").click();
   assert.deepEqual([second.store(), again[0].isConnected], [null, false]);
   assert.deepEqual(second.edits().map((field) => field.value), ["It", "theirs", "first"]);
+});
+
+test("what is written is marked up by a tap, and a suggestion made in any box on the head's lines", async () => {
+  const PATCH3 = "@@ -1,2 +1,3 @@\n one\n-old\n+new\n+more";
+  const nodes = [
+    thread({ id: "T1", line: 3, startLine: 2 }), thread({ id: "T2", line: 2, diffSide: "LEFT" }), thread({ id: "T3", line: null, subjectType: "FILE" }), thread({ id: "T4", line: 40 }),
+  ].map((t) => ({ ...t, comments: { totalCount: 1, nodes: [said("<p>so</p>", { id: `C${t.id}`, body: "so", viewerCanUpdate: true })] } }));
+  const { view, window } = await page("/pr/o/r/7", answers(pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 4, nodes } }), [file("a.rs", { patch: PATCH3 })]));
+  const review = view.querySelector("#review");
+  const box = review.querySelector("textarea");
+  let changes = 0;
+  box.addEventListener("input", () => { changes += 1; });
+  /** What is written after `name` is pressed with what is between the bars of `text` chosen, the bar being where writing goes on. */
+  const marked = (name, text) => {
+    const [from, to = from] = [text.indexOf("|"), text.lastIndexOf("|") - 1];
+    box.value = text.replaceAll("|", "");
+    box.setSelectionRange(from, Math.max(from, to));
+    button(review, name).click();
+    assert.equal(box.selectionStart, box.selectionEnd);
+    assert.equal(window.document.activeElement, box);
+    return `${box.value.slice(0, box.selectionEnd)}|${box.value.slice(box.selectionEnd)}`;
+  };
+  assert.equal(marked("Code", "use |here"), "use `|`here");
+  assert.equal(marked("Code", "use |cargo| here"), "use `cargo`| here");
+  assert.equal(marked("Code", "|a\n```\nb|"), "````\na\n```\nb\n````|");
+  assert.equal(marked("Quote", "one\ntw|o\nthr|ee\nfour"), "one\n> two\n> three|\nfour");
+  assert.equal(marked("Quote", "one\n> tw|o"), "one\ntwo|");
+  assert.equal(marked("Quote", "|\none"), "> |\none");
+  assert.equal(marked("List", "|one\n- two|"), "- one\n- - two|");
+  assert.equal(marked("List", "|"), "- |");
+  assert.equal(marked("Link", "see |"), "see [|]()");
+  assert.equal(marked("Link", "see |this|"), "see [this](|)");
+  assert.equal(marked("Link", "see |https://a.b/c|"), "see [|](https://a.b/c)");
+  assert.equal(changes, 11, "it is kept as what is typed is");
+  assert.equal(button(review, "Suggest a change"), undefined, "there is no line to change");
+  // The keyboard stays, and there is nothing to mark up while the preview shows.
+  const down = new window.Event("pointerdown", { bubbles: true, cancelable: true });
+  button(review, "Code").dispatchEvent(down);
+  assert.ok(down.defaultPrevented);
+
+  // On lines of the head, with what they say, to go on from the last of them.
+  const [t3, t4, t2, t1] = view.querySelectorAll("details.thread");
+  assert.deepEqual([t3, t4, t2, t1].map((t) => Boolean(button(t, "Suggest a change"))), [false, false, false, true]);
+  const reply = t1.querySelector("textarea");
+  reply.value = "Like this?";
+  button(t1, "Suggest a change").click();
+  assert.equal(reply.value, "Like this?\n```suggestion\nnew\nmore\n```");
+  assert.equal(reply.selectionStart, reply.value.length - 4);
+  // The same in a comment being changed, and in one waiting for the review.
+  button(t1.querySelector(".said"), "Edit").click();
+  assert.ok(button(t1.querySelector(".said"), "Suggest a change"));
+  view.querySelectorAll(".file .ln .n")[2].click();
+  const line = boxIn(view.querySelector(".file"));
+  line.querySelector("textarea").value = "why";
+  button(line, "Add to review").click();
+  await settle(window);
+  const pending = view.querySelector(".thread.pending");
+  button(pending, "Edit").click();
+  button(pending, "Suggest a change").click();
+  assert.equal(pending.querySelector("textarea").value, "why\n```suggestion\nnew\n```");
+  button(pending, "Cancel").click();
+  assert.equal(pending.querySelector(".draft").textContent, "why");
 });
 
 test("a mention is finished with a tap, and an issue has a bar", async () => {
@@ -7216,7 +7377,7 @@ test("while a pull request is merged there is nothing else to press, and what fa
   assert.equal(sent.at(-1).body.message, "Why it changed.");
   assert.match(merge.textContent, /^MergeMerged into main\./);
   // It is commented on from now on, once there is a text.
-  assert.deepEqual([...review.querySelectorAll("button")].filter((b) => !b.hidden).map((b) => b.textContent), ["Comment", "Preview"]);
+  assert.deepEqual([...review.querySelectorAll("button")].filter((b) => !b.hidden).map((b) => b.textContent).filter(Boolean), ["Preview", "Comment"]);
   assert.ok(review.querySelector(".compose.quiet"));
   assert.equal(review.querySelector(".compose.used"), null);
   review.querySelector("textarea").focus();
@@ -7290,10 +7451,10 @@ test("checks the base asks for are marked, labels have their color, and Copilot 
 test("a suggestion holding code blocks is read and written whole", async () => {
   const { made } = await page("/", { "/api/me": [401, {}], "/api/pulls": [401, {}] });
   const code = "```js\nlet a;\n```";
-  assert.equal(made.suggesting("a"), "```suggestion\na\n```");
-  assert.equal(made.suggesting(code), `\`\`\`\`suggestion\n${code}\n\`\`\`\``);
+  assert.equal(made.fenced("a", "suggestion"), "```suggestion\na\n```");
+  assert.equal(made.fenced(code, "suggestion"), `\`\`\`\`suggestion\n${code}\n\`\`\`\``);
   const of = made.suggestionOf;
-  assert.equal(of(`Like this:\r\n${made.suggesting(code)}\r\nok?`), `${code}\n`);
+  assert.equal(of(`Like this:\r\n${made.fenced(code, "suggestion")}\r\nok?`), `${code}\n`);
   assert.equal(of("~~~ suggestion\nx\n~~~"), "x\n");
   assert.equal(of("  ```suggestion\n    x\n  ```"), "  x\n");
   assert.equal(of("```suggestion\n```"), "", "the lines are taken out");

@@ -184,9 +184,10 @@ A review comment on the head's lines holding a ` ```suggestion ` block offers "C
 suggestion", which commits the block's text in place of the comment's lines to the head branch,
 only when the branch is still at the commit the page read or made. "Add to batch" keeps it to
 be committed with others as one commit. A suggestion below lines already committed from the page
-is moved by the lines those added or removed, and one for the same lines is refused. The line
-comment box has "Suggest a change", which puts the commented lines in such a block. A block is
-read as Markdown is, so one holding code blocks of its own is in a longer fence.
+is moved by the lines those added or removed, and one for the same lines is refused. A box to write
+in about the head's lines (a new comment, a reply, one being edited) has "Suggest a change", which
+puts those lines in such a block, to be changed there. A block is read as Markdown is, so one holding
+code blocks of its own is in a longer fence.
 
 ### DWEB-26
 With a line comment box open, tapping another line on the same side of the same hunk makes the
@@ -215,7 +216,7 @@ how many commits it is of and what is done with them ("Merge 3 commits", "Squash
 review's heading how many are reviewed. Auto-merge names no number, as it takes the commits pushed
 until then too. One the
 user may change can be closed (asked first) and opened again, its title and description
-edited under the header, and users assigned or unassigned, with the repository's assignable
+edited under the header (in place of both, and Cancel asks first when something was changed), and users assigned or unassigned, with the repository's assignable
 users offered. An edit is refused when the description was edited since the page read it, and what was
 written stays. An edit of the title, the description, or a comment that was not saved is kept like other
 text (DWEB-17) while it differs from what is there, and offered when it is edited again. The way to merge
@@ -263,7 +264,7 @@ shown and counted, though GitHub counts the cancelled ones of the run before as 
 ### DWEB-32
 The "N unchanged lines" row before a hunk, one line high with the hunk's heading, shows those
 lines of the head's file: all of them, or with more than 20, 20 at a time after the code above
-or before the code below. A row after the last hunk shows the rest of the file the same way, unless the
+or before the code below, by an arrow for each, which the heading gives way to. A row after the last hunk shows the rest of the file the same way, unless the
 diff shows where the file ends. The files of a range, a commit, or a comparison have these too.
 
 ### DWEB-33
@@ -418,7 +419,7 @@ light, or dark), the code's size, and the tab width. A pull request's bar has Mo
 the conversation, checks, commits, files, stack, review, and merge box those there are and the bar does not lead to, sharing the page's link (the system's share sheet, else
 the clipboard), reading it again, GitHub, and on a wide screen the desktop app
 (`detente://pr/...`). With a keyboard, `j` and `k` go through the
-files, `n` and `p` the open threads, and `v` marks the file gone to as viewed or not. Resolved
+files, `n` and `p` the open threads, and `v` marks the file gone to as viewed or not, and `/` finds (DWEB-110). Resolved
 threads can be hidden, and a file's open threads resolved together, asked about first. A page is a skeleton
 until it is read; the page is not announced whole on every change, a file's header names the
 body it opens, and the keys stay on a comment once it is posted.
@@ -864,6 +865,22 @@ A file ends in one button as wide as the screen, "Mark viewed". What else can be
 head, in reach wherever in it one reads: a comment on the file, the whole file or back to its changes, editing
 it, and resolving its open threads when there are several, which says how many of them are outdated. The menu
 goes when something else is touched, or with Escape.
+
+### DWEB-108
+Over each box a comment or a description is written in is a row of what marks up the text: code, a
+quote, a list, and a link, each around what is chosen or at the place written at, then "Suggest a
+change" where one can be made (DWEB-25), Preview (DWEB-54), and Cancel. It is one row at 360px, and
+only shows once a box that waits for an answer is written in. What sends the text is under the box.
+
+### DWEB-109
+Code set in by 4 spaces a level is drawn on a phone as if by 2, as a tab is, or by the chosen tab width
+when that is less than 4. What is copied, and code set in by 2, stays as it is.
+
+### DWEB-110
+"Find in the changes", in a pull request's More, puts a box in the bar's place that says how many lines of the
+changes shown have what is written, in whatever case. The arrows beside it, or Enter, go through those lines, from
+the top of the screen on, with "3 of 12", and open a file that is closed or was not drawn yet. The line gone to is
+marked, and what was found in it. The files are found by their names in the Files card (DWEB-14).
 
 ### DWEB-120
 A run says beside how it stands how many of its jobs failed, or are done while it goes on ("failed: 2 of 14
