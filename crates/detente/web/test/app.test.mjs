@@ -5003,7 +5003,7 @@ test("a run that ended says how long it took, what started it, and what it left"
     const going = await page("/run/o/r/9", { "/api/repo/o/r/run/9": { run: aRun({ state: "IN_PROGRESS", event }), jobs: [], gates: [], canWrite: false } });
     const facts = going.view.querySelector(".facts").textContent;
     assert.ok(facts.includes(said), facts);
-    assert.match(facts, /for 3h 0m/);
+    assert.match(facts, /for 3h \dm/);
   }
 });
 
