@@ -4171,6 +4171,10 @@ async fn notified(
         "notified".into(),
         json!([method.as_str(), uri.to_string(), body]),
     ));
+    if uri.path().ends_with("/99") {
+        let said = json!({ "message": "Not that one" });
+        return (StatusCode::UNPROCESSABLE_ENTITY, Json(said)).into_response();
+    }
     if method != "GET" {
         return StatusCode::RESET_CONTENT.into_response();
     }
@@ -4191,13 +4195,58 @@ async fn notified(
 
 /// DWEB-83
 #[tokio::test]
-async fn notifications_are_read_and_done_with_by_an_oauth_sign_in() {
-    let wide = Config {
+async fn several_notifications_are_marked_until_one_is_refused() {
+    let (server, github) = site_with(wide()).await;
+    let several = "/api/notifications/several";
+    sign_in(&server).await;
+    let act = |action: &str, ids: Vec<u64>| {
+        write(&server, several, json!({ "action": action, "ids": ids }))
+    };
+    act("done", vec![1]).await.assert_status_forbidden();
+    sign_in_wide(&server).await;
+    act("read", vec![1, 2])
+        .await
+        .assert_json(&json!({ "done": [1, 2] }));
+    // Those asked for with it are answered, and no more are asked for.
+    let some = (1..10).chain([99]).chain(11..=20).collect();
+    let marked = act("done", some).await;
+    marked.assert_json(&json!({ "done": (1..10).collect::<Vec<u64>>() }));
+    let none = act("done", vec![99]).await;
+    assert!(none.text().contains("Not that one"));
+    act("done", (1..=51).collect())
+        .await
+        .assert_status_bad_request();
+    let asked = asked(&github, "notified");
+    assert_eq!(asked.len(), 13);
+    assert_eq!(
+        [&asked[0], &asked[2]],
+        [
+            &json!(["PATCH", "/notifications/threads/1", {}]),
+            &json!(["DELETE", "/notifications/threads/1", null])
+        ]
+    );
+}
+
+/// A site that offers the OAuth sign in too.
+fn wide() -> Config {
+    Config {
         oauth_client_id: "Ov1.wide".into(),
         oauth_client_secret: "wsecret".into(),
         ..config(ORIGIN)
-    };
-    let (server, github) = site_with(wide).await;
+    }
+}
+
+async fn sign_in_wide(server: &TestServer) {
+    let response = server.get("/login?with=oauth").await;
+    let url = reqwest::Url::parse(&location(&response)).unwrap();
+    let sent: HashMap<String, String> = url.query_pairs().into_owned().collect();
+    callback(server, "good", &sent["state"]).await;
+}
+
+/// DWEB-83
+#[tokio::test]
+async fn notifications_are_read_and_done_with_by_an_oauth_sign_in() {
+    let (server, github) = site_with(wide()).await;
     server
         .get("/api/notifications")
         .await
@@ -4213,10 +4262,7 @@ async fn notifications_are_read_and_done_with_by_an_oauth_sign_in() {
     }
     assert!(asked(&github, "notified").is_empty());
 
-    let response = server.get("/login?with=oauth").await;
-    let url = reqwest::Url::parse(&location(&response)).unwrap();
-    let sent: HashMap<String, String> = url.query_pairs().into_owned().collect();
-    callback(&server, "good", &sent["state"]).await;
+    sign_in_wide(&server).await;
     let listed: Value = server.get("/api/notifications").await.json();
     assert_eq!(
         listed,

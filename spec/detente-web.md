@@ -687,7 +687,8 @@ box to comment in, and sharing it.
 in, or all, 50 at a time. Each says why GitHub sent it, what asks something of the reader standing out,
 and how its pull request or issue stands. A tap opens it, at the comment it is for, and marks it read;
 the circle beside it marks it done, which takes it off the list. All can be marked read (asked first), but
-for those that came since the list was read. What has no page here leads to GitHub. The first page has a
+for those that came since the list was read; of those they take part in, the ones listed are, and the
+question says how many. The list is then read again in place. What has no page here leads to GitHub. The first page has a
 bell with how many are not read. When there are more repositories than one, those of one can be chosen
 (`repo=OWNER/NAME`), and marked read. GitHub gives them to an OAuth app's token only (DWEB-48): signed in with
 the GitHub App there is no bell, and the page says so and offers the other sign in.
