@@ -5405,6 +5405,55 @@ test("come back to, the notifications read are where they were, and those done w
   assert.deepEqual(shown(), ["1"]);
 });
 
+test("the page of a notification is done with it, and leads to the next one", async () => {
+  const hours = (n) => new Date(Date.now() - n * 3600e3).toISOString();
+  const note = (id, extra = {}) => ({ id, unread: true, reason: "mention", updatedAt: hours(Number(id)), title: `Note ${id}`, kind: "PullRequest", repo: "o/r", number: 7, path: `/pr/o/r/${id}`, url: null, state: "OPEN", ...extra });
+  const rows = [note("1"), note("7", { path: "/pr/o/r/7#issuecomment-1" }), note("8", { unread: false }), note("9", { path: null, url: "https://github.com/o/r/discussions" }), note("10", { kind: "Issue", path: "/issue/o/r/10" }), note("11")];
+  const inbox = await page("/notifications", { "/api/who": { login: "me", wide: true }, "/api/notifications?page=1": { rows, more: false }, "/api/notifications/7": {} });
+  inbox.window.document.addEventListener("click", (event) => event.preventDefault());
+  const { view } = inbox;
+  view.querySelectorAll(".note > a")[1].click();
+  let store = inbox.window.sessionStorage.getItem("inbox");
+  const at = (path, given) => page(path, given, (w) => {
+    w.sessionStorage.setItem("inbox", store);
+    w.document.addEventListener("click", (event) => { if (event.target.closest("a")) event.preventDefault(); });
+  });
+  const given = { ...answers(pull(), [file("a.rs")]), "/api/notifications/7": [502, { error: "GitHub said no" }], "/api/notifications/10": {}, "/api/notifications/11": {} };
+  const { window, top, sent } = await at("/pr/o/r/7", given);
+  const trail = () => top.querySelector(".trail");
+  assert.equal(trail().textContent, "NotificationsDoneNext (2)", "but for what was read, and what is only on GitHub");
+  button(trail(), "Done").click();
+  await settle(window);
+  assert.match(trail().textContent, /GitHub said no/);
+  assert.equal(button(trail(), "Done").disabled, false);
+  given["/api/notifications/7"] = {};
+  button(trail(), "Done").click();
+  await settle(window);
+  assert.deepEqual(sent.map((s) => [s.url, s.body]), Array(2).fill(["/api/notifications/7", { action: "done" }]));
+  assert.equal(trail().textContent, "NotificationsDone with itNext (2)");
+  button(top, "Refresh").click();
+  await settle(window);
+  assert.equal(trail().textContent, "NotificationsDone with itNext (2)");
+  const next = trail().querySelector("a.button");
+  assert.deepEqual([next.getAttribute("href"), next.title], ["/issue/o/r/10", "Note 10"]);
+  next.click();
+  assert.deepEqual(sent.at(-1), { url: "/api/notifications/10", body: { action: "read" } });
+  store = window.sessionStorage.getItem("inbox");
+
+  // From that one it is one more, and no page that was not led to has any of it.
+  const second = await at("/issue/o/r/10", {});
+  assert.match(second.top.querySelector(".trail").textContent, /Next \(1\)/);
+  second.top.querySelector(".trail a.button").click();
+  store = second.window.sessionStorage.getItem("inbox");
+  assert.equal((await at("/pr/o/r/11", {})).top.querySelector(".trail").textContent, "NotificationsDone");
+  assert.equal((await at("/pr/o/r/7", given)).top.querySelector(".trail"), null);
+
+  // Gone back to, the notifications show it at once.
+  inbox.window.sessionStorage.setItem("inbox", store);
+  inbox.window.dispatchEvent(new inbox.window.PageTransitionEvent("pageshow", { persisted: true }));
+  assert.deepEqual([...view.querySelectorAll(".note")].map((n) => `${n.querySelector("b").textContent.slice(5)}${n.classList.contains("seen") ? " read" : ""}`), ["1", "8 read", "9", "10 read", "11 read"]);
+});
+
 const card = (view, name) =>[...view.querySelectorAll("details.card")].find((c) => c.querySelector("summary").textContent.startsWith(name));
 /** Presses `label` in the menu at the head of `file`. */
 const onFile = (file, label) => {

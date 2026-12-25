@@ -938,3 +938,8 @@ does not say.
 Come back to in the same tab, the notifications (DWEB-83) read since are still where they were, drawn as read,
 though GitHub lists them no more, so that no row moves under a finger. Those done with stay gone when an
 answer from before comes later, until something new is on them. Refreshed or opened anew, the list is GitHub's.
+
+### DWEB-126
+A page here that a notification led to has a line under the repository's tabs: to be done with that
+notification, and to go on to the next unread one that was listed after it and has a page here, with how many
+there are. The next one is marked read as when it is opened from the list.

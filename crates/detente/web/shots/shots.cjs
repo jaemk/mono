@@ -371,6 +371,9 @@ function answer(url) {
   await shot("home-oauth");
   await open("/notifications", ".note");
   await shot("notifications");
+  await page.locator(".note > a").first().click();
+  await page.locator(".trail .button").waitFor();
+  await shot("trail");
   wide = false;
   await open("/pr/cli/cli", "a.row");
   await shot("repo");
