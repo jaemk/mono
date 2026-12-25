@@ -13,6 +13,7 @@ use ring::rand::SystemRandom;
 use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_FIXED_SIGNING};
 use serde_json::{json, Value};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tokio::task::JoinSet;
 use tracing::{error, info, warn};
 
 /// How long a push service holds a push for a device that is off.
@@ -22,7 +23,9 @@ const TOKEN_SECS: u64 = 12 * 3600;
 /// Longest subscription endpoint accepted.
 pub const MAX_ENDPOINT_CHARS: usize = 1000;
 /// Most notifications claimed for pushing at a time.
-const CLAIM_LIMIT: i64 = 200;
+pub const CLAIM_LIMIT: i64 = 200;
+/// Most pushes on their way at once.
+const SENDS_AT_ONCE: usize = 16;
 /// How often the pusher looks for notifications nobody kicked it about.
 const POLL: Duration = Duration::from_secs(30);
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
@@ -107,6 +110,11 @@ pub fn check_endpoint(endpoint: &str, hosts: &[String], allow_http: bool) -> Res
     let url = Url::parse(endpoint).map_err(|_| bad())?;
     let scheme_ok = url.scheme() == "https" || (allow_http && url.scheme() == "http");
     if !scheme_ok || !url.username().is_empty() || url.password().is_some() {
+        return Err(bad());
+    }
+    // no push service has a port of its own, and one that doesn't answer
+    // would hold up a push until it times out
+    if url.port().is_some() && !allow_http {
         return Err(bad());
     }
     match url.host_str() {
@@ -295,44 +303,73 @@ async fn send(state: &State, vapid: &Vapid, endpoint: &str) -> anyhow::Result<De
     })
 }
 
-/// Claim the notifications not yet pushed and push each of their members'
-/// devices once. A device whose subscription is gone is forgotten. Returns
-/// the pushes sent.
-pub async fn run(state: &State) -> anyhow::Result<usize> {
+/// Push subscription `id`'s device, which is forgotten if the subscription is
+/// gone. Whether the push was sent.
+async fn deliver(state: State, id: i64, endpoint: String) -> bool {
     let Some(vapid) = &state.push.vapid else {
-        return Ok(0);
+        return false;
     };
-    // one statement, so the devices are the ones subscribed when the
-    // notifications were claimed
-    let subs: Vec<(i64, String)> = sqlx::query_as(
-        "WITH claimed AS (
-             UPDATE notifications SET pushed = true
-             WHERE id IN (SELECT id FROM notifications WHERE NOT pushed AND hold_until IS NULL
-                          ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED)
-             RETURNING member_id
-         )
-         SELECT id, endpoint FROM push_subs
-         WHERE member_id IN (SELECT member_id FROM claimed)",
-    )
-    .bind(CLAIM_LIMIT)
-    .fetch_all(&state.db)
-    .await?;
-    let mut sent = 0;
-    for (id, endpoint) in subs {
-        match send(state, vapid, &endpoint).await {
-            Ok(Delivery::Sent) => sent += 1,
-            Ok(Delivery::Gone) => {
-                info!("nod push subscription {id} is gone");
-                sqlx::query("DELETE FROM push_subs WHERE id = $1")
-                    .bind(id)
-                    .execute(&state.db)
-                    .await?;
+    match send(&state, vapid, &endpoint).await {
+        Ok(Delivery::Sent) => return true,
+        Ok(Delivery::Gone) => {
+            info!("nod push subscription {id} is gone");
+            let gone = sqlx::query("DELETE FROM push_subs WHERE id = $1")
+                .bind(id)
+                .execute(&state.db)
+                .await;
+            if let Err(e) = gone {
+                warn!("nod push subscription {id} is gone but still kept: {e}");
             }
-            Ok(Delivery::Failed(status)) => warn!("nod push to subscription {id}: {status}"),
-            Err(e) => warn!("nod push to subscription {id}: {e:#}"),
+        }
+        Ok(Delivery::Failed(status)) => warn!("nod push to subscription {id}: {status}"),
+        Err(e) => warn!("nod push to subscription {id}: {e:#}"),
+    }
+    false
+}
+
+/// Claim the notifications not yet pushed, [`CLAIM_LIMIT`] at a time until
+/// there are none, and push each of their members' devices once for each
+/// claim. Returns the pushes sent.
+pub async fn run(state: &State) -> anyhow::Result<usize> {
+    if state.push.vapid.is_none() {
+        return Ok(0);
+    }
+    let mut sent = 0;
+    loop {
+        // one statement, so the devices are the ones subscribed when the
+        // notifications were claimed
+        let rows: Vec<(i64, Option<i64>, Option<String>)> = sqlx::query_as(
+            "WITH claimed AS (
+                 UPDATE notifications SET pushed = true
+                 WHERE id IN (SELECT id FROM notifications WHERE NOT pushed AND hold_until IS NULL
+                              ORDER BY id LIMIT $1 FOR UPDATE SKIP LOCKED)
+                 RETURNING member_id
+             )
+             SELECT c.n, s.id, s.endpoint FROM (SELECT count(*) AS n FROM claimed) c
+             LEFT JOIN push_subs s ON s.member_id IN (SELECT member_id FROM claimed)",
+        )
+        .bind(CLAIM_LIMIT)
+        .fetch_all(&state.db)
+        .await?;
+        let claimed = rows.first().map_or(0, |(n, ..)| *n);
+        let mut sending = JoinSet::new();
+        for (_, id, endpoint) in rows {
+            let (Some(id), Some(endpoint)) = (id, endpoint) else {
+                continue;
+            };
+            // a device that takes its time holds up only its own place
+            if sending.len() >= SENDS_AT_ONCE {
+                sent += usize::from(matches!(sending.join_next().await, Some(Ok(true))));
+            }
+            sending.spawn(deliver(state.clone(), id, endpoint));
+        }
+        while let Some(done) = sending.join_next().await {
+            sent += usize::from(matches!(done, Ok(true)));
+        }
+        if claimed < CLAIM_LIMIT {
+            return Ok(sent);
         }
     }
-    Ok(sent)
 }
 
 /// Push whenever notifications are written, and now and then regardless.
@@ -441,6 +478,9 @@ pub mod tests {
         assert!(!ok("https://evilfcm.googleapis.com/x"));
         assert!(!ok("https://push.apple.com/x"));
         assert!(!ok("https://user:pw@fcm.googleapis.com/x"));
+        assert!(!ok("https://fcm.googleapis.com:81/x"));
+        // the usual one is as good as none
+        assert!(ok("https://fcm.googleapis.com:443/x"));
         assert!(!ok("https://127.0.0.1/x"));
         assert!(!ok("not a url"));
         assert!(!ok(&format!(

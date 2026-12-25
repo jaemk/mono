@@ -90,26 +90,42 @@ pub fn token_hash(token: &str) -> String {
     hex::encode(crate::crypto::sha256(token.as_bytes()))
 }
 
-/// Password checks per client address: a bucket of [`AUTH_BURST`] that
-/// refills one every [`AUTH_REFILL_SECS`]. Each machine keeps its own.
-#[derive(Default)]
+/// A bucket for each key, of `burst` that refills one every `refill_secs`.
+/// By default it is for password checks per client address: [`AUTH_BURST`]
+/// and [`AUTH_REFILL_SECS`]. Each machine keeps its own.
 pub struct Limiter {
+    burst: f64,
+    refill_secs: f64,
     buckets: Mutex<HashMap<String, (f64, Instant)>>,
 }
 
+impl Default for Limiter {
+    fn default() -> Self {
+        Limiter::new(AUTH_BURST, AUTH_REFILL_SECS)
+    }
+}
+
 impl Limiter {
-    /// Take one check for `key` at `now`, false when its bucket is empty.
+    pub fn new(burst: f64, refill_secs: f64) -> Self {
+        Limiter {
+            burst,
+            refill_secs,
+            buckets: Mutex::default(),
+        }
+    }
+
+    /// Take one for `key` at `now`, false when its bucket is empty.
     pub fn take(&self, key: &str, now: Instant) -> bool {
         let mut buckets = self.buckets.lock().unwrap();
         let level = |(left, at): (f64, Instant)| {
-            (left + now.saturating_duration_since(at).as_secs_f64() / AUTH_REFILL_SECS)
-                .min(AUTH_BURST)
+            (left + now.saturating_duration_since(at).as_secs_f64() / self.refill_secs)
+                .min(self.burst)
         };
         if buckets.len() >= LIMITER_KEYS {
             // a full bucket is the same as a forgotten one
-            buckets.retain(|_, b| level(*b) < AUTH_BURST);
+            buckets.retain(|_, b| level(*b) < self.burst);
         }
-        let left = buckets.get(key).map_or(AUTH_BURST, |b| level(*b));
+        let left = buckets.get(key).map_or(self.burst, |b| level(*b));
         if left < 1.0 {
             return false;
         }
@@ -199,6 +215,17 @@ mod tests {
             assert!(limiter.take("a", later));
         }
         assert!(!limiter.take("a", later));
+    }
+
+    #[test]
+    fn a_limiter_can_have_its_own_burst_and_refill() {
+        let limiter = Limiter::new(2.0, 0.5);
+        let start = Instant::now();
+        assert!(limiter.take("a", start));
+        assert!(limiter.take("a", start));
+        assert!(!limiter.take("a", start));
+        assert!(limiter.take("a", start + Duration::from_millis(500)));
+        assert!(!limiter.take("a", start + Duration::from_millis(500)));
     }
 
     #[test]

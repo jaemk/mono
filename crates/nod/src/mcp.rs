@@ -4,7 +4,7 @@
 //! stands on its own, with no session kept, for clients of the 2025
 //! revisions (which begin with `initialize`) and of 2026-07-28.
 
-use crate::accounts::Me;
+use crate::accounts::{check_pace, Me};
 use crate::agents::{agent_me, SCOPE};
 use crate::error::{ApiError, Result};
 use crate::requests::{self, Decision, Draft, SmallBuy, CATEGORIES, CHECKED, PARK_DAYS, USES};
@@ -143,6 +143,9 @@ pub async fn answer(
     let Some(me) = me else {
         return not_connected(&state, token.is_some());
     };
+    if let Err(e) = check_pace(&state.pace, &me) {
+        return e.into_response();
+    }
 
     let Ok(msg) = serde_json::from_slice::<Value>(&body) else {
         return bad(&Value::Null, PARSE_ERROR, "that isn't json");

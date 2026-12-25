@@ -4,7 +4,7 @@
 use crate::accounts::Me;
 use crate::error::{ApiError, Result};
 use crate::money::check_price;
-use crate::requests::{check_link, optional, text, MAX_NOTE_CHARS, MAX_TITLE_CHARS};
+use crate::requests::{check_link, full, optional, text, MAX_NOTE_CHARS, MAX_TITLE_CHARS};
 use crate::subs::Every;
 use common::db::DbPool;
 use serde::Deserialize;
@@ -13,6 +13,9 @@ use sqlx::PgConnection;
 
 /// How long one off the list can still be put back.
 const KEEP_DAYS: i32 = 30;
+/// The most on a list, and the most off it kept to put back (NOD-72).
+pub const MAX_WANTS: i64 = 500;
+pub const MAX_OFF: i64 = 100;
 
 /// A want as added or edited. Only the title is needed.
 #[derive(Debug, Deserialize)]
@@ -99,6 +102,24 @@ pub async fn add(db: &DbPool, me: &Me, want: &Want) -> Result<i64> {
     if let Some(id) = same {
         return Ok(id);
     }
+    let on: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM wants WHERE member_id = $1 AND ended IS NULL")
+            .bind(me.id())
+            .fetch_one(&mut *tx)
+            .await?;
+    if on >= MAX_WANTS {
+        return Err(full("the list is full; take something off it first"));
+    }
+    // each one added may have taken the place of another
+    sqlx::query(
+        "DELETE FROM wants WHERE id IN (
+             SELECT id FROM wants WHERE member_id = $1 AND ended IS NOT NULL
+             ORDER BY ended DESC, id DESC OFFSET $2)",
+    )
+    .bind(me.id())
+    .bind(MAX_OFF)
+    .execute(&mut *tx)
+    .await?;
     let id = sqlx::query_scalar(
         "INSERT INTO wants (member_id, title, price_cents, every, link, note)
          VALUES ($1, $2, $3, $4, $5, $6) RETURNING id",

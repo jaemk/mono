@@ -1,7 +1,27 @@
 use axum::{body::Body, http::Request, middleware::Next, response::Response};
 
+/// The length of the tokens in links that let someone in, a sha-256's in hex.
+const TOKEN_CHARS: usize = 64;
+
+/// `path` for the log, without the tokens in it: whoever has a link to join
+/// or to set a password can use it.
+fn loggable(path: &str) -> String {
+    let parts: Vec<&str> = path
+        .split('/')
+        .map(|part| {
+            let token = part.len() == TOKEN_CHARS && part.bytes().all(|b| b.is_ascii_hexdigit());
+            if token {
+                "(token)"
+            } else {
+                part
+            }
+        })
+        .collect();
+    parts.join("/")
+}
+
 pub async fn trace_middleware(request: Request<Body>, next: Next) -> Response {
-    let path = request.uri().path().to_string();
+    let path = loggable(request.uri().path());
     let host = request
         .headers()
         .get("host")
@@ -49,4 +69,23 @@ pub async fn trace_middleware(request: Request<Body>, next: Next) -> Response {
         );
     }
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_that_let_someone_in_are_not_logged() {
+        let token = common::auth::new_token().unwrap();
+        assert_eq!(loggable(&format!("/nod/join/{token}")), "/nod/join/(token)");
+        assert_eq!(
+            loggable(&format!("/nod/api/reset/{token}/")),
+            "/nod/api/reset/(token)/"
+        );
+        let commit = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+        for path in ["/", "/nod/api/reset/use", &format!("/pr/{commit}")] {
+            assert_eq!(loggable(path), path);
+        }
+    }
 }

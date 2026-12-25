@@ -10,10 +10,11 @@ use crate::returns;
 use crate::subs::{self, cost, Every};
 use crate::summary::{self, WORTH_DAYS};
 use common::db::DbPool;
-use jiff::{tz::TimeZone, Timestamp, ToSpan};
+use jiff::{civil::Date, tz::TimeZone, Timestamp, ToSpan};
 use jiff_sqlx::ToSqlx;
 use serde_json::json;
-use sqlx::{postgres::PgRow, Row};
+use sqlx::{postgres::PgRow, PgConnection, Row};
+use tracing::error;
 
 /// Hours before an approval ends that the requester is reminded (NOD-19).
 pub const ENDING_NOTICE_HOURS: i32 = 48;
@@ -21,6 +22,9 @@ pub const ENDING_NOTICE_HOURS: i32 = 48;
 /// day of the month it still does (NOD-50).
 const RECAP_HOUR: i8 = 9;
 const RECAP_DAYS: i8 = 7;
+
+/// Most requests each step of a sweep takes on in one transaction (NOD-72).
+pub const BATCH: i64 = 200;
 
 /// What one sweep changed.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -74,29 +78,72 @@ fn price(row: &PgRow) -> String {
     cost(row.get("price_cents"), every.as_deref().map(Every::stored))
 }
 
-/// Make every change that is due by the database's clock. `now` is the time
-/// the quiet hours go by (NOD-51): nobody did any of this just now, so at
-/// night it waits for morning to say so.
+/// Make every change that is due by the database's clock, up to [`BATCH`] of
+/// each kind in a transaction, until none is left. `now` is the time the
+/// quiet hours go by (NOD-51): nobody did any of this just now, so at night it
+/// waits for morning to say so.
 pub async fn run(db: &DbPool, now: Timestamp) -> Result<Swept> {
     let mut swept = Swept::default();
     let mut tx = db.begin().await?;
-
     swept.released = notify::release(&mut tx, now).await?;
+    tx.commit().await?;
+    // where the steps that look at rows not yet due are
+    let (mut subs_after, mut returns_after) = (Some(0), Some(0));
+    loop {
+        let mut tx = db.begin().await?;
+        let mut more = due(&mut tx, now, &mut swept).await?;
+        if let Some(after) = subs_after {
+            let step = subs::sweep(&mut tx, now, after).await?;
+            swept.renewed += step.renewed;
+            swept.still += step.asked;
+            subs_after = step.next;
+        }
+        if let Some(after) = returns_after {
+            let asked;
+            (asked, returns_after) = returns::sweep(&mut tx, now, after).await?;
+            swept.keeping += asked;
+        }
+        tx.commit().await?;
+        more |= subs_after.is_some() || returns_after.is_some();
+        if !more {
+            return Ok(swept);
+        }
+    }
+}
+
+/// Where a step that goes through requests by id begins next: after the last
+/// of `rows`, or nowhere once there were fewer than a batch.
+pub fn next_after(rows: &[PgRow]) -> Option<i64> {
+    rows.last()
+        .filter(|_| rows.len() as i64 == BATCH)
+        .map(|r| r.get("id"))
+}
+
+/// One batch of the changes due at a set time, added to `swept`. Whether
+/// there may be more.
+async fn due(conn: &mut PgConnection, now: Timestamp, swept: &mut Swept) -> Result<bool> {
+    let mut more = false;
+    let mut count = |sum: &mut u64, rows: &[PgRow]| {
+        *sum += rows.len() as u64;
+        more |= rows.len() as i64 == BATCH;
+    };
 
     // cooling off ended: the partner can decide now, and the requester is
     // asked whether they still want it (NOD-47)
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE requests r SET state = 'waiting'
-         WHERE r.state = 'cooling' AND r.decide_after <= now()
+         WHERE r.id IN (SELECT id FROM requests WHERE state = 'cooling' AND decide_after <= now()
+                        ORDER BY decide_after LIMIT $1 FOR UPDATE)
          RETURNING r.id, r.title, r.price_cents, r.every, r.requester_id, {PEOPLE}"
     )))
-    .fetch_all(&mut *tx)
+    .bind(BATCH)
+    .fetch_all(&mut *conn)
     .await?;
     for row in &rows {
         let id: i64 = row.get("id");
         let title: String = row.get("title");
         let price = price(row);
-        requests::event(&mut tx, id, None, "ready", json!({})).await?;
+        requests::event(conn, id, None, "ready", json!({})).await?;
         if let Some(partner) = row.get::<Option<i64>, _>("partner_id") {
             let hold = notify::quiet_until(now, &zone(row))?;
             let note = requests::waiting_note(
@@ -106,9 +153,9 @@ pub async fn run(db: &DbPool, now: Timestamp) -> Result<Swept> {
                 &title,
                 format!("{price}, done sleeping on it."),
             );
-            notify::add_held(&mut tx, note, hold).await?;
+            notify::add_held(conn, note, hold).await?;
             notify::add_held(
-                &mut tx,
+                conn,
                 Note {
                     member: row.get("requester_id"),
                     kind: "ready",
@@ -124,22 +171,24 @@ pub async fn run(db: &DbPool, now: Timestamp) -> Result<Swept> {
             .await?;
         }
     }
-    swept.ready = rows.len() as u64;
+    count(&mut swept.ready, &rows);
 
     // parked requests come back to both members, the requester to say
     // whether they still want it (NOD-47)
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE requests r SET state = 'waiting', parked_until = NULL
-         WHERE r.state = 'parked' AND r.parked_until <= now()
+         WHERE r.id IN (SELECT id FROM requests WHERE state = 'parked' AND parked_until <= now()
+                        ORDER BY parked_until LIMIT $1 FOR UPDATE)
          RETURNING r.id, r.title, r.price_cents, r.every, r.requester_id, {PEOPLE}"
     )))
-    .fetch_all(&mut *tx)
+    .bind(BATCH)
+    .fetch_all(&mut *conn)
     .await?;
     for row in &rows {
         let id: i64 = row.get("id");
         let title: String = row.get("title");
         let price = price(row);
-        requests::event(&mut tx, id, None, "back", json!({})).await?;
+        requests::event(conn, id, None, "back", json!({})).await?;
         if let Some(partner) = row.get::<Option<i64>, _>("partner_id") {
             let name: String = row.get("partner");
             // one parked to a date comes back as that day starts
@@ -153,7 +202,7 @@ pub async fn run(db: &DbPool, now: Timestamp) -> Result<Swept> {
                 (partner, format!("Back from later: {title}"), price),
             ] {
                 notify::add_held(
-                    &mut tx,
+                    conn,
                     Note {
                         member,
                         kind: "back",
@@ -167,30 +216,36 @@ pub async fn run(db: &DbPool, now: Timestamp) -> Result<Swept> {
             }
         }
     }
-    swept.back = rows.len() as u64;
+    count(&mut swept.back, &rows);
 
     // approvals not bought in time
     let rows = sqlx::query(
         "UPDATE requests SET state = 'expired', ended_at = now()
-         WHERE state = 'approved' AND approval_ends <= now() RETURNING id",
+         WHERE id IN (SELECT id FROM requests WHERE state = 'approved' AND approval_ends <= now()
+                      ORDER BY approval_ends LIMIT $1 FOR UPDATE)
+         RETURNING id",
     )
-    .fetch_all(&mut *tx)
+    .bind(BATCH)
+    .fetch_all(&mut *conn)
     .await?;
     for row in &rows {
-        requests::event(&mut tx, row.get("id"), None, "expired", json!({})).await?;
+        requests::event(conn, row.get("id"), None, "expired", json!({})).await?;
     }
-    swept.expired = rows.len() as u64;
+    count(&mut swept.expired, &rows);
 
-    // approvals ending soon
+    // approvals ending soon, once those over have ended
     let rows = sqlx::query(
         "UPDATE requests SET ending_notified = true
-         WHERE state = 'approved' AND NOT ending_notified
-             AND approval_ends <= now() + make_interval(hours => $1)
+         WHERE id IN (SELECT id FROM requests WHERE state = 'approved' AND NOT ending_notified
+                          AND approval_ends > now()
+                          AND approval_ends <= now() + make_interval(hours => $1)
+                      ORDER BY approval_ends LIMIT $2 FOR UPDATE)
          RETURNING id, title, requester_id, approval_ends,
              (SELECT tz FROM households h WHERE h.id = household_id) AS tz",
     )
     .bind(ENDING_NOTICE_HOURS)
-    .fetch_all(&mut *tx)
+    .bind(BATCH)
+    .fetch_all(&mut *conn)
     .await?;
     for row in &rows {
         let ends: jiff::Timestamp = row
@@ -199,7 +254,7 @@ pub async fn run(db: &DbPool, now: Timestamp) -> Result<Swept> {
         let tz = zone(row);
         let hold = notify::quiet_until(now, &tz)?;
         notify::add_held(
-            &mut tx,
+            conn,
             Note {
                 member: row.get("requester_id"),
                 kind: "ending",
@@ -214,22 +269,24 @@ pub async fn run(db: &DbPool, now: Timestamp) -> Result<Swept> {
         )
         .await?;
     }
-    swept.ending = rows.len() as u64;
+    count(&mut swept.ending, &rows);
 
     // "worth it?" once a purchase is a month old
     let rows = sqlx::query(
         "UPDATE requests SET worth_notified = true
-         WHERE state = 'bought' AND NOT worth_notified
-             AND bought_at <= now() - make_interval(days => $1)
+         WHERE id IN (SELECT id FROM requests WHERE state = 'bought' AND NOT worth_notified
+                          AND bought_at <= now() - make_interval(days => $1)
+                      ORDER BY bought_at LIMIT $2 FOR UPDATE)
          RETURNING id, title, requester_id,
              (SELECT tz FROM households h WHERE h.id = household_id) AS tz",
     )
     .bind(WORTH_DAYS)
-    .fetch_all(&mut *tx)
+    .bind(BATCH)
+    .fetch_all(&mut *conn)
     .await?;
     for row in &rows {
         notify::add_held(
-            &mut tx,
+            conn,
             Note {
                 member: row.get("requester_id"),
                 kind: "worth",
@@ -241,13 +298,8 @@ pub async fn run(db: &DbPool, now: Timestamp) -> Result<Swept> {
         )
         .await?;
     }
-    swept.worth = rows.len() as u64;
-
-    (swept.renewed, swept.still) = subs::sweep(&mut tx, now).await?;
-    swept.keeping = returns::sweep(&mut tx, now).await?;
-
-    tx.commit().await?;
-    Ok(swept)
+    count(&mut swept.worth, &rows);
+    Ok(more)
 }
 
 /// Send each member the recap of the month before `now`, once, from
@@ -255,40 +307,58 @@ pub async fn run(db: &DbPool, now: Timestamp) -> Result<Swept> {
 /// while the server was down goes out within [`RECAP_DAYS`]. The count of
 /// those sent.
 pub async fn recaps(db: &DbPool, now: Timestamp) -> Result<u64> {
-    let mut tx = db.begin().await?;
-    let members: Vec<(i64, String)> = sqlx::query_as(
-        "SELECT m.id, h.tz FROM members m JOIN households h ON h.id = m.household_id ORDER BY m.id",
+    let members = sqlx::query(
+        "SELECT m.id, m.recapped, h.tz FROM members m JOIN households h ON h.id = m.household_id
+         ORDER BY m.id",
     )
-    .fetch_all(&mut *tx)
+    .fetch_all(db)
     .await?;
     let mut sent = 0;
-    for (member, tz) in members {
-        let tz = TimeZone::get(&tz).unwrap_or(TimeZone::UTC);
+    for row in members {
+        let tz = zone(&row);
         let here = now.to_zoned_datetime(tz.clone());
         // a late one waits for the day too (NOD-51)
         if here.day() > RECAP_DAYS || !(RECAP_HOUR..notify::QUIET_STARTS).contains(&here.hour()) {
             continue;
         }
         let first = here.date().first_of_month();
-        let claimed = sqlx::query(
-            "UPDATE members SET recapped = $2
-             WHERE id = $1 AND (recapped IS NULL OR recapped < $2)",
-        )
-        .bind(member)
-        .bind(first.to_sqlx())
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-        if claimed == 0 {
+        let last = row.get::<Option<jiff_sqlx::Date>, _>("recapped");
+        if last.is_some_and(|d| d.to_jiff() >= first) {
             continue;
         }
-        let month = first.checked_sub(1.month())?;
-        let start = month.to_zoned_datetime(tz.clone())?.timestamp();
-        let end = first.to_zoned_datetime(tz)?.timestamp();
-        let recap = summary::recap(&mut tx, member, start, end).await?;
-        let Some((title, body)) = recap.text(&month.strftime("%B").to_string()) else {
-            continue;
-        };
+        let member = row.get("id");
+        match recap(db, member, first, tz).await {
+            Ok(said) => sent += u64::from(said),
+            // the others still get theirs, and this one is tried again
+            Err(e) => error!("nod recap for member {member}: {e:?}"),
+        }
+    }
+    Ok(sent)
+}
+
+/// Send `member` the recap of the month that ended as `first` began, unless
+/// they were by now. Whether there was anything to say.
+async fn recap(db: &DbPool, member: i64, first: Date, tz: TimeZone) -> Result<bool> {
+    let mut tx = db.begin().await?;
+    let claimed = sqlx::query(
+        "UPDATE members SET recapped = $2
+         WHERE id = $1 AND (recapped IS NULL OR recapped < $2)",
+    )
+    .bind(member)
+    .bind(first.to_sqlx())
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if claimed == 0 {
+        return Ok(false);
+    }
+    let month = first.checked_sub(1.month())?;
+    let start = month.to_zoned_datetime(tz.clone())?.timestamp();
+    let end = first.to_zoned_datetime(tz)?.timestamp();
+    let recap = summary::recap(&mut tx, member, start, end).await?;
+    let text = recap.text(&month.strftime("%B").to_string());
+    let said = text.is_some();
+    if let Some((title, body)) = text {
         notify::add(
             &mut tx,
             Note {
@@ -300,10 +370,9 @@ pub async fn recaps(db: &DbPool, now: Timestamp) -> Result<u64> {
             },
         )
         .await?;
-        sent += 1;
     }
     tx.commit().await?;
-    Ok(sent)
+    Ok(said)
 }
 
 /// The hourly cleanup: expired sessions and links, quiet lock counts, old

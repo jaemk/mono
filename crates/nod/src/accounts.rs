@@ -21,6 +21,9 @@ pub const MAX_NAME_CHARS: usize = 40;
 pub const SESSION_DAYS: i64 = 30;
 /// A session is extended at most once a day: when less than this is left.
 const SESSION_REFRESH_DAYS: i64 = 29;
+/// Most sessions of one member, each of which may be a device to push to
+/// (NOD-72).
+pub const MAX_SESSIONS: i64 = 50;
 /// A session's last use is written at most this often.
 const LAST_USED_SECS: f64 = 3_600.0;
 /// How long after signing in the password isn't asked for again (NOD-68).
@@ -172,6 +175,24 @@ pub fn check_limit(limiter: &Limiter, addr: Option<&str>) -> Result<()> {
     }
 }
 
+/// Count a request against what `me` may make, or what their agents may for
+/// them, as `429 slow_down` when it's too many at once (NOD-72).
+pub fn check_pace(pace: &Limiter, me: &Me) -> Result<()> {
+    let who = if me.agent.is_some() {
+        "agents"
+    } else {
+        "member"
+    };
+    if pace.take(&format!("{who} {}", me.id()), std::time::Instant::now()) {
+        return Ok(());
+    }
+    Err(ApiError::new(
+        StatusCode::TOO_MANY_REQUESTS,
+        "slow_down",
+        "that's a lot at once, try again in a minute",
+    ))
+}
+
 /// Usernames are case-insensitive, so they are kept lower case.
 pub fn normalize_username(raw: &str) -> String {
     raw.trim().to_lowercase()
@@ -255,7 +276,8 @@ fn taken_or(e: sqlx::Error) -> ApiError {
     }
 }
 
-/// Start a session for `member`, returning the cookie token.
+/// Start a session for `member`, returning the cookie token. Past
+/// [`MAX_SESSIONS`], the one unused the longest ends.
 async fn new_session(conn: &mut PgConnection, member: i64, client: &Client) -> Result<String> {
     let token = common::auth::new_token().map_err(|_| ApiError::internal("session"))?;
     sqlx::query(
@@ -266,6 +288,15 @@ async fn new_session(conn: &mut PgConnection, member: i64, client: &Client) -> R
     .bind(member)
     .bind(SESSION_DAYS as i32)
     .bind(&client.agent)
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query(
+        "DELETE FROM sessions WHERE id IN (
+             SELECT id FROM sessions WHERE member_id = $1
+             ORDER BY last_used DESC, id DESC OFFSET $2)",
+    )
+    .bind(member)
+    .bind(MAX_SESSIONS)
     .execute(&mut *conn)
     .await?;
     Ok(token)
