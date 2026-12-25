@@ -5887,6 +5887,28 @@ test("an edit that was not saved is offered again, and one put back to what it w
   button(second.view.querySelector("#issuecomment-1"), "Cancel").click();
   assert.deepEqual([second.store(), again[0].isConnected], [null, false]);
   assert.deepEqual(second.edits().map((field) => field.value), ["It", "theirs", "first"]);
+
+  // One emptied is kept as that, and none of a comment that is deleted.
+  kept = {};
+  mine.viewerCanDelete = true;
+  const emptied = await read();
+  const [, whole, words] = emptied.edits();
+  emptied.type(whole, "");
+  emptied.type(words, "");
+  kept = { ...emptied.window.localStorage };
+  const fourth = await read();
+  assert.deepEqual(fourth.edits().map((field) => field.value), ["It", "", ""]);
+  fourth.given["/api/comment/IC_1/delete"] = {};
+  const comments = fourth.view.querySelector("#issuecomment-1");
+  button(comments, "Delete").click();
+  button(comments.querySelector(".sure"), "Delete").click();
+  await settle(fourth.window);
+  assert.deepEqual(Object.keys(fourth.store()), ["edit description"]);
+  fourth.given["/api/pull/o/r/7/act"] = { title: "It", body: "", bodyHTML: "" };
+  button(fourth.view.querySelector(".edit"), "Save").click();
+  await settle(fourth.window);
+  assert.equal(fourth.sent.at(-1).body.body, "");
+  assert.equal(fourth.store(), null);
 });
 
 test("what is written is marked up by a tap, and a suggestion made in any box on the head's lines", async () => {

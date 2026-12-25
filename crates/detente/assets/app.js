@@ -1937,6 +1937,7 @@
         shut();
         sure(acts, "Delete this comment?", "Delete", () => act([remove], status, async () => {
           await send(`${of}/delete`, {});
+          editing(page, comment.id, "").clear();
           comment.deleted = true;
           element.remove();
           deleted?.();
@@ -2329,7 +2330,7 @@
       const described = editing(page, "description", pull.body || "");
       const title = el("input", { type: "text", "aria-label": "Title", value: named.get(), on: { input: () => named.set(title.value) } });
       const close = () => {
-        named.set("");
+        named.clear();
         write.clear();
         holder.replaceChildren(open);
         for (const part of edited) part.hidden = false;
@@ -3453,8 +3454,9 @@
     const clear = () => {
       shown(false);
       text.value = "";
-      kept?.set("");
       text.dispatchEvent(new window.Event("input"));
+      // An edit is kept though its box was emptied.
+      kept?.clear?.();
     };
     const status = el("span", { class: "small", role: "status" });
     /** Runs `f`, which takes what is written: until that is done it can not be changed, and all buttons here wait. */
@@ -3780,8 +3782,8 @@
     };
     read();
     rereads.set(key, read);
-    const set = (name, text, code) => {
-      if (text) all[name] = code === undefined ? text : { text, code };
+    const set = (name, text, code, emptied) => {
+      if (text || emptied) all[name] = code === undefined ? text : { text, code };
       else delete all[name];
       try {
         if (Object.keys(all).length) window.localStorage.setItem(key, JSON.stringify(all));
@@ -3793,7 +3795,8 @@
       /** The text under `name`, kept with the `code` of the lines it is about, if given. */
       of: (name, code) => ({
         get: () => all[name]?.text ?? all[name] ?? "",
-        set: (text) => set(name, text, code),
+        /** Keeps `text`: nothing is kept of an empty one, unless it was `emptied`. */
+        set: (text, emptied) => set(name, text, code, emptied),
         /** The lines' code when it was written, undefined when that was not kept. */
         get code() { return all[name]?.code; },
       }),
@@ -3806,7 +3809,9 @@
     const from = page?.writing?.of(`edit ${name}`).code ?? text;
     const kept = page?.writing?.of(`edit ${name}`, from);
     const plain = (of) => of.replace(/\r\n/g, "\n");
-    return { from, get: () => kept?.get() || text, set: (now) => kept?.set(plain(now) === plain(text) ? "" : now) };
+    const same = (now) => plain(now) === plain(text);
+    // One kept without the text it was begun from is of an earlier version, which kept no empty one.
+    return { from, get: () => kept?.get() || (kept?.code === undefined ? text : ""), set: (now) => kept?.set(same(now) ? "" : now, !same(now)), clear: () => kept?.set("") };
   }
 
   function draftBox(d, page, suggest) {
