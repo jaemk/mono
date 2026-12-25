@@ -325,7 +325,8 @@ async fn stacking(
     (StatusCode::from_u16(status).unwrap(), Json(answer)).into_response()
 }
 
-const MUTATIONS: [&str; 24] = [
+const MUTATIONS: [&str; 25] = [
+    "updatePullRequestBranch",
     "unminimizeComment",
     "minimizeComment",
     "updateSubscription",
@@ -2062,6 +2063,43 @@ async fn suggestions_ranges_reviews_and_comments_are_changed_as_the_user() {
             "deleteIssueComment",
             "removeReaction"
         ]
+    );
+}
+
+/// DWEB-28, DWEB-30
+#[tokio::test]
+async fn a_team_is_asked_to_review_and_a_branch_rebased() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let act = |body: Value| write(&server, "/api/pull/o/r/7/act", body);
+    let both = json!({ "action": "reviewers", "reviewers": ["cy", "O/core"] });
+    act(both).await.assert_status_ok();
+    let back = json!({ "action": "reviewers", "reviewers": ["o/core"], "remove": true });
+    act(back).await.assert_status_ok();
+    for wrong in ["other/core", "o/", "o/a b", "o/a/b"] {
+        act(json!({ "action": "reviewers", "reviewers": [wrong] }))
+            .await
+            .assert_status_bad_request();
+    }
+    let path = "/repos/o/r/pulls/7/requested_reviewers";
+    assert_eq!(
+        asked(&github, "rest"),
+        [
+            json!(["POST", path, { "reviewers": ["cy"], "team_reviewers": ["core"] }]),
+            json!(["DELETE", path, { "reviewers": [], "team_reviewers": ["core"] }]),
+        ]
+    );
+
+    let commit = "c".repeat(40);
+    act(json!({ "action": "update_branch", "commit": commit, "rebase": "P1" }))
+        .await
+        .assert_json(&json!({ "updating": true }));
+    act(json!({ "action": "update_branch", "commit": commit, "rebase": "a b" }))
+        .await
+        .assert_status_bad_request();
+    assert_eq!(
+        asked(&github, "mutation"),
+        [json!(["updatePullRequestBranch", { "id": "P1", "head": commit }])]
     );
 }
 

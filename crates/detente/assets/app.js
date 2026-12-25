@@ -1840,11 +1840,13 @@
         again && el("button", { type: "button", class: "plain", "aria-label": `Ask ${review.author.login} to review again`,
           on: { click: function () { request([this], `${review.author.login}${app ? "[bot]" : ""}`); } } }, "Re-request"), asks);
     });
-    // A team is requested by name, and not taken back from here.
-    for (const a of asked) rows.push(requested(a.login || a.name || "someone", Boolean(a.login) && !["Bot", "Mannequin"].includes(a.__typename), a));
+    // A team is asked, and the request taken back, as `OWNER/TEAM`.
+    for (const a of asked) {
+      rows.push(requested(a.login || a.combinedSlug || a.name || "someone", Boolean(a.login || a.combinedSlug) && !["Bot", "Mannequin"].includes(a.__typename), a));
+    }
     const list = el("div", {}, rows);
     const names = el("datalist", { id: "reviewers-offered" });
-    const login = el("input", { type: "text", placeholder: "GitHub user", "aria-label": "Reviewer to request", autocapitalize: "none", list: names.id,
+    const login = el("input", { type: "text", placeholder: "User or org/team", "aria-label": "Reviewer to request", autocapitalize: "none", list: names.id,
       // Kept, as the card is made anew when the checks change.
       value: page?.reviewer || null, on: { input: () => { page.reviewer = login.value; } } });
     const ask = el("button", { type: "button", on: { click: () => {
@@ -2283,12 +2285,16 @@
       // One held for another reason, or in a repository that always offers it, may be behind too.
       const must = pull.mergeStateStatus === "BEHIND";
       const behind = !stacked && (must || pull.mergeStateStatus === "BLOCKED" || repo.allowUpdateBranch) && (pull.viewerCanUpdateBranch ?? (must && writer));
-      const update = behind && el("button", { type: "button", on: { click: () => act([update], status, async () => {
-        await send(`${page.api}/act`, { action: "update_branch", commit: page.tip || pull.headRefOid });
+      const updating = (rebase) => act([update, rebased], status, async () => {
+        await send(`${page.api}/act`, { action: "update_branch", commit: page.tip || pull.headRefOid, ...(rebase && { rebase: pull.id }) });
         // The new commit shows as the banner's, once GitHub has made it.
         window.setTimeout(() => page.check(), 3000);
-        return "Updating the branch.";
-      }) } }, "Update branch");
+        return rebase ? "Rebasing the branch." : "Updating the branch.";
+      });
+      const update = behind && el("button", { type: "button", on: { click: () => updating(false) } }, "Update branch");
+      // It takes the place of the commits others may have, so it is asked first.
+      const rebased = behind && el("button", { type: "button", on: { click: () => sure(rebased.parentElement,
+        `Rebase ${pull.headRefName} onto ${pull.baseRefName}? Its commits are replaced.`, "Rebase", () => updating(true)) } }, "Rebase");
       // What leads is what can be done now: not a merge that is held.
       if (held) {
         const first = (must && update) || (!auto && toggleAuto) || merge;
@@ -2307,7 +2313,7 @@
         pull.mergeStateStatus === "DIRTY" && pull.viewerCanUpdate && el("p", { class: "small" }, outside(`${pull.url}/conflicts`, "Resolve the conflicts on GitHub")),
         stacked && !queued && stackSaid(stacked),
         writer && methods.length && !pull.isDraft ? el("div", { class: "buttons" }, queue || [!queues && how, merge], !queued && toggleAuto) : null,
-        el("div", { class: "buttons" }, update, draft, toggle(false), status)]));
+        el("div", { class: "buttons" }, update, rebased, draft, toggle(false), status)]));
     }
     /** What its stack has to say of merging it: what goes with it, and what is in the way. */
     function stackSaid({ reading, below, held, lag, moved, all, base }) {
@@ -2338,26 +2344,54 @@
   const turned = (now, pull) => ["isDraft", "reviewDecision", "mergeStateStatus", "isInMergeQueue"]
     .some((name) => now[name] !== undefined && now[name] !== "UNKNOWN" && (now[name] ?? null) !== (pull[name] ?? null));
 
+  /** What others said on the pull request that is asked for as `now` and not in `heard`, by id. */
+  const unheard = (now, heard) => ["comments", "reviews"].flatMap((kind) => now[kind]?.nodes || [])
+    .filter((said) => !said.viewerDidAuthor && !heard.has(said.id));
+
   /**
-   * Says when the pull request gets new commits or is merged or closed while it is shown, and
+   * Says when the pull request gets new commits or comments or is merged or closed while it is shown, and
    * shows its checks, review, and whether it can be merged as they change: asked every minute, and every half while checks run.
    */
   function watch(page, banner) {
     unwatch();
+    // One of new comments gives way to what changes the page more, and can be put off.
+    let over = false;
+    const heard = new Set();
+    let fresh = [];
+    const later = el("button", { type: "button", class: "plain", on: { click: () => {
+      for (const { id } of fresh) heard.add(id);
+      banner.hidden = true;
+    } } }, "Later");
+    const tell = (text) => {
+      banner.firstChild.textContent = text;
+      if (over) later.remove();
+      else banner.append(later);
+      banner.hidden = false;
+    };
     let asking = false;
     // Not asked while GitHub's limit is used up: each asking would count against it.
     let limitedUntil = 0;
     const check = async () => {
-      if (document.visibilityState === "hidden" || asking || !banner.hidden || Date.now() < limitedUntil) return;
+      if (document.visibilityState === "hidden" || asking || over || Date.now() < limitedUntil) return;
       asking = true;
       try {
         const now = await ask(`${page.api}/head`);
         const moved = now.headRefOid !== (page.tip || page.pull.headRefOid);
         if (moved) page.moved = true;
         if (moved || now.state !== page.pull.state) {
-          banner.firstChild.textContent = moved ? "New commits were pushed. " : `It was ${now.state.toLowerCase()}. `;
-          banner.hidden = false;
-        } else if (rollup(now)?.state !== rollup(page.pull)?.state || turned(now, page.pull)) await page.changed();
+          over = true;
+          tell(moved ? "New commits were pushed. " : `It was ${now.state.toLowerCase()}. `);
+          return;
+        }
+        // Known once the conversation is here. What the reader said from elsewhere is no news.
+        for (const kind of ["comments", "reviews"]) for (const said of page.pull[kind]?.nodes || []) heard.add(said.id);
+        fresh = page.pull.comments ? unheard(now, heard) : [];
+        if (fresh.length) {
+          const [{ state, author }] = fresh;
+          const did = { APPROVED: "approved this", CHANGES_REQUESTED: "requested changes" }[state] || "commented";
+          tell(fresh.length > 1 ? `${fresh.length} new comments. ` : `${who(author)} ${did}. `);
+        }
+        if (rollup(now)?.state !== rollup(page.pull)?.state || turned(now, page.pull)) await page.changed();
       } catch (error) {
         // Tried again later: after the wait, when it is the limit.
         if (error.kind === "rate_limited") limitedUntil = Date.now() + (error.retryAfter || 300) * 1000;

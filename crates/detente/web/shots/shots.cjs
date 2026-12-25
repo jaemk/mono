@@ -183,7 +183,10 @@ function answer(url) {
   if (at.endsWith("/rendered")) return { html: README };
   if (at.endsWith("/viewed")) return { viewed: [fixture.files[1].path], changed: [fixture.files[0].path] };
   if (at.endsWith("/commits")) return [{ sha: "a".repeat(40), message: "Speed up skill install" }, { sha: "b".repeat(40), message: "Batch the blobs" }];
-  if (at.endsWith("/head")) return { headRefOid: fixture.pull.headRefOid, state: "OPEN" };
+  if (at.endsWith("/head")) {
+    const comments = { nodes: at.includes(HELD) ? [{ id: "IC_new", viewerDidAuthor: false, author: { login: "BagToad" } }] : [] };
+    return { headRefOid: fixture.pull.headRefOid, state: "OPEN", commits: at.includes(HELD) ? held().commits : fixture.pull.commits, comments };
+  }
   if (at.endsWith("/changes")) return { ...fixture.changes, ...(url.searchParams.get("from") && { commits: [{ sha: "a".repeat(40), message: fixture.changes.title, author: "BagToad" }], total: 1 }) };
   if (at.endsWith("/templates")) return ["Bug report", "Submit a design proposal", "Submit a request"].map((name) => ({ name, title: "", body: "## Describe it", labels: ["bug"] }));
   if (at.endsWith("/branches")) {
@@ -364,6 +367,8 @@ function answer(url) {
   await page.locator("details.card", { hasText: "Checks" }).last().evaluate((e) => e.scrollIntoView());
   await shot("held-checks");
   await page.locator("#merge").evaluate((e) => e.scrollIntoView());
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await page.locator(".banner").waitFor();
   await shot("held-merge");
   await open("/commit/cli/cli/ccccccc", ".ln");
   await shot("commit");

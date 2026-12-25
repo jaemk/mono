@@ -2149,6 +2149,17 @@ test("reviewers are requested and labels changed", async () => {
   await settle(window);
   assert.deepEqual(sent.at(-1).body, { action: "reviewers", reviewers: ["cy"], remove: true });
   assert.doesNotMatch(card().textContent, /cy requested/);
+  // So is a team, by its owner and name.
+  const team = { nodes: [{ requestedReviewer: { __typename: "Team", name: "The core", combinedSlug: "o/core" } }] };
+  given["/api/pull/o/r/7"] = pull({ reviewRequests: team, latestReviews: reviewed });
+  card().querySelector("input").value = "o/core";
+  button(card(), "Request").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { action: "reviewers", reviewers: ["o/core"] });
+  given["/api/pull/o/r/7"] = pull({ reviewRequests: asked("me"), latestReviews: reviewed });
+  card().querySelector("[aria-label='Take back the request to o/core']").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { action: "reviewers", reviewers: ["o/core"], remove: true });
   // A review that stands is dismissed with why, and not without.
   const count = sent.length;
   const dismiss = () => card().querySelector("[aria-label='Dismiss the review of bo']").click();
@@ -2318,6 +2329,16 @@ test("pull requests are merged, auto-merged, made drafts, and their branches del
   await settle(stale.window);
   assert.deepEqual(stale.sent.at(-1).body, { action: "update_branch", commit: COMMIT });
   assert.match(stale.view.querySelector("#merge").textContent, /Updating the branch\./);
+  // Rebasing replaces the branch's commits, so it is asked first.
+  const merging = stale.view.querySelector("#merge");
+  const asks = stale.sent.length;
+  button(merging, "Rebase").click();
+  assert.match(merging.querySelector(".sure").textContent, /Rebase fix onto main\? Its commits are replaced\./);
+  assert.equal(stale.sent.length, asks);
+  button(merging.querySelector(".sure"), "Rebase").click();
+  await settle(stale.window);
+  assert.deepEqual(stale.sent.at(-1).body, { action: "update_branch", commit: COMMIT, rebase: "P1" });
+  assert.match(merging.textContent, /Rebasing the branch\./);
 
   const reader = await page("/pr/o/r/7", answers(pull({ repository: { ...repository, viewerPermission: "READ" }, mergeStateStatus: "CLEAN" }), [file("a.rs")]));
   assert.equal(button(reader.view.querySelector("#merge"), "Update branch"), undefined);
@@ -2609,11 +2630,16 @@ test("a banner says when the pull request changes while it is open", async () =>
   visible();
   await settle(window);
   assert.equal(fresh.textContent, "It was merged. Reload");
-  given["/api/pull/o/r/7/head"] = [502, { error: "down" }];
-  fresh.hidden = true;
+  const known = asked.length;
   visible();
   await settle(window);
-  assert.equal(fresh.hidden, true);
+  assert.equal(asked.length, known, "it is over, so not asked about again");
+  given["/api/pull/o/r/7/head"] = [502, { error: "down" }];
+  button(fresh, "Reload").click();
+  await settle(window);
+  visible();
+  await settle(window);
+  assert.equal(view.querySelector(".banner").hidden, true);
   // While GitHub's limit is used up it is not asked again: each asking counts against it.
   given["/api/pull/o/r/7/head"] = [429, { error: "limited", kind: "rate_limited", retry_after: 60 }];
   visible();
@@ -2663,6 +2689,30 @@ test("a banner says when the pull request changes while it is open", async () =>
   again();
   await settle(live.window);
   assert.match(card().textContent, /Checks passed/);
+});
+
+test("a banner says when others comment while the pull request is open", async () => {
+  const seen = pull({ headRefOid: COMMIT, comments: { totalCount: 1, nodes: [said("<p>old</p>", { id: "IC_1" })] }, reviews: { totalCount: 0, nodes: [] } });
+  const given = answers(seen, [file("a.rs")]);
+  const by = (id, login, extra = {}) => ({ id, viewerDidAuthor: false, author: { login }, ...extra });
+  const head = (comments, reviews = [], extra = {}) => ({ headRefOid: COMMIT, state: "OPEN", commits: seen.commits, comments: { nodes: comments }, reviews: { nodes: reviews }, ...extra });
+  const { view, window } = await page("/pr/o/r/7", given);
+  const banner = view.querySelector(".banner");
+  const look = async (now) => {
+    given["/api/pull/o/r/7/head"] = now;
+    window.document.dispatchEvent(new window.Event("visibilitychange"));
+    await settle(window);
+    return banner.hidden ? null : banner.textContent;
+  };
+  assert.equal(await look(head([by("IC_1", "ann")])), null, "what is on the page is no news");
+  assert.equal(await look(head([by("IC_1", "ann"), by("IC_2", "me", { viewerDidAuthor: true })])), null, "nor what the reader said");
+  assert.equal(await look(head([by("IC_3", "bo")])), "bo commented. ReloadLater");
+  assert.equal(await look(head([by("IC_3", "bo")], [by("PRR_1", "cy", { state: "COMMENTED" })])), "2 new comments. ReloadLater");
+  button(banner, "Later").click();
+  assert.equal(await look(head([by("IC_3", "bo")], [by("PRR_1", "cy", { state: "COMMENTED" })])), null, "put off, they are not told again");
+  assert.equal(await look(head([], [by("PRR_2", "cy", { state: "APPROVED" })])), "cy approved this. ReloadLater");
+  // New commits are told over them, and are not put off.
+  assert.equal(await look(head([by("IC_4", "bo")], [], { headRefOid: "d".repeat(40) })), "New commits were pushed. Reload");
 });
 
 test("lists read more, outdated threads show their code, and what is on GitHub is linked", async () => {
@@ -4727,6 +4777,7 @@ test("the merge box offers what GitHub takes, as it was done last", async () => 
   assert.match(blocked.textContent, /Merging is blocked.*\. The branch is behind main\./);
   assert.deepEqual([button(blocked, "Enable auto-merge").className, button(blocked, "Update branch").className], ["primary", ""]);
   assert.equal(button(await of({ mergeStateStatus: "BLOCKED", viewerCanUpdateBranch: false }), "Update branch"), undefined);
+  assert.equal(button(await of({ mergeStateStatus: "BLOCKED", viewerCanUpdateBranch: false }), "Rebase"), undefined);
   assert.equal(button(await of({ mergeStateStatus: "CLEAN", viewerCanUpdateBranch: true }), "Update branch"), undefined);
   assert.ok(button(await of({ mergeStateStatus: "CLEAN", viewerCanUpdateBranch: true }, { allowUpdateBranch: true }), "Update branch"));
   // With a queue, one that is held is queued by itself once it is ready.
