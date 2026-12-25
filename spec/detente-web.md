@@ -468,7 +468,8 @@ each other. Narrower, there is one column whatever was chosen.
 A pull request is read in two parts at once: its header, checks, and reviewers, which show as
 soon as they are here, and what was said on it (`/api/pull/.../said`: comments, reviews,
 events, and threads). The files are shown once the threads on them are read. When the second part can
-not be read the first stays, with a way to try again.
+not be read the first stays, with a way to try again. The threads are asked for beside the rest of it,
+100 at a time and 1000 at most; of others it says how many are on GitHub.
 
 ### DWEB-62
 The browser keeps, for each login, the last 30 pull requests and issues opened, with when each
@@ -757,3 +758,8 @@ listed, of the same repository, are together where the first of them was, the to
 edge joins each to the one it is into when that is the next row; else the row says `on #N`. A fork's
 branch and the default one are not what others are stacked on. In an order the reader chose they stay in
 it.
+
+### DWEB-98
+An address there is no page for says so, with a button to the same path on GitHub, or to the first page
+when it is one of the site's own paths. A run's, an issue's, or a commit's address without its last part
+leads to the list of them.

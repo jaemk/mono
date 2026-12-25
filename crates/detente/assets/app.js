@@ -3387,6 +3387,14 @@
     const tabs = indent.split("\t").length - 1;
     if (tabs) cell.style.setProperty("--tabs", String(tabs));
     if (indent.length > tabs) cell.style.setProperty("--spaces", String(indent.length - tabs));
+    // A first word that may be longer than the line stays on it, rather than leave the indent alone there.
+    if (indent && /^\s*\S*/.exec(text)[0].length > 24) {
+      let first = cell;
+      while (first.firstChild) first = first.firstChild;
+      const held = /^[\t ]*/.exec(first.textContent)[0];
+      first.before(el("span", { class: "indent" }, held));
+      first.textContent = first.textContent.slice(held.length);
+    }
     return cell;
   }
 
@@ -4406,6 +4414,9 @@
     stacking.catch(() => {});
     const [pull, user] = await Promise.all([ask(api), login()]);
     if (!current()) return;
+    /** Asks for a few pages of the files from `n` on at once, as many as there should be. */
+    const askOn = (n) => { for (let k = n; k < n + 4 && k <= Math.min(30, Math.ceil(pull.changedFiles / 100)); k++) askFiles(k); };
+    askOn(2);
     const now = Date.now();
     document.title = `${pull.title} #${pull.number}`;
     masthead(pull.url);
@@ -4586,10 +4597,8 @@
         else progress.remove();
         return;
       }
-      // A few pages are asked for at once, as many as there should be.
-      const pages = Math.min(30, Math.ceil(pull.changedFiles / 100));
       for (let n = 1; n <= 30; n++) {
-        for (let k = n; k === n || (k < n + 4 && k <= pages); k++) askFiles(k);
+        askOn(n);
         const files = await filesOf(n);
         if (!wanted()) return;
         for (const file of files) add(file, null);
