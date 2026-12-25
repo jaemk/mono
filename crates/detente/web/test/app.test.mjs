@@ -5421,6 +5421,42 @@ test("the bar has what can be used: marking the file read without threads, mergi
   assert.equal(waits.scrolled.at(-1).id, "review");
 });
 
+test("Ctrl or Cmd with Enter sends what is written, and approves nothing", async () => {
+  const none = { id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 0, nodes: [] } };
+  const given = { ...answers(pull(none), [file("a.rs")]), "/api/pull/o/r/7/line": { ...said("<p>Why?</p>"), id: "C9" }, "/api/pull/o/r/7/threads": [],
+    "/api/pull/o/r/7/review": { state: "COMMENTED" }, "/api/pull/o/r/7/comment": said("<p>Fine.</p>") };
+  const { view, window, sent } = await page("/pr/o/r/7", given);
+  const a = view.querySelector(".file");
+  const write = async (box, text, keys = { ctrlKey: true }) => {
+    box.value = text;
+    box.dispatchEvent(new window.Event("input"));
+    const event = new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true, ...keys });
+    box.dispatchEvent(event);
+    await settle(window);
+    return event.defaultPrevented;
+  };
+  button(a, "2").click();
+  const line = a.querySelector(".thread textarea");
+  assert.deepEqual([await write(line, "Why?", {}), sent.length], [false, 0], "Enter alone is a line break");
+  assert.deepEqual([await write(line, "Why?"), sent.at(-1).url, sent.at(-1).body.body], [true, "/api/pull/o/r/7/line", "Why?"]);
+  const review = view.querySelector("#review textarea");
+  await write(review, "", { metaKey: true });
+  assert.match(view.querySelector("#review").textContent, /Write something first\./);
+  assert.ok(button(view.querySelector("#review"), "Approve").classList.contains("primary"));
+  await write(review, "Fine.", { metaKey: true });
+  assert.deepEqual([sent.length, sent.at(-1).url, sent.at(-1).body], [2, "/api/pull/o/r/7/comment", { body: "Fine." }], "a comment, though Approve leads");
+  // With a review under way it goes on with that, as the button does that leads then.
+  button(a, "20").click();
+  const next = [...a.querySelectorAll(".thread textarea")].at(-1);
+  next.value = "First.";
+  next.dispatchEvent(new window.Event("input"));
+  button(next.closest(".thread"), "Add to review").click();
+  await settle(window);
+  button(a, "3").click();
+  await write(a.querySelector(".compose:not(.thread.pending *) textarea[placeholder='Comment on line 3']"), "Second.");
+  assert.deepEqual([sent.length, [...a.querySelectorAll(".pending .draft")].map((d) => d.textContent)], [2, ["Second.", "First."]]);
+});
+
 test("the keys go on from the file on the screen, not from the one gone to last", async () => {
   const none = { id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 0, nodes: [] } };
   const given = { ...answers(pull(none), ["a.rs", "b.rs", "c.rs", "d.rs", "e.rs"].map((path) => file(path)), ["b.rs"]), "/api/viewed": { viewed: true } };

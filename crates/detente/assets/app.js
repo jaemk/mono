@@ -3374,6 +3374,12 @@
     // The first is what is usually meant, until another is said to be.
     const lead = (to) => buttons.forEach((b) => b.classList.toggle("primary", b === to));
     lead(buttons[0]);
+    // Ctrl or Cmd with Enter presses it, but says nothing for or against a pull request unasked.
+    text.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
+      event.preventDefault();
+      (buttons.find((b) => b.matches(".primary:not(.good, .bad)")) || buttons[0]).click();
+    });
     // What is written, as GitHub will draw it: asked for, in place of the box.
     const drawn = el("div", { class: "preview", hidden: true });
     const look = el("button", { type: "button", class: "plain", "aria-pressed": "false", on: { click: () => {
@@ -5488,7 +5494,7 @@
     return el("div", { class: "wrap small muted" },
       el("label", {}, box, " Wrap long lines"), " ", sides, " ",
       hiding,
-      el("p", { class: "keys" }, "Keys: j and k files, n and p open threads, v viewed, / find."));
+      el("p", { class: "keys" }, "Keys: j and k files, n and p open threads, v viewed, / find, Ctrl+Enter sends what is written."));
   }
 
   /** A commit's changes, or those from one ref to another, without a pull request (DWEB-57). */
