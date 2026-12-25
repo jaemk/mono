@@ -95,20 +95,34 @@ async fn installations(AxumState(fake): AxumState<GitHub>) -> Json<Value> {
 }
 
 /// The repositories of an installation, or with `/user/repos` the user's own.
-async fn repositories(AxumState(fake): AxumState<GitHub>, uri: Uri) -> Json<Value> {
-    (fake.lock().unwrap().asked).push(("repositories".into(), json!(uri.to_string())));
+async fn repositories(AxumState(fake): AxumState<GitHub>, uri: Uri) -> axum::response::Response {
+    let mut fake = fake.lock().unwrap();
+    fake.asked
+        .push(("repositories".into(), json!(uri.to_string())));
+    if fake.refuse.is_some() || uri.path().contains("/3/") {
+        let said = json!({ "message": "Resource protected by organization SAML enforcement." });
+        return (StatusCode::FORBIDDEN, Json(said)).into_response();
+    }
     let repo = |name: &str, pushed: &str| {
         json!({
             "full_name": name, "private": name.ends_with("secret"), "pushed_at": pushed,
             "description": null, "id": 1,
         })
     };
-    match uri.path() {
-        "/user/repos" => Json(json!([repo("ann/own", "2026-12-01T00:00:00Z")])),
-        "/user/installations/1/repositories" => Json(json!({ "repositories": [
-            repo("o/old", "2026-01-01T00:00:00Z"), repo("o/secret", "2026-12-20T00:00:00Z"),
-        ] })),
-        _ => Json(json!({ "repositories": [repo("p/mid", "2026-06-01T00:00:00Z")] })),
+    let of = |repos: Vec<Value>| Json(json!({ "repositories": repos }));
+    match (uri.path(), uri.query().unwrap()) {
+        ("/user/repos", _) => {
+            Json(json!([repo("ann/own", "2026-12-01T00:00:00Z")])).into_response()
+        }
+        ("/user/installations/1/repositories", "per_page=100&page=1") => {
+            let old = repo("o/old", "2026-01-01T00:00:00Z");
+            let secret = repo("o/secret", "2026-12-20T00:00:00Z");
+            (last_page(&uri, 2), of(vec![old, secret])).into_response()
+        }
+        ("/user/installations/1/repositories", _) => {
+            of(vec![repo("o/new", "2026-12-24T00:00:00Z")]).into_response()
+        }
+        _ => of(vec![repo("p/mid", "2026-06-01T00:00:00Z")]).into_response(),
     }
 }
 
@@ -4165,23 +4179,22 @@ async fn errors_in_the_page_are_reported_a_few_at_a_time() {
 async fn the_repositories_reached_are_listed_and_installing_is_asked_about_once() {
     let (server, github) = site(ORIGIN).await;
     server.get("/api/repos").await.assert_status_unauthorized();
-    github.lock().unwrap().installations = 2;
+    github.lock().unwrap().installations = 3;
     sign_in(&server).await;
-    // Those of each installation, the ones pushed to last first.
+    // All those of each installation but the one refused, the ones pushed to last first.
     let listed: Value = server.get("/api/repos").await.json();
     let names: Vec<&str> = (listed.as_array().unwrap().iter())
         .map(|repo| repo["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["o/secret", "p/mid", "o/old"]);
-    assert_eq!(listed[0]["private"], true);
-    assert_eq!(listed[0]["pushedAt"], "2026-12-20T00:00:00Z");
-    assert_eq!(
-        asked(&github, "repositories"),
-        [
-            "/user/installations/1/repositories?per_page=100",
-            "/user/installations/2/repositories?per_page=100"
-        ]
-    );
+    assert_eq!(names, ["o/new", "o/secret", "p/mid", "o/old"]);
+    assert_eq!(listed[1]["private"], true);
+    assert_eq!(listed[1]["pushedAt"], "2026-12-20T00:00:00Z");
+    assert_eq!(asked(&github, "repositories").len(), 4);
+    github.lock().unwrap().refuse = Some(StatusCode::FORBIDDEN);
+    let refused = server.get("/api/repos").await;
+    refused.assert_status(StatusCode::BAD_GATEWAY);
+    refused.assert_text_contains("SAML enforcement");
+    github.lock().unwrap().refuse = None;
 
     // Once the page has seen the app installed, it is not asked about again.
     let before = asked(&github, "installations").len();

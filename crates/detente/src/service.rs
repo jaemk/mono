@@ -947,8 +947,10 @@ async fn who(AxumState(state): AxumState<State>, signed_in: SignedIn) -> Respons
     (jar, Json(who)).into_response()
 }
 
-/// How many installations' repositories are read, and how many repositories are listed.
+/// How many installations' repositories are read, how many hundreds of each, as GitHub does not say
+/// which were pushed to last, and how many repositories are listed.
 const INSTALLATIONS: usize = 5;
+const REPO_PAGES: u32 = 5;
 const REPOS: usize = 30;
 
 /// The repositories the sign in reaches, the ones pushed to last first (DWEB-52): those the
@@ -959,37 +961,45 @@ async fn repos(AxumState(state): AxumState<State>, signed_in: SignedIn) -> Respo
         return refusal;
     }
     let token = &session.token;
-    let read = async {
-        let mut found: Vec<Value> = Vec::new();
-        if session.wide {
-            let path = format!("/user/repos?sort=pushed&per_page={REPOS}");
-            let listed = github::get(&state, token, &path).await?;
-            found.extend(listed.as_array().cloned().unwrap_or_default());
-        } else {
-            let installed = github::get(&state, token, "/user/installations?per_page=100").await?;
-            let installations = installed["installations"].as_array();
-            for installation in installations.into_iter().flatten().take(INSTALLATIONS) {
-                let Some(id) = installation["id"].as_u64() else {
-                    continue;
-                };
-                let path = format!("/user/installations/{id}/repositories?per_page=100");
-                let listed = github::get(&state, token, &path).await?;
-                let listed = listed["repositories"].as_array().cloned();
-                found.extend(listed.unwrap_or_default());
-            }
-        }
-        // Dates in GitHub's form sort as text.
-        found.sort_by(|a, b| b["pushed_at"].as_str().cmp(&a["pushed_at"].as_str()));
-        found.truncate(REPOS);
-        let rows = found.iter().map(|repo| {
+    let rows = |listed: &Value| -> Vec<Value> {
+        let row = |repo: &Value| {
             json!({
                 "name": repo["full_name"], "private": repo["private"],
                 "pushedAt": repo["pushed_at"], "description": repo["description"],
             })
-        });
-        Ok(Value::Array(rows.collect()))
+        };
+        listed.as_array().into_iter().flatten().map(row).collect()
     };
-    let listed = read.await;
+    let read = async {
+        if session.wide {
+            let path = format!("/user/repos?sort=pushed&per_page={REPOS}");
+            return Ok(rows(&github::get(&state, token, &path).await?));
+        }
+        let installed = github::get(&state, token, "/user/installations?per_page=100").await?;
+        let installations = installed["installations"].as_array().into_iter().flatten();
+        let ids = installations.filter_map(|one| one["id"].as_u64());
+        let each = github::together(ids.take(INSTALLATIONS).map(|id| {
+            let (state, rows) = (&state, |page: Value| rows(&page["repositories"]));
+            async move {
+                let path = format!("/user/installations/{id}/repositories");
+                github::get_all(state, token, &path, REPO_PAGES, rows).await
+            }
+        }));
+        // One that is refused (its organization wants a single sign on, say) leaves the others.
+        let (read, mut refused): (Vec<_>, Vec<_>) =
+            (each.await.into_iter()).partition(Result::is_ok);
+        if read.is_empty() {
+            refused.pop().unwrap_or(Ok(Vec::new()))
+        } else {
+            Ok(read.into_iter().flatten().flatten().collect())
+        }
+    };
+    let listed = read.await.map(|mut found| {
+        // Dates in GitHub's form sort as text.
+        found.sort_by(|a, b| b["pushedAt"].as_str().cmp(&a["pushedAt"].as_str()));
+        found.truncate(REPOS);
+        found
+    });
     answer(&state, jar, listed)
 }
 
