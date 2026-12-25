@@ -56,7 +56,8 @@ asks first when comments not sent yet are kept in the browser, as they go with t
 ### DWEB-8
 GitHub is asked as the signed in user, so what is shown is what both they and the GitHub App can
 read. The api answers 404 for what GitHub does not find and 502 with GitHub's message for its
-other errors, an answer cut short among them. A repository that was renamed or moved is read and
+other errors, an answer cut short and an organization's single sign on or list of allowed addresses
+among them. A repository that was renamed or moved is read and
 written where it now is.
 
 ### DWEB-10

@@ -154,6 +154,24 @@ async fn graphql(
         let error = json!({ "message": said, "extensions": { "code": "undefinedField" } });
         return Json(json!({ "errors": [error] })).into_response();
     }
+    if body["variables"]["owner"] == "kept" {
+        let missing = json!({ "type": "NOT_FOUND", "message": "Could not resolve to a User" });
+        let kept = json!({
+            "type": "FORBIDDEN", "path": ["repository", "pullRequest"],
+            "message": "Resource protected by organization SAML enforcement.",
+        });
+        let (of, errors) = match body["variables"]["number"].as_u64() {
+            Some(1) => (Value::Null, vec![missing]),
+            Some(2) => (json!({ "pullRequest": null }), vec![missing, kept]),
+            // The checks alone.
+            _ => (
+                json!({ "pullRequest": { "title": "Three", "commits": null } }),
+                vec![kept],
+            ),
+        };
+        let answer = json!({ "data": { "repository": of }, "errors": errors });
+        return Json(answer).into_response();
+    }
     let data = if query.contains("name: $name) { id } }") {
         json!({ "repository": { "id": "R_1" } })
     } else if query.contains("issueOrPullRequest(number: 7)") {
@@ -1621,6 +1639,21 @@ async fn an_answer_cut_short_is_no_answer_and_a_file_refused_says_why() {
     let refused = server.get(&raw("refused.rs")).await;
     refused.assert_status_forbidden();
     assert_eq!(refused.json::<Value>()["kind"], "not_installed");
+}
+
+/// DWEB-8
+#[tokio::test]
+async fn what_github_refuses_to_show_is_told_from_what_it_does_not_find() {
+    let (server, _) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let missing = server.get("/api/pull/kept/r/1").await;
+    missing.assert_status_not_found();
+    let kept = server.get("/api/pull/kept/r/2").await;
+    kept.assert_status(StatusCode::BAD_GATEWAY);
+    let said = "GitHub refused: Resource protected by organization SAML enforcement.";
+    kept.assert_json(&json!({ "error": said, "kind": "failed" }));
+    let part = server.get("/api/pull/kept/r/3").await;
+    part.assert_json(&json!({ "title": "Three", "commits": null }));
 }
 
 /// DWEB-7

@@ -574,8 +574,19 @@ fn without_preview(query: &str) -> Option<String> {
     })
 }
 
+/// Whether `data` holds nothing of what was asked for.
+fn nothing(data: &Value) -> bool {
+    match data {
+        Value::Null => true,
+        Value::Object(parts) => parts.values().all(nothing),
+        _ => false,
+    }
+}
+
 /// `query`'s data. Parts GitHub refuses (checks the app may not read, say) are null in it, and
-/// what is in preview is left out when it is why the query is refused.
+/// what is in preview is left out when it is why the query is refused. What it does not find is
+/// null too; when that is all, for another reason (an organization's single sign on, say), it is
+/// refused with that.
 pub async fn graphql(
     state: &Resources,
     token: &str,
@@ -593,9 +604,12 @@ pub async fn graphql(
         answer = ask(state, token, &settled, variables).await?;
         data = answer["data"].take();
     }
-    if data.is_null() {
-        let said = answer["errors"][0]["message"].as_str();
-        let said = said.unwrap_or("nothing more");
+    let errors = answer["errors"].as_array();
+    let mut errors = errors.into_iter().flatten();
+    let refusal = errors.find(|error| error["type"] != "NOT_FOUND");
+    if data.is_null() || (refusal.is_some() && nothing(&data)) {
+        let error = refusal.unwrap_or(&answer["errors"][0]);
+        let said = error["message"].as_str().unwrap_or("nothing more");
         return Err(refused(said, "GitHub refused"));
     }
     Ok(data)
