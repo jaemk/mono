@@ -344,7 +344,7 @@ test("gift ideas list the partner's unbought asks with their marks", async (t) =
   } });
   t.after(page.stop);
   assert.match(page.text(), /Gift ideas for Alex/);
-  assert.match(page.text(), /Alex never sees these marks/);
+  assert.match(page.text(), /Alex never sees what you mark/);
   assert.deepEqual(page.qa(".tag-wrap").map((i) => i.querySelector(".meta").textContent), ["no, Dec 1", "not now"]);
   assert.deepEqual(page.qa(".gift").map((b) => b.getAttribute("aria-pressed")), ["false", "true"]);
   await page.click(page.q(".gift"));

@@ -49,6 +49,7 @@
   // the card animations, as in app.css
   const NOD_MS = 900;
   const LEAVE_MS = 350;
+  const SHAKE_MS = 500;
   const MIN = 60000;
   const HOUR = 60 * MIN;
   const DAY = 24 * HOUR;
@@ -62,9 +63,9 @@
   const CHECKED_TEXT = { yes: "could be", no: "no", "didn't check": "didn't check" };
   // the window's title on each page; the rest are just "nod"
   const TITLES = { decide: "to decide", ask: "ask", request: "request", settings: "settings", account: "account",
-    history: "history", stats: "stats", gifts: "gift ideas", goal: "saving for", more: "more" };
+    history: "history", stats: "stats", gifts: "gift ideas", goal: "saving for", wants: "things you want", more: "more" };
   // the pages `more` leads to (NOD-64)
-  const UNDER_MORE = ["history", "stats", "gifts", "goal", "settings", "account"];
+  const UNDER_MORE = ["wants", "history", "stats", "gifts", "goal", "settings", "account"];
 
   /** Cents as dollars: "$32", "$1,234.50" (as money.rs). */
   function dollars(cents) {
@@ -239,7 +240,7 @@
     const rest = pathname.slice(BASE.length).replace(/\/+$/, "") || "/";
     const params = new URLSearchParams(search || "");
     const pages = { "/": "mine", "/decide": "decide", "/ask": "ask", "/settings": "settings", "/account": "account",
-      "/history": "history", "/stats": "stats", "/gifts": "gifts", "/goal": "goal", "/more": "more" };
+      "/history": "history", "/stats": "stats", "/gifts": "gifts", "/goal": "goal", "/wants": "wants", "/more": "more" };
     if (pages[rest]) return { name: pages[rest], params };
     let m = /^\/r\/(\d+)$/.exec(rest);
     if (m) return { name: "request", id: Number(m[1]), params };
@@ -680,40 +681,54 @@
       return go(BASE, true);
     }
 
+    /** The way in: a hang tag on its string, with a form on it. */
+    function door(title, ...kids) {
+      return el("div", { class: "card-wrap door" }, el("div", { class: "card" }, el("h1", { class: "lede" }, title), kids));
+    }
+
+    /** Send `form`, which is on the tag `wrap`. It nods when that lets them
+     *  in, before `after`, and shakes its head when it doesn't. */
+    function knock(wrap, form, send, after) {
+      form.addEventListener("submit", (e) => {
+        e.preventDefault();
+        act(async () => {
+          try {
+            await send();
+          } catch (err) {
+            animate(wrap, "shaking").then(() => wrap.classList.remove("shaking"));
+            throw err;
+          }
+          await animate(wrap, "nodding");
+          await after();
+        }, form.querySelector("button"));
+      });
+    }
+
     function signInPage() {
       chrome(false);
       // the next one to sign in may be someone else
       typed.clear();
       const signIn = el("form", { class: "form", id: "signin-form" }, accountFields("old"),
         el("div", { class: "form-actions" }, el("button", { class: "btn yes", type: "submit" }, "sign in")));
-      signIn.addEventListener("submit", (e) => {
-        e.preventDefault();
-        act(async () => {
-          await api("POST", "/login", values(signIn, ["username", "password"]));
-          me = null;
-          pushSynced = false;
-          await render();
-        }, signIn.querySelector("button"));
-      });
       const create = el("form", { class: "form", id: "household-form", hidden: true },
         el("p", {}, "Start a household, then invite your partner. Each of you asks the other before buying."),
         field("Sign-up code", input({ name: "code", required: true })),
         accountFields("new"),
         el("div", { class: "form-actions" }, el("button", { class: "btn yes", type: "submit" }, "start a household")));
-      create.addEventListener("submit", (e) => {
-        e.preventDefault();
-        act(async () => {
-          await api("POST", "/household", { ...values(create, ["code", "name", "username", "password"]), tz: deviceTz() });
-          await signedInAgain();
-        }, create.querySelector("button"));
+      const wrap = door("Ask before you buy.", signIn, create);
+      knock(wrap, signIn, () => api("POST", "/login", values(signIn, ["username", "password"])), () => {
+        me = null;
+        pushSynced = false;
+        return render();
       });
+      knock(wrap, create, () => api("POST", "/household", { ...values(create, ["code", "name", "username", "password"]), tz: deviceTz() }), signedInAgain);
       const toggle = el("button", { class: "link-btn", type: "button", id: "household-toggle" }, "start a household");
       toggle.addEventListener("click", () => {
         create.hidden = !create.hidden;
         signIn.hidden = !create.hidden;
         toggle.textContent = create.hidden ? "start a household" : "sign in instead";
       });
-      show(el("h1", { class: "lede" }, "Ask before you buy."), signIn, create, el("p", { class: "center" }, toggle));
+      show(wrap, el("p", { class: "center" }, toggle));
     }
 
     async function joinPage(token) {
@@ -742,17 +757,12 @@
       }
       const form = el("form", { class: "form", id: "join-form" }, accountFields("new"),
         el("div", { class: "form-actions" }, el("button", { class: "btn yes", type: "submit" }, "join")));
-      form.addEventListener("submit", (e) => {
-        e.preventDefault();
-        act(async () => {
-          await api("POST", "/join", { token, ...values(form, ["name", "username", "password"]) });
-          await signedInAgain();
-        }, form.querySelector("button"));
-      });
-      return show(el("h1", { class: "lede" }, `${info.from} would like your nod.`),
+      const wrap = door(`${info.from} would like your nod.`,
         el("p", {}, `Before buying something for themselves, ${info.from} wants to check with you first. They'll ask here, and you say yes, not now, or no.`),
         el("p", {}, `It goes both ways: ${info.from} can be your second opinion too, and each of you sets when the other asks.`),
         form);
+      knock(wrap, form, () => api("POST", "/join", { token, ...values(form, ["name", "username", "password"]) }), signedInAgain);
+      return show(wrap);
     }
 
     async function resetPage(token) {
@@ -767,16 +777,13 @@
       const form = el("form", { class: "form", id: "reset-form" },
         field("New password", input({ name: "password", type: "password", minlength: "8", autocomplete: "new-password", required: true })),
         el("div", { class: "form-actions" }, el("button", { class: "btn yes", type: "submit" }, "set password")));
-      form.addEventListener("submit", (e) => {
-        e.preventDefault();
-        act(async () => {
-          await api("POST", "/reset/use", { token, password: form.elements.password.value });
-          await signedInAgain();
-          say("Password set.");
-        }, form.querySelector("button"));
-      });
-      return show(el("h1", { class: "lede" }, `New password for ${info.name}`),
+      const wrap = door(`New password for ${info.name}`,
         el("p", {}, `${info.from} made this link for ${info.username}. It signs out every other device.`), form);
+      knock(wrap, form, () => api("POST", "/reset/use", { token, password: form.elements.password.value }), async () => {
+        await signedInAgain();
+        say("Password set.");
+      });
+      return show(wrap);
     }
 
     /** Show a link to pass on, with a share or copy button. `text` goes with
@@ -1115,9 +1122,10 @@
       const row = (path, name, about) => nav(BASE + path, el("span", { class: "k" }, name, el("small", {}, about)), { class: "setting" });
       return show(
         el("nav", { class: "panel", "aria-label": "Looking back and ahead" },
+          row("/wants", "Things you want", "a list to keep, without asking"),
           row("/history", "History", "what was asked for, and how it ended"),
           row("/stats", "Stats", "spending by month and by category"),
-          row("/gifts", `Gift ideas for ${p}`, `what ${p} asked for and didn't buy`),
+          row("/gifts", `Gift ideas for ${p}`, `what ${p} wants, or asked for and didn't buy`),
           row("/goal", "Saving for something", "what you don't buy counts toward it")),
         el("nav", { class: "panel", "aria-label": "Settings and account" },
           row("/settings", "Settings", "rules, notifications, and time zone"),
@@ -1243,7 +1251,7 @@
       const reduced = !win.matchMedia || win.matchMedia("(prefers-reduced-motion: reduce)").matches;
       if (reduced) return Promise.resolve();
       node.classList.add(cls);
-      return new Promise((resolve) => win.setTimeout(resolve, cls === "nodding" ? NOD_MS : LEAVE_MS));
+      return new Promise((resolve) => win.setTimeout(resolve, cls === "nodding" ? NOD_MS : cls === "shaking" ? SHAKE_MS : LEAVE_MS));
     }
 
     /** Press `button` on enter in `input`, as a phone's keyboard sends it.
@@ -1337,7 +1345,8 @@
       const drawer = el("div", { class: "drawer", hidden: true, "data-drawer": "buy_for" },
         el("p", { class: "tell" }, `Once you've bought it, say what it cost. It counts as yours, not ${p}'s.`),
         el("div", { class: "row" }, el("span", { class: "price-in grow" }, amount), save), standing);
-      const open = el("button", { class: "btn " + (small ? "small" : "quiet wide"), type: "button", "data-act": "buy_for" }, `buy it for ${p}`);
+      // on a card it's the least of the choices, so it's a link under them
+      const open = el("button", { class: small ? "btn small" : "link-btn wide", type: "button", "data-act": "buy_for" }, `buy it for ${p}`);
       return { open, drawer };
     }
 
@@ -1563,8 +1572,10 @@
       const f = el("form", { class: "form", id: "ask-form", novalidate: true });
       const title = input({ name: "title", maxlength: "120", placeholder: "e.g. mechanical keyboard", value: from.title });
       const priceBox = input({ name: "price", inputmode: "decimal", placeholder: "0", value: from.price });
+      // the one of the things I want it's for, if any (NOD-65)
+      const want = r ? "" : from.want || "";
       const cancel = () => {
-        const a = nav(r ? `${BASE}/r/${r.id}` : BASE, "cancel", { class: "btn quiet" });
+        const a = nav(r ? `${BASE}/r/${r.id}` : want ? BASE + "/wants" : BASE, "cancel", { class: "btn quiet" });
         // said to be given up, so it isn't asked about
         a.addEventListener("click", () => (r ? f.removeAttribute("data-unsaved") : keepDraft(null)));
         return a;
@@ -1628,7 +1639,7 @@
       const keep = () => keepDraft({ ...values(f, ["title", "price", "link", "why", "replaces"]),
         category: picked(f, "category"), use: picked(f, "use"), checked: picked(f, "checked"),
         // once is where it starts, so nothing to keep
-        pays: every() ? picked(f, "pays") : "" });
+        pays: every() ? picked(f, "pays") : "", want });
       // small buys logged often fill the form in, until something is typed
       // (NOD-53); absent from a server a deploy hasn't reached yet
       const usual = r ? [] : rr.often || [];
@@ -1655,8 +1666,21 @@
       title.addEventListener("input", offer);
       look();
       offer();
+      // wanted, and not to be asked for yet (NOD-65); how it's typed so far
+      // goes along
+      const list = r || want ? null : el("button", { class: "link-btn", type: "button", id: "want-it" }, "add it to things you want");
+      if (list) list.addEventListener("click", () => {
+        const body = wantBody(title, priceBox, f.elements.link, f.elements.why, every());
+        if (!body) return undefined;
+        return act(async () => {
+          await api("POST", "/wants", body);
+          keepDraft(null);
+          say(`Added ${title.value.trim()}. Nothing is asked for.`);
+          await go(BASE + "/wants", true);
+        }, list);
+      });
       f.append(often, field("What do you want?", title), before, field("Price", el("span", { class: "price-in" }, priceBox)), pays, wait, month,
-        categories, full, small);
+        list ? el("p", { class: "not-yet" }, "Not asking yet?", list) : "", categories, full, small);
       priceBox.addEventListener("input", update);
       categories.addEventListener("change", update);
       pays.addEventListener("change", update);
@@ -1672,6 +1696,7 @@
         replaces: f.elements.replaces.value,
         use: picked(f, "use"),
         checked: picked(f, "checked"),
+        want: Number(want) || undefined,
       });
       const group = (name) => f.elements[name][0].closest("fieldset");
       // the first answer missing: what to say, and where it goes
@@ -1703,10 +1728,11 @@
         const problem = missing(d);
         if (problem) return wrong(...problem);
         return act(async () => {
-          const { id } = await api("POST", "/small-buys", { title: d.title, price_cents: d.price_cents, category: d.category });
+          const { id } = await api("POST", "/small-buys", { title: d.title, price_cents: d.price_cents, category: d.category, want: d.want });
           if (!r) keepDraft(null);
           say(`Logged ${d.title.trim()}.`, () => act(async () => {
             await api("POST", `/small-buys/${id}/remove`);
+            if (d.want) await api("POST", `/wants/${d.want}/restore`);
             say("Not logged after all.");
             await render();
           }));
@@ -1717,8 +1743,9 @@
       return f;
     }
 
-    /** A new ask: empty, from what another app shared, from where a
-     *  half-written one was left, or again from an earlier request. */
+    /** A new ask: empty, for something I want, from what another app shared,
+     *  from where a half-written one was left, or again from an earlier
+     *  request. */
     async function askPage(route) {
       const rr = await load("/rules");
       if (!rr) return undefined;
@@ -1732,6 +1759,16 @@
         return show(nav(`${BASE}/r/${r.id}`, "back", { class: "back" }),
           going(r) ? el("p", { class: "resumed" }, `You keep ${r.title} at ${perText(r.renew_cents, r.every)} until this is approved and you start it.`) : null,
           askForm(rr, { r, again: true, cents }));
+      }
+      const want = route.params.get("want");
+      if (want) {
+        const d = await load("/wants");
+        if (!d) return undefined;
+        const w = d.wants.find((x) => String(x.id) === want);
+        // asked for, or removed, by now
+        if (!w) return go(BASE + "/wants", true);
+        return show(nav(BASE + "/wants", "back", { class: "back" }),
+          askForm(rr, { start: { ...wantFields(w), why: w.note || "", want } }));
       }
       const shared = sharedAsk(route.params);
       const draft = shared ? null : readDraft();
@@ -2080,12 +2117,14 @@
       if (!r.next_id) extras.append(nav(`${BASE}/ask?again=${r.id}`, "ask for another plan", { class: "btn small" }));
     }
 
-    function giftButton(r, after) {
+    /** Marks a partner's request as a gift, or something they want, which is
+     *  at `path` (NOD-25). */
+    function giftButton(r, after, path = `/requests/${r.id}`) {
       const b = el("button", { class: "btn small gift", type: "button", "aria-pressed": String(Boolean(r.gift)) },
         r.gift ? "got it as a gift" : "mark as a gift");
       b.addEventListener("click", () => act(async () => {
-        await api("POST", `/requests/${r.id}/gift`, { gift: !r.gift });
-        say(r.gift ? "Unmarked." : `Marked. ${r.requester} won't see this.`);
+        await api("POST", `${path}/gift`, { gift: !r.gift });
+        say(r.gift ? "Unmarked." : `Marked. ${partnerName()} won't see this.`);
         await after();
       }, b));
       return b;
@@ -2718,10 +2757,144 @@
       if (!g) return undefined;
       const p = partnerName();
       const rows = g.requests.map((r) => tag(r, r.state === "parked" ? "not now" : endedMeta(r), null, giftButton(r, () => render())));
+      // absent from a server a deploy hasn't reached yet
+      const wants = (g.wants || []).map((w) => wantTag(w, [wantShop(w), giftButton(w, () => render(), "/wants/" + w.id)]));
       return show(backToMore(),
         el("h1", { class: "lede" }, `Gift ideas for ${p}`),
-        el("p", { class: "hint" }, `What ${p} asked for and didn't buy. ${p} never sees these marks.`),
-        rows.length ? el("div", { class: "tags" }, rows) : el("p", { class: "empty" }, "Nothing yet."));
+        el("p", { class: "hint" }, `${p} never sees what you mark.`),
+        group(`${p} wants`, "not asked for", wants),
+        group("Asked for", "and didn't buy", rows),
+        rows.length || wants.length ? null : el("p", { class: "empty" }, "Nothing yet."));
+    }
+
+    // -----------------------------------------------------------------------
+    // things I want (NOD-65)
+    // -----------------------------------------------------------------------
+
+    /** Something wanted, in a list. It has no page of its own, so all of it
+     *  is here. */
+    function wantTag(w, actions) {
+      return el("div", { class: "tag-wrap", "data-want": String(w.id) }, el("div", { class: "tag" },
+        el("span", { class: "title" }, w.title),
+        el("span", { class: "meta" }, `added ${dateText(w.added)}${w.link ? `, at ${linkHost(w.link)}` : ""}`),
+        w.price_cents ? price(w.price_cents, "price", w.every) : null,
+        w.note ? el("span", { class: "want-note" }, w.note) : null,
+        el("span", { class: "actions" }, actions)));
+    }
+
+    function wantShop(w) {
+      return w.link ? el("a", { class: "btn small quiet", href: w.link, target: "_blank", rel: "noopener noreferrer" }, "open the shop") : null;
+    }
+
+    /** A want's price and how often it's paid, as the forms have them. */
+    function wantFields(w) {
+      return { title: w.title, price: w.price_cents ? priceInput(w.price_cents) : "", link: w.link || "",
+        pays: w.every ? Object.keys(PAYS).find((k) => PAYS[k] === w.every) : "once" };
+    }
+
+    /** The form for something wanted, new or `w`. `done` runs with what was
+     *  saved, `close` when it's given up. */
+    function wantForm(w, done, close) {
+      const from = w ? wantFields(w) : {};
+      const f = el("form", { class: "form want-form", novalidate: true });
+      const title = input({ name: "title", maxlength: "120", placeholder: "e.g. a wool hat", value: from.title });
+      const priceBox = input({ name: "price", inputmode: "decimal", placeholder: "optional", value: from.price });
+      const link = input({ name: "link", inputmode: "url", maxlength: "2000", placeholder: "optional", value: from.link });
+      const note = el("textarea", { name: "note", maxlength: "500", placeholder: "optional, like a size or a color" });
+      note.value = (w && w.note) || "";
+      // how often says nothing without how much
+      const pays = seg("How often is it paid?", "pays", Object.keys(PAYS), from.pays || "once");
+      const priced = () => {
+        pays.hidden = !priceBox.value.trim();
+      };
+      priceBox.addEventListener("input", priced);
+      priced();
+      const save = el("button", { class: "btn yes", type: "submit" }, w ? "save" : "add it");
+      const cancel = close ? el("button", { class: "btn quiet", type: "button" }, "cancel") : null;
+      if (cancel) cancel.addEventListener("click", () => {
+        f.removeAttribute("data-unsaved");
+        close();
+      });
+      f.append(field("What do you want?", title), field("Price", el("span", { class: "price-in" }, priceBox)), pays,
+        field("Link", link), field("Note", note), el("div", { class: "form-actions" }, cancel || "", save));
+      f.addEventListener("input", () => unsaved(f));
+      f.addEventListener("submit", (e) => {
+        e.preventDefault();
+        const body = wantBody(title, priceBox, link, note, PAYS[picked(f, "pays")]);
+        if (!body) return undefined;
+        return act(async () => {
+          const v = await api("POST", w ? `/wants/${w.id}/edit` : "/wants", body);
+          f.removeAttribute("data-unsaved");
+          await done(v);
+        }, save);
+      });
+      return f;
+    }
+
+    /** What to send for a want, from its fields; nothing once what's wrong
+     *  with one is said. */
+    function wantBody(title, priceBox, link, note, every) {
+      if (!title.value.trim()) return wrong("Say what you want.", title);
+      const cents = priceBox.value.trim() ? parseDollars(priceBox.value) : undefined;
+      if (cents === null) return wrong("Type a price, like 32 or 31.99, or leave it blank.", priceBox);
+      const url = cleanLink(link.value);
+      if (url === null) return wrong("Paste a web address, or leave the link blank.", link);
+      return { title: title.value, price_cents: cents, every: (cents && every) || undefined, link: url, note: note.value };
+    }
+
+    function removeWant(w, button) {
+      return act(async () => {
+        await api("POST", `/wants/${w.id}/remove`);
+        say(`Removed ${w.title}.`, () => act(async () => {
+          await api("POST", `/wants/${w.id}/restore`);
+          say(`${w.title} is back.`);
+          await render();
+        }));
+        await render();
+      }, button);
+    }
+
+    /** What I want and haven't asked for, to ask for, change, or drop. */
+    async function wantsPage() {
+      const d = await load("/wants");
+      if (!d) return undefined;
+      const rows = d.wants.map((w) => {
+        const edit = el("button", { class: "link-btn", type: "button" }, "edit");
+        const remove = el("button", { class: "link-btn", type: "button" }, "remove");
+        remove.addEventListener("click", () => removeWant(w, remove));
+        const node = wantTag(w, [nav(`${BASE}/ask?want=${w.id}`, "ask for it", { class: "btn small" }), wantShop(w), el("span", { class: "minor" }, edit, remove)]);
+        edit.addEventListener("click", () => {
+          const f = wantForm(w, () => {
+            say("Saved.");
+            return render();
+          }, () => {
+            f.replaceWith(node);
+            edit.focus();
+          });
+          node.replaceWith(f);
+          f.elements.title.focus();
+        });
+        return node;
+      });
+      const slot = el("div", { class: "want-add" });
+      const added = () => {
+        say("Added.");
+        return render();
+      };
+      const open = el("button", { class: "btn", type: "button", id: "add-want" }, "add something");
+      open.addEventListener("click", () => {
+        const f = wantForm(null, added, () => {
+          slot.replaceChildren(open);
+          open.focus();
+        });
+        slot.replaceChildren(f);
+        f.elements.title.focus();
+      });
+      slot.append(rows.length ? open : wantForm(null, added));
+      return show(backToMore(),
+        el("h1", { class: "lede" }, "Things you want"),
+        el("p", {}, `Nothing here is asked for until you ask. ${partnerName()} sees it with their gift ideas.`),
+        slot, rows.length ? el("div", { class: "tags wants" }, rows) : null);
     }
 
     const PAGES = {
@@ -2735,6 +2908,7 @@
       stats: statsPage,
       gifts: giftsPage,
       goal: goalPage,
+      wants: wantsPage,
       more: morePage,
     };
 

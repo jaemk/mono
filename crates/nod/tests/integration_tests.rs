@@ -156,6 +156,7 @@ async fn test_pages_are_served_uncached_and_unindexed() {
         "/",
         "/ask",
         "/goal",
+        "/wants",
         "/more",
         "/settings",
         "/r/12",
@@ -3071,6 +3072,199 @@ async fn test_a_gift_mark_is_still_there_when_asked_again() {
     // one asked for the first time has neither
     let hat = ask(&james, "hat", 2_000).await;
     assert_eq!(hat["prior"], Value::Null);
+}
+
+async fn want(server: &TestServer, body: Value) -> i64 {
+    let resp = post(server, "/api/wants", body).await;
+    resp.assert_status_ok();
+    id(&resp.json())
+}
+
+async fn wants(server: &TestServer) -> Vec<Value> {
+    let resp = server.get("/api/wants").await;
+    resp.assert_status_ok();
+    resp.json::<Value>()["wants"].as_array().unwrap().clone()
+}
+
+#[tokio::test]
+async fn test_wants_are_a_list_that_asks_nobody() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    for bad in [
+        json!({ "title": " " }),
+        json!({ "title": "x", "price_cents": 0 }),
+        json!({ "title": "x", "price_cents": 100, "every": "week" }),
+        json!({ "title": "x", "link": "javascript:alert(1)" }),
+        json!({ "title": "x", "note": "n".repeat(501) }),
+    ] {
+        let resp = post(&james, "/api/wants", bad).await;
+        assert_eq!(code(&resp), "invalid");
+    }
+    let lens = json!({ "title": " Lens ", "price_cents": 65_000, "link": "https://shop.test/lens",
+                       "note": "the 35mm one" });
+    let first = want(&james, lens.clone()).await;
+    // sent twice by a phone that never heard the first was saved
+    assert_eq!(want(&james, lens).await, first);
+    // how often says nothing without a price
+    let hat = want(&james, json!({ "title": "Hat", "every": "month" })).await;
+
+    let list = wants(&james).await;
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0]["title"], "Hat");
+    assert_eq!(list[0]["price_cents"], Value::Null);
+    assert_eq!(list[0]["every"], Value::Null);
+    assert_eq!(list[1]["title"], "Lens");
+    assert_eq!(list[1]["note"], "the 35mm one");
+    assert!(wants(&alex).await.is_empty(), "each has their own");
+    // it is no request, and nobody is told
+    let h = home(&james).await;
+    assert_eq!(h["mine"], json!([]));
+    assert_eq!(h["kept_year_cents"], 0);
+    assert!(notes(&alex).await.is_empty());
+
+    let edit = json!({ "title": "Wool hat", "price_cents": 1_500, "every": "month" });
+    let path = format!("/api/wants/{hat}");
+    let v: Value = post(&james, &format!("{path}/edit"), edit.clone())
+        .await
+        .json();
+    assert_eq!(v["wants"][0]["title"], "Wool hat");
+    assert_eq!(v["wants"][0]["every"], "month");
+    // only its owner changes it
+    for (what, body) in [
+        ("edit", edit),
+        ("remove", json!({})),
+        ("restore", json!({})),
+    ] {
+        post(&alex, &format!("{path}/{what}"), body)
+            .await
+            .assert_status(StatusCode::NOT_FOUND);
+    }
+
+    let v: Value = post(&james, &format!("{path}/remove"), json!({}))
+        .await
+        .json();
+    assert_eq!(v["wants"].as_array().unwrap().len(), 1);
+    let v: Value = post(&james, &format!("{path}/restore"), json!({}))
+        .await
+        .json();
+    assert_eq!(v["wants"][0]["title"], "Wool hat");
+
+    // forgotten a month after it was removed
+    post(&james, &format!("{path}/remove"), json!({}))
+        .await
+        .assert_status_ok();
+    nod::sweep::cleanup(&state.db).await.unwrap();
+    exec(
+        &state,
+        "UPDATE wants SET ended = ended - interval '31 days' WHERE id = $1",
+        hat,
+    )
+    .await;
+    assert_eq!(nod::sweep::cleanup(&state.db).await.unwrap(), 1);
+    post(&james, &format!("{path}/restore"), json!({}))
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    assert_eq!(wants(&james).await.len(), 1);
+}
+
+#[tokio::test]
+async fn test_a_want_asked_for_or_logged_is_off_the_list() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let lens = want(&james, json!({ "title": "Lens" })).await;
+    let pen = want(&james, json!({ "title": "Pen", "price_cents": 400 })).await;
+    let bag = want(&alex, json!({ "title": "Bag" })).await;
+
+    // one refused leaves it there
+    let mut body = draft("Lens", 500);
+    body["want"] = json!(lens);
+    let resp = post(&james, "/api/requests", body).await;
+    assert_eq!(code(&resp), "small");
+    assert_eq!(wants(&james).await.len(), 2);
+
+    let mut body = draft("Lens", 4_900);
+    body["want"] = json!(lens);
+    let resp = post(&james, "/api/requests", body).await;
+    resp.assert_status_ok();
+    assert_eq!(resp.json::<Value>()["title"], "Lens");
+    let list = wants(&james).await;
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["title"], "Pen");
+
+    let small = json!({ "title": "Pen", "price_cents": 400, "category": "home", "want": pen });
+    post(&james, "/api/small-buys", small)
+        .await
+        .assert_status_ok();
+    assert!(wants(&james).await.is_empty());
+
+    // nobody takes one off another's list, and one that's gone stops nothing
+    for gone in [bag, lens, 999] {
+        let mut body = draft(&format!("Thing {gone}"), 4_900);
+        body["want"] = json!(gone);
+        post(&james, "/api/requests", body).await.assert_status_ok();
+    }
+    assert_eq!(wants(&alex).await.len(), 1);
+}
+
+#[tokio::test]
+async fn test_a_want_is_a_gift_idea_whose_mark_stays_hidden() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let lens = want(&james, json!({ "title": "Lens" })).await;
+    want(&james, json!({ "title": "Hat" })).await;
+    want(&james, json!({ "title": "Pen" })).await;
+    let gift = format!("/api/wants/{lens}/gift");
+    post(&james, &gift, json!({ "gift": true }))
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    post(
+        &alex,
+        &format!("/api/wants/{}/gift", lens + 1),
+        json!({ "gift": true }),
+    )
+    .await
+    .assert_status_ok();
+    let ideas = |v: Value| -> Vec<(String, bool)> {
+        v["wants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| {
+                (
+                    w["title"].as_str().unwrap().to_string(),
+                    w["gift"].as_bool().unwrap(),
+                )
+            })
+            .collect()
+    };
+    // the marked one last
+    assert_eq!(
+        ideas(alex.get("/api/gifts").await.json()),
+        [
+            ("Pen".to_string(), false),
+            ("Lens".to_string(), false),
+            ("Hat".to_string(), true)
+        ]
+    );
+    let v: Value = james.get("/api/gifts").await.json();
+    assert_eq!(v, json!({ "wants": [], "requests": [] }));
+    // its owner is never told, by the mark or by the order
+    let list = wants(&james).await;
+    assert_eq!(list[1]["title"], "Hat");
+    assert!(list.iter().all(|w| w.get("gift").is_none()));
+
+    post(&alex, &gift, json!({ "gift": true }))
+        .await
+        .assert_status_ok();
+    let mut body = draft("Lens", 4_900);
+    body["want"] = json!(lens);
+    let asked: Value = post(&james, "/api/requests", body).await.json();
+    assert_eq!(asked["gift"], Value::Null, "still a surprise");
+    assert_eq!(home(&alex).await["decide"][0]["gift"], true);
+    // no longer one to mark
+    post(&alex, &gift, json!({ "gift": false }))
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

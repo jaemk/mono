@@ -306,8 +306,10 @@ pub async fn recaps(db: &DbPool, now: Timestamp) -> Result<u64> {
     Ok(sent)
 }
 
-/// The hourly cleanup: expired sessions and links, quiet lock counts, and
-/// old notifications.
+/// The hourly cleanup: expired sessions and links, quiet lock counts, old
+/// notifications, and what has been off a list of wants for a while.
 pub async fn cleanup(db: &DbPool) -> Result<u64> {
-    Ok(crate::accounts::sweep(db).await? + notify::sweep(db).await?)
+    Ok(crate::accounts::sweep(db).await?
+        + notify::sweep(db).await?
+        + crate::wants::sweep(db).await?)
 }

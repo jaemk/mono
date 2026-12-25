@@ -10,6 +10,7 @@ use crate::notify::{self, Note};
 use crate::returns;
 use crate::rules;
 use crate::subs::{self, cost, per, year_cents, Every};
+use crate::wants;
 use axum::http::StatusCode;
 use common::db::DbPool;
 use serde::Deserialize;
@@ -102,7 +103,7 @@ pub fn text(raw: &str, what: &str, min: usize, max: usize, lines: bool) -> Resul
 }
 
 /// Optional text: blank is none.
-fn optional(raw: Option<&str>, what: &str, max: usize, lines: bool) -> Result<Option<String>> {
+pub fn optional(raw: Option<&str>, what: &str, max: usize, lines: bool) -> Result<Option<String>> {
     let s = text(raw.unwrap_or(""), what, 0, max, lines)?;
     Ok((!s.is_empty()).then_some(s))
 }
@@ -502,9 +503,10 @@ async fn just_asked(conn: &mut PgConnection, me: &Me, d: &Clean) -> Result<Optio
     .await?)
 }
 
-/// Ask for something (NOD-13, NOD-14). Returns the new request's id, or that
-/// of the same one asked moments ago.
-pub async fn create(db: &DbPool, me: &Me, draft: &Draft) -> Result<i64> {
+/// Ask for something (NOD-13, NOD-14), which takes `want` off the list of
+/// what they want if it was asked for from there (NOD-65). Returns the new
+/// request's id, or that of the same one asked moments ago.
+pub async fn create(db: &DbPool, me: &Me, draft: &Draft, want: Option<i64>) -> Result<i64> {
     me.partner()?;
     let d = draft.clean()?;
     let mut tx = db.begin().await?;
@@ -521,6 +523,16 @@ pub async fn create(db: &DbPool, me: &Me, draft: &Draft) -> Result<i64> {
         return Err(too_small(rules.ask_over_cents));
     }
     let (id, _) = insert(&mut tx, me, &d, rules.wait_hours(d.year_cents()), None).await?;
+    if let Some(want) = want {
+        // already got as a gift, which the partner sees on the request too
+        // (NOD-25)
+        if wants::take(&mut tx, me, want).await? {
+            sqlx::query("UPDATE requests SET gift = true WHERE id = $1")
+                .bind(id)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
     tx.commit().await?;
     Ok(id)
 }
@@ -1540,12 +1552,14 @@ pub struct SmallBuy {
     pub category: String,
 }
 
-pub async fn log_small(db: &DbPool, me: &Me, s: &SmallBuy) -> Result<i64> {
+/// Log a small buy, which takes `want` off the list of what they want if it
+/// was bought from there (NOD-65).
+pub async fn log_small(db: &DbPool, me: &Me, s: &SmallBuy, want: Option<i64>) -> Result<i64> {
     let title = text(&s.title, "title", 1, MAX_TITLE_CHARS, false)?;
     let price = check_price(s.price_cents, "price")?;
     let category = one_of(&s.category, &CATEGORIES, "category")?;
-    let mut conn = db.acquire().await?;
-    let rules = rules::load(&mut conn, me.id()).await?;
+    let mut tx = db.begin().await?;
+    let rules = rules::load(&mut tx, me.id()).await?;
     if price > rules.ask_over_cents {
         return Err(ApiError::new(
             StatusCode::BAD_REQUEST,
@@ -1561,8 +1575,12 @@ pub async fn log_small(db: &DbPool, me: &Me, s: &SmallBuy) -> Result<i64> {
     .bind(&title)
     .bind(price)
     .bind(&category)
-    .fetch_one(&mut *conn)
+    .fetch_one(&mut *tx)
     .await?;
+    if let Some(want) = want {
+        wants::take(&mut tx, me, want).await?;
+    }
+    tx.commit().await?;
     Ok(id)
 }
 

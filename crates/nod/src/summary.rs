@@ -9,6 +9,7 @@ use crate::money::dollars;
 use crate::requests::{REQUEST_JSON, UNBUY_HOURS};
 use crate::rules::{self, Period};
 use crate::subs;
+use crate::wants;
 use common::db::DbPool;
 use jiff::{civil::Date, tz::TimeZone, Timestamp, ToSpan};
 use jiff_sqlx::ToSqlx;
@@ -593,14 +594,16 @@ pub async fn history(db: &DbPool, me: &Me, member: i64, find: &Find) -> Result<V
     Ok(json!({ "requests": requests, "bought_for": bought_for, "small_buys": small, "more": more }))
 }
 
-/// The partner's requests that could make gifts: refused, withdrawn,
-/// expired, or parked, last of their chain, marked ones last (NOD-25).
+/// What could make gifts for the partner: what they want (NOD-65), and their
+/// requests refused, withdrawn, expired, or parked, last of their chain,
+/// marked ones last (NOD-25).
 pub async fn gifts(db: &DbPool, me: &Me) -> Result<Value> {
     let Some(p) = &me.partner else {
-        return Ok(json!([]));
+        return Ok(json!({ "wants": [], "requests": [] }));
     };
     let mut conn = db.acquire().await?;
-    list(
+    let wants = wants::list(&mut conn, me, p.id).await?;
+    let requests = list(
         &mut conn,
         me,
         "r.state IN ('refused', 'withdrawn', 'expired', 'parked')
@@ -608,7 +611,8 @@ pub async fn gifts(db: &DbPool, me: &Me) -> Result<Value> {
         "r.gift, coalesce(r.ended_at, r.updated) DESC",
         p.id,
     )
-    .await
+    .await?;
+    Ok(json!({ "wants": wants, "requests": requests }))
 }
 
 /// One member's stats over the last [`STATS_MONTHS`] months (NOD-36).

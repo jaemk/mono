@@ -16,6 +16,7 @@ pub mod subs;
 pub mod summary;
 pub mod sweep;
 pub mod test_utils;
+pub mod wants;
 
 pub use config::Config;
 use std::sync::Arc;

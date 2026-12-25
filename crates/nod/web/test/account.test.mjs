@@ -37,6 +37,26 @@ test("a wrong password says why and stays on sign in", async (t) => {
   assert.equal(page.$("signin-form").elements.username.value, "james");
 });
 
+test("the tag nods to let someone in and shakes its head at a wrong password", async (t) => {
+  const page = await boot({ me: null, reducedMotion: false, routes: { "POST /nod/api/login": [401, { code: "wrong_login", message: "wrong username or password" }] } });
+  t.after(page.stop);
+  const door = page.q(".door");
+  await page.submit("#signin-form");
+  assert.ok(door.classList.contains("shaking"));
+  await new Promise((res) => setTimeout(res, 550));
+  assert.ok(!door.classList.contains("shaking"), "ready to do it again");
+
+  page.route("POST /nod/api/login", () => {
+    page.route("GET /nod/api/me", [200, JAMES]);
+    return [200, { ok: true }];
+  });
+  await page.submit("#signin-form");
+  assert.ok(door.classList.contains("nodding"));
+  assert.ok(page.$("signin-form").querySelector("button").disabled);
+  await new Promise((res) => setTimeout(res, 950));
+  assert.match(page.text(), /Nothing open/);
+});
+
 test("a locked account shows the server's message", async (t) => {
   const page = await boot({ me: null, routes: { "POST /nod/api/login": [429, { code: "locked", message: "too many wrong passwords, try again in a few minutes" }] } });
   t.after(page.stop);

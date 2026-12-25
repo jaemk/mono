@@ -14,7 +14,7 @@ use tracing::{debug, error, info};
 use crate::{handlers, sweep, State};
 
 /// Pages of the app, all served the same shell (NOD-1).
-const PAGES: [&str; 13] = [
+const PAGES: [&str; 14] = [
     "/",
     "/ask",
     "/decide",
@@ -23,6 +23,7 @@ const PAGES: [&str; 13] = [
     "/stats",
     "/gifts",
     "/goal",
+    "/wants",
     "/more",
     "/account",
     "/r/{id}",
@@ -110,6 +111,11 @@ where
         .route("/api/gifts", get(handlers::gifts))
         .route("/api/goal", get(handlers::goal).post(handlers::set_goal))
         .route("/api/goal/remove", post(handlers::remove_goal))
+        .route("/api/wants", get(handlers::wants).post(handlers::add_want))
+        .route("/api/wants/{id}/edit", post(handlers::edit_want))
+        .route("/api/wants/{id}/remove", post(handlers::remove_want))
+        .route("/api/wants/{id}/restore", post(handlers::restore_want))
+        .route("/api/wants/{id}/gift", post(handlers::gift_want))
         .route("/api/notifications", get(handlers::notifications))
         .route("/api/push/key", get(handlers::push_key))
         .route("/api/push/subscribe", post(handlers::push_subscribe))
