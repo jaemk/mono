@@ -175,8 +175,8 @@ function answer(url) {
   }
   if (at.endsWith("/log")) {
     const lines = Array.from({ length: 130 }, (_, i) => `test skills::test_${i} ... ok`);
-    return { lines: [...lines, "---- skills::install stdout ----", "thread 'skills::install' panicked at internal/skills/install.rs:42:9:", "assertion failed: tree.contains(\"SKILL.md\")",
-      "error: Process completed with exit code 1.", "Post job cleanup.", ...Array.from({ length: 14 }, () => "[command]/usr/bin/git config --local --unset-all http.https://github.com/.extraheader")] };
+    return { titles: [0], failed: 135, lines: ["Run cargo test", ...lines, "test skills::install ... FAILED", "---- skills::install stdout ----", "thread 'skills::install' panicked at internal/skills/install.rs:42:9:", "assertion failed: tree.contains(\"SKILL.md\")",
+      "error: Process completed with exit code 1.", "Post job cleanup.", ...Array.from({ length: 14 }, () => "/usr/bin/git config --local --unset-all http.https://github.com/.extraheader")] };
   }
   if (/\/check\/\d+$/.test(at)) {
     return { title: null, summaryHTML: null, notes: [

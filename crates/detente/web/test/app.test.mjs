@@ -2535,7 +2535,7 @@ test("checks show failed jobs' logs and run them again", async () => {
   assert.match(build.textContent, /Started again\./);
 });
 
-test("a failed check says what it noted, and its log starts near the last error", async () => {
+test("a failed check says what it noted, and its log starts near the first error", async () => {
   const failing = { __typename: "CheckRun", name: "lint", status: "COMPLETED", conclusion: "FAILURE", databaseId: 11, checkSuite: { workflowRun: { databaseId: 5 } } };
   const other = { ...failing, name: "coverage", databaseId: 12, checkSuite: { workflowRun: null }, detailsUrl: "https://coverage.example/1" };
   const silent = { ...other, name: "silent", databaseId: 13 };
@@ -2543,8 +2543,10 @@ test("a failed check says what it noted, and its log starts near the last error"
   const rollup = { state: "FAILURE", contexts: { nodes: [failing, other, silent, unread] } };
   const given = answers(pull({ headRefOid: COMMIT, commits: { nodes: [{ commit: { statusCheckRollup: rollup } }] } }), [file("src/a.rs")]);
   const lines = Array.from({ length: 100 }, (_, i) => `line ${i}`);
-  given["/api/pull/o/r/7/log/11"] = { lines };
-  lines.push("error: it failed", "cleaning up");
+  // The step that failed starts at 90, and says what is wrong before the runner says that it failed.
+  given["/api/pull/o/r/7/log/11"] = { lines, titles: [2, 90, 95], failed: 101 };
+  lines.push("warning: old", "error: it failed", "cleaning up");
+  Object.assign(lines, { 30: "error: tried again", 90: "Run cargo test", 97: "error[E0308]: mismatched types" });
   const shown = Number(/\+(\d+)/.exec(file("src/a.rs").patch)[1]);
   given["/api/repo/o/r/check/11"] = { title: null, summaryHTML: null, notes: [
     { path: "src/a.rs", line: shown, level: "failure", title: "unused", message: "unused variable" },
@@ -2558,11 +2560,20 @@ test("a failed check says what it noted, and its log starts near the last error"
   button(lint, "Log").click();
   await settle(window);
   const log = lint.querySelector(".log");
-  assert.deepEqual([log.textContent.split("\n")[0], log.querySelector(".bad").textContent], ["line 40", "error: it failed"]);
+  assert.equal(log.textContent.split("\n")[0], "line 37");
+  assert.deepEqual([...log.querySelectorAll(".bad, .wait, b")].map((e) => [e.className, e.textContent]),
+    [["", "Run cargo test"], ["", "line 95"], ["bad", "error[E0308]: mismatched types"], ["wait", "warning: old"], ["bad", "error: it failed"]]);
+  const next = [...lint.querySelectorAll("button")].find((b) => b.textContent.startsWith("Next error"));
+  const at = () => next.nextElementSibling.textContent;
+  assert.equal(at(), "1 of 2");
+  next.click();
+  assert.equal(at(), "2 of 2");
+  next.click();
+  assert.equal(at(), "1 of 2");
   assert.deepEqual([...log.querySelectorAll("a")].map((a) => [a.textContent, a.href, a.target]), [["https://ci.example/a#1", "https://ci.example/a#1", "_blank"]]);
-  button(lint, "40 earlier lines").click();
-  assert.deepEqual([log.textContent.split("\n").length, button(lint, "40 earlier lines")], [102, undefined]);
-  assert.match(log.textContent, /^line 0\n.*line 39\nline 40\n/s);
+  button(lint, "37 earlier lines").click();
+  assert.deepEqual([log.textContent.split("\n").length, button(lint, "37 earlier lines")], [103, undefined]);
+  assert.match(log.textContent, /^line 0\n.*line 36\nline 37\n/s);
   assert.deepEqual([...lint.querySelectorAll(".noted")].map((n) => n.textContent),
     [`src/a.rs:${shown}unusedunused variable`, "src/b.rs:4too long", "Docker pull failed"]);
   // A line among the changes is gone to, another is in its file.
@@ -4996,12 +5007,12 @@ test("a run waiting to deploy is approved once it is sure, with a comment", asyn
   // The jobs: how long each took, and the one that failed open on its steps.
   const jobs = [...view.querySelectorAll("details.card")];
   assert.deepEqual(jobs.map((j) => [j.querySelector("summary").textContent.trim(), j.open]),
-    [["build passed 2m 3s", false], ["lint failed 2h 4m", true], ["docs skipped", false], ["publish waiting", false]]);
-  assert.deepEqual(jobs.map((j) => Boolean(button(j, "Log"))), [true, true, false, false]);
+    [["lint failed 2h 4m", true], ["publish waiting", false], ["build passed 2m 3s", false], ["docs skipped", false]]);
+  assert.deepEqual(jobs.map((j) => Boolean(button(j, "Log"))), [true, false, true, false]);
   assert.equal(button(view, "Re-run job"), undefined, "not while the run goes on");
-  button(jobs[1], "Log").click();
+  button(jobs[0], "Log").click();
   await settle(window);
-  assert.equal(jobs[1].querySelector(".log").textContent, "error: unused");
+  assert.equal(jobs[0].querySelector(".log").textContent, "error: unused");
 
   // The comment is with what the reader can approve, before what they cannot.
   assert.equal(waits.querySelector("input").nextSibling.textContent, "Waits to deploy to staging, which needs bo or ops.");
@@ -5022,7 +5033,7 @@ test("a run waiting to deploy is approved once it is sure, with a comment", asyn
   assert.deepEqual(sent.at(-1).body, { action: "deploy", environment: 3, approve: true, comment: "ship it" });
   assert.equal(view.querySelector("[aria-label='Waiting for approval']"), null);
   assert.match(view.textContent, /Approved: it goes on\./);
-  assert.equal([...view.querySelectorAll("details.card")][1].querySelector(".log").textContent, "error: unused", "the log read stays");
+  assert.equal([...view.querySelectorAll("details.card")][0].querySelector(".log").textContent, "error: unused", "the log read stays");
 
   // It is read again while it goes on, and no more once it ended.
   const [check, every] = ticks.at(-1);
@@ -5031,7 +5042,7 @@ test("a run waiting to deploy is approved once it is sure, with a comment", asyn
   for (let n = 0; n < 5; n++) await check();
   const reads = () => asked.filter((a) => a === "GET /api/repo/o/r/run/9").length;
   assert.equal(reads(), 5, "the page, after the approval, and the three that follow it");
-  for (const [label, body] of [["Re-run failed jobs", { action: "rerun_failed" }], ["Re-run all jobs", { action: "rerun" }], ["Re-run job", { action: "rerun_job", job: 11 }]]) {
+  for (const [label, body] of [["Re-run failed jobs", { action: "rerun_failed" }], ["Re-run all jobs", { action: "rerun" }], ["Re-run job", { action: "rerun_job", job: 12 }]]) {
     button(view, label).click();
     await settle(window);
     assert.deepEqual(sent.at(-1).body, body);

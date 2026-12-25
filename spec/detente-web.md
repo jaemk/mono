@@ -223,9 +223,12 @@ again a few times.
 
 ### DWEB-29
 A failed GitHub Actions check (not another app's) shows its job's log, and re-runs the failed
-jobs of its workflow run. The last 1000 lines are read, and shown from 60 before the last error, which is in
-view; the earlier ones are a tap away. The lines are shown without timestamps, terminal color codes, and the
-runner's `##[group]` markers; an `##[error]` line starts with `error:`.
+jobs of its workflow run. The last 1000 lines are read, and shown from 60 before the first error of the
+step that failed (the first line that is one between its `Run` title and the first the runner marks as an
+error), which is in view; the earlier ones are a tap away, and Next error goes through the errors shown. The
+lines are shown without timestamps, terminal color codes, and the runner's markers (`##[group]`, `[command]`);
+an `##[error]` line starts with `error:`. Titles are bold, and the errors and warnings of compilers and tests
+have their color.
 
 ### DWEB-30
 Reviewers can be requested by login, with the users the repository's issues can be assigned to
@@ -483,8 +486,8 @@ ones when unset. `bin/detente-e2e.sh` sets them to a fake (`crates/detente/web/e
 comment, approve, and mark files viewed in a browser through the server.
 
 ### DWEB-64
-`/run/OWNER/NAME/ID` shows a GitHub Actions run: how it stands, its jobs with their steps and the
-end of each log, and what it waits for. One who may approves or rejects each environment it waits
+`/run/OWNER/NAME/ID` shows a GitHub Actions run: how it stands, its jobs (those that failed first, then those
+still to finish) with their steps and the end of each log, and what it waits for. One who may approves or rejects each environment it waits
 to deploy to, with a comment, once they said they are sure; for others it says who may. With write
 access it can be cancelled (asked about first), started again whole, by its failed jobs, or by one
 job, and let start when a first-time contributor's. While it goes on it is read again every 10
