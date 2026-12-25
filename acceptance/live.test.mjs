@@ -428,6 +428,12 @@ test("nod tells agents how to connect, and lets none in without that", async () 
   assert.equal(mcp.headers.get("www-authenticate"),
     `Bearer resource_metadata="${issuer}/.well-known/oauth-protected-resource/nod/mcp", scope="nod"`);
   await expectStatus(mcp, 401, "nod mcp without a token");
+  // a person who opens that address gets the guide instead
+  const opened = await c.get("/nod/mcp", { headers: { "sec-fetch-dest": "document" } });
+  assert.equal(opened.headers.get("location"), "/nod/agents");
+  await expectStatus(opened, 303, "nod mcp in a browser");
+  await expectStatus(await c.get("/nod/mcp", { headers: { accept: "text/html, */*" } }), 405, "nod mcp from an app");
+  await expectStatus(await c.get("/nod/agents"), 200, "nod agents page");
   // an app that sends people somewhere else can't register
   const refused = await c.json("POST", "/nod/oauth/register", { json: { redirect_uris: ["https://example.com/callback"] } }, 400);
   assert.equal(refused.error, "invalid_redirect_uri");

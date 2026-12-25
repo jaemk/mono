@@ -64,9 +64,9 @@
   // the window's title on each page; the rest are just "nod"
   const TITLES = { decide: "to decide", ask: "ask", request: "request", settings: "settings", account: "account",
     history: "history", stats: "stats", gifts: "gift ideas", goal: "saving for", wants: "things you want", more: "more",
-    connect: "connect an app" };
+    connect: "connect an app", agents: "connect an agent" };
   // the pages `more` leads to (NOD-64)
-  const UNDER_MORE = ["wants", "history", "stats", "gifts", "goal", "settings", "account"];
+  const UNDER_MORE = ["wants", "history", "stats", "gifts", "goal", "settings", "account", "agents"];
 
   /** Cents as dollars: "$32", "$1,234.50" (as money.rs). */
   function dollars(cents) {
@@ -242,7 +242,7 @@
     const params = new URLSearchParams(search || "");
     const pages = { "/": "mine", "/decide": "decide", "/ask": "ask", "/settings": "settings", "/account": "account",
       "/history": "history", "/stats": "stats", "/gifts": "gifts", "/goal": "goal", "/wants": "wants", "/more": "more",
-      "/connect": "connect" };
+      "/connect": "connect", "/agents": "agents" };
     if (pages[rest]) return { name: pages[rest], params };
     let m = /^\/r\/(\d+)$/.exec(rest);
     if (m) return { name: "request", id: Number(m[1]), params };
@@ -621,20 +621,25 @@
         if (route.name === "join") return await joinPage(route.token);
         if (route.name === "reset") return await resetPage(route.token);
         if (!me) {
-          const m = await api("GET", "/me");
+          const m = await api("GET", "/me").catch((e) => {
+            // the guide is for anyone (NOD-70)
+            if (route.name === "agents") return null;
+            throw e;
+          });
           if (mine !== seq) return undefined;
           me = m;
           // absent from a server a deploy hasn't reached yet
-          if (m.to_decide !== undefined) setCount(m.to_decide);
+          if (m && m.to_decide !== undefined) setCount(m.to_decide);
         }
-        chrome(true);
+        chrome(!!me);
+        if (!me) return guidePage();
         setTab(route.name);
         if (!pushSynced) {
           pushSynced = true;
           syncPush();
         }
         // the rest is between two people
-        if (!me.partner && !["account", "settings", "connect"].includes(route.name)) return await invitePage();
+        if (!me.partner && !["account", "settings", "connect", "agents"].includes(route.name)) return await invitePage();
         return await PAGES[route.name](route);
       } catch (e) {
         // a page left while it loaded has nothing more to say
@@ -804,7 +809,8 @@
       } catch (e) {
         // the app has to ask again, so there is nothing to try here
         if (e.code !== "invalid") throw e;
-        return show(el("p", { class: "empty" }, e.message), el("p", { class: "center" }, nav(BASE, "back to nod", { class: "btn quiet" })));
+        return show(el("p", { class: "empty" }, e.message), el("p", { class: "center" }, nav(BASE, "back to nod", { class: "btn quiet" })),
+          el("nav", { class: "links center" }, nav(BASE + "/agents", "how to connect an agent")));
       }
       if (!app) return undefined;
       const name = me.member.name;
@@ -2524,8 +2530,69 @@
       });
       return el("section", { class: "group", id: "agents" }, el("h2", {}, "Agents", el("small", {}, "apps that use nod for you")),
         rows.length ? el("div", { class: "panel" }, rows) : null,
-        linkBox(url, "The address of nod's MCP server. Add it to Gemini, Claude, or another assistant, and it can ask, decide, and mark things bought for you.",
-          { copy: true }));
+        linkBox(url, "The address of nod's MCP server. Add it to Claude or Gemini, and it can ask, decide, and mark things bought for you.",
+          { copy: true }),
+        el("nav", { class: "links" }, nav(BASE + "/agents", "how to connect one")));
+    }
+
+    /** How to connect an agent and what it can do, for anyone, signed in or
+     *  not (NOD-70). The steps are the ones Claude and Google give:
+     *  claude.com/docs/connectors/custom/remote-mcp and
+     *  support.google.com/gemini/answer/17209137. */
+    function guidePage() {
+      const url = win.location.origin + BASE + "/mcp";
+      const b = (text) => el("b", {}, text);
+      const code = (text) => el("code", {}, text);
+      const out = (href, text) => el("a", { href, target: "_blank", rel: "noopener noreferrer" }, text);
+      const list = (tag, items) => el(tag, {}, items.map((i) => el("li", {}, i)));
+      const part = (title, ...kids) => el("section", { class: "group" }, el("h2", {}, title), kids);
+      return show(me ? nav(BASE + "/account", "back", { class: "back" }) : null, el("div", { class: "guide" },
+        el("h1", { class: "lede" }, "Connect an agent"),
+        el("p", {}, "An agent is an app, like Claude or Gemini, that uses nod for you. It can find something and ask for it, say what's waiting, or note what you bought. You and your partner each connect your own."),
+        part("The address of nod", linkBox(url, "The app asks for it, as below.", { copy: true })),
+        part("Claude", list("ol", [
+          ["In a browser, open ", out("https://claude.ai/customize/connectors", "Claude's connectors"), ". Press ", b("+ Add"), ", then ", b("Add custom connector"), "."],
+          ["Paste the address, press ", b("Continue"), ", then ", b("Add"), "."],
+          ["Press ", b("Connect"), " if nod doesn't open by itself. Check that it says you go back to ", b("claude.ai"), ", and allow it."],
+          ["Ask it something in a new chat. If it doesn't use nod, turn nod on under ", b("+"), ", then ", b("Connectors"), "."],
+        ]), el("p", { class: "hint" }, "A free Claude account can have one custom connector.")),
+        part("Gemini", list("ol", [
+          ["In a browser, not the phone app, open ", out("https://gemini.google.com", "Gemini"), ". Go to ", b("Settings"), ", then ", b("Connected Apps"), ", which may be under ", b("Personal Intelligence"), "."],
+          ["Under ", b("Custom apps"), ", press ", b("Add a custom app"), ". Paste the address and press ", b("Next"), "."],
+          ["nod calls it ", b("Google"), ". Check that it says you go back to ", b("oauth-redirect.googleusercontent.com"), ", and allow it."],
+          ["In a chat, on your phone too, type ", b("@"), " and pick nod."],
+        ]), el("p", { class: "hint" }, "No custom apps there? Google has them for adults in the US, in English, with a personal account and History turned on.")),
+        part("Claude Code", list("ol", [
+          ["Run this in a terminal:", code(`claude mcp add --transport http nod ${url}`)],
+          ["Then this, and allow it in the browser:", code("claude mcp login nod")],
+        ])),
+        part("Another app", el("p", {}, "One on your own computer can connect if it works with remote MCP servers that you sign in to. Give it the address above. Of the ones on the web, nod only knows Claude and Gemini so far, so others, like ChatGPT, can't connect yet.")),
+        part("What to say to it", el("ul", { class: "says" }, [
+          "What's waiting in nod?",
+          "Find a desk lamp under $60 and ask for it in nod. The old one flickers.",
+          "Say yes to the headphones.",
+          "I bought the lamp, for $52.",
+        ].map((t) => el("li", {}, el("q", {}, t))))),
+        part("What it can do", list("ul", [
+          "See what you and your partner ask for, buy, and want, with your rules and spending.",
+          "Ask for things, change or withdraw what you asked for, and comment.",
+          "Decide on what your partner asks for, or skip its wait.",
+          "Mark things bought, not bought, or returned, log small buys, and keep your list of things you want.",
+        ]), el("p", {}, "It can't approve what you ask for, or change the rules, your account, your ratings, or what you're saving for. It isn't shown what is marked as a gift. It doesn't buy anything: it only tells nod what you did.")),
+        part("Keeping an eye on it", list("ul", [
+          "What it does is done as you. Your partner hears of it as usual, and the request's history names the app.",
+          "You get a notification when an app is connected, and when one acts on what your partner asked for.",
+          ["Let it check with you before it changes anything, as Gemini always does. In Claude, pick ", b("Allow always"), " only for what looks things up, and turn nod off for Research, which doesn't check with you."],
+          "What it reads in nod, your partner's requests included, goes to the company behind the app.",
+          "Only allow an app if you just added nod to it yourself.",
+          ["Disconnect one on ", me ? nav(BASE + "/account", "your account page") : "your account page", ". A new password disconnects them all, and one you don't use for 90 days is disconnected by itself."],
+        ])),
+        part("If it doesn't work", list("ul", [
+          [b("The app can't find nod."), " Check that the address ends in /nod/mcp."],
+          [b("nod doesn't know the app."), " Remove nod from the app and add it again."],
+          [b("It worked before."), " It was disconnected. Connect nod again in the app."],
+        ])),
+        me ? null : el("nav", { class: "links" }, nav(BASE, "sign in to nod"))));
     }
 
     async function accountPage() {
@@ -2994,6 +3061,7 @@
       wants: wantsPage,
       more: morePage,
       connect: connectPage,
+      agents: guidePage,
     };
 
     // -----------------------------------------------------------------------
