@@ -226,6 +226,10 @@ details.card { border-top: 1px solid var(--line); }
 .note > .tick { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 56px; padding: 0; border: 0; background: none; cursor: pointer; }
 .note > .tick .icon { color: var(--muted); }
 .note > .bad { align-self: center; max-width: 30%; }
+.heading > select { flex: none; width: 124px; }
+.heading + .tabs { padding-top: 0; }
+.cleaning { padding-bottom: 0; }
+.cleaning .sure > span { flex: 1 0 100%; }
 .again .heading { padding-bottom: 4px; }
 .again h2 { margin: 0; padding: 0; }
 .again .row { min-height: 44px; }

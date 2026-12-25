@@ -1623,6 +1623,14 @@
     /** What draws each that is not read as read, by its id. */
     const unseen = new Map();
     const list = el("div", {});
+    /** Takes the row `made` away, as its notification is done with: GitHub lists it no more. */
+    const drop = (made) => {
+      const { id } = notes.get(made);
+      listed.set(id, false);
+      unseen.delete(id);
+      notes.delete(made);
+      made.remove();
+    };
     const row = (note) => {
       const { id, title, repo, number, kind, reason, updatedAt, path, url, author } = note;
       const [why, asked] = REASONS[reason] || [String(reason).replaceAll("_", " ")];
@@ -1648,10 +1656,8 @@
         inbox.done(note);
         try {
           await send(`/api/notifications/${id}`, { action: "done" });
-          settle(id);
-          unseen.delete(id);
           const next = made.nextElementSibling || made.previousElementSibling;
-          made.remove();
+          drop(made);
           next?.querySelector(".tick").focus({ preventScroll: true });
           draw();
         } catch (error) {
@@ -1690,28 +1696,74 @@
       longer = found.more;
       draw();
     };
-    const more = el("button", { type: "button", on: { click: () => act([more], status, async () => {
+    const further = async () => {
       // Those read or done with left GitHub's list, so the rest moved up in it.
       const there = [...listed.values()].filter(Boolean).length;
-      const page = Math.floor(there / 50) + 1;
-      add(await ask(`/api/notifications?${asks}page=${page}`));
-      deep.set("", page);
-    }) } }, "Load more");
+      const before = list.childNodes.length;
+      // Past a page that has only those done with, which GitHub may still list.
+      for (let page = Math.floor(there / 50) + 1; ; page++) {
+        add(await ask(`/api/notifications?${asks}page=${page}`));
+        deep.set("", page);
+        if (list.childNodes.length > before || !longer) break;
+      }
+    };
+    const more = el("button", { type: "button", on: { click: () => act([more], status, further) } }, "Load more");
     // GitHub marks all there are at once, but not those one takes part in: these are the ones listed.
     const mine = which === "mine";
-    const all = el("button", { type: "button", on: { click: () => {
+    const asking = el("div", {});
+    const said = el("div", { class: "small", role: "status" });
+    const confirm = (...asked) => {
+      const row = el("div", {});
+      asking.replaceChildren(row);
+      sure(row, ...asked);
+    };
+    const readAll = () => {
       const ids = [...unseen.keys()];
-      sure(all.parentElement, `Mark ${mine ? plural(ids.length, "notification") : `all${of && ` of ${of}`}`} as read?`, "Mark as read", () => act([all], status, async () => {
+      confirm(`Mark ${mine ? plural(ids.length, "notification") : `all${of && ` of ${of}`}`} as read?`, "Mark as read", () => act([clean], said, async () => {
         if (mine) await several("read", ids, (id) => unseen.get(id)?.());
         else await send("/api/notifications", { until, ...(of && { repo: of }) });
         await refreshed();
       }));
-    } } }, mine ? "Mark these as read" : "Mark all as read");
+    };
+    /** The rows that can be done with at once, by what they are. */
+    const kinds = () => [
+      ["read notification", ({ id }) => !unseen.has(id)],
+      ["merged or closed one", ({ state }) => state === "MERGED" || state === "CLOSED"],
+      ["release", ({ kind }) => kind === "Release"],
+    ].map(([what, is]) => [what, [...notes].filter(([, note]) => is(note)).map(([row]) => row)]).filter(([, rows]) => rows.length);
+    const doneAll = (what, rows) => {
+      const news = rows.filter((row) => unseen.has(notes.get(row).id)).length;
+      confirm(`Done with ${plural(rows.length, what)}?${news ? ` ${news} unread.` : ""}`, "Done", () => act([clean], said, async () => {
+        // Some may have been done with while it was asked.
+        const left = new Map(rows.filter((row) => notes.has(row)).map((row) => [notes.get(row).id, row]));
+        for (const row of left.values()) inbox.done(notes.get(row));
+        try {
+          await several("done", [...left.keys()], (id) => {
+            drop(left.get(id));
+            left.delete(id);
+          });
+        } finally {
+          for (const row of left.values()) inbox.done(notes.get(row), true);
+          draw();
+        }
+        if (!list.childNodes.length && longer) await further();
+      }));
+    };
+    const clean = el("select", { "aria-label": "Clean up", on: { change: () => {
+      const { value } = clean;
+      clean.value = "";
+      // Cancelled, it is come back to.
+      pressed = clean;
+      if (value === "seen") readAll();
+      else doneAll(...kinds().find(([what]) => what === value));
+    } } });
     const nothing = el("p", { class: "pad muted" }, which === "all" ? "No notifications." : "Nothing unread.");
     const draw = () => {
       nothing.hidden = list.childNodes.length > 0 || longer;
       more.hidden = !longer;
-      all.hidden = !unseen.size;
+      const ways = [unseen.size > 0 && ["seen", mine ? "Mark these as read" : "Mark all as read"], ...kinds().map(([what, rows]) => [what, `Done with ${plural(rows.length, what)}`])].filter(Boolean);
+      clean.replaceChildren(el("option", { value: "" }, "Clean up"), ...ways.map(([value, label]) => el("option", { value }, label)));
+      clean.hidden = !ways.length;
     };
     const tabs = [["", "Unread"], ["mine", "Participating"], ["all", "All"]].map(([is, label]) =>
       el("a", { href: to(is, of), "aria-current": is === which ? "page" : undefined }, label));
@@ -1723,16 +1775,14 @@
       const { read, done } = persisted ? inbox.get() : { read: {}, done: {} };
       for (const [row, { id, updatedAt }] of notes) {
         if (read[id]) unseen.get(id)?.();
-        if (!(done[id] >= updatedAt)) continue;
-        row.remove();
-        unseen.delete(id);
+        if (done[id] >= updatedAt) drop(row);
       }
       draw();
     };
     window.addEventListener("pageshow", back);
     unwatch = () => window.removeEventListener("pageshow", back);
-    return show(el("header", { class: "pad" }, el("h1", {}, "Notifications"), el("nav", { class: "tabs", "aria-label": "Which" }, tabs, only)),
-      list, nothing, el("div", { class: "pad" }, el("div", { class: "buttons" }, more, all), status));
+    return show(el("header", { class: "pad heading" }, el("h1", {}, "Notifications"), clean), el("nav", { class: "tabs", "aria-label": "Which" }, tabs, only),
+      el("div", { class: "pad cleaning" }, asking, said), list, nothing, el("div", { class: "pad" }, el("div", { class: "buttons" }, more), status));
   }
 
   // -------------------------------------------------------------------------

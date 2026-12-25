@@ -175,6 +175,7 @@ const NOTES = [
   note(15385, "chore(deps): Bump github.com/google/go-containerregistry from 0.20.6 to 0.21.0", "subscribed", { state: "MERGED", unread: false, author: { login: "dependabot" } }),
   note(2, "Your repository has dependencies with security vulnerabilities", "security_alert", { kind: "RepositoryDependabotAlertsThread", number: null, state: undefined, author: undefined,
     path: null, url: "https://github.com/cli/cli/security/dependabot", repo: "an-organization-of-a-long-name/a-repository-of-a-long-name-too" }),
+  ...[["GitHub CLI 2.100.0", 9], ["GitHub CLI 2.99.1", 8]].map(([name, id]) => note(id, name, "subscribed", { kind: "Release", number: null, state: undefined, author: undefined, path: `/releases/cli/cli?id=${id}` })),
 ];
 
 /** Ends the merge being asked for, and whether one was. */
@@ -371,6 +372,8 @@ function answer(url) {
   await shot("home-oauth");
   await open("/notifications", ".note");
   await shot("notifications");
+  await page.selectOption("select[aria-label='Clean up']", "release");
+  await shot("notifications-clean");
   await page.locator(".note > a").first().click();
   await page.locator(".trail .button").waitFor();
   await shot("trail");
