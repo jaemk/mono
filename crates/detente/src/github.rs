@@ -839,12 +839,13 @@ mutation($id: ID!, $title: String!, $body: String!, $template: String!) {
   }
 }"#;
 
-/// The branches a pull request can be opened from, as in [`REFS`], those one is open from, and
-/// what its description starts with (DWEB-80).
+/// The branches a pull request can be opened from, as in [`REFS`], those one is open from or was
+/// merged from lately (each branch's own takes GitHub seconds), and what its description starts
+/// with (DWEB-80).
 pub const BRANCHES: &str = r#"
 fragment branch on Ref {
   name
-  target { ... on Commit { committedDate messageHeadline author { name user { login avatarUrl } } } }
+  target { oid ... on Commit { committedDate messageHeadline author { name user { login avatarUrl } } } }
 }
 query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
@@ -854,6 +855,9 @@ query($owner: String!, $name: String!) {
     last: refs(refPrefix: "refs/heads/", last: 100) { nodes { ...branch } }
     pullRequests(first: 100, states: OPEN, orderBy: { field: CREATED_AT, direction: DESC }) {
       nodes { number headRefName isCrossRepository }
+    }
+    merged: pullRequests(first: 100, states: MERGED, orderBy: { field: UPDATED_AT, direction: DESC }) {
+      nodes { number headRefName headRefOid isCrossRepository }
     }
   }
 }"#;

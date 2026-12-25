@@ -6620,6 +6620,10 @@ test("the branches are listed with their pull requests, and found by name", asyn
   view.querySelector("form").dispatchEvent(new window.Event("submit", { cancelable: true }));
   assert.match(view.textContent, /None of these is named so\./);
 
+  // One merged is told from the others, and leads to what it was merged in.
+  const done = await page("/branches/o/r", { "/api/repo/o/r/branches": { ...BRANCHES, branches: [...BRANCHES.branches, branch("done", { merged: 7 })] } });
+  assert.deepEqual([...done.view.querySelectorAll(".two")].map((r) => [r.querySelector(".chip")?.textContent, r.querySelector(".then")?.getAttribute("href")]),
+    [[undefined, undefined], [undefined, "/compare/o/r/main...feat%2Fx"], [undefined, "/pr/o/r/8"], ["merged", "/pr/o/r/7"]]);
   const few = await page("/branches/o/r", { "/api/repo/o/r/branches": BRANCHES });
   assert.equal(few.view.querySelector("form"), null);
   const none = await page("/branches/o/r", { "/api/repo/o/r/branches": { base: null, branches: [], more: false } });
@@ -6922,6 +6926,23 @@ test("the branch of a new pull request is picked from those without one, or type
   assert.equal(wrong.view.querySelectorAll("a.row").length, 2);
   const failed = await page("/pr/o/r/new?head=x&base=main", { "/api/repo/o/r/branches": BRANCHES, [comparing("main", "x")]: [502, { error: "GitHub is away" }] });
   assert.match(failed.view.textContent, /GitHub is away/);
+});
+
+test("the branches committed to last are picked from first, those merged already are apart", async () => {
+  const some = (n, of, extra) => Array.from({ length: n }, (_, i) => branch(`${of}/${i}`, extra));
+  const given = { "/api/repo/o/r/branches": { ...BRANCHES, branches: [branch("main"), ...some(2, "done", { merged: 7 }), ...some(13, "feat"), branch("lower", { pull: 8 })] },
+    [comparing("main", "done/0")]: differ };
+  const { view } = await page("/pr/o/r/new", given);
+  assert.deepEqual([...view.querySelectorAll("a.row")].filter((a) => !a.closest("details")).map((a) => a.querySelector("b").textContent),
+    Array.from({ length: 10 }, (_, i) => `feat/${i}`));
+  assert.deepEqual([...view.querySelectorAll("details.card")].map((c) => [c.querySelector("summary").textContent, c.open]),
+    [["Older (3)", false], ["With a pull request (1)", false], ["Merged (2)", false]]);
+  const [merged] = card(view, "Merged (2)").querySelectorAll("a.row");
+  assert.match(merged.textContent, /^done\/0.*#7/);
+  assert.equal(merged.getAttribute("href"), "/pr/o/r/new?head=done%2F0&base=main");
+  // Opened from all the same, it is said.
+  const again = await page("/pr/o/r/new?head=done/0&base=main", given);
+  assert.match(again.view.textContent, /All of this branch was merged in #7\./);
 });
 
 test("a pull request is written from what its branch says, kept, and opened", async () => {
