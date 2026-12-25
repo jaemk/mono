@@ -3,11 +3,15 @@
 use reqwest::Response;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::time::Duration;
 
 use crate::{
     session::{now, Session},
     Resources,
 };
+
+/// How long GitHub may take to answer, and to go on with an answer.
+pub const WAIT: Duration = Duration::from_secs(30);
 
 #[derive(Debug)]
 pub enum Error {
@@ -290,7 +294,7 @@ async fn refusal(answer: Response) -> Error {
         (404 | 410, _) => Error::NotFound,
         (_, Some(wait)) => Error::RateLimited(wait),
         _ => {
-            let body: Value = answer.json().await.unwrap_or_default();
+            let body = body_of(answer).await.unwrap_or_default();
             refused(&reason(&body), &format!("GitHub said {status}"))
         }
     }
@@ -347,14 +351,39 @@ pub async fn stacked(
     }
 }
 
+/// The most of an answer in JSON that is read (DWEB-38).
+pub const JSON_LIMIT: usize = 16 * 1024 * 1024;
+
 async fn body_of(answer: Response) -> Result<Value, Error> {
-    let body = answer.bytes().await?;
+    let body = all_of(answer, JSON_LIMIT).await?;
     // Some are answered with nothing (a branch deleted, a run started again); one cut short
     // must not pass for that.
-    if body.is_empty() {
-        return Ok(Value::Null);
+    match body.is_empty() {
+        true => Ok(Value::Null),
+        false => understood(&body),
     }
-    serde_json::from_slice(&body)
+}
+
+/// `answer`'s bytes, when they are no more than `most`.
+async fn all_of(mut answer: Response, most: usize) -> Result<Vec<u8>, Error> {
+    let length = answer.content_length().unwrap_or(0);
+    if length > most as u64 {
+        return Err(Error::TooLarge);
+    }
+    let mut bytes = Vec::with_capacity(length as usize);
+    // The length may be unsaid.
+    while let Some(chunk) = answer.chunk().await? {
+        if bytes.len() + chunk.len() > most {
+            return Err(Error::TooLarge);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+/// What an answer in JSON says.
+pub fn understood<'a, T: Deserialize<'a>>(body: &'a [u8]) -> Result<T, Error> {
+    serde_json::from_slice(body)
         .map_err(|_| Error::Failed("GitHub's answer was not understood".into()))
 }
 
@@ -443,15 +472,34 @@ pub async fn get_tail(state: &Resources, token: &str, path: &str) -> Result<Stri
     }
 }
 
-/// A file's bytes as GitHub keeps them, when it is no more than `RAW_LIMIT`.
-pub async fn get_raw(state: &Resources, token: &str, path: &str) -> Result<Vec<u8>, Error> {
-    get_as(state, token, path, "application/vnd.github.raw").await
+/// The most of a repository's tree that is read. GitHub gives up to 100,000 entries.
+pub const TREE_LIMIT: usize = 24 * 1024 * 1024;
+/// How long a file may take to pass through to a slow phone.
+const PASSING: Duration = Duration::from_secs(600);
+
+/// A file as GitHub keeps it, when it is no more than `RAW_LIMIT`: passed on as it arrives.
+pub async fn get_raw(state: &Resources, token: &str, path: &str) -> Result<reqwest::Body, Error> {
+    let answer = get_as(state, token, path, "application/vnd.github.raw", PASSING).await?;
+    match answer.content_length() {
+        // No more than that arrives.
+        Some(length) if length <= RAW_LIMIT as u64 => Ok(answer.into()),
+        _ => {
+            let _held = state.whole.acquire().await;
+            Ok(all_of(answer, RAW_LIMIT).await?.into())
+        }
+    }
 }
 
 /// The HTML GitHub makes of a file written in Markdown or another markup, which it has cleaned.
 pub async fn get_html(state: &Resources, token: &str, path: &str) -> Result<String, Error> {
-    let html = get_as(state, token, path, "application/vnd.github.html").await?;
+    let answer = get_as(state, token, path, "application/vnd.github.html", WAIT).await?;
+    let html = all_of(answer, RAW_LIMIT).await?;
     Ok(String::from_utf8_lossy(&html).into_owned())
+}
+
+/// The tree at `path` as GitHub writes it, when it is no more than `TREE_LIMIT`.
+pub async fn get_tree(state: &Resources, token: &str, path: &str) -> Result<Vec<u8>, Error> {
+    all_of(get_as(state, token, path, JSON, WAIT).await?, TREE_LIMIT).await
 }
 
 async fn get_as(
@@ -459,30 +507,14 @@ async fn get_as(
     token: &str,
     path: &str,
     accept: &str,
-) -> Result<Vec<u8>, Error> {
+    within: Duration,
+) -> Result<Response, Error> {
     let url = format!("{}{path}", state.config.api_url);
     let sent = state.http.get(url).bearer_auth(token);
-    let sent = sent.header("accept", accept);
-    let mut answer = reach(state, sent).await?;
-    match answer.status().as_u16() {
-        200..=299 => {
-            if answer
-                .content_length()
-                .is_some_and(|n| n > RAW_LIMIT as u64)
-            {
-                return Err(Error::TooLarge);
-            }
-            // The length may be unsaid, or wrong.
-            let mut bytes = Vec::new();
-            while let Some(chunk) = answer.chunk().await? {
-                bytes.extend_from_slice(&chunk);
-                if bytes.len() > RAW_LIMIT {
-                    return Err(Error::TooLarge);
-                }
-            }
-            Ok(bytes)
-        }
-        _ => Err(refusal(answer).await),
+    let answer = reach(state, sent.header("accept", accept).timeout(within)).await?;
+    match answer.status().is_success() {
+        true => Ok(answer),
+        false => Err(refusal(answer).await),
     }
 }
 

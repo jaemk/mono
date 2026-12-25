@@ -281,9 +281,11 @@ The site has a web app manifest and icons, so it can be added to a phone's home 
 there offers the notifications and searching when held.
 
 ### DWEB-38
-The server reads no more than it shows: a file over 10 MiB is answered 413, and only the last
-256 KiB of a job's log is asked for and kept. Each login may make 120 of the larger reads
-(files, logs, searches, ranges) a minute; more are answered 429 with `Retry-After`.
+The server reads no more than it shows: a file over 10 MiB is answered 413, as is an answer of
+GitHub's over 16 MiB, and only the last 256 KiB of a job's log is asked for and kept. A file is
+passed on as it arrives, not kept whole. Two repositories' trees are read at once, other readers
+waiting, and one over 24 MiB is as one GitHub cuts short. Each login may make 120 of the larger
+reads (files, logs, searches, ranges) a minute; more are answered 429 with `Retry-After`.
 
 ### DWEB-39
 A file's section has "Comment on file", which starts a thread on the file as a whole

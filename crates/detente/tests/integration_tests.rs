@@ -1,8 +1,9 @@
 //! Drives the site against a fake GitHub (spec/detente-web.md).
 
 use axum::{
+    body::{Body, Bytes, HttpBody},
     extract::{Form, Path, Query, State as AxumState},
-    http::{header, HeaderMap, StatusCode, Uri},
+    http::{header, HeaderMap, Request, StatusCode, Uri},
     response::IntoResponse,
     routing::{delete, get, patch, post, put},
     Json, Router,
@@ -12,8 +13,15 @@ use detente::{service, Config};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
+    pin::Pin,
     sync::{Arc, Mutex},
+    time::Duration,
 };
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    sync::oneshot,
+};
+use tower::ServiceExt;
 
 const ORIGIN: &str = "http://detente.example";
 
@@ -35,6 +43,10 @@ struct Fake {
     settled: bool,
     /// Whether the user has a review that is not submitted.
     begun: bool,
+    /// How many slow trees are being read, and the most there were.
+    trees: (usize, usize),
+    /// Where a file sent in parts is ([`in_parts`]).
+    parts: String,
 }
 type GitHub = Arc<Mutex<Fake>>;
 
@@ -776,6 +788,11 @@ async fn contents(
         let said = json!({ "message": "Resource not accessible by integration" });
         return (StatusCode::FORBIDDEN, Json(said)).into_response();
     }
+    if uri.path().ends_with("parts.png") {
+        let parts = fake.lock().unwrap().parts.clone();
+        let sent = reqwest::get(parts).await.unwrap();
+        return Body::new(reqwest::Body::from(sent)).into_response();
+    }
     if uri.path().ends_with("big.bin") {
         return vec![0u8; detente::github::RAW_LIMIT + 1].into_response();
     }
@@ -806,6 +823,41 @@ async fn contents(
         "html_url": "https://github.com/o/r/blob/main/a.rs",
     }))
     .into_response()
+}
+
+/// Where `first` is answered, and `rest` once told to, with `head` saying how long both are.
+async fn in_parts(
+    head: &'static str,
+    first: Vec<u8>,
+    rest: &'static str,
+) -> (String, oneshot::Sender<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (go, told) = oneshot::channel();
+    tokio::spawn(async move {
+        let (mut to, _) = listener.accept().await.unwrap();
+        let _ = to.read(&mut [0; 1024]).await;
+        let head = format!("HTTP/1.1 200 OK\r\n{head}\r\n\r\n");
+        to.write_all(head.as_bytes()).await.unwrap();
+        // Refused, more than it reads is not waited for.
+        if to.write_all(&first).await.is_ok() && told.await.is_ok() {
+            to.write_all(rest.as_bytes()).await.unwrap();
+        }
+    });
+    (url, go)
+}
+
+/// A tree that takes a while.
+async fn slow_tree(AxumState(fake): AxumState<GitHub>) -> Json<Value> {
+    let count = |by: isize| {
+        let (now, most) = &mut fake.lock().unwrap().trees;
+        *now = now.wrapping_add_signed(by);
+        *most = (*most).max(*now);
+    };
+    count(1);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    count(-1);
+    Json(json!({ "truncated": false, "tree": [] }))
 }
 
 /// The files or commits of a repository, as what is asked for names.
@@ -869,6 +921,12 @@ async fn site(origin: &str) -> (TestServer, GitHub) {
 
 /// The site `config` describes, as [`site`] makes it.
 async fn site_with(config: Config) -> (TestServer, GitHub) {
+    let (router, github) = routes_with(config).await;
+    (TestServer::builder().save_cookies().build(router), github)
+}
+
+/// The routes of the site `config` describes, with a GitHub of its own.
+async fn routes_with(config: Config) -> (Router, GitHub) {
     let github: GitHub = Arc::new(Mutex::new(Fake {
         login: "Ann".into(),
         expires_in: 28800,
@@ -1001,6 +1059,16 @@ async fn site_with(config: Config) -> (TestServer, GitHub) {
             "/repos/o/cut/pulls/{number}/commits",
             get(|| async { r#"[{ "sha": "1", "com"# }),
         )
+        // Answers longer than are read.
+        .route(
+            "/repos/o/vast/pulls/{number}/commits",
+            get(|| async { vec![b' '; detente::github::JSON_LIMIT + 1] }),
+        )
+        .route(
+            "/repos/o/vast/git/trees/HEAD",
+            get(|| async { vec![b' '; detente::github::TREE_LIMIT + 1] }),
+        )
+        .route("/repos/o/slow/git/trees/HEAD", get(slow_tree))
         .route(
             "/repos/{owner}/{repo}/contents/{*path}",
             get(contents).put(put_contents),
@@ -1031,8 +1099,7 @@ async fn site_with(config: Config) -> (TestServer, GitHub) {
         api_url: url,
         ..config
     });
-    let router = service::router(state.unwrap());
-    (TestServer::builder().save_cookies().build(router), github)
+    (service::router(state.unwrap()), github)
 }
 
 fn config(origin: &str) -> Config {
@@ -1398,9 +1465,22 @@ async fn large_files_are_refused_and_the_larger_reads_are_counted() {
         .await;
     big.assert_status(StatusCode::PAYLOAD_TOO_LARGE);
     big.assert_json(&json!({ "error": "Too large to show here.", "kind": "too_large" }));
+    // The same of one whose length GitHub does not say, and of any answer.
+    let most = vec![0; detente::github::RAW_LIMIT];
+    for (rest, status) in [("", StatusCode::OK), ("x", StatusCode::PAYLOAD_TOO_LARGE)] {
+        let (parts, go) = in_parts("connection: close", most.clone(), rest).await;
+        github.lock().unwrap().parts = parts;
+        go.send(()).unwrap();
+        let raw = server
+            .get(&format!("/api/pull/o/r/7/raw?path=parts.png&ref={commit}"))
+            .await;
+        raw.assert_status(status);
+    }
+    let vast = server.get("/api/pull/o/vast/7/commits").await;
+    vast.assert_status(StatusCode::PAYLOAD_TOO_LARGE);
 
-    // 120 a minute for each login: one was made above.
-    for _ in 0..119 {
+    // 120 a minute for each login: three were made above.
+    for _ in 0..117 {
         server.get("/api/search?q=x").await.assert_status_ok();
     }
     let over = server.get("/api/search?q=x").await;
@@ -1415,9 +1495,58 @@ async fn large_files_are_refused_and_the_larger_reads_are_counted() {
             .await
             .assert_status(StatusCode::TOO_MANY_REQUESTS);
     }
-    assert_eq!(asked(&github, "variables").len(), 119, "none sent on");
+    assert_eq!(asked(&github, "variables").len(), 117, "none sent on");
     // Other reads go on.
     server.get("/api/pulls").await.assert_status_ok();
+}
+
+/// DWEB-38
+#[tokio::test]
+async fn a_file_is_passed_on_as_it_arrives() {
+    let (router, github) = routes_with(config(ORIGIN)).await;
+    let server = TestServer::new(router.clone());
+    let sent = server.get("/login").await;
+    let to = reqwest::Url::parse(&location(&sent)).unwrap();
+    let (_, state) = to.query_pairs().find(|(name, _)| name == "state").unwrap();
+    let back = server.get("/callback").add_cookies(sent.cookies());
+    let back = back.add_query_params([("code", "good"), ("state", &state)]);
+    let session = back.await.cookie("detente");
+
+    let (parts, go) = in_parts("content-length: 10", b"first".to_vec(), "later").await;
+    github.lock().unwrap().parts = parts;
+    let raw = format!("/api/pull/o/r/7/raw?path=parts.png&ref={}", "c".repeat(40));
+    let raw = Request::get(raw).header("cookie", session.stripped().to_string());
+    let raw = router.oneshot(raw.body(Body::empty()).unwrap());
+    let soon = Duration::from_secs(20);
+    let raw = tokio::time::timeout(soon, raw)
+        .await
+        .expect("answered before all is here")
+        .unwrap();
+    assert_eq!(raw.status(), StatusCode::OK);
+    assert_eq!(raw.headers()["content-type"], "image/png");
+    let mut body = raw.into_body();
+    let mut next = async || -> Bytes {
+        let part = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx));
+        let part = tokio::time::timeout(soon, part)
+            .await
+            .expect("sent on at once");
+        part.unwrap().unwrap().into_data().unwrap()
+    };
+    assert_eq!(next().await, "first");
+    go.send(()).unwrap();
+    assert_eq!(next().await, "later");
+}
+
+/// DWEB-38
+#[tokio::test]
+async fn two_trees_are_read_at_once() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let read = || async { server.get("/api/repo/o/slow/files").await };
+    for files in <[_; 4]>::from(tokio::join!(read(), read(), read(), read())) {
+        files.assert_json(&json!({ "files": [], "more": false }));
+    }
+    assert_eq!(github.lock().unwrap().trees, (0, 2));
 }
 
 /// DWEB-8
@@ -2036,6 +2165,8 @@ async fn a_repositorys_files_are_listed_at_once_and_read_at_a_ref() {
     // One GitHub cut short is not half shown: its directories are read one by one.
     let huge = server.get("/api/repo/o/r/files?ref=feat/huge").await;
     huge.assert_json(&json!({ "files": [], "more": true }));
+    let vast = server.get("/api/repo/o/vast/files").await;
+    vast.assert_json(&json!({ "files": [], "more": true }));
 
     let last = server
         .get("/api/repo/o/r/latest?ref=v1&path=/src/a.rs")

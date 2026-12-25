@@ -17,6 +17,7 @@ use base64::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     sync::{atomic::Ordering, Arc, LazyLock},
     time::Duration,
@@ -57,7 +58,8 @@ pub fn init(config: Config) -> Result<State, String> {
     }
     let http = reqwest::Client::builder()
         .user_agent("detente-web")
-        .timeout(Duration::from_secs(30))
+        .timeout(github::WAIT)
+        .read_timeout(github::WAIT)
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| e.to_string())?;
@@ -71,6 +73,7 @@ pub fn init(config: Config) -> Result<State, String> {
         refreshed: Default::default(),
         counts: Default::default(),
         reads: Default::default(),
+        whole: tokio::sync::Semaphore::new(2),
     }))
 }
 
@@ -858,7 +861,7 @@ fn refused(state: &State, jar: CookieJar, error: github::Error) -> Response {
     (status, jar, Json(json!({ "error": said, "kind": kind }))).into_response()
 }
 
-fn answer(state: &State, jar: CookieJar, read: Result<Value, github::Error>) -> Response {
+fn answer(state: &State, jar: CookieJar, read: Result<impl Serialize, github::Error>) -> Response {
     match read {
         Ok(value) => (jar, Json(value)).into_response(),
         Err(e) => refused(state, jar, e),
@@ -1542,18 +1545,46 @@ async fn all_files(
         return refusal;
     }
     let path = format!("{}/git/trees/{at}?recursive=1", named.repo_path());
-    let read = github::get(&state, &session.token, &path).await;
-    let found = read.map(|r| {
-        let more = r["truncated"] == true;
-        let none = Vec::new();
-        let files = r["tree"].as_array().unwrap_or(&none).iter();
-        let files: Vec<Value> = files
-            .filter(|f| f["type"] != "tree" && !more)
-            .map(|f| json!([f["path"], f["size"]]))
-            .collect();
-        json!({ "files": files, "more": more })
-    });
-    answer(&state, jar, found)
+    let _held = state.whole.acquire().await;
+    let read = match github::get_tree(&state, &session.token, &path).await {
+        // One larger than is read is as one GitHub cut short.
+        Err(github::Error::TooLarge) => br#"{ "truncated": true }"#.to_vec(),
+        Err(e) => return refused(&state, jar, e),
+        Ok(read) => read,
+    };
+    answer(&state, jar, github::understood(&read).map(files_in))
+}
+
+/// A repository's files, or that there are `more` than are listed at once.
+#[derive(Serialize)]
+struct Files<'a> {
+    files: Vec<(Cow<'a, str>, Option<u64>)>,
+    more: bool,
+}
+
+/// A tree as GitHub writes it, of which only what is shown is kept.
+#[derive(Deserialize)]
+struct Listing<'a> {
+    truncated: bool,
+    #[serde(borrow, default)]
+    tree: Vec<Listed<'a>>,
+}
+
+#[derive(Deserialize)]
+struct Listed<'a> {
+    #[serde(borrow)]
+    path: Cow<'a, str>,
+    #[serde(rename = "type")]
+    kind: &'a str,
+    size: Option<u64>,
+}
+
+fn files_in(Listing { truncated, tree }: Listing) -> Files {
+    let files = tree.into_iter().filter(|f| f.kind != "tree" && !truncated);
+    Files {
+        files: files.map(|f| (f.path, f.size)).collect(),
+        more: truncated,
+    }
 }
 
 /// Where the file or directory `path` is at the ref `at` in GitHub's API, or none when either
@@ -2662,7 +2693,7 @@ async fn raw_of(state: State, named: Named, raw: Raw, signed_in: SignedIn) -> Re
     }
     let at = format!("{}/contents/{file}?ref={at}", named.repo_path());
     match github::get_raw(&state, &session.token, &at).await {
-        Ok(bytes) => (
+        Ok(file) => (
             jar,
             [
                 (header::CONTENT_TYPE, kind_of(&path)),
@@ -2672,7 +2703,7 @@ async fn raw_of(state: State, named: Named, raw: Raw, signed_in: SignedIn) -> Re
                 ),
                 (header::CACHE_CONTROL, cache),
             ],
-            bytes,
+            Body::new(file),
         )
             .into_response(),
         Err(e) => refused(&state, jar, e),

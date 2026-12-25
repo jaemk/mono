@@ -21,6 +21,8 @@ pub struct Resources {
     pub refreshed: std::sync::Mutex<HashMap<String, (std::time::Instant, session::Refreshed)>>,
     /// How many of the larger reads each login made in the minute under way (DWEB-38).
     pub reads: std::sync::Mutex<HashMap<String, (std::time::Instant, u32)>>,
+    /// Held while a tree or a file is read whole, which is megabytes: two at once (DWEB-38).
+    pub whole: tokio::sync::Semaphore,
     /// How many reports of errors in the page were logged in the minute under way (DWEB-51).
     pub reports: std::sync::Mutex<(std::time::Instant, u32)>,
     /// Sign ins since the server started (DWEB-56).
