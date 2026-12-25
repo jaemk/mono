@@ -216,7 +216,7 @@ how many commits it is of and what is done with them ("Merge 3 commits", "Squash
 review's heading how many are reviewed. Auto-merge names no number, as it takes the commits pushed
 until then too. One the
 user may change can be closed (asked first) and opened again, its title and description
-edited under the header, and users assigned or unassigned, with the repository's assignable
+edited under the header (in place of both, and Cancel asks first when something was changed), and users assigned or unassigned, with the repository's assignable
 users offered. An edit is refused when the description was edited since the page read it, and what was
 written stays. An edit of the title, the description, or a comment that was not saved is kept like other
 text (DWEB-17) while it differs from what is there, and offered when it is edited again. The way to merge

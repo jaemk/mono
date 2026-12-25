@@ -2276,10 +2276,11 @@
     return offered.get(api);
   }
 
-  /** Editing the pull request's title and description, in place under its header. */
+  /** Editing the pull request's title and description under its header, in place of both. */
   function editPull(page) {
     const { pull } = page;
     const holder = el("div", {});
+    let edited = [];
     const open = el("button", { type: "button", class: "plain", on: { click: () => {
       const named = editing(page, "title", pull.title);
       const described = editing(page, "description", pull.body || "");
@@ -2288,8 +2289,13 @@
         named.set("");
         write.clear();
         holder.replaceChildren(open);
+        for (const part of edited) part.hidden = false;
       };
-      const cancel = el("button", { type: "button", class: "plain", on: { click: close } }, "Cancel");
+      const was = (pull.body || "").replaceAll("\r\n", "\n");
+      const cancel = el("button", { type: "button", class: "plain", on: { click: () => {
+        if (title.value === pull.title && write.text.value === was && (!into || into.value === pull.baseRefName)) close();
+        else sure(cancel.parentElement, "Discard your edit?", "Discard", close);
+      } } }, "Cancel");
       // The branch it goes into can be another: what it changes is then read again.
       const into = !page.issue && pull.state === "OPEN" && el("select", { "aria-label": "Into" }, el("option", { value: pull.baseRefName }, pull.baseRefName));
       if (into) {
@@ -2314,6 +2320,9 @@
       write.text.rows = 8;
       holder.replaceChildren(el("div", { class: "edit" }, title,
         into && el("div", { class: "ends" }, el("label", {}, el("span", { class: "muted small" }, "into"), " ", into)), write.element));
+      // What is made anew when something else changes is in these, which stay.
+      edited = present([$("view").querySelector("h1"), cardOf("Description")]).map((part) => part.parentElement);
+      for (const part of edited) part.hidden = true;
       title.focus();
       return null;
     } } }, page.issue || pull.state !== "OPEN" ? "Edit title and description" : "Edit title, description, or base");

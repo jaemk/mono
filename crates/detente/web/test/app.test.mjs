@@ -4046,8 +4046,24 @@ test("a pull request is edited, assigned, closed, reopened, and merged with its 
   button(view.querySelector("header"), "Edit title, description, or base").click();
   const form = view.querySelector("header .edit");
   assert.deepEqual([form.querySelector("input").value, form.querySelector("textarea").value], ["Old title", "old *text*"]);
+  // Not beside themselves as they were.
+  const seen = () => [view.querySelector("h1"), card(view, "Description")].map((part) => !part.closest("[hidden]"));
+  assert.deepEqual(seen(), [false, false]);
   button(form, "Cancel").click();
-  assert.equal(view.querySelector("header .edit"), null);
+  assert.deepEqual([view.querySelector("header .edit"), seen()], [null, [true, true]], "nothing was changed, so nothing is asked");
+  for (const field of ["input", "textarea", "select"]) {
+    button(view.querySelector("header"), "Edit title, description, or base").click();
+    const other = view.querySelector("header .edit");
+    if (field === "select") other.querySelector(field).append(new window.Option("next", "next", true, true));
+    else other.querySelector(field).value = "Changed";
+    button(other, "Cancel").click();
+    assert.match(other.textContent, /Discard your edit\?/, field);
+    button(other.querySelector(".sure"), "Cancel").click();
+    assert.ok(button(other, "Save"), "it goes on");
+    button(other, "Cancel").click();
+    button(other, "Discard").click();
+    assert.deepEqual([view.querySelector("header .edit"), seen()], [null, [true, true]]);
+  }
   button(view.querySelector("header"), "Edit title, description, or base").click();
   view.querySelector("header .edit input").value = "New `title`";
   view.querySelector("header .edit textarea").value = "";
@@ -5616,6 +5632,7 @@ test("an edit that was not saved is offered again, and one put back to what it w
 
   // Cancel forgets it.
   button(second.view.querySelector(".edit"), "Cancel").click();
+  button(second.view.querySelector(".edit"), "Discard").click();
   button(second.view.querySelector("#issuecomment-1"), "Cancel").click();
   assert.deepEqual([second.store(), again[0].isConnected], [null, false]);
   assert.deepEqual(second.edits().map((field) => field.value), ["It", "theirs", "first"]);
