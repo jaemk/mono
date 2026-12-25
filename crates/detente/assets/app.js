@@ -842,6 +842,15 @@
     }
     return `/pr/${at}`;
   }
+  /** The issue `text` names, as `#12`, `owner/name#12`, or by its address on GitHub or here. */
+  function issueNamed(text) {
+    const said = text.trim();
+    const [, own] = /^#?(\d+)$/.exec(said) || [];
+    const path = own ? `/issue/${repoShown()}/${own}` : said.startsWith(`${location.origin}/`) ? said.slice(location.origin.length) : named(said);
+    const [, owner, repo, number] = /^\/(?:issue|pr)\/([^/]+)\/([^/]+)\/(\d+)/.exec(path) || [];
+    if (!number) throw new Error("Name the issue as #12, owner/name#12, or by its address.");
+    return { owner, repo, number: Number(number) };
+  }
   /** `part` of a URL as text, or as it is when it is not encoded right. */
   function decoded(part) {
     try { return decodeURIComponent(part); } catch { return part; }
@@ -3204,6 +3213,12 @@
     return check;
   }
 
+  /** A link to `of`, an issue or a pull request, by its number: with its repository when that is another. */
+  function numberOf(of) {
+    const repo = of.repository.nameWithOwner;
+    return el("a", { href: `/${of.__typename === "PullRequest" ? "pr" : "issue"}/${repo}/${of.number}` }, repo.toLowerCase() === repoShown().toLowerCase() ? `#${of.number}` : `${repo}#${of.number}`);
+  }
+
   /** Events that are said in one line when one person did them at once, by the words they share. */
   const TOGETHER = { LabeledEvent: "label", UnlabeledEvent: "label", ReviewRequestedEvent: "ask", AssignedEvent: "assign", UnassignedEvent: "unassign", HeadRefForcePushedEvent: "push" };
 
@@ -3214,10 +3229,6 @@
   function happened(item, pull, same = [item]) {
     const actor = who(item.actor);
     const commit = (c) => (c ? el("a", { href: `/commit/${c.repository?.nameWithOwner || repoShown()}/${c.oid}` }, el("code", {}, c.abbreviatedOid)) : "a commit");
-    const numberOf = (of) => {
-      const repo = of.repository.nameWithOwner;
-      return el("a", { href: `/${of.__typename === "PullRequest" ? "pr" : "issue"}/${repo}/${of.number}` }, repo.toLowerCase() === repoShown().toLowerCase() ? `#${of.number}` : `${repo}#${of.number}`);
-    };
     const at = item.createdAt;
     switch (item.__typename) {
       case "PullRequestCommit": {
@@ -7145,27 +7156,39 @@
     const turn = () => {
       const open = issue.state !== "OPEN";
       write.text.readOnly = true;
-      return act([turns, why, ...write.buttons], status, async () => {
+      return act([turns, why, first, ...write.buttons], status, async () => {
+        const of = !open && why.value === "duplicate" && first.value.trim() && issueNamed(first.value);
         const body = write.text.value.trim();
         if (body) {
           await comment(body);
           write.clear();
           redraw();
         }
-        const done = await send(`${page.api}/act`, { action: "state", open, issue: true, reason: open ? undefined : why.value });
+        const done = await send(`${page.api}/act`, of ? { action: "duplicate", id: issue.id, of }
+          : { action: "state", open, issue: true, reason: open ? undefined : why.value });
         issue.state = done.state.toUpperCase();
         issue.stateReason = done.stateReason?.toUpperCase();
+        issue.duplicateOf = done.duplicateOf;
         redraw();
         page.check();
       }).finally(() => { write.text.readOnly = false; });
     };
-    const why = el("select", { "aria-label": "Why it is closed", on: { change: () => offer() } },
+    const why = el("select", { "aria-label": "Why it is closed", on: { change: () => {
+      offer();
+      if (first.hidden) return;
+      // With the button that it pushes down.
+      first.focus({ preventScroll: true });
+      first.scrollIntoView({ block: "center" });
+    } } },
       [["completed", "As completed"], ["not_planned", "As not planned"], ["duplicate", "As a duplicate"]].map(([value, label]) => el("option", { value }, label)));
     const picks = el("span", { class: "way" }, why, icon("below"));
     const turns = el("button", { type: "button", on: { click: turn } });
+    const first = el("input", { type: "text", placeholder: "Of which one? #12 or a link", "aria-label": "The issue it is a duplicate of", autocapitalize: "off", autocorrect: "off", spellcheck: "false",
+      on: { keydown: (event) => { if (event.key === "Enter") turns.click(); } } });
     const offer = () => {
       const [open, says] = [issue.state === "OPEN", write.text.value.trim()];
       picks.hidden = !open;
+      first.hidden = !open || why.value !== "duplicate";
       const as = { not_planned: " as not planned", duplicate: " as duplicate" }[why.value];
       turns.textContent = open ? `${says ? "Comment and close" : "Close"}${as || (says ? "" : " issue")}` : says ? "Comment and reopen" : "Reopen issue";
     };
@@ -7177,7 +7200,7 @@
     show(
       el("header", { class: "pad" },
         live(page, () => el("h1", {}, titled(issue.title, true), " ", el("span", { class: "muted" }, `#${issue.number}`))),
-        live(page, () => el("div", { class: "facts small" }, chip(issue), issue.issueType && el("span", {}, issue.issueType.name), by(issue.author, issue.createdAt, Date.now(), true))),
+        live(page, () => el("div", { class: "facts small" }, chip(issue), issue.stateReason === "DUPLICATE" && issue.duplicateOf && el("span", {}, "of ", numberOf(issue.duplicateOf)), issue.issueType && el("span", {}, issue.issueType.name), by(issue.author, issue.createdAt, Date.now(), true))),
         issue.viewerCanUpdate && editPull(page)),
       live(page, () => issue.bodyHTML && description(page), () => issue.bodyHTML),
       details(page, assignees(issue, page), labels(issue, page), milestone(issue, page), notified(issue, page), locking(issue, page)),
@@ -7187,7 +7210,7 @@
       linked("Linked pull requests", issue.linked, "pr"),
       live(page, () => conversation(issue, Date.now(), page, true)),
       el("div", { class: "pad ending" }, mute ? el("p", { class: "muted" }, "The conversation is locked: only those with write access can comment.")
-        : [write.element, issue.viewerCanUpdate && el("div", { class: "lead" }, picks, turns)], status), banner);
+        : [write.element, issue.viewerCanUpdate && [first, el("div", { class: "lead" }, picks, turns)]], status), banner);
     redraw();
     // Its end and the box to write in are far down a long one.
     const last = () => [...$("view").querySelectorAll(".said:not(.folded)")].at(-1);

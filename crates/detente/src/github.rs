@@ -1163,6 +1163,7 @@ query($owner: String!, $name: String!, $number: Int!) {
     issue(number: $number) {
       id number title url state stateReason createdAt updatedAt body bodyHTML viewerCanUpdate
       locked viewerSubscription viewerCanSubscribe
+      duplicateOf { number repository { nameWithOwner } }
       milestone { number title }
       parent { number title state stateReason repository { nameWithOwner } }
       subIssues(first: 50) {
@@ -1247,6 +1248,12 @@ query($owner: String!, $name: String!, $number: Int!, $before: String!) {
 }
 fragment page on IssueCommentConnection {
   totalCount pageInfo { hasPreviousPage startCursor } nodes { ...said }
+}"#;
+
+/// An issue's id, which is what GitHub's mutations take.
+pub const ISSUE_ID: &str = r#"
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { issue(number: $number) { id } }
 }"#;
 
 /// What an issue is now, to tell of what is new on it while it is shown (DWEB-31).
@@ -1475,6 +1482,14 @@ mutation($id: ID!) {
 pub const TO_DRAFT: &str = r#"
 mutation($id: ID!) {
   convertPullRequestToDraft(input: { pullRequestId: $id }) { pullRequest { isDraft } }
+}"#;
+
+/// Closes an issue as a duplicate of another.
+pub const DUPLICATE: &str = r#"
+mutation($id: ID!, $of: ID!) {
+  closeIssue(input: { issueId: $id, stateReason: DUPLICATE, duplicateIssueId: $of }) {
+    issue { state stateReason duplicateOf { number repository { nameWithOwner } } }
+  }
 }"#;
 
 pub const DELETE_REF: &str = r#"

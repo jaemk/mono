@@ -336,7 +336,9 @@ that is left and show it on going back. What needs a sign in is taken away then 
 happened to it (labels, assignees, milestones, renames, mentions, and by what and as what it was
 closed). It can be commented on, and by one who may change it: edited, labeled, assigned, closed as
 completed, as not planned, or as a duplicate, and reopened. The box to comment in is one line until it is
-used, with its button then; under it one button closes the issue, for the reason picked at its side. A locked one has no box to comment in for
+used, with its button then; under it one button closes the issue, for the reason picked at its side.
+Closing it as a duplicate, the first issue can be named (`#12`, `owner/name#12`, or an address), and what
+it is a duplicate of is by its state from then on. A locked one has no box to comment in for
 those who may not write to the repository. GitHub's own path (`/OWNER/NAME/issues/N`) leads to it, as do
 issues in a search. The number of a pull request is shown as that, and the other way around.
 

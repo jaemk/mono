@@ -243,6 +243,9 @@ async fn graphql(
         }
     } else if query.contains("issue(number") {
         match body["variables"]["number"] == 8 {
+            true if query.contains("$number) { id }") => {
+                json!({ "repository": { "issue": { "id": "I_8" } } })
+            }
             true => json!({ "repository": { "issue": { "title": "Eight" } } }),
             false => json!({ "repository": { "issue": null } }),
         }
@@ -495,7 +498,8 @@ async fn stacking(
     (StatusCode::from_u16(status).unwrap(), Json(answer)).into_response()
 }
 
-const MUTATIONS: [&str; 29] = [
+const MUTATIONS: [&str; 30] = [
+    "closeIssue",
     "createIssue",
     "updatePullRequestBranch",
     "unminimizeComment",
@@ -558,6 +562,7 @@ fn mutation(fake: &mut Fake, query: &str, variables: &Value) -> axum::response::
             json!({ "pullRequestReview": { "state": variables["event"] } })
         }
         "createIssue" => json!({ "issue": { "number": 14 } }),
+        "closeIssue" => json!({ "issue": { "state": "CLOSED", "stateReason": "DUPLICATE" } }),
         "createCommitOnBranch" => json!({ "commit": { "oid": "d".repeat(40) } }),
         "resolveReviewThread" => json!({ "thread": { "isResolved": true } }),
         "minimizeComment" => {
@@ -3879,6 +3884,7 @@ async fn issues_are_read_edited_and_closed() {
         .assert_status_not_found();
 
     let act = |body: Value| write(&server, "/api/pull/o/r/8/act", body);
+    let named = |owner: &str, number: u32| json!({ "owner": owner, "repo": "r", "number": number });
     act(json!({ "action": "edit", "title": "New", "body": "text", "issue": true }))
         .await
         .assert_json(&json!({ "title": "New", "body": "text", "bodyHTML": "<p>made</p>" }));
@@ -3894,9 +3900,22 @@ async fn issues_are_read_edited_and_closed() {
         json!({ "action": "state", "open": false, "issue": true, "reason": "bored" }),
         json!({ "action": "state", "open": true, "issue": true, "reason": "completed" }),
         json!({ "action": "state", "open": false, "reason": "completed" }),
+        json!({ "action": "duplicate", "id": "I 9", "of": named("o", 8) }),
+        json!({ "action": "duplicate", "id": "I_9", "of": named("..", 8) }),
     ] {
         act(refused).await.assert_status_bad_request();
     }
+    // Closed as a duplicate of another issue, which is one there is.
+    act(json!({ "action": "duplicate", "id": "I_9", "of": named("o", 8) }))
+        .await
+        .assert_json(&json!({ "state": "CLOSED", "stateReason": "DUPLICATE" }));
+    let none = act(json!({ "action": "duplicate", "id": "I_9", "of": named("o", 7) })).await;
+    none.assert_status_bad_request();
+    none.assert_json(&json!({ "error": "There is no issue o/r#7." }));
+    assert_eq!(
+        asked(&github, "mutation"),
+        [json!(["closeIssue", { "id": "I_9", "of": "I_8" }])]
+    );
     assert_eq!(
         asked(&github, "rest"),
         [

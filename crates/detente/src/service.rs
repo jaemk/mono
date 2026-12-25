@@ -2934,6 +2934,11 @@ enum Act {
         /// Why an issue is closed, one of `CLOSED_AS`.
         reason: Option<String>,
     },
+    /// Closes the issue `id` as a duplicate of another (DWEB-42).
+    Duplicate {
+        id: String,
+        of: Named,
+    },
     Assignee {
         login: String,
         on: bool,
@@ -3231,6 +3236,23 @@ async fn act(
             let kind = if issue { "issues" } else { "pulls" };
             let done = github::patch(&state, token, &format!("{repo}/{kind}/{n}"), sent).await;
             done.map(|d| json!({ "state": d["state"], "stateReason": d["state_reason"] }))
+        }
+        Act::Duplicate { id, of } => {
+            if !id_ok(&id) || !of.ok() {
+                return bad(jar, "Not an issue.");
+            }
+            let found = github::graphql(&state, token, github::ISSUE_ID, of.variables()).await;
+            let found = match found {
+                Ok(found) => found,
+                Err(e) => return refused(&state, jar, e),
+            };
+            let first = &found["repository"]["issue"]["id"];
+            if first.is_null() {
+                let said = format!("There is no issue {}/{}#{}.", of.owner, of.repo, of.number);
+                return bad(jar, &said);
+            }
+            let done = mutate(github::DUPLICATE, json!({ "id": id, "of": first })).await;
+            done.map(|mut d| d["closeIssue"]["issue"].take())
         }
         Act::Assignee { login, on } => {
             if !login_ok(&login) {
