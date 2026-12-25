@@ -578,8 +578,8 @@ users can assign themself with one button.
 A link to GitHub in what people wrote leads to its page here, where there is one: a pull request, an
 issue, a commit, a comparison, a file or directory, a run, or a list of them. Any other link opens in a
 new tab. An address ending in a comment's name as on GitHub (`#issuecomment-1`, `#discussion_r1`,
-`#pullrequestreview-1`) goes to that comment and marks it, opening what it is in; one that is not on the
-page is linked to on GitHub. Beside its author a comment has that link to share, and Quote reply, which
+`#pullrequestreview-1`) goes to that comment and marks it, opening what it is in, and shows all of a long
+one; one that is not on the page is linked to on GitHub. Beside its author a comment has that link to share, and Quote reply, which
 puts it quoted in the box it is answered in. A reply being written to a thread is kept as other text is.
 
 ### DWEB-75
