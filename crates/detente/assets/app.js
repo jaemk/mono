@@ -403,8 +403,8 @@
     }
     return answer;
   }
-  /** Reads the page again, as the site has it now. */
-  const refreshed = () => (outdated ? location.reload() : start());
+  /** Reads the page again, as the site has it now. What is shown stays until then, but for an error. */
+  const refreshed = () => (outdated ? location.reload() : start({ again: !$("view").querySelector(":scope > .skeleton, :scope > .center") }));
   const ask = (path) => reach(path, { headers: { accept: "application/json" } }).then((answer) => result(answer));
   /** What is said of a write that got no answer: tried again, it may be done twice. */
   const LOST = "No answer came from the site. This may have gone through: look before you try again.";
@@ -444,9 +444,20 @@
   function show(...children) {
     const restore = stays && standing();
     stays = false;
+    shownBy = visits;
+    if (held) {
+      held.unkey();
+      held.unwatch();
+      held = null;
+      aim = () => {};
+      $("bar").hidden = true;
+    }
     $("view").replaceChildren(...present(children));
     if (restore) restore();
   }
+
+  /** What ends the keys and the timers of the page shown, until the one being read takes its place. */
+  let held = null;
 
   /** Whether what is shown next is the page shown, read again. */
   let stays = false;
@@ -589,6 +600,18 @@
       el("p", {}, outside(onGitHub(), "Open on GitHub")),
       install,
       location.pathname !== "/" && el("p", {}, el("a", { href: "/" }, "All pull requests"))));
+  }
+
+  /** Says over the page as it was that it could not be read again. */
+  function unread(error) {
+    $("view").querySelector(".unread")?.remove();
+    const said = el("div", { class: "banner unread", role: "alert" }, el("span", {}, `${error.message.replace(/\.?$/, ".")} What is shown is from before.`),
+      el("button", { type: "button", on: { click: () => {
+        said.remove();
+        refreshed();
+      } } }, "Try again"),
+      el("button", { type: "button", class: "plain", on: { click: () => said.remove() } }, "Later"));
+    $("view").append(said);
   }
 
   /**
@@ -4558,16 +4581,32 @@
 
   /** Which reading of the page is the last asked for: one before it no longer shows. */
   let visits = 0;
-  /** Shows what `read` reads, given whether it is still what was asked for last. */
-  function visit(read, again = false) {
-    visits += 1;
-    const mine = visits;
+  let count = 0;
+  /** The reading that what is shown is of. */
+  let shownBy = 0;
+  /**
+   * Shows what `read` reads, given whether it is still what was asked for last. Read again, the page
+   * shown goes on when it fails, and `kept` is given why.
+   */
+  function visit(read, kept = null) {
+    count += 1;
+    const mine = count;
+    visits = mine;
     const current = () => mine === visits;
     return read(current).then(() => {
       // Not waited for: the page is there to be read. A read-only one looks itself.
       if (current() && !wasReadOnly()) permitted(false);
-      // A list that can not be read again stays as it was.
-    }, (error) => { if (current() && (!again || error.signedOut)) fail(error); });
+    }, (error) => {
+      if (!current()) return;
+      if (!kept || error.signedOut || shownBy === mine) {
+        fail(error);
+        return;
+      }
+      visits = shownBy;
+      if (held) ({ unkey, unwatch } = held);
+      held = null;
+      kept(error);
+    });
   }
 
   /** The pull request at `path`, or it read `again` in place of what is shown of it. */
@@ -4608,7 +4647,7 @@
     const index = el("div", {});
     // As high as the screen, so what is over the files is gone to before they are here.
     const progress = el("p", { class: "pad muted filling", role: "status" }, "Loading files...");
-    const page = { api, pull, user, pending: pendingStore(known, () => page.pull.headRefOid, user), writing: writingStore(known, user), reload: () => (outdated ? location.reload() : visit((is) => pullPage(path, is, true))), parts: [], stacked: [], left: el("div", {}) };
+    const page = { api, pull, user, pending: pendingStore(known, () => page.pull.headRefOid, user), writing: writingStore(known, user), reload: refreshed, parts: [], stacked: [], left: el("div", {}) };
     page.suggestions = suggestionsOf(page);
     let sections = [];
     let shown = 0;
@@ -5841,6 +5880,8 @@
     tree.addEventListener("keydown", walk);
     found.addEventListener("keydown", walk);
 
+    const top = fill(tree, "", 0);
+    show(box);
     history.scrollRestoration = "manual";
     const back = (event) => {
       if (named() === shown) markLines();
@@ -5861,8 +5902,6 @@
       document.removeEventListener("keydown", keyed);
       history.scrollRestoration = "auto";
     };
-    const top = fill(tree, "", 0);
-    show(box);
     await open(named());
   }
 
@@ -6234,7 +6273,7 @@
    * stays until then, and so does the place in it.
    */
   function resumed(away) {
-    if (listed && away > 5 * 60000) start({ again: true });
+    if (listed && away > 5 * 60000) start({ again: true, kept: () => {} });
   }
   // A page the browser kept and shows again on going back is as old as when it was left.
   window.addEventListener("pageshow", (event) => {
@@ -6306,7 +6345,7 @@
     });
     page.parts.push(offer);
     const banner = el("div", { class: "banner", role: "status", hidden: true }, el("span", {}),
-      el("button", { type: "button", on: { click: () => start() } }, "Reload"));
+      el("button", { type: "button", on: { click: refreshed } }, "Reload"));
     page.check = watch(page, banner);
     show(
       el("header", { class: "pad" },
@@ -6557,22 +6596,25 @@
       open.length > 0 && card(`With a pull request (${open.length})`, false, open.map((b) => row(b, `/pr/${at}/${b.pull}`))));
   }
 
-  /** Reads the page of the address: a list `again`, in place of what is shown of it. */
-  function start({ again = false } = {}) {
-    unkey();
+  /** Reads the page of the address, or it `again`: then what is shown of it stays until the new one is there, and `kept` is given why it can not be. */
+  function start({ again = false, kept = unread } = {}) {
+    // Those of one that was being read go, those of the one shown are held.
+    if (held) {
+      unkey();
+      unwatch();
+    } else held = { unkey, unwatch };
     unkey = () => {};
-    unwatch();
     unwatch = () => {};
-    met.clear();
-    aim = () => {};
-    $("bar").hidden = true;
     stays = again;
-    if (!again) deep.clear();
-    if (!again) masthead();
-    // Where the page will be, until it is read.
-    if (!again) show(el("div", { class: "skeleton pad", role: "status", "aria-label": "Loading" },
-      el("div", { class: "bone wide" }), el("div", { class: "bone" }), el("div", { class: "bone short" }),
-      el("div", { class: "bone" }), el("div", { class: "bone short" })));
+    if (!again) {
+      deep.clear();
+      met.clear();
+      masthead();
+      // Where the page will be, until it is read.
+      show(el("div", { class: "skeleton pad", role: "status", "aria-label": "Loading" },
+        el("div", { class: "bone wide" }), el("div", { class: "bone" }), el("div", { class: "bone short" }),
+        el("div", { class: "bone" }), el("div", { class: "bone short" })));
+    }
     const pull = /^\/pr\/([^/]+\/[^/]+\/\d+)$/.exec(location.pathname);
     const repo = /^\/pr\/([^/]+)\/([^/]+)$/.exec(location.pathname);
     const issues = /^\/issues\/([^/]+)\/([^/]+)$/.exec(location.pathname);
@@ -6587,6 +6629,8 @@
     const run = /^\/run\/([^/]+)\/([^/]+)\/(\d+)$/.exec(location.pathname);
     const runs = /^\/runs\/([^/]+)\/([^/]+)$/.exec(location.pathname);
     listed = !pull && !issue && !commit && !compare && !browse && !run && !fresh && !opening && !account;
+    // A pull request's cards are open by how it stands, and it keeps what is written in it.
+    if (pull) stays = false;
     /** A number that is of the other kind is shown as that, as at GitHub. */
     const either = (is, other, path, read) => read.catch(async (error) => {
       if (error.status !== 404) throw error;
@@ -6594,7 +6638,7 @@
       window.history.replaceState(null, "", location.href.replace(`/${is}/`, `/${other}/`));
       return start();
     });
-    return visit((current) => (pull ? either("pr", "issue", pull[1], pullPage(pull[1], current)) : repo ? listPage(repo[1], repo[2], false) : issues ? listPage(issues[1], issues[2], true) : issue ? either("issue", "pr", issue[1], issuePage(issue[1], current))
+    return visit((current) => (pull ? either("pr", "issue", pull[1], pullPage(pull[1], current, again)) : repo ? listPage(repo[1], repo[2], false) : issues ? listPage(issues[1], issues[2], true) : issue ? either("issue", "pr", issue[1], issuePage(issue[1], current))
       : fresh ? newIssuePage(fresh[1], fresh[2])
       : opening ? newPullPage(opening[1], opening[2])
       : commit ? changesPage(commit[1], commit[2], { to: commit[3] })
@@ -6603,7 +6647,7 @@
       : browse ? codePage(browse[1], browse[2], current)
       : past ? { commits: commitsPage, releases: releasesPage, branches: branchesPage }[past[1]](past[2], past[3])
       : run ? runPage(run[1], run[2], run[3], current) : runs ? runsPage(runs[1], runs[2])
-      : location.pathname === "/search" ? searchPage() : location.pathname === "/notifications" ? inboxPage(current) : home()), again);
+      : location.pathname === "/search" ? searchPage() : location.pathname === "/notifications" ? inboxPage(current) : home()), again && kept);
   }
 
   // The menu over the bar goes when something else is touched.

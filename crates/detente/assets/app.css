@@ -313,6 +313,7 @@ p[role=status]:empty { display: none; }
   justify-content: center; padding: calc(8px + env(safe-area-inset-top)) 16px 8px; background: var(--panel);
   border-bottom: 2px solid var(--wait);
 }
+.unread > button { flex: none; }
 #progress {
   position: fixed; top: 0; left: 0; right: 0; height: 3px; z-index: 30; pointer-events: none;
   background: linear-gradient(90deg, transparent, var(--accent), transparent);

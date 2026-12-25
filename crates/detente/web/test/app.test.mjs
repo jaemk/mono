@@ -2482,8 +2482,8 @@ test("only the page asked for last is shown, and a reload that fails says so", a
   const waiting = [];
   given["/api/pull/o/r/7/files?page=1"] = { then: (done) => waiting.push(done) };
   button(top, "Refresh").click();
-  assert.equal(bar.hidden, true, "the bar is of files that are gone");
   await settle(window);
+  assert.equal(bar.hidden, true, "the bar is of files that are gone");
   button(top, "Refresh").click();
   await settle(window);
   assert.equal(waiting.length, 2);
@@ -2496,7 +2496,70 @@ test("only the page asked for last is shown, and a reload that fails says so", a
   given["/api/pull/o/r/7"] = [502, { error: "GitHub said 502" }];
   button(bar, "Refresh").click();
   await settle(window);
-  assert.equal(view.querySelector("[role=alert]").textContent, "GitHub said 502");
+  assert.match(view.querySelector("[role=alert]").textContent, /^GitHub said 502\. What is shown is from before\./);
+  assert.match(view.querySelector(".files .to").textContent, /^new\.rs/);
+  assert.equal(bar.hidden, false);
+});
+
+test("a page that can not be read again stays, and goes on", async () => {
+  const away = [502, { error: "The site could not be reached." }];
+  const run = (state) => ({ run: aRun({ state }), jobs: [], gates: [], canWrite: true });
+  const given = { "/api/repo/o/r/run/9": run("IN_PROGRESS") };
+  const [ticks, ended] = [[], []];
+  const { view, window, top } = await page("/run/o/r/9", given, (w) => {
+    w.setInterval = (f) => ticks.push(f);
+    w.clearInterval = (n) => ended.push(n);
+  });
+  const said = () => view.querySelector(".unread");
+  const title = view.querySelector("h1");
+  given["/api/repo/o/r/run/9"] = away;
+  for (const from of [top, view]) {
+    button(from, from === top ? "Refresh" : "Try again").click();
+    button(top, "Refresh").click();
+    assert.equal(view.querySelector("h1"), title, "until the new one is there");
+    await settle(window);
+    assert.equal(view.querySelector("h1"), title);
+    assert.match(said().textContent, /^The site could not be reached\. What is shown is from before\./);
+    assert.equal(view.querySelectorAll(".unread").length, 1);
+  }
+  button(said(), "Later").click();
+  assert.equal(said(), null);
+  // The run is still looked at every 10 seconds, until another takes its place.
+  given["/api/repo/o/r/run/9"] = run("SUCCESS");
+  await ticks[0]();
+  assert.match(view.querySelector(".facts").textContent, /passed/);
+  assert.deepEqual(ended, []);
+  button(top, "Refresh").click();
+  await settle(window);
+  assert.notEqual(view.querySelector("h1"), title);
+  assert.deepEqual([ticks.length, ended], [2, [1]]);
+  // Who is signed out is not to see it.
+  given["/api/repo/o/r/run/9"] = [401, { error: "signed out" }];
+  button(top, "Refresh").click();
+  await settle(window);
+  assert.match(view.textContent, /Sign in with GitHub/);
+
+  // The code goes back and forth as before, and an error page has nothing to keep.
+  const files = code();
+  const browse = await page("/code/o/r", files);
+  nodeOf(browse.view, "a.rs").click();
+  await settle(browse.window);
+  const { "/api/repo/o/r/files": list } = files;
+  files["/api/repo/o/r/files"] = away;
+  button(browse.top, "Refresh").click();
+  await settle(browse.window);
+  assert.ok(browse.view.querySelector(".unread"));
+  browse.window.history.back();
+  await settle(browse.window);
+  await settle(browse.window);
+  assert.equal(browse.view.querySelector("h1").textContent, "r");
+  const lost = await page("/code/o/r", files);
+  assert.equal(lost.view.querySelector(".unread"), null);
+  files["/api/repo/o/r/files"] = list;
+  button(lost.top, "Refresh").click();
+  assert.ok(lost.view.querySelector(".skeleton"));
+  await settle(lost.window);
+  assert.ok(nodeOf(lost.view, "a.rs"));
 });
 
 test("what is written is kept, pending comments are edited, and old ones are not sent", async () => {

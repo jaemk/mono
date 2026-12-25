@@ -67,8 +67,8 @@ ones they reviewed. Its one box opens what names a pull request or a repository 
 `owner/repo`, a GitHub URL, also of an issue, a commit, a comparison, or code) and searches for anything else (DWEB-35). Who is signed in,
 the repositories link, and signing out are at the foot. Every page has Refresh, as a home screen
 app has no reload, and a list is read again when the page shows after 5 minutes hidden or is gone back to
-(DWEB-110). Times are
-relative (`3h ago`, `2w ago`, `5mo ago`, `2y ago`) with the date as their title, a state is a
+(DWEB-110).
+Times are relative (`3h ago`, `2w ago`, `5mo ago`, `2y ago`) with the date as their title, a state is a
 colored chip (open, draft, merged, closed), and what a title has between backticks is code.
 
 ### DWEB-11
@@ -811,3 +811,7 @@ A list read again, as it is when it is gone back to, stays as it is on the scree
 there, and is then as it was left: as many pages of it are read as were shown ("Load more"), the cards
 that were open and the tab of the first page are, what was typed in a box is in it, and the focus is
 where it was. When it can not be read what is shown stays.
+
+So does any page when Refresh can not read it: a line over it says why, with "Try again" and "Later", and
+the page goes on as before. Refresh leaves what is shown until the new one is there; an error page has
+nothing to keep.
