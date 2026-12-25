@@ -104,6 +104,12 @@ html { scroll-padding-bottom: calc(80px + env(safe-area-inset-bottom)); }
 .group h2 { font-size: 17px; font-weight: 750; margin: 0 0 10px; font-variation-settings: "CASL" 1; }
 .group h2 small { font-weight: 450; color: var(--muted); font-size: 14px; margin-left: 6px; font-variation-settings: "CASL" 0; }
 .summary { margin-top: 8px; }
+/* what is left to set up (NOD-71) */
+.setup { margin-top: 0; }
+#invite-out + .setup { margin-top: 26px; }
+.setup h2 { display: flex; align-items: center; margin-bottom: 4px; }
+.setup h2 .link-btn { font-weight: 420; font-variation-settings: "CASL" 0; }
+.setup + :is(.worth, .summary) { margin-top: 20px; }
 .worth + .summary { margin-top: 20px; }
 .unspent { font-size: 17px; margin: 4px 0 0; }
 .unspent b { font-weight: 750; }
@@ -341,6 +347,10 @@ textarea.note, .reply textarea { display: block; resize: none; field-sizing: con
 .door.shaking { animation: shake 500ms ease-in-out; }
 .door.shaking .card { --eye: var(--plum); }
 .door + .center { margin-top: 14px; }
+.forgot { margin-top: 4px; color: var(--muted); font-size: 15px; text-align: center; }
+.forgot summary { list-style: none; cursor: pointer; padding: 10px 0; text-decoration: underline; }
+.forgot summary::-webkit-details-marker { display: none; }
+.forgot p { margin: 0; text-align: left; }
 @keyframes swing {
   0% { transform: rotate(-5deg); }
   30% { transform: rotate(3deg); }

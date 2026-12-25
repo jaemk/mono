@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { boot, JAMES, at, H, D } from "../helpers.mjs";
+import { boot, flush, JAMES, at, H, D } from "../helpers.mjs";
 
 const ALONE = { ...JAMES, partner: null };
 
@@ -197,11 +197,61 @@ test("an invite link shows who sent it and joins", async (t) => {
   assert.equal(page.$("tabs").hidden, false);
 });
 
-test("a used invite link says so", async (t) => {
-  const message = "this invite link has expired or was already used; ask for a new one";
-  const page = await boot({ path: "/nod/join/old", me: null, routes: { "GET /nod/api/invite/old": [404, { code: "not_found", message }] } });
+const ENDED = [404, { code: "not_found", message: "this link has expired or was already used; ask for a new one" }];
+
+test("an invite link that has ended says so and leads to nod", async (t) => {
+  const page = await boot({ path: "/nod/join/old", me: null, routes: { "GET /nod/api/invite/old": ENDED } });
   t.after(page.stop);
-  assert.equal(page.text(), message);
+  assert.equal(page.text(), "This link has ended. An invite works once, for 7 days. If you joined with it, open nod and sign in. If you didn't, ask for a new one. open nod");
+  await page.click("open nod");
+  assert.equal(page.path(), "/nod");
+  assert.ok(page.$("signin-form"));
+});
+
+test("the invite link goes on to nod for the one who joined with it", async (t) => {
+  const page = await boot({ path: "/nod/join/old", routes: { "GET /nod/api/invite/old": ENDED } });
+  t.after(page.stop);
+  assert.equal(page.path(), "/nod");
+  assert.match(page.text(), /Nothing open/);
+  assert.equal(page.toast(), "That link has ended. You're signed in as James.");
+});
+
+test("a link that can't be looked up can be tried again", async (t) => {
+  for (const [path, key] of [["/nod/join/tok", "GET /nod/api/invite/tok"], ["/nod/reset/tok", "GET /nod/api/reset/tok"]]) {
+    const page = await boot({ path, me: null, routes: { [key]: "offline" } });
+    t.after(page.stop);
+    assert.equal(page.text(), "can't reach nod, check the connection try again");
+    page.route(key, [200, { from: "Alex", name: "James", username: "james" }]);
+    await page.click("try again");
+    assert.ok(page.q(".door form"));
+  }
+});
+
+test("a link page left while it loads is not drawn", async (t) => {
+  for (const [path, key, answer] of [["/nod/join/tok", "GET /nod/api/invite/tok", [200, { from: "Alex" }]], ["/nod/join/tok", "GET /nod/api/invite/tok", ENDED],
+    ["/nod/reset/tok", "GET /nod/api/reset/tok", [200, { from: "Alex", name: "James", username: "james" }]]]) {
+    let answerMe;
+    const page = await boot({ me: null, routes: { [key]: answer } });
+    t.after(page.stop);
+    page.route("GET /nod/api/me", () => new Promise((ok) => {
+      answerMe = ok;
+    }));
+    page.app.go(path);
+    await flush();
+    page.route("GET /nod/api/me", [200, JAMES]);
+    page.app.go("/nod");
+    await flush();
+    answerMe([401, { code: "unauthorized", message: "sign in first" }]);
+    await flush();
+    assert.match(page.text(), /Nothing open/);
+  }
+});
+
+test("an invite opened by someone who has a partner says it isn't for them", async (t) => {
+  const page = await boot({ path: "/nod/join/tok", routes: { "GET /nod/api/invite/tok": [200, { from: "Sam" }] } });
+  t.after(page.stop);
+  assert.match(page.text(), /You're signed in as James. You share nod with Alex already, and an invite is for someone who isn't in it yet./);
+  assert.equal(page.$("join-form"), null);
 });
 
 test("a reset link sets a new password and signs in", async (t) => {
@@ -226,11 +276,30 @@ test("a reset link sets a new password and signs in", async (t) => {
   assert.equal(page.toast(), "Password set.");
 });
 
-test("a dead reset link says so", async (t) => {
-  const message = "this reset link has expired or was already used; ask for a new one";
-  const page = await boot({ path: "/nod/reset/old", me: null, routes: { "GET /nod/api/reset/old": [404, { code: "not_found", message }] } });
+test("a reset link that has ended says so", async (t) => {
+  const page = await boot({ path: "/nod/reset/old", me: null, routes: { "GET /nod/api/reset/old": ENDED } });
   t.after(page.stop);
-  assert.equal(page.text(), message);
+  assert.match(page.text(), /^This link has ended. A link to set a new password works once, for 24 hours./);
+});
+
+test("a reset link opened by the one who made it is not theirs to use", async (t) => {
+  const page = await boot({ path: "/nod/reset/tok", routes: { "GET /nod/api/reset/tok": [200, { name: "Alex", username: "alex", from: "James" }] } });
+  t.after(page.stop);
+  assert.match(page.text(), /You're signed in as James. This link sets a new password for Alex. Send it to them/);
+  assert.equal(page.$("reset-form"), null);
+});
+
+test("a reset link works where they are still signed in", async (t) => {
+  const page = await boot({ path: "/nod/reset/tok", routes: { "GET /nod/api/reset/tok": [200, { name: "James", username: "james", from: "Alex" }] } });
+  t.after(page.stop);
+  assert.ok(page.$("reset-form"));
+});
+
+test("the way in says what nod is, and what to do about a forgotten password", async (t) => {
+  const page = await boot({ me: null });
+  t.after(page.stop);
+  assert.match(page.text("#signin-form"), /^nod is for two people who check with each other before buying something for themselves./);
+  assert.equal(page.text(".forgot p"), "Your partner can make you a link that sets a new one. In their nod, it's under more, then account.");
 });
 
 function account(extra = {}) {

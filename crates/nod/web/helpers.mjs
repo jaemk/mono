@@ -190,7 +190,8 @@ export async function flush() {
 /**
  * Start the page at `path`. `routes` maps `"METHOD /url"` to `[status, body]`
  * or a function of the json body returning one; `"offline"` makes the fetch
- * fail. Unrouted requests get a 404.
+ * fail. Unrouted requests get a 404. `navigator` adds to the fake one, for a
+ * device that says what it is.
  */
 export async function boot({
   path = "/nod",
@@ -202,6 +203,7 @@ export async function boot({
   reducedMotion = true,
   push = null,
   storage = fakeStorage(),
+  navigator = {},
 } = {}) {
   const dom = new JSDOM(html, { url: "https://kominick.com" + path });
   const w = dom.window;
@@ -271,6 +273,7 @@ export async function boot({
     Notification: push ? push.Notification : undefined,
     atob: (s) => globalThis.atob(s),
     navigator: {
+      ...navigator,
       serviceWorker: push ? push.serviceWorker : undefined,
       clipboard: {
         writeText: async (text) => {
