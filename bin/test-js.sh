@@ -2,7 +2,7 @@
 # bin/test-js.sh
 #
 # Run the client tests (jsdom) with coverage thresholds, as CI does, for each
-# crate with a web/ suite: komino, tick, spot, nod, and detente.
+# crate with a web/ suite: komino, tick, spot, paste, nod, and detente.
 #
 # Finds node on PATH, then under nvm (~/.nvm), and otherwise runs the suites
 # in a throwaway node docker container, so no manual setup is needed.
@@ -11,7 +11,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-CRATES=(komino tick spot nod detente)
+CRATES=(komino tick spot paste nod detente)
 
 if ! command -v npm >/dev/null 2>&1 && [ -s "${NVM_DIR:-${HOME}/.nvm}/nvm.sh" ]; then
     # shellcheck disable=SC1091

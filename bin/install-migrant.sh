@@ -2,9 +2,10 @@
 # bin/install-migrant.sh
 #
 # Install the migrant CLI (postgres) at MIGRANT_VERSION from its published
-# Cargo.lock. Extra arguments are passed to `cargo install` (e.g. --force).
+# Cargo.lock, replacing any other one: CI's Rust cache can bring an old one back,
+# which cargo won't overwrite unasked. Extra arguments go to `cargo install`.
 
 set -euo pipefail
 
 VERSION="${MIGRANT_VERSION:-1.0.0-rc.9}"
-cargo install migrant --version "${VERSION}" --features postgres --locked "$@"
+cargo install migrant --version "${VERSION}" --features postgres --locked --force "$@"

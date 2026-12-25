@@ -1,4 +1,4 @@
-use axum::http::{Method, StatusCode};
+use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum_test::TestServer;
 use paste::{service, Config, State};
 
@@ -12,6 +12,7 @@ fn set_workspace_root() {
 }
 
 const TOKEN_HEADER: &str = paste::handlers::WRITE_TOKEN_HEADER;
+const KEY_HEADER: &str = paste::handlers::ENCRYPTION_KEY_HEADER;
 const TEST_TOKEN: &str = "test write token";
 
 /// Initialise the paste service returning both the TestServer and the shared
@@ -29,6 +30,10 @@ async fn get_server_with_token(token: Option<&str>) -> (TestServer, State) {
     set_workspace_root();
     let mut config = Config::load();
     config.write_token = token.map(String::from);
+    get_server_with(config).await
+}
+
+async fn get_server_with(config: Config) -> (TestServer, State) {
     let state = service::init(config)
         .await
         .expect("failed to initialize paste state");
@@ -203,12 +208,50 @@ async fn test_fetch_paste_raw_not_found() {
 }
 
 #[tokio::test]
-async fn test_view_paste_html_not_found_falls_back_to_home() {
+async fn test_view_paste_html_not_found_says_so() {
     let (server, _state) = get_server().await;
-    server
-        .get("/definitely-does-not-exist-xyz997")
-        .await
-        .assert_status_ok();
+    let response = server.get("/definitely-does-not-exist-xyz997").await;
+    response.assert_status(StatusCode::NOT_FOUND);
+    let text = response.text();
+    assert!(text.contains("There is no paste here"));
+    assert!(text.contains("href=\"/paste\""), "a way to start a new one");
+    assert!(!text.contains("id=\"token-dialog\""));
+}
+
+#[tokio::test]
+async fn test_a_key_that_cant_be_read_is_refused() {
+    // not taken for no key, which would save the paste unlocked
+    let bad = HeaderValue::from_bytes(b"caf\xe9").unwrap();
+    let (server, _state) = get_server().await;
+    for request in [
+        create(&server).text("secret"),
+        server.get("/ptzyx"),
+        server.get("/raw/ptzyx"),
+        server.get("/json/ptzyx"),
+    ] {
+        let response = request.add_header(KEY_HEADER, bad.clone()).await;
+        response.assert_status(StatusCode::BAD_REQUEST);
+        assert_eq!(
+            response.json::<serde_json::Value>()["error"],
+            "bad_encryption_key"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_pages_find_their_script_and_styles() {
+    let (server, _state) = get_server().await;
+    let text = server.get("/").await.text();
+    assert!(text.starts_with("<!doctype html>"));
+    for path in [
+        "/static/app.js",
+        "/static/app.css",
+        "/static/js/ace-editor/ace.js",
+        "/favicon.ico",
+    ] {
+        assert!(text.contains(&format!("\"/paste{path}\"")), "{path}");
+        server.get(path).await.assert_status_ok();
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -310,7 +353,97 @@ async fn test_view_paste_html() {
         .to_string();
     let view = server.get(&format!("/{}", key)).await;
     view.assert_status_ok();
-    assert!(view.text().contains("html test content"));
+    let text = view.text();
+    // the parser drops the newline after <pre>, so the paste starts after it
+    assert!(text.contains("<pre id=\"editor\">\nhtml test content</pre>"));
+    assert!(
+        !text.contains("data-open-on-load"),
+        "reading needs no token"
+    );
+    assert!(!text.contains("id=\"expires\""));
+    setup(&state).await;
+}
+
+/// Save `content` and return its key.
+async fn saved(server: &TestServer, content: &str) -> String {
+    let created = create(server).text(content).await;
+    created.assert_status_ok();
+    created.json::<serde_json::Value>()["key"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[tokio::test]
+async fn test_an_empty_paste_opens_as_a_paste() {
+    if skip_if_no_s3() {
+        return;
+    }
+    let (server, state) = get_server().await;
+    setup(&state).await;
+    let key = saved(&server, "").await;
+    let text = server.get(&format!("/{key}")).await.text();
+    assert!(text.contains("id=\"edit-paste\""));
+    assert!(!text.contains("data-open-on-load"));
+    setup(&state).await;
+}
+
+#[tokio::test]
+async fn test_raw_is_never_sniffed_as_html() {
+    if skip_if_no_s3() {
+        return;
+    }
+    let (server, state) = get_server().await;
+    setup(&state).await;
+    let key = saved(&server, "<script>alert(1)</script>").await;
+    let raw = server.get(&format!("/raw/{key}")).await;
+    raw.assert_status_ok();
+    raw.assert_header(header::CONTENT_TYPE, "text/plain; charset=utf-8");
+    raw.assert_header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+    let page = server.get(&format!("/{key}")).await.text();
+    assert!(!page.contains("<script>alert(1)"));
+    setup(&state).await;
+}
+
+#[tokio::test]
+async fn test_a_paste_whose_content_is_gone_is_missing() {
+    if skip_if_no_s3() {
+        return;
+    }
+    let (server, state) = get_server().await;
+    setup(&state).await;
+    let key = saved(&server, "short lived").await;
+    paste::storage::delete_object(&state.s3, &state.config.s3_bucket, &key)
+        .await
+        .unwrap();
+    for path in ["", "raw/", "json/"] {
+        server
+            .get(&format!("/{path}{key}"))
+            .await
+            .assert_status(StatusCode::NOT_FOUND);
+    }
+    setup(&state).await;
+}
+
+#[tokio::test]
+async fn test_a_store_that_fails_is_not_a_missing_paste() {
+    if skip_if_no_s3() {
+        return;
+    }
+    let (server, state) = get_server().await;
+    setup(&state).await;
+    let key = saved(&server, "still here").await;
+    let mut config = state.config.clone();
+    config.s3_bucket = "no-such-bucket-here".to_string();
+    let (broken, _state) = get_server_with(config).await;
+    for path in ["", "raw/", "json/"] {
+        broken
+            .get(&format!("/{path}{key}"))
+            .await
+            .assert_status(StatusCode::INTERNAL_SERVER_ERROR);
+    }
+    let text = broken.get(&format!("/{key}")).await.text();
+    assert!(text.contains("This paste didn&#x27;t load"), "{text}");
     setup(&state).await;
 }
 
@@ -433,14 +566,20 @@ async fn test_encrypted_paste_html_without_key_shows_placeholder() {
     let view = server.get(&format!("/{}", key)).await;
     view.assert_status_ok();
     let text = view.text();
-    assert!(
-        text.contains("encrypted"),
-        "should indicate encrypted state"
-    );
+    assert!(text.contains("id=\"unlock-form\""), "asks for the key");
+    assert!(!text.contains("data-wrong-key"));
     assert!(
         !text.contains("secret html content"),
         "should not expose content"
     );
+    // a wrong key says so instead of opening the page for a new paste
+    let wrong = server
+        .post(&format!("/{}", key))
+        .json(&serde_json::json!({ "encryption_key": "something else" }))
+        .await;
+    wrong.assert_status_ok();
+    let text = wrong.text();
+    assert!(text.contains("id=\"unlock-form\"") && text.contains("data-wrong-key"));
     setup(&state).await;
 }
 
@@ -514,6 +653,8 @@ async fn test_paste_future_ttl_is_accessible() {
         fetch.json::<serde_json::Value>()["paste"]["content"],
         "not yet expired"
     );
+    let text = server.get(&format!("/{}", key)).await.text();
+    assert!(text.contains("id=\"expires\" datetime=\"20"));
     setup(&state).await;
 }
 

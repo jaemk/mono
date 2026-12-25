@@ -1,15 +1,15 @@
 use axum::{
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
-    response::{Html, IntoResponse},
+    http::{header, HeaderMap, StatusCode},
+    response::{Html, IntoResponse, Response},
     Json,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tera::Context;
-use tracing::{error, info};
+use tracing::error;
 
-use crate::models::{self, CONTENT_TYPES};
+use crate::models::{self, Paste, ReadError, CONTENT_TYPES};
 use crate::State as AppState;
 
 #[derive(Debug, Deserialize)]
@@ -32,6 +32,27 @@ struct PasteContent {
 }
 
 pub const WRITE_TOKEN_HEADER: &str = "x-paste-token";
+pub const ENCRYPTION_KEY_HEADER: &str = "x-paste-encryption-key";
+
+type Rejection = (StatusCode, Json<serde_json::Value>);
+
+/// The key sent with a request. One that can't be read is refused: ignoring it
+/// would save a paste that anyone with its link can open.
+fn encryption_key(headers: &HeaderMap) -> Result<Option<&str>, Rejection> {
+    headers
+        .get(ENCRYPTION_KEY_HEADER)
+        .map(|h| h.to_str())
+        .transpose()
+        .map_err(|_| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "bad_encryption_key",
+                    "message": "x-paste-encryption-key can only have plain ascii characters"
+                })),
+            )
+        })
+}
 
 fn write_token_ok(state: &AppState, headers: &HeaderMap) -> bool {
     let given = headers
@@ -40,7 +61,7 @@ fn write_token_ok(state: &AppState, headers: &HeaderMap) -> bool {
     state.config.write_token_matches(given)
 }
 
-fn write_token_rejected() -> (StatusCode, Json<serde_json::Value>) {
+fn write_token_rejected() -> Rejection {
     (
         StatusCode::UNAUTHORIZED,
         Json(json!({
@@ -50,12 +71,36 @@ fn write_token_rejected() -> (StatusCode, Json<serde_json::Value>) {
     )
 }
 
+fn server_error() -> Rejection {
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({ "error": "Internal server error" })),
+    )
+}
+
+/// The api's answer when `key` can't be read. A wrong key reads the same as a
+/// missing paste.
+fn read_rejected(key: &str, e: ReadError) -> Rejection {
+    if let ReadError::Failed(e) = e {
+        error!("Error reading paste {key}: {e:?}");
+        return server_error();
+    }
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({ "error": "Paste not found" })),
+    )
+}
+
+async fn read(state: &AppState, key: &str, enc_key: Option<&str>) -> Result<Paste, ReadError> {
+    Paste::touch_and_get(&state.db, &state.s3, &state.config, key, enc_key).await
+}
+
 /// 204 when the `x-paste-token` header would allow creating a paste, so the
 /// page can check the phrase before anything is written.
 pub async fn check_write_token(
     State(state): State<AppState>,
     headers: HeaderMap,
-) -> std::result::Result<StatusCode, (StatusCode, Json<serde_json::Value>)> {
+) -> Result<StatusCode, Rejection> {
     if write_token_ok(&state, &headers) {
         Ok(StatusCode::NO_CONTENT)
     } else {
@@ -68,26 +113,26 @@ pub async fn new_paste(
     Query(params): Query<NewPasteQueryParams>,
     headers: HeaderMap,
     body: String,
-) -> std::result::Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
+) -> Result<impl IntoResponse, Rejection> {
     if !write_token_ok(&state, &headers) {
         return Err(write_token_rejected());
     }
-    let paste_type = params.type_.unwrap_or_else(|| "auto".to_string());
-    let paste_ttl_seconds = params.ttl_seconds;
-    let encryption_key = headers
-        .get("x-paste-encryption-key")
-        .and_then(|h| h.to_str().ok());
+    let encryption_key = encryption_key(&headers)?;
 
-    if body.len() > state.config.max_paste_bytes {
+    let max = state.config.max_paste_bytes;
+    if body.len() > max {
         return Err((
             StatusCode::PAYLOAD_TOO_LARGE,
-            Json(json!({ "error": "Upload too large" })),
+            Json(json!({
+                "error": "Upload too large",
+                "message": format!("a paste can have up to {max} bytes"),
+            })),
         ));
     }
 
     let new_paste = models::NewPaste {
         content: body,
-        content_type: paste_type,
+        content_type: params.type_.unwrap_or_else(|| "auto".to_string()),
     };
 
     let paste = new_paste
@@ -95,16 +140,13 @@ pub async fn new_paste(
             &state.db,
             &state.s3,
             &state.config,
-            paste_ttl_seconds,
+            params.ttl_seconds,
             encryption_key,
         )
         .await
         .map_err(|e| {
-            error!("Error inserting paste: {:?}", e);
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": "Internal server error" })),
-            )
+            error!("Error inserting paste: {e:?}");
+            server_error()
         })?;
 
     Ok(Json(json!({"message": "success", "key": &paste.key})))
@@ -114,19 +156,10 @@ pub async fn view_paste_json(
     State(state): State<AppState>,
     Path(key): Path<String>,
     headers: HeaderMap,
-) -> std::result::Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
-    let enc_key = headers
-        .get("x-paste-encryption-key")
-        .and_then(|h| h.to_str().ok());
-    let paste = models::Paste::touch_and_get(&state.db, &state.s3, &state.config, &key, enc_key)
+) -> Result<impl IntoResponse, Rejection> {
+    let paste = read(&state, &key, encryption_key(&headers)?)
         .await
-        .map_err(|e| {
-            info!("Paste not found or error: {:?}, key: {}", e, key);
-            (
-                StatusCode::NOT_FOUND,
-                Json(json!({ "error": "Paste not found" })),
-            )
-        })?;
+        .map_err(|e| read_rejected(&key, e))?;
 
     let content = PasteContent {
         key: paste.key,
@@ -140,27 +173,18 @@ pub async fn view_paste_raw(
     State(state): State<AppState>,
     Path(key): Path<String>,
     headers: HeaderMap,
-) -> std::result::Result<impl IntoResponse, (StatusCode, Json<serde_json::Value>)> {
-    let enc_key = headers
-        .get("x-paste-encryption-key")
-        .and_then(|h| h.to_str().ok());
-    match models::Paste::touch_and_get(&state.db, &state.s3, &state.config, &key, enc_key).await {
-        Ok(paste) => Ok(paste.content.into_response()),
-        Err(e) => {
-            if e.to_string().contains("decryption failure") {
-                return Err((
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({
-                        "error": "decryption_key_required",
-                        "message": "x-paste-encryption-key header is required"
-                    })),
-                ));
-            }
-            Err((
-                StatusCode::NOT_FOUND,
-                Json(json!({ "error": "Paste not found" })),
-            ))
-        }
+) -> Result<impl IntoResponse, Rejection> {
+    match read(&state, &key, encryption_key(&headers)?).await {
+        // plain text, whatever a browser would make of it
+        Ok(paste) => Ok(([(header::X_CONTENT_TYPE_OPTIONS, "nosniff")], paste.content)),
+        Err(ReadError::KeyNeeded) => Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "decryption_key_required",
+                "message": "x-paste-encryption-key header is required"
+            })),
+        )),
+        Err(e) => Err(read_rejected(&key, e)),
     }
 }
 
@@ -169,64 +193,69 @@ pub async fn view_paste(
     Path(key): Path<String>,
     headers: HeaderMap,
     body: Option<Json<ViewParams>>,
-) -> impl IntoResponse {
-    let mut enc_key = headers
-        .get("x-paste-encryption-key")
-        .and_then(|h| h.to_str().ok())
-        .map(String::from);
-
-    if enc_key.is_none() {
-        if let Some(Json(params)) = body {
-            enc_key = params.encryption_key;
-        }
-    }
+) -> Response {
+    let enc_key = match encryption_key(&headers) {
+        Ok(Some(given)) => Some(given.to_string()),
+        Ok(None) => body.and_then(|Json(params)| params.encryption_key),
+        Err(rejected) => return rejected.into_response(),
+    };
 
     let mut context = Context::new();
-    match models::Paste::touch_and_get(
-        &state.db,
-        &state.s3,
-        &state.config,
-        &key,
-        enc_key.as_deref(),
-    )
-    .await
-    {
+    match read(&state, &key, enc_key.as_deref()).await {
         Ok(paste) => {
             context.insert("paste_key", &paste.key);
             context.insert("content", &paste.content);
             context.insert("content_type", &paste.content_type);
-            context.insert("content_types", &&CONTENT_TYPES[..]);
+            context.insert("expires", &paste.exp_date.map(|t| t.to_string()));
+            editor(&state, context)
         }
-        Err(e) => {
-            if e.to_string().contains("decryption failure") {
-                context.insert("paste_key", &key);
-                context.insert("content", &"< encrypted >");
-                context.insert("content_type", &"");
-                context.insert("content_types", &&CONTENT_TYPES[..]);
-                context.insert("encrypted", &true);
-            } else {
-                // Return home if not found
-                return home(State(state)).await.into_response();
-            }
+        Err(e @ (ReadError::KeyNeeded | ReadError::WrongKey)) => {
+            context.insert("paste_key", &key);
+            context.insert("content_type", "text");
+            context.insert("locked", &true);
+            context.insert("wrong_key", &matches!(e, ReadError::WrongKey));
+            editor(&state, context)
         }
-    }
-
-    match state.tera.render("core/edit.html", &context) {
-        Ok(content) => Html(content).into_response(),
-        Err(e) => {
-            error!("Tera render error: {:?}", e);
-            (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response()
+        Err(ReadError::Missing) => {
+            context.insert("title", "There is no paste here");
+            context.insert(
+                "text",
+                "The link may have a typo, or the paste expired and was deleted.",
+            );
+            page(&state, StatusCode::NOT_FOUND, "core/message.html", &context)
+        }
+        Err(ReadError::Failed(e)) => {
+            error!("Error reading paste {key}: {e:?}");
+            context.insert("title", "This paste didn't load");
+            context.insert(
+                "text",
+                "Something failed on the server. Try again in a minute.",
+            );
+            page(
+                &state,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "core/message.html",
+                &context,
+            )
         }
     }
 }
 
-pub async fn home(State(state): State<AppState>) -> impl IntoResponse {
-    let mut context = Context::new();
-    context.insert("content_types", &&CONTENT_TYPES[..]);
-    match state.tera.render("core/edit.html", &context) {
-        Ok(content) => Html(content).into_response(),
+pub async fn home(State(state): State<AppState>) -> Response {
+    editor(&state, Context::new())
+}
+
+/// The editor: on a paste when `context` has a `paste_key`, else empty.
+fn editor(state: &AppState, mut context: Context) -> Response {
+    context.insert("content_types", CONTENT_TYPES);
+    page(state, StatusCode::OK, "core/edit.html", &context)
+}
+
+fn page(state: &AppState, status: StatusCode, template: &str, context: &Context) -> Response {
+    match state.tera.render(template, context) {
+        Ok(html) => (status, Html(html)).into_response(),
         Err(e) => {
-            error!("Tera render error: {:?}", e);
+            error!("Tera render error: {e:?}");
             (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response()
         }
     }

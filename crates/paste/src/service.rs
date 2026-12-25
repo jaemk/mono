@@ -30,7 +30,7 @@ where
         .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
         .allow_headers([
             header::CONTENT_TYPE,
-            header::HeaderName::from_static("x-paste-encryption-key"),
+            header::HeaderName::from_static(handlers::ENCRYPTION_KEY_HEADER),
             header::HeaderName::from_static(handlers::WRITE_TOKEN_HEADER),
         ]);
 

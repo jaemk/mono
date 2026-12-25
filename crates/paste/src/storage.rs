@@ -18,6 +18,7 @@
 //! the AES-GCM nonce, and — for user-key-encrypted pastes — the PBKDF2 salt.
 
 use anyhow::anyhow;
+use aws_sdk_s3::error::DisplayErrorContext;
 use base64::Engine as _;
 
 const B64: base64::engine::general_purpose::GeneralPurpose =
@@ -61,6 +62,9 @@ pub trait BlobHeaderDecrypt {
     /// HMAC-SHA256 hex signature of the original plaintext, for post-decrypt
     /// verification.
     fn sig(&self) -> &str;
+
+    /// Whether only the key of whoever saved the paste opens it.
+    fn needs_user_key(&self) -> bool;
 }
 
 // ---------------------------------------------------------------------------
@@ -167,6 +171,10 @@ impl BlobHeaderDecrypt for BlobHeaderV1 {
     fn sig(&self) -> &str {
         &self.sig
     }
+
+    fn needs_user_key(&self) -> bool {
+        self.salt.is_some()
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -243,6 +251,15 @@ pub fn decode_blob(blob: &[u8]) -> anyhow::Result<(Box<dyn BlobHeaderDecrypt>, V
 // S3 operations
 // ---------------------------------------------------------------------------
 
+/// An sdk error prints as little as "service error"; the reason is in its
+/// sources.
+fn s3_error(call: &str, key: &str, e: &(impl std::error::Error + 'static)) -> anyhow::Error {
+    anyhow!(
+        "S3 {call} error for key {key:?}: {}",
+        DisplayErrorContext(e)
+    )
+}
+
 /// Upload `data` to `bucket` at `key`, replacing any existing object.
 pub async fn put_object(
     client: &aws_sdk_s3::Client,
@@ -257,30 +274,28 @@ pub async fn put_object(
         .body(ByteStream::from(data))
         .send()
         .await
-        .map_err(|e| anyhow!("S3 put_object error for key {key:?}: {e}"))?;
+        .map_err(|e| s3_error("put_object", key, &e))?;
     Ok(())
 }
 
-/// Download the object at `key` from `bucket` and return its bytes.
+/// Download the object at `key` from `bucket`, or `None` when there is none.
 pub async fn get_object(
     client: &aws_sdk_s3::Client,
     bucket: &str,
     key: &str,
-) -> anyhow::Result<Vec<u8>> {
-    let resp = client
-        .get_object()
-        .bucket(bucket)
-        .key(key)
-        .send()
-        .await
-        .map_err(|e| anyhow!("S3 get_object error for key {key:?}: {e}"))?;
+) -> anyhow::Result<Option<Vec<u8>>> {
+    let resp = match client.get_object().bucket(bucket).key(key).send().await {
+        Ok(resp) => resp,
+        Err(e) if e.as_service_error().is_some_and(|e| e.is_no_such_key()) => return Ok(None),
+        Err(e) => return Err(s3_error("get_object", key, &e)),
+    };
     let bytes = resp
         .body
         .collect()
         .await
-        .map_err(|e| anyhow!("S3 read body error for key {key:?}: {e}"))?
+        .map_err(|e| s3_error("read body", key, &e))?
         .into_bytes();
-    Ok(bytes.to_vec())
+    Ok(Some(bytes.to_vec()))
 }
 
 /// Delete the object at `key` from `bucket`.  A missing object is not an error.
@@ -289,14 +304,12 @@ pub async fn delete_object(
     bucket: &str,
     key: &str,
 ) -> anyhow::Result<()> {
-    client
-        .delete_object()
-        .bucket(bucket)
-        .key(key)
-        .send()
-        .await
-        .map_err(|e| anyhow!("S3 delete_object error for key {key:?}: {e}"))?;
-    Ok(())
+    match client.delete_object().bucket(bucket).key(key).send().await {
+        Ok(_) => Ok(()),
+        // S3 answers 204 for a missing object, but not every store does
+        Err(e) if e.raw_response().is_some_and(|r| r.status().as_u16() == 404) => Ok(()),
+        Err(e) => Err(s3_error("delete_object", key, &e)),
+    }
 }
 
 /// Build an S3 client pointed at the given custom endpoint.
