@@ -16,7 +16,7 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -27,7 +27,7 @@ jobs:
   audit:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-audit
@@ -93,16 +93,16 @@ jobs:
       AWS_REGION: us-east-1
       AWS_ENDPOINT_URL_S3: http://localhost:9000
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install --yes postgresql-client libpq-dev libssl-dev
       - name: cache migrant
         id: migrant
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cargo/bin/migrant
-          key: migrant-${{ runner.os }}-1.0.0-rc.9
+          key: migrant-${{ runner.os }}-${{ hashFiles('bin/install-migrant.sh') }}
       - if: steps.migrant.outputs.cache-hit != 'true'
         run: ./bin/install-migrant.sh
       - name: create buckets
@@ -120,13 +120,13 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        crate: [komino, tick, nod, detente]
+        crate: [komino, tick, nod, detente, spot, paste]
     defaults:
       run:
         working-directory: crates/${{ matrix.crate }}/web
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
@@ -138,10 +138,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
       # the runner's preinstalled chrome is the browser
@@ -152,10 +152,10 @@ jobs:
   docker:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
       # the production image builds with the toolchain pinned in the Dockerfile
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@v7
         with:
           context: .
           push: false
