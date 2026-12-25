@@ -387,6 +387,9 @@ function answer(url) {
   await shot("search-again");
   await open("/issue/cli/cli/12", "textarea");
   await shot("issue");
+  await page.locator(".ending select").selectOption("not_planned");
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await shot("issue-end");
   await page.locator("#bar button", { hasText: "Comment" }).click();
   await page.keyboard.type("Thanks @b");
   await page.locator(".mentions button").first().waitFor();

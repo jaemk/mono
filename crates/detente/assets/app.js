@@ -5601,27 +5601,24 @@
       s.open();
       goTo(s.element, sections);
     }, counts(s.file));
+    const copied = el("span", { class: "small muted", role: "status" });
+    const copy = el("button", { type: "button", class: "plain", on: { click: () => act([copy], copied, async () => {
+      await window.navigator.clipboard.writeText(found.head);
+      return "Copied.";
+    }) } }, "Copy SHA");
     const facts = el("div", { class: "facts small" },
       found.author && by({ login: found.author, avatarUrl: found.avatarUrl }, found.date, now, Boolean(found.avatarUrl)),
       range.from ? el("span", {}, plural(found.total ?? found.commits.length, "commit")) : el("code", {}, String(found.head).slice(0, 7)),
+      !range.from && copy, copied,
       el("span", {}, plural(found.files.length, "file")),
+      // A commit's place: what it was made on, the pull request it came by, and its checks.
+      !range.from && (found.parents || []).map((sha, i) => el("a", { href: `/commit/${owner}/${repo}/${sha}`, title: sha.slice(0, 7) },
+        found.parents.length > 1 ? `Parent ${i + 1}` : "Parent")),
       el("a", { href: `/code/${owner}/${repo}?ref=${found.head}` }, "Browse code"));
-    // A commit's place: what it was made on, the pull request it came by, and its checks.
-    const place = !range.from && el("div", { class: "buttons leads" },
-      (found.parents || []).map((sha, i) => el("a", { class: "button", href: `/commit/${owner}/${repo}/${sha}` },
-        found.parents.length > 1 ? `Parent ${i + 1}` : "Parent", " ", el("code", {}, sha.slice(0, 7)))),
-      el("button", { type: "button", on: { click: function () {
-        act([this], copied, async () => {
-          await window.navigator.clipboard.writeText(found.head);
-          return "Copied.";
-        });
-      } } }, "Copy SHA"));
-    const copied = el("span", { class: "small muted", role: "status" });
-    if (place) {
-      place.append(copied);
+    if (!range.from) {
       ask(`${api}/commit/${found.head}`).then(({ checks, pulls }) => {
-        if (checks) facts.append(el("span", {}, "Checks: ", state(checks)));
-        place.prepend(...pulls.map((pull) => el("a", { class: "button", href: `/pr/${owner}/${repo}/${pull.number}`, title: pull.title }, icon("pulls"), ` #${pull.number}`)));
+        facts.append(...present([pulls.map((pull) => el("a", { href: `/pr/${owner}/${repo}/${pull.number}`, title: pull.title }, `#${pull.number}`)),
+          checks && el("span", {}, "Checks: ", state(checks))]));
       }, () => {});
     }
     // One of branches can be made a pull request, or is one (DWEB-80).
@@ -5637,7 +5634,7 @@
     }
     show(
       el("header", { class: "pad" },
-        el("h1", {}, titled(found.title, !range.from)), facts, place),
+        el("h1", {}, titled(found.title, !range.from)), facts),
       found.body && card("Message", true, el("pre", { class: "message" }, leading(found.body))),
       found.diverged && el("p", { class: "pad small wait" }, "The two have diverged: these are the changes since their common commit."),
       found.commits.length > 0 && card(`Commits (${found.total ?? found.commits.length})`, false, found.commits.map((c) => commitRow(c, `/commit/${owner}/${repo}/${c.sha}`)),
@@ -6809,7 +6806,7 @@
   async function releasesPage(owner, repo) {
     const at = `${owner}/${repo}`;
     const tag = new URLSearchParams(location.search).get("tag");
-    const compare = (from, to, label) => el("a", { class: "button", href: `/compare/${at}/${encodeURIComponent(from)}...${encodeURIComponent(to)}` }, label);
+    const compare = (from, to, label) => el("a", { href: `/compare/${at}/${encodeURIComponent(from)}...${encodeURIComponent(to)}` }, label);
     // The one listed before is compared with the next one out, which is older.
     let newer = null;
     let latest = null;
@@ -6818,17 +6815,18 @@
       const out = !isDraft;
       const is = !tag && out && !isPrerelease && !latest;
       if (is) latest = release;
-      const links = el("div", { class: "buttons leads" }, out && el("a", { class: "button", href: `/code/${at}?${new URLSearchParams({ ref: release.tag })}` }, "Browse code"));
-      if (is) links.append(compare(release.tag, "HEAD", "Not released yet"));
+      const facts = el("div", { class: "facts small muted" }, el("span", {}, icon("release"), " ", release.tag),
+        by(author && { login: author, avatarUrl: release.avatarUrl }, date, Date.now()),
+        out && el("a", { href: `/code/${at}?${new URLSearchParams({ ref: release.tag })}` }, "Browse code"),
+        is && compare(release.tag, "HEAD", "Not released yet"));
       if (out) {
-        newer?.links.append(compare(release.tag, newer.tag, `Since ${release.tag}`));
-        newer = { tag: release.tag, links };
+        newer?.facts.append(compare(release.tag, newer.tag, `Since ${release.tag}`));
+        newer = { tag: release.tag, facts };
       }
       const made = card(el("span", { class: "release-name" }, el("b", {}, titled(name || release.tag)),
         is && el("span", { class: "chip small open" }, "latest"), isDraft && el("span", { class: "chip small draft" }, "draft"),
         isPrerelease && el("span", { class: "chip small draft" }, "pre-release")), Boolean(tag) || is,
-      el("div", { class: "facts small muted" }, el("span", {}, icon("release"), " ", release.tag), by(author && { login: author, avatarUrl: release.avatarUrl }, date, Date.now())),
-      links, bodyHTML && clamped(text(bodyHTML)),
+      facts, bodyHTML && clamped(text(bodyHTML)),
       assets.length > 0 && card(`Assets (${assets.length})`, assets.length <= 3, assets.map((a) => el("a", { class: "row", href: a.url, rel: "noopener" },
         el("b", {}, a.name), el("span", { class: "facts small muted" }, el("span", {}, sized(a.size)), el("span", {}, plural(a.downloads, "download")))))));
       return made;
@@ -7136,40 +7134,42 @@
     };
     // Once it is locked only those who may write to the repository may say something.
     const mute = issue.locked && !may(issue, "WRITE");
-    /** Closes the issue as `reason`, or opens it again, saying first what is written. */
-    const turn = (label, open, reason, whole) => el("button", { type: "button", "aria-label": whole, title: whole, on: { click: function () {
-      act([...write.buttons, ...turns.children], write.status, async () => {
+    const write = composer("Comment", [["Comment", async (body) => {
+      await comment(body);
+      redraw();
+    }]], [], page.writing.of("comment"));
+    write.element.classList.add("quiet");
+    page.quote = write.quote;
+    const status = el("p", { class: "small", role: "status" });
+    /** Closes the issue for the reason picked, or opens it again, saying first what is written. */
+    const turn = () => {
+      const open = issue.state !== "OPEN";
+      write.text.readOnly = true;
+      return act([turns, why, ...write.buttons], status, async () => {
         const body = write.text.value.trim();
         if (body) {
           await comment(body);
           write.clear();
           redraw();
         }
-        const done = await send(`${page.api}/act`, { action: "state", open, issue: true, reason });
+        const done = await send(`${page.api}/act`, { action: "state", open, issue: true, reason: open ? undefined : why.value });
         issue.state = done.state.toUpperCase();
         issue.stateReason = done.stateReason?.toUpperCase();
         redraw();
         page.check();
-      });
-    } } }, label);
-    const turns = el("span", { class: "turns" });
-    const write = composer("Comment", [["Comment", async (body) => {
-      await comment(body);
-      redraw();
-    }]], [turns], page.writing.of("comment"));
-    page.quote = write.quote;
-    const offer = () => {
-      const said = write.text.value.trim() ? "Comment and close" : "Close";
-      turns.replaceChildren(...present(!issue.viewerCanUpdate ? [] : issue.state === "OPEN"
-        ? [turn(said, false, "completed"), turn("As not planned", false, "not_planned", `${said} as not planned`), turn("As duplicate", false, "duplicate", `${said} as a duplicate`)]
-        : [turn(write.text.value.trim() ? "Comment and reopen" : "Reopen", true)]));
+      }).finally(() => { write.text.readOnly = false; });
     };
-    let written = null;
-    write.text.addEventListener("input", () => {
-      // Made anew only when that changes what they do.
-      if (written !== Boolean(write.text.value.trim())) offer();
-      written = Boolean(write.text.value.trim());
-    });
+    const why = el("select", { "aria-label": "Why it is closed", on: { change: () => offer() } },
+      [["completed", "As completed"], ["not_planned", "As not planned"], ["duplicate", "As a duplicate"]].map(([value, label]) => el("option", { value }, label)));
+    const picks = el("span", { class: "way" }, why, icon("below"));
+    const turns = el("button", { type: "button", on: { click: turn } });
+    const offer = () => {
+      const [open, says] = [issue.state === "OPEN", write.text.value.trim()];
+      picks.hidden = !open;
+      const as = { not_planned: " as not planned", duplicate: " as duplicate" }[why.value];
+      turns.textContent = open ? `${says ? "Comment and close" : "Close"}${as || (says ? "" : " issue")}` : says ? "Comment and reopen" : "Reopen issue";
+    };
+    write.text.addEventListener("input", offer);
     page.parts.push(offer);
     const banner = el("div", { class: "banner", role: "status", hidden: true }, el("span", {}),
       el("button", { type: "button", on: { click: refreshed } }, "Reload"));
@@ -7186,7 +7186,8 @@
       linked("Sub-issues", issue.subIssues, "issue", issue.subIssues?.totalCount),
       linked("Linked pull requests", issue.linked, "pr"),
       live(page, () => conversation(issue, Date.now(), page, true)),
-      mute ? el("p", { class: "pad muted" }, "The conversation is locked: only those with write access can comment.") : el("div", { class: "pad" }, write.element), banner);
+      el("div", { class: "pad ending" }, mute ? el("p", { class: "muted" }, "The conversation is locked: only those with write access can comment.")
+        : [write.element, issue.viewerCanUpdate && el("div", { class: "lead" }, picks, turns)], status), banner);
     redraw();
     // Its end and the box to write in are far down a long one.
     const last = () => [...$("view").querySelectorAll(".said:not(.folded)")].at(-1);
@@ -7200,11 +7201,12 @@
       latest.disabled = !last();
     });
     page.parts.at(-1)();
-    const share = el("button", { type: "button", on: { click: () => act([share], write.status, () => shareLink(location.href)) } }, "Share");
+    const share = el("button", { type: "button", on: { click: () => act([share], status, () => shareLink(location.href)) } }, "Share");
     $("bar").replaceChildren(el("button", { type: "button", on: { click: () => $("view").scrollIntoView() } }, "Top"), latest,
       ...present([!mute && el("button", { type: "button", on: { click: () => {
-        write.element.scrollIntoView({ block: "center" });
+        // It is as high as it will be once it is used.
         write.text.focus({ preventScroll: true });
+        write.element.scrollIntoView({ block: "center" });
       } } }, "Comment"), share]));
     $("bar").hidden = false;
     if (wasReadOnly()) readOnly();

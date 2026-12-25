@@ -132,7 +132,6 @@ footer { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; mar
 details.card[open] > summary .within { display: none; }
 .within { font-weight: 400; overflow-wrap: anywhere; }
 .within .tag { margin-right: 8px; }
-.turns { display: contents; }
 .landing { max-width: 640px; margin: 0 auto; padding-bottom: 48px; }
 .landing h1 { font-size: 28px; margin-top: 24px; }
 .landing h2 { font-size: 18px; margin: 28px 0 8px; }
@@ -587,9 +586,7 @@ h1.crumbs a { text-decoration: none; }
 .before nav { display: flex; gap: 16px; font-size: 14px; }
 .before nav a { display: inline-flex; gap: 6px; align-items: center; min-height: 44px; color: inherit; text-decoration: none; }
 .before nav .icon { color: var(--muted); }
-.leads { margin-bottom: 14px; }
-.leads:empty { display: none; }
-.leads .icon { width: 17px; height: 17px; vertical-align: -0.25em; }
+.body > .facts { margin-bottom: 14px; }
 .release-name { display: inline-flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
 .facts .icon { vertical-align: -0.25em; }
 .latest a { flex: 0 1 auto; min-width: 0; line-height: 40px; overflow: hidden; color: inherit; text-decoration: none; text-overflow: ellipsis; }
@@ -839,8 +836,8 @@ button.good.primary.busy::after { border-color: var(--bg) transparent var(--bg) 
   .marks .icon:has(+ span) { display: none; }
 }
 @media (hover: hover) { .marks > button:hover { color: var(--accent); } }
-:is(.thread, #review) .compose:not(.used):has(> textarea:placeholder-shown) > .aids { display: none; }
-:is(.thread, #review) .compose:not(.used) > textarea:placeholder-shown { min-height: 44px; height: 44px; }
+:is(.thread, #review, .ending) .compose:not(.used):has(> textarea:placeholder-shown) > .aids { display: none; }
+:is(.thread, #review, .ending) .compose:not(.used) > textarea:placeholder-shown { min-height: 44px; height: 44px; }
 .compose.quiet:not(.used):has(> textarea:placeholder-shown) > .buttons { display: none; }
 .lead { display: flex; margin-top: 8px; }
 .lead > :is(button, a) { flex: 1; min-width: 0; min-height: 48px; padding: 8px 4px; font-size: clamp(14px, 4vw, 16px); }
@@ -851,7 +848,7 @@ button.good.primary.busy::after { border-color: var(--bg) transparent var(--bg) 
 .way > select { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 .way > .icon { width: 20px; height: 20px; pointer-events: none; }
 .way:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
-.way + button { border-radius: 8px 0 0 8px; }
+.way:not([hidden]) + button { border-radius: 8px 0 0 8px; }
 .rest { margin-top: 4px; }
 .rest > summary { display: inline-flex; gap: 8px; align-items: center; min-height: 44px; padding-right: 12px; color: var(--muted); cursor: pointer; list-style: none; }
 .rest > summary::-webkit-details-marker { display: none; }

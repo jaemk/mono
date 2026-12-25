@@ -335,7 +335,8 @@ that is left and show it on going back. What needs a sign in is taken away then 
 `/issue/OWNER/NAME/N` shows an issue: its type, description, assignees, labels, comments, and what
 happened to it (labels, assignees, milestones, renames, mentions, and by what and as what it was
 closed). It can be commented on, and by one who may change it: edited, labeled, assigned, closed as
-completed, as not planned, or as a duplicate, and reopened. A locked one has no box to comment in for
+completed, as not planned, or as a duplicate, and reopened. The box to comment in is one line until it is
+used, with its button then; under it one button closes the issue, for the reason picked at its side. A locked one has no box to comment in for
 those who may not write to the repository. GitHub's own path (`/OWNER/NAME/issues/N`) leads to it, as do
 issues in a search. The number of a pull request is shown as that, and the other way around.
 
@@ -448,7 +449,7 @@ one ref to another, without a pull request: files as a range's are, read only, w
 commit's message or the comparison's commits (the last 250). An end of a comparison may be a
 fork's, as `OWNER:REF`. GitHub's own paths for both lead there. A commit links to its parents and to
 the repository's pull requests it is of, with the state of its checks (`/commit/SHA`), and its SHA can be
-copied.
+copied, all in the line of facts under its title.
 
 ### DWEB-58
 `/code/OWNER/NAME?ref=REF&path=PATH` is a repository's files, at the default branch without a
