@@ -709,7 +709,8 @@ branch it is from. So does GitHub's own path (`/OWNER/NAME/edit/REF/PATH`).
 
 ### DWEB-93
 A pull request says under its title how many commits it has, which opens the list of them above the
-files (as "Commits" under "More" at the bottom does). Newest first, each has its title, author, age,
+files (as "Commits" under "More" at the bottom does), and how many files, which opens theirs. Newest
+first, each commit has its title, author, age,
 short SHA, and how its checks went (`/commits/checks`, for the last 100, asked for once the list is
 opened), and says when it came since the user's review. A tap shows that commit alone: its whole
 message as it was written, author, age, SHA with a link to it on GitHub, its place among them
