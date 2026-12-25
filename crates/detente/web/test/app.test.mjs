@@ -7380,16 +7380,18 @@ test("a very large repository's directories are read as they are opened", async 
 
 test("a wide window has the files beside the code, and the two sides beside each other", async () => {
   const given = answers(pull({ reviewThreads: { totalCount: 1, nodes: [thread()] } }), [file("a.rs")]);
-  const { view, window } = await page("/pr/o/r/7", given, wide);
+  const { view, window, asked } = await page("/pr/o/r/7", given, wide);
   assert.equal(view.querySelector(".columns details.files").open, true, "the files are open");
   assert.equal(view.querySelector(".pair"), null, "one column until asked");
   const box = [...view.querySelectorAll(".wrap label")].find((l) => /Side by side/.test(l.textContent)).querySelector("input");
-  const one = view.querySelector(".file");
-  box.checked = true;
-  box.dispatchEvent(new window.Event("change"));
-  assert.deepEqual([one.isConnected, view.querySelector(".skeleton")], [true, null], "the page stays until it is made anew");
+  const [one, reads] = [view.querySelector(".file"), asked.length];
+  const put = (on) => {
+    box.checked = on;
+    box.dispatchEvent(new window.Event("change"));
+  };
+  put(true);
   await settle(window);
-  assert.equal(one.isConnected, false);
+  assert.deepEqual([one.isConnected, asked.length], [true, reads], "nothing is read or made again");
   // Each line removed is in a row with the one in its place, so they stay level when one wraps.
   const pairs = [...view.querySelectorAll(".pair")].map((p) => [...p.children].map((l) => (l.matches(".ln") ? `${l.classList[1]} ${l.querySelector(".c").textContent}` : "thread")));
   assert.deepEqual(pairs, [["del two", "add TWO", "thread"], ["add <script>"], ["del x", "add y no newline at end"]]);
@@ -7413,6 +7415,16 @@ test("a wide window has the files beside the code, and the two sides beside each
   await settle(window);
   const shown = [...view.querySelectorAll(".ln")].find((l) => /line 5/.test(l.textContent));
   assert.deepEqual([...shown.querySelectorAll(".n, .c")].map((n) => n.textContent), ["", "line 5", "5", "line 5"]);
+  // Back in one column it is all there still, in its place, with what is being written.
+  button(view.querySelector(".pair > .del"), "2").click();
+  const written = view.querySelector(".pair > .del + .thread textarea");
+  written.value = "Why?";
+  put(false);
+  const inOne = [...diff.querySelectorAll(":scope > .ln, :scope > .thread")].slice(0, 7).map((l) => (l.matches(".ln") ? [...l.querySelectorAll(".n, .c")].map((n) => n.textContent).join(" ") : l.querySelector("textarea")?.value || "a thread"));
+  assert.deepEqual(inOne, ["1 one", "2 two", "Why?", "2 TWO", "a thread", "3 <script>", "4 line 4"]);
+  assert.deepEqual([diff.querySelectorAll(".pair, .twin").length, written.isConnected], [0, true]);
+  put(true);
+  assert.deepEqual([view.querySelectorAll(".pair").length, written.closest(".pair").querySelector(".del .c").textContent], [3, "two"]);
   // A line without one in its place is alone in its row, and a file of one side only is as wide as the page.
   const runs = { patch: "@@ -1,4 +1,3 @@\n-a\n-b\n+c\n-d\n+e\n f" };
   const files = answers(pull(), [file("a.rs", runs), file("b.rs", { ...runs, status: "added" }), file("c.rs", { ...runs, status: "removed" })]);
@@ -7423,9 +7435,18 @@ test("a wide window has the files beside the code, and the two sides beside each
   const drawn = [...more.view.querySelectorAll(".file .diff")].map((f) => [...f.querySelectorAll(".pair, .diff > .ln")].map((l) => [...l.querySelectorAll(".c")].map((c) => c.textContent).join(" ")));
   assert.deepEqual(drawn, [["a c", "b", "d e", "f f"], ["a", "b", "c", "d", "e", "f"], ["a", "b", "c", "d", "e", "f"]]);
   // Kept, but one column where there is no room.
-  const narrow = await page("/pr/o/r/7", given, (w) => w.localStorage.setItem("detente:split", "on"));
+  const room = { matches: false, addEventListener: (_, f) => { room.turn = f; } };
+  const narrow = await page("/pr/o/r/7", given, (w) => {
+    w.localStorage.setItem("detente:split", "on");
+    w.matchMedia = () => room;
+  });
   assert.equal(narrow.view.querySelector(".pair"), null);
   assert.equal(narrow.view.querySelector("details.files").open, false);
+  for (const matches of [true, false]) {
+    room.matches = matches;
+    room.turn();
+    assert.equal(Boolean(narrow.view.querySelector(".pair")), matches, "as the window is made wider and narrower");
+  }
 });
 
 test("a pull request's header shows before what was said on it", async () => {

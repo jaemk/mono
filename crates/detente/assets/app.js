@@ -3830,11 +3830,15 @@
   }
 
   /** Whether the window is as wide as a desktop's (DWEB-60). */
-  const wide = () => Boolean(window.matchMedia?.("(min-width: 1000px)").matches);
+  const WIDE = "(min-width: 1000px)";
+  const wide = () => Boolean(window.matchMedia?.(WIDE).matches);
   /** Whether the old and new code are side by side: chosen, and only where there is room. */
   const split = () => {
     try { return wide() && window.localStorage.getItem("detente:split") === "on"; } catch { return false; }
   };
+  /** Puts the sides of the changes shown as is chosen and there is room for. */
+  let lay = () => {};
+  window.matchMedia?.(WIDE).addEventListener?.("change", () => lay());
   /** The new side of a line both sides have, beside it: a copy, so not read out twice. */
   const twin = (line, number) => {
     const cell = line.querySelector(".c").cloneNode(true);
@@ -3993,11 +3997,8 @@
           const shown = [];
           for (let n = a; n <= b; n++) {
             const line = el("div", { class: "ln" }, el("span", { class: "n" }, String(n)), el("span", { class: "s" }), code(all[n - 1] ?? "", found));
-            if (beside) {
-              // The number is the new file's.
-              twin(line, n);
-              line.firstChild.textContent = "";
-            }
+            both.set(line, ["", n]);
+            if (beside) level(line);
             shown.push(line);
           }
           if (a === start) {
@@ -4191,8 +4192,17 @@
       element.scrollIntoView({ block: "start" });
     }
 
-    /** Whether the old and new code are side by side: a file that has only one of them is as wide as the page. */
-    const beside = split() && !["added", "removed"].includes(file.status);
+    /** Whether the old and new code are side by side now. */
+    let beside = false;
+    /** The lines both have, each with its number in the old file, where that is known, and in the new one. */
+    const both = new Map();
+    /** Draws `line`, which both have, once or on each side. */
+    function level(line) {
+      const [was, now] = both.get(line);
+      if (beside) twin(line, now);
+      else for (const part of line.querySelectorAll(".twin")) part.remove();
+      line.firstChild.textContent = String(beside ? was : now);
+    }
     /** The runs of changed lines: in each those removed, and those added in their place. */
     function runs() {
       const all = [];
@@ -4210,14 +4220,23 @@
       while (all.at(-1).nextElementSibling?.matches(".thread, .note")) all.push(all.at(-1).nextElementSibling);
       return all;
     };
-    /** Puts each line removed beside the one added in its place, in a row of their own, which keeps them level. */
-    function pairUp() {
+    /**
+     * Puts the old and new code side by side, or in one column again, as is chosen: each line removed in
+     * a row with the one added in its place, which keeps them level. A file of one side is one column.
+     */
+    function arrange() {
+      const to = split() && !["added", "removed"].includes(file.status);
+      if (!made || beside === to) return;
+      beside = to;
+      for (const line of both.keys()) level(line);
       for (const { was, now } of runs()) {
+        const lines = [...was, ...now];
         const place = el("div", {});
-        (was[0] || now[0]).before(place);
-        place.replaceWith(...Array.from({ length: Math.max(was.length, now.length) }, (_, n) =>
-          el("div", { class: "pair" }, present([was[n], now[n]]).flatMap(along))));
+        (beside ? lines[0] : lines[0].parentNode).before(place);
+        place.replaceWith(...(beside ? Array.from({ length: Math.max(was.length, now.length) }, (_, n) =>
+          el("div", { class: "pair" }, present([was[n], now[n]]).flatMap(along))) : lines.flatMap(along)));
       }
+      for (const pair of body.querySelectorAll(".pair:empty")) pair.remove();
     }
 
     function make() {
@@ -4279,7 +4298,7 @@
       const carried = (kind) => (kind === "-" ? open.old : open.now);
       const differ = wordsIn(rows);
       // What is selected is of the side it was begun on: the other's lines are between its own.
-      if (beside) body.addEventListener("pointerdown", ({ target }) => { body.dataset.side = target.closest(".twin, .pair > .add") ? "new" : "old"; });
+      body.addEventListener("pointerdown", ({ target }) => { body.dataset.side = target.closest(".twin, .pair > .add") ? "new" : "old"; });
       rows.forEach((row, i) => {
         if (row.kind === "@") {
           open.old = {};
@@ -4309,16 +4328,13 @@
             });
           }
           if (row.kind === " ") open.old = { open: open.now.open };
-          if (beside && row.kind === " ") {
-            twin(line, row.now);
-            line.firstChild.textContent = String(row.was);
-          }
+          if (row.kind === " ") both.set(line, [row.was, row.now]);
           body.append(line);
           lineAt.set(i, line);
         }
         body.append(...(under.get(i) || []));
       });
-      if (beside) pairUp();
+      arrange();
       // What follows the last hunk, of unknown length until it is read.
       const below = rows.reduce((most, r) => Math.max(most, r.now || 0), 0) + 1;
       if (below > 1 && !["added", "removed"].includes(file.status) && !rows.at(-1).cut) body.append(gap(below, null, ""));
@@ -4561,7 +4577,7 @@
       get viewed() { return viewed; },
       get stale() { return isStale(); },
       get isOpen() { return open; },
-      mark, turn,
+      mark, turn, arrange,
       /** Makes its rows if it is open: whether that was still to be done. */
       settle() {
         const waited = open && !made;
@@ -5275,7 +5291,7 @@
       talk, waitingRuns(pull, page), live(page, () => checks(pull, page), () => JSON.stringify([rollup(pull), pull.required])),
       details(page, reviewers(pull, page), assignees(pull, page), labels(pull, page), milestone(pull, page), closes(pull), notified(pull, page), locking(pull, page)),
       ranges.commits, ranges.element,
-      el("div", { class: "columns" }, index, el("div", {}, wrapToggle(list, false, page), page.suggestions.box, list, progress)),
+      el("div", { class: "columns" }, index, el("div", {}, wrapToggle(list, false, page, () => sections), page.suggestions.box, list, progress)),
       ranges.steps, stackSteps(page), review, mergeBox(page), banner, page.finder.element);
     readerAt = placed;
     ranges.open(!again && !location.hash);
@@ -5424,8 +5440,11 @@
     if (!found) aim();
   }
 
-  /** Whether long lines of code wrap or scroll sideways, kept for the next visit, and of the pull request of `page` what else is shown. */
-  function wrapToggle(list, plain = false, page = null) {
+  /**
+   * Whether long lines of code wrap or scroll sideways, kept for the next visit, whether the sides of the
+   * files that `sections` gives are beside each other, and of the pull request of `page` what else is shown.
+   */
+  function wrapToggle(list, plain = false, page = null, sections = null) {
     const kept = () => {
       try { return window.localStorage.getItem("detente:wrap") !== "off"; } catch { return true; }
     };
@@ -5442,12 +5461,21 @@
     // Resolved threads can be left out, to read what is still open.
     const hide = el("input", { type: "checkbox" });
     hide.addEventListener("change", () => list.classList.toggle("hide-done", hide.checked));
-    // The rows are made anew for it, so the page is.
     const beside = el("input", { type: "checkbox", on: { change: () => {
       try { window.localStorage.setItem("detente:split", beside.checked ? "on" : "off"); } catch { /* not kept */ }
-      refreshed();
+      // What is over it can become wider too.
+      const { top } = beside.getBoundingClientRect();
+      lay();
+      const off = beside.getBoundingClientRect().top - top;
+      if (off) window.scrollBy(0, off);
     } } });
     beside.checked = split();
+    if (sections) {
+      lay = () => {
+        beside.checked = split();
+        for (const s of sections()) s.arrange();
+      };
+    }
     const sides = el("label", { class: "wide-only" }, beside, " Side by side");
     const hiding = el("label", {}, hide, " Hide resolved threads");
     if (page) {
@@ -5522,7 +5550,7 @@
       found.total > found.commits.length && el("p", { class: "pad muted small" },
         outside(found.url || home, `${found.total - found.commits.length} older commits are on GitHub.`))),
       sections.length > 1 && el("div", { class: "files" }, card(`Files (${sections.length})`, false, sections.map(go))),
-      wrapToggle(list, "diff"), list,
+      wrapToggle(list, "diff", null, () => sections), list,
       !sections.length ? el("p", { class: "pad muted" }, "No files changed.")
         : sections.length >= 300 && el("p", { class: "pad muted" }, outside(found.url || home, "GitHub lists 300 files at most; the rest are there.")));
   }
