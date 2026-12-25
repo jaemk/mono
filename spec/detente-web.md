@@ -248,8 +248,8 @@ diff shows where the file ends. The files of a range, a commit, or a comparison 
 Code is highlighted (comments, strings, numbers, keywords) by the file's extension, by the page's
 own tokenizer. Keywords are those of the file's language. A block comment or a string of three
 quotes goes on over the lines of a hunk, on each side. Where added lines take the place of
-removed ones, the words that differ between each pair are marked, unless the two share less
-than a third of their words.
+removed ones, the words that differ between each pair are marked, words that follow each other
+as one, unless the two share less than a third of their words.
 
 ### DWEB-34
 An image file shows its base and head versions side by side, served by the site from GitHub
@@ -362,8 +362,9 @@ sign in during a visit is dropped when another starts.
 The Checks card shows the checks that failed or are running, those the base branch requires marked and
 first; more than five that passed or
 were skipped are one line counting them, which opens. A long comment is cut until it is asked
-for, as a long description is. A thread that is resolved, or on code that is gone, is closed
-to a line. Authors have their picture beside their name where GitHub gives one.
+for, as a long description is. A thread that is resolved, or on code that is gone, is closed:
+it says how it stands, who began it, and how it starts. Authors have their picture beside their
+name where GitHub gives one.
 
 ### DWEB-50
 The document, `app.js`, `app.css`, and `sw.js` carry an `ETag` of their content and are answered 304 while
