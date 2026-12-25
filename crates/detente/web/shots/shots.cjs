@@ -97,7 +97,8 @@ const HELD = 15240;
 const [checked] = fixture.pull.commits.nodes;
 const held = () => {
   const { contexts } = checked.commit.statusCheckRollup;
-  const nodes = contexts.nodes.map((c, i) => (i === 2 ? { ...c, databaseId: 77, conclusion: "FAILURE", checkSuite: { workflowRun: { databaseId: 9 } } } : c));
+  const job = (c, databaseId, conclusion) => ({ ...c, databaseId, conclusion, checkSuite: { workflowRun: { databaseId: 9 } } });
+  const nodes = contexts.nodes.map((c, i) => (i === 2 ? job(c, 77, "FAILURE") : i > 2 && i < 6 ? job(c, 77 + i, "CANCELLED") : c));
   const rollup = (more) => ({ totalCount: COMMITS.length, nodes: [{ commit: { statusCheckRollup: { state: "FAILURE", contexts: { totalCount: nodes.length, nodes: more } } } }] });
   return { ...fixture.pull, number: HELD, mergeStateStatus: "BLOCKED", reviewDecision: "REVIEW_REQUIRED", viewerCanUpdate: true, viewerCanEnableAutoMerge: true, viewerCanUpdateBranch: true,
     commits: rollup(nodes), required: rollup([{ databaseId: 77, isRequired: true }]), repository: { ...RULES, viewerDefaultMergeMethod: "SQUASH" },
@@ -459,7 +460,8 @@ function answer(url) {
   await page.locator("details.card > summary", { hasText: "Labels" }).click();
   await page.locator("details.card > summary", { hasText: "Reviewers" }).click();
   await page.locator("details.card > summary", { hasText: "Checks" }).click();
-  await page.locator("details.card", { hasText: "Checks" }).last().evaluate((e) => e.scrollIntoView());
+  await page.locator("details.quiet > summary", { hasText: "cancelled" }).click();
+  await page.locator("details.card:has(.quiet)").evaluate((e) => e.scrollIntoView());
   await shot("held-checks");
   await to("#merge");
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));

@@ -232,8 +232,8 @@ whether it was merged. While GitHub works out whether it can be merged the box s
 again a few times.
 
 ### DWEB-29
-A failed GitHub Actions check (not another app's) shows its job's log, and re-runs the failed
-jobs of its workflow run. The last 1000 lines are read, and shown from 60 before the first error of the
+A GitHub Actions check (not another app's) that failed or was cancelled shows its job's log, from the end of
+its line, and re-runs the failed jobs of its workflow run, once for each run and not while others of it go on. The last 1000 lines are read, and shown from 60 before the first error of the
 step that failed (the first line that is one between its `Run` title and the first the runner marks as an
 error), which is in view; the earlier ones are a tap away, and Next error goes through the errors shown. The
 lines are shown without timestamps, terminal color codes, and the runner's markers (`##[group]`, `[command]`);
@@ -384,8 +384,9 @@ sign in during a visit is dropped when another starts.
 
 ### DWEB-49
 The Checks card shows the checks that failed or are running, those the base branch requires marked and
-first; more than five that passed or
-were skipped are one line counting them, which opens. A long comment is cut until it is asked
+first; more than five that were cancelled, passed, or
+were skipped are one line counting them, which opens. A cancelled check is no failed one, though GitHub counts
+it as that: it is muted, and the checks are "cancelled" only when none failed and none runs. A long comment is cut until it is asked
 for, as a long description is. A thread that is resolved, or on code that is gone, is closed:
 it says how it stands, who began it, and how it starts. Authors have their picture beside their
 name where GitHub gives one.
@@ -584,7 +585,7 @@ have GitHub's own commit messages. A branch another open one is on is not offere
 the base branch has a merge queue they are added to it.
 
 ### DWEB-72
-Under the title an open pull request says how it stands: its checks (how many failed), review, open
+Under the title an open pull request says how it stands: its checks (how many failed, or were cancelled when none failed), review, open
 threads, and whether it can be merged or what is in the way (of a draft only conflicts or a
 stack to rebase, as GitHub says of a draft what would hold were it none). Each is a button to where that is shown:
 the card opened, the next open thread, or the merge box. They follow what changes on the page. To one who

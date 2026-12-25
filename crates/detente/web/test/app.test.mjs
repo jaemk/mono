@@ -2932,6 +2932,39 @@ test("checks show failed jobs' logs and run them again", async () => {
   assert.match(build.textContent, /Started again\./);
 });
 
+test("cancelled checks are told from failed ones, and come after those that failed or run", async () => {
+  const check = (name, databaseId, conclusion, run = 5) => ({ __typename: "CheckRun", name, databaseId, status: conclusion ? "COMPLETED" : "IN_PROGRESS", conclusion, checkSuite: { workflowRun: { databaseId: run } } });
+  const gone = Array.from({ length: 4 }, (_, k) => check(`gone ${k}`, 20 + k, "CANCELLED"));
+  const of = async (nodes, state = "FAILURE", extra = {}, more = {}) => {
+    const contexts = { totalCount: nodes.length, nodes };
+    const { view, window } = await page("/pr/o/r/7", answers(pull({ mergeStateStatus: "BLOCKED", commits: { nodes: [{ commit: { statusCheckRollup: { state, contexts: { ...contexts, ...more } } } }] }, ...extra }), [file("a.rs")]));
+    const card = [...view.querySelectorAll("details.card")].find((c) => /^Checks/.test(c.querySelector("summary").textContent));
+    return { view, window, card, pill: view.querySelector(".glance button"), title: card.querySelector("summary > span > span") };
+  };
+  const loud = (card) => [...card.querySelectorAll(".check")].filter((c) => !c.closest(".quiet")).map((c) => c.firstChild.textContent);
+  const failed = await of([...gone, check("ok", 30, "SUCCESS"), check("ok too", 31, "SUCCESS"), check("slow", 32, null, 6), check("Tidy", 33, "FAILURE")]);
+  assert.deepEqual([failed.pill.textContent, failed.pill.className], ["1 check failed", "bad"]);
+  assert.deepEqual(loud(failed.card), ["Tidy failed", "slow running"]);
+  assert.equal(failed.card.querySelector(".quiet > summary").textContent, "4 cancelled, 2 passed");
+  assert.deepEqual([...failed.card.querySelectorAll(".check .muted")].map((c) => c.textContent), ["cancelled", "cancelled", "cancelled", "cancelled"]);
+  // Its log is read as a failed one's is, and what runs again is the run, once.
+  assert.deepEqual([...failed.card.querySelectorAll(".check")].map((c) => Boolean(button(c, "Log"))), [true, false, true, true, true, true, false, false]);
+  assert.equal([...failed.card.querySelectorAll("button")].filter((b) => b.textContent === "Re-run failed jobs").length, 1);
+  // With none failed they are what is in the way, and GitHub's word for all of them is not said.
+  const none = await of([...gone, check("ok", 30, "SUCCESS")]);
+  assert.deepEqual([none.pill.textContent, none.pill.className], ["4 checks cancelled", "muted"]);
+  assert.deepEqual([none.title.textContent, none.title.className], ["cancelled", "muted"]);
+  assert.match(none.view.querySelector("#merge").textContent, /checks were cancelled/);
+  const loose = await of([...gone, check("ok", 30, "SUCCESS")], "FAILURE", { mergeStateStatus: "UNSTABLE" });
+  assert.match(loose.view.querySelector("#merge").textContent, /Some checks were cancelled\./);
+  // While one of the run goes on none of it can be started again, and what goes on is what is said.
+  const going = await of([gone[0], check("slow", 32, null)]);
+  assert.deepEqual([going.pill.textContent, button(going.card, "Re-run failed jobs")], ["Checks running", undefined]);
+  // Those that were not read may have failed.
+  const more = await of(gone, "FAILURE", {}, { totalCount: 120 });
+  assert.equal(more.title.textContent, "failed");
+});
+
 test("a failed check says what it noted, and its log starts near the first error", async () => {
   const failing = { __typename: "CheckRun", name: "lint", status: "COMPLETED", conclusion: "FAILURE", databaseId: 11, checkSuite: { workflowRun: { databaseId: 5 } } };
   const other = { ...failing, name: "coverage", databaseId: 12, checkSuite: { workflowRun: null }, detailsUrl: "https://coverage.example/1" };
@@ -7029,7 +7062,7 @@ test("checks the base asks for are marked, labels have their color, and Copilot 
   const given = { ...answers(p, [file("a.rs")]), "/api/pull/o/r/7/act": [], "/api/pull/o/r/7/labels": [{ name: "docs", color: "00ff00" }] };
   const { view, window, sent } = await page("/pr/o/r/7", given);
   const card = (name) => [...view.querySelectorAll("details.card")].find((c) => c.querySelector("summary").textContent.startsWith(name));
-  assert.deepEqual([...card("Checks").querySelectorAll(".check")].map((c) => c.firstChild.textContent + (/required/.test(c.textContent) ? "*" : "")), ["test*", "extra", "ci*"]);
+  assert.deepEqual([...card("Checks").querySelectorAll(".check")].map((c) => c.firstChild.textContent), ["test failed required", "extra failed", "ci passed required"]);
   const [label] = card("Labels").querySelectorAll(".label .tag");
   assert.deepEqual([label.textContent, label.style.getPropertyValue("--label")], ["bug", "#ff0000"]);
   assert.deepEqual([...view.querySelectorAll("[aria-label$='to review again']")].map((b) => b.getAttribute("aria-label")),
