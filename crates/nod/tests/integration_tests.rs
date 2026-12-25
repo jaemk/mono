@@ -3739,6 +3739,7 @@ async fn test_a_member_says_whether_an_app_connects() {
         ("code_challenge", ""),
         ("code_challenge_method", "plain"),
         ("resource", "https://other.test/mcp"),
+        ("resource", "https://nod.test/paste"),
     ] {
         let mut asked = asked.clone();
         asked[key] = json!(wrong);
@@ -3747,6 +3748,13 @@ async fn test_a_member_says_whether_an_app_connects() {
         post(&james, "/api/connect", answer(&asked, true))
             .await
             .assert_status(StatusCode::BAD_REQUEST);
+    }
+    // it may only know which site it's for, or leave that empty
+    for vague in ["https://nod.test", "https://nod.test/nod/mcp/", ""] {
+        let mut asked = asked.clone();
+        asked["resource"] = json!(vague);
+        let resp = james.get("/api/connect").add_query_params(&asked).await;
+        resp.assert_status_ok();
     }
 
     let resp = post(&james, "/api/connect", answer(&asked, false)).await;

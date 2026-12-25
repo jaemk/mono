@@ -177,6 +177,8 @@ impl From<sqlx::Error> for OauthError {
 
 impl IntoResponse for OauthError {
     fn into_response(self) -> Response {
+        let why: String = self.message.chars().take(200).collect();
+        info!("nod refused an app: {}, {why:?}", self.code);
         let body = Json(json!({ "error": self.code, "error_description": self.message }));
         if self.status == StatusCode::UNAUTHORIZED {
             let basic = [(header::WWW_AUTHENTICATE, "Basic realm=\"nod\"")];
@@ -230,7 +232,10 @@ pub async fn register(
     let secret = match method.as_str() {
         "none" => None,
         "client_secret_post" | "client_secret_basic" => Some(token()?),
-        _ => return Err(bad("unknown token_endpoint_auth_method".to_string())),
+        other => {
+            let other: String = other.chars().take(MAX_NAME_CHARS).collect();
+            return Err(bad(format!("unknown token_endpoint_auth_method {other:?}")));
+        }
     };
     let name = app_name(&req.client_name.unwrap_or_default());
     let id = token()?;
@@ -346,8 +351,12 @@ pub struct Asked {
     pub resource: Option<String>,
 }
 
+/// Whether what an app says its token is for (RFC 8707) is nod: the address it
+/// was given, or the site that's on. An empty one is as good as none.
 fn is_ours(resource: Option<&str>, config: &Config) -> bool {
-    resource.is_none_or(|r| r.trim_end_matches('/') == config.mcp_url())
+    resource
+        .map(|r| r.trim_end_matches('/'))
+        .is_none_or(|r| r.is_empty() || r == config.mcp_url() || r == config.origin())
 }
 
 /// The app that is asking, and the host the member is sent back to. Nothing
@@ -359,6 +368,17 @@ async fn check_asked(state: &State, asked: &Asked) -> Result<(AppClient, String)
         .ok_or_else(|| {
             ApiError::invalid("nod doesn't know this app anymore; add nod to it again")
         })?;
+    let wrong = |why: &str| {
+        info!(
+            "{:?} can't connect to nod, {why}: {:?}, {:?}, {:?}, {:?}",
+            client.name,
+            asked.redirect_uri,
+            asked.response_type,
+            asked.code_challenge_method,
+            asked.resource
+        );
+        ApiError::invalid(why)
+    };
     let url = allowed_redirect(&asked.redirect_uri, &state.config.agent_redirects)
         .filter(|_| {
             client
@@ -366,9 +386,7 @@ async fn check_asked(state: &State, asked: &Asked) -> Result<(AppClient, String)
                 .iter()
                 .any(|r| same_redirect(r, &asked.redirect_uri))
         })
-        .ok_or_else(|| {
-            ApiError::invalid("this app sends you back to an address it didn't register")
-        })?;
+        .ok_or_else(|| wrong("this app sends you back to an address it didn't register"))?;
     if asked.response_type != "code"
         || asked.code_challenge_method != "S256"
         || !URL_SAFE_NO_PAD
@@ -376,9 +394,7 @@ async fn check_asked(state: &State, asked: &Asked) -> Result<(AppClient, String)
             .is_ok_and(|b| b.len() == 32)
         || !is_ours(asked.resource.as_deref(), &state.config)
     {
-        return Err(ApiError::invalid(
-            "this app asked in a way nod doesn't support",
-        ));
+        return Err(wrong("this app asked in a way nod doesn't support"));
     }
     let host = url.host_str().unwrap_or_default().to_string();
     Ok((client, host))
