@@ -26,6 +26,9 @@ async function github(login = "ann") {
   let polls = 0;
   /** The commit reviewed, and the file changed since. */
   let since = null;
+  const files = { ...FILES };
+  /** The blob a file is, as git names it. */
+  const blob = (text) => crypto.createHash("sha1").update(`blob ${Buffer.byteLength(text)}\0${text}`).digest("hex");
 
   const row = () => ({ ...pull, __typename: "PullRequest", repository: { nameWithOwner: REPO } });
   /** Answers the lists with the pull request first in each asked for. */
@@ -46,6 +49,14 @@ async function github(login = "ann") {
       outdated.isResolved = true;
       return { resolveReviewThread: { thread: { isResolved: true } } };
     }
+    if (query.includes("$file: ")) {
+      const [, path] = /^refs\/heads\/trunk:(.+)/.exec(variables.file) || [];
+      return { repository: { ref: { target: { oid: "c".repeat(40) } }, object: files[path] ? { oid: blob(files[path]) } : null } };
+    }
+    if (query.includes("createCommitOnBranch")) {
+      for (const { path, contents } of variables.files) files[path] = Buffer.from(contents, "base64").toString();
+      return { createCommitOnBranch: { commit: { oid: "d".repeat(40) } } };
+    }
     if (/^\s*mutation/.test(query)) {
       if (variables.id !== pull.id) return null;
       if (query.includes("unmarkFileAsViewed")) viewed.delete(variables.path);
@@ -65,7 +76,7 @@ async function github(login = "ann") {
     if (query.includes("$found")) return { found: list() };
     if (query.includes("defaultBranchRef")) {
       const names = (...all) => ({ totalCount: all.length, nodes: all.map((name) => ({ name })) });
-      return { repository: { defaultBranchRef: { name: "trunk" }, branches: names("fix/it", "trunk"), tags: names("v1") } };
+      return { repository: { defaultBranchRef: { name: "trunk" }, viewerPermission: "WRITE", isArchived: false, branches: names("fix/it", "trunk"), tags: names("v1") } };
     }
     if (`${variables.owner}/${variables.name}` !== REPO || variables.number !== pull.number) return { repository: null };
     if (query.includes("viewerViewedState")) {
@@ -80,15 +91,15 @@ async function github(login = "ann") {
     const at = `${method} ${path}`;
     if (at === `GET /repos/${REPO}/git/trees/HEAD`) {
       const dirs = ["cmd", "cmd/gen", "internal"].map((of) => ({ path: of, type: "tree" }));
-      return { truncated: false, tree: [...dirs, ...Object.entries(FILES).map(([of, text]) => ({ path: of, type: "blob", size: text.length }))] };
+      return { truncated: false, tree: [...dirs, ...Object.entries(files).map(([of, text]) => ({ path: of, type: "blob", size: text.length }))] };
     }
     if (at === `GET /repos/${REPO}/commits`) {
       return [{ sha: "c".repeat(40), commit: { message: "Greet everyone", author: { name: "ann", date: "2026-12-18T14:20:30Z" } }, author: user }];
     }
     const named = at.startsWith(`GET /repos/${REPO}/contents/`) && path.split("/contents/")[1];
-    if (named && FILES[named]) {
+    if (named && files[named]) {
       if (accept.includes("html")) return README;
-      return { path: named, size: FILES[named].length, encoding: "base64", content: Buffer.from(FILES[named]).toString("base64") };
+      return { path: named, size: files[named].length, sha: blob(files[named]), encoding: "base64", content: Buffer.from(files[named]).toString("base64") };
     }
     if (at === "GET /user") return user;
     if (at === "GET /user/installations") return { total_count: 1, installations: [{ id: 1 }] };

@@ -360,3 +360,25 @@ test("a repository's files are browsed without leaving the page", async () => {
   await page.locator("#L1.at").waitFor();
   assert.deepEqual(wrong, []);
 });
+
+test("a file is changed on the phone and committed", async () => {
+  await signIn(`/code/${hub.repo}?path=internal/greet.go#L3`);
+  await page.locator("#L3.at").waitFor();
+  await button("Edit").tap();
+  const box = page.locator("textarea.source");
+  const text = await box.inputValue();
+  assert.equal(await box.evaluate((e) => e.value.slice(e.selectionStart)), "func Greet() {}\n", "at the line that was chosen");
+  await box.fill(text.replace("Greet()", "Greet(name string)"));
+  // It is there after the page is left.
+  await page.reload();
+  await page.locator("textarea.source").waitFor();
+  await button("Review").tap();
+  await page.locator(".ln.add", { hasText: "Greet(name string)" }).waitFor();
+  await page.getByLabel("Commit message").fill("Greet by name");
+  await button("Commit").tap();
+  await page.getByText("Committed as ddddddd to trunk.").waitFor();
+  await page.locator("#L3", { hasText: "func Greet(name string) {}" }).waitFor();
+  const [{ body }] = did("POST", "/graphql").filter(({ body: { query } }) => query.includes("createCommitOnBranch"));
+  assert.deepEqual([body.variables.branch, body.variables.headline, body.variables.head], ["trunk", "Greet by name", "c".repeat(40)]);
+  assert.deepEqual(wrong, []);
+});

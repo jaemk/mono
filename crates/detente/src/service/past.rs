@@ -30,7 +30,7 @@ pub fn routes() -> Router<State> {
 
 /// GitHub's own paths of these, as when only the host of a link is changed: `at` of `repo` with
 /// what `query` says, or not found without it.
-fn moved(at: &str, repo: Repo, query: Option<String>) -> Response {
+pub(super) fn moved(at: &str, repo: Repo, query: Option<String>) -> Response {
     match (repo.named().ok(), query) {
         (true, Some(query)) => {
             Redirect::to(&format!("/{at}/{}/{}{query}", repo.owner, repo.repo)).into_response()
@@ -40,7 +40,7 @@ fn moved(at: &str, repo: Repo, query: Option<String>) -> Response {
 }
 
 /// A ref without a slash and the path after it, as in GitHub's paths, as a query.
-fn ref_and_path(rest: &str) -> Option<String> {
+pub(super) fn ref_and_path(rest: &str) -> Option<String> {
     let (at, path) = rest.split_once('/').unwrap_or((rest, ""));
     let at = ref_path(at)?;
     Some(match path.trim_matches('/') {

@@ -2015,7 +2015,7 @@ test("what is written is kept, pending comments are edited, and old ones are not
   const open = other.view.querySelector(".thread");
   type(other.window, open.querySelector("textarea"), "never mind");
   button(open, "Cancel").click();
-  assert.equal(other.window.localStorage.getItem("writing:o/r/7"), "{}");
+  assert.equal(other.window.localStorage.getItem("writing:o/r/7"), null);
   numbers(other.view)[0].click();
   other.view.querySelector(".thread textarea").value = "post";
   button(other.view.querySelector(".thread"), "Comment").click();
@@ -3217,7 +3217,7 @@ test("a file is commented on and viewed whole, and the conversation says what ha
   assert.deepEqual(JSON.parse(window.localStorage.getItem("writing:o/r/7")), { "a.rs\nFILE": "not this" });
   button(a, "Cancel").click();
   assert.equal(boxes().length, 0);
-  assert.equal(window.localStorage.getItem("writing:o/r/7"), "{}");
+  assert.equal(window.localStorage.getItem("writing:o/r/7"), null);
   button(a, "Comment on file").click();
   write("whole");
   button(boxes()[0].closest(".thread"), "Comment").click();
@@ -4320,7 +4320,7 @@ test("an issue is written, kept until it is opened, and shows what it is part of
   button(view, "Open issue").click();
   await settle(window);
   assert.deepEqual(sent.at(-1), { url: "/api/repo/o/r/issue", body: { title: "It breaks", body: "how" } });
-  assert.deepEqual(JSON.parse(window.localStorage.getItem("ann/writing:issue/o/r/new")), {});
+  assert.equal(window.localStorage.getItem("ann/writing:issue/o/r/new"), null);
 
   const other = (number, extra) => ({ number, title: `Issue ${number}`, state: "OPEN", repository: { nameWithOwner: "o/r" }, ...extra });
   const issue = { id: "I_9", number: 9, title: "Nine", url: "https://github.com/o/r/issues/9", state: "OPEN", createdAt: when, updatedAt: when, author: { login: "ann" },
@@ -4635,7 +4635,7 @@ test("the commits before what is shown are listed, those of a path or a ref", as
   assert.equal(picker.open, false);
   assert.equal(top.querySelector("nav [aria-current]").textContent, "Code");
   const rows = () => [...view.querySelectorAll("a.row")].map((a) => [a.getAttribute("href").slice(0, 17), a.textContent]);
-  assert.deepEqual(rows(), [["/commit/o/r/11111", "Do 1ann3h ago1111111"], ["/commit/o/r/22222", "Do 2ghost3h ago2222222"]]);
+  assert.deepEqual(rows(), [["/commit/o/r/11111", "Do 1ann, 3h ago1111111"], ["/commit/o/r/22222", "Do 2ghost, 3h ago2222222"]]);
   // A page that fails is asked for again.
   button(view, "Load more").click();
   await settle(window);
@@ -4721,6 +4721,166 @@ test("each run of a file's lines says who last changed it", async () => {
   assert.equal(there.scrolled.at(-1).id, "L3");
 });
 
+const BLOB = "b".repeat(40);
+const EDIT = "POST /api/repo/o/r/edit";
+/** The repository's code, which the reader may change, with `text` in src/lib.rs. */
+const mine = (text = TEXT, sha = BLOB) => ({
+  ...code(), "/api/who": { login: "ann" }, [EDIT]: { commit: "d".repeat(40) },
+  "/api/repo/o/r/refs": { default: "main", branches: ["ann-patch-1", "fix/it", "main"], tags: ["v1"], more: true, canWrite: true },
+  "/api/repo/o/r/tree?path=src%2Flib.rs": { file: { path: "src/lib.rs", size: text.length, text, sha } },
+});
+const write = (window, box, text) => {
+  box.value = text;
+  box.dispatchEvent(new window.Event("input"));
+};
+const CHANGED = "fn a() {}\n/* one\nthree */\nfour\n";
+
+test("a file is changed in place, and what that changes is committed to its branch", async () => {
+  const given = mine("fn a() {}\n/* one\ntwo */\n");
+  const { view, window, sent, asked } = await page("/code/o/r?path=src/lib.rs#L3", given);
+  await settle(window);
+  button(view, "Edit").click();
+  await settle(window);
+  const box = view.querySelector("textarea.source");
+  assert.equal(box.value, "fn a() {}\n/* one\ntwo */\n");
+  assert.equal(window.document.activeElement, box);
+  assert.equal(box.selectionStart, box.value.indexOf("two"), "at the line that was chosen");
+  assert.ok(view.querySelector(".marked").hidden);
+  button(view, "Review").click();
+  assert.match(view.querySelector(".file-tools").textContent, /Nothing is changed\./);
+  write(window, box, CHANGED);
+  button(view, "Review").click();
+  const rows = () => [...view.querySelectorAll(".diff.whole > *")].map((r) => r.textContent);
+  assert.deepEqual(rows(), ["1fn a() {}", "2/* one", "3-two */", "3+three */", "4+four"]);
+  assert.deepEqual([...view.querySelectorAll("mark.w")].map((m) => m.textContent), ["two", "three"]);
+  // The text is there again, as it was left.
+  button(view, "Back to the text").click();
+  assert.equal(view.querySelector("textarea.source").value, CHANGED);
+  button(view, "Review").click();
+  const message = view.querySelector("input[aria-label='Commit message']");
+  assert.equal(message.value, "Update lib.rs");
+  message.value = " ";
+  button(view, "Commit").click();
+  await settle(window);
+  assert.match(view.textContent, /Say what the change is first\./);
+  message.value = "Say three";
+  const at = "d".repeat(40);
+  given[`/api/repo/o/r/tree?ref=${at}&path=src%2Flib.rs`] = { file: { path: "src/lib.rs", size: 9, text: CHANGED, sha: "e".repeat(40) } };
+  button(view, "Commit").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1), { url: "/api/repo/o/r/edit", body: { branch: "main", path: "src/lib.rs", was: BLOB, message: "Say three", text: CHANGED } });
+  assert.match(view.textContent, /Committed as ddddddd to main\./);
+  assert.equal(view.querySelectorAll(".ln").length, 4);
+  assert.ok(asked.includes(`GET /api/repo/o/r/latest?ref=${at}&path=src%2Flib.rs`));
+  // It can be changed again, from what it is now.
+  button(view, "Edit").click();
+  await settle(window);
+  assert.equal(view.querySelector("textarea.source").value, CHANGED);
+  button(view, "Cancel").click();
+  await settle(window);
+  assert.equal(view.querySelector("textarea"), null);
+  assert.deepEqual(Object.keys(window.localStorage), []);
+});
+
+test("a change is kept until it is committed or discarded, and can go to a branch of its own", async () => {
+  const given = mine("a\r\nb\r\n");
+  const { view, window } = await page("/code/o/r?path=src/lib.rs&edit=1", given);
+  await settle(window);
+  assert.equal(window.location.search, "?path=src%2Flib.rs", "reading it again does not start over");
+  write(window, view.querySelector("textarea"), "a\nB");
+  const kept = { ...window.localStorage };
+  const keep = (w) => { for (const [key, text] of Object.entries(kept)) w.localStorage.setItem(key, text); };
+  const again = await page("/code/o/r?path=src/lib.rs", given, keep);
+  await settle(again.window);
+  assert.equal(again.view.querySelector("textarea").value, "a\nB");
+  button(again.view, "Review").click();
+  assert.match(again.view.textContent, /does not end with a line break any more/);
+  const [to, apart] = again.view.querySelectorAll("input[type=radio]");
+  assert.deepEqual([to.checked, to.closest("label").textContent], [true, "To main"]);
+  const name = again.view.querySelector("input[aria-label='New branch']");
+  assert.ok(name.hidden);
+  apart.checked = true;
+  apart.dispatchEvent(new again.window.Event("change"));
+  assert.deepEqual([name.hidden, name.value], [false, "ann-patch-2"], "one that is not there yet");
+  name.value = "";
+  button(again.view, "Commit").click();
+  await settle(again.window);
+  assert.match(again.view.textContent, /Name the branch first\./);
+  name.value = "fix/b";
+  given[EDIT] = [409, { error: "The file was changed since you opened it. Refresh to see it." }];
+  button(again.view, "Commit").click();
+  await settle(again.window);
+  assert.match(again.view.textContent, /changed since you opened it/);
+  given[EDIT] = { commit: "d".repeat(40) };
+  button(again.view, "Commit").click();
+  await settle(again.window);
+  // The line endings are the file's own.
+  assert.deepEqual(again.sent.at(-1).body, { branch: "main", path: "src/lib.rs", was: BLOB, message: "Update lib.rs", text: "a\r\nB", to: "fix/b" });
+  assert.equal(again.left.length, 1, "to opening a pull request");
+  assert.deepEqual(Object.keys(again.window.localStorage), []);
+
+  // Of a file that is another by now it is shown, not sent.
+  const moved = await page("/code/o/r?path=src/lib.rs", mine("c\n", "f".repeat(40)), keep);
+  await settle(moved.window);
+  assert.match(moved.view.textContent, /can not be committed/);
+  assert.equal(moved.view.querySelector("textarea").value, "a\nB");
+  assert.equal(button(moved.view, "Review"), undefined);
+  button(moved.view, "Discard").click();
+  button(moved.view.querySelector(".sure"), "Discard").click();
+  await settle(moved.window);
+  assert.equal(moved.view.querySelector("textarea"), null);
+  assert.match(moved.view.querySelector(".ln").textContent, /c/);
+});
+
+test("changing a file is offered where it can be", async () => {
+  const offered = async (path, given) => {
+    const { view, window } = await page(path, given);
+    await settle(window);
+    await settle(window);
+    return { view, window, is: Boolean(button(view, "Edit")) && !button(view, "Edit").hidden };
+  };
+  const at = (ref) => ({ ...code(ref), "/api/repo/o/r/refs": mine()["/api/repo/o/r/refs"], [`/api/repo/o/r/tree?${new URLSearchParams({ ref, path: "a.rs" })}`]: { file: { path: "a.rs", size: 3, text: "a\n", sha: BLOB } } });
+  assert.ok((await offered("/code/o/r?path=src/lib.rs", mine())).is);
+  assert.ok((await offered("/code/o/r?ref=fix/it&path=a.rs", at("fix/it"))).is);
+  assert.ok((await offered("/code/o/r?ref=unlisted&path=a.rs", at("unlisted"))).is, "a branch past those listed");
+  assert.ok(!(await offered("/code/o/r?ref=v1&path=a.rs", at("v1"))).is, "a tag");
+  assert.ok(!(await offered(`/code/o/r?ref=${COMMIT}&path=a.rs`, at(COMMIT))).is, "a commit");
+  assert.ok(!(await offered("/code/o/r?path=src/lib.rs", { ...mine(), "/api/repo/o/r/refs": { default: "main", branches: [], tags: [], more: false, canWrite: false } })).is, "a reader");
+  assert.ok(!(await offered("/code/o/r?path=src/lib.rs", { ...mine(), "/api/repo/o/r/refs": [502, { error: "no" }] })).is);
+  // A text box would make its line endings one kind.
+  for (const text of ["a\r\nb\n", "a\rb\n"]) {
+    const { view, window } = await offered("/code/o/r?path=src/lib.rs", mine(text));
+    button(view, "Edit").click();
+    await settle(window);
+    assert.equal(view.querySelector("textarea"), null);
+    assert.equal(view.querySelector(".file-tools .bad a").getAttribute("href"), "https://github.com/o/r/edit/main/src/lib.rs");
+  }
+  // From a file of a pull request, on the branch it is from.
+  const edits = async (extra) => {
+    const given = answers(pull({ headRef: { id: "R" }, headRepository: { nameWithOwner: "ann/r" }, viewerCanEditFiles: true, ...extra }), [file("src/a b.rs")]);
+    const { view } = await page("/pr/o/r/7", given);
+    return [...view.querySelectorAll("a.button")].find((a) => a.textContent === "Edit")?.getAttribute("href");
+  };
+  assert.equal(await edits({}), "/code/ann/r?ref=fix&path=src%2Fa+b.rs&edit=1");
+  for (const not of [{ state: "MERGED" }, { viewerCanEditFiles: false }, { headRepository: null }, { headRef: null }]) assert.equal(await edits(not), undefined);
+});
+
+test("changes far apart are shown with the lines around each", async () => {
+  const { made } = await page("/", { "/api/me": [401, {}], "/api/pulls": [401, {}] });
+  const was = Array.from({ length: 30 }, (_, n) => `line ${n + 1}`);
+  const now = [...was];
+  now.splice(20, 1);
+  now[4] = "five";
+  const rows = made.lineChanges(was, now).map((r) => `${r.kind}${r.skipped || r.text.replace("line ", "")}`);
+  assert.deepEqual(rows, ["@1", " 2", " 3", " 4", "-5", "+five", " 6", " 7", " 8", "@9", " 18", " 19", " 20", "-21", " 22", " 23", " 24"]);
+  assert.deepEqual(made.lineChanges(was, now).at(-1), { kind: " ", text: "line 24", was: 24, now: 23 });
+  assert.deepEqual(made.lineChanges(["a"], ["a"]), []);
+  // Too many to compare each with each, all between the first change and the last is one.
+  const long = Array.from({ length: 2100 }, (_, n) => String(n));
+  const other = ["x", ...long.slice(1, -1), "y"];
+  assert.equal(made.lineChanges(long, other).filter((r) => r.kind === "+").length, 2100);
+});
+
 const branch = (name, extra = {}) => ({ name, date: when, message: "add `it`", author: "ann", pull: null, ...extra });
 const BRANCHES = { base: "main", template: "## Testing", more: false, branches: [branch("feat/x"), branch("main"), branch("lower", { pull: 8 })] };
 const comparing = (from, to) => `/api/repo/o/r/changes?${new URLSearchParams({ from, to })}`;
@@ -4781,7 +4941,7 @@ test("a pull request is written from what its branch says, kept, and opened", as
   button(again.view, "Open pull request").click();
   await settle(again.window);
   assert.deepEqual(again.sent.at(-1).body, { title: "Kept", body: "mine", head: "feat/x", base: "main", draft: false });
-  assert.deepEqual(JSON.parse(again.window.localStorage.getItem(key)), {});
+  assert.equal(again.window.localStorage.getItem(key), null);
 });
 
 test("a new pull request says what it goes on, what is open already, and when there is nothing", async () => {

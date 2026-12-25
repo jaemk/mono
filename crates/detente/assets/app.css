@@ -73,9 +73,10 @@ button, .button, input, select {
 }
 .button { display: inline-block; text-decoration: none; }
 .button.primary { background: var(--fill); border-color: var(--fill); color: #fff; font-weight: 600; }
-.install { margin: 12px 16px; padding: 4px 16px 16px; border: 2px solid var(--wait); border-radius: 10px; }
-.install h2 { margin: 12px 0 4px; }
+.install { margin: 12px 16px; padding: 12px 16px 16px; border: 2px solid var(--wait); border-radius: 10px; }
+.install h2 { margin: 0 0 4px; }
 .install p { margin: 0 0 12px; }
+.install p:last-child { margin-bottom: 0; }
 .install ul { margin: 0 0 12px; padding-left: 20px; }
 .install .button + p, .install div + p { margin-top: 12px; }
 .icon { flex: none; width: 1.25em; height: 1.25em; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
@@ -446,7 +447,8 @@ p[role=status]:empty { display: none; }
 .nowrap .ln .n { position: sticky; left: 0; z-index: 1; background: inherit; }
 .nowrap .ln .pick { position: sticky; flex: none; align-self: center; margin: -22px 0 -22px auto; }
 .nowrap .ln .c { white-space: pre; overflow-wrap: normal; padding-left: 0; text-indent: 0; }
-mark.w { color: inherit; border-radius: 2px; }
+/* A keyword's or a string's color is hard to read on these. */
+mark.w { color: var(--text); border-radius: 2px; }
 .add mark.w { background: light-dark(#a6e9b8, #1f6f3b); }
 .del mark.w { background: light-dark(#f7b3b0, #8a2a2e); }
 .add { background: var(--add); }
@@ -676,6 +678,17 @@ textarea {
   border: 1px solid var(--line); border-radius: 8px; background: var(--bg);
 }
 .compose { padding: 8px 0; }
+/* A file's text while it is changed, and where it is committed. */
+.source {
+  height: 70vh; height: 70dvh; padding: 8px 16px; border-width: 0 0 1px; border-radius: 0;
+  font: 16px/1.5 ui-monospace, Menlo, Consolas, monospace; tab-size: var(--tab-width, 4); overflow-wrap: anywhere;
+}
+.nowrap > .source { white-space: pre; overflow-x: auto; overflow-wrap: normal; }
+@media (min-width: 800px) and (pointer: fine) { .source { font-size: max(var(--code-size, 12px), 13px); } }
+.commit-to { display: flex; flex-wrap: wrap; gap: 0 20px; }
+.commit-to label { overflow-wrap: anywhere; }
+.commit-to input { flex: none; }
+.edit > input[hidden] { display: none; }
 .thread textarea:placeholder-shown:not(:focus) { min-height: 44px; height: 44px; }
 .acts > :empty { display: none; }
 .buttons { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 8px; }

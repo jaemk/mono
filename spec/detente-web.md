@@ -679,3 +679,18 @@ A conversation is read from its last comments. Those before are read when asked 
 ### DWEB-91
 A link at GitHub shared from another app (Android, with the site on the home screen) opens what it is
 of, and other text is searched for. So does a link that is all of what is searched for (`/search?q=LINK`).
+
+### DWEB-92
+"Edit" over a file of a branch, for one who may write to the repository, puts its text in a box in place
+of it, at the line chosen. "Review" shows what that changes, as a diff, with the commit's message
+("Update FILE" at first) and where it goes: to the branch, or to a new one made from it, which leads to
+opening a pull request (DWEB-80). The commit is GitHub's (`createCommitOnBranch`), so it is signed, keeps
+the file's mode, and the branch's rules hold for it. It is refused (409) when the file is no longer what
+was read (`was`, its blob); commits to other files do not matter. A branch made for a commit that is then
+refused is deleted.
+
+What is written is kept in the browser until it is committed or discarded, and is gone on with when the
+file is opened again; when the file is another by then it is shown to be copied, not committed. The file's
+line endings are kept, and one with more than one kind of them is left to GitHub, as is one over 512 KB
+or not text. An open pull request whose files the reader may change leads there from each file, on the
+branch it is from. So does GitHub's own path (`/OWNER/NAME/edit/REF/PATH`).

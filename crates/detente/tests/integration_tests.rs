@@ -218,9 +218,17 @@ async fn graphql(
                 "pullRequests": { "nodes": [pull(9, "feat/x", true), pull(8, "a", false)] },
             } }),
         }
+    } else if query.contains("$file") {
+        assert_eq!(body["variables"]["file"], "refs/heads/main:src/a b.rs");
+        json!({ "repository": match body["variables"]["name"].as_str() {
+            Some("gone") => json!({ "ref": null, "object": null }),
+            _ => json!({ "ref": { "target": { "oid": "c".repeat(40) } }, "object": { "oid": "b".repeat(40) } }),
+        } })
     } else if query.contains("refs/heads/") {
         json!({ "repository": {
             "defaultBranchRef": { "name": "main" },
+            "viewerPermission": if body["variables"]["name"] == "read" { "READ" } else { "WRITE" },
+            "isArchived": body["variables"]["name"] == "old",
             "branches": { "totalCount": 101, "nodes": [{ "name": "fix/it" }, { "name": "main" }] },
             "tags": { "totalCount": 1, "nodes": [{ "name": "v1" }] },
         } })
@@ -383,6 +391,11 @@ fn mutation(fake: &mut Fake, query: &str, variables: &Value) -> axum::response::
     }
     if variables["id"] == "gone" {
         let said = "Could not resolve to a node with the global id of 'gone'";
+        let answer = json!({ "data": { name: null }, "errors": [{ "message": said }] });
+        return Json(answer).into_response();
+    }
+    if variables["headline"] == "refuse it" {
+        let said = "You are not allowed to push to this branch";
         let answer = json!({ "data": { name: null }, "errors": [{ "message": said }] });
         return Json(answer).into_response();
     }
@@ -1881,7 +1894,12 @@ async fn a_repositorys_files_are_listed_at_once_and_read_at_a_ref() {
     let refs = server.get("/api/repo/o/r/refs").await;
     refs.assert_json(&json!({
         "default": "main", "branches": ["fix/it", "main"], "tags": ["v1"], "more": true,
+        "canWrite": true,
     }));
+    for repo in ["read", "old"] {
+        let refs = server.get(&format!("/api/repo/o/{repo}/refs")).await;
+        assert_eq!(refs.json::<Value>()["canWrite"], false, "{repo}");
+    }
 
     // A branch's file may change, so the browser asks for it anew; a commit's does not.
     for (at, kept) in [("fix/it", "no-cache"), (&*"c".repeat(40), "max-age=86400")] {
@@ -1991,6 +2009,94 @@ async fn commits_and_the_files_of_a_range_are_read() {
         let refused = server.get(&format!("/api/pull/o/r/7/range?{query}")).await;
         refused.assert_status_not_found();
     }
+}
+
+/// DWEB-92
+#[tokio::test]
+async fn a_changed_file_is_committed_while_it_is_what_was_read() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let edit = |changed: Value| {
+        let mut sent = json!({
+            "branch": "main", "path": "src/a b.rs", "was": "b".repeat(40),
+            "text": "a\r\nB\r\n", "message": " Fix it ",
+        });
+        for (name, value) in changed.as_object().unwrap() {
+            sent[name] = value.clone();
+        }
+        sent
+    };
+    let to = "/api/repo/o/r/edit";
+    let done = write(&server, to, edit(json!({}))).await;
+    done.assert_json(&json!({ "commit": "d".repeat(40) }));
+    let commit = |branch: &str| {
+        json!(["createCommitOnBranch", {
+            "repo": "o/r", "branch": branch, "head": "c".repeat(40), "headline": "Fix it",
+            "files": [{ "path": "src/a b.rs", "contents": "YQ0KQg0K" }],
+        }])
+    };
+    assert_eq!(asked(&github, "mutation"), [commit("main")]);
+    assert!(asked(&github, "rest").is_empty());
+
+    // On a branch of its own, made where the other is.
+    write(&server, to, edit(json!({ "to": "ann-patch-1" })))
+        .await
+        .assert_status_ok();
+    let branch = json!({ "ref": "refs/heads/ann-patch-1", "sha": "c".repeat(40) });
+    assert_eq!(
+        asked(&github, "rest"),
+        [json!(["POST", "/repos/o/r/git/refs", branch])]
+    );
+    assert_eq!(asked(&github, "mutation")[1], commit("ann-patch-1"));
+
+    // One that was changed meanwhile is left as it is.
+    let changed = write(&server, to, edit(json!({ "was": "a".repeat(40) }))).await;
+    changed.assert_status_conflict();
+    assert!(changed.text().contains("changed since"));
+    let gone = write(&server, "/api/repo/o/gone/edit", edit(json!({}))).await;
+    assert!(gone.text().contains("The branch is gone."));
+    for wrong in [
+        json!({ "branch": "a..b" }),
+        json!({ "to": "a b" }),
+        json!({ "path": "../x" }),
+        json!({ "was": "main" }),
+        json!({ "message": " " }),
+        json!({ "message": "two\nlines" }),
+        json!({ "text": "x".repeat(512 * 1024 + 1) }),
+    ] {
+        write(&server, to, edit(wrong))
+            .await
+            .assert_status_bad_request();
+    }
+    write(&server, "/api/repo/o/r%20x/edit", edit(json!({})))
+        .await
+        .assert_status_not_found();
+    assert_eq!(asked(&github, "mutation").len(), 2);
+
+    // A branch made for a commit that GitHub then refuses does not stay.
+    let refused = write(
+        &server,
+        to,
+        edit(json!({ "to": "x", "message": "refuse it" })),
+    )
+    .await;
+    assert!(refused.text().contains("not allowed"), "{}", refused.text());
+    let made = asked(&github, "mutation");
+    assert_eq!(
+        made.last().unwrap(),
+        &json!(["deleteRef", { "id": "REF_1" }])
+    );
+
+    // GitHub's own path of it leads to the page.
+    let moved = server.get("/o/r/edit/main/src/a.rs").await;
+    assert_eq!(
+        moved.header("location"),
+        "/code/o/r?ref=main&path=src%2Fa.rs&edit=1"
+    );
+    server
+        .get("/o/r/edit/a..b/x")
+        .await
+        .assert_status_not_found();
 }
 
 /// DWEB-25, DWEB-26, DWEB-27

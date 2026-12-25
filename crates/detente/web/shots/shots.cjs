@@ -186,7 +186,7 @@ function answer(url) {
   }
   if (at.endsWith("/people")) return ["babakks", "BagToad", "williammartin"];
   if (at.endsWith("/labels")) return [["bug", "d73a4a"], ["enhancement", "a2eeef"], ["gh-skill", "5319e7"]].map(([name, color]) => ({ name, color }));
-  if (at.endsWith("/refs")) return { default: "trunk", branches: ["babakks/expiring-tokens", "bagtoad/speed-up-skill-add", "trunk"], tags: ["v2.90.0", "v2.89.1", "v2.89.0"], more: true };
+  if (at.endsWith("/refs")) return { default: "trunk", branches: ["babakks/expiring-tokens", "bagtoad/speed-up-skill-add", "trunk"], tags: ["v2.90.0", "v2.89.1", "v2.89.0"], more: true, canWrite: true };
   if (at.endsWith("/latest")) return { sha: "c".repeat(40), message: "Speed up `gh skill install` with GraphQL batching", author: "BagToad", date: RUN.startedAt };
   if (at.endsWith("/rendered")) return { html: README };
   if (at.endsWith("/viewed")) return { viewed: [fixture.files[1].path], changed: [fixture.files[0].path] };
@@ -215,7 +215,7 @@ function answer(url) {
       : { ...fixture.pulls.requested, nodes: fixture.pulls.requested.nodes.map((p, i) => ({ ...p, ...(i % 2 === 0 && { labels }) })) } };
   }
   if (at.startsWith("/api/issue/")) return ISSUE;
-  if (at.endsWith("/tree")) return url.searchParams.get("path") ? fixture.blob : fixture.tree;
+  if (at.endsWith("/tree")) return url.searchParams.get("path") ? { file: { ...fixture.blob.file, sha: "b".repeat(40) } } : fixture.tree;
   return null;
 }
 
@@ -401,6 +401,16 @@ function answer(url) {
   await shot("markdown");
   await open("/code/cli/cli?path=internal/greet.go#L6", ".ln");
   await shot("code");
+  await page.getByRole("button", { name: "Edit" }).click();
+  await shot("code-edit");
+  const source = page.locator("textarea.source");
+  await source.fill((await source.inputValue()).replace('"you"', '"stranger"'));
+  await page.getByRole("button", { name: "Review" }).click();
+  await page.getByText("To a new branch, for a pull request").click();
+  await shot("code-review");
+  await page.getByRole("button", { name: "Back to the text" }).click();
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Discard" }).click();
   await open("/code/cli/cli?path=internal/greet.go&blame=1", ".by");
   await shot("blame");
   await open("/commits/cli/cli", "a.row");
