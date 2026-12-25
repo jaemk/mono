@@ -86,10 +86,11 @@ button, .button, input, select {
 .top > a { display: flex; align-items: center; min-height: 44px; }
 .brand { flex: none; gap: 10px; font-size: 18px; }
 .brand img { display: block; }
-.where { min-width: 0; font-size: 16px; }
-.where > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.where > .muted { flex: 0 1 auto; }
-.where > b { flex: 0 100 auto; font-weight: 600; }
+.where { display: flex; min-width: 0; font-size: 16px; }
+/* A finger's height each: whose it is, and what it is. */
+.where > a { flex: 0 1 auto; min-width: 0; padding: 11px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.where > a:last-child { flex-shrink: 100; }
+.where b { font-weight: 600; }
 .tools { display: flex; flex: none; margin: 0 -10px 0 auto; font-size: 16px; }
 .tools > * {
   display: inline-flex; align-items: center; justify-content: center; width: 44px; min-height: 44px; padding: 0;
@@ -197,7 +198,7 @@ header .facts { margin-top: 6px; }
 .facts { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
 .facts > * { min-width: 0; overflow-wrap: anywhere; }
 /* A finger's height, without setting the lines apart. */
-.facts a, .facts > button.plain, .check a, .event a { padding: 14px 0; margin: -14px 0; }
+.facts a, .facts > button.plain, .check a, .event a, .who { padding: 14px 0; margin: -14px 0; }
 .log a, .message a { padding: 6px 0; }
 .event a { display: inline-block; }
 details.card { border-top: 1px solid var(--line); }
@@ -238,6 +239,12 @@ details.card > .body .row:last-child { border-bottom: 0; }
 .check { display: block; padding: 6px 0; }
 .check > .chip { font-size: 13px; }
 .avatar { width: 20px; height: 20px; border-radius: 50%; vertical-align: -5px; margin-right: 6px; background: var(--panel); }
+.who { color: var(--text); font-weight: 600; text-decoration: none; }
+/* A person or an organization (DWEB-96). */
+.account { display: flex; gap: 14px; align-items: center; }
+.account > .avatar { flex: none; width: 56px; height: 56px; margin: 0; }
+.account h1 { margin: 0; }
+.about-repo { display: block; margin: 2px 0; overflow-wrap: anywhere; }
 .quiet > summary { padding: 11px 0; cursor: pointer; }
 .said { padding: 10px 0; border-top: 1px solid var(--line); scroll-margin-top: calc(8px + env(safe-area-inset-top)); }
 .said:first-child { border-top: 0; }

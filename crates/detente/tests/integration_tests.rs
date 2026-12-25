@@ -263,6 +263,16 @@ async fn graphql(
             true => json!({ "repository": { "object": null } }),
             false => json!({ "repository": { "object": { "blame": { "ranges": ranges } } } }),
         }
+    } else if query.contains("repositoryOwner") {
+        match body["variables"]["login"] == "gone" {
+            true => json!({ "account": null }),
+            false => json!({ "account": {
+                "__typename": "User", "login": "ann", "name": "Ann",
+                "repositories": { "totalCount": 1, "nodes": [{ "nameWithOwner": "ann/r" }] },
+            } }),
+        }
+    } else if query.contains("$repositories") {
+        json!({ "found": { "totalCount": 0, "nodes": [] } })
     } else if query.contains("$found") {
         json!({ "found": { "issueCount": 0, "nodes": [] } })
     } else if query.contains("$open") {
@@ -1058,7 +1068,10 @@ async fn the_site_is_on_its_own_host_and_nothing_else_is() {
     for host in ["detente.example", "Detente.Example:443"] {
         let page = server.get("/search").add_header("host", host).await;
         assert!(page.text().contains("/app.js"), "{host}");
+        // Another site's page is an account's name here.
         let other = server.get("/nod").add_header("host", host).await;
+        assert_eq!(other.header("location"), "/user/nod", "{host}");
+        let other = server.get("/nod.js").add_header("host", host).await;
         other.assert_status_not_found();
     }
     for host in ["kominick.com", "detente.example.evil.com"] {
@@ -3144,6 +3157,52 @@ async fn files_are_read_at_a_commit_and_images_sandboxed() {
             .await;
         refused.assert_status_not_found();
     }
+}
+
+/// DWEB-96
+#[tokio::test]
+async fn an_account_is_read_with_its_repositories_and_repositories_are_found() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let read = server.get("/api/user/ann?after=Y3Vyc29yOjUw").await;
+    let said: Value = read.json();
+    assert_eq!(said["name"], "Ann");
+    assert_eq!(said["repositories"]["nodes"][0]["nameWithOwner"], "ann/r");
+    assert_eq!(
+        asked(&github, "variables").last().unwrap(),
+        &json!({ "login": "ann", "after": "Y3Vyc29yOjUw" })
+    );
+    for (path, status) in [
+        ("/api/user/gone", 404),
+        ("/api/user/a.b", 404),
+        ("/api/user/ann?after=%22", 400),
+        ("/api/repositories?q=%20", 400),
+        ("/api/repositories?q=x&after=%22", 400),
+    ] {
+        let refused = server.get(path).await;
+        assert_eq!(refused.status_code().as_u16(), status, "{path}");
+    }
+    // The forks of one account are found too.
+    for (q, asked_for) in [
+        ("cli language:rust", "cli language:rust"),
+        ("user:ann r", "user:ann r fork:true"),
+        ("org:o fork:only", "org:o fork:only"),
+    ] {
+        let found = server
+            .get("/api/repositories")
+            .add_query_param("q", q)
+            .await;
+        found.assert_json(&json!({ "found": { "totalCount": 0, "nodes": [] } }));
+        let last = asked(&github, "variables").pop().unwrap();
+        assert_eq!(last["repositories"], asked_for);
+    }
+
+    server.get("/user/ann").await.assert_status_ok();
+    let path = server.get("/ann").await;
+    assert_eq!(path.header("location"), "/user/ann");
+    server.get("/robots.php").await.assert_status_not_found();
+    // The pages of one segment are still themselves.
+    server.get("/about").await.assert_status_ok();
 }
 
 /// DWEB-35, DWEB-36, DWEB-37

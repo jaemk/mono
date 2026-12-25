@@ -149,6 +149,14 @@ function pictured(_, value) {
   return name ? { ...value, avatarUrl: `https://avatars.test/${name}` } : value;
 }
 
+/** A repository as a list has it. */
+const listed = (name, description, stars, language, more) => ({ nameWithOwner: name, description, isPrivate: false, isFork: false, isArchived: false, pushedAt: RUN.startedAt, stargazerCount: stars, primaryLanguage: language, ...more });
+const GO = { name: "Go", color: "#00ADD8" };
+const REPOSITORIES = [listed("cli/cli", "GitHub's official command line tool", 47790, GO), listed("cli/go-gh", "A Go module for interacting with gh and the GitHub API from the command line.", 457, GO),
+  listed("cli/oauth", null, 512, GO, { isFork: true }), listed("cli/gh-extension-precompile", "Action for publishing binary GitHub CLI extensions", 1410, { name: "Shell", color: "#89e051" }, { isArchived: true })];
+const ACCOUNT = { __typename: "User", login: "BagToad", name: "Kynan Ware", bio: "Stop procrastinating, build cool stuff", pronouns: "they/them", company: "GitHub", location: "Alberta, Canada", avatarUrl: "https://avatars.test/BagToad",
+  repositories: { totalCount: 54, pageInfo: { hasNextPage: true, endCursor: "x" }, nodes: REPOSITORIES } };
+
 /** What the site answers at `url`, or nothing. */
 function answer(url) {
   const at = url.pathname;
@@ -175,6 +183,8 @@ function answer(url) {
   }
   if (at === "/api/me") return { login: "me", installed: true, wide, wider: true, repositories: "https://github.com/apps/x/installations/new", missing };
   if (at === "/api/who") return { login: "me", wide, wider: true };
+  if (at.startsWith("/api/user/")) return ACCOUNT;
+  if (at === "/api/repositories") return { found: { totalCount: 1204, pageInfo: { hasNextPage: true, endCursor: "x" }, nodes: REPOSITORIES } };
   if (at === "/api/notifications") return { rows: NOTES, more: false };
   if (at === "/api/pulls") return fixture.pulls;
   if (at.endsWith("/stack")) return { [STACKED]: STACK, [CHAINED]: CHAIN }[at.split("/").at(-2)];
@@ -304,6 +314,10 @@ function answer(url) {
   await shot("issues-cut");
   await open("/search?q=repo:cli/cli+is:open", "a.row");
   await shot("search");
+  await open("/search?q=user:cli+stars:%3E100&repos=true", "a.row");
+  await shot("search-repositories");
+  await open("/user/BagToad", "a.row");
+  await shot("account");
   await open("/search?q=label:bug&issues=true", "a.row");
   await open("/search", ".again a");
   await shot("search-again");

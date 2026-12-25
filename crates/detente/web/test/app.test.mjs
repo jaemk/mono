@@ -762,10 +762,11 @@ test("the first page lists what waits for review, and opens any other", async ()
     "https://github.com/o/r/blob/main/src/a%20b.rs#L12-L14": "/code/o/r?ref=main&path=src%2Fa+b.rs#L12-L14", "https://github.com/o/r/blob/main/a.rs#L3C1-L4C2": "/code/o/r?ref=main&path=a.rs#L3-L4", "https://github.com/o/r/tree/v1": "/code/o/r?ref=v1",
     "https://github.com/o/r/tree/%zz": "/code/o/r?ref=%25zz",
     "https://github.com/o/r/actions/runs/9/job/11?pr=7": "/run/o/r/9", "https://github.com/o/r/actions": "/runs/o/r",
+    "https://github.com/ann": "/user/ann", "github.com/orgs/o/?tab=x": "/user/o", "@ann-b": "/user/ann-b",
     "https://github.com/o/r/actions?query=x": "/runs/o/r", "https://github.com/o/r/actions/workflows/ci.yml": "/pr/o/r",
   };
   assert.deepEqual(Object.keys(at).map(made.named), Object.values(at));
-  for (const other of ["github.com", "https://github.com/o", "fix a/b", "repo:o/r is:open"]) assert.equal(made.named(other), null, other);
+  for (const other of ["github.com", "https://github.com/settings", "https://github.com/pulls?q=x", "ann", "@ann fix", "fix a/b", "repo:o/r is:open"]) assert.equal(made.named(other), null, other);
   // A draft says so, and what a title has in backticks is code.
   const [, draft] = view.querySelectorAll("a.row");
   assert.equal(draft.querySelector(".chip.draft").textContent, "draft");
@@ -4025,6 +4026,7 @@ test("pull requests and issues are searched for", async () => {
   // The other kind, what is open or closed, and the order are a tap away.
   const cuts = () => [...view.querySelectorAll("nav.tabs a")].map((a) => [a.textContent, a.getAttribute("href"), a.getAttribute("aria-current")]);
   assert.deepEqual(cuts(), [["Pull requests", "/search?q=repo%3Ao%2Fr+is%3Aopen", null], ["Issues", "/search?q=repo%3Ao%2Fr+is%3Aopen&issues=true", "page"],
+    ["Repositories", "/search?q=repo%3Ao%2Fr+is%3Aopen&repos=true", null],
     ["Open", "/search?q=repo%3Ao%2Fr&issues=true", "true"], ["Closed", "/search?q=repo%3Ao%2Fr+is%3Aopen+is%3Aclosed&issues=true", null]]);
   form.querySelector("input").value = "typed";
   window.document.addEventListener("click", (event) => event.preventDefault());
@@ -4076,6 +4078,77 @@ test("pull requests and issues are searched for", async () => {
     empty.view.querySelector("form[role=search]").dispatchEvent(submit);
     assert.equal(submit.defaultPrevented, true);
   }
+});
+
+const aRepo = (name, more) => ({ nameWithOwner: name, description: null, isPrivate: false, isFork: false, isArchived: false, pushedAt: when, stargazerCount: 0, primaryLanguage: null, ...more });
+
+test("a person's page says who they are and lists their repositories", async () => {
+  const ann = { __typename: "User", login: "ann", name: "Ann B", bio: "Writes code", pronouns: "they/them", company: "@acme", location: null, avatarUrl: "https://a.example/u/1?v=4",
+    repositories: { totalCount: 51, pageInfo: { hasNextPage: true, endCursor: "c1" }, nodes: [
+      aRepo("ann/cli", { description: "A tool", stargazerCount: 47790, primaryLanguage: { name: "Go", color: "#00ADD8" } }), null,
+      aRepo("ann/fork", { isFork: true, isPrivate: true, isArchived: true, stargazerCount: 1, pushedAt: null })] } };
+  const rest = { ...ann, repositories: { totalCount: 51, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [aRepo("ann/old", { stargazerCount: 1234 })] } };
+  const { view, window, top } = await page("/user/ann", { "/api/user/ann": ann, "/api/user/ann?after=c1": rest });
+  await settle(window);
+  assert.equal(window.document.title, "ann (Ann B)");
+  assert.equal(view.querySelector("h1").textContent, "Ann B");
+  assert.match(view.querySelector("header").textContent, /annthey\/them.*Writes code.*@acme/);
+  assert.equal(view.querySelector("header img").src, "https://a.example/u/1?v=4&s=112");
+  assert.equal(top.querySelector("a[target]").href, "https://github.com/ann");
+  assert.deepEqual([...view.querySelectorAll("header .leads a")].map((a) => [a.textContent.trim(), a.getAttribute("href")]),
+    [["Pull requests", "/search?q=author%3Aann+is%3Aopen+sort%3Aupdated-desc"], ["Issues", "/search?q=author%3Aann+is%3Aopen+sort%3Aupdated-desc&issues=true"]]);
+  assert.equal(view.querySelector("h2").textContent, "Repositories (51)");
+  const rows = () => [...view.querySelectorAll("a.row")].map((a) => [a.getAttribute("href"), a.textContent]);
+  assert.deepEqual(rows(), [["/code/ann/cli", "ann/cliA toolGo48k starspushed 3h ago"], ["/code/ann/fork", "ann/fork1 starprivateforkarchived"]]);
+  assert.equal(view.querySelector("a.row .tag").style.getPropertyValue("--label"), "#00ADD8");
+  button(view, "Load more").click();
+  await settle(window);
+  assert.deepEqual(rows()[2], ["/code/ann/old", "ann/old1.2k starspushed 3h ago"]);
+  assert.equal(button(view, "Load more").parentElement.hidden, true);
+  assert.ok(view.querySelector("form[role=search] input"));
+
+  // An organization's work is everyone's in it. One with few repositories needs no box to find one.
+  const org = { __typename: "Organization", login: "acme", name: null, bio: null, location: null, avatarUrl: null, repositories: { totalCount: 0, pageInfo: { hasNextPage: false }, nodes: [] } };
+  const of = await page("/user/acme", { "/api/user/acme": org });
+  assert.equal(of.window.document.title, "acme");
+  assert.match(of.view.querySelector("header").textContent, /acmeacmeorganization/);
+  assert.equal(of.view.querySelector("header .leads a").getAttribute("href"), "/search?q=org%3Aacme+is%3Aopen+sort%3Aupdated-desc");
+  assert.match(of.view.textContent, /No repositories that you can see\./);
+  assert.equal(of.view.querySelector("form"), null);
+});
+
+test("repositories are searched for", async () => {
+  const found = { totalCount: 1200, pageInfo: { hasNextPage: true, endCursor: "c1" }, nodes: [aRepo("o/r", { stargazerCount: 5 })] };
+  const next = { totalCount: 1200, pageInfo: { hasNextPage: false }, nodes: [aRepo("o/s")] };
+  const given = { "/api/repositories?q=user%3Ao+cli": { found }, "/api/repositories?q=user%3Ao+cli&after=c1": { found: next }, "/api/who": { login: "me" } };
+  const { view, window, top } = await page("/search?q=user%3Ao+cli&repos=true", given);
+  await settle(window);
+  assert.match(view.textContent, /Found \(1,200\)/);
+  assert.equal(top.querySelector("a[target]").href, "https://github.com/search?type=repositories&q=user%3Ao+cli");
+  assert.deepEqual([...view.querySelectorAll("nav.tabs a")].map((a) => [a.textContent, a.getAttribute("aria-current")]), [["Pull requests", null], ["Issues", null], ["Repositories", "page"]], "none is open or closed");
+  const order = view.querySelector("select[aria-label=Order]");
+  assert.deepEqual([...order.options].map((o) => o.textContent), ["Best match", "Most stars", "Updated last", "Most forks"]);
+  button(view, "Load more").click();
+  await settle(window);
+  assert.deepEqual([...view.querySelectorAll("a.row")].map((a) => a.getAttribute("href")), ["/code/o/r", "/code/o/s"]);
+  assert.deepEqual(JSON.parse(window.localStorage.getItem("me/searches")), [{ q: "user:o cli", issues: "repos" }]);
+  const again = await page("/search", { "/api/who": { login: "me" } }, (w) => w.localStorage.setItem("me/searches", JSON.stringify([{ q: "user:o cli", issues: "repos" }])));
+  await settle(again.window);
+  const link = again.view.querySelector(".again a.row");
+  assert.deepEqual([link.textContent, link.getAttribute("href")], ["user:o cliRepositories", "/search?q=user%3Ao+cli&repos=true"]);
+});
+
+test("names lead to the pages of whose they are, an app's to none", async () => {
+  const mention = '<p><a class="user-mention" href="https://github.com/bo">@bo</a> <a class="team-mention" href="https://github.com/orgs/o/teams/t">@o/t</a> <a href="https://github.com/zed">zed</a></p>';
+  const said = (login, avatarUrl) => ({ id: login, url: "https://github.com/o/r/pull/7#issuecomment-1", author: { login, avatarUrl }, createdAt: when, body: "x", bodyHTML: "<p>x</p>" });
+  const comments = { totalCount: 2, nodes: [said("dependabot", "https://avatars.githubusercontent.com/in/29110?v=4"), said("bo", "https://avatars.githubusercontent.com/u/2?v=4")] };
+  const { view, top, window } = await page("/pr/o/r/7", answers(pull({ bodyHTML: mention, comments }), []));
+  await settle(window);
+  const names = [...view.querySelectorAll("a.who")].map((a) => a.getAttribute("href"));
+  assert.deepEqual([...new Set(names)], ["/user/ann", "/user/bo"]);
+  assert.match(view.textContent, /dependabot, 3h ago/);
+  assert.deepEqual([...view.querySelectorAll(".text a")].slice(0, 3).map((a) => a.getAttribute("href")), ["/user/bo", "https://github.com/orgs/o/teams/t", "https://github.com/zed"]);
+  assert.deepEqual([...top.querySelectorAll(".where a")].map((a) => [a.textContent, a.getAttribute("href")]), [["o/", "/user/o"], ["r", "/code/o/r"]]);
 });
 
 test("what a commit's message names is linked", async () => {
@@ -4761,7 +4834,7 @@ test("a run that ended says how long it took, what started it, and what it left"
   const ended = aRun({ state: "FAILURE", event: "workflow_dispatch", startedAt: "2026-12-20T01:00:00Z", updatedAt: "2026-12-20T01:03:00Z" });
   const { view } = await page("/run/o/r/9", { "/api/repo/o/r/run/9": { run: ended, jobs, gates: [], artifacts, canWrite: false } });
   assert.match(view.querySelector(".facts").textContent, /started by hand.*took 3m 0s.*main/);
-  assert.equal(view.querySelector(".facts a").getAttribute("href"), "/runs/o/r?branch=main");
+  assert.equal(view.querySelector(".facts a:not(.who)").getAttribute("href"), "/runs/o/r?branch=main");
   assert.match(view.querySelector("details.card .check").textContent, /clippy failed 42s/);
   const left = [...view.querySelectorAll("details.card")].at(-1);
   assert.match(left.textContent, /Artifacts \(2\).*site.*2 KB.*old.*expired/);
@@ -4784,7 +4857,7 @@ test("a run waiting to deploy is approved once it is sure, with a comment", asyn
   const { view, window, sent, asked } = await page("/run/o/r/9", given, (w) => { w.setInterval = (f, every) => ticks.push([f, every]); });
   assert.equal(window.document.title, "release #4 - o/r");
   assert.match(view.querySelector(".facts").textContent, /waiting.*release #4, attempt 2.*main.*ccccccc.*#7/);
-  assert.deepEqual([...view.querySelectorAll(".facts a")].map((a) => a.getAttribute("href")), ["/runs/o/r?branch=main", `/commit/o/r/${COMMIT}`, "/pr/o/r/7"]);
+  assert.deepEqual([...view.querySelectorAll(".facts a:not(.who)")].map((a) => a.getAttribute("href")), ["/runs/o/r?branch=main", `/commit/o/r/${COMMIT}`, "/pr/o/r/7"]);
   const waits = view.querySelector("[aria-label='Waiting for approval']");
   assert.match(waits.textContent, /Waits to deploy to release\..*Waits to deploy to staging, which needs bo or ops\./s);
   assert.equal([...waits.querySelectorAll("button")].filter((b) => b.textContent === "Approve").length, 1);
