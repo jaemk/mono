@@ -20,6 +20,7 @@ pub fn routes() -> Router<State> {
             get(github_run_path),
         )
         .route("/api/repo/{owner}/{repo}/runs", get(runs))
+        .route("/api/repo/{owner}/{repo}/workflows", get(workflows))
         .route("/api/repo/{owner}/{repo}/run/{id}", get(run))
         .route("/api/repo/{owner}/{repo}/run/{id}/act", post(act))
         .route("/api/repo/{owner}/{repo}/job/{id}/log", get(job_log))
@@ -87,7 +88,10 @@ fn job_of(node: &Value) -> Value {
         "id": node["id"], "name": node["name"], "state": state_of(node),
         "startedAt": node["started_at"], "completedAt": node["completed_at"],
         "url": node["html_url"],
-        "steps": steps.map(|s| json!({ "name": s["name"], "state": state_of(s) })).collect::<Vec<_>>(),
+        "steps": steps.map(|s| json!({
+            "name": s["name"], "state": state_of(s),
+            "startedAt": s["started_at"], "completedAt": s["completed_at"],
+        })).collect::<Vec<_>>(),
     })
 }
 
@@ -105,11 +109,20 @@ fn gate_of(node: &Value) -> Value {
     })
 }
 
-/// Which runs are listed: those in a state, or those of a commit that wait for a person.
+/// Which runs are listed: those in a state, of a workflow, of a branch, or of a commit, then only
+/// the ones that wait for a person.
 #[derive(Deserialize)]
 struct Which {
     state: Option<String>,
     head: Option<String>,
+    workflow: Option<u64>,
+    branch: Option<String>,
+    #[serde(default = "first")]
+    page: u32,
+}
+
+fn first() -> u32 {
+    1
 }
 
 async fn runs(
@@ -128,22 +141,41 @@ async fn runs(
         Some(_) => return bad(jar, "Not a state of runs."),
     };
     let head = which.head.as_deref();
-    if !named.ok() || head.is_some_and(|head| !commit_ok(head)) {
+    // GitHub lists the first 1000 only.
+    let paged = (1..=1000 / LISTED as u32).contains(&which.page);
+    let branch = which.branch.as_deref().filter(|branch| !branch.is_empty());
+    let branch = match branch.map(ref_path) {
+        Some(None) => return refused(&state, jar, github::Error::NotFound),
+        branch => branch.flatten(),
+    };
+    if !named.ok() || !paged || head.is_some_and(|head| !commit_ok(head)) {
         return refused(&state, jar, github::Error::NotFound);
     }
     if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
         return refusal;
     }
-    let of = head.map_or(String::new(), |head| format!("&head_sha={head}"));
+    let mut of = head.map_or(String::new(), |head| format!("&head_sha={head}"));
+    if let Some(branch) = branch {
+        of += &format!("&branch={branch}");
+    }
+    if which.page > 1 {
+        of += &format!("&page={}", which.page);
+    }
+    let workflow = (which.workflow).map_or(String::new(), |id| format!("/workflows/{id}"));
     let mut found: Vec<Value> = Vec::new();
+    let mut more = false;
     for status in statuses {
         let path = format!(
-            "{}/actions/runs?per_page={LISTED}{status}{of}",
+            "{}/actions{workflow}/runs?per_page={LISTED}{status}{of}",
             named.repo_path()
         );
         match github::get(&state, &session.token, &path).await {
             Ok(read) => {
-                found.extend((read["workflow_runs"].as_array().into_iter().flatten()).map(run_of))
+                let listed = read["workflow_runs"]
+                    .as_array()
+                    .map_or(&[][..], Vec::as_slice);
+                more |= listed.len() == LISTED;
+                found.extend(listed.iter().map(run_of));
             }
             Err(e) => return refused(&state, jar, e),
         }
@@ -154,12 +186,46 @@ async fn runs(
     let newest = |run: &Value| run["startedAt"].as_str().unwrap_or_default().to_owned();
     found.sort_by_key(|run| std::cmp::Reverse((newest(run), run["id"].as_u64())));
     found.dedup_by(|a, b| a["id"] == b["id"]);
-    found.truncate(LISTED);
-    answer(&state, jar, Ok(json!({ "runs": found })))
+    answer(&state, jar, Ok(json!({ "runs": found, "more": more })))
 }
 
-/// A run with the jobs of its last attempt, what it waits for, and whether the user may start
-/// and stop it.
+/// The repository's workflows that run, to list the runs of one.
+async fn workflows(
+    AxumState(state): AxumState<State>,
+    Path(repo): Path<Repo>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    let named = repo.named();
+    if !named.ok() {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
+        return refusal;
+    }
+    let path = format!("{}/actions/workflows?per_page=100", named.repo_path());
+    let read = github::get(&state, &session.token, &path).await;
+    let listed = read.map(|read| {
+        let all = read["workflows"].as_array().into_iter().flatten();
+        let mut on: Vec<Value> = (all.filter(|w| w["state"] == "active"))
+            .map(|w| json!({ "id": w["id"], "name": w["name"] }))
+            .collect();
+        on.sort_by_key(|w| w["name"].as_str().unwrap_or_default().to_lowercase());
+        json!({ "workflows": on })
+    });
+    answer(&state, jar, listed)
+}
+
+/// What a run left to download, from GitHub's page of it: it takes a sign in there.
+fn artifact_of(node: &Value, run: &Value) -> Value {
+    let page = run["url"].as_str().unwrap_or_default();
+    json!({
+        "name": node["name"], "size": node["size_in_bytes"], "expired": node["expired"] == true,
+        "url": format!("{page}/artifacts/{}", node["id"]),
+    })
+}
+
+/// A run with the jobs of its last attempt, what it waits for, what it left once it ended, and
+/// whether the user may start and stop it.
 async fn read_run(
     state: &State,
     token: &str,
@@ -190,8 +256,24 @@ async fn read_run(
     let gates: Vec<Value> = (gates.as_array().into_iter().flatten())
         .map(gate_of)
         .collect();
+    let ended = !matches!(
+        run["state"].as_str().unwrap_or_default(),
+        "QUEUED" | "IN_PROGRESS" | "WAITING" | "REQUESTED" | "PENDING" | "ACTION_REQUIRED"
+    );
+    // The run says enough without them.
+    let artifacts = match ended {
+        true => github::get(state, token, &format!("{path}/artifacts?per_page=100"))
+            .await
+            .unwrap_or_default(),
+        false => Value::Null,
+    };
+    let artifacts: Vec<Value> = (artifacts["artifacts"].as_array().into_iter().flatten())
+        .map(|node| artifact_of(node, &run))
+        .collect();
     let writes = about.is_ok_and(|about| about["permissions"]["push"] == true);
-    Ok(json!({ "run": run, "jobs": jobs, "gates": gates, "canWrite": writes }))
+    Ok(json!({
+        "run": run, "jobs": jobs, "gates": gates, "artifacts": artifacts, "canWrite": writes,
+    }))
 }
 
 async fn run(

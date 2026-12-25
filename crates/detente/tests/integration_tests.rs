@@ -565,8 +565,18 @@ async fn rest(
             { "id": 11, "name": "build", "status": "completed", "conclusion": "success",
               "started_at": "2026-12-20T01:00:00Z", "completed_at": "2026-12-20T01:02:03Z",
               "html_url": "https://github.com/o/r/actions/runs/9/job/11",
-              "steps": [{ "name": "test", "status": "completed", "conclusion": "success", "number": 1 }] },
+              "steps": [{ "name": "test", "status": "completed", "conclusion": "success", "number": 1,
+                          "started_at": "2026-12-20T01:00:01Z", "completed_at": "2026-12-20T01:02:00Z" }] },
             { "id": 12, "name": "publish", "status": "waiting", "conclusion": null },
+        ] }),
+        "workflows" => json!({ "workflows": [
+            { "id": 2, "name": "release", "state": "active" },
+            { "id": 1, "name": "CI", "state": "active" },
+            { "id": 3, "name": "old", "state": "disabled_manually" },
+        ] }),
+        "artifacts" => json!({ "artifacts": [
+            { "id": 21, "name": "site", "size_in_bytes": 2048, "expired": false },
+            { "id": 22, "name": "logs", "size_in_bytes": 10, "expired": true },
         ] }),
         "pending_deployments" if method == "GET" => json!([{
             "environment": { "id": 3, "name": "release" }, "wait_timer": 0,
@@ -864,6 +874,15 @@ async fn site_with(config: Config) -> (TestServer, GitHub) {
         .route("/repos/{owner}/{repo}/actions/runs", get(rest))
         .route("/repos/{owner}/{repo}/actions/runs/{run}", get(rest))
         .route("/repos/{owner}/{repo}/actions/runs/{run}/jobs", get(rest))
+        .route(
+            "/repos/{owner}/{repo}/actions/runs/{run}/artifacts",
+            get(rest),
+        )
+        .route("/repos/{owner}/{repo}/actions/workflows", get(rest))
+        .route(
+            "/repos/{owner}/{repo}/actions/workflows/{id}/runs",
+            get(rest),
+        )
         .route("/repos/{owner}/{repo}/actions/runs/{run}/rerun", post(rest))
         .route(
             "/repos/{owner}/{repo}/actions/runs/{run}/pending_deployments",
@@ -2784,6 +2803,11 @@ async fn workflow_runs_are_listed_read_and_approved_as_the_user() {
     let head = "c".repeat(40);
     let of = server.get(&format!("/api/repo/o/r/runs?head={head}")).await;
     assert_eq!(ids(of.json()), [9, 7]);
+    // Of a workflow and a branch, further back.
+    let some = "/api/repo/o/r/runs?workflow=2&branch=fix/a%26b&state=failed&page=2";
+    let some: Value = server.get(some).await.json();
+    assert_eq!(some["more"], false);
+    assert_eq!(ids(some), [9, 7, 5]);
     assert_eq!(
         asked(&github, "runs"),
         [
@@ -2791,19 +2815,30 @@ async fn workflow_runs_are_listed_read_and_approved_as_the_user() {
             json!("per_page=50&status=waiting"),
             json!("per_page=50&status=action_required"),
             json!(format!("per_page=50&head_sha={head}")),
+            json!("per_page=50&status=failure&branch=fix/a%26b&page=2"),
         ]
     );
     for (path, status) in [
         ("/api/repo/o/r/runs?state=x%26y", 400),
         ("/api/repo/o/r/runs?head=x%26y", 404),
+        ("/api/repo/o/r/runs?branch=a..b", 404),
+        ("/api/repo/o/r/runs?page=0", 404),
+        ("/api/repo/o/r/runs?page=21", 404),
+        ("/api/repo/o/../workflows", 404),
         ("/api/repo/o/../run/9", 404),
     ] {
         let refused = server.get(path).expect_failure().await;
         assert_eq!(refused.status_code(), status, "{path}");
     }
 
+    let workflows = server.get("/api/repo/o/r/workflows").await;
+    workflows.assert_json(&json!({ "workflows": [
+        { "id": 1, "name": "CI" }, { "id": 2, "name": "release" },
+    ] }));
+
     let run: Value = server.get("/api/repo/o/r/run/9").await.json();
     assert_eq!(run["canWrite"], true);
+    assert_eq!(run["artifacts"], json!([]), "not asked for until it ends");
     assert_eq!(
         run["gates"],
         json!([{ "environment": 3, "name": "release", "canApprove": true, "wait": 0,
@@ -2815,7 +2850,8 @@ async fn workflow_runs_are_listed_read_and_approved_as_the_user() {
             "id": 11, "name": "build", "state": "SUCCESS", "startedAt": "2026-12-20T01:00:00Z",
             "completedAt": "2026-12-20T01:02:03Z",
             "url": "https://github.com/o/r/actions/runs/9/job/11",
-            "steps": [{ "name": "test", "state": "SUCCESS" }],
+            "steps": [{ "name": "test", "state": "SUCCESS", "startedAt": "2026-12-20T01:00:01Z",
+                        "completedAt": "2026-12-20T01:02:00Z" }],
         })
     );
     assert_eq!(run["jobs"][1]["state"], "WAITING");
@@ -2824,6 +2860,15 @@ async fn workflow_runs_are_listed_read_and_approved_as_the_user() {
     assert_eq!(
         (&ended["run"]["state"], &ended["gates"]),
         (&json!("FAILURE"), &json!([]))
+    );
+    assert_eq!(
+        ended["artifacts"],
+        json!([
+            { "name": "site", "size": 2048, "expired": false,
+              "url": "https://github.com/o/r/actions/runs/5/artifacts/21" },
+            { "name": "logs", "size": 10, "expired": true,
+              "url": "https://github.com/o/r/actions/runs/5/artifacts/22" },
+        ])
     );
     let log: Value = server.get("/api/repo/o/r/job/11/log").await.json();
     assert_eq!(

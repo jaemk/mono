@@ -184,6 +184,7 @@ form.open input { flex: 1; min-width: 0; }
 .row b { display: block; font-weight: 600; overflow-wrap: anywhere; }
 header .facts { margin-top: 6px; }
 .facts { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
+.facts > * { min-width: 0; overflow-wrap: anywhere; }
 /* A finger's height, without setting the lines apart. */
 .facts a, .check a, .event a { padding: 14px 0; margin: -14px 0; }
 .event a { display: inline-block; }
