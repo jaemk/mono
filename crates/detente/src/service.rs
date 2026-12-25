@@ -2744,6 +2744,9 @@ async fn repo_labels(state: AxumState<State>, Path(repo): Path<Repo>, by: Signed
     labels_of(state, repo.named(), by).await
 }
 
+/// How many of a repository's labels are read, in hundreds.
+const LABEL_PAGES: u32 = 10;
+
 async fn labels_of(
     AxumState(state): AxumState<State>,
     named: Named,
@@ -2752,17 +2755,14 @@ async fn labels_of(
     if !named.ok() {
         return refused(&state, jar, github::Error::NotFound);
     }
-    let path = format!("{}/labels?per_page=100", named.repo_path());
-    let read = github::get(&state, &session.token, &path).await;
-    let names = |l: Value| {
-        let all = l.as_array().cloned().unwrap_or_default();
-        Value::Array(
-            all.into_iter()
-                .map(|l| json!({ "name": l["name"], "color": l["color"] }))
-                .collect(),
-        )
+    let path = format!("{}/labels", named.repo_path());
+    let names = |page: Value| -> Vec<Value> {
+        let all = page.as_array().into_iter().flatten();
+        all.map(|l| json!({ "name": l["name"], "color": l["color"] }))
+            .collect()
     };
-    answer(&state, jar, read.map(names))
+    let read = github::get_all(&state, &session.token, &path, LABEL_PAGES, names).await;
+    answer(&state, jar, read)
 }
 
 /// The users who can be asked to review: those the repository's issues can be assigned to

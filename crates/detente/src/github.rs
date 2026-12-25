@@ -3,7 +3,11 @@
 use reqwest::Response;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::time::Duration;
+use std::{
+    future::{poll_fn, Future},
+    task::Poll,
+    time::Duration,
+};
 
 use crate::{
     session::{now, Session},
@@ -300,21 +304,31 @@ async fn refusal(answer: Response) -> Error {
     }
 }
 
-async fn read(
+/// GitHub's answer to `sent`, when it is of a success.
+async fn answered(
     state: &Resources,
     sent: reqwest::RequestBuilder,
     token: &str,
     accept: &str,
-) -> Result<Value, Error> {
+) -> Result<Response, Error> {
     let sent = sent
         .bearer_auth(token)
         .header("accept", accept)
         .header("x-github-api-version", "2022-11-28");
     let answer = reach(state, sent).await?;
     match answer.status().is_success() {
-        true => body_of(answer).await,
+        true => Ok(answer),
         false => Err(refusal(answer).await),
     }
+}
+
+async fn read(
+    state: &Resources,
+    sent: reqwest::RequestBuilder,
+    token: &str,
+    accept: &str,
+) -> Result<Value, Error> {
+    body_of(answered(state, sent, token, accept).await?).await
 }
 
 /// Asks for one of the calls of stacked pull requests, which came with a later version of the
@@ -390,6 +404,61 @@ pub fn understood<'a, T: Deserialize<'a>>(body: &'a [u8]) -> Result<T, Error> {
 pub async fn get(state: &Resources, token: &str, path: &str) -> Result<Value, Error> {
     let url = format!("{}{path}", state.config.api_url);
     read(state, state.http.get(url), token, JSON).await
+}
+
+/// What each of `asked` comes to, in their order, waiting for all of them at once.
+pub async fn together<F: Future>(asked: impl IntoIterator<Item = F>) -> Vec<F::Output> {
+    let asked = asked.into_iter().map(|one| (Box::pin(one), None));
+    let mut asked: Vec<_> = asked.collect();
+    poll_fn(|cx| {
+        for (one, done) in asked.iter_mut().filter(|(_, done)| done.is_none()) {
+            if let Poll::Ready(output) = one.as_mut().poll(cx) {
+                *done = Some(output);
+            }
+        }
+        match asked.iter().all(|(_, done)| done.is_some()) {
+            true => Poll::Ready(()),
+            false => Poll::Pending,
+        }
+    })
+    .await;
+    asked.into_iter().filter_map(|(_, done)| done).collect()
+}
+
+/// The number of a list's last page, as the `Link` header of its first says when there are more.
+fn last_page(link: &str) -> Option<u32> {
+    let last = link.split(',').find(|to| to.contains("rel=\"last\""))?;
+    let page = last
+        .split(['?', '&', '>'])
+        .find_map(|part| part.strip_prefix("page="))?;
+    page.parse().ok()
+}
+
+/// The `rows` of each page of the list at `path`, of `most` hundreds: the first page says how many
+/// there are, and the others are asked for at once.
+pub async fn get_all<F: Fn(Value) -> Vec<Value>>(
+    state: &Resources,
+    token: &str,
+    path: &str,
+    most: u32,
+    rows: F,
+) -> Result<Vec<Value>, Error> {
+    let rows = &rows;
+    let page = |number: u32| async move {
+        let url = format!("{}{path}?per_page=100&page={number}", state.config.api_url);
+        let answer = answered(state, state.http.get(url), token, JSON).await?;
+        let link = answer
+            .headers()
+            .get("link")
+            .and_then(|link| link.to_str().ok());
+        let last = link.and_then(last_page).unwrap_or(number);
+        Ok::<_, Error>((rows(body_of(answer).await?), last))
+    };
+    let (mut all, last) = page(1).await?;
+    for next in together((2..=last.min(most)).map(page)).await {
+        all.extend(next?.0);
+    }
+    Ok(all)
 }
 
 /// As [`get`], with what people wrote as the HTML GitHub makes of it (`body_html`).
@@ -510,12 +579,7 @@ async fn get_as(
     within: Duration,
 ) -> Result<Response, Error> {
     let url = format!("{}{path}", state.config.api_url);
-    let sent = state.http.get(url).bearer_auth(token);
-    let answer = reach(state, sent.header("accept", accept).timeout(within)).await?;
-    match answer.status().is_success() {
-        true => Ok(answer),
-        false => Err(refusal(answer).await),
-    }
+    answered(state, state.http.get(url).timeout(within), token, accept).await
 }
 
 pub async fn delete(state: &Resources, token: &str, path: &str) -> Result<Value, Error> {
@@ -1409,6 +1473,17 @@ mutation($id: ID!) { deleteRef(input: { refId: $id }) { clientMutationId } }"#;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_last_page_of_a_list_is_the_one_its_link_names() {
+        let to = |page: u32, rel: &str| {
+            format!("<https://api.github.com/repositories/5/labels?per_page=100&page={page}>; rel=\"{rel}\"")
+        };
+        let more = [to(2, "next"), to(11, "last")].join(", ");
+        assert_eq!(last_page(&more), Some(11));
+        assert_eq!(last_page(&to(1, "first")), None);
+        assert_eq!(last_page("<https://x/labels>; rel=\"last\""), None);
+    }
 
     #[test]
     fn a_refusal_says_what_was_wrong() {
