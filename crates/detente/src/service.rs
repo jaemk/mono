@@ -152,6 +152,8 @@ pub fn router(state: State) -> Router {
         .route("/api/pulls", get(pulls))
         .route("/api/pull/{owner}/{repo}/{number}", get(pull))
         .route("/api/pull/{owner}/{repo}/{number}/said", get(pull_said))
+        .route("/api/pull/{owner}/{repo}/{number}/older", get(older))
+        .route("/api/issue/{owner}/{repo}/{number}/head", get(issue_head))
         .route("/api/pull/{owner}/{repo}/{number}/files", get(files))
         .route("/api/pull/{owner}/{repo}/{number}/viewed", get(viewed))
         .route("/api/pull/{owner}/{repo}/{number}/commits", get(commits))
@@ -347,9 +349,17 @@ async fn github_issues_path(Path(repo): Path<Repo>) -> Response {
     }
 }
 
-async fn github_new_issue_path(Path(repo): Path<Repo>) -> Response {
+/// A new issue's GitHub path, with what the link says it starts as.
+async fn github_new_issue_path(
+    Path(repo): Path<Repo>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
+) -> Response {
+    let query = query.map_or(String::new(), |query| format!("?{query}"));
     match repo.named().ok() {
-        true => Redirect::to(&format!("/issue/{}/{}/new", repo.owner, repo.repo)).into_response(),
+        true => {
+            let (owner, repo) = (&repo.owner, &repo.repo);
+            Redirect::to(&format!("/issue/{owner}/{repo}/new{query}")).into_response()
+        }
         false => StatusCode::NOT_FOUND.into_response(),
     }
 }
@@ -1014,6 +1024,60 @@ async fn issue(
         issue => Ok(issue),
     });
     answer(&state, jar, issue)
+}
+
+/// What an issue is now (DWEB-31).
+async fn issue_head(
+    AxumState(state): AxumState<State>,
+    Path(named): Path<Named>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    if !named.ok() {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    let read = github::graphql(
+        &state,
+        &session.token,
+        github::ISSUE_HEAD,
+        named.variables(),
+    );
+    let read = read.await;
+    answer(
+        &state,
+        jar,
+        read.map(|mut d| d["repository"]["issue"].take()),
+    )
+}
+
+#[derive(Deserialize)]
+struct Before {
+    before: String,
+}
+
+/// The comments of an issue or a pull request before a place in them (DWEB-90).
+async fn older(
+    AxumState(state): AxumState<State>,
+    Path(named): Path<Named>,
+    Query(Before { before }): Query<Before>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    if !named.ok() || !cursor_ok(&before) {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
+        return refusal;
+    }
+    let query = format!("{}{}", github::OLDER, github::SAID);
+    let mut variables = named.variables();
+    variables["before"] = before.into();
+    let read = github::graphql(&state, &session.token, &query, variables).await;
+    let found = read.and_then(
+        |mut data| match data["repository"]["it"]["comments"].take() {
+            Value::Null => Err(github::Error::NotFound),
+            comments => Ok(comments),
+        },
+    );
+    answer(&state, jar, found)
 }
 
 /// How many lines of the code a thread was on are sent, for an outdated one to show (DWEB-12).
@@ -2101,12 +2165,15 @@ struct NewIssue {
     title: String,
     #[serde(default)]
     body: String,
-    /// Those of the template it was started from.
+    /// Those of the template it was started from, and those added.
     #[serde(default)]
     labels: Vec<String>,
+    #[serde(default)]
+    assignees: Vec<String>,
 }
 
-/// The templates a repository has for issues (DWEB-81).
+/// What a repository has for writing issues: its templates, where else it sends people, whether one
+/// may start from nothing, and what the reader may do there (DWEB-81).
 async fn templates(
     AxumState(state): AxumState<State>,
     Path(repo): Path<Repo>,
@@ -2119,14 +2186,26 @@ async fn templates(
     let variables = json!({ "owner": named.owner, "name": named.repo });
     let read = github::graphql(&state, &session.token, github::TEMPLATES, variables).await;
     let found = read.map(|mut read| {
-        let found = read["repository"]["issueTemplates"].take();
+        let mut read = read["repository"].take();
+        let found = read["issueTemplates"].take();
         let row = |mut t: Value| {
             let labels = t["labels"]["nodes"].as_array().cloned().unwrap_or_default();
             t["labels"] = labels.into_iter().map(|mut l| l["name"].take()).collect();
             t
         };
         let all = found.as_array().cloned().unwrap_or_default();
-        Value::Array(all.into_iter().map(row).collect())
+        // The repository says where they lead, so only to a site.
+        let mut links = read["contactLinks"].as_array().cloned().unwrap_or_default();
+        links.retain(|link| {
+            (link["url"].as_str())
+                .is_some_and(|url| url.starts_with("https://") || url.starts_with("http://"))
+        });
+        json!({
+            "templates": all.into_iter().map(row).collect::<Vec<_>>(),
+            "blank": read["isBlankIssuesEnabled"] != false,
+            "links": links,
+            "viewerPermission": read["viewerPermission"],
+        })
     });
     answer(&state, jar, found)
 }
@@ -2146,6 +2225,7 @@ async fn new_issue(
         title,
         body,
         labels,
+        assignees,
     } = new;
     let title = title.trim();
     if !title_ok(title) {
@@ -2157,9 +2237,15 @@ async fn new_issue(
     if labels.len() > 20 || labels.iter().any(|l| l.is_empty() || l.len() > 200) {
         return bad(jar, "Not a label.");
     }
+    if assignees.len() > 10 || !assignees.iter().all(|login| login_ok(login)) {
+        return bad(jar, "Not a GitHub user.");
+    }
     let mut sent = json!({ "title": title, "body": body });
     if !labels.is_empty() {
         sent["labels"] = labels.into();
+    }
+    if !assignees.is_empty() {
+        sent["assignees"] = assignees.into();
     }
     let path = format!("{}/issues", named.repo_path());
     let done = github::post(&state, &session.token, &path, sent).await;
@@ -2170,6 +2256,9 @@ async fn new_issue(
 fn title_ok(title: &str) -> bool {
     !title.is_empty() && title.chars().count() <= 256 && !title.contains('\n')
 }
+
+/// Why an issue is closed.
+const CLOSED_AS: [&str; 3] = ["completed", "not_planned", "duplicate"];
 
 #[derive(Deserialize)]
 struct Reaction {
@@ -2489,7 +2578,7 @@ enum Act {
         open: bool,
         #[serde(default)]
         issue: bool,
-        /// Why an issue is closed: `completed` or `not_planned`.
+        /// Why an issue is closed, one of `CLOSED_AS`.
         reason: Option<String>,
     },
     Assignee {
@@ -2777,7 +2866,7 @@ async fn act(
         } => {
             let mut sent = json!({ "state": if open { "open" } else { "closed" } });
             if let Some(reason) = reason {
-                if !issue || open || !["completed", "not_planned"].contains(&reason.as_str()) {
+                if !issue || open || !CLOSED_AS.contains(&reason.as_str()) {
                     return bad(jar, "Not a reason to close.");
                 }
                 sent["state_reason"] = reason.into();
