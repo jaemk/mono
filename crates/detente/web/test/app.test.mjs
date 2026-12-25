@@ -7255,9 +7255,12 @@ test("a wide window has the files beside the code, and the two sides beside each
   assert.equal(view.querySelector(".columns details.files").open, true, "the files are open");
   assert.equal(view.querySelector(".pair"), null, "one column until asked");
   const box = [...view.querySelectorAll(".wrap label")].find((l) => /Side by side/.test(l.textContent)).querySelector("input");
+  const one = view.querySelector(".file");
   box.checked = true;
   box.dispatchEvent(new window.Event("change"));
+  assert.deepEqual([one.isConnected, view.querySelector(".skeleton")], [true, null], "the page stays until it is made anew");
   await settle(window);
+  assert.equal(one.isConnected, false);
   const texts = (root) => [...root.querySelectorAll(":scope > .ln")].map((l) => l.querySelector(".c").textContent);
   const pairs = [...view.querySelectorAll(".pair")].map((p) => [...p.children].map(texts));
   assert.deepEqual(pairs, [[["two"], ["TWO", "<script>"]], [["x"], ["y no newline at end"]]]);

@@ -486,7 +486,7 @@ tab to tab.
 ### DWEB-60
 From 1000px wide, a pull request's files are listed in a column beside the code that stays
 while scrolling, and "Side by side" (kept in the browser) shows the old and new code next to
-each other. Narrower, there is one column whatever was chosen.
+each other, where the reader was. Narrower, there is one column whatever was chosen.
 
 ### DWEB-61
 A pull request is read in two parts at once: its header, checks, and reviewers, which show as
