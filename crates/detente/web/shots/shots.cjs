@@ -99,12 +99,20 @@ const held = () => {
   const { contexts } = checked.commit.statusCheckRollup;
   const job = (c, databaseId, conclusion) => ({ ...c, databaseId, conclusion, checkSuite: { workflowRun: { databaseId: 9 } } });
   const nodes = contexts.nodes.map((c, i) => (i === 2 ? job(c, 77, "FAILURE") : i > 2 && i < 6 ? job(c, 77 + i, "CANCELLED") : c));
+  const [first, ...threads] = fixture.pull.reviewThreads.nodes;
   const rollup = (more) => ({ totalCount: COMMITS.length, nodes: [{ commit: { statusCheckRollup: { state: "FAILURE", contexts: { totalCount: nodes.length, nodes: more } } } }] });
   return { ...fixture.pull, number: HELD, mergeStateStatus: "BLOCKED", reviewDecision: "REVIEW_REQUIRED", viewerCanUpdate: true, viewerCanEnableAutoMerge: true, viewerCanUpdateBranch: true,
     commits: rollup(nodes), required: rollup([{ databaseId: 77, isRequired: true }]), repository: { ...RULES, viewerDefaultMergeMethod: "SQUASH" },
+    reviewThreads: { totalCount: threads.length + 2, nodes: [first, { ...first, id: "PRRT_was", isOutdated: true, line: null }, ...threads] },
     labels: { nodes: [{ name: "enhancement", color: "a2eeef" }, { name: "gh-skill", color: "5319e7" }] },
     latestReviews: { nodes: [{ databaseId: 8, state: "COMMENTED", author: { __typename: "Bot", login: "copilot-pull-request-reviewer" } }] }, latestOpinionatedReviews: null };
 };
+
+// The reader's own, of one commit, about which nothing was said yet.
+const OWN = 15241;
+const own = () => ({ ...fixture.pull, number: OWN, viewerDidAuthor: true, viewerCanUpdate: true, mergeStateStatus: "CLEAN", reviewDecision: null, repository: RULES,
+  commits: { ...fixture.pull.commits, totalCount: 1 }, comments: { totalCount: 0, nodes: [] }, reviews: { totalCount: 0, nodes: [] }, reviewThreads: { totalCount: 0, nodes: [] },
+  reviewRequests: { nodes: [] }, latestReviews: { nodes: [] }, latestOpinionatedReviews: null, linked: null, milestone: null, body: "It says **who** is asked." });
 
 const { author, comments, createdAt, bodyHTML } = fixture.pull;
 const TASKS = [["x", "Read the tree once"], [" ", "Batch the blobs with GraphQL, 100 at a time, and spill the largest ones to disk"], [" ", "Say how far along it is"]];
@@ -197,7 +205,7 @@ function answer(url) {
   if (at === "/api/notifications") return { rows: NOTES, more: false };
   if (at === "/api/pulls") return fixture.pulls;
   if (at.endsWith("/stack")) return { [STACKED]: STACK, [CHAINED]: CHAIN }[at.split("/").at(-2)];
-  if (/^\/api\/pull\/[^/]+\/[^/]+\/\d+(\/said)?$/.test(at)) return at.includes(HELD) ? held() : at.includes(STACKED) || at.includes(CHAINED) ? { ...inStack(Number(at.split("/")[5])), ...(merged && { state: "MERGED" }) } : fixture.pull;
+  if (/^\/api\/pull\/[^/]+\/[^/]+\/\d+(\/said)?$/.test(at)) return at.includes(HELD) ? held() : at.includes(OWN) ? own() : at.includes(STACKED) || at.includes(CHAINED) ? { ...inStack(Number(at.split("/")[5])), ...(merged && { state: "MERGED" }) } : fixture.pull;
   if (at.startsWith("/api/repo/") && at.endsWith("/files")) return { files: FILES, more: false };
   if (at.endsWith("/files")) return fixture.files;
   if (at.endsWith("/range")) {
@@ -224,7 +232,7 @@ function answer(url) {
   if (at.endsWith("/latest")) return { sha: "c".repeat(40), message: "Speed up `gh skill install` with GraphQL batching", author: "BagToad", date: RUN.startedAt };
   if (at.endsWith("/rendered")) return { html: README };
   if (at.endsWith("/viewed")) return { viewed: [fixture.files[1].path], changed: [fixture.files[0].path] };
-  if (at.endsWith("/commits")) return COMMITS;
+  if (at.endsWith("/commits")) return at.includes(OWN) ? COMMITS.slice(0, 1) : COMMITS;
   if (at.endsWith("/commits/checks")) return Object.fromEntries(COMMITS.map((c, i) => [c.sha, ["SUCCESS", "SUCCESS", "FAILURE", "PENDING", null][i]]));
   if (at.endsWith("/head")) {
     const comments = { nodes: at.includes(HELD) ? [{ id: "IC_new", viewerDidAuthor: false, author: { login: "BagToad" } }] : [] };
@@ -389,9 +397,9 @@ function answer(url) {
     await shot("split");
   }
   await open(`/pr/cli/cli/${number}`, ".ln");
-  for (const name of ["Linked issues", "Milestone and"]) await page.locator("details.card > summary", { hasText: name }).click();
-  await page.locator("details.card", { hasText: "Linked issues" }).evaluate((e) => e.scrollIntoView());
-  await shot("more");
+  await page.locator("details.card > summary", { hasText: "Details" }).click();
+  await page.locator("details.card:has(.detail)").evaluate((e) => e.scrollIntoView());
+  await shot("details");
   await to("#review");
   await shot("review");
   await unfold();
@@ -405,9 +413,9 @@ function answer(url) {
   await page.locator("#merge").getByRole("button", { name: "Merge 2 pull requests" }).click();
   await to("#merge");
   await shot("stack-merge");
-  await page.locator("details.card > summary", { hasText: "Reviewers" }).click();
+  await page.locator("details.card > summary", { hasText: "Details" }).click();
   await page.getByRole("button", { name: /^Dismiss the review/ }).first().click();
-  await page.locator("details.card > summary", { hasText: "Reviewers" }).evaluate((e) => e.scrollIntoView());
+  await page.locator("details.card:has(.detail)").evaluate((e) => e.scrollIntoView());
   await shot("dismiss");
   await page.locator("details.thread[open] textarea").first().fill("Done in the last commit.");
   await page.locator("details.thread[open] .compose").first().evaluate((e) => e.scrollIntoView({ block: "center" }));
@@ -458,16 +466,29 @@ function answer(url) {
   await to("#merge");
   await shot("merged");
   await open(`/pr/cli/cli/${HELD}`, ".ln");
-  await page.locator("details.card > summary", { hasText: "Labels" }).click();
-  await page.locator("details.card > summary", { hasText: "Reviewers" }).click();
+  await page.locator("details.card:has(.detail)").evaluate((e) => e.scrollIntoView({ block: "center" }));
+  await shot("folds");
   await page.locator("details.card > summary", { hasText: "Checks" }).click();
   await page.locator("details.quiet > summary", { hasText: "cancelled" }).click();
   await page.locator("details.card:has(.quiet)").evaluate((e) => e.scrollIntoView());
   await shot("held-checks");
+  await page.locator(".file").first().evaluate((e) => e.scrollIntoView());
+  await page.locator(".head > .dots").first().click();
+  await shot("file-menu");
+  await page.locator(".head > .sheet button", { hasText: "Resolve all" }).click();
+  await shot("file-asked");
+  await page.locator(".mark").first().evaluate((e) => e.scrollIntoView({ block: "center" }));
+  await shot("file-end");
   await to("#merge");
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await page.locator(".banner").waitFor();
   await shot("held-merge");
+  await open(`/pr/cli/cli/${OWN}`, ".ln");
+  await page.locator("details.card", { hasText: "Description" }).locator("summary").first().click();
+  await shot("own");
+  await page.locator("#bar > button", { hasText: "Merge" }).click();
+  await page.locator("#bar > button", { hasText: "More" }).click();
+  await shot("own-end");
   await open("/commit/cli/cli/ccccccc", ".ln");
   await shot("commit");
   await open("/code/cli/cli?find=NewClient", ".piece");

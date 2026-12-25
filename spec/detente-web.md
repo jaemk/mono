@@ -72,8 +72,8 @@ Times are relative (`3h ago`, `2w ago`, `5mo ago`, `2y ago`) with the date as th
 colored chip (open, draft, merged, closed), and what a title has between backticks is code.
 
 ### DWEB-11
-A pull request's page shows its title, state, branches, checks (failed first), reviewers,
-description, and conversation, then its files in one scroll. A description of more than about 12
+A pull request's page shows its title, state, branches,
+description, conversation, checks (failed first), and details (DWEB-105), then its files in one scroll. A description of more than about 12
 lines is cut until "Show all". A file's name stays
 at the top of the screen while its lines are scrolled. Each line has its number (the column as
 wide as the file's largest), a `+` or `-` sign, and its code. Long lines wrap where a word ends
@@ -100,9 +100,10 @@ of more than 10 files finds those with some words in their path.
 Buttons at the bottom go to the next open thread ("Threads n") and the next file not viewed
 ("Files n"; to the next of any when all are viewed), an arrow beside each goes back, and "Review n"
 goes to the review box, n being the comments pending. Back goes to viewed files too, and from within
-a file to its start. From a thread resolved since, both go on from where it is. The files near it get
-their lines first, so it stays where it was scrolled to; those further off get theirs when they are
-near the screen.
+a file to its start. Threads are gone through in the order they have on the page: from the one gone
+to last while it is in sight, also when it was resolved since, else from the top of the screen. The
+files near it get their lines first, so it stays where it was scrolled to; those further off get
+theirs when they are near the screen.
 
 ### DWEB-15
 Where GitHub has more than is shown (files past 3000, older comments, more threads), the page
@@ -169,7 +170,7 @@ archived but not of a repository named. GitHub's `/<owner>/<repo>/pulls` and `/i
 host redirect there, and the first page's box also opens `owner/repo`.
 
 ### DWEB-24
-A menu above the files shows all changes, the changes since the user's last review (when the
+A menu above the files, where there is more than one commit, shows all changes, the changes since the user's last review (when the
 head has moved since), or one commit's (the commits listed newest first). A commit's
 changes are only read: no threads, viewed marks, or line comments. Those since a review and those
 of the newest commit take comments (DWEB-86), but have no viewed marks. When the branch was
@@ -301,7 +302,7 @@ waiting, and one over 24 MiB is as one GitHub cuts short. Each login may make 12
 reads (files, logs, searches, ranges) a minute; more are answered 429 with `Retry-After`.
 
 ### DWEB-39
-A file's section has "Comment on file", which starts a thread on the file as a whole
+The menu at a file's head (DWEB-107) has "Comment on file", which starts a thread on the file as a whole
 (`subject_type: file`), and "View file", which shows the head's file (5000 lines at most, its
 added lines marked) in place of the diff until "View changes" or until the file or a thread in it is
 gone to. The files of a range, a commit, or a comparison have "View file" too.
@@ -413,12 +414,12 @@ the visit.
 
 ### DWEB-53
 Settings are kept in the browser and offered on the first page: the theme (the system's,
-light, or dark), the code's size, and the tab width. A pull request's bar has More: the top,
-the files, the checks, the merge box, sharing the page's link (the system's share sheet, else
+light, or dark), the code's size, and the tab width. A pull request's bar has More: the top, and of
+the conversation, checks, commits, files, stack, review, and merge box those there are and the bar does not lead to, sharing the page's link (the system's share sheet, else
 the clipboard), reading it again, GitHub, and on a wide screen the desktop app
 (`detente://pr/...`). With a keyboard, `j` and `k` go through the
 files, `n` and `p` the open threads, and `v` marks the file gone to as viewed or not. Resolved
-threads can be hidden, and a file's open threads resolved together. A page is a skeleton
+threads can be hidden, and a file's open threads resolved together, asked about first. A page is a skeleton
 until it is read; the page is not announced whole on every change, a file's header names the
 body it opens, and the keys stay on a comment once it is posted.
 
@@ -522,9 +523,9 @@ where it is installed; the refusal without it says so, and leads to where it is 
 
 ### DWEB-65
 What GitHub's own pages of a pull request and an issue offer besides, by what the user may do
-there. A card, "Milestone and notifications", puts it in one of the open milestones or takes it out, subscribes to it or
-not, and locks the conversation (asked about first) or unlocks it. Cards list the issues a pull
-request closes, and for an issue its pull requests, the issue it is part of, its sub-issues, and the
+there. The details (DWEB-105) put it in one of the open milestones or take it out, subscribe to it or
+not, and lock the conversation (asked about first) or unlock it. They list the issues a pull
+request closes; cards list for an issue its pull requests, the issue it is part of, its sub-issues, and the
 issues it is blocked by. The description takes reactions as a comment does. A
 comment can be hidden for everyone, with one of GitHub's reasons, and unhidden; a hidden one is a
 line saying why until it is asked for. A merged pull request can be reverted, which opens a pull
@@ -841,6 +842,28 @@ A pull request read again on the page, by the banner, Refresh, "Resolve all", or
 comments, shows the same line of the same file as before at the same height, or the review when that was in
 sight. Where the line is gone it is the file, and where the file is, the start of the files. A reader who
 moves on while it is read stays there.
+
+### DWEB-105
+What is set on a pull request or an issue is in one fold, "Details", whose line says only what is set: the
+review's state (else how many reviewers), who is assigned, labels, milestone, the issues it closes, and that
+it is locked, by name when there is one and counted when there are more. In it each has a row, with what sets it
+at the end of the row for who may, and what is set under it; what is neither set nor the reader's to set has
+none. What can be picked is read when the fold first opens. The conversation comes right after the description;
+where nobody said anything it is "Activity", and where nothing happened either it is not there. "Hide resolved
+threads" is there once a thread is resolved.
+
+### DWEB-106
+What can not be used in a pull request's bar gives its place to what can. Without open threads to go to,
+"Viewed" is there while a file is left to view: it marks the one being read (the first not viewed from the top
+of the screen on), which brings the next one up, and above the files it goes to the first. On one's own open
+pull request the button to the review is "Merge" and leads to the merge box, for who may merge it, until
+comments wait to be sent; there, and once a pull request is merged, the review is only a comment and called so.
+
+### DWEB-107
+A file ends in one button as wide as the screen, "Mark viewed". What else can be done to it is in a menu at its
+head, in reach wherever in it one reads: a comment on the file, the whole file or back to its changes, editing
+it, and resolving its open threads when there are several, which says how many of them are outdated. The menu
+goes when something else is touched, or with Escape.
 
 ### DWEB-120
 A run says beside how it stands how many of its jobs failed, or are done while it goes on ("failed: 2 of 14
