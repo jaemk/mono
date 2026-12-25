@@ -484,12 +484,13 @@ An app connects with OAuth 2.1 (an authorization code, with PKCE S256), given th
 `<NOD_REAL_HOSTNAME>/nod/mcp`. Nod is the authorization server: its metadata is at
 `/.well-known/oauth-authorization-server` and `/.well-known/oauth-protected-resource`, with and
 without `/nod/mcp` after them, an app registers itself at `/nod/oauth/register` (RFC 7591), and gets
-and revokes tokens at `/nod/oauth/token` and `/nod/oauth/revoke`. The addresses it registers to send
-people back to must be ones nod knows (`NOD_AGENT_REDIRECTS`, comma separated, where one ending in
-`*` is the start of others; by default those that Google and Anthropic list for Gemini and Claude), or
-http on the member's own computer, where the port may change. They are logged when an app registers,
-and the one it used is logged when a member connects it. Of the apps that nobody has connected, the
-1,000 registered last are kept.
+and revokes tokens at `/nod/oauth/token` and `/nod/oauth/revoke`. If it says what its token is for
+(`resource`, RFC 8707), that must be the address it was given or the site alone. The addresses it
+registers to send people back to must be ones nod knows (`NOD_AGENT_REDIRECTS`, comma separated, where
+one ending in `*` is the start of others; by default those that Google and Anthropic list for Gemini
+and Claude), or http on the member's own computer, where the port may change. They are logged when an
+app registers, and the one it used is logged when a member connects it. An app that nod refuses is
+logged with the reason. Of the apps that nobody has connected, the 1,000 registered last are kept.
 
 `/nod/connect` asks the member, once signed in, whether to allow it. It shows the name the app gave,
 cut to 40 characters and in a box that sets it apart from nod's words, the host it sends them back
