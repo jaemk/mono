@@ -1542,7 +1542,24 @@
     }
   }
 
-  async function inboxPage(current) {
+  /**
+   * What was done with notifications in this tab, by their ids: those `read` since the inbox was opened, as
+   * they were listed, and when those `done` with were updated last.
+   */
+  const inbox = {
+    get: () => {
+      try { return { read: {}, done: {}, ...JSON.parse(window.sessionStorage.getItem("inbox")) }; } catch { return { read: {}, done: {} }; }
+    },
+    set: (part) => {
+      try { window.sessionStorage.setItem("inbox", JSON.stringify({ ...inbox.get(), ...part })); } catch { /* they are as GitHub says */ }
+    },
+    read: (note) => inbox.set({ read: { ...inbox.get().read, [note.id]: { ...note, unread: false } } }),
+    /** Notes that `note` is done with, or `not`. */
+    done: ({ id, updatedAt }, not = false) => inbox.set({ done: { ...inbox.get().done, [id]: not ? undefined : updatedAt } }),
+  };
+
+  /** The notifications (DWEB-83), or them come `back` to: then those read meanwhile are still where they were. */
+  async function inboxPage(current, back) {
     document.title = "Notifications";
     const { login: user, wide, wider } = await account();
     if (user && !wide) {
@@ -1562,6 +1579,7 @@
     // Those of one repository, of the ones listed.
     const repos = new Set(of && [of]);
     const only = el("select", { class: "quick", "aria-label": "Repository", "aria-current": of ? "true" : undefined, on: { change: () => location.assign(to(which, only.value)) } });
+    if (!back) inbox.set({ read: {} });
     const until = new Date().toISOString();
     const first = await ask(`/api/notifications?${asks}page=1`);
     if (!current()) return null;
@@ -1587,12 +1605,15 @@
       const seen = () => {
         if (!unseen.has(id)) return;
         unseen.get(id)();
+        inbox.read({ ...note, from: asks });
         // Sent though the page is left for what it is about.
         reach(`/api/notifications/${id}`, { method: "POST", keepalive: true, headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "read" }) }).catch(() => {});
       };
       const done = el("button", { type: "button", class: "tick", "aria-label": `Done with ${title}`, title: "Done", on: { click: async () => {
         done.disabled = true;
         said.textContent = "";
+        // By now, as a list that is on its way may still have it.
+        inbox.done(note);
         try {
           await send(`/api/notifications/${id}`, { action: "done" });
           settle(id);
@@ -1602,6 +1623,7 @@
           next?.querySelector(".tick").focus({ preventScroll: true });
           draw();
         } catch (error) {
+          inbox.done(note, true);
           said.textContent = error.message;
           done.disabled = false;
         }
@@ -1618,8 +1640,16 @@
     };
     let longer = false;
     const add = (found) => {
-      const fresh = found.rows.filter(({ id }) => !listed.has(id));
-      for (const { id } of fresh) listed.set(id, true);
+      const { read, done } = inbox.get();
+      const shows = ({ id, updatedAt }) => !listed.has(id) && !(done[id] >= updatedAt);
+      const fresh = found.rows.filter(shows).map((note) => (read[note.id]?.updatedAt >= note.updatedAt ? { ...note, unread: false } : note));
+      // GitHub no longer lists those that were read: they go before the first that is older.
+      for (const note of Object.values(read)) {
+        if (note.from !== asks || !shows(note) || fresh.some(({ id }) => id === note.id)) continue;
+        const at = fresh.findIndex(({ updatedAt }) => updatedAt < note.updatedAt);
+        if (at >= 0 || !found.more) fresh.splice(at < 0 ? fresh.length : at, 0, note);
+      }
+      for (const { id, unread } of fresh) listed.set(id, unread || which === "all");
       list.append(...fresh.map(row));
       for (const { repo } of fresh) repos.add(repo);
       only.replaceChildren(el("option", { value: "" }, of ? "Every repository" : "Repository"), ...[...repos].sort().map((repo) => el("option", { value: repo, selected: repo === of }, repo)));
@@ -7159,7 +7189,7 @@
    * stays until then, and so does the place in it.
    */
   function resumed(away) {
-    if (listed && away > 5 * 60000) start({ again: true, kept: () => {} });
+    if (listed && away > 5 * 60000) start({ again: true, back: true, kept: () => {} });
   }
   // A page the browser kept and shows again on going back is as old as when it was left.
   window.addEventListener("pageshow", (event) => {
@@ -7515,8 +7545,8 @@
       fold("Merged", others.filter((b) => b.merged), (b) => to(b.name)));
   }
 
-  /** Reads the page of the address, or it `again`: then what is shown of it stays until the new one is there, and `kept` is given why it can not be. A pull request also shows what was `said` of a review. */
-  function start({ again = false, said, kept = unread } = {}) {
+  /** Reads the page of the address, or it `again`: then what is shown of it stays until the new one is there, and `kept` is given why it can not be. A pull request also shows what was `said` of a review, and the inbox whether it is come `back` to. */
+  function start({ again = false, back = false, said, kept = unread } = {}) {
     // The site leads there too, but is not asked when the worker has the page (DWEB-98).
     const short = /^\/(issue|commit|run)(\/[^/]+\/[^/]+)$/.exec(location.pathname);
     if (short) window.history.replaceState(null, "", `/${short[1]}s${short[2]}`);
@@ -7569,7 +7599,7 @@
       : browse ? codePage(browse[1], browse[2], current, again)
       : past ? { commits: commitsPage, releases: releasesPage, branches: branchesPage }[past[1]](past[2], past[3])
       : run ? runPage(run[1], run[2], run[3], current) : runs ? runsPage(runs[1], runs[2])
-      : location.pathname === "/search" ? searchPage() : location.pathname === "/notifications" ? inboxPage(current) : home()), again && kept);
+      : location.pathname === "/search" ? searchPage() : location.pathname === "/notifications" ? inboxPage(current, back) : home()), again && kept);
   }
 
   // The menu over the bar, or at a file's head, goes when something else is touched.
@@ -7596,7 +7626,7 @@
   window.addEventListener("error", (event) => report(event.error || event.message));
   window.addEventListener("unhandledrejection", (event) => report(event.reason));
 
-  const started = start();
+  const started = start({ back: window.performance.getEntriesByType?.("navigation")[0]?.type === "back_forward" });
   // A worker keeps the shell, so the app opens when the network is slow or away.
   window.navigator.serviceWorker?.register("/sw.js").catch(() => {});
   return { started, parsePatch, lineChanges, rowOf, named, ago, grammar, highlight, code, resumed, wordChanges, suggestionOf, fenced, ticked };
