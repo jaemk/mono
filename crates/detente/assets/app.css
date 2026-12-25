@@ -463,6 +463,11 @@ p[role=status]:empty { display: none; }
   /* The files stay beside what is read, above the bar. */
   .columns > :first-child { position: sticky; top: 0; max-height: calc(100vh - 64px); overflow-y: auto; }
   .columns .files .to .path { flex-basis: 100%; }
+  /* Folded, they are a strip that says what it is, and the code has the rest. */
+  .columns:has(.files:not([open])) { grid-template-columns: 48px minmax(0, 1fr); }
+  .columns .files:not([open]) > summary { writing-mode: vertical-rl; }
+  /* What is written is no wider than a readme is. */
+  main:has(.columns) :is(.thread, details.card:not(.files) > .body, .edit, #review > .pad) { max-width: 1000px; }
   .ln .twin { display: block; }
   /* What is under a line is under it on its side, whichever comes first. */
   .pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-auto-flow: dense; background: var(--panel); }
