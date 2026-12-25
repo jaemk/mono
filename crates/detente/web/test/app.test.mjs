@@ -4689,7 +4689,7 @@ test("a mention is finished with a tap, and an issue has a bar", async () => {
 
 test("a block of code in what was written is copied by its button", async () => {
   const issue = { id: "I_9", number: 9, title: "Nine", url: "https://github.com/o/r/issues/9", state: "OPEN", createdAt: when, updatedAt: when, author: { login: "ann" },
-    bodyHTML: "<ul><li>Run<pre><code>make <span>it</span>\n  now\n</code></pre></li></ul><p><code>inline</code></p>", comments: { totalCount: 0, nodes: [] }, repository: { viewerPermission: "READ" } };
+    bodyHTML: "<ul><li>Run<pre><code>make <span>it</span>\n  now\n</code></pre></li></ul><p><code>--inline</code> <code>cargo test --workspace --all</code></p>", comments: { totalCount: 0, nodes: [] }, repository: { viewerPermission: "READ" } };
   const later = [];
   const { view, window } = await page("/issue/o/r/9", { "/api/issue/o/r/9": issue }, (w) => {
     const real = w.setTimeout.bind(w);
@@ -4697,6 +4697,8 @@ test("a block of code in what was written is copied by its button", async () => 
   });
   const copies = view.querySelectorAll("button.copy");
   assert.equal(copies.length, 1);
+  // What is short is not cut between lines.
+  assert.deepEqual([...view.querySelectorAll("code.whole")].map((code) => code.textContent), ["--inline"]);
   const [copy] = copies;
   // Not allowed by the browser: it is selected.
   copy.click();
@@ -4803,16 +4805,17 @@ test("a long issue reads its older comments, says what became of it, and tells o
   const issue = (extra = {}) => ({ id: "I_9", number: 9, title: "Nine", url: "https://github.com/o/r/issues/9", state: "OPEN", createdAt: when, updatedAt: when, author: ann, viewerCanUpdate: true,
     bodyHTML: "<p>Slow</p>", body: "Slow", issueType: { name: "Bug" }, reactionGroups: [{ content: "THUMBS_UP", viewerHasReacted: false, reactors: { totalCount: 3 } }],
     blockedBy: { totalCount: 1, nodes: [{ ...of(4), title: "First", state: "OPEN" }] }, labels: { nodes: [{ name: "bug", color: "ff0000" }] },
-    comments: { totalCount: 4, pageInfo: { hasPreviousPage: true, startCursor: "abc=" }, nodes: [said("<p>third</p>", { id: "IC_3" }), said("<p>last</p>", { id: "IC_4" })] },
+    comments: { totalCount: 4, pageInfo: { hasPreviousPage: true, startCursor: "abc=" }, nodes: [said("<p>third</p>", { id: "IC_3", createdAt: at(1) }), said("<p>last</p>", { id: "IC_4" })] },
     repository: { viewerPermission: "READ" }, ...extra });
-  const timelineItems = { nodes: [
+  const before = (day) => `2018-01-0${day}T00:00:00Z`;
+  const timelineItems = { nodes: [{ ...event("Locked", 1), createdAt: before(2) },
     event("Assigned", 1, { assignee: ann }), event("Assigned", 2, { assignee: { login: "bo" } }), event("Unassigned", 3, { assignee: { login: "bo" } }), event("Unassigned", 4, { assignee: ann }),
     event("Milestoned", 5, { milestoneTitle: "1.0" }), event("Demilestoned", 6, { milestoneTitle: "1.0" }), event("MarkedAsDuplicate", 7, { canonical: of(3, "Issue", "o/other") }),
     event("MarkedAsDuplicate", 8, { canonical: null }), event("Transferred", 9, { fromRepository: { nameWithOwner: "o/old" } }), event("Transferred", 10, {}), event("Locked", 11), event("Unlocked", 12),
     event("Closed", 13, { stateReason: "NOT_PLANNED" }), event("Closed", 14, { stateReason: "COMPLETED", closer: of(7, "PullRequest") }),
     event("Closed", 15, { stateReason: "DUPLICATE" }), event("Closed", 16, { closer: { __typename: "Commit", oid: COMMIT, abbreviatedOid: "ccccccc", repository: { nameWithOwner: "o/r" } } }),
   ] };
-  const older = { totalCount: 4, pageInfo: { hasPreviousPage: false }, nodes: [said("<p>first</p>", { id: "IC_1" }), said("<p>second</p>", { id: "IC_2" })] };
+  const older = { totalCount: 4, pageInfo: { hasPreviousPage: false }, nodes: [said("<p>first</p>", { id: "IC_1", createdAt: before(1) }), said("<p>second</p>", { id: "IC_2", createdAt: before(3) })] };
   const given = { "/api/who": { login: "me" }, "/api/issue/o/r/9": issue({ timelineItems }), "/api/pull/o/r/9/older?before=abc%3D": [502, { error: "GitHub said 502" }],
     "/api/issue/o/r/9/head": { state: "OPEN", comments: { nodes: [{ id: "IC_4", author: ann }, { id: "IC_5", author: ann }] } },
     "/api/comment/I_9/react": [{ content: "THUMBS_UP", viewerHasReacted: true, reactors: { totalCount: 4 } }] };
@@ -4842,6 +4845,8 @@ test("a long issue reads its older comments, says what became of it, and tells o
   button(talk(), "Load older comments (2)").click();
   await settle(window);
   assert.deepEqual(texts(), ["first", "second", "third", "last"]);
+  // With what happened among them, which was left out before.
+  assert.deepEqual([...talk().querySelectorAll(".said, .event")].slice(0, 3).map((e) => e.className), ["said", "event small", "said"]);
   assert.match(talk().querySelector("summary").textContent, /Conversation \(4\)/);
   assert.equal(button(talk(), "Load older comments (0)"), undefined);
 
