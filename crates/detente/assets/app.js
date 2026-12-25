@@ -1527,7 +1527,21 @@
     author: ["yours"], comment: ["you commented"], state_change: ["you changed it"], ci_activity: ["Actions"], manual: ["subscribed"], subscribed: ["watching"],
   };
 
-  /** What GitHub tells the reader of, each to be opened or done with (DWEB-83). */
+  /**
+   * Marks the notifications `ids` as `action` says ("read", or "done"), and gives those it was done to
+   * to `each`. GitHub takes them one by one, so it can be some of them.
+   */
+  async function several(action, ids, each) {
+    let taken = 0;
+    for (let at = 0; at < ids.length; at += 50) {
+      const some = ids.slice(at, at + 50).map(Number);
+      const { done } = await send("/api/notifications/several", { action, ids: some });
+      done.map(String).forEach(each);
+      taken += done.length;
+      if (done.length < some.length) throw new Error(`GitHub took ${taken} of ${ids.length}. Try again for the others.`);
+    }
+  }
+
   async function inboxPage(current) {
     document.title = "Notifications";
     const { login: user, wide, wider } = await account();
@@ -1555,18 +1569,24 @@
     /** The notifications listed, by their id, and whether each is still in the list at GitHub. */
     const listed = new Map();
     const settle = (id) => { if (which !== "all") listed.set(id, false); };
+    /** What draws each that is not read as read, by its id. */
+    const unseen = new Map();
     const list = el("div", {});
     const row = (note) => {
       const { id, title, repo, number, kind, reason, updatedAt, path, url, author } = note;
       const [why, asked] = REASONS[reason] || [String(reason).replaceAll("_", " ")];
       const said = el("span", { class: "small bad", role: "status" });
       const dot = note.unread && el("span", { class: "news", role: "img", "aria-label": "Unread", title: "Unread" });
-      const seen = () => {
-        if (made.classList.contains("seen")) return;
+      if (note.unread) unseen.set(id, () => {
+        unseen.delete(id);
         made.classList.add("seen");
         dot.remove();
         settle(id);
         draw();
+      });
+      const seen = () => {
+        if (!unseen.has(id)) return;
+        unseen.get(id)();
         // Sent though the page is left for what it is about.
         reach(`/api/notifications/${id}`, { method: "POST", keepalive: true, headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "read" }) }).catch(() => {});
       };
@@ -1576,6 +1596,7 @@
         try {
           await send(`/api/notifications/${id}`, { action: "done" });
           settle(id);
+          unseen.delete(id);
           const next = made.nextElementSibling || made.previousElementSibling;
           made.remove();
           next?.querySelector(".tick").focus({ preventScroll: true });
@@ -1613,15 +1634,21 @@
       add(await ask(`/api/notifications?${asks}page=${page}`));
       deep.set("", page);
     }) } }, "Load more");
-    const all = el("button", { type: "button", on: { click: () => sure(all.parentElement, `Mark all${of && ` of ${of}`} as read?`, "Mark as read", () => act([all], status, async () => {
-      await send("/api/notifications", { until, ...(of && { repo: of }) });
-      await start();
-    })) } }, "Mark all as read");
+    // GitHub marks all there are at once, but not those one takes part in: these are the ones listed.
+    const mine = which === "mine";
+    const all = el("button", { type: "button", on: { click: () => {
+      const ids = [...unseen.keys()];
+      sure(all.parentElement, `Mark ${mine ? plural(ids.length, "notification") : `all${of && ` of ${of}`}`} as read?`, "Mark as read", () => act([all], status, async () => {
+        if (mine) await several("read", ids, (id) => unseen.get(id)?.());
+        else await send("/api/notifications", { until, ...(of && { repo: of }) });
+        await refreshed();
+      }));
+    } } }, mine ? "Mark these as read" : "Mark all as read");
     const nothing = el("p", { class: "pad muted" }, which === "all" ? "No notifications." : "Nothing unread.");
     const draw = () => {
       nothing.hidden = list.childNodes.length > 0 || longer;
       more.hidden = !longer;
-      all.hidden = !list.querySelector(".note:not(.seen)");
+      all.hidden = !unseen.size;
     };
     const tabs = [["", "Unread"], ["mine", "Participating"], ["all", "All"]].map(([is, label]) =>
       el("a", { href: to(is, of), "aria-current": is === which ? "page" : undefined }, label));

@@ -5273,9 +5273,16 @@ test("notifications are opened, done with, and marked read", async () => {
   await settle(window);
   assert.deepEqual(notes().map((n) => n.querySelector("b").textContent), ["Note 1", "Note 3", "Note 4"]);
   assert.equal(button(view, "Load more").hidden, true);
-  given["/api/notifications?page=1"] = { rows: [], more: false };
+  // All are marked, and the list is read again in place of what shows, which stays when it can not be.
+  given["/api/notifications?page=1"] = [502, { error: "GitHub is away" }];
   button(view, "Mark all as read").click();
   assert.equal(sent.some((s) => s.body.until), false, "asked first");
+  button(view, "Mark as read").click();
+  await settle(window);
+  assert.match(view.querySelector("[role=alert]").textContent, /GitHub is away\. What is shown is from before\./);
+  assert.equal(notes().length, 3);
+  given["/api/notifications?page=1"] = { rows: [], more: false };
+  button(view, "Mark all as read").click();
   button(view, "Mark as read").click();
   await settle(window);
   assert.ok(Date.now() - Date.parse(sent.find((s) => s.body.until).body.until) < 60e3);
@@ -5284,10 +5291,29 @@ test("notifications are opened, done with, and marked read", async () => {
   // Those of one repository, once there are more.
   const only = (of) => of.view.querySelector("select[aria-label=Repository]");
   const listing = [note("1"), note("2", { repo: "a/b" })];
-  const both = await page("/notifications?show=mine", { "/api/who": who, "/api/notifications?participating=true&page=1": { rows: listing, more: false } });
+  const gives = { "/api/who": who, "/api/notifications?participating=true&page=1": { rows: listing, more: false } };
+  const both = await page("/notifications?show=mine", gives);
   assert.deepEqual([only(both).hidden, only(both).value, [...only(both).options].map((o) => o.textContent)], [false, "", ["Repository", "a/b", "o/r"]]);
   only(both).value = "a/b";
   only(both).dispatchEvent(new both.window.Event("change"));
+
+  // Of those the reader takes part in, only the ones listed are marked: GitHub would mark all others too.
+  gives["/api/notifications/several"] = { done: [1] };
+  button(both.view, "Mark these as read").click();
+  assert.match(both.view.textContent, /Mark 2 notifications as read\?/);
+  button(both.view, "Mark as read").click();
+  await settle(both.window);
+  assert.deepEqual(both.sent.splice(0), [{ url: "/api/notifications/several", body: { action: "read", ids: [1, 2] } }]);
+  assert.match(both.view.textContent, /GitHub took 1 of 2\. Try again for the others\./);
+  assert.deepEqual([...both.view.querySelectorAll(".note")].map((n) => n.classList.contains("seen")), [true, false]);
+  gives["/api/notifications/several"] = { done: [2] };
+  gives["/api/notifications?participating=true&page=1"] = { rows: [], more: false };
+  button(both.view, "Mark these as read").click();
+  assert.match(both.view.textContent, /Mark 1 notification as read\?/);
+  button(both.view, "Mark as read").click();
+  await settle(both.window);
+  assert.deepEqual(both.sent.map((s) => s.body), [{ action: "read", ids: [2] }]);
+  assert.match(both.view.textContent, /Nothing unread\./);
   const one = await page("/notifications?repo=a/b", { "/api/who": who, "/api/notifications?repo=a%2Fb&page=1": { rows: [listing[1]], more: false }, "POST /api/notifications": {} });
   assert.deepEqual([only(one).hidden, only(one).value], [false, "a/b"]);
   assert.deepEqual([...one.view.querySelectorAll(".tabs a")].map((a) => a.getAttribute("href")), ["/notifications?repo=a%2Fb", "/notifications?show=mine&repo=a%2Fb", "/notifications?show=all&repo=a%2Fb"]);
