@@ -64,7 +64,8 @@ The first page lists the open pull requests waiting for the user's review, their
 ones they reviewed. Its one box opens what names a pull request or a repository (`owner/repo#number`,
 `owner/repo`, a GitHub URL, also of an issue, a commit, a comparison, or code) and searches for anything else (DWEB-35). Who is signed in,
 the repositories link, and signing out are at the foot. Every page has Refresh, as a home screen
-app has no reload, and a list is read again when the page shows after 5 minutes hidden. Times are
+app has no reload, and a list is read again when the page shows after 5 minutes hidden or is gone back to,
+what is shown staying in place until then. Times are
 relative (`3h ago`, `2w ago`, `5mo ago`, `2y ago`) with the date as their title, a state is a
 colored chip (open, draft, merged, closed), and what a title has between backticks is code.
 
@@ -101,7 +102,8 @@ stays where it was scrolled to; those further off get theirs when they are near 
 ### DWEB-15
 Where GitHub has more than is shown (files past 3000, older comments, more threads), the page
 says so with a link to it there. Lists (the first page's, a repository's, a search's) read the
-rest 50 at a time with "Load more". Of more than 100 checks, the rest are linked.
+rest 50 at a time with "Load more", as far as GitHub's search gives them (1000), with a link to it for
+the others. Of more than 100 checks, the rest are linked.
 
 ## Writing
 
@@ -150,7 +152,7 @@ there is nothing to install, so neither is.
 ### DWEB-23
 `/pr/<owner>/<repo>` lists the repository's pull requests and `/issues/<owner>/<repo>` its issues,
 most recently updated first: the open ones, or the closed ones (`state=closed`), and of those what
-GitHub's search qualifiers in a box find (`q`). They are of `/api/search`, which leaves out what is
+GitHub's search qualifiers in a box find (`q`), where `#12` opens that one. They are of `/api/search`, which leaves out what is
 archived but not of a repository named. GitHub's `/<owner>/<repo>/pulls` and `/issues` on the site's
 host redirect there, and the first page's box also opens `owner/repo`.
 
@@ -252,11 +254,12 @@ One that fails to load is a link to GitHub.
 
 ### DWEB-35
 `/search?q=` searches pull requests with GitHub's search and its qualifiers (`repo:`, `label:`,
-`author:`, ...). The first page and a repository's page lead to it.
+`author:`, ...). The first page and a repository's page lead to it. A tap cuts what is found down to the
+open or the closed ones, and sorts them. The address of one, or `owner/repo#12`, is opened. The last 8
+searches are kept in the browser for each login, to be done again from the page before one is typed.
 
 ### DWEB-36
-The search can be of issues instead (`&issues=true`), which open on GitHub. A repository's page
-links to its open issues.
+The search can be of issues instead (`&issues=true`), a tap away with what is typed.
 
 ### DWEB-37
 The site has a web app manifest and icons, so it can be added to a phone's home screen.
@@ -543,7 +546,8 @@ puts it quoted in the box it is answered in. A reply being written to a thread i
 ### DWEB-75
 A repository's list of pull requests or issues is cut down with a tap to those waiting for the reader's
 review, theirs, assigned to them, or with a label. Each adds its qualifier to the filter or takes it
-out, so they go together and with what is typed. The rows of every list show the first 5 labels.
+out, so they go together and with what is typed. They can be sorted by when they were updated or opened,
+or by their comments, which adds a `sort:` qualifier; one typed holds too. The rows of every list show the first 5 labels.
 
 ### DWEB-76
 Tapping the search box of the first page offers the repositories opened lately, then the others the
@@ -596,7 +600,8 @@ in, or all, 50 at a time. Each says why GitHub sent it, what asks something of t
 and how its pull request or issue stands. A tap opens it, at the comment it is for, and marks it read;
 the circle beside it marks it done, which takes it off the list. All can be marked read (asked first), but
 for those that came since the list was read. What has no page here leads to GitHub. The first page has a
-bell with how many are not read. GitHub gives them to an OAuth app's token only (DWEB-48): signed in with
+bell with how many are not read. When there are more repositories than one, those of one can be chosen
+(`repo=OWNER/NAME`), and marked read. GitHub gives them to an OAuth app's token only (DWEB-48): signed in with
 the GitHub App there is no bell, and the page says so and offers the other sign in.
 
 ### DWEB-84

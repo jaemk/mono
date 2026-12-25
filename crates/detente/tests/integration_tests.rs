@@ -770,6 +770,10 @@ async fn site_with(config: Config) -> (TestServer, GitHub) {
         .route("/user/repos", get(repositories))
         .route("/notifications", get(notified).put(notified))
         .route(
+            "/repos/{owner}/{repo}/notifications",
+            get(notified).put(notified),
+        )
+        .route(
             "/notifications/threads/{id}",
             patch(notified).delete(notified),
         )
@@ -3251,9 +3255,23 @@ async fn notifications_are_read_and_done_with_by_an_oauth_sign_in() {
             "/api/notifications",
             json!({ "until": "2026-12-20T00:00:00.000Z" }),
         ),
+        (
+            "/api/notifications",
+            json!({ "until": "2026-12-20T00:00:00.000Z", "repo": "o/r" }),
+        ),
     ] {
         write(&server, path, sent).await.assert_status_ok();
     }
+    // Those of one repository.
+    let of = server.get("/api/notifications?repo=o/r&brief=true").await;
+    of.assert_status_ok();
+    for odd in ["o", "o/r/s", "o/..", "o%3F/r"] {
+        let odd = server.get(&format!("/api/notifications?repo={odd}")).await;
+        odd.assert_status_not_found();
+    }
+    let odd = json!({ "until": "2026-12-20T00:00:00.000Z", "repo": "../r" });
+    let odd = write(&server, "/api/notifications", odd).await;
+    odd.assert_status_not_found();
     let wrong = json!({ "until": "yesterday, about noon" });
     let wrong = write(&server, "/api/notifications", wrong).await;
     wrong.assert_status_bad_request();
@@ -3279,6 +3297,12 @@ async fn notifications_are_read_and_done_with_by_an_oauth_sign_in() {
             json!(["PATCH", "/notifications/threads/70", {}]),
             json!(["DELETE", "/notifications/threads/70", null]),
             json!(["PUT", "/notifications", read]),
+            json!(["PUT", "/repos/o/r/notifications", read]),
+            json!([
+                "GET",
+                "/repos/o/r/notifications?all=false&participating=false&per_page=50&page=1",
+                null
+            ]),
         ]
     );
 }

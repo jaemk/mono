@@ -30,6 +30,8 @@ struct Which {
     participating: bool,
     #[serde(default)]
     page: u32,
+    /// Only those of this repository (`owner/name`).
+    repo: Option<String>,
     /// Without how each stands, to count them.
     #[serde(default)]
     brief: bool,
@@ -123,6 +125,18 @@ async fn stand(state: &State, token: &str, rows: &mut [Value]) {
     }
 }
 
+/// Where the notifications are at GitHub's API: all, or those of `repo` alone. None when that is
+/// no name of one.
+fn place(repo: Option<&str>) -> Option<String> {
+    let Some(repo) = repo else {
+        return Some("/notifications".to_owned());
+    };
+    let (owner, repo) = repo.split_once('/')?;
+    let (owner, repo) = (owner.to_owned(), repo.to_owned());
+    let named = Repo { owner, repo }.named();
+    (named.ok()).then(|| format!("{}/notifications", named.repo_path()))
+}
+
 /// The notifications not read yet, or `all`, the latest first.
 async fn listed(
     AxumState(state): AxumState<State>,
@@ -132,11 +146,14 @@ async fn listed(
     if !session.wide {
         return needs_oauth(jar);
     }
+    let Some(place) = place(which.repo.as_deref()) else {
+        return refused(&state, jar, github::Error::NotFound);
+    };
     if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
         return refusal;
     }
     let path = format!(
-        "/notifications?all={}&participating={}&per_page={LISTED}&page={}",
+        "{place}?all={}&participating={}&per_page={LISTED}&page={}",
         which.all,
         which.participating,
         which.page.max(1)
@@ -170,13 +187,15 @@ async fn listed(
 struct Until {
     /// When the list was read: what came since stays unread.
     until: String,
+    /// Only those of this repository (`owner/name`).
+    repo: Option<String>,
 }
 
-/// Marks all notifications up to a time as read.
+/// Marks all notifications up to a time as read, or those of a repository.
 async fn read_all(
     AxumState(state): AxumState<State>,
     Writer(SignedIn { session, jar }): Writer,
-    Json(Until { until }): Json<Until>,
+    Json(Until { until, repo }): Json<Until>,
 ) -> Response {
     if !session.wide {
         return needs_oauth(jar);
@@ -185,8 +204,11 @@ async fn read_all(
     if !(20..=30).contains(&until.len()) || !until.chars().all(plain) {
         return bad(jar, "Not a time.");
     }
+    let Some(place) = place(repo.as_deref()) else {
+        return refused(&state, jar, github::Error::NotFound);
+    };
     let sent = json!({ "last_read_at": until, "read": true });
-    let done = github::put(&state, &session.token, "/notifications", sent).await;
+    let done = github::put(&state, &session.token, &place, sent).await;
     answer(&state, jar, done.map(|_| json!({ "done": true })))
 }
 
