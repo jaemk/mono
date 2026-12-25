@@ -162,6 +162,13 @@ async fn graphql(
         ] } } } })
     } else if query.contains("headRefOid state") {
         json!({ "repository": { "pullRequest": { "headRefOid": "c", "state": "OPEN" } } })
+    } else if query.contains("before: $before") {
+        let comments =
+            json!({ "totalCount": 3, "nodes": [], "pageInfo": { "hasPreviousPage": false } });
+        match body["variables"]["number"] == 8 {
+            true => json!({ "repository": { "it": { "comments": comments } } }),
+            false => json!({ "repository": { "it": null } }),
+        }
     } else if query.contains("issue(number") {
         match body["variables"]["number"] == 8 {
             true => json!({ "repository": { "issue": { "title": "Eight" } } }),
@@ -179,8 +186,14 @@ async fn graphql(
         }
     } else if query.contains("issueTemplates") {
         let labels = json!({ "nodes": [{ "name": "bug" }] });
-        let template = json!({ "name": "Bug", "title": "[Bug] ", "about": "It breaks", "body": "## Steps", "labels": labels });
-        json!({ "repository": { "issueTemplates": [template] } })
+        let template = json!({ "name": "Bug", "filename": "bug.md", "title": "[Bug] ", "about": "It breaks", "body": "## Steps", "labels": labels });
+        json!({ "repository": {
+            "issueTemplates": [template], "isBlankIssuesEnabled": false, "viewerPermission": "TRIAGE",
+            "contactLinks": [
+                { "name": "Forum", "about": "Ask", "url": "https://x" },
+                { "name": "Odd", "about": "Ask", "url": "javascript:alert(1)" },
+            ],
+        } })
     } else if query.contains("pullRequestTemplates") {
         let branch = |name: &str, date: &str, user: Value| {
             let author = json!({ "name": "Ann", "user": user });
@@ -2326,6 +2339,9 @@ async fn milestones_locks_reverts_queues_and_new_issues_go_to_github() {
         server.get("/o/r/issues/new").await.header("location"),
         "/issue/o/r/new"
     );
+    let started = server.get("/o/r/issues/new?title=a%20b&labels=bug").await;
+    let to = "/issue/o/r/new?title=a%20b&labels=bug";
+    assert_eq!(started.header("location"), to);
     server
         .get("/api/pull/o/r/7/milestones")
         .expect_failure()
@@ -2403,6 +2419,12 @@ async fn milestones_locks_reverts_queues_and_new_issues_go_to_github() {
     open(json!({ "title": " It breaks ", "body": "how" }))
         .await
         .assert_json(&json!({ "number": 12 }));
+    open(json!({ "title": "x", "assignees": ["ann"] }))
+        .await
+        .assert_status_ok();
+    open(json!({ "title": "x", "assignees": ["a/b"] }))
+        .await
+        .assert_status_bad_request();
     open(json!({ "title": " " }))
         .await
         .assert_status_bad_request();
@@ -2418,6 +2440,7 @@ async fn milestones_locks_reverts_queues_and_new_issues_go_to_github() {
             json!(["DELETE", "/repos/o/r/issues/7/lock", null]),
             json!(["POST", "/repos/o/r/git/refs", { "ref": "refs/heads/feat/x", "sha": commit }]),
             json!(["POST", "/repos/o/r/issues", { "title": "It breaks", "body": "how" }]),
+            json!(["POST", "/repos/o/r/issues", { "title": "x", "body": "", "assignees": ["ann"] }]),
         ]
     );
     assert_eq!(
@@ -2440,10 +2463,14 @@ async fn templates_are_read_tasks_ticked_and_the_base_changed() {
     let templates = "/api/repo/o/r/templates";
     server.get(templates).await.assert_status_unauthorized();
     sign_in(&server).await;
-    server.get(templates).await.assert_json(&json!([{
-        "name": "Bug", "title": "[Bug] ", "about": "It breaks", "body": "## Steps",
-        "labels": ["bug"],
-    }]));
+    server.get(templates).await.assert_json(&json!({
+        "templates": [{
+            "name": "Bug", "filename": "bug.md", "title": "[Bug] ", "about": "It breaks",
+            "body": "## Steps", "labels": ["bug"],
+        }],
+        "links": [{ "name": "Forum", "about": "Ask", "url": "https://x" }],
+        "blank": false, "viewerPermission": "TRIAGE",
+    }));
     let odd = server.get("/api/repo/o/r%20x/templates").await;
     odd.assert_status_not_found();
     let open = |labels: Value| {
@@ -3004,6 +3031,23 @@ async fn issues_are_read_edited_and_closed() {
         .get("/api/issue/o/r/9")
         .await
         .assert_status_not_found();
+    let head = server.get("/api/issue/o/r/8/head").await;
+    head.assert_json(&json!({ "title": "Eight" }));
+    // DWEB-90: the comments before those it came with.
+    let older = server.get("/api/pull/o/r/8/older?before=Y3Vy%3D").await;
+    older.assert_json(
+        &json!({ "totalCount": 3, "nodes": [], "pageInfo": { "hasPreviousPage": false } }),
+    );
+    let with = json!({ "owner": "o", "name": "r", "number": 8, "before": "Y3Vy=" });
+    assert_eq!(asked(&github, "variables").last(), Some(&with));
+    for path in [
+        "/api/pull/o/r/9/older?before=Y3Vy",
+        "/api/pull/o/r/8/older?before=%22",
+        "/api/pull/o/..%2Fx/8/older?before=Y3Vy",
+        "/api/issue/o/..%2Fx/8/head",
+    ] {
+        server.get(path).await.assert_status_not_found();
+    }
     server
         .get("/api/issue/o/..%2Fx/8")
         .await

@@ -226,9 +226,9 @@ label at a time, so labels the page did not read stay. The picker lists only lab
 pull request.
 
 ### DWEB-31
-While a pull request is shown, it is checked every minute, and when the page is shown again, for
-new commits or a change of state; a banner then offers to reload it. It also says when someone else
-commented or reviewed, which can be put off. Its checks' combined state,
+While a pull request or an issue is shown, it is checked every minute, and when the page is shown again,
+for new commits or a change of state; a banner then offers to reload it. It also says when someone else
+commented or reviewed, which can be put off. A pull request's checks' combined state,
 its review, and whether it can be merged are asked with that, every 30 seconds while checks run, and
 the checks, reviewers, and merge box are shown again when one changes, the card staying open.
 
@@ -288,10 +288,12 @@ over 3 seconds, so the home screen app opens offline and says "You are offline."
 have loaded.
 
 ### DWEB-42
-`/issue/OWNER/NAME/N` shows an issue: its description, assignees, labels, comments, and what
-happened to it (labels, renames, mentions, closing). It can be commented on, and by one who
-may change it: edited, labeled, assigned, closed as completed or as not planned, and reopened.
-GitHub's own path (`/OWNER/NAME/issues/N`) leads to it, as do issues in a search.
+`/issue/OWNER/NAME/N` shows an issue: its type, description, assignees, labels, comments, and what
+happened to it (labels, assignees, milestones, renames, mentions, and by what and as what it was
+closed). It can be commented on, and by one who may change it: edited, labeled, assigned, closed as
+completed, as not planned, or as a duplicate, and reopened. A locked one has no box to comment in for
+those who may not write to the repository. GitHub's own path (`/OWNER/NAME/issues/N`) leads to it, as do
+issues in a search. The number of a pull request is shown as that, and the other way around.
 
 ### DWEB-43
 What the reader may not do is not offered: labels, assignees, and reviewer requests take
@@ -471,7 +473,8 @@ where it is installed; the refusal without it says so, and leads to where it is 
 What GitHub's own pages of a pull request and an issue offer besides, by what the user may do
 there. A card, "Milestone and notifications", puts it in one of the open milestones or takes it out, subscribes to it or
 not, and locks the conversation (asked about first) or unlocks it. Cards list the issues a pull
-request closes, and for an issue its pull requests, the issue it is part of, and its sub-issues. A
+request closes, and for an issue its pull requests, the issue it is part of, its sub-issues, and the
+issues it is blocked by. The description takes reactions as a comment does. A
 comment can be hidden for everyone, with one of GitHub's reasons, and unhidden; a hidden one is a
 line saying why until it is asked for. A merged pull request can be reverted, which opens a pull
 request and links to it, and a branch that was deleted is restored at the last commit. Where the
@@ -592,7 +595,9 @@ A task (`- [ ]`) in the description of a pull request or an issue is ticked, or 
 who may edit it. Only the description is sent, and it is refused when it was edited since the page read it.
 Editing an open pull request can put it into another branch, which reads its changes again. A new
 issue starts from one of the repository's templates (`/templates`), with its title, text, and labels; what
-was written already stays above it. With something in an issue's comment box, closing or reopening it
+was written already stays above it. The address can say how it starts, as GitHub's does (`title`, `body`,
+`labels`, `template`). One with triage access chooses labels and can take it on. The repository's other
+places to ask are linked, and GitHub where it takes only its forms, which are not shown here. With something in an issue's comment box, closing or reopening it
 sends that first ("Comment and close").
 
 ### DWEB-82
@@ -653,3 +658,7 @@ lines marked where the changes show them. A file that is not on the page is link
 `/branches/OWNER/NAME` lists a repository's branches, the default one first and then the one committed to
 last, found by a part of the name. Each leads to its code, and to its open pull request or else to its
 comparison with the default branch, from which one is opened. The top of a repository's code leads there.
+
+### DWEB-90
+A conversation is read from its last comments. Those before are read when asked for, 50 at a time
+(`/older?before=`), and put above the others, which stay where they are on the screen.

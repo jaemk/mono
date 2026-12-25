@@ -51,6 +51,7 @@ h2 { font-size: 15px; margin: 20px 16px 4px; }
 .tabs > .quick[aria-current=true] { border-color: var(--accent); color: var(--accent); font-weight: 600; }
 .tabs > select.quick { padding-right: 6px; font-size: 16px; }
 .tabs > .quick[hidden] { display: none; }
+.tabs.from { padding-bottom: 12px; }
 .listed > h2 { display: none; }
 .tag { display: inline-flex; gap: 5px; align-items: center; color: var(--muted); }
 .tag::before { content: ""; flex: none; width: 9px; height: 9px; border-radius: 50%; background: var(--label, var(--muted)); box-shadow: 0 0 0 1px var(--line); }
@@ -127,7 +128,10 @@ footer { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; mar
 .chip.merged { color: light-dark(#7a3cc4, #b083f0); }
 .chip.closed { color: var(--bad); }
 .chip.done { color: light-dark(#7a3cc4, #b083f0); }
-.chip.not-planned { color: var(--muted); }
+.chip.not-planned, .chip.duplicate { color: var(--muted); }
+details.card[open] > summary .within { display: none; }
+.within { font-weight: 400; overflow-wrap: anywhere; }
+.within .tag { margin-right: 8px; }
 .turns { display: contents; }
 .landing { max-width: 640px; margin: 0 auto; padding-bottom: 48px; }
 .landing h1 { font-size: 28px; margin-top: 24px; }
@@ -249,7 +253,7 @@ button.good.primary { background: var(--good); border-color: var(--good); color:
 select, input, textarea { font-size: 16px; }
 input[type=checkbox] { accent-color: var(--fill); min-height: 0; width: 18px; height: 18px; padding: 0; vertical-align: -3px; }
 .wrap { display: flex; flex-wrap: wrap; gap: 0 16px; padding: 0 16px; }
-.wrap label { display: inline-flex; gap: 8px; align-items: center; min-height: 44px; }
+.wrap label, .edit label { display: inline-flex; gap: 8px; align-items: center; min-height: 44px; }
 .wrap input { margin: 0; }
 .wrap .keys { flex-basis: 100%; }
 .react[aria-pressed=true] { border-color: var(--accent); }

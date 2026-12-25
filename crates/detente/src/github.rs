@@ -585,7 +585,8 @@ query($owner: String!, $name: String!) {
 pub const TEMPLATES: &str = r#"
 query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
-    issueTemplates { name title about body labels(first: 20) { nodes { name } } }
+    viewerPermission isBlankIssuesEnabled contactLinks { name about url }
+    issueTemplates { name filename title about body labels(first: 20) { nodes { name } } }
   }
 }"#;
 
@@ -676,6 +677,7 @@ query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
       id number title url state isDraft createdAt updatedAt body bodyHTML viewerCanUpdate
+      reactionGroups { content viewerHasReacted reactors { totalCount } }
       assignees(first: 20) { nodes { login avatarUrl } }
       author { login avatarUrl }
       baseRefName baseRefOid headRefName headRefOid additions deletions changedFiles
@@ -734,7 +736,9 @@ pub const PULL_SAID: &str = r#"
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      comments(last: 50) { totalCount nodes { ...said } }
+      comments(last: 50) {
+        totalCount pageInfo { hasPreviousPage startCursor } nodes { ...said }
+      }
       reviews(last: 50) { totalCount nodes { submittedAt state ...said } }
       timelineItems(last: 80, itemTypes: [
         PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT, REVIEW_REQUESTED_EVENT, LABELED_EVENT,
@@ -865,19 +869,49 @@ query($owner: String!, $name: String!, $number: Int!) {
       author { login avatarUrl }
       assignees(first: 20) { nodes { login avatarUrl } }
       labels(first: 30) { nodes { name color } }
-      comments(last: 50) { totalCount nodes { ...said } }
+      issueType { name }
+      reactionGroups { content viewerHasReacted reactors { totalCount } }
+      blockedBy(first: 20) {
+        totalCount nodes { number title state stateReason repository { nameWithOwner } }
+      }
+      comments(last: 50) {
+        totalCount pageInfo { hasPreviousPage startCursor } nodes { ...said }
+      }
       timelineItems(last: 60, itemTypes: [
         CLOSED_EVENT, REOPENED_EVENT, LABELED_EVENT, UNLABELED_EVENT, RENAMED_TITLE_EVENT,
-        CROSS_REFERENCED_EVENT
+        CROSS_REFERENCED_EVENT, ASSIGNED_EVENT, UNASSIGNED_EVENT, MILESTONED_EVENT,
+        DEMILESTONED_EVENT, MARKED_AS_DUPLICATE_EVENT, TRANSFERRED_EVENT, LOCKED_EVENT, UNLOCKED_EVENT
       ]) {
         pageInfo { hasPreviousPage }
         nodes {
           __typename
-          ... on ClosedEvent { createdAt actor { login } }
+          ... on ClosedEvent {
+            createdAt actor { login } stateReason
+            closer {
+              __typename
+              ... on PullRequest { number repository { nameWithOwner } }
+              ... on Commit { oid abbreviatedOid repository { nameWithOwner } }
+            }
+          }
           ... on ReopenedEvent { createdAt actor { login } }
           ... on LabeledEvent { createdAt actor { login } label { name } }
           ... on UnlabeledEvent { createdAt actor { login } label { name } }
           ... on RenamedTitleEvent { createdAt actor { login } previousTitle currentTitle }
+          ... on AssignedEvent { createdAt actor { login } assignee { ...named } }
+          ... on UnassignedEvent { createdAt actor { login } assignee { ...named } }
+          ... on MilestonedEvent { createdAt actor { login } milestoneTitle }
+          ... on DemilestonedEvent { createdAt actor { login } milestoneTitle }
+          ... on MarkedAsDuplicateEvent {
+            createdAt actor { login }
+            canonical {
+              __typename
+              ... on PullRequest { number repository { nameWithOwner } }
+              ... on Issue { number repository { nameWithOwner } }
+            }
+          }
+          ... on TransferredEvent { createdAt actor { login } fromRepository { nameWithOwner } }
+          ... on LockedEvent { createdAt actor { login } }
+          ... on UnlockedEvent { createdAt actor { login } }
           ... on CrossReferencedEvent {
             createdAt actor { login }
             source {
@@ -888,6 +922,33 @@ query($owner: String!, $name: String!, $number: Int!) {
           }
         }
       }
+    }
+  }
+}
+fragment named on Assignee {
+  ... on User { login } ... on Bot { login } ... on Mannequin { login } ... on Organization { login }
+}"#;
+
+/// The comments of an issue or a pull request before those read already (DWEB-90).
+pub const OLDER: &str = r#"
+query($owner: String!, $name: String!, $number: Int!, $before: String!) {
+  repository(owner: $owner, name: $name) {
+    it: issueOrPullRequest(number: $number) {
+      ... on Issue { comments(last: 50, before: $before) { ...page } }
+      ... on PullRequest { comments(last: 50, before: $before) { ...page } }
+    }
+  }
+}
+fragment page on IssueCommentConnection {
+  totalCount pageInfo { hasPreviousPage startCursor } nodes { ...said }
+}"#;
+
+/// What an issue is now, to tell of what is new on it while it is shown (DWEB-31).
+pub const ISSUE_HEAD: &str = r#"
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      state comments(last: 10) { nodes { id viewerDidAuthor author { login } } }
     }
   }
 }"#;

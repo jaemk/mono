@@ -507,7 +507,7 @@
     const state = of.state || "OPEN";
     const word = state === "OPEN" ? (of.isDraft ? "draft" : "open") : state.toLowerCase();
     // An issue closed as done is not one refused.
-    const how = { COMPLETED: "done", NOT_PLANNED: "not planned" }[state === "CLOSED" && of.stateReason];
+    const how = { COMPLETED: "done", NOT_PLANNED: "not planned", DUPLICATE: "duplicate" }[state === "CLOSED" && of.stateReason];
     return el("span", { class: `chip ${how ? how.replace(" ", "-") : word}` }, how ? `closed, ${how}` : word);
   }
   /** Scrolls the row of tabs `tab` is in, if it must, so it shows. */
@@ -547,6 +547,8 @@
     const at = `${owner}/${repo.replace(/\.git$/, "")}`;
     if (number) return `/pr/${at}/${number}${commentIn(text) || (CHANGE.exec(text.trim()) || [""])[0]}`;
     const [, kind, what] = /^(\w+)\/([^?#]+)/.exec(rest) || [];
+    const fresh = kind === "issues" && /^new\/?$/.test(what);
+    if (fresh) return `/issue/${at}/new${/\?[^#]+/.exec(rest)?.[0] || ""}`;
     if (kind === "issues" && /^\d+/.test(what)) return `/issue/${at}/${parseInt(what, 10)}${commentIn(text)}`;
     const pushed = kind === "pull" && /^new\/(.+)/.exec(what);
     if (pushed) return `/pr/${at}/new?${new URLSearchParams({ head: decoded(pushed[1]) })}`;
@@ -631,8 +633,9 @@
   function here(href) {
     let url;
     try { url = new URL(href); } catch { return null; }
-    if (url.hostname !== "github.com" || url.search) return null;
     const [, owner, repo, kind, what = "", sub, sha = ""] = url.pathname.replace(/\/$/, "").split("/");
+    // What a new issue starts as is in its address.
+    if (url.hostname !== "github.com" || (url.search && !(kind === "issues" && what === "new"))) return null;
     const at = `${owner}/${repo}`;
     const numbered = /^\d+$/.test(what);
     const hex = /^[0-9a-f]{7,40}$/;
@@ -649,7 +652,7 @@
       releases: () => !what || (what === "tag" && sub),
       branches: () => !what,
       tags: () => !what,
-      issues: () => !what || (numbered && !sub),
+      issues: () => !what || (!sub && (numbered || what === "new")),
       actions: () => !what || (what === "runs" && /^\d+$/.test(sub)),
     }[kind];
     return known?.() ? named(url.href) : null;
@@ -1278,7 +1281,9 @@
         });
       });
     }
-    return card("Description", true, clamped(drawn), status);
+    if (!pull.reactionGroups) return card("Description", true, clamped(drawn), status);
+    const { shown, pick } = reactions(pull, status);
+    return card("Description", true, clamped(drawn), el("div", { class: "buttons acts" }, shown, pick), status);
   }
 
   const EMOJI = {
@@ -1378,6 +1383,31 @@
   }
 
   /**
+   * The reactions to `of`, a comment or a description: those there are, each to be joined or
+   * taken back, and one to `pick`. What fails is said in `status`.
+   */
+  function reactions(of, status, after = () => {}) {
+    const shown = el("span", { class: "reactions" });
+    const draw = () => {
+      shown.replaceChildren(...(of.reactionGroups || []).filter((g) => g.reactors.totalCount).map((g) =>
+        el("button", { type: "button", class: "react", "aria-pressed": String(g.viewerHasReacted),
+          on: { click: () => react(g.content, !g.viewerHasReacted) } }, `${EMOJI[g.content] || g.content} ${g.reactors.totalCount}`)));
+    };
+    const react = (content, on) => act([], status, async () => {
+      of.reactionGroups = await send(`/api/comment/${of.id}/react`, { content, on });
+      draw();
+    });
+    draw();
+    const pick = el("select", { "aria-label": "React", on: { change: () => {
+      if (pick.value) react(pick.value, true);
+      pick.value = "";
+      after();
+    } } }, el("option", { value: "" }, "React"),
+    Object.entries(EMOJI).map(([content, emoji]) => el("option", { value: content }, emoji)));
+    return { shown, pick };
+  }
+
+  /**
    * A comment, with what the user may do to it: react, edit, delete, and commit its suggestion
    * when it is on a `thread` of the head's lines.
    */
@@ -1412,25 +1442,9 @@
         body.before(shows);
       }
     };
-    const reactions = el("span", { class: "reactions" });
-    const draw = () => {
-      reactions.replaceChildren(...(comment.reactionGroups || []).filter((g) => g.reactors.totalCount).map((g) =>
-        el("button", { type: "button", class: "react", "aria-pressed": String(g.viewerHasReacted),
-          on: { click: () => react(g.content, !g.viewerHasReacted) } }, `${EMOJI[g.content] || g.content} ${g.reactors.totalCount}`)));
-    };
-    const react = (content, on) => act([], status, async () => {
-      comment.reactionGroups = await send(`${of}/react`, { content, on });
-      draw();
-    });
-    draw();
-    const add = el("select", { "aria-label": "React", on: { change: () => {
-      if (add.value) react(add.value, true);
-      add.value = "";
-      shut();
-    } } }, el("option", { value: "" }, "React"),
-    Object.entries(EMOJI).map(([content, emoji]) => el("option", { value: content }, emoji)));
+    const { shown: reacted, pick } = reactions(comment, status, () => shut());
     // What is done less often is behind one button beside who said it.
-    const menu = el("div", { class: "buttons menu", hidden: true }, add);
+    const menu = el("div", { class: "buttons menu", hidden: true }, pick);
     const more = el("button", { type: "button", class: "dots", "aria-label": "More actions", "aria-expanded": "false", on: { click: () => shut(!menu.hidden) } }, icon("ellipsis"));
     const shut = (hidden = true) => {
       menu.hidden = hidden;
@@ -1438,7 +1452,7 @@
     };
     about.append(more);
     about.after(menu);
-    const acts = el("div", { class: "buttons acts" }, reactions);
+    const acts = el("div", { class: "buttons acts" }, reacted);
     if (quote && comment.body) {
       menu.append(el("button", { type: "button", on: { click: () => {
         shut();
@@ -1835,7 +1849,7 @@
     const self = page?.user && el("button", { type: "button", on: { click: () => save([self], page.user, true) } }, "Assign yourself");
     function draw() {
       if (self) self.hidden = names.some((name) => name.toLowerCase() === page.user.toLowerCase());
-      title.textContent = `Assignees (${names.length})`;
+      title.replaceChildren(`Assignees (${names.length})`, ...(names.length ? [" ", el("span", { class: "muted small within" }, names.join(", "))] : []));
       chips.replaceChildren(...names.map((name) => el("span", { class: "label" }, avatar(faces.get(name)), name,
         can && el("button", { type: "button", "aria-label": `Unassign ${name}`, on: { click: function () { save([this], name, false); } } }, "x"))));
       options.replaceChildren(...all.filter((name) => !names.includes(name)).map((name) => el("option", { value: name })));
@@ -1953,7 +1967,7 @@
     const can = may(pull, "TRIAGE");
     if (!names.length && !can) return null;
     function draw() {
-      title.textContent = `Labels (${names.length})`;
+      title.replaceChildren(`Labels (${names.length})`, ...(names.length ? [" ", el("span", { class: "small within" }, names.map((name) => tagged({ name, color: colors.get(name) })))] : []));
       chips.replaceChildren(...names.map((name) => el("span", { class: can ? "label" : "label only" }, tagged({ name, color: colors.get(name) }),
         can && el("button", { type: "button", "aria-label": `Remove ${name}`, on: { click: () => save(name, false) } }, "x"))));
       // Rebuilt, as a phone's picker lists hidden options too.
@@ -2445,12 +2459,12 @@
       if (document.visibilityState === "hidden" || asking || over || Date.now() < limitedUntil) return;
       asking = true;
       try {
-        const now = await ask(`${page.api}/head`);
-        const moved = now.headRefOid !== (page.tip || page.pull.headRefOid);
+        const now = await ask(`${page.issue ? page.api.replace("/pull/", "/issue/") : page.api}/head`);
+        const moved = !page.issue && now.headRefOid !== (page.tip || page.pull.headRefOid);
         if (moved) page.moved = true;
         if (moved || now.state !== page.pull.state) {
           over = true;
-          tell(moved ? "New commits were pushed. " : `It was ${now.state.toLowerCase()}. `);
+          tell(moved ? "New commits were pushed. " : `It was ${now.state === "OPEN" ? "reopened" : now.state.toLowerCase()}. `);
           return;
         }
         // Known once the conversation is here. What the reader said from elsewhere is no news.
@@ -2488,7 +2502,11 @@
    */
   function happened(item, pull) {
     const actor = who(item.actor);
-    const commit = (c) => (c ? el("a", { href: here(`${pull.url}/commits/${c.oid}`) }, el("code", {}, c.abbreviatedOid)) : "a commit");
+    const commit = (c) => (c ? el("a", { href: `/commit/${c.repository?.nameWithOwner || repoShown()}/${c.oid}` }, el("code", {}, c.abbreviatedOid)) : "a commit");
+    const numberOf = (of) => {
+      const repo = of.repository.nameWithOwner;
+      return el("a", { href: `/${of.__typename === "PullRequest" ? "pr" : "issue"}/${repo}/${of.number}` }, repo.toLowerCase() === repoShown().toLowerCase() ? `#${of.number}` : `${repo}#${of.number}`);
+    };
     const at = item.createdAt;
     switch (item.__typename) {
       case "PullRequestCommit": {
@@ -2505,7 +2523,23 @@
       case "LabeledEvent": return [at, `${actor} added the label ${item.label.name}`];
       case "UnlabeledEvent": return [at, `${actor} removed the label ${item.label.name}`];
       case "MergedEvent": return [at, `${actor} merged this into ${item.mergeRefName}`];
-      case "ClosedEvent": return [at, `${actor} closed this`];
+      case "ClosedEvent": {
+        const { closer } = item;
+        const by = closer?.oid ? commit(closer) : closer?.number && numberOf(closer);
+        const as = { NOT_PLANNED: " as not planned", DUPLICATE: " as a duplicate" }[item.stateReason] || "";
+        return [at, `${actor} closed this${as}`, ...(by ? [" by ", by] : [])];
+      }
+      case "AssignedEvent": case "UnassignedEvent": {
+        const whom = who(item.assignee);
+        const added = item.__typename === "AssignedEvent";
+        return [at, whom === actor ? `${actor} ${added ? "self-assigned this" : "removed their assignment"}` : `${actor} ${added ? "assigned" : "unassigned"} ${whom}`];
+      }
+      case "MilestonedEvent": return [at, `${actor} added this to the milestone ${item.milestoneTitle}`];
+      case "DemilestonedEvent": return [at, `${actor} took this out of the milestone ${item.milestoneTitle}`];
+      case "MarkedAsDuplicateEvent": return [at, `${actor} marked this as a duplicate`, ...(item.canonical?.number ? [" of ", numberOf(item.canonical)] : [])];
+      case "TransferredEvent": return [at, `${actor} moved this here${item.fromRepository ? ` from ${item.fromRepository.nameWithOwner}` : ""}`];
+      case "LockedEvent": return [at, `${actor} locked the conversation`];
+      case "UnlockedEvent": return [at, `${actor} unlocked the conversation`];
       case "ReopenedEvent": return [at, `${actor} reopened this`];
       case "ReadyForReviewEvent": return [at, `${actor} marked this ready for review`];
       case "AddedToStackEvent": return [at, `${actor} added this to a stack`];
@@ -2543,14 +2577,27 @@
       .map(([when, ...what]) => [Date.parse(when), () => el("div", { class: "event small" }, ...what, " ",
         el("span", { class: "muted", title: new Date(when).toLocaleString() }, ago(when, now)))]);
     const all = [...comments, ...events].sort((a, b) => a[0] - b[0]).map(([, make]) => make());
-    const older = pull.comments.totalCount > pull.comments.nodes.length
-      || pull.reviews?.totalCount > pull.reviews?.nodes.length;
+    const left = pull.comments.totalCount - pull.comments.nodes.length;
+    const place = pull.comments.pageInfo?.hasPreviousPage && pull.comments.pageInfo.startCursor;
+    const older = (left > 0 && !place) || pull.reviews?.totalCount > pull.reviews?.nodes.length;
     const before = pull.timelineItems?.pageInfo?.hasPreviousPage;
     if (!all.length) return null;
-    return card(`Conversation (${comments.length})`, open,
+    const status = el("span", { class: "small", role: "status" });
+    const more = place && page && el("button", { type: "button", on: { click: () => act([more], status, async () => {
+      const found = await ask(`${page.api}/older?${new URLSearchParams({ before: place })}`);
+      pull.comments.nodes.unshift(...found.nodes);
+      pull.comments.pageInfo = found.pageInfo;
+      // They come above what was read, which stays where it is.
+      const under = document.documentElement.scrollHeight - window.scrollY;
+      box.replaceWith(conversation(pull, Date.now(), page, true));
+      window.scrollTo(0, document.documentElement.scrollHeight - under);
+    }) } }, `Load older comments (${left})`);
+    const box = card(`Conversation (${comments.length}${more ? ` of ${comments.length + left}` : ""})`, open,
+      more && el("p", { class: "buttons" }, more, status),
       (older || before) && el("p", { class: "muted small" },
         outside(pull.url, `Older ${older ? "comments" : "events"} are on GitHub.`)),
       ...all);
+    return box;
   }
 
   /**
@@ -5282,8 +5329,9 @@
    * An issue: what it says, what was said and happened, and what may be done to it (DWEB-42).
    * What is done to an issue is sent as for a pull request, which GitHub takes it to be one of.
    */
-  async function issuePage(path) {
+  async function issuePage(path, current) {
     const [issue, user] = await Promise.all([ask(`/api/issue/${path}`), login()]);
+    if (!current()) return;
     document.title = `${issue.title} #${issue.number}`;
     masthead(issue.url);
     const known = proper(path, issue.url);
@@ -5294,8 +5342,10 @@
       issue.comments.nodes.push(await send(`${page.api}/comment`, { body }));
       issue.comments.totalCount += 1;
     };
+    // Once it is locked only those who may write to the repository may say something.
+    const mute = issue.locked && !may(issue, "WRITE");
     /** Closes the issue as `reason`, or opens it again, saying first what is written. */
-    const turn = (label, open, reason) => el("button", { type: "button", on: { click: function () {
+    const turn = (label, open, reason, whole) => el("button", { type: "button", "aria-label": whole, title: whole, on: { click: function () {
       act([...write.buttons, ...turns.children], write.status, async () => {
         const body = write.text.value.trim();
         if (body) {
@@ -5307,6 +5357,7 @@
         issue.state = done.state.toUpperCase();
         issue.stateReason = done.stateReason?.toUpperCase();
         redraw();
+        page.check();
       });
     } } }, label);
     const turns = el("span", { class: "turns" });
@@ -5318,7 +5369,7 @@
     const offer = () => {
       const said = write.text.value.trim() ? "Comment and close" : "Close";
       turns.replaceChildren(...present(!issue.viewerCanUpdate ? [] : issue.state === "OPEN"
-        ? [turn(said, false, "completed"), turn(`${said} as not planned`, false, "not_planned")]
+        ? [turn(said, false, "completed"), turn("As not planned", false, "not_planned", `${said} as not planned`), turn("As duplicate", false, "duplicate", `${said} as a duplicate`)]
         : [turn(write.text.value.trim() ? "Comment and reopen" : "Reopen", true)]));
     };
     let written = null;
@@ -5328,18 +5379,22 @@
       written = Boolean(write.text.value.trim());
     });
     page.parts.push(offer);
+    const banner = el("div", { class: "banner", role: "status", hidden: true }, el("span", {}),
+      el("button", { type: "button", on: { click: () => start() } }, "Reload"));
+    page.check = watch(page, banner);
     show(
       el("header", { class: "pad" },
         live(page, () => el("h1", {}, titled(issue.title), " ", el("span", { class: "muted" }, `#${issue.number}`))),
-        live(page, () => el("div", { class: "facts small" }, chip(issue), by(issue.author, issue.createdAt, Date.now()))),
+        live(page, () => el("div", { class: "facts small" }, chip(issue), issue.issueType && el("span", {}, issue.issueType.name), by(issue.author, issue.createdAt, Date.now()))),
         issue.viewerCanUpdate && editPull(page)),
       live(page, () => issue.bodyHTML && description(page), () => issue.bodyHTML),
       assignees(issue, page), labels(issue, page),
       linked("Part of", issue.parent && { nodes: [issue.parent] }, "issue"),
+      linked("Blocked by", issue.blockedBy, "issue", issue.blockedBy?.totalCount),
       linked("Sub-issues", issue.subIssues, "issue", issue.subIssues?.totalCount),
       linked("Linked pull requests", issue.linked, "pr"), more(issue, page),
       live(page, () => conversation(issue, Date.now(), page, true)),
-      el("div", { class: "pad" }, write.element));
+      mute ? el("p", { class: "pad muted" }, "The conversation is locked: only those with write access can comment.") : el("div", { class: "pad" }, write.element), banner);
     redraw();
     // Its end and the box to write in are far down a long one.
     const latest = el("button", { type: "button", on: { click: () => [...$("view").querySelectorAll(".said")].at(-1)?.scrollIntoView({ block: "start" }) } });
@@ -5351,10 +5406,10 @@
     page.parts.at(-1)();
     const share = el("button", { type: "button", on: { click: () => act([share], write.status, () => shareLink(location.href)) } }, "Share");
     $("bar").replaceChildren(el("button", { type: "button", on: { click: () => $("view").scrollIntoView() } }, "Top"), latest,
-      el("button", { type: "button", on: { click: () => {
+      ...present([!mute && el("button", { type: "button", on: { click: () => {
         write.element.scrollIntoView({ block: "center" });
         write.text.focus({ preventScroll: true });
-      } } }, "Comment"), share);
+      } } }, "Comment"), share]));
     $("bar").hidden = false;
     if (wasReadOnly()) readOnly();
     aim = () => {
@@ -5366,7 +5421,9 @@
   /** Writing a new issue (DWEB-65). */
   async function newIssuePage(owner, repo) {
     const at = `${owner}/${repo}`;
-    const kept = writingStore(`issue/${at}/new`, await login());
+    const user = await login();
+    const kept = writingStore(`issue/${at}/new`, user);
+    const asked = new URLSearchParams(location.search);
     document.title = `New issue - ${at}`;
     const title = el("input", { type: "text", "aria-label": "Title", placeholder: "Title", maxlength: 256 });
     const heading = kept.of("title");
@@ -5374,7 +5431,7 @@
     title.addEventListener("input", () => heading.set(title.value));
     const write = composer("Description", [["Open issue", async (body) => {
       if (!title.value.trim()) throw new Error("Give it a title first.");
-      const { number } = await send(`/api/repo/${at}/issue`, { title: title.value, body, ...(from.get() && { labels: from.get().split("\n") }) });
+      const { number } = await send(`/api/repo/${at}/issue`, { title: title.value, body, ...(from.get() && { labels: from.get().split("\n") }), ...(self.checked && { assignees: [user] }) });
       heading.set("");
       from.set("");
       location.assign(`/issue/${at}/${number}`);
@@ -5382,11 +5439,30 @@
     write.text.rows = 10;
     // The labels of the template it was started from, which go with it.
     const from = kept.of("labels");
-    const labeled = el("p", { class: "small muted" });
+    const labeled = el("div", { class: "labels" });
+    const named = () => from.get().split("\n").filter(Boolean);
+    let all = [];
+    /** What those who may label it choose from, and take on themselves. */
+    const pick = el("select", { "aria-label": "Label to add", on: { change: () => {
+      if (pick.value) from.set([...named(), pick.value].join("\n"));
+      says();
+    } } });
+    const self = el("input", { type: "checkbox" });
+    const extra = el("div", { class: "buttons", hidden: true }, pick, el("label", {}, self, " Assign yourself"));
     const says = () => {
-      labeled.textContent = from.get() ? `Labels: ${from.get().split("\n").join(", ")}` : "";
-      labeled.hidden = !from.get();
+      const names = named();
+      labeled.replaceChildren(...names.map((name) => el("span", { class: "label" }, tagged(all.find((l) => l.name === name) || { name }),
+        el("button", { type: "button", "aria-label": `Remove ${name}`, on: { click: () => {
+          from.set(named().filter((n) => n !== name).join("\n"));
+          says();
+        } } }, "x"))));
+      labeled.hidden = !names.length;
+      pick.replaceChildren(el("option", { value: "" }, "Add a label"), ...all.filter((l) => !names.includes(l.name)).map(({ name }) => el("option", { value: name }, name)));
     };
+    // A link can say what it starts as; what was written before stays.
+    if (!title.value) title.value = asked.get("title") || "";
+    if (!write.text.value) write.text.value = asked.get("body") || "";
+    if (!from.get() && asked.get("labels")) from.set(asked.get("labels").split(",").map((name) => name.trim()).filter(Boolean).join("\n"));
     says();
     let filled = "";
     /** Fills in template `t`, under what was written already. */
@@ -5402,16 +5478,30 @@
       says();
       title.focus();
     };
-    const templates = el("nav", { class: "tabs", "aria-label": "Start from", hidden: true });
-    ask(`/api/repo/${at}/templates`).then((all) => {
-      templates.append(...all.map((t) => el("button", { type: "button", class: "quick", title: t.about || undefined, on: { click: () => fill(t) } }, t.name)));
-      templates.hidden = !all.length;
+    const templates = el("nav", { class: "tabs from", "aria-label": "Start from", hidden: true });
+    const elsewhere = el("div", {});
+    ask(`/api/repo/${at}/templates`).then((found) => {
+      templates.append(...found.templates.map((t) => el("button", { type: "button", class: "quick", title: t.about || undefined, on: { click: () => fill(t) } }, t.name)));
+      templates.hidden = !found.templates.length;
+      const meant = found.templates.find((t) => t.filename && t.filename === asked.get("template"));
+      if (meant && !write.text.value.trim()) fill(meant);
+      // GitHub gives its forms to its own page only.
+      elsewhere.append(...present([!found.blank && !found.templates.length && el("p", { class: "pad small wait" }, "This repository asks for one of its forms, which are ",
+        outside(`https://github.com/${at}/issues/new/choose`, "on GitHub"), "."),
+      found.links.length > 0 && card(`Not an issue? (${found.links.length})`, false, found.links.map((link) => el("a", { class: "row", href: link.url, target: "_blank", rel: "noopener noreferrer" },
+        el("b", {}, link.name), el("span", { class: "small muted" }, link.about))))]));
+      if (!may({ repository: found }, "TRIAGE")) return;
+      extra.hidden = false;
+      ask(`/api/repo/${at}/labels`).then((labels) => {
+        all = labels;
+        says();
+      }, () => {});
     }, () => {});
     show(
       el("header", { class: "pad" },
         el("h1", {}, "New issue")),
-      templates,
-      el("div", { class: "pad edit" }, title, write.element, labeled));
+      templates, elsewhere,
+      el("div", { class: "pad edit" }, title, labeled, extra, write.element));
     if (wasReadOnly()) readOnly();
   }
 
@@ -5502,6 +5592,8 @@
   function start({ again = false } = {}) {
     unkey();
     unkey = () => {};
+    unwatch();
+    unwatch = () => {};
     met.clear();
     aim = () => {};
     $("bar").hidden = true;
@@ -5523,7 +5615,14 @@
     const run = /^\/run\/([^/]+)\/([^/]+)\/(\d+)$/.exec(location.pathname);
     const runs = /^\/runs\/([^/]+)\/([^/]+)$/.exec(location.pathname);
     listed = !pull && !issue && !commit && !compare && !browse && !run && !fresh && !opening;
-    return visit((current) => (pull ? pullPage(pull[1], current) : repo ? listPage(repo[1], repo[2], false) : issues ? listPage(issues[1], issues[2], true) : issue ? issuePage(issue[1])
+    /** A number that is of the other kind is shown as that, as at GitHub. */
+    const either = (is, other, path, read) => read.catch(async (error) => {
+      if (error.status !== 404) throw error;
+      await ask(`/api/${other === "pr" ? "pull" : other}/${path}`).catch(() => { throw error; });
+      window.history.replaceState(null, "", location.href.replace(`/${is}/`, `/${other}/`));
+      return start();
+    });
+    return visit((current) => (pull ? either("pr", "issue", pull[1], pullPage(pull[1], current)) : repo ? listPage(repo[1], repo[2], false) : issues ? listPage(issues[1], issues[2], true) : issue ? either("issue", "pr", issue[1], issuePage(issue[1], current))
       : fresh ? newIssuePage(fresh[1], fresh[2])
       : opening ? newPullPage(opening[1], opening[2])
       : commit ? changesPage(commit[1], commit[2], { to: commit[3] })

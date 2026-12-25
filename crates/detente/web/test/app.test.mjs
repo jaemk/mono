@@ -2883,7 +2883,7 @@ test("a pull request is edited, assigned, closed, reopened, and merged with its 
 
   // Assignees: offered once the card opens, added, taken off, and one GitHub will not take.
   const card = [...view.querySelectorAll("details.card")].find((c) => /Assignees/.test(c.textContent));
-  assert.equal(card.querySelector("summary").textContent, "Assignees (1)");
+  assert.equal(card.querySelector("summary").textContent, "Assignees (1) ann");
   given["/api/pull/o/r/7/people"] = ["ann", "bo"];
   card.open = true;
   card.dispatchEvent(new window.Event("toggle"));
@@ -2896,7 +2896,7 @@ test("a pull request is edited, assigned, closed, reopened, and merged with its 
   button(card, "Assign").click();
   await settle(window);
   assert.deepEqual(sent.at(-1).body, { action: "assignee", login: "bo", on: true });
-  assert.equal(card.querySelector("summary").textContent, "Assignees (2)");
+  assert.equal(card.querySelector("summary").textContent, "Assignees (2) ann, bo");
   given["/api/pull/o/r/7/act"] = ["bo"];
   card.querySelector("[aria-label='Unassign ann']").click();
   await settle(window);
@@ -3321,6 +3321,7 @@ test("links to what has a page here lead to it, the others to GitHub in a new ta
     "https://github.com/o/r/commit/abc1234": "/commit/o/r/abc1234", "https://github.com/o/r/compare/a...b": "/compare/o/r/a...b",
     "https://github.com/o/r/blob/main/a.rs#L2-L3": "/code/o/r?ref=main&path=a.rs#L2-L3", "https://github.com/o/r/tree/main": "/code/o/r?ref=main",
     "https://github.com/o/r/actions": "/runs/o/r", "https://github.com/o/r/actions/runs/5/job/6": "/run/o/r/5",
+    "https://github.com/o/r/issues/new": "/issue/o/r/new", "https://github.com/o/r/issues/new?title=It%20breaks&labels=bug": "/issue/o/r/new?title=It%20breaks&labels=bug",
     "https://github.com/o/r/commits": "/commits/o/r", "https://github.com/o/r/commits/main/a.rs": "/commits/o/r?ref=main&path=a.rs",
     "https://github.com/o/r/blame/main/a.rs#L2": "/code/o/r?ref=main&path=a.rs&blame=1#L2",
     "https://github.com/o/r/branches": "/branches/o/r", "https://github.com/o/r/tags": "/releases/o/r",
@@ -3329,7 +3330,7 @@ test("links to what has a page here lead to it, the others to GitHub in a new ta
   // Pages there are none of here, other sites, and what is only part of a page.
   const out = ["https://github.com/ann", "https://github.com/o/r", "https://github.com/orgs/o/teams", "https://github.com/o/r/wiki/pull", "https://github.com/o/r/pull/9/conflicts",
     "https://github.com/o/r/actions/workflows/ci.yml", "https://github.com/o/r/commit/abc1234#commitcomment-1", "https://github.com/o/r/blob/main/a.png?raw=true",
-    "https://github.com/o/r/releases/latest", "https://github.com/o/r/releases/download/v1/a.zip", "https://github.com/o/r/issues/new", "https://gist.github.com/o/r/pull/9", "https://x.example/o/r/pull/9", "mailto:a@x.example", "docs/a.md"];
+    "https://github.com/o/r/releases/latest", "https://github.com/o/r/releases/download/v1/a.zip", "https://gist.github.com/o/r/pull/9", "https://x.example/o/r/pull/9", "mailto:a@x.example", "docs/a.md"];
   const bodyHTML = [...Object.keys(to), ...out].map((href) => `<a href="${href}">x</a>`).join(" ");
   const { view } = await page("/pr/o/r/7", answers(pull({ bodyHTML }), [file("a.rs")]));
   const links = [...view.querySelectorAll("details.card .text")][0].querySelectorAll("a");
@@ -3562,7 +3563,8 @@ test("an issue is read, commented on, edited, labeled, assigned, closed, and reo
 
   // It is closed for a reason, and opened again.
   assert.deepEqual([button(view, "Close"), button(view, "Reopen")].map(Boolean), [true, false]);
-  button(view, "Close as not planned").click();
+  assert.deepEqual(["As not planned", "As duplicate"].map((label) => button(view, label).getAttribute("aria-label")), ["Close as not planned", "Close as a duplicate"]);
+  button(view, "As not planned").click();
   await settle(window);
   assert.deepEqual(sent.at(-1).body, { action: "state", open: false, issue: true, reason: "not_planned" });
   assert.deepEqual([view.querySelector(".chip").textContent, view.querySelector(".chip").className], ["closed, not planned", "chip not-planned"]);
@@ -4087,17 +4089,18 @@ test("a mention is finished with a tap, and an issue has a bar", async () => {
 
 test("an issue starts from a template, and is closed with what is written", async () => {
   const templates = [{ name: "Bug", title: "[Bug] ", about: "It breaks", body: "## Steps\r\n", labels: ["bug", "triage"] }, { name: "Idea", title: "", about: null, body: "## Why", labels: [] }];
-  const given = { "/api/repo/o/r/templates": templates, "/api/repo/o/r/issue": { number: 12 } };
+  const given = { "/api/repo/o/r/templates": { templates, blank: true, links: [], viewerPermission: "READ" }, "/api/repo/o/r/issue": { number: 12 } };
   const { view, window, sent } = await page("/issue/o/r/new", given);
   await settle(window);
   const text = view.querySelector("textarea");
   button(view, "Bug").click();
   assert.deepEqual([view.querySelector("input").value, text.value], ["[Bug] ", "## Steps"]);
-  assert.match(view.textContent, /Labels: bug, triage/);
+  const chips = () => [...view.querySelectorAll(".labels .tag")].map((t) => t.textContent);
+  assert.deepEqual(chips(), ["bug", "triage"]);
   // Another takes its place, but not that of what was written.
   button(view, "Idea").click();
   assert.equal(text.value, "## Why");
-  assert.ok(!/Labels:/.test([...view.querySelectorAll("p:not([hidden])")].map((e) => e.textContent).join()));
+  assert.deepEqual([chips(), view.querySelector(".labels").hidden], [[], true]);
   text.value = "Mine";
   button(view, "Bug").click();
   assert.equal(text.value, "Mine\n\n## Steps");
@@ -4112,11 +4115,131 @@ test("an issue starts from a template, and is closed with what is written", asyn
   assert.ok(button(at.view, "Close"));
   box.value = "done";
   box.dispatchEvent(new at.window.Event("input"));
-  assert.ok(button(at.view, "Comment and close as not planned"));
+  assert.equal(button(at.view, "As not planned").getAttribute("aria-label"), "Comment and close as not planned");
   button(at.view, "Comment and close").click();
   await settle(at.window);
   assert.deepEqual(at.sent.map((s) => s.body), [{ body: "done" }, { action: "state", open: false, issue: true, reason: "completed" }]);
   assert.deepEqual([box.value, Boolean(button(at.view, "Reopen")), at.view.querySelectorAll(".said").length], ["", true, 1]);
+});
+
+test("an issue starts as its link says, with labels, and where else to ask", async () => {
+  const links = [{ name: "Questions", about: "Ask there", url: "https://forum.example/" }];
+  const given = {
+    "/api/who": { login: "ann" }, "/api/repo/o/r/issue": { number: 12 }, "/api/repo/o/r/labels": [{ name: "bug", color: "ff0000" }, { name: "docs", color: "00ff00" }],
+    "/api/repo/o/r/templates": { templates: [{ name: "Bug", filename: "bug.md", title: "", about: null, body: "## Steps", labels: [] }], blank: false, links, viewerPermission: "TRIAGE" },
+  };
+  const { view, window, sent } = await page("/issue/o/r/new?title=It+breaks&body=how&labels=bug,%20odd&template=bug.md", given);
+  await settle(window);
+  assert.deepEqual([view.querySelector("input").value, view.querySelector("textarea").value], ["It breaks", "how"]);
+  assert.equal(card(view, "Not an issue? (1)").querySelector("a").href, "https://forum.example/");
+  assert.ok(!/one of its forms/.test(view.textContent));
+  const chips = () => [...view.querySelectorAll(".labels .tag")].map((t) => [t.textContent, t.style.getPropertyValue("--label")]);
+  assert.deepEqual(chips(), [["bug", "#ff0000"], ["odd", ""]]);
+  button(view.querySelector(".labels"), "x").click();
+  const pick = view.querySelector("select[aria-label='Label to add']");
+  choose(window, pick, "docs");
+  assert.deepEqual([chips().map(([name]) => name), [...pick.options].map((o) => o.textContent)], [["odd", "docs"], ["Add a label", "bug"]]);
+  view.querySelector("input[type=checkbox]").checked = true;
+  button(view, "Open issue").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { title: "It breaks", body: "how", labels: ["odd", "docs"], assignees: ["ann"] });
+
+  // The template a link names is filled in, and a repository of forms says where they are.
+  const named = await page("/issue/o/r/new?template=bug.md", given);
+  await settle(named.window);
+  assert.equal(named.view.querySelector("textarea").value, "## Steps");
+  const forms = await page("/issue/o/r/new", { "/api/repo/o/r/templates": { templates: [], blank: false, links: [], viewerPermission: "READ" } });
+  await settle(forms.window);
+  assert.match(forms.view.textContent, /asks for one of its forms, which are on GitHub/);
+  assert.equal(forms.view.querySelector("select[aria-label='Label to add']").closest("[hidden]") !== null, true);
+});
+
+test("a long issue reads its older comments, says what became of it, and tells of new ones", async () => {
+  const at = (day) => `2019-01-${String(day).padStart(2, "0")}T00:00:00Z`;
+  const ann = { login: "ann" };
+  const of = (number, kind = "Issue", repo = "o/r") => ({ __typename: kind, number, repository: { nameWithOwner: repo } });
+  const event = (kind, day, extra) => ({ __typename: `${kind}Event`, createdAt: at(day), actor: ann, ...extra });
+  const issue = (extra = {}) => ({ id: "I_9", number: 9, title: "Nine", url: "https://github.com/o/r/issues/9", state: "OPEN", createdAt: when, updatedAt: when, author: ann, viewerCanUpdate: true,
+    bodyHTML: "<p>Slow</p>", body: "Slow", issueType: { name: "Bug" }, reactionGroups: [{ content: "THUMBS_UP", viewerHasReacted: false, reactors: { totalCount: 3 } }],
+    blockedBy: { totalCount: 1, nodes: [{ ...of(4), title: "First", state: "OPEN" }] }, labels: { nodes: [{ name: "bug", color: "ff0000" }] },
+    comments: { totalCount: 4, pageInfo: { hasPreviousPage: true, startCursor: "abc=" }, nodes: [said("<p>third</p>", { id: "IC_3" }), said("<p>last</p>", { id: "IC_4" })] },
+    repository: { viewerPermission: "READ" }, ...extra });
+  const timelineItems = { nodes: [
+    event("Assigned", 1, { assignee: ann }), event("Assigned", 2, { assignee: { login: "bo" } }), event("Unassigned", 3, { assignee: { login: "bo" } }), event("Unassigned", 4, { assignee: ann }),
+    event("Milestoned", 5, { milestoneTitle: "1.0" }), event("Demilestoned", 6, { milestoneTitle: "1.0" }), event("MarkedAsDuplicate", 7, { canonical: of(3, "Issue", "o/other") }),
+    event("MarkedAsDuplicate", 8, { canonical: null }), event("Transferred", 9, { fromRepository: { nameWithOwner: "o/old" } }), event("Transferred", 10, {}), event("Locked", 11), event("Unlocked", 12),
+    event("Closed", 13, { stateReason: "NOT_PLANNED" }), event("Closed", 14, { stateReason: "COMPLETED", closer: of(7, "PullRequest") }),
+    event("Closed", 15, { stateReason: "DUPLICATE" }), event("Closed", 16, { closer: { __typename: "Commit", oid: COMMIT, abbreviatedOid: "ccccccc", repository: { nameWithOwner: "o/r" } } }),
+  ] };
+  const older = { totalCount: 4, pageInfo: { hasPreviousPage: false }, nodes: [said("<p>first</p>", { id: "IC_1" }), said("<p>second</p>", { id: "IC_2" })] };
+  const given = { "/api/who": { login: "me" }, "/api/issue/o/r/9": issue({ timelineItems }), "/api/pull/o/r/9/older?before=abc%3D": [502, { error: "GitHub said 502" }],
+    "/api/issue/o/r/9/head": { state: "OPEN", comments: { nodes: [{ id: "IC_4", author: ann }, { id: "IC_5", author: ann }] } },
+    "/api/comment/I_9/react": [{ content: "THUMBS_UP", viewerHasReacted: true, reactors: { totalCount: 4 } }] };
+  const { view, window, sent } = await page("/issue/o/r/9", given);
+  assert.match(view.querySelector("header .facts").textContent, /^openBugann/);
+  assert.equal(card(view, "Blocked by (1)").querySelector("a").getAttribute("href"), "/issue/o/r/4");
+  assert.equal(card(view, "Labels (1)").querySelector("summary .within .tag").textContent, "bug", "read without opening it");
+  // Said without the time each has at its end.
+  assert.deepEqual([...view.querySelectorAll(".event")].map((e) => e.textContent.replace(/ \w+ ago$/, "")), [
+    "ann self-assigned this", "ann assigned bo", "ann unassigned bo", "ann removed their assignment", "ann added this to the milestone 1.0", "ann took this out of the milestone 1.0",
+    "ann marked this as a duplicate of o/other#3", "ann marked this as a duplicate", "ann moved this here from o/old", "ann moved this here", "ann locked the conversation", "ann unlocked the conversation",
+    "ann closed this as not planned", "ann closed this by #7", "ann closed this as a duplicate", "ann closed this by ccccccc"]);
+  assert.deepEqual([...view.querySelectorAll(".event a")].map((a) => a.getAttribute("href")), ["/issue/o/other/3", "/pr/o/r/7", `/commit/o/r/${COMMIT}`]);
+
+  button(card(view, "Description"), "\u{1F44D} 3").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1), { url: "/api/comment/I_9/react", body: { content: "THUMBS_UP", on: true } });
+  assert.ok(button(card(view, "Description"), "\u{1F44D} 4"));
+
+  const talk = () => card(view, "Conversation");
+  const texts = () => [...talk().querySelectorAll(".said .text")].map((c) => c.textContent);
+  assert.match(talk().querySelector("summary").textContent, /Conversation \(2 of 4\)/);
+  button(talk(), "Load older comments (2)").click();
+  await settle(window);
+  assert.match(talk().textContent, /GitHub said 502/);
+  given["/api/pull/o/r/9/older?before=abc%3D"] = older;
+  button(talk(), "Load older comments (2)").click();
+  await settle(window);
+  assert.deepEqual(texts(), ["first", "second", "third", "last"]);
+  assert.match(talk().querySelector("summary").textContent, /Conversation \(4\)/);
+  assert.equal(button(talk(), "Load older comments (0)"), undefined);
+
+  // One said meanwhile is told of, and so is what became of it.
+  const show = () => window.document.dispatchEvent(new window.Event("visibilitychange"));
+  const banner = view.querySelector(".banner");
+  show();
+  await settle(window);
+  assert.deepEqual([banner.hidden, banner.firstChild.textContent], [false, "ann commented. "]);
+  given["/api/issue/o/r/9/head"] = { state: "CLOSED", comments: { nodes: [] } };
+  show();
+  await settle(window);
+  assert.equal(banner.firstChild.textContent, "It was closed. ");
+  button(banner, "Reload").click();
+  await settle(window);
+
+  // Locked, only one who may write to it has the box.
+  const locked = await page("/issue/o/r/9", { ...given, "/api/issue/o/r/9": issue({ locked: true, state: "CLOSED", stateReason: "DUPLICATE" }) });
+  assert.match(locked.view.textContent, /The conversation is locked: only those with write access can comment\./);
+  assert.equal(locked.view.querySelector("textarea"), null);
+  assert.equal(button(locked.bar, "Comment"), undefined);
+  assert.equal(locked.view.querySelector(".chip").textContent, "closed, duplicate");
+  given["/api/issue/o/r/9/head"] = { state: "OPEN", comments: { nodes: [] } };
+  locked.window.document.dispatchEvent(new locked.window.Event("visibilitychange"));
+  await settle(locked.window);
+});
+
+test("a number of the other kind is shown as that", async () => {
+  const issue = { id: "I_9", number: 9, title: "Nine", url: "https://github.com/o/r/issues/9", state: "OPEN", createdAt: when, updatedAt: when, author: { login: "ann" }, comments: { totalCount: 0, nodes: [] } };
+  const it = await page("/pr/o/r/9#issuecomment-1", { "/api/issue/o/r/9": issue });
+  await settle(it.window);
+  assert.deepEqual([it.window.location.pathname, it.window.document.title], ["/issue/o/r/9", "Nine #9"]);
+  assert.equal(it.view.querySelector(".missed a").href, "https://github.com/o/r/issues/9#issuecomment-1");
+  const change = await page("/issue/o/r/7", answers(pull(), [file("a.rs")]));
+  await settle(change.window);
+  assert.equal(change.window.location.pathname, "/pr/o/r/7");
+  // What fails otherwise is said, without looking further.
+  const down = await page("/issue/o/r/7", { ...answers(pull(), [file("a.rs")]), "/api/issue/o/r/7": [502, { error: "GitHub is away" }] });
+  assert.match(down.view.textContent, /GitHub is away/);
 });
 
 test("an issue is written, kept until it is opened, and shows what it is part of", async () => {

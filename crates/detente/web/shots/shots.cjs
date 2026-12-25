@@ -93,7 +93,10 @@ const ISSUE = {
   bodyHTML: `<p>A skill of 565 files takes over three minutes.</p><ul class="contains-task-list">${TASKS.map(([on, what]) => `<li class="task-list-item"><input type="checkbox" disabled class="task-list-item-checkbox"${on === "x" ? " checked" : ""}> ${what}</li>`).join("")}</ul>`,
   viewerCanUpdate: true, viewerCanSubscribe: true, viewerSubscription: "SUBSCRIBED", locked: false, repository: { viewerPermission: "WRITE" },
   body: TASKS.map(([on, what]) => `- [${on}] ${what}`).join("\n"),
-  assignees: { nodes: [{ login: "bo" }] }, labels: { nodes: [{ name: "enhancement", color: "a2eeef" }] },
+  assignees: { nodes: [{ login: "bo" }] }, labels: { nodes: [{ name: "enhancement", color: "a2eeef" }] }, issueType: { name: "Feature" },
+  reactionGroups: [["THUMBS_UP", 12, true], ["ROCKET", 3, false]].map(([content, totalCount, viewerHasReacted]) => ({ content, viewerHasReacted, reactors: { totalCount } })),
+  blockedBy: { totalCount: 1, nodes: [{ number: 9, title: "Read trees in one request", state: "OPEN", repository: { nameWithOwner: "cli/cli" } }] },
+  timelineItems: { nodes: [{ __typename: "AssignedEvent", createdAt, actor: author, assignee: { login: "bo" } }, { __typename: "MilestonedEvent", createdAt, actor: author, milestoneTitle: "2.90" }] },
 };
 
 const FILES = [".github/CONTRIBUTING.md", ".github/workflows/release.yml", ".gitignore", ".golangci.yml", "LICENSE", "Makefile", "README.md",
@@ -189,7 +192,10 @@ function answer(url) {
   }
   if (/\/commit\/\w+$/.test(at)) return { checks: "SUCCESS", pulls: [{ number: 15380, title: "Speed up", state: "MERGED" }] };
   if (at.endsWith("/changes")) return { ...fixture.changes, parents: ["d".repeat(40)], ...(url.searchParams.get("from") && { commits: [{ sha: "a".repeat(40), message: fixture.changes.title, author: "BagToad" }], total: 1 }) };
-  if (at.endsWith("/templates")) return ["Bug report", "Submit a design proposal", "Submit a request"].map((name) => ({ name, title: "", body: "## Describe it", labels: ["bug"] }));
+  if (at.endsWith("/templates")) {
+    return { templates: ["Bug report", "Submit a design proposal", "Submit a request"].map((name) => ({ name, title: "", body: "## Describe it", labels: ["bug"] })), blank: true, viewerPermission: "TRIAGE",
+      links: [{ name: "Ask a question on how to use GitHub CLI", about: "For general-purpose questions and answers, see the Discussions section.", url: "https://github.com/cli/cli/discussions" }] };
+  }
   if (at.endsWith("/branches")) {
     const branches = [["bagtoad/speed-up-skill-add", "Speed up `gh skill install` with GraphQL batching"], ["babakks/expiring-tokens", "Refresh tokens that expire while a long command is running"],
       ["trunk", "Merge pull request #15386"], ["dependabot/go_modules/github.com/google/go-containerregistry-0.21.0", "Bump go-containerregistry", 15380]];
