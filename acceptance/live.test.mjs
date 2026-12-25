@@ -196,6 +196,8 @@ hostTest("ip, ugh, and outside are routed by host", async () => {
   );
   assert.match(page, /<html/i, "a browser gets the page");
   assert.match(page, /class="week"/, "the page lists the week");
+  const hours = page.match(/<th scope="row">\d+ [AP]M<\/th>/g) ?? [];
+  assert.ok(hours.length > 5 * 24, `the page lists the hours of the week, not ${hours.length}`);
 });
 
 hostTest("outside has the weather of another spot", async () => {

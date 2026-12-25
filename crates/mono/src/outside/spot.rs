@@ -92,6 +92,7 @@ struct Response {
 struct Properties {
     /// Null at sea.
     forecast: Option<String>,
+    forecast_grid_data: Option<String>,
     time_zone: String,
     relative_location: Option<RelativeLocation>,
 }
@@ -112,6 +113,8 @@ struct Town {
 pub struct Point {
     /// Where its forecast is.
     pub forecast: String,
+    /// Where its forecast by the hour is.
+    pub grid: Option<String>,
     pub place: Option<String>,
     pub zone: TimeZone,
 }
@@ -155,6 +158,7 @@ async fn get_point(api: &str, lat: &str, long: &str) -> anyhow::Result<Option<Po
     };
     Ok(Some(Point {
         forecast,
+        grid: found.properties.forecast_grid_data,
         place: found
             .properties
             .relative_location
