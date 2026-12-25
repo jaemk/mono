@@ -30,17 +30,13 @@ RUN chmod +x bin/stub_workspace.sh && bin/stub_workspace.sh .
 
 RUN cargo build --release --bin mono
 
-# Remove stub artifacts so the real source build is not skipped
-RUN rm -f target/release/deps/mono* target/release/mono \
-          target/release/deps/libcommon* target/release/deps/libspot* \
-          target/release/deps/libpaste* target/release/deps/libmapour* \
-          target/release/deps/libkomino* target/release/deps/libtick* \
-          target/release/deps/libsanta_run* target/release/deps/libnod* \
-          target/release/deps/libdetente*
-
-# Now copy the real source code and build
+# Now copy the real source code and build. It can be older than the stub build,
+# and cargo compares file times, so make it newer or the stubs are kept.
 COPY . .
-RUN cargo build --release --bin mono
+RUN find crates -name '*.rs' -exec touch {} + && cargo build --release --bin mono
+
+# A stub exits at once without an error, so fail here if this is still one
+RUN grep -q "listening on" target/release/mono
 
 # make sure there's no trailing newline for commit_hash
 RUN git rev-parse HEAD | awk '{ printf "%s", substr($0, 0, 7) }' > commit_hash.txt
