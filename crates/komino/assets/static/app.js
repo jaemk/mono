@@ -392,6 +392,7 @@
     // canonical upper-case code, so it must match the decrypt aad
     const code = path[1] && path[1].toUpperCase();
     const watching = Boolean(path[2]);
+    const title = code ? `room ${code} - ${TITLE}` : TITLE;
     const accountPage = /^\/komino\/account\/?$/.test(win.location.pathname);
     let view = null;
     let me = null;
@@ -740,7 +741,7 @@
     function alertOff() {
       if (!waiting) return;
       waiting = false;
-      doc.title = TITLE;
+      doc.title = title;
       setIcon(ICON);
     }
     function navigatorOf() {
@@ -1275,8 +1276,8 @@
       const s = g.seats[seat];
       const p = (view.members || []).find((m) => m.id === s.player) || {};
       let tag = "";
-      if (s.forfeited) tag = " (out)";
-      else if (g.status === "peeking") tag = s.ready ? " (ready)" : " (peeking)";
+      if (s.forfeited) tag = " <span>(out)</span>";
+      else if (g.status === "peeking") tag = ` <span>${s.ready ? "(ready)" : "(peeking)"}</span>`;
       if (s.score !== null && s.score !== undefined) tag = ` <span class="score${s.won ? " won" : ""}">${s.score}${s.won ? " won" : ""}</span>`;
       // the running total coming into this game, in a room playing to a target (SET-14)
       const target = view.room.settings && view.room.settings.target_score;
@@ -1284,7 +1285,7 @@
       const slots = s.slots.map((_, i) => slotButton(g, seat, i, slotPos(g, seat, i, s.slots.length))).join("");
       const cols = columns(g);
       return `<div class="hand${mine ? " mine" : ""}${g.turn === seat && inPlay(g) ? " turn" : ""}" data-hand="${seat}"${seatStyle(seat)}>` +
-        `<div class="who"><span class="dot${p.present ? " on" : ""}"></span>${esc(mine ? "you" : p.name || "?")}${tag}${total}</div>` +
+        `<div class="who"><span class="dot${p.present ? " on" : ""}"></span><span class="who-name">${esc(mine ? "you" : p.name || "?")}</span>${tag}${total}</div>` +
         `<div class="slots${cols > 3 ? " wide" : ""}" style="--cols: ${cols}">${slots}</div></div>`;
     }
 
@@ -1743,6 +1744,7 @@
       renderLog(g);
       renderStats();
       renderName();
+      renderAwake(g);
     }
 
     function applyView(v) {
@@ -1768,7 +1770,40 @@
       }
       playEvents(before, g);
       render();
+      if (g && g.me !== null && g.status !== "scored" && !(before && before.id === g.id)) showHand();
       launch();
+    }
+
+    // a phone shows the other hands first, so a new game scrolls until your
+    // own is clear of the action bar: the opening peek is timed (UI-45)
+    function showHand() {
+      const under = spot(`h:${game().me}`).getBoundingClientRect().bottom - $("actionbar").getBoundingClientRect().top;
+      if (under <= 0) return;
+      const calm = win.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      win.scrollBy({ top: under + 12, behavior: calm ? "auto" : "smooth" });
+    }
+
+    // a phone that locks its screen counts as away (ROOM-12), so the screen
+    // stays on while you are in a game (UI-46). `wake` is a promise of the
+    // lock, or of null when the browser refused
+    let wake = null;
+    function renderAwake(g) {
+      const locks = navigatorOf().wakeLock;
+      const want = Boolean(locks && g && g.me !== null && g.status !== "scored" && !closed && !pageHidden());
+      if (want === Boolean(wake)) return;
+      if (!want) {
+        wake.then((lock) => lock && lock.release());
+        wake = null;
+        return;
+      }
+      const mine = locks.request("screen").then((lock) => {
+        // the browser lets go of it when the page is hidden
+        lock.addEventListener("release", () => {
+          if (wake === mine) wake = null;
+        });
+        return lock;
+      }).catch(() => null);
+      wake = mine;
     }
 
     // ---------------------------------------------------------------- socket
@@ -1830,6 +1865,7 @@
     function disconnect() {
       closed = true;
       dropSocket();
+      renderAwake(null);
     }
 
     // ---------------------------------------------------------------- account
@@ -2206,6 +2242,36 @@
       }
     }
 
+    // ---------------------------------------------------------------- lobby
+
+    // the settings chosen for a new room (SET-1)
+    function chosenSettings() {
+      // an empty choice is off (turn limit) or until hidden (peek time)
+      const secs = (id) => ($(id).value === "" ? null : Number($(id).value));
+      return {
+        hand_size: Number($("set-hand").value),
+        turn_limit_secs: secs("set-turn"),
+        away_grace_secs: Number($("set-away").value),
+        reveal_secs: secs("set-reveal"),
+        show_misses: $("set-misses").value === "shown",
+        target_score: secs("set-target"),
+        caller_penalty: Number($("set-penalty").value),
+        exact_reset: $("set-exact").value === "on",
+        memory_marks: $("set-marks").value === "on",
+      };
+    }
+    function renderChoices() {
+      $("set-summary").textContent = settingsText(chosenSettings());
+    }
+
+    // a hand as the opening peek shows it, with the best and the worst card
+    // face up (UI-47)
+    function showLobby() {
+      $("lobby-hand").innerHTML = [back(), back(), face(-1), face(13)].map((c) => `<span class="card">${c}</span>`).join("");
+      renderChoices();
+      $("lobby").hidden = false;
+    }
+
     // ---------------------------------------------------------------- wiring
 
     function wire() {
@@ -2315,22 +2381,10 @@
         $("cookies").hidden = true;
       });
 
+      $("settings-form").addEventListener("change", renderChoices);
       $("create").addEventListener("click", async () => {
-        // an empty choice is off (turn limit) or until hidden (peek time)
-        const secs = (id) => ($(id).value === "" ? null : Number($(id).value));
-        const settings = {
-          hand_size: Number($("set-hand").value),
-          turn_limit_secs: secs("set-turn"),
-          away_grace_secs: Number($("set-away").value),
-          reveal_secs: secs("set-reveal"),
-          show_misses: $("set-misses").value === "shown",
-          target_score: secs("set-target"),
-          caller_penalty: Number($("set-penalty").value),
-          exact_reset: $("set-exact").value === "on",
-          memory_marks: $("set-marks").value === "on",
-        };
         try {
-          const v = await api("POST", "/komino/api/rooms", settings);
+          const v = await api("POST", "/komino/api/rooms", chosenSettings());
           go(`/komino/r/${v.room.code}`);
         } catch (err) {
           toast(err.message);
@@ -2355,7 +2409,8 @@
       $("add-bot").addEventListener("click", () =>
         api("POST", `/komino/api/rooms/${code}/bots`, { level: $("bot-level").value }).then((v) => {
           applyView(v);
-          toast("bot added; it plays from the next game");
+          const g = game();
+          toast(g && g.status !== "scored" ? "bot added; it plays from the next game" : "bot added");
         }).catch((e) => toast(e.message)));
       $("leave").addEventListener("click", async () => {
         if (!win.confirm("leave this room? if you are in a game you forfeit it.")) return;
@@ -2366,6 +2421,7 @@
     }
 
     async function start() {
+      doc.title = title;
       wire();
       // countdowns, peek timeouts, and a socket that died quietly
       ticker = win.setInterval(() => {
@@ -2387,10 +2443,7 @@
         $("name").title = "your name in this room; leave blank for your default name";
       }
       if (accountPage) return showAccountPage();
-      if (!code) {
-        $("lobby").hidden = false;
-        return;
-      }
+      if (!code) return showLobby();
       $("room").hidden = false;
       if (watching) {
         doc.body.classList.add("watching");

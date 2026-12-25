@@ -1,6 +1,13 @@
 # Komino Interface
 
-Card faces, special-move symbols, confirmation flow, and the komino button.
+The lobby, card faces, special-move symbols, confirmation flow, and the komino button.
+
+## Lobby
+
+### UI-47
+The lobby shows a hand of 4 as the opening peek does, then the two ways in: `create a room`, and a
+field for a room code. The settings for a new room (SET-1) are folded under `room settings`,
+next to a line naming the ones chosen, worded as in the room (SET-4).
 
 ## Card faces
 
@@ -138,7 +145,14 @@ Each seat has a color, in seat order. It underlines the seat's name over its han
 lines in the log and its captions, outlines the cards its events send flying, and shows as a
 chip next to seated members. On screens 900px and wider, the other hands sit around the table
 clockwise from your left: a third on the left, a third on the right, the rest across. Narrower
-screens stack them above the piles in the same order.
+screens stack them above the piles in the same order, on a phone with smaller cards so that
+three hands of 4 fit side by side.
+
+### UI-45
+When a game comes up that the page wasn't showing (it starts, or a player comes back to it), the
+page scrolls as far as your hand needs to clear the action bar (UI-33), and not at all when it
+does already. It doesn't scroll again during that game. With `prefers-reduced-motion` it jumps
+there.
 
 ### UI-41
 While the top discard can be matched, it glows and the glow fades over 6 seconds. A re-render
@@ -160,7 +174,12 @@ When your turn starts, a right match leaves you a card to give, or a new game st
 vibrates. If the page is hidden, the title reads `(!) your turn - komino` (or the reason) and
 the icon shows a red dot until the page is shown again. An `alerts` toggle in the room bar,
 kept in browser storage and off by default, also shows a browser notification then; turning
-it on asks for permission once. A notification the browser refuses is ignored.
+it on asks for permission once. A notification the browser refuses is ignored. Otherwise the
+title of a room's page is `room <code> - komino`.
+
+### UI-46
+The screen stays on while a seated player's page shows a running game, where the browser allows
+it, since a phone that locks itself counts as away (ROOM-12).
 
 ### UI-37
 On a player's first games, a tip above the prompt explains the step they are at: the opening

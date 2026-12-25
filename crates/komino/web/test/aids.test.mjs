@@ -81,7 +81,7 @@ test("a hidden page shows whose turn it is in the title and icon, and notifies w
   const page = await boot({ view: makeView(makeGame({ turn: 1 })), storage: noTips(), Notification: n.N });
   t.after(page.stop);
   page.live();
-  assert.equal(page.doc.title, "komino");
+  assert.equal(page.doc.title, "room ABCDEF - komino");
   assert.equal(page.$("favicon").getAttribute("href"), ICON);
   page.$("alerts").click();
   assert.equal(page.$("alerts").textContent, "alerts on");
@@ -96,7 +96,7 @@ test("a hidden page shows whose turn it is in the title and icon, and notifies w
   assert.equal(page.vibrations.length, 1);
 
   page.setHidden(false);
-  assert.equal(page.doc.title, "komino");
+  assert.equal(page.doc.title, "room ABCDEF - komino");
   assert.equal(page.$("favicon").getAttribute("href"), ICON);
 });
 
@@ -111,12 +111,12 @@ test("alerts ask for permission once turned on, and stay quiet on a visible page
   assert.equal(page.$("alerts").textContent, "alerts off");
   // visible: a vibration but no title change or notification
   page.push(makeView(makeGame({ turn: 0, turn_seq: 6 })));
-  assert.equal(page.doc.title, "komino");
+  assert.equal(page.doc.title, "room ABCDEF - komino");
   assert.equal(n.shown.length, 0);
   assert.equal(page.vibrations.length, 1);
   // showing an unalerted page changes nothing
   page.setHidden(false);
-  assert.equal(page.doc.title, "komino");
+  assert.equal(page.doc.title, "room ABCDEF - komino");
 });
 
 test("an owed card and a new game also alert a hidden page; a refused notification is ignored", async (t) => {

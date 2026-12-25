@@ -2,8 +2,16 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f4f1ea" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#161513" media="(prefers-color-scheme: dark)">
   <title>komino</title>
+  <meta name="description" content="A card game of memory and quick hands, played together in a shared room.">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="komino">
+  <meta property="og:title" content="komino">
+  <meta property="og:description" content="A card game of memory and quick hands. Open the link to sit down at the table.">
   <link id="favicon" rel="icon" href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2032%2032%22%3E%3Crect%20x%3D%225%22%20y%3D%222%22%20width%3D%2222%22%20height%3D%2228%22%20rx%3D%224%22%20fill%3D%22%2329466b%22%2F%3E%3Cpath%20d%3D%22M16%208%20L22%2016%20L16%2024%20L10%2016%20Z%22%20fill%3D%22%233c5f8c%22%2F%3E%3C%2Fsvg%3E">
   <link rel="stylesheet" href="/komino/static/app.css">
 </head>
@@ -21,71 +29,92 @@
     </div>
   </header>
 
+  <div id="cookies" class="cookies" role="region" aria-label="cookie notice" hidden>
+    <p>komino only uses cookies it needs to work: one remembers which player you are, and one keeps
+      you signed in if you have an account. There are no tracking, analytics, or advertising cookies.</p>
+    <button id="cookies-ok" class="small">ok</button>
+  </div>
+
   <main id="lobby" hidden>
-    <section class="panel">
-      <h1>komino</h1>
-      <p>A card game of memory and quick hands. Lowest total wins.</p>
-      <div class="settings-form">
-        <label>cards in hand
-          <select id="set-hand">
-            <option selected>4</option><option>5</option><option>6</option><option>7</option>
-            <option>8</option><option>9</option><option>10</option>
-          </select>
-        </label>
-        <label>turn limit
-          <select id="set-turn">
-            <option value="" selected>off</option><option value="30">30s</option>
-            <option value="60">60s</option><option value="90">90s</option>
-            <option value="120">2m</option><option value="300">5m</option>
-          </select>
-        </label>
-        <label>away grace
-          <select id="set-away">
-            <option value="15">15s</option><option value="30" selected>30s</option>
-            <option value="60">60s</option><option value="120">2m</option>
-          </select>
-        </label>
-        <label>peek time
-          <select id="set-reveal">
-            <option value="">until hidden</option><option value="3">3s</option>
-            <option value="5">5s</option><option value="10">10s</option>
-            <option value="15" selected>15s</option><option value="30">30s</option>
-          </select>
-        </label>
-        <label>missed matches
-          <select id="set-misses">
-            <option value="shown" selected>shown to all</option><option value="hidden">hidden</option>
-          </select>
-        </label>
-        <label>play to
-          <select id="set-target">
-            <option value="" selected>no target</option><option value="50">50</option>
-            <option value="100">100</option><option value="150">150</option><option value="200">200</option>
-          </select>
-        </label>
-        <label>losing call penalty
-          <select id="set-penalty">
-            <option value="0" selected>none</option><option value="5">+5</option>
-            <option value="10">+10</option><option value="20">+20</option>
-          </select>
-        </label>
-        <label>exact target halves
-          <select id="set-exact">
-            <option value="off" selected>off</option><option value="on">on</option>
-          </select>
-        </label>
-        <label>memory marks
-          <select id="set-marks">
-            <option value="off" selected>off</option><option value="on">allowed</option>
-          </select>
-        </label>
+    <section class="table welcome">
+      <div>
+        <h1>komino</h1>
+        <p>A card game of memory and quick hands. Lowest total wins.</p>
       </div>
-      <button id="create" class="primary">create a room</button>
-      <form id="join-form" class="join">
-        <input id="join-code" placeholder="room code" maxlength="6" autocomplete="off" aria-label="room code">
-        <button>join</button>
-      </form>
+      <div id="lobby-hand" class="slots" aria-hidden="true"></div>
     </section>
+    <div class="columns">
+      <section class="panel">
+        <h2>new room</h2>
+        <button id="create" class="primary">create a room</button>
+        <details class="choices">
+          <summary>room settings <span id="set-summary" class="room-settings"></span></summary>
+          <div id="settings-form" class="settings-form">
+            <label>cards in hand
+              <select id="set-hand">
+                <option selected>4</option><option>5</option><option>6</option><option>7</option>
+                <option>8</option><option>9</option><option>10</option>
+              </select>
+            </label>
+            <label>turn limit
+              <select id="set-turn">
+                <option value="" selected>off</option><option value="30">30s</option>
+                <option value="60">60s</option><option value="90">90s</option>
+                <option value="120">2m</option><option value="300">5m</option>
+              </select>
+            </label>
+            <label>away grace
+              <select id="set-away">
+                <option value="15">15s</option><option value="30" selected>30s</option>
+                <option value="60">60s</option><option value="120">2m</option>
+              </select>
+            </label>
+            <label>peek time
+              <select id="set-reveal">
+                <option value="">until hidden</option><option value="3">3s</option>
+                <option value="5">5s</option><option value="10">10s</option>
+                <option value="15" selected>15s</option><option value="30">30s</option>
+              </select>
+            </label>
+            <label>missed matches
+              <select id="set-misses">
+                <option value="shown" selected>shown to all</option><option value="hidden">hidden</option>
+              </select>
+            </label>
+            <label>play to
+              <select id="set-target">
+                <option value="" selected>no target</option><option value="50">50</option>
+                <option value="100">100</option><option value="150">150</option><option value="200">200</option>
+              </select>
+            </label>
+            <label>losing call penalty
+              <select id="set-penalty">
+                <option value="0" selected>none</option><option value="5">+5</option>
+                <option value="10">+10</option><option value="20">+20</option>
+              </select>
+            </label>
+            <label>exact target halves
+              <select id="set-exact">
+                <option value="off" selected>off</option><option value="on">on</option>
+              </select>
+            </label>
+            <label>memory marks
+              <select id="set-marks">
+                <option value="off" selected>off</option><option value="on">allowed</option>
+              </select>
+            </label>
+          </div>
+        </details>
+      </section>
+      <section class="panel">
+        <h2>have a room code?</h2>
+        <form id="join-form" class="join">
+          <input id="join-code" placeholder="room code" maxlength="6" autocomplete="off" aria-label="room code">
+          <button>join</button>
+        </form>
+        <p class="hint">A link from someone in the room works too.</p>
+      </section>
+    </div>
   </main>
 
   <main id="room" hidden>
@@ -302,12 +331,6 @@
         <button type="button" id="recovery-done" class="primary">I saved it</button>
       </div>
     </div>
-  </div>
-
-  <div id="cookies" class="cookies" role="region" aria-label="cookie notice" hidden>
-    <p>komino only uses cookies it needs to work: one remembers which player you are, and one keeps
-      you signed in if you have an account. There are no tracking, analytics, or advertising cookies.</p>
-    <button id="cookies-ok" class="small">ok</button>
   </div>
 
   <div id="toast" class="toast" role="status" hidden></div>

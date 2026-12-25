@@ -9,6 +9,20 @@ test("the lobby shows on /komino with the player's name", async (t) => {
   assert.equal(page.$("room").hidden, true);
   assert.equal(page.$("name").value, "ada");
   assert.equal(page.sockets.length, 0);
+  assert.equal(page.doc.title, "komino");
+  // a dealt hand, two of its cards face up (UI-47)
+  assert.equal(page.$("lobby-hand").children.length, 4);
+  assert.deepEqual([...page.$("lobby-hand").querySelectorAll(".corner")].map((c) => c.textContent), ["-1", "-1", "13", "13"]);
+});
+
+test("the settings line says what a new room will play with (UI-47)", async (t) => {
+  const page = await boot({ path: "/komino" });
+  t.after(page.stop);
+  assert.equal(page.$("set-summary").textContent, "4 cards, no turn limit, 30s away grace, 15s peeks, misses shown");
+  page.$("set-hand").value = "6";
+  page.$("set-target").value = "100";
+  page.$("set-hand").dispatchEvent(new page.w.Event("change", { bubbles: true }));
+  assert.equal(page.$("set-summary").textContent, "6 cards, no turn limit, 30s away grace, 15s peeks, misses shown, play to 100");
 });
 
 test("create a room goes to its page", async (t) => {

@@ -2,7 +2,7 @@
 // peeks, and the end of a game.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { boot, flush, makeGame, makeView, member, seat } from "../helpers.mjs";
+import { boot, fakeWakeLock, flush, makeGame, makeView, member, seat } from "../helpers.mjs";
 
 test("socket rejections become readable toasts", async (t) => {
   const page = await boot();
@@ -496,4 +496,88 @@ test("countdowns tick down while a game runs", async (t) => {
   assert.match(page.$("status").textContent, /play starts in 29s/);
   t.mock.timers.tick(40_000);
   assert.match(page.$("status").textContent, /play starts in 0s/);
+});
+
+/** Lay the page out with the hand ending `under` px below the action bar's top. */
+const layout = (under) => (doc) => {
+  const box = (bottom, top) => () => ({ left: 0, right: 0, width: 0, height: 0, top, bottom });
+  doc.getElementById("actionbar").getBoundingClientRect = box(844, 700);
+  const query = doc.querySelector.bind(doc);
+  doc.querySelector = (css) => {
+    const el = query(css);
+    if (el && css.startsWith("#table .hand")) el.getBoundingClientRect = box(700 + under, 500);
+    return el;
+  };
+};
+
+test("a new game scrolls your hand clear of the action bar, once (UI-45)", async (t) => {
+  const peeking = { status: "peeking", ready_deadline: Date.now() + 9_000 };
+  const page = await boot({ view: makeView(null), before: layout(150) });
+  t.after(page.stop);
+  page.live();
+  assert.deepEqual(page.scrolls, []);
+  page.push(makeView(makeGame(peeking)));
+  assert.deepEqual(page.scrolls, [{ top: 162, behavior: "smooth" }]);
+  // the player may have scrolled away since
+  page.push(makeView(makeGame({ turn_seq: 6 })));
+  page.push(makeView(makeGame({ status: "scored" })));
+  assert.equal(page.scrolls.length, 1);
+  page.push(makeView(makeGame({ id: 2, ...peeking })));
+  assert.equal(page.scrolls.length, 2);
+});
+
+test("coming back to a game finds your hand too, without motion if that is asked for (UI-45)", async (t) => {
+  const page = await boot({ before: layout(40), reducedMotion: true });
+  t.after(page.stop);
+  assert.deepEqual(page.scrolls, [{ top: 52, behavior: "auto" }]);
+  const fits = await boot({ before: layout(-10) });
+  t.after(fits.stop);
+  assert.deepEqual(fits.scrolls, []);
+  const observer = await boot({ path: "/komino/r/ABCDEF/watch", view: makeView(makeGame({ me: null })), before: layout(150) });
+  t.after(observer.stop);
+  assert.deepEqual(observer.scrolls, []);
+});
+
+test("the screen stays on while you are in a game (UI-46)", async (t) => {
+  const wakeLock = fakeWakeLock();
+  const page = await boot({ view: makeView(null), wakeLock });
+  t.after(page.stop);
+  page.live();
+  assert.equal(wakeLock.asked, 0);
+  page.push(makeView(makeGame()));
+  page.push(makeView(makeGame({ turn_seq: 6 })));
+  await flush();
+  assert.deepEqual([wakeLock.asked, wakeLock.held], [1, 1]);
+  // the browser drops the lock of a hidden page, which asks again once shown
+  page.setHidden(true);
+  wakeLock.drop();
+  page.push(makeView(makeGame({ turn_seq: 7 })));
+  assert.equal(wakeLock.asked, 1);
+  page.setHidden(false);
+  page.push(makeView(makeGame({ turn_seq: 8 })));
+  await flush();
+  assert.deepEqual([wakeLock.asked, wakeLock.held], [2, 1]);
+  page.push(makeView(makeGame({ status: "scored" })));
+  await flush();
+  assert.equal(wakeLock.held, 0);
+  // and it goes when the page is done with the room
+  page.push(makeView(makeGame({ id: 2 })));
+  await flush();
+  assert.equal(wakeLock.held, 1);
+  page.socket.receive({ type: "removed" });
+  await flush();
+  assert.equal(wakeLock.held, 0);
+});
+
+test("a refused screen lock is left at that (UI-46)", async (t) => {
+  const wakeLock = fakeWakeLock({ refuse: true });
+  const page = await boot({ wakeLock });
+  t.after(page.stop);
+  page.live();
+  await flush();
+  page.push(makeView(makeGame({ turn_seq: 6 })));
+  assert.equal(wakeLock.asked, 1);
+  page.push(makeView(makeGame({ status: "scored" })));
+  await flush();
+  assert.equal(wakeLock.held, 0);
 });

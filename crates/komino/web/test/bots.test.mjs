@@ -23,6 +23,14 @@ test("the host adds a bot at the chosen level, which the players list tags", asy
   assert.deepEqual(tags.slice(2), ["bot, hard", "bot, normal"]);
 });
 
+test("a bot added before the first game is only added", async (t) => {
+  const page = await boot({ view: makeView(null), routes: { "POST /komino/api/rooms/ABCDEF/bots": [200, { ...withBots(), game: null }] } });
+  t.after(page.stop);
+  page.$("add-bot").click();
+  await flush();
+  assert.equal(page.toast(), "bot added");
+});
+
 test("a refused bot says why, and only the host sees the button", async (t) => {
   const page = await boot({ routes: { "POST /komino/api/rooms/ABCDEF/bots": [400, { code: "invalid", message: "a room can have at most 7 bots" }] } });
   t.after(page.stop);

@@ -13,6 +13,9 @@
   --card-ink: #1f1d1a;
   --back: #29466b;
   --back-2: #3c5f8c;
+  /* the page's side margins, wider beside a notch */
+  --left: max(16px, env(safe-area-inset-left));
+  --right: max(16px, env(safe-area-inset-right));
 }
 @media (prefers-color-scheme: dark) {
   :root {
@@ -59,16 +62,27 @@ input, select {
   color: var(--ink);
   min-width: 0;
 }
-main { max-width: 980px; margin: 0 auto; padding: 12px 16px 120px; }
+main { max-width: 980px; margin: 0 auto; padding: 12px var(--right) 120px var(--left); }
 .bar {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  padding: 10px 16px; border-bottom: 1px solid var(--line);
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px;
+  padding: 10px var(--right) 10px var(--left); border-bottom: 1px solid var(--line);
 }
 .brand { font-weight: 700; color: var(--ink); text-decoration: none; letter-spacing: .04em; }
 .name { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
 .name input { width: 150px; }
-.bar { flex-wrap: wrap; }
-@media (max-width: 480px) { .name input { width: 120px; } }
+/* one row on a phone: the label is only read aloud, and the field gives way */
+@media (max-width: 480px) {
+  .bar { column-gap: 8px; }
+  .bar .name { flex: 0 1 112px; min-width: 64px; }
+  .bar .name span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .bar .name input { width: 100%; }
+}
+/* fingers need more room than a mouse, and ios zooms in on a field with
+   smaller text */
+@media (pointer: coarse) {
+  button.small, .bots select { min-height: 36px; }
+  .bar .name input, input, select, .bots select { font-size: 16px; }
+}
 
 /* accounts (ACCT-13) */
 .account { display: flex; align-items: center; gap: 6px; font-size: 13px; }
@@ -106,26 +120,40 @@ button.link { background: none; border: 0; padding: 4px; color: var(--muted); te
 
 /* the cookie notice (ACCT-14) */
 .cookies {
-  position: fixed; left: 16px; right: 16px; bottom: 16px; z-index: 9; margin: 0 auto; max-width: 640px;
-  display: flex; gap: 12px; align-items: center;
-  background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
-  padding: 10px 14px; box-shadow: 0 6px 24px rgba(0,0,0,.25); font-size: 13px;
+  display: flex; gap: 12px; align-items: center; justify-content: center;
+  padding: 8px var(--right) 8px var(--left); font-size: 13px;
+  background: var(--panel); border-bottom: 1px solid var(--line);
 }
-.cookies p { margin: 0; flex: 1; }
+.cookies p { margin: 0; max-width: 640px; }
 .panel {
   background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
   padding: 14px 16px; margin: 12px 0;
 }
 .panel h1 { margin-top: 0; }
-.panel h2 { margin: 0 0 8px; font-size: 14px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+.panel h2 { margin: 0 0 8px; font-size: 16px; }
+/* the lobby (UI-47): a dealt hand, then the two ways in */
+.table.welcome {
+  display: flex; flex-direction: row; justify-content: center; align-items: center; gap: 24px 64px;
+  padding: 24px 20px;
+}
+.welcome h1 { margin: 0; font-size: clamp(38px, 9vw, 64px); line-height: 1; letter-spacing: -.02em; }
+.welcome p { margin: 12px 0 0; max-width: 24ch; font-size: 17px; }
+.welcome .slots { gap: 10px; flex: none; }
+.welcome .card { width: clamp(52px, 15vw, 82px); height: auto; aspect-ratio: 7 / 10; }
+.choices { margin-top: 14px; }
+.choices summary { cursor: pointer; padding: 4px 0; }
+.choices summary .room-settings { margin-left: 6px; }
+.choices .settings-form { margin: 10px 0 4px; }
+.hint { font-size: 13px; color: var(--muted); }
 .settings-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 0 0 14px; }
 .settings-form label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--muted); }
 .room-settings { flex-basis: 100%; font-size: 12px; color: var(--muted); }
-.join { display: flex; gap: 8px; margin-top: 12px; }
+.join { display: flex; gap: 8px; }
 .join input { text-transform: uppercase; width: 140px; }
-.roombar { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.join + .hint { margin: 10px 0 0; }
+.roombar { display: flex; justify-content: space-between; align-items: center; gap: 8px 16px; flex-wrap: wrap; }
 .roombar strong { font-family: ui-monospace, monospace; letter-spacing: .12em; font-size: 18px; }
-.roomid { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.roomid { flex: 1 1 300px; display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap; }
 .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .watch-tag, .observers {
   font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 999px; padding: 1px 8px;
@@ -161,12 +189,22 @@ button.link { background: none; border: 0; padding: 4px; color: var(--muted); te
   forced-color-adjust: none;
 }
 .mine .card, .pile .card { width: 68px; height: 96px; }
-/* wide hands (SET-5) shrink to fit a 360px screen */
+/* on a phone the other hands sit three across, so that yours fits below
+   them (UI-45), and wide hands (SET-5) shrink to fit a 360px screen */
 @media (max-width: 480px) {
-  .slots.wide .card { width: 40px; height: 57px; }
+  .table { padding: 10px 6px; gap: 8px; }
+  .opponents { gap: 4px; }
+  .opponents .hand { padding: 4px; width: 108px; }
+  .opponents .slots { gap: 5px; }
+  .opponents .card { width: 40px; height: 57px; }
+  .opponents .who { flex-wrap: wrap; gap: 0 5px; }
+  .opponents .who-name { max-width: 80px; }
+  .opponents .hand:has(.wide) { width: auto; }
+  .opponents .slots.wide .card { width: 34px; height: 49px; }
   .mine .slots.wide { gap: 6px; }
   .mine .slots.wide .card { width: 50px; height: 71px; }
 }
+.who-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .card svg { width: 100%; height: 100%; display: block; }
 .card.empty { border: 2px dashed rgba(255,255,255,.25); border-radius: 7px; }
 .card.sel { outline: 3px solid var(--select); outline-offset: 2px; }
@@ -202,7 +240,8 @@ button.card:disabled { opacity: 1; cursor: default; }
    table runs past it (UI-33) */
 .actionbar {
   position: sticky; bottom: 0; z-index: 6;
-  margin: 12px -16px 0; padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
+  margin: 12px calc(-1 * var(--right)) 0 calc(-1 * var(--left));
+  padding: 10px var(--right) calc(10px + env(safe-area-inset-bottom)) var(--left);
   background: var(--bg); border-top: 1px solid var(--line); box-shadow: 0 -6px 14px rgba(0,0,0,.12);
 }
 .prompt { text-align: center; font-weight: 600; }
@@ -241,7 +280,7 @@ button.card:disabled { opacity: 1; cursor: default; }
 .modal-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
 .modal-head h2 { margin: 0; font-size: 20px; }
 .guide-room { font-size: 12px; color: var(--muted); }
-.guide h3 { margin: 16px 0 4px; font-size: 13px; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+.guide h3 { margin: 16px 0 4px; font-size: 16px; }
 .guide p, .guide ul, .guide ol { margin: 4px 0; }
 .guide ul, .guide ol { padding-left: 20px; }
 .guide .guide-moves { list-style: none; padding: 0; display: grid; gap: 8px; margin: 8px 0; }

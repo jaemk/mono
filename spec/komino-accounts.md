@@ -94,7 +94,8 @@ a watch page it edits the default name.
 ### ACCT-14
 komino sets only strictly necessary cookies (`komino_player`, `komino_session`), so there is
 nothing to opt into. A notice says so and lists what they are for, with an `ok` button; it
-shows until acknowledged, which is remembered in browser storage, not a cookie.
+shows until acknowledged, which is remembered in browser storage, not a cookie. It takes its own
+place under the header, so it never covers the table or its buttons.
 
 ## Managing an account
 

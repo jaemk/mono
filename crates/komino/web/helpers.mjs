@@ -191,6 +191,34 @@ export function fakeNotifications(permission = "default") {
   return { N, shown, requests };
 }
 
+/**
+ * A Screen Wake Lock stand-in: `asked` counts the requests, `held` the locks
+ * still on. The browser drops them with `drop()`, as it does for a hidden page.
+ */
+export function fakeWakeLock({ refuse = false } = {}) {
+  const locks = new Set();
+  const lock = {
+    asked: 0,
+    get held() {
+      return locks.size;
+    },
+    async request() {
+      lock.asked += 1;
+      if (refuse) throw new Error("low battery");
+      const one = new EventTarget();
+      one.release = async () => {
+        if (locks.delete(one)) one.dispatchEvent(new Event("release"));
+      };
+      locks.add(one);
+      return one;
+    },
+    drop() {
+      for (const one of locks) one.release();
+    },
+  };
+  return lock;
+}
+
 /** Let pending promise callbacks run. */
 export async function flush() {
   for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
@@ -228,6 +256,11 @@ export async function boot({
   storage,
   // a Notification constructor, e.g. fakeNotifications().N
   Notification,
+  // a Screen Wake Lock, e.g. fakeWakeLock(); none means the browser has none
+  wakeLock,
+  reducedMotion = false,
+  // called once the page is up, before its script starts
+  before = () => {},
 } = {}) {
   const dom = new JSDOM(html, { url: "https://kominick.com" + path });
   const w = dom.window;
@@ -297,6 +330,8 @@ export async function boot({
   const confirms = [];
   const clipboard = [];
   const vibrations = [];
+  const scrolls = [];
+  before(w.document);
   const env = {
     Notification,
     document: w.document,
@@ -320,7 +355,10 @@ export async function boot({
       confirms.push(msg);
       return confirmAnswer;
     },
+    scrollBy: (to) => scrolls.push(to),
+    matchMedia: (query) => ({ matches: reducedMotion && query === "(prefers-reduced-motion: reduce)" }),
     navigator: {
+      wakeLock,
       vibrate: (pattern) => vibrations.push(pattern),
       clipboard: {
         writeText: async (text) => {
@@ -347,6 +385,7 @@ export async function boot({
     confirms,
     clipboard,
     vibrations,
+    scrolls,
     /** Show or hide the page, as switching tabs does. */
     setHidden(hidden) {
       Object.defineProperty(w.document, "visibilityState", { value: hidden ? "hidden" : "visible", configurable: true });
