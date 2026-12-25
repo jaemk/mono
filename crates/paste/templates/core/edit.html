@@ -1,61 +1,68 @@
 {% extends "core/base.html" %}
 
-{% block head %}
-<script src="/paste/static/js/edit.js"></script>
-{% endblock head %}
+{% block title %}{% if paste_key %}{{ paste_key }} - {% endif %}&micro;Paste{% endblock title %}
 
-
-{% block title_extra %}
-{% if paste_key %}
-<span id="paste-id" class="tiny"> {{ paste_key }} </span>
-<span id="copy-link" class="clickable button tiny"> copy-link </span>
-<span id="copy-code" class="clickable button tiny"> copy-code </span>
-{% endif %}
-{% endblock title_extra %}
-
-
-{% block header_left_extra %}
-{% if encrypted %}
-<span id="encryption-key-required" style="display: none;"></span>
-<input type="password" id="decryption-key" class="text-input" placeholder="decryption key required">
-<input type="submit" id="decrypt-paste" value="Decrypt" class="clickable button"> </span>
-{% endif %}
-{% endblock header_left_extra %}
-
-
-{% block header_extra %}
-
-<select id="type-selector" {% if content %}style="display: none;"{% endif %}>
-    {% for c_type in content_types %}
-        <option value="{{ c_type }}">{{ c_type }}</option>
-    {% endfor %}
-</select>
-<input type="password" id="encryption-key" class="text-input" {% if content %}style="display: none;"{% endif %} placeholder="encryption key">
-
-{% if content %}
-    <input type="submit" id="edit-paste" class="clickable button" value="Edit!">
-    <input type="submit" id="save-paste" class="clickable button" value="Save!" style="display: none;">
-{% else %}
-    <input type="submit" id="save-paste" class="clickable button" value="Save!">
-{% endif %}
-
-{% endblock header_extra %}
-
-
-{% block content %}
-<dialog id="token-dialog" class="token-dialog" {% if not content %}data-open-on-load{% endif %}>
-    <form id="token-form" method="dialog">
-        <label for="token-input">write token</label>
-        <input type="password" id="token-input" class="text-input" autocomplete="current-password" required>
-        <div id="token-error" class="token-error" hidden></div>
-        <div class="token-actions">
-            <button type="button" id="token-cancel" class="clickable button">Cancel</button>
-            <button type="submit" id="token-submit" class="clickable button">Continue</button>
-        </div>
+{# a new paste, one to read, or a locked one; app.js moves between them #}
+{% block body %}
+<body data-type="{{ content_type | default(value='text') }}"{% if wrong_key %} data-wrong-key{% endif %}>
+  <header class="bar">
+    <a class="name" href="/paste" title="start a new paste">&micro;Paste</a>
+    {% if paste_key %}
+    <div id="about" class="about">
+      <button type="button" id="paste-id" class="code" title="copy this code">{{ paste_key }}</button>
+      {% if expires %}<span>until <time id="expires" datetime="{{ expires }}">{{ expires }}</time></span>{% endif %}
+    </div>
+    {% endif %}
+    {% if locked %}
+    <form id="unlock-form" class="fields">
+      <input type="password" id="decryption-key" aria-label="key" placeholder="key" autocomplete="off" required autofocus>
+      <button type="submit" id="decrypt-paste" class="primary">Unlock</button>
     </form>
-</dialog>
-<input type="hidden" id="paste-type" value="{% if content_type %}{{ content_type }}{% endif %}"/>
-    <pre id="editor" style="{% if encrypted %} top: 100; {% else %} top: 70; {% endif %}">{% if content %}{{ content }}{% endif %}</pre>
+    {% endif %}
+    {% if paste_key %}
+    <div id="view-actions" class="fields"{% if locked %} hidden{% endif %}>
+      <button type="button" id="copy-link">Copy link</button>
+      <button type="button" id="copy-text">Copy text</button>
+      {% if not locked %}<a class="button" id="raw" href="/paste/raw/{{ paste_key }}">Raw</a>{% endif %}
+      <button type="button" id="edit-paste">Edit a copy</button>
+    </div>
+    {% endif %}
+    <form id="save-form" class="fields"{% if paste_key %} hidden{% endif %}>
+      <select id="type-selector" aria-label="type">
+        {%- for t in content_types %}
+        <option>{{ t }}</option>
+        {%- endfor %}
+      </select>
+      <select id="keep" aria-label="how long to keep it">
+        <option value="">keep 30 days</option>
+        <option value="604800">keep 7 days</option>
+        <option value="86400">keep 1 day</option>
+        <option value="3600">keep 1 hour</option>
+      </select>
+      <input type="password" id="encryption-key" aria-label="key to lock it with, optional" placeholder="key (optional)" autocomplete="new-password">
+      <button type="submit" id="save-paste" class="primary">Save</button>
+    </form>
+    <p id="message" class="message" role="status"></p>
+  </header>
 
-    <script src="/paste/static/js/ace-editor/ace.js" type="text/javascript" charset="utf-8"></script>
-{% endblock content %}
+  {# the parser drops a newline right after <pre>, so the first one here isn't the paste's #}
+  <pre id="editor">
+{{ content | default(value='') }}</pre>
+
+  <dialog id="token-dialog" class="token-dialog" aria-labelledby="token-label"{% if not paste_key %} data-open-on-load{% endif %}>
+    <form id="token-form" method="dialog">
+      <label id="token-label" for="token-input">Write token</label>
+      <p>Saving a paste needs it. Reading one doesn't.</p>
+      <input type="password" id="token-input" autocomplete="current-password" required>
+      <p id="token-error" class="token-error" role="alert" hidden></p>
+      <div class="token-actions">
+        <button type="button" id="token-cancel">Cancel</button>
+        <button type="submit" id="token-submit" class="primary">Continue</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="/paste/static/js/ace-editor/ace.js"></script>
+  <script src="/paste/static/app.js"></script>
+</body>
+{% endblock body %}

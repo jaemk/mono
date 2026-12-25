@@ -225,6 +225,13 @@ test("paste creation needs the write token; reading does not", async () => {
   const editor = await expectStatus(await c.get("/paste"), 200, "paste editor");
   assert.match(editor, /<html/i);
   assert.match(editor, /id="token-dialog"/, "the editor asks for the write token");
+  for (const id of ["save-form", "keep", "encryption-key", "message"]) assert.match(editor, new RegExp(`id="${id}"`), `paste editor #${id}`);
+  for (const file of ["app.js", "app.css", "js/ace-editor/ace.js"]) {
+    assert.ok(editor.includes(`/paste/static/${file}`), `the paste editor loads ${file}`);
+    await expectStatus(await c.get(`/paste/static/${file}`), 200, file);
+  }
+  const missing = await expectStatus(await c.get("/paste/doesnotexist0"), 404, "page of a missing paste");
+  assert.match(missing, /There is no paste here/);
 
   const bare = await c.json("POST", "/paste/new?type=text&ttl_seconds=60", { body: "x" }, 401);
   assert.equal(bare.error, "write_token_required");
@@ -249,12 +256,14 @@ pasteWriteTest("paste stores, serves, encrypts, and refuses expired pastes", asy
     headers: auth,
   });
   assert.equal(made.message, "success");
-  const raw = await expectStatus(await c.get(`/paste/raw/${made.key}`), 200, "raw paste");
-  assert.equal(raw, content);
+  const raw = await c.get(`/paste/raw/${made.key}`);
+  assert.equal(raw.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(await expectStatus(raw, 200, "raw paste"), content);
   const viewed = await c.json("GET", `/paste/json/${made.key}`);
   assert.equal(viewed.paste.content, content);
   const page = await expectStatus(await c.get(`/paste/${made.key}`), 200, "paste page");
   assert.ok(page.includes(made.key));
+  assert.match(page, /id="expires" datetime="20/, "the page says how long it lasts");
 
   const key = crypto.randomUUID();
   const secret = await c.json("POST", "/paste/new?type=text&ttl_seconds=60", {
@@ -264,6 +273,10 @@ pasteWriteTest("paste stores, serves, encrypts, and refuses expired pastes", asy
   const locked = await c.get(`/paste/raw/${secret.key}`);
   const err = JSON.parse(await expectStatus(locked, 400, "encrypted paste without a key"));
   assert.equal(err.error, "decryption_key_required");
+  assert.match(await expectStatus(await c.get(`/paste/${secret.key}`), 200, "locked paste page"), /id="unlock-form"/);
+  // a key that can't be read is refused, not ignored (PASTE-5)
+  const unread = { body: "x", headers: { ...auth, "x-paste-encryption-key": "caf\u00e9" } };
+  assert.equal((await c.json("POST", "/paste/new?type=text&ttl_seconds=60", unread, 400)).error, "bad_encryption_key");
   const opened = await c.get(`/paste/raw/${secret.key}`, {
     headers: { "x-paste-encryption-key": key },
   });

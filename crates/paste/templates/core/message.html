@@ -1,0 +1,16 @@
+{% extends "core/base.html" %}
+
+{% block title %}{{ title }} - &micro;Paste{% endblock title %}
+
+{% block body %}
+<body>
+  <header class="bar">
+    <a class="name" href="/paste">&micro;Paste</a>
+  </header>
+  <main class="notice">
+    <h1>{{ title }}</h1>
+    <p>{{ text }}</p>
+    <p><a href="/paste">Start a new paste</a></p>
+  </main>
+</body>
+{% endblock body %}

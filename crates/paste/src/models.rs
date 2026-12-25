@@ -4,7 +4,7 @@ use rand::distr::Alphanumeric;
 use rand::RngExt;
 use sqlx::FromRow;
 use tokio::sync::mpsc;
-use tracing::{error, info, warn};
+use tracing::{info, warn};
 
 use crate::storage::{self, BlobHeaderV1};
 use crate::Config;
@@ -21,13 +21,14 @@ const S3_BUCKET_TTL_DAYS: i64 = 30;
 // Key helpers
 // ---------------------------------------------------------------------------
 
-/// Generate a new random key
+/// Generate a new random key of `n_chars`, without the characters that are easy
+/// to misread.
 fn gen_key(n_chars: usize) -> String {
     rand::rng()
         .sample_iter(Alphanumeric)
-        .take(n_chars)
         .map(|c| (c as char).to_ascii_lowercase())
         .filter(|c| !matches!(*c, 'l' | '1' | 'i' | 'o' | '0'))
+        .take(n_chars)
         .collect::<String>()
 }
 
@@ -164,13 +165,23 @@ pub struct Paste {
     pub exp_date: Option<Timestamp>,
 }
 
-/// Returns `true` if an S3 error indicates the object was not found.
-///
-/// Standard S3 `DeleteObject` returns 204 even for non-existent keys, so this
-/// is mainly defensive for Tigris / non-standard S3 behaviour.
-fn s3_error_is_not_found(e: &anyhow::Error) -> bool {
-    let s = e.to_string();
-    s.contains("NoSuchKey") || s.contains("no such key") || s.contains("404")
+/// Why a paste can't be read.
+#[derive(Debug)]
+pub enum ReadError {
+    /// There is no such paste, or it has expired.
+    Missing,
+    /// It was saved with a key, and none was given.
+    KeyNeeded,
+    /// The key given doesn't open it.
+    WrongKey,
+    /// The database, the store, or what it holds is at fault.
+    Failed(anyhow::Error),
+}
+
+impl<E: Into<anyhow::Error>> From<E> for ReadError {
+    fn from(e: E) -> Self {
+        Self::Failed(e.into())
+    }
 }
 
 /// A paste that has been identified for deletion and queued to the deletion
@@ -261,8 +272,7 @@ impl Paste {
     ///
     /// | S3 outcome | Transaction |
     /// |---|---|
-    /// | Success | Commit |
-    /// | Object not found (already gone) | Commit |
+    /// | Success, or already gone | Commit |
     /// | Other error, paste ≥ 30 days old | Commit (bucket TTL cleaned S3) |
     /// | Other error, paste < 30 days old | Rollback (retry on next sweep) |
     ///
@@ -291,11 +301,6 @@ impl Paste {
         // Attempt S3 deletion.
         match storage::delete_object(s3, &config.s3_bucket, &req.storage_uri).await {
             Ok(_) => {
-                tx.commit().await?;
-                Ok(())
-            }
-            Err(ref e) if s3_error_is_not_found(e) => {
-                // Object already gone — safe to commit the DB deletion.
                 tx.commit().await?;
                 Ok(())
             }
@@ -337,7 +342,7 @@ impl Paste {
         config: &Config,
         key: &str,
         user_enc_key: Option<&str>,
-    ) -> anyhow::Result<Self> {
+    ) -> Result<Self, ReadError> {
         let row = sqlx::query_as::<_, PasteRow>(
             "UPDATE pastes SET date_viewed = $1 WHERE key = $2
              RETURNING id, key, storage_uri, content_type, date_created, date_viewed, exp_date, date_queued",
@@ -346,7 +351,7 @@ impl Paste {
         .bind(key)
         .fetch_optional(pool)
         .await?
-        .ok_or_else(|| anyhow::anyhow!("paste not found"))?;
+        .ok_or(ReadError::Missing)?;
 
         // Expiry check — route through attempt_deletion for transactional cleanup.
         if let Some(exp_date) = row.exp_date {
@@ -359,32 +364,45 @@ impl Paste {
                 if let Err(e) = Paste::attempt_deletion(pool, s3, config, &req).await {
                     warn!("Failed to clean up expired paste id={}: {e}", req.id);
                 }
-                return Err(anyhow::anyhow!("paste expired"));
+                return Err(ReadError::Missing);
             }
         }
 
-        // Fetch blob from S3 and parse header.
-        let blob = storage::get_object(s3, &config.s3_bucket, &row.storage_uri).await?;
+        // Fetch blob from S3 and parse header. The bucket's own expiry can be
+        // ahead of the row's.
+        let blob = storage::get_object(s3, &config.s3_bucket, &row.storage_uri)
+            .await?
+            .ok_or(ReadError::Missing)?;
         let (header, ciphertext) = storage::decode_blob(&blob)?;
+        if header.needs_user_key() && user_enc_key.is_none() {
+            return Err(ReadError::KeyNeeded);
+        }
 
         // AAD must match what was used during encryption.
         let aad = row.id.to_be_bytes();
 
         // Decrypt — the header version drives the decryption logic.
-        let plaintext_bytes = header.decrypt(
-            &ciphertext,
-            user_enc_key.map(|k| k.as_bytes()),
-            &[config.encryption_key.as_key_ref()],
-            &aad,
-        )?;
+        let plaintext_bytes = header
+            .decrypt(
+                &ciphertext,
+                user_enc_key.map(|k| k.as_bytes()),
+                &[config.encryption_key.as_key_ref()],
+                &aad,
+            )
+            .map_err(|e| {
+                if header.needs_user_key() {
+                    ReadError::WrongKey
+                } else {
+                    ReadError::Failed(e)
+                }
+            })?;
 
         let content =
             String::from_utf8(plaintext_bytes).map_err(|e| anyhow::anyhow!("utf8: {e}"))?;
 
         // Verify HMAC signature from the blob header.
         if !common::crypto::hmac_verify(&content, header.sig(), config.signing_key.as_bytes()) {
-            error!("HMAC verification failed for paste key={key}");
-            return Err(anyhow::anyhow!("decryption failure"));
+            return Err(ReadError::Failed(anyhow::anyhow!("wrong signature")));
         }
 
         Ok(Paste {
@@ -399,43 +417,63 @@ impl Paste {
     }
 }
 
-pub static CONTENT_TYPES: [&str; 147] = [
+/// The types a paste can have in the editor, each one an Ace mode.
+pub static CONTENT_TYPES: &[&str] = &[
     "text",
     "abap",
     "abc",
     "actionscript",
     "ada",
+    "alda",
     "apache_conf",
+    "apex",
     "applescript",
+    "aql",
     "asciidoc",
+    "asl",
+    "assembly_arm32",
     "assembly_x86",
+    "astro",
     "autohotkey",
+    "basic",
     "batchfile",
-    "bro",
+    "bibtex",
     "c9search",
     "c_cpp",
     "cirru",
     "clojure",
+    "clue",
     "cobol",
     "coffee",
     "coldfusion",
+    "crystal",
     "csharp",
+    "csound_document",
+    "csound_orchestra",
+    "csound_score",
+    "csp",
     "css",
+    "csv",
     "curly",
+    "cuttlefish",
+    "d",
     "dart",
     "diff",
     "django",
-    "d",
     "dockerfile",
     "dot",
     "drools",
+    "edifact",
     "eiffel",
     "ejs",
     "elixir",
     "elm",
     "erlang",
+    "flix",
     "forth",
     "fortran",
+    "fsharp",
+    "fsl",
     "ftl",
     "gcode",
     "gherkin",
@@ -447,33 +485,37 @@ pub static CONTENT_TYPES: [&str; 147] = [
     "groovy",
     "haml",
     "handlebars",
-    "haskell_cabal",
     "haskell",
+    "haskell_cabal",
     "haxe",
     "hjson",
-    "html_elixir",
     "html",
+    "html_elixir",
     "html_ruby",
     "ini",
     "io",
+    "ion",
     "jack",
     "jade",
     "java",
     "javascript",
-    "jsoniq",
+    "jexl",
     "json",
+    "json5",
+    "jsoniq",
     "jsp",
+    "jssm",
     "jsx",
     "julia",
     "kotlin",
     "latex",
-    "lean",
+    "latte",
     "less",
     "liquid",
     "lisp",
-    "live_script",
     "livescript",
     "logiql",
+    "logtalk",
     "lsl",
     "lua",
     "luapage",
@@ -483,42 +525,62 @@ pub static CONTENT_TYPES: [&str; 147] = [
     "mask",
     "matlab",
     "maze",
+    "mediawiki",
     "mel",
-    "mips_assembler",
-    "mipsassembler",
+    "mips",
+    "mixal",
     "mushcode",
     "mysql",
+    "nasal",
+    "nginx",
+    "nim",
     "nix",
     "nsis",
+    "nunjucks",
     "objectivec",
     "ocaml",
+    "odin",
+    "partiql",
     "pascal",
     "perl",
     "pgsql",
     "php",
+    "php_laravel_blade",
     "pig",
-    "plain_text",
+    "plsql",
     "powershell",
     "praat",
+    "prisma",
     "prolog",
     "properties",
     "protobuf",
+    "prql",
+    "puppet",
     "python",
+    "qml",
+    "r",
+    "raku",
     "razor",
     "rdoc",
+    "red",
+    "redshift",
     "rhtml",
-    "r",
+    "robot",
     "rst",
     "ruby",
     "rust",
+    "sac",
     "sass",
     "scad",
     "scala",
     "scheme",
+    "scrypt",
     "scss",
     "sh",
     "sjs",
+    "slim",
     "smarty",
+    "smithy",
     "snippets",
     "soy_template",
     "space",
@@ -528,12 +590,12 @@ pub static CONTENT_TYPES: [&str; 147] = [
     "stylus",
     "svg",
     "swift",
-    "swig",
     "tcl",
+    "terraform",
     "tex",
     "textile",
-    "text",
     "toml",
+    "tsv",
     "tsx",
     "turtle",
     "twig",
@@ -543,10 +605,14 @@ pub static CONTENT_TYPES: [&str; 147] = [
     "velocity",
     "verilog",
     "vhdl",
+    "visualforce",
+    "vue",
     "wollok",
     "xml",
     "xquery",
     "yaml",
+    "zeek",
+    "zig",
 ];
 
 #[cfg(test)]
@@ -583,17 +649,9 @@ mod tests {
     }
 
     #[test]
-    fn test_gen_key_length_at_most_n() {
-        // Filtering may reduce length; it should never exceed n_chars.
-        for n in [5, 8, 16] {
-            let key = gen_key(n);
-            assert!(
-                key.len() <= n,
-                "gen_key({}) produced key of length {} (expected <= {})",
-                n,
-                key.len(),
-                n
-            );
+    fn test_gen_key_has_every_character_asked_for() {
+        for _ in 0..200 {
+            assert_eq!(gen_key(5).len(), 5);
         }
     }
 
@@ -724,15 +782,13 @@ mod tests {
     }
 
     #[test]
-    fn test_content_types_includes_text() {
-        assert!(
-            CONTENT_TYPES.contains(&"text"),
-            "CONTENT_TYPES should include 'text'"
-        );
-    }
-
-    #[test]
-    fn test_content_types_not_empty() {
-        assert!(!CONTENT_TYPES.is_empty());
+    fn test_content_types_are_ace_modes_and_listed_once() {
+        assert_eq!(CONTENT_TYPES[0], "text", "the editor starts on the first");
+        let modes = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/static/js/ace-editor");
+        for (i, t) in CONTENT_TYPES.iter().enumerate() {
+            let mode = std::path::Path::new(modes).join(format!("mode-{t}.js"));
+            assert!(mode.exists(), "ace has no {t} mode");
+            assert!(!CONTENT_TYPES[..i].contains(t), "{t} is listed twice");
+        }
     }
 }
