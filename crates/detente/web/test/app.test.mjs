@@ -4865,21 +4865,28 @@ test("an issue is read, commented on, edited, labeled, assigned, closed, and reo
   await settle(window);
 
   // It is closed for a reason, and opened again.
-  assert.deepEqual([button(view, "Close"), button(view, "Reopen")].map(Boolean), [true, false]);
-  assert.deepEqual(["As not planned", "As duplicate"].map((label) => button(view, label).getAttribute("aria-label")), ["Close as not planned", "Close as a duplicate"]);
-  button(view, "As not planned").click();
+  const turns = view.querySelector(".lead > button");
+  const why = view.querySelector("select[aria-label='Why it is closed']");
+  assert.equal(turns.textContent, "Close issue");
+  assert.deepEqual([...why.options].map((o) => o.textContent), ["As completed", "As not planned", "As a duplicate"]);
+  choose(window, why, "not_planned");
+  assert.equal(turns.textContent, "Close as not planned");
+  turns.click();
+  assert.equal(box.readOnly, true, "what is written goes with it");
   await settle(window);
+  assert.equal(box.readOnly, false);
   assert.deepEqual(sent.at(-1).body, { action: "state", open: false, issue: true, reason: "not_planned" });
   assert.deepEqual([view.querySelector(".chip").textContent, view.querySelector(".chip").className], ["closed, not planned", "chip not-planned"]);
-  assert.deepEqual([button(view, "Close"), button(view, "Reopen")].map(Boolean), [false, true]);
+  assert.deepEqual([turns.textContent, why.closest("[hidden]") !== null], ["Reopen issue", true]);
   assert.deepEqual([...view.querySelectorAll(".said .text")].map((c) => c.textContent), ["and here"]);
   given["/api/pull/o/r/8/act"] = { state: "open", stateReason: null };
-  button(view, "Reopen").click();
+  turns.click();
   await settle(window);
   assert.deepEqual(sent.at(-1).body, { action: "state", open: true, issue: true });
   assert.equal(view.querySelector(".chip").textContent, "open");
   given["/api/pull/o/r/8/act"] = { state: "closed", stateReason: "completed" };
-  button(view, "Close").click();
+  choose(window, why, "completed");
+  turns.click();
   await settle(window);
   assert.deepEqual(sent.at(-1).body, { action: "state", open: false, issue: true, reason: "completed" });
   assert.deepEqual([view.querySelector(".chip").textContent, view.querySelector(".chip").className], ["closed, done", "chip done"]);
@@ -4897,7 +4904,7 @@ test("an issue is read, commented on, edited, labeled, assigned, closed, and reo
 
   // One who may not change it only comments; one closed without a reason is just closed.
   const read = await page("/issue/o/r/8", { "/api/issue/o/r/8": issue({ viewerCanUpdate: false, state: "CLOSED", bodyHTML: "", comments: { totalCount: 0, nodes: [] }, timelineItems: { nodes: [] } }) });
-  assert.deepEqual([button(read.view, "Reopen"), button(read.view, "Edit title and description")], [undefined, undefined]);
+  assert.deepEqual([button(read.view, "Reopen issue"), button(read.view, "Edit title and description")], [undefined, undefined]);
   assert.equal(read.view.querySelector(".chip").textContent, "closed");
   assert.ok(button(read.view, "Comment"));
   assert.ok(!/Conversation|Description/.test(read.view.textContent));
@@ -5120,12 +5127,12 @@ test("a commit and a comparison show their files without a pull request", async 
   assert.equal(view.querySelector("h1 code").textContent, "it");
   assert.match(view.querySelector(".facts").textContent, /ann.*ccccccc.*2 files/);
   assert.equal(view.querySelector("pre.message").textContent, "and why");
-  assert.equal(view.querySelector(".facts a").getAttribute("href"), `/code/o/r?ref=${COMMIT}`);
   assert.equal(view.querySelectorAll(".file, section").length >= 2, true);
   assert.equal(view.querySelector("input[type=checkbox][aria-label^='Viewed']"), null, "nothing is marked");
   // It leads to what it was made on, and to the pull request it came by.
-  const leads = [...view.querySelectorAll("header .leads a")].map((a) => [a.textContent.trim(), a.getAttribute("href")]);
-  assert.deepEqual(leads, [["#7", "/pr/o/r/7"], ["Parent 1 bbbbbbb", `/commit/o/r/${"b".repeat(40)}`], ["Parent 2 ddddddd", `/commit/o/r/${"d".repeat(40)}`]]);
+  const leads = [...view.querySelectorAll("header .facts a")].map((a) => [a.textContent, a.getAttribute("href")]);
+  assert.deepEqual(leads, [["Parent 1", `/commit/o/r/${"b".repeat(40)}`], ["Parent 2", `/commit/o/r/${"d".repeat(40)}`], ["Browse code", `/code/o/r?ref=${COMMIT}`], ["#7", "/pr/o/r/7"]]);
+  assert.equal(view.querySelector("header .button"), null);
   assert.match(view.querySelector(".facts").textContent, /Checks: failed/);
   let copied = null;
   Object.defineProperty(window.navigator, "clipboard", { value: { writeText: async (text) => { copied = text; } } });
@@ -6004,14 +6011,16 @@ test("an issue starts from a template, and is closed with what is written", asyn
     viewerCanUpdate: true, comments: { totalCount: 0, nodes: [] }, repository: { viewerPermission: "READ" } };
   const at = await page("/issue/o/r/9", { "/api/issue/o/r/9": issue, "/api/pull/o/r/9/comment": said("<p>done</p>"), "/api/pull/o/r/9/act": { state: "closed", stateReason: "completed" } });
   const box = at.view.querySelector("textarea");
-  assert.ok(button(at.view, "Close"));
+  assert.ok(button(at.view, "Close issue"));
   box.value = "done";
   box.dispatchEvent(new at.window.Event("input"));
-  assert.equal(button(at.view, "As not planned").getAttribute("aria-label"), "Comment and close as not planned");
   button(at.view, "Comment and close").click();
   await settle(at.window);
   assert.deepEqual(at.sent.map((s) => s.body), [{ body: "done" }, { action: "state", open: false, issue: true, reason: "completed" }]);
-  assert.deepEqual([box.value, Boolean(button(at.view, "Reopen")), at.view.querySelectorAll(".said").length], ["", true, 1]);
+  assert.deepEqual([box.value, Boolean(button(at.view, "Reopen issue")), at.view.querySelectorAll(".said").length], ["", true, 1]);
+  box.value = "again";
+  box.dispatchEvent(new at.window.Event("input"));
+  assert.ok(button(at.view, "Comment and reopen"));
 });
 
 test("an issue starts as its link says, with labels, and where else to ask", async () => {
@@ -7094,7 +7103,7 @@ test("releases are listed with what is in them, and compared with the ones befor
   assert.equal(window.document.title, "Releases - o/r");
   const cards = [...view.querySelectorAll("#view > details.card, .release-name")].map((c) => c.closest("details"));
   assert.deepEqual(cards.map((c) => [c.querySelector("summary").textContent, c.open]), [["v3draft", false], ["v3-rcpre-release", false], ["Two xlatest", true], ["a/v1", false]]);
-  const links = (c) => [...c.querySelectorAll(".buttons a")].map((a) => [a.textContent, a.getAttribute("href")]);
+  const links = (c) => [...c.querySelector(".facts").querySelectorAll("a:not(.who)")].map((a) => [a.textContent, a.getAttribute("href")]);
   assert.deepEqual(links(cards[0]), []);
   assert.deepEqual(links(cards[1]), [["Browse code", "/code/o/r?ref=v3-rc"], ["Since v2", "/compare/o/r/v2...v3-rc"]]);
   assert.deepEqual(links(cards[2]), [["Browse code", "/code/o/r?ref=v2"], ["Not released yet", "/compare/o/r/v2...HEAD"], ["Since a/v1", "/compare/o/r/a%2Fv1...v2"]]);
