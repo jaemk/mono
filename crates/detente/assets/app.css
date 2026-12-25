@@ -739,4 +739,18 @@ textarea {
   padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
   background: var(--bg); border-top: 1px solid var(--line);
 }
-#bar > button { flex: 1 1 auto; padding: 8px 2px; white-space: nowrap; font-size: 15px; }
+#bar > button, .ways { flex: 1 1 auto; }
+#bar > button, .ways button { padding: 8px 2px; white-space: nowrap; font-size: 15px; }
+/* Back and on, as one button of two halves. */
+.ways { display: flex; }
+.ways button { display: flex; flex: 1 1 auto; gap: 4px; align-items: center; justify-content: center; }
+.ways button:first-child { flex: 0 0 40px; border-right: 0; border-radius: 8px 0 0 8px; }
+.ways button:last-child { border-radius: 0 8px 8px 0; }
+.ways .icon { width: 16px; height: 16px; color: var(--muted); }
+/* How many under what they are, where both do not fit beside each other. */
+@media (max-width: 519px) {
+  #bar { gap: 6px; padding-left: 8px; padding-right: 8px; }
+  #bar button > span { display: grid; justify-items: center; font-size: 11px; line-height: 1.2; }
+  #bar b { font-size: 15px; }
+}
+@media (max-width: 379px) { .ways button:first-child { flex-basis: 34px; } }
