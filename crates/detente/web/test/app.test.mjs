@@ -3323,6 +3323,7 @@ test("links to what has a page here lead to it, the others to GitHub in a new ta
     "https://github.com/o/r/actions": "/runs/o/r", "https://github.com/o/r/actions/runs/5/job/6": "/run/o/r/5",
     "https://github.com/o/r/commits": "/commits/o/r", "https://github.com/o/r/commits/main/a.rs": "/commits/o/r?ref=main&path=a.rs",
     "https://github.com/o/r/blame/main/a.rs#L2": "/code/o/r?ref=main&path=a.rs&blame=1#L2",
+    "https://github.com/o/r/branches": "/branches/o/r", "https://github.com/o/r/tags": "/releases/o/r",
     "https://github.com/o/r/releases": "/releases/o/r", "https://github.com/o/r/releases/tag/%40a/b%401": "/releases/o/r?tag=%40a%2Fb%401",
   };
   // Pages there are none of here, other sites, and what is only part of a page.
@@ -3715,8 +3716,11 @@ test("a commit and a comparison show their files without a pull request", async 
   const one = {
     title: "fix `it`", body: "and why", author: "ann", date: when, head: COMMIT, base: "b".repeat(40),
     url: "https://github.com/o/r/commit/c", commits: [], files: [file("a.rs"), file("b.rs")],
+    parents: ["b".repeat(40), "d".repeat(40)],
   };
-  const { view, scrolled } = await page("/commit/o/r/abc1234", { "/api/repo/o/r/changes?to=abc1234": one });
+  const { view, window, scrolled } = await page("/commit/o/r/abc1234", { "/api/repo/o/r/changes?to=abc1234": one,
+    [`/api/repo/o/r/commit/${COMMIT}`]: { checks: "FAILURE", pulls: [{ number: 7, title: "Fix it", state: "MERGED" }] } });
+  await settle(window);
   assert.equal(view.querySelector("h1").textContent, "fix it");
   assert.equal(view.querySelector("h1 code").textContent, "it");
   assert.match(view.querySelector(".facts").textContent, /ann.*ccccccc.*2 files/);
@@ -3724,6 +3728,15 @@ test("a commit and a comparison show their files without a pull request", async 
   assert.equal(view.querySelector(".facts a").getAttribute("href"), `/code/o/r?ref=${COMMIT}`);
   assert.equal(view.querySelectorAll(".file, section").length >= 2, true);
   assert.equal(view.querySelector("input[type=checkbox][aria-label^='Viewed']"), null, "nothing is marked");
+  // It leads to what it was made on, and to the pull request it came by.
+  const leads = [...view.querySelectorAll("header .leads a")].map((a) => [a.textContent.trim(), a.getAttribute("href")]);
+  assert.deepEqual(leads, [["#7", "/pr/o/r/7"], ["Parent 1 bbbbbbb", `/commit/o/r/${"b".repeat(40)}`], ["Parent 2 ddddddd", `/commit/o/r/${"d".repeat(40)}`]]);
+  assert.match(view.querySelector(".facts").textContent, /Checks: failed/);
+  let copied = null;
+  Object.defineProperty(window.navigator, "clipboard", { value: { writeText: async (text) => { copied = text; } } });
+  button(view, "Copy SHA").click();
+  await settle(window);
+  assert.deepEqual([copied, view.querySelector("header [role=status]").textContent], [COMMIT, "Copied."]);
   // The files are gone to by name.
   const files = [...view.querySelectorAll("details.card")].find((c) => /^Files \(2\)/.test(c.textContent));
   const [, second] = files.querySelectorAll(".to");
@@ -4357,13 +4370,27 @@ test("the commits before what is shown are listed, those of a path or a ref", as
   const root = await page("/code/o/r", code());
   await settle(root.window);
   assert.deepEqual([...root.view.querySelectorAll(".before nav a")].map((a) => [a.textContent, a.getAttribute("href")]),
-    [["History", "/commits/o/r"], ["Releases", "/releases/o/r"]]);
+    [["History", "/commits/o/r"], ["Branches", "/branches/o/r"], ["Releases", "/releases/o/r"]]);
   const commit = (n) => ({ sha: String(n).repeat(40), message: `Do \`${n}\``, author: n === 2 ? null : "ann", date: when });
   const of = "/api/repo/o/r/history?ref=main&path=src%2Fa.rs&page=";
   const given = { [`${of}1`]: { rows: [commit(1), commit(2)], more: true }, [`${of}2`]: [502, { error: "GitHub said 502" }] };
   const { view, window, top } = await page("/commits/o/r?ref=main&path=/src/a.rs", given);
   assert.equal(window.document.title, "History of src/a.rs - o/r");
-  assert.equal(view.querySelector("header a").getAttribute("href"), "/code/o/r?ref=main&path=src%2Fa.rs");
+  assert.equal(view.querySelector("header .facts > a").getAttribute("href"), "/code/o/r?ref=main&path=src%2Fa.rs");
+  const [then] = view.querySelectorAll(".then");
+  assert.deepEqual([then.getAttribute("href"), then.getAttribute("aria-label")], [`/code/o/r?ref=${"1".repeat(40)}&path=src%2Fa.rs`, "src/a.rs at 1111111"]);
+  // Another branch's is chosen here, once the list of them is there.
+  const picker = view.querySelector(".picker");
+  picker.open = true;
+  await settle(window);
+  assert.match(picker.textContent, /no \/api\/repo\/o\/r\/refs/);
+  given["/api/repo/o/r/refs"] = { default: "main", branches: ["fix/it", "main"], tags: ["v1"], more: false };
+  picker.querySelector("input").dispatchEvent(new window.Event("input"));
+  await settle(window);
+  assert.deepEqual([...picker.querySelectorAll("a")].map((a) => a.getAttribute("href")),
+    ["/commits/o/r?path=src%2Fa.rs", "/commits/o/r?ref=fix%2Fit&path=src%2Fa.rs", "/commits/o/r?ref=v1&path=src%2Fa.rs"]);
+  window.document.body.click();
+  assert.equal(picker.open, false);
   assert.equal(top.querySelector("nav [aria-current]").textContent, "Code");
   const rows = () => [...view.querySelectorAll("a.row")].map((a) => [a.getAttribute("href").slice(0, 17), a.textContent]);
   assert.deepEqual(rows(), [["/commit/o/r/11111", "Do 1ann3h ago1111111"], ["/commit/o/r/22222", "Do 2ghost3h ago2222222"]]);
@@ -4378,10 +4405,54 @@ test("the commits before what is shown are listed, those of a path or a ref", as
   assert.ok(button(view, "Load more").closest("p").hidden);
   const none = await page("/commits/o/r", { "/api/repo/o/r/history?page=1": { rows: [], more: false } });
   assert.match(none.view.textContent, /No commits\./);
+  assert.equal(none.view.querySelector(".then"), null);
+});
+
+test("a branch with a slash is told from the path after it in GitHub's addresses", async () => {
+  const given = { ...code("fix/it"), "/api/repo/o/r/refs": { default: "main", branches: ["fix/it", "main"], tags: ["v1"], more: false } };
+  const { view, window } = await page("/code/o/r?ref=fix&path=it/src/lib.rs&blame=1#L2", given);
+  await settle(window);
+  assert.equal(window.location.search + window.location.hash, "?ref=fix%2Fit&path=src%2Flib.rs&blame=1#L2");
+  assert.equal(view.querySelector(".at-ref").textContent.trim(), "fix/it");
+  assert.deepEqual([...view.querySelectorAll(".ln.at")].map((l) => l.id), ["L2"]);
+  const top = await page("/commits/o/r?ref=fix&path=it", { "/api/repo/o/r/refs": given["/api/repo/o/r/refs"], "/api/repo/o/r/history?ref=fix%2Fit&page=1": { rows: [], more: false } });
+  assert.equal(top.window.location.search, "?ref=fix%2Fit");
+  assert.match(top.view.textContent, /No commits\./);
+  // One that is none is not found, as is any when the branches can not be read.
+  const none = await page("/code/o/r?ref=nope&path=it", given);
+  assert.match(none.view.textContent, /no \/api\/repo\/o\/r\/files\?ref=nope/);
+  const lost = await page("/code/o/r?ref=fix&path=it", {});
+  assert.match(lost.view.textContent, /no \/api\/repo\/o\/r\/files\?ref=fix/);
+});
+
+test("the branches are listed with their pull requests, and found by name", async () => {
+  const many = Array.from({ length: 4 }, (_, n) => branch(`old/${n}`, { author: null }));
+  const given = { "/api/repo/o/r/branches": { ...BRANCHES, more: true, branches: [...BRANCHES.branches, ...many] } };
+  const { view, window, top } = await page("/branches/o/r", given);
+  assert.equal(window.document.title, "Branches - o/r");
+  assert.equal(top.querySelector("a[target]").getAttribute("href"), "https://github.com/o/r/branches");
+  assert.equal(top.querySelector("nav [aria-current]").textContent, "Code");
+  const rows = () => [...view.querySelectorAll(".two")].map((r) => [...r.querySelectorAll("a")].map((a) => a.getAttribute("href")));
+  assert.deepEqual(rows().slice(0, 3), [["/code/o/r"], ["/code/o/r?ref=feat%2Fx", "/compare/o/r/main...feat%2Fx"], ["/code/o/r?ref=lower", "/pr/o/r/8"]]);
+  assert.match(view.textContent, /type the name of another/);
+  const input = view.querySelector("input");
+  const seek = (words) => { input.value = words; input.dispatchEvent(new window.Event("input")); };
+  seek("LOW");
+  assert.deepEqual(rows(), [["/code/o/r?ref=lower", "/pr/o/r/8"]]);
+  assert.match(view.textContent, /Enter goes to LOW\./);
+  view.querySelector("form").dispatchEvent(new window.Event("submit", { cancelable: true }));
+  seek("zzz");
+  view.querySelector("form").dispatchEvent(new window.Event("submit", { cancelable: true }));
+  assert.match(view.textContent, /None of these is named so\./);
+
+  const few = await page("/branches/o/r", { "/api/repo/o/r/branches": BRANCHES });
+  assert.equal(few.view.querySelector("form"), null);
+  const none = await page("/branches/o/r", { "/api/repo/o/r/branches": { base: null, branches: [], more: false } });
+  assert.match(none.view.textContent, /No branches\./);
 });
 
 test("each run of a file's lines says who last changed it", async () => {
-  const blame = [{ from: 1, to: 2, sha: "a".repeat(40), message: "Add `it`", author: "ann", date: when }, { from: 3, to: 3, sha: "b".repeat(40), message: "Fix", author: null, date: when }];
+  const blame = [{ from: 1, to: 2, sha: "a".repeat(40), message: "Add `it`", author: "ann", date: when, before: "e".repeat(40) }, { from: 3, to: 3, sha: "b".repeat(40), message: "Fix", author: null, date: when }];
   const given = { ...code(), "/api/repo/o/r/blame?path=src%2Flib.rs": [502, { error: "GitHub said 502" }] };
   const { view, window, asked } = await page("/code/o/r?path=src/lib.rs", given);
   await settle(window);
@@ -4395,7 +4466,8 @@ test("each run of a file's lines says who last changed it", async () => {
   button(view, "Blame").click();
   await settle(window);
   const by = [...view.querySelectorAll(".by")];
-  assert.deepEqual(by.map((a) => [a.textContent, a.getAttribute("href"), a.nextElementSibling.id]),
+  assert.deepEqual([...view.querySelectorAll(".by .then")].map((a) => a.getAttribute("href")), [`/code/o/r?ref=${"e".repeat(40)}&path=src%2Flib.rs&blame=1`]);
+  assert.deepEqual(by.map((b) => [b.textContent, b.querySelector("a").getAttribute("href"), b.nextElementSibling.id]),
     [["ann3h agoAdd it", `/commit/o/r/${"a".repeat(40)}`, "L1"], ["ghost3h agoFix", `/commit/o/r/${"b".repeat(40)}`, "L3"]]);
   assert.equal(button(view, "Blame").getAttribute("aria-pressed"), "true");
   button(view, "Blame").click();
@@ -4514,6 +4586,9 @@ test("releases are listed with what is in them, and compared with the ones befor
   assert.deepEqual([one.view.querySelector("h1").textContent, one.view.querySelector("details").open, one.view.querySelector("header a").getAttribute("href")], ["Release", true, "/releases/o/r"]);
   const none = await page("/releases/o/r", { "/api/repo/o/r/releases?page=1": { rows: [], more: false } });
   assert.match(none.view.textContent, /No releases yet\./);
+  const tagged = await page("/releases/o/r", { "/api/repo/o/r/releases?page=1": { rows: [], more: false }, "/api/repo/o/r/refs": { default: "main", branches: ["main"], tags: ["v2", "v1"], more: false } });
+  await settle(tagged.window);
+  assert.deepEqual([...tagged.view.querySelectorAll("a.row")].map((a) => [a.textContent, a.getAttribute("href")]), [["v2", "/code/o/r?ref=v2"], ["v1", "/code/o/r?ref=v1"]]);
 });
 
 test("the address names a directory or a file at a ref", async () => {
@@ -4546,6 +4621,43 @@ test("the address names a directory or a file at a ref", async () => {
   await settle(read.window);
   assert.deepEqual([copied, read.view.querySelector(".acts [role=status]").textContent], [TEXT, "Copied."]);
   assert.equal(read.view.querySelector(".acts a").getAttribute("href"), `/api/repo/o/r/raw?ref=${COMMIT}&path=src%2Flib.rs`);
+});
+
+test("lines are chosen by touch, and shared as they are at the commit", async () => {
+  const { view, window } = await page("/code/o/r?path=src/lib.rs", code());
+  await settle(window);
+  const shared = [];
+  Object.defineProperty(window.navigator, "clipboard", { value: { writeText: async (text) => { shared.push(text); } } });
+  const bar = () => view.querySelector(".marked");
+  const tap = (n) => view.querySelector(`#L${n} a.n`).dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true }));
+  assert.equal(bar().hidden, true);
+  tap(1);
+  assert.deepEqual([bar().hidden, bar().querySelector("b").textContent], [false, "Line 1"]);
+  button(bar(), "To line").click();
+  assert.match(bar().textContent, /Tap the last line's number\./);
+  button(bar(), "To line").click();
+  assert.equal(button(bar(), "To line").getAttribute("aria-pressed"), "false");
+  button(bar(), "To line").click();
+  tap(3);
+  assert.deepEqual([window.location.hash, bar().querySelector("b").textContent], ["#L1-L3", "Lines 1-3"]);
+  button(bar(), "Share").click();
+  await settle(window);
+  assert.deepEqual(shared, [`https://detente.example/code/o/r?ref=${COMMIT}&path=src%2Flib.rs#L1-L3`]);
+  // The next one is chosen alone again.
+  tap(2);
+  assert.equal(window.location.hash, "#L2");
+  button(bar(), "Clear").click();
+  assert.deepEqual([bar().hidden, window.location.hash, window.location.search, view.querySelector(".ln.at")], [true, "", "?path=src/lib.rs", null]);
+
+  // Without that commit it is the link to the page, as it is at a commit.
+  const { [`/api/repo/o/r/latest?path=src%2Flib.rs`]: _, ...without } = code();
+  for (const [at, given, ref] of [["", without, ""], [`ref=${COMMIT}&`, code(COMMIT), `ref=${COMMIT}&`]]) {
+    const other = await page(`/code/o/r?${at}path=src/lib.rs#L2`, given);
+    Object.defineProperty(other.window.navigator, "clipboard", { value: { writeText: async (text) => { shared.push(text); } } });
+    button(other.view, "Share").click();
+    await settle(other.window);
+    assert.equal(shared.at(-1), `https://detente.example/code/o/r?${ref}path=src%2Flib.rs#L2`);
+  }
 });
 
 test("a file is gone to by its name, and the keys go through the tree", async () => {

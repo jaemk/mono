@@ -211,10 +211,16 @@ async fn graphql(
             "branches": { "totalCount": 101, "nodes": [{ "name": "fix/it" }, { "name": "main" }] },
             "tags": { "totalCount": 1, "nodes": [{ "name": "v1" }] },
         } })
+    } else if query.contains("associatedPullRequests") {
+        let pull = |number: u32, of: &str| json!({ "number": number, "title": "fix it", "state": "MERGED", "baseRepository": { "nameWithOwner": of } });
+        json!({ "repository": { "object": {
+            "statusCheckRollup": { "state": "SUCCESS" },
+            "associatedPullRequests": { "nodes": [pull(9, "ann/r"), pull(7, "O/r")] },
+        } } })
     } else if query.contains("blame(") {
         let commit = json!({
             "oid": "c1", "messageHeadline": "add it", "committedDate": "2026-12-20T01:00:00Z",
-            "author": { "name": "Ann", "user": null },
+            "author": { "name": "Ann", "user": null }, "parents": { "nodes": [{ "oid": "c0" }] },
         });
         let ranges = json!([{ "startingLine": 1, "endingLine": 3, "commit": commit }]);
         match body["variables"]["at"] == "none" {
@@ -1110,7 +1116,17 @@ async fn a_commit_a_comparison_and_code_are_read_without_a_pull_request() {
     assert_eq!(one["author"], "ann");
     assert_eq!(one["head"], "c".repeat(40));
     assert_eq!(one["base"], "b".repeat(40));
+    assert_eq!(one["parents"], json!(["b".repeat(40)]));
     assert_eq!(asked(&github, "commit"), [json!("abc1234")]);
+    // What it is of: a fork's pull requests have numbers that are others here.
+    server
+        .get("/api/repo/o/r/commit/abc1234")
+        .await
+        .assert_json(&json!({
+            "checks": "SUCCESS", "pulls": [{ "number": 7, "title": "fix it", "state": "MERGED" }],
+        }));
+    let odd = server.get("/api/repo/o/r/commit/main").await;
+    odd.assert_status_not_found();
 
     let range = server
         .get("/api/repo/o/r/changes?from=main&to=fix-it")
@@ -1728,7 +1744,7 @@ async fn commits_blame_and_releases_are_read() {
     let blame = server.get("/api/repo/o/r/blame?path=src/a.rs").await;
     blame.assert_json(&json!([{
         "from": 1, "to": 3, "sha": "c1", "message": "add it", "author": "Ann",
-        "date": "2026-12-20T01:00:00Z",
+        "date": "2026-12-20T01:00:00Z", "before": "c0",
     }]));
     let variables = asked(&github, "variables");
     let of = json!({ "owner": "o", "name": "r", "at": "HEAD", "path": "src/a.rs" });
@@ -1775,11 +1791,13 @@ async fn commits_blame_and_releases_are_read() {
             "/code/o/r?ref=main&path=a.rs&blame=1",
         ),
         ("/o/r/releases", "/releases/o/r"),
+        ("/o/r/tags", "/releases/o/r"),
+        ("/o/r/branches", "/branches/o/r"),
         ("/o/r/releases/tag/@a/b@1", "/releases/o/r?tag=%40a%2Fb%401"),
     ] {
         assert_eq!(server.get(path).await.header("location"), to);
     }
-    for page in ["/commits/o/r", "/releases/o/r"] {
+    for page in ["/commits/o/r", "/releases/o/r", "/branches/o/r"] {
         assert!(server.get(page).await.text().contains("app.js"), "{page}");
     }
 }

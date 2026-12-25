@@ -396,7 +396,9 @@ is being read.
 `/commit/OWNER/NAME/SHA` shows a commit's changes and `/compare/OWNER/NAME/A...B` those from
 one ref to another, without a pull request: files as a range's are, read only, with the
 commit's message or the comparison's commits (the last 250). An end of a comparison may be a
-fork's, as `OWNER:REF`. GitHub's own paths for both lead there.
+fork's, as `OWNER:REF`. GitHub's own paths for both lead there. A commit links to its parents and to
+the repository's pull requests it is of, with the state of its checks (`/commit/SHA`), and its SHA can be
+copied.
 
 ### DWEB-58
 `/code/OWNER/NAME?ref=REF&path=PATH` is a repository's files, at the default branch without a
@@ -411,7 +413,9 @@ shows what was there, as far down as it was left.
   code (DWEB-85).
 - The branch or tag is chosen from a list; any other, or a commit, by its name.
 - A directory shows its entries and its README, a file its text with highlighting. A line's
-  number names it in the address (`#L12`), and with shift a range (`#L3-L12`). Markdown and other
+  number names it in the address (`#L12`), and with shift, or by touch with "To line", a range
+  (`#L3-L12`). "Share" gives the link to those lines at the commit that last changed the file, so
+  that they stay the same ones. Markdown and other
   markup is shown as GitHub renders it, with links and images of the repository leading here, or
   as its text. Images are shown. A file can be copied, and opened as it is ("Raw").
 - The last commit that changed what is shown, linked.
@@ -419,8 +423,9 @@ shows what was there, as far down as it was left.
 - From 800px wide the tree is beside what it shows, and can be put away. Narrower, a file takes
   its place, and a button shows it again.
 
-GitHub's paths lead here: `/OWNER/NAME`, and `/OWNER/NAME/tree|blob/REF/PATH` for a ref without a
-slash. A pull request's head branch and every page of a repository link here.
+GitHub's paths lead here: `/OWNER/NAME`, and `/OWNER/NAME/tree|blob/REF/PATH`. The ref is taken as
+one without a slash; where there is none, a branch or tag that the ref and the path begin with is gone to,
+as for a history. A pull request's head branch and every page of a repository link here.
 
 ### DWEB-59
 The lists of the first page are tabs, one shown at a time: the one last chosen (kept for
@@ -557,17 +562,20 @@ open issues the reader is part of (`involves:`).
 
 ### DWEB-77
 `/commits/OWNER/NAME?ref=&path=` lists the commits of a ref, the default branch without one, or those
-of it that changed a path, 30 at a time, each leading to its page. Code pages lead to theirs with
+of it that changed a path, 30 at a time, each leading to its page, and those of a path also to the file
+or directory as it was then. The branch or tag is chosen as for the code. Code pages lead to theirs with
 "History". As at GitHub, a file is not followed to the names it had before.
 
 ### DWEB-78
 A file's "Blame" puts over each run of its lines the commit that last changed it: who, when, and its
-title, leading to it. It is asked for then (`/blame`), or at once where the address has `blame=1`.
+title, leading to it, and beside that the blame of the file before that commit. It is asked for then
+(`/blame`), or at once where the address has `blame=1`.
 
 ### DWEB-79
 `/releases/OWNER/NAME` lists a repository's releases, 10 at a time, the latest open: what is new in it,
-its files, its code, and the changes since the one before and not released yet. `?tag=` shows one. The
-top of a repository's code leads to them. GitHub's paths of all these lead to the pages.
+its files, its code, and the changes since the one before and not released yet. `?tag=` shows one. A
+repository without releases has its tags there. The top of a repository's code leads to them. GitHub's
+paths of all these lead to the pages.
 
 ### DWEB-80
 "New" over a repository's pull requests (`/pr/OWNER/NAME/new`) asks from which branch, the one
@@ -640,3 +648,8 @@ in all changes, and shows those.
 An address that names a changed file as GitHub does (`#diff-` and the SHA-256 of its path, with `R5` or
 `R5-R8` for lines of the new file and `L` for those of the old one) opens the file and goes to it, the
 lines marked where the changes show them. A file that is not on the page is linked to on GitHub.
+
+### DWEB-89
+`/branches/OWNER/NAME` lists a repository's branches, the default one first and then the one committed to
+last, found by a part of the name. Each leads to its code, and to its open pull request or else to its
+comparison with the default branch, from which one is opened. The top of a repository's code leads there.

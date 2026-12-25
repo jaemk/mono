@@ -1,5 +1,5 @@
 //! What came before in a repository: the commits of a branch, directory, or file, who last changed
-//! each line of a file, and the releases (DWEB-77 to DWEB-79).
+//! each line of a file, what a commit is of, and the releases (DWEB-57, DWEB-77 to DWEB-79).
 
 use super::*;
 
@@ -11,6 +11,9 @@ pub fn routes() -> Router<State> {
     Router::new()
         .route("/commits/{owner}/{repo}", get(index))
         .route("/releases/{owner}/{repo}", get(index))
+        .route("/branches/{owner}/{repo}", get(index))
+        .route("/{owner}/{repo}/branches", get(github_branches_path))
+        .route("/{owner}/{repo}/tags", get(github_releases_path))
         .route("/{owner}/{repo}/commits", get(github_commits_path))
         .route("/{owner}/{repo}/commits/{*rest}", get(github_history_path))
         .route("/{owner}/{repo}/blame/{*rest}", get(github_blame_path))
@@ -21,6 +24,7 @@ pub fn routes() -> Router<State> {
         )
         .route("/api/repo/{owner}/{repo}/history", get(history))
         .route("/api/repo/{owner}/{repo}/blame", get(blame))
+        .route("/api/repo/{owner}/{repo}/commit/{sha}", get(commit))
         .route("/api/repo/{owner}/{repo}/releases", get(releases))
 }
 
@@ -49,6 +53,10 @@ type Rest = Path<(String, String, String)>;
 
 async fn github_commits_path(Path(repo): Path<Repo>) -> Response {
     moved("commits", repo, Some(String::new()))
+}
+
+async fn github_branches_path(Path(repo): Path<Repo>) -> Response {
+    moved("branches", repo, Some(String::new()))
 }
 
 async fn github_history_path(Path((owner, repo, rest)): Rest) -> Response {
@@ -155,6 +163,7 @@ async fn blame(
                 "from": range["startingLine"], "to": range["endingLine"], "sha": commit["oid"],
                 "message": commit["messageHeadline"], "date": commit["committedDate"],
                 "author": author["user"]["login"].as_str().or(author["name"].as_str()),
+                "before": commit["parents"]["nodes"][0]["oid"],
             });
             pictured(row, &author["user"]["avatarUrl"])
         };
@@ -162,6 +171,40 @@ async fn blame(
             Some(ranges) => Ok(Value::Array(ranges.iter().map(row).collect())),
             None => Err(github::Error::NotFound),
         }
+    });
+    answer(&state, jar, found)
+}
+
+/// The pull requests of the repository a commit is of, and the state of its checks (DWEB-57).
+async fn commit(
+    AxumState(state): AxumState<State>,
+    Path((owner, repo, sha)): Rest,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    let named = Repo { owner, repo }.named();
+    if !named.ok() || !sha_ok(&sha) {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
+        return refusal;
+    }
+    let variables = json!({ "owner": named.owner, "name": named.repo, "at": sha });
+    let read = github::graphql(&state, &session.token, github::COMMIT_OF, variables).await;
+    let here = format!("{}/{}", named.owner, named.repo);
+    let found = read.map(|read| {
+        let of = &read["repository"]["object"];
+        let pulls = of["associatedPullRequests"]["nodes"].as_array();
+        // A fork's own are of numbers that are others here.
+        let ours = |pull: &&Value| {
+            let name = pull["baseRepository"]["nameWithOwner"].as_str();
+            name.is_some_and(|name| name.eq_ignore_ascii_case(&here))
+        };
+        let row =
+            |p: &Value| json!({ "number": p["number"], "title": p["title"], "state": p["state"] });
+        json!({
+            "checks": of["statusCheckRollup"]["state"],
+            "pulls": pulls.into_iter().flatten().filter(ours).map(row).collect::<Vec<_>>(),
+        })
     });
     answer(&state, jar, found)
 }
