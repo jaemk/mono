@@ -35,8 +35,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 lazy_static = "1"
 dotenvy = "0.15"
-# no "builtins": the templates use none of its filters, and it pulls chrono-tz
-tera = { version = "1", default-features = false }
+tera = { version = "2", features = ["glob_fs"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "form"] }
 anyhow = "1"
 sqlx = { version = "0.9", default-features = false, features = [ "runtime-tokio", "tls-rustls", "postgres", "macros", "migrate", "json" ] }

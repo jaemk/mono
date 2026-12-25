@@ -255,7 +255,7 @@ fn page(state: &AppState, status: StatusCode, template: &str, context: &Context)
     match state.tera.render(template, context) {
         Ok(html) => (status, Html(html)).into_response(),
         Err(e) => {
-            error!("Tera render error: {e:?}");
+            error!("Tera render error: {e}");
             (StatusCode::INTERNAL_SERVER_ERROR, "Internal Server Error").into_response()
         }
     }

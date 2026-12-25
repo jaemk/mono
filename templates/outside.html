@@ -506,7 +506,7 @@
 </head>
 <body>
 <main>
-{% if alerts.alerts or alerts.unchecked %}
+{% if alerts?.alerts or alerts?.unchecked %}
     <section class="alerts" aria-label="Weather alerts">
     {% for a in alerts.alerts %}
         <details class="alert {{ a.level }}">
@@ -524,7 +524,7 @@
         </details>
     {% endfor %}
     {% if alerts.unchecked %}
-        <p class="unchecked">{{ alerts.unchecked }} See <a href="{{ link | escape_xml | safe }}">weather.gov</a>.</p>
+        <p class="unchecked">{{ alerts.unchecked }} See <a href="{{ link }}">weather.gov</a>.</p>
     {% endif %}
     </section>
 {% endif %}
@@ -553,7 +553,7 @@
     </section>
 
     {% if radar_zone %}
-    <section class="radar" id="radar" aria-label="Radar" data-lat="{{ spot.lat }}" data-long="{{ spot.long }}" data-zone="{{ radar_zone | safe }}" hidden>
+    <section class="radar" id="radar" aria-label="Radar" data-lat="{{ spot.lat }}" data-long="{{ spot.long }}" data-zone="{{ radar_zone }}" hidden>
         <div class="title">
             <h2>Radar</h2>
             <p class="key">Light <span></span> Heavy</p>
@@ -617,7 +617,7 @@
     </ul>
 
     <footer>
-        <p>From the <a href="{{ link | escape_xml | safe }}">National Weather Service</a>. The forecast is checked once an hour, alerts every five minutes. Select a day for its full forecast, hour by hour.</p>
+        <p>From the <a href="{{ link }}">National Weather Service</a>. The forecast is checked once an hour, alerts every five minutes. Select a day for its full forecast, hour by hour.</p>
         {% if radar_zone %}
         <p>The radar is the National Weather Service's and its forecast is from NOAA's HRRR model, both by way of the <a href="https://mesonet.agron.iastate.edu/">Iowa Environmental Mesonet</a>. The map is made with <a href="https://www.naturalearthdata.com/">Natural Earth</a>.</p>
         {% endif %}

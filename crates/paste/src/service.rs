@@ -170,8 +170,8 @@ pub async fn init(config: crate::Config) -> anyhow::Result<State> {
         config.s3_endpoint
     );
 
-    let mut tera = Tera::new("crates/paste/templates/**/*")?;
-    tera.autoescape_on(vec!["html"]);
+    let mut tera = Tera::new();
+    tera.load_from_glob("crates/paste/templates/**/*")?;
 
     let (deletion_tx, deletion_rx) = tokio::sync::mpsc::channel(DELETION_CHANNEL_CAPACITY);
 
