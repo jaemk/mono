@@ -267,6 +267,8 @@ input[type=checkbox] { accent-color: var(--fill); min-height: 0; width: 18px; he
 .wrap label, .edit label { display: inline-flex; gap: 8px; align-items: center; min-height: 44px; }
 .wrap input { margin: 0; }
 .wrap .keys { flex-basis: 100%; }
+.reactions { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.reactions:empty { display: none; }
 .react[aria-pressed=true] { border-color: var(--accent); }
 .install > input { display: block; width: 100%; margin-top: 12px; }
 .install > :is(div, input) + div { margin-top: 16px; }
@@ -325,9 +327,17 @@ p[role=status]:empty { display: none; }
 .text > :first-child { margin-top: 4px; }
 .text > :last-child { margin-bottom: 4px; }
 .text img, .text video { max-width: 100%; height: auto; }
+.held { position: relative; margin: 8px 0; }
+.held > .copy {
+  position: absolute; top: 2px; right: 2px; display: flex; align-items: center; justify-content: center;
+  width: 40px; min-height: 0; height: 32px; padding: 0; border: 0; background: var(--panel); color: var(--muted); opacity: 0.9; cursor: pointer;
+}
+.held > .copy .icon { width: 18px; height: 18px; }
+.held > .copy[aria-label=Copied] { color: var(--good); }
 .text pre { overflow-x: auto; padding: 8px; background: var(--panel); border-radius: 6px; font-size: 13px; }
 .text code { font: 0.9em ui-monospace, Menlo, Consolas, monospace; padding: 1px 4px; border-radius: 4px; background: var(--panel); }
 .text pre code { padding: 0; background: none; font-size: inherit; }
+.text .held > pre { min-height: 36px; margin: 0; padding-right: 44px; }
 .text h1, .text h2, .text h3, .text h4, .text h5, .text h6 { margin: 16px 0 6px; line-height: 1.3; }
 .text h1 { font-size: 1.3em; } .text h2 { font-size: 1.2em; } .text h3 { font-size: 1.1em; }
 .text h4, .text h5, .text h6 { font-size: 1em; }
