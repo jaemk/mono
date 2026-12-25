@@ -1,8 +1,8 @@
 //! The watches, warnings, and advisories in effect for the forecast's spot.
 
-use super::{local, CLIENT};
+use super::{fetch, local};
 use cached::proc_macro::cached;
-use jiff::{SignedDuration, Timestamp};
+use jiff::{tz::TimeZone, SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
@@ -146,14 +146,13 @@ impl Alert {
     }
 
     /// "until Fri 5 AM", or "from Sat 1 AM until Sat 7 PM" for one to come.
-    fn when(&self, now: Timestamp) -> String {
+    fn when(&self, now: Timestamp, zone: &TimeZone) -> String {
         let from = self.from.filter(|t| *t > now);
-        match (from, self.until) {
-            (Some(from), Some(until)) => {
-                format!("from {} until {}", clock(from, now), clock(until, now))
-            }
-            (Some(from), None) => format!("from {}", clock(from, now)),
-            (None, Some(until)) => format!("until {}", clock(until, now)),
+        let clock = |t| clock(t, now, zone);
+        match (from.map(clock), self.until.map(clock)) {
+            (Some(from), Some(until)) => format!("from {from} until {until}"),
+            (Some(from), None) => format!("from {from}"),
+            (None, Some(until)) => format!("until {until}"),
             (None, None) => "in effect".to_string(),
         }
     }
@@ -161,10 +160,10 @@ impl Alert {
 
 /// A time near `now`, with the date once the day of the week could be another
 /// week's.
-fn clock(t: Timestamp, now: Timestamp) -> String {
+fn clock(t: Timestamp, now: Timestamp, zone: &TimeZone) -> String {
     let near = t.duration_since(now).abs() < SignedDuration::from_hours(6 * 24);
-    let day = local(t, if near { "%a" } else { "%b %-d" });
-    let time = local(t, "%-I:%M %p").replace(":00 ", " ");
+    let day = local(t, zone, if near { "%a" } else { "%b %-d" });
+    let time = local(t, zone, "%-I:%M %p").replace(":00 ", " ");
     format!("{day} {time}")
 }
 
@@ -178,25 +177,18 @@ pub struct Alerts {
 /// The alerts found last, when they can't be checked again.
 #[cached(
     ttl_secs = 300,
+    max_size = 200,
     result_fallback = true,
     key = "String",
     convert = r#"{ format!("{api}/{lat},{long}") }"#
 )]
 pub async fn get_alerts_cached(api: &str, lat: &str, long: &str) -> Result<Alerts, String> {
-    get_alerts(api, lat, long).await.map_err(|e| {
+    let url = format!("{api}/alerts/active?point={lat},{long}");
+    let found: Response = fetch(&url).await.map_err(|e| {
+        let e = anyhow::Error::from(e);
         tracing::error!("failed to get weather alerts: {e:#}");
         e.to_string()
-    })
-}
-
-async fn get_alerts(api: &str, lat: &str, long: &str) -> anyhow::Result<Alerts> {
-    let found: Response = CLIENT
-        .get(format!("{api}/alerts/active?point={lat},{long}"))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
+    })?;
     Ok(Alerts {
         checked: Timestamp::now(),
         alerts: alerts(found),
@@ -240,7 +232,7 @@ pub struct AlertsView {
 const STALE: SignedDuration = SignedDuration::from_mins(15);
 
 /// The alerts that aren't over, from the ones found last.
-pub fn view(found: Option<&Alerts>, now: Timestamp) -> AlertsView {
+pub fn view(found: Option<&Alerts>, now: Timestamp, zone: &TimeZone) -> AlertsView {
     let Some(found) = found else {
         return AlertsView {
             alerts: vec![],
@@ -254,14 +246,14 @@ pub fn view(found: Option<&Alerts>, now: Timestamp) -> AlertsView {
         .map(|a| AlertView {
             event: a.event.clone(),
             level: a.level,
-            when: a.when(now),
+            when: a.when(now, zone),
             gist: a.gist.clone(),
             details: a.details.clone(),
             issued: a
                 .issuer
                 .iter()
                 .cloned()
-                .chain(a.issued.map(|t| clock(t, now)))
+                .chain(a.issued.map(|t| clock(t, now, zone)))
                 .collect::<Vec<_>>()
                 .join(", "),
         })
@@ -270,7 +262,7 @@ pub fn view(found: Option<&Alerts>, now: Timestamp) -> AlertsView {
     AlertsView {
         alerts,
         unchecked: stale.then(|| {
-            let checked = clock(found.checked, now);
+            let checked = clock(found.checked, now, zone);
             format!("Couldn't check for new weather alerts since {checked}.")
         }),
     }
@@ -331,6 +323,14 @@ mod tests {
 
     fn at(time: &str) -> Timestamp {
         time.parse().unwrap()
+    }
+
+    fn eastern() -> TimeZone {
+        TimeZone::get("America/New_York").unwrap()
+    }
+
+    fn view(found: Option<&Alerts>, now: Timestamp) -> AlertsView {
+        super::view(found, now, &eastern())
     }
 
     fn checked(time: &str) -> Alerts {
@@ -423,13 +423,19 @@ mod tests {
     fn test_when_an_alert_is_for() {
         let mut alert = alerts(found()).remove(0);
         let now = at("2026-12-24T18:00:00-05:00");
-        assert_eq!(alert.when(now), "from Thu 9:06 PM until Fri 5 AM");
+        let zone = eastern();
+        assert_eq!(alert.when(now, &zone), "from Thu 9:06 PM until Fri 5 AM");
+        let honolulu = TimeZone::get("Pacific/Honolulu").unwrap();
+        assert_eq!(
+            alert.when(now, &honolulu),
+            "from Thu 4:06 PM until Fri 12 AM"
+        );
         alert.until = None;
-        assert_eq!(alert.when(now), "from Thu 9:06 PM");
+        assert_eq!(alert.when(now, &zone), "from Thu 9:06 PM");
         alert.from = None;
-        assert_eq!(alert.when(now), "in effect");
+        assert_eq!(alert.when(now, &zone), "in effect");
         alert.until = Some(at("2027-01-02T12:00:00-05:00"));
-        assert_eq!(alert.when(now), "until Jan 2 12 PM");
+        assert_eq!(alert.when(now, &zone), "until Jan 2 12 PM");
     }
 
     #[test]

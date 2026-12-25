@@ -7,14 +7,11 @@
 //   make acceptance
 //   ACCEPTANCE_BASE=http://localhost:3000 node --test acceptance/santa-run.test.mjs
 //
-// ACCEPTANCE_BROWSER is the browser binary; by default the first of
-// google-chrome, chromium, and firefox found under /usr/bin. A path naming
-// firefox is driven as firefox, anything else as chrome.
+// See browser.mjs for ACCEPTANCE_BROWSER.
 
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import puppeteer from "puppeteer-core";
+import { launch } from "./browser.mjs";
 
 const BASE = (process.env.ACCEPTANCE_BASE || "https://kominick.com").replace(/\/$/, "");
 const PAGE = `${BASE}/santa-run/2026`;
@@ -22,35 +19,14 @@ const TIMEOUT_MS = 60000;
 const RUNS = [1, 2, 3, 4, 5];
 const CORS = { "access-control-allow-origin": "*" };
 
-const BROWSER =
-  process.env.ACCEPTANCE_BROWSER ||
-  ["/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/usr/bin/firefox"].find((p) =>
-    fs.existsSync(p),
-  );
-
 let browser;
-let profile;
+let close;
 
 before(async () => {
-  assert.ok(BROWSER, "no browser found; set ACCEPTANCE_BROWSER");
-  const firefox = /firefox/.test(BROWSER);
-  // a profile under the checkout, which a snap firefox can read (its /tmp is private)
-  const cache = new URL("./node_modules/.cache/", import.meta.url).pathname;
-  fs.mkdirSync(cache, { recursive: true });
-  profile = fs.mkdtempSync(`${cache}browser-`);
-  browser = await puppeteer.launch({
-    browser: firefox ? "firefox" : "chrome",
-    executablePath: BROWSER,
-    headless: true,
-    userDataDir: profile,
-    args: firefox ? [] : ["--no-sandbox"],
-  });
+  ({ browser, close } = await launch());
 });
 
-after(async () => {
-  await browser?.close();
-  if (profile) fs.rmSync(profile, { recursive: true, force: true });
-});
+after(() => close?.());
 
 // A deterministic stand-in for a geocoded point near Charlestown
 function fakePoint(q) {
