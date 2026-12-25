@@ -676,7 +676,7 @@
     FAILURE: ["bad", "failed"], ERROR: ["bad", "failed"], TIMED_OUT: ["bad", "timed out"],
     CANCELLED: ["muted", "cancelled"], ACTION_REQUIRED: ["bad", "needs action"],
     STARTUP_FAILURE: ["bad", "failed to start"], STALE: ["muted", "stale"],
-    PENDING: ["wait", "running"], IN_PROGRESS: ["wait", "running"], QUEUED: ["wait", "queued"], WAITING: ["wait", "waiting"], EXPECTED: ["wait", "waiting"],
+    APPROVAL: ["wait", "waits for approval"], PENDING: ["wait", "running"], IN_PROGRESS: ["wait", "running"], QUEUED: ["wait", "queued"], WAITING: ["wait", "waiting"], EXPECTED: ["wait", "waiting"],
     APPROVED: ["good", "approved"], CHANGES_REQUESTED: ["bad", "changes requested"],
     REVIEW_REQUIRED: ["wait", "review required"], COMMENTED: ["muted", "commented"],
     DISMISSED: ["muted", "dismissed"],
@@ -2134,14 +2134,35 @@
    */
   function waitingRuns(pull, page) {
     const holder = el("div", {});
+    const at = (run) => `/run/${repoShown()}/${run.id}`;
+    /** Those that wait for approval to run: one box, and one button for all of them. */
+    const approval = (runs) => {
+      const many = `${runs.length} workflows wait for`;
+      const only = runs.length === 1 && [el("a", { href: at(runs[0]) }, runs[0].workflow), " waits for"];
+      if (!may(pull, "WRITE")) return el("p", { class: "pad small muted" }, only || many, " a maintainer's approval.");
+      const left = [...runs];
+      const status = el("p", { class: "small", role: "status" });
+      const press = el("button", { type: "button", class: "primary", on: { click: () => act([press], status, async () => {
+        // One after the other: when one is refused, those before it are not asked for again.
+        for (; left.length; left.shift()) await send(`${page.api}/act`, { action: "approve_run", run: left[0].id });
+        box.replaceWith(el("p", { class: "pad small", role: "status" }, "Approved."));
+        page.changed();
+      }) } }, runs.length === 1 ? "Approve and run" : "Approve and run all");
+      const box = el("section", { class: "install", "aria-label": "Waiting for approval" },
+        only ? el("p", {}, only, " approval to run.") : el("details", { class: "quiet" }, el("summary", {}, `${many} approval`),
+          runs.map((run) => el("div", { class: "check" }, el("a", { href: at(run) }, run.workflow)))),
+        el("p", { class: "small muted" }, "Look at what changed in the workflows first."),
+        el("div", { class: "buttons" }, press), status);
+      return box;
+    };
     let of = null;
     const draw = () => {
       if (pull.state !== "OPEN" || !pull.headRefOid || of === pull.headRefOid + rollup(pull)?.state) return;
       of = pull.headRefOid + rollup(pull)?.state;
       ask(`/api/repo/${repoShown()}/runs?head=${pull.headRefOid}`).then(({ runs }) => {
-        holder.replaceChildren(...runs.map((run) => el("p", { class: "pad waits" },
-          el("b", {}, run.workflow), ` ${run.state === "WAITING" ? "waits to deploy" : "waits for leave to run"}. `,
-          el("a", { class: "button", href: `/run/${repoShown()}/${run.id}` }, "Review"))));
+        const [unapproved, deploys] = [true, false].map((is) => runs.filter((run) => (run.state === "ACTION_REQUIRED") === is));
+        holder.replaceChildren(...present([unapproved.length > 0 && approval(unapproved), ...deploys.map((run) => el("p", { class: "pad waits" },
+          el("b", {}, run.workflow), " waits to deploy. ", el("a", { class: "button", href: at(run) }, "Review")))]));
       }).catch(() => {});
     };
     draw();
@@ -5571,6 +5592,8 @@
 
   /** Whether a run or job in `state` has not ended. */
   const underWay = (state) => ["QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED", "PENDING"].includes(state);
+  /** How `run` stands: to GitHub one that waits for approval to run needs action, as a check that failed does. */
+  const stands = (run) => state(run.state === "ACTION_REQUIRED" ? "APPROVAL" : run.state);
   /** Whether one in `state` went wrong by itself: one cancelled was stopped, most often for another. */
   const broke = (state) => state !== "CANCELLED" && STATES[state]?.[0] === "bad";
   /** What started a run, by the name GitHub has for it. */
@@ -5597,7 +5620,7 @@
     const rows = await paged(read, (run) => el("a", { class: "row", href: `/run/${at}/${run.id}` },
       el("span", { class: "muted small" }, `${run.workflow} #${run.number}`),
       el("b", {}, titled(run.title || run.workflow)),
-      el("span", { class: "facts small" }, by(run.actor, run.startedAt, Date.now()), state(run.state),
+      el("span", { class: "facts small" }, by(run.actor, run.startedAt, Date.now()), stands(run),
         !underWay(run.state) && run.state !== "ACTION_REQUIRED" && el("span", { class: "muted" }, took(run.startedAt, run.updatedAt)),
         el("span", { class: "muted" }, run.branch && parted(run.branch)))), "No runs.");
     document.title = `Actions - ${at}`;
@@ -5659,12 +5682,13 @@
       sure(row, question, label, () => run([...row.querySelectorAll("button")], sent(), said));
     } } }, label);
 
-    /** What the run waits for: leave to start, or to deploy to each environment. */
+    /** What the run waits for: approval to start, or to deploy to each environment. */
     const waits = () => {
       if (found.run.state === "ACTION_REQUIRED") {
-        return el("section", { class: "install", "aria-label": "Waiting for approval" },
-          el("p", {}, `${who(found.run.actor)} is new to this repository: look at what changed in the workflows before it runs.`),
-          found.canWrite && el("div", { class: "buttons" }, does("Approve and run", { action: "approve" }, "Approved.", "primary")));
+        return found.canWrite ? el("section", { class: "install", "aria-label": "Waiting for approval" },
+          el("p", {}, "Look at what changed in the workflows before it runs."),
+          el("div", { class: "buttons" }, does("Approve and run", { action: "approve" }, "Approved.", "primary")))
+          : el("p", { class: "pad small muted" }, "A maintainer has to approve it.");
       }
       if (!found.gates.length) return null;
       return el("section", { class: "install", "aria-label": "Waiting for approval" },
@@ -5688,7 +5712,7 @@
     /** How the run stands, and how many of its jobs say so. */
     const standing = () => {
       const { run: { state: is }, jobs: all } = found;
-      const how = state(is);
+      const how = stands(found.run);
       const failed = all.filter((job) => broke(job.state)).length;
       const of = (n, what = "") => `: ${n} of ${all.length} jobs${what}`;
       const count = all.length < 2 ? "" : failed ? of(failed, broke(is) ? "" : " failed")

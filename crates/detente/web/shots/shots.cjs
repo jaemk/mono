@@ -171,6 +171,9 @@ let wide = false;
 let signedOut = false;
 /** What the server puts in the signed out page where an OAuth app is set. */
 const WIDER = '<p><a class="button" href="/login?with=oauth">Sign in with OAuth</a></p><p class="small muted">With OAuth it acts in every repository your account can, without installing the app, and shows your notifications.</p>';
+/** The runs of a pull request that wait for a person. */
+let waiting = [RUN];
+const UNAPPROVED = ["Code Scanning", "Unit and Integration Tests", "Lint", "PR Triaging"].map((workflow, i) => ({ ...RUN, id: 20 + i, workflow, state: "ACTION_REQUIRED" }));
 /** What the app was not given where it is installed. */
 let missing = [];
 
@@ -192,7 +195,7 @@ const ACCOUNT = { __typename: "User", login: "BagToad", name: "Kynan Ware", bio:
 function answer(url) {
   const at = url.pathname;
   if (at.endsWith("/runs")) {
-    return { runs: url.searchParams.get("head") ? [RUN] : [RUN, { ...ENDED, state: "IN_PROGRESS" }, ENDED, { ...ENDED, id: 6, state: "FAILURE", branch: "dependabot/go_modules/github.com/google/go-containerregistry-0.21.0" }], more: true };
+    return { runs: url.searchParams.get("head") ? waiting : [RUN, { ...ENDED, state: "IN_PROGRESS" }, ENDED, { ...ENDED, id: 6, state: "FAILURE", branch: "dependabot/go_modules/github.com/google/go-containerregistry-0.21.0" }], more: true };
   }
   if (at.endsWith("/workflows")) return { workflows: ["ci", "Code Scanning", "Deployment", "PR Automation: close stale pull requests"].map((name, id) => ({ id: id + 1, name })) };
   if (at.endsWith("/run/9")) return { run: RUN, jobs: JOBS, gates: GATES, artifacts: [], canWrite: true };
@@ -535,6 +538,16 @@ function answer(url) {
   await page.locator("#bar > button", { hasText: "Merge" }).click();
   await page.locator("#bar > button", { hasText: "More" }).click();
   await shot("own-end");
+  waiting = [RUN, ...UNAPPROVED];
+  await open(`/pr/cli/cli/${HELD}`, ".install");
+  await page.locator(".install summary").click();
+  await page.locator(".install").evaluate((e) => e.scrollIntoView({ block: "center" }));
+  await shot("approval");
+  fixture.pull.repository.viewerPermission = "READ";
+  await open(`/pr/cli/cli/${number}`, ".waits");
+  await page.locator(".waits").evaluate((e) => e.scrollIntoView({ block: "center" }));
+  await shot("approval-reader");
+  fixture.pull.repository.viewerPermission = "WRITE";
   await open("/commit/cli/cli/ccccccc", ".ln");
   await shot("commit");
   await open("/code/cli/cli?find=NewClient", ".piece");

@@ -6400,11 +6400,14 @@ test("a run says what was refused, and offers a reader nothing to press", async 
 
   const fresh = { run: aRun({ state: "ACTION_REQUIRED" }), jobs: [], gates: [], canWrite: true };
   const first = await page("/run/o/r/9", { "/api/repo/o/r/run/9": fresh, "/api/repo/o/r/run/9/act": { done: true } });
-  assert.match(first.view.textContent, /ann is new to this repository/);
+  assert.match(first.view.textContent, /waits for approval.*Look at what changed in the workflows before it runs\./s);
   assert.equal(button(first.view, "Re-run all jobs"), undefined);
   button(first.view, "Approve and run").click();
   await settle(first.window);
   assert.deepEqual(first.sent.at(-1).body, { action: "approve" });
+  const other = await page("/run/o/r/9", { "/api/repo/o/r/run/9": { ...fresh, canWrite: false } });
+  assert.match(other.view.textContent, /A maintainer has to approve it\./);
+  assert.deepEqual([other.view.querySelectorAll("button").length, other.view.querySelector(".install")], [0, null]);
 });
 
 test("a pull request says which of its runs wait for a person, and its checks lead to their runs", async () => {
@@ -6416,14 +6419,48 @@ test("a pull request says which of its runs wait for a person, and its checks le
   };
   const { view, window } = await page("/pr/o/r/7", given);
   await settle(window);
-  const waits = [...view.querySelectorAll(".waits")];
-  assert.deepEqual(waits.map((w) => [w.firstChild.textContent, w.querySelector("a").getAttribute("href")]), [["release", "/run/o/r/9"], ["ci", "/run/o/r/6"]]);
-  assert.match(waits.map((w) => w.textContent).join(), /waits to deploy.*waits for leave to run/);
+  const waits = [view.querySelector(".waits"), view.querySelector("[aria-label='Waiting for approval']")];
+  assert.deepEqual(waits.map((w) => w.querySelector("a").getAttribute("href")), ["/run/o/r/9", "/run/o/r/6"]);
+  assert.match(waits.map((w) => w.textContent).join(), /release waits to deploy\..*ci waits for approval to run\./);
   const check = [...view.querySelectorAll(".check a")].find((a) => a.textContent === "build");
   assert.equal(check.getAttribute("href"), "/run/o/r/5");
   const closed = await page("/pr/o/r/7", { ...given, "/api/pull/o/r/7": pull({ commits, headRefOid: COMMIT, state: "MERGED" }) });
   await settle(closed.window);
   assert.equal(closed.view.querySelector(".waits"), null);
+});
+
+test("workflows that wait for approval are one box, and one tap approves them all", async () => {
+  const runs = ["Lint", "Tests", "Code Scanning"].map((workflow, i) => aRun({ id: 20 + i, workflow, state: "ACTION_REQUIRED" }));
+  const given = { ...answers(pull({ headRefOid: COMMIT }), [file("a.rs")]), [`/api/repo/o/r/runs?head=${COMMIT}`]: { runs } };
+  let refused = true;
+  Object.defineProperty(given, "/api/pull/o/r/7/act", { enumerable: true, get: () => (refused && sent.at(-1)?.body.run === 21 ? [502, { error: "GitHub is down" }] : { approved: true }) });
+  const { view, window, sent } = await page("/pr/o/r/7", given);
+  await settle(window);
+  const box = view.querySelector("[aria-label='Waiting for approval']");
+  const names = box.querySelector("details");
+  assert.deepEqual([names.open, names.querySelector("summary").textContent], [false, "3 workflows wait for approval"]);
+  assert.deepEqual([...names.querySelectorAll("a")].map((a) => [a.textContent, a.getAttribute("href")]),
+    [["Lint", "/run/o/r/20"], ["Tests", "/run/o/r/21"], ["Code Scanning", "/run/o/r/22"]]);
+  const press = button(box, "Approve and run all");
+  press.click();
+  await settle(window);
+  assert.deepEqual(sent.map((s) => s.body), [20, 21].map((run) => ({ action: "approve_run", run })));
+  assert.match(box.textContent, /GitHub is down/);
+  // Those that were approved are not asked for again.
+  refused = false;
+  press.click();
+  await settle(window);
+  assert.deepEqual(sent.map((s) => s.body.run), [20, 21, 21, 22]);
+  assert.equal(view.querySelector("[aria-label='Waiting for approval']"), null);
+  assert.ok([...view.querySelectorAll("[role=status]")].some((s) => s.textContent === "Approved."));
+
+  // One who can not is told in a line.
+  const reader = (some) => page("/pr/o/r/7", { ...given, "/api/pull/o/r/7": pull({ headRefOid: COMMIT, repository: { viewerPermission: "TRIAGE" } }), [`/api/repo/o/r/runs?head=${COMMIT}`]: { runs: some } });
+  const [all, one] = [await reader(runs), await reader(runs.slice(0, 1))];
+  for (const { window } of [all, one]) await settle(window);
+  assert.match(all.view.textContent, /3 workflows wait for a maintainer's approval\./);
+  assert.match(one.view.textContent, /Lint waits for a maintainer's approval\./);
+  assert.deepEqual([all, one].map(({ view }) => view.querySelector("[aria-label='Waiting for approval']")), [null, null]);
 });
 
 const FILES = [["a.rs", 21], ["README.md", 30], [".gitignore", 2], ["src/lib.rs", 2048], ["src/deep/er/x10.rs", 1], ["src/deep/er/x9.rs", 1],
