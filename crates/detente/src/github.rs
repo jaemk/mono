@@ -561,6 +561,70 @@ pub async fn mutate(
     Ok(answer["data"].take())
 }
 
+/// The branches that `repository`, an answer to [`REFS`] or [`BRANCHES`], has: the default one,
+/// the first by name, and the last, each once; and whether there are others.
+pub fn branches(repository: &Value) -> (Vec<Value>, bool) {
+    let some = |of: &str| {
+        let nodes = repository[of]["nodes"].as_array();
+        nodes.cloned().unwrap_or_default()
+    };
+    let default = &repository["defaultBranchRef"];
+    let mut seen = std::collections::HashSet::new();
+    let found: Vec<Value> = (std::iter::once(default.clone()))
+        .chain(some("branches"))
+        .chain(some("last"))
+        .filter(|branch| (branch["name"].as_str()).is_some_and(|name| seen.insert(name.to_owned())))
+        .collect();
+    let total = repository["branches"]["totalCount"].as_u64().unwrap_or(0);
+    let more = total > found.len() as u64;
+    (found, more)
+}
+
+/// Leaves `rollup`, what [`PULL`] says of a commit's checks, with those of the last run of each
+/// workflow: one started again for the same commit replaces the run before it, whose cancelled
+/// checks GitHub still counts as failed. Its state is then of the checks left, when all are known.
+pub fn latest_checks(rollup: &mut Value) {
+    let run = |check: &Value| {
+        let run = &check["checkSuite"]["workflowRun"];
+        let of = (
+            check["name"].as_str()?.to_owned(),
+            run["workflow"]["name"].as_str()?.to_owned(),
+            run["event"].as_str()?.to_owned(),
+        );
+        Some((of, run["databaseId"].as_u64()?))
+    };
+    let total = rollup["contexts"]["totalCount"].as_u64().unwrap_or(0);
+    let checks = rollup.pointer_mut("/contexts/nodes");
+    let Some(checks) = checks.and_then(Value::as_array_mut) else {
+        return;
+    };
+    let known = checks.len() as u64;
+    let mut latest = std::collections::HashMap::new();
+    for (of, id) in checks.iter().filter_map(run) {
+        let last = latest.entry(of).or_insert(id);
+        *last = id.max(*last);
+    }
+    checks.retain(|check| run(check).is_none_or(|(of, id)| latest.get(&of) == Some(&id)));
+    let replaced = known - checks.len() as u64;
+    if replaced == 0 {
+        return;
+    }
+    let went = |check: &Value| {
+        let unfinished = check["__typename"] == "CheckRun" && check["status"] != "COMPLETED";
+        let how = check["conclusion"].as_str().or(check["state"].as_str());
+        match how.filter(|_| !unfinished) {
+            Some("SUCCESS" | "NEUTRAL" | "SKIPPED") => 0,
+            None | Some("PENDING" | "EXPECTED") => 1,
+            Some(_) => 2,
+        }
+    };
+    let worst = checks.iter().map(went).max().unwrap_or(0);
+    rollup["contexts"]["totalCount"] = total.saturating_sub(replaced).into();
+    if total <= known {
+        rollup["state"] = ["SUCCESS", "PENDING", "FAILURE"][worst].into();
+    }
+}
+
 pub const PULLS: &str = r#"
 query($requested: String!, $mine: String!, $reviewed: String!, $mentioned: String!, $assigned: String!, $issues: String!) {
   issues: search(type: ISSUE, query: $issues, first: 20) { issueCount pageInfo { hasNextPage endCursor } nodes { __typename ...issueRow } }
@@ -571,12 +635,14 @@ query($requested: String!, $mine: String!, $reviewed: String!, $mentioned: Strin
   reviewed: search(type: ISSUE, query: $reviewed, first: 30) { issueCount pageInfo { hasNextPage endCursor } nodes { ...row } }
 }"#;
 
-/// A repository's branches and tags, the latest tags first (DWEB-58).
+/// A repository's branches and tags, the latest tags first (DWEB-58). GitHub sorts branches by
+/// name alone and gives 100 at once, so both ends are asked for ([`branches`]).
 pub const REFS: &str = r#"
 query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
     defaultBranchRef { name } viewerPermission isArchived
     branches: refs(refPrefix: "refs/heads/", first: 100) { totalCount nodes { name } }
+    last: refs(refPrefix: "refs/heads/", last: 100) { nodes { name } }
     tags: refs(refPrefix: "refs/tags/", first: 50, orderBy: { field: TAG_COMMIT_DATE, direction: DESC }) { totalCount nodes { name } }
   }
 }"#;
@@ -611,20 +677,19 @@ mutation($id: ID!, $title: String!, $body: String!, $template: String!) {
   }
 }"#;
 
-/// The branches a pull request can be opened from, those one is open from, and what its
-/// description starts with (DWEB-80). GitHub sorts branches by name alone.
+/// The branches a pull request can be opened from, as in [`REFS`], those one is open from, and
+/// what its description starts with (DWEB-80).
 pub const BRANCHES: &str = r#"
+fragment branch on Ref {
+  name
+  target { ... on Commit { committedDate messageHeadline author { name user { login avatarUrl } } } }
+}
 query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
-    defaultBranchRef { name }
+    defaultBranchRef { ...branch }
     pullRequestTemplates { filename body }
-    refs(refPrefix: "refs/heads/", first: 100) {
-      totalCount
-      nodes {
-        name
-        target { ... on Commit { committedDate messageHeadline author { name user { login avatarUrl } } } }
-      }
-    }
+    branches: refs(refPrefix: "refs/heads/", first: 100) { totalCount nodes { ...branch } }
+    last: refs(refPrefix: "refs/heads/", last: 100) { nodes { ...branch } }
     pullRequests(first: 100, states: OPEN, orderBy: { field: CREATED_AT, direction: DESC }) {
       nodes { number headRefName isCrossRepository }
     }
@@ -764,7 +829,7 @@ query($owner: String!, $name: String!, $number: Int!) {
           __typename
           ... on CheckRun {
             name status conclusion detailsUrl databaseId
-            checkSuite { workflowRun { databaseId } }
+            checkSuite { workflowRun { databaseId event workflow { name } } }
           }
           ... on StatusContext { context state targetUrl }
         } }

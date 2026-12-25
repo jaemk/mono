@@ -219,14 +219,17 @@ async fn graphql(
         match body["variables"]["name"] == "none" {
             true => json!({ "repository": null }),
             false => json!({ "repository": {
-                "defaultBranchRef": { "name": "main" },
+                "defaultBranchRef": branch("main", "2026-12-10T00:00:00Z", json!({ "login": "bo" })),
                 "pullRequestTemplates": [
                     { "filename": "bug_fix.md", "body": "a bug" },
                     { "filename": "empty.md", "body": " " },
                     { "filename": "PULL_REQUEST_TEMPLATE.md", "body": "## Why" },
                 ],
-                "refs": { "totalCount": 3, "nodes": [
+                "branches": { "totalCount": 3, "nodes": [
                     branch("a", "2026-12-01T00:00:00Z", Value::Null),
+                    branch("feat/x", "2026-12-20T00:00:00Z", json!({ "login": "ann", "avatarUrl": "https://x/a" })),
+                ] },
+                "last": { "nodes": [
                     branch("feat/x", "2026-12-20T00:00:00Z", json!({ "login": "ann", "avatarUrl": "https://x/a" })),
                     branch("main", "2026-12-10T00:00:00Z", json!({ "login": "bo" })),
                 ] },
@@ -244,7 +247,8 @@ async fn graphql(
             "defaultBranchRef": { "name": "main" },
             "viewerPermission": if body["variables"]["name"] == "read" { "READ" } else { "WRITE" },
             "isArchived": body["variables"]["name"] == "old",
-            "branches": { "totalCount": 101, "nodes": [{ "name": "fix/it" }, { "name": "main" }] },
+            "branches": { "totalCount": 201, "nodes": [{ "name": "fix/it" }, { "name": "main" }] },
+            "last": { "nodes": [{ "name": "main" }, { "name": "then" }] },
             "tags": { "totalCount": 1, "nodes": [{ "name": "v1" }] },
         } })
     } else if query.contains("associatedPullRequests") {
@@ -1923,7 +1927,7 @@ async fn a_repositorys_files_are_listed_at_once_and_read_at_a_ref() {
 
     let refs = server.get("/api/repo/o/r/refs").await;
     refs.assert_json(&json!({
-        "default": "main", "branches": ["fix/it", "main"], "tags": ["v1"], "more": true,
+        "default": "main", "branches": ["main", "fix/it", "then"], "tags": ["v1"], "more": true,
         "canWrite": true,
     }));
     for repo in ["read", "old"] {
