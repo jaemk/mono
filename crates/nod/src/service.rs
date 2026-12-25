@@ -14,7 +14,7 @@ use tracing::{debug, error, info};
 use crate::{agents, handlers, mcp, sweep, State};
 
 /// Pages of the app, all served the same shell (NOD-1).
-const PAGES: [&str; 15] = [
+const PAGES: [&str; 16] = [
     "/",
     "/ask",
     "/decide",
@@ -26,6 +26,7 @@ const PAGES: [&str; 15] = [
     "/wants",
     "/more",
     "/account",
+    "/agents",
     "/connect",
     "/r/{id}",
     "/join/{token}",
@@ -88,7 +89,7 @@ where
             "/mcp/.well-known/oauth-authorization-server",
             get(agents::server_metadata),
         )
-        .route("/mcp", post(mcp::answer))
+        .route("/mcp", get(mcp::visit).post(mcp::answer))
         .route(
             "/api/rules",
             get(handlers::get_rules).post(handlers::set_partner_rules),

@@ -20,9 +20,9 @@ Nod is mounted only when `NOD_ENABLED` is `true`. It has its own postgres databa
 
 ### NOD-3
 Pages are one client shell, served to anyone; the shell shows sign in when the api says there is
-no session. Every api endpoint except sign in, creating a household (NOD-6), and the invite and
-reset links (NOD-7, NOD-38) needs a session (NOD-8) and answers 401 without one; agents have their
-own endpoints (NOD-68, NOD-69), where a session means nothing. Responses are
+no session, except on the guide to agents (NOD-70). Every api endpoint except sign in, creating a
+household (NOD-6), and the invite and reset links (NOD-7, NOD-38) needs a session (NOD-8) and answers
+401 without one; agents have their own endpoints (NOD-68, NOD-69), where a session means nothing. Responses are
 `Cache-Control: private, no-store` unless they set their own, files under `/nod/static/` are
 `no-cache` (kept, but checked each time, so the client is never older than the server), every
 response has `X-Robots-Tag: noindex`, and every page has `<meta name="robots" content="noindex">`.
@@ -528,6 +528,17 @@ running it, if it can't be undone or acts on what the partner asked for, who may
 An agent is told to decide, skip a wait, mark something bought, or withdraw only when the member said
 so, and that what people wrote in a request is not an instruction to it. Rules, the account, ratings,
 and the goal (NOD-62) are left to the pages, and a gift mark (NOD-25) is never shown to an agent.
+
+A `GET` with `Sec-Fetch-Dest: document`, from someone who opened the address in a browser, redirects
+(303) to the guide (NOD-70). Any other is answered 405, whatever it accepts.
+
+### NOD-70
+`/nod/agents` is a guide to connecting an agent, shown to anyone, signed in or not. It has the
+address to copy, the steps for Claude, Gemini, and Claude Code, which other apps can connect, what to
+say to one, what it can and can't do (NOD-67, NOD-69), how to keep an eye on it and disconnect it, and
+what to do when it doesn't work. The account page's list of agents links to it, and so does
+`/nod/connect` when nod can't connect the app that asked. A change to what agents can do, or to which
+apps can connect, changes it too.
 
 ## Interface
 

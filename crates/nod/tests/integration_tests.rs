@@ -159,6 +159,7 @@ async fn test_pages_are_served_uncached_and_unindexed() {
         "/wants",
         "/more",
         "/settings",
+        "/agents",
         "/connect",
         "/r/12",
         "/join/abc",
@@ -3597,9 +3598,25 @@ async fn test_an_app_finds_out_how_to_connect() {
         "www-authenticate",
         format!("{how}, error=\"invalid_token\""),
     );
-    site.get("/nod/mcp")
-        .await
-        .assert_status(StatusCode::METHOD_NOT_ALLOWED);
+    // an app may ask whether nod sends anything by itself, as Gemini does; the
+    // last is what java sends when it isn't told
+    for accept in [
+        "text/event-stream",
+        "*/*",
+        "text/html, image/gif, image/jpeg, */*; q=0.2",
+    ] {
+        let resp = site.get("/nod/mcp").add_header("accept", accept).await;
+        resp.assert_status(StatusCode::METHOD_NOT_ALLOWED);
+        resp.assert_header("allow", "POST");
+    }
+    // and a person who opened the address is told what it's for
+    let resp = site
+        .get("/nod/mcp")
+        .add_header("accept", "text/html,application/xhtml+xml,*/*;q=0.8")
+        .add_header("sec-fetch-dest", "document")
+        .await;
+    resp.assert_status(StatusCode::SEE_OTHER);
+    resp.assert_header("location", "/nod/agents");
     // nobody can put the page that asks in a frame of theirs
     site.get("/nod/connect")
         .await

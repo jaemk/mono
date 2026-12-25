@@ -145,9 +145,12 @@ test("an app nod can't connect says why, with nothing to allow", async (t) => {
   const message = "this app asked in a way nod doesn't support";
   const page = await boot({ path: "/nod/connect?client_id=x", routes: { "GET /nod/api/connect?client_id=x": [400, { code: "invalid", message }] } });
   t.after(page.stop);
-  assert.equal(page.text(), `${message} back to nod`);
+  assert.equal(page.text(), `${message} back to nod how to connect an agent`);
   assert.equal(page.$("connect-form"), null);
   assert.equal(page.button("back to nod").getAttribute("href"), "/nod");
+  await page.click("how to connect an agent");
+  assert.equal(page.path(), "/nod/agents");
+  assert.match(page.text(), /^back Connect an agent /);
 });
 
 test("an app's question can be tried again when the server can't be reached", async (t) => {
@@ -234,6 +237,81 @@ test("the address for agents is copied, on a phone too", async (t) => {
   await page.click("copy", "#agents");
   assert.deepEqual(page.clipboard, [URL_OF_MCP]);
   assert.deepEqual(page.shared, []);
+});
+
+test("the account page leads to the guide to connecting one, and back", async (t) => {
+  const page = await boot({ path: "/nod/account", routes: { "GET /nod/api/account": [200, account()] } });
+  t.after(page.stop);
+  await page.click("how to connect one", "#agents");
+  assert.equal(page.path(), "/nod/agents");
+  assert.equal(page.doc.title, "connect an agent - nod");
+  assert.equal(page.$("tabs").hidden, false);
+  assert.equal(page.q("#tabs [data-tab=more]").getAttribute("aria-current"), "true");
+  await page.click("your account page");
+  assert.equal(page.path(), "/nod/account");
+  assert.ok(page.$("agents"));
+});
+
+test("the guide has the address to copy, and commands with it", async (t) => {
+  const page = await boot({ path: "/nod/agents", share: "ok" });
+  t.after(page.stop);
+  assert.equal(page.q(".guide .link-out").value, URL_OF_MCP);
+  await page.click("copy", ".guide");
+  assert.deepEqual(page.clipboard, [URL_OF_MCP]);
+  assert.deepEqual(page.shared, []);
+  assert.deepEqual(page.qa(".guide code").map((c) => c.textContent),
+    [`claude mcp add --transport http nod ${URL_OF_MCP}`, "claude mcp login nod"]);
+  // the apps' own pages open beside it
+  const out = page.qa(".guide a[target=_blank]");
+  assert.deepEqual(out.map((a) => a.href), ["https://claude.ai/customize/connectors", "https://gemini.google.com/"]);
+  assert.ok(out.every((a) => a.rel === "noopener noreferrer"));
+  assert.equal(page.button("back").getAttribute("href"), "/nod/account");
+  assert.throws(() => page.button("sign in to nod"));
+});
+
+test("the guide is there for someone not signed in", async (t) => {
+  const page = await boot({ path: "/nod/agents", me: null });
+  t.after(page.stop);
+  assert.match(page.text(), /^Connect an agent /);
+  assert.equal(page.$("tabs").hidden, true);
+  assert.equal(page.q(".guide .link-out").value, URL_OF_MCP);
+  assert.throws(() => page.button("your account page"));
+  await page.click("sign in to nod");
+  assert.ok(page.$("signin-form"));
+  assert.equal(page.path(), "/nod");
+});
+
+test("the guide is there when nod can't tell who is reading", async (t) => {
+  const page = await boot({ path: "/nod/agents", routes: { "GET /nod/api/me": "offline" } });
+  t.after(page.stop);
+  assert.match(page.text(), /^Connect an agent /);
+  // and the rest asks again
+  page.route("GET /nod/api/me", [200, JAMES]);
+  await page.click("sign in to nod");
+  assert.equal(page.$("signin-form"), null);
+  assert.equal(page.$("tabs").hidden, false);
+});
+
+test("the guide is there before the partner joins, without the bar", async (t) => {
+  const page = await boot({ path: "/nod/agents", me: { ...JAMES, partner: null } });
+  t.after(page.stop);
+  assert.match(page.text(), /^back Connect an agent /);
+  assert.equal(page.$("tabs").hidden, true);
+});
+
+test("a guide left while it loads doesn't show over the next page", async (t) => {
+  let answer;
+  const page = await boot({ path: "/nod/agents", me: null });
+  t.after(page.stop);
+  page.route("GET /nod/api/me", () => new Promise((res) => { answer = res; }));
+  page.app.go("/nod/agents");
+  const late = answer;
+  page.route("GET /nod/api/me", [200, JAMES]);
+  await page.app.go("/nod/more");
+  late([401, { code: "unauthorized", message: "sign in first" }]);
+  await new Promise((res) => setImmediate(res));
+  assert.equal(page.q(".guide"), null);
+  assert.equal(page.$("tabs").hidden, false);
 });
 
 test("a server from before agents shows the account page without them", async (t) => {

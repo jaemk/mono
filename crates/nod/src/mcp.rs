@@ -14,7 +14,7 @@ use axum::{
     body::Bytes,
     extract::State as AxumState,
     http::{header, HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
+    response::{IntoResponse, Redirect, Response},
     Json,
 };
 use serde::de::DeserializeOwned;
@@ -109,6 +109,17 @@ fn headers_match(headers: &HeaderMap, version: &str, method: &str, params: &Valu
     header_text(headers, "mcp-protocol-version") == Some(version)
         && header_text(headers, "mcp-method") == Some(method)
         && (method != "tools/call" || named())
+}
+
+/// `GET /nod/mcp`. Someone who opened the address, rather than giving it to an
+/// app, is taken to the guide on how that's done (NOD-70). An app gets a 405:
+/// nod sends nothing it wasn't asked for. `Accept` doesn't tell them apart, as
+/// some http clients say `text/html` by default.
+pub async fn visit(headers: HeaderMap) -> Response {
+    if header_text(&headers, "sec-fetch-dest") == Some("document") {
+        return Redirect::to("/nod/agents").into_response();
+    }
+    (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "POST")]).into_response()
 }
 
 /// `POST /nod/mcp`. What a browser sends along by itself (its cookie) means
