@@ -55,6 +55,10 @@
     pencil: "M4 20v-4L15.5 4.5l4 4L8 20zM13 7l4 4",
     close: "M6 6l12 12M18 6 6 18",
     talk: "M4 5h16v11h-9l-4.5 4v-4H4z",
+    quote: "M10 7H5v5h5zM10 12c0 3-1.5 4.5-4 5M19 7h-5v5h5zM19 12c0 3-1.5 4.5-4 5",
+    list: `${dot(5, 6.5, 1)}${dot(5, 12, 1)}${dot(5, 17.5, 1)}M10 6.5h10M10 12h10M10 17.5h10`,
+    link: "M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7L12 5M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7L12 19",
+    suggest: "M5 3h14v18H5zM12 6.5v6M9 9.5h6M9 16.5h6",
   };
   /** An icon, which says nothing: what it is on has a name. */
   function icon(name) {
@@ -1736,11 +1740,11 @@
     return null;
   }
 
-  /** `code` as a suggestion, in a fence longer than any it holds. */
-  function suggesting(code) {
+  /** `code` as a block of `kind`, in a fence longer than any it holds. */
+  function fenced(code, kind = "") {
     const longest = Math.max(2, ...(code.match(/`{3,}/g) || []).map((run) => run.length));
     const fence = "`".repeat(longest + 1);
-    return `${fence}suggestion\n${code}\n${fence}`;
+    return `${fence}${kind}\n${code}\n${fence}`;
   }
 
   /**
@@ -1836,7 +1840,7 @@
    * A comment, with what the user may do to it: react, edit, delete, and commit its suggestion
    * when it is on a `thread` of the head's lines.
    */
-  function said(comment, now, { page, thread, deleted, quote = page?.quote } = {}) {
+  function said(comment, now, { page, thread, deleted, quote = page?.quote, suggest } = {}) {
     // A long comment is cut until it is asked for, so the ones after it are in reach.
     const shown = (html) => el("div", {}, clamped(html ? text(html) : el("div", {})));
     let body = shown(comment.bodyHTML);
@@ -1886,10 +1890,10 @@
     }
     if (comment.viewerCanUpdate) {
       const edit = el("button", { type: "button", on: { click: () => {
-        const cancel = el("button", { type: "button", class: "plain", on: { click: () => {
+        const cancel = () => {
           box.clear();
           box.element.replaceWith(body);
-        } } }, "Cancel");
+        };
         const box = composer("Edit", [["Save", async (written) => {
           const done = await send(`${of}/edit`, { body: written });
           comment.body = written;
@@ -1897,7 +1901,7 @@
           const made = shown(done.bodyHTML);
           box.element.replaceWith(made);
           body = made;
-        }]], [cancel], editing(page, comment.id, comment.body || ""));
+        }]], [], editing(page, comment.id, comment.body || ""), { cancel, suggest });
         body.replaceWith(box.element);
         box.text.focus();
         shut();
@@ -3310,14 +3314,15 @@
 
   /**
    * A text box with a button for each `[label, f(text), optional]`, where `f` sends the text. The
-   * text is kept until it is sent, and must be there unless `optional`.
+   * text is kept until it is sent, and must be there unless `optional`. Over it are what marks the
+   * text up, `suggest` giving the lines a suggestion would replace, Preview, and Cancel with a `cancel`.
    */
-  function composer(placeholder, actions, extra = [], kept = null) {
+  function composer(placeholder, actions, extra = [], kept = null, { cancel, suggest } = {}) {
     const textOf = text;
-    return composing(textOf, placeholder, actions, extra, kept);
+    return composing(textOf, placeholder, actions, extra, kept, cancel, suggest);
   }
 
-  function composing(textOf, placeholder, actions, extra, kept) {
+  function composing(textOf, placeholder, actions, extra, kept, cancel, suggest) {
     const text = el("textarea", { placeholder, "aria-label": placeholder, rows: 3 });
     // What is being written is kept until it is sent, so a reload does not lose it.
     if (kept) {
@@ -3335,7 +3340,7 @@
     /** Runs `f`, which takes what is written: until that is done it can not be changed, and all buttons here wait. */
     const sending = (f) => {
       text.readOnly = true;
-      return act([...element.querySelectorAll(".buttons button:not(:disabled)")], status, f).finally(() => { text.readOnly = false; });
+      return act([...element.querySelectorAll(".buttons button:not(:disabled)"), ...aids.querySelectorAll("button")], status, f).finally(() => { text.readOnly = false; });
     };
     const buttons = actions.map(([label, f, optional, kind]) => el("button", { type: "button", class: kind, on: { click: () => {
       const body = text.value.trim();
@@ -3355,7 +3360,7 @@
     lead(buttons[0]);
     // What is written, as GitHub will draw it: asked for, in place of the box.
     const drawn = el("div", { class: "preview", hidden: true });
-    const look = el("button", { type: "button", class: "plain look", "aria-pressed": "false", on: { click: () => {
+    const look = el("button", { type: "button", class: "plain", "aria-pressed": "false", on: { click: () => {
       if (!drawn.hidden) return shown(false);
       if (!text.value.trim()) {
         status.className = "small bad";
@@ -3368,13 +3373,16 @@
         shown(true);
       });
     } } }, "Preview");
+    const marks = markings(text, suggest);
     const shown = (on) => {
       drawn.hidden = !on;
       text.hidden = on;
+      marks.hidden = on;
       look.textContent = on ? "Write" : "Preview";
       look.setAttribute("aria-pressed", String(on));
     };
-    const element = el("div", { class: "compose" }, text, mentions(text), drawn, el("div", { class: "buttons" }, buttons, extra, look, status));
+    const aids = el("div", { class: "aids" }, marks, look, cancel && el("button", { type: "button", class: "plain", on: { click: cancel } }, "Cancel"));
+    const element = el("div", { class: "compose" }, aids, text, mentions(text), drawn, el("div", { class: "buttons" }, buttons, extra, status));
     // It stays as high as it became: a button under it must not move while it is pressed.
     text.addEventListener("focus", () => element.classList.add("used"), { once: true });
     /** Adds `body` quoted under what is written, to answer it. */
@@ -3387,6 +3395,51 @@
       text.focus({ preventScroll: true });
     };
     return { element, text, status, buttons, lead, quote, clear, sending };
+  }
+
+  /** Marks up what is written in `text`, or what is chosen of it: the signs are far away on a phone's keyboard (DWEB-108). */
+  function markings(text, suggest) {
+    /** Writes `made` in place of what is from `from` to `to`, to go on writing `at` characters into it. */
+    const put = (made, from, to, at = made.length) => {
+      text.setRangeText(made, from, to);
+      text.focus();
+      text.setSelectionRange(from + at, from + at);
+      text.dispatchEvent(new window.Event("input"));
+    };
+    /** `f` given what is chosen, and from where to where that is. */
+    const chosen = (f) => () => {
+      const [from, to] = [text.selectionStart, text.selectionEnd];
+      f(text.value.slice(from, to), from, to);
+    };
+    /** Starts the lines chosen with `sign`, or no longer when all do. */
+    const starting = (sign) => chosen((_, start, end) => {
+      const from = text.value.slice(0, start).lastIndexOf("\n") + 1;
+      const rest = text.value.indexOf("\n", end);
+      const to = rest < 0 ? text.value.length : rest;
+      const lines = text.value.slice(from, to).split("\n");
+      const have = lines.every((line) => line.startsWith(sign));
+      put(lines.map((line) => (have ? line.slice(sign.length) : sign + line)).join("\n"), from, to);
+    });
+    const code = chosen((said, from, to) => {
+      if (said.includes("\n")) put(fenced(said), from, to);
+      else put(`\`${said}\``, from, to, said ? undefined : 1);
+    });
+    const link = chosen((said, from, to) => {
+      // What is missing comes next: the address, or what to call it.
+      if (/^https?:\/\/\S+$/.test(said)) put(`[](${said})`, from, to, 1);
+      else put(`[${said}]()`, from, to, said ? said.length + 3 : 1);
+    });
+    const suggestion = () => {
+      const made = `${text.value ? "\n" : ""}${fenced(suggest(), "suggestion")}`;
+      put(made, text.value.length, text.value.length, made.lastIndexOf("\n"));
+    };
+    const mark = (name, look, f, ...said) => el("button", { type: "button", "aria-label": name, title: name, on: {
+      // The keyboard stays.
+      pointerdown: (event) => event.preventDefault(), click: f,
+    } }, icon(look), ...said);
+    return el("div", { class: "marks", role: "group", "aria-label": "Mark up" },
+      mark("Code", "code", code), mark("Quote", "quote", starting("> ")), mark("List", "list", starting("- ")), mark("Link", "link", link),
+      suggest && mark("Suggest a change", "suggest", suggestion, el("span", {}, "Suggest")));
   }
 
   /** The people whose names go on from the `@` being written in `text`, each a tap to finish it (DWEB-82). */
@@ -3630,7 +3683,7 @@
     return { from, get: () => kept?.get() || text, set: (now) => kept?.set(plain(now) === plain(text) ? "" : now) };
   }
 
-  function draftBox(d, page) {
+  function draftBox(d, page, suggest) {
     const at = d.start_line ? `lines ${d.start_line}-${d.line}` : `line ${d.line}`;
     const remove = el("button", { type: "button", on: { click: () => {
       page.pending.remove(d);
@@ -3638,13 +3691,12 @@
     } } }, "Remove");
     const said = el("p", { class: "draft" }, d.body);
     const edit = el("button", { type: "button", on: { click: () => {
-      const cancel = el("button", { type: "button", class: "plain", on: { click: () => write.element.replaceWith(said) } }, "Cancel");
       const write = composer("Edit", [["Save", async (body) => {
         d.body = body;
         page.pending.keep();
         said.textContent = body;
         write.element.replaceWith(said);
-      }]], [cancel]);
+      }]], [], null, { cancel: () => write.element.replaceWith(said), suggest });
       write.text.value = d.body;
       said.replaceWith(write.element);
       write.text.focus();
@@ -3691,7 +3743,7 @@
    * A review thread; `gone` is called when its last comment is deleted, which ends it. One not
    * among its file's lines is `named`: it says its file. Each closed says how it starts.
    */
-  function threadBox(thread, now, page, gone, named = false) {
+  function threadBox(thread, now, page, gone, { named = false, suggest } = {}) {
     const found = thread.comments.nodes;
     const more = thread.comments.totalCount - found.length;
     const summary = el("summary", {});
@@ -3704,7 +3756,7 @@
     };
     // One without its id has no box to reply in.
     const quote = thread.id ? (body) => reply.quote(body) : null;
-    const comments = el("div", {}, found.filter((c) => !c.deleted).map((comment) => said(comment, now, { page, thread, deleted, quote })));
+    const comments = el("div", {}, found.filter((c) => !c.deleted).map((comment) => said(comment, now, { page, thread, deleted, quote, suggest })));
     // An outdated thread is no longer under its lines: the last of them are shown with it.
     const hunk = thread.isOutdated && thread.hunk?.nodes?.[0]?.diffHunk;
     const lines = hunk && hunk.split("\n").filter((l) => !l.startsWith("@@")).slice(-4);
@@ -3737,11 +3789,11 @@
     const answer = async (body) => {
       const made = await send(`/api/thread/${thread.id}/reply`, { body });
       found.push(made);
-      comments.append(said(made, Date.now(), { page, thread, deleted, quote }));
+      comments.append(said(made, Date.now(), { page, thread, deleted, quote, suggest }));
       thread.comments.totalCount += 1;
       update();
     };
-    reply = composer("Reply", [["Reply", answer]], [resolve], page?.writing?.of(`reply ${thread.id}`));
+    reply = composer("Reply", [["Reply", answer]], [resolve], page?.writing?.of(`reply ${thread.id}`), { suggest });
     reply.text.addEventListener("input", update);
     update();
     // What is written goes with it, as one tap.
@@ -3820,7 +3872,7 @@
       if (nodes.includes(t)) nodes.splice(nodes.indexOf(t), 1);
       if (!threads.length) element.remove();
       refresh();
-    }, true)]));
+    }, { named: true })]));
     const element = card(title, threads.some((t) => !t.isResolved), ...boxes.values());
     element.classList.add("own");
     const count = () => {
@@ -4006,6 +4058,13 @@
       const i = page.read && side === "LEFT" ? -1 : rowAt(side, line);
       return i >= 0 && takes(rows[i]) ? i : -1;
     };
+    /** What rows `from` to `to` say in the head. */
+    const inHead = (from, to) => rows.slice(from, to + 1).filter((r) => r.kind !== "-").map((r) => r.text).join("\n");
+    /** Gives the head's lines `start` to `line`, for a suggestion to replace, where they are shown. */
+    const replaced = (side, start, line) => {
+      const [from, to] = [rowAt("RIGHT", start || line), rowAt("RIGHT", line)];
+      return side !== "LEFT" && from >= 0 && to >= 0 && (() => inHead(from, to));
+    };
     // A comment written on another commit is of this one when its line still says the same.
     if (page.pending) {
       const moved = page.pending.of(file.path).filter((d) => page.pending.stale(d)
@@ -4033,7 +4092,7 @@
           if (list.includes(thread)) list.splice(list.indexOf(thread), 1);
         }
         refresh();
-      });
+      }, { suggest: replaced(thread.diffSide, thread.startLine, thread.line) });
       boxes.set(thread, box);
       return box;
     }
@@ -4052,10 +4111,10 @@
         return box.focus();
       }
       const kept = page.writing.of([file.path, "FILE"].join("\n"));
-      const cancel = el("button", { type: "button", class: "plain", on: { click: () => {
+      const cancel = () => {
         kept.set("");
         onFile.remove();
-      } } }, "Cancel");
+      };
       const write = composer("Comment on the file", [["Comment", async (text) => {
         await page.newest?.check();
         const posted = await send(`${page.api}/file`, { body: text, path: file.path, commit: page.pull.headRefOid });
@@ -4063,7 +4122,7 @@
         onFile.replaceWith(box);
         box.querySelector("summary").focus();
         refresh();
-      }]], [cancel], kept);
+      }]], [], kept, { cancel });
       onFile = el("div", { class: "thread" }, write.element);
       body.prepend(onFile);
       add(write.text);
@@ -4116,7 +4175,7 @@
         const row = page.pending.stale(d) ? -1 : spot(d.side, d.line);
         // Those on what is not shown here are under all changes.
         if (page.read && row < 0) continue;
-        const box = draftBox(d, page);
+        const box = draftBox(d, page, row >= 0 && replaced(d.side, d.start_line, d.line));
         if (row < 0) apart.push(box);
         else under.set(row, [...(under.get(row) || []), box]);
       }
@@ -4304,15 +4363,10 @@
       // Kept under the lines it is on, which change as the range grows.
       d.kept = () => page.writing.of([file.path, side, at(rows[d.from]), at(rows[d.to])].join("\n"), codeOf(d.from, d.to));
       const kept = { get: () => d.kept().get(), set: (text) => d.kept().set(text) };
-      const cancel = el("button", { type: "button", class: "plain", on: { click: () => {
+      const cancel = () => {
         kept.set("");
         holder.remove();
-      } } }, "Cancel");
-      const suggest = el("button", { type: "button", on: { click: () => {
-        const code = rows.slice(d.from, d.to + 1).filter((r) => r.kind !== "-").map((r) => r.text).join("\n");
-        write.text.value = `${write.text.value}${write.text.value ? "\n" : ""}${suggesting(code)}`;
-        write.text.focus();
-      } } }, "Suggest a change");
+      };
       const write = composer("Comment", [["Comment", async (body) => {
         await page.newest?.check();
         const { line, start_line } = lines();
@@ -4326,8 +4380,8 @@
       }], ["Add to review", async (body) => {
         await page.newest?.check();
         const made = page.pending.add({ path: file.path, side, body, text: rows[d.to].text, ...lines() });
-        holder.replaceWith(draftBox(made, page));
-      }]], [side === "RIGHT" && suggest, cancel], kept);
+        holder.replaceWith(draftBox(made, page, replaced(made.side, made.start_line, made.line)));
+      }]], [], kept, { cancel, suggest: side === "RIGHT" && (() => inHead(d.from, d.to)) });
       // With a review under way, a comment most likely joins it.
       if (page.waits()) write.lead(write.buttons[1]);
       d.label = () => {
@@ -7161,5 +7215,5 @@
   const started = start();
   // A worker keeps the shell, so the app opens when the network is slow or away.
   window.navigator.serviceWorker?.register("/sw.js").catch(() => {});
-  return { started, parsePatch, lineChanges, rowOf, named, ago, grammar, highlight, code, resumed, wordChanges, suggestionOf, suggesting, ticked };
+  return { started, parsePatch, lineChanges, rowOf, named, ago, grammar, highlight, code, resumed, wordChanges, suggestionOf, fenced, ticked };
 });

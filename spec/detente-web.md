@@ -184,9 +184,10 @@ A review comment on the head's lines holding a ` ```suggestion ` block offers "C
 suggestion", which commits the block's text in place of the comment's lines to the head branch,
 only when the branch is still at the commit the page read or made. "Add to batch" keeps it to
 be committed with others as one commit. A suggestion below lines already committed from the page
-is moved by the lines those added or removed, and one for the same lines is refused. The line
-comment box has "Suggest a change", which puts the commented lines in such a block. A block is
-read as Markdown is, so one holding code blocks of its own is in a longer fence.
+is moved by the lines those added or removed, and one for the same lines is refused. A box to write
+in about the head's lines (a new comment, a reply, one being edited) has "Suggest a change", which
+puts those lines in such a block, to be changed there. A block is read as Markdown is, so one holding
+code blocks of its own is in a longer fence.
 
 ### DWEB-26
 With a line comment box open, tapping another line on the same side of the same hunk makes the
@@ -864,6 +865,12 @@ A file ends in one button as wide as the screen, "Mark viewed". What else can be
 head, in reach wherever in it one reads: a comment on the file, the whole file or back to its changes, editing
 it, and resolving its open threads when there are several, which says how many of them are outdated. The menu
 goes when something else is touched, or with Escape.
+
+### DWEB-108
+Over each box a comment or a description is written in is a row of what marks up the text: code, a
+quote, a list, and a link, each around what is chosen or at the place written at, then "Suggest a
+change" where one can be made (DWEB-25), Preview (DWEB-54), and Cancel. It is one row at 360px, and
+only shows once a box that waits for an answer is written in. What sends the text is under the box.
 
 ### DWEB-120
 A run says beside how it stands how many of its jobs failed, or are done while it goes on ("failed: 2 of 14
