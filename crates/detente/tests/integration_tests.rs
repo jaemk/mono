@@ -2441,7 +2441,9 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
     act(json!({ "action": "label", "name": " ", "on": true }))
         .await
         .assert_status_bad_request();
-    act(json!({ "action": "delete_branch", "id": "R1" }))
+    // The id of a branch grows with its name.
+    let long = format!("REF_{}", "k".repeat(400));
+    act(json!({ "action": "delete_branch", "id": long }))
         .await
         .assert_json(&json!({ "deleted": true }));
     act(json!({ "action": "rerun", "run": 5 }))

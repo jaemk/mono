@@ -1810,10 +1810,10 @@ fn commit_ok(commit: &str) -> bool {
     commit.len() == 40 && commit.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-/// Whether `id` could be one of GitHub's node ids.
+/// Whether `id` could be one of GitHub's node ids. A branch's holds its name, of up to 255 bytes.
 fn id_ok(id: &str) -> bool {
     let plain = |c: char| c.is_ascii_alphanumeric() || "_-=".contains(c);
-    !id.is_empty() && id.len() <= 100 && id.chars().all(plain)
+    !id.is_empty() && id.len() <= 500 && id.chars().all(plain)
 }
 
 /// A comment as GitHub's REST api gives it, in the shape of its GraphQL one.
