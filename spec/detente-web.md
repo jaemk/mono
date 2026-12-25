@@ -697,7 +697,8 @@ comparison with the default branch, from which one is opened. The top of a repos
 
 ### DWEB-90
 A conversation is read from its last comments. Those before are read when asked for, 50 at a time
-(`/older?before=`), and put above the others, which stay where they are on the screen.
+(`/older?before=`), and put above the others, which stay where they are on the screen. What happened
+among them (labels, mentions) is left out until then.
 
 ### DWEB-91
 A link at GitHub shared from another app (Android, with the site on the home screen) opens what it is

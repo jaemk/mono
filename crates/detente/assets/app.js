@@ -2903,15 +2903,17 @@
     const comments = [...pull.comments.nodes.filter((c) => !c.deleted), ...reviews]
       .map((comment) => [Date.parse(comment.createdAt || comment.submittedAt), () => said(comment, now, { page })]);
     const merged = Date.parse(pull.timelineItems?.nodes.find((item) => item.__typename === "MergedEvent")?.createdAt);
+    const left = pull.comments.totalCount - pull.comments.nodes.length;
+    const place = pull.comments.pageInfo?.hasPreviousPage && pull.comments.pageInfo.startCursor;
+    // What happened among the comments not read yet comes with them.
+    const since = place && page ? Math.min(...pull.comments.nodes.map((comment) => Date.parse(comment.createdAt))) : 0;
     const events = (pull.timelineItems?.nodes || [])
       // A merge closes too, at the same moment: the merge says it.
       .filter((item) => !(item.__typename === "ClosedEvent" && Math.abs(Date.parse(item.createdAt) - merged) < 5000))
-      .map((item) => happened(item, pull)).filter(Boolean)
+      .map((item) => happened(item, pull)).filter((event) => event && !(Date.parse(event[0]) < since))
       .map(([when, ...what]) => [Date.parse(when), () => el("div", { class: "event small" }, ...what, " ",
         el("span", { class: "muted", title: new Date(when).toLocaleString() }, ago(when, now)))]);
     const all = [...comments, ...events].sort((a, b) => a[0] - b[0]).map(([, make]) => make());
-    const left = pull.comments.totalCount - pull.comments.nodes.length;
-    const place = pull.comments.pageInfo?.hasPreviousPage && pull.comments.pageInfo.startCursor;
     const older = (left > 0 && !place) || pull.reviews?.totalCount > pull.reviews?.nodes.length;
     const before = pull.timelineItems?.pageInfo?.hasPreviousPage;
     if (!all.length) return null;
