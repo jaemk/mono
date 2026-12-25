@@ -115,7 +115,9 @@ the others. Of more than 100 checks, the rest are linked.
 ### DWEB-16
 Changes are `POST` json requests with the site's own `Origin`, refused with 403 otherwise. Text
 is refused with 400 before GitHub is asked when it is empty or over 65536 characters. Text that
-could not be sent stays in its box, with what went wrong under it.
+could not be sent stays in its box, with what went wrong under it. When no answer came to a write, in two
+minutes or as the network went, it may have gone through, and the page says to look before trying again; a
+read is given up after one minute.
 
 ### DWEB-17
 The page comments on the whole pull request, replies to a review thread, and resolves a thread or
@@ -720,7 +722,8 @@ was read (`was`, its blob); commits to other files do not matter. A branch made 
 refused is deleted.
 
 What is written is kept in the browser until it is committed or discarded, and is gone on with when the
-file is opened again; when the file is another by then it is shown to be copied, not committed. The file's
+file is opened again; when the file is another by then it is shown to be copied, not committed, and when it
+is what the file says by then it is dropped. The file's
 line endings are kept, and one with more than one kind of them is left to GitHub, as is one over 512 KB
 or not text. An open pull request whose files the reader may change leads there from each file, on the
 branch it is from. So does GitHub's own path (`/OWNER/NAME/edit/REF/PATH`).

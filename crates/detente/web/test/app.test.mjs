@@ -171,6 +171,63 @@ test("the worker keeping the shell is registered, and a lost network is said in 
   assert.deepEqual(registered, ["/sw.js", "/sw.js"]);
 });
 
+test("a write that gets no answer may have gone through, and says so", async () => {
+  const given = answers(pull(), [file("a.rs")]);
+  const { view, window } = await page("/pr/o/r/7", given);
+  const review = view.querySelector("#review");
+  const box = review.querySelector("textarea");
+  const online = (is) => Object.defineProperty(window.navigator, "onLine", { value: is, configurable: true });
+  const sends = async (fetch) => {
+    online(true);
+    window.fetch = fetch;
+    write(window, box, "hello");
+    button(review, "Comment").click();
+    await settle(window);
+    assert.equal(box.value, "hello");
+    assert.ok(!button(review, "Comment").disabled);
+    return review.querySelector(".bad[role=status]").textContent;
+  };
+  const lost = async () => { throw new TypeError("Failed to fetch"); };
+  const may = "No answer came from the site. This may have gone through: look before you try again.";
+  assert.equal(await sends(lost), may);
+  assert.equal(await sends(async () => { online(false); return lost(); }), may, "the network went as it was sent");
+  assert.equal(await sends(async () => ({ ok: true, status: 200, json: lost })), may, "the answer was cut off");
+  const page502 = async () => { throw new SyntaxError("Unexpected token <"); };
+  assert.equal(await sends(async () => ({ ok: false, status: 502, json: page502 })), "the server said 502", "that is an answer");
+  // Offline before that it was not sent.
+  online(false);
+  window.fetch = lost;
+  button(review, "Comment").click();
+  await settle(window);
+  assert.match(review.textContent, /You are offline\./);
+  // A preview does nothing: there is nothing to look for.
+  online(true);
+  button(review, "Preview").click();
+  await settle(window);
+  assert.match(review.textContent, /The site could not be reached\./);
+  assert.doesNotMatch(review.textContent, /gone through/);
+});
+
+test("what is not answered for long is given up, a write later than a read", async () => {
+  const waits = [];
+  const { view, window } = await page("/issue/o/r/new", { "/api/who": { login: "ann" } }, (w) => {
+    const later = w.setTimeout;
+    w.setTimeout = (f, ms, ...of) => (ms < 60000 ? later(f, ms, ...of) : waits.push({ f, ms }));
+    const { fetch } = w;
+    w.fetch = (url, options) => (/issue$|templates$/.test(url)
+      ? new Promise((_, no) => { options.signal.addEventListener("abort", () => no(new Error("aborted"))); }) : fetch(url, options));
+  });
+  view.querySelector("input").value = "It breaks";
+  button(view, "Open issue").click();
+  await settle(window);
+  const [read, sent] = [60000, 120000].map((ms) => waits.filter((wait) => wait.ms === ms).at(-1));
+  assert.ok(read && button(view, "Open issue").disabled);
+  sent.f();
+  await settle(window);
+  assert.match(view.textContent, /This may have gone through/);
+  assert.equal(view.querySelector("input").value, "It breaks");
+});
+
 test("a page of an older version than the site's has the next ones opened as it is now", async () => {
   const told = [];
   let version = "{{version}}";
@@ -3206,7 +3263,8 @@ test("what is being read or written stays when the checks change, and merging is
   const waits = [];
   const { view, window, bar } = await page("/pr/o/r/7", given, (w) => {
     const real = w.setTimeout.bind(w);
-    w.setTimeout = (f, ms) => (ms >= 1000 ? waits.push([f, ms]) : real(f, ms));
+    // Not those of the requests, a minute each.
+    w.setTimeout = (f, ms) => (ms >= 1000 && ms < 60000 ? waits.push([f, ms]) : real(f, ms));
   });
   await settle(window);
   const merge = view.querySelector("#merge");
@@ -5622,6 +5680,12 @@ test("a change is kept until it is committed or discarded, and can go to a branc
   assert.deepEqual(again.sent.at(-1).body, { branch: "main", path: "src/lib.rs", was: BLOB, message: "Update lib.rs", text: "a\r\nB", to: "fix/b" });
   assert.equal(again.left.length, 1, "to opening a pull request");
   assert.deepEqual(Object.keys(again.window.localStorage), []);
+
+  // One that got no answer but went through is the file's text by now, and is not gone on with.
+  const through = await page("/code/o/r?path=src/lib.rs", mine("a\r\nB", "f".repeat(40)), keep);
+  await settle(through.window);
+  assert.equal(through.view.querySelector("textarea"), null);
+  assert.deepEqual(Object.keys(through.window.localStorage), []);
 
   // Of a file that is another by now it is shown, not sent.
   const moved = await page("/code/o/r?path=src/lib.rs", mine("c\n", "f".repeat(40)), keep);

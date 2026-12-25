@@ -363,7 +363,6 @@
     return found;
   }
 
-  /** `window.fetch`, saying in words when the site is not reached. */
   // A thin line at the top of the page while anything is asked of the site.
   const under = el("div", { id: "progress", hidden: true });
   let asking = 0;
@@ -372,11 +371,24 @@
     if (!under.isConnected) document.body.append(under);
     under.hidden = asking === 0;
   };
-  const reach = (path, options) => {
+  const UNREACHED = "The site could not be reached.";
+  /**
+   * `window.fetch`, saying in words when the site is not reached, or `lost` when what was sent may
+   * have been. It waits a minute for an answer, as a phone's network can be slow, and two for a
+   * write, which is more to GitHub.
+   */
+  const reach = (path, options = {}, lost = UNREACHED) => {
     asks(1);
-    return window.fetch(path, options).then(versioned, () => {
-      throw new Error(window.navigator.onLine === false ? "You are offline." : "The site could not be reached.");
-    }).finally(() => asks(-1));
+    const off = () => window.navigator.onLine === false;
+    const unsent = off();
+    const patience = new window.AbortController();
+    const late = window.setTimeout(() => patience.abort(), options.method === "POST" ? 120000 : 60000);
+    return window.fetch(path, { ...options, signal: patience.signal }).then(versioned, () => {
+      throw new Error(unsent || (off() && lost === UNREACHED) ? "You are offline." : lost);
+    }).finally(() => {
+      window.clearTimeout(late);
+      asks(-1);
+    });
   };
   /** The version of this script, as the document names it (DWEB-41). */
   const version = new URLSearchParams(document.querySelector('script[src^="/app.js"]')?.getAttribute("src").split("?")[1]).get("v");
@@ -393,20 +405,26 @@
   }
   /** Reads the page again, as the site has it now. */
   const refreshed = () => (outdated ? location.reload() : start());
-  const ask = (path) => reach(path, { headers: { accept: "application/json" } }).then(result);
-  const send = (path, body) => reach(path, {
+  const ask = (path) => reach(path, { headers: { accept: "application/json" } }).then((answer) => result(answer));
+  /** What is said of a write that got no answer: tried again, it may be done twice. */
+  const LOST = "No answer came from the site. This may have gone through: look before you try again.";
+  const send = (path, body, lost = path === "/api/preview" ? UNREACHED : LOST) => reach(path, {
     method: "POST",
     headers: { accept: "application/json", "content-type": "application/json" },
     body: JSON.stringify(body),
-  }).then((answer) => {
+  }, lost).then((answer) => {
     // What the reader does to the page shown is no news to them (DWEB-62).
     if (answer.ok && !/^\/api\/(viewed|preview)$/.test(path)) caughtUp(Date.parse(answer.headers?.get("date")) || Date.now());
     if (answer.ok && /^\/api\/(pull|repo)\//.test(path)) writable();
-    return result(answer);
+    return result(answer, lost);
   });
 
-  async function result(answer) {
-    const body = await answer.json().catch(() => ({}));
+  async function result(answer, lost = UNREACHED) {
+    const body = await answer.json().catch((error) => {
+      // One without a body is an answer, one cut off is not.
+      if (answer.ok && error.name !== "SyntaxError") throw new Error(lost);
+      return {};
+    });
     if (answer.ok) return body;
     // The site says what is wrong of what it understood.
     const said = outdated ? "detente was updated since this page was opened: refresh it" : `the server said ${answer.status}`;
@@ -5596,6 +5614,8 @@
         if (!branch) return;
         const user = await login();
         const kept = writingStore(`edit/${at}/${branch}/${path}`, user).of("text", of.sha);
+        // What a commit without an answer did to the file is not to be done again.
+        if (kept.get() === of.text.replaceAll("\r\n", "\n")) kept.set("");
         const edit = () => editing({ path, of, branch, user, known, kept, tools, holder, back: () => draw().then(markLines) });
         change.addEventListener("click", () => act([change], said, edit));
         change.hidden = false;
