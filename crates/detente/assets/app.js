@@ -59,6 +59,8 @@
     list: `${dot(5, 6.5, 1)}${dot(5, 12, 1)}${dot(5, 17.5, 1)}M10 6.5h10M10 12h10M10 17.5h10`,
     link: "M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7L12 5M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7L12 19",
     suggest: "M5 3h14v18H5zM12 6.5v6M9 9.5h6M9 16.5h6",
+    after: "M4 5h16M12 9.5V20M7 15l5 5 5-5",
+    before: "M4 19h16M12 14.5V4M7 9l5-5 5 5",
   };
   /** An icon, which says nothing: what it is on has a name. */
   function icon(name) {
@@ -3850,6 +3852,12 @@
     return cell;
   }
 
+  /** Tells `diff`, which shows `lines`, whether they are set in by 4 spaces a level, which a phone draws narrower (DWEB-109). */
+  function byFours(diff, lines) {
+    const indents = lines.map((line) => /^ */.exec(line)[0].length).filter(Boolean);
+    diff.classList.toggle("fours", indents.filter((n) => n % 4 === 2).length * 5 < indents.length);
+  }
+
   /** How many file sections were made, to name each one's body. */
   let made_files = 0;
   /** What is said of a file viewed before its last change. */
@@ -3915,6 +3923,7 @@
       threads.sort((a, b) => at.get(a) - at.get(b));
     };
     order();
+    byFours(body, rows.map((row) => row.text));
     const image = picture && !file.patch;
     /** Whether it can be shown whole. */
     const viewable = file.status !== "removed" && !image;
@@ -3958,8 +3967,9 @@
       const status = el("span", { class: "small", role: "status" });
       const row = el("div", { class: "gap" });
       let [start, end] = [from, count === null ? null : from + count - 1];
-      const shower = (label, take) => {
-        const button = el("button", { type: "button", class: "show", on: { click: () => act([...row.querySelectorAll("button")], status, async () => {
+      /** Shows the lines that `take` gives the first and last of, as `label` says, or an icon does for it. */
+      const shower = (label, take, look) => {
+        const button = el("button", { type: "button", class: look ? "show more" : "show", "aria-label": look && label, title: look && label, on: { click: () => act([...row.querySelectorAll("button")], status, async () => {
           const all = await headLines();
           // A last line break leaves an empty last entry, which is no line.
           const last = all.length - (all.at(-1) === "" ? 1 : 0);
@@ -3984,20 +3994,18 @@
             end = a - 1;
           }
           draw();
-        }) } }, label);
+        }) } }, look ? icon(look) : label);
         return button;
       };
       function draw() {
         const left = end === null ? null : end - start + 1;
         if (left === null) return row.replaceChildren(shower("More of the file", (s, e) => [s, Math.min(e, s + STEP - 1)]), status);
         if (left <= 0) return heading ? row.replaceChildren(heading) : row.remove();
-        const all = shower(count === null ? `all ${left}` : plural(left, "unchanged line"), (s, e) => [s, e]);
-        if (left <= STEP) return row.replaceChildren(all, " ", heading, status);
         return row.replaceChildren(...present([
-          all, " ",
-          shower(`${STEP} after`, (s) => [s, s + STEP - 1]), " ",
-          count !== null && [shower(`${STEP} before`, (s, e) => [e - STEP + 1, e]), " "],
-          heading, status]));
+          left > STEP && [shower(`${STEP} after`, (s) => [s, s + STEP - 1], "after"),
+            count !== null && shower(`${STEP} before`, (s, e) => [e - STEP + 1, e], "before")],
+          shower(plural(left, count === null ? "more line" : "unchanged line"), (s, e) => [s, e]), " ",
+          heading && el("span", { class: "in" }, heading), status]));
       }
       draw();
       return row;
@@ -4154,6 +4162,7 @@
         last > shown && el("div", { class: "gap note" }, outside(blob, `${plural(last - shown, "more line")} on GitHub`)),
         back());
       whole.style.setProperty("--digits", String(String(shown).length));
+      byFours(whole, all);
       body.hidden = true;
       body.after(whole);
       element.scrollIntoView({ block: "start" });
@@ -6064,6 +6073,7 @@
         el("a", { class: "n", href: `#L${n + 1}` }, String(n + 1)), el("span", { class: "s" }), code(line, grammarOf, carry))),
       last > most && el("div", { class: "gap note" }, outside(onGitHub(), `${plural(last - most, "more line")} on GitHub`)));
       made.style.setProperty("--digits", String(String(most).length));
+      byFours(made, all);
       // A line's number names it in the address, and with shift or "To line" all from the one before.
       made.addEventListener("click", (event) => {
         const link = event.target.closest("a.n");
@@ -6221,6 +6231,7 @@
             el("span", { class: "s", "aria-hidden": "true" }, row.kind.trim()), cell);
         }));
         drawn.style.setProperty("--digits", String(String(Math.max(linesOf(text).length, linesOf(now).length)).length));
+        byFours(drawn, linesOf(now));
         const status = el("span", { class: "small muted", role: "status" });
         const commit = el("button", { type: "button", class: "primary", on: { click: () => act([commit, again], status, async () => {
           if (!message.value.trim()) throw new Error("Say what the change is first.");

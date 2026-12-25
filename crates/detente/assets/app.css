@@ -503,12 +503,16 @@ p[role=status]:empty { display: none; }
    as a line's tabs are counted from where the rest of it starts. */
 .ln .c {
   --tab: var(--tab-width, 4);
-  --in: min(round(up, (var(--tabs, 0) * var(--tab) + var(--spaces, 0)) * 1ch, var(--tab) * 1ch) + var(--tab) * 1ch,
+  --in: min(round(up, (var(--tabs, 0) * var(--tab) + var(--spaces, 0)) * 1ch - var(--out, 0ch), var(--tab) * 1ch) + var(--tab) * 1ch,
     round(down, min(24ch, 45vw), var(--tab) * 1ch));
   flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: var(--tab);
-  padding: 0 8px 0 var(--in); text-indent: calc(var(--in) * -1);
+  padding: 0 8px 0 var(--in); text-indent: calc(var(--in) * -1 - var(--out, 0ch));
 }
-@media (max-width: 600px) { .ln .c { --tab: var(--tab-width, 2); } }
+@media (max-width: 600px) {
+  .ln .c { --tab: var(--tab-width, 2); }
+  /* 4 spaces are as wide as a tab: the rest of them is under the sign. Not after tabs, which are counted from where the line starts. */
+  .fours .c { --out: calc(var(--spaces, 0) * (1 - min(1, var(--tabs, 0))) * max(0, 1 - var(--tab) / 4) * 1ch); }
+}
 /* All lines are as long as the longest. Their numbers, the button to comment on them, and what is
    between them stay in view. */
 .nowrap { container-type: inline-size; }
@@ -519,7 +523,7 @@ p[role=status]:empty { display: none; }
 .nowrap .ln .n { position: sticky; left: 0; z-index: 1; background: inherit; }
 .nowrap .ln .pick { position: sticky; flex: none; align-self: center; margin: -22px 0 -22px auto; }
 .indent { white-space: pre; }
-.nowrap .ln .c { white-space: pre; overflow-wrap: normal; padding-left: 0; text-indent: 0; }
+.nowrap .ln .c { white-space: pre; overflow-wrap: normal; padding-left: 0; text-indent: calc(var(--out, 0ch) * -1); }
 /* A keyword's or a string's color is hard to read on these. */
 mark.w, mark.w span { color: var(--text); }
 mark.w { border-radius: 2px; }
@@ -539,7 +543,14 @@ mark.w { border-radius: 2px; }
   min-height: 0; padding: 0 4px 0 0; border: 0; background: none; color: var(--accent);
   font: inherit; line-height: inherit; cursor: pointer;
 }
-@media (pointer: coarse) { .gap .show { padding: 8px 10px 8px 0; } }
+.gap:has(> .show) { display: flex; align-items: center; }
+.gap > .show { flex: none; padding-right: 10px; }
+.gap > .more { display: flex; align-items: center; justify-content: center; width: 34px; padding: 0; }
+.gap > .more:first-child { margin-left: -9px; }
+.gap > .more .icon { width: 17px; height: 17px; }
+.gap > .more + :not(.more) { margin-left: 4px; }
+.gap > .in { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+@media (pointer: coarse) { .gap .show { padding-block: 8px; } .gap > .more { width: 40px; min-height: 40px; } }
 .ln { position: relative; }
 .ln span.n { cursor: default; }
 .ln a.n { color: var(--muted); text-decoration: none; }
