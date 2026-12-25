@@ -258,17 +258,25 @@ async fn lead(state: &State) -> Result<(), sqlx::Error> {
     }
 }
 
-/// Pool size: two people use this.
 const POOL_SIZE: u32 = 5;
+/// The longest one statement may take, so none keeps a connection from
+/// everyone else (NOD-72).
+const STATEMENT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Requests a member may make at once, and how fast they get more after
+/// (NOD-72).
+pub const PACE_BURST: f64 = 240.0;
+const PACE_REFILL_SECS: f64 = 1.0;
 
 pub async fn init(config: crate::Config) -> anyhow::Result<State> {
     let push = crate::push::Pusher::new(&config)?;
-    let db = common::db::init_pool_sized(&config.database_url, POOL_SIZE).await?;
+    let db =
+        common::db::init_pool_timed(&config.database_url, POOL_SIZE, STATEMENT_TIMEOUT).await?;
     info!(" ** Established nod database connection pool **");
     let state = Arc::new(crate::Resources {
         db,
         config,
         limiter: Default::default(),
+        pace: common::auth::Limiter::new(PACE_BURST, PACE_REFILL_SECS),
         pushes: Default::default(),
         push,
     });

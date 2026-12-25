@@ -8,6 +8,7 @@ use crate::money::{check_price, dollars};
 use crate::notify::{self, Note};
 use crate::requests::{self, Req};
 use crate::rules;
+use crate::sweep::{next_after, BATCH};
 use common::db::DbPool;
 use jiff::{civil::Date, tz::TimeZone, Timestamp, ToSpan};
 use jiff_sqlx::ToSqlx;
@@ -491,18 +492,28 @@ async fn tell(
     .await
 }
 
-/// What a sweep did with the subscriptions: payments made, and "still using
-/// it?" asked.
-pub async fn sweep(conn: &mut PgConnection, now: Timestamp) -> Result<(u64, u64)> {
+/// What one batch of a sweep did with the subscriptions: payments made, and
+/// "still using it?" asked.
+pub struct Step {
+    pub renewed: u64,
+    pub asked: u64,
+    /// The id the next batch begins after, if there may be one.
+    pub next: Option<i64>,
+}
+
+/// Go through the subscriptions with ids after `after`, a batch of them.
+pub async fn sweep(conn: &mut PgConnection, now: Timestamp, after: i64) -> Result<Step> {
     // a day ahead of the server's date, as it may be in the household; each
     // is then held to the household's own
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT r.id, r.title, r.requester_id, r.every, r.renews_on, r.renew_day, r.renew_cents,
              r.check_on, h.tz, now() AS now
          FROM requests r JOIN households h ON h.id = r.household_id
-         WHERE {ACTIVE} AND least(r.renews_on, r.check_on) <= current_date + 1
-         ORDER BY r.id FOR UPDATE OF r"
+         WHERE {ACTIVE} AND least(r.renews_on, r.check_on) <= current_date + 1 AND r.id > $1
+         ORDER BY r.id LIMIT $2 FOR UPDATE OF r"
     )))
+    .bind(after)
+    .bind(BATCH)
     .fetch_all(&mut *conn)
     .await?;
     let (mut renewed, mut asked) = (0, 0);
@@ -566,7 +577,11 @@ pub async fn sweep(conn: &mut PgConnection, now: Timestamp) -> Result<(u64, u64)
         .await?;
         asked += 1;
     }
-    Ok((renewed, asked))
+    Ok(Step {
+        renewed,
+        asked,
+        next: next_after(&rows),
+    })
 }
 
 #[cfg(test)]

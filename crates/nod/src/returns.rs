@@ -7,6 +7,7 @@ use crate::money::dollars;
 use crate::notify::{self, Note};
 use crate::requests::{self, Req};
 use crate::subs::{picked_day, today};
+use crate::sweep::{next_after, BATCH};
 use common::db::DbPool;
 use jiff::{civil::Date, tz::TimeZone, Timestamp, ToSpan};
 use jiff_sqlx::ToSqlx;
@@ -95,8 +96,14 @@ pub async fn change(db: &DbPool, me: &Me, id: i64, raw: Option<&str>) -> Result<
 }
 
 /// Ask about the purchases whose day is near, and stop asking about those
-/// whose day is over. The count of those asked about.
-pub async fn sweep(conn: &mut PgConnection, now: Timestamp) -> Result<u64> {
+/// whose day is over, a batch of them with ids after `after`. The count of
+/// those asked about, and the id the next batch begins after, if there may be
+/// one.
+pub async fn sweep(
+    conn: &mut PgConnection,
+    now: Timestamp,
+    after: i64,
+) -> Result<(u64, Option<i64>)> {
     // a day ahead of the server's date, as it may be in the household; each
     // is then held to the household's own
     let rows = sqlx::query(
@@ -104,9 +111,11 @@ pub async fn sweep(conn: &mut PgConnection, now: Timestamp) -> Result<u64> {
              coalesce(r.buyer_id, r.requester_id) AS payer, h.tz, now() AS now
          FROM requests r JOIN households h ON h.id = r.household_id
          WHERE r.state = 'bought' AND (r.return_ask_on <= current_date + 1
-             OR (r.return_due AND r.return_by <= current_date))
-         ORDER BY r.id FOR UPDATE OF r",
+             OR (r.return_due AND r.return_by <= current_date)) AND r.id > $1
+         ORDER BY r.id LIMIT $2 FOR UPDATE OF r",
     )
+    .bind(after)
+    .bind(BATCH)
     .fetch_all(&mut *conn)
     .await?;
     let mut asked = 0;
@@ -153,7 +162,7 @@ pub async fn sweep(conn: &mut PgConnection, now: Timestamp) -> Result<u64> {
         .await?;
         asked += 1;
     }
-    Ok(asked)
+    Ok((asked, next_after(&rows)))
 }
 
 #[cfg(test)]

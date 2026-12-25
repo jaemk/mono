@@ -3006,17 +3006,16 @@ async fn test_asking_knows_what_was_asked_for_and_rated_before() {
             r,
         )
         .await;
-        // its own rating is not part of what it's compared to
+        // there is nothing left to compare once it's bought
         let v: Value = act(&james, r, "worth", json!({ "rating": rating }))
             .await
             .json();
-        let others = if title == "lamp" {
-            Value::Null
-        } else {
-            // a whole average comes back from postgres as an integer
-            json!({ "n": 1, "avg": 2 })
-        };
-        assert_eq!(v["rated"], others, "{title}");
+        assert_eq!(v["rated"], Value::Null, "{title}");
+        // a whole average comes back from postgres as an integer
+        let mug = ask(&james, "mug", 2_000).await;
+        let rated = [json!({ "n": 1, "avg": 2 }), json!({ "n": 2, "avg": 2.5 })];
+        assert_eq!(mug["rated"], rated[usize::from(title == "cable")]);
+        exec(&state, "DELETE FROM requests WHERE id = $1", id(&mug)).await;
     }
     let hat = id(&ask(&james, "hat", 2_000).await);
     decide(&alex, hat, json!({ "decision": "no" }))
@@ -5190,4 +5189,408 @@ async fn test_gone_subscriptions_and_signed_out_devices_are_forgotten() {
         .await
         .assert_status_ok();
     assert!(subs(&state).await.is_empty());
+}
+
+#[tokio::test]
+async fn test_a_slow_device_holds_up_no_other() {
+    // takes a connection and never answers
+    let stuck = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let push = PushService::start().await;
+    let state = get_state_with(push_config()).await;
+    let (james, alex) = household(&state).await;
+    let phone = client(&state);
+    post(
+        &phone,
+        "/api/login",
+        json!({ "username": "alex", "password": "password2" }),
+    )
+    .await
+    .assert_status_ok();
+    settled(&state).await;
+    let slow = format!("http://{}/push/slow", stuck.local_addr().unwrap());
+    subscribe(&alex, &slow).await.assert_status_ok();
+    subscribe(&phone, &push.endpoint("phone"))
+        .await
+        .assert_status_ok();
+    ask(&james, "socks", 3_200).await;
+    // well before the slow one has had its time
+    assert_eq!(push.wait_for(1).await[0].0, "phone");
+}
+
+#[tokio::test]
+async fn test_more_notifications_than_one_claim_are_all_pushed() {
+    let push = PushService::start().await;
+    let state = get_state_with(push_config()).await;
+    let (_, alex) = household(&state).await;
+    settled(&state).await;
+    subscribe(&alex, &push.endpoint("phone"))
+        .await
+        .assert_status_ok();
+    let me = home(&alex).await["member"]["id"].as_i64().unwrap();
+    let many = "INSERT INTO notifications (member_id, kind, title, body, url)
+         SELECT $1, 'waiting', 'Note ' || n, '', '/nod' FROM generate_series(1, 450) n";
+    exec(&state, many, me).await;
+    // one push for each claim
+    assert_eq!(nod::push::CLAIM_LIMIT, 200);
+    assert_eq!(nod::push::run(&state).await.unwrap(), 3);
+    assert_eq!(push.hits().len(), 3);
+    assert_eq!(nod::push::run(&state).await.unwrap(), 0);
+}
+
+// ---------------------------------------------------------------------------
+// Many households (NOD-72)
+// ---------------------------------------------------------------------------
+
+/// Copy the request `$1` `n` times, as it is.
+fn copies(n: i64) -> String {
+    format!(
+        "INSERT INTO requests SELECT (jsonb_populate_record(r,
+             jsonb_build_object('id', nextval(pg_get_serial_sequence('requests', 'id'))))).*
+         FROM requests r, generate_series(1, {n}) WHERE r.id = $1"
+    )
+}
+
+#[tokio::test]
+async fn test_another_household_is_out_of_reach() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    // Sam and Kim are the other one
+    let (sam, kim) = (client(&state), client(&state));
+    create_household(&sam, "sam", "Sam").await;
+    let url = post(&sam, "/api/invite", json!({})).await.json::<Value>()["url"].clone();
+    post(
+        &kim,
+        "/api/join",
+        json!({ "token": token_of(url.as_str().unwrap()), "username": "kim",
+                "password": "password3", "name": "Kim" }),
+    )
+    .await
+    .assert_status_ok();
+
+    let waiting = id(&ask(&james, "socks", 3_200).await);
+    let approved = id(&ask(&james, "hat", 2_000).await);
+    decide(&alex, approved, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    let bought = returnable(&james, &alex, "lamp", json!(day(30))).await;
+    let refused = id(&ask(&james, "drone", 2_000).await);
+    decide(&alex, refused, json!({ "decision": "no" }))
+        .await
+        .assert_status_ok();
+    let sub = subscribed(&state, &james, &alex, 1_500).await;
+    let all = [waiting, approved, bought, refused, sub];
+    let gum = json!({ "title": "gum", "price_cents": 300, "category": "other" });
+    let gum = id(&post(&james, "/api/small-buys", gum).await.json());
+    let tent = want(&james, json!({ "title": "tent" })).await;
+    let mut before = vec![];
+    for r in all {
+        before.push(view(&james, r).await);
+    }
+
+    let mut tries = vec![];
+    for r in all {
+        for (what, body) in [
+            ("edit", draft("mine now", 5_000)),
+            ("withdraw", json!({})),
+            ("decide", json!({ "decision": "yes" })),
+            ("reopen", json!({})),
+            ("skip-wait", json!({})),
+            ("nudge", json!({})),
+            ("ask-time", json!({})),
+            ("give-time", json!({})),
+            ("bought", json!({})),
+            ("buy-for", json!({})),
+            ("not-bought", json!({})),
+            ("returned", json!({})),
+            ("return-by", json!({ "return_by": null })),
+            ("change", json!({ "price_cents": 1_400 })),
+            ("keep", json!({})),
+            ("cancel", json!({})),
+            ("resume", json!({})),
+            ("send-back", json!({ "price_cents": 2_500 })),
+            ("again", json!({})),
+            ("comment", json!({ "text": "hello" })),
+            ("worth", json!({ "rating": 1 })),
+            ("gift", json!({ "gift": true })),
+        ] {
+            tries.push((format!("/api/requests/{r}/{what}"), body));
+        }
+    }
+    tries.push((format!("/api/small-buys/{gum}/remove"), json!({})));
+    for (what, body) in [
+        ("edit", json!({ "title": "mine now" })),
+        ("remove", json!({})),
+        ("restore", json!({})),
+        ("gift", json!({ "gift": true })),
+    ] {
+        tries.push((format!("/api/wants/{tent}/{what}"), body));
+    }
+    let james_is = james.get("/api/account").await.json::<Value>();
+    let device = json!({ "id": james_is["devices"][0]["id"] });
+    tries.push(("/api/account/sign-out-device".to_string(), device));
+    for (path, body) in tries {
+        let resp = post(&sam, &path, body).await;
+        assert_eq!(resp.status_code(), StatusCode::NOT_FOUND, "{path}");
+    }
+    for r in all {
+        sam.get(&format!("/api/requests/{r}"))
+            .await
+            .assert_status(StatusCode::NOT_FOUND);
+    }
+    // naming someone else's want does nothing to it
+    let mut from = draft("tent", 9_000);
+    from["want"] = json!(tent);
+    post(&sam, "/api/requests", from).await.assert_status_ok();
+
+    // nor does an app of theirs
+    let agent = Agent::of(&state, "Claude", &sam).await;
+    for (tool, args) in [
+        ("get_request", json!({ "id": waiting })),
+        ("withdraw_request", json!({ "id": waiting })),
+        ("decide", json!({ "id": waiting, "decision": "no" })),
+        ("comment", json!({ "id": waiting, "text": "hello" })),
+        ("mark_bought", json!({ "id": approved })),
+        ("mark_returned", json!({ "id": bought })),
+        ("mark_cancelled", json!({ "id": sub })),
+        ("remove_small_buy", json!({ "id": gum })),
+        ("remove_want", json!({ "id": tent })),
+    ] {
+        let why = agent.cant(tool, args).await;
+        assert!(why.starts_with("no such "), "{tool}: {why}");
+    }
+
+    for (r, was) in all.into_iter().zip(before) {
+        assert_eq!(view(&james, r).await, was);
+    }
+    assert_eq!(wants(&james).await[0]["title"], "tent");
+    let v: Value = james.get("/api/history").await.json();
+    assert_eq!(titles(&v["small_buys"]), ["gum"]);
+    for other in [&sam, &kim] {
+        assert_eq!(home(other).await["decide"].as_array().unwrap().len(), 0);
+        let v: Value = other.get("/api/history?who=partner").await.json();
+        assert_eq!(v["requests"], json!([]));
+    }
+}
+
+#[tokio::test]
+async fn test_too_many_requests_at_once_slow_only_who_makes_them() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let agent = Agent::of(&state, "Claude", &james).await;
+    let mut slowed = None;
+    // some come back while it asks
+    for _ in 0..(service::PACE_BURST as usize) * 2 {
+        let resp = james.get("/api/push/key").await;
+        if resp.status_code() == StatusCode::TOO_MANY_REQUESTS {
+            slowed = Some(resp);
+            break;
+        }
+    }
+    let slowed = slowed.expect("nothing slowed them down");
+    assert_eq!(code(&slowed), "slow_down");
+    alex.get("/api/me").await.assert_status_ok();
+    // what their agents ask is counted apart
+    agent.result("ping", json!({})).await;
+    let slowed = async {
+        for _ in 0..(service::PACE_BURST as usize) * 2 {
+            let resp = agent.app.rpc(&agent.access, "ping", json!({})).await;
+            if resp.status_code() == StatusCode::TOO_MANY_REQUESTS {
+                return true;
+            }
+        }
+        false
+    };
+    assert!(slowed.await);
+}
+
+#[tokio::test]
+async fn test_there_is_a_most_of_everything() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let me = home(&james).await["member"]["id"].as_i64().unwrap();
+    let refused = |resp: TestResponse| {
+        resp.assert_status(StatusCode::CONFLICT);
+        assert_eq!(code(&resp), "full");
+    };
+
+    // open requests
+    let socks = id(&ask(&james, "socks", 3_200).await);
+    let last_week = "UPDATE requests SET asked_at = now() - interval '7 days' WHERE id = $1";
+    exec(&state, last_week, socks).await;
+    exec(&state, &copies(nod::requests::MAX_OPEN - 1), socks).await;
+    refused(post(&james, "/api/requests", draft("hat", 2_000)).await);
+    act(&james, socks, "withdraw", json!({}))
+        .await
+        .assert_status_ok();
+    ask(&james, "hat", 2_000).await;
+
+    // those asked for in a day, even if taken back
+    let taken_back = "UPDATE requests SET state = 'withdrawn', ended_at = now(), asked_at = now()
+         WHERE requester_id = $1";
+    exec(&state, taken_back, me).await;
+    refused(post(&james, "/api/requests", draft("mug", 2_000)).await);
+    refused(act(&james, socks, "again", json!({})).await);
+    // which is James's alone to wait out
+    ask(&alex, "mug", 2_000).await;
+
+    // small buys logged in a day
+    let gum = json!({ "title": "gum", "price_cents": 300, "category": "other" });
+    let many = format!(
+        "INSERT INTO small_buys (member_id, title, price_cents, category)
+         SELECT $1, 'gum', 300, 'other' FROM generate_series(1, {})",
+        nod::requests::MAX_SMALL_A_DAY - 1
+    );
+    exec(&state, &many, me).await;
+    post(&james, "/api/small-buys", gum.clone())
+        .await
+        .assert_status_ok();
+    refused(post(&james, "/api/small-buys", gum).await);
+
+    // wants, and those taken off the list
+    let many = format!(
+        "INSERT INTO wants (member_id, title, ended)
+         SELECT $1, 'want ' || n, CASE WHEN n > {} THEN now() - make_interval(hours => n) END
+         FROM generate_series(1, {}) n",
+        nod::wants::MAX_WANTS - 1,
+        nod::wants::MAX_WANTS + nod::wants::MAX_OFF + 50
+    );
+    exec(&state, &many, me).await;
+    want(&james, json!({ "title": "tent" })).await;
+    refused(post(&james, "/api/wants", json!({ "title": "boat" })).await);
+    let off: i64 = sqlx::query_scalar("SELECT count(*) FROM wants WHERE ended IS NOT NULL")
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(off, nod::wants::MAX_OFF);
+    // the ones longest off it are gone
+    let left: i64 = sqlx::query_scalar(
+        "SELECT max(substr(title, 6)::bigint) FROM wants WHERE ended IS NOT NULL",
+    )
+    .fetch_one(&state.db)
+    .await
+    .unwrap();
+    assert_eq!(
+        left,
+        nod::wants::MAX_WANTS - 1 + nod::wants::MAX_OFF,
+        "the latest off the list are kept"
+    );
+}
+
+#[tokio::test]
+async fn test_a_request_holds_only_so_much_history() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let socks = id(&ask(&james, "socks", 3_200).await);
+    let add = |kind: &str, n: i64| {
+        format!(
+            "INSERT INTO request_events (request_id, member_id, kind, data)
+             SELECT r.id, r.requester_id, '{kind}', '{{\"text\": \"hi\"}}'
+             FROM requests r, generate_series(1, {n}) WHERE r.id = $1"
+        )
+    };
+    exec(
+        &state,
+        &add("comment", nod::requests::MAX_COMMENTS - 1),
+        socks,
+    )
+    .await;
+    act(&alex, socks, "comment", json!({ "text": "enough" }))
+        .await
+        .assert_status_ok();
+    let resp = act(&james, socks, "comment", json!({ "text": "one more" })).await;
+    resp.assert_status(StatusCode::CONFLICT);
+    assert_eq!(code(&resp), "full");
+    // it can still be decided on
+    decide(&alex, socks, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    exec(&state, &add("edited", nod::requests::MAX_COMMENTS), socks).await;
+    let resp = act(&james, socks, "bought", json!({})).await;
+    assert_eq!(code(&resp), "full");
+    assert_eq!(view(&james, socks).await["state"], "approved");
+    // what happens by itself still does
+    let over = "UPDATE requests SET approval_ends = now() - interval '1 minute' WHERE id = $1";
+    exec(&state, over, socks).await;
+    assert_eq!(sweep(&state).await.expired, 1);
+}
+
+#[tokio::test]
+async fn test_a_long_history_stops_at_what_a_page_can_hold() {
+    let state = get_state().await;
+    let (james, _) = household(&state).await;
+    let me = home(&james).await["member"]["id"].as_i64().unwrap();
+    let most = nod::summary::MAX_HISTORY_ROWS;
+    let many = format!(
+        "INSERT INTO small_buys (member_id, title, price_cents, category, at)
+         SELECT $1, 'Gum ' || n, 100, 'other', now() - make_interval(hours => n)
+         FROM generate_series(1, {}) n",
+        most + 1
+    );
+    exec(&state, &many, me).await;
+    let v: Value = james.get("/api/history?rows=99999").await.json();
+    assert_eq!(v["small_buys"].as_array().unwrap().len() as i64, most);
+    // nothing more to press for, but words still find it
+    assert_eq!(v["more"]["small_buys"], false);
+    let path = format!("/api/history?q=gum%20{}", most + 1);
+    let v: Value = james.get(&path).await.json();
+    assert_eq!(v["small_buys"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn test_a_sweep_gets_to_everything_a_batch_at_a_time() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let more = nod::sweep::BATCH + 50;
+    let keyboard = id(&ask(&james, "keyboard", 18_000).await);
+    let sub = subscribed(&state, &james, &alex, 1_500).await;
+    let hat = returnable(&james, &alex, "hat", json!(day(30))).await;
+    let due = "UPDATE requests SET decide_after = now() - interval '1 minute' WHERE id = $1";
+    for (sql, r) in [(due, keyboard), (DUE, sub), (ASK_TO_KEEP, hat)] {
+        exec(&state, sql, r).await;
+        exec(&state, &copies(more - 1), r).await;
+    }
+    let swept = sweep(&state).await;
+    assert_eq!(swept.ready as i64, more);
+    assert_eq!(swept.renewed as i64, more);
+    assert_eq!(swept.keeping as i64, more);
+    assert_eq!(sweep(&state).await.total(), 0);
+}
+
+#[tokio::test]
+async fn test_a_member_has_only_so_many_sessions() {
+    let state = get_state().await;
+    let (james, _) = household(&state).await;
+    let me = home(&james).await["member"]["id"].as_i64().unwrap();
+    let many = format!(
+        "INSERT INTO sessions (token_hash, member_id, expires, last_used)
+         SELECT 'old ' || n, $1, now() + interval '1 day', now() - make_interval(hours => n)
+         FROM generate_series(1, {}) n",
+        nod::accounts::MAX_SESSIONS + 5
+    );
+    exec(&state, &many, me).await;
+    let other = client(&state);
+    post(
+        &other,
+        "/api/login",
+        json!({ "username": "james", "password": "password1" }),
+    )
+    .await
+    .assert_status_ok();
+    let v: Value = other.get("/api/account").await.json();
+    assert_eq!(
+        v["devices"].as_array().unwrap().len() as i64,
+        nod::accounts::MAX_SESSIONS
+    );
+    // the ones in use stay
+    james.get("/api/me").await.assert_status_ok();
+}
+
+#[tokio::test]
+async fn test_no_statement_runs_for_long() {
+    let state = get_state().await;
+    let most: String = sqlx::query_scalar("SHOW statement_timeout")
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(most, "15s");
 }

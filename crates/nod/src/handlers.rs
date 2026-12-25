@@ -45,11 +45,16 @@ async fn signed_in(state: &State, jar: CookieJar) -> Result<(Me, CookieJar)> {
     let Some(token) = session_token(&jar) else {
         return Err(ApiError::unauthorized("sign in first"));
     };
-    match accounts::session_me(&state.db, &token).await? {
-        Some((me, true)) => Ok((me, jar.add(session_cookie(&token)))),
-        Some((me, false)) => Ok((me, jar)),
-        None => Err(ApiError::unauthorized("sign in first")),
-    }
+    let Some((me, extended)) = accounts::session_me(&state.db, &token).await? else {
+        return Err(ApiError::unauthorized("sign in first"));
+    };
+    accounts::check_pace(&state.pace, &me)?;
+    let jar = if extended {
+        jar.add(session_cookie(&token))
+    } else {
+        jar
+    };
+    Ok((me, jar))
 }
 
 pub fn client_addr(headers: &HeaderMap) -> Option<&str> {

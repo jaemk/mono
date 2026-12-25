@@ -311,8 +311,8 @@ looked at meanwhile.
 
 ### NOD-63
 The history page lists a member's ended requests, what they bought for the other (NOD-59), and small
-buys, newest first, 100 of each, with `show older` under each that has more. Typing in its search box
-narrows all three to titles with every word typed, in any order and ignoring case. What is looked for
+buys, newest first, 100 of each, with `show older` under each that has more, up to 2,000. Typing in its
+search box narrows all three to titles with every word typed, in any order and ignoring case. What is looked for
 is in the page's address, so going back returns to it, and it carries over between the two members'
 histories.
 
@@ -369,8 +369,8 @@ history; the recap (NOD-50) counts a purchase once, in the month it was first ra
 ### NOD-25
 The approver can mark a partner's refused, withdrawn, expired, or parked request `got it as a
 gift`, and anything the partner wants (NOD-65). The requester never sees the mark, and it changes nothing
-they see. The approver's gift ideas page lists what the partner wants, then their requests in those
-states, with the marked ones last in each. The mark carries over when the request is asked again, or
+they see. The approver's gift ideas page lists what the partner wants, then their 200 latest requests in
+those states, with the marked ones last in each. The mark carries over when the request is asked again, or
 something wanted is asked for; the approver sees it on the open request, where it can be unmarked.
 
 ## Notifications
@@ -383,7 +383,7 @@ with a key other than the server's current VAPID public key is replaced with one
 current key. A subscription the push
 service reports gone (404 or 410) is removed. Endpoints must be https on an allowed push service
 host (`NOD_PUSH_HOSTS`, comma separated, `*.` for subdomains; defaults to the Chrome, Firefox,
-Apple, and Windows push services). Without VAPID keys pushes are off and the push api answers 404
+Apple, and Windows push services), on the usual port. Without VAPID keys pushes are off and the push api answers 404
 `push_off`.
 
 ### NOD-27
@@ -639,7 +639,24 @@ it also deletes expired sessions, invite and reset links, and lockouts, notifica
 days old, seen or not, wants taken off their list (NOD-65) more than 30 days ago, agents' expired
 codes and tokens, agents left with none, and apps that nobody has had connected for 90 days (NOD-68).
 The sweep holds a postgres advisory lock, so each change is made once even with more than one machine
-running it.
+running it. It takes on at most 200 of each kind in a transaction, and goes on until none is due. Each
+recap is a transaction of its own, and one that fails is tried again without keeping the others from
+theirs.
+
+### NOD-72
+No household can take nod away from the others.
+
+- A member may make 240 requests at once and gets one more each second, per machine, and their agents
+  together as many again. More than that is refused with 429 `slow_down`.
+- A member has at most 200 open requests, asks for at most 100 things and logs at most 200 small buys
+  in 24 hours, and has at most 500 wants on their list, with the 100 last taken off it kept to put
+  back. A request takes at most 500 comments, and 1,000 entries of any kind by its members. More is
+  refused with 409 `full`. What the sweep does is always recorded.
+- A member has at most 50 sessions; signing in once more ends the one unused the longest.
+- Pushes go out 16 at once, and one that isn't answered in 10 seconds is given up on.
+- A database statement that takes 15 seconds is cancelled.
+
+The server's log leaves out the tokens in invite and reset links.
 
 ## Recovery
 

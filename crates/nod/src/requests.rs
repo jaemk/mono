@@ -42,6 +42,15 @@ pub const MAX_PARK_DAYS: i64 = 366;
 /// The "not now" choices besides a picked date, in days (NOD-17).
 pub const PARK_DAYS: [i32; 3] = [7, 30, 90];
 
+/// The most a member may have open, ask for in a day, and log in a day, and
+/// the most comments and entries of any kind that members may add to one
+/// request (NOD-72). Nobody shopping gets near them.
+pub const MAX_OPEN: i64 = 200;
+pub const MAX_ASKS_A_DAY: i64 = 100;
+pub const MAX_SMALL_A_DAY: i64 = 200;
+pub const MAX_COMMENTS: i64 = 500;
+pub const MAX_EVENTS: i64 = 1_000;
+
 /// The fields of a request, as asked or edited (NOD-13).
 #[derive(Debug, Deserialize)]
 pub struct Draft {
@@ -157,14 +166,15 @@ impl Draft {
 /// may nudge: two days since it began to wait, or since the last nudge
 /// (NOD-44). `said` is the latest comment, or note with a decision
 /// (NOD-45). `rated` is how the requester rated what else they bought in its
-/// category, or null with none rated (NOD-49). `can_ask_time` is whether the
-/// requester may ask for more time to buy it, and `can_give_time` whether
-/// their partner may give it (NOD-52). A subscription has its next payment
-/// and what was paid so far (NOD-55), and `instead_of` is the one that would
-/// end if this is bought. `buyer` is the requester's partner, once they
-/// bought it for them (NOD-59). `prior` is how the request it was asked
-/// again from ended (NOD-16). `return_by` is the last day to return it, and
-/// `return_due` whether keeping it is being asked about (NOD-61).
+/// category, or null with none rated or once this one ended (NOD-49).
+/// `can_ask_time` is whether the requester may ask for more time to buy it,
+/// and `can_give_time` whether their partner may give it (NOD-52). A
+/// subscription has its next payment and what was paid so far (NOD-55), and
+/// `instead_of` is the one that would end if this is bought. `buyer` is the
+/// requester's partner, once they bought it for them (NOD-59). `prior` is how
+/// the request it was asked again from ended (NOD-16). `return_by` is the last
+/// day to return it, and `return_due` whether keeping it is being asked about
+/// (NOD-61).
 pub const REQUEST_JSON: &str = "(jsonb_build_object(
     'id', r.id, 'requester_id', r.requester_id,
     'requester', (SELECT name FROM members WHERE id = r.requester_id),
@@ -187,11 +197,11 @@ pub const REQUEST_JSON: &str = "(jsonb_build_object(
             OR (e.kind IN ('approved', 'parked', 'refused') AND e.data->>'note' IS NOT NULL))
         ORDER BY e.id DESC LIMIT 1),
     'comments', (SELECT count(*) FROM request_events e WHERE e.request_id = r.id AND e.kind = 'comment'),
-    'rated', (
+    'rated', CASE WHEN r.ended_at IS NULL THEN (
         SELECT CASE WHEN count(*) > 0 THEN
             jsonb_build_object('n', count(*), 'avg', round(avg(o.worth_rating), 1)::float8) END
         FROM requests o WHERE o.requester_id = r.requester_id AND o.category = r.category
-            AND o.id <> r.id AND o.state = 'bought' AND o.worth_rating IS NOT NULL),
+            AND o.state = 'bought' AND o.worth_rating IS NOT NULL) END,
     'time_asked', r.time_asked,
     'can_ask_time', r.requester_id = $1 AND NOT r.time_asked AND (
         (r.state = 'approved' AND r.approval_ends <= now() + interval '2 days')
@@ -411,6 +421,11 @@ fn agent_note(
     })
 }
 
+/// `409 full` for one more of what there is already the most of (NOD-72).
+pub fn full(message: &str) -> ApiError {
+    ApiError::new(StatusCode::CONFLICT, "full", message)
+}
+
 /// Add to a request's history: what `by` did, and with which agent if one
 /// did it for them (NOD-67), or what the sweep did without `by`.
 pub async fn event(
@@ -420,6 +435,21 @@ pub async fn event(
     kind: &str,
     data: Value,
 ) -> Result<()> {
+    if by.is_some() {
+        let (all, comments): (i64, i64) = sqlx::query_as(
+            "SELECT count(*), count(*) FILTER (WHERE kind = 'comment')
+             FROM request_events WHERE request_id = $1 AND member_id IS NOT NULL",
+        )
+        .bind(request)
+        .fetch_one(&mut *conn)
+        .await?;
+        if kind == "comment" && comments >= MAX_COMMENTS {
+            return Err(full("there's no room for more comments on this one"));
+        }
+        if all >= MAX_EVENTS {
+            return Err(full("too much has happened to this one to change it again"));
+        }
+    }
     sqlx::query(
         "INSERT INTO request_events (request_id, member_id, kind, data, agent)
          VALUES ($1, $2, $3, $4, $5)",
@@ -474,6 +504,24 @@ async fn insert(
     wait_hours: i32,
     prior: Option<i64>,
 ) -> Result<(i64, bool)> {
+    let (open, today): (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE state IN ('cooling', 'waiting', 'parked', 'approved')),
+             count(*) FILTER (WHERE asked_at > now() - interval '1 day')
+         FROM requests WHERE requester_id = $1",
+    )
+    .bind(me.id())
+    .fetch_one(&mut *conn)
+    .await?;
+    if open >= MAX_OPEN {
+        return Err(full(
+            "you have too many open requests; withdraw some you don't need",
+        ));
+    }
+    if today >= MAX_ASKS_A_DAY {
+        return Err(full(
+            "you've asked for a lot since yesterday; try again tomorrow",
+        ));
+    }
     let row = sqlx::query(
         "INSERT INTO requests (household_id, requester_id, title, price_cents, category, link,
              why, replaces, use_freq, checked_used, state, decide_after, prior_id, every, gift)
@@ -1596,6 +1644,17 @@ pub async fn log_small(db: &DbPool, me: &Me, s: &SmallBuy, want: Option<i64>) ->
             StatusCode::BAD_REQUEST,
             "over",
             format!("over {}, ask for it", dollars(rules.ask_over_cents)),
+        ));
+    }
+    let today: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM small_buys WHERE member_id = $1 AND at > now() - interval '1 day'",
+    )
+    .bind(me.id())
+    .fetch_one(&mut *tx)
+    .await?;
+    if today >= MAX_SMALL_A_DAY {
+        return Err(full(
+            "you've logged a lot since yesterday; try again tomorrow",
         ));
     }
     let id: i64 = sqlx::query_scalar(

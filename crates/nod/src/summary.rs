@@ -26,7 +26,9 @@ const START_DAYS: i32 = 14;
 /// Rows the history page lists of each kind to start with, and the most it
 /// can be asked for (NOD-63).
 pub const HISTORY_ROWS: i64 = 100;
-const MAX_HISTORY_ROWS: i64 = 10_000;
+pub const MAX_HISTORY_ROWS: i64 = 2_000;
+/// The most requests listed as gift ideas (NOD-25), the latest ones.
+const MAX_GIFT_ROWS: i64 = 200;
 const MAX_FIND_WORDS: usize = 10;
 /// How far back small buys logged more than once are looked for, and how
 /// many the ask form offers (NOD-53).
@@ -552,12 +554,13 @@ impl Find {
         }
     }
 
-    /// Cut a list fetched with one row too many: whether there are more.
+    /// Cut a list fetched with one row too many: whether more can be asked
+    /// for. Past the most rows, words find the older ones.
     fn cut(&self, list: &mut Value) -> bool {
         let Some(list) = list.as_array_mut() else {
             return false;
         };
-        let more = list.len() as i64 > self.rows;
+        let more = list.len() as i64 > self.rows && self.rows < MAX_HISTORY_ROWS;
         list.truncate(self.rows as usize);
         more
     }
@@ -636,8 +639,12 @@ pub async fn gifts(db: &DbPool, me: &Me) -> Result<Value> {
     let requests = list(
         &mut conn,
         me,
-        "r.state IN ('refused', 'withdrawn', 'expired', 'parked')
-         AND NOT EXISTS (SELECT 1 FROM requests n WHERE n.prior_id = r.id)",
+        &format!(
+            "r.id IN (SELECT q.id FROM requests q WHERE q.requester_id = $3
+                 AND q.state IN ('refused', 'withdrawn', 'expired', 'parked')
+                 AND NOT EXISTS (SELECT 1 FROM requests n WHERE n.prior_id = q.id)
+                 ORDER BY coalesce(q.ended_at, q.updated) DESC LIMIT {MAX_GIFT_ROWS})"
+        ),
         "r.gift, coalesce(r.ended_at, r.updated) DESC",
         p.id,
     )
