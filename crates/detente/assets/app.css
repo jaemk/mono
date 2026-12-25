@@ -107,14 +107,19 @@ nav.repo a[aria-current] { border-color: var(--accent); font-weight: 600; }
 nav.repo .long { display: none; }
 @media (min-width: 600px) {
   #masthead { padding: 6px 24px 0; }
+  .trail { margin: 0 -24px; padding: 6px 24px; }
   nav.repo .long { display: inline; }
   nav.repo .short { display: none; }
 }
-@media (max-width: 350px) { nav.repo .icon { display: none; } }
+@media (max-width: 350px) { nav.repo .icon, .trail > a > span { display: none; } }
 @media (hover: hover) {
   .tools > :hover { background: light-dark(#e6e9ed, #262c34); }
   nav.repo a:not([aria-current]):hover { border-color: var(--line); }
 }
+/* From the page of a notification to the next one. */
+.trail { display: flex; gap: 8px; align-items: center; margin: 0 -16px; padding: 6px 16px; border-top: 1px solid var(--line); }
+.trail > a:first-child { display: inline-flex; gap: 7px; align-items: center; min-height: 44px; margin-right: auto; font-size: 14px; }
+.trail > :is(button, .button) { display: inline-flex; flex: none; gap: 6px; align-items: center; padding: 8px 12px; font-size: 15px; white-space: nowrap; }
 .heading { display: flex; gap: 12px; align-items: center; justify-content: space-between; min-height: 60px; }
 button.plain {
   min-height: 0; padding: 10px 0; border: 0; background: none; color: var(--accent);

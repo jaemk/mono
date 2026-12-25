@@ -572,6 +572,7 @@
           el("a", { href: github, target: "_blank", rel: "noopener noreferrer", "aria-label": "Open on GitHub", title: "Open on GitHub" }, icon("github")))),
       at && el("nav", { class: "repo", "aria-label": "The repository" }, tabs.map(([is, label, href]) =>
         el("a", { href, "aria-current": is === tab ? "page" : undefined }, icon(is), label))),
+      trail(),
     ]));
     if (!head.isConnected) $("view").before(head);
   }
@@ -1544,7 +1545,8 @@
 
   /**
    * What was done with notifications in this tab, by their ids: those `read` since the inbox was opened, as
-   * they were listed, and when those `done` with were updated last.
+   * they were listed, and when those `done` with were updated last. Also the one opened last (`at`), and
+   * those to go on to from it (`next`).
    */
   const inbox = {
     get: () => {
@@ -1558,8 +1560,37 @@
     done: ({ id, updatedAt }, not = false) => inbox.set({ done: { ...inbox.get().done, [id]: not ? undefined : updatedAt } }),
   };
 
-  /** The notifications (DWEB-83), or them come `back` to: then those read meanwhile are still where they were. */
-  async function inboxPage(current, back) {
+  /** Notes that `note` is opened, with those to go on to `next`, and marks it read when it is not. */
+  function opens(note, next) {
+    inbox.set({ at: note, next });
+    if (!note.unread) return;
+    inbox.read(note);
+    // Sent though the page is left for what it is about.
+    reach(`/api/notifications/${note.id}`, { method: "POST", keepalive: true, headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "read" }) }).catch(() => {});
+  }
+
+  /** On the page a notification led to: being done with that one, and the page of the next (DWEB-126). */
+  function trail() {
+    const { at, next = [], done } = inbox.get();
+    if (at?.path?.split(/[?#]/)[0] !== location.pathname) return null;
+    const status = el("span", { class: "small", role: "status" });
+    const ended = () => el("span", { class: "muted" }, "Done with it");
+    const finish = el("button", { type: "button", on: { click: () => act([finish], status, async () => {
+      inbox.done(at);
+      await send(`/api/notifications/${at.id}`, { action: "done" }).catch((error) => {
+        inbox.done(at, true);
+        throw error;
+      });
+      finish.replaceWith(ended());
+    }) } }, icon("done"), "Done");
+    const [to, ...others] = next.filter(({ id, updatedAt }) => !(done[id] >= updatedAt));
+    return el("div", { class: "trail" }, el("a", { href: "/notifications", "aria-label": "Notifications" }, icon("bell"), el("span", {}, "Notifications")), status,
+      done[at.id] >= at.updatedAt ? ended() : finish,
+      to && el("a", { class: "button", href: to.path, title: to.title, "aria-label": `Next: ${to.title}`, on: { click: () => opens(to, others) } }, `Next (${others.length + 1})`));
+  }
+
+  /** The notifications (DWEB-83), or them come back to (`again`): then those read meanwhile are still where they were. */
+  async function inboxPage(current, again) {
     document.title = "Notifications";
     const { login: user, wide, wider } = await account();
     if (user && !wide) {
@@ -1579,7 +1610,7 @@
     // Those of one repository, of the ones listed.
     const repos = new Set(of && [of]);
     const only = el("select", { class: "quick", "aria-label": "Repository", "aria-current": of ? "true" : undefined, on: { change: () => location.assign(to(which, only.value)) } });
-    if (!back) inbox.set({ read: {} });
+    if (!again) inbox.set({ read: {} });
     const until = new Date().toISOString();
     const first = await ask(`/api/notifications?${asks}page=1`);
     if (!current()) return null;
@@ -1587,6 +1618,8 @@
     /** The notifications listed, by their id, and whether each is still in the list at GitHub. */
     const listed = new Map();
     const settle = (id) => { if (which !== "all") listed.set(id, false); };
+    /** The notification of each row. */
+    const notes = new Map();
     /** What draws each that is not read as read, by its id. */
     const unseen = new Map();
     const list = el("div", {});
@@ -1603,11 +1636,10 @@
         draw();
       });
       const seen = () => {
-        if (!unseen.has(id)) return;
-        unseen.get(id)();
-        inbox.read({ ...note, from: asks });
-        // Sent though the page is left for what it is about.
-        reach(`/api/notifications/${id}`, { method: "POST", keepalive: true, headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "read" }) }).catch(() => {});
+        const rows = [...list.children].map((row) => notes.get(row));
+        const next = rows.slice(rows.findIndex((of) => of.id === id) + 1).filter((of) => of.path && unseen.has(of.id));
+        opens({ ...notes.get(made), unread: unseen.has(id) }, next);
+        unseen.get(id)?.();
       };
       const done = el("button", { type: "button", class: "tick", "aria-label": `Done with ${title}`, title: "Done", on: { click: async () => {
         done.disabled = true;
@@ -1636,6 +1668,7 @@
             note.state && (note.isDraft || note.state !== "OPEN") && chip(note), el("span", { class: asked ? "wait" : "muted" }, why),
             kind === "Issue" && el("span", { class: "muted" }, "issue"))),
         said, done);
+      notes.set(made, { ...note, from: asks });
       return made;
     };
     let longer = false;
@@ -1685,6 +1718,19 @@
     add(first);
     for (let page = 2; longer && page <= deep.get(""); page++) add(await ask(`/api/notifications?${asks}page=${page}`));
     if (!current()) return null;
+    // Come back to, it shows at once what was done from the page of one.
+    const back = ({ persisted }) => {
+      const { read, done } = persisted ? inbox.get() : { read: {}, done: {} };
+      for (const [row, { id, updatedAt }] of notes) {
+        if (read[id]) unseen.get(id)?.();
+        if (!(done[id] >= updatedAt)) continue;
+        row.remove();
+        unseen.delete(id);
+      }
+      draw();
+    };
+    window.addEventListener("pageshow", back);
+    unwatch = () => window.removeEventListener("pageshow", back);
     return show(el("header", { class: "pad" }, el("h1", {}, "Notifications"), el("nav", { class: "tabs", "aria-label": "Which" }, tabs, only)),
       list, nothing, el("div", { class: "pad" }, el("div", { class: "buttons" }, more, all), status));
   }
