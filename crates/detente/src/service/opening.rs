@@ -22,7 +22,7 @@ async fn github_new_path(Path((owner, repo, branch)): Path<(String, String, Stri
 }
 
 /// A repository's branches, the one committed to last first, each with the number of the pull
-/// request open from it; the default one; and what a pull request's description starts with.
+/// request open from it, or of the one that merged all it has; the default one; and what a pull request's description starts with.
 async fn branches(
     AxumState(state): AxumState<State>,
     Path(repo): Path<Repo>,
@@ -44,16 +44,21 @@ async fn branches(
         }
         let list = |of: &Value| of.as_array().cloned().unwrap_or_default();
         let pulls = list(&read["pullRequests"]["nodes"]);
+        let merged = list(&read["merged"]["nodes"]);
         let row = |branch: &Value| {
+            let commit = &branch["target"];
             let of =
                 |p: &&Value| p["headRefName"] == branch["name"] && p["isCrossRepository"] == false;
-            let commit = &branch["target"];
+            // One with commits since is as good as new.
+            let whole = |p: &&Value| of(p) && p["headRefOid"] == commit["oid"];
+            let pull = pulls.iter().find(of);
+            let merged = merged.iter().find(whole).filter(|_| pull.is_none());
             let author = &commit["author"];
             let row = json!({
                 "name": branch["name"], "date": commit["committedDate"],
                 "message": commit["messageHeadline"],
                 "author": author["user"]["login"].as_str().or(author["name"].as_str()),
-                "pull": pulls.iter().find(of).map(|p| &p["number"]),
+                "pull": pull.map(|p| &p["number"]), "merged": merged.map(|p| &p["number"]),
             });
             pictured(row, &author["user"]["avatarUrl"])
         };

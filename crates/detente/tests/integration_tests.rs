@@ -287,11 +287,18 @@ async fn graphql(
     } else if query.contains("pullRequestTemplates") {
         let branch = |name: &str, date: &str, user: Value| {
             let author = json!({ "name": "Ann", "user": user });
-            let commit =
-                json!({ "committedDate": date, "messageHeadline": "add it", "author": author });
+            let commit = json!({
+                "oid": format!("tip of {name}"), "committedDate": date,
+                "messageHeadline": "add it", "author": author,
+            });
             json!({ "name": name, "target": commit })
         };
         let pull = |number: u32, head: &str, fork: bool| json!({ "number": number, "headRefName": head, "isCrossRepository": fork });
+        let merged = |number: u32, head: &str, oid: &str| {
+            let mut pull = pull(number, head, false);
+            pull["headRefOid"] = json!(oid);
+            pull
+        };
         match body["variables"]["name"] == "none" {
             true => json!({ "repository": null }),
             false => json!({ "repository": {
@@ -301,8 +308,10 @@ async fn graphql(
                     { "filename": "empty.md", "body": " " },
                     { "filename": "PULL_REQUEST_TEMPLATE.md", "body": "## Why" },
                 ],
-                "branches": { "totalCount": 3, "nodes": [
+                "branches": { "totalCount": 5, "nodes": [
                     branch("a", "2026-12-01T00:00:00Z", Value::Null),
+                    branch("done", "2026-11-30T00:00:00Z", Value::Null),
+                    branch("done/since", "2026-11-29T00:00:00Z", Value::Null),
                     branch("feat/x", "2026-12-20T00:00:00Z", json!({ "login": "ann", "avatarUrl": "https://x/a" })),
                 ] },
                 "last": { "nodes": [
@@ -310,6 +319,9 @@ async fn graphql(
                     branch("main", "2026-12-10T00:00:00Z", json!({ "login": "bo" })),
                 ] },
                 "pullRequests": { "nodes": [pull(9, "feat/x", true), pull(8, "a", false)] },
+                "merged": { "nodes": [
+                    merged(7, "done", "tip of done"), merged(6, "done/since", "before"), merged(5, "a", "tip of a"),
+                ] },
             } }),
         }
     } else if query.contains("$file") {
@@ -3225,8 +3237,14 @@ async fn a_pull_request_is_opened_from_a_branch() {
     // The latest first, and a fork's branch of the same name is not this one.
     let row = |name: &str, date: &str, author: &str, pull: Value| {
         let date = format!("2026-12-{date}T00:00:00Z");
-        json!({ "name": name, "date": date, "message": "add it", "author": author, "pull": pull })
+        json!({ "name": name, "date": date, "message": "add it", "author": author, "pull": pull, "merged": null })
     };
+    // One merged whole is told from one with commits since, and from one with another open.
+    let mut merged = row("done", "", "Ann", Value::Null);
+    merged["date"] = json!("2026-11-30T00:00:00Z");
+    merged["merged"] = json!(7);
+    let mut since = row("done/since", "", "Ann", Value::Null);
+    since["date"] = json!("2026-11-29T00:00:00Z");
     let mut first = row("feat/x", "20", "ann", Value::Null);
     first["avatarUrl"] = json!("https://x/a");
     server.get(branches).await.assert_json(&json!({
@@ -3239,6 +3257,8 @@ async fn a_pull_request_is_opened_from_a_branch() {
             first,
             row("main", "10", "bo", Value::Null),
             row("a", "01", "Ann", json!(8)),
+            merged,
+            since,
         ],
     }));
     for path in ["/api/repo/o/none/branches", "/api/repo/o/r%20x/branches"] {

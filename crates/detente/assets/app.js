@@ -6714,8 +6714,8 @@
     const code = (name) => `/code/${at}${name === base ? "" : `?${new URLSearchParams({ ref: name })}`}`;
     const row = (b) => el("div", { class: "two" },
       el("a", { class: "row", href: code(b.name) }, el("b", {}, parted(b.name), b.name === base && el("span", { class: "muted small" }, " default")),
-        el("span", { class: "facts small" }, by(b.author && { login: b.author, avatarUrl: b.avatarUrl }, b.date, now), el("span", { class: "muted" }, titled(b.message || "")))),
-      b.name !== base && (b.pull ? el("a", { class: "then", href: `/pr/${at}/${b.pull}` }, `#${b.pull}`)
+        el("span", { class: "facts small" }, b.merged && chip({ state: "MERGED" }), by(b.author && { login: b.author, avatarUrl: b.avatarUrl }, b.date, now), el("span", { class: "muted" }, titled(b.message || "")))),
+      b.name !== base && (b.pull || b.merged ? el("a", { class: "then", href: `/pr/${at}/${b.pull || b.merged}` }, `#${b.pull || b.merged}`)
         : el("a", { class: "then", href: `/compare/${at}/${encodeURIComponent(base)}...${encodeURIComponent(b.name)}`, "aria-label": `Compare ${b.name}` }, "Compare")));
     // The default one is where the others are from.
     const ordered = [...branches.filter((b) => b.name === base), ...branches.filter((b) => b.name !== base)];
@@ -7289,7 +7289,7 @@
     });
     if (!changed) return pick(`There is no ${head} to put into ${base}.`);
     masthead(`https://github.com/${at}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}?expand=1`);
-    const pullOf = (name) => found.branches.find((b) => b.name === name)?.pull;
+    const pullOf = (name, how = "pull") => found.branches.find((b) => b.name === name)?.[how];
     const pullLink = (number) => el("a", { href: `/pr/${at}/${number}` }, `#${number}`);
     const names = [...new Set([base, found.base, ...found.branches.map((b) => b.name)])].filter((name) => name && name !== head);
     const into = el("select", { "aria-label": "Into", on: { change: () => {
@@ -7331,6 +7331,7 @@
     const starts = others ? [...found.templates, { name: "No template", body: "" }] : [];
     show(top,
       pullOf(head) && el("p", { class: "pad small wait" }, pullLink(pullOf(head)), " is open from this branch already."),
+      pullOf(head, "merged") && el("p", { class: "pad small wait" }, "All of this branch was merged in ", pullLink(pullOf(head, "merged")), "."),
       pullOf(base) && el("p", { class: "pad small" }, "This goes on top of ", pullLink(pullOf(base)), "."),
       el("a", { class: "row", href: `/compare/${at}/${encodeURIComponent(base)}...${encodeURIComponent(head)}` },
         el("b", {}, `${plural(total, "commit")}, ${plural(changed.files.length, "file")}`),
@@ -7340,14 +7341,18 @@
     if (wasReadOnly()) readOnly();
   }
 
+  /** How many branches are shown to open a pull request from. */
+  const LATEST = 10;
   /** The branches of `at` to open a pull request from, each leading to where `to` says. */
   function pickBranch(at, { base, branches, more }, to, said) {
     const now = Date.now();
-    const row = (b, href) => el("a", { class: "row", href }, el("b", {}, b.name),
-      el("span", { class: "facts small" }, by(b.author && { login: b.author, avatarUrl: b.avatarUrl }, b.date, now), b.pull && el("span", {}, `#${b.pull}`), el("span", { class: "muted" }, titled(b.message || ""))));
+    const row = (b, href) => el("a", { class: "row", href }, el("b", {}, parted(b.name)),
+      el("span", { class: "facts small" }, by(b.author && { login: b.author, avatarUrl: b.avatarUrl }, b.date, now), (b.pull || b.merged) && el("span", {}, `#${b.pull || b.merged}`), el("span", { class: "muted" }, titled(b.message || ""))));
     const others = branches.filter((b) => b.name !== base);
-    const fresh = others.filter((b) => !b.pull);
-    const open = others.filter((b) => b.pull);
+    // Most is opened from what was committed to last: the rest, and those merged already, are folds.
+    const fresh = others.filter((b) => !b.pull && !b.merged);
+    const older = fresh.splice(LATEST);
+    const fold = (title, some, href) => some.length > 0 && card(`${title} (${some.length})`, false, some.map((b) => row(b, href(b))));
     const input = el("input", { type: "text", placeholder: "Another, e.g. owner:branch", "aria-label": "Another branch", autocapitalize: "off", autocorrect: "off", spellcheck: "false" });
     const go = (event) => {
       event.preventDefault();
@@ -7359,7 +7364,9 @@
       el("form", { class: "open", on: { submit: go } }, input, el("button", {}, "Next")),
       fresh.length ? fresh.map((b) => row(b, to(b.name))) : el("p", { class: "pad muted" }, "No branch is without a pull request."),
       more && el("p", { class: "pad small muted" }, "Not all branches are listed: type the name of another."),
-      open.length > 0 && card(`With a pull request (${open.length})`, false, open.map((b) => row(b, `/pr/${at}/${b.pull}`))));
+      fold("Older", older, (b) => to(b.name)),
+      fold("With a pull request", others.filter((b) => b.pull), (b) => `/pr/${at}/${b.pull}`),
+      fold("Merged", others.filter((b) => b.merged), (b) => to(b.name)));
   }
 
   /** Reads the page of the address, or it `again`: then what is shown of it stays until the new one is there, and `kept` is given why it can not be. A pull request also shows what was `said` of a review. */

@@ -643,15 +643,16 @@ repository without releases has its tags there. The top of a repository's code l
 paths of all these lead to the pages.
 
 ### DWEB-80
-"New" over a repository's pull requests (`/pr/OWNER/NAME/new`) asks from which branch, the one
-committed to last first, those with an open pull request apart; one not listed, or a fork's as
+"New" over a repository's pull requests (`/pr/OWNER/NAME/new`) asks from which branch, the ten
+committed to last first; the older ones, those with an open pull request, and those merged already (DWEB-122) are
+closed cards; one not listed, or a fork's as
 `OWNER:BRANCH`, is typed. With `?head=&base=` it is written: into the default branch unless another
 is chosen, its title the first commit's, its description a lone commit's message and the
 repository's template. Where there are other templates (a folder of them), it can start from any of them
 or from none (`/branches` gives them, named by their files), or from the one the address names
 (`template`, a file's name), under what was written already. It is kept in the browser until it is
 opened, as a draft or not, into the branch that shows as chosen: gone back to from the page of another
-one, that is the one its changes are of again. It says when the branch has one open already, when it goes
+one, that is the one its changes are of again. It says when the branch has one open already, or was merged, when it goes
 on top of another's, and when there is nothing to merge. Comparing two branches has "Open a pull request", and
 the path git prints for a pushed branch (`/OWNER/NAME/pull/new/BRANCH`) leads here. GitHub's refusal is
 shown as it says it.
@@ -724,7 +725,7 @@ lines marked where the changes show them. A file that is not on the page is link
 
 ### DWEB-89
 `/branches/OWNER/NAME` lists a repository's branches (those of DWEB-58), the default one first and then the
-one committed to last, found by a part of the name. Each leads to its code, and to its open pull request or else to its
+one committed to last, found by a part of the name. Each leads to its code, and to its open pull request, the one it was merged in (DWEB-122), or else its
 comparison with the default branch, from which one is opened. The top of a repository's code leads there.
 
 ### DWEB-90
@@ -903,3 +904,8 @@ The workflows of an open pull request's head that wait for approval to run, as G
 contributor's, are one box that says how many, their names folded, with one button that approves them all.
 When GitHub refuses one, the next press goes on from it. One without write access is told in a line that they
 wait for a maintainer's approval.
+
+### DWEB-122
+A branch is one merged already when one of the repository's last 100 merged pull requests is from it and its
+last commit is still the one merged: with a commit since, it is as any other. They are told by the pull
+request's head, as a squash or a rebase leaves none of the branch's commits in its base.
