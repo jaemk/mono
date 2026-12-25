@@ -623,11 +623,17 @@ h1.crumbs a { text-decoration: none; }
 .whole .by .icon { width: 18px; height: 18px; }
 /* The lines chosen in a file, and what to do with them. */
 .marked {
-  position: sticky; bottom: max(8px, env(safe-area-inset-bottom)); z-index: 2; display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
-  width: fit-content; max-width: calc(100% - 16px); margin: 8px auto; padding: 6px 6px 6px 14px;
+  position: sticky; bottom: max(8px, env(safe-area-inset-bottom)); z-index: 2; display: flex; flex-wrap: wrap; gap: 4px; align-items: center;
+  width: fit-content; max-width: calc(100% - 16px); margin: 8px auto; padding: 6px 6px 6px 12px;
   border: 1px solid var(--line); border-radius: 12px; background: var(--bg); box-shadow: 0 4px 16px #0003; font-size: 14px;
 }
-.marked button { min-height: 44px; padding: 4px 12px; }
+.marked b { margin-right: auto; }
+@media (max-width: 480px) { .marked .word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } }
+.marked button { min-height: 44px; padding: 4px 10px; }
+.marked button[aria-label] { display: inline-flex; align-items: center; justify-content: center; width: 40px; padding: 0; }
+@media (max-width: 340px) { .marked button { padding: 4px 6px; } .marked button[aria-label] { width: 36px; } }
+.marked > [role=status] { flex-basis: 100%; }
+.marked > [role=status]:empty { display: none; }
 .marked [aria-pressed=true] { background: var(--fill); border-color: var(--fill); color: #fff; }
 /* A row that leads to two places. */
 .two { display: flex; border-bottom: 1px solid var(--line); }

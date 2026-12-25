@@ -52,6 +52,8 @@
     commit: `${dot(12, 12, 3.5)}M2.5 12h6M15.5 12h6`,
     stack: "M12 3l9 5-9 5-9-5zM3.5 12.5 12 17l8.5-4.5M3.5 16.5 12 21l8.5-4.5",
     copy: "M9 9h11v11H9zM5.5 15H4V4h11v1.5",
+    pencil: "M4 20v-4L15.5 4.5l4 4L8 20zM13 7l4 4",
+    close: "M6 6l12 12M18 6 6 18",
   };
   /** An icon, which says nothing: what it is on has a name. */
   function icon(name) {
@@ -5547,7 +5549,13 @@
 
     // What can be done with the lines the address names, in reach of the thumb.
     const marked = el("div", { class: "marked", role: "group", "aria-label": "Chosen lines", hidden: true });
+    const saying = el("span", { class: "small muted", role: "status" });
+    const tool = (name, label, f) => el("button", { type: "button", title: label, "aria-label": label, on: { click: function () { act([this], saying, f); } } }, icon(name));
     let reach = false;
+    /** The lines of the file shown, and what changes it from the one chosen on, where it may be. */
+    let written = [];
+    let toEdit = null;
+    const pencil = tool("pencil", "Edit", () => toEdit());
     function mark(hash) {
       history.replaceState(history.state, "", `${location.pathname}${location.search}${hash}`);
       markLines();
@@ -5555,22 +5563,27 @@
     function drawMarked(from, till) {
       marked.hidden = !from;
       if (!from) return;
-      const said = el("span", { class: "small muted", role: "status" });
+      saying.className = "small muted";
+      saying.textContent = "";
+      pencil.hidden = !toEdit;
       const [a, b] = [Math.min(from, till), Math.max(from, till)];
-      marked.replaceChildren(el("b", {}, a === b ? `Line ${a}` : `Lines ${a}-${b}`), said,
+      marked.replaceChildren(a === b ? el("b", {}, `Line ${a}`) : el("b", {}, el("span", { class: "word" }, "Lines "), `${a}-${b}`),
         el("button", { type: "button", "aria-pressed": String(reach), on: { click: function () {
           reach = !reach;
           this.setAttribute("aria-pressed", String(reach));
-          said.textContent = reach ? "Tap the last line's number." : "";
+          saying.className = "small muted";
+          saying.textContent = reach ? "Tap the last line's number." : "";
         } } }, "To line"),
-        el("button", { type: "button", on: { click: function () {
-          act([this], said, async () => {
-            // The file is the same at the commit that last changed it, and stays so there.
-            const last = !isSha(ref) && await once(`${api}/latest?${query(shown)}`).catch(() => null);
-            return shareLink(`${location.origin}${to(shown, last?.sha || ref)}${location.hash}`);
-          });
-        } } }, "Share"),
-        el("button", { type: "button", class: "plain", on: { click: () => mark("") } }, "Clear"));
+        tool("copy", "Copy", async () => {
+          await window.navigator.clipboard.writeText(written.slice(a - 1, b).join("\n").replace(/\r$/, ""));
+          return "Copied.";
+        }),
+        tool("share", "Share", async () => {
+          // The file is the same at the commit that last changed it, and stays so there.
+          const last = !isSha(ref) && await once(`${api}/latest?${query(shown)}`).catch(() => null);
+          return shareLink(`${location.origin}${to(shown, last?.sha || ref)}${location.hash}`);
+        }),
+        pencil, el("button", { type: "button", title: "Clear", "aria-label": "Clear", on: { click: () => mark("") } }, icon("close")), saying);
     }
     /** Marks the lines the address names, and gives the first. */
     function markLines() {
@@ -5588,6 +5601,7 @@
     }
     function lines(path, content) {
       const all = content.split("\n");
+      written = all;
       // A last line break leaves an empty last entry, which is no line.
       const last = all.length - (all.at(-1) === "" ? 1 : 0);
       const most = Math.min(last, WHOLE);
@@ -5676,6 +5690,8 @@
         const edit = () => editing({ path, of, branch, user, known, kept, tools, holder, back: () => draw().then(markLines) });
         change.addEventListener("click", () => act([change], said, edit));
         change.hidden = false;
+        if (shown === path) toEdit = edit;
+        pencil.hidden = !toEdit;
         // What was being written is gone on with, and an address can ask for it.
         const wanted = new URLSearchParams(location.search).get("edit") === "1";
         if (wanted) history.replaceState(history.state, "", to(path) + location.hash);
@@ -5832,7 +5848,7 @@
         const module = folders && list.files.some(([name, bytes]) => name === path && bytes === null);
         if (/^#(L\d|find=)/.test(location.hash)) plain = true;
         const of = dir || module ? null : (await read(path)).file;
-        offer = null;
+        [offer, toEdit] = [null, null];
         const revealed = reveal(path);
         if (dir) await revealed;
         const made = module ? el("p", { class: "pad muted" }, outside(onGitHub(), "This is another repository, kept as a submodule: view it on GitHub."))

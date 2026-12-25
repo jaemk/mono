@@ -478,7 +478,7 @@ function answer(url) {
   await shot("markdown");
   await open("/code/cli/cli?path=internal/greet.go#L6", ".ln");
   await shot("code");
-  await page.getByRole("button", { name: "Edit" }).click();
+  await page.locator(".marked").getByRole("button", { name: "Edit" }).click();
   await shot("code-edit");
   const source = page.locator("textarea.source");
   await source.fill((await source.inputValue()).replace('"you"', '"stranger"'));

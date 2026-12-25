@@ -453,7 +453,8 @@ shows what was there, as far down as it was left.
 - A directory shows its entries and its README, a file its text with highlighting. A line's
   number names it in the address (`#L12`), and with shift, or by touch with "To line", a range
   (`#L3-L12`). "Share" gives the link to those lines at the commit that last changed the file, so
-  that they stay the same ones. Markdown and other
+  that they stay the same ones, "Copy" their text, and "Edit" changes the file from there (DWEB-92): a bar
+  at the bottom of the screen has these. Markdown and other
   markup is shown as GitHub renders it, with links and images of the repository leading here, or
   as its text. Images are shown. A file can be copied, and opened as it is ("Raw").
 - The last commit that changed what is shown, linked.

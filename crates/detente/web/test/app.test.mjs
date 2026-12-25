@@ -5808,6 +5808,36 @@ test("changing a file is offered where it can be", async () => {
   for (const not of [{ state: "MERGED" }, { viewerCanEditFiles: false }, { headRepository: null }, { headRef: null }]) assert.equal(await edits(not), undefined);
 });
 
+test("the lines chosen are copied, and changed from there", async () => {
+  const { view, window } = await page("/code/o/r?path=src/lib.rs#L2-L3", mine("a\r\n\tb\r\nc\r\nd\r\n"));
+  await settle(window);
+  const copied = [];
+  Object.defineProperty(window.navigator, "clipboard", { value: { writeText: async (text) => { copied.push(text); } } });
+  const bar = view.querySelector(".marked");
+  button(bar, "Copy").click();
+  await settle(window);
+  assert.deepEqual([copied, bar.querySelector("[role=status]").textContent], [["\tb\r\nc"], "Copied."]);
+  button(bar, "Edit").click();
+  await settle(window);
+  const box = view.querySelector("textarea.source");
+  assert.deepEqual([window.document.activeElement, box.selectionStart, bar.hidden], [box, box.value.indexOf("\tb"), true]);
+  button(view, "Cancel").click();
+  await settle(window);
+  assert.deepEqual([bar.hidden, bar.querySelector("[role=status]").textContent], [false, ""]);
+
+  // What keeps it from being changed is said where it was asked for, and another file is asked about itself.
+  const mixed = await page("/code/o/r?path=src/lib.rs#L1", mine("a\r\nb\n"));
+  await settle(mixed.window);
+  const at = mixed.view.querySelector(".marked");
+  button(at, "Edit").click();
+  await settle(mixed.window);
+  assert.match(at.textContent, /more than one kind/);
+  nodeOf(mixed.view, "a.rs").click();
+  await settle(mixed.window);
+  mixed.view.querySelector("#L1 a.n").dispatchEvent(new mixed.window.MouseEvent("click", { bubbles: true, cancelable: true }));
+  assert.deepEqual([at.hidden, button(at, "Edit").hidden, at.querySelector("[role=status]").className], [false, true, "small muted"]);
+});
+
 test("changes far apart are shown with the lines around each", async () => {
   const { made } = await page("/", { "/api/me": [401, {}], "/api/pulls": [401, {}] });
   const was = Array.from({ length: 30 }, (_, n) => `line ${n + 1}`);
@@ -6034,6 +6064,8 @@ test("lines are chosen by touch, and shared as they are at the commit", async ()
   button(bar(), "Share").click();
   await settle(window);
   assert.deepEqual(shared, [`https://detente.example/code/o/r?ref=${COMMIT}&path=src%2Flib.rs#L1-L3`]);
+  assert.match(bar().querySelector("[role=status]").textContent, /copied/i);
+  assert.equal(button(bar(), "Edit").hidden, true, "who may not change it is not offered to");
   // The next one is chosen alone again.
   tap(2);
   assert.equal(window.location.hash, "#L2");
