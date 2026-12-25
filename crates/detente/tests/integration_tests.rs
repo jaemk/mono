@@ -1061,9 +1061,9 @@ async fn released(AxumState(fake): AxumState<GitHub>, headers: HeaderMap, uri: U
         "published_at": null, "created_at": "2026-12-20T01:00:00Z",
         "assets": [{ "name": "a.zip", "size": 5, "download_count": 2, "id": 1, "browser_download_url": "https://x/a.zip" }],
     });
-    match uri.path().contains("/tags/") {
-        true => Json(release),
-        false => Json(json!([release])),
+    match uri.path().ends_with("/releases") {
+        true => Json(json!([release])),
+        false => Json(release),
     }
 }
 
@@ -1247,6 +1247,7 @@ async fn routes_with(config: Config) -> (Router, GitHub) {
         .route("/repos/{owner}/{repo}/commits", get(listed))
         .route("/repos/{owner}/{repo}/releases", get(released))
         .route("/repos/{owner}/{repo}/releases/tags/{tag}", get(released))
+        .route("/repos/{owner}/{repo}/releases/{id}", get(released))
         .route("/repos/{owner}/{repo}/git/trees/{*at}", get(listed))
         .route("/repos/{owner}/{repo}/contents/", get(contents))
         .route(
@@ -2359,11 +2360,14 @@ async fn commits_blame_and_releases_are_read() {
     listed.assert_json(&whole);
     let one = server.get("/api/repo/o/r/releases?tag=%40a%2Fb%401").await;
     one.assert_json(&whole);
+    let by_id = server.get("/api/repo/o/r/releases?id=5").await;
+    by_id.assert_json(&whole);
     assert_eq!(
         asked(&github, "released"),
         [
             "/repos/o/r/releases?per_page=10&page=3",
             "/repos/o/r/releases/tags/%40a%2Fb%401",
+            "/repos/o/r/releases/5",
         ]
     );
     for path in [
