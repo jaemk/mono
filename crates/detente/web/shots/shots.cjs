@@ -21,8 +21,8 @@ const job = (id, name, state, from, to, steps = []) => ({ id, name, state, steps
 const step = (name, state, from, to) => ({ ...job(0, name, state, from, to), id: undefined, steps: undefined });
 const JOBS = [
   job(1, "check", "SUCCESS", "00:00", "04:12", [step("Checkout", "SUCCESS", "00:00", "00:03"), step("Run the tests", "SUCCESS", "00:03", "04:12")]),
-  job(2, "binaries (macos-15)", "FAILURE", "04:13", "09:40", [step("Checkout", "SUCCESS", "04:13", "04:16"), step("Build the binaries for every target and sign them", "FAILURE", "04:16", "09:40"), step("Upload", "SKIPPED", "09:40", "09:40")]),
-  job(3, "docs", "SKIPPED", "04:13", "04:13"), job(4, "publish", "WAITING"),
+  job(2, "binaries (macos-15)", "FAILURE", "04:13", "09:40", [step("Checkout", "SUCCESS", "04:13", "04:16"), ...["Install the toolchain", "Restore the cache", "Install what it links to"].map((name) => step(name, "SUCCESS", "04:16", "04:16")), step("Build the binaries for every target and sign them", "FAILURE", "04:16", "09:40"), step("Upload", "SKIPPED", "09:40", "09:40")]),
+  job(3, "docs", "SKIPPED", "04:13", "04:13"), job(4, "publish", "WAITING"), job(5, "binaries (windows-2025)", "CANCELLED", "04:13", "09:41", [step("Checkout", "SUCCESS", "04:13", "04:16"), step("Build the binaries for every target and sign them", "CANCELLED", "04:16", "09:41")]),
 ];
 const ENDED = { ...RUN, id: 8, workflow: "ci", number: 310, state: "SUCCESS", title: "Speed up skill install", branch: "skills", event: "pull_request", updatedAt: new Date(Date.now() - 60e3).toISOString() };
 const LEFT = [["gh_2.90.0_macOS_universal", 14155776, false], ["test-results", 20480, false], ["coverage", 1024, true]]
@@ -173,7 +173,8 @@ function answer(url) {
   }
   if (at.endsWith("/workflows")) return { workflows: ["ci", "Code Scanning", "Deployment", "PR Automation: close stale pull requests"].map((name, id) => ({ id: id + 1, name })) };
   if (at.endsWith("/run/9")) return { run: RUN, jobs: JOBS, gates: GATES, artifacts: [], canWrite: true };
-  if (at.endsWith("/run/8")) return { run: { ...ENDED, state: "FAILURE" }, jobs: JOBS.slice(0, 3), gates: [], artifacts: LEFT, canWrite: true };
+  if (at.endsWith("/run/8")) return { run: { ...ENDED, state: "FAILURE" }, jobs: [...JOBS.slice(0, 3), JOBS[4]], gates: [], artifacts: LEFT, canWrite: true };
+  if (at.endsWith("/run/7")) return { run: { ...ENDED, id: 7, state: "FAILURE" }, jobs: [], gates: [], artifacts: [], canWrite: true };
   if (at.endsWith("/find")) {
     const text = "\n// NewClient makes a client that talks to host.\nfunc NewClient(host string, opts ...Option) (*Client, error) {\n\tif host == \"\" {\n";
     return { total: 12, more: true, rows: [{ path: "internal/browser/browser.go", pieces: [{ text, words: ["NewClient", "NewClient"] }, { text: "\tclient, err := NewClient(cfg.Host(), WithTimeout(30*time.Second))", words: ["NewClient"] }] },
@@ -517,14 +518,17 @@ function answer(url) {
   await shot("runs");
   await open("/run/cli/cli/9", "details.card");
   await shot("run");
-  await page.locator("details.card", { hasText: "binaries" }).getByRole("button", { name: "Log" }).click();
-  await page.locator(".log").waitFor();
-  await page.locator("details.card", { hasText: "binaries" }).evaluate((e) => e.scrollIntoView());
+  await page.locator(".log .bad").first().waitFor();
+  await page.locator("details.card", { hasText: "binaries" }).first().evaluate((e) => e.scrollIntoView());
   await shot("run-log");
   await page.getByRole("button", { name: "Approve" }).click();
   await shot("run-asked");
-  await open("/run/cli/cli/8", "details.card");
+  await open("/run/cli/cli/7", "h1");
+  await shot("run-without-jobs");
+  await open("/run/cli/cli/8", ".log .bad");
+  await shot("run-failed");
   await page.locator("details.card", { hasText: "Artifacts" }).locator("summary").click();
+  await page.locator("details.card", { hasText: "Artifacts" }).evaluate((e) => e.scrollIntoView({ block: "end" }));
   await shot("run-ended");
   missing = [{ account: "cli", url: "https://github.com/organizations/cli/settings/installations/1",
     permissions: [{ name: "Actions", what: "runs, their logs, and starting them again" }, { name: "Deployments", what: "approving releases" }] }];

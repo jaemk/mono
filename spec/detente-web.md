@@ -235,8 +235,8 @@ again a few times.
 A GitHub Actions check (not another app's) that failed or was cancelled shows its job's log, from the end of
 its line, and re-runs the failed jobs of its workflow run, once for each run and not while others of it go on. The last 1000 lines are read, and shown from 60 before the first error of the
 step that failed (the first line that is one between its `Run` title and the first the runner marks as an
-error), which is in view; the earlier ones are a tap away, and Next error goes through the errors shown. The
-lines are shown without timestamps, terminal color codes, and the runner's markers (`##[group]`, `[command]`);
+error), which is in view; the earlier ones are a tap away at its top, and Next error goes through the errors
+shown. The lines wrap, or not with "Wrap", as the code's do. They are shown without timestamps, terminal color codes, and the runner's markers (`##[group]`, `[command]`);
 an `##[error]` line starts with `error:`. Titles are bold, and the errors and warnings of compilers and tests
 have their color.
 
@@ -506,7 +506,7 @@ comment, approve, and mark files viewed in a browser through the server.
 
 ### DWEB-64
 `/run/OWNER/NAME/ID` shows a GitHub Actions run: how it stands, its jobs (those that failed first, then those
-still to finish) with their steps and the end of each log, and what it waits for. One who may approves or rejects each environment it waits
+still to finish) with their steps and the end of each log (DWEB-120), and what it waits for. One who may approves or rejects each environment it waits
 to deploy to, with a comment, once they said they are sure; for others it says who may. With write
 access it can be cancelled (asked about first), started again whole, by its failed jobs, or by one
 job, and let start when a first-time contributor's. While it goes on it is read again every 10
@@ -841,3 +841,11 @@ A pull request read again on the page, by the banner, Refresh, "Resolve all", or
 comments, shows the same line of the same file as before at the same height, or the review when that was in
 sight. Where the line is gone it is the file, and where the file is, the start of the files. A reader who
 moves on while it is read stays there.
+
+### DWEB-120
+A run says beside how it stands how many of its jobs failed, or are done while it goes on ("failed: 2 of 14
+jobs"). The first job that failed is open, on the step that failed, what was noted, and its log, which is read
+without being asked for; the other jobs are a line each, and one that failed shows its log once it is opened.
+The steps that passed, were skipped, or are still to come are one closed line that counts them ("12 steps
+passed, 3 skipped"), unless they are all there is. A run without jobs says that none ran, and when it failed
+that the workflow file may have a mistake, with a link to GitHub, which says what it is.

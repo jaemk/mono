@@ -2162,13 +2162,13 @@
       if (start + i === first) error = shown;
       return [i > 0 && "\n", ...(shown ? [shown] : said)];
     });
-    const log = el("pre", { class: "log", tabindex: "0", "aria-label": "Log" }, drawn(from, lines.length));
-    const earlier = from > 0 && el("button", { type: "button", on: { click: () => {
+    // Those before it are asked for where they are missed: at its top.
+    const earlier = from > 0 && el("button", { type: "button", class: "plain", on: { click: () => {
       const below = log.scrollHeight - log.scrollTop;
-      log.prepend(...present([drawn(0, from), "\n"]));
+      earlier.replaceWith(...present([drawn(0, from), "\n"]));
       log.scrollTop = log.scrollHeight - below;
-      earlier.remove();
     } } }, plural(from, "earlier line"));
+    const log = el("pre", { class: "log", tabindex: "0", "aria-label": "Log" }, earlier, drawn(from, lines.length));
     // It is put a few lines down: what led to it is above, and what it says of itself below.
     const to = (line) => { log.scrollTop += line.getBoundingClientRect().top - log.getBoundingClientRect().top - log.clientHeight / 5; };
     let shown = 0;
@@ -2179,12 +2179,16 @@
       count.textContent = `${shown + 1} of ${errors.length}`;
     } } }, "Next error ");
     const count = el("span", { class: "small muted" }, `1 of ${errors.length}`);
-    return { element: el("div", { class: "logged" }, (earlier || next) && el("div", { class: "buttons" }, earlier, next, next && count), log), aim() {
+    const aim = () => {
       shown = Math.max(0, errors.indexOf(error));
       count.textContent = `${shown + 1} of ${errors.length}`;
       if (error) to(error);
       else log.scrollTop = log.scrollHeight;
-    } };
+    };
+    // Its lines wrap as the code's do, and are elsewhere once that is turned.
+    const wraps = wrapToggle(log, "short");
+    wraps.addEventListener("change", aim);
+    return { element: el("div", { class: "logged" }, el("div", { class: "buttons" }, next, next && count, wraps), log), aim };
   }
 
   /**
@@ -5166,6 +5170,8 @@
 
   /** Whether a run or job in `state` has not ended. */
   const underWay = (state) => ["QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED", "PENDING"].includes(state);
+  /** Whether one in `state` went wrong by itself: one cancelled was stopped, most often for another. */
+  const broke = (state) => state !== "CANCELLED" && STATES[state]?.[0] === "bad";
   /** What started a run, by the name GitHub has for it. */
   const STARTED = { workflow_dispatch: "started by hand", schedule: "on a schedule", pull_request: "for a pull request",
     pull_request_target: "for a pull request", merge_group: "for the merge queue", repository_dispatch: "started by an app" };
@@ -5275,44 +5281,85 @@
 
     const buttons = () => found.canWrite && el("div", { class: "pad" }, el("div", { class: "buttons" },
       goes() && asked("Cancel run", "Cancel this run? Its jobs stop where they are.", () => ({ action: "cancel" }), "Cancelling."),
-      ["FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE"].includes(found.run.state) && does("Re-run failed jobs", { action: "rerun_failed" }, "Started again."),
+      found.jobs.length > 0 && ["FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE"].includes(found.run.state) && does("Re-run failed jobs", { action: "rerun_failed" }, "Started again."),
       !goes() && found.run.state !== "ACTION_REQUIRED" && does("Re-run all jobs", { action: "rerun" }, "Started again.")));
 
+    /** How the run stands, and how many of its jobs say so. */
+    const standing = () => {
+      const { run: { state: is }, jobs: all } = found;
+      const how = state(is);
+      const failed = all.filter((job) => broke(job.state)).length;
+      const of = (n, what = "") => `: ${n} of ${all.length} jobs${what}`;
+      const count = all.length < 2 ? "" : failed ? of(failed, broke(is) ? "" : " failed")
+        : is === "IN_PROGRESS" ? of(all.filter((job) => !underWay(job.state)).length, " done") : "";
+      return el("span", { class: `chip ${how.className}` }, how.textContent, count);
+    };
+
     // What failed is why one looks: those jobs are first, then those still to finish.
-    const order = (job) => ({ bad: 0, wait: 1 })[STATES[job.state]?.[0]] ?? 2;
+    const order = (job) => (broke(job.state) ? 0 : underWay(job.state) ? 1 : job.state === "CANCELLED" ? 2 : 3);
     const inOrder = () => [...found.jobs].sort((a, b) => order(a) - order(b));
+    /** How a step stands: one that waits for those before it is pending to GitHub. */
+    const stateOf = (step) => (step.state === "PENDING" ? "QUEUED" : step.state);
+    /** Whether there is nothing to look at in a step. */
+    const calm = (step) => ["SUCCESS", "SKIPPED", "NEUTRAL", "QUEUED"].includes(stateOf(step));
+    const stepRow = (step) => el("div", { class: "check" }, step.name, " ", state(stateOf(step)), " ",
+      step.completedAt && step.state !== "SKIPPED" && el("span", { class: "muted small" }, took(step.startedAt, step.completedAt)));
     /** A job's card, which stays on the page with the log read in it while the run is read again. */
     const jobCard = () => {
-      let [job, drawn, byHand] = [null, null, false];
-      const [title, steps, tools] = [el("span", {}), el("div", {}), el("div", { class: "buttons" })];
+      let [job, drawn, asked] = [null, null, false];
+      const [title, steps, holder, tools] = [el("span", {}), el("div", {}), el("div", {}), el("div", { class: "buttons" })];
       const said = el("span", { class: "small", role: "status" });
-      const holder = el("div", { class: "said-by" });
-      const show = shows("Log", holder, said, async () => {
-        const [notes, read] = await Promise.all([
-          state(job.state).className === "bad" ? noted(job.id, found.run.head).catch(() => []) : [],
-          ask(`${api}/job/${job.id}/log`).catch((error) => { throw Object.assign(error, { github: job.url }); })]);
-        const log = logBox(read);
-        holder.replaceChildren(...notes, log.element);
-        log.aim();
+      const [tally, others] = [el("summary", { class: "small muted" }), el("div", {})];
+      const rest = el("details", { class: "quiet" }, tally, others);
+      const ran = () => job.completedAt && job.state !== "SKIPPED";
+      /** Shows the job's log, with its place kept until it is here. */
+      const readLog = () => act([], said, async () => {
+        asked = true;
+        show.hidden = true;
+        holder.replaceChildren(el("pre", { class: "log" }));
+        try {
+          const [notes, read] = await Promise.all([
+            broke(job.state) || job.state === "CANCELLED" ? noted(job.id, found.run.head).catch(() => []) : [],
+            ask(`${api}/job/${job.id}/log`).catch((error) => { throw Object.assign(error, { github: job.url }); })]);
+          const log = logBox(read);
+          holder.replaceChildren(...notes, log.element);
+          log.aim();
+          if (pressed === show) holder.querySelector(".log")?.focus({ preventScroll: true });
+        } catch (error) {
+          holder.replaceChildren();
+          show.hidden = false;
+          throw error;
+        }
       });
-      const box = card(title, false, steps, tools, holder);
-      box.querySelector("summary").addEventListener("click", () => { byHand = true; });
+      const show = el("button", { type: "button", on: { click: readLog } }, "Log");
+      const box = card(title, false, steps, said, holder, tools, rest);
+      /** Reads the log of one that failed once its card is open: that is what one opens it for. */
+      const look = () => { if (box.open && broke(job.state) && ran() && !asked) readLog(); };
+      box.addEventListener("toggle", look);
       const draw = (now) => {
         const is = JSON.stringify([now, goes(), found.canWrite]);
         if (is === drawn) return;
+        const first = !drawn;
         [job, drawn] = [now, is];
-        const ran = job.completedAt && job.state !== "SKIPPED";
         title.replaceChildren(...present([job.name, " ", state(job.state), " ",
           job.startedAt && job.state !== "SKIPPED" && job.state !== "QUEUED" && el("span", { class: "muted small" }, took(job.startedAt, job.completedAt))]));
-        steps.replaceChildren(...(job.steps.length ? job.steps.map((step) => el("div", { class: "check" }, step.name, " ", state(step.state), " ",
-          step.completedAt && step.state !== "SKIPPED" && el("span", { class: "muted small" }, took(step.startedAt, step.completedAt))))
-          : [el("p", { class: "muted small" }, "No steps.")]));
-        tools.replaceChildren(...present([ran && show, !goes() && ran && found.canWrite && does("Re-run job", { action: "rerun_job", job: job.id }, "Started again."), said]));
-        if (!byHand) box.open = state(job.state).className === "bad";
+        steps.replaceChildren(...(job.steps.length ? job.steps.filter((step) => !calm(step)).map(stepRow) : [el("p", { class: "muted small" }, "No steps.")]));
+        const quiet = job.steps.filter(calm);
+        const counted = new Map();
+        for (const step of quiet) counted.set(stateOf(step), (counted.get(stateOf(step)) || 0) + 1);
+        tally.textContent = [...counted].map(([is, count], at) => `${at ? count : plural(count, "step")} ${STATES[is][1]}`).join(", ");
+        others.replaceChildren(...quiet.map(stepRow));
+        rest.hidden = !quiet.length;
+        // Of one where nothing else is to be seen they are what it is opened for.
+        if (first) rest.open = quiet.length === job.steps.length;
+        tools.replaceChildren(...present([ran() && show, !goes() && ran() && found.canWrite && does("Re-run job", { action: "rerun_job", job: job.id }, "Started again.")]));
+        look();
       };
       return { box, draw, place: () => order(job) };
     };
     const jobs = el("div", {});
+    /** The job whose card was opened for the reader: the first that failed, as the others often say the same. */
+    let led = null;
     const cards = new Map();
     // A card that is moved loses its log's place, so only those of jobs that come elsewhere are.
     const drawJobs = () => {
@@ -5332,6 +5379,11 @@
         else jobs.insertBefore(box, next);
       }
       if (on !== document.activeElement && jobs.contains(on)) on.focus({ preventScroll: true });
+      const [first] = inOrder();
+      if (first && broke(first.state) && !cards.has(led)) {
+        led = first.id;
+        cards.get(led).box.open = true;
+      }
     };
     drawJobs();
     page.parts.push(drawJobs);
@@ -5340,7 +5392,7 @@
     show(
       el("header", { class: "pad" },
         live(page, () => el("h1", {}, titled(found.run.title || found.run.workflow, true))),
-        live(page, () => el("div", { class: "facts small" }, state(found.run.state),
+        live(page, () => el("div", { class: "facts small" }, standing(),
           el("span", {}, `${found.run.workflow} #${found.run.number}`, found.run.attempt > 1 && `, attempt ${found.run.attempt}`),
           by(found.run.actor, found.run.startedAt, Date.now(), true),
           el("span", { class: "muted" }, startedBy(found.run.event)),
@@ -5350,8 +5402,10 @@
           el("a", { href: `/commit/${at}/${found.run.head}` }, el("code", {}, String(found.run.head).slice(0, 7))),
           found.run.pulls.map((number) => el("a", { href: `/pr/${at}/${number}` }, `#${number}`))))),
       live(page, waits, () => JSON.stringify([found.gates, found.run.state, found.canWrite])),
-      live(page, buttons, () => JSON.stringify([found.run.state, found.canWrite])), status,
+      live(page, buttons, () => JSON.stringify([found.run.state, found.canWrite, found.jobs.length])), status,
       jobs,
+      live(page, () => !found.jobs.length && found.run.state !== "ACTION_REQUIRED" && el("p", { class: "pad muted" }, goes() ? "No job has started yet." : "No job ran.",
+        broke(found.run.state) && [" The workflow file may have a mistake. ", outside(found.run.url, "Open on GitHub")])),
       live(page, () => found.artifacts?.length > 0 && card(`Artifacts (${found.artifacts.length})`, false, found.artifacts.map((artifact) =>
         el("div", { class: "check" }, artifact.expired ? artifact.name : outside(artifact.url, artifact.name), " ",
           el("span", { class: "muted small" }, artifact.expired ? "expired" : sized(artifact.size))))), () => JSON.stringify(found.artifacts)));

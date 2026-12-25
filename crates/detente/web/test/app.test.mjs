@@ -2990,7 +2990,7 @@ test("a failed check says what it noted, and its log starts near the first error
   button(lint, "Log").click();
   await settle(window);
   const log = lint.querySelector(".log");
-  assert.equal(log.textContent.split("\n")[0], "line 37");
+  assert.match(log.textContent, /^37 earlier linesline 37\n/, "those before it are asked for at its top");
   assert.deepEqual([...log.querySelectorAll(".bad, .wait, b")].map((e) => [e.className, e.textContent]),
     [["", "Run cargo test"], ["", "line 95"], ["bad", "error[E0308]: mismatched types"], ["wait", "warning: old"], ["bad", "error: it failed"]]);
   const next = [...lint.querySelectorAll("button")].find((b) => b.textContent.startsWith("Next error"));
@@ -5735,6 +5735,7 @@ test("a run that ended says how long it took, what started it, and what it left"
   assert.match(view.querySelector(".facts").textContent, /started by hand.*took 3m 0s.*main/);
   assert.equal(view.querySelector(".facts a:not(.who)").getAttribute("href"), "/runs/o/r?branch=main");
   assert.match(view.querySelector("details.card .check").textContent, /clippy failed 42s/);
+  assert.equal(view.querySelector(".facts .chip").textContent, "failed", "of one job there is nothing to count");
   const left = [...view.querySelectorAll("details.card")].at(-1);
   assert.match(left.textContent, /Artifacts \(2\).*site.*2 KB.*old.*expired/);
   assert.deepEqual([...left.querySelectorAll("a")].map((a) => a.getAttribute("href")), [artifacts[0].url]);
@@ -5767,9 +5768,9 @@ test("a run waiting to deploy is approved once it is sure, with a comment", asyn
     [["lint failed 2h 4m", true], ["publish waiting", false], ["build passed 2m 3s", false], ["docs skipped", false]]);
   assert.deepEqual(jobs.map((j) => Boolean(button(j, "Log"))), [true, false, true, false]);
   assert.equal(button(view, "Re-run job"), undefined, "not while the run goes on");
-  button(jobs[0], "Log").click();
   await settle(window);
   assert.equal(jobs[0].querySelector(".log").textContent, "error: unused");
+  assert.equal(button(jobs[0], "Log").hidden, true);
 
   // The comment is with what the reader can approve, before what they cannot.
   assert.equal(waits.querySelector("input").nextSibling.textContent, "Waits to deploy to staging, which needs bo or ops.");
@@ -5815,7 +5816,7 @@ test("a job's log stays where it is while the other jobs of its run go on", asyn
   const { view, window } = await page("/run/o/r/9", given, (w) => { w.setInterval = (f) => ticks.push(f); });
   const titles = () => [...view.querySelectorAll("details.card > summary")].map((s) => s.textContent.trim());
   assert.deepEqual(titles(), ["lint failed 2h 4m", ...titles().slice(1, 3), "build passed 2m 3s"]);
-  for (const name of ["lint", "build"]) button(card(view, name), "Log").click();
+  button(card(view, "build"), "Log").click();
   card(view, "docs").querySelector("summary").click();
   await settle(window);
   const logs = [...view.querySelectorAll(".log")];
@@ -5828,20 +5829,80 @@ test("a job's log stays where it is while the other jobs of its run go on", asyn
   };
   // One goes on by a step, then it is done and the other has failed.
   await read([{ ...test, steps: [{ name: "compile", state: "SUCCESS" }] }, { ...test, id: 22, name: "docs" }, JOBS[0], lint]);
-  assert.match(card(view, "test").textContent, /compile passed/);
+  assert.match(card(view, "test").textContent, /1 step passed.*compile passed/s);
   const done = { state: "SUCCESS", completedAt: "2026-12-20T01:01:00Z" };
   await read([{ ...test, ...done }, { ...test, ...done, id: 22, name: "docs", state: "FAILURE" }, JOBS[0], lint]);
   assert.deepEqual(titles(), ["docs failed 1m 0s", "lint failed 2h 4m", "test passed 1m 0s", "build passed 2m 3s"]);
-  assert.deepEqual([...view.querySelectorAll(".log")], logs);
+  await settle(window);
+  assert.deepEqual([...view.querySelectorAll(".log")], logs, "the log of the one that failed since could not be read");
   assert.ok(!moved.some((node) => node.contains?.(logs[0]) || node.contains?.(logs[1])), "neither was taken out of the page");
   assert.equal(window.document.activeElement, logs[1]);
   assert.ok(card(view, "docs").open);
   // The button one is at stays that when others come beside it, and jobs that are gone go.
-  button(card(view, "lint"), "Log").focus();
-  await read([JOBS[0], lint], "FAILURE");
-  assert.deepEqual(titles(), ["lint failed 2h 4m", "build passed 2m 3s"]);
-  assert.ok(button(card(view, "lint"), "Re-run job"));
-  assert.equal(window.document.activeElement, button(card(view, "lint"), "Log"));
+  assert.equal(button(card(view, "docs"), "Log").hidden, false, "it can be asked for again");
+  button(card(view, "docs"), "Log").focus();
+  await read([{ ...test, ...done, id: 22, name: "docs", state: "FAILURE" }, lint], "FAILURE");
+  assert.deepEqual(titles(), ["docs failed 1m 0s", "lint failed 2h 4m"]);
+  assert.ok(button(card(view, "docs"), "Re-run job"));
+  assert.equal(window.document.activeElement, button(card(view, "docs"), "Log"));
+});
+
+test("the first job that failed is opened on its failed step and its log, the rest is a line to open", async () => {
+  const step = (name, state) => ({ name, state, startedAt: "2026-12-20T01:00:00Z", completedAt: state === "PENDING" ? null : "2026-12-20T01:00:42Z" });
+  const [build, lint] = JOBS;
+  const steps = [step("Checkout", "SUCCESS"), step("Install", "SUCCESS"), step("Test", "FAILURE"), step("Upload", "SKIPPED")];
+  const jobs = [build, { ...lint, id: 31, name: "stopped", state: "CANCELLED", steps: [step("Test", "CANCELLED")] }, { ...lint, steps }, { ...lint, id: 32, name: "lint too", steps }];
+  const given = { "/api/repo/o/r/run/9": { run: aRun({ state: "FAILURE" }), jobs, gates: [], canWrite: false },
+    "/api/repo/o/r/job/12/log": { lines: [...Array.from({ length: 80 }, (_, n) => `line ${n}`), "error: unused"] }, "/api/repo/o/r/job/32/log": { lines: ["error: here too"] } };
+  const { view, window, asked } = await page("/run/o/r/9", given);
+  await settle(window);
+  assert.equal(view.querySelector(".facts .chip").textContent, "failed: 2 of 4 jobs");
+  assert.deepEqual([...view.querySelectorAll("details.card")].map((job) => [job.querySelector("summary").textContent.trim().split(" ").slice(0, -2).join(" "), job.open]),
+    [["lint failed", true], ["lint too failed", false], ["stopped cancelled", false], ["build passed", false]]);
+  // What passed is one line, after what went wrong and what the log says of it.
+  const first = card(view, "lint");
+  const rest = first.querySelector("details.quiet");
+  assert.equal(rest.querySelector("summary").textContent, "2 steps passed, 1 skipped");
+  assert.equal(rest.open, false);
+  assert.deepEqual([...first.querySelectorAll(".check")].filter((row) => !rest.contains(row)).map((row) => row.textContent.trim()), ["Test failed 42s"]);
+  assert.match(first.querySelector(".log").textContent, /error: unused$/);
+  assert.ok(first.querySelector(".log").compareDocumentPosition(rest) & window.Node.DOCUMENT_POSITION_FOLLOWING);
+  // Its lines wrap until the reader says else, for every log.
+  const wrap = first.querySelector(".wrap input");
+  assert.deepEqual([wrap.checked, first.querySelector(".log").classList.contains("nowrap")], [true, false]);
+  wrap.click();
+  assert.ok(first.querySelector(".log").classList.contains("nowrap"));
+  // Another's log is read once it is looked at.
+  const logs = () => asked.filter((a) => a.endsWith("/log"));
+  assert.deepEqual(logs(), ["GET /api/repo/o/r/job/12/log"]);
+  const [, second] = view.querySelectorAll("details.card");
+  second.querySelector("summary").click();
+  await settle(window);
+  assert.deepEqual(logs().slice(1), ["GET /api/repo/o/r/job/32/log"]);
+  assert.equal(second.querySelector(".log").textContent, "error: here too");
+  assert.ok(second.querySelector(".log").classList.contains("nowrap"));
+});
+
+test("a run says how far it is, and that no job ran", async () => {
+  const run = async (state, jobs, canWrite = false) => {
+    const { view } = await page("/run/o/r/9", { "/api/repo/o/r/run/9": { run: aRun({ state }), jobs, gates: [], canWrite } });
+    return view;
+  };
+  const going = { id: 21, name: "test", state: "IN_PROGRESS", startedAt: when, completedAt: null,
+    steps: [{ name: "Checkout", state: "SUCCESS", startedAt: when, completedAt: when }, { name: "Test", state: "IN_PROGRESS" }, { name: "Upload", state: "PENDING" }] };
+  const chip = (view) => view.querySelector(".facts .chip").textContent;
+  const shown = await run("IN_PROGRESS", [JOBS[0], going]);
+  assert.equal(chip(shown), "running: 1 of 2 jobs done");
+  assert.match(card(shown, "test").textContent, /Test running.*1 step passed, 1 queued/s, "a step not begun is not said to run");
+  assert.equal(chip(await run("IN_PROGRESS", [JOBS[1], going])), "running: 1 of 2 jobs failed");
+  assert.equal(chip(await run("SUCCESS", [JOBS[0], JOBS[2]])), "passed");
+
+  const broken = await run("FAILURE", [], true);
+  assert.match(broken.textContent, /No job ran\. The workflow file may have a mistake\. Open on GitHub/);
+  assert.equal([...broken.querySelectorAll("a")].at(-1).href, "https://github.com/o/r/actions/runs/9");
+  assert.deepEqual([button(broken, "Re-run failed jobs"), Boolean(button(broken, "Re-run all jobs"))], [undefined, true]);
+  assert.match((await run("SKIPPED", [])).textContent, /No job ran\.$/);
+  assert.match((await run("QUEUED", [])).textContent, /No job has started yet\./);
 });
 
 test("a run says what was refused, and offers a reader nothing to press", async () => {

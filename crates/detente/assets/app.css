@@ -338,10 +338,15 @@ p[role=status]:empty { display: none; }
 .label button { border: 0; background: none; padding: 0 6px; }
 .log {
   width: 100%; max-height: 50vh; overflow: auto; margin: 6px 0 0; padding: 8px; font-size: 0.8em;
-  background: var(--panel); border: 1px solid var(--line); border-radius: 6px; white-space: pre;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere;
 }
+.log.nowrap { white-space: pre; overflow-wrap: normal; }
+/* Its place until it is read. */
+.log:empty { height: 50vh; }
+.log > .plain { display: block; padding: 12px 0; user-select: none; }
 .said-by { flex: 0 0 100%; min-width: 0; }
 .logged { margin-top: 8px; }
+.logged .wrap { margin-left: auto; padding: 0; }
 .noted { margin: 8px 0; padding-left: 10px; border-left: 3px solid currentColor; font-size: 0.9em; }
 .noted > a { display: block; padding: 10px 0; overflow-wrap: anywhere; }
 .noted > b, .noted > .message { display: block; color: var(--text); overflow-wrap: anywhere; white-space: pre-wrap; }
