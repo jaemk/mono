@@ -67,8 +67,10 @@ fn leads(node: &Value, github: &str) -> (Option<String>, Option<String>) {
             Some(sha) if commit_ok(sha) => format!("/commit/{repo}/{sha}"),
             _ => format!("/commits/{repo}"),
         },
-        // Neither says which one it is.
-        ("Release", _) => format!("/releases/{repo}"),
+        ("Release", Some((_, id))) => format!("/releases/{repo}?id={id}"),
+        ("CheckSuite" | "WorkflowRun", Some(("runs", id))) => format!("/run/{repo}/{id}"),
+        // Of these it can be left out which one it is.
+        ("Release", None) => format!("/releases/{repo}"),
         ("CheckSuite" | "WorkflowRun", _) => format!("/runs/{repo}"),
         (kind, _) => {
             let place = match kind {
@@ -328,8 +330,21 @@ mod tests {
                 "/commit/o/r/0123456789012345678901234567890123456789",
             ),
             ("Commit", Value::Null, Value::Null, "/commits/o/r"),
-            ("Release", at("releases/5"), Value::Null, "/releases/o/r"),
+            (
+                "Release",
+                at("releases/5"),
+                Value::Null,
+                "/releases/o/r?id=5",
+            ),
+            ("Release", Value::Null, Value::Null, "/releases/o/r"),
             ("CheckSuite", Value::Null, Value::Null, "/runs/o/r"),
+            ("CheckSuite", at("check-suites/6"), Value::Null, "/runs/o/r"),
+            (
+                "WorkflowRun",
+                at("actions/runs/9"),
+                Value::Null,
+                "/run/o/r/9",
+            ),
             (
                 "Discussion",
                 Value::Null,

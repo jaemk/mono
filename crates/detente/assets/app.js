@@ -6858,7 +6858,15 @@
   /** A repository's releases, or the one of a tag (DWEB-79). */
   async function releasesPage(owner, repo) {
     const at = `${owner}/${repo}`;
-    const tag = new URLSearchParams(location.search).get("tag");
+    const asked = new URLSearchParams(location.search);
+    let tag = asked.get("tag");
+    // A notification names one by its id. All are listed when that one can not be read.
+    const known = !tag && asked.get("id") && await ask(`/api/repo/${at}/releases?${new URLSearchParams({ id: asked.get("id") })}`).catch(() => null);
+    if (known) {
+      tag = known.rows[0].tag;
+      window.history.replaceState(window.history.state, "", `${location.pathname}?${new URLSearchParams({ tag })}`);
+      masthead();
+    }
     const compare = (from, to, label) => el("a", { href: `/compare/${at}/${encodeURIComponent(from)}...${encodeURIComponent(to)}` }, label);
     // The one listed before is compared with the next one out, which is older.
     let newer = null;
@@ -6884,11 +6892,11 @@
         el("b", {}, a.name), el("span", { class: "facts small muted" }, el("span", {}, sized(a.size)), el("span", {}, plural(a.downloads, "download")))))));
       return made;
     };
-    const made = await paged((page) => ask(`/api/repo/${at}/releases?${new URLSearchParams(tag ? { tag } : { page })}`), row, "No releases yet.");
+    const made = await paged(async (page) => known || ask(`/api/repo/${at}/releases?${new URLSearchParams(tag ? { tag } : { page })}`), row, "No releases yet.");
     // One that only tags its versions has those to look at.
     const tags = el("div", {});
-    if (!tag && !newer) ask(`/api/repo/${at}/refs`).then((known) => {
-      if (known.tags.length) tags.replaceChildren(card(`Tags (${known.tags.length})`, true, known.tags.map((name) => el("a", { class: "row", href: `/code/${at}?${new URLSearchParams({ ref: name })}` }, el("b", {}, name)))));
+    if (!tag && !newer) ask(`/api/repo/${at}/refs`).then((refs) => {
+      if (refs.tags.length) tags.replaceChildren(card(`Tags (${refs.tags.length})`, true, refs.tags.map((name) => el("a", { class: "row", href: `/code/${at}?${new URLSearchParams({ ref: name })}` }, el("b", {}, name)))));
     }, () => {});
     document.title = `${tag || "Releases"} - ${at}`;
     show(el("header", { class: "pad" }, el("h1", {}, tag ? "Release" : "Releases"), tag && el("div", { class: "facts small" }, el("a", { href: `/releases/${at}` }, "All releases"))), made, tags);

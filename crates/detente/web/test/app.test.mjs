@@ -7224,6 +7224,13 @@ test("releases are listed with what is in them, and compared with the ones befor
   assert.deepEqual([file.textContent, file.href], ["a.zip2 KB1 download", assets[0].url]);
   const one = await page("/releases/o/r?tag=a/v1", { "/api/repo/o/r/releases?tag=a%2Fv1": { rows: [rows[3]], more: false } });
   assert.deepEqual([one.view.querySelector("h1").textContent, one.view.querySelector("details").open, one.view.querySelector("header a").getAttribute("href")], ["Release", true, "/releases/o/r"]);
+  // As a notification names it, with the address of its tag from then on, or else all.
+  const byId = await page("/releases/o/r?id=5", { "/api/repo/o/r/releases?id=5": { rows: [rows[3]], more: false } });
+  assert.deepEqual([byId.view.querySelector("h1").textContent, byId.view.querySelectorAll("details.card").length], ["Release", one.view.querySelectorAll("details.card").length]);
+  assert.equal(byId.window.location.search, "?tag=a%2Fv1");
+  assert.equal(byId.top.querySelector("a[target]").href, "https://github.com/o/r/releases/tag/a%2Fv1");
+  const gone = await page("/releases/o/r?id=6", { "/api/repo/o/r/releases?id=6": [404, { error: "gone" }], "/api/repo/o/r/releases?page=1": { rows, more: false } });
+  assert.equal(gone.view.querySelector("h1").textContent, "Releases");
   const none = await page("/releases/o/r", { "/api/repo/o/r/releases?page=1": { rows: [], more: false } });
   assert.match(none.view.textContent, /No releases yet\./);
   const tagged = await page("/releases/o/r", { "/api/repo/o/r/releases?page=1": { rows: [], more: false }, "/api/repo/o/r/refs": { default: "main", branches: ["main"], tags: ["v2", "v1"], more: false } });

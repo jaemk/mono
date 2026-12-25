@@ -644,7 +644,9 @@ title, leading to it, and beside that the blame of the file before that commit. 
 
 ### DWEB-79
 `/releases/OWNER/NAME` lists a repository's releases, 10 at a time, the latest open: what is new in it,
-its files, its code, and the changes since the one before and not released yet. `?tag=` shows one. A
+its files, its code, and the changes since the one before and not released yet. `?tag=` shows one, and so
+does `?id=`, as a notification names it, which becomes the address of its tag; when that one can not be read
+all are listed. A
 repository without releases has its tags there. The top of a repository's code leads to them. GitHub's
 paths of all these lead to the pages.
 
@@ -688,7 +690,8 @@ in, or all, 50 at a time. Each says why GitHub sent it, what asks something of t
 and how its pull request or issue stands. A tap opens it, at the comment it is for, and marks it read;
 the circle beside it marks it done, which takes it off the list. All can be marked read (asked first), but
 for those that came since the list was read; of those they take part in, the ones listed are, and the
-question says how many. The list is then read again in place. What has no page here leads to GitHub. The first page has a
+question says how many. The list is then read again in place. One of a release or a run leads to
+that one when GitHub names it. What has no page here leads to GitHub. The first page has a
 bell with how many are not read. When there are more repositories than one, those of one can be chosen
 (`repo=OWNER/NAME`), and marked read. GitHub gives them to an OAuth app's token only (DWEB-48): signed in with
 the GitHub App there is no bell, and the page says so and offers the other sign in.
