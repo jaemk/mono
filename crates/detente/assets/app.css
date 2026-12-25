@@ -790,8 +790,23 @@ button.good.primary.busy::after { border-color: var(--bg) transparent var(--bg) 
 .stands > .icon { flex: none; width: 20px; height: 20px; margin-top: 2px; stroke-width: 3; }
 .stands:not(.good, .merged)::before { content: ""; flex: none; width: 10px; height: 10px; margin: 7px 5px 0; border-radius: 50%; background: currentColor; }
 .stands.merged { color: light-dark(#7a3cc4, #b083f0); font-weight: 600; }
-.compose > .buttons > .look { min-height: 44px; padding: 8px 8px 8px 2px; }
-.compose:has(> textarea:placeholder-shown) > .buttons > .look { display: none; }
+/* One row at 360px, with slack for a wider font. */
+.aids { display: flex; align-items: center; margin-top: -8px; font: 15px/1.45 system-ui, sans-serif; }
+.aids > button { min-height: 44px; padding: 8px 6px; }
+.aids > button:last-child { margin-right: -6px; }
+.marks { display: flex; margin: 0 auto 0 -8px; }
+.marks + button { margin-left: auto; }
+.marks > button { flex: none; width: 36px; min-height: 44px; padding: 0; border: 0; background: none; color: var(--muted); }
+.marks > :last-child:has(> span) { color: var(--accent); }
+.marks span { display: none; }
+@media (max-width: 339px) { .marks > button { width: 31px; } }
+@media (min-width: 380px) {
+  .marks > :has(> span) { width: auto; padding: 0 8px; font-size: 15px; text-decoration: underline; }
+  .marks span { display: inline; }
+  .marks .icon:has(+ span) { display: none; }
+}
+@media (hover: hover) { .marks > button:hover { color: var(--accent); } }
+:is(.thread, #review) .compose:not(.used):has(> textarea:placeholder-shown) > .aids { display: none; }
 :is(.thread, #review) .compose:not(.used) > textarea:placeholder-shown { min-height: 44px; height: 44px; }
 .compose.quiet:not(.used):has(> textarea:placeholder-shown) > .buttons { display: none; }
 .lead { display: flex; margin-top: 8px; }
@@ -816,7 +831,7 @@ button.good.primary.busy::after { border-color: var(--bg) transparent var(--bg) 
   .sure.merging > .buttons > *, #merge > .pad > .buttons > *, .rest > .buttons:not(.sure) > * { flex: 1 1 40%; }
   /* In one row, as those under a file. */
   #review .compose > .buttons { gap: 6px; }
-  #review .compose > .buttons > button:not(.look) { flex: 1 1 auto; padding: 8px 4px; font-size: clamp(13px, 4vw, 16px); }
+  #review .compose > .buttons > button { flex: 1 1 auto; padding: 8px 4px; font-size: clamp(13px, 4vw, 16px); }
 }
 textarea {
   display: block; width: 100%; min-height: 88px; padding: 8px 10px; resize: vertical;
