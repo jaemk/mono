@@ -100,9 +100,10 @@ of more than 10 files finds those with some words in their path.
 Buttons at the bottom go to the next open thread ("Threads n") and the next file not viewed
 ("Files n"; to the next of any when all are viewed), an arrow beside each goes back, and "Review n"
 goes to the review box, n being the comments pending. Back goes to viewed files too, and from within
-a file to its start. From a thread resolved since, both go on from where it is. The files near it get
-their lines first, so it stays where it was scrolled to; those further off get theirs when they are
-near the screen.
+a file to its start. Threads are gone through in the order they have on the page: from the one gone
+to last while it is in sight, also when it was resolved since, else from the top of the screen. The
+files near it get their lines first, so it stays where it was scrolled to; those further off get
+theirs when they are near the screen.
 
 ### DWEB-15
 Where GitHub has more than is shown (files past 3000, older comments, more threads), the page

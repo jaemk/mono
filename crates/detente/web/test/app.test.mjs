@@ -5323,6 +5323,38 @@ test("the bar has what can be used: marking the file read without threads, mergi
   assert.equal(waits.scrolled.at(-1).id, "review");
 });
 
+test("threads are gone through as the page has them, from what is on the screen", async () => {
+  const nodes = [thread({ id: "T4", path: "b.rs", line: 2 }), thread({ id: "T3", line: 3 }), thread({ id: "T1", line: null, subjectType: "FILE" }), thread({ id: "T2", line: 1 })]
+    .map((t) => ({ ...t, comments: { totalCount: 1, nodes: [said(`<p>${t.id}</p>`)] } }));
+  const { view, bar, window, scrolled } = await page("/pr/o/r/7", answers(pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 4, nodes } }), [file("a.rs"), file("b.rs")]));
+  const [back, on] = bar.querySelectorAll(".ways button");
+  const gone = () => scrolled.at(-1).querySelector(".said .text").textContent;
+  const through = (button, times) => Array.from({ length: times }, () => {
+    button.click();
+    return gone();
+  });
+  assert.deepEqual(through(on, 5), ["T1", "T2", "T3", "T4", "T1"]);
+  assert.deepEqual(through(back, 2), ["T4", "T3"]);
+
+  // Moved on from the last one, it starts from the screen, whose top the third is now over.
+  const boxes = Object.fromEntries([...view.querySelectorAll("details.thread")].map((box) => [box.querySelector(".said .text").textContent, box]));
+  const at = (tops) => { for (const [id, top] of Object.entries(tops)) boxes[id].getBoundingClientRect = () => ({ top, bottom: top + 100, height: 100 }); };
+  at({ T1: 40, T2: 400, T3: 5000, T4: 9000 });
+  assert.deepEqual(through(on, 1), ["T1"], "one seen but not gone to is the next");
+  at({ T1: -900, T2: -500, T3: -200, T4: 3000 });
+  assert.deepEqual(through(on, 1), ["T4"]);
+  at({ T1: -900, T2: -500, T3: -200, T4: 3000 });
+  assert.deepEqual(through(back, 1), ["T3"]);
+  // Past them all it begins again, and in a file that is folded they are where it is.
+  at({ T1: -900, T2: -800, T3: -700, T4: -600 });
+  assert.deepEqual(through(on, 1), ["T1"]);
+  at({ T1: -900, T2: -800, T3: -700 });
+  const b = view.querySelectorAll(".file")[1];
+  b.getBoundingClientRect = () => ({ top: 300, bottom: 340, height: 40 });
+  boxes.T4.getBoundingClientRect = () => ({ top: 0, bottom: 0, height: 0 });
+  assert.deepEqual(through(on, 1), ["T4"]);
+});
+
 test("a comment is hidden for everyone, and one hidden is a line until asked for", async () => {
   const comments = { totalCount: 2, nodes: [
     said("<p>old news</p>", { id: "IC_1", isMinimized: true, minimizedReason: "off-topic", viewerCanMinimize: true, reactionGroups: [] }),

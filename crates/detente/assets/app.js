@@ -3857,6 +3857,12 @@
     const takes = (row) => !page.read || allHunk(row) > 0;
     // Those on a removed line are of the base's lines, whose numbers are others here.
     if (page.read) threads = threads.filter((t) => t.subjectType === "FILE" || (t.diffSide !== "LEFT" && rowOf(t, rows) >= 0));
+    /** Puts the threads in the order they are read in: GitHub gives them as they were begun. */
+    const order = () => {
+      const at = new Map(threads.map((t) => [t, rowOf(t, rows)]));
+      threads.sort((a, b) => at.get(a) - at.get(b));
+    };
+    order();
     const image = picture && !file.patch;
     /** Whether it can be shown whole. */
     const viewable = file.status !== "removed" && !image;
@@ -4015,6 +4021,7 @@
       const id = found.find((t) => t.comment === posted.id)?.id;
       const thread = { id, path: file.path, isResolved: false, comments: { totalCount: 1, nodes: [posted] }, ...at };
       threads.push(thread);
+      order();
       page.pull.reviewThreads?.nodes.push(thread);
       return boxOf(thread, Date.now());
     }
@@ -4603,11 +4610,22 @@
       goTo(to(), sections);
     };
     let last;
+    /** Where on the screen a thread is, or its file while the thread is not shown. */
+    const placeOf = ({ s, thread }) => {
+      const at = (s || own).box(thread)?.getBoundingClientRect();
+      return at?.height || !s ? at : s.element.getBoundingClientRect();
+    };
     const nextComment = (step = 1) => {
-      // From the one gone to last, also when it was resolved since.
+      // From the one gone to last while it is in sight, also when it was resolved since, else
+      // from the top of the screen.
       const all = threads();
       let n = all.findIndex((o) => o.thread === last);
-      if (n < 0 && step < 0) n = all.length;
+      const { top, bottom } = n < 0 ? { top: Infinity } : placeOf(all[n]);
+      if (bottom < 0 || top > window.innerHeight) {
+        const below = all.findIndex((o) => placeOf(o).top > 8);
+        n = below < 0 ? all.length : below;
+        if (step > 0) n -= 1;
+      }
       do n = (n + step + all.length) % all.length; while (all[n].thread.isResolved);
       const { s, thread } = all[n];
       last = thread;
