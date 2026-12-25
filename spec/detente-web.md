@@ -274,7 +274,7 @@ One that fails to load is a link to GitHub.
 ### DWEB-35
 `/search?q=` searches pull requests with GitHub's search and its qualifiers (`repo:`, `label:`,
 `author:`, ...). The first page and a repository's page lead to it. A tap cuts what is found down to the
-open or the closed ones, and sorts them. The address of one, or `owner/repo#12`, is opened. The last 8
+open or the closed ones, one in place of the other, and sorts them. The address of one, or `owner/repo#12`, is opened. The last 8
 searches are kept in the browser for each login, to be done again from the page before one is typed.
 
 ### DWEB-36

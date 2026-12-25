@@ -4447,7 +4447,7 @@ test("pull requests and issues are searched for", async () => {
   const cuts = () => [...view.querySelectorAll("nav.tabs a")].map((a) => [a.textContent, a.getAttribute("href"), a.getAttribute("aria-current")]);
   assert.deepEqual(cuts(), [["Pull requests", "/search?q=repo%3Ao%2Fr+is%3Aopen", null], ["Issues", "/search?q=repo%3Ao%2Fr+is%3Aopen&issues=true", "page"],
     ["Repositories", "/search?q=repo%3Ao%2Fr+is%3Aopen&repos=true", null],
-    ["Open", "/search?q=repo%3Ao%2Fr&issues=true", "true"], ["Closed", "/search?q=repo%3Ao%2Fr+is%3Aopen+is%3Aclosed&issues=true", null]]);
+    ["Open", "/search?q=repo%3Ao%2Fr&issues=true", "true"], ["Closed", "/search?q=repo%3Ao%2Fr+is%3Aclosed&issues=true", null]]);
   form.querySelector("input").value = "typed";
   window.document.addEventListener("click", (event) => event.preventDefault());
   view.querySelector("nav.tabs a").click();

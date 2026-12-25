@@ -1073,7 +1073,8 @@
       if (wanted) location.assign((/github\.com\/|#\d+$|^@/.test(wanted) && named(wanted)) || searchPath(wanted, kind));
     };
     const parts = partsOf(q);
-    const turn = (part) => searchPath((parts.includes(part) ? parts.filter((p) => p !== part) : [...parts, part]).join(" "), kind);
+    // Nothing is open and closed: the one tapped takes the other's place.
+    const turn = (part) => searchPath([...parts.filter((p) => !/^(is|state):(open|closed)$/i.test(p)), ...(parts.includes(part) ? [] : [part])].join(" "), kind);
     const repos = kind === "repos";
     const which = el("nav", { class: "tabs", "aria-label": "Which" }, [["Pull requests", false], ["Issues", true], ["Repositories", "repos"]].map(([label, is]) =>
       // With what is typed by then.
