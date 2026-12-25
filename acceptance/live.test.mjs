@@ -157,7 +157,7 @@ test("the homepage links every site, and each one answers", async () => {
 
 test("the homepage links every project", async () => {
   const home = await expectStatus(await new Client().get("/"), 200, "homepage");
-  const linked = [...home.matchAll(/<a href="([^"]+)" target="_blank"[^>]* class="card">/g)].map((m) => m[1]);
+  const linked = [...home.matchAll(/<a href="([^"]+)" target="_blank"[^>]* class="card(?:-main)?"/g)].map((m) => m[1]);
   assert.deepEqual(linked, [
     "https://github.com/jaemk/cached",
     "https://github.com/jaemk/self_update",

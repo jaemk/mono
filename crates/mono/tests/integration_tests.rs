@@ -427,7 +427,6 @@ async fn test_homepage_host() {
         "https://github.com/jaemk/cached",
         "https://github.com/jaemk/self_update",
         "https://jaemk.github.io/mind/",
-        "https://jaemk.github.io/detente/",
         "https://jaemk.github.io/sirene/",
         "https://github.com/jaemk/migrant",
     ] {
@@ -438,6 +437,14 @@ async fn test_homepage_host() {
             "{project}"
         );
     }
+    // detente's docs come before its web app
+    let docs = text
+        .find(r#"href="https://jaemk.github.io/detente/" target="_blank" rel="noopener""#)
+        .expect("detente's docs");
+    let app = text
+        .find(r#"href="https://detente.kominick.com" aria-label="detente web app""#)
+        .expect("detente's web app");
+    assert!(docs < app);
     for site in [
         "https://kominick.com/komino",
         "https://detente.kominick.com",

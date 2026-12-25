@@ -260,6 +260,27 @@ h1 {
 .card:hover .card-name + .icon { opacity: 1; transform: translate(2px, -2px); }
 .card-url { color: var(--card-accent); font-size: 0.85rem; font-weight: 500; }
 .card-text { color: var(--card-soft); font-size: 0.98rem; line-height: 1.5; }
+/* A card of two links: the first is all of it but the second. */
+.card-split { position: relative; }
+.card-links { display: flex; flex-wrap: wrap; gap: 10px; margin-top: auto; padding-top: 8px; }
+.card-links a {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 44px;
+    padding: 0 14px;
+    border: 1px solid var(--card-line);
+    border-radius: 10px;
+    color: var(--on-card);
+    font-size: 0.95rem;
+    font-weight: 500;
+    text-decoration: none;
+    transition: background-color 0.15s;
+}
+.card-links a:hover { background: var(--card-line); }
+.card-links .icon { width: 18px; height: 18px; color: var(--card-accent); }
+.card-links a:not(.card-main) { position: relative; }
+.card-main::after { content: ""; position: absolute; inset: 0; border-radius: 14px; }
 
 /* About and technology */
 .about {
