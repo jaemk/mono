@@ -1,19 +1,18 @@
 //! outside.kominick.com - the National Weather Service forecast and alerts for
-//! the coast in Charlestown, RI. Browsers get a page; anything else (curl) gets
-//! both as plain text.
+//! the coast in Charlestown, RI, or another spot asked for with `?at=LAT,LONG`.
+//! Browsers get a page; anything else (curl) gets both as plain text.
 
 mod alerts;
+mod spot;
 
 use crate::{handlers::wants_html, TERA};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use cached::proc_macro::cached;
-use serde::{Deserialize, Serialize};
+use jiff::tz::TimeZone;
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use spot::{get_point_cached, Spot, Trouble};
 use tera::Context;
-
-const LAT: &str = "41.351691";
-const LONG: &str = "-71.718995";
-const ZONE: &str = "America/New_York";
 
 lazy_static::lazy_static! {
     static ref CLIENT: reqwest::Client = reqwest::Client::builder()
@@ -29,33 +28,26 @@ fn api_url() -> String {
     common::utils::env_or("WEATHER_API_URL", "https://api.weather.gov")
 }
 
-/// The day and time in Charlestown.
-fn local(t: jiff::Timestamp, format: &str) -> String {
-    let tz = jiff::tz::TimeZone::get(ZONE).unwrap_or(jiff::tz::TimeZone::UTC);
-    t.to_zoned_datetime(tz).strftime(format).to_string()
+/// What weather.gov answers at `url`. The error leaves the url out, which can
+/// say where a visitor is, and errors are logged.
+async fn fetch<T: DeserializeOwned>(url: &str) -> Result<T, reqwest::Error> {
+    let get = async {
+        CLIENT
+            .get(url)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await
+    };
+    get.await.map_err(reqwest::Error::without_url)
 }
 
-#[derive(Deserialize)]
-struct PointsResponse {
-    properties: PointsProperties,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PointsProperties {
-    forecast: String,
-    relative_location: Option<RelativeLocation>,
-}
-
-#[derive(Deserialize)]
-struct RelativeLocation {
-    properties: Place,
-}
-
-#[derive(Deserialize)]
-struct Place {
-    city: String,
-    state: String,
+/// The day and time in the spot's zone.
+fn local(t: jiff::Timestamp, zone: &TimeZone, format: &str) -> String {
+    t.to_zoned_datetime(zone.clone())
+        .strftime(format)
+        .to_string()
 }
 
 #[derive(Deserialize)]
@@ -108,7 +100,6 @@ impl Period {
 /// What the National Weather Service said, as fetched.
 #[derive(Clone, Debug)]
 pub struct Forecast {
-    pub place: Option<String>,
     pub updated: Option<jiff::Timestamp>,
     pub periods: Vec<Period>,
 }
@@ -125,42 +116,20 @@ impl Forecast {
 /// The last forecast that worked, when the next one can't be fetched.
 #[cached(
     ttl_secs = 3600,
+    max_size = 200,
     result_fallback = true,
     key = "String",
-    convert = r#"{ format!("{api}/{lat},{long}") }"#
+    convert = r#"{ url.to_string() }"#
 )]
-pub async fn get_forecast_cached(api: &str, lat: &str, long: &str) -> Result<Forecast, String> {
-    get_forecast(api, lat, long).await.map_err(|e| {
+pub async fn get_forecast_cached(url: &str) -> Result<Forecast, String> {
+    let found: ForecastResponse = fetch(url).await.map_err(|e| {
+        let e = anyhow::Error::from(e);
         tracing::error!("failed to get weather: {e:#}");
         e.to_string()
-    })
-}
-
-async fn get_forecast(api: &str, lat: &str, long: &str) -> anyhow::Result<Forecast> {
-    let points_url = format!("{api}/points/{lat},{long}");
-    let points: PointsResponse = CLIENT
-        .get(&points_url)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-
-    let forecast: ForecastResponse = CLIENT
-        .get(&points.properties.forecast)
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-
+    })?;
     Ok(Forecast {
-        place: points
-            .properties
-            .relative_location
-            .map(|l| format!("{}, {}", l.properties.city, l.properties.state)),
-        updated: forecast.properties.update_time,
-        periods: forecast.properties.periods,
+        updated: found.properties.update_time,
+        periods: found.properties.periods,
     })
 }
 
@@ -220,11 +189,11 @@ pub struct View {
 /// Short name for the row that `p` leads: "Today" or "Tonight" for the first,
 /// then the day of the week. The forecast's own names can be long ("This
 /// Afternoon", "Christmas Day") and are kept for the details.
-fn short_name(p: &Period, first: bool) -> String {
+fn short_name(p: &Period, first: bool, zone: &TimeZone) -> String {
     match p.start_time {
         _ if first && p.is_daytime => "Today".to_string(),
         _ if first => "Tonight".to_string(),
-        Some(start) => local(start, "%a"),
+        Some(start) => local(start, zone, "%a"),
         None => p.name.clone(),
     }
 }
@@ -245,7 +214,7 @@ fn max_precip(a: Option<i32>, b: Option<i32>) -> Option<i32> {
 
 /// Pair each day with the night after it and place every row on one shared
 /// temperature scale, so the bars compare across the week.
-pub fn view(forecast: &Forecast) -> Option<View> {
+pub fn view(forecast: &Forecast, place: String, zone: &TimeZone) -> Option<View> {
     let now = forecast.periods.first()?.clone();
     let mut days: Vec<DayRow> = Vec::new();
     let mut periods = forecast.periods.iter().peekable();
@@ -258,7 +227,7 @@ pub fn view(forecast: &Forecast) -> Option<View> {
         };
         let lead = day.as_ref().or(night.as_ref()).expect("one side is set");
         days.push(DayRow {
-            name: short_name(lead, days.is_empty()),
+            name: short_name(lead, days.is_empty(), zone),
             high: day.as_ref().map(|d| d.temperature),
             low: night.as_ref().map(|n| n.temperature),
             lo_band: band(night.as_ref().unwrap_or(lead).temperature),
@@ -290,13 +259,10 @@ pub fn view(forecast: &Forecast) -> Option<View> {
         d.bar_to = at(hi);
     }
 
-    let updated = forecast.updated.map(|t| local(t, "%a %-I:%M %p"));
+    let updated = forecast.updated.map(|t| local(t, zone, "%a %-I:%M %p"));
 
     Some(View {
-        place: forecast
-            .place
-            .clone()
-            .unwrap_or_else(|| "Charlestown, RI".to_string()),
+        place,
         updated,
         now_precip: now.precip(),
         now_band: band(now.temperature),
@@ -317,37 +283,90 @@ fn render(context: &Context) -> Response {
     }
 }
 
-pub async fn index(headers: HeaderMap) -> Response {
+/// Said about a spot that can't have a forecast.
+fn no_forecast(headers: &HeaderMap, status: StatusCode, why: &str) -> Response {
+    if !wants_html(headers) {
+        return (status, format!("{why}\n")).into_response();
+    }
+    let mut context = Context::new();
+    context.insert("no_forecast", why);
+    let mut response = render(&context);
+    if response.status() == StatusCode::OK {
+        *response.status_mut() = status;
+    }
+    response
+}
+
+pub async fn index(headers: HeaderMap, uri: Uri) -> Response {
+    let Some(spot) = Spot::asked(&uri) else {
+        return no_forecast(
+            &headers,
+            StatusCode::BAD_REQUEST,
+            "A spot is a latitude and a longitude, like /?at=39.74,-104.99.",
+        );
+    };
     let api = api_url();
+    let point = match get_point_cached(&api, &spot.lat, &spot.long).await {
+        Err(Trouble::Uncovered) if !spot.home => {
+            return no_forecast(
+                &headers,
+                StatusCode::NOT_FOUND,
+                "The National Weather Service only has forecasts for land in the United States and its territories.",
+            );
+        }
+        point => point.ok(),
+    };
+    // Charlestown's alerts can be told without the lookup. Another spot's
+    // would have times in no known zone.
+    let zone = point
+        .as_ref()
+        .map(|p| p.zone.clone())
+        .or_else(|| spot.zone());
     let (forecast, alerts) = tokio::join!(
-        get_forecast_cached(&api, LAT, LONG),
-        alerts::get_alerts_cached(&api, LAT, LONG)
+        async { get_forecast_cached(&point.as_ref()?.forecast).await.ok() },
+        async {
+            zone.as_ref()?;
+            alerts::get_alerts_cached(&api, &spot.lat, &spot.long)
+                .await
+                .ok()
+        }
     );
+    let zone = zone.unwrap_or(TimeZone::UTC);
     let now = jiff::Timestamp::now();
     let forecast = forecast
         .map(|f| f.without_past(now))
-        .ok()
         .filter(|f| !f.periods.is_empty());
-    let alerts = alerts::view(alerts.ok().as_ref(), now);
+    let alerts = alerts::view(alerts.as_ref(), now, &zone);
+    let place = point.and_then(|p| p.place).unwrap_or_else(|| spot.name());
 
     let mut response = if wants_html(&headers) {
+        let view = forecast
+            .as_ref()
+            .and_then(|f| view(f, place.clone(), &zone));
         let mut context = Context::new();
-        context.insert("view", &forecast.as_ref().and_then(view));
+        context.insert("view", &view);
         context.insert("alerts", &alerts);
+        context.insert("spot", &spot);
+        context.insert("link", &spot.link());
         render(&context)
     } else {
-        let forecast = forecast.as_ref().map_or_else(
+        let forecast_text = forecast.as_ref().map_or_else(
             || {
                 "The National Weather Service did not answer. Try again in a few minutes.\n"
                     .to_string()
             },
             plain_text,
         );
-        match alerts::plain_text(&alerts) {
-            alerts if alerts.is_empty() => forecast,
-            alerts => format!("{alerts}\n\n{forecast}"),
-        }
-        .into_response()
+        // the town, as only a latitude and a longitude were asked for
+        let place = (!spot.home).then_some(place);
+        let alerts = Some(alerts::plain_text(&alerts)).filter(|a| !a.is_empty());
+        place
+            .into_iter()
+            .chain(alerts)
+            .chain([forecast_text])
+            .collect::<Vec<_>>()
+            .join("\n\n")
+            .into_response()
     };
     if forecast.is_none() && response.status() == StatusCode::OK {
         *response.status_mut() = StatusCode::BAD_GATEWAY;
@@ -376,10 +395,32 @@ mod tests {
         }
     }
 
+    fn eastern() -> TimeZone {
+        TimeZone::get("America/New_York").unwrap()
+    }
+
+    fn view(forecast: &Forecast) -> Option<View> {
+        super::view(forecast, "Charlestown, RI".to_string(), &eastern())
+    }
+
+    /// The page for `spot`.
+    fn page(view: Option<View>, spot: Spot) -> String {
+        let alerts = alerts::view(None, jiff::Timestamp::now(), &eastern());
+        let mut context = Context::new();
+        context.insert("view", &view);
+        context.insert("alerts", &alerts);
+        context.insert("spot", &spot);
+        context.insert("link", &spot.link());
+        workspace_tera().render("outside.html", &context).unwrap()
+    }
+
+    fn denver() -> Spot {
+        Spot::asked(&"/?at=39.74,-104.99".parse().unwrap()).unwrap()
+    }
+
     /// Opens on a night, the way an evening forecast does.
     fn evening() -> Forecast {
         Forecast {
-            place: Some("Charlestown, RI".to_string()),
             updated: Some("2026-12-05T20:12:00Z".parse().unwrap()),
             periods: vec![
                 at("2026-12-05T18", period("Tonight", false, 35, None)),
@@ -443,7 +484,6 @@ mod tests {
     #[test]
     fn test_view_of_an_empty_forecast_is_none() {
         let empty = Forecast {
-            place: None,
             updated: None,
             periods: vec![],
         };
@@ -461,14 +501,23 @@ mod tests {
 
     #[test]
     fn test_rows_have_short_names() {
+        let zone = eastern();
         let afternoon = at("2026-12-24T12", period("This Afternoon", true, 40, None));
-        assert_eq!(short_name(&afternoon, true), "Today");
+        assert_eq!(short_name(&afternoon, true, &zone), "Today");
         let overnight = at("2026-12-25T00", period("Overnight", false, 40, None));
-        assert_eq!(short_name(&overnight, true), "Tonight");
+        assert_eq!(short_name(&overnight, true, &zone), "Tonight");
         let holiday = at("2026-12-25T06", period("Christmas Day", true, 40, None));
-        assert_eq!(short_name(&holiday, false), "Fri");
+        assert_eq!(short_name(&holiday, false, &zone), "Fri");
         let undated = period("Christmas Day", true, 40, None);
-        assert_eq!(short_name(&undated, false), "Christmas Day");
+        assert_eq!(short_name(&undated, false, &zone), "Christmas Day");
+    }
+
+    #[test]
+    fn test_times_are_the_spots() {
+        let guam = TimeZone::get("Pacific/Guam").unwrap();
+        let v = super::view(&evening(), "Hagatna, GU".to_string(), &guam).unwrap();
+        assert_eq!(v.place, "Hagatna, GU");
+        assert_eq!(v.updated.as_deref(), Some("Sun 6:12 AM"));
     }
 
     #[test]
@@ -485,23 +534,43 @@ mod tests {
 
     #[test]
     fn test_template_renders_the_forecast() {
-        let mut context = Context::new();
-        context.insert("view", &view(&evening()));
-        context.insert("alerts", &alerts::view(None, jiff::Timestamp::now()));
-        let html = workspace_tera().render("outside.html", &context).unwrap();
+        let html = page(view(&evening()), Spot::home());
         assert!(html.contains("Charlestown, RI"));
         assert!(html.contains("Tonight detail."));
         assert!(html.contains("Monday Night detail."));
         assert!(html.contains("Sat 3:12 PM"));
+        assert!(html.contains("Use my location"));
+        assert!(html.contains("href=\"https://www.weather.gov/box/\""));
+        assert!(html.contains("curl outside.kominick.com<"));
+        assert!(!html.contains("Back to Charlestown"));
+    }
+
+    #[test]
+    fn test_template_renders_another_spot() {
+        let html = page(view(&evening()), denver());
+        assert!(html.contains("<a href=\"/\">Back to Charlestown</a>"));
+        assert!(!html.contains("Use my location"));
+        assert!(!html.contains("weather.gov/box/"));
+        assert!(html.contains("MapClick.php?lat=39.74&amp;lon=-104.99\""));
+        assert!(html.contains("curl 'outside.kominick.com/?at=39.74,-104.99'"));
     }
 
     #[test]
     fn test_template_renders_the_outage() {
-        let mut context = Context::new();
-        context.insert("view", &None::<View>);
-        context.insert("alerts", &alerts::view(None, jiff::Timestamp::now()));
-        let html = workspace_tera().render("outside.html", &context).unwrap();
+        let html = page(None, Spot::home());
         assert!(html.contains("did not answer"));
         assert!(html.contains("check for weather alerts."));
+        assert!(!html.contains("Back to Charlestown"));
+        assert!(page(None, denver()).contains("Back to Charlestown"));
+    }
+
+    #[test]
+    fn test_template_renders_a_spot_without_forecasts() {
+        let mut context = Context::new();
+        context.insert("no_forecast", "Only land.");
+        let html = workspace_tera().render("outside.html", &context).unwrap();
+        assert!(html.contains("No forecast for this spot"));
+        assert!(html.contains("Only land."));
+        assert!(html.contains("Back to Charlestown"));
     }
 }

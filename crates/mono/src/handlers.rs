@@ -2,7 +2,7 @@ use crate::{dev, homepage, outside, ugh, CONFIG, TERA};
 use axum::{
     body::Body,
     extract::Path,
-    http::{header, HeaderMap, Request, StatusCode},
+    http::{header, HeaderMap, Request, StatusCode, Uri},
     response::{Html, IntoResponse, Response},
 };
 use tower::ServiceExt;
@@ -48,7 +48,7 @@ pub async fn ip_index(headers: HeaderMap) -> impl IntoResponse {
     format!("{ip}\n")
 }
 
-pub async fn root_handler(headers: HeaderMap) -> impl IntoResponse {
+pub async fn root_handler(headers: HeaderMap, uri: Uri) -> impl IntoResponse {
     let host = extract_host(&headers);
     if is_host(&host, &["spotie.app"]) {
         return axum::response::Redirect::temporary("/spot").into_response();
@@ -66,7 +66,7 @@ pub async fn root_handler(headers: HeaderMap) -> impl IntoResponse {
         return ip_index(headers).await.into_response();
     }
     if is_host(&host, &["outside.kominick.com"]) {
-        return outside::index(headers).await.into_response();
+        return outside::index(headers, uri).await;
     }
     if is_host(&host, &["git.jaemk.me"]) {
         return axum::response::Redirect::temporary("https://github.com/jaemk/").into_response();

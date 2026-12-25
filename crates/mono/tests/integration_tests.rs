@@ -740,13 +740,25 @@ async fn test_default_host_behavior() {
 
 /// Run a stand-in for api.weather.gov whose forecast opens `hours_ago`, and
 /// have outside ask it. Without `alerts` it fails to say which there are.
+/// Besides Charlestown it knows Denver and a spot at sea.
 async fn fake_weather(hours_ago: i32, alerts: Option<serde_json::Value>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let points = serde_json::json!({"properties": {
-        "forecast": format!("{url}/forecast"),
-        "relativeLocation": {"properties": {"city": "Charlestown", "state": "RI"}},
-    }});
+    let forecast_url = format!("{url}/forecast");
+    let point = move |at: String| {
+        let (forecast, city, state, zone) = match at.as_str() {
+            "41.351691,-71.718995" => (Some(forecast_url), "Charlestown", "RI", "America/New_York"),
+            "39.74,-104.99" => (Some(forecast_url), "Denver", "CO", "America/Denver"),
+            "40,-70" => (None, "Siasconset", "MA", "America/New_York"),
+            "35,-90" => return Err(StatusCode::SERVICE_UNAVAILABLE),
+            _ => return Err(StatusCode::NOT_FOUND),
+        };
+        Ok(axum::Json(serde_json::json!({"properties": {
+            "forecast": forecast,
+            "timeZone": zone,
+            "relativeLocation": {"properties": {"city": city, "state": state}},
+        }})))
+    };
     let hour = jiff::SignedDuration::from_hours(1);
     let opens = jiff::Timestamp::now() - hour * hours_ago;
     let periods: Vec<_> = ["First", "Second", "Third"]
@@ -776,7 +788,9 @@ async fn fake_weather(hours_ago: i32, alerts: Option<serde_json::Value>) {
     let api = axum::Router::new()
         .route(
             "/points/{at}",
-            axum::routing::get(|| async { axum::Json(points) }),
+            axum::routing::get(
+                |axum::extract::Path(at): axum::extract::Path<String>| async move { point(at) },
+            ),
         )
         .route(
             "/forecast",
@@ -785,7 +799,8 @@ async fn fake_weather(hours_ago: i32, alerts: Option<serde_json::Value>) {
         .route(
             "/alerts/active",
             axum::routing::get(|uri: axum::http::Uri| async move {
-                assert_eq!(uri.query(), Some("point=41.351691,-71.718995"));
+                let known = ["point=41.351691,-71.718995", "point=39.74,-104.99"];
+                assert!(known.contains(&uri.query().unwrap()), "{uri}");
                 alerts
                     .map(|found| axum::Json(serde_json::json!({ "features": found })))
                     .ok_or(StatusCode::SERVICE_UNAVAILABLE)
@@ -903,4 +918,87 @@ async fn test_outside_says_when_there_is_no_forecast() {
     let text = ask("*/*").await;
     text.assert_status(StatusCode::BAD_GATEWAY);
     assert!(text.text().contains("did not answer"));
+}
+
+#[tokio::test]
+async fn test_outside_at_another_spot() {
+    let server = get_server().await;
+    let ask = |path: &str, accept: &'static str| {
+        server
+            .get(path)
+            .add_header(header::HOST, "outside.kominick.com")
+            .add_header(header::ACCEPT, accept)
+    };
+    let ends = jiff::Timestamp::now() + jiff::SignedDuration::from_hours(1);
+    let alerts = serde_json::json!([{"properties": {
+        "event": "High Wind Warning",
+        "status": "Actual",
+        "messageType": "Alert",
+        "severity": "Severe",
+        "urgency": "Immediate",
+        "ends": ends,
+    }}]);
+    fake_weather(1, Some(alerts)).await;
+    let until = |zone: &str| {
+        let ends = ends.in_tz(zone).unwrap();
+        let until = ends.strftime("until %a %-I:%M %p").to_string();
+        until.replace(":00 ", " ")
+    };
+
+    // the times are the spot's, and it is kept to two decimals
+    let text = ask("/?at=39.739235,-104.990250", "*/*").await;
+    text.assert_status_ok();
+    let opening = format!(
+        "Denver, CO\n\nHigh Wind Warning {}\n\nFirst: 40 F",
+        until("America/Denver")
+    );
+    assert!(text.text().starts_with(&opening), "{}", text.text());
+    let page = ask("/?at=39.74,-104.99", "text/html").await;
+    page.assert_status_ok();
+    let html = page.text();
+    assert!(html.contains("<h1>Denver, CO</h1>"));
+    assert!(html.contains(&until("America/Denver")));
+    assert!(html.contains("Back to Charlestown"));
+
+    // and Charlestown is still what shows without one
+    let page = ask("/", "text/html").await;
+    page.assert_status_ok();
+    let html = page.text();
+    assert!(html.contains("<h1>Charlestown, RI</h1>"));
+    assert!(html.contains(&until("America/New_York")));
+    assert!(html.contains("Use my location"));
+}
+
+#[tokio::test]
+async fn test_outside_at_a_spot_without_a_forecast() {
+    let server = get_server().await;
+    let ask = |path: &str, accept: &'static str| {
+        server
+            .get(path)
+            .add_header(header::HOST, "outside.kominick.com")
+            .add_header(header::ACCEPT, accept)
+    };
+    fake_weather(1, Some(serde_json::json!([]))).await;
+    let london = "/?at=51.51,-0.13";
+    let at_sea = "/?at=40,-70";
+    for path in [london, at_sea] {
+        let page = ask(path, "text/html").await;
+        page.assert_status(StatusCode::NOT_FOUND);
+        assert!(page.text().contains("No forecast for this spot"));
+        assert!(page.text().contains("only has forecasts for land"));
+        let text = ask(path, "*/*").await;
+        text.assert_status(StatusCode::NOT_FOUND);
+        assert!(text.text().starts_with("The National Weather Service only"));
+    }
+
+    let page = ask("/?at=Denver", "text/html").await;
+    page.assert_status(StatusCode::BAD_REQUEST);
+    assert!(page.text().contains("a latitude and a longitude"));
+
+    // an outage isn't told as there being no forecasts, or no alerts
+    let page = ask("/?at=35,-90", "text/html").await;
+    page.assert_status(StatusCode::BAD_GATEWAY);
+    assert!(page.text().contains("No forecast right now"));
+    assert!(page.text().contains("check for weather alerts."));
+    assert!(page.text().contains("Back to Charlestown"));
 }

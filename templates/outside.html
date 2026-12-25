@@ -73,15 +73,51 @@
             display: flex;
             justify-content: space-between;
             align-items: baseline;
-            gap: 1rem;
+            gap: 0 1rem;
             flex-wrap: wrap;
             font-family: var(--display);
             font-size: 1.15rem;
             font-weight: 500;
             color: var(--muted);
-            margin: 0 0 1.5rem;
+            margin: 0 0 1.25rem;
         }
         .place h1 { font: inherit; color: var(--ink); margin: 0; }
+        .elsewhere {
+            flex-basis: 100%;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 0 1rem;
+        }
+        .elsewhere a, .elsewhere button {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.35rem;
+            min-height: 2.5rem;
+            padding: 0;
+            border: 0;
+            border-radius: 0.2rem;
+            background: none;
+            color: inherit;
+            font: inherit;
+            text-decoration: underline;
+            text-underline-offset: 0.15em;
+            cursor: pointer;
+        }
+        .elsewhere a:hover, .elsewhere button:hover { color: var(--ink); }
+        .elsewhere a:focus-visible, .elsewhere button:focus-visible {
+            outline: 2px solid var(--focus);
+            outline-offset: 2px;
+        }
+        .elsewhere [hidden] { display: none; }
+        .elsewhere svg {
+            width: 1em;
+            height: 1em;
+            fill: none;
+            stroke: currentColor;
+            stroke-width: 1.5;
+        }
+        .elsewhere p { margin: 0; color: var(--ink); }
 
         /* alerts, filled so they don't read as part of the forecast */
         .alerts { margin: -1rem 0 1.75rem; }
@@ -321,7 +357,7 @@
         </details>
     {% endfor %}
     {% if alerts.unchecked %}
-        <p class="unchecked">{{ alerts.unchecked }} See <a href="https://www.weather.gov/box/">weather.gov</a>.</p>
+        <p class="unchecked">{{ alerts.unchecked }} See <a href="{{ link | escape_xml | safe }}">weather.gov</a>.</p>
     {% endif %}
     </section>
 {% endif %}
@@ -329,6 +365,14 @@
     <header class="place">
         <h1>{{ view.place }}</h1>
         {% if view.updated %}<span>Forecast issued {{ view.updated }}</span>{% endif %}
+        <div class="elsewhere">
+        {% if spot.home %}
+            <button type="button" id="locate" hidden><svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="4.5"/><path d="M8 0.5v5M8 10.5v5M0.5 8h5M10.5 8h5"/></svg>Use my location</button>
+            <p id="located" role="status"></p>
+        {% else %}
+            <a href="/">Back to Charlestown</a>
+        {% endif %}
+        </div>
     </header>
 
     <section class="now" aria-label="Forecast for {{ view.now.name }}">
@@ -370,15 +414,62 @@
     </ul>
 
     <footer>
-        <p>From the <a href="https://www.weather.gov/box/">National Weather Service</a>. The forecast is checked once an hour, alerts every five minutes. Select a day for its full forecast.</p>
+        <p>From the <a href="{{ link | escape_xml | safe }}">National Weather Service</a>. The forecast is checked once an hour, alerts every five minutes. Select a day for its full forecast.</p>
+        {% if spot.home %}
+        <p>Your location is only used if you select it, and is rounded to about half a mile before it leaves your browser.</p>
         <p>For plain text: <code>curl outside.kominick.com</code></p>
+        {% else %}
+        <p>For plain text: <code>curl 'outside.kominick.com/?at={{ spot.lat }},{{ spot.long }}'</code></p>
+        {% endif %}
     </footer>
+{% elif no_forecast %}
+    <section class="outage">
+        <h2>No forecast for this spot</h2>
+        <p>{{ no_forecast }}</p>
+        <p><a href="/">Back to Charlestown</a></p>
+    </section>
 {% else %}
     <section class="outage">
         <h2>No forecast right now</h2>
         <p>The National Weather Service did not answer. Try again in a few minutes.</p>
+        {% if not spot.home %}<p><a href="/">Back to Charlestown</a></p>{% endif %}
     </section>
 {% endif %}
 </main>
+{% if view and spot.home %}
+<script>
+    (() => {
+        const button = document.getElementById("locate");
+        const said = document.getElementById("located");
+        if (!navigator.geolocation) return;
+        let asking = false;
+        const done = (message) => {
+            asking = false;
+            said.textContent = message;
+        };
+        button.hidden = false;
+        button.addEventListener("click", () => {
+            if (asking) return;
+            asking = true;
+            said.textContent = "Finding your location...";
+            navigator.geolocation.getCurrentPosition(
+                ({ coords }) => {
+                    // two decimals are within about half a mile
+                    const at = [coords.latitude, coords.longitude].map((n) => n.toFixed(2));
+                    location.assign(`/?at=${at.join(",")}`);
+                },
+                (e) => done(
+                    e.code === 1
+                        ? "Your browser didn't allow it. You can change that in its settings for this site."
+                        : "Your location couldn't be found. Try again in a moment.",
+                ),
+                { timeout: 15000, maximumAge: 600000 },
+            );
+        });
+        // coming back shows the page as it was left, still asking
+        addEventListener("pageshow", () => done(""));
+    })();
+</script>
+{% endif %}
 </body>
 </html>

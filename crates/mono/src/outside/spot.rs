@@ -1,0 +1,215 @@
+//! Where the weather is for: Charlestown, or the spot asked for with
+//! `?at=LAT,LONG`.
+
+use super::fetch;
+use axum::extract::Query;
+use axum::http::Uri;
+use cached::proc_macro::cached;
+use jiff::tz::TimeZone;
+use serde::{Deserialize, Serialize};
+
+const HOME_LAT: &str = "41.351691";
+const HOME_LONG: &str = "-71.718995";
+const HOME_ZONE: &str = "America/New_York";
+
+#[derive(Deserialize)]
+struct Asked {
+    at: Option<String>,
+}
+
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Spot {
+    pub lat: String,
+    pub long: String,
+    pub home: bool,
+}
+
+impl Spot {
+    pub fn home() -> Self {
+        Spot {
+            lat: HOME_LAT.to_string(),
+            long: HOME_LONG.to_string(),
+            home: true,
+        }
+    }
+
+    /// The spot an address asks for, or None when it isn't one.
+    pub fn asked(uri: &Uri) -> Option<Self> {
+        let Query(asked) = Query::<Asked>::try_from_uri(uri).ok()?;
+        match asked.at {
+            Some(at) => Self::parse(&at),
+            None => Some(Self::home()),
+        }
+    }
+
+    /// Two decimals, as the page sends it, are within about half a mile. The
+    /// forecast is for squares of 1.5 miles.
+    fn parse(at: &str) -> Option<Self> {
+        let degrees = |text: &str, most: f64| {
+            let n: f64 = text.trim().parse().ok()?;
+            // adding zero makes -0 a 0
+            (n.abs() <= most).then(|| ((n * 100.0).round() / 100.0 + 0.0).to_string())
+        };
+        let (lat, long) = at.split_once(',')?;
+        Some(Spot {
+            lat: degrees(lat, 90.0)?,
+            long: degrees(long, 180.0)?,
+            home: false,
+        })
+    }
+
+    /// weather.gov's own page: the office's for Charlestown, else the spot's.
+    pub fn link(&self) -> String {
+        if self.home {
+            return "https://www.weather.gov/box/".to_string();
+        }
+        let Spot { lat, long, .. } = self;
+        format!("https://forecast.weather.gov/MapClick.php?lat={lat}&lon={long}")
+    }
+
+    /// What to call it when weather.gov doesn't name a town.
+    pub fn name(&self) -> String {
+        if self.home {
+            return "Charlestown, RI".to_string();
+        }
+        format!("{}, {}", self.lat, self.long)
+    }
+
+    /// The time zone, when it is known without asking.
+    pub fn zone(&self) -> Option<TimeZone> {
+        self.home
+            .then(|| TimeZone::get(HOME_ZONE).unwrap_or(TimeZone::UTC))
+    }
+}
+
+#[derive(Deserialize)]
+struct Response {
+    properties: Properties,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Properties {
+    /// Null at sea.
+    forecast: Option<String>,
+    time_zone: String,
+    relative_location: Option<RelativeLocation>,
+}
+
+#[derive(Deserialize)]
+struct RelativeLocation {
+    properties: Town,
+}
+
+#[derive(Deserialize)]
+struct Town {
+    city: String,
+    state: String,
+}
+
+/// What weather.gov knows of a spot.
+#[derive(Clone, Debug)]
+pub struct Point {
+    /// Where its forecast is.
+    pub forecast: String,
+    pub place: Option<String>,
+    pub zone: TimeZone,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Trouble {
+    /// There are no forecasts for the spot.
+    Uncovered,
+    /// weather.gov didn't answer, or not with a spot.
+    Failed,
+}
+
+/// The last answer that worked, when the next one can't be fetched. Anyone can
+/// ask for any spot, so only so many are kept.
+#[cached(
+    ttl_secs = 86400,
+    max_size = 200,
+    result_fallback = true,
+    key = "String",
+    convert = r#"{ format!("{api}/{lat},{long}") }"#
+)]
+pub async fn get_point_cached(api: &str, lat: &str, long: &str) -> Result<Point, Trouble> {
+    match get_point(api, lat, long).await {
+        Ok(Some(point)) => Ok(point),
+        Ok(None) => Err(Trouble::Uncovered),
+        Err(e) => {
+            tracing::error!("failed to look up a spot: {e:#}");
+            Err(Trouble::Failed)
+        }
+    }
+}
+
+async fn get_point(api: &str, lat: &str, long: &str) -> anyhow::Result<Option<Point>> {
+    let found: Response = match fetch(&format!("{api}/points/{lat},{long}")).await {
+        Ok(found) => found,
+        Err(e) if e.status() == Some(reqwest::StatusCode::NOT_FOUND) => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let Some(forecast) = found.properties.forecast else {
+        return Ok(None);
+    };
+    Ok(Some(Point {
+        forecast,
+        place: found
+            .properties
+            .relative_location
+            .map(|l| format!("{}, {}", l.properties.city, l.properties.state)),
+        zone: TimeZone::get(&found.properties.time_zone)?,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn asked(uri: &str) -> Option<(String, String, bool)> {
+        let spot = Spot::asked(&uri.parse().unwrap())?;
+        Some((spot.lat, spot.long, spot.home))
+    }
+
+    #[test]
+    fn test_charlestown_unless_asked_for_another_spot() {
+        let home = Some((HOME_LAT.to_string(), HOME_LONG.to_string(), true));
+        assert_eq!(asked("/"), home);
+        assert_eq!(asked("/?"), home);
+        assert_eq!(asked("/?from=somewhere"), home);
+        let denver = Some(("39.74".to_string(), "-104.99".to_string(), false));
+        assert_eq!(asked("/?at=39.74,-104.99"), denver);
+        assert_eq!(asked("/?at=39.74%2C%20-104.99"), denver);
+    }
+
+    #[test]
+    fn test_a_spot_is_kept_to_two_decimals() {
+        let at = |at: &str| {
+            let spot = Spot::parse(at).unwrap();
+            format!("{},{}", spot.lat, spot.long)
+        };
+        assert_eq!(at("39.739235,-104.990250"), "39.74,-104.99");
+        assert_eq!(at("39.7,-105"), "39.7,-105");
+        assert_eq!(at("-0.001,0.001"), "0,0");
+        assert_eq!(at("-90,180"), "-90,180");
+    }
+
+    #[test]
+    fn test_what_is_not_a_spot() {
+        for uri in [
+            "/?at=",
+            "/?at=Denver",
+            "/?at=39.74",
+            "/?at=39.74,",
+            "/?at=39.74,-104.99,5",
+            "/?at=90.01,0",
+            "/?at=0,-180.01",
+            "/?at=NaN,0",
+            "/?at=0,inf",
+            "/?at=1,1&at=2,2",
+        ] {
+            assert_eq!(asked(uri), None, "{uri}");
+        }
+    }
+}

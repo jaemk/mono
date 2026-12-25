@@ -198,6 +198,15 @@ hostTest("ip, ugh, and outside are routed by host", async () => {
   assert.match(page, /class="week"/, "the page lists the week");
 });
 
+hostTest("outside has the weather of another spot", async () => {
+  const weather = new Client("https://outside.kominick.com");
+  const denver = await expectStatus(await weather.get("/?at=39.74,-104.99"), 200, "outside in Denver");
+  assert.match(denver, /^[^\n]+, CO\n\n/, "it opens with the town");
+  assert.match(denver, /^\S[^\n]*: -?\d+ [FC], /m, "plain text has a line per period");
+  await expectStatus(await weather.get("/?at=51.51,-0.13"), 404, "outside in London");
+  await expectStatus(await weather.get("/?at=here"), 400, "outside nowhere");
+});
+
 hostTest("git.jaemk.me redirects to github", async () => {
   const c = new Client("https://git.jaemk.me");
   expectRedirect(await c.get("/"), "https://github.com/jaemk/", "git root");
