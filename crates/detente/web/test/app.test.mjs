@@ -5309,17 +5309,17 @@ test("the bar has what can be used: marking the file read without threads, mergi
     return { ...made, places: shown(made.bar.querySelector(".sheet")).slice(0, -5) };
   };
   const all = await places({});
-  assert.deepEqual(all.places, ["Top", "Conversation", "Checks", "Commits", "Files", "Merge"]);
+  assert.deepEqual(all.places, ["Top", "Conversation", "Checks", "Commits", "Files", "Find in the changes", "Merge"]);
   button(all.bar, "Conversation").click();
   assert.match(all.scrolled.at(-1).textContent, /^Conversation/);
   assert.equal(all.scrolled.at(-1).open, true);
   const nothing = { commits: { nodes: [] }, comments: { totalCount: 0, nodes: [] }, reviews: { nodes: [] } };
-  assert.deepEqual((await places(nothing)).places, ["Top", "Commits", "Files", "Merge"]);
+  assert.deepEqual((await places(nothing)).places, ["Top", "Commits", "Files", "Find in the changes", "Merge"]);
 
   // One's own is merged, or commented on by one who can not merge it, and once it is merged.
   const mine = await places({ viewerDidAuthor: true });
   assert.deepEqual([shown(mine.bar)[2], mine.view.querySelector("#review h2").textContent], ["Merge", "Comment"]);
-  assert.deepEqual(mine.places, ["Top", "Conversation", "Checks", "Commits", "Files", "Comment"]);
+  assert.deepEqual(mine.places, ["Top", "Conversation", "Checks", "Commits", "Files", "Find in the changes", "Comment"]);
   [...mine.bar.children].find((b) => b.textContent === "Merge").click();
   assert.equal(mine.scrolled.at(-1).id, "merge");
   button(mine.bar, "Comment").click();
@@ -5364,6 +5364,77 @@ test("threads are gone through as the page has them, from what is on the screen"
   b.getBoundingClientRect = () => ({ top: 300, bottom: 340, height: 40 });
   boxes.T4.getBoundingClientRect = () => ({ top: 0, bottom: 0, height: 0 });
   assert.deepEqual(through(on, 1), ["T4"]);
+});
+
+test("text is found in the changes, also in files that are closed", async () => {
+  const files = [file("a.rs", { patch: "@@ -1,2 +1,3 @@ fn needle() {\n let a = 1;\n-old Needle(a)\n+new needle(needle)\n+x" }), file("b.rs"), file("c.rs", { patch: "@@ -1,1 +1,1 @@\n-a\n+b needle" })];
+  const { view, bar, window, scrolled } = await page("/pr/o/r/7", answers(pull({ id: "P1", headRefOid: COMMIT }), files, ["c.rs"]), (w) => {
+    w.CSS.highlights = new Map();
+    w.Highlight = class { constructor(...ranges) { this.said = ranges.map(String); } };
+  });
+  const finding = view.querySelector(".finding");
+  const [input, status] = [finding.querySelector("input"), finding.querySelector("[role=status]")];
+  const [back, on, close] = finding.querySelectorAll("button");
+  const type = (text) => {
+    input.value = text;
+    input.dispatchEvent(new window.Event("input"));
+    return status.textContent;
+  };
+  const key = (key, extra = {}) => input.dispatchEvent(new window.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...extra }));
+  const now = () => [status.textContent, view.querySelector(".ln.at")?.textContent, window.CSS.highlights.get("found")?.said];
+  assert.equal(finding.hidden, true);
+  button(bar, "More").click();
+  button(bar, "Find in the changes").click();
+  assert.deepEqual([finding.hidden, window.document.activeElement, bar.querySelector(".sheet").hidden], [false, input, true]);
+  assert.deepEqual([type(""), back.disabled, on.disabled], ["", true, true]);
+  assert.deepEqual([type("nothing of it"), on.disabled], ["None", true]);
+  key("Enter");
+  assert.deepEqual(now(), ["None", undefined, undefined]);
+  // The name of a hunk is of a line that is not among the changes.
+  assert.deepEqual([type("NEEDLE"), on.disabled], ["3 lines", false]);
+  key("Enter");
+  assert.deepEqual(now(), ["1 of 3", "2-old Needle(a)", ["Needle"]]);
+  assert.equal(scrolled.at(-1), view.querySelector(".ln.at"));
+  on.click();
+  assert.deepEqual(now(), ["2 of 3", "2+new needle(needle)", ["needle", "needle"]]);
+  // Into a file that is viewed, whose lines were not made.
+  const c = view.querySelectorAll(".file")[2];
+  assert.equal(c.querySelector(".ln"), null);
+  on.click();
+  assert.deepEqual(now(), ["3 of 3", "1+b needle", ["needle"]]);
+  assert.equal(c.querySelector(".diff").hidden, false);
+  on.click();
+  assert.equal(status.textContent, "1 of 3");
+  key("Enter", { shiftKey: true });
+  assert.equal(status.textContent, "3 of 3");
+  back.click();
+  assert.equal(status.textContent, "2 of 3");
+  // Read on by hand, it goes on from what is on the screen.
+  const [a, b] = view.querySelectorAll(".file");
+  const at = (element, top) => { element.getBoundingClientRect = () => ({ top, bottom: top + 100, height: 100 }); };
+  for (const line of a.querySelectorAll(".ln")) at(line, -500);
+  at(c.querySelector(".ln.add"), 2000);
+  at(b, 0);
+  on.click();
+  assert.equal(status.textContent, "3 of 3");
+  key("Escape");
+  assert.deepEqual([finding.hidden, now()], [true, ["3 of 3", undefined, undefined]]);
+  // With a keyboard; what was found is there to be found again.
+  const slash = new window.KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true });
+  view.dispatchEvent(slash);
+  assert.deepEqual([finding.hidden, status.textContent, slash.defaultPrevented], [false, "3 lines", true]);
+  close.click();
+  assert.equal(finding.hidden, true);
+
+  // On a phone its keyboard makes room for what is found, and a browser that can not mark it shows the line.
+  const phone = await page("/pr/o/r/7", answers(pull({ id: "P1", headRefOid: COMMIT }), files), (w) => { w.matchMedia = (query) => ({ matches: query === "(pointer: coarse)", addEventListener() {} }); });
+  button(phone.bar, "Find in the changes").click();
+  const box = phone.view.querySelector(".finding input");
+  box.value = "needle";
+  box.dispatchEvent(new phone.window.Event("input"));
+  button(phone.view, "Next line found").click();
+  assert.notEqual(phone.window.document.activeElement, box);
+  assert.equal(phone.view.querySelector(".ln.at").textContent, "2-old Needle(a)");
 });
 
 test("a comment is hidden for everyone, and one hidden is a line until asked for", async () => {

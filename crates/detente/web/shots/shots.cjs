@@ -501,6 +501,13 @@ function answer(url) {
   await shot("own");
   await to(".file:has(.fours)");
   await shot("deep");
+  await page.locator("#bar > button", { hasText: "More" }).click();
+  await page.getByRole("button", { name: "Find in the changes" }).click();
+  await page.keyboard.type("frontmatter");
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: "Next line found" }).click();
+  await shot("found");
+  await page.getByRole("button", { name: "Stop finding" }).click();
   await page.locator("#bar > button", { hasText: "Merge" }).click();
   await page.locator("#bar > button", { hasText: "More" }).click();
   await shot("own-end");

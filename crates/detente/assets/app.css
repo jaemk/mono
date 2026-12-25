@@ -438,6 +438,7 @@ p[role=status]:empty { display: none; }
 .mark { flex: 1; max-width: 480px; }
 /* What it has beside a long name goes under it. */
 .file .path { flex: 1 1 60%; min-width: 0; overflow-wrap: anywhere; }
+.file .facts > :empty { display: none; }
 .diff { font: var(--code-size, 12px)/1.5 ui-monospace, Menlo, Consolas, monospace; }
 .diff.pending { background: repeating-linear-gradient(var(--bg) 0 12px, var(--panel) 12px 24px, var(--bg) 24px 36px) 16px 12px / 60% 108px no-repeat; }
 .hide-done .thread.done { display: none; }
@@ -689,7 +690,7 @@ h1.crumbs a { text-decoration: none; }
 .at-ref .icon { width: 15px; height: 15px; vertical-align: -0.2em; }
 .whole .by b { color: var(--text); font-weight: 600; }
 .whole .by .why { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.ln.at { background: light-dark(#fff3c4, #3b3011); }
+.ln.at { background: light-dark(#fff3c4, #33290e); }
 .ln.at .n { color: inherit; }
 @media (hover: hover) {
   .node:hover, .others a:hover { background-color: var(--panel); }
@@ -866,11 +867,24 @@ textarea {
 .buttons > input[type=text] { flex: 1 1 180px; min-width: 0; max-width: 400px; }
 .buttons > input[type=text]:has(+ .primary) { flex-basis: 100%; }
 .diff .buttons { font: 15px/1.45 system-ui, sans-serif; }
-#bar {
+#bar, .finding {
   position: fixed; inset: auto 0 0 0; display: flex; gap: 8px; z-index: 2;
   padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
   background: var(--bg); border-top: 1px solid var(--line);
 }
+/* In place of the bar, over the menus of the files. */
+body:has(.finding:not([hidden])) #bar { visibility: hidden; }
+.finding { z-index: 4; align-items: center; }
+.finding > input { flex: 1 1 0; min-width: 0; max-width: 480px; }
+.finding > [role=status] { flex: none; }
+.finding > button { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 44px; padding: 0; }
+.finding > button > .icon { width: 20px; height: 20px; }
+@media (max-width: 350px) {
+  .finding { gap: 5px; padding-left: 8px; padding-right: 8px; }
+  .finding > input { padding: 8px; }
+  .finding > button { width: 38px; }
+}
+::highlight(found) { background-color: light-dark(#ffd24d, #8a6a00); color: light-dark(#1b1f24, #fff); }
 #bar > button, .ways { flex: 1 1 auto; }
 #bar > button, .ways button { padding: 8px 2px; white-space: nowrap; font-size: 15px; }
 /* Back and on, as one button of two halves. */

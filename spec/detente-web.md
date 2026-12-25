@@ -419,7 +419,7 @@ light, or dark), the code's size, and the tab width. A pull request's bar has Mo
 the conversation, checks, commits, files, stack, review, and merge box those there are and the bar does not lead to, sharing the page's link (the system's share sheet, else
 the clipboard), reading it again, GitHub, and on a wide screen the desktop app
 (`detente://pr/...`). With a keyboard, `j` and `k` go through the
-files, `n` and `p` the open threads, and `v` marks the file gone to as viewed or not. Resolved
+files, `n` and `p` the open threads, and `v` marks the file gone to as viewed or not, and `/` finds (DWEB-110). Resolved
 threads can be hidden, and a file's open threads resolved together, asked about first. A page is a skeleton
 until it is read; the page is not announced whole on every change, a file's header names the
 body it opens, and the keys stay on a comment once it is posted.
@@ -875,6 +875,12 @@ only shows once a box that waits for an answer is written in. What sends the tex
 ### DWEB-109
 Code set in by 4 spaces a level is drawn on a phone as if by 2, as a tab is, or by the chosen tab width
 when that is less than 4. What is copied, and code set in by 2, stays as it is.
+
+### DWEB-110
+"Find in the changes", in a pull request's More, puts a box in the bar's place that says how many lines of the
+changes shown have what is written, in whatever case. The arrows beside it, or Enter, go through those lines, from
+the top of the screen on, with "3 of 12", and open a file that is closed or was not drawn yet. The line gone to is
+marked, and what was found in it. The files are found by their names in the Files card (DWEB-14).
 
 ### DWEB-120
 A run says beside how it stands how many of its jobs failed, or are done while it goes on ("failed: 2 of 14
