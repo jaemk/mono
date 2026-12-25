@@ -18,11 +18,15 @@ const RUN = {
 };
 const job = (id, name, state, from, to, steps = []) => ({ id, name, state, steps,
   startedAt: from && `2026-12-20T01:${from}Z`, completedAt: to && `2026-12-20T01:${to}Z` });
+const step = (name, state, from, to) => ({ ...job(0, name, state, from, to), id: undefined, steps: undefined });
 const JOBS = [
-  job(1, "check", "SUCCESS", "00:00", "04:12", [{ name: "Checkout", state: "SUCCESS" }, { name: "Run the tests", state: "SUCCESS" }]),
-  job(2, "binaries (macos-15)", "FAILURE", "04:13", "09:40", [{ name: "Checkout", state: "SUCCESS" }, { name: "Build", state: "FAILURE" }]),
+  job(1, "check", "SUCCESS", "00:00", "04:12", [step("Checkout", "SUCCESS", "00:00", "00:03"), step("Run the tests", "SUCCESS", "00:03", "04:12")]),
+  job(2, "binaries (macos-15)", "FAILURE", "04:13", "09:40", [step("Checkout", "SUCCESS", "04:13", "04:16"), step("Build the binaries for every target and sign them", "FAILURE", "04:16", "09:40"), step("Upload", "SKIPPED", "09:40", "09:40")]),
   job(3, "docs", "SKIPPED", "04:13", "04:13"), job(4, "publish", "WAITING"),
 ];
+const ENDED = { ...RUN, id: 8, workflow: "ci", number: 310, state: "SUCCESS", title: "Speed up skill install", branch: "skills", event: "pull_request", updatedAt: new Date(Date.now() - 60e3).toISOString() };
+const LEFT = [["gh_2.90.0_macOS_universal", 14155776, false], ["test-results", 20480, false], ["coverage", 1024, true]]
+  .map(([name, size, expired]) => ({ name, size, expired, url: "https://github.com/cli/cli/actions/runs/8/artifacts/1" }));
 const GATES = [
   { environment: 3, name: "release", canApprove: true, wait: 0, reviewers: ["me"] },
   { environment: 4, name: "homebrew", canApprove: false, wait: 0, reviewers: ["bo", "ops"] },
@@ -138,10 +142,11 @@ function pictured(_, value) {
 function answer(url) {
   const at = url.pathname;
   if (at.endsWith("/runs")) {
-    const ended = { ...RUN, id: 8, workflow: "ci", number: 310, state: "SUCCESS", title: "Speed up skill install", branch: "skills" };
-    return { runs: url.searchParams.get("head") ? [RUN] : [RUN, { ...ended, state: "IN_PROGRESS" }, ended, { ...ended, id: 6, state: "FAILURE" }] };
+    return { runs: url.searchParams.get("head") ? [RUN] : [RUN, { ...ENDED, state: "IN_PROGRESS" }, ENDED, { ...ENDED, id: 6, state: "FAILURE", branch: "dependabot/go_modules/github.com/google/go-containerregistry-0.21.0" }], more: true };
   }
-  if (at.endsWith("/run/9")) return { run: RUN, jobs: JOBS, gates: GATES, canWrite: true };
+  if (at.endsWith("/workflows")) return { workflows: ["ci", "Code Scanning", "Deployment", "PR Automation: close stale pull requests"].map((name, id) => ({ id: id + 1, name })) };
+  if (at.endsWith("/run/9")) return { run: RUN, jobs: JOBS, gates: GATES, artifacts: [], canWrite: true };
+  if (at.endsWith("/run/8")) return { run: { ...ENDED, state: "FAILURE" }, jobs: JOBS.slice(0, 3), gates: [], artifacts: LEFT, canWrite: true };
   if (at.endsWith("/find")) {
     const text = "\n// NewClient makes a client that talks to host.\nfunc NewClient(host string, opts ...Option) (*Client, error) {\n\tif host == \"\" {\n";
     return { total: 12, more: true, rows: [{ path: "internal/browser/browser.go", pieces: [{ text, words: ["NewClient", "NewClient"] }, { text: "\tclient, err := NewClient(cfg.Host(), WithTimeout(30*time.Second))", words: ["NewClient"] }] },
@@ -423,6 +428,9 @@ function answer(url) {
   await shot("run-log");
   await page.getByRole("button", { name: "Approve" }).click();
   await shot("run-asked");
+  await open("/run/cli/cli/8", "details.card");
+  await page.locator("details.card", { hasText: "Artifacts" }).locator("summary").click();
+  await shot("run-ended");
   missing = [{ account: "cli", url: "https://github.com/organizations/cli/settings/installations/1",
     permissions: [{ name: "Actions", what: "runs, their logs, and starting them again" }, { name: "Deployments", what: "approving releases" }] }];
   await page.evaluate(() => window.sessionStorage.clear());

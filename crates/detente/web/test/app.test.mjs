@@ -4290,10 +4290,65 @@ test("a repository's workflow runs are listed by state", async () => {
   assert.match(view.querySelector("a.row").textContent, /release #4.*release 1\.0.*ann, 3h ago.*waiting.*main/);
   assert.equal(view.querySelector("[aria-current=page]").textContent, "All");
   const waiting = await page("/runs/o/r?state=waiting", given);
-  assert.equal(waiting.view.querySelector("[aria-current=page]").textContent, "Waiting for approval");
+  assert.equal(waiting.view.querySelector("[aria-current=page]").textContent, "Waiting");
   assert.match(waiting.view.textContent, /No runs\./);
-  const many = await page("/runs/o/r", { "/api/repo/o/r/runs": { runs: Array.from({ length: 50 }, (_, id) => aRun({ id })) } });
-  assert.match(many.view.textContent, /Older runs are on GitHub/);
+  const facts = [...view.querySelectorAll("a.row")].map((row) => row.querySelector(".facts").textContent);
+  assert.doesNotMatch(facts[0], /0s/, "one that waits has not ended");
+  assert.match(facts[1], /passed.*0s.*main/);
+});
+
+test("the runs of a workflow and a branch are listed, and older ones asked for", async () => {
+  const given = {
+    "/api/repo/o/r/runs": { runs: [aRun()], more: true },
+    "/api/repo/o/r/runs?page=2": { runs: [aRun({ id: 3 })], more: false },
+    "/api/repo/o/r/workflows": { workflows: [{ id: 1, name: "CI" }, { id: 2, name: "release" }] },
+    "/api/repo/o/r/refs": { default: "main", branches: ["fix/a", "main"], tags: [] },
+  };
+  const { view, window } = await page("/runs/o/r", given);
+  await settle(window);
+  const [workflow, branch] = view.querySelectorAll("select.quick");
+  const labels = (list) => [...list.options].map((o) => o.textContent);
+  assert.deepEqual(labels(workflow), ["Workflow", "CI", "release"]);
+  assert.deepEqual(labels(branch), ["Branch", "fix/a", "main"]);
+  assert.deepEqual([workflow.hidden, branch.hidden], [false, false]);
+  button(view, "Load more").click();
+  await settle(window);
+  assert.deepEqual([...view.querySelectorAll("a.row")].map((a) => a.getAttribute("href")), ["/run/o/r/9", "/run/o/r/3"]);
+  assert.equal(button(view, "Load more").closest("p").hidden, true);
+
+  // Chosen, they stay while the state is changed, one that is no longer listed too.
+  const some = await page("/runs/o/r?state=failed&workflow=2&branch=gone", {
+    ...given, "/api/repo/o/r/runs?state=failed&workflow=2&branch=gone": { runs: [], more: false } });
+  await settle(some.window);
+  const [of, at] = some.view.querySelectorAll("select.quick");
+  assert.deepEqual([of.selectedOptions[0].textContent, at.value], ["release", "gone"]);
+  assert.equal(labels(of)[0], "Every workflow");
+  assert.deepEqual([...some.view.querySelectorAll("nav.tabs a")].map((a) => a.getAttribute("href")).slice(0, 2),
+    ["/runs/o/r?workflow=2&branch=gone", "/runs/o/r?state=waiting&workflow=2&branch=gone"]);
+
+  // With nothing to choose from, there is no list.
+  const few = await page("/runs/o/r", { ...given, "/api/repo/o/r/workflows": { workflows: [{ id: 1, name: "CI" }] }, "/api/repo/o/r/refs": [502, { error: "no" }] });
+  await settle(few.window);
+  assert.deepEqual([...few.view.querySelectorAll("select.quick")].map((s) => s.hidden), [true, true]);
+});
+
+test("a run that ended says how long it took, what started it, and what it left", async () => {
+  const jobs = [{ ...JOBS[1], steps: [{ name: "clippy", state: "FAILURE", startedAt: "2026-12-20T01:00:00Z", completedAt: "2026-12-20T01:00:42Z" }] }];
+  const artifacts = [{ name: "site", size: 2048, expired: false, url: "https://github.com/o/r/actions/runs/9/artifacts/1" }, { name: "old", size: 5, expired: true, url: "https://github.com/x" }];
+  const ended = aRun({ state: "FAILURE", event: "workflow_dispatch", startedAt: "2026-12-20T01:00:00Z", updatedAt: "2026-12-20T01:03:00Z" });
+  const { view } = await page("/run/o/r/9", { "/api/repo/o/r/run/9": { run: ended, jobs, gates: [], artifacts, canWrite: false } });
+  assert.match(view.querySelector(".facts").textContent, /started by hand.*took 3m 0s.*main/);
+  assert.equal(view.querySelector(".facts a").getAttribute("href"), "/runs/o/r?branch=main");
+  assert.match(view.querySelector("details.card .check").textContent, /clippy failed 42s/);
+  const left = [...view.querySelectorAll("details.card")].at(-1);
+  assert.match(left.textContent, /Artifacts \(2\).*site.*2 KB.*old.*expired/);
+  assert.deepEqual([...left.querySelectorAll("a")].map((a) => a.getAttribute("href")), [artifacts[0].url]);
+  for (const [event, said] of [["push", "on push"], ["schedule", "on a schedule"], ["issue_comment", "on issue comment"]]) {
+    const going = await page("/run/o/r/9", { "/api/repo/o/r/run/9": { run: aRun({ state: "IN_PROGRESS", event }), jobs: [], gates: [], canWrite: false } });
+    const facts = going.view.querySelector(".facts").textContent;
+    assert.ok(facts.includes(said), facts);
+    assert.match(facts, /for 3h 0m/);
+  }
 });
 
 test("a run waiting to deploy is approved once it is sure, with a comment", async () => {
@@ -4306,7 +4361,7 @@ test("a run waiting to deploy is approved once it is sure, with a comment", asyn
   const { view, window, sent, asked } = await page("/run/o/r/9", given, (w) => { w.setInterval = (f, every) => ticks.push([f, every]); });
   assert.equal(window.document.title, "release #4 - o/r");
   assert.match(view.querySelector(".facts").textContent, /waiting.*release #4, attempt 2.*main.*ccccccc.*#7/);
-  assert.deepEqual([...view.querySelectorAll(".facts a")].map((a) => a.getAttribute("href")), [`/commit/o/r/${COMMIT}`, "/pr/o/r/7"]);
+  assert.deepEqual([...view.querySelectorAll(".facts a")].map((a) => a.getAttribute("href")), ["/runs/o/r?branch=main", `/commit/o/r/${COMMIT}`, "/pr/o/r/7"]);
   const waits = view.querySelector("[aria-label='Waiting for approval']");
   assert.match(waits.textContent, /Waits to deploy to release\..*Waits to deploy to staging, which needs bo or ops\./s);
   assert.equal([...waits.querySelectorAll("button")].filter((b) => b.textContent === "Approve").length, 1);

@@ -462,9 +462,11 @@ end of each log, and what it waits for. One who may approves or rejects each env
 to deploy to, with a comment, once they said they are sure; for others it says who may. With write
 access it can be cancelled (asked about first), started again whole, by its failed jobs, or by one
 job, and let start when a first-time contributor's. While it goes on it is read again every 10
-seconds, and a few times after something was done to it. `/runs/OWNER/NAME` lists a repository's
-latest 50 runs: all, those waiting for approval, running, or failed. GitHub's own paths for both
-lead there. An open pull request says which runs of its head wait for a person.
+seconds, and a few times after something was done to it. It says what started it and how long it, its
+jobs, and their steps took, and once it ended lists its artifacts, which GitHub's page of each
+downloads. `/runs/OWNER/NAME` lists a repository's runs, 50 at a time: all, those waiting for
+approval, running, or failed, of any workflow and branch or of one chosen (`workflow`, an id, and
+`branch` in the address). GitHub's own paths for both lead there. An open pull request says which runs of its head wait for a person.
 
 Approving a deployment needs the GitHub App's Deployments permission (read and write), accepted
 where it is installed; the refusal without it says so, and leads to where it is given (DWEB-66).

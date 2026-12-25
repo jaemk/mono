@@ -4378,7 +4378,7 @@
         : sections.length >= 300 && el("p", { class: "pad muted" }, outside(found.url || home, "GitHub lists 300 files at most; the rest are there.")));
   }
 
-  const RUNS = [["", "All"], ["waiting", "Waiting for approval"], ["going", "Running"], ["failed", "Failed"]];
+  const RUNS = [["", "All"], ["waiting", "Waiting"], ["going", "Running"], ["failed", "Failed"]];
   /** How long it took from `from` to `to`, or till now. */
   function took(from, to) {
     const seconds = Math.max(0, Math.round(((to ? Date.parse(to) : Date.now()) - Date.parse(from)) / 1000));
@@ -4386,22 +4386,58 @@
     return h ? `${h}h ${m}m` : m ? `${m}m ${s}s` : `${s}s`;
   }
 
+  /** Whether a run or job in `state` has not ended. */
+  const underWay = (state) => ["QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED", "PENDING"].includes(state);
+  /** What started a run, by the name GitHub has for it. */
+  const STARTED = { workflow_dispatch: "started by hand", schedule: "on a schedule", pull_request: "for a pull request",
+    pull_request_target: "for a pull request", merge_group: "for the merge queue", repository_dispatch: "started by an app" };
+  const startedBy = (event) => STARTED[event] || `on ${String(event).replaceAll("_", " ")}`;
+
   /** A repository's workflow runs, the latest first (DWEB-64). */
   async function runsPage(owner, repo) {
-    const which = new URLSearchParams(location.search).get("state") || "";
-    const { runs } = await ask(`/api/repo/${owner}/${repo}/runs${which && `?${new URLSearchParams({ state: which })}`}`);
-    document.title = `Actions - ${owner}/${repo}`;
+    const at = `${owner}/${repo}`;
+    const api = `/api/repo/${at}`;
+    const asked = new URLSearchParams(location.search);
+    const kept = Object.fromEntries(["state", "workflow", "branch"].flatMap((name) => (asked.get(name) ? [[name, asked.get(name)]] : [])));
+    // The address of the runs shown, but for what `other` changes.
+    const to = (other) => {
+      const of = new URLSearchParams(Object.entries({ ...kept, ...other }).filter(([, value]) => value));
+      return `/runs/${at}${String(of) && `?${of}`}`;
+    };
+    const read = async (page) => {
+      const of = new URLSearchParams({ ...kept, ...(page > 1 && { page }) });
+      const { runs, more } = await ask(`${api}/runs${String(of) && `?${of}`}`);
+      return { rows: runs, more };
+    };
+    const rows = await paged(read, (run) => el("a", { class: "row", href: `/run/${at}/${run.id}` },
+      el("span", { class: "muted small" }, `${run.workflow} #${run.number}`),
+      el("b", {}, titled(run.title || run.workflow)),
+      el("span", { class: "facts small" }, by(run.actor, run.startedAt, Date.now()), state(run.state),
+        !underWay(run.state) && run.state !== "ACTION_REQUIRED" && el("span", { class: "muted" }, took(run.startedAt, run.updatedAt)),
+        el("span", { class: "muted" }, run.branch))), "No runs.");
+    document.title = `Actions - ${at}`;
+    // The choices are read once the runs show: until then a list has what is chosen.
+    const pick = (name, usual, any, label) => {
+      const on = kept[name];
+      return el("select", { class: "quick", "aria-label": usual, "aria-current": on ? "true" : undefined, hidden: !on,
+        on: { change: (event) => location.assign(to({ [name]: event.target.value })) } },
+      el("option", { value: "" }, on ? any : usual), on && el("option", { value: on, selected: true }, label || on));
+    };
+    const workflow = pick("workflow", "Workflow", "Every workflow", "One workflow");
+    const branch = pick("branch", "Branch", "Every branch");
+    const fill = (list, options) => {
+      const on = list.value;
+      list.replaceChildren(list.firstChild, ...options.map(([value, label]) => el("option", { value, selected: String(value) === on }, label)));
+      list.hidden = !on && options.length < 2;
+    };
     show(
       el("header", { class: "pad" },
         el("h1", {}, "Actions"),
         el("nav", { class: "tabs", "aria-label": "Which runs" }, RUNS.map(([state, label]) =>
-          el("a", { href: `/runs/${owner}/${repo}${state && `?state=${state}`}`, "aria-current": state === which ? "page" : undefined }, label)))),
-      runs.length ? runs.map((run) => el("a", { class: "row", href: `/run/${owner}/${repo}/${run.id}` },
-        el("span", { class: "muted small" }, `${run.workflow} #${run.number}`),
-        el("b", {}, titled(run.title || run.workflow)),
-        el("span", { class: "facts small" }, by(run.actor, run.startedAt, Date.now()), state(run.state), el("span", { class: "muted" }, run.branch))))
-        : el("p", { class: "pad muted" }, "No runs."),
-      runs.length >= 50 && el("p", { class: "pad muted small" }, outside(onGitHub(), "Older runs are on GitHub.")));
+          el("a", { href: to({ state }), "aria-current": state === (kept.state || "") ? "page" : undefined }, label)), workflow, branch)),
+      rows);
+    ask(`${api}/workflows`).then(({ workflows }) => fill(workflow, workflows.map(({ id, name }) => [id, name])), () => {});
+    ask(`${api}/refs`).then(({ branches }) => fill(branch, [...new Set([...branches, ...(kept.branch ? [kept.branch] : [])])].map((name) => [name, name])), () => {});
   }
 
   /** A workflow run: its jobs, and what it waits for a person to approve (DWEB-64). */
@@ -4413,7 +4449,7 @@
     const page = { parts: [] };
     const status = el("p", { class: "pad small", role: "status" });
     const comment = el("input", { type: "text", placeholder: "Comment (optional)", "aria-label": "Comment", maxlength: 1000 });
-    const goes = () => ["QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED", "PENDING"].includes(found.run.state);
+    const goes = () => underWay(found.run.state);
     // Reads that follow what was done here, though the run ended: GitHub takes a moment.
     let follow = 0;
     const read = async () => {
@@ -4483,7 +4519,8 @@
       const box = card(el("span", {}, job.name, " ", state(job.state), " ",
         job.startedAt && job.state !== "SKIPPED" && job.state !== "QUEUED" && el("span", { class: "muted small" }, took(job.startedAt, job.completedAt))),
       open.get(job.id) ?? state(job.state).className === "bad",
-      job.steps.map((step) => el("div", { class: "check" }, step.name, " ", state(step.state))),
+      job.steps.map((step) => el("div", { class: "check" }, step.name, " ", state(step.state), " ",
+        step.completedAt && step.state !== "SKIPPED" && el("span", { class: "muted small" }, took(step.startedAt, step.completedAt)))),
       !job.steps.length && el("p", { class: "muted small" }, "No steps."),
       el("div", { class: "buttons" }, show, !goes() && ran && found.canWrite && does("Re-run job", { action: "rerun_job", job: job.id }, "Started again."), said),
       holder);
@@ -4498,13 +4535,19 @@
         live(page, () => el("div", { class: "facts small" }, state(found.run.state),
           el("span", {}, `${found.run.workflow} #${found.run.number}`, found.run.attempt > 1 && `, attempt ${found.run.attempt}`),
           by(found.run.actor, found.run.startedAt, Date.now()),
-          found.run.branch && el("span", { class: "muted" }, found.run.branch),
+          el("span", { class: "muted" }, startedBy(found.run.event)),
+          found.run.state === "IN_PROGRESS" ? el("span", { class: "muted" }, `for ${took(found.run.startedAt)}`)
+            : !goes() && found.run.state !== "ACTION_REQUIRED" && el("span", { class: "muted" }, `took ${took(found.run.startedAt, found.run.updatedAt)}`),
+          found.run.branch && el("a", { href: `/runs/${at}?${new URLSearchParams({ branch: found.run.branch })}`, title: "The runs of this branch" }, found.run.branch),
           el("a", { href: `/commit/${at}/${found.run.head}` }, el("code", {}, String(found.run.head).slice(0, 7))),
           found.run.pulls.map((number) => el("a", { href: `/pr/${at}/${number}` }, `#${number}`))))),
       live(page, waits, () => JSON.stringify([found.gates, found.run.state, found.canWrite])),
       live(page, buttons, () => JSON.stringify([found.run.state, found.canWrite])), status,
       // `live` keeps one card open as it was, and here are many: each job keeps its own.
-      drawn(page, () => found.jobs.map(jobRow), () => JSON.stringify([found.jobs, goes(), found.canWrite])));
+      drawn(page, () => found.jobs.map(jobRow), () => JSON.stringify([found.jobs, goes(), found.canWrite])),
+      live(page, () => found.artifacts?.length > 0 && card(`Artifacts (${found.artifacts.length})`, false, found.artifacts.map((artifact) =>
+        el("div", { class: "check" }, artifact.expired ? artifact.name : outside(artifact.url, artifact.name), " ",
+          el("span", { class: "muted small" }, artifact.expired ? "expired" : sized(artifact.size))))), () => JSON.stringify(found.artifacts)));
     if (wasReadOnly()) readOnly();
 
     unwatch();
