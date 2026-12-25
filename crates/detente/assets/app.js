@@ -4539,6 +4539,18 @@
         this.open();
         return lineAt.get(i);
       },
+      /** The rows whose code has `text`, which is in lower case. */
+      having: (text) => rows.flatMap((row, i) => (row.kind !== "@" && row.text.toLowerCase().includes(text) ? [i] : [])),
+      /** The line of row `i`, its file opened. */
+      lineOf(i) {
+        this.open();
+        return lineAt.get(i);
+      },
+      /** Where on the screen `inside` is, a box or a row's line, or the file while that is not shown. */
+      placeOf(inside) {
+        const place = (typeof inside === "number" ? lineAt.get(inside) : inside)?.getBoundingClientRect();
+        return place?.height ? place : element.getBoundingClientRect();
+      },
       /** The first line shown below `top` on the screen, as `line` takes it. */
       lineBelow(top) {
         for (const [i, element] of lineAt) {
@@ -4657,6 +4669,100 @@
     return true;
   }
 
+  /**
+   * Which of `all` to go on from, by `step`: the `n`th, gone to last, while it is in sight, else what is
+   * before that at the top of the screen. `placeOf` gives where one is.
+   */
+  function stepFrom(all, n, step, placeOf) {
+    const { top, bottom } = n < 0 ? { top: Infinity } : placeOf(all[n]);
+    if (bottom >= 0 && top <= window.innerHeight) return n;
+    const below = all.findIndex((one) => placeOf(one).top > 8);
+    return (below < 0 ? all.length : below) - (step > 0 ? 1 : 0);
+  }
+
+  /** Marks where `text`, in lower case, is in `line`, where the browser can without changing it. */
+  function markFound(line, text) {
+    const marks = window.CSS?.highlights;
+    marks?.delete("found");
+    if (!marks || !line) return;
+    const parts = [];
+    let all = "";
+    for (const walk = document.createTreeWalker(line.querySelector(".c"), 4); walk.nextNode();) {
+      parts.push([walk.currentNode, all.length]);
+      all += walk.currentNode.data.toLowerCase();
+    }
+    const spot = (at) => {
+      const [node, start] = parts.findLast((part) => part[1] <= at);
+      return [node, Math.min(at - start, node.length)];
+    };
+    const found = [];
+    for (let at = all.indexOf(text); at >= 0; at = all.indexOf(text, at + text.length)) {
+      const range = document.createRange();
+      range.setStart(...spot(at));
+      range.setEnd(...spot(at + text.length));
+      found.push(range);
+    }
+    marks.set("found", new window.Highlight(...found));
+  }
+
+  /**
+   * Finds text in the changes shown, of the files `sections` gives: a row in the bar's place that goes
+   * through the lines with it, also those of files that are closed or not drawn yet (DWEB-110).
+   */
+  function finder(sections) {
+    let last = null;
+    const wanted = () => input.value.toLowerCase();
+    const all = () => (wanted() ? sections().flatMap((s) => s.having(wanted()).map((i) => ({ s, i }))) : []);
+    const says = (found, n = -1) => {
+      said.textContent = !wanted() ? "" : !found.length ? "None" : n < 0 ? plural(found.length, "line") : `${n + 1} of ${found.length}`;
+      for (const button of [back, on]) button.disabled = !found.length;
+    };
+    const point = (line) => {
+      $("view").querySelector(".ln.at")?.classList.remove("at");
+      line?.classList.add("at");
+      markFound(line, wanted());
+    };
+    const go = (step) => {
+      const found = all();
+      if (!found.length) return says(found);
+      // The keyboard would be over what was found.
+      if (window.matchMedia?.("(pointer: coarse)").matches) input.blur();
+      const was = found.findIndex(({ s, i }) => s === last?.s && i === last.i);
+      const n = (stepFrom(found, was, step, ({ s, i }) => s.placeOf(i)) + step + found.length) % found.length;
+      last = found[n];
+      const line = last.s.lineOf(last.i);
+      // With some of what is before it.
+      line.style.scrollMarginTop = "30vh";
+      goTo(line, sections());
+      point(line);
+      return says(found, n);
+    };
+    const close = () => {
+      element.hidden = true;
+      point(null);
+    };
+    const input = el("input", { type: "search", placeholder: "Find in the changes", "aria-label": "Find in the changes", enterkeyhint: "search",
+      autocapitalize: "off", autocorrect: "off", spellcheck: "false", on: { input: () => {
+        last = null;
+        says(all());
+      }, keydown: (event) => {
+        if (event.key === "Enter") go(event.shiftKey ? -1 : 1);
+        else if (event.key === "Escape") close();
+        else return;
+        event.preventDefault();
+      } } });
+    const said = el("span", { class: "small muted", role: "status" });
+    const does = (label, look, f) => el("button", { type: "button", "aria-label": label, title: label, on: { click: f } }, icon(look));
+    const [back, on] = [does("Previous line found", "above", () => go(-1)), does("Next line found", "below", () => go(1))];
+    const element = el("div", { class: "finding", role: "search", hidden: true }, input, said, back, on, does("Stop finding", "close", close));
+    return { element, open() {
+      element.hidden = false;
+      says(all());
+      input.focus();
+      input.select();
+    } };
+  }
+
   /** The buttons going to the open comments and the files, either way, and to the review. */
   function bar(sections, review, page, index, range = null, own = null) {
     // An outdated thread is on code that is gone: it is told apart, and not gone to, but for
@@ -4673,22 +4779,11 @@
       goTo(to(), sections);
     };
     let last;
-    /** Where on the screen a thread is, or its file while the thread is not shown. */
-    const placeOf = ({ s, thread }) => {
-      const at = (s || own).box(thread)?.getBoundingClientRect();
-      return at?.height || !s ? at : s.element.getBoundingClientRect();
-    };
     const nextComment = (step = 1) => {
-      // From the one gone to last while it is in sight, also when it was resolved since, else
-      // from the top of the screen.
+      // From the one gone to last also when it was resolved since.
       const all = threads();
-      let n = all.findIndex((o) => o.thread === last);
-      const { top, bottom } = n < 0 ? { top: Infinity } : placeOf(all[n]);
-      if (bottom < 0 || top > window.innerHeight) {
-        const below = all.findIndex((o) => placeOf(o).top > 8);
-        n = below < 0 ? all.length : below;
-        if (step > 0) n -= 1;
-      }
+      const placeOf = ({ s, thread }) => (s ? s.placeOf(s.box(thread)) : own.box(thread).getBoundingClientRect());
+      let n = stepFrom(all, all.findIndex((o) => o.thread === last), step, placeOf);
       do n = (n + step + all.length) % all.length; while (all[n].thread.isResolved);
       const { s, thread } = all[n];
       last = thread;
@@ -4828,13 +4923,18 @@
       return button;
     };
     const share = el("button", { type: "button", on: { click: () => act([share], said, () => shareLink(location.href)) } }, icon("share"), "Share");
+    const finds = el("button", { type: "button", on: { click: () => {
+      unfold(false);
+      page.finder.open();
+    } } }, icon("search"), "Find in the changes");
+    places.push([finds, () => sections.length > 0]);
     const sheet = el("div", { class: "sheet", hidden: true },
       to("Top", "up", () => $("view")), to("Conversation", "talk", () => unfolded("Conversation", "Activity"), () => cardOf("Conversation", "Activity")),
       to("Checks", "done", () => unfolded("Checks"), () => cardOf("Checks")), to("Commits", "commit", () => unfolded("Commits"), () => cardOf("Commits")),
       to("Files", "file", () => {
         index.querySelector("details").open = true;
         return index;
-      }, () => sections.length > 0), to("Stack", "stack", () => page.stack && $("view").querySelector("#stack")),
+      }, () => sections.length > 0), finds, to("Stack", "stack", () => page.stack && $("view").querySelector("#stack")),
       // The one of these that the bar has not.
       to("Comment", "talk", () => review, merging), to("Merge", "pulls", () => $("view").querySelector("#merge"), () => !merging()), share,
       el("button", { type: "button", on: { click: () => page.reload() } }, icon("refresh"), "Refresh"),
@@ -4861,6 +4961,7 @@
         more.focus();
         return;
       }
+      if (event.key === "/") page.finder.open();
       const step = { j: 1, k: -1 }[event.key];
       if (step) {
         const s = sections[Math.max(0, Math.min(sections.length - 1, at + step))];
@@ -4869,7 +4970,7 @@
       else if (event.key === "p" && open().length) nextComment(-1);
       else if (event.key === "v" && at >= 0 && !range && page.pull.id) {
         sections[at].mark(!sections[at].viewed).then(() => refresh(), () => {});
-      } else return;
+      } else if (event.key !== "/") return;
       event.preventDefault();
     };
     document.addEventListener("keydown", keyed);
@@ -5092,6 +5193,7 @@
     const banner = el("div", { class: "banner", role: "status", hidden: true }, el("span", {}),
       el("button", { type: "button", on: { click: () => page.reload() } }, "Reload"));
     page.check = watch(page, banner);
+    page.finder = finder(() => sections);
     page.parts.push(() => page.led?.());
     const talk = el("div", {}, el("p", { class: "pad muted" }, "Loading the conversation..."));
     const ranges = rangePicker(page, (range) => load(range));
@@ -5114,7 +5216,7 @@
       details(page, reviewers(pull, page), assignees(pull, page), labels(pull, page), milestone(pull, page), closes(pull), notified(pull, page), locking(pull, page)),
       ranges.commits, ranges.element,
       el("div", { class: "columns" }, index, el("div", {}, wrapToggle(list, false, page), page.suggestions.box, list, progress)),
-      ranges.steps, stackSteps(page), review, mergeBox(page), banner);
+      ranges.steps, stackSteps(page), review, mergeBox(page), banner, page.finder.element);
     readerAt = placed;
     ranges.open(!again && !location.hash);
     if (was) {
@@ -5298,7 +5400,7 @@
     return el("div", { class: "wrap small muted" },
       el("label", {}, box, " Wrap long lines"), " ", sides, " ",
       hiding,
-      el("p", { class: "keys" }, "Keys: j and k files, n and p open threads, v viewed."));
+      el("p", { class: "keys" }, "Keys: j and k files, n and p open threads, v viewed, / find."));
   }
 
   /** A commit's changes, or those from one ref to another, without a pull request (DWEB-57). */
