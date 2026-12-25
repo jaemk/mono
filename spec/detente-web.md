@@ -67,7 +67,7 @@ ones they reviewed. Its one box opens what names a pull request or a repository 
 `owner/repo`, a GitHub URL, also of an issue, a commit, a comparison, or code) and searches for anything else (DWEB-35). Who is signed in,
 the repositories link, and signing out are at the foot. Every page has Refresh, as a home screen
 app has no reload, and a list is read again when the page shows after 5 minutes hidden or is gone back to
-(DWEB-110).
+(DWEB-102).
 Times are relative (`3h ago`, `2w ago`, `5mo ago`, `2y ago`) with the date as their title, a state is a
 colored chip (open, draft, merged, closed), and what a title has between backticks is code.
 
@@ -809,7 +809,7 @@ Requests to GitHub for one answer are made at once where none needs what another
 after its first, the runs in each state, a run with its jobs, what is below a pull request and on top of
 it, and the files that suggestions change.
 
-### DWEB-110
+### DWEB-102
 A list read again, as it is when it is gone back to, stays as it is on the screen until the new one is
 there, and is then as it was left: as many pages of it are read as were shown ("Load more"), the cards
 that were open and the tab of the first page are, what was typed in a box is in it, and the focus is
@@ -819,7 +819,7 @@ So does any page when Refresh can not read it: a line over it says why, with "Tr
 the page goes on as before. Refresh leaves what is shown until the new one is there; an error page has
 nothing to keep.
 
-### DWEB-111
+### DWEB-103
 A question asked in place of buttons has the focus, so that a screen reader says it, and the button
 pressed has it again after Cancel. In a repository's files, the heading of what is opened has it when what
 was pressed is gone, or hidden with the tree.
