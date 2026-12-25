@@ -462,6 +462,15 @@ test("what is written is kept for who was signed in last when that can not be as
   assert.equal(out.window.localStorage.getItem("detente:who"), null);
 });
 
+test("an issue's, a commit's, and a run's address without its last part is the list of them", async () => {
+  for (const [short, list, of] of [["/issue/o/r", "/issues/o/r", /repo%3Ao%2Fr/], ["/commit/o/r", "/commits/o/r", /o\/r\/history/], ["/run/o/r", "/runs/o/r", /o\/r\/runs/]]) {
+    const { window, asked } = await page(short, {});
+    assert.equal(window.location.pathname, list);
+    assert.ok(asked.some((one) => of.test(one)), list);
+    assert.ok(!asked.includes("GET /api/pulls"), "not the first page");
+  }
+});
+
 test("a page that fails leads to the same thing on GitHub", async () => {
   const there = async (path, answers = {}) => {
     const { view, window } = await page(path, answers);

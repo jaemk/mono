@@ -6690,6 +6690,9 @@
 
   /** Reads the page of the address, or it `again`: then what is shown of it stays until the new one is there, and `kept` is given why it can not be. */
   function start({ again = false, kept = unread } = {}) {
+    // The site leads there too, but is not asked when the worker has the page (DWEB-98).
+    const short = /^\/(issue|commit|run)(\/[^/]+\/[^/]+)$/.exec(location.pathname);
+    if (short) window.history.replaceState(null, "", `/${short[1]}s${short[2]}`);
     // Those of one that was being read go, those of the one shown are held.
     if (held) {
       unkey();

@@ -780,7 +780,7 @@ it.
 ### DWEB-98
 An address there is no page for says so, with a button to the same path on GitHub, or to the first page
 when it is one of the site's own paths. A run's, an issue's, or a commit's address without its last part
-leads to the list of them.
+leads to the list of them, from the page too, as the site is not asked when the worker has the page.
 
 ### DWEB-99
 The end of a pull request, where it is reviewed and merged, has little to press. The review's box is one
