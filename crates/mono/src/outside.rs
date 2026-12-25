@@ -3,12 +3,14 @@
 //! Browsers get a page; anything else (curl) gets both as plain text.
 
 mod alerts;
+mod hourly;
 mod spot;
 
 use crate::{handlers::wants_html, TERA};
 use axum::http::{header, HeaderMap, StatusCode, Uri};
 use axum::response::{IntoResponse, Response};
 use cached::proc_macro::cached;
+use hourly::{Hour, HourRow};
 use jiff::tz::TimeZone;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use spot::{get_point_cached, Spot, Trouble};
@@ -153,6 +155,24 @@ pub fn plain_text(forecast: &Forecast) -> String {
         .join("\n\n")
 }
 
+/// A day or a night, with its hours.
+#[derive(Serialize, Debug)]
+pub struct Part {
+    #[serde(flatten)]
+    pub period: Period,
+    pub hours: Vec<HourRow>,
+}
+
+impl Part {
+    fn new(period: Period, hours: &[Hour], zone: &TimeZone) -> Self {
+        let hours = match (period.start_time, period.end_time) {
+            (Some(from), Some(to)) => hourly::rows(hours, from, to, zone),
+            _ => Vec::new(),
+        };
+        Part { period, hours }
+    }
+}
+
 /// One row of the week: a day and the night after it. The forecast can open
 /// on a night ("Tonight") with no day before it.
 #[derive(Serialize, Debug)]
@@ -166,8 +186,9 @@ pub struct DayRow {
     pub hi_band: i32,
     pub short: String,
     pub precip: Option<i32>,
-    pub day: Option<Period>,
-    pub night: Option<Period>,
+    pub parts: Vec<Part>,
+    /// Whether any of its hours are known.
+    pub hourly: bool,
     /// Where the bar starts and ends on the week's temperature scale, in
     /// percent.
     pub bar_from: f64,
@@ -214,7 +235,7 @@ fn max_precip(a: Option<i32>, b: Option<i32>) -> Option<i32> {
 
 /// Pair each day with the night after it and place every row on one shared
 /// temperature scale, so the bars compare across the week.
-pub fn view(forecast: &Forecast, place: String, zone: &TimeZone) -> Option<View> {
+pub fn view(forecast: &Forecast, hours: &[Hour], place: String, zone: &TimeZone) -> Option<View> {
     let now = forecast.periods.first()?.clone();
     let mut days: Vec<DayRow> = Vec::new();
     let mut periods = forecast.periods.iter().peekable();
@@ -226,6 +247,11 @@ pub fn view(forecast: &Forecast, place: String, zone: &TimeZone) -> Option<View>
             (None, Some(p.clone()))
         };
         let lead = day.as_ref().or(night.as_ref()).expect("one side is set");
+        let parts: Vec<_> = [&day, &night]
+            .into_iter()
+            .flatten()
+            .map(|p| Part::new(p.clone(), hours, zone))
+            .collect();
         days.push(DayRow {
             name: short_name(lead, days.is_empty(), zone),
             high: day.as_ref().map(|d| d.temperature),
@@ -237,8 +263,8 @@ pub fn view(forecast: &Forecast, place: String, zone: &TimeZone) -> Option<View>
                 day.as_ref().and_then(Period::precip),
                 night.as_ref().and_then(Period::precip),
             ),
-            day,
-            night,
+            hourly: parts.iter().any(|p| !p.hours.is_empty()),
+            parts,
             bar_from: 0.0,
             bar_to: 0.0,
         });
@@ -322,8 +348,14 @@ pub async fn index(headers: HeaderMap, uri: Uri) -> Response {
         .as_ref()
         .map(|p| p.zone.clone())
         .or_else(|| spot.zone());
-    let (forecast, alerts) = tokio::join!(
+    let html = wants_html(&headers);
+    let (forecast, hours, alerts) = tokio::join!(
         async { get_forecast_cached(&point.as_ref()?.forecast).await.ok() },
+        async {
+            // plain text leaves the hours out
+            let grid = point.as_ref()?.grid.as_ref().filter(|_| html)?;
+            hourly::get_hours_cached(grid).await.ok()
+        },
         async {
             zone.as_ref()?;
             alerts::get_alerts_cached(&api, &spot.lat, &spot.long)
@@ -336,13 +368,14 @@ pub async fn index(headers: HeaderMap, uri: Uri) -> Response {
     let forecast = forecast
         .map(|f| f.without_past(now))
         .filter(|f| !f.periods.is_empty());
+    let hours = hourly::without_past(hours.unwrap_or_default(), now);
     let alerts = alerts::view(alerts.as_ref(), now, &zone);
     let place = point.and_then(|p| p.place).unwrap_or_else(|| spot.name());
 
-    let mut response = if wants_html(&headers) {
+    let mut response = if html {
         let view = forecast
             .as_ref()
-            .and_then(|f| view(f, place.clone(), &zone));
+            .and_then(|f| view(f, &hours, place.clone(), &zone));
         let mut context = Context::new();
         context.insert("view", &view);
         context.insert("alerts", &alerts);
@@ -400,7 +433,22 @@ mod tests {
     }
 
     fn view(forecast: &Forecast) -> Option<View> {
-        super::view(forecast, "Charlestown, RI".to_string(), &eastern())
+        super::view(forecast, &[], "Charlestown, RI".to_string(), &eastern())
+    }
+
+    /// Hours from one in Charlestown on, each a degree warmer.
+    fn hours_from(hour: &str, count: i32) -> Vec<Hour> {
+        let start: jiff::Timestamp = format!("{hour}:00:00-05:00").parse().unwrap();
+        (0..count)
+            .map(|i| Hour {
+                start: start + jiff::SignedDuration::from_hours(i.into()),
+                temperature: 30 + i,
+                wind: Some("WNW 13".to_string()),
+                precip: Some(7),
+                humidity: Some(82),
+                clouds: None,
+            })
+            .collect()
     }
 
     /// The page for `spot`.
@@ -515,9 +563,52 @@ mod tests {
     #[test]
     fn test_times_are_the_spots() {
         let guam = TimeZone::get("Pacific/Guam").unwrap();
-        let v = super::view(&evening(), "Hagatna, GU".to_string(), &guam).unwrap();
+        let hours = hours_from("2026-12-05T18", 1);
+        let v = super::view(&evening(), &hours, "Hagatna, GU".to_string(), &guam).unwrap();
         assert_eq!(v.place, "Hagatna, GU");
         assert_eq!(v.updated.as_deref(), Some("Sun 6:12 AM"));
+        assert_eq!(v.days[0].parts[0].hours[0].time, "9 AM");
+    }
+
+    #[test]
+    fn test_hours_are_listed_with_their_day_or_night() {
+        // from 5 PM, an hour before the forecast opens, to 5 AM on Monday
+        let hours = hours_from("2026-12-05T17", 36);
+        let v = super::view(&evening(), &hours, "Here".to_string(), &eastern()).unwrap();
+        let parts: Vec<_> = v
+            .days
+            .iter()
+            .flat_map(|d| &d.parts)
+            .map(|p| {
+                let time = |h: Option<&HourRow>| h.map(|h| h.time.clone()).unwrap_or_default();
+                (
+                    p.period.name.as_str(),
+                    p.hours.len(),
+                    time(p.hours.first()),
+                    time(p.hours.last()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            parts,
+            [
+                ("Tonight", 12, "6 PM", "5 AM"),
+                ("Sunday", 12, "6 AM", "5 PM"),
+                ("Sunday Night", 11, "6 PM", "4 AM"),
+                ("Monday", 0, "", ""),
+                ("Monday Night", 0, "", ""),
+            ]
+            .map(|(name, count, first, last)| (
+                name,
+                count,
+                first.to_string(),
+                last.to_string()
+            ))
+        );
+        let hourly: Vec<_> = v.days.iter().map(|d| d.hourly).collect();
+        assert_eq!(hourly, [true, true, false]);
+        assert_eq!(v.days[0].parts[0].hours[0].temperature, 31);
+        assert_eq!(v.days[0].parts[0].hours[0].band, 3);
     }
 
     #[test]
@@ -543,6 +634,24 @@ mod tests {
         assert!(html.contains("href=\"https://www.weather.gov/box/\""));
         assert!(html.contains("curl outside.kominick.com<"));
         assert!(!html.contains("Back to Charlestown"));
+    }
+
+    #[test]
+    fn test_template_renders_the_hours() {
+        let none = "No hourly forecast";
+        assert_eq!(
+            page(view(&evening()), Spot::home()).matches(none).count(),
+            3
+        );
+        let hours = hours_from("2026-12-05T18", 24);
+        let v = super::view(&evening(), &hours, "Here".to_string(), &eastern());
+        let html = page(v, Spot::home());
+        assert_eq!(html.matches("<table").count(), 2);
+        assert_eq!(html.matches("<th scope=\"row\">").count(), 24);
+        assert_eq!(html.matches(none).count(), 1);
+        assert!(html.contains(
+            "<th scope=\"row\">6 PM</th><td class=\"b3\">30&deg;</td><td>WNW 13</td><td>7%</td><td>82%</td><td></td>"
+        ));
     }
 
     #[test]

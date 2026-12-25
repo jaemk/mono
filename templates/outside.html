@@ -281,7 +281,7 @@
         .more {
             display: grid;
             grid-template-columns: 1fr 1fr;
-            gap: 1.25rem 2rem;
+            gap: 0 2rem;
             padding: 0.25rem 0.25rem 1.4rem 5rem;
         }
         .more h3 {
@@ -297,6 +297,29 @@
             margin: 0 0 0.25rem;
         }
         .more p { margin: 0; font-size: 0.98rem; }
+        .more .hourless { grid-column: 1 / -1; margin-top: 0.75rem; color: var(--muted); }
+        /* the day's hours start level with the night's */
+        .more > div { display: grid; grid-row: span 4; grid-template-rows: subgrid; row-gap: 0; }
+        .hours {
+            align-self: start;
+            width: 100%;
+            margin-top: 0.75rem;
+            border-collapse: collapse;
+            font-family: var(--display);
+            font-weight: 500;
+            font-size: 1.05rem;
+            line-height: 1.3;
+            font-variant-numeric: tabular-nums;
+        }
+        .hours th, .hours td {
+            padding: 0.2rem 0 0.2rem 0.4rem;
+            font-weight: inherit;
+            text-align: right;
+            white-space: nowrap;
+        }
+        .hours th:first-child { padding-left: 0; text-align: left; }
+        .hours thead th { font-size: 0.9rem; color: var(--muted); }
+        .hours tbody tr { border-top: 1px solid var(--rule); }
         details[open] .more { animation: open 0.18s ease-out; }
         @keyframes open {
             from { opacity: 0; transform: translateY(-0.25rem); }
@@ -330,7 +353,9 @@
                 column-gap: 0.5rem;
                 font-size: 1.2rem;
             }
-            .more { grid-template-columns: 1fr; padding-left: 0.25rem; }
+            .more { grid-template-columns: 1fr; row-gap: 1.5rem; padding-left: 0.25rem; }
+            .more > div { display: block; grid-row: auto; }
+            .more .hourless { margin-top: 0; }
         }
         @media (prefers-reduced-motion: reduce) {
             details[open] .more { animation: none; }
@@ -400,13 +425,24 @@
                     <span class="rain">{% if d.precip %}<svg viewBox="0 0 6 8" aria-hidden="true"><path d="M3 0C3 0 0 3.6 0 5.1A3 3 0 0 0 6 5.1C6 3.6 3 0 3 0Z"/></svg>{{ d.precip }}%{% endif %}</span>
                 </summary>
                 <div class="more">
-                    {% for p in [d.day, d.night] %}{% if p %}
+                    {% for p in d.parts %}
                     <div>
                         <h3>{{ p.name }}</h3>
                         <p class="wind">Wind {{ p.wind_direction }} {{ p.wind_speed }}</p>
                         <p>{{ p.detailed_forecast }}</p>
+                        {% if p.hours %}
+                        <table class="hours" aria-label="{{ p.name }} by the hour">
+                            <thead><tr><th scope="col">Hour</th><th scope="col">Temp</th><th scope="col">Wind mph</th><th scope="col">Precip</th><th scope="col">Humidity</th><th scope="col">Clouds</th></tr></thead>
+                            <tbody>
+                            {% for h in p.hours -%}
+                            <tr><th scope="row">{{ h.time }}</th><td class="b{{ h.band }}">{{ h.temperature }}&deg;</td><td>{{ h.wind | default(value="") }}</td><td>{% if h.precip is number %}{{ h.precip }}%{% endif %}</td><td>{% if h.humidity is number %}{{ h.humidity }}%{% endif %}</td><td>{% if h.clouds is number %}{{ h.clouds }}%{% endif %}</td></tr>
+                            {% endfor -%}
+                            </tbody>
+                        </table>
+                        {% endif %}
                     </div>
-                    {% endif %}{% endfor %}
+                    {% endfor %}
+                    {% if not d.hourly %}<p class="hourless">No hourly forecast for this day right now.</p>{% endif %}
                 </div>
             </details>
         </li>
@@ -414,7 +450,7 @@
     </ul>
 
     <footer>
-        <p>From the <a href="{{ link | escape_xml | safe }}">National Weather Service</a>. The forecast is checked once an hour, alerts every five minutes. Select a day for its full forecast.</p>
+        <p>From the <a href="{{ link | escape_xml | safe }}">National Weather Service</a>. The forecast is checked once an hour, alerts every five minutes. Select a day for its full forecast, hour by hour.</p>
         {% if spot.home %}
         <p>Your location is only used if you select it, and is rounded to about half a mile before it leaves your browser.</p>
         <p>For plain text: <code>curl outside.kominick.com</code></p>

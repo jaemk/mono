@@ -54,8 +54,8 @@ the paste round trip runs only with `ACCEPTANCE_PASTE_TOKEN` set (a repo secret 
 name feeds the workflow).
 `acceptance/santa-run.test.mjs` drives the santa-run page in a headless chrome or firefox
 (puppeteer-core, installed by `npm ci` in `acceptance/`), with its routing services stubbed.
-`acceptance/outside.test.mjs` does the same for the weather page's `Use my location`; the manual
-workflow doesn't run it.
+`acceptance/outside.test.mjs` does the same for the weather page's `Use my location` and hours; the
+manual workflow doesn't run it.
 Every feature or behavior change extends this suite as part of its test coverage, alongside the
 unit, integration, and client tests.
 

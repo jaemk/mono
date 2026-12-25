@@ -740,11 +740,12 @@ async fn test_default_host_behavior() {
 
 /// Run a stand-in for api.weather.gov whose forecast opens `hours_ago`, and
 /// have outside ask it. Without `alerts` it fails to say which there are.
-/// Besides Charlestown it knows Denver and a spot at sea.
+/// Besides Charlestown it knows Denver, without its hours, and a spot at sea.
 async fn fake_weather(hours_ago: i32, alerts: Option<serde_json::Value>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let forecast_url = format!("{url}/forecast");
+    let grid_url = format!("{url}/grid");
     let point = move |at: String| {
         let (forecast, city, state, zone) = match at.as_str() {
             "41.351691,-71.718995" => (Some(forecast_url), "Charlestown", "RI", "America/New_York"),
@@ -753,8 +754,14 @@ async fn fake_weather(hours_ago: i32, alerts: Option<serde_json::Value>) {
             "35,-90" => return Err(StatusCode::SERVICE_UNAVAILABLE),
             _ => return Err(StatusCode::NOT_FOUND),
         };
+        let grid = if city == "Denver" {
+            format!("{grid_url}/down")
+        } else {
+            grid_url
+        };
         Ok(axum::Json(serde_json::json!({"properties": {
             "forecast": forecast,
+            "forecastGridData": grid,
             "timeZone": zone,
             "relativeLocation": {"properties": {"city": city, "state": state}},
         }})))
@@ -785,6 +792,18 @@ async fn fake_weather(hours_ago: i32, alerts: Option<serde_json::Value>) {
         "updateTime": opens,
         "periods": periods,
     }});
+    let layer = |value: f64| {
+        let time = format!("{opens}/P1DT12H");
+        serde_json::json!({"values": [{"validTime": time, "value": value}]})
+    };
+    let grid = serde_json::json!({"properties": {
+        "temperature": layer(5.0),
+        "windSpeed": layer(20.372),
+        "windDirection": layer(290.0),
+        "probabilityOfPrecipitation": layer(15.0),
+        "relativeHumidity": layer(82.0),
+        "skyCover": layer(64.0),
+    }});
     let api = axum::Router::new()
         .route(
             "/points/{at}",
@@ -796,6 +815,7 @@ async fn fake_weather(hours_ago: i32, alerts: Option<serde_json::Value>) {
             "/forecast",
             axum::routing::get(|| async { axum::Json(forecast) }),
         )
+        .route("/grid", axum::routing::get(|| async { axum::Json(grid) }))
         .route(
             "/alerts/active",
             axum::routing::get(|uri: axum::http::Uri| async move {
@@ -834,6 +854,10 @@ async fn test_outside_shows_what_is_left_of_the_forecast() {
     assert!(html.contains("Second detail."));
     assert!(!html.contains("First detail."));
     assert!(!html.contains("class=\"alerts\""), "there are none");
+    // 23 of the 36 hours are left, this one with them
+    let hour = "<td class=\"b4\">41&deg;</td><td>WNW 13</td><td>15%</td><td>82%</td><td>64%</td>";
+    assert_eq!(html.matches(hour).count(), 23);
+    assert!(!html.contains("No hourly forecast"));
 }
 
 #[tokio::test]
@@ -957,6 +981,8 @@ async fn test_outside_at_another_spot() {
     page.assert_status_ok();
     let html = page.text();
     assert!(html.contains("<h1>Denver, CO</h1>"));
+    assert!(html.contains("First detail."), "it does without the hours");
+    assert!(html.contains("No hourly forecast for this day right now."));
     assert!(html.contains(&until("America/Denver")));
     assert!(html.contains("Back to Charlestown"));
 

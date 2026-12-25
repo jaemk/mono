@@ -1,5 +1,6 @@
-// Post-deploy browser checks for the weather page's "Use my location". The
-// browser's own location is a stand-in; the forecasts are weather.gov's.
+// Post-deploy browser checks for the weather page: "Use my location", and a
+// day's hours. The browser's own location is a stand-in; the forecasts are
+// weather.gov's.
 //
 //   make acceptance
 //   ACCEPTANCE_BASE=http://localhost:3000 node --test acceptance/outside.test.mjs
@@ -122,6 +123,30 @@ test("outside says why it can't use a location", async (t) => {
     const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
     assert.ok(wide <= 0, `${wide}px wider than the screen`);
   }
+});
+
+test("outside lists a day hour by hour when it is opened", async (t) => {
+  const page = await open(t, {});
+  await page.setViewport({ ...PHONE, width: 320 });
+  const second = ".week > li:nth-child(2)";
+  const tables = () => page.$$eval(`${second} .hours`, (all) => all.filter((t) => t.checkVisibility()).length);
+  assert.equal(await tables(), 0, "it starts closed");
+  await page.click(`${second} summary`);
+  assert.equal(await tables(), 2, "the day's and the night's");
+
+  const text = (selector) => page.$$eval(`${second} ${selector}`, (all) => all.map((c) => c.textContent));
+  const heads = ["Hour", "Temp", "Wind mph", "Precip", "Humidity", "Clouds"];
+  assert.deepEqual(await text(".hours thead th"), [...heads, ...heads]);
+  const rows = await page.$$eval(`${second} .hours tbody tr`, (all) =>
+    all.map((r) => [...r.cells].map((c) => c.textContent).join("|")),
+  );
+  // an hour more or less when the clocks change
+  assert.ok(Math.abs(rows.length - 24) <= 1, `${rows.length} hours`);
+  for (const row of rows) {
+    assert.match(row, /^\d+ [AP]M\|-?\d+°\|(Calm|[NESW]{1,3} \d+)\|\d+%\|\d+%\|\d+%$/);
+  }
+  const wide = await page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+  assert.ok(wide <= 0, `${wide}px wider than the screen`);
 });
 
 test("outside doesn't offer what the browser can't do", async (t) => {
