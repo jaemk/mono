@@ -81,7 +81,7 @@ const PERMISSIONS: &[(&str, bool, &str, &str)] = &[
         "contents",
         true,
         "Contents",
-        "reading code and committing suggestions",
+        "reading code, committing edits and suggestions",
     ),
     ("issues", true, "Issues", "comments, labels, and assignees"),
     (
@@ -575,9 +575,18 @@ query($requested: String!, $mine: String!, $reviewed: String!, $mentioned: Strin
 pub const REFS: &str = r#"
 query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
-    defaultBranchRef { name }
+    defaultBranchRef { name } viewerPermission isArchived
     branches: refs(refPrefix: "refs/heads/", first: 100) { totalCount nodes { name } }
     tags: refs(refPrefix: "refs/tags/", first: 50, orderBy: { field: TAG_COMMIT_DATE, direction: DESC }) { totalCount nodes { name } }
+  }
+}"#;
+
+/// A branch's last commit, and what is at `$file` (`REF:PATH`) in it (DWEB-92).
+pub const FILE_NOW: &str = r#"
+query($owner: String!, $name: String!, $branch: String!, $file: String!) {
+  repository(owner: $owner, name: $name) {
+    ref(qualifiedName: $branch) { target { oid } }
+    object(expression: $file) { oid }
   }
 }"#;
 
@@ -681,6 +690,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       assignees(first: 20) { nodes { login avatarUrl } }
       author { login avatarUrl }
       baseRefName baseRefOid headRefName headRefOid additions deletions changedFiles
+      headRepository { nameWithOwner } viewerCanEditFiles
       reviewDecision mergeable mergeStateStatus isCrossRepository viewerCanUpdateBranch
       viewerCanEnableAutoMerge viewerDidAuthor locked viewerSubscription viewerCanSubscribe
       isMergeQueueEnabled isInMergeQueue mergeQueueEntry { position }

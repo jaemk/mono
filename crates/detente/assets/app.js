@@ -184,6 +184,93 @@
   /** `text` cut into words, runs of spaces, and single other characters. */
   const tokens = (text) => text.match(/\w+|\s+|[^\w\s]/g) || [];
 
+  /** Which of `a` and which of `b` are the longest run that both keep, in order. */
+  function commonRun(a, b) {
+    const runs = Array.from({ length: a.length + 1 }, () => new Uint16Array(b.length + 1));
+    for (let i = a.length - 1; i >= 0; i--) {
+      for (let j = b.length - 1; j >= 0; j--) {
+        runs[i][j] = a[i] === b[j] ? runs[i + 1][j + 1] + 1 : Math.max(runs[i + 1][j], runs[i][j + 1]);
+      }
+    }
+    const [same, other] = [new Set(), new Set()];
+    for (let [i, j] = [0, 0]; i < a.length && j < b.length;) {
+      if (a[i] === b[j]) {
+        same.add(i);
+        other.add(j);
+        i += 1;
+        j += 1;
+      } else if (runs[i + 1][j] >= runs[i][j + 1]) i += 1;
+      else j += 1;
+    }
+    return [same, other];
+  }
+
+  /**
+   * What makes `now` of `was`, both lists of lines, as the rows of a patch, each change with 3 of
+   * the lines around it. Between two changes too far apart to compare all is taken as changed.
+   */
+  function lineChanges(was, now) {
+    let start = 0;
+    while (start < was.length && start < now.length && was[start] === now[start]) start += 1;
+    let [a, b] = [was.length, now.length];
+    while (a > start && b > start && was[a - 1] === now[b - 1]) {
+      a -= 1;
+      b -= 1;
+    }
+    const [old, made] = [was.slice(start, a), now.slice(start, b)];
+    const [same, other] = old.length * made.length > 4e6 ? [new Set(), new Set()] : commonRun(old, made);
+    const rows = [];
+    const both = (i, j) => rows.push({ kind: " ", text: was[i], was: i + 1, now: j + 1 });
+    for (let i = 0; i < start; i++) both(i, i);
+    for (let [i, j] = [start, start]; i < a || j < b;) {
+      if (i < a && !same.has(i - start)) {
+        rows.push({ kind: "-", text: was[i], was: i + 1 });
+        i += 1;
+      } else if (j < b && !other.has(j - start)) {
+        rows.push({ kind: "+", text: now[j], now: j + 1 });
+        j += 1;
+      } else {
+        both(i, j);
+        i += 1;
+        j += 1;
+      }
+    }
+    for (let k = 0; a + k < was.length; k++) both(a + k, b + k);
+    const near = new Set();
+    rows.forEach(({ kind }, i) => { if (kind !== " ") for (let k = i - 3; k <= i + 3; k++) near.add(k); });
+    const shown = [];
+    let skipped = 0;
+    rows.forEach((row, i) => {
+      if (!near.has(i)) {
+        skipped += 1;
+        return;
+      }
+      if (skipped) shown.push({ kind: "@", skipped, text: "" });
+      skipped = 0;
+      shown.push(row);
+    });
+    return shown;
+  }
+
+  /** The words changed in each removed line of `rows` whose place an added line takes, by its index. */
+  function wordsIn(rows) {
+    const differ = new Map();
+    for (let i = 0; i < rows.length; i++) {
+      if (rows[i].kind !== "-") continue;
+      const removed = i;
+      while (rows[i + 1]?.kind === "-") i += 1;
+      const added = i + 1;
+      let adds = 0;
+      while (rows[added + adds]?.kind === "+") adds += 1;
+      for (let k = 0; k < Math.min(added - removed, adds, 50); k++) {
+        const [was, now] = wordChanges(rows[removed + k].text, rows[added + k].text);
+        differ.set(removed + k, was);
+        differ.set(added + k, now);
+      }
+    }
+    return differ;
+  }
+
   /**
    * The parts of a removed line and of the added line in its place that differ, as `[start,
    * end)` ranges of characters: `[removed, added]`. None when the lines share too little to
@@ -192,26 +279,9 @@
   function wordChanges(was, now) {
     const [a, b] = [tokens(was), tokens(now)];
     if (!a.length || !b.length || a.length * b.length > 40000) return [[], []];
-    // The longest run of tokens both keep, in order.
-    const kept = Array.from({ length: a.length + 1 }, () => new Uint16Array(b.length + 1));
-    for (let i = a.length - 1; i >= 0; i--) {
-      for (let j = b.length - 1; j >= 0; j--) {
-        kept[i][j] = a[i] === b[j] ? kept[i + 1][j + 1] + 1 : Math.max(kept[i + 1][j], kept[i][j + 1]);
-      }
-    }
+    const [same, other] = commonRun(a, b);
     const solid = (list) => list.filter((t) => /\S/.test(t)).length;
-    let [i, j, shared] = [0, 0, 0];
-    const [same, other] = [new Set(), new Set()];
-    while (i < a.length && j < b.length) {
-      if (a[i] === b[j]) {
-        same.add(i);
-        other.add(j);
-        if (/\S/.test(a[i])) shared += 1;
-        i += 1;
-        j += 1;
-      } else if (kept[i + 1][j] >= kept[i][j + 1]) i += 1;
-      else j += 1;
-    }
+    const shared = solid([...same].map((i) => a[i]));
     if (shared * 3 < Math.max(solid(a), solid(b))) return [[], []];
     const ranges = (list, keep) => {
       const found = [];
@@ -580,11 +650,11 @@
     if (/^(releases|tags)\/?(?:[?#].*)?$/.test(rest)) return `/releases/${at}`;
     if (/^branches\/?(?:[?#].*)?$/.test(rest)) return `/branches/${at}`;
     if (/^commits\/?(?:[?#].*)?$/.test(rest)) return `/commits/${at}`;
-    if (["blob", "tree", "blame", "commits"].includes(kind)) {
+    if (["blob", "tree", "blame", "edit", "commits"].includes(kind)) {
       // A branch with a slash is not told from its path: the page looks for it (DWEB-58).
       const [ref, ...path] = what.split("/").map(decoded);
       const lines = /#L(\d+)(?:C\d+)?(?:-L(\d+))?/.exec(rest);
-      const query = new URLSearchParams({ ref, ...(path.length && { path: path.join("/") }), ...(kind === "blame" && { blame: "1" }) });
+      const query = new URLSearchParams({ ref, ...(path.length && { path: path.join("/") }), ...(kind === "blame" && { blame: "1" }), ...(kind === "edit" && { edit: "1" }) });
       return `/${kind === "commits" ? kind : "code"}/${at}?${query}${lines ? `#L${lines[1]}${lines[2] ? `-L${lines[2]}` : ""}` : ""}`;
     }
     return `/pr/${at}`;
@@ -665,6 +735,7 @@
       blob: () => what,
       tree: () => what,
       blame: () => what,
+      edit: () => what,
       commits: () => true,
       releases: () => !what || (what === "tag" && sub),
       branches: () => !what,
@@ -2934,7 +3005,10 @@
     const set = (name, text, code) => {
       if (text) all[name] = code === undefined ? text : { text, code };
       else delete all[name];
-      try { window.localStorage.setItem(key, JSON.stringify(all)); } catch { /* not kept */ }
+      try {
+        if (Object.keys(all).length) window.localStorage.setItem(key, JSON.stringify(all));
+        else window.localStorage.removeItem(key);
+      } catch { /* not kept */ }
     };
     return {
       names: () => Object.keys(all),
@@ -3458,21 +3532,7 @@
       // string), within a hunk: a line both have moves both on.
       const open = { old: {}, now: {} };
       const carried = (kind) => (kind === "-" ? open.old : open.now);
-      // The words changed in each removed line whose place an added line takes.
-      const differ = new Map();
-      for (let i = 0; i < rows.length; i++) {
-        if (rows[i].kind !== "-") continue;
-        const removed = i;
-        while (rows[i + 1]?.kind === "-") i += 1;
-        const added = i + 1;
-        let adds = 0;
-        while (rows[added + adds]?.kind === "+") adds += 1;
-        for (let k = 0; k < Math.min(added - removed, adds, 50); k++) {
-          const [was, now] = wordChanges(rows[removed + k].text, rows[added + k].text);
-          differ.set(removed + k, was);
-          differ.set(added + k, now);
-        }
-      }
+      const differ = wordsIn(rows);
       const sides = split();
       // What is selected is of the side it was begun on: the other's lines are between its own.
       if (sides) body.addEventListener("pointerdown", ({ target }) => { body.dataset.side = target.closest(".twin, .pair > :last-child") ? "new" : "old"; });
@@ -3549,7 +3609,11 @@
           for (const thread of waiting) await send(`/api/thread/${thread.id}/resolve`, { resolved: true });
           await page.reload();
         }) } }, `Resolve all ${waiting.length} threads`);
-        body.append(el("div", { class: "buttons pad" }, page.pull.id && marker, about, view, settle, status));
+        // The file is changed on the branch the pull request is from.
+        const { pull } = page;
+        const change = view && file.patch && pull.viewerCanEditFiles && pull.state === "OPEN" && pull.headRef && pull.headRepository
+          && el("a", { class: "button", href: `/code/${pull.headRepository.nameWithOwner}?${new URLSearchParams({ ref: pull.headRefName, path: file.path, edit: "1" })}` }, "Edit");
+        body.append(el("div", { class: "buttons pad" }, page.pull.id && marker, about, view, change, settle, status));
       }
       body.style.minHeight = "";
       body.classList.remove("pending");
@@ -4334,7 +4398,9 @@
     } } });
     beside.checked = split();
     const sides = el("label", { class: "wide-only" }, beside, " Side by side");
-    if (plain) return el("div", { class: "wrap small muted" }, el("label", {}, box, " Wrap long lines"), " ", plain === "diff" && sides);
+    // Beside buttons there is no room for more than a word on a phone.
+    const label = plain === "short" ? el("label", { title: "Wrap long lines" }, box, " Wrap") : el("label", {}, box, " Wrap long lines");
+    if (plain) return el("div", { class: "wrap small muted" }, label, " ", plain === "diff" && sides);
     return el("div", { class: "wrap small muted" },
       el("label", {}, box, " Wrap long lines"), " ", sides, " ",
       el("label", {}, hide, " Hide resolved threads"),
@@ -4776,7 +4842,10 @@
     const to = (path, of = ref) => `/code/${at}${String(query(path, of)) && `?${query(path, of)}`}`;
     // Whether who last changed each line is shown (DWEB-78).
     let blamed = new URLSearchParams(location.search).get("blame") === "1";
-    const raw = (path) => `${api}/raw?${query(path, ref || "HEAD")}`;
+    // A file changed here is read as of its commit, as the branch may be a moment behind.
+    let committed = {};
+    const asOf = (path) => (committed.path === path ? committed.sha : ref);
+    const raw = (path) => `${api}/raw?${query(path, asOf(path) || "HEAD")}`;
     const roomy = () => Boolean(window.matchMedia?.("(min-width: 800px)").matches);
     if (grown.of !== `${at} ${ref}`) grown = { of: `${at} ${ref}`, open: new Set() };
 
@@ -4786,7 +4855,7 @@
       if (!answers.has(path)) answers.set(path, ask(path).catch((error) => { answers.delete(path); throw error; }));
       return answers.get(path);
     };
-    const read = (path) => once(`${api}/tree?${query(path)}`);
+    const read = (path) => once(`${api}/tree?${query(path, asOf(path))}`);
     // Asked for along with the list, as it is most likely a file.
     if (named()) read(named()).catch(() => {});
     const list = await refRead(at, ref, named(), () => ask(`${api}/files${ref && `?${new URLSearchParams({ ref })}`}`), (is, path) => `${to(path, is)}${blamed ? "&blame=1" : ""}`);
@@ -4965,7 +5034,7 @@
       }
       return made;
     }
-    const rendered = (path) => once(`${api}/rendered?${query(path)}`).then(({ html }) => placed(html, path));
+    const rendered = (path) => once(`${api}/rendered?${query(path, asOf(path))}`).then(({ html }) => placed(html, path));
 
     // What can be done with the lines the address names, in reach of the thumb.
     const marked = el("div", { class: "marked", role: "group", "aria-label": "Chosen lines", hidden: true });
@@ -5032,13 +5101,15 @@
     /** Puts over each run of the lines of `made` the commit that last changed it, which it leads to. */
     async function blame(path, made) {
       const rows = [...made.querySelectorAll(".ln")];
-      for (const { from, sha, message, author, date, avatarUrl, before } of await once(`${api}/blame?${query(path)}`)) {
+      for (const { from, sha, message, author, date, avatarUrl, before } of await once(`${api}/blame?${query(path, asOf(path))}`)) {
         rows[from - 1]?.before(el("div", { class: "by" }, el("a", { href: `/commit/${at}/${sha}`, title: message },
           el("b", {}, avatar({ avatarUrl }), author || "ghost"), el("span", {}, ago(date, Date.now())), el("span", { class: "why" }, titled(message))),
         before && el("a", { class: "then", href: `${to(path, before)}&blame=1`, title: "Blame before this change", "aria-label": `Blame before ${sha.slice(0, 7)}` }, icon("past"))));
       }
     }
 
+    // Offers to change the file that shows, once it is on the page.
+    let offer = null;
     // Whether markup and drawings are shown as their text.
     let plain = blamed;
     async function file(path, of) {
@@ -5050,6 +5121,7 @@
       const holder = el("div", {});
       const said = el("span", { class: "small muted", role: "status" });
       const tools = el("div", { class: "file-tools" });
+      const change = el("button", { type: "button", hidden: true }, "Edit");
       const draw = async () => {
         const preview = pictured && !(plain && typeof of.text === "string");
         const pick = (name, is) => el("button", { type: "button", "aria-pressed": String(plain === is), on: { click: () => {
@@ -5058,8 +5130,8 @@
         } } }, name);
         tools.replaceChildren(...present([
           pictured && typeof of.text === "string" && el("div", { class: "either", role: "group", "aria-label": "Show as" }, pick("Preview", false), pick("Code", true)),
-          !preview && wrapToggle(wrapped, true),
-          el("span", { class: "acts" }, said,
+          !preview && wrapToggle(wrapped, "short"),
+          el("span", { class: "acts" }, said, change,
             !preview && el("button", { type: "button", "aria-pressed": String(blamed), on: { click: () => {
               blamed = !blamed;
               draw();
@@ -5085,7 +5157,124 @@
         }
       };
       await draw();
-      return [tools, holder];
+      if (typeof of.text === "string" && of.sha && !isSha(ref)) offer = () => once(`${api}/refs`).then(async (known) => {
+        const branch = branchOf(known);
+        if (!branch) return;
+        const user = await login();
+        const kept = writingStore(`edit/${at}/${branch}/${path}`, user).of("text", of.sha);
+        const edit = () => editing({ path, of, branch, user, known, kept, tools, holder, back: () => draw().then(markLines) });
+        change.addEventListener("click", () => act([change], said, edit));
+        change.hidden = false;
+        // What was being written is gone on with, and an address can ask for it.
+        const wanted = new URLSearchParams(location.search).get("edit") === "1";
+        if (wanted) history.replaceState(history.state, "", to(path) + location.hash);
+        if (shown === path && (wanted || kept.get())) await act([change], said, edit);
+      }).catch(() => {});
+      const done = committed.path === path && el("p", { class: "pad small", role: "status" }, "Committed as ",
+        el("a", { href: `/commit/${at}/${committed.sha}` }, el("code", {}, committed.sha.slice(0, 7))), ` to ${committed.branch}.`);
+      return [done, tools, holder];
+    }
+    /** The branch that shows, where the reader may commit to the repository. */
+    const branchOf = (known) => (!known.canWrite ? null : !ref ? known.default
+      : known.branches.includes(ref) || (known.more && !known.tags.includes(ref)) ? ref : null);
+
+    /**
+     * Puts the file's text in a box to change, in place of `tools` and what is in `holder`, then shows
+     * what that changes with the ways to commit it (DWEB-92).
+     */
+    function editing({ path, of, branch, user, known, kept, tools, holder, back }) {
+      // A text box has one kind of line ending: the file's is put back.
+      const parts = (end) => of.text.split(end).length;
+      const crlf = parts("\r\n") > 1;
+      const text = of.text.replaceAll("\r\n", "\n");
+      if (text.includes("\r") || (crlf && parts("\r\n") !== parts("\n"))) {
+        throw Object.assign(new Error("Its line endings are of more than one kind, which can not be kept here."), { github: `https://github.com/${at}/edit/${branch}/${path}` });
+      }
+      const stale = kept.get() && kept.code !== of.sha;
+      const said = el("span", { class: "small muted", role: "status" });
+      const box = el("textarea", { class: "source", "aria-label": `Text of ${path}`, autocapitalize: "off", autocorrect: "off", autocomplete: "off", spellcheck: "false" });
+      box.value = kept.get() || text;
+      if (!stale) box.addEventListener("input", () => kept.set(box.value === text ? "" : box.value));
+      const wrapped = el("div", {}, box);
+      const leaves = () => {
+        kept.set("");
+        back();
+      };
+      const bar = (...made) => tools.replaceChildren(...present(made));
+      const message = el("input", { type: "text", "aria-label": "Commit message", placeholder: "Commit message", maxlength: 256 });
+      message.value = `Update ${path.split("/").at(-1)}`;
+      const name = el("input", { type: "text", "aria-label": "New branch", placeholder: "New branch", hidden: true, autocapitalize: "off", autocorrect: "off", spellcheck: "false" });
+      let n = 1;
+      while (known.branches.includes(`${user}-patch-${n}`)) n += 1;
+      name.value = `${user}-patch-${n}`;
+      const where = (is, ...label) => el("label", {}, el("input", { type: "radio", name: "where", checked: !is, on: { change: () => { name.hidden = !is; } } }), el("span", {}, label));
+      const place = el("div", { class: "commit-to", role: "group", "aria-label": "Where to commit" },
+        where(false, "To ", el("b", {}, branch)), where(true, "To a new branch, for a pull request"));
+      const write = () => {
+        marked.hidden = true;
+        bar(wrapToggle(wrapped, "short"), el("span", { class: "acts" }, said,
+          el("button", { type: "button", class: "plain", on: { click: function () {
+            if (box.value === text) leaves();
+            else sure(this.parentElement, "Discard what you changed?", "Discard", leaves);
+          } } }, stale ? "Discard" : "Cancel"),
+          !stale && el("button", { type: "button", class: "primary", on: { click: review } }, "Review")));
+        holder.replaceChildren(...present([
+          stale && el("p", { class: "pad small wait" }, "The file was changed since you wrote this, so it can not be committed. Copy what you need of it, then discard it to start from the file as it is."), wrapped]));
+      };
+      const linesOf = (all) => (all.endsWith("\n") ? all.slice(0, -1) : all).split("\n");
+      const review = () => {
+        const now = box.value;
+        said.textContent = now === text ? "Nothing is changed." : "";
+        if (now === text) return;
+        const rows = lineChanges(linesOf(text), linesOf(now));
+        const [grammarOf, differ, within] = [grammar(path), wordsIn(rows), { was: {}, now: {} }];
+        const drawn = el("div", { class: "diff whole" }, rows.map((row, i) => {
+          if (row.kind === "@") {
+            [within.was, within.now] = [{}, {}];
+            return el("div", { class: "gap" }, plural(row.skipped, "unchanged line"));
+          }
+          const cell = code(row.text, grammarOf, row.kind === "-" ? within.was : within.now, differ.get(i));
+          if (row.kind === " ") within.was = { open: within.now.open };
+          return el("div", { class: { "+": "ln add", "-": "ln del", " ": "ln" }[row.kind] }, el("span", { class: "n" }, String(row.now || row.was)),
+            el("span", { class: "s", "aria-hidden": "true" }, row.kind.trim()), cell);
+        }));
+        drawn.style.setProperty("--digits", String(String(Math.max(linesOf(text).length, linesOf(now).length)).length));
+        const status = el("span", { class: "small muted", role: "status" });
+        const commit = el("button", { type: "button", class: "primary", on: { click: () => act([commit, again], status, async () => {
+          if (!message.value.trim()) throw new Error("Say what the change is first.");
+          const fresh = !name.hidden && name.value.trim();
+          if (!name.hidden && !fresh) throw new Error("Name the branch first.");
+          const { commit: sha } = await send(`${api}/edit`, { branch, path, was: of.sha, message: message.value,
+            text: crlf ? now.replaceAll("\n", "\r\n") : now, ...(fresh && { to: fresh }) });
+          kept.set("");
+          if (fresh) {
+            location.assign(`/pr/${at}/new?${new URLSearchParams({ head: fresh, base: branch })}`);
+            return;
+          }
+          committed = { path, sha, branch };
+          if (shown === path) await open(path);
+        }) } }, "Commit");
+        const again = el("button", { type: "button", class: "plain", on: { click: () => {
+          write();
+          if (roomy()) box.focus();
+        } } }, "Back to the text");
+        bar(wrapToggle(drawn, true));
+        const ended = text.endsWith("\n") !== now.endsWith("\n") && el("p", { class: "pad small muted" },
+          now.endsWith("\n") ? "It ends with a line break now." : "It does not end with a line break any more.");
+        holder.replaceChildren(...present([el("div", { class: "pad edit" }, message, place, name,
+          el("div", { class: "buttons" }, commit, again, status)), drawn, ended]));
+        tools.scrollIntoView({ block: "nearest" });
+      };
+      const [, line] = /^#L(\d+)/.exec(location.hash) || [];
+      write();
+      tools.scrollIntoView({ block: "nearest" });
+      if (line && !stale) {
+        const before = box.value.split("\n").slice(0, Number(line) - 1).join("\n").length + (Number(line) > 1 ? 1 : 0);
+        box.focus({ preventScroll: true });
+        box.setSelectionRange(before, before);
+        // Near enough where lines wrap, and right where they do not.
+        box.scrollTop = Math.max((box.scrollHeight * (Number(line) - 1)) / box.value.split("\n").length - box.clientHeight / 3, 0);
+      } else if (roomy()) box.focus({ preventScroll: true });
     }
     /** A directory's entries, which the tree has in a narrow window, and what its readme says. */
     async function directory(path, is) {
@@ -5126,6 +5315,7 @@
         const module = folders && list.files.some(([name, bytes]) => name === path && bytes === null);
         if (/^#(L\d|find=)/.test(location.hash)) plain = true;
         const of = dir || module ? null : (await read(path)).file;
+        offer = null;
         await reveal(path);
         const made = module ? el("p", { class: "pad muted" }, outside(onGitHub(), "This is another repository, kept as a submodule: view it on GitHub."))
           : dir ? await directory(path, is) : await file(path, of);
@@ -5133,6 +5323,7 @@
         if (of) facts.textContent = [typeof of.text === "string" && plural(of.text.split("\n").length - (of.text.endsWith("\n") ? 1 : 0), "line"), sized(of.size)].filter(Boolean).join(", ");
         box.classList.toggle("reading", !dir);
         body.replaceChildren(...present([made, marked]));
+        offer?.();
       } catch (error) {
         if (!is()) return;
         if (error.signedOut) {
@@ -5151,7 +5342,7 @@
         el("a", { href: `/commits/${at}${String(query(path)) && `?${query(path)}`}` }, icon("past"), "History"),
         !path && el("a", { href: `/branches/${at}` }, icon("branch"), "Branches"),
         !path && el("a", { href: `/releases/${at}` }, icon("release"), "Releases"))));
-      once(`${api}/latest?${query(path)}`).then((commit) => {
+      once(`${api}/latest?${query(path, asOf(path))}`).then((commit) => {
         if (!is() || !commit) return;
         last.replaceChildren(...present([avatar({ avatarUrl: commit.avatarUrl }), el("b", {}, commit.author || "ghost"),
           el("a", { href: `/commit/${at}/${commit.sha}` }, titled(commit.message)),
@@ -5248,8 +5439,7 @@
     const to = (is, name = path) => `/commits/${at}${String(of(is, name)) && `?${of(is, name)}`}`;
     const made = await refRead(at, ref, path, () => paged((page) => ask(`/api/repo/${at}/history?${new URLSearchParams([...of(ref), ["page", page]])}`), (c) =>
       el("div", { class: "two" }, el("a", { class: "row", href: `/commit/${at}/${c.sha}` }, el("b", {}, titled(c.message)),
-        el("span", { class: "facts small muted" }, el("span", {}, avatar(c), c.author || "ghost"),
-          el("span", { title: new Date(c.date).toLocaleString() }, ago(c.date, Date.now())), el("code", {}, c.sha.slice(0, 7)))),
+        el("span", { class: "facts small muted" }, by({ login: c.author, avatarUrl: c.avatarUrl }, c.date, Date.now()), el("code", {}, c.sha.slice(0, 7)))),
       path && el("a", { class: "then", href: `/code/${at}?${of(c.sha)}`, title: "As it was then", "aria-label": `${path} at ${c.sha.slice(0, 7)}` }, icon("file"))), "No commits."), to);
     if (!made) return;
     document.title = `History${path && ` of ${path}`} - ${at}`;
@@ -5733,5 +5923,5 @@
   const started = start();
   // A worker keeps the shell, so the app opens when the network is slow or away.
   window.navigator.serviceWorker?.register("/sw.js").catch(() => {});
-  return { started, parsePatch, rowOf, named, ago, grammar, highlight, code, resumed, wordChanges, suggestionOf, suggesting, ticked };
+  return { started, parsePatch, lineChanges, rowOf, named, ago, grammar, highlight, code, resumed, wordChanges, suggestionOf, suggesting, ticked };
 });

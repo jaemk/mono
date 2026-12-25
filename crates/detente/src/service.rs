@@ -28,6 +28,7 @@ use crate::{
     Config, Resources, State,
 };
 
+mod editing;
 mod finding;
 mod inbox;
 mod opening;
@@ -137,6 +138,7 @@ pub fn router(state: State) -> Router {
         .route("/{owner}/{repo}/compare/{*range}", get(github_compare_path))
         .route("/{owner}/{repo}/pull/{number}", get(github_path))
         .route("/{owner}/{repo}/pull/{number}/{*rest}", get(github_path))
+        .merge(editing::routes())
         .merge(finding::routes())
         .merge(inbox::routes())
         .merge(opening::routes())
@@ -1372,7 +1374,7 @@ async fn tree(
                 .then(read)
                 .flatten()
                 .and_then(|c| String::from_utf8(c).ok());
-            json!({ "file": { "path": r["path"], "size": size, "text": text, "url": r["html_url"] } })
+            json!({ "file": { "path": r["path"], "size": size, "text": text, "url": r["html_url"], "sha": r["sha"] } })
         }
     });
     answer(&state, jar, found)
@@ -1487,6 +1489,8 @@ async fn refs(
         json!({
             "default": r["defaultBranchRef"]["name"], "branches": names("branches"), "tags": names("tags"),
             "more": r["branches"]["totalCount"].as_u64() > Some(100) || r["tags"]["totalCount"].as_u64() > Some(50),
+            "canWrite": r["isArchived"] != true
+                && matches!(r["viewerPermission"].as_str(), Some("ADMIN" | "MAINTAIN" | "WRITE")),
         })
     });
     answer(&state, jar, found)
