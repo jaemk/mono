@@ -4949,15 +4949,13 @@
     // What failed is why one looks: those jobs are first, then those still to finish.
     const order = (job) => ({ bad: 0, wait: 1 })[STATES[job.state]?.[0]] ?? 2;
     const inOrder = () => [...found.jobs].sort((a, b) => order(a) - order(b));
-    // The jobs shown or hidden by hand, and the logs read, stay so while the run is read again.
-    const open = new Map();
-    const logs = new Map();
-    const jobRow = (job) => {
-      const ran = job.completedAt && job.state !== "SKIPPED";
+    /** A job's card, which stays on the page with the log read in it while the run is read again. */
+    const jobCard = () => {
+      let [job, drawn, byHand] = [null, null, false];
+      const [title, steps, tools] = [el("span", {}), el("div", {}), el("div", { class: "buttons" })];
       const said = el("span", { class: "small", role: "status" });
-      const holder = logs.get(job.id) || el("div", { class: "said-by" });
-      logs.set(job.id, holder);
-      const show = ran && shows("Log", holder, said, async () => {
+      const holder = el("div", { class: "said-by" });
+      const show = shows("Log", holder, said, async () => {
         const [notes, read] = await Promise.all([
           state(job.state).className === "bad" ? noted(job.id, found.run.head).catch(() => []) : [],
           ask(`${api}/job/${job.id}/log`).catch((error) => { throw Object.assign(error, { github: job.url }); })]);
@@ -4965,17 +4963,46 @@
         holder.replaceChildren(...notes, log.element);
         log.aim();
       });
-      const box = card(el("span", {}, job.name, " ", state(job.state), " ",
-        job.startedAt && job.state !== "SKIPPED" && job.state !== "QUEUED" && el("span", { class: "muted small" }, took(job.startedAt, job.completedAt))),
-      open.get(job.id) ?? state(job.state).className === "bad",
-      job.steps.map((step) => el("div", { class: "check" }, step.name, " ", state(step.state), " ",
-        step.completedAt && step.state !== "SKIPPED" && el("span", { class: "muted small" }, took(step.startedAt, step.completedAt)))),
-      !job.steps.length && el("p", { class: "muted small" }, "No steps."),
-      el("div", { class: "buttons" }, show, !goes() && ran && found.canWrite && does("Re-run job", { action: "rerun_job", job: job.id }, "Started again."), said),
-      holder);
-      box.querySelector("summary").addEventListener("click", () => open.set(job.id, !box.open));
-      return box;
+      const box = card(title, false, steps, tools, holder);
+      box.querySelector("summary").addEventListener("click", () => { byHand = true; });
+      const draw = (now) => {
+        const is = JSON.stringify([now, goes(), found.canWrite]);
+        if (is === drawn) return;
+        [job, drawn] = [now, is];
+        const ran = job.completedAt && job.state !== "SKIPPED";
+        title.replaceChildren(...present([job.name, " ", state(job.state), " ",
+          job.startedAt && job.state !== "SKIPPED" && job.state !== "QUEUED" && el("span", { class: "muted small" }, took(job.startedAt, job.completedAt))]));
+        steps.replaceChildren(...(job.steps.length ? job.steps.map((step) => el("div", { class: "check" }, step.name, " ", state(step.state), " ",
+          step.completedAt && step.state !== "SKIPPED" && el("span", { class: "muted small" }, took(step.startedAt, step.completedAt))))
+          : [el("p", { class: "muted small" }, "No steps.")]));
+        tools.replaceChildren(...present([ran && show, !goes() && ran && found.canWrite && does("Re-run job", { action: "rerun_job", job: job.id }, "Started again."), said]));
+        if (!byHand) box.open = state(job.state).className === "bad";
+      };
+      return { box, draw, place: () => order(job) };
     };
+    const jobs = el("div", {});
+    const cards = new Map();
+    // A card that is moved loses its log's place, so only those of jobs that come elsewhere are.
+    const drawJobs = () => {
+      const on = document.activeElement;
+      for (const [id, { box, place }] of cards) {
+        const now = found.jobs.find((job) => job.id === id);
+        if (now && order(now) === place()) continue;
+        box.remove();
+        if (!now) cards.delete(id);
+      }
+      let next = jobs.firstChild;
+      for (const job of inOrder()) {
+        if (!cards.has(job.id)) cards.set(job.id, jobCard());
+        const { box, draw } = cards.get(job.id);
+        draw(job);
+        if (box === next) next = next.nextSibling;
+        else jobs.insertBefore(box, next);
+      }
+      if (on !== document.activeElement && jobs.contains(on)) on.focus({ preventScroll: true });
+    };
+    drawJobs();
+    page.parts.push(drawJobs);
 
     document.title = `${found.run.workflow} #${found.run.number} - ${at}`;
     show(
@@ -4992,8 +5019,7 @@
           found.run.pulls.map((number) => el("a", { href: `/pr/${at}/${number}` }, `#${number}`))))),
       live(page, waits, () => JSON.stringify([found.gates, found.run.state, found.canWrite])),
       live(page, buttons, () => JSON.stringify([found.run.state, found.canWrite])), status,
-      // `live` keeps one card open as it was, and here are many: each job keeps its own.
-      drawn(page, () => inOrder().map(jobRow), () => JSON.stringify([found.jobs, goes(), found.canWrite])),
+      jobs,
       live(page, () => found.artifacts?.length > 0 && card(`Artifacts (${found.artifacts.length})`, false, found.artifacts.map((artifact) =>
         el("div", { class: "check" }, artifact.expired ? artifact.name : outside(artifact.url, artifact.name), " ",
           el("span", { class: "muted small" }, artifact.expired ? "expired" : sized(artifact.size))))), () => JSON.stringify(found.artifacts)));
@@ -5020,20 +5046,6 @@
       window.clearInterval(every);
       document.removeEventListener("visibilitychange", check);
     };
-  }
-
-  /** What `make` makes, made again with `page` when what `of` gives changes. */
-  function drawn(page, make, of) {
-    const holder = el("div", {});
-    let made;
-    const draw = () => {
-      if (made === of()) return;
-      made = of();
-      holder.replaceChildren(...present(make()));
-    };
-    draw();
-    page.parts.push(draw);
-    return holder;
   }
 
   /** The kind of a file by its name, which its icon is colored by. */

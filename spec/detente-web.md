@@ -496,7 +496,8 @@ still to finish) with their steps and the end of each log, and what it waits for
 to deploy to, with a comment, once they said they are sure; for others it says who may. With write
 access it can be cancelled (asked about first), started again whole, by its failed jobs, or by one
 job, and let start when a first-time contributor's. While it goes on it is read again every 10
-seconds, and a few times after something was done to it. It says what started it and how long it, its
+seconds, and a few times after something was done to it: only the jobs that changed are shown anew, and a
+log being read stays where it was. It says what started it and how long it, its
 jobs, and their steps took, and once it ended lists its artifacts, which GitHub's page of each
 downloads. `/runs/OWNER/NAME` lists a repository's runs, 50 at a time: all, those waiting for
 approval, running (or yet to start), or failed (or timed out, or not started for an error), of any workflow and branch or of one chosen (`workflow`, an id, and

@@ -5116,6 +5116,44 @@ test("a run waiting to deploy is approved once it is sure, with a comment", asyn
   }
 });
 
+test("a job's log stays where it is while the other jobs of its run go on", async () => {
+  const [, lint] = JOBS;
+  const test = { id: 21, name: "test", state: "IN_PROGRESS", startedAt: "2026-12-20T01:00:00Z", completedAt: null, steps: [] };
+  const at = (jobs, state = "IN_PROGRESS") => ({ run: aRun({ state }), jobs, gates: [], canWrite: true });
+  const given = { "/api/repo/o/r/run/9": at([test, { ...test, id: 22, name: "docs" }, JOBS[0], lint]), "/api/repo/o/r/job/12/log": { lines: ["error: unused"] }, "/api/repo/o/r/job/11/log": { lines: ["fine"] } };
+  const ticks = [];
+  const { view, window } = await page("/run/o/r/9", given, (w) => { w.setInterval = (f) => ticks.push(f); });
+  const titles = () => [...view.querySelectorAll("details.card > summary")].map((s) => s.textContent.trim());
+  assert.deepEqual(titles(), ["lint failed 2h 4m", ...titles().slice(1, 3), "build passed 2m 3s"]);
+  for (const name of ["lint", "build"]) button(card(view, name), "Log").click();
+  card(view, "docs").querySelector("summary").click();
+  await settle(window);
+  const logs = [...view.querySelectorAll(".log")];
+  logs[1].focus();
+  const moved = [];
+  new window.MutationObserver((records) => moved.push(...records.flatMap((r) => [...r.removedNodes]))).observe(view, { childList: true, subtree: true });
+  const read = async (jobs, state) => {
+    given["/api/repo/o/r/run/9"] = at(jobs, state);
+    await ticks.at(-1)();
+  };
+  // One goes on by a step, then it is done and the other has failed.
+  await read([{ ...test, steps: [{ name: "compile", state: "SUCCESS" }] }, { ...test, id: 22, name: "docs" }, JOBS[0], lint]);
+  assert.match(card(view, "test").textContent, /compile passed/);
+  const done = { state: "SUCCESS", completedAt: "2026-12-20T01:01:00Z" };
+  await read([{ ...test, ...done }, { ...test, ...done, id: 22, name: "docs", state: "FAILURE" }, JOBS[0], lint]);
+  assert.deepEqual(titles(), ["docs failed 1m 0s", "lint failed 2h 4m", "test passed 1m 0s", "build passed 2m 3s"]);
+  assert.deepEqual([...view.querySelectorAll(".log")], logs);
+  assert.ok(!moved.some((node) => node.contains?.(logs[0]) || node.contains?.(logs[1])), "neither was taken out of the page");
+  assert.equal(window.document.activeElement, logs[1]);
+  assert.ok(card(view, "docs").open);
+  // The button one is at stays that when others come beside it, and jobs that are gone go.
+  button(card(view, "lint"), "Log").focus();
+  await read([JOBS[0], lint], "FAILURE");
+  assert.deepEqual(titles(), ["lint failed 2h 4m", "build passed 2m 3s"]);
+  assert.ok(button(card(view, "lint"), "Re-run job"));
+  assert.equal(window.document.activeElement, button(card(view, "lint"), "Log"));
+});
+
 test("a run says what was refused, and offers a reader nothing to press", async () => {
   const refusal = "The GitHub App may not approve deployments here";
   const given = {
