@@ -4,10 +4,12 @@
 const { after, afterEach, before, beforeEach, test } = require("node:test");
 const assert = require("node:assert/strict");
 const { spawn } = require("node:child_process");
+const { createHash } = require("node:crypto");
 const { createServer } = require("node:net");
 const path = require("node:path");
 const { chromium, devices } = require("playwright-core");
 const { github } = require("./github.cjs");
+const fixture = require("../shots/fixture.json");
 
 /** A port nothing listens on. */
 const freePort = () => new Promise((found) => {
@@ -149,6 +151,51 @@ test("a link to a comment in the files leads to it", async () => {
   await page.goto(`${origin}/pr/${hub.repo}/${hub.pull.number}${hash}`);
   await page.locator(`${hash}.aimed`).waitFor();
   assert.match(await reply.inputValue(), /^> /);
+  assert.deepEqual(wrong, []);
+});
+
+test("a link to a line of a file leads to it, and code keeps its tabs", async () => {
+  await context.addInitScript(() => window.localStorage.setItem("detente:tab", "4"));
+  await signIn();
+  const [{ path: name }] = fixture.files;
+  await page.goto(`${origin}/${hub.repo}/pull/${hub.pull.number}/files#diff-${createHash("sha256").update(name).digest("hex")}R1085`);
+  const line = page.locator(".file .ln.at");
+  await line.waitFor();
+  assert.match(await line.innerText(), /1085[^]*reg := &httpmock/);
+  await page.waitForTimeout(500);
+  const box = await line.boundingBox();
+  assert.ok(box.y >= 0 && box.y < page.viewportSize().height, `at ${box.y}`);
+  // How far in the code of lines of 2 and 3 tabs and of none starts, in characters.
+  const indents = () => page.locator(".file .diff").first().evaluate((diff) => {
+    const lines = [...diff.querySelectorAll(".ln .c")];
+    const probe = diff.appendChild(document.createElement("span"));
+    probe.style.cssText = "position: absolute; width: 100ch";
+    const wide = probe.getBoundingClientRect().width / 100;
+    probe.remove();
+    return ["})", "reg := &httpmock.Registry{}"].map((text) => {
+      const cell = lines.find((c) => c.textContent.trim() === text);
+      const words = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+      const first = words.nextNode();
+      const range = document.createRange();
+      const at = /\S/.exec(first.data).index;
+      range.setStart(first, at);
+      range.setEnd(first, at + 1);
+      const tabs = /^\t*/.exec(cell.textContent)[0].length;
+      return [tabs * 4, Math.round((range.getBoundingClientRect().left - cell.getBoundingClientRect().left) / wide)];
+    });
+  });
+  for (const wrapped of [true, false]) {
+    if (!wrapped) await page.getByLabel("Wrap long lines").tap();
+    for (const [wanted, is] of await indents()) assert.equal(is, wanted, wrapped ? "wrapped" : "not wrapped");
+  }
+  // Selected, it is the code alone.
+  const copied = await page.locator(".file .diff").first().evaluate((diff) => {
+    const lines = [...diff.querySelectorAll(".ln")];
+    const first = lines.findIndex((l) => l.querySelector(".n").textContent === "1082");
+    window.getSelection().setBaseAndExtent(lines[first], 0, lines[first + 3], lines[first + 3].childNodes.length);
+    return String(window.getSelection());
+  });
+  assert.match(copied, /^\t\}\n\n\tt\.Run\(.*\n\t\treg := &httpmock\.Registry\{\}\n?$/);
   assert.deepEqual(wrong, []);
 });
 

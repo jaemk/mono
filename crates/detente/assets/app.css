@@ -345,7 +345,7 @@ p[role=status]:empty { display: none; }
 .text .pl-c1, .text .pl-en { color: light-dark(#0b62c4, #79c0ff); }
 .file { border-top: 1px solid var(--line); }
 .file > .head {
-  position: sticky; top: env(safe-area-inset-top); z-index: 1; display: flex; background: var(--panel); border-bottom: 1px solid var(--line);
+  position: sticky; top: env(safe-area-inset-top); z-index: 2; display: flex; background: var(--panel); border-bottom: 1px solid var(--line);
 }
 .head > button { border: 0; border-radius: 0; background: none; font-size: 14px; }
 .head > button:first-child { display: flex; flex: 1; flex-wrap: wrap; gap: 0 8px; align-items: center; min-width: 0; text-align: left; }
@@ -366,7 +366,7 @@ p[role=status]:empty { display: none; }
 .wide-only, .wrap .wide-only { display: none; }
 /* Over the bar, wherever in the files the suggestions are. */
 .batch {
-  position: fixed; left: 50%; bottom: calc(68px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 2;
+  position: fixed; left: 50%; bottom: calc(68px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 3;
   display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; padding: 8px 12px; width: max-content; max-width: calc(100% - 16px);
   background: var(--bg); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 2px 10px #0004;
 }
@@ -385,7 +385,9 @@ p[role=status]:empty { display: none; }
   .pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .pair > :first-child, .ln .c:has(~ .twin) { border-right: 1px solid var(--line); }
   /* Long lines wrap: two halves do not scroll as one. */
-  .nowrap .ln:has(.twin), .nowrap .pair .ln { width: auto; }
+  .nowrap .diff:has(.twin, .pair) { display: block; }
+  /* Selecting code keeps to the side it was begun on. */
+  [data-side=old] .twin, [data-side=old] .pair > :last-child, [data-side=new] .c:has(~ .twin), [data-side=new] .pair > :first-child { user-select: none; }
   .nowrap .ln:has(.twin) .c, .nowrap .pair .ln .c { white-space: pre-wrap; overflow-wrap: anywhere; }
 }
 .preview { min-height: 88px; padding: 8px 10px; border: 1px dashed var(--line); border-radius: 8px; }
@@ -418,15 +420,26 @@ p[role=status]:empty { display: none; }
   min-height: 0; border: 0; border-radius: 0; background: none; cursor: pointer;
 }
 .ln .s { flex: none; width: 1.5ch; text-align: center; color: var(--muted); user-select: none; }
-/* Wrapped where a word ends when it can, the rest of a line set in from its start. */
+/* Wrapped where a word ends when it can, the rest of a line set in from its start: by whole tabs,
+   as a line's tabs are counted from where the rest of it starts. */
 .ln .c {
-  --tab: var(--tab-width, 4); --in: min((var(--tabs, 0) * var(--tab) + var(--spaces, 0)) * 1ch + 2ch, 45%);
+  --tab: var(--tab-width, 4);
+  --in: min(round(up, (var(--tabs, 0) * var(--tab) + var(--spaces, 0)) * 1ch, var(--tab) * 1ch) + var(--tab) * 1ch,
+    round(down, min(24ch, 45vw), var(--tab) * 1ch));
   flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: var(--tab);
   padding: 0 8px 0 var(--in); text-indent: calc(var(--in) * -1);
 }
 @media (max-width: 600px) { .ln .c { --tab: var(--tab-width, 2); } }
-.nowrap .diff { overflow-x: auto; }
-.nowrap .ln { width: max-content; min-width: 100%; }
+/* All lines are as long as the longest. Their numbers, the button to comment on them, and what is
+   between them stay in view. */
+.nowrap { container-type: inline-size; }
+.nowrap .diff { display: grid; grid-template-columns: minmax(max-content, 1fr); overflow-x: auto; }
+.nowrap .diff[hidden] { display: none; }
+.nowrap .diff > :not(.ln) { position: sticky; left: 0; width: 100cqw; }
+.nowrap .diff > .thread { left: 8px; width: calc(100cqw - 16px); }
+.nowrap :where(.ln) { background: var(--bg); }
+.nowrap .ln .n { position: sticky; left: 0; z-index: 1; background: inherit; }
+.nowrap .ln .pick { position: sticky; flex: none; align-self: center; margin: -22px 0 -22px auto; }
 .nowrap .ln .c { white-space: pre; overflow-wrap: normal; padding-left: 0; text-indent: 0; }
 mark.w { color: inherit; border-radius: 2px; }
 .add mark.w { background: light-dark(#a6e9b8, #1f6f3b); }
@@ -435,11 +448,12 @@ mark.w { color: inherit; border-radius: 2px; }
 .del { background: var(--del); }
 .gap {
   display: block; width: 100%; padding: 0 16px; background: var(--panel); color: var(--muted);
-  text-align: left; font: inherit; line-height: 2;
+  text-align: left; font: inherit; line-height: 2; user-select: none;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .gap.note { padding: 8px 16px; font: 14px/1.4 system-ui, sans-serif; white-space: normal; }
 .gap .after { margin-left: 8px; }
+.ln .cut { color: var(--muted); font-style: italic; user-select: none; }
 .gap .show {
   min-height: 0; padding: 0 4px 0 0; border: 0; background: none; color: var(--accent);
   font: inherit; line-height: inherit; cursor: pointer;
@@ -600,11 +614,15 @@ h1.crumbs a { text-decoration: none; }
   background: var(--fill); border-color: var(--fill); color: #fff;
   font: 600 13px/1.4 system-ui, sans-serif; box-shadow: 0 1px 4px #0005;
 }
+/* Over the lines after it. */
+.ln:has(> .pick) { z-index: 1; }
+@media (pointer: coarse) { .ln .pick { top: calc(50% - 22px); min-height: 44px; padding: 2px 16px; } }
 .files .to {
   display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: center; width: 100%; min-height: 44px;
   text-align: left; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: none;
   padding: 6px 0; font-size: 14px;
 }
+.files input { width: 100%; margin-top: 8px; }
 .files .to .path { flex: 1 1 60%; min-width: 0; overflow-wrap: anywhere; }
 .event { padding: 6px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
 .event:first-child { border-top: 0; }

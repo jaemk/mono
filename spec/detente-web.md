@@ -75,7 +75,9 @@ lines is cut until "Show all". A file's name stays
 at the top of the screen while its lines are scrolled. Each line has its number (the column as
 wide as the file's largest), a `+` or `-` sign, and its code. Long lines wrap where a word ends
 when they can, the rest set in from where the line's code starts; "Wrap long lines" turns that
-off for sideways scrolling, and is kept for the next visit. Fields are 16px, so a phone does not
+off for sideways scrolling, with the numbers staying in view, and is kept for the next visit. A tab is as
+wide wrapped or not, and copied code keeps its tabs and empty lines, without the numbers and signs. A
+last line without a line break says so. Fields are 16px, so a phone does not
 zoom the page when one takes focus.
 
 ### DWEB-12
@@ -90,7 +92,8 @@ A file's lines are made when it is first near the screen.
 
 ### DWEB-14
 A Files card above the diff lists each file with its counts, open threads, and whether it is
-viewed; tapping one goes to it. It marks all files viewed and collapses or expands them all.
+viewed; tapping one goes to it. It marks all files viewed and collapses or expands them all, and
+of more than 10 files finds those with some words in their path.
 Buttons at the bottom go to the next open thread ("Threads (n)"), the next file not viewed, and
 the review box ("Review (n)" with n comments pending). The files near it get their lines first, so it
 stays where it was scrolled to; those further off get theirs when they are near the screen.
@@ -228,7 +231,8 @@ the checks, reviewers, and merge box are shown again when one changes, the card 
 ### DWEB-32
 The "N unchanged lines" row before a hunk, one line high with the hunk's heading, shows those
 lines of the head's file: all of them, or with more than 20, 20 at a time after the code above
-or before the code below. A row after the last hunk shows the rest of the file the same way.
+or before the code below. A row after the last hunk shows the rest of the file the same way, unless the
+diff shows where the file ends. The files of a range, a commit, or a comparison have these too.
 
 ### DWEB-33
 Code is highlighted (comments, strings, numbers, keywords) by the file's extension, by the page's
@@ -263,7 +267,8 @@ The server reads no more than it shows: a file over 10 MiB is answered 413, and 
 ### DWEB-39
 A file's section has "Comment on file", which starts a thread on the file as a whole
 (`subject_type: file`), and "View file", which shows the head's file (5000 lines at most, its
-added lines marked) in place of the diff until "View changes".
+added lines marked) in place of the diff until "View changes" or until the file or a thread in it is
+gone to. The files of a range, a commit, or a comparison have "View file" too.
 
 ### DWEB-40
 The conversation tells what happened between what was said: commits, force pushes, review
@@ -623,3 +628,8 @@ on, and is replied to and resolved as elsewhere. Without any there is no such ca
 at the bottom goes through the open ones first, then those on the lines shown, and the button for open
 threads under the title counts and goes to the same ones; when those shown have none it says how many are
 in all changes, and shows those.
+
+### DWEB-88
+An address that names a changed file as GitHub does (`#diff-` and the SHA-256 of its path, with `R5` or
+`R5-R8` for lines of the new file and `L` for those of the old one) opens the file and goes to it, the
+lines marked where the changes show them. A file that is not on the page is linked to on GitHub.

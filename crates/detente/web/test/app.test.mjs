@@ -1,4 +1,5 @@
 // Drives the page script in jsdom with a fake server.
+import { createHash, webcrypto } from "node:crypto";
 import { afterEach, test } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -91,6 +92,7 @@ test("patches are read into numbered rows", async () => {
     ["@", undefined, undefined], ["-", 20, undefined], ["+", undefined, 21],
   ]);
   assert.deepEqual([rows[0].skipped, rows[5].skipped, rows[5].text], [0, 17, "fn f() {"]);
+  assert.deepEqual(rows.map((r) => Boolean(r.cut)), [...Array(7).fill(false), true], "the line without a line break is told");
   assert.equal(made.rowOf(thread(), rows), 3);
   assert.equal(made.rowOf(thread({ diffSide: "LEFT" }), rows), 2);
   assert.equal(made.rowOf(thread({ isOutdated: true }), rows), -1);
@@ -2918,7 +2920,9 @@ test("code is highlighted by the file's kind", async () => {
 
 test("unchanged lines are shown, and images before and after", async () => {
   const p = pull({ id: "P1", headRefOid: COMMIT, baseRefOid: "b".repeat(40), reviewThreads: { totalCount: 0, nodes: [] } });
-  const files = [file("a.rs"), file("logo.png", { patch: undefined, from: "old.png", status: "renamed" }), file("new.svg", { patch: undefined, status: "added" })];
+  // Without the mark that the file ends with the last hunk.
+  const goesOn = PATCH.replace(/\n\\.*$/, "");
+  const files = [file("a.rs", { patch: goesOn }), file("logo.png", { patch: undefined, from: "old.png", status: "renamed" }), file("new.svg", { patch: undefined, status: "added" })];
   const given = answers(p, files);
   // The base branch moved on: the changes start at an older commit.
   given[`/api/pull/o/r/7/base?from=${"b".repeat(40)}&to=${COMMIT}`] = { base: "e".repeat(40) };
@@ -2965,7 +2969,8 @@ test("unchanged lines are shown, and images before and after", async () => {
   };
   assert.deepEqual(indents("\t\t  x y"), ["2", "2", "\t\t  x y"]);
   assert.deepEqual(indents("x"), ["", "", "x"]);
-  assert.deepEqual(indents(""), ["", "", " "]);
+  assert.deepEqual(indents(""), ["", "", ""]);
+  assert.ok(made.code("", null).querySelector("br"), "an empty line is copied as one, without a space");
 
   // Long lines wrap unless that is turned off, which the next visit keeps.
   const wrap = view.querySelector(".wrap input");
@@ -3199,7 +3204,7 @@ test("a tap on a line picks it to comment on, alone or with the lines to another
   // A second line on the same side of the hunk makes a range; the removed line between is not of it.
   tap(0);
   tap(3);
-  assert.deepEqual([picked(), line(3).querySelector(".pick").textContent], [[0, 1, 3], "Comment on these"]);
+  assert.deepEqual([picked(), line(3).querySelector(".pick").textContent], [[0, 1, 3], "Comment on 3 lines"]);
   // Another hunk, or the other side, starts again.
   tap(5);
   assert.deepEqual(picked(), [5]);
@@ -3231,6 +3236,7 @@ test("a tap on a line picks it to comment on, alone or with the lines to another
 test("links to what has a page here lead to it, the others to GitHub in a new tab", async () => {
   const to = {
     "https://github.com/o/r/pull/9": "/pr/o/r/9", "https://github.com/o/r/pull/9/files#r5": "/pr/o/r/9#discussion_r5",
+    [`https://github.com/o/r/pull/9/files#diff-${"a".repeat(64)}R5-R8`]: `/pr/o/r/9#diff-${"a".repeat(64)}R5-R8`,
     "https://github.com/o/r/pull/9#pullrequestreview-6": "/pr/o/r/9#pullrequestreview-6", [`https://github.com/o/r/pull/9/commits/${COMMIT}`]: `/commit/o/r/${COMMIT}`,
     "https://github.com/o/r/issues/3#issuecomment-1": "/issue/o/r/3#issuecomment-1", "https://github.com/o/r/issues": "/issues/o/r", "https://github.com/o/r/pulls": "/pr/o/r",
     "https://github.com/o/r/commit/abc1234": "/commit/o/r/abc1234", "https://github.com/o/r/compare/a...b": "/compare/o/r/a...b",
@@ -3248,6 +3254,99 @@ test("links to what has a page here lead to it, the others to GitHub in a new ta
   const { view } = await page("/pr/o/r/7", answers(pull({ bodyHTML }), [file("a.rs")]));
   const links = [...view.querySelectorAll("details.card .text")][0].querySelectorAll("a");
   assert.deepEqual([...links].map((a) => [a.getAttribute("href"), a.target]), [...Object.values(to).map((path) => [path, ""]), ...out.map((href) => [href, "_blank"])]);
+});
+
+test("a link to a changed file goes to it, and to the lines it names", async () => {
+  const p = pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 0, nodes: [] } });
+  const given = answers(p, [file("a.rs"), file("dir/b.rs")], ["dir/b.rs"]);
+  const name = `diff-${createHash("sha256").update("dir/b.rs").digest("hex")}`;
+  const crypto = (w) => Object.defineProperty(w, "crypto", { value: webcrypto });
+  const at = async (hash, prepare = crypto) => {
+    const made = await page(`/pr/o/r/7#${hash}`, given, prepare);
+    await settle(made.window);
+    await settle(made.window);
+    const [, b] = made.view.querySelectorAll(".file");
+    return { ...made, b, marked: () => [...made.view.querySelectorAll(".ln.at")].map((l) => l.textContent) };
+  };
+  const whole = await at(name);
+  assert.equal(whole.scrolled.at(-1), whole.b);
+  assert.equal(whole.b.querySelector("[aria-expanded]").getAttribute("aria-expanded"), "true", "one viewed is opened");
+  assert.equal(whole.window.location.hash, "", "read again, the page stays where it is");
+  const lines = await at(`${name}R2-R3`);
+  assert.deepEqual(lines.marked(), ["2+TWO", "3+<script>"]);
+  assert.equal(lines.scrolled.at(-1), lines.b.querySelector(".ln.at"));
+  const { window } = lines;
+  window.location.hash = `#${name}L2`;
+  window.dispatchEvent(new window.Event("hashchange"));
+  await settle(window);
+  await settle(window);
+  assert.deepEqual(lines.marked(), ["2-two"], "of the old file");
+  // A line the diff leaves out is somewhere in the file.
+  const out = await at(`${name}R12`);
+  assert.deepEqual([out.scrolled.at(-1), out.marked()], [out.b, []]);
+  const none = await at(`diff-${"0".repeat(64)}`);
+  assert.match(none.view.querySelector(".missed").textContent, /The file linked to is not shown here\./);
+  assert.equal(none.view.querySelector(".missed a").href, `https://github.com/o/r/pull/7#diff-${"0".repeat(64)}`);
+  const old = await at(name, () => {});
+  assert.ok(old.view.querySelector(".missed"), "a browser that can not name it says so");
+});
+
+test("a commit's files open what the diff leaves out, and more of a diff is told", async () => {
+  const one = { title: "fix", author: "ann", date: when, head: COMMIT, base: "b".repeat(40), url: "https://github.com/o/r/commit/c", commits: [],
+    files: [file("a.rs"), file("big.bin", { patch: undefined }), file("old.bin", { patch: undefined, status: "removed" }), file("same.rs", { patch: undefined, status: "renamed", from: "was.rs", additions: 0, deletions: 0 })] };
+  const { view, window } = await page("/commit/o/r/abc1234", { "/api/repo/o/r/changes?to=abc1234": one }, (w) => {
+    const fetch = w.fetch;
+    w.fetch = async (url, options) => {
+      if (!url.startsWith("/api/repo/o/r/raw?")) return fetch(url, options);
+      assert.ok(url.endsWith(`&ref=${COMMIT}`), url);
+      return { ok: true, status: 200, text: async () => (url.includes("big.bin") ? "\0\0" : Array.from({ length: 21 }, (_, k) => `line ${k + 1}`).join("\n")) };
+    };
+  });
+  const [a, big, old, same] = view.querySelectorAll(".file");
+  button(a, "17 unchanged lines").click();
+  await settle(window);
+  assert.ok([...a.querySelectorAll(".ln")].some((l) => l.textContent === "9line 9"));
+  assert.equal(a.querySelector(".cut").textContent, " no newline at end");
+  button(a, "View file").click();
+  await settle(window);
+  assert.equal(a.querySelectorAll(".diff.whole .ln").length, 21);
+  assert.equal(button(a, "Comment on file"), undefined);
+  // Gone to by its name, it is at its changes again.
+  view.querySelector(".files .to").click();
+  assert.equal(a.querySelector(".diff.whole"), null);
+  assert.equal(a.querySelector(".diff").hidden, false);
+
+  for (const f of [big, old, same]) f.querySelector("button").click();
+  assert.equal(big.querySelector(".note a").href, `https://github.com/o/r/blob/${COMMIT}/big.bin`);
+  assert.equal(old.querySelector(".note a").href, "https://github.com/o/r");
+  assert.deepEqual([same.querySelector(".note").textContent, same.querySelector(".note a")], ["Renamed without changes.", null]);
+  button(big, "View file").click();
+  await settle(window);
+  assert.match(big.textContent, /This file is not text\./);
+  assert.equal(big.querySelector(".diff.whole"), null);
+});
+
+test("many files are found by their name", async () => {
+  const names = Array.from({ length: 11 }, (_, n) => `src/part${n}.rs`);
+  const { view, window, scrolled } = await page("/pr/o/r/7", answers(pull({ changedFiles: 11 }), names.map((name) => file(name))));
+  const index = view.querySelector("details.files");
+  const box = index.querySelector("input");
+  assert.equal(box.hidden, false);
+  const find = (text) => {
+    box.value = text;
+    box.dispatchEvent(new window.Event("input"));
+    return [...index.querySelectorAll(".to .path")].map((path) => path.textContent);
+  };
+  assert.deepEqual(find("part1 SRC"), ["src/part1.rs", "src/part10.rs"]);
+  press(window, box, "ArrowDown");
+  press(window, box, "Enter");
+  assert.equal(scrolled.at(-1), view.querySelectorAll(".file")[1]);
+  assert.deepEqual(find("zzz"), []);
+  press(window, box, "Enter");
+  assert.match(index.textContent, /No changed file is named so\./);
+  assert.equal(find("").length, 11);
+  const few = await page("/pr/o/r/7", answers(pull(), [file("a.rs")]));
+  assert.equal(few.view.querySelector("details.files input").hidden, true);
 });
 
 test("a link to a comment goes to it, wherever it is on the page", async () => {
@@ -3519,8 +3618,10 @@ test("a commit and a comparison show their files without a pull request", async 
   assert.equal(view.querySelector("input[type=checkbox][aria-label^='Viewed']"), null, "nothing is marked");
   // The files are gone to by name.
   const files = [...view.querySelectorAll("details.card")].find((c) => /^Files \(2\)/.test(c.textContent));
-  button(files, "b.rs").click();
-  assert.equal(scrolled.at(-1).textContent.includes("b.rs"), true);
+  const [, second] = files.querySelectorAll(".to");
+  assert.equal(second.textContent, "b.rs+3-2");
+  second.click();
+  assert.equal(scrolled.at(-1), view.querySelectorAll(".file")[1]);
 
   const range = {
     title: "main...feat/x", diverged: true, head: COMMIT, base: "b".repeat(40), url: null,
@@ -4551,15 +4652,24 @@ test("a wide window has the files beside the code, and the two sides beside each
   await settle(window);
   const texts = (root) => [...root.querySelectorAll(":scope > .ln")].map((l) => l.querySelector(".c").textContent);
   const pairs = [...view.querySelectorAll(".pair")].map((p) => [...p.children].map(texts));
-  assert.deepEqual(pairs, [[["two"], ["TWO", "<script>"]], [["x"], ["y"]]]);
+  assert.deepEqual(pairs, [[["two"], ["TWO", "<script>"]], [["x"], ["y no newline at end"]]]);
   assert.ok(view.querySelector(".pair > :last-child > .thread"), "a thread is on its side");
   const both = view.querySelector(".ln:has(.twin)");
   assert.deepEqual([...both.querySelectorAll(".n")].map((n) => n.textContent), ["1", "1"]);
   assert.equal(both.querySelectorAll("[aria-hidden=true].c").length, 1, "the copy is not read out");
+  // Code is selected on one side at a time.
+  const diff = view.querySelector(".file .diff");
+  const begin = (on) => {
+    on.dispatchEvent(new window.Event("pointerdown", { bubbles: true }));
+    return diff.dataset.side;
+  };
+  assert.deepEqual([begin(both.querySelector(".c")), begin(both.querySelector(".c.twin")), begin(view.querySelector(".pair > :first-child .c")), begin(view.querySelector(".pair > :last-child .c"))],
+    ["old", "new", "old", "new"]);
   // Lines the diff leaves out are on both sides when shown, numbered as the new file's.
   const text = Array.from({ length: 30 }, (_, n) => `line ${n + 1}`).join("\n");
   const answered = window.fetch;
   window.fetch = async (url, options) => (String(url).includes("/raw?") ? { ok: true, status: 200, text: async () => text } : answered(url, options));
+  assert.equal(view.querySelectorAll(".gap .show").length, 1, "nothing is offered after the end of the file");
   view.querySelector(".gap .show").click();
   await settle(window);
   const shown = [...view.querySelectorAll(".ln")].find((l) => /line 5/.test(l.textContent));
