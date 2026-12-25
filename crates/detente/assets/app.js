@@ -5321,7 +5321,7 @@
    * chosen in it, which is read without leaving the page (DWEB-58). The address follows, so
    * going back does. In a narrow window the tree makes way for a file.
    */
-  async function codePage(owner, repo, current) {
+  async function codePage(owner, repo, current, again = false) {
     const { history } = window;
     const at = `${owner}/${repo}`;
     const words = new URLSearchParams(location.search).get("find")?.trim();
@@ -5348,11 +5348,24 @@
     };
     const read = (path) => once(`${api}/tree?${query(path, asOf(path))}`);
     // Asked for along with the list, as it is most likely a file.
-    if (named()) read(named()).catch(() => {});
-    const list = await refRead(at, ref, named(), () => ask(`${api}/files${ref && `?${new URLSearchParams({ ref })}`}`), (is, path) => `${to(path, is)}${blamed ? "&blame=1" : ""}`);
-    if (!list || !current()) return;
+    const early = Boolean(named()) && read(named()).then((found) => Boolean(found.file), () => false);
+    let list = null;
     // GitHub does not list all files of a very large repository: each directory is read then.
-    const folders = list.more ? null : foldersOf(list.files);
+    let folders = null;
+    let listing = null;
+    const listAll = () => {
+      listing = listing || ask(`${api}/files${ref && `?${new URLSearchParams({ ref })}`}`).then((found) => {
+        list = found;
+        folders = list.more ? null : foldersOf(list.files);
+        return list;
+      }).catch((error) => {
+        listing = null;
+        throw error;
+      });
+      return listing;
+    };
+    const known = refRead(at, ref, named(), listAll, (is, path) => `${to(path, is)}${blamed ? "&blame=1" : ""}`);
+    known.catch(() => {});
     const entries = (dir) => (folders ? folders.get(dir) || [] : read(dir).then((found) => found.entries || []));
     const isDir = async (path) => (folders ? folders.has(path) : !path || Boolean((await read(path)).entries));
 
@@ -5412,12 +5425,17 @@
       // One shown as one with those under it is where the way ends too.
       const leads = ({ entry }) => entry.dir && `${path}/`.startsWith(`${entry.path}/`);
       const holds = ({ entry }) => entry.path === path || (entry.dir && entry.path.startsWith(`${path}/`));
-      for (let level = await top; path; level = await node.turn(true)) {
+      let level = await roots;
+      // The directories on the way are read at once, not each after the one before.
+      if (list?.more) path.split("/").slice(0, -1).forEach((_, i, on) => read(on.slice(0, i + 1).join("/")).catch(() => {}));
+      for (; path; level = await node.turn(true)) {
         const next = level.find(holds) || level.find(leads);
         if (!next) break;
         node = next;
         if (holds(node)) break;
       }
+      // Something else was gone to meanwhile.
+      if (path !== shown) return;
       if (node?.entry.dir) node.turn(true);
       for (const old of tree.querySelectorAll("[aria-selected=true]")) old.setAttribute("aria-selected", "false");
       for (const old of tree.querySelectorAll("[tabindex='0']")) old.tabIndex = -1;
@@ -5457,13 +5475,13 @@
 
     // Going to a file by its name, or by what is in it.
     const found = el("div", { class: "nodes", hidden: true });
-    const wanted = el("input", { type: "search", placeholder: folders ? "Go to file or text" : "Find text", "aria-label": folders ? "Go to file" : "Find text in the code", autocapitalize: "off", autocorrect: "off", spellcheck: "false",
+    const wanted = el("input", { type: "search", placeholder: "Go to file or text", "aria-label": "Go to file", autocapitalize: "off", autocorrect: "off", spellcheck: "false",
       on: {
         input: () => {
           const words = wanted.value.trim();
           found.hidden = !words;
           tree.hidden = Boolean(words);
-          const paths = words ? filesNamed(list.files, words) : [];
+          const paths = words && list ? filesNamed(list.files, words) : [];
           found.replaceChildren(...present([paths.length ? paths.map((path) => row({ path, dir: false }, 0, filePath(path)))
             : folders && el("p", { class: "small muted" }, "No file is named so."),
           words && el("a", { class: "inside", href: finds(at, words) }, icon("search"), el("span", {}, "Find ", el("b", {}, words), " in the code"))]));
@@ -5489,9 +5507,8 @@
     // What is chosen in the tree.
     const head = el("header", { class: "about" });
     const body = el("div", { class: "what" });
-    const side = el("aside", { class: "tree" }, el("div", { class: "find" }, picker, wanted),
-      !folders && el("p", { class: "small muted" }, "GitHub does not list all the files of a repository this large, so there is no going to one by name."),
-      found, tree);
+    const cut = el("p", { class: "small muted", hidden: true }, "GitHub does not list all the files of a repository this large, so there is no going to one by name.");
+    const side = el("aside", { class: "tree" }, el("div", { class: "find" }, picker, wanted), cut, found, tree);
     const box = el("div", { class: "browse" }, head, side, body);
     const beside = el("button", { type: "button", class: "side", title: "Show or hide the files", "aria-label": "Files", on: { click: () => {
       box.classList.toggle("turned");
@@ -5803,6 +5820,11 @@
       const last = el("div", { class: "latest small muted" });
       const facts = el("span", { class: "muted small" });
       try {
+        // Until all files are listed, what is read as one is known to be a file.
+        if (!list && !(path && (await read(path).catch(() => ({}))).file)) {
+          if (!listing) roots = grow();
+          await listAll();
+        }
         const dir = await isDir(path);
         const missing = folders && !dir && !list.files.some(([name]) => name === path);
         if (missing) throw new Error(`There is no ${path} here${ref ? ` at ${shortRef(ref)}` : ""}.`);
@@ -5810,7 +5832,8 @@
         if (/^#(L\d|find=)/.test(location.hash)) plain = true;
         const of = dir || module ? null : (await read(path)).file;
         offer = null;
-        await reveal(path);
+        const revealed = reveal(path);
+        if (dir) await revealed;
         const made = module ? el("p", { class: "pad muted" }, outside(onGitHub(), "This is another repository, kept as a submodule: view it on GitHub."))
           : dir ? await directory(path, is) : await file(path, of);
         if (!is()) return;
@@ -5880,7 +5903,34 @@
     tree.addEventListener("keydown", walk);
     found.addEventListener("keydown", walk);
 
-    const top = fill(tree, "", 0);
+    /** Fills the tree, once all files are listed, and gives what is at its top. */
+    const grow = () => {
+      const put = () => {
+        cut.hidden = !list.more;
+        if (list.more) {
+          wanted.placeholder = "Find text";
+          wanted.setAttribute("aria-label", "Find text in the code");
+        }
+        if (wanted.value) wanted.dispatchEvent(new window.Event("input"));
+        return fill(tree, "", 0);
+      };
+      if (list) return put();
+      tree.replaceChildren(el("p", { class: "small muted wait-here" }, "Loading..."));
+      return listAll().then(put, (error) => {
+        tree.replaceChildren(el("p", { class: "small bad" }, error.message), el("button", { type: "button", on: { click: () => {
+          roots = grow();
+          reveal(shown);
+        } } }, "Try again"));
+        return [];
+      });
+    };
+    // A file is shown as soon as it is here, before the list of all when that takes longer.
+    const first = !again && await Promise.race([early, known.then(() => false, () => early)]);
+    if (!first && !(await known)) return;
+    // Read again, what shows stays until all of it is here.
+    if (again && named()) await read(named()).catch((error) => { if (error.status !== 404) throw error; });
+    if (!current()) return;
+    let roots = grow();
     show(box);
     history.scrollRestoration = "manual";
     const back = (event) => {
@@ -6644,7 +6694,7 @@
       : commit ? changesPage(commit[1], commit[2], { to: commit[3] })
       : compare ? changesPage(compare[1], compare[2], { from: decoded(compare[3]), to: decoded(compare[4]) })
       : account ? accountPage(account[1])
-      : browse ? codePage(browse[1], browse[2], current)
+      : browse ? codePage(browse[1], browse[2], current, again)
       : past ? { commits: commitsPage, releases: releasesPage, branches: branchesPage }[past[1]](past[2], past[3])
       : run ? runPage(run[1], run[2], run[3], current) : runs ? runsPage(runs[1], runs[2])
       : location.pathname === "/search" ? searchPage() : location.pathname === "/notifications" ? inboxPage(current) : home()), again && kept);

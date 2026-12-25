@@ -444,7 +444,8 @@ shows what was there, as far down as it was left.
 - A tree of all files, listed in one request (`/api/repo/OWNER/NAME/files`). A directory opens
   and closes in it without a request; one with nothing but another in it is one with it. The
   arrow keys, Home, and End go through it. Where GitHub cuts the list short, each directory is
-  read when it is opened.
+  read when it is opened, and those down to a file all at once. A file does not wait for the list: it
+  shows as soon as it is read, and the tree says "Loading..." or what went wrong until it is there.
 - "Go to file" (or `t`) finds files by the words in their paths, and offers to find the text in the
   code (DWEB-85).
 - The branch or tag is chosen from a list; any other, or a commit, by its name. GitHub gives branches

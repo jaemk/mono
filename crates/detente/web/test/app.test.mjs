@@ -6227,6 +6227,94 @@ test("text is found in a repository's code, and leads to its line", async () => 
   assert.equal(tree.querySelector(".inside").textContent, "Find lib in the code");
 });
 
+/** An answer that comes when it is given. */
+const later = () => {
+  let give;
+  const answer = new Promise((done) => { give = done; });
+  return Object.assign(answer, { give });
+};
+
+test("a file shows as soon as it is read, and the tree once all files are listed", async () => {
+  const given = code();
+  const { "/api/repo/o/r/files": all } = given;
+  const list = later();
+  given["/api/repo/o/r/files"] = list;
+  const { view, window, asked } = await page("/code/o/r?path=src/lib.rs#L2", given);
+  assert.equal(view.querySelector(".ln.at").id, "L2");
+  assert.equal(view.querySelector("h1").textContent, "r / src / lib.rs");
+  assert.match(view.querySelector(".tree").textContent, /Loading/);
+  // What is typed to go to finds nothing yet, and another file is read by itself.
+  const box = view.querySelector("input[aria-label='Go to file']");
+  write(window, box, "logo");
+  assert.equal(view.querySelector(".tree a.inside").textContent, "Find logo in the code");
+  assert.doesNotMatch(view.querySelector(".tree").textContent, /No file is named so/);
+  list.give(all);
+  await settle(window);
+  assert.ok([...view.querySelectorAll(".tree .node")].some((n) => n.textContent === "img/logo.svg"), "it is looked for once they are here");
+  press(window, box, "Escape");
+  assert.deepEqual(chosen(view), ["src/lib.rs"]);
+  assert.equal(asked.filter((a) => a.endsWith("/files")).length, 1);
+
+  // A list that can not be read is said in its place, and asked for again.
+  const lost = { ...code(), "/api/repo/o/r/files": [502, { error: "GitHub is away" }] };
+  const one = await page("/code/o/r?path=a.rs", lost);
+  await settle(one.window);
+  assert.equal(one.view.querySelectorAll(".ln").length, 3);
+  assert.match(one.view.querySelector(".tree").textContent, /GitHub is away/);
+  // What is not a file waits for it.
+  one.view.querySelector("h1 a").click();
+  await settle(one.window);
+  assert.match(one.view.querySelector(".what").textContent, /GitHub is away/);
+  one.window.history.back();
+  await settle(one.window);
+  await settle(one.window);
+  lost["/api/repo/o/r/files"] = all;
+  button(one.view.querySelector(".tree"), "Try again").click();
+  await settle(one.window);
+  assert.deepEqual(chosen(one.view), ["a.rs"]);
+  // A directory, and a file that is none, are not taken for one.
+  const none = await page("/code/o/r?path=src/none.rs", code());
+  await settle(none.window);
+  assert.match(none.view.textContent, /There is no src\/none\.rs here\./);
+  const dir = await page("/code/o/r?path=src", { ...code(), "/api/repo/o/r/tree?path=src": { entries: [] }, "/api/repo/o/r/files": [502, { error: "GitHub is away" }] });
+  assert.match(dir.view.querySelector(".center").textContent, /GitHub is away/);
+});
+
+test("a file read again is shown once it and the list are here", async () => {
+  const given = code();
+  const { view, window, top } = await page("/code/o/r?path=a.rs", given);
+  await settle(window);
+  const was = view.querySelector(".ln");
+  given["/api/repo/o/r/tree?path=a.rs"] = [502, { error: "GitHub is away" }];
+  button(top, "Refresh").click();
+  await settle(window);
+  assert.equal(view.querySelector(".ln"), was);
+  assert.match(view.querySelector(".unread").textContent, /GitHub is away/);
+  // One that is gone is said to be.
+  delete given["/api/repo/o/r/tree?path=a.rs"];
+  given["/api/repo/o/r/files"] = { files: FILES.slice(1), more: false };
+  button(top, "Refresh").click();
+  await settle(window);
+  assert.match(view.textContent, /There is no a\.rs here\./);
+});
+
+test("the directories down to a file of a very large repository are read at once", async () => {
+  const entry = (path, dir = false) => ({ name: path.split("/").at(-1), path, dir, size: 5 });
+  const [root, src] = [later(), later()];
+  const { view, window, asked } = await page("/code/o/r?path=src/deep/x.rs", {
+    "/api/repo/o/r/files": { files: [], more: true }, "/api/repo/o/r/tree?path=src%2Fdeep%2Fx.rs": { file: { path: "src/deep/x.rs", size: 9, text: TEXT } },
+    "/api/repo/o/r/tree?": root, "/api/repo/o/r/tree?path=src": src, "/api/repo/o/r/tree?path=src%2Fdeep": { entries: [entry("src/deep/x.rs")] },
+  });
+  assert.equal(view.querySelectorAll(".ln").length, 3, "the file does not wait for them");
+  root.give({ entries: [entry("src", true)] });
+  await settle(window);
+  assert.ok(asked.includes("GET /api/repo/o/r/tree?path=src%2Fdeep"), "before the one over it is here");
+  src.give({ entries: [entry("src/deep", true)] });
+  await settle(window);
+  assert.deepEqual(chosen(view), ["src/deep/x.rs"]);
+  assert.equal(new Set(reads(asked)).size, reads(asked).length);
+});
+
 test("a very large repository's directories are read as they are opened", async () => {
   const entry = (path, dir = false) => ({ name: path.split("/").at(-1), path, dir, size: 5 });
   const given = {
