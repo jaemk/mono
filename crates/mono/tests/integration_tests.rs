@@ -359,6 +359,47 @@ async fn test_not_found() {
 }
 
 #[tokio::test]
+async fn test_not_found_page_for_browsers() {
+    let server = get_server().await;
+    let response = server
+        .get("/some-random-path")
+        .add_header(header::ACCEPT, "text/html,*/*;q=0.8")
+        .await;
+    response.assert_status(StatusCode::NOT_FOUND);
+    assert!(response.text().contains("Page not found"));
+}
+
+/// Browsers check whether what they have is still good, and don't download it
+/// again when it is.
+#[tokio::test]
+async fn test_browsers_check_their_copies() {
+    let server = get_server().await;
+    for path in [
+        "/",
+        "/flip",
+        "/tick",
+        "/favicon.ico",
+        "/static/css/site.css",
+        "/static/js/site.js",
+    ] {
+        let response = server.get(path).await;
+        response.assert_status_ok();
+        response.assert_header(header::CACHE_CONTROL, "no-cache");
+    }
+    for path in ["/favicon.ico", "/robots.txt", "/static/css/site.css"] {
+        let date = server.get(path).await.header(header::LAST_MODIFIED);
+        let again = server
+            .get(path)
+            .add_header(header::IF_MODIFIED_SINCE, date)
+            .await;
+        again.assert_status(StatusCode::NOT_MODIFIED);
+    }
+    // a page that sets its own keeps it
+    let nod = server.get("/nod/api/me").await;
+    nod.assert_header(header::CACHE_CONTROL, "private, no-store");
+}
+
+#[tokio::test]
 async fn test_homepage_host() {
     let server = get_server().await;
     let response = server
@@ -382,8 +423,24 @@ async fn test_homepage_host() {
             "{section} nav"
         );
     }
+    for project in [
+        "https://github.com/jaemk/cached",
+        "https://github.com/jaemk/self_update",
+        "https://jaemk.github.io/mind/",
+        "https://jaemk.github.io/detente/",
+        "https://jaemk.github.io/sirene/",
+        "https://github.com/jaemk/migrant",
+    ] {
+        assert!(
+            text.contains(&format!(
+                r#"href="{project}" target="_blank" rel="noopener" class="card""#
+            )),
+            "{project}"
+        );
+    }
     for site in [
         "https://kominick.com/komino",
+        "https://detente.kominick.com",
         "https://kominick.com/tick",
         "https://kominick.com/santa-run/2026",
         "https://kominick.com/flip",
@@ -391,8 +448,28 @@ async fn test_homepage_host() {
         "https://outside.kominick.com",
         "https://ip.kominick.com",
     ] {
-        assert!(text.contains(&format!("href=\"{site}\"")), "{site}");
+        assert!(
+            text.contains(&format!(r#"href="{site}" class="card""#)),
+            "{site}"
+        );
     }
+    // every icon the page asks for is on its sheet
+    let icons: Vec<&str> = text
+        .split("<use href=\"#")
+        .skip(1)
+        .filter_map(|rest| rest.split('"').next())
+        .collect();
+    assert!(!icons.is_empty());
+    for icon in icons {
+        assert!(text.contains(&format!("<symbol id=\"{icon}\"")), "{icon}");
+    }
+    // it opens on the name and links alone, and what people come for is ahead of
+    // who it belongs to
+    let place = |id: &str| text.find(&format!("id=\"{id}\"")).unwrap();
+    let landing = &text[place("top")..place("projects")];
+    assert_eq!(landing.matches("class=\"pill ").count(), 4);
+    assert!(!landing.contains("class=\"card\"") && !landing.contains("<img"));
+    assert!(place("projects") < place("sites") && place("sites") < place("about"));
     // paste is private, so the homepage does not advertise it
     assert!(!text.contains("paste.kominick.com"));
     // entries that pass an org and dates show them
@@ -654,14 +731,169 @@ async fn test_default_host_behavior() {
     response.assert_header(header::CONTENT_TYPE, "text/html");
 }
 
+/// Run a stand-in for api.weather.gov whose forecast opens `hours_ago`, and
+/// have outside ask it. Without `alerts` it fails to say which there are.
+async fn fake_weather(hours_ago: i32, alerts: Option<serde_json::Value>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let points = serde_json::json!({"properties": {
+        "forecast": format!("{url}/forecast"),
+        "relativeLocation": {"properties": {"city": "Charlestown", "state": "RI"}},
+    }});
+    let hour = jiff::SignedDuration::from_hours(1);
+    let opens = jiff::Timestamp::now() - hour * hours_ago;
+    let periods: Vec<_> = ["First", "Second", "Third"]
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let start = opens + hour * 12 * i as i32;
+            serde_json::json!({
+                "name": name,
+                "startTime": start,
+                "endTime": start + hour * 12,
+                "isDaytime": i % 2 == 0,
+                "temperature": 40 + i,
+                "temperatureUnit": "F",
+                "windSpeed": "5 mph",
+                "windDirection": "W",
+                "shortForecast": "Sunny",
+                "detailedForecast": format!("{name} detail."),
+                "probabilityOfPrecipitation": {"value": null},
+            })
+        })
+        .collect();
+    let forecast = serde_json::json!({"properties": {
+        "updateTime": opens,
+        "periods": periods,
+    }});
+    let api = axum::Router::new()
+        .route(
+            "/points/{at}",
+            axum::routing::get(|| async { axum::Json(points) }),
+        )
+        .route(
+            "/forecast",
+            axum::routing::get(|| async { axum::Json(forecast) }),
+        )
+        .route(
+            "/alerts/active",
+            axum::routing::get(|uri: axum::http::Uri| async move {
+                assert_eq!(uri.query(), Some("point=41.351691,-71.718995"));
+                alerts
+                    .map(|found| axum::Json(serde_json::json!({ "features": found })))
+                    .ok_or(StatusCode::SERVICE_UNAVAILABLE)
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, api).await });
+    std::env::set_var("WEATHER_API_URL", url);
+}
+
 #[tokio::test]
-async fn test_outside_host() {
+async fn test_outside_shows_what_is_left_of_the_forecast() {
     let server = get_server().await;
-    let response = server
+    fake_weather(13, Some(serde_json::json!([]))).await;
+    let text = server
         .get("/")
         .add_header(header::HOST, "outside.kominick.com")
         .await;
-    // This might fail if network is not available, but let's see.
-    // In the real environment it might fail with "Something went wrong..."
-    response.assert_status_ok();
+    text.assert_status_ok();
+    assert_eq!(
+        text.text(),
+        "Second: 41 F, 5 mph W\nSecond detail.\n\nThird: 42 F, 5 mph W\nThird detail."
+    );
+    let page = server
+        .get("/")
+        .add_header(header::HOST, "outside.kominick.com")
+        .add_header(header::ACCEPT, "text/html")
+        .await;
+    page.assert_status_ok();
+    let html = page.text();
+    assert!(html.contains("Charlestown, RI"));
+    assert!(html.contains("Second detail."));
+    assert!(!html.contains("First detail."));
+    assert!(!html.contains("class=\"alerts\""), "there are none");
+}
+
+#[tokio::test]
+async fn test_outside_opens_with_the_alerts() {
+    let server = get_server().await;
+    let hour = jiff::SignedDuration::from_hours(1);
+    let now = jiff::Timestamp::now();
+    let alert = |event: &str, ends: jiff::Timestamp| {
+        serde_json::json!({"properties": {
+            "event": event,
+            "status": "Actual",
+            "messageType": "Alert",
+            "severity": "Severe",
+            "urgency": "Immediate",
+            "onset": now - hour * 3,
+            "expires": ends,
+            "ends": ends,
+            "sent": now - hour * 3,
+            "senderName": "NWS Boston/Norton MA",
+            "description": "* WHAT...South winds with gusts\nup to 60 mph.\n\n* WHERE...<b>Rhode Island</b>.",
+            "instruction": "Stay away from windows.",
+        }})
+    };
+    let alerts = serde_json::json!([
+        alert("High Wind Warning", now + hour),
+        alert("Flood Warning", now - hour),
+    ]);
+    fake_weather(1, Some(alerts)).await;
+    let text = server
+        .get("/")
+        .add_header(header::HOST, "outside.kominick.com")
+        .await;
+    text.assert_status_ok();
+    let text = text.text();
+    assert!(text.starts_with("High Wind Warning until "), "{text}");
+    assert!(text.contains("\nSouth winds with gusts up to 60 mph.\n\nFirst: 40 F"));
+    assert!(!text.contains("Flood Warning"), "it is over");
+    let page = server
+        .get("/")
+        .add_header(header::HOST, "outside.kominick.com")
+        .add_header(header::ACCEPT, "text/html")
+        .await;
+    page.assert_status_ok();
+    let html = page.text();
+    assert!(html.contains("class=\"alert high\""));
+    assert!(html.contains("High Wind Warning"));
+    assert!(html.contains("<b>Where:</b> &lt;b&gt;Rhode Island"));
+    assert!(html.contains("Stay away from windows."));
+    assert!(html.contains("Issued by NWS Boston"));
+    assert!(!html.contains("Flood Warning"));
+}
+
+#[tokio::test]
+async fn test_outside_says_when_there_is_no_forecast() {
+    let server = get_server().await;
+    let ask = |accept: &'static str| {
+        server
+            .get("/")
+            .add_header(header::HOST, "outside.kominick.com")
+            .add_header(header::ACCEPT, accept)
+    };
+    // the forecast shows without the alerts, but says so
+    fake_weather(1, None).await;
+    let page = ask("text/html").await;
+    page.assert_status_ok();
+    assert!(page.text().contains("check for weather alerts."));
+    assert!(page.text().contains("First detail."));
+    let text = ask("*/*").await.text();
+    assert!(text.starts_with("Couldn't check for weather alerts.\n\nFirst: 40 F"));
+
+    let everything_is_over = 36;
+    fake_weather(everything_is_over, Some(serde_json::json!([]))).await;
+    let page = ask("text/html").await;
+    page.assert_status(StatusCode::BAD_GATEWAY);
+    assert!(page.text().contains("No forecast right now"));
+
+    // nothing listens on the discard port
+    std::env::set_var("WEATHER_API_URL", "http://127.0.0.1:9");
+    let page = ask("text/html").await;
+    page.assert_status(StatusCode::BAD_GATEWAY);
+    assert!(page.text().contains("No forecast right now"));
+    let text = ask("*/*").await;
+    text.assert_status(StatusCode::BAD_GATEWAY);
+    assert!(text.text().contains("did not answer"));
 }

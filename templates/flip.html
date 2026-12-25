@@ -3,15 +3,19 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <link rel="shortcut icon" href="/favicon.ico?v=2" type="image/x-icon">
-    <title> flip </title>
+    <meta name="description" content="Flip a coin, with your own names and colors on it.">
+    <meta name="theme-color" content="#16181a">
+    <link rel="shortcut icon" href="/favicon.ico?v=3" type="image/x-icon">
+    <title>flip</title>
     <style>
         :root {
             --bg: #16181a;
             --bg-lift: #202427;
             --fg: #e8e6e3;
-            --muted: #8b9199;
+            --muted: #a2a8af;
+            --line: #3b4248;
             --accent: #d9a441;
+            --coin: min(15rem, 62vw, 34vh);
             /* the coin's own look, saved per browser in the flip_coin cookie */
             --heads-bg: {{ coin.heads.color }};
             --heads-ink: {{ coin.heads.ink }};
@@ -22,45 +26,50 @@
         html, body { height: 100%; }
         body {
             margin: 0;
-            background: radial-gradient(ellipse at 50% 0%, #23282c 0%, var(--bg) 65%);
+            background: var(--bg);
             color: var(--fg);
-            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            font: 1rem/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
             -webkit-font-smoothing: antialiased;
         }
+        :focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
         .view {
             min-height: 100%;
             display: flex;
             flex-direction: column;
             align-items: center;
             justify-content: center;
-            gap: 1.75rem;
-            padding: 3rem 1.25rem;
+            gap: 1.25rem;
+            padding: 2rem 1.25rem;
         }
         .view[hidden] { display: none; }
         h1 {
             margin: 0;
             font-size: 1.05rem;
             font-weight: 500;
-            letter-spacing: 0.42em;
-            text-transform: lowercase;
             color: var(--muted);
         }
 
         /* coin */
-        .stage { perspective: 900px; height: 190px; display: flex; align-items: center; }
-        .toss { will-change: transform; }
+        .stage {
+            perspective: 900px;
+            display: flex;
+            align-items: center;
+            /* room for the toss */
+            padding: calc(var(--coin) * 0.42) 0 1.25rem;
+        }
+        .toss { will-change: transform; cursor: pointer; -webkit-tap-highlight-color: transparent; }
         .toss.airborne { animation: toss 1.4s cubic-bezier(0.3, 0, 0.4, 1); }
         @keyframes toss {
             0% { transform: translateY(0) scale(1); }
-            12% { transform: translateY(14px) scale(1.04, 0.94); }
-            50% { transform: translateY(-92px) scale(1); }
+            12% { transform: translateY(6%) scale(1.04, 0.94); }
+            50% { transform: translateY(-52%) scale(1); }
             88% { transform: translateY(0) scale(1); }
-            94% { transform: translateY(6px) scale(1.05, 0.93); }
+            94% { transform: translateY(3%) scale(1.05, 0.93); }
             100% { transform: translateY(0) scale(1); }
         }
         .coin {
-            width: 170px;
-            height: 170px;
+            width: var(--coin);
+            height: var(--coin);
             position: relative;
             transform-style: preserve-3d;
             transform: rotateY(0deg);
@@ -74,21 +83,36 @@
             display: flex;
             align-items: center;
             justify-content: center;
-            font-size: 1.05rem;
+            font-size: calc(var(--coin) * 0.13);
             font-weight: 700;
-            letter-spacing: 0.08em;
-            text-transform: uppercase;
             text-align: center;
-            line-height: 1.2;
-            padding: 0 1.5rem;
+            line-height: 1.1;
+            padding: 0 18%;
             overflow-wrap: anywhere;
-            /* highlight and shading are overlays on top of background-color,
-               so any color the picker returns still reads as a coin */
+            text-shadow: 0 1px 0 rgba(255, 255, 255, 0.25);
+            /* light and shade are laid over background-color, so any color the
+               picker returns still reads as a coin */
             background-image:
-                radial-gradient(circle at 34% 28%, rgba(255, 255, 255, 0.45) 0%, rgba(255, 255, 255, 0) 55%),
-                linear-gradient(160deg, rgba(255, 255, 255, 0.1) 0%, rgba(0, 0, 0, 0.3) 100%);
-            border: 7px solid rgba(0, 0, 0, 0.3);
-            box-shadow: 0 18px 34px rgba(0, 0, 0, 0.45), inset 0 0 22px rgba(255, 255, 255, 0.16);
+                radial-gradient(circle at 34% 28%, rgba(255, 255, 255, 0.42) 0%, rgba(255, 255, 255, 0) 52%),
+                linear-gradient(160deg, rgba(255, 255, 255, 0.08) 0%, rgba(0, 0, 0, 0.26) 100%);
+        }
+        /* the struck rim: a raised edge, then a ring of beads */
+        .face::before, .face::after {
+            content: "";
+            position: absolute;
+            border-radius: 50%;
+        }
+        .face::before {
+            inset: 0;
+            box-shadow:
+                inset 0 0 0 calc(var(--coin) * 0.035) rgba(0, 0, 0, 0.16),
+                inset 0 0 0 calc(var(--coin) * 0.043) rgba(255, 255, 255, 0.28);
+        }
+        .face::after {
+            inset: 5.5%;
+            background: repeating-conic-gradient(rgba(0, 0, 0, 0.32) 0 2.5deg, transparent 2.5deg 5deg);
+            -webkit-mask: radial-gradient(closest-side, transparent 95%, #000 96%);
+            mask: radial-gradient(closest-side, transparent 95%, #000 96%);
         }
         .face.heads { background-color: var(--heads-bg); color: var(--heads-ink); }
         .face.tails {
@@ -99,13 +123,14 @@
 
         /* flip view */
         #result {
-            font-size: 1.35rem;
-            letter-spacing: 0.28em;
-            text-transform: uppercase;
-            min-height: 1.6rem;
-            color: var(--accent);
+            min-height: 1.2em;
+            font-size: 2.25rem;
+            font-weight: 700;
+            line-height: 1.2;
+            text-align: center;
+            overflow-wrap: anywhere;
         }
-        #result.pending { color: var(--muted); letter-spacing: 0.5em; }
+        #result.pending { color: var(--muted); }
         button {
             font: inherit;
             cursor: pointer;
@@ -113,146 +138,119 @@
             border: 1px solid transparent;
         }
         #flip-btn {
+            min-width: 12rem;
             padding: 0.8rem 2.6rem;
-            font-size: 0.95rem;
-            letter-spacing: 0.22em;
-            text-transform: uppercase;
+            font-size: 1.15rem;
+            font-weight: 600;
             color: #14161a;
             background: var(--fg);
-            transition: transform 0.12s ease, opacity 0.15s ease;
+            transition: background-color 0.12s ease, opacity 0.15s ease;
         }
-        #flip-btn:hover:not(:disabled) { transform: translateY(-1px); }
-        #flip-btn:disabled { opacity: 0.4; cursor: default; }
+        #flip-btn:hover { background: #ffffff; }
+        #flip-btn[aria-disabled="true"] { opacity: 0.45; cursor: default; }
         #tally {
-            font-size: 0.78rem;
-            letter-spacing: 0.2em;
             color: var(--muted);
+            text-align: center;
             font-variant-numeric: tabular-nums;
         }
 
         /* customize panel */
         #customize[hidden] { display: none; }
         .field { display: flex; align-items: center; gap: 0.7rem; }
-        .field .side {
-            font-size: 0.7rem;
-            letter-spacing: 0.18em;
-            text-transform: uppercase;
-            color: var(--muted);
-            width: 3.4rem;
-            flex: none;
-        }
+        .field .side { width: 3rem; flex: none; color: var(--muted); }
         input[type="text"] {
             font: inherit;
-            font-size: 0.9rem;
             flex: 1;
             min-width: 0;
-            padding: 0.45rem 0.7rem;
+            padding: 0.5rem 0.7rem;
             color: var(--fg);
-            background: #171b1e;
-            border: 1px solid #343a40;
+            background: var(--bg);
+            border: 1px solid var(--line);
             border-radius: 8px;
-            outline: none;
         }
-        input[type="text"]:focus { border-color: #4b535a; }
         input[type="color"] {
             flex: none;
-            width: 42px;
-            height: 34px;
+            width: 48px;
+            height: 42px;
             padding: 0;
             background: none;
-            border: 1px solid #343a40;
+            border: 1px solid var(--line);
             border-radius: 8px;
             cursor: pointer;
         }
         input[type="color"]::-webkit-color-swatch-wrapper { padding: 3px; }
         input[type="color"]::-webkit-color-swatch { border: none; border-radius: 5px; }
         input[type="color"]::-moz-color-swatch { border: none; border-radius: 5px; }
-        #coin-status {
-            font-size: 0.72rem;
-            letter-spacing: 0.08em;
+        #coin-status, #odds-status {
+            min-height: 1.5em;
+            font-size: 0.9rem;
             color: var(--muted);
-            min-height: 1rem;
         }
-        #coin-status.error { color: #e07a5f; }
+        #coin-status.error, #odds-status.error { color: #f0907a; }
 
         /* odds view */
         .panel {
             width: min(440px, 100%);
             background: var(--bg-lift);
-            border: 1px solid #2c3237;
             border-radius: 14px;
-            padding: 1.9rem 1.75rem;
+            padding: 1.6rem 1.5rem;
             display: flex;
             flex-direction: column;
-            gap: 1.4rem;
+            gap: 1.1rem;
         }
         .split { display: flex; justify-content: space-between; align-items: baseline; }
-        .split .label {
-            font-size: 0.72rem;
-            letter-spacing: 0.2em;
-            text-transform: uppercase;
-            color: var(--muted);
-        }
+        .split > :last-child { text-align: right; }
+        .split .label { color: var(--muted); }
         .split .value {
-            font-size: 2rem;
-            font-weight: 600;
+            font-size: 2.25rem;
+            font-weight: 700;
+            line-height: 1.2;
             font-variant-numeric: tabular-nums;
         }
-        .split .value.tails-value { color: var(--muted); }
         input[type="range"] {
             -webkit-appearance: none;
             appearance: none;
+            display: block;
             width: 100%;
-            height: 6px;
-            border-radius: 999px;
-            background: linear-gradient(90deg, var(--accent) 0%, var(--accent) 50%, #343a40 50%, #343a40 100%);
-            outline: none;
+            height: 2.5rem;
+            margin: 0;
+            background: linear-gradient(90deg, var(--accent) var(--pct, 50%), var(--line) var(--pct, 50%))
+                center / 100% 8px no-repeat;
+            cursor: pointer;
         }
         input[type="range"]::-webkit-slider-thumb {
             -webkit-appearance: none;
             appearance: none;
-            width: 22px;
-            height: 22px;
+            width: 28px;
+            height: 28px;
             border-radius: 50%;
             background: var(--fg);
             border: none;
-            cursor: pointer;
         }
         input[type="range"]::-moz-range-thumb {
-            width: 22px;
-            height: 22px;
+            width: 28px;
+            height: 28px;
             border-radius: 50%;
             background: var(--fg);
             border: none;
-            cursor: pointer;
         }
         .ticks {
             display: flex;
             justify-content: space-between;
-            font-size: 0.68rem;
-            color: #5d646b;
+            font-size: 0.9rem;
+            color: var(--muted);
             font-variant-numeric: tabular-nums;
         }
-        #odds-status {
-            font-size: 0.75rem;
-            letter-spacing: 0.08em;
-            color: var(--muted);
-            min-height: 1.1rem;
-        }
-        #odds-status.error { color: #e07a5f; }
         .row { display: flex; gap: 0.6rem; flex-wrap: wrap; }
         .ghost {
             padding: 0.5rem 1.1rem;
-            font-size: 0.75rem;
-            letter-spacing: 0.14em;
-            text-transform: uppercase;
-            color: var(--muted);
+            color: var(--fg);
             background: transparent;
-            border-color: #343a40;
+            border-color: var(--line);
         }
-        .ghost:hover { color: var(--fg); border-color: #4b535a; }
-        .note { font-size: 0.72rem; line-height: 1.6; color: #5d646b; }
-        a { color: var(--muted); }
+        .ghost:hover { border-color: var(--muted); }
+        .note { font-size: 0.9rem; color: var(--muted); }
+        a { color: var(--fg); }
 
         @media (prefers-reduced-motion: reduce) {
             .toss.airborne { animation: none; }
@@ -264,7 +262,8 @@
 <body>
     <main id="view-flip" class="view" hidden>
         <h1>coin flip</h1>
-        <div class="stage">
+        <!-- the button and the result say all of this to a screen reader -->
+        <div class="stage" aria-hidden="true">
             <div id="toss" class="toss">
                 <div id="coin" class="coin">
                     <div class="face heads" id="face-heads">{{ coin.heads.name }}</div>
@@ -272,7 +271,7 @@
                 </div>
             </div>
         </div>
-        <div id="result"></div>
+        <div id="result" role="status"></div>
         <button id="flip-btn" type="button">flip</button>
         <div id="tally">{{ coin.heads.name }} 0 &#124; {{ coin.tails.name }} 0</div>
         <button class="ghost" type="button" id="customize-toggle" aria-expanded="false"
@@ -292,7 +291,7 @@
                 <input id="tails-color" type="color" value="{{ coin.tails.color }}"
                        aria-label="color of the tails side">
             </div>
-            <div id="coin-status"></div>
+            <div id="coin-status" role="status"></div>
             <div class="note">
                 Saved to this browser in a cookie, same as the odds. These names
                 show up on the odds page too.
@@ -308,7 +307,7 @@
                     <div class="label" id="odds-heads-label">{{ coin.heads.name }}</div>
                     <div class="value" id="odds-heads">50%</div>
                 </div>
-                <div style="text-align: right;">
+                <div>
                     <div class="label" id="odds-tails-label">{{ coin.tails.name }}</div>
                     <div class="value tails-value" id="odds-tails">50%</div>
                 </div>
@@ -320,7 +319,7 @@
                     <span>0</span><span>50</span><span>100</span>
                 </div>
             </div>
-            <div id="odds-status"></div>
+            <div id="odds-status" role="status"></div>
             <div class="row">
                 <button class="ghost" type="button" id="odds-fair">make it fair</button>
                 <button class="ghost" type="button" id="odds-back" data-href="/flip">back to the coin</button>
@@ -511,7 +510,7 @@
                 resultEl.classList.remove("pending");
                 resultEl.textContent = nameOf(side);
                 paintTally();
-                flipBtn.disabled = false;
+                flipBtn.removeAttribute("aria-disabled");
                 busy = false;
             }
 
@@ -538,7 +537,8 @@
             function doFlip() {
                 if (busy) { return; }
                 busy = true;
-                flipBtn.disabled = true;
+                // not `disabled`, which would drop the keyboard's place on it
+                flipBtn.setAttribute("aria-disabled", "true");
                 resultEl.classList.add("pending");
                 resultEl.textContent = "...";
 
@@ -560,6 +560,7 @@
             }
 
             flipBtn.addEventListener("click", doFlip);
+            toss.addEventListener("click", doFlip);
 
             // ---- odds view -----------------------------------------------------
 
@@ -567,9 +568,7 @@
                 range.value = String(pct);
                 headsEl.textContent = pct + "%";
                 tailsEl.textContent = (100 - pct) + "%";
-                range.style.background =
-                    "linear-gradient(90deg, var(--accent) 0%, var(--accent) " + pct
-                    + "%, #343a40 " + pct + "%, #343a40 100%)";
+                range.style.setProperty("--pct", pct + "%");
             }
 
             function setStatus(text, isError) {

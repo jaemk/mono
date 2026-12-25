@@ -1,80 +1,41 @@
-{% macro nav_link(hash, icon, text) %}
-    <a href="{{hash}}" class="nav-link">
-        <i class="material-icons" aria-hidden="true">{{icon}}</i>
-        <span>{{text}}</span>
+{% macro icon(name) %}<svg class="icon" aria-hidden="true" focusable="false"><use href="#i-{{name}}"/></svg>{% endmacro icon %}
+
+
+{% macro nav(hash, icon, text) %}
+    <a href="{{hash}}" class="nav-link">{{ self::icon(name=icon) }}{{text}}</a>
+{% endmacro nav %}
+
+
+{% macro pill(url, icon, text) %}
+    <a href="{{url | safe}}"{% if url is not starting_with("mailto:") %} target="_blank" rel="noopener"{% endif %} class="pill pill-{{icon}}">
+        {{ self::icon(name=icon) }}{{text}}
     </a>
-{% endmacro nav_link %}
+{% endmacro pill %}
 
 
-{% macro image_link(image_url, url, text) %}
-    <a href="{{url}}" target="_blank" rel="noopener" class="pill">
-        <img src="{{image_url}}" alt="" width="20" height="20"/>
-        <span>{{text}}</span>
-    </a>
-{% endmacro image_link %}
-
-
-{% macro icon_link(icon, url, text) %}
-    <a href="{{url}}" target="_blank" rel="noopener" class="pill">
-        <i class="material-icons" aria-hidden="true">{{icon}}</i>
-        <span>{{text}}</span>
-    </a>
-{% endmacro icon_link %}
-
-
-{% macro proj(name, link_url, desc) %}
-    <a href="{{link_url | safe}}" target="_blank" rel="noopener" class="card link-card">
-        <div class="card-head">
-            <span class="card-title">{{name}}</span>
-            <i class="material-icons card-arrow" aria-hidden="true">north_east</i>
-        </div>
-        <div class="card-text">{{desc}}</div>
-    </a>
+{% macro proj(name, url, desc) %}
+    <li>
+        <a href="{{url | safe}}" target="_blank" rel="noopener" class="card">
+            <span class="card-head"><span class="card-name">{{name}}</span>{{ self::icon(name="out") }}</span>
+            <span class="card-text">{{desc}}</span>
+        </a>
+    </li>
 {% endmacro proj %}
 
 
 {% macro site(name, url, label, icon, desc) %}
-    <a href="{{url | safe}}" class="card link-card site-card">
-        <div class="card-head">
-            <i class="material-icons card-icon" aria-hidden="true">{{icon}}</i>
-            <span class="card-title">{{name}}</span>
-            <i class="material-icons card-arrow" aria-hidden="true">north_east</i>
-        </div>
-        <div class="card-meta">{{label}}</div>
-        <div class="card-text">{{desc}}</div>
-    </a>
+    <li>
+        <a href="{{url | safe}}" class="card">
+            <span class="card-head">{{ self::icon(name=icon) }}<span class="card-name">{{name}}</span>{{ self::icon(name="out") }}</span>
+            <span class="card-url">{{label}}</span>
+            <span class="card-text">{{desc}}</span>
+        </a>
+    </li>
 {% endmacro site %}
 
 
-{% macro exp_head(title, org, time) %}
-    <div class="exp-head">
-        <div class="exp-title">{{title}}</div>
-        <div class="exp-org">
-            <span>{{org}}</span>
-            {% if time|length > 0 %}<span class="exp-time">{{time}}</span>{% endif %}
-        </div>
-    </div>
-{% endmacro exp_head %}
-
-
-{% macro exp_title(title) %}
-    <div class="exp-title">{{title}}</div>
-{% endmacro exp_title %}
-
-
-{% macro exp_company(org, time) %}
-    <div class="exp-org">
-        <span>{{org}}</span>
-        {% if time|length > 0 %}<span class="exp-time">{{time}}</span>{% endif %}
-    </div>
-{% endmacro exp_company %}
-
-
-{% macro exp_bullet(t) %}
-    <div class="bullet">{{t}}</div>
-{% endmacro exp_bullet %}
-
-
-{% macro exp_sub_bullet(t) %}
-    <div class="bullet sub">{{t}}</div>
-{% endmacro exp_sub_bullet %}
+{% macro job_head(title, org, time) %}
+    <span class="job-title">{{title}}</span>
+    <span class="job-org">{{org}}</span>
+    <span class="job-time">{{time}}</span>
+{% endmacro job_head %}

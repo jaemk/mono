@@ -8,9 +8,15 @@ pub mod middleware;
 pub mod outside;
 pub mod ugh;
 
-use axum::{extract::FromRef, middleware as axum_middleware, routing::get, Router};
+use axum::{
+    extract::FromRef,
+    http::{header, HeaderValue},
+    middleware as axum_middleware,
+    routing::get,
+    Router,
+};
 use tera::Tera;
-use tower_http::services::ServeDir;
+use tower_http::{services::ServeDir, set_header::SetResponseHeaderLayer};
 
 pub use common::{Error, Result};
 pub use config::CONFIG;
@@ -144,11 +150,18 @@ pub fn app(
         .route("/favicon.ico", get(handlers::favicon_handler))
         .route(
             "/robots.txt",
-            get(|| async { handlers::serve_file("static/robots.txt").await }),
+            get(|headers| handlers::serve_file("static/robots.txt", headers)),
         )
         .nest_service("/static", ServeDir::new("static"))
         .route("/{*path}", get(handlers::wildcard_handler))
         .fallback(handlers::fallback_handler)
+        // unless a handler says otherwise, a browser asks whether its copy is
+        // still good: with no header it guesses, and can run a page with the
+        // script from before a deploy
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-cache"),
+        ))
         .layer(axum_middleware::from_fn(middleware::trace_middleware))
         .with_state(state)
 }

@@ -21,23 +21,27 @@ document.addEventListener("DOMContentLoaded", function () {
         if (e.target.closest("a")) setOpen(false);
     });
     document.addEventListener("keydown", function (e) {
-        if (e.key === "Escape") setOpen(false);
+        if (e.key !== "Escape" || !nav.classList.contains("open")) return;
+        setOpen(false);
+        toggle.focus();
     });
 
-    var links = {};
-    nav.querySelectorAll("a.nav-link").forEach(function (a) {
-        links[a.getAttribute("href").slice(1)] = a;
-    });
-    if (!("IntersectionObserver" in window)) return;
-    var observer = new IntersectionObserver(function (entries) {
-        entries.forEach(function (entry) {
-            if (!entry.isIntersecting) return;
-            Object.keys(links).forEach(function (id) {
-                links[id].classList.toggle("active", id === entry.target.id);
-            });
+    // The section in view is the last one to have reached the upper part of the
+    // window, or the last on the page once there is nothing left to scroll.
+    var links = Array.from(nav.querySelectorAll("a.nav-link"));
+    function mark() {
+        var line = window.innerHeight * 0.3;
+        var end = document.documentElement.scrollHeight - window.innerHeight;
+        var atEnd = window.scrollY > 0 && window.scrollY >= end - 2;
+        var current = links.filter(function (a) {
+            var section = document.querySelector(a.getAttribute("href"));
+            return atEnd || section.getBoundingClientRect().top <= line;
+        }).pop();
+        links.forEach(function (a) {
+            a.classList.toggle("active", a === current);
         });
-    }, { rootMargin: "-45% 0px -50% 0px" });
-    document.querySelectorAll("main > section[id]").forEach(function (s) {
-        observer.observe(s);
-    });
+    }
+    window.addEventListener("scroll", mark, { passive: true });
+    window.addEventListener("resize", mark);
+    mark();
 });
