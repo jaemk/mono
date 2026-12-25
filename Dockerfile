@@ -1,9 +1,11 @@
-FROM rust:1.95.0-bookworm as builder
+FROM rust:1.100.1-bookworm AS builder
 
 RUN apt-get update && apt-get install --yes ca-certificates curl pkg-config libssl-dev libpq-dev
-RUN cargo install migrant --version 1.0.0-rc.9 --features postgres --locked
 
 WORKDIR /app
+
+COPY bin/install-migrant.sh bin/install-migrant.sh
+RUN bin/install-migrant.sh
 
 # Copy manifests, lock file, and the stubbing script to cache dependency compilation
 COPY bin/stub_workspace.sh bin/stub_workspace.sh
