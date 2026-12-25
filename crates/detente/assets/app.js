@@ -42,6 +42,8 @@
     side: "M4 5h16v14H4zM9.5 5v14",
     bell: "M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15zM10 21h4",
     up: "M12 19V5.5M6 11.5l6-6 6 6",
+    above: "M6 15l6-6 6 6",
+    below: "M6 9l6 6 6-6",
     done: "M5 12.5l4.5 4.5L19 7.5",
     share: "M12 15V4M8 8l4-4 4 4M5 12v7a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-7",
     ellipsis: `${dot(5, 12, 1)}${dot(12, 12, 1)}${dot(19, 12, 1)}`,
@@ -4126,35 +4128,60 @@
     return true;
   }
 
-  /** The buttons going to the next open comment, the next file not viewed, and the review. */
+  /** The buttons going to the open comments and the files, either way, and to the review. */
   function bar(sections, review, page, index, range = null, own = null) {
     // An outdated thread is on code that is gone: it is told apart, and not gone to, but for
     // the reader's own where those are listed.
-    const open = () => [...(own?.threads || []).filter((t) => !t.isResolved).map((thread) => ({ thread })),
-      ...sections.flatMap((s) => s.threads.filter((t) => !t.isResolved && !t.isOutdated).map((thread) => ({ s, thread })))];
+    const threads = () => [...(own?.threads || []).map((thread) => ({ thread })),
+      ...sections.flatMap((s) => s.threads.filter((t) => !t.isOutdated).map((thread) => ({ s, thread })))];
+    const open = () => threads().filter(({ thread }) => !thread.isResolved);
     const files = () => sections.filter((s) => !s.viewed);
+    // The file gone to last, which the keys go on from.
+    let at = -1;
     const go = (s, to) => {
+      at = sections.indexOf(s);
       s.open();
       goTo(to(), sections);
     };
     let last;
     const nextComment = (step = 1) => {
-      const all = open();
-      const from = all.findIndex((o) => o.thread === last);
-      const { s, thread } = all[(Math.max(from, step > 0 ? -1 : 0) + step + all.length) % all.length];
+      // From the one gone to last, also when it was resolved since.
+      const all = threads();
+      let n = all.findIndex((o) => o.thread === last);
+      if (n < 0 && step < 0) n = all.length;
+      do n = (n + step + all.length) % all.length; while (all[n].thread.isResolved);
+      const { s, thread } = all[n];
       last = thread;
       if (!s) goTo(own.box(thread), sections);
       else go(s, () => belowName(s, s.box(thread)));
     };
     const nextFile = () => {
       // The first below the one at the top of the screen, else around to the first.
-      const all = files();
+      const left = files();
+      const all = left.length ? left : sections;
       const next = all.find((s) => s.element.getBoundingClientRect().top > 8) || all[0];
       go(next, () => next.element);
     };
+    const lastFile = () => {
+      // Those above were mostly viewed on the way down, so it goes to them too. From within a
+      // file it goes to its start.
+      const above = sections.findLast((s) => s.element.getBoundingClientRect().top < -8) || sections.at(-1);
+      go(above, () => above.element);
+    };
     const toReview = () => goTo(review, sections);
-    const comment = el("button", { on: { click: () => nextComment() } });
-    const file = el("button", { on: { click: nextFile } });
+    /** Two buttons in one, going back and on through what `name` says, with how many there are. */
+    const ways = (name, one, back, on) => {
+      const count = el("b", {});
+      const before = el("button", { type: "button", "aria-label": `Previous ${one}`, on: { click: back } }, icon("above"));
+      const after = el("button", { type: "button", on: { click: on } }, el("span", {}, name, " ", count), icon("below"));
+      return { element: el("div", { class: "ways", role: "group", "aria-label": name }, before, after), says: (n, next, none) => {
+        count.textContent = n;
+        after.setAttribute("aria-label", `Next ${next} (${n})`);
+        before.disabled = after.disabled = none;
+      } };
+    };
+    const comment = ways("Threads", "open thread", () => nextComment(-1), () => nextComment());
+    const file = ways("Files", "file", lastFile, nextFile);
     const reviewing = el("button", { on: { click: toReview } });
     // The files, to see how far along the review is and to go to any of them.
     const status = el("span", { class: "small", role: "status" });
@@ -4222,12 +4249,9 @@
       const [comments, unviewed, pending] = [open().length, files().length, page.pending.ready.length];
       for (const s of sections) s.count();
       own?.count();
-      comment.textContent = `Threads (${comments})`;
-      comment.setAttribute("aria-label", `Next open thread (${comments})`);
-      comment.disabled = !comments;
-      file.textContent = `File (${unviewed})`;
-      file.disabled = !unviewed;
-      reviewing.textContent = pending ? `Review (${pending})` : "Review";
+      comment.says(comments, "open thread", !comments);
+      file.says(unviewed, "file not viewed", !sections.length);
+      reviewing.replaceChildren(pending ? el("span", {}, "Review ", el("b", {}, pending)) : "Review");
     };
     refresh();
     // The rest of the page, a tap away from anywhere in it.
@@ -4253,12 +4277,11 @@
       sheet.hidden = !on;
       more.setAttribute("aria-expanded", String(on));
     };
-    $("bar").replaceChildren(comment, file, reviewing, more, sheet);
+    $("bar").replaceChildren(comment.element, file.element, reviewing, more, sheet);
     $("bar").hidden = false;
 
     // With a keyboard: j and k go through the files, n and p the open threads, v marks the
     // file gone to as viewed, or not.
-    let at = -1;
     unkey();
     const keyed = (event) => {
       const typing = event.target.closest?.("input, textarea, select, [contenteditable]");
@@ -4270,8 +4293,8 @@
       }
       const step = { j: 1, k: -1 }[event.key];
       if (step) {
-        at = Math.max(0, Math.min(sections.length - 1, at + step));
-        go(sections[at], () => sections[at].element);
+        const s = sections[Math.max(0, Math.min(sections.length - 1, at + step))];
+        go(s, () => s.element);
       } else if (event.key === "n" && open().length) nextComment();
       else if (event.key === "p" && open().length) nextComment(-1);
       else if (event.key === "v" && at >= 0 && !range && page.pull.id) {

@@ -1146,15 +1146,70 @@ test("files show in one scroll with their threads, viewed ones closed", async ()
   assert.match(view.textContent, /2 more review threads are on GitHub/);
 
   // The bar goes through the open comments, around, and to the files not viewed.
-  const [comment, next] = bar.querySelectorAll("button");
+  const [back, comment, before, next] = bar.querySelectorAll("button");
   // An outdated thread is on code that is gone: it is counted apart, and not gone to.
-  assert.deepEqual([comment.textContent, next.textContent], ["Threads (1)", "File (2)"]);
+  assert.deepEqual([comment.textContent, next.textContent], ["Threads 1", "Files 2"]);
   assert.deepEqual([a, b].map((f) => f.querySelector(".wait").textContent), ["1 open comment", "1 outdated"]);
   comment.click(); comment.click();
   assert.deepEqual(scrolled.map((s) => s.closest(".file")), [a, a]);
   assert.deepEqual([closed(a), closed(b)], [false, true]);
   next.click();
   assert.equal(scrolled.at(-1), a);
+  back.click();
+  assert.equal(scrolled.at(-1).closest(".file"), a);
+  assert.deepEqual([back, comment, before, next].map((b) => b.getAttribute("aria-label")),
+    ["Previous open thread", "Next open thread (1)", "Previous file", "Next file not viewed (2)"]);
+});
+
+test("the bar goes back and on through the threads and the files", async () => {
+  const threads = [thread({ id: "T1" }), thread({ id: "T2", line: 3 }), thread({ id: "T3", path: "b.rs" })];
+  const p = pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 3, nodes: threads } });
+  const { view, bar, window, scrolled } = await page("/pr/o/r/7",
+    { ...answers(p, [file("a.rs"), file("b.rs"), file("c.rs")], ["a.rs"]), "/api/viewed": {}, "/api/thread/T2/resolve": { isResolved: true } });
+  const [a, b, c] = view.querySelectorAll(".file");
+  const [back, on, before, after] = bar.querySelectorAll("button");
+  const box = (id) => scrolled.at(-1).querySelector?.(id) || scrolled.at(-1);
+
+  // Back from none is the last. One resolved is passed, and the way goes on from where it is.
+  const gone = [];
+  const step = (button) => {
+    button.click();
+    gone.push(box());
+    return gone.at(-1);
+  };
+  const [third, second] = [step(back), step(back)];
+  assert.deepEqual([third.closest(".file"), second.closest(".file")], [b, a]);
+  button(second, "Resolve").click();
+  await settle(window);
+  assert.equal(step(on), third);
+  const first = step(back);
+  assert.deepEqual([first.closest(".file"), first === second], [a, false]);
+  assert.equal(step(back), third);
+
+  // Files lie where they would on a screen scrolled to `at`: back goes to the start of the one
+  // read, then to those above it, viewed or not, and around.
+  let at = 0;
+  for (const [n, f] of [a, b, c].entries()) f.getBoundingClientRect = () => ({ top: n * 100 - at, bottom: n * 100 + 100 - at, height: 100 });
+  const goes = (button, to) => {
+    button.click();
+    assert.equal(scrolled.at(-1), to);
+    at = [a, b, c].indexOf(to) * 100;
+  };
+  goes(after, b);
+  goes(after, c);
+  at += 50;
+  goes(before, c);
+  goes(before, b);
+  goes(before, a);
+  goes(before, c);
+  goes(after, b);
+  // With all of them viewed it still goes both ways, and the keys go on from there.
+  for (const f of [b, c]) f.querySelector(".mark").click();
+  await settle(window);
+  assert.deepEqual([after.textContent, after.disabled, before.disabled], ["Files 0", false, false]);
+  goes(after, c);
+  window.document.body.dispatchEvent(new window.KeyboardEvent("keydown", { key: "k", bubbles: true }));
+  assert.equal(scrolled.at(-1), b);
 });
 
 test("files come a hundred at a time, and their rows as they come near", async () => {
@@ -1177,7 +1232,7 @@ test("files come a hundred at a time, and their rows as they come near", async (
   seen([{ target: files[3], isIntersecting: true }, { target: files[4], isIntersecting: false }]);
   assert.equal(files[3].querySelectorAll(".ln").length, 6);
   assert.equal(files[4].querySelectorAll(".ln").length, 0);
-  const [comment, next] = bar.querySelectorAll("button");
+  const [, comment, , next] = bar.querySelectorAll("button");
   assert.equal(comment.disabled, true);
 
   // Going to a file makes the rows of those near it, so it is not moved away after, and not
@@ -1236,8 +1291,8 @@ test("threads are replied to and resolved, and files marked viewed", async () =>
   assert.deepEqual(sent.at(-1), { url: "/api/thread/T1/resolve", body: { resolved: true } });
   assert.deepEqual([box.open, resolve.textContent, status.textContent], [false, "Unresolve", ""]);
   assert.match(box.querySelector("summary").textContent, /resolved/);
-  const [comment, next] = bar.querySelectorAll("button");
-  assert.deepEqual([comment.textContent, comment.disabled], ["Threads (0)", true]);
+  const [, comment, , next] = bar.querySelectorAll("button");
+  assert.deepEqual([comment.textContent, comment.disabled], ["Threads 0", true]);
   assert.equal(view.querySelector(".file .wait").textContent, "");
 
   const a = view.querySelector(".file");
@@ -1247,10 +1302,10 @@ test("threads are replied to and resolved, and files marked viewed", async () =>
   assert.deepEqual(sent.at(-1), { url: "/api/viewed", body: { pull: "P1", path: "a.rs", viewed: true } });
   assert.deepEqual([a.querySelector(".diff").hidden, a.querySelector(".good").hidden], [true, false]);
   assert.equal(scrolled.at(-1), a);
-  assert.equal(next.textContent, "File (1)");
+  assert.equal(next.textContent, "Files 1");
   mark.click();
   await settle(window);
-  assert.deepEqual([sent.at(-1).body.viewed, mark.textContent, next.textContent], [false, "Mark viewed", "File (2)"]);
+  assert.deepEqual([sent.at(-1).body.viewed, mark.textContent, next.textContent], [false, "Mark viewed", "Files 2"]);
 
   // Scrolled on from the file by the time it is marked, the page is not taken back to it, and
   // what is read stays where it was.
@@ -1290,7 +1345,7 @@ test("lines are commented on, and the pull request reviewed", async () => {
   assert.match(posted.textContent, /line 2, open, 1 comment.*here.*Reload the page to reply/s);
 
   const review = view.querySelector("#review");
-  bar.querySelectorAll("button")[2].click();
+  button(bar, "Review").click();
   assert.equal(scrolled.at(-1), review);
   const [comment, approve, changes] = review.querySelectorAll("button");
   const text = review.querySelector("textarea");
@@ -1432,7 +1487,7 @@ test("the changes since a review take comments on the lines all changes have too
   // Threads on the lines shown, and on the file, are here; the others are under all changes.
   assert.deepEqual([...a.querySelectorAll("details.thread > summary")].map((s) => s.querySelector(".muted").textContent), ["file, open, 1 comment", "line 9, open, 1 comment"]);
   assert.ok(button(a, "Commit suggestion"));
-  assert.ok(button(bar, "Threads (2)"));
+  assert.ok(button(bar, "Threads 2"));
 
   const tap = (text, root = a) => [...root.querySelectorAll(".ln")].find((l) => l.querySelector(".c").textContent === text)
     .querySelector(".c").dispatchEvent(new window.Event("click", { bubbles: true }));
@@ -1944,14 +1999,14 @@ test("the reader's outdated threads are over the changes since their review", as
   assert.deepEqual([own.open, ...boxes.map((b) => b.open)], [true, false, false, false, false]);
 
   // Both buttons count and go through them, then those on the lines shown.
-  assert.deepEqual([glance(), Boolean(button(bar, "Threads (4)"))], ["4 open threads", true]);
+  assert.deepEqual([glance(), Boolean(button(bar, "Threads 4"))], ["4 open threads", true]);
   own.open = false;
   button(view, "4 open threads").click();
   assert.deepEqual([scrolled.at(-1) === boxes[0], own.open, boxes[0].open], [true, true, true]);
-  button(bar, "Threads (4)").click();
+  button(bar, "Threads 4").click();
   assert.equal(scrolled.at(-1), boxes[1]);
-  button(bar, "Threads (4)").click();
-  button(bar, "Threads (4)").click();
+  button(bar, "Threads 4").click();
+  button(bar, "Threads 4").click();
   assert.equal(scrolled.at(-1).closest(".file") !== null, true);
 
   const reply = boxes[0].querySelector(".compose textarea");
@@ -1960,7 +2015,7 @@ test("the reader's outdated threads are over the changes since their review", as
   button(boxes[0], "Reply and resolve").click();
   await settle(window);
   assert.deepEqual(sent.slice(-2).map((s) => s.url), ["/api/thread/T3/reply", "/api/thread/T3/resolve"]);
-  assert.deepEqual([title(), glance(), Boolean(button(bar, "Threads (3)"))], ["Your outdated threads (2 open)", "3 open threads", true]);
+  assert.deepEqual([title(), glance(), Boolean(button(bar, "Threads 3"))], ["Your outdated threads (2 open)", "3 open threads", true]);
   // The last comment of one takes it along.
   button(boxes[1], "Delete").click();
   button(boxes[1].querySelector(".sure"), "Delete").click();
@@ -2143,12 +2198,12 @@ test("what was done to the files stays when another range was shown between", as
   one.querySelector(".said textarea").value = "edited\n```suggestion\ny\n```";
   await press(one, "Save");
   await press(one, "Add to batch");
-  assert.equal(button(bar, "Threads (3)").disabled, false);
+  assert.equal(button(bar, "Threads 3").disabled, false);
   // The last comment of a thread takes it along.
   await press(two, "Delete");
   await press(two.querySelector(".sure"), "Delete");
   assert.equal(two.isConnected, false);
-  assert.ok(button(bar, "Threads (2)"));
+  assert.ok(button(bar, "Threads 2"));
 
   // A range that can not be read says so, and is tried again.
   const select = view.querySelector(".range select");
@@ -2169,7 +2224,7 @@ test("what was done to the files stays when another range was shown between", as
   assert.equal(button(other, "Viewed").getAttribute("aria-pressed"), "true");
   const threads = [...again.querySelectorAll("details.thread")];
   assert.deepEqual(threads.map((t) => [...t.querySelectorAll(".text")].map((c) => c.textContent)), [["posted"], ["edited", "replied"]]);
-  assert.ok(button(bar, "Threads (2)"));
+  assert.ok(button(bar, "Threads 2"));
   // The batch is of the same comments, and one committed is not offered again.
   assert.match(view.querySelector(".batch").textContent, /1 suggestion to commit/);
   assert.ok(button(threads[1], "Remove from batch"));
@@ -2307,7 +2362,7 @@ test("what is written is kept, pending comments are edited, and old ones are not
     "Pending on line 3, sent with your review", "Pending on line 3, sent with your review",
   ]);
   assert.match(review.textContent, /2 pending comments will be sent with it\. 1 comment written on an older commit will not: see it in the files\./);
-  assert.equal(bar.querySelectorAll("button")[2].textContent, "Review (2)");
+  assert.equal(bar.querySelectorAll("button")[4].textContent, "Review 2");
 
   // A pending comment is edited in place.
   const draft = a.querySelectorAll(".pending")[1];
@@ -2328,7 +2383,7 @@ test("what is written is kept, pending comments are edited, and old ones are not
   const thread = a.querySelector("details.thread");
   assert.ok(button(thread, "Resolve"), "the thread's own actions");
   assert.doesNotMatch(thread.textContent, /Reload the page/);
-  assert.equal(bar.querySelector("button").textContent, "Threads (1)");
+  assert.equal(bar.querySelectorAll("button")[1].textContent, "Threads 1");
   // Signed out meanwhile: a way back in that keeps what was written.
   thread.querySelector("textarea").value = "more";
   button(thread, "Reply").click();
