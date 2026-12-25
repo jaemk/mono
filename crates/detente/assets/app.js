@@ -725,6 +725,32 @@
     return el("span", { class: "stacked muted", role: "img", "aria-label": said, title: said }, icon("stack"), `${at.position}/${at.stack.size}`);
   }
 
+  /** Whether the open pull request `one` is into the branch of `other`, of the same repository (DWEB-97). */
+  function onto(one, other) {
+    const of = other.repository.nameWithOwner;
+    // A fork's branch is not the one of that name here, and what is from the default one is a release.
+    return one.baseRefName && one.baseRefName === other.headRefName && one !== other && !other.isCrossRepository
+      && one.state === "OPEN" && other.state === "OPEN" && one.repository.nameWithOwner === of
+      && other.headRefName !== other.repository.defaultBranchRef?.name;
+  }
+
+  /** `pulls` with those of a stack together where its first was, each before the one it is into (DWEB-97). */
+  function stacked(pulls) {
+    const below = new Map(pulls.map((pull) => [pull, pulls.find((other) => onto(pull, other))]));
+    const placed = new Set();
+    // One that goes in a circle ends anywhere in it.
+    const add = (pull) => {
+      if (placed.has(pull)) return [];
+      placed.add(pull);
+      return [...pulls.filter((other) => below.get(other) === pull).flatMap(add), pull];
+    };
+    return pulls.flatMap((pull) => {
+      let lowest = pull;
+      for (const seen = new Set(); below.get(lowest) && !seen.has(lowest); lowest = below.get(lowest)) seen.add(lowest);
+      return add(lowest);
+    });
+  }
+
   /** A label's name with a dot of its color. */
   const tagged = ({ name, color }) => {
     const tag = el("span", { class: "tag" }, name);
@@ -733,17 +759,25 @@
   };
   const tags = (labels) => (labels?.nodes || []).map(tagged);
 
-  /** A pull request in a list; in one `waiting` for a review, or of one repository, that is not said of each. */
-  function pullRow(pull, { waiting, within } = {}) {
+  /**
+   * A pull request in a list; in one `waiting` for a review, or of one repository, that is not said
+   * of each. The one it is into is joined to it when that is the next of `all`, else named.
+   */
+  function pullRow(pull, { waiting, within } = {}, all = [pull]) {
     const repo = pull.repository.nameWithOwner;
     const path = `/pr/${repo}/${pull.number}`;
-    return el("a", { class: "row", href: path },
+    const at = all.indexOf(pull);
+    const below = all.find((other) => onto(pull, other));
+    const joined = below && below === all[at + 1];
+    const under = at > 0 && onto(all[at - 1], pull);
+    return el("a", { class: ["row", joined && "over", under && "under"].filter(Boolean).join(" "), href: path },
       el("span", { class: "muted small" }, news(path, pull.updatedAt), `${within ? "" : `${repo} `}#${pull.number}`),
       el("b", {}, titled(pull.title)),
       el("span", { class: "facts small" },
         by(pull.author, pull.updatedAt, Date.now()),
         (pull.isDraft || (pull.state && pull.state !== "OPEN")) && chip(pull),
         stackMark(pull),
+        below && el("span", { class: joined ? "unseen" : "muted" }, `on #${below.number}`),
         counts(pull),
         state(rollup(pull)?.state, "checks "),
         !(waiting && pull.reviewDecision === "REVIEW_REQUIRED") && state(pull.reviewDecision),
@@ -798,9 +832,15 @@
    * find the same list, and whether issues), the rest is read 50 at a time by "Load more".
    */
   function section(title, found, none, search) {
-    const row = (p) => (p.__typename === "Issue" ? issueRow(p, search) : pullRow(p, search));
+    // Those of a stack are together, unless the reader chose another order.
+    const together = / sort:updated-desc( |$)/.test(search?.q);
+    const rows = (nodes) => {
+      const some = nodes.filter((p) => p && p.number);
+      const all = together ? stacked(some) : some;
+      return all.map((p) => (p.__typename === "Issue" ? issueRow(p, search) : pullRow(p, search, all)));
+    };
     // A list an older answer does not have is an empty one.
-    const pulls = (found?.nodes || []).filter((pull) => pull && pull.number);
+    const pulls = rows(found?.nodes || []);
     if (!pulls.length && !none) return [];
     let shown = pulls.length;
     let after = found?.pageInfo?.hasNextPage ? found.pageInfo.endCursor : null;
@@ -808,9 +848,9 @@
     const more = el("button", { type: "button", on: { click: () => act([more], status, async () => {
       const params = new URLSearchParams({ q: search.q, after, ...(search.issues ? { issues: "true" } : {}) });
       const next = (await ask(`/api/search?${params}`)).found;
-      const rows = next.nodes.filter((p) => p && p.number).map(row);
-      foot.before(...rows);
-      shown += rows.length;
+      const read = rows(next.nodes);
+      foot.before(...read);
+      shown += read.length;
       after = next.pageInfo?.hasNextPage ? next.pageInfo.endCursor : null;
       draw();
     }) } });
@@ -826,7 +866,7 @@
     draw();
     return [
       el("h2", {}, `${title} (${found.issueCount})`),
-      pulls.length ? pulls.map(row) : el("p", { class: "pad muted" }, none),
+      pulls.length ? pulls : el("p", { class: "pad muted" }, none),
       foot,
     ];
   }

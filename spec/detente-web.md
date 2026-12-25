@@ -741,3 +741,10 @@ or the address of an account, in the box of the first page or of the search, ope
 
 The search finds repositories too, sorted by the best match, stars, what was updated last, or forks. Within
 one account (`user:`, `org:`) it finds forks as well, which GitHub's leaves out.
+
+### DWEB-97
+In the lists sorted by what was updated last, pull requests each into the branch of another open one
+listed, of the same repository, are together where the first of them was, the top first. A line at the
+edge joins each to the one it is into when that is the next row; else the row says `on #N`. A fork's
+branch and the default one are not what others are stacked on. In an order the reader chose they stay in
+it.

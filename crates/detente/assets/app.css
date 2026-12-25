@@ -190,6 +190,16 @@ form.open input { flex: 1; min-width: 0; }
   display: block; padding: 12px 16px; border-bottom: 1px solid var(--line);
   color: inherit; text-decoration: none;
 }
+/* Pull requests of a stack, joined at the edge: one over the one it is into (DWEB-97). */
+.row.over, .row.under { position: relative; }
+.row.over::before, .row.under::before {
+  content: ""; position: absolute; left: 7px; top: 0; bottom: -1px; width: 2px; background: var(--line);
+}
+.row.over:not(.under)::before { top: 24px; }
+.row.under:not(.over)::before { bottom: auto; height: 24px; }
+.row.over::after, .row.under::after {
+  content: ""; position: absolute; left: 4px; top: 20px; width: 8px; height: 8px; border-radius: 50%; background: var(--muted);
+}
 .news { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--accent); }
 .row b { display: block; font-weight: 600; overflow-wrap: anywhere; }
 /* The red of the page is too dark on it. */

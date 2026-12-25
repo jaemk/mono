@@ -922,6 +922,31 @@ test("a repository's pull requests and issues are listed, open or closed, and fi
   assert.match(no.view.textContent, /No open issues match\./);
 });
 
+test("pull requests into each other's branches are listed together, joined", async () => {
+  const from = (number, headRefName, baseRefName, extra = {}) => row(number, { state: "OPEN", headRefName, baseRefName, isCrossRepository: false,
+    repository: { nameWithOwner: "o/r", defaultBranchRef: { name: "main" } }, ...extra });
+  // main <- a (1) <- b (2) and c (3), with 9 on its own, a fork's branch `c`, and a release of main.
+  const nodes = [from(3, "c", "a"), from(9, "x", "main"), from(2, "b", "a"), from(1, "a", "main"),
+    from(5, "y", "z", { state: "CLOSED" }), from(6, "z", "main", { isCrossRepository: true }), from(7, "v", "z"), from(8, "main", "stable")];
+  const drawn = ({ view }) => [...view.querySelectorAll("a.row")].map((a) => {
+    const on = [...a.querySelectorAll(".facts > span")].find((s) => /^on #/.test(s.textContent));
+    return [Number(a.getAttribute("href").split("/").pop()), a.className.replace(/^row ?/, ""), on && `${on.className} ${on.textContent}`];
+  });
+  const alone = [[9, "", undefined], [5, "", undefined], [6, "", undefined], [7, "", undefined], [8, "", undefined]];
+  const found = { issueCount: 8, nodes };
+  assert.deepEqual(drawn(await page("/pr/o/r", listed("o/r", found))),
+    [[3, "", "muted on #1"], [2, "over", "unseen on #1"], [1, "under", undefined], ...alone]);
+
+  // In an order the reader chose they stay in it.
+  const q = "repo:o/r is:open sort:created-asc";
+  const asked = await page("/pr/o/r?q=sort%3Acreated-asc", { [`/api/search?${new URLSearchParams({ q })}`]: { found } });
+  assert.deepEqual(drawn(asked).map(([number]) => number), [3, 9, 2, 1, 5, 6, 7, 8]);
+
+  // Each into the other's: both are listed, once.
+  const circle = { issueCount: 2, nodes: [from(1, "a", "b"), from(2, "b", "a")] };
+  assert.deepEqual(drawn(await page("/pr/o/r", listed("o/r", circle))).map(([number]) => number).sort(), [1, 2]);
+});
+
 test("a list is cut down to the reader's, or a label's, with a tap", async () => {
   const who = { "/api/who": { login: "me" }, "/api/repo/o/r/labels": [{ name: "bug" }, { name: "good first issue" }, { name: 'a "b"' }] };
   const labels = { nodes: [{ name: "bug", color: "ff0000" }, { name: "odd", color: "red; x" }] };

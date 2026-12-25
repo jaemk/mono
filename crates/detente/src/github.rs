@@ -713,7 +713,8 @@ fragment issueRow on Issue {
 pub const ROW: &str = r#"
 fragment row on PullRequest {
   number title state isDraft updatedAt additions deletions changedFiles reviewDecision
-  repository { nameWithOwner }
+  baseRefName headRefName isCrossRepository
+  repository { nameWithOwner defaultBranchRef { name } }
   author { login avatarUrl }
   commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
   labels(first: 5) { nodes { name color } }

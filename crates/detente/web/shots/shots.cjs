@@ -77,6 +77,8 @@ const inStack = (number) => ({ ...fixture.pull, ...(number === STACKED && { revi
   stackEntry: number === STACKED ? { position: 3, stack: { number: 15260, size: 5 } } : null });
 // The lists show where one is in its stack.
 fixture.pulls.requested.nodes[0].stackEntry = { position: 3, stack: { size: 5 } };
+// It and the two after it are each into the branch of the next.
+fixture.pulls.requested.nodes.slice(0, 3).forEach((pull, i) => Object.assign(pull, { state: "OPEN", headRefName: `part-${i}`, baseRefName: `part-${i + 1}` }));
 
 /** The changes since the review: of lines the pull request changes, and of one the base does. */
 const SINCE = (() => {
