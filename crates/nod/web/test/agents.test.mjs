@@ -263,7 +263,8 @@ test("the guide has the address to copy, and commands with it", async (t) => {
     [`claude mcp add --transport http nod ${URL_OF_MCP}`, "claude mcp login nod"]);
   // the apps' own pages open beside it
   const out = page.qa(".guide a[target=_blank]");
-  assert.deepEqual(out.map((a) => a.href), ["https://claude.ai/customize/connectors", "https://gemini.google.com/"]);
+  assert.deepEqual(out.map((a) => a.href),
+    ["https://claude.ai/customize/connectors", "https://chatgpt.com/plugins", "https://gemini.google.com/"]);
   assert.ok(out.every((a) => a.rel === "noopener noreferrer"));
   assert.equal(page.button("back").getAttribute("href"), "/nod/account");
   assert.throws(() => page.button("sign in to nod"));

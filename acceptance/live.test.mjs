@@ -434,9 +434,12 @@ test("nod tells agents how to connect, and lets none in without that", async () 
   await expectStatus(opened, 303, "nod mcp in a browser");
   await expectStatus(await c.get("/nod/mcp", { headers: { accept: "text/html, */*" } }), 405, "nod mcp from an app");
   await expectStatus(await c.get("/nod/agents"), 200, "nod agents page");
-  // an app that sends people somewhere else can't register
-  const refused = await c.json("POST", "/nod/oauth/register", { json: { redirect_uris: ["https://example.com/callback"] } }, 400);
-  assert.equal(refused.error, "invalid_redirect_uri");
+  // an app that sends people somewhere else can't register, be it another
+  // project at Google's address
+  for (const uri of ["https://example.com/callback", "https://oauth-redirect.googleusercontent.com/r/some-project"]) {
+    const refused = await c.json("POST", "/nod/oauth/register", { json: { redirect_uris: [uri] } }, 400);
+    assert.equal(refused.error, "invalid_redirect_uri");
+  }
 
   const page = await c.get("/nod/connect?client_id=x");
   assert.equal(page.headers.get("x-frame-options"), "DENY");

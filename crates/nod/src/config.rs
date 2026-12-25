@@ -44,16 +44,27 @@ pub struct Config {
 pub const DEFAULT_PUSH_HOSTS: &str =
     "fcm.googleapis.com,updates.push.services.mozilla.com,*.push.apple.com,*.notify.windows.com";
 
-/// Where Gemini and Claude finish connecting, as Google and Anthropic list
-/// them: <https://developers.google.com/connected-apps/mcp/oauth> and
-/// <https://claude.com/docs/connectors/building/authentication>.
+/// Where Claude, ChatGPT, and Gemini finish connecting, as Anthropic, OpenAI,
+/// and Google list them:
+/// <https://claude.com/docs/connectors/building/authentication>,
+/// <https://developers.openai.com/apps-sdk/build/auth>, and
+/// <https://developers.google.com/connected-apps/mcp/oauth>.
+///
+/// ChatGPT uses its first one with a server that says who answered (`iss`), as
+/// nod does, and otherwise the second, with an id for the connection.
+///
+/// Google lists all of `/r/` and `/a/`, where any developer's project has an
+/// address. These are the ones Gemini registers for an app that someone added
+/// themselves. A project's id can't have a `_`, so none is under them.
 pub const DEFAULT_AGENT_REDIRECTS: &str = "https://claude.ai/api/mcp/auth_callback,\
-https://oauth-redirect.googleusercontent.com/r/*,\
-https://oauth-redirect.googleusercontent.com/a/*,\
-https://oauth-redirect-sandbox.googleusercontent.com/r/*,\
-https://oauth-redirect-sandbox.googleusercontent.com/a/*,\
-https://oauth-redirect-test.googleusercontent.com/r/*,\
-https://oauth-redirect-test.googleusercontent.com/a/*";
+https://chatgpt.com/connector_platform_oauth_redirect,\
+https://chatgpt.com/connector/oauth/*,\
+https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-*,\
+https://oauth-redirect.googleusercontent.com/a/user_bound_custom-mcp-*,\
+https://oauth-redirect-sandbox.googleusercontent.com/r/user_bound_custom-mcp-*,\
+https://oauth-redirect-sandbox.googleusercontent.com/a/user_bound_custom-mcp-*,\
+https://oauth-redirect-test.googleusercontent.com/r/user_bound_custom-mcp-*,\
+https://oauth-redirect-test.googleusercontent.com/a/user_bound_custom-mcp-*";
 
 /// A comma separated list.
 fn list(name: &str, default: &str) -> Vec<String> {

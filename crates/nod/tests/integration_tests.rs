@@ -3365,7 +3365,9 @@ async fn test_mutations_need_a_json_body() {
 // ---------------------------------------------------------------------------
 
 const CLAUDE: &str = "https://claude.ai/api/mcp/auth_callback";
-const GEMINI: &str = "https://oauth-redirect.googleusercontent.com/r/some-project";
+const GEMINI: &str =
+    "https://oauth-redirect.googleusercontent.com/r/user_bound_custom-mcp-b30361641";
+const CHATGPT: &str = "https://chatgpt.com/connector_platform_oauth_redirect";
 const VERIFIER: &str = "only-the-app-that-asked-knows-this-verifier";
 
 /// The site as an app sees it: whole paths, and no cookies.
@@ -3637,8 +3639,16 @@ async fn test_only_an_app_that_sends_people_to_a_known_place_registers() {
         json!(many),
         // anyone's page may be at another address there
         json!(["https://claude.ai/public/artifacts/x"]),
-        json!([format!("{google}/x/some-project")]),
-        json!([format!("{google}/r/../x/some-project")]),
+        json!(["https://chatgpt.com/g/x"]),
+        json!([format!("{CHATGPT}/x")]),
+        json!(["https://chatgpt.com/connector/oauth/../../g/x"]),
+        // and Google's have those of any developer's project
+        json!([format!("{google}/r/some-project")]),
+        json!([format!("{google}/x/user_bound_custom-mcp-x")]),
+        json!([format!(
+            "{google}/r/user_bound_custom-mcp-x/../some-project"
+        )]),
+        json!([GEMINI, format!("{google}/r/some-project")]),
     ] {
         let resp = register(&site, json!({ "redirect_uris": uris })).await;
         assert_eq!(oauth_error(&resp), "invalid_redirect_uri", "{uris}");
@@ -3670,17 +3680,25 @@ async fn test_only_an_app_that_sends_people_to_a_known_place_registers() {
     assert_eq!(body["client_name"], format!("Claude{}", "e".repeat(33)));
     assert_eq!(body.get("client_secret"), None);
 
-    // every address that Google says it may use
+    // Gemini registers all of these at once
+    let mut gemini = vec![];
     for host in [
-        "oauth-redirect",
         "oauth-redirect-sandbox",
         "oauth-redirect-test",
+        "oauth-redirect",
     ] {
         for kind in ["r", "a"] {
-            let uri = format!("https://{host}.googleusercontent.com/{kind}/some-project");
-            let resp = register(&site, json!({ "redirect_uris": [uri] })).await;
-            resp.assert_status(StatusCode::CREATED);
+            gemini.push(format!(
+                "https://{host}.googleusercontent.com/{kind}/user_bound_custom-mcp-b30361641"
+            ));
         }
+    }
+    // and ChatGPT either of its own
+    let one = "https://chatgpt.com/connector/oauth/a1B2-c3".to_string();
+    for uris in [gemini, vec![CHATGPT.to_string()], vec![one]] {
+        let resp = register(&site, json!({ "redirect_uris": uris })).await;
+        resp.assert_status(StatusCode::CREATED);
+        assert_eq!(resp.json::<Value>()["redirect_uris"], json!(uris));
     }
 }
 
