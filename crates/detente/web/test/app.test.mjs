@@ -1827,7 +1827,7 @@ test("the changes since a review take comments on the lines all changes have too
   assert.deepEqual([...a.querySelectorAll(".picked .n")].map((n) => n.textContent), ["4"]);
   tap("a");
   tap("c");
-  a.querySelector(".pick").click();
+  a.querySelector(".pick button").click();
   const box = boxIn(a);
   assert.equal(box.querySelector("textarea").placeholder, "Comment on lines 1-3");
   button(box, "Suggest a change").click();
@@ -1839,7 +1839,7 @@ test("the changes since a review take comments on the lines all changes have too
   assert.match(a.textContent, /lines 1-3, open, 1 comment/);
 
   tap("d");
-  a.querySelector(".pick").click();
+  a.querySelector(".pick button").click();
   const later = [...a.querySelectorAll(".thread")].find((t) => button(t, "Add to review"));
   later.querySelector("textarea").value = "later";
   button(later, "Add to review").click();
@@ -4585,11 +4585,12 @@ test("a tap on a line picks it to comment on, alone or with the lines to another
   // Another hunk, or the other side, starts again.
   tap(5);
   assert.deepEqual(picked(), [5]);
+  assert.equal(a.querySelector(".pick a"), null, "a file that may not be changed is not offered to be");
   tap(4);
   assert.deepEqual(picked(), [4]);
   tap(0);
   tap(3);
-  a.querySelector(".pick").click();
+  a.querySelector(".pick button").click();
   assert.deepEqual([picked(), a.querySelector(".pick")], [[], null]);
   const box = a.querySelector(".thread textarea");
   assert.equal(box.placeholder, "Comment on lines 1-3");
@@ -4598,7 +4599,7 @@ test("a tap on a line picks it to comment on, alone or with the lines to another
   assert.equal(box.placeholder, "Comment on lines 1-3");
   button(a.querySelector(".thread"), "Cancel").click();
   tap(1);
-  a.querySelector(".pick").click();
+  a.querySelector(".pick button").click();
   assert.equal(a.querySelector(".thread textarea").placeholder, "Comment on line 2");
   tap(0);
   assert.equal(a.querySelector(".thread textarea").placeholder, "Comment on lines 1-2");
@@ -6753,14 +6754,27 @@ test("changing a file is offered where it can be", async () => {
     assert.equal(view.querySelector(".file-tools .bad a").getAttribute("href"), "https://github.com/o/r/edit/main/src/lib.rs");
   }
   // From a file of a pull request, on the branch it is from.
-  const edits = async (extra) => {
-    const given = answers(pull({ headRef: { id: "R" }, headRepository: { nameWithOwner: "ann/r" }, viewerCanEditFiles: true, ...extra }), [file("src/a b.rs")]);
-    const { view } = await page("/pr/o/r/7", given);
-    button(view, "More on this file").click();
-    return [...view.querySelectorAll(".head > .sheet a")].find((a) => a.textContent === "Edit")?.getAttribute("href");
+  const changed = async (extra, patch = "@@ -4,3 +4,3 @@ fn a()\n one\n-old\n-older\n+new\n two\n+more") => {
+    const given = answers(pull({ headRef: { id: "R" }, headRepository: { nameWithOwner: "ann/r" }, viewerCanEditFiles: true, ...extra }), [file("src/a b.rs", { patch })]);
+    const made = await page("/pr/o/r/7", given);
+    button(made.view, "More on this file").click();
+    const at = [...made.view.querySelectorAll(".head > .sheet a")].find((a) => a.textContent === "Edit");
+    return { ...made, edits: at?.getAttribute("href") };
   };
-  assert.equal(await edits({}), "/code/ann/r?ref=fix&path=src%2Fa+b.rs&edit=1");
-  for (const not of [{ state: "MERGED" }, { viewerCanEditFiles: false }, { headRepository: null }, { headRef: null }]) assert.equal(await edits(not), undefined);
+  // At the first line changed, or what is in the place of one that is gone.
+  const { view, window, edits } = await changed({});
+  assert.equal(edits, "/code/ann/r?ref=fix&path=src%2Fa+b.rs&edit=1#L5");
+  assert.match((await changed({}, "@@ -4,3 +4,2 @@\n one\n-old\n two")).edits, /#L5$/);
+  assert.match((await changed({}, "@@ -4,2 +4,1 @@\n one\n-old")).edits, /edit=1$/, "nothing is after it");
+  for (const not of [{ state: "MERGED" }, { viewerCanEditFiles: false }, { headRepository: null }, { headRef: null }]) assert.equal((await changed(not)).edits, undefined);
+  // Or at the lines picked, where they are of the file as it is.
+  const tap = (n) => {
+    view.querySelectorAll(".ln")[n].querySelector(".c").dispatchEvent(new window.Event("click", { bubbles: true }));
+    return view.querySelector(".pick a")?.getAttribute("href");
+  };
+  assert.match(tap(4), /^\/code\/ann\/r\?ref=fix&path=src%2Fa\+b\.rs&edit=1#L6$/);
+  assert.match(tap(5), /#L6$/, "the first of several");
+  assert.equal(tap(1), undefined, "one removed is not there to be changed");
 });
 
 test("the lines chosen are copied, and changed from there", async () => {

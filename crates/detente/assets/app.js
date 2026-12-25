@@ -4025,10 +4025,18 @@
       return row;
     }
 
-    /** The lines picked by taps, with the button to comment on them. */
+    /** What opens the file to be changed at `line`, on the branch the pull request is from, where that can be done. */
+    const edits = (line, ...label) => {
+      const { pull } = page;
+      const can = !page.read && viewable && file.patch && pull.viewerCanEditFiles && pull.state === "OPEN" && pull.headRef && pull.headRepository;
+      const of = can && new URLSearchParams({ ref: pull.headRefName, path: file.path, edit: "1" });
+      return can && el("a", { href: `/code/${pull.headRepository.nameWithOwner}?${of}${line ? `#L${line}` : ""}` }, ...label);
+    };
+
+    /** The lines picked by taps, with what can be done to them. */
     let picked = null;
     const unpick = () => {
-      picked?.button.remove();
+      picked?.does.remove();
       for (const line of lineAt.values()) line.classList.remove("picked");
       picked = null;
       refusal?.remove();
@@ -4049,7 +4057,7 @@
     }
     /**
      * A tap on row `i`: it joins the comment box open on its side of its hunk; else it is
-     * picked, with a Comment button at its end, or with the line picked before it (same side,
+     * picked, with Comment and Edit at its end, or with the line picked before it (same side,
      * same hunk) the lines between them are. A tap on the one line picked lets it go.
      */
     function tap(i) {
@@ -4062,13 +4070,14 @@
       unpick();
       if (alone) return null;
       for (let j = from; j <= to; j++) if (sideOf(rows[j]) === side || rows[j].kind === " ") lineAt.get(j)?.classList.add("picked");
-      const button = el("button", { type: "button", class: "pick", on: { click: () => {
+      const button = el("button", { type: "button", class: "primary", on: { click: () => {
         unpick();
         comment(from, lineAt.get(from));
         if (to !== from) comment(to, lineAt.get(to));
       } } }, from === to ? "Comment" : `Comment on ${body.querySelectorAll(".picked").length} lines`);
-      lineAt.get(to).append(button);
-      picked = { side, from, to, button };
+      const does = el("span", { class: "pick" }, side === "RIGHT" && edits(rows[from].now, "Edit"), button);
+      lineAt.get(to).append(does);
+      picked = { side, from, to, does };
       return null;
     }
 
@@ -4484,7 +4493,6 @@
         dots.click();
         run();
       } } }, icon(look), label);
-      const { pull } = page;
       const waiting = threads.filter((t) => !t.isResolved && t.id);
       const old = waiting.filter((t) => t.isOutdated).length;
       // Several are resolved together, then the page is read again.
@@ -4503,9 +4511,8 @@
           set(true);
           act([dots], wrong, viewFile);
         })),
-        // It is changed on the branch the pull request is from.
-        !page.read && viewable && file.patch && pull.viewerCanEditFiles && pull.state === "OPEN" && pull.headRef && pull.headRepository
-          && el("a", { href: `/code/${pull.headRepository.nameWithOwner}?${new URLSearchParams({ ref: pull.headRefName, path: file.path, edit: "1" })}` }, icon("pencil"), "Edit"),
+        // At what changes first: where only lines are gone, at what is there now.
+        edits(rows.slice(rows.findIndex((row) => "+-".includes(row.kind))).find((row) => row.now)?.now, icon("pencil"), "Edit"),
         !page.read && waiting.length > 1 && does(`Resolve all ${waiting.length} threads`, "done",
           () => sure(more, `Resolve all ${waiting.length} threads of this file${old ? `, ${old} of them outdated` : ""}?`, "Resolve", settle)),
       ]);
