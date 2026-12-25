@@ -54,6 +54,7 @@
     copy: "M9 9h11v11H9zM5.5 15H4V4h11v1.5",
     pencil: "M4 20v-4L15.5 4.5l4 4L8 20zM13 7l4 4",
     close: "M6 6l12 12M18 6 6 18",
+    talk: "M4 5h16v11h-9l-4.5 4v-4H4z",
   };
   /** An icon, which says nothing: what it is on has a name. */
   function icon(name) {
@@ -1989,9 +1990,11 @@
       el("summary", {}, title), el("div", { class: "body" }, ...body));
   }
 
-  /** The card of the page whose title starts with `name`, opened. */
-  function unfolded(name) {
-    const found = [...$("view").querySelectorAll("details.card")].find((c) => c.querySelector("summary")?.textContent.startsWith(name));
+  /** The card of the page whose title starts with one of `names`. */
+  const cardOf = (...names) => [...$("view").querySelectorAll("details.card")].find((c) => !c.hidden && names.some((name) => c.querySelector("summary")?.textContent.startsWith(name)));
+  /** The same, opened. */
+  function unfolded(...names) {
+    const found = cardOf(...names);
     if (found) found.open = true;
     return found;
   }
@@ -4416,6 +4419,8 @@
       get stale() { return isStale(); },
       get isOpen() { return open; },
       mark,
+      /** Marks it at its head, which says when that failed. */
+      tick: () => tick.click(),
       /** Makes its rows if it is open: whether that was still to be done. */
       settle() {
         const waited = open && !made;
@@ -4601,15 +4606,28 @@
       const count = el("b", {});
       const before = el("button", { type: "button", "aria-label": `Previous ${one}`, on: { click: back } }, icon("above"));
       const after = el("button", { type: "button", on: { click: on } }, el("span", {}, name, " ", count), icon("below"));
-      return { element: el("div", { class: "ways", role: "group", "aria-label": name }, before, after), says: (n, next, none) => {
+      const element = el("div", { class: "ways", role: "group", "aria-label": name }, before, after);
+      return { element, says: (n, next, none) => {
         count.textContent = n;
         after.setAttribute("aria-label", `Next ${next} (${n})`);
-        before.disabled = after.disabled = none;
+        element.hidden = none;
       } };
     };
     const comment = ways("Threads", "open thread", () => nextComment(-1), () => nextComment());
     const file = ways("Files", "file", lastFile, nextFile);
-    const reviewing = el("button", { on: { click: toReview } });
+    const { pull } = page;
+    const merging = () => pull.viewerDidAuthor && pull.state === "OPEN" && may(pull, "WRITE") && !page.pending.ready.length;
+    const toMerge = () => goTo($("view").querySelector("#merge"), sections);
+    const reviewing = el("button", { on: { click: () => (merging() ? toMerge() : toReview()) } });
+    // Without threads to go to, the file being read is marked from here, or gone to when none is yet.
+    const viewing = el("button", { type: "button", "aria-label": "Mark the file on the screen viewed", on: { click: () => {
+      const read = files().find(({ element }) => {
+        const { top, bottom } = element.getBoundingClientRect();
+        return bottom > 80 && top < window.innerHeight / 2;
+      });
+      if (read) read.tick();
+      else nextFile();
+    } } }, icon("done"), "Viewed");
     // The files, to see how far along the review is and to go to any of them.
     const status = el("span", { class: "small", role: "status" });
     const summary = el("summary", {});
@@ -4637,7 +4655,7 @@
     // More of the files being read makes this anew.
     wanted.value = index.querySelector("input")?.value || "";
     index.replaceChildren(el("details", { class: "card files", open: was }, summary,
-      el("div", { class: "body" }, el("div", { class: "buttons" }, !range && page.pull.id && markAll, fold, status), wanted, all)));
+      el("div", { class: "body" }, el("div", { class: "buttons" }, !range && pull.id && markAll, fold, status), wanted, all)));
     const drawIndex = () => {
       summary.textContent = `Files (${sections.length})${range ? "" : `, ${sections.length - files().length} viewed`}`;
       fold.textContent = sections.some((s) => s.isOpen) ? "Collapse all" : "Expand all";
@@ -4674,38 +4692,54 @@
       drawIndex();
       page.glance?.();
       page.hideable?.();
-      const [comments, unviewed, pending] = [open().length, files().length, page.pending.ready.length];
+      const [comments, unviewed] = [open().length, files().length];
       for (const s of sections) s.count();
       own?.count();
       comment.says(comments, "open thread", !comments);
       file.says(unviewed, "file not viewed", !sections.length);
-      reviewing.replaceChildren(pending ? el("span", {}, "Review ", el("b", {}, pending)) : "Review");
+      viewing.hidden = comments > 0 || !unviewed || Boolean(range) || !pull.id;
+      page.led();
+    };
+    /** Says what the bar's button leads to: on one's own pull request to merging it, unless comments wait to be sent. */
+    page.led = () => {
+      const pending = page.pending.ready.length;
+      const does = merging() ? "Merge" : judged(pull) ? "Review" : "Comment";
+      reviewing.replaceChildren(pending ? el("span", {}, `${does} `, el("b", {}, pending)) : does);
     };
     refresh();
     // The rest of the page, a tap away from anywhere in it.
     const said = el("span", { class: "small", role: "status" });
-    const to = (label, look, where) => el("button", { type: "button", on: { click: () => {
-      unfold(false);
-      goTo(where(), sections);
-    } } }, icon(look), label);
+    const places = [];
+    /** A button to `where`, there while `is` gives something. */
+    const to = (label, look, where, is = where) => {
+      const button = el("button", { type: "button", on: { click: () => {
+        unfold(false);
+        goTo(where(), sections);
+      } } }, icon(look), label);
+      places.push([button, is]);
+      return button;
+    };
     const share = el("button", { type: "button", on: { click: () => act([share], said, () => shareLink(location.href)) } }, icon("share"), "Share");
-    const stack = to("Stack", "stack", () => $("view").querySelector("#stack"));
     const sheet = el("div", { class: "sheet", hidden: true },
-      to("Top", "up", () => $("view")), to("Files", "file", () => {
+      to("Top", "up", () => $("view")), to("Conversation", "talk", () => unfolded("Conversation", "Activity"), () => cardOf("Conversation", "Activity")),
+      to("Checks", "done", () => unfolded("Checks"), () => cardOf("Checks")), to("Commits", "commit", () => unfolded("Commits"), () => cardOf("Commits")),
+      to("Files", "file", () => {
         index.querySelector("details").open = true;
         return index;
-      }), to("Commits", "commit", () => unfolded("Commits")), to("Checks", "done", () => unfolded("Checks")), stack, to("Merge", "pulls", () => $("view").querySelector("#merge")), share,
+      }, () => sections.length > 0), to("Stack", "stack", () => page.stack && $("view").querySelector("#stack")),
+      // The one of these that the bar has not.
+      to("Comment", "talk", () => review, merging), to("Merge", "pulls", () => $("view").querySelector("#merge"), () => !merging()), share,
       el("button", { type: "button", on: { click: () => page.reload() } }, icon("refresh"), "Refresh"),
       page.pull.url && outside(page.pull.url, icon("github"), "GitHub"),
       // Where there can be a desktop: the app's link to it is `detente://pr/OWNER/NAME/N`.
       page.pull.url && el("a", { class: "wide-only", href: `detente:/${location.pathname}` }, icon("side"), "Desktop app"), said);
     const more = el("button", { "aria-expanded": "false", "aria-label": "More places in the page", on: { click: () => unfold(sheet.hidden) } }, "More");
     const unfold = (on) => {
-      stack.hidden = !page.stack;
+      for (const [button, is] of places) button.hidden = !is();
       sheet.hidden = !on;
       more.setAttribute("aria-expanded", String(on));
     };
-    $("bar").replaceChildren(comment.element, file.element, reviewing, more, sheet);
+    $("bar").replaceChildren(comment.element, file.element, viewing, reviewing, more, sheet);
     $("bar").hidden = false;
 
     // With a keyboard: j and k go through the files, n and p the open threads, v marks the
@@ -4736,6 +4770,9 @@
 
   /** Stops the keys of the page shown before. */
   let unkey = () => {};
+
+  /** Whether its reader can approve the pull request or request changes: GitHub takes neither on one's own, or once it is merged. */
+  const judged = (pull) => !pull.viewerDidAuthor && pull.state !== "MERGED";
 
   /** The box to comment on the whole pull request, approve it, or request changes. */
   function reviewForm(page) {
@@ -4774,12 +4811,11 @@
         await page.changed();
       }
     };
-    const write = composer(pull.viewerDidAuthor ? "Comment" : "Comment, or say why", [
+    const write = composer("Comment", [
       ["Comment", async (body) => {
         if (waits()) return review("COMMENT")(body);
         return posted.append(said(await send(`${api}/comment`, { body }), Date.now(), { page }));
       }, waits],
-      // GitHub takes neither on one's own pull request.
       !pull.viewerDidAuthor && ["Approve", review("APPROVE"), true, "good"],
       !pull.viewerDidAuthor && ["Request changes", review("REQUEST_CHANGES"), false, "bad"],
     ].filter(Boolean), [], page.writing.of("review"));
@@ -4787,8 +4823,9 @@
     const [comment, ...verdicts] = write.buttons;
     /** Offers what there is to do: a merged pull request is commented on, and alone "Comment" waits for the text. */
     function turn() {
-      const open = verdicts.length > 0 && pull.state !== "MERGED";
+      const open = judged(pull);
       for (const button of verdicts) button.hidden = !open;
+      write.text.placeholder = open ? "Comment, or say why" : "Comment";
       write.lead(open ? verdicts[0] : comment);
       write.element.classList.toggle("quiet", !open && !waits());
     }
@@ -4796,12 +4833,12 @@
     count();
     Object.assign(page, { counted: count, waits });
     page.parts.push(turn);
+    const heading = el("h2", {});
     // It is of all of them, though one is shown.
-    const of = el("span", { class: "muted" });
-    const says = () => { of.textContent = commitsOf(pull) && ` of ${commitsOf(pull)}`; };
+    const says = () => heading.replaceChildren(...(judged(pull) ? ["Your review", el("span", { class: "muted" }, commitsOf(pull) && ` of ${commitsOf(pull)}`)] : ["Comment"]));
     says();
     page.parts.push(says);
-    return el("section", { id: "review" }, el("h2", {}, "Your review", of), page.left, el("div", { class: "pad" }, posted, waiting, write.element));
+    return el("section", { id: "review" }, heading, page.left, el("div", { class: "pad" }, posted, waiting, write.element));
   }
 
   /** Which reading of the page is the last asked for: one before it no longer shows. */
@@ -4947,6 +4984,7 @@
     const banner = el("div", { class: "banner", role: "status", hidden: true }, el("span", {}),
       el("button", { type: "button", on: { click: () => page.reload() } }, "Reload"));
     page.check = watch(page, banner);
+    page.parts.push(() => page.led?.());
     const talk = el("div", {}, el("p", { class: "pad muted" }, "Loading the conversation..."));
     const ranges = rangePicker(page, (range) => load(range));
     const was = again && readerAt();

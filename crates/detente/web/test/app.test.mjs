@@ -1539,7 +1539,7 @@ test("files come a hundred at a time, and their rows as they come near", async (
   assert.equal(files[3].querySelectorAll(".ln").length, 6);
   assert.equal(files[4].querySelectorAll(".ln").length, 0);
   const [, comment, , next] = bar.querySelectorAll("button");
-  assert.equal(comment.disabled, true);
+  assert.equal(comment.closest(".ways").hidden, true);
 
   // Going to a file makes the rows of those near it, so it is not moved away after, and not
   // those of all before it: there may be thousands.
@@ -1598,7 +1598,7 @@ test("threads are replied to and resolved, and files marked viewed", async () =>
   assert.deepEqual([box.open, resolve.textContent, status.textContent], [false, "Unresolve", ""]);
   assert.match(box.querySelector("summary").textContent, /resolved/);
   const [, comment, , next] = bar.querySelectorAll("button");
-  assert.deepEqual([comment.textContent, comment.disabled], ["Threads 0", true]);
+  assert.deepEqual([comment.closest(".ways").hidden, button(bar, "Viewed").hidden], [true, false]);
   assert.equal(view.querySelector(".file .wait").textContent, "");
 
   const a = view.querySelector(".file");
@@ -2753,7 +2753,7 @@ test("what is written is kept, pending comments are edited, and old ones are not
     "Pending on line 3, sent with your review", "Pending on line 3, sent with your review",
   ]);
   assert.match(review.textContent, /2 pending comments will be sent with it\. 1 comment written on an older commit will not: see it in the files\./);
-  assert.equal(bar.querySelectorAll("button")[4].textContent, "Review 2");
+  assert.ok(button(bar, "Review 2"));
 
   // A pending comment is edited in place.
   const draft = a.querySelectorAll(".pending")[1];
@@ -5222,6 +5222,66 @@ test("between the title and the code is only what there is", async () => {
   assert.equal(card(none.view, "Activity") || card(none.view, "Conversation"), undefined);
   const several = await page("/pr/o/r/7", answers(pull({ ...quiet, commits: { totalCount: 2, nodes: [] } }), [file("a.rs")]));
   assert.equal(several.view.querySelector(".range select").hidden, false);
+});
+
+test("the bar has what can be used: marking the file read without threads, merging one's own, and the places there are", async () => {
+  const quiet = { id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 0, nodes: [] } };
+  const given = { ...answers(pull(quiet), [file("a.rs"), file("b.rs"), file("c.rs")]), "/api/viewed": { viewed: true } };
+  const { view, bar, window, sent, scrolled } = await page("/pr/o/r/7", given);
+  const shown = (of) => [...of.children].filter((b) => !b.hidden).map((b) => b.getAttribute("aria-label") || b.textContent);
+  const viewing = button(bar, "Viewed");
+  assert.deepEqual(shown(bar), ["Files", "Mark the file on the screen viewed", "Review", "More places in the page"]);
+  // Above the files it goes to the first, and among them it marks the one being read.
+  const files = [...view.querySelectorAll(".file")];
+  const at = (...tops) => files.forEach((f, i) => { f.getBoundingClientRect = () => ({ top: tops[i], bottom: tops[i + 1] ?? 9000, height: 600 }); });
+  at(1200, 1800, 2400);
+  viewing.click();
+  assert.deepEqual([scrolled.at(-1), sent.length], [files[0], 0]);
+  at(-900, 60, 700);
+  viewing.click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { pull: "P1", path: "b.rs", viewed: true });
+  assert.equal(button(files[1], "Viewed").getAttribute("aria-pressed"), "true");
+  // One marked is not marked back: the next to read is.
+  at(-900, 0, 50);
+  viewing.click();
+  await settle(window);
+  assert.equal(sent.at(-1).body.path, "c.rs");
+  at(0, 600, 700);
+  viewing.click();
+  await settle(window);
+  assert.deepEqual([sent.at(-1).body.path, viewing.hidden], ["a.rs", true], "nothing is left to mark");
+
+  // More has a place for what there is.
+  const places = async (extra) => {
+    const made = await page("/pr/o/r/7", answers(pull({ ...quiet, ...extra }), [file("a.rs")]));
+    button(made.bar, "More").click();
+    return { ...made, places: shown(made.bar.querySelector(".sheet")).slice(0, -5) };
+  };
+  const all = await places({});
+  assert.deepEqual(all.places, ["Top", "Conversation", "Checks", "Commits", "Files", "Merge"]);
+  button(all.bar, "Conversation").click();
+  assert.match(all.scrolled.at(-1).textContent, /^Conversation/);
+  assert.equal(all.scrolled.at(-1).open, true);
+  const nothing = { commits: { nodes: [] }, comments: { totalCount: 0, nodes: [] }, reviews: { nodes: [] } };
+  assert.deepEqual((await places(nothing)).places, ["Top", "Commits", "Files", "Merge"]);
+
+  // One's own is merged, or commented on by one who can not merge it, and once it is merged.
+  const mine = await places({ viewerDidAuthor: true });
+  assert.deepEqual([shown(mine.bar)[2], mine.view.querySelector("#review h2").textContent], ["Merge", "Comment"]);
+  assert.deepEqual(mine.places, ["Top", "Conversation", "Checks", "Commits", "Files", "Comment"]);
+  [...mine.bar.children].find((b) => b.textContent === "Merge").click();
+  assert.equal(mine.scrolled.at(-1).id, "merge");
+  button(mine.bar, "Comment").click();
+  assert.equal(mine.scrolled.at(-1).id, "review");
+  const reader = await places({ viewerDidAuthor: true, repository: { viewerPermission: "READ" } });
+  assert.deepEqual([shown(reader.bar)[2], reader.places.at(-1)], ["Comment", "Merge"]);
+  assert.equal(shown((await places({ state: "MERGED" })).bar)[2], "Comment");
+  // What waits to be sent is sent from there.
+  const waits = await page("/pr/o/r/7", answers(pull({ ...quiet, viewerDidAuthor: true }), [file("a.rs")]), (w) => w.localStorage.setItem("pending:o/r/7",
+    JSON.stringify([{ path: "a.rs", side: "RIGHT", line: 2, body: "hm", text: "TWO", commit: COMMIT }])));
+  button(waits.bar, "Comment 1").click();
+  assert.equal(waits.scrolled.at(-1).id, "review");
 });
 
 test("a comment is hidden for everyone, and one hidden is a line until asked for", async () => {

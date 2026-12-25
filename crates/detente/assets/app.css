@@ -845,7 +845,8 @@ textarea {
 .ways button { display: flex; flex: 1 1 auto; gap: 4px; align-items: center; justify-content: center; }
 .ways button:first-child { flex: 0 0 40px; border-right: 0; border-radius: 8px 0 0 8px; }
 .ways button:last-child { border-radius: 0 8px 8px 0; }
-.ways .icon { width: 16px; height: 16px; color: var(--muted); }
+.ways .icon, #bar > button > .icon { width: 16px; height: 16px; color: var(--muted); }
+#bar > button:has(> .icon) { display: flex; gap: 4px; align-items: center; justify-content: center; }
 /* How many under what they are, where both do not fit beside each other. */
 @media (max-width: 519px) {
   #bar { gap: 6px; padding-left: 8px; padding-right: 8px; }
@@ -853,3 +854,8 @@ textarea {
   #bar b { font-size: 15px; }
 }
 @media (max-width: 379px) { .ways button:first-child { flex-basis: 34px; } }
+@media (max-width: 339px) {
+  #bar { gap: 4px; padding-left: 6px; padding-right: 6px; }
+  #bar > button { font-size: 13px; }
+  .ways button { gap: 2px; }
+}

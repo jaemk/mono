@@ -413,8 +413,8 @@ the visit.
 
 ### DWEB-53
 Settings are kept in the browser and offered on the first page: the theme (the system's,
-light, or dark), the code's size, and the tab width. A pull request's bar has More: the top,
-the files, the checks, the merge box, sharing the page's link (the system's share sheet, else
+light, or dark), the code's size, and the tab width. A pull request's bar has More: the top, and of
+the conversation, checks, commits, files, stack, review, and merge box those there are and the bar does not lead to, sharing the page's link (the system's share sheet, else
 the clipboard), reading it again, GitHub, and on a wide screen the desktop app
 (`detente://pr/...`). With a keyboard, `j` and `k` go through the
 files, `n` and `p` the open threads, and `v` marks the file gone to as viewed or not. Resolved
@@ -850,6 +850,13 @@ at the end of the row for who may, and what is set under it; what is neither set
 none. What can be picked is read when the fold first opens. The conversation comes right after the description;
 where nobody said anything it is "Activity", and where nothing happened either it is not there. "Hide resolved
 threads" is there once a thread is resolved.
+
+### DWEB-106
+What can not be used in a pull request's bar gives its place to what can. Without open threads to go to,
+"Viewed" is there while a file is left to view: it marks the one being read (the first not viewed from the top
+of the screen on), which brings the next one up, and above the files it goes to the first. On one's own open
+pull request the button to the review is "Merge" and leads to the merge box, for who may merge it, until
+comments wait to be sent; there, and once a pull request is merged, the review is only a comment and called so.
 
 ### DWEB-120
 A run says beside how it stands how many of its jobs failed, or are done while it goes on ("failed: 2 of 14
