@@ -433,7 +433,7 @@ also lists the open pull requests mentioning the user and those assigned to them
 
 ### DWEB-55
 In the Checks card a GitHub Actions check leads to its run (DWEB-64), and one with write access can cancel a workflow run that is under way, and
-approve one waiting for leave to run (a first-time contributor's), once for each run.
+approve one waiting for approval, once for each run (all that wait at once: DWEB-121).
 
 ### DWEB-56
 A review that approved or requested changes can be dismissed, with a reason asked for beside it, by one with
@@ -517,7 +517,7 @@ comment, approve, and mark files viewed in a browser through the server.
 still to finish) with their steps and the end of each log (DWEB-120), and what it waits for. One who may approves or rejects each environment it waits
 to deploy to, with a comment, once they said they are sure; for others it says who may. With write
 access it can be cancelled (asked about first), started again whole, by its failed jobs, or by one
-job, and let start when a first-time contributor's. While it goes on it is read again every 10
+job, and approved to start when it waits for that. While it goes on it is read again every 10
 seconds, and a few times after something was done to it: only the jobs that changed are shown anew, and a
 log being read stays where it was. It says what started it and how long it, its
 jobs, and their steps took, and once it ended lists its artifacts, which GitHub's page of each
@@ -897,3 +897,9 @@ without being asked for; the other jobs are a line each, and one that failed sho
 The steps that passed, were skipped, or are still to come are one closed line that counts them ("12 steps
 passed, 3 skipped"), unless they are all there is. A run without jobs says that none ran, and when it failed
 that the workflow file may have a mistake, with a link to GitHub, which says what it is.
+
+### DWEB-121
+The workflows of an open pull request's head that wait for approval to run, as GitHub asks for a new
+contributor's, are one box that says how many, their names folded, with one button that approves them all.
+When GitHub refuses one, the next press goes on from it. One without write access is told in a line that they
+wait for a maintainer's approval.
