@@ -3714,6 +3714,49 @@ test("a log, a question, and a field being written in stay when the pull request
   assert.equal(log.isConnected, false);
 });
 
+test("a commit made here is not told of as another's", async () => {
+  const [mine, theirs] = ["d".repeat(40), "e".repeat(40)];
+  const suggested = thread({ id: "T1", comments: { totalCount: 1, nodes: [said("<p>use this</p>", { id: "PRRC_1", body: "```suggestion\nx\n```" })] } });
+  const given = answers(pull({ headRefOid: COMMIT, reviewThreads: { totalCount: 1, nodes: [suggested] } }), [file("a.rs")]);
+  // Each answer is as when it is asked for, and comes when it is let.
+  const held = {};
+  const { view, window } = await page("/pr/o/r/7", given, (w) => {
+    const { fetch } = w;
+    w.fetch = (url, options) => {
+      const name = ["head", "suggestions"].find((end) => url.endsWith(`/${end}`));
+      const answer = fetch(url, options);
+      return name ? new Promise((done) => { held[name] = () => done(answer); }) : answer;
+    };
+  });
+  const banner = view.querySelector(".banner");
+  const look = (headRefOid) => {
+    given["/api/pull/o/r/7/head"] = { headRefOid, state: "OPEN" };
+    window.document.dispatchEvent(new window.Event("visibilitychange"));
+  };
+  const answered = async (name) => {
+    held[name]();
+    await settle(window);
+  };
+  given["/api/pull/o/r/7/suggestions"] = { commit: mine };
+  // Asked before it is made, and answered after.
+  look(COMMIT);
+  const before = held.head;
+  button(view, "Commit suggestion").click();
+  before();
+  await settle(window);
+  // Made, before the page is told that it is.
+  look(mine);
+  await answered("head");
+  assert.equal(banner.hidden, true);
+  look(COMMIT);
+  await answered("suggestions");
+  await answered("head");
+  assert.deepEqual([banner.hidden, Boolean(button(view, "Committed"))], [true, true]);
+  look(theirs);
+  await answered("head");
+  assert.match(banner.textContent, /^New commits were pushed\. /);
+});
+
 test("a banner says when the pull request changes while it is open", async () => {
   const given = answers(pull({ headRefOid: COMMIT }), [file("a.rs")]);
   given["/api/pull/o/r/7/head"] = { headRefOid: COMMIT, state: "OPEN" };
