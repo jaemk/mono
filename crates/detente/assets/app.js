@@ -286,10 +286,25 @@
   };
   const reach = (path, options) => {
     asks(1);
-    return window.fetch(path, options).catch(() => {
+    return window.fetch(path, options).then(versioned, () => {
       throw new Error(window.navigator.onLine === false ? "You are offline." : "The site could not be reached.");
     }).finally(() => asks(-1));
   };
+  /** The version of this script, as the document names it (DWEB-41). */
+  const version = new URLSearchParams(document.querySelector('script[src^="/app.js"]')?.getAttribute("src").split("?")[1]).get("v");
+  /** Whether the site has a newer version than this page. */
+  let outdated = false;
+  /** Notes what version of the site `answer` is of: a newer one is kept for the pages after this. */
+  function versioned(answer) {
+    const now = answer.headers?.get("x-detente-version");
+    if (now && now !== version && !outdated) {
+      outdated = true;
+      window.navigator.serviceWorker?.controller?.postMessage("renew");
+    }
+    return answer;
+  }
+  /** Reads the page again, as the site has it now. */
+  const refreshed = () => (outdated ? location.reload() : start());
   const ask = (path) => reach(path, { headers: { accept: "application/json" } }).then(result);
   const send = (path, body) => reach(path, {
     method: "POST",
@@ -305,7 +320,9 @@
   async function result(answer) {
     const body = await answer.json().catch(() => ({}));
     if (answer.ok) return body;
-    const error = new Error(body.error || `the server said ${answer.status}`);
+    // The site says what is wrong of what it understood.
+    const said = outdated ? "detente was updated since this page was opened: refresh it" : `the server said ${answer.status}`;
+    const error = new Error(body.error || said);
     error.signedOut = answer.status === 401;
     error.status = answer.status;
     error.kind = body.kind;
@@ -375,7 +392,7 @@
         at && el("a", { class: "where", href: `/code/${at}` }, el("span", { class: "muted" }, `${at.split("/")[0]}/`), el("wbr", {}), el("b", {}, at.split("/")[1])),
         el("span", { class: "tools" },
           el("a", { href: at ? searchPath(`repo:${at} `, tab === "issues") : "/search", "aria-label": "Search", title: "Search" }, icon("search")),
-          el("button", { type: "button", "aria-label": "Refresh", title: "Refresh", on: { click: () => start() } }, icon("refresh")),
+          el("button", { type: "button", "aria-label": "Refresh", title: "Refresh", on: { click: refreshed } }, icon("refresh")),
           el("a", { href: github, target: "_blank", rel: "noopener noreferrer", "aria-label": "Open on GitHub", title: "Open on GitHub" }, icon("github")))),
       at && el("nav", { class: "repo", "aria-label": "The repository" }, tabs.map(([is, label, href]) =>
         el("a", { href, "aria-current": is === tab ? "page" : undefined }, icon(is), label))),
@@ -413,7 +430,7 @@
     }
     show(el("div", { class: "center" },
       el("p", { role: "alert" }, error.message),
-      el("p", {}, el("button", { on: { click: start } }, "Try again")),
+      el("p", {}, el("button", { on: { click: refreshed } }, "Try again")),
       el("p", {}, outside(onGitHub(), "Open on GitHub")),
       install,
       location.pathname !== "/" && el("p", {}, el("a", { href: "/" }, "All pull requests"))));
@@ -818,9 +835,21 @@
     return box;
   }
 
+  /**
+   * Where the search asked for by `params` leads when it is no search: to what a link at GitHub is
+   * of, given as all there is to search for or by another app that shares it (DWEB-91).
+   */
+  function shared(params) {
+    const link = (text, all) => (all ? /^\s*(https?:\/\/(?:www\.)?github\.com\/\S+)\s*$/i : /(https?:\/\/(?:www\.)?github\.com\/\S+)/i).exec(text || "")?.[1];
+    const found = link(params.get("q"), true) || link(params.get("url")) || link(params.get("text")) || link(params.get("title"));
+    return found && named(found);
+  }
+
   async function searchPage() {
     const params = new URLSearchParams(location.search);
-    const q = params.get("q") || "";
+    const leads = shared(params);
+    if (leads) return location.replace(leads);
+    const q = params.get("q") || params.get("text") || params.get("title") || "";
     const issues = params.get("issues") === "true";
     document.title = q ? `${q} - search` : "Search";
     const header = el("header", { class: "pad" },
@@ -4086,7 +4115,7 @@
     const list = el("div", {});
     const index = el("div", {});
     const progress = el("p", { class: "pad muted", role: "status" }, "Loading files...");
-    const page = { api, pull, user, pending: pendingStore(known, () => page.pull.headRefOid, user), writing: writingStore(known, user), reload: () => visit((is) => pullPage(path, is)), parts: [], stacked: [], left: el("div", {}) };
+    const page = { api, pull, user, pending: pendingStore(known, () => page.pull.headRefOid, user), writing: writingStore(known, user), reload: () => (outdated ? location.reload() : visit((is) => pullPage(path, is))), parts: [], stacked: [], left: el("div", {}) };
     page.suggestions = suggestionsOf(page);
     let sections = [];
     let shown = 0;
@@ -5358,7 +5387,10 @@
   }
   // A page the browser kept and shows again on going back is as old as when it was left.
   window.addEventListener("pageshow", (event) => {
-    if (event.persisted) resumed(Infinity);
+    if (!event.persisted) return;
+    resumed(Infinity);
+    // Signed out meanwhile, what it shows is not to be read any more.
+    if (!listed) ask("/api/who").catch((error) => { if (error.signedOut) visit(() => Promise.reject(error)); });
   });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "hidden") hiddenAt = Date.now();
