@@ -134,7 +134,8 @@ sent a box can not be written in, and all its buttons wait. Once it is sent the 
 empty and can be written in, also when the preview (DWEB-54) was showing.
 
 ### DWEB-18
-Tapping a line picks it and shows a Comment button at its end; tapping another line on the same
+Tapping a line picks it and shows a Comment button at its end, and Edit where the file can be changed
+(DWEB-92); tapping another line on the same
 side of the same hunk picks the lines between them, and tapping the one picked line lets it go.
 Comment opens a box to comment on what is picked, on the side it is on (a line's number opens
 it at once). The new
@@ -745,7 +746,7 @@ file is opened again; when the file is another by then it is shown to be copied,
 is what the file says by then it is dropped. The file's
 line endings are kept, and one with more than one kind of them is left to GitHub, as is one over 512 KB
 or not text. An open pull request whose files the reader may change leads there from each file, on the
-branch it is from. So does GitHub's own path (`/OWNER/NAME/edit/REF/PATH`).
+branch it is from, at the first line changed, and from the lines picked in it, at the first of them. So does GitHub's own path (`/OWNER/NAME/edit/REF/PATH`).
 
 ### DWEB-93
 A pull request says under its title how many commits it has, which opens the list of them above the

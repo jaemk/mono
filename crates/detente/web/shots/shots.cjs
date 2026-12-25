@@ -36,6 +36,7 @@ const GATES = [
 Object.assign(fixture.pull, {
   viewerCanSubscribe: true, viewerSubscription: "SUBSCRIBED", locked: false, milestone: { number: 1, title: "2.90" },
   linked: { nodes: [{ number: 12, title: "Skills install one by one", state: "OPEN", repository: { nameWithOwner: "cli/cli" } }] },
+  viewerCanEditFiles: true, headRef: { id: "R" }, headRepository: { nameWithOwner: "cli/cli" },
 });
 
 /** Its commits, newest first, and what the third says more of itself. */

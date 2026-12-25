@@ -727,14 +727,18 @@ h1.crumbs a { text-decoration: none; }
   .what .pad.readme { max-width: 1000px; padding: 12px 28px 24px; }
 }
 .ln.picked { box-shadow: inset 3px 0 0 var(--accent); filter: brightness(0.96); }
-.ln .pick {
-  position: absolute; right: 6px; top: -4px; z-index: 1; min-height: 30px; padding: 2px 12px;
-  background: var(--fill); border-color: var(--fill); color: #fff;
-  font: 600 13px/1.4 system-ui, sans-serif; box-shadow: 0 1px 4px #0005;
+.ln .pick { position: absolute; right: 6px; top: -4px; z-index: 1; display: flex; gap: 8px; }
+.pick > * {
+  display: flex; align-items: center; min-height: 30px; padding: 2px 12px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--bg); color: inherit; font: 600 13px/1.4 system-ui, sans-serif; text-decoration: none; white-space: nowrap; box-shadow: 0 1px 4px #0005;
 }
+.pick > .primary { background: var(--fill); border-color: var(--fill); color: #fff; }
 /* Over the lines after it. */
 .ln:has(> .pick) { z-index: 1; }
-@media (pointer: coarse) { .ln .pick { top: calc(50% - 22px); min-height: 44px; padding: 2px 16px; } }
+@media (pointer: coarse) {
+  .ln .pick { top: calc(50% - 22px); }
+  .pick > * { min-height: 44px; padding: 2px 16px; }
+}
 .files .to {
   display: flex; flex-wrap: wrap; gap: 2px 8px; align-items: center; width: 100%; min-height: 44px;
   text-align: left; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: none;
