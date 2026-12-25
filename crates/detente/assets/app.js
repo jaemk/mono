@@ -1859,20 +1859,22 @@
     if (!comment.id) return element;
     const of = `/api/comment/${comment.id}`;
     // One hidden on GitHub is a line saying why, until it is asked for.
-    const shows = el("button", { type: "button", class: "plain small", on: { click: () => {
-      body.hidden = !body.hidden;
-      says();
-    } } });
-    const says = () => { shows.textContent = `Hidden as ${folded(comment.minimizedReason)}. ${body.hidden ? "Show" : "Fold"}`; };
+    const why = el("span", {});
+    const shows = el("button", { type: "button", class: "plain shows", on: { click: () => folds(!element.classList.contains("folded")) } });
+    const folds = (on) => {
+      element.classList.toggle("folded", on);
+      shows.textContent = on ? "Show" : "Fold";
+      shows.setAttribute("aria-expanded", String(!on));
+    };
     let hiding = () => {};
     const fold = () => {
       hiding();
-      body.hidden = Boolean(comment.isMinimized);
-      if (!comment.isMinimized) shows.remove();
-      else {
-        says();
-        body.before(shows);
-      }
+      folds(Boolean(comment.isMinimized));
+      why.textContent = `hidden as ${folded(comment.minimizedReason)}`;
+      if (comment.isMinimized) {
+        about.firstChild.append(why);
+        more.before(shows);
+      } else for (const part of [why, shows]) part.remove();
     };
     const { shown: reacted, pick } = reactions(comment, status, () => shut());
     // What is done less often is behind one button beside who said it.
@@ -3202,11 +3204,14 @@
     return check;
   }
 
+  /** Events that are said in one line when one person did them at once, by the words they share. */
+  const TOGETHER = { LabeledEvent: "label", UnlabeledEvent: "label", ReviewRequestedEvent: "ask", AssignedEvent: "assign", UnassignedEvent: "unassign", HeadRefForcePushedEvent: "push" };
+
   /**
    * What happened to a pull request besides what was said (a commit, a force push, a label):
-   * `[when, ...what]`, or null for what is not shown.
+   * `[when, ...what]`, or null for what is not shown. `same` are the events it is said with.
    */
-  function happened(item, pull) {
+  function happened(item, pull, same = [item]) {
     const actor = who(item.actor);
     const commit = (c) => (c ? el("a", { href: `/commit/${c.repository?.nameWithOwner || repoShown()}/${c.oid}` }, el("code", {}, c.abbreviatedOid)) : "a commit");
     const numberOf = (of) => {
@@ -3221,14 +3226,18 @@
         return [c.committedDate, el("a", { href: at }, el("code", {}, c.abbreviatedOid)), " ", titled(c.messageHeadline), ` by ${c.author?.user?.login || c.author?.name || "ghost"}`];
       }
       case "HeadRefForcePushedEvent":
-        return [at, `${actor} force-pushed `, commit(item.beforeCommit), " -> ", commit(item.afterCommit)];
+        return [at, `${actor} force-pushed ${same.length > 1 ? `${same.length} times ` : ""}`, commit(item.beforeCommit), " -> ", commit(same.at(-1).afterCommit)];
       case "ReviewRequestedEvent": {
         // A team the reader may not see has no name here.
-        const asked = item.requestedReviewer?.login || item.requestedReviewer?.name;
-        return [at, asked ? `${actor} asked ${asked} to review` : `${actor} asked for a review`];
+        const asked = same.map((one) => one.requestedReviewer?.login || one.requestedReviewer?.name).filter(Boolean);
+        return [at, asked.length ? `${actor} asked ${asked.join(", ")} to review` : `${actor} asked for a review`];
       }
-      case "LabeledEvent": return [at, `${actor} added the label ${item.label.name}`];
-      case "UnlabeledEvent": return [at, `${actor} removed the label ${item.label.name}`];
+      case "LabeledEvent": case "UnlabeledEvent": {
+        const labels = (kind) => same.filter((one) => one.__typename === kind).map((one) => one.label.name);
+        const [added, removed] = [labels("LabeledEvent"), labels("UnlabeledEvent")];
+        const named = (names) => `the label${names.length > 1 ? "s" : ""} ${names.join(", ")}`;
+        return [at, `${actor} ${[added.length && `added ${named(added)}`, removed.length && `removed ${added.length ? removed.join(", ") : named(removed)}`].filter(Boolean).join(" and ")}`];
+      }
       case "MergedEvent": return [at, `${actor} merged this into ${item.mergeRefName}`];
       case "ClosedEvent": {
         const { closer } = item;
@@ -3237,7 +3246,7 @@
         return [at, `${actor} closed this${as}`, ...(by ? [" by ", by] : [])];
       }
       case "AssignedEvent": case "UnassignedEvent": {
-        const whom = who(item.assignee);
+        const whom = same.map((one) => who(one.assignee)).join(", ");
         const added = item.__typename === "AssignedEvent";
         return [at, whom === actor ? `${actor} ${added ? "self-assigned this" : "removed their assignment"}` : `${actor} ${added ? "assigned" : "unassigned"} ${whom}`];
       }
@@ -3261,9 +3270,7 @@
       case "CrossReferencedEvent": {
         const from = item.source;
         if (!from?.number) return null;
-        const repo = from.repository.nameWithOwner;
-        const kind = from.__typename === "PullRequest" ? "pr" : "issue";
-        return [at, `${actor} mentioned this in `, el("a", { href: `/${kind}/${repo}/${from.number}` }, `${repo}#${from.number}`), " ", titled(from.title)];
+        return [at, `${actor} mentioned this in `, numberOf(from), " ", titled(from.title)];
       }
       case "RenamedTitleEvent":
         return [at, `${actor} changed the title from `, el("q", {}, titled(item.previousTitle)), " to ", el("q", {}, titled(item.currentTitle))];
@@ -3271,11 +3278,60 @@
     }
   }
 
+  /** `entries` of a conversation, with what one person did at once, as the ages say it, as one of them. */
+  function together(entries, now) {
+    const made = [];
+    for (const entry of entries) {
+      const last = made.at(-1);
+      const [a, b] = [last?.same?.[0], entry.same?.[0]];
+      if (a && b && TOGETHER[a.__typename] && TOGETHER[a.__typename] === TOGETHER[b.__typename] && who(a.actor) === who(b.actor) && ago(last.when, now) === ago(entry.when, now)) {
+        Object.assign(last, { when: entry.when, same: [...last.same, b] });
+      } else made.push(entry);
+    }
+    return made;
+  }
+
+  /** What is not folded away with the rest of what happened: how it ended. */
+  const ENDS = ["MergedEvent", "ClosedEvent", "ReopenedEvent"];
+  /**
+   * What `make` makes of the `entries` of a conversation. Where nothing was said for more than three
+   * of them, or several comments in a row are hidden, those are one line that counts them (DWEB-123).
+   */
+  function lulls(entries, page, make) {
+    page.lulls = page.lulls || new Set();
+    const all = [];
+    let quiet = [];
+    const end = () => {
+      const made = quiet.map(make);
+      const items = quiet.flatMap((entry) => entry.same || []);
+      const hidden = quiet.length - quiet.filter((entry) => entry.same).length;
+      if (quiet.length <= 3 && hidden < 2) all.push(...made);
+      else {
+        const commits = items.filter((item) => item.__typename === "PullRequestCommit").length;
+        const { when } = quiet[0];
+        // It stays as the reader left it when the conversation is drawn again.
+        const fold = el("details", { class: "quiet lull", open: page.lulls.has(when), on: { toggle: () => page.lulls[fold.open ? "add" : "delete"](when) } }, el("summary", { class: "small muted" }, [[hidden, "hidden comment"], [commits, "commit"], [items.length - commits, "event"]]
+          .filter(([count]) => count).map(([count, what]) => plural(count, what)).join(", ")), made);
+        all.push(fold);
+      }
+      quiet = [];
+    };
+    for (const entry of entries) {
+      if (entry.comment ? entry.comment.isMinimized : !ENDS.includes(entry.same[0].__typename)) quiet.push(entry);
+      else {
+        end();
+        all.push(make(entry));
+      }
+    }
+    end();
+    return all;
+  }
+
   function conversation(pull, now, page, open = false) {
     // A review without text says nothing its threads or state do not.
     const reviews = (pull.reviews?.nodes || []).filter((r) => r.bodyHTML || r.state !== "COMMENTED");
     const comments = [...pull.comments.nodes.filter((c) => !c.deleted), ...reviews]
-      .map((comment) => [Date.parse(comment.createdAt || comment.submittedAt), () => said(comment, now, { page })]);
+      .map((comment) => ({ when: comment.createdAt || comment.submittedAt, comment }));
     const merged = Date.parse(pull.timelineItems?.nodes.find((item) => item.__typename === "MergedEvent")?.createdAt);
     const left = pull.comments.totalCount - pull.comments.nodes.length;
     const place = pull.comments.pageInfo?.hasPreviousPage && pull.comments.pageInfo.startCursor;
@@ -3284,10 +3340,16 @@
     const events = (pull.timelineItems?.nodes || [])
       // A merge closes too, at the same moment: the merge says it.
       .filter((item) => !(item.__typename === "ClosedEvent" && Math.abs(Date.parse(item.createdAt) - merged) < 5000))
-      .map((item) => happened(item, pull)).filter((event) => event && !(Date.parse(event[0]) < since))
-      .map(([when, ...what]) => [Date.parse(when), () => el("div", { class: "event small" }, ...what, " ",
-        el("span", { class: "muted", title: new Date(when).toLocaleString() }, ago(when, now)))]);
-    const all = [...comments, ...events].sort((a, b) => a[0] - b[0]).map(([, make]) => make());
+      .flatMap((item) => {
+        const [when] = happened(item, pull) || [];
+        return !when || Date.parse(when) < since ? [] : [{ when, same: [item] }];
+      });
+    const inOrder = [...comments, ...events].sort((a, b) => Date.parse(a.when) - Date.parse(b.when));
+    const all = lulls(together(inOrder, now), page, ({ when, same, comment }) => {
+      if (comment) return said(comment, now, { page });
+      const [, ...what] = happened(same[0], pull, same);
+      return el("div", { class: "event small" }, ...what, " ", el("span", { class: "muted", title: new Date(when).toLocaleString() }, ago(when, now)));
+    });
     const older = (left > 0 && !place) || pull.reviews?.totalCount > pull.reviews?.nodes.length;
     const before = pull.timelineItems?.pageInfo?.hasPreviousPage;
     if (!all.length) return null;
@@ -4701,15 +4763,20 @@
   let readerAt = () => null;
   /** Leaves the address of the page alone, so reading it again does not go to the comment again. */
   const aimed = () => window.history.replaceState(window.history.state, "", location.pathname + location.search);
+  /** Opens all that `element` is folded in. */
+  function unfolds(element) {
+    for (let up = element.parentElement; up; up = up.parentElement) if (up.tagName === "DETAILS") up.open = true;
+  }
   /** Shows the comment the address names, which `go` scrolls to, and gives whether it is on the page. */
   function reveal(go) {
     const element = document.getElementById(commentIn(location.hash).slice(1));
     if (!element) return false;
-    for (let up = element.parentElement; up; up = up.parentElement) if (up.tagName === "DETAILS") up.open = true;
+    unfolds(element);
     $("view").querySelector(".aimed")?.classList.remove("aimed");
     $("view").querySelector(".missed")?.remove();
     element.classList.add("aimed");
-    // It is what was asked for: a long one is shown whole.
+    // It is what was asked for: a hidden one is shown, and a long one whole.
+    if (element.classList.contains("folded")) element.querySelector(".shows").click();
     element.querySelector(".clamp + button")?.click();
     aimed();
     go(element);
@@ -7122,11 +7189,15 @@
       mute ? el("p", { class: "pad muted" }, "The conversation is locked: only those with write access can comment.") : el("div", { class: "pad" }, write.element), banner);
     redraw();
     // Its end and the box to write in are far down a long one.
-    const latest = el("button", { type: "button", on: { click: () => [...$("view").querySelectorAll(".said")].at(-1)?.scrollIntoView({ block: "start" }) } });
+    const last = () => [...$("view").querySelectorAll(".said:not(.folded)")].at(-1);
+    const latest = el("button", { type: "button", on: { click: () => {
+      unfolds(last());
+      last().scrollIntoView({ block: "start" });
+    } } });
     page.parts.push(() => {
       latest.textContent = `Latest (${issue.comments.nodes.filter((c) => !c.deleted).length})`;
       latest.setAttribute("aria-label", "Latest comment");
-      latest.disabled = !$("view").querySelector(".said");
+      latest.disabled = !last();
     });
     page.parts.at(-1)();
     const share = el("button", { type: "button", on: { click: () => act([share], write.status, () => shareLink(location.href)) } }, "Share");

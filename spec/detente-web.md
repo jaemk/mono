@@ -534,8 +534,8 @@ there. The details (DWEB-105) put it in one of the open milestones or take it ou
 not, and lock the conversation (asked about first) or unlock it. They list the issues a pull
 request closes; cards list for an issue its pull requests, the issue it is part of, its sub-issues, and the
 issues it is blocked by. The description takes reactions as a comment does. A
-comment can be hidden for everyone, with one of GitHub's reasons, and unhidden; a hidden one is a
-line saying why until it is asked for. A merged pull request can be reverted, which opens a pull
+comment can be hidden for everyone, with one of GitHub's reasons, and unhidden; a hidden one is the
+line of who wrote it and why it is hidden, until it is asked for. A merged pull request can be reverted, which opens a pull
 request and links to it, and a branch that was deleted is restored at the last commit. Where the
 base branch has a merge queue, a pull request is added to it or taken out, in place of merging.
 `/issue/OWNER/NAME/new`, linked from the repository's page and where GitHub's own path leads, opens
@@ -909,3 +909,10 @@ wait for a maintainer's approval.
 A branch is one merged already when one of the repository's last 100 merged pull requests is from it and its
 last commit is still the one merged: with a commit since, it is as any other. They are told by the pull
 request's head, as a squash or a rebase leaves none of the branch's commits in its base.
+
+### DWEB-123
+In a conversation, the labels, assignees, and review requests one person changed at once, and their pushes, are
+one line ("added the labels a, b and removed c"). Where nothing was said for more than three lines, or several
+comments in a row are hidden, all of that is one closed line that counts it ("2 hidden comments, 3 commits,
+12 events"). It stays as the reader left it while the page is shown, and opens for a link to a comment in it.
+That it was merged, closed, or opened again is never folded.
