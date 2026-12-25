@@ -1,7 +1,10 @@
 use axum::{
     body::Body,
     extract::{FromRequestParts, Path, Query, State as AxumState},
-    http::{header, request::Parts, HeaderMap, HeaderName, HeaderValue, Request, StatusCode},
+    http::{
+        header, request::Parts, HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode,
+    },
+    middleware::{from_fn_with_state, Next},
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
     Json, Router,
@@ -94,6 +97,7 @@ pub fn router(state: State) -> Router {
         .route("/pr/{owner}/{repo}/{number}", get(index))
         .route("/pr/{owner}/{repo}", get(index))
         .route("/issue/{owner}/{repo}/{number}", get(index))
+        .route("/issue/{owner}/{repo}", get(github_issues_path))
         .route("/issues/{owner}/{repo}", get(index))
         .route("/{owner}/{repo}/issues", get(github_issues_path))
         .route("/{owner}/{repo}/issues/{number}", get(github_issue_path))
@@ -198,6 +202,7 @@ pub fn router(state: State) -> Router {
             "/api/pull/{owner}/{repo}/{number}/milestones",
             get(milestones),
         )
+        .layer(from_fn_with_state(state.clone(), nothing_here))
         .layer(tower_http::compression::CompressionLayer::new())
         .layer(set(header::CACHE_CONTROL, "private, no-store"))
         .layer(set(header::CONTENT_SECURITY_POLICY, POLICY))
@@ -698,11 +703,53 @@ async fn callback(
 
 /// A page saying what went wrong, with a button to try again at `again`, a path made here.
 fn page_error(status: StatusCode, said: &str, again: &str) -> Response {
+    page_said(status, said, (again, "Try again"))
+}
+
+/// A page saying `said`, with a button that leads to an address and is labeled.
+fn page_said(status: StatusCode, said: &str, (to, label): (&str, &str)) -> Response {
     let html = [(header::CONTENT_TYPE, "text/html; charset=utf-8")];
-    let page = include_str!("../assets/error.html");
-    let page = page.replace("{{said}}", said);
-    let page = page.replace("{{again}}", &again.replace('&', "&amp;"));
+    // What was asked for can be in either.
+    let escaped = |text: &str| {
+        let text = text.replace('&', "&amp;").replace('<', "&lt;");
+        text.replace('"', "&quot;").replace("{{", "{&#123;")
+    };
+    let page = include_str!("../assets/error.html")
+        .replace("{{said}}", &escaped(said))
+        .replace("{{label}}", label)
+        .replace("{{to}}", &escaped(to));
     (status, html, page).into_response()
+}
+
+/// Says so to one who followed a link to a page there is none of here, rather than show an empty
+/// one, with the way to it on GitHub, whose paths lead here where they can (DWEB-98).
+async fn nothing_here(
+    AxumState(state): AxumState<State>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    let accept = request.headers().get(header::ACCEPT);
+    let reads = accept.is_some_and(|a| a.to_str().is_ok_and(|a| a.contains("text/html")));
+    let asked = (request.method() == Method::GET && reads).then(|| request.uri().clone());
+    let response = next.run(request).await;
+    let empty = response.status() == StatusCode::NOT_FOUND
+        && !response.headers().contains_key(header::CONTENT_TYPE);
+    let Some(asked) = asked.filter(|_| empty) else {
+        return response;
+    };
+    let path = asked.path();
+    let whole = asked.path_and_query().map_or(path, |asked| asked.as_str());
+    let owner = path.trim_start_matches('/').split('/').next();
+    let github = match OWN.contains(&owner.unwrap_or_default()) {
+        true => None,
+        false => Some(format!("{}{whole}", state.config.github_url)),
+    };
+    let button = match &github {
+        Some(github) => (github.as_str(), "Open on GitHub"),
+        None => ("/", "To the first page"),
+    };
+    let said = format!("There is no page here for {path}");
+    page_said(StatusCode::NOT_FOUND, &said, button)
 }
 
 async fn logout(
@@ -1065,20 +1112,50 @@ async fn pull(
     answer(&state, jar, pull)
 }
 
+/// How many review threads of a pull request are read, in hundreds.
+const THREAD_PAGES: usize = 10;
+
 /// A pull request's comments, reviews, events, and review threads (DWEB-61).
 async fn pull_said(
     AxumState(state): AxumState<State>,
     Path(named): Path<Named>,
     SignedIn { session, jar }: SignedIn,
 ) -> Response {
-    let query = format!("{}{}", github::PULL_SAID, github::SAID);
-    let read = github::graphql(&state, &session.token, &query, named.variables()).await;
-    let pull = read.and_then(|mut data| match data["repository"]["pullRequest"].take() {
-        Value::Null => Err(github::Error::NotFound),
-        mut pull => {
-            short_hunks(&mut pull);
-            Ok(pull)
+    let read = async |query: &str, after: Value| {
+        let query = format!("{query}{}", github::SAID);
+        let mut variables = named.variables();
+        variables["after"] = after;
+        let mut data = github::graphql(&state, &session.token, &query, variables).await?;
+        match data["repository"]["pullRequest"].take() {
+            Value::Null => Err(github::Error::NotFound),
+            pull => Ok(pull),
         }
+    };
+    let rest = async {
+        let pull = read(github::PULL_SAID, Value::Null).await?;
+        let mut later = Vec::new();
+        let mut at = pull["reviewThreads"]["pageInfo"].clone();
+        while at["hasNextPage"] == true && later.len() + 1 < THREAD_PAGES {
+            // What can not be read is left to GitHub: the page says how many there are.
+            let Ok(mut next) = read(github::PULL_THREADS, at["endCursor"].take()).await else {
+                break;
+            };
+            let threads = next["reviewThreads"].take();
+            at = threads["pageInfo"].clone();
+            later.push(threads);
+        }
+        Ok((pull, later))
+    };
+    let said = tokio::try_join!(rest, read(github::PULL_THREADS, Value::Null));
+    let pull = said.map(|((mut pull, later), mut first)| {
+        let mut threads = vec![first["reviewThreads"].take()];
+        threads.extend(later);
+        let nodes = threads.iter_mut().filter_map(|t| t["nodes"].as_array_mut());
+        let nodes: Vec<Value> = nodes.flat_map(std::mem::take).collect();
+        let total = pull["reviewThreads"]["totalCount"].take();
+        pull["reviewThreads"] = json!({ "totalCount": total, "nodes": nodes });
+        short_hunks(&mut pull);
+        pull
     });
     answer(&state, jar, pull)
 }

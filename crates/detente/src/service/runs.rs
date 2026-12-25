@@ -14,6 +14,7 @@ pub fn routes() -> Router<State> {
         .route("/run/{owner}/{repo}/{id}", get(index))
         .route("/runs/{owner}/{repo}", get(index))
         .route("/{owner}/{repo}/actions", get(github_runs_path))
+        .route("/run/{owner}/{repo}", get(github_runs_path))
         .route("/{owner}/{repo}/actions/runs/{id}", get(github_run_path))
         .route(
             "/{owner}/{repo}/actions/runs/{id}/{*rest}",

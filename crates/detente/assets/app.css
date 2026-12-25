@@ -27,7 +27,7 @@ body {
 button, summary, a.row, a.button, select, label { touch-action: manipulation; }
 a { color: var(--accent); }
 main { max-width: 860px; margin: 0 auto; }
-.center { text-align: center; padding: 20vh 24px 0; }
+.center { text-align: center; padding: 20vh 24px 0; overflow-wrap: anywhere; }
 .pad { padding: 12px 16px; }
 .muted { color: var(--muted); }
 .small { font-size: 13px; }
@@ -362,8 +362,8 @@ p[role=status]:empty { display: none; }
 .text h4, .text h5, .text h6 { font-size: 1em; }
 .text p, .text ul, .text ol, .text blockquote, .text pre, .text table { margin: 8px 0; }
 .text ul, .text ol { padding-left: 24px; }
-.text li.task-list-item { list-style: none; margin-left: -20px; }
-.text li.task-list-item input { margin-right: 6px; }
+.text li.task-list-item { list-style: none; }
+.text li.task-list-item > input, .text li.task-list-item > p > input { margin: 0 2px 0 -24px; }
 /* One that can be ticked is reached around it too. */
 .text li:has(> .task, > p > .task) { position: relative; margin-left: -4px; padding: 8px 0 8px 10px; }
 .text .task { position: absolute; left: -29px; top: -1px; padding: 11px; }
@@ -478,6 +478,7 @@ p[role=status]:empty { display: none; }
 .nowrap :where(.ln) { background: var(--bg); }
 .nowrap .ln .n { position: sticky; left: 0; z-index: 1; background: inherit; }
 .nowrap .ln .pick { position: sticky; flex: none; align-self: center; margin: -22px 0 -22px auto; }
+.indent { white-space: pre; }
 .nowrap .ln .c { white-space: pre; overflow-wrap: normal; padding-left: 0; text-indent: 0; }
 /* A keyword's or a string's color is hard to read on these. */
 mark.w, mark.w span { color: var(--text); }

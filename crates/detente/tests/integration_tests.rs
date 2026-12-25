@@ -191,9 +191,24 @@ async fn graphql(
     } else if query.contains("pullRequest(") {
         match body["variables"]["number"] == 7 {
             true if query.contains("reviewThreads(first: 100)") => {
+                let begins = json!({ "hasNextPage": true, "endCursor": "2" });
                 json!({ "repository": { "pullRequest": {
-                "reviewThreads": { "nodes": [{ "hunk": { "nodes": [{ "diffHunk": "@@\n1\n2\n3\n4\n5" }] } }] },
-            } } })
+                    "comments": { "nodes": [] },
+                    "reviewThreads": { "totalCount": 4, "pageInfo": begins },
+                } } })
+            }
+            true if query.contains("reviewThreads(first: 100, after: $after)") => {
+                let thread = json!({ "hunk": { "nodes": [{ "diffHunk": "@@\n1\n2\n3\n4\n5" }] } });
+                let after = body["variables"]["after"].as_str();
+                // The last of them is refused.
+                let (nodes, next) = match after {
+                    None => (vec![thread], "2"),
+                    Some("2") => (vec![json!({ "id": "T2" }), json!({ "id": "T3" })], "3"),
+                    Some(_) => return StatusCode::BAD_GATEWAY.into_response(),
+                };
+                json!({ "repository": { "pullRequest": { "reviewThreads": {
+                    "nodes": nodes, "pageInfo": { "hasNextPage": true, "endCursor": next },
+                } } } })
             }
             true => json!({ "repository": { "pullRequest": { "title": "Seven" } } }),
             false => json!({ "repository": { "pullRequest": null } }),
@@ -1467,6 +1482,39 @@ async fn a_token_refreshed_for_a_browser_that_went_away_is_kept_for_its_next_req
     );
 }
 
+/// DWEB-98
+#[tokio::test]
+async fn an_address_with_nothing_here_leads_to_github() {
+    let (server, _) = site(ORIGIN).await;
+    let read = async |path: &str, accept: &str| {
+        let read = server.get(path).add_header("accept", accept);
+        let read = read.expect_failure().await;
+        read.assert_status_not_found();
+        let guarded = read.maybe_header("content-security-policy").is_some();
+        (guarded, read.text())
+    };
+    let html = "text/html,application/xhtml+xml;q=0.9";
+    for (path, to, label) in [
+        (
+            "/o/r/wiki/Home?a=1&b=2",
+            "/o/r/wiki/Home?a=1&amp;b=2\"",
+            "Open on GitHub",
+        ),
+        ("/o/r%20x/pulls", "/o/r%20x/pulls\"", "Open on GitHub"),
+        ("/pr/o/r/7/what/else", "\"/\"", "To the first page"),
+        ("/api/none", "\"/\"", "To the first page"),
+    ] {
+        let (guarded, page) = read(path, html).await;
+        assert!(
+            guarded && page.contains(to) && page.contains(label),
+            "{path}: {page}"
+        );
+        assert!(page.contains("There is no page here for /") && !page.contains("{{"));
+    }
+    // Only one who reads it is told.
+    assert_eq!(read("/o/r/wiki/Home", "*/*").await.1, "");
+}
+
 /// DWEB-7
 #[tokio::test]
 async fn a_token_github_no_longer_takes_signs_out() {
@@ -1498,6 +1546,11 @@ async fn pull_requests_are_read_as_the_user() {
     let said = server.get("/api/pull/o/r/7/said").await.json::<Value>();
     let hunk = &said["reviewThreads"]["nodes"][0]["hunk"]["nodes"][0]["diffHunk"];
     assert_eq!(hunk, "2\n3\n4\n5");
+    // Those after the first 100 are read too, up to one that is refused.
+    let threads = said["reviewThreads"]["nodes"].as_array().unwrap().iter();
+    let ids: Vec<&Value> = threads.map(|t| &t["id"]).collect();
+    assert_eq!(ids, [&Value::Null, &json!("T2"), &json!("T3")]);
+    assert_eq!(said["reviewThreads"]["totalCount"], 4);
     let gone = server.get("/api/pull/o/r/8/said").await;
     gone.assert_status_not_found();
     server
@@ -1861,6 +1914,9 @@ async fn commits_blame_and_releases_are_read() {
     // GitHub's own paths lead to the pages, and the pages are the app's.
     for (path, to) in [
         ("/o/r/commits", "/commits/o/r"),
+        ("/commit/o/r", "/commits/o/r"),
+        ("/issue/o/r", "/issues/o/r"),
+        ("/run/o/r", "/runs/o/r"),
         ("/o/r/commits/main", "/commits/o/r?ref=main"),
         (
             "/o/r/commits/main/src/a.rs",

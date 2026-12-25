@@ -15,6 +15,7 @@ pub fn routes() -> Router<State> {
         .route("/{owner}/{repo}/branches", get(github_branches_path))
         .route("/{owner}/{repo}/tags", get(github_releases_path))
         .route("/{owner}/{repo}/commits", get(github_commits_path))
+        .route("/commit/{owner}/{repo}", get(github_commits_path))
         .route("/{owner}/{repo}/commits/{*rest}", get(github_history_path))
         .route("/{owner}/{repo}/blame/{*rest}", get(github_blame_path))
         .route("/{owner}/{repo}/releases", get(github_releases_path))

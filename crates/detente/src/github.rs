@@ -902,8 +902,19 @@ query($owner: String!, $name: String!, $number: Int!) {
           ... on RemovedFromMergeQueueEvent { createdAt actor { login } reason }
         }
       }
-      reviewThreads(first: 100) {
-        totalCount
+      reviewThreads(first: 100) { totalCount pageInfo { hasNextPage endCursor } }
+    }
+  }
+}"#;
+
+/// A pull request's review threads, 100 after `$after`: by far the slowest of what was said, so
+/// they are read beside the rest, which says where the second 100 begin.
+pub const PULL_THREADS: &str = r#"
+query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      reviewThreads(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
         nodes {
           id isResolved isOutdated path line startLine diffSide subjectType
           hunk: comments(first: 1) { nodes { diffHunk } }

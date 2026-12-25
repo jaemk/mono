@@ -1216,6 +1216,18 @@ test("files come a hundred at a time, and their rows as they come near", async (
   const many = Array.from({ length: 100 }, (_, i) => file(`f${i}.rs`));
   const given = answers(pull({ changedFiles: 101, reviewThreads: { totalCount: 0, nodes: [] } }), many, [500, {}]);
   given["/api/pull/o/r/7/files?page=2"] = [file("last.rs", { additions: 5000 })];
+  // The others are asked for as soon as their number is known, not once what was said is here.
+  const asked = [];
+  let before;
+  const said = () => new Promise((done) => { setTimeout(() => { before = [...asked]; done(given["/api/pull/o/r/7"]); }, 50); });
+  await page("/pr/o/r/7", given, (w) => {
+    const { fetch } = w;
+    w.fetch = async (url, options) => {
+      asked.push(url.split("/").at(-1));
+      return url.endsWith("/said") ? { ok: true, status: 200, json: said } : fetch(url, options);
+    };
+  });
+  assert.ok(before.includes("files?page=2") && !asked.includes("files?page=3"), before.join());
   let seen;
   const { view, bar, scrolled } = await page("/pr/o/r/7", given, (window) => {
     window.IntersectionObserver = class {
@@ -3524,6 +3536,15 @@ test("unchanged lines are shown, and images before and after", async () => {
   assert.deepEqual(indents("x"), ["", "", "x"]);
   assert.deepEqual(indents(""), ["", "", ""]);
   assert.ok(made.code("", null).querySelector("br"), "an empty line is copied as one, without a space");
+  // A long first word is held to its indent, whatever it is part of.
+  const held = (text, path) => {
+    const cell = made.code(text, made.grammar(path));
+    return [cell.querySelector(".indent")?.textContent, cell.textContent === text];
+  };
+  assert.deepEqual(held("\t  self.a_name_as_long_as_the_line(x)", "a.rs"), ["\t  ", true]);
+  assert.deepEqual(held('    "a string as long as the line"', "a.rs"), [undefined, true]);
+  assert.deepEqual(held('    "a_string_as_long_as_the_line"', "a.rs"), ["    ", true]);
+  assert.deepEqual(held("a_name_as_long_as_the_line_is", "a.rs"), [undefined, true]);
 
   // Long lines wrap unless that is turned off, which the next visit keeps.
   const wrap = view.querySelector(".wrap input");
