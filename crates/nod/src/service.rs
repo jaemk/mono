@@ -14,7 +14,7 @@ use tracing::{debug, error, info};
 use crate::{agents, handlers, mcp, sweep, State};
 
 /// Pages of the app, all served the same shell (NOD-1).
-const PAGES: [&str; 16] = [
+const PAGES: [&str; 15] = [
     "/",
     "/ask",
     "/decide",
@@ -27,7 +27,6 @@ const PAGES: [&str; 16] = [
     "/more",
     "/account",
     "/agents",
-    "/connect",
     "/r/{id}",
     "/join/{token}",
     "/reset/{token}",
@@ -38,9 +37,11 @@ where
     S: Clone + Send + Sync + 'static,
     State: axum::extract::FromRef<S>,
 {
-    let mut pages = Router::new();
+    // an app that was given the address of nod on a shared host is answered
+    // there, so its page doesn't move with the others (NOD-73)
+    let mut pages = Router::new().route("/connect", get(handlers::index));
     for page in PAGES {
-        pages = pages.route(page, get(handlers::index));
+        pages = pages.route(page, get(handlers::page));
     }
     // no other site may frame a page and have its buttons pressed (NOD-68)
     pages = pages.layer(SetResponseHeaderLayer::overriding(

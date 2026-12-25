@@ -466,6 +466,21 @@ test("mapour answers when enabled, and is not mounted otherwise", async () => {
 // nod (mounted only when NOD_ENABLED=true; read only, households are private)
 // ---------------------------------------------------------------------------
 
+const NOD = "https://needanod.com";
+
+/** One of nod's pages under /nod: where nod has its own host, that leads to
+ *  the same page there. */
+async function nodPage(c, path, what) {
+  const resp = await c.get(path);
+  assert.equal(resp.headers.get("x-robots-tag"), "noindex");
+  if (!HOSTS && resp.status === 200) return expectStatus(resp, 200, what);
+  await expectStatus(resp, 308, what);
+  const to = new URL(resp.headers.get("location"));
+  assert.equal(to.pathname + to.search, path.slice("/nod".length) || "/", what);
+  if (HOSTS) assert.equal(to.origin, NOD, what);
+  return expectStatus(await new Client(to.origin).get(to.pathname + to.search), 200, what);
+}
+
 test("nod answers when enabled, and is not mounted otherwise", async () => {
   const c = new Client();
   const me = await c.get("/nod/api/me");
@@ -476,10 +491,8 @@ test("nod answers when enabled, and is not mounted otherwise", async () => {
   }
   const err = JSON.parse(await expectStatus(me, 401, "anonymous nod me"));
   assert.equal(err.code, "unauthorized");
-  const pageResp = await c.get("/nod");
-  assert.equal(pageResp.headers.get("x-robots-tag"), "noindex");
-  const page = await expectStatus(pageResp, 200, "nod page");
-  assert.match(page, /<title>nod<\/title>/);
+  const page = await nodPage(c, "/nod", "nod page");
+  assert.match(page, /<title>(nod|Need a Nod)<\/title>/);
   assert.match(page, /property="og:title"/, "an invite link says what nod is where it's sent");
   for (const id of ["view", "tabs", "toast"]) assert.ok(page.includes(`id="${id}"`), `nod page has #${id}`);
   expectRedirect(await c.get("/nod/"), "/nod", "nod trailing slash");
@@ -497,7 +510,8 @@ test("nod answers when enabled, and is not mounted otherwise", async () => {
   const script = await expectStatus(await c.get("/nod/static/app.js"), 200, "nod app.js");
   for (const word of ["/push/subscribe", "createNod", "not-bought", "I returned it", "sameThing", "Things you want", "Getting started"]) assert.ok(script.includes(word), `nod app.js ${word}`);
   await c.json("GET", "/nod/api/push/key", {}, 401);
-  await expectStatus(await c.get("/nod/wants"), 200, "nod wants page");
+  await nodPage(c, "/nod/wants", "nod wants page");
+  await nodPage(c, "/nod/ask?title=a%20lamp", "nod ask page");
   await c.json("GET", "/nod/api/wants", {}, 401);
 });
 
@@ -528,7 +542,7 @@ test("nod tells agents how to connect, and lets none in without that", async () 
   assert.equal(opened.headers.get("location"), "/nod/agents");
   await expectStatus(opened, 303, "nod mcp in a browser");
   await expectStatus(await c.get("/nod/mcp", { headers: { accept: "text/html, */*" } }), 405, "nod mcp from an app");
-  await expectStatus(await c.get("/nod/agents"), 200, "nod agents page");
+  await nodPage(c, "/nod/agents", "nod agents page");
   // an app that sends people somewhere else can't register, be it another
   // project at Google's address
   for (const uri of ["https://example.com/callback", "https://oauth-redirect.googleusercontent.com/r/some-project"]) {
@@ -543,7 +557,7 @@ test("nod tells agents how to connect, and lets none in without that", async () 
 });
 
 test("nod answers at the root of its own host", { skip: !HOSTS }, async () => {
-  const own = "https://needanod.com";
+  const own = NOD;
   const c = new Client(own);
   const pageResp = await c.get("/");
   assert.equal(pageResp.headers.get("x-robots-tag"), "noindex");

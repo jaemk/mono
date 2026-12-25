@@ -53,6 +53,12 @@ impl State {
             site: Arc::new(Site::own(&self.config)?),
         })
     }
+
+    /// Where the pages are instead, if they aren't here: at nod's own host
+    /// once it has one.
+    pub fn moved_to(&self) -> Option<Site> {
+        Site::own(&self.config).filter(|own| *own != *self.site)
+    }
 }
 
 impl Deref for State {
