@@ -1770,7 +1770,8 @@
     };
     const commit = async (all) => {
       const sent = { commit: page.tip || page.pull.headRefOid, items: all.map((s) => moved(s)) };
-      const done = await send(`${page.api}/suggestions`, sent);
+      page.committing = true;
+      const done = await send(`${page.api}/suggestions`, sent).finally(() => { page.committing = false; });
       page.tip = done.commit;
       for (const s of all) {
         const lines = s.text ? s.text.replace(/\n$/, "").split("\n").length : 0;
@@ -3136,9 +3137,13 @@
       if (document.visibilityState === "hidden" || asking || over || Date.now() < limitedUntil) return;
       asking = true;
       const { state } = page.pull;
+      const tip = () => page.tip || page.pull.headRefOid;
+      const was = tip();
       try {
         const now = await ask(`${page.issue ? page.api.replace("/pull/", "/issue/") : page.api}/head`);
-        const moved = !page.issue && now.headRefOid !== (page.tip || page.pull.headRefOid);
+        const moved = !page.issue && ![was, tip()].includes(now.headRefOid);
+        // It may be the reader's own commit, which the page is not told of yet.
+        if (moved && page.committing) return;
         if (moved) page.moved = true;
         // The reader changes it here as well: before the page knows of it, or while this was asked.
         if (moved || (!acts && ![state, page.pull.state].includes(now.state))) {
