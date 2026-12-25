@@ -33,6 +33,7 @@ fn layer_of(pull: &Value) -> Value {
         "number": pull["number"], "title": pull["title"], "state": pull["state"],
         "isDraft": pull["isDraft"], "base": pull["baseRefName"], "branch": pull["headRefName"],
         "checks": pull["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["state"],
+        "commits": pull["commits"]["totalCount"],
         "reviewDecision": pull["reviewDecision"], "mergeable": pull["mergeable"],
         "mergeStateStatus": pull["mergeStateStatus"], "queued": pull["isInMergeQueue"] == true,
         "stack": entry["stack"]["number"], "position": entry["position"],

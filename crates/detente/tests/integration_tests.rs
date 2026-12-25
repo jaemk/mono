@@ -155,6 +155,18 @@ async fn graphql(
                 { "path": b, "viewerViewedState": if last { "DISMISSED" } else { "UNVIEWED" } },
             ],
         } } } })
+    } else if query.contains("commits(last: 100)") {
+        let commit = |oid: &str, rollup: Value| json!({ "commit": { "oid": oid, "statusCheckRollup": rollup } });
+        let went = |state: &str| json!({ "state": state });
+        let nodes = json!([
+            commit("a1", went("FAILURE")),
+            commit("b2", Value::Null),
+            commit("c3", went("SUCCESS"))
+        ]);
+        match body["variables"]["number"] == 7 {
+            true => json!({ "repository": { "pullRequest": { "commits": { "nodes": nodes } } } }),
+            false => json!({ "repository": { "pullRequest": null } }),
+        }
     } else if query.contains("reviewThreads(last: 50)") {
         json!({ "repository": { "pullRequest": { "reviewThreads": { "nodes": [
             { "id": "T1", "comments": { "nodes": [{ "id": "PRRC_1" }] } },
@@ -285,7 +297,7 @@ fn chained((number, base, position): (u32, &str, u64)) -> Value {
         "headRefName": if number == 70 { "main".to_owned() } else { format!("b{number}") },
         "reviewDecision": "APPROVED", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
         "isInMergeQueue": false,
-        "commits": { "nodes": [{ "commit": { "statusCheckRollup": { "state": "SUCCESS" } } }] },
+        "commits": { "totalCount": 2, "nodes": [{ "commit": { "statusCheckRollup": { "state": "SUCCESS" } } }] },
         "stackEntry": if position == 0 { Value::Null } else { entry },
     })
 }
@@ -1989,7 +2001,13 @@ async fn commits_and_the_files_of_a_range_are_read() {
     }] }));
     assert_eq!(asked(&github, "compare"), [json!(format!("{a}...{b}"))]);
     let one = server.get(&format!("/api/pull/o/r/7/range?to={a}")).await;
-    one.assert_json(&json!({ "diverged": false, "base": "b".repeat(40), "files": [] }));
+    // One commit says what it is, with its whole message.
+    one.assert_json(
+        &json!({ "diverged": false, "base": "b".repeat(40), "files": [], "commit": {
+            "sha": "c".repeat(40), "message": "fix it", "body": "and why",
+            "author": "ann", "date": "2026-12-20",
+        } }),
+    );
     assert_eq!(asked(&github, "commit"), [json!(a)]);
     // DWEB-34: where the changes start, for the images before them.
     let base = server
@@ -2009,6 +2027,42 @@ async fn commits_and_the_files_of_a_range_are_read() {
         let refused = server.get(&format!("/api/pull/o/r/7/range?{query}")).await;
         refused.assert_status_not_found();
     }
+}
+
+/// DWEB-93
+#[tokio::test]
+async fn how_the_checks_of_a_pull_requests_commits_went_is_read() {
+    let (server, _) = site(ORIGIN).await;
+    let at = "/api/pull/o/r/7/commits/checks";
+    server.get(at).await.assert_status_unauthorized();
+    sign_in(&server).await;
+    let went = server.get(at).await;
+    went.assert_json(&json!({ "a1": "FAILURE", "c3": "SUCCESS" }));
+    for gone in [
+        "/api/pull/o/r/8/commits/checks",
+        "/api/pull/o/a%20b/7/commits/checks",
+    ] {
+        server.get(gone).await.assert_status_not_found();
+    }
+}
+
+/// DWEB-93
+#[tokio::test]
+async fn a_github_link_to_a_pull_requests_commit_opens_it_there() {
+    let (server, _) = site(ORIGIN).await;
+    for (path, to) in [
+        ("commits/abc1234", "/pr/jaemk/mono/39?commit=abc1234"),
+        ("changes/abc1234", "/pr/jaemk/mono/39?commit=abc1234"),
+        ("commits", "/pr/jaemk/mono/39"),
+        ("changes/abc1234..def5678", "/pr/jaemk/mono/39"),
+        ("commits/abc1234%26x=1", "/pr/jaemk/mono/39"),
+    ] {
+        let response = server.get(&format!("/jaemk/mono/pull/39/{path}")).await;
+        response.assert_status(StatusCode::SEE_OTHER);
+        assert_eq!(location(&response), to, "{path}");
+    }
+    let refused = server.get("/a%20b/c/pull/1/commits/abc1234").await;
+    assert!(refused.status_code().is_client_error());
 }
 
 /// DWEB-92
@@ -2747,7 +2801,7 @@ async fn a_stack_is_read_from_the_bottom_up() {
             "number": 22, "title": "change 22", "state": "OPEN", "isDraft": false, "base": "b21",
             "branch": "b22", "checks": "SUCCESS", "reviewDecision": "APPROVED",
             "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "queued": false,
-            "stack": 5, "position": 2, "size": 3, "behind": 86,
+            "stack": 5, "position": 2, "size": 3, "behind": 86, "commits": 2,
         })
     );
     assert_eq!(stack["layers"][2]["behind"], 2);

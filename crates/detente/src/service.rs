@@ -137,7 +137,10 @@ pub fn router(state: State) -> Router {
         .route("/{owner}/{repo}/issues/new", get(github_new_issue_path))
         .route("/{owner}/{repo}/compare/{*range}", get(github_compare_path))
         .route("/{owner}/{repo}/pull/{number}", get(github_path))
-        .route("/{owner}/{repo}/pull/{number}/{*rest}", get(github_path))
+        .route(
+            "/{owner}/{repo}/pull/{number}/{*rest}",
+            get(github_path_within),
+        )
         .merge(editing::routes())
         .merge(finding::routes())
         .merge(inbox::routes())
@@ -159,6 +162,10 @@ pub fn router(state: State) -> Router {
         .route("/api/pull/{owner}/{repo}/{number}/files", get(files))
         .route("/api/pull/{owner}/{repo}/{number}/viewed", get(viewed))
         .route("/api/pull/{owner}/{repo}/{number}/commits", get(commits))
+        .route(
+            "/api/pull/{owner}/{repo}/{number}/commits/checks",
+            get(commit_checks),
+        )
         .route("/api/pull/{owner}/{repo}/{number}/threads", get(threads))
         .route("/api/pull/{owner}/{repo}/{number}/range", get(range))
         .route("/api/pull/{owner}/{repo}/{number}/base", get(merge_base))
@@ -283,6 +290,26 @@ async fn github_path(Path(named): Path<Named>) -> Response {
         ))
         .into_response(),
         false => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// The GitHub path of a part of a pull request: one of its commits, or the whole (DWEB-93).
+async fn github_path_within(
+    Path((owner, repo, number, rest)): Path<(String, String, u32, String)>,
+) -> Response {
+    let named = Named {
+        owner,
+        repo,
+        number,
+    };
+    let sha = (rest.strip_prefix("commits/")).or_else(|| rest.strip_prefix("changes/"));
+    match sha.filter(|sha| named.ok() && sha_ok(sha)) {
+        Some(sha) => Redirect::to(&format!(
+            "/pr/{}/{}/{number}?commit={sha}",
+            named.owner, named.repo
+        ))
+        .into_response(),
+        None => github_path(Path(named)).await,
     }
 }
 
@@ -1216,6 +1243,33 @@ async fn commits(
     (jar, Json(Value::Array(found))).into_response()
 }
 
+/// How the checks of the pull request's last 100 commits went, by their SHAs (DWEB-93).
+async fn commit_checks(
+    AxumState(state): AxumState<State>,
+    Path(named): Path<Named>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    if !named.ok() {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
+        return refusal;
+    }
+    let (token, variables) = (&session.token, named.variables());
+    let read = github::graphql(&state, token, github::COMMIT_CHECKS, variables).await;
+    let found = read.and_then(|read| {
+        let commits = &read["repository"]["pullRequest"]["commits"]["nodes"];
+        let commits = commits.as_array().ok_or(github::Error::NotFound)?.iter();
+        let checked = |of: &Value| {
+            let commit = &of["commit"];
+            let went = commit["statusCheckRollup"]["state"].as_str()?;
+            Some((commit["oid"].as_str()?.to_owned(), went.into()))
+        };
+        Ok(Value::Object(commits.filter_map(checked).collect()))
+    });
+    answer(&state, jar, found)
+}
+
 /// A commit GitHub lists, as the page shows it.
 fn commit_row(c: &Value) -> Value {
     let message = c["commit"]["message"].as_str().unwrap_or_default();
@@ -1226,6 +1280,15 @@ fn commit_row(c: &Value) -> Value {
         "author": author, "date": c["commit"]["author"]["date"],
     });
     pictured(row, &c["author"]["avatar_url"])
+}
+
+/// A commit read by itself: as it is listed, with the rest of its message.
+fn commit_whole(c: &Value) -> Value {
+    let mut row = commit_row(c);
+    let message = c["commit"]["message"].as_str().unwrap_or_default();
+    let body = message.split_once('\n').map_or("", |(_, body)| body.trim());
+    row["body"] = body.into();
+    row
 }
 
 /// `row` with its author's picture, where GitHub gives one.
@@ -1297,13 +1360,11 @@ async fn changes(
             })
         }
         None => {
-            let message = r["commit"]["message"].as_str().unwrap_or_default();
-            let (title, body) = message.split_once('\n').unwrap_or((message, ""));
-            let row = commit_row(&r);
+            let row = commit_whole(&r);
             let parents = r["parents"].as_array().into_iter().flatten();
             let parents: Vec<&Value> = parents.map(|p| &p["sha"]).collect();
             json!({
-                "title": title, "body": body.trim(), "files": files_of(&r["files"]),
+                "title": row["message"], "body": row["body"], "files": files_of(&r["files"]),
                 "url": r["html_url"], "base": r["parents"][0]["sha"], "head": r["sha"],
                 "author": row["author"], "date": row["date"], "commits": [],
                 "avatarUrl": row["avatarUrl"], "parents": parents,
@@ -1502,7 +1563,7 @@ struct Range {
     to: String,
 }
 
-/// The files changed from one commit to another, or by one commit (DWEB-24).
+/// The files changed from one commit to another, or by one commit, with that `commit` (DWEB-24).
 async fn range(
     AxumState(state): AxumState<State>,
     Path(named): Path<Named>,
@@ -1526,7 +1587,13 @@ async fn range(
             Some(_) => &r["merge_base_commit"]["sha"],
             None => &r["parents"][0]["sha"],
         };
-        json!({ "files": files_of(&r["files"]), "diverged": r["status"] == "diverged", "base": base })
+        let mut found = json!({
+            "files": files_of(&r["files"]), "diverged": r["status"] == "diverged", "base": base,
+        });
+        if from.is_none() {
+            found["commit"] = commit_whole(&r);
+        }
+        found
     });
     answer(&state, jar, found)
 }

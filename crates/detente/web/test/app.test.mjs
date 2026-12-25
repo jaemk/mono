@@ -300,6 +300,7 @@ test("a page that fails leads to the same thing on GitHub", async () => {
   };
   const said = (path) => `no ${path}`;
   assert.deepEqual(await there("/pr/o/r/7"), ["https://github.com/o/r/pull/7", "_blank", said("/api/pull/o/r/7"), false]);
+  assert.deepEqual((await there("/pr/o/r/7?commit=abc1234"))[0], "https://github.com/o/r/pull/7/commits/abc1234");
   assert.deepEqual(await there("/pr/o/r"), ["https://github.com/o/r/pulls", "_blank", said("/api/search?q=repo%3Ao%2Fr+is%3Aopen+sort%3Aupdated-desc"), false]);
   assert.deepEqual((await there("/issues/o/r"))[0], "https://github.com/o/r/issues");
   assert.deepEqual(await there("/issue/o/r/9"), ["https://github.com/o/r/issues/9", "_blank", said("/api/issue/o/r/9"), false]);
@@ -1287,18 +1288,18 @@ test("lines are commented on, and the pull request reviewed", async () => {
 });
 
 test("the files show all changes, those since your last review, or one commit's", async () => {
-  const [c3, c2] = ["c3".padEnd(40, "0"), "c2".padEnd(40, "0")];
-  const given = answers(pull({ headRefOid: c3, viewerLatestReview: { commit: { oid: "c1" } } }), [file("a.rs")]);
-  given["/api/pull/o/r/7/commits"] = [{ sha: c3, message: "third" }, { sha: c2, message: "second" }, { sha: "c1", message: "first" }];
-  given[`/api/pull/o/r/7/range?from=c1&to=${c3}`] = { files: [file("b.rs")], diverged: true };
+  const [c3, c2, c1] = ["c3", "c2", "c1"].map((c) => c.padEnd(40, "0"));
+  const given = answers(pull({ headRefOid: c3, viewerLatestReview: { commit: { oid: c1 } } }), [file("a.rs")]);
+  given["/api/pull/o/r/7/commits"] = [{ sha: c3, message: "third" }, { sha: c2, message: "second" }, { sha: c1, message: "first" }];
+  given[`/api/pull/o/r/7/range?from=${c1}&to=${c3}`] = { files: [file("b.rs")], diverged: true };
   given[`/api/pull/o/r/7/range?to=${c2}`] = { files: [], diverged: false };
   const image = file("logo.png", { patch: undefined, status: "modified" });
-  given["/api/pull/o/r/7/range?to=c1"] = { files: [image], diverged: false, base: "c0" };
+  given[`/api/pull/o/r/7/range?to=${c1}`] = { files: [image], diverged: false, base: "c0" };
   const { view, window } = await page("/pr/o/r/7", given);
   await settle(window);
   const select = view.querySelector(".range select");
   assert.deepEqual([...select.options].map((o) => o.textContent),
-    ["All changes", "Since your last review (2 new commits)", "c300000 third", "c200000 second", "c1 first"]);
+    ["All changes", "Since your last review (2 new commits)", "c300000 third", "c200000 second", "c100000 first"]);
   const pick = async (value) => {
     select.value = value;
     select.dispatchEvent(new window.Event("change"));
@@ -1314,9 +1315,9 @@ test("the files show all changes, those since your last review, or one commit's"
   await pick(c2);
   assert.match(view.textContent, /No files changed/);
   // A commit's images are of it and the one before it.
-  await pick("c1");
+  await pick(c1);
   assert.deepEqual([...view.querySelectorAll("img")].map((i) => i.getAttribute("src")).filter((src) => src?.includes("/raw?")),
-    ["c0", "c1"].map((ref) => `/api/pull/o/r/7/raw?path=logo.png&ref=${ref}`));
+    ["c0", c1].map((ref) => `/api/pull/o/r/7/raw?path=logo.png&ref=${ref}`));
   await pick("");
   assert.deepEqual(files(), ["a.rs"]);
   assert.ok(view.querySelector(".file button.n"));
@@ -1450,9 +1451,10 @@ test("the changes since a review take comments on the lines all changes have too
   await pickRange(shown, "since");
   assert.deepEqual(here(), ["file", "lines 1-3", "Pending on line 4", "line 9"]);
   // A commit's are only read.
-  given["/api/pull/o/r/7/range?to=c1"] = { files: [file("a.rs", { patch: SINCE })] };
-  view.querySelector(".range select").append(new window.Option("c1", "c1"));
-  await pickRange(shown, "c1");
+  const first = "1".repeat(40);
+  given[`/api/pull/o/r/7/range?to=${first}`] = { files: [file("a.rs", { patch: SINCE })] };
+  view.querySelector(".range select").append(new window.Option("first", first));
+  await pickRange(shown, first);
   assert.deepEqual([view.querySelector(".file button.n"), here().length], [null, 0]);
   tap("a", view.querySelector(".file"));
   assert.equal(view.querySelector(".picked, .gap.note"), null);
@@ -1483,6 +1485,300 @@ test("what is written on lines the changes since a review do not show is kept fo
   assert.deepEqual(Object.keys(JSON.parse(window.localStorage.getItem("writing:o/r/7"))).sort(), Object.keys(kept).sort());
   await pickRange(shown, "");
   assert.deepEqual(boxes().sort(), ["far", "left", "moved", "removed", "same", "three", "whole"]);
+});
+
+/** The commits of #7, newest first, as `/commits` gives them. */
+const [THIRD, SECOND, FIRST] = ["3a", "2b", "1c"].map((c) => c.repeat(20));
+const COMMITS = [
+  { sha: THIRD, message: "Handle an empty `list`", author: "ann", date: when, avatarUrl: "https://avatars.example/u/1?v=4" },
+  { sha: SECOND, message: "Read the list", author: "Bo Li", date: when, avatarUrl: null },
+  { sha: FIRST, message: "Add the list", author: null, date: null, avatarUrl: null },
+];
+/** What #7 of three commits is asked for, the second one with a message of its own. */
+const committed = (extra = {}, commits = COMMITS) => ({
+  ...answers(pull({ headRefOid: THIRD, changedFiles: 1, commits: { totalCount: 3, nodes: [{ commit: { statusCheckRollup: { state: "SUCCESS", contexts: { nodes: [] } } } }] }, ...extra }), [file("a.rs")]),
+  "/api/pull/o/r/7/commits": commits,
+  "/api/pull/o/r/7/commits/checks": { [SECOND]: "FAILURE", [THIRD]: "PENDING" },
+  ...Object.fromEntries(COMMITS.map((c) => [`/api/pull/o/r/7/range?to=${c.sha}`, {
+    files: [file(`${c.sha.slice(0, 2)}.rs`, { additions: 5, deletions: 2 })], diverged: false, base: "0".repeat(40),
+    commit: { ...c, body: c.sha === SECOND ? "It was <b>not</b> read.\n\nFixes #3" : "" } }])),
+});
+const paths = (view) => [...view.querySelectorAll(".file")].map((f) => f.querySelector("button").textContent.match(/^\w+\.rs/)[0]);
+const at = (window) => window.location.pathname + window.location.search;
+const listOf = (view) => [...view.querySelectorAll("details.card")].find((d) => /^Commits/.test(d.querySelector("summary").textContent));
+
+test("the commits are counted in the header, which leads to the list of them", async () => {
+  const given = committed({ viewerLatestReview: { commit: { oid: FIRST } } });
+  const { view, window, asked, scrolled, bar } = await page("/pr/o/r/7", given);
+  await settle(window);
+  const list = listOf(view);
+  assert.deepEqual([list.querySelector("summary").textContent, list.open], ["Commits (3)", false]);
+  const checks = () => asked.filter((a) => a.endsWith("/commits/checks")).length;
+  assert.equal(checks(), 0, "asked for once the list is looked at");
+  button(view.querySelector("header"), "3 commits").click();
+  await settle(window);
+  await settle(window);
+  assert.deepEqual([list.open, scrolled.at(-1) === list, checks()], [true, true, 1]);
+  const rows = [...list.querySelectorAll("a.row")];
+  assert.deepEqual(rows.map((r) => [r.getAttribute("href"), r.querySelector("b").textContent, [...r.querySelector(".facts").children].map((c) => c.textContent).filter(Boolean)]), [
+    [`/pr/o/r/7?commit=${THIRD}`, "Handle an empty list", ["ann, 3h ago", "3a3a3a3", "since your review", "checks passed"]],
+    [`/pr/o/r/7?commit=${SECOND}`, "Read the list", ["Bo Li, 3h ago", "2b2b2b2", "since your review", "checks failed"]],
+    [`/pr/o/r/7?commit=${FIRST}`, "Add the list", ["ghost", "1c1c1c1"]],
+  ]);
+  assert.equal(rows[0].querySelector("b code").textContent, "list");
+  assert.deepEqual(rows.map((r) => r.querySelector("img.avatar")?.src), ["https://avatars.example/u/1?v=4&s=40", undefined, undefined]);
+  // It is reached from the bar as well, wherever one is on the page.
+  list.open = false;
+  button(bar, "More").click();
+  button(window.document, "Commits").click();
+  assert.equal(list.open, true);
+  assert.equal(scrolled.at(-1), list);
+
+  // One is one, and where the number is not known nothing is said of it.
+  const one = await page("/pr/o/r/7", { ...committed({ commits: { totalCount: 1, nodes: [] } }, COMMITS.slice(0, 1)) });
+  await settle(one.window);
+  assert.ok(button(one.view.querySelector("header"), "1 commit"));
+  button(one.view.querySelector("header"), "1 commit").click();
+  await settle(one.window);
+  assert.ok(!one.asked.some((a) => a.endsWith("/commits/checks")), "the head's are the pull request's");
+  const unknown = await page("/pr/o/r/7", committed({ commits: { nodes: [] } }));
+  await settle(unknown.window);
+  assert.doesNotMatch(unknown.view.querySelector("header").textContent, /commit/);
+  assert.equal(listOf(unknown.view).querySelector("summary").textContent, "Commits (3)");
+});
+
+test("a commit is a tap away, says the whole of itself, and leads to those beside it", async () => {
+  const { view, window, asked, scrolled } = await page("/pr/o/r/7", committed());
+  await settle(window);
+  const one = view.querySelector(".one");
+  assert.deepEqual([one.hidden, view.querySelector(".steps")], [true, null]);
+  listOf(view).querySelectorAll("a.row")[1].click();
+  await settle(window);
+  await settle(window);
+  assert.equal(at(window), `/pr/o/r/7?commit=${SECOND}`);
+  assert.deepEqual([one.hidden, scrolled.at(-1), paths(view)], [false, view.querySelector(".range"), ["2b.rs"]]);
+  assert.equal(one.querySelector("h2").textContent, "Read the list");
+  assert.equal(one.querySelector(".message").textContent, "It was <b>not</b> read.\n\nFixes #3", "as it was written");
+  assert.deepEqual([...one.querySelector(".facts").children].map((c) => c.textContent), ["Bo Li, 3h ago", "2b2b2b2 on GitHub", "2 of 3", "1 file", "+5", "-2", "checks failed"]);
+  assert.equal(one.querySelector(".facts a").href, `https://github.com/o/r/pull/7/commits/${SECOND}`);
+  assert.equal(view.querySelector(".range select").value, SECOND);
+  assert.equal(listOf(view).querySelector("[aria-current]").getAttribute("href"), `/pr/o/r/7?commit=${SECOND}`);
+  assert.equal(view.querySelector(".file button.n"), null, "it is only read");
+
+  // Under its files too, those beside it are a tap away, by name.
+  const steps = () => [...view.querySelectorAll(".steps a")].map((a) => [a.textContent, a.getAttribute("href")]);
+  assert.deepEqual(steps(), [["Previous commitAdd the list", `/pr/o/r/7?commit=${FIRST}`], ["Next commitHandle an empty list", `/pr/o/r/7?commit=${THIRD}`]]);
+  const go = async (label) => {
+    const link = [...one.querySelectorAll(".buttons > *")].find((b) => b.textContent === label);
+    link.focus();
+    link.click();
+    await settle(window);
+    await settle(window);
+  };
+  await go("Next");
+  assert.deepEqual([at(window), paths(view), one.querySelector("h2").textContent], [`/pr/o/r/7?commit=${THIRD}`, ["3a.rs"], "Handle an empty list"]);
+  // The newest has none after it: all changes are what is next.
+  assert.equal(one.querySelector("[aria-label='Next commit']").disabled, true);
+  assert.deepEqual(steps()[1], ["Back toAll changes", "/pr/o/r/7"]);
+  assert.match(one.querySelector(".facts").textContent, /3 of 3.*checks passed/, "the head's checks are the pull request's");
+  await go("Previous");
+  assert.equal(window.document.activeElement.textContent, "Previous", "the keyboard stays where it was");
+  await go("Previous");
+  assert.deepEqual([at(window), one.querySelector("[aria-label='Previous commit']").disabled, one.querySelector(".message")], [`/pr/o/r/7?commit=${FIRST}`, true, null]);
+  assert.equal(steps().length, 1);
+  assert.equal(asked.filter((a) => a.endsWith(`range?to=${SECOND}`)).length, 1, "what was read stays");
+  await go("All changes");
+  assert.deepEqual([at(window), one.hidden, paths(view), view.querySelector(".steps")], ["/pr/o/r/7", true, ["a.rs"], null]);
+  assert.equal(listOf(view).querySelector("[aria-current]"), null);
+
+  // Opened in a new tab, or leading elsewhere, a link is the browser's.
+  const before = window.history.length;
+  const row = listOf(view).querySelector("a.row");
+  const tap = (link, how) => link.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true, ...how }));
+  assert.deepEqual([tap(row, { ctrlKey: true }), tap(row, { button: 1 }), window.history.length], [true, true, before]);
+});
+
+test("going back leaves a commit, and its address opens it again", async () => {
+  const { view, window, scrolled } = await page("/pr/o/r/7", committed({ viewerLatestReview: { commit: { oid: FIRST } } }));
+  await settle(window);
+  const back = async (by = -1) => {
+    window.history.go(by);
+    for (let i = 0; i < 8; i++) await settle(window);
+  };
+  listOf(view).querySelectorAll("a.row")[0].click();
+  await settle(window);
+  [...view.querySelectorAll(".one .buttons a")].find((a) => a.textContent === "Previous").click();
+  await settle(window);
+  assert.equal(at(window), `/pr/o/r/7?commit=${SECOND}`);
+  await back();
+  assert.deepEqual([at(window), paths(view)], [`/pr/o/r/7?commit=${THIRD}`, ["3a.rs"]]);
+  await back();
+  assert.deepEqual([at(window), paths(view), view.querySelector(".one").hidden], ["/pr/o/r/7", ["a.rs"], true]);
+  assert.equal(scrolled.at(-1), 0, "to where the page was left");
+  // One left by going back has no place kept, and shows from its start.
+  await back(2);
+  assert.deepEqual([at(window), paths(view)], [`/pr/o/r/7?commit=${SECOND}`, ["2b.rs"]]);
+  assert.equal(scrolled.at(-1), view.querySelector(".range"));
+
+  // Opened by its address, the files are the commit's from the start, however short its name is there.
+  const straight = await page(`/pr/o/r/7?commit=${SECOND.slice(0, 7)}`, { ...committed(), [`/api/pull/o/r/7/range?to=${SECOND.slice(0, 7)}`]: committed()[`/api/pull/o/r/7/range?to=${SECOND}`] });
+  await settle(straight.window);
+  assert.deepEqual([paths(straight.view), straight.view.querySelector(".range select").value, straight.view.querySelector(".one h2").textContent], [["2b.rs"], SECOND, "Read the list"]);
+  assert.match(straight.view.querySelector(".one .facts").textContent, /2 of 3/);
+  assert.ok(straight.scrolled.includes(straight.view.querySelector(".range")));
+  assert.ok(!straight.asked.some((a) => /raw/.test(a)));
+  // Refreshed in place it stays the one shown.
+  straight.top.querySelector("[aria-label=Refresh]").click();
+  for (let i = 0; i < 4; i++) await settle(straight.window);
+  assert.deepEqual(paths(straight.view), ["2b.rs"]);
+  // So are those since a review, which is nothing where there was none.
+  const since = { ...committed({ viewerLatestReview: { commit: { oid: FIRST } } }), [`/api/pull/o/r/7/range?from=${FIRST}&to=${THIRD}`]: { files: [file("new.rs")], diverged: false } };
+  const review = await page("/pr/o/r/7?since=review", since);
+  await settle(review.window);
+  assert.deepEqual([paths(review.view), review.view.querySelector(".range select").value], [["new.rs"], "since"]);
+  const none = await page("/pr/o/r/7?since=review", committed());
+  await settle(none.window);
+  assert.deepEqual([paths(none.view), none.view.querySelector(".range select").value], [["a.rs"], ""]);
+  // What is no name of a commit is not asked for.
+  const odd = await page("/pr/o/r/7?commit=../../x", committed());
+  await settle(odd.window);
+  assert.deepEqual([paths(odd.view), odd.asked.some((a) => a.includes("range"))], [["a.rs"], false]);
+
+  // One a push took away can still be read, and says so.
+  const old = "d".repeat(40);
+  const gone = await page(`/pr/o/r/7?commit=${old}`, { ...committed(), [`/api/pull/o/r/7/range?to=${old}`]: { files: [file("old.rs")], commit: { sha: old, message: "Before the push", body: "", author: "ann", date: when } } });
+  await settle(gone.window);
+  assert.deepEqual(paths(gone.view), ["old.rs"]);
+  assert.match(gone.view.querySelector(".one").textContent, /Before the push.*This commit is not one of the pull request's any more\./s);
+  assert.deepEqual([gone.view.querySelector(".range select").selectedOptions[0].textContent, gone.view.querySelectorAll(".one .buttons button:disabled").length], ["ddddddd Before the push", 2]);
+  // One that can not be read says why where its files would be.
+  const failed = await page(`/pr/o/r/7?commit=${old}`, { ...committed(), [`/api/pull/o/r/7/range?to=${old}`]: [404, { error: "no such commit" }] });
+  await settle(failed.window);
+  assert.match(failed.view.querySelector(".columns").textContent, /no such commit/);
+  assert.equal(failed.view.querySelector(".one h2").textContent, "ddddddd");
+});
+
+test("the start of a commit is gone to again once its files are in, unless the reader moved on", async () => {
+  for (const [moved, times] of [[0, 2], [500, 1]]) {
+    let read;
+    const given = committed();
+    const answer = given[`/api/pull/o/r/7/range?to=${SECOND}`];
+    given[`/api/pull/o/r/7/range?to=${SECOND}`] = new Promise((r) => { read = r; });
+    const { view, window, scrolled } = await page("/pr/o/r/7", given);
+    await settle(window);
+    // jsdom lays nothing out: it is this far down the page.
+    view.querySelector(".range").getBoundingClientRect = () => ({ top: 900 - window.scrollY });
+    listOf(view).querySelectorAll("a.row")[1].click();
+    await settle(window);
+    assert.equal(view.querySelector(".one h2").textContent, "Read the list", "said before the files are here");
+    Object.defineProperty(window, "scrollY", { value: moved });
+    read(answer);
+    await settle(window);
+    await settle(window);
+    assert.deepEqual(paths(view), ["2b.rs"]);
+    assert.equal(scrolled.filter((to) => to === view.querySelector(".range")).length, times);
+  }
+});
+
+test("commits GitHub does not list, and a list that can not be read, lead there", async () => {
+  const many = await page("/pr/o/r/7", committed({ commits: { totalCount: 443, nodes: [] } }));
+  await settle(many.window);
+  const list = listOf(many.view);
+  assert.equal(list.querySelector("summary").textContent, "Commits (443)");
+  assert.match(list.textContent, /GitHub gives 3 of them here\. All 443 are on GitHub$/);
+  assert.equal(list.querySelector("p a").href, "https://github.com/o/r/pull/7/commits");
+  // Where one stands among them all is not known then.
+  list.querySelectorAll("a.row")[1].click();
+  await settle(many.window);
+  assert.doesNotMatch(many.view.querySelector(".one .facts").textContent, / of /);
+
+  const given = { ...committed(), "/api/pull/o/r/7/commits": [502, { error: "GitHub said 502" }] };
+  const { view, window } = await page("/pr/o/r/7", given);
+  await settle(window);
+  assert.match(listOf(view).textContent, /GitHub said 502.*Open on GitHub/);
+  assert.deepEqual(paths(view), ["a.rs"], "the rest is read all the same");
+  given["/api/pull/o/r/7/commits"] = COMMITS;
+  button(listOf(view), "Try again").click();
+  await settle(window);
+  assert.equal(listOf(view).querySelectorAll("a.row").length, 3);
+
+  // A commit made from the page is among them once the page knows of it.
+  const next = committed({ id: "P1", viewerCanUpdate: true, commits: { totalCount: 4, nodes: [] } }, [{ sha: "4".repeat(40), message: "Fourth", author: "me", date: when }, ...COMMITS]);
+  const grown = { ...committed({ id: "P1", viewerCanUpdate: true }), "/api/pull/o/r/7/act": { isDraft: true } };
+  const shown = await page("/pr/o/r/7", grown);
+  await settle(shown.window);
+  Object.assign(grown, next);
+  button(shown.view.querySelector("#merge"), "Convert to draft").click();
+  for (let i = 0; i < 4; i++) await settle(shown.window);
+  assert.equal(listOf(shown.view).querySelectorAll("a.row").length, 4);
+  assert.equal(shown.view.querySelector(".commits.many"), null);
+  assert.ok(button(shown.view.querySelector("header"), "4 commits"));
+});
+
+test("many commits scroll in their list, which opens at the one shown", async () => {
+  const commits = Array.from({ length: 12 }, (_, i) => ({ sha: i.toString(16).repeat(40), message: `Change ${i}`, author: "ann", date: when }));
+  const given = { ...committed({ commits: { totalCount: 12, nodes: [] } }, commits), [`/api/pull/o/r/7/range?to=${commits[9].sha}`]: { files: [file("nine.rs")], commit: { ...commits[9], body: "" } } };
+  const { view, window } = await page(`/pr/o/r/7?commit=${commits[9].sha}`, given);
+  await settle(window);
+  const list = view.querySelector(".commits.many");
+  Object.defineProperty(list.querySelectorAll("a.row")[9], "offsetTop", { value: 700 });
+  button(view.querySelector("header"), "12 commits").click();
+  await settle(window);
+  await settle(window);
+  assert.equal(list.scrollTop, 640);
+});
+
+test("merging says how many commits it is of, by the way it is done", async () => {
+  const repository = { mergeCommitAllowed: true, squashMergeAllowed: true, rebaseMergeAllowed: true, viewerPermission: "WRITE" };
+  const of = async (n, extra = {}, rules = {}) => {
+    const p = pull({ id: "P1", headRefOid: COMMIT, mergeStateStatus: "CLEAN", commits: { totalCount: n, nodes: [] }, ...extra, repository: { ...repository, ...rules } });
+    return (await page("/pr/o/r/7", answers(p, [file("a.rs")]))).view;
+  };
+  /** What the button and the question say with each way to merge. */
+  const says = (view) => ["MERGE", "SQUASH", "REBASE"].map((method) => {
+    const merge = view.querySelector("#merge");
+    const how = merge.querySelector("select");
+    how.value = method;
+    how.dispatchEvent(new (view.ownerDocument.defaultView.Event)("change"));
+    const go = merge.querySelector("select + button");
+    const label = go.textContent;
+    go.click();
+    const asked = merge.querySelector(".sure > span").textContent;
+    button(merge, "Cancel").click();
+    return [label, asked];
+  });
+  const three = await of(3);
+  assert.deepEqual(says(three), [
+    ["Merge 3 commits", "Merge 3 commits into main?"],
+    ["Squash 3 commits and merge", "Squash 3 commits into main?"],
+    ["Rebase 3 commits and merge", "Rebase 3 commits onto main?"],
+  ]);
+  assert.equal(three.querySelector("#review h2").textContent, "Your review of 3 commits");
+  const one = await of(1);
+  assert.deepEqual(says(one), [
+    ["Merge 1 commit", "Merge 1 commit into main?"],
+    ["Squash 1 commit and merge", "Squash 1 commit into main?"],
+    ["Rebase 1 commit and merge", "Rebase 1 commit onto main?"],
+  ]);
+  assert.equal(one.querySelector("#review h2").textContent, "Your review of 1 commit");
+  // An admin merging past the rules is told so as well.
+  assert.deepEqual(says(await of(3, { mergeStateStatus: "BLOCKED" }, { viewerPermission: "ADMIN" })).map(([label]) => label),
+    ["Merge 3 commits anyway", "Squash 3 commits anyway", "Rebase 3 commits anyway"]);
+  // Into a queue, which has its own way to merge.
+  assert.ok(button(await of(3, { isMergeQueueEnabled: true }), "Add 3 commits to the merge queue"));
+  // A stack is of the commits of each merged with it.
+  const layers = (more) => ({ ...STACK, layers: [layer(5, { state: "MERGED", commits: 9 }), layer(6, { commits: 2, ...more }), layer(7, { commits: 3 }), layer(8, { commits: 4 })] });
+  const asks = ({ merge }, label) => {
+    button(merge, label).click();
+    return merge.querySelector(".sure > span").textContent;
+  };
+  assert.equal(asks(await stacked(layers()), "Merge 2 pull requests"), "Merge 5 commits of #6, #7 into main (squash)?");
+  assert.equal(asks(await stacked(layers({ commits: undefined })), "Merge 2 pull requests"), "Merge #6, #7 into main (squash)?");
+  assert.equal(asks(await stacked(layers(), { isMergeQueueEnabled: true }), "Queue 2 pull requests"), "Add 5 commits of #6, #7 to the merge queue of main?");
+  const lowest = { ...STACK, layers: [layer(7, { commits: 3 }), layer(8)] };
+  const counted = { commits: { totalCount: 3, nodes: [] } };
+  assert.equal(asks(await stacked(lowest, counted), "Squash 3 commits and merge"), "Squash 3 commits into main?");
+  assert.equal(asks(await stacked(lowest, { ...counted, isMergeQueueEnabled: true }), "Queue 3 commits to merge"), "Add 3 commits to the merge queue of main?");
 });
 
 test("the changes since a review are only read when all changes could not be, and lead to the threads elsewhere", async () => {
@@ -3196,7 +3492,7 @@ test("a file is commented on and viewed whole, and the conversation says what ha
     "ann closed this", "ann reopened this", "ann merged this into main",
   ]);
   const first = talk.querySelector(".event");
-  assert.equal(first.querySelector("a").getAttribute("href"), `/commit/o/r/${"a".repeat(40)}`);
+  assert.equal(first.querySelector("a").getAttribute("href"), `/pr/o/r/7?commit=${"a".repeat(40)}`);
   assert.ok(talk.querySelector(".event ~ .said"), "what was said later comes after");
   // A merge closes as well, which is not said twice; a close before it is.
   const merged = await page("/pr/o/r/7", answers({ ...p, state: "MERGED" }, files));
@@ -3380,7 +3676,8 @@ test("links to what has a page here lead to it, the others to GitHub in a new ta
   const to = {
     "https://github.com/o/r/pull/9": "/pr/o/r/9", "https://github.com/o/r/pull/9/files#r5": "/pr/o/r/9#discussion_r5",
     [`https://github.com/o/r/pull/9/files#diff-${"a".repeat(64)}R5-R8`]: `/pr/o/r/9#diff-${"a".repeat(64)}R5-R8`,
-    "https://github.com/o/r/pull/9#pullrequestreview-6": "/pr/o/r/9#pullrequestreview-6", [`https://github.com/o/r/pull/9/commits/${COMMIT}`]: `/commit/o/r/${COMMIT}`,
+    "https://github.com/o/r/pull/9#pullrequestreview-6": "/pr/o/r/9#pullrequestreview-6", [`https://github.com/o/r/pull/9/commits/${COMMIT}`]: `/pr/o/r/9?commit=${COMMIT}`,
+    "https://github.com/o/r/pull/9/changes/abc1234": "/pr/o/r/9?commit=abc1234",
     "https://github.com/o/r/issues/3#issuecomment-1": "/issue/o/r/3#issuecomment-1", "https://github.com/o/r/issues": "/issues/o/r", "https://github.com/o/r/pulls": "/pr/o/r",
     "https://github.com/o/r/commit/abc1234": "/commit/o/r/abc1234", "https://github.com/o/r/compare/a...b": "/compare/o/r/a...b",
     "https://github.com/o/r/blob/main/a.rs#L2-L3": "/code/o/r?ref=main&path=a.rs#L2-L3", "https://github.com/o/r/tree/main": "/code/o/r?ref=main",
@@ -5337,7 +5634,7 @@ test("a pull request's header shows before what was said on it", async () => {
   const failed = await page("/pr/o/r/7", later);
   assert.match(failed.view.querySelector("[role=alert]").textContent, /The conversation and files could not be read: GitHub said 502/);
   assert.ok(failed.view.querySelector("h1") && failed.view.querySelector("#merge"));
-  assert.doesNotMatch(failed.view.textContent, /Loading/);
+  assert.doesNotMatch(failed.view.textContent, /Loading (files|the conversation)/);
   later["/api/pull/o/r/7/said"] = pull();
   button(failed.view, "Try again").click();
   await settle(failed.window);

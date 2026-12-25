@@ -153,7 +153,6 @@ h1 code, .row code, .layer code {
 .layer { display: flex; gap: 12px; min-height: 44px; padding: 6px 16px; color: inherit; text-decoration: none; }
 .layer .of { flex: 1; min-width: 0; align-self: center; }
 .layer b { display: block; overflow: hidden; font-size: 15px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
-.layer[aria-current] { background: light-dark(#dfeafa, #1b2a41); }
 .layer[aria-current] b { font-weight: 700; }
 .layer .spot { position: relative; flex: none; width: 14px; margin: 0; }
 .spot::before { content: ""; position: absolute; left: 6px; top: -6px; bottom: -6px; width: 2px; background: var(--line); }
@@ -173,7 +172,18 @@ h1 code, .row code, .layer code {
 .steps .small, .steps .name { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @media (hover: hover) { .layer:not([aria-current]):hover { background: var(--panel); } }
 .clamp { max-height: 17.5em; overflow: hidden; mask-image: linear-gradient(#000 80%, transparent); }
+.range { scroll-margin-top: env(safe-area-inset-top); }
 .range select { width: 100%; }
+/* A pull request's commits, and the one shown (DWEB-93). */
+.commits { position: relative; margin: 0 -16px; padding: 0 16px; }
+/* Many scroll by themselves, so the files stay near. */
+.commits.many { max-height: 70vh; border-bottom: 1px solid var(--line); overflow-y: auto; }
+.commits > p:last-child { margin: 12px 0 0; }
+.one > .buttons > * { padding: 8px 11px; }
+.one > h2 { margin: 14px 0 4px; font-size: 17px; line-height: 1.35; overflow-wrap: anywhere; }
+.one .message { margin-top: 12px; }
+/* The page keeps its height while other files are read, so its place is not lost. */
+.filling { min-height: 100vh; }
 form.open { display: flex; gap: 8px; padding: 4px 16px; }
 form.open input { flex: 1; min-width: 0; }
 ::placeholder { color: var(--muted); opacity: 1; }
@@ -183,11 +193,13 @@ form.open input { flex: 1; min-width: 0; }
 }
 .news { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--accent); }
 .row b { display: block; font-weight: 600; overflow-wrap: anywhere; }
+/* The red of the page is too dark on it. */
+.row[aria-current], .layer[aria-current] { --bad: light-dark(#c0282d, #ff7b72); background: light-dark(#dfeafa, #1b2a41); }
 header .facts { margin-top: 6px; }
 .facts { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
 .facts > * { min-width: 0; overflow-wrap: anywhere; }
 /* A finger's height, without setting the lines apart. */
-.facts a, .check a, .event a { padding: 14px 0; margin: -14px 0; }
+.facts a, .facts > button.plain, .check a, .event a { padding: 14px 0; margin: -14px 0; }
 .event a { display: inline-block; }
 details.card { border-top: 1px solid var(--line); }
 /* A notification, and its button to be done with it (DWEB-83). */

@@ -38,6 +38,17 @@ Object.assign(fixture.pull, {
   linked: { nodes: [{ number: 12, title: "Skills install one by one", state: "OPEN", repository: { nameWithOwner: "cli/cli" } }] },
 });
 
+/** Its commits, newest first, and what the third says more of itself. */
+const COMMITS = [
+  [fixture.pull.headRefOid, "Name the account in the error when no token is found", "BagToad", 2],
+  ["b".repeat(40), "Batch the blobs of `gh skill install` with GraphQL, 100 at a time, and spill the largest to disk", "BagToad", 26],
+  ["e".repeat(40), "Read the tree once", "babakks", 27],
+  ["f".repeat(40), "chore: update go.sum", "dependabot[bot]", 49],
+  ["1".repeat(40), "Speed up skill install", "BagToad", 74],
+].map(([sha, message, author, hours]) => ({ sha, message, author, date: new Date(Date.now() - hours * 3600e3).toISOString() }));
+const BODY = "Every skill asked for the whole tree of the repository, which for github/awesome-copilot is 2.4 MB each time.\n\nThe tree is now read once and shared by all of them. See https://github.com/cli/cli/issues/12.";
+fixture.pull.commits = { ...fixture.pull.commits, totalCount: COMMITS.length };
+
 // It is in a stack at its address with a number of its own, and in a chain at another.
 const STACKED = 15250;
 const CHAINED = 15251;
@@ -45,8 +56,8 @@ const layer = (number, title, position, extra = {}) => ({ number, title, state: 
   checks: "SUCCESS", reviewDecision: "APPROVED", mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", queued: false, stack: position ? 15260 : null, position, size: 5, behind: 0, ...extra });
 const LAYERS = [
   layer(15246, "Read the accounts from the hosts file", 1, { state: "MERGED" }),
-  layer(15248, "Resolve which account is meant for a repository, whatever the host", 2, { behind: 86 }),
-  layer(STACKED, "Override the account with `GH_ACCOUNT`", 3),
+  layer(15248, "Resolve which account is meant for a repository, whatever the host", 2, { behind: 86, commits: 2 }),
+  layer(STACKED, "Override the account with `GH_ACCOUNT`", 3, { commits: COMMITS.length }),
   layer(15252, "Store identities apart from tokens", 4, { checks: "PENDING", reviewDecision: "REVIEW_REQUIRED", mergeStateStatus: "BLOCKED" }),
   layer(15253, "Pick the account by the repository's owner", 5, { isDraft: true, checks: "FAILURE", reviewDecision: null, mergeStateStatus: "DRAFT" }),
 ];
@@ -83,7 +94,7 @@ const [checked] = fixture.pull.commits.nodes;
 const held = () => {
   const { contexts } = checked.commit.statusCheckRollup;
   const nodes = contexts.nodes.map((c, i) => (i === 2 ? { ...c, databaseId: 77, conclusion: "FAILURE", checkSuite: { workflowRun: { databaseId: 9 } } } : c));
-  const rollup = (more) => ({ nodes: [{ commit: { statusCheckRollup: { state: "FAILURE", contexts: { totalCount: nodes.length, nodes: more } } } }] });
+  const rollup = (more) => ({ totalCount: COMMITS.length, nodes: [{ commit: { statusCheckRollup: { state: "FAILURE", contexts: { totalCount: nodes.length, nodes: more } } } }] });
   return { ...fixture.pull, number: HELD, mergeStateStatus: "BLOCKED", reviewDecision: "REVIEW_REQUIRED", viewerCanUpdate: true, viewerCanEnableAutoMerge: true, viewerCanUpdateBranch: true,
     commits: rollup(nodes), required: rollup([{ databaseId: 77, isRequired: true }]), repository: { ...RULES, viewerDefaultMergeMethod: "SQUASH" },
     labels: { nodes: [{ name: "enhancement", color: "a2eeef" }, { name: "gh-skill", color: "5319e7" }] },
@@ -170,7 +181,11 @@ function answer(url) {
   if (/^\/api\/pull\/[^/]+\/[^/]+\/\d+(\/said)?$/.test(at)) return at.includes(HELD) ? held() : at.includes(STACKED) || at.includes(CHAINED) ? inStack(Number(at.split("/")[5])) : fixture.pull;
   if (at.startsWith("/api/repo/") && at.endsWith("/files")) return { files: FILES, more: false };
   if (at.endsWith("/files")) return fixture.files;
-  if (at.endsWith("/range")) return SINCE;
+  if (at.endsWith("/range")) {
+    if (url.searchParams.get("from")) return SINCE;
+    const commit = COMMITS.find((c) => c.sha.startsWith(url.searchParams.get("to")));
+    return { files: fixture.files.slice(1, 3), diverged: false, base: "d".repeat(40), commit: { ...commit, body: commit === COMMITS[2] ? BODY : "" } };
+  }
   if (at.endsWith("/history")) {
     const commits = [["a", "Merge pull request #15386 from cli/dependabot/codeql"], ["b", "Speed up `gh skill install` with GraphQL batching"], ["c", "Preserve published release lookup errors"]];
     return { rows: commits.map(([sha, message]) => ({ sha: sha.repeat(40), message, author: "BagToad", date: RUN.startedAt })), more: true };
@@ -190,7 +205,8 @@ function answer(url) {
   if (at.endsWith("/latest")) return { sha: "c".repeat(40), message: "Speed up `gh skill install` with GraphQL batching", author: "BagToad", date: RUN.startedAt };
   if (at.endsWith("/rendered")) return { html: README };
   if (at.endsWith("/viewed")) return { viewed: [fixture.files[1].path], changed: [fixture.files[0].path] };
-  if (at.endsWith("/commits")) return [{ sha: "a".repeat(40), message: "Speed up skill install" }, { sha: "b".repeat(40), message: "Batch the blobs" }];
+  if (at.endsWith("/commits")) return COMMITS;
+  if (at.endsWith("/commits/checks")) return Object.fromEntries(COMMITS.map((c, i) => [c.sha, ["SUCCESS", "SUCCESS", "FAILURE", "PENDING", null][i]]));
   if (at.endsWith("/head")) {
     const comments = { nodes: at.includes(HELD) ? [{ id: "IC_new", viewerDidAuthor: false, author: { login: "BagToad" } }] : [] };
     return { headRefOid: fixture.pull.headRefOid, state: "OPEN", commits: at.includes(HELD) ? held().commits : fixture.pull.commits, comments };
@@ -372,9 +388,28 @@ function answer(url) {
   await page.getByRole("button", { name: "Add to review" }).click();
   await page.locator(".pending").evaluate((e) => e.scrollIntoView({ block: "center" }));
   await shot("since-pending");
+  // The commits, one of them, what is after its files, and merging them.
+  await open(`/pr/cli/cli/${STACKED}`, ".ln");
+  await page.locator("header").getByRole("button", { name: "5 commits" }).click();
+  await page.locator(".commits a.row", { hasText: "checks failed" }).waitFor();
+  await shot("commits");
+  await page.locator(".commits a.row", { hasText: "Read the tree once" }).click();
+  await page.locator(".one .message").waitFor();
+  await page.waitForSelector(".ln");
+  await shot("commit-shown");
+  await page.locator(".steps").first().evaluate((e) => e.scrollIntoView({ block: "center" }));
+  await shot("commit-steps");
+  await page.locator(".commits").evaluate((e) => e.scrollIntoView());
+  await shot("commits-shown");
   await open(`/pr/cli/cli/${CHAINED}`, "a.layer");
   await page.waitForSelector(".ln");
   await shot("chain");
+  await page.locator("#merge select").selectOption("SQUASH");
+  await page.locator("#merge").evaluate((e) => e.scrollIntoView());
+  await shot("merge");
+  await page.getByRole("button", { name: "Squash 5 commits and merge" }).click();
+  await page.locator("#merge").evaluate((e) => e.scrollIntoView());
+  await shot("merge-asked");
   await open(`/pr/cli/cli/${HELD}`, ".ln");
   await page.locator("details.card > summary", { hasText: "Labels" }).click();
   await page.locator("details.card > summary", { hasText: "Reviewers" }).click();
