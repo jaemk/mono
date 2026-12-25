@@ -220,7 +220,8 @@ user may change can be closed (asked first) and opened again, its title and desc
 edited under the header (in place of both, and Cancel asks first when something was changed), and users assigned or unassigned, with the repository's assignable
 users offered. An edit is refused when the description was edited since the page read it, and what was
 written stays. An edit of the title, the description, or a comment that was not saved is kept like other
-text (DWEB-17) while it differs from what is there, and offered when it is edited again. The way to merge
+text (DWEB-17) while it differs from what is there, also when it was emptied, and offered when it is edited
+again. It goes with a comment that is deleted. The way to merge
 is at first the one the user merged with last in the repository, and whether the branch goes too as it was
 left the last time; it is not asked where the repository deletes it. Auto-merge is offered for what GitHub takes it for: not one that can be merged already. A merged or closed one's branch, when in the same repository, can be deleted.
 One behind its base can be brought up to date (`update-branch`, of the commit the page read), also
