@@ -213,13 +213,15 @@ async fn workflows(
     if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
         return refusal;
     }
-    let path = format!("{}/actions/workflows?per_page=100", named.repo_path());
-    let read = github::get(&state, &session.token, &path).await;
-    let listed = read.map(|read| {
-        let all = read["workflows"].as_array().into_iter().flatten();
-        let mut on: Vec<Value> = (all.filter(|w| w["state"] == "active"))
+    let path = format!("{}/actions/workflows", named.repo_path());
+    let rows = |page: Value| -> Vec<Value> {
+        let all = page["workflows"].as_array().into_iter().flatten();
+        (all.filter(|w| w["state"] == "active"))
             .map(|w| json!({ "id": w["id"], "name": w["name"] }))
-            .collect();
+            .collect()
+    };
+    let read = github::get_all(&state, &session.token, &path, CHOICES, rows).await;
+    let listed = read.map(|mut on| {
         on.sort_by_key(|w| w["name"].as_str().unwrap_or_default().to_lowercase());
         json!({ "workflows": on })
     });

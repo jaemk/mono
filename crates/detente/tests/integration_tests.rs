@@ -739,7 +739,6 @@ async fn rest(
         "merge" => json!({ "merged": true, "sha": "x" }),
         "requested_reviewers" => json!({ "requested_reviewers": [{ "login": "cy", "id": 1 }] }),
         "labels" if method == "PUT" => json!([label("bug")]),
-        "milestones" => json!([{ "number": 2, "title": "1.0", "id": 9 }]),
         "issues" => json!({ "number": 12, "title": body["title"] }),
         "7" if method == "GET" => json!({ "number": 7, "body": "- [ ] one" }),
         "pulls" if body["head"] == "main" => {
@@ -770,14 +769,23 @@ async fn rest(
                 ]),
             }
         }
-        "labels" if path.contains("/many/") => {
+        of @ ("labels" | "assignees" | "milestones" | "workflows") if path.contains("/many/") => {
             let page = uri.query().unwrap().rsplit('=').next().unwrap().to_owned();
             // The first asked for is the last answered.
-            let wait = 30 - page.parse::<u64>().unwrap();
-            tokio::time::sleep(Duration::from_millis(wait)).await;
-            return (last_page(&uri, 22), Json(json!([label(&page)]))).into_response();
+            let number = page.parse::<u64>().unwrap();
+            tokio::time::sleep(Duration::from_millis(30 - number)).await;
+            let answer = match of {
+                "labels" => json!([label(&page)]),
+                "assignees" => json!([{ "login": page }]),
+                "milestones" => json!([{ "number": number, "title": page }]),
+                _ => {
+                    json!({ "workflows": [{ "id": number, "name": format!("{page:0>2}"), "state": "active" }] })
+                }
+            };
+            return (last_page(&uri, 22), Json(answer)).into_response();
         }
         "labels" => json!([label("bug"), label("docs")]),
+        "milestones" => json!([{ "number": 2, "title": "1.0", "id": 9 }]),
         "assignees" if method == "GET" => {
             json!([{ "login": "ann", "id": 1 }, { "login": "cy", "id": 2 }])
         }
@@ -3033,15 +3041,23 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
     labels.assert_json(&bugs);
     // DWEB-75: and without one of its pull requests.
     server.get("/api/repo/o/r/labels").await.assert_json(&bugs);
-    // All of them, in their order, of the twenty hundreds that are read.
-    let many = server
-        .get("/api/repo/o/many/labels")
-        .await
-        .json::<Vec<Value>>();
-    let names: Vec<u32> = (many.iter())
-        .map(|l| l["name"].as_str().unwrap().parse().unwrap())
-        .collect();
-    assert_eq!(names, (1..=20).collect::<Vec<u32>>());
+    // All of them, in their order, of the twenty hundreds that are read; so for all there is to
+    // choose from.
+    for (path, rows, name) in [
+        ("/api/repo/o/many/labels", "", "/name"),
+        ("/api/pull/o/many/7/labels", "", "/name"),
+        ("/api/pull/o/many/7/people", "", ""),
+        ("/api/pull/o/many/7/milestones", "", "/title"),
+        ("/api/repo/o/many/workflows", "/workflows", "/name"),
+    ] {
+        let many = server.get(path).await.json::<Value>();
+        let rows = many.pointer(rows).unwrap().as_array().unwrap().iter();
+        let names: Vec<u32> = rows
+            .map(|row| row.pointer(name).unwrap().as_str().unwrap())
+            .map(|name| name.parse().unwrap())
+            .collect();
+        assert_eq!(names, (1..=20).collect::<Vec<u32>>(), "{path}");
+    }
     let odd = server.get("/api/repo/o/%2E%2E/labels").await;
     odd.assert_status_not_found();
     let log = server.get("/api/pull/o/r/7/log/11").await;
