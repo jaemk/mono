@@ -487,7 +487,8 @@ tab to tab.
 
 ### DWEB-60
 From 1000px wide, a pull request's files are listed in a column beside the code that stays
-while scrolling, and "Side by side" (kept in the browser) shows the old and new code next to
+while scrolling. Folded, it is a strip as wide as its button, and the code has the rest. Descriptions,
+comments, and threads are 1000px wide at most, as a readme is. "Side by side" (kept in the browser) shows the old and new code next to
 each other. Nothing is read again for it, and the place, the lines shown around the changes, and what is
 being written stay. A line removed is level with the one in its place, also where one of
 them wraps, and a file added or deleted is one column, as wide as there is room. Narrower, there is one

@@ -406,6 +406,18 @@ function answer(url) {
   await open(`/pr/cli/cli/${number}#${new URL(fixture.pull.reviewThreads.nodes[1].comments.nodes[1].url).hash.slice(1)}`, ".aimed");
   await shot("comment-linked");
   if (size === "wide") {
+    // The files folded give their column to the code, and a thread is no wider than it is read well.
+    await open(`/pr/cli/cli/${number}`, ".thread");
+    await page.setViewportSize({ width: 1700, height: 860 });
+    await page.locator(".files > summary").click();
+    await page.locator(".file").first().evaluate((e) => e.scrollIntoView());
+    await shot("files-folded");
+    const [code, thread] = await page.evaluate(() => [".file", ".file .thread"].map((which) => document.querySelector(which).offsetWidth));
+    if (code < 1500 || thread > 1000) {
+      failed = true;
+      console.error(`files-folded (${size}, ${scheme}): the code is ${code}px wide, a thread ${thread}px`);
+    }
+    await page.setViewportSize(screen.viewport);
     await page.evaluate(() => window.localStorage.setItem("detente:split", "on"));
     await open(`/pr/cli/cli/${number}`, ".pair");
     await page.locator(".file").nth(4).evaluate((e) => e.scrollIntoView());
