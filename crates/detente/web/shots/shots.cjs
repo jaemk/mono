@@ -74,6 +74,8 @@ const OUTDATED = [["PRRT_o1", "internal/skills/installer/installer.go", false, "
 /** The fixture's pull request as `number` of a stack or a chain. */
 const inStack = (number) => ({ ...fixture.pull, ...(number === STACKED && { reviewThreads: { totalCount: 6, nodes: [...fixture.pull.reviewThreads.nodes, ...OUTDATED] } }), number, title: (number === STACKED ? LAYERS[2] : CHAIN.layers[1]).title, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN",
   viewerLatestReview: { commit: { oid: "b".repeat(40) } }, reviewDecision: "APPROVED", latestReviews: { nodes: [{ databaseId: 9, state: "APPROVED", author: { login: "babakks" } }] }, latestOpinionatedReviews: null, isDraft: false, state: "OPEN", repository: { ...fixture.pull.repository, ...RULES }, baseRefName: "b15248",
+  // One with nowhere to break, as many are named.
+  ...(number === CHAINED && { baseRefName: "feature_add_user_authentication_flow_v2", headRef: { id: "R1" }, isCrossRepository: false }),
   stackEntry: number === STACKED ? { position: 3, stack: { number: 15260, size: 5 } } : null });
 // The lists show where one is in its stack.
 fixture.pulls.requested.nodes[0].stackEntry = { position: 3, stack: { size: 5 } };
@@ -441,8 +443,9 @@ function answer(url) {
   await page.locator("#merge select").selectOption("SQUASH");
   await to("#merge");
   await shot("merge");
+  // From the end of the page the question is brought over the bar.
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
   await page.getByRole("button", { name: "Squash 5 commits and merge" }).click();
-  await to("#merge");
   await shot("merge-asked");
   // While it merges, and after.
   await page.locator(".sure").getByRole("button", { name: "Merge" }).click();

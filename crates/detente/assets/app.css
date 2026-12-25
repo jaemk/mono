@@ -295,9 +295,12 @@ input[type=checkbox] { accent-color: var(--fill); min-height: 0; width: 18px; he
 .install > :is(div, input) + div { margin-top: 16px; }
 p[role=status]:empty { display: none; }
 .waits { border-left: 3px solid var(--wait); }
+/* Asked in place of what was pressed, and brought into view over the bar. */
+.sure { scroll-margin-bottom: calc(76px + env(safe-area-inset-bottom)); }
 .sure > span { font-weight: 600; }
 .sure > input[type=text], .sure > textarea, .edit > input { display: block; width: 100%; margin: 8px 0; }
-.sure > label { display: block; margin: 8px 0; }
+.sure > label { display: flex; gap: 8px; align-items: center; min-height: 44px; }
+.sure > label > input { flex: none; }
 .edit { margin-top: 8px; }
 .tabs.from:not([hidden]) + .edit { margin-top: 0; padding-top: 0; }
 .mentions { display: flex; gap: 8px; overflow-x: auto; padding: 4px 0; }
@@ -745,6 +748,8 @@ button.good.primary.busy::after { border-color: var(--bg) transparent var(--bg) 
 [inert] { opacity: .4; }
 /* The end of a pull request: what is thought of it, and merging it. */
 #review > .pad, #merge > .pad { padding-top: 4px; scroll-margin-bottom: 90px; }
+/* The names of branches have nowhere to break. */
+#merge > .pad { overflow-wrap: anywhere; }
 #review .compose { padding: 0; }
 #merge { margin-top: 20px; border-top: 1px solid var(--line); }
 #merge p { margin: 0 0 8px; }

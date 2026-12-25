@@ -128,7 +128,9 @@ opens it again. A box with something in it stays open when another is opened, an
 or file the changes no longer have, or whose lines say something else since, is shown, on the
 file or by the review, to move or remove. A write refused as signed out offers "Sign in again" in
 a new tab, keeping the text. Two tabs on one pull request share what is kept. It is kept for each login:
-when who is signed in can not be asked, for the one of last time, until they sign out.
+when who is signed in can not be asked, for the one of last time, until they sign out. While its text is
+sent a box can not be written in, and all its buttons wait. Once it is sent the box is
+empty and can be written in, also when the preview (DWEB-54) was showing.
 
 ### DWEB-18
 Tapping a line picks it and shows a Comment button at its end; tapping another line on the same
@@ -140,7 +142,8 @@ to and resolved at once; when it is not found, replying needs the page reloaded.
 
 ### DWEB-19
 The review box approves the pull request, with or without text, or requests changes, with text.
-Both are of the commit the page was loaded with, so a newer push is not approved unread.
+Both are of the commit the page was loaded with, so a newer push is not approved unread. The box says
+what was sent, also when the page is read again for the line comments sent with it.
 
 ### DWEB-20
 The end of an open file marks it viewed on GitHub, which closes it, or not viewed.
@@ -213,17 +216,19 @@ until then too. One the
 user may change can be closed (asked first) and opened again, its title and description
 edited under the header, and users assigned or unassigned, with the repository's assignable
 users offered. An edit is refused when the description was edited since the page read it, and what was
-written stays. The way to merge is at first the one the user merged with last in the repository, and
-whether the branch goes too as it was left the last time; it is not asked where the repository deletes
-it. Auto-merge is offered for what GitHub takes it for: not one that can be merged already. A merged or closed one's branch, when in the same repository, can be deleted.
+written stays. An edit of the title, the description, or a comment that was not saved is kept like other
+text (DWEB-17) while it differs from what is there, and offered when it is edited again. The way to merge
+is at first the one the user merged with last in the repository, and whether the branch goes too as it was
+left the last time; it is not asked where the repository deletes it. Auto-merge is offered for what GitHub takes it for: not one that can be merged already. A merged or closed one's branch, when in the same repository, can be deleted.
 One behind its base can be brought up to date (`update-branch`, of the commit the page read), also
 when something else blocks it, or the repository always offers that: by merging the base in, or by
 rebasing, which asks first as it replaces the branch's commits.
 Merging, deleting a branch, and deleting a comment ask first in the page ("Squash into main?"
-with Merge and Cancel in place of the buttons), not in a dialog. After a review, a merge, a
+with Merge and Cancel in place of the buttons, brought into view over the bar), not in a dialog. After a review, a merge, a
 draft change, auto-merge, or a reviewer request, the pull request is read again and its state,
 conflicts, checks, reviewers, and merge box are shown as they now are; what is being written in
-them stays. While GitHub works out whether it can be merged the box says so, and it is asked
+them stays. When a merge is not answered, as the connection dropped, the pull request is read to see
+whether it was merged. While GitHub works out whether it can be merged the box says so, and it is asked
 again a few times.
 
 ### DWEB-29
@@ -244,10 +249,13 @@ pull request, of the repository's first 2000.
 
 ### DWEB-31
 While a pull request or an issue is shown, it is checked every minute, and when the page is shown again,
-for new commits or a change of state; a banner then offers to reload it. It also says when someone else
+for new commits or a change of state; a banner then offers to reload it. What the reader does here is no news
+to them, and the banner goes once the page shows the state it told of. It also says when someone else
 commented or reviewed, which can be put off. How many of a pull request's checks are in each state,
 its review, and whether it can be merged are asked with that, every 30 seconds while any check runs, and
-the checks, reviewers, and merge box are shown again when one changes, the card staying open.
+the checks, reviewers, and merge box are shown again when one changes, the card staying open. So do a log
+opened and what was said under a check, while it is shown, the field being written in, and a question of
+the merge box or of dismissing a review: what is around that is drawn once it is answered.
 Of a workflow run more than once for the same commit by the same event only the last run's checks are
 shown and counted, though GitHub counts the cancelled ones of the run before as failed.
 
@@ -534,7 +542,8 @@ this browser until other ones are missing. An action GitHub refuses for want of 
 Once none are missing it is not asked about again during the visit.
 
 ### DWEB-67
-The pages fit a phone. None is wider than the screen from 320px up, nothing goes past its edge, what is
+The pages fit a phone. None is wider than the screen from 320px up, nothing goes past its edge, also not the
+long name of a branch, the buttons of a question are not under the bar, what is
 tapped is at least 40px high (but for links in what people wrote and line numbers), fields are of
 16px so iOS does not zoom to them, and text has a contrast of 4.5 or more in both themes.
 `web/shots/layout.cjs` measures it on each page drawn from the fixture, and `bin/detente-e2e.sh`, which CI
@@ -565,7 +574,8 @@ stack to it, and take a stack apart (asked about first).
 
 ### DWEB-71
 A pull request in a stack is merged with the open ones below it, by GitHub in the background
-(`merge-async`), and the page follows that to its end and says how it went. The button says how many
+(`merge-async`), and the page follows that to its end and says how it went. Read again meanwhile in the same
+tab, it follows it on, and deletes the branch after if that was ticked. The button says how many
 ("Merge 3 pull requests"), which are said before, and the question of how many commits. What holds one below up is named: its review or
 checks, which an admin may merge past, or being a draft or having conflicts, which no one may. When a
 layer lacks commits of the one below, the stack must be rebased first: that is said, and leads to
@@ -575,7 +585,8 @@ the base branch has a merge queue they are added to it.
 
 ### DWEB-72
 Under the title an open pull request says how it stands: its checks (how many failed), review, open
-threads, and whether it can be merged or what is in the way. Each is a button to where that is shown:
+threads, and whether it can be merged or what is in the way (of a draft only conflicts or a
+stack to rebase, as GitHub says of a draft what would hold were it none). Each is a button to where that is shown:
 the card opened, the next open thread, or the merge box. They follow what changes on the page. To one who
 reviewed it before its last commits the first says how many are new, and shows their changes (DWEB-24).
 
@@ -823,3 +834,9 @@ nothing to keep.
 A question asked in place of buttons has the focus, so that a screen reader says it, and the button
 pressed has it again after Cancel. In a repository's files, the heading of what is opened has it when what
 was pressed is gone, or hidden with the tree.
+
+### DWEB-104
+A pull request read again on the page, by the banner, Refresh, "Resolve all", or a review sent with line
+comments, shows the same line of the same file as before at the same height, or the review when that was in
+sight. Where the line is gone it is the file, and where the file is, the start of the files. A reader who
+moves on while it is read stays there.
