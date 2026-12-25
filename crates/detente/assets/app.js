@@ -5196,9 +5196,9 @@
     const to = (path, of = ref) => `/code/${at}${String(query(path, of)) && `?${query(path, of)}`}`;
     // Whether who last changed each line is shown (DWEB-78).
     let blamed = new URLSearchParams(location.search).get("blame") === "1";
-    // A file changed here is read as of its commit, as the branch may be a moment behind.
-    let committed = {};
-    const asOf = (path) => (committed.path === path ? committed.sha : ref);
+    // The files changed here are each read as of its commit, as the branch may be a moment behind.
+    const committed = new Map();
+    const asOf = (path) => committed.get(path)?.sha ?? ref;
     const raw = (path) => `${api}/raw?${query(path, asOf(path) || "HEAD")}`;
     const roomy = () => Boolean(window.matchMedia?.("(min-width: 800px)").matches);
     if (grown.of !== `${at} ${ref}`) grown = { of: `${at} ${ref}`, open: new Set() };
@@ -5524,8 +5524,9 @@
         if (wanted) history.replaceState(history.state, "", to(path) + location.hash);
         if (shown === path && (wanted || kept.get())) await act([change], said, edit);
       }).catch(() => {});
-      const done = committed.path === path && el("p", { class: "pad small", role: "status" }, "Committed as ",
-        el("a", { href: `/commit/${at}/${committed.sha}` }, el("code", {}, committed.sha.slice(0, 7))), ` to ${committed.branch}.`);
+      const last = committed.get(path);
+      const done = last && el("p", { class: "pad small", role: "status" }, "Committed as ",
+        el("a", { href: `/commit/${at}/${last.sha}` }, el("code", {}, last.sha.slice(0, 7))), ` to ${last.branch}.`);
       return [done, tools, holder];
     }
     /** The branch that shows, where the reader may commit to the repository. */
@@ -5605,7 +5606,7 @@
             location.assign(`/pr/${at}/new?${new URLSearchParams({ head: fresh, base: branch })}`);
             return;
           }
-          committed = { path, sha, branch };
+          committed.set(path, { sha, branch });
           if (shown === path) await open(path);
         }) } }, "Commit");
         const again = el("button", { type: "button", class: "plain", on: { click: () => {

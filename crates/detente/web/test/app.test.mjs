@@ -5423,6 +5423,36 @@ test("a file is changed in place, and what that changes is committed to its bran
   assert.deepEqual(Object.keys(window.localStorage), []);
 });
 
+test("each of the files changed is shown as of its own commit", async () => {
+  const given = mine();
+  const { view, window, sent } = await page("/code/o/r?path=src/lib.rs", given);
+  await settle(window);
+  const change = async (path, text, commit, sha) => {
+    given[EDIT] = { commit };
+    given[`/api/repo/o/r/tree?${new URLSearchParams({ ref: commit, path })}`] = { file: { path, size: 9, text, sha } };
+    button(view, "Edit").click();
+    await settle(window);
+    write(window, view.querySelector("textarea.source"), text);
+    button(view, "Review").click();
+    button(view, "Commit").click();
+    await settle(window);
+  };
+  given["/api/repo/o/r/tree?path=a.rs"].file.sha = "a".repeat(40);
+  await change("src/lib.rs", "one\n", "1".repeat(40), "e".repeat(40));
+  nodeOf(view, "a.rs").click();
+  await settle(window);
+  await change("a.rs", "two\n", "2".repeat(40), "f".repeat(40));
+  assert.match(view.textContent, /Committed as 2222222/);
+  window.history.back();
+  await settle(window);
+  await settle(window);
+  assert.match(view.textContent, /Committed as 1111111/);
+  assert.equal(view.querySelector(".ln .c").textContent, "one");
+  // Changed again, it is from there.
+  await change("src/lib.rs", "three\n", "3".repeat(40), "e".repeat(40));
+  assert.equal(sent.at(-1).body.was, "e".repeat(40));
+});
+
 test("a change is kept until it is committed or discarded, and can go to a branch of its own", async () => {
   const given = mine("a\r\nb\r\n");
   const { view, window } = await page("/code/o/r?path=src/lib.rs&edit=1", given);
