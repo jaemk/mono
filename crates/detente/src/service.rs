@@ -14,7 +14,7 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -2716,16 +2716,22 @@ async fn log(
     }
     let path = format!("{}/actions/jobs/{job}/logs", named.repo_path());
     let read = github::get_tail(&state, &session.token, &path).await;
-    answer(
-        &state,
-        jar,
-        read.map(|text| json!({ "lines": log_tail(&text) })),
-    )
+    answer(&state, jar, read.map(|text| json!(log_tail(&text))))
 }
 
-/// The last lines of a log, as text to read: without timestamps, the terminal's color codes,
-/// and the runner's group markers; an `##[error]` line starts with `error:`.
-fn log_tail(text: &str) -> Vec<String> {
+/// The last lines of a log.
+#[derive(Debug, Default, PartialEq, Serialize)]
+struct Log {
+    /// As text to read: without timestamps, the terminal's color codes, and the runner's markers;
+    /// an `##[error]` line starts with `error:`.
+    lines: Vec<String>,
+    /// Which of them are the titles of groups, as a step's command is.
+    titles: Vec<usize>,
+    /// The first the runner marks as an error, which a step that fails ends at.
+    failed: Option<usize>,
+}
+
+fn log_tail(text: &str) -> Log {
     fn stamped(l: &str) -> Option<&str> {
         let (stamp, rest) = l.split_once(' ')?;
         (stamp.len() >= 20 && stamp.ends_with('Z') && stamp.as_bytes().get(4) == Some(&b'-'))
@@ -2748,25 +2754,34 @@ fn log_tail(text: &str) -> Vec<String> {
         }
         out
     }
-    let lines = text.lines().filter_map(|line| {
+    let mut log = Log::default();
+    for line in text.lines() {
         let line = line.trim_start_matches('\u{feff}');
         let line = plain(stamped(line).unwrap_or(line));
-        if line.starts_with("##[endgroup]") {
-            return None;
-        }
-        Some(
-            match (
-                line.strip_prefix("##[group]"),
-                line.strip_prefix("##[error]"),
-            ) {
-                (Some(name), _) => name.to_owned(),
-                (_, Some(error)) => format!("error: {error}"),
-                _ => line.to_owned(),
-            },
-        )
-    });
-    let lines: Vec<String> = lines.collect();
-    lines[lines.len().saturating_sub(LOG_LINES)..].to_vec()
+        let marked = line.strip_prefix("##[").and_then(|l| l.split_once(']'));
+        let at = log.lines.len();
+        let says = match marked {
+            Some(("endgroup", _)) => continue,
+            Some(("group", title)) => {
+                log.titles.push(at);
+                title.to_owned()
+            }
+            Some(("error", error)) => {
+                log.failed.get_or_insert(at);
+                format!("error: {error}")
+            }
+            Some((kind @ ("warning" | "notice" | "debug"), said)) => format!("{kind}: {said}"),
+            _ => line.strip_prefix("[command]").unwrap_or(&line).to_owned(),
+        };
+        log.lines.push(says);
+    }
+    // The places are of the lines that are left.
+    let cut = log.lines.len().saturating_sub(LOG_LINES);
+    log.lines.drain(..cut);
+    let left = |at: usize| at.checked_sub(cut);
+    log.titles = log.titles.into_iter().filter_map(left).collect();
+    log.failed = log.failed.and_then(left);
+    log
 }
 
 /// What can be done to a pull request (DWEB-28, DWEB-29, DWEB-30).
@@ -3358,24 +3373,41 @@ mod tests {
     fn logs_end_without_their_timestamps() {
         let text =
             "2026-12-20T01:02:03.4567890Z one\nplain two\n2026-12-20T01:02:04.0000000Z  three";
-        assert_eq!(log_tail(text), ["one", "plain two", " three"]);
-        let long: String = (0..1020).map(|n| format!("{n}\n")).collect();
-        assert_eq!(log_tail(&long).first().map(String::as_str), Some("20"));
+        assert_eq!(log_tail(text).lines, ["one", "plain two", " three"]);
+        let long: String = (0..1020)
+            .map(|n| match n {
+                10 | 30 => format!("##[group]{n}\n"),
+                40 => "##[error]no\n".to_owned(),
+                n => format!("{n}\n"),
+            })
+            .collect();
+        let log = log_tail(&long);
+        assert_eq!(log.lines[0], "20");
+        assert_eq!((log.titles, log.failed), (vec![10], Some(20)));
         let marked = "\u{feff}2026-12-20T01:02:03.4567890Z ##[group]Run tests\n\
                       2026-12-20T01:02:03.4567890Z \u{1b}[36;1mcargo test\u{1b}[0m\n\
                       ##[endgroup]\n\
+                      ##[warning]old\n\
                       2026-12-20T01:02:04.0000000Z ##[error]Process completed with exit code 1.\n\
-                      a \u{1b}";
+                      ##[error]and more\n\
+                      [command]git status\n\
+                      ##[other]a \u{1b}";
+        let log = log_tail(marked);
         assert_eq!(
-            log_tail(marked),
+            log.lines,
             [
                 "Run tests",
                 "cargo test",
+                "warning: old",
                 "error: Process completed with exit code 1.",
-                "a "
+                "error: and more",
+                "git status",
+                "##[other]a "
             ]
         );
-        assert_eq!(log_tail("short Z\n"), ["short Z"]);
+        assert_eq!((log.titles, log.failed), (vec![0], Some(3)));
+        assert_eq!(log_tail("short Z\n").lines, ["short Z"]);
+        assert_eq!(log_tail(""), Log::default());
     }
 
     #[test]

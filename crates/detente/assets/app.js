@@ -1977,27 +1977,50 @@
     return holder;
   }
 
-  /** How many lines of a log are shown before its last error, until the earlier ones are asked for. */
+  /** How many lines of a log are shown before its first error, until the earlier ones are asked for. */
   const BEFORE = 60;
-  /** A job's log, from a little before its last error, which it is scrolled to by `aim`. */
-  function logBox(lines) {
+  /** A line of a log that the runner, a compiler, or a run of tests says is an error, and a warning. */
+  const WRONG = /^(?:error(?:\[\w+\])?: |E {3}|FAIL(?:ED)?\b|\s*--- FAIL: |test .+ \.\.\. FAILED$|test result: FAILED)/;
+  const WARNS = /^warning(?:\[\w+\])?: /;
+  /**
+   * A job's log, from a little before the first error of the step that failed (it ends at `failed`,
+   * a line of it), which `aim` scrolls to. `titles` are the lines that name a step or a group.
+   */
+  function logBox({ lines, titles = [], failed = null }) {
     if (!lines.length) return { element: el("p", { class: "small muted" }, "The log is empty."), aim() {} };
-    const wrong = (line) => line.startsWith("error: ");
-    const last = lines.findLastIndex(wrong);
-    const from = Math.max(0, (last < 0 ? lines.length : last) - BEFORE);
-    const said = (line) => (line.includes("://") ? leading(line, true) : [line]);
-    const drawn = (some) => some.flatMap((line, i) => [i > 0 && "\n", ...(wrong(line) ? [el("span", { class: "bad" }, said(line))] : said(line))]);
-    const log = el("pre", { class: "log", tabindex: "0", "aria-label": "Log" }, drawn(lines.slice(from)));
+    const step = titles.findLast((at) => at < failed && lines[at].startsWith("Run ")) ?? 0;
+    const first = failed === null ? -1 : lines.findIndex((line, at) => at >= step && (at === failed || WRONG.test(line)));
+    const from = Math.max(0, (first < 0 ? lines.length : first) - BEFORE);
+    const named = new Set(titles);
+    let error = null;
+    const drawn = (start, end) => lines.slice(start, end).flatMap((line, i) => {
+      const said = line.includes("://") ? leading(line, true) : [line];
+      const kind = WRONG.test(line) ? "bad" : WARNS.test(line) ? "wait" : null;
+      const shown = kind ? el("span", { class: kind }, said) : named.has(start + i) ? el("b", {}, said) : null;
+      if (start + i === first) error = shown;
+      return [i > 0 && "\n", ...(shown ? [shown] : said)];
+    });
+    const log = el("pre", { class: "log", tabindex: "0", "aria-label": "Log" }, drawn(from, lines.length));
     const earlier = from > 0 && el("button", { type: "button", on: { click: () => {
       const below = log.scrollHeight - log.scrollTop;
-      log.prepend(...present([drawn(lines.slice(0, from)), "\n"]));
+      log.prepend(...present([drawn(0, from), "\n"]));
       log.scrollTop = log.scrollHeight - below;
       earlier.remove();
     } } }, plural(from, "earlier line"));
-    return { element: el("div", { class: "logged" }, earlier, log), aim() {
-      const error = [...log.querySelectorAll(".bad")].at(-1);
-      // What led to it is above it.
-      if (error) log.scrollTop += error.getBoundingClientRect().bottom - log.getBoundingClientRect().bottom + 24;
+    // It is put a few lines down: what led to it is above, and what it says of itself below.
+    const to = (line) => { log.scrollTop += line.getBoundingClientRect().top - log.getBoundingClientRect().top - log.clientHeight / 5; };
+    let shown = 0;
+    const errors = [...log.querySelectorAll(".bad")];
+    const next = first >= 0 && errors.length > 1 && el("button", { type: "button", on: { click: () => {
+      shown = (shown + 1) % errors.length;
+      to(errors[shown]);
+      count.textContent = `${shown + 1} of ${errors.length}`;
+    } } }, "Next error ");
+    const count = el("span", { class: "small muted" }, `1 of ${errors.length}`);
+    return { element: el("div", { class: "logged" }, (earlier || next) && el("div", { class: "buttons" }, earlier, next, next && count), log), aim() {
+      shown = Math.max(0, errors.indexOf(error));
+      count.textContent = `${shown + 1} of ${errors.length}`;
+      if (error) to(error);
       else log.scrollTop = log.scrollHeight;
     } };
   }
@@ -2048,8 +2071,8 @@
       }), status, holder);
     }
     const show = shows("Log", holder, status, async () => {
-      const [said, { lines }] = await Promise.all([notes().catch(() => []), ask(`${page.api}/log/${check.databaseId}`).catch(there)]);
-      const log = logBox(lines);
+      const [said, read] = await Promise.all([notes().catch(() => []), ask(`${page.api}/log/${check.databaseId}`).catch(there)]);
+      const log = logBox(read);
       holder.replaceChildren(...said, log.element);
       log.aim();
     });
@@ -4847,6 +4870,9 @@
       ["FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE"].includes(found.run.state) && does("Re-run failed jobs", { action: "rerun_failed" }, "Started again."),
       !goes() && found.run.state !== "ACTION_REQUIRED" && does("Re-run all jobs", { action: "rerun" }, "Started again.")));
 
+    // What failed is why one looks: those jobs are first, then those still to finish.
+    const order = (job) => ({ bad: 0, wait: 1 })[STATES[job.state]?.[0]] ?? 2;
+    const inOrder = () => [...found.jobs].sort((a, b) => order(a) - order(b));
     // The jobs shown or hidden by hand, and the logs read, stay so while the run is read again.
     const open = new Map();
     const logs = new Map();
@@ -4856,10 +4882,10 @@
       const holder = logs.get(job.id) || el("div", { class: "said-by" });
       logs.set(job.id, holder);
       const show = ran && shows("Log", holder, said, async () => {
-        const [notes, { lines }] = await Promise.all([
+        const [notes, read] = await Promise.all([
           state(job.state).className === "bad" ? noted(job.id, found.run.head).catch(() => []) : [],
           ask(`${api}/job/${job.id}/log`).catch((error) => { throw Object.assign(error, { github: job.url }); })]);
-        const log = logBox(lines);
+        const log = logBox(read);
         holder.replaceChildren(...notes, log.element);
         log.aim();
       });
@@ -4891,7 +4917,7 @@
       live(page, waits, () => JSON.stringify([found.gates, found.run.state, found.canWrite])),
       live(page, buttons, () => JSON.stringify([found.run.state, found.canWrite])), status,
       // `live` keeps one card open as it was, and here are many: each job keeps its own.
-      drawn(page, () => found.jobs.map(jobRow), () => JSON.stringify([found.jobs, goes(), found.canWrite])),
+      drawn(page, () => inOrder().map(jobRow), () => JSON.stringify([found.jobs, goes(), found.canWrite])),
       live(page, () => found.artifacts?.length > 0 && card(`Artifacts (${found.artifacts.length})`, false, found.artifacts.map((artifact) =>
         el("div", { class: "check" }, artifact.expired ? artifact.name : outside(artifact.url, artifact.name), " ",
           el("span", { class: "muted small" }, artifact.expired ? "expired" : sized(artifact.size))))), () => JSON.stringify(found.artifacts)));
