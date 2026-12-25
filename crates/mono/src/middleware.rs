@@ -79,6 +79,7 @@ mod tests {
     fn links_that_let_someone_in_are_not_logged() {
         let token = common::auth::new_token().unwrap();
         assert_eq!(loggable(&format!("/nod/join/{token}")), "/nod/join/(token)");
+        assert_eq!(loggable(&format!("/join/{token}")), "/join/(token)");
         assert_eq!(
             loggable(&format!("/nod/api/reset/{token}/")),
             "/nod/api/reset/(token)/"

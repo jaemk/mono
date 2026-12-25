@@ -131,4 +131,9 @@ test("paths name their page", () => {
   assert.equal(parseRoute("/nod/reset/xyz", "").name, "reset");
   assert.equal(parseRoute("/nod/history", "?who=partner").params.get("who"), "partner");
   assert.equal(parseRoute("/nod/nowhere", "").name, "mine");
+  // with nothing before them, on nod's own host
+  assert.equal(parseRoute("/", "", "").name, "mine");
+  assert.equal(parseRoute("/decide/", "", "").name, "decide");
+  assert.equal(parseRoute("/r/42", "", "").id, 42);
+  assert.equal(parseRoute("/join/abc", "", "").token, "abc");
 });

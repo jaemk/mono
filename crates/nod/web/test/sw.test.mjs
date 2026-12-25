@@ -5,14 +5,16 @@ import vm from "node:vm";
 
 const source = readFileSync(new URL("../../assets/sw.js", import.meta.url), "utf8");
 
-/** Run the worker against a fake `self`; `fetch` answers the one request. */
-function worker({ fetch = async () => ({ ok: true, json: async () => ({ notifications: [] }) }), windows = [] } = {}) {
+/** Run the worker, served at `at`, against a fake `self`; `fetch` answers the
+ *  one request. */
+function worker({ fetch = async () => ({ ok: true, json: async () => ({ notifications: [] }) }), windows = [], at = "/nod/sw.js" } = {}) {
   const handlers = {};
   const shown = [];
   const opened = [];
   const posts = [];
   const calls = [];
   const self = {
+    location: { pathname: at },
     addEventListener: (name, fn) => {
       handlers[name] = fn;
     },
@@ -249,4 +251,34 @@ test("a tap opens the request in a nod window, or a new one", async () => {
   sw = worker({ windows: [other] });
   await sw.fire("notificationclick", { notification: { close: () => {} } });
   assert.deepEqual(sw.opened, ["/nod"]);
+});
+
+test("on nod's own host nothing comes before the paths", async () => {
+  const at = "/sw.js";
+  let sw = worker({ at, fetch: async () => ({ ok: true, json: async () => ({ notifications: [
+    { id: 9, request_id: 4, title: "Alex asked for a lamp", body: "$45", url: "/r/4", decide: { price_cents: 4500, price: "$45" } },
+  ] }) }) });
+  await sw.fire("push");
+  assert.ok(sw.calls.includes("fetch /api/notifications same-origin"));
+  assert.equal(sw.shown[0].icon, "/static/icon-192.png");
+  assert.equal(sw.shown[0].badge, "/static/badge-96.png");
+  assert.equal(sw.shown[0].data.url, "/r/4");
+
+  const { data } = sw.shown[0];
+  sw = worker({ at, fetch: async () => ({ ok: true, json: async () => ({ title: "Lamp", requester: "Alex" }) }) });
+  await sw.fire("notificationclick", { action: "yes", notification: { data, close: () => {} } });
+  assert.equal(sw.posts[0].url, "/api/requests/4/decide");
+
+  sw = worker({ at, fetch: async () => ({ ok: false, status: 401 }) });
+  await sw.fire("push");
+  assert.deepEqual(sw.shown[0].data, { url: "/" });
+
+  // every page there is nod's
+  const open = win("https://needanod.com/settings");
+  sw = worker({ at, windows: [open] });
+  await sw.fire("notificationclick", { notification: { data: { url: "/r/4" }, close: () => {} } });
+  assert.equal(open.went, "/r/4");
+  sw = worker({ at });
+  await sw.fire("notificationclick", { notification: { close: () => {} } });
+  assert.deepEqual(sw.opened, ["/"]);
 });

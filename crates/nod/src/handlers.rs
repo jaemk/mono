@@ -5,7 +5,7 @@ use crate::goals::{self, Goal};
 use crate::requests::{self, Decision, Draft, SmallBuy, Worth};
 use crate::rules::{self, Rules};
 use crate::wants::{self, Want};
-use crate::{push, returns, subs, summary, State};
+use crate::{push, returns, subs, summary, Site, State};
 use axum::{
     extract::{Path, Query, State as AxumState},
     http::{header, HeaderMap, StatusCode},
@@ -19,20 +19,20 @@ use serde_json::{json, Value};
 pub const SESSION_COOKIE: &str = "nod_session";
 pub use common::auth::CLIENT_IP_HEADER;
 
-/// The session cookie: http-only, secure, `SameSite=Lax`, path `/nod`
-/// (NOD-8).
-pub fn session_cookie(token: &str) -> Cookie<'static> {
+/// The session cookie: http-only, secure, `SameSite=Lax`, for all of nod's
+/// pages at `site` (NOD-8).
+pub fn session_cookie(site: &Site, token: &str) -> Cookie<'static> {
     Cookie::build((SESSION_COOKIE, token.to_string()))
         .secure(true)
         .http_only(true)
         .same_site(SameSite::Lax)
         .max_age(time::Duration::days(accounts::SESSION_DAYS))
-        .path("/nod")
+        .path(site.home())
         .build()
 }
 
-fn expired_cookie() -> Cookie<'static> {
-    Cookie::build(SESSION_COOKIE).path("/nod").build()
+fn expired_cookie(site: &Site) -> Cookie<'static> {
+    Cookie::build(SESSION_COOKIE).path(site.home()).build()
 }
 
 fn session_token(jar: &CookieJar) -> Option<String> {
@@ -50,7 +50,7 @@ async fn signed_in(state: &State, jar: CookieJar) -> Result<(Me, CookieJar)> {
     };
     accounts::check_pace(&state.pace, &me)?;
     let jar = if extended {
-        jar.add(session_cookie(&token))
+        jar.add(session_cookie(&state.site, &token))
     } else {
         jar
     };
@@ -76,7 +76,7 @@ async fn sign_in(state: &State, jar: CookieJar, token: &str) -> Result<CookieJar
     if let Some(old) = session_token(&jar) {
         accounts::logout(&state.db, &old).await?;
     }
-    Ok(jar.add(session_cookie(token)))
+    Ok(jar.add(session_cookie(&state.site, token)))
 }
 
 fn ok() -> Json<Value> {
@@ -93,14 +93,27 @@ pub struct Empty {}
 // ---------------------------------------------------------------------------
 
 /// The app shell for every page; the api decides what it shows.
-pub async fn index() -> Response {
+pub async fn index(AxumState(state): AxumState<State>) -> Response {
     match tokio::fs::read_to_string("crates/nod/assets/index.html").await {
-        Ok(html) => ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response(),
+        Ok(html) => {
+            let kind = [(header::CONTENT_TYPE, "text/html; charset=utf-8")];
+            (kind, state.site.document(html)).into_response()
+        }
         Err(e) => {
             tracing::error!("nod index read error: {e:?}");
             (StatusCode::INTERNAL_SERVER_ERROR, "content error").into_response()
         }
     }
+}
+
+/// On nod's own host, a path that is no page: the shell, which shows the first
+/// page (NOD-73).
+pub async fn not_found(state: AxumState<State>) -> Response {
+    let mut response = index(state).await;
+    if response.status().is_success() {
+        *response.status_mut() = StatusCode::NOT_FOUND;
+    }
+    response
 }
 
 // ---------------------------------------------------------------------------
@@ -174,14 +187,11 @@ pub async fn logout(
     if let Some(token) = session_token(&jar) {
         accounts::logout(&state.db, &token).await?;
     }
-    Ok((jar.remove(expired_cookie()), ok()).into_response())
+    Ok((jar.remove(expired_cookie(&state.site)), ok()).into_response())
 }
 
 fn link_url(state: &State, kind: &str, token: &str) -> String {
-    format!(
-        "{}/nod/{kind}/{token}",
-        state.config.real_hostname.trim_end_matches('/')
-    )
+    state.site.url(&format!("/{kind}/{token}"))
 }
 
 /// A response that holds a secret link, so no cache keeps it.
@@ -288,7 +298,7 @@ pub async fn account(AxumState(state): AxumState<State>, jar: CookieJar) -> Resu
     let mut body = me.to_json();
     body["devices"] = accounts::devices(&state.db, &me, &token).await?;
     body["agents"] = agents::list(&state.db, &me).await?;
-    body["agent_url"] = json!(state.config.mcp_url());
+    body["agent_url"] = json!(state.site.mcp_url());
     Ok((jar, Json(body)).into_response())
 }
 
@@ -362,7 +372,7 @@ pub async fn change_password(
     let client = limit(&state, &headers)?;
     let (me, jar) = signed_in(&state, jar).await?;
     let token = accounts::change_password(&state.db, &me, &req.current, &req.new, &client).await?;
-    Ok((jar.add(session_cookie(&token)), ok()).into_response())
+    Ok((jar.add(session_cookie(&state.site, &token)), ok()).into_response())
 }
 
 #[derive(Deserialize)]
@@ -1002,7 +1012,11 @@ async fn signed_in_session(state: &State, jar: CookieJar) -> Result<(Me, i64, Co
 /// (NOD-28).
 pub async fn notifications(AxumState(state): AxumState<State>, jar: CookieJar) -> Result<Response> {
     let (me, session, jar) = signed_in_session(&state, jar).await?;
-    let body = push::take_for_session(&state, &me, session).await?;
+    let mut body = push::take_for_session(&state, &me, session).await?;
+    for note in body.as_array_mut().into_iter().flatten() {
+        let url = note["url"].as_str().map(|url| state.site.local(url));
+        note["url"] = json!(url);
+    }
     Ok((jar, Json(json!({ "notifications": body }))).into_response())
 }
 
@@ -1038,15 +1052,15 @@ pub async fn push_unsubscribe(
 }
 
 /// The service worker, at `/nod/sw.js` and allowed to control all of `/nod`
-/// (NOD-1).
-pub async fn service_worker() -> Response {
+/// (NOD-1), or `/sw.js` and everything on nod's own host.
+pub async fn service_worker(AxumState(state): AxumState<State>) -> Response {
     match tokio::fs::read_to_string("crates/nod/assets/sw.js").await {
         Ok(js) => (
             [
                 (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
                 (
                     header::HeaderName::from_static("service-worker-allowed"),
-                    "/nod",
+                    state.site.home(),
                 ),
                 (header::CACHE_CONTROL, "no-cache"),
             ],
@@ -1066,7 +1080,13 @@ mod tests {
 
     #[test]
     fn session_cookie_attributes() {
-        let c = session_cookie("t");
+        let config = crate::Config {
+            own_origin: "https://own.test".to_string(),
+            ..crate::Config::load()
+        };
+        let own = session_cookie(&Site::own(&config).unwrap(), "t");
+        assert_eq!(own.path(), Some("/"));
+        let c = session_cookie(&Site::shared(&config), "t");
         assert_eq!(c.name(), SESSION_COOKIE);
         assert_eq!(c.path(), Some("/nod"));
         assert_eq!(c.http_only(), Some(true));

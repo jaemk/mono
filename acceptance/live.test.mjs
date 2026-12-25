@@ -524,6 +524,43 @@ test("nod tells agents how to connect, and lets none in without that", async () 
   await c.json("GET", "/nod/api/connect?client_id=x", {}, 401);
 });
 
+test("nod answers at the root of its own host", { skip: !HOSTS }, async () => {
+  const own = "https://needanod.com";
+  const c = new Client(own);
+  const pageResp = await c.get("/");
+  assert.equal(pageResp.headers.get("x-robots-tag"), "noindex");
+  assert.equal(pageResp.headers.get("x-frame-options"), "DENY");
+  const page = await expectStatus(pageResp, 200, "own nod page");
+  assert.match(page, /<title>Need a Nod<\/title>/);
+  assert.doesNotMatch(page, /"\/nod/);
+  const err = await c.json("GET", "/api/me", {}, 401);
+  assert.equal(err.code, "unauthorized");
+  await expectStatus(await c.get("/ask"), 200, "own nod ask page");
+  await expectStatus(await c.get("/static/app.js"), 200, "own nod app.js");
+  const sw = await c.get("/sw.js");
+  assert.equal(sw.headers.get("service-worker-allowed"), "/");
+  await expectStatus(sw, 200, "own nod service worker");
+  const manifest = await c.json("GET", "/static/needanod.webmanifest");
+  assert.equal(manifest.start_url, "/");
+  for (const icon of manifest.icons) await expectStatus(await c.get(icon.src), 200, icon.src);
+  // none of the other sites are there
+  await expectStatus(await c.get("/spot"), 404, "spot on nod's host");
+
+  const resource = await c.json("GET", "/.well-known/oauth-protected-resource/mcp");
+  assert.equal(resource.resource, `${own}/mcp`);
+  assert.deepEqual(resource.authorization_servers, [own]);
+  const server = await c.json("GET", "/.well-known/oauth-authorization-server");
+  assert.equal(server.authorization_endpoint, `${own}/connect`);
+  const mcp = await c.post("/mcp", { json: { jsonrpc: "2.0", id: 1, method: "tools/list" } });
+  assert.equal(mcp.headers.get("www-authenticate"),
+    `Bearer resource_metadata="${own}/.well-known/oauth-protected-resource/mcp", scope="nod"`);
+  await expectStatus(mcp, 401, "own nod mcp without a token");
+
+  const www = await new Client("https://www.needanod.com").get("/ask?title=lamp");
+  assert.equal(www.headers.get("location"), `${own}/ask?title=lamp`);
+  await expectStatus(www, 308, "nod with www");
+});
+
 // ---------------------------------------------------------------------------
 // detente for phones (on its own host, only when DETENTE_ENABLED=true; reading
 // needs a GitHub sign in, so this stops at the redirect to it)

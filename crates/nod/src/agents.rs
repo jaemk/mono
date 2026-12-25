@@ -5,7 +5,7 @@
 use crate::accounts::{Me, ME_COLUMNS, ME_JOINS};
 use crate::error::{ApiError, Result};
 use crate::notify::{self, Note};
-use crate::{accounts, Config, State};
+use crate::{accounts, Site, State};
 use axum::{
     extract::{rejection::FormRejection, rejection::JsonRejection, State as AxumState},
     http::{header, HeaderMap, StatusCode},
@@ -45,19 +45,6 @@ const MAX_REDIRECT_CHARS: usize = 500;
 const MAX_NAME_CHARS: usize = 40;
 /// The one scope: everything `mcp.rs` offers.
 pub const SCOPE: &str = "nod";
-
-impl Config {
-    /// The external origin, which is also the OAuth issuer: with no path in
-    /// it, every app looks for the metadata in the same place.
-    pub fn origin(&self) -> &str {
-        self.real_hostname.trim_end_matches('/')
-    }
-
-    /// The address an app is given to connect to nod.
-    pub fn mcp_url(&self) -> String {
-        format!("{}/nod/mcp", self.origin())
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Where an app may send people back to
@@ -111,13 +98,13 @@ fn same_redirect(registered: &str, asked: &str) -> bool {
 
 /// What `GET /.well-known/oauth-authorization-server` says.
 pub async fn server_metadata(AxumState(state): AxumState<State>) -> Json<Value> {
-    let origin = state.config.origin();
+    let site = &state.site;
     Json(json!({
-        "issuer": origin,
-        "authorization_endpoint": format!("{origin}/nod/connect"),
-        "token_endpoint": format!("{origin}/nod/oauth/token"),
-        "registration_endpoint": format!("{origin}/nod/oauth/register"),
-        "revocation_endpoint": format!("{origin}/nod/oauth/revoke"),
+        "issuer": site.origin,
+        "authorization_endpoint": site.url("/connect"),
+        "token_endpoint": site.url("/oauth/token"),
+        "registration_endpoint": site.url("/oauth/register"),
+        "revocation_endpoint": site.url("/oauth/revoke"),
         "response_types_supported": ["code"],
         "grant_types_supported": ["authorization_code", "refresh_token"],
         "code_challenge_methods_supported": ["S256"],
@@ -131,9 +118,9 @@ pub async fn server_metadata(AxumState(state): AxumState<State>) -> Json<Value> 
 /// What `GET /.well-known/oauth-protected-resource` says.
 pub async fn resource_metadata(AxumState(state): AxumState<State>) -> Json<Value> {
     Json(json!({
-        "resource": state.config.mcp_url(),
+        "resource": state.site.mcp_url(),
         "resource_name": "nod",
-        "authorization_servers": [state.config.origin()],
+        "authorization_servers": [state.site.origin],
         "scopes_supported": [SCOPE],
         "bearer_methods_supported": ["header"],
     }))
@@ -353,10 +340,10 @@ pub struct Asked {
 
 /// Whether what an app says its token is for (RFC 8707) is nod: the address it
 /// was given, or the site that's on. An empty one is as good as none.
-fn is_ours(resource: Option<&str>, config: &Config) -> bool {
+fn is_ours(resource: Option<&str>, site: &Site) -> bool {
     resource
         .map(|r| r.trim_end_matches('/'))
-        .is_none_or(|r| r.is_empty() || r == config.mcp_url() || r == config.origin())
+        .is_none_or(|r| r.is_empty() || r == site.mcp_url() || r == site.origin)
 }
 
 /// The app that is asking, and the host the member is sent back to. Nothing
@@ -392,7 +379,7 @@ async fn check_asked(state: &State, asked: &Asked) -> Result<(AppClient, String)
         || !URL_SAFE_NO_PAD
             .decode(&asked.code_challenge)
             .is_ok_and(|b| b.len() == 32)
-        || !is_ours(asked.resource.as_deref(), &state.config)
+        || !is_ours(asked.resource.as_deref(), &state.site)
     {
         return Err(wrong("this app asked in a way nod doesn't support"));
     }
@@ -447,8 +434,7 @@ pub async fn answer(
     if let Some(s) = &asked.state {
         url.query_pairs_mut().append_pair("state", s);
     }
-    url.query_pairs_mut()
-        .append_pair("iss", state.config.origin());
+    url.query_pairs_mut().append_pair("iss", &state.site.origin);
     Ok(url.into())
 }
 
@@ -534,7 +520,7 @@ pub async fn give_token(
     req: std::result::Result<Form<TokenRequest>, FormRejection>,
 ) -> OauthResult<Response> {
     let Form(req) = req.map_err(|e| refused("invalid_request", e.body_text()))?;
-    if !is_ours(req.resource.as_deref(), &state.config) {
+    if !is_ours(req.resource.as_deref(), &state.site) {
         return Err(refused("invalid_target", "that isn't nod"));
     }
     let mut conn = state.db.acquire().await?;

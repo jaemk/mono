@@ -1,4 +1,5 @@
 use axum::http::{header, StatusCode};
+use axum::Router;
 use axum_extra::extract::cookie::Cookie;
 use axum_test::TestServer;
 use mono::{app, CONFIG};
@@ -579,6 +580,55 @@ async fn test_nod_app_serves() {
         .post("/nod/mcp")
         .await
         .assert_status(StatusCode::UNAUTHORIZED);
+}
+
+/// nod's own host has nod at its root and nothing else (NOD-73), and the
+/// others are as they were.
+#[tokio::test]
+async fn test_nod_has_its_own_host() {
+    let config = nod::Config {
+        own_origin: "https://needanod.test".to_string(),
+        ..nod::Config::load()
+    };
+    let state = nod::service::init(config).await.unwrap();
+    let rest = Router::new().fallback(|| async { "another site" });
+    let server = TestServer::new(mono::with_nod(rest, &state));
+    let at = |host: &'static str, path: &str| server.get(path).add_header(header::HOST, host);
+
+    let page = at("needanod.test", "/").await;
+    page.assert_status_ok();
+    assert!(page.text().contains("<title>Need a Nod</title>"));
+    at("needanod.test", "/ask").await.assert_status_ok();
+    at("needanod.test", "/api/me")
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    at("needanod.test", "/.well-known/oauth-protected-resource/mcp")
+        .await
+        .assert_status_ok();
+    at("needanod.test", "/spot")
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+
+    let www = at("www.needanod.test", "/r/3?bought=1").await;
+    www.assert_status(StatusCode::PERMANENT_REDIRECT);
+    www.assert_header(header::LOCATION, "https://needanod.test/r/3?bought=1");
+
+    for host in ["kominick.com", "needanod.test.evil.com", "x.needanod.test"] {
+        assert_eq!(at(host, "/").await.text(), "another site", "{host}");
+    }
+
+    let none = nod::Config {
+        own_origin: String::new(),
+        ..nod::Config::load()
+    };
+    let state = nod::service::init(none).await.unwrap();
+    let rest = Router::new().fallback(|| async { "another site" });
+    let server = TestServer::new(mono::with_nod(rest, &state));
+    let page = server
+        .get("/")
+        .add_header(header::HOST, "needanod.test")
+        .await;
+    assert_eq!(page.text(), "another site");
 }
 
 const NOD_WELL_KNOWN: [&str; 4] = [

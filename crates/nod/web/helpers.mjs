@@ -6,6 +6,9 @@ import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 const html = readFileSync(new URL("../assets/index.html", import.meta.url), "utf8");
+/** The shell as the server sends it on nod's own host (NOD-73). */
+const ownHtml = html.replaceAll('="/nod"', '="/"').replaceAll('="/nod/', '="/')
+  .replace('<html lang="en">', '<html lang="en" data-base="">').replace("<title>nod</title>", "<title>Need a Nod</title>");
 export const nod = require("../assets/static/app.js");
 
 export const MIN = 60000;
@@ -191,10 +194,12 @@ export async function flush() {
  * Start the page at `path`. `routes` maps `"METHOD /url"` to `[status, body]`
  * or a function of the json body returning one; `"offline"` makes the fetch
  * fail. Unrouted requests get a 404. `navigator` adds to the fake one, for a
- * device that says what it is.
+ * device that says what it is. `own` is nod on its own host, with nothing
+ * before its paths.
  */
 export async function boot({
-  path = "/nod",
+  own = false,
+  path = own ? "/" : "/nod",
   me = JAMES,
   routes = {},
   confirmAnswer = true,
@@ -205,14 +210,15 @@ export async function boot({
   storage = fakeStorage(),
   navigator = {},
 } = {}) {
-  const dom = new JSDOM(html, { url: "https://kominick.com" + path });
+  const dom = new JSDOM(own ? ownHtml : html, { url: (own ? "https://needanod.com" : "https://kominick.com") + path });
   const w = dom.window;
   const calls = [];
+  const api = own ? "/api" : "/nod/api";
   const table = {
-    "GET /nod/api/me": me ? [200, me] : [401, { code: "unauthorized", message: "sign in first" }],
-    "GET /nod/api/home": [200, home()],
-    "GET /nod/api/rules": [200, rules()],
-    "GET /nod/api/invite": [200, { expires: null }],
+    [`GET ${api}/me`]: me ? [200, me] : [401, { code: "unauthorized", message: "sign in first" }],
+    [`GET ${api}/home`]: [200, home()],
+    [`GET ${api}/rules`]: [200, rules()],
+    [`GET ${api}/invite`]: [200, { expires: null }],
     ...routes,
   };
   const fetch = async (url, init) => {

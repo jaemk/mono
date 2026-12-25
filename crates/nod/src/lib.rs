@@ -1,4 +1,5 @@
-//! nod: purchase approval for two people at `/nod`. See `spec/nod.md`.
+//! nod: purchase approval for two people, at `/nod` and on its own host. See
+//! `spec/nod.md`.
 
 pub mod accounts;
 pub mod agents;
@@ -14,6 +15,7 @@ pub mod requests;
 pub mod returns;
 pub mod rules;
 pub mod service;
+pub mod site;
 pub mod subs;
 pub mod summary;
 pub mod sweep;
@@ -21,10 +23,45 @@ pub mod test_utils;
 pub mod wants;
 
 pub use config::Config;
+pub use site::Site;
+use std::ops::Deref;
 use std::sync::Arc;
 use tokio::sync::Notify;
 
-pub type State = Arc<Resources>;
+/// What handlers are given: everything nod holds, and where the request
+/// found it.
+#[derive(Clone)]
+pub struct State {
+    resources: Arc<Resources>,
+    pub site: Arc<Site>,
+}
+
+impl State {
+    /// nod on the host it shares.
+    pub fn new(resources: Resources) -> Self {
+        let site = Arc::new(Site::shared(&resources.config));
+        Self {
+            resources: Arc::new(resources),
+            site,
+        }
+    }
+
+    /// The same nod on its own host, if it has one (NOD-73).
+    pub fn on_own_host(&self) -> Option<Self> {
+        Some(Self {
+            resources: self.resources.clone(),
+            site: Arc::new(Site::own(&self.config)?),
+        })
+    }
+}
+
+impl Deref for State {
+    type Target = Resources;
+
+    fn deref(&self) -> &Resources {
+        &self.resources
+    }
+}
 
 pub struct Resources {
     pub db: common::db::DbPool,

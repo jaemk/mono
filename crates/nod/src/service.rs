@@ -1,11 +1,11 @@
 use axum::{
+    extract::FromRef,
     http::{header, HeaderValue},
     routing::{get, post},
     Router,
 };
 use sqlx::postgres::PgConnection;
 use sqlx::Connection;
-use std::sync::Arc;
 use std::time::Duration;
 use tower_http::services::ServeDir;
 use tower_http::set_header::SetResponseHeaderLayer;
@@ -165,15 +165,29 @@ where
         ))
 }
 
-/// Where apps look for how to connect (NOD-68), at the site's root and not
-/// under `/nod`.
-pub fn well_known<S>(_state: S) -> Router<S>
+/// nod on its own host, all of it (NOD-73). `state` is one from
+/// [`State::on_own_host`].
+pub fn own_site(state: State) -> Router {
+    router(state.clone())
+        .merge(well_known(state.clone()))
+        .fallback(handlers::not_found)
+        .layer(SetResponseHeaderLayer::overriding(
+            header::X_FRAME_OPTIONS,
+            HeaderValue::from_static("DENY"),
+        ))
+        .with_state(state)
+}
+
+/// Where apps look for how to connect (NOD-68), at the host's root even where
+/// nod is under `/nod`.
+pub fn well_known<S>(state: S) -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
     State: axum::extract::FromRef<S>,
 {
+    let mcp = State::from_ref(&state).site.path("/mcp");
     let mut router = Router::new();
-    for of in ["", "/nod/mcp"] {
+    for of in ["", mcp.as_str()] {
         router = router
             .route(
                 &format!("/.well-known/oauth-authorization-server{of}"),
@@ -272,7 +286,7 @@ pub async fn init(config: crate::Config) -> anyhow::Result<State> {
     let db =
         common::db::init_pool_timed(&config.database_url, POOL_SIZE, STATEMENT_TIMEOUT).await?;
     info!(" ** Established nod database connection pool **");
-    let state = Arc::new(crate::Resources {
+    let state = State::new(crate::Resources {
         db,
         config,
         limiter: Default::default(),
