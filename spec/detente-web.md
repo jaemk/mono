@@ -1017,8 +1017,8 @@ own files are those of the head.
 
 ### DWEB-135
 While one word is selected in a line of code, the bar's place says "Find" with that word, and offers to look for it
-"In the changes" of a pull request (DWEB-110), from that line on to the next that has it, and "In the code" of the
-repository (DWEB-85).
+"In the changes" of a pull request (DWEB-110), or "In the file" that is shown (DWEB-148), from that line on to the next
+that has it, and "In the code" of the repository (DWEB-85).
 
 ### DWEB-136
 One who may write to the repository has "Rename" and "Delete" beside a file's history, and "New file" beside a
@@ -1097,3 +1097,7 @@ where a line takes no comment, its sign is read.
 ### DWEB-147
 A check that failed because others did is listed after them, though the base branch asks for it, and so is a job in its
 run: one that began when another of the same run had failed, as a job that waits for all the others does.
+
+### DWEB-148
+The magnifying glass over a file's lines, and over a log, finds text in it as in the changes (DWEB-110), also in the
+earlier lines of a log that are not shown yet: an app on the home screen has no other way to.

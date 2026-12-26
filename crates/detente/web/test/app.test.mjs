@@ -6895,11 +6895,59 @@ test("a word selected in code is offered to be found", async () => {
   for (let n = 0; n < 100 && !picked.hidden; n++) await new Promise((r) => window.setTimeout(r, 20));
   assert.equal(picked.hidden, true);
 
-  // A file has no changes to look in.
+  // A file has no changes to look in, but its own lines.
   const alone = await page("/code/o/r?path=a.rs", code());
   await settle(alone.window);
   select(alone.window, alone.view.querySelector(".ln"), 0, 2);
-  assert.equal(alone.window.document.querySelector(".seeks").textContent, "Find fnIn the code");
+  assert.equal(alone.window.document.querySelector(".seeks").textContent, "Find fnIn the fileIn the code");
+  button(alone.window.document.querySelector(".seeks"), "In the file").click();
+  assert.equal(alone.view.querySelector(".finding input").value, "fn");
+});
+
+test("text is found in a file, and in a log", async () => {
+  const look = (window, view, text) => {
+    const box = view.querySelector(".finding:not([hidden]) input");
+    box.value = text;
+    box.dispatchEvent(new window.Event("input"));
+    return view.querySelector(".finding:not([hidden]) [role=status]").textContent;
+  };
+  const text = "one\nTwo\nthree two\n";
+  const given = { ...code(), "/api/repo/o/r/tree?path=a.rs": { file: { path: "a.rs", size: 20, text, sha: COMMIT } } };
+  const { view, window, scrolled } = await page("/code/o/r?path=a.rs#L1", given);
+  await settle(window);
+  button(view, "Find in the file").click();
+  assert.equal(window.document.activeElement.placeholder, "Find in the file");
+  assert.equal(look(window, view, "two"), "2 lines");
+  button(view, "Next line found").click();
+  assert.deepEqual([scrolled.at(-1).id, view.querySelector(".finding [role=status]").textContent], ["L2", "1 of 2"]);
+  // Put away, the line that was chosen is marked again.
+  button(view, "Stop finding").click();
+  assert.deepEqual([...view.querySelectorAll(".ln.at")].map((line) => line.id), ["L1"]);
+  // It goes with the file, and what GitHub draws has none.
+  button(view, "Find in the file").click();
+  nodeOf(view, "README.md").click();
+  await settle(window);
+  assert.equal(view.querySelector(".finding"), null);
+  button(view, "Preview").click();
+  await settle(window);
+  assert.equal(view.querySelector(".look"), null);
+
+  // Of a log also the lines that are not shown yet.
+  const lines = ["needle", ...Array.from({ length: 90 }, (_, n) => `line ${n}`), "Needle at https://x.example/", "error: broken"];
+  const run = { "/api/repo/o/r/run/9": { run: aRun({ state: "FAILURE" }), jobs: [JOBS[1]], gates: [], canWrite: false }, "/api/repo/o/r/job/12/log": { lines, titles: [], failed: 92 } };
+  const ran = await page("/run/o/r/9", run);
+  await settle(ran.window);
+  const log = ran.view.querySelector(".log");
+  assert.ok(button(log, "32 earlier lines"));
+  button(ran.view, "Find in the log").click();
+  assert.equal(look(ran.window, ran.view, "NEEDLE"), "2 lines");
+  const next = () => {
+    button(ran.view, "Next line found").click();
+    return [...log.querySelectorAll(".at")].map((line) => line.textContent);
+  };
+  assert.deepEqual(next(), ["needle"]);
+  assert.equal(log.textContent, lines.join("\n"));
+  assert.deepEqual(next(), ["Needle at https://x.example/"]);
 });
 
 test("a comment is hidden for everyone, and one hidden is a line until asked for", async () => {
