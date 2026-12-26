@@ -736,14 +736,19 @@ async fn compared(
 async fn commit(
     AxumState(fake): AxumState<GitHub>,
     Path(path): Path<(String, String, String)>,
-) -> Json<Value> {
+) -> axum::response::Response {
     (fake.lock().unwrap().asked).push(("commit".into(), json!(path.2)));
+    if path.2 == "0000000" {
+        let none = json!({ "message": "No commit found for SHA: 0000000" });
+        return (StatusCode::UNPROCESSABLE_ENTITY, Json(none)).into_response();
+    }
     Json(json!({
         "sha": "c".repeat(40), "parents": [{ "sha": "b".repeat(40) }], "author": { "login": "ann" },
         "html_url": "https://github.com/o/r/commit/c",
         "commit": { "message": "fix it\n\nand why\n", "author": { "name": "Ann", "date": "2026-12-20" } },
         "files": [],
     }))
+    .into_response()
 }
 
 /// The header by which a list's page says there are pages up to `last`, as GitHub has it.
@@ -1622,14 +1627,23 @@ async fn a_commit_a_comparison_and_code_are_read_without_a_pull_request() {
     assert_eq!(moved.header("location"), "/compare/o/r/main...feat/x");
     let moved = server.get("/o/r/compare/v1@2...ann:feat/x").await;
     assert_eq!(moved.header("location"), "/compare/o/r/v1%402...ann:feat/x");
-    server
-        .get("/o/r/compare/main")
-        .await
-        .assert_status_not_found();
-    server
-        .get("/o/r/commit/xyz")
-        .await
-        .assert_status_not_found();
+    // Two dots, one ref, and the last commit of a branch lead there too, as at GitHub.
+    for (path, to) in [
+        ("/o/r/compare/v1..feat/x", "/compare/o/r/v1...feat/x"),
+        ("/o/r/compare/feat/x", "/compare/o/r/HEAD...feat/x"),
+        ("/o/r/commit/feat%2Fx", "/commit/o/r/feat%2Fx"),
+    ] {
+        assert_eq!(server.get(path).await.header("location"), to);
+    }
+    for odd in [
+        "/o/r/compare/a%20b",
+        "/o/r/compare/a...b...c",
+        "/o/r/commit/a..b",
+    ] {
+        server.get(odd).await.assert_status_not_found();
+    }
+    let none = server.get("/api/repo/o/r/changes?to=0000000").await;
+    none.assert_status_not_found();
     for page in [
         "/commit/o/r/abc1234",
         "/compare/o/r/main...feat/x",

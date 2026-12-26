@@ -462,7 +462,9 @@ is being read.
 `/commit/OWNER/NAME/SHA` shows a commit's changes and `/compare/OWNER/NAME/A...B` those from
 one ref to another, without a pull request: files as a range's are, read only, with the
 commit's message or the comparison's commits (the last 250). An end of a comparison may be a
-fork's, as `OWNER:REF`. GitHub's own paths for both lead there. A commit links to its parents and to
+fork's, as `OWNER:REF`. As at GitHub, a branch or a tag in place of a commit is its last one, two dots are a
+comparison too, and one ref alone is compared with the default branch. GitHub's own paths for both lead there. A
+commit links to its parents and to
 the repository's pull requests it is of, with the state of its checks (`/commit/SHA`), and its SHA can be
 copied, all in the line of facts under its title.
 
@@ -831,7 +833,7 @@ it.
 
 ### DWEB-98
 An address there is no page for says so, with a button to the same path on GitHub, or to the first page
-when it is one of the site's own paths. A run's, an issue's, or a commit's address without its last part
+when it is one of the site's own paths; the page says it where the worker has it. A run's, an issue's, or a commit's address without its last part
 leads to the list of them, from the page too, as the site is not asked when the worker has the page.
 
 ### DWEB-99

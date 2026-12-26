@@ -305,6 +305,8 @@ async fn refusal(answer: Response) -> Error {
             let body = body_of(answer).await.unwrap_or_default();
             let how = format!("GitHub said {status}");
             let error = match reason(&body) {
+                // It says so of a name that is no commit, branch, or tag, with a 422.
+                Some(said) if said.starts_with("No commit found for SHA") => Error::NotFound,
                 Some(said) => refused(&said, &how),
                 None => Error::Failed(how),
             };

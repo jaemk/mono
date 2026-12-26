@@ -972,8 +972,8 @@
     if (workflow) return `/runs/${at}?${new URLSearchParams({ workflow: decoded(workflow[1]) })}`;
     if (/^actions\/?(?:[?#].*)?$/.test(rest)) return `/runs/${at}`;
     if (/^issues\/?(?:[?#].*)?$/.test(rest)) return `/issues/${at}`;
-    if (kind === "commit" && /^[0-9a-f]{7,40}$/.test(what)) return `/commit/${at}/${what}`;
-    if (kind === "compare" && what.includes("...")) return `/compare/${at}/${what}`;
+    if (kind === "commit" && !/\/|\.(?:diff|patch)$/.test(what)) return `/commit/${at}/${what}`;
+    if (kind === "compare") return `/compare/${at}/${what}`;
     const tag = kind === "releases" && /^tag\/(.+)/.exec(what);
     if (tag) return `/releases/${at}?${new URLSearchParams({ tag: decoded(tag[1]) })}`;
     // The latest is the first of them.
@@ -1110,7 +1110,7 @@
       pull: () => numbered && (!sub || ["files", "changes", "commits", "checks"].includes(sub)),
       pulls: () => !what,
       commit: () => !sub && !url.hash && /^[0-9a-f]{7,40}$/.test(what),
-      compare: () => what.includes("..."),
+      compare: () => what.includes(".."),
       blob: () => what,
       tree: () => what,
       blame: () => what,
@@ -1382,6 +1382,10 @@
       return { rows: next.nodes.filter((repo) => repo?.nameWithOwner), more: next.pageInfo?.hasNextPage };
     }, repositoryRow, none);
   }
+
+  /** Says that there is no page of the address, as the site does of those that are not the app's (DWEB-98). */
+  const nowhere = async () => show(el("div", { class: "center" }, el("p", { role: "alert" }, `There is no page here for ${decoded(location.pathname)}`),
+    el("p", {}, el("a", { class: "button", href: "/" }, "To the first page"))));
 
   /** A person or an organization: who they are, their repositories, and what they have open (DWEB-96). */
   async function accountPage(login) {
@@ -8718,8 +8722,9 @@
     const issue = /^\/issue\/([^/]+\/[^/]+\/\d+)$/.exec(location.pathname);
     const fresh = /^\/issue\/([^/]+)\/([^/]+)\/new$/.exec(location.pathname);
     const opening = /^\/pr\/([^/]+)\/([^/]+)\/new$/.exec(location.pathname);
-    const commit = /^\/commit\/([^/]+)\/([^/]+)\/([0-9a-f]{7,40})$/.exec(location.pathname);
-    const compare = /^\/compare\/([^/]+)\/([^/]+)\/(.+?)\.\.\.(.+)$/.exec(location.pathname);
+    const commit = /^\/commit\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(location.pathname);
+    // One ref alone is compared with the default branch.
+    const compare = /^\/compare\/([^/]+)\/([^/]+)\/(?:(.+?)\.\.\.?)?(.+)$/.exec(location.pathname);
     const browse = /^\/code\/([^/]+)\/([^/]+)$/.exec(location.pathname);
     const past = /^\/(commits|releases|branches)\/([^/]+)\/([^/]+)$/.exec(location.pathname);
     const account = /^\/user\/([\w-]+)$/.exec(location.pathname);
@@ -8751,13 +8756,13 @@
     const reading = visit((current) => (pull ? either("pr", "issue", pull[1], pullPage(pull[1], current, again && { said })) : repo ? listPage(repo[1], repo[2], false) : issues ? listPage(issues[1], issues[2], true) : issue ? either("issue", "pr", issue[1], issuePage(issue[1], current))
       : fresh ? newIssuePage(fresh[1], fresh[2])
       : opening ? newPullPage(opening[1], opening[2])
-      : commit ? changesPage(commit[1], commit[2], { to: commit[3] })
-      : compare ? changesPage(compare[1], compare[2], { from: decoded(compare[3]), to: decoded(compare[4]) })
+      : commit ? changesPage(commit[1], commit[2], { to: decoded(commit[3]) })
+      : compare ? changesPage(compare[1], compare[2], { from: decoded(compare[3] || "HEAD"), to: decoded(compare[4]) })
       : account ? accountPage(account[1])
       : browse ? codePage(browse[1], browse[2], current, again)
       : past ? { commits: commitsPage, releases: releasesPage, branches: branchesPage }[past[1]](past[2], past[3])
       : run ? runPage(run[1], run[2], run[3], current) : runs ? runsPage(runs[1], runs[2])
-      : location.pathname === "/search" ? searchPage() : location.pathname === "/notifications" ? inboxPage(current, back) : home()), again && kept);
+      : location.pathname === "/search" ? searchPage() : location.pathname === "/notifications" ? inboxPage(current, back) : location.pathname === "/" ? home() : nowhere()), again && kept);
     const to = !pull && bound;
     return reading.then(() => {
       if (!to || bound !== to || $("view").querySelector(":scope > .skeleton, :scope > .center")) return;

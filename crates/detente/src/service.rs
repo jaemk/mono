@@ -330,12 +330,14 @@ async fn github_path_within(
     }
 }
 
-/// A commit's GitHub path, as when only the host of its link is changed (DWEB-57).
-async fn github_commit_path(Path((owner, repo, sha)): Path<(String, String, String)>) -> Response {
+/// A commit's GitHub path, as when only the host of its link is changed, or that of the last commit
+/// of a branch or tag (DWEB-57).
+async fn github_commit_path(Path((owner, repo, at)): Path<(String, String, String)>) -> Response {
     let named = Repo { owner, repo }.named();
-    match named.ok() && sha_ok(&sha) {
+    match named.ok() && ref_path(&at).is_some() {
         true => {
-            Redirect::to(&format!("/commit/{}/{}/{sha}", named.owner, named.repo)).into_response()
+            let (owner, repo, at) = (&named.owner, &named.repo, segment(&at));
+            Redirect::to(&format!("/commit/{owner}/{repo}/{at}")).into_response()
         }
         false => StatusCode::NOT_FOUND.into_response(),
     }
@@ -346,9 +348,10 @@ async fn github_compare_path(
     Path((owner, repo, range)): Path<(String, String, String)>,
 ) -> Response {
     let named = Repo { owner, repo }.named();
-    let ends = range.split_once("...");
-    let ends = ends.and_then(|(from, to)| Some((end_path(from)?, end_path(to)?)));
-    match ends {
+    // As at GitHub, one ref alone is compared with the default branch.
+    let ends = range.split_once("...").or_else(|| range.split_once(".."));
+    let (from, to) = ends.unwrap_or(("HEAD", &range));
+    match end_path(from).zip(end_path(to)) {
         Some((from, to)) if named.ok() => {
             let (owner, repo) = (&named.owner, &named.repo);
             Redirect::to(&format!("/compare/{owner}/{repo}/{from}...{to}")).into_response()

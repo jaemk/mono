@@ -540,6 +540,20 @@ test("an issue's, a commit's, and a run's address without its last part is the l
   }
 });
 
+test("an address without a page says so, and a branch is a commit's and a comparison's", async () => {
+  for (const path of ["/run/o/r/abc", "/pr/o/r/abc", "/issue/o/r/7/x", "/commit/o/r/a/b"]) {
+    const { view, asked } = await page(path, {});
+    assert.equal(view.querySelector("[role=alert]").textContent, `There is no page here for ${path}`);
+    assert.equal(view.querySelector("a.button").getAttribute("href"), "/");
+    assert.deepEqual(asked, ["GET /api/me"]);
+  }
+  for (const [path, asks] of [["/commit/o/r/feat%2Fx", { to: "feat/x" }], ["/compare/o/r/v1.0..v2", { from: "v1.0", to: "v2" }],
+    ["/compare/o/r/v1.0...v2", { from: "v1.0", to: "v2" }], ["/compare/o/r/feat/x", { from: "HEAD", to: "feat/x" }]]) {
+    const { asked } = await page(path, {});
+    assert.ok(asked.includes(`GET /api/repo/o/r/changes?${new URLSearchParams(asks)}`), path);
+  }
+});
+
 test("a page that fails leads to the same thing on GitHub", async () => {
   const there = async (path, answers = {}) => {
     const { view, window } = await page(path, answers);
@@ -1067,7 +1081,8 @@ test("the first page lists what waits for review, and opens any other", async ()
   const at = {
     "github.com/o/r/pull/12": "/pr/o/r/12", "http://www.github.com/o/r.git": "/pr/o/r", "https://github.com/o/r/": "/pr/o/r",
     "https://github.com/o/r/issues/5#issuecomment-1": "/issue/o/r/5#issuecomment-1", "https://github.com/o/r/pull/12/files#r34": "/pr/o/r/12#discussion_r34", "https://github.com/o/r/issues": "/issues/o/r", "https://github.com/o/r/issues?q=is%3Aopen+label%3Abug": "/search?q=repo%3Ao%2Fr+is%3Aopen+label%3Abug&issues=true", "https://github.com/o/r/issues?page=2": "/issues/o/r",
-    "https://github.com/o/r/commit/abc1234": "/commit/o/r/abc1234",
+    "https://github.com/o/r/commit/abc1234": "/commit/o/r/abc1234", "https://github.com/o/r/commit/HEAD": "/commit/o/r/HEAD",
+    "https://github.com/o/r/compare/feat/x": "/compare/o/r/feat/x",
     "https://github.com/o/r/compare/v1...ann:x/y?expand=1": "/compare/o/r/v1...ann:x/y",
     "https://github.com/o/r/blob/main/src/a%20b.rs#L12-L14": "/code/o/r?ref=main&path=src%2Fa+b.rs#L12-L14", "https://github.com/o/r/blob/main/a.rs#L3C1-L4C2": "/code/o/r?ref=main&path=a.rs#L3-L4", "https://github.com/o/r/tree/v1": "/code/o/r?ref=v1",
     "https://github.com/o/r/tree/%zz": "/code/o/r?ref=%25zz",
@@ -1081,7 +1096,7 @@ test("the first page lists what waits for review, and opens any other", async ()
   assert.deepEqual(Object.keys(at).map(made.named), Object.values(at));
   for (const other of ["github.com", "https://github.com/settings", "https://github.com/pulls", "https://github.com/search?q=x&type=code", "https://github.com/o/r/search?q=x",
     "https://github.com/orgs/o/repositories", "https://github.com/pulls/review-requested", "https://github.com/issues/assigned",
-    ...["milestones", "labels/bug", "discussions", "discussions/4", "wiki", "security", "commit/HEAD", "compare/x"].map((rest) => `https://github.com/o/r/${rest}`), "ann", "@ann fix", "fix a/b", "repo:o/r is:open"]) assert.equal(made.named(other), null, other);
+    ...["milestones", "labels/bug", "discussions", "discussions/4", "wiki", "security", "commit/abc1234/checks", "commit/abc1234.patch"].map((rest) => `https://github.com/o/r/${rest}`), "ann", "@ann fix", "fix a/b", "repo:o/r is:open"]) assert.equal(made.named(other), null, other);
   // A draft says so, and what a title has in backticks is code.
   const [, draft] = view.querySelectorAll("a.row");
   assert.equal(draft.querySelector(".chip.draft").textContent, "draft");
