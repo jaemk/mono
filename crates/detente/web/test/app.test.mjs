@@ -184,6 +184,28 @@ test("the worker keeping the shell is registered, and a lost network is said in 
   assert.deepEqual(registered, ["/sw.js", "/sw.js"]);
 });
 
+test("a page that was not reached is read once the network is back", async () => {
+  const given = { "/api/issue/o/r/8": { id: "I1", number: 8, title: "Broken", url: "https://github.com/o/r/issues/8", state: "OPEN", createdAt: when, author: { login: "ann" }, comments: { totalCount: 0, nodes: [] } } };
+  let works;
+  const { view, window, asked } = await page("/issue/o/r/8", given, (w) => {
+    works = w.fetch;
+    w.fetch = async () => { throw new TypeError("Failed to fetch"); };
+  });
+  assert.ok(button(view, "Try again"));
+  const online = async () => {
+    window.dispatchEvent(new window.Event("online"));
+    await settle(window);
+  };
+  await online();
+  assert.ok(button(view, "Try again"), "it was not");
+  window.fetch = works;
+  await online();
+  assert.equal(view.querySelector("h1").textContent, "Broken #8");
+  const reads = asked.length;
+  await online();
+  assert.equal(asked.length, reads, "one that is shown is left alone");
+});
+
 test("a write that gets no answer may have gone through, and says so", async () => {
   const given = answers(pull(), [file("a.rs")]);
   const { view, window } = await page("/pr/o/r/7", given);

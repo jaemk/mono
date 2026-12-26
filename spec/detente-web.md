@@ -869,7 +869,7 @@ where it was. When it can not be read what is shown stays.
 
 So does any page when Refresh can not read it: a line over it says why, with "Try again" and "Later", and
 the page goes on as before. Refresh leaves what is shown until the new one is there; an error page has
-nothing to keep.
+nothing to keep. One that says that the site could not be reached is read again once the browser has a network.
 
 ### DWEB-103
 A question asked in place of buttons has the focus, so that a screen reader says it, and the button
