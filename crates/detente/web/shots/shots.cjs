@@ -91,7 +91,7 @@ const SINCE = (() => {
   const patch = ["@@ -12,3 +12,4 @@ import (", ' \t"net/http"', '+\t"os"', ' \t"path/filepath"', ' \t"testing"',
     "@@ -1083,7 +1084,8 @@ func TestDiscoverSkillsWithOptions(t *testing.T) {", ...head(" ", 1084, 1086),
     '-\t\treg.Register(httpmock.REST("GET", "repos/monalisa/octocat-skills/git/trees/HEAD"),', ...head("+", 1087, 1088), ...head(" ", 1089, 1091)].join("\n");
-  return { files: [{ ...first, additions: 3, deletions: 1, patch }], diverged: false, base: "b".repeat(40) };
+  return { files: [{ ...first, additions: 3, deletions: 1, patch }, { ...first, path: "go.mod" }], diverged: true, base: "b".repeat(40) };
 })();
 
 // One held up: by a check its base asks for, a review, and the base's own commits.
@@ -270,6 +270,7 @@ function answer(url) {
   if (at.startsWith("/api/repo/") && at.endsWith("/files")) return { files: FILES, more: false };
   if (at.endsWith("/files")) return at.includes(OWN) ? [DEEP, ...fixture.files] : at.includes(HELD) ? [...fixture.files, SET_IN, WRITTEN] : fixture.files;
   if (at.endsWith("/range")) {
+    if (url.searchParams.get("from") === fixture.pull.baseRefOid) return { files: [], diverged: true };
     if (url.searchParams.get("from")) return SINCE;
     const commit = COMMITS.find((c) => c.sha.startsWith(url.searchParams.get("to")));
     return { files: fixture.files.slice(1, 3), diverged: false, base: "d".repeat(40), commit: { ...commit, body: commit === COMMITS[2] ? BODY : "" } };

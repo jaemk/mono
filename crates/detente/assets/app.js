@@ -111,6 +111,21 @@
     return rows;
   }
 
+  /**
+   * Which of the files that changed `since` a review changed by the pull request, whose changes `was` when it was
+   * reviewed and `now` are given: the others are the base's (DWEB-132).
+   */
+  function ownSince(since, was, now) {
+    const old = new Map(was.map((file) => [file.path, file]));
+    const says = (file) => file?.patch?.replace(/^@@.*$/gm, "@@");
+    return since.filter(({ path }) => {
+      const [before, after] = [old.get(path), now.get(path)];
+      // GitHub lists 300 of a range at most.
+      if (!before && !after) return was.length >= 300;
+      return !says(after) || says(before) !== says(after);
+    });
+  }
+
   /** What a line says without its white space. */
   const bare = ({ text }) => text.replace(/\s+/g, "");
 
@@ -5842,18 +5857,25 @@
       progress.classList.add("filling");
       list.after(progress);
       if (range) {
-        const { files, diverged, base, commit } = await ranges.read(range);
+        const reviewed = range.from ? ranges.read({ from: pull.baseRefOid, to: range.from }).catch(() => null) : null;
+        const { files: changed, diverged, base, commit } = await ranges.read(range);
         if (!wanted()) return;
         // An address may have only the start of a commit's.
         const to = commit?.sha || range.to;
-        if (diverged) {
-          list.append(el("p", { class: "pad small wait" },
-            "The branch was rebased since then: these changes include the base's."));
-        }
         const ends = to === pull.headRefOid;
         // Without all changes they can still be read.
-        const whole = ends ? await wholeOf(new Set(files.map((f) => f.path))).catch(() => null) : null;
+        const whole = ends ? await wholeOf(new Set(changed.map((f) => f.path))).catch(() => null) : null;
+        const before = whole && await reviewed;
         if (!wanted()) return;
+        const files = before ? ownSince(changed, before.files, whole) : changed;
+        const others = changed.length - files.length;
+        const told = [
+          diverged && (!before ? "The branch was rebased since then: these changes include the base's."
+            : files.length ? "The branch was rebased since then: each file shows all of its changes, the base's too." : "The branch was rebased since then."),
+          range.from && !diverged && !before && "Changes of the base can be among these.",
+          others > 0 && `${plural(others, "file")} that only the base changed ${others === 1 ? "is" : "are"} left out.`,
+        ].filter(Boolean);
+        if (told.length) list.append(el("p", { class: `pad small ${diverged || !before ? "wait" : "muted"}` }, told.join(" ")));
         const own = range.from ? ownThreads(page, now) : null;
         if (own) list.append(own.element);
         for (const file of files) add(file, { ...range, to, base, whole, own });
@@ -5861,8 +5883,8 @@
         if (ends && !whole) {
           progress.replaceChildren("No comments can be written here, as the pull request's files could not be read. ",
             el("button", { type: "button", on: { click: () => load(range) } }, "Try again"), " ", outside(`${pull.url}/files`, "Open on GitHub"));
-        } else if (files.length >= 300) progress.textContent = "GitHub lists 300 files of a range at most.";
-        else if (!files.length) progress.textContent = "No files changed.";
+        } else if (changed.length >= 300) progress.textContent = "GitHub lists 300 files of a range at most.";
+        else if (!files.length) progress.textContent = others ? "Nothing else changed." : "No files changed.";
         else progress.remove();
         return;
       }

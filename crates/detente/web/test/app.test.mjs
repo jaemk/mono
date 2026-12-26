@@ -66,7 +66,7 @@ const thread = (extra = {}) => ({
 const pull = (extra = {}) => ({
   number: 7, title: "Fix <b>it</b>", url: "https://github.com/o/r/pull/7", state: "OPEN", isDraft: false,
   createdAt: when, bodyHTML: '<p>Does <a href="https://x.example">this</a></p>', author: { login: "ann" },
-  baseRefName: "main", headRefName: "fix", additions: 3, deletions: 1, changedFiles: 3,
+  baseRefName: "main", baseRefOid: "ba5e", headRefName: "fix", additions: 3, deletions: 1, changedFiles: 3,
   reviewDecision: "CHANGES_REQUESTED", mergeable: "CONFLICTING", repository: { viewerPermission: "WRITE" },
   reviewRequests: { nodes: [{ requestedReviewer: { login: "me" } }, { requestedReviewer: { name: "core" } }] },
   latestReviews: { nodes: [{ state: "APPROVED", author: null }] },
@@ -1819,6 +1819,36 @@ test("the files show all changes, those since your last review, or one commit's"
   const same = await page("/pr/o/r/7", answers(reviewed, [file("a.rs")]));
   assert.deepEqual([...same.view.querySelectorAll(".range option")].map((o) => o.value), [""]);
   assert.equal(button(same.view, "Changed since your review"), undefined);
+});
+
+test("what the base brought in is left out of the changes since the review", async () => {
+  const of = (at, more = "+a") => `@@ -${at},1 +${at},2 @@ fn f() {\n x\n${more}`;
+  const p = pull({ id: "P1", headRefOid: COMMIT, viewerLatestReview: { commit: { oid: "c1" } }, reviewThreads: { totalCount: 0, nodes: [] } });
+  const given = answers(p, [file("same.rs", { patch: of(40) }), file("more.rs", { patch: of(1, "+a\n+b") }), file("logo.bin", { patch: undefined }), file("new.rs")]);
+  const since = `/api/pull/o/r/7/range?from=c1&to=${COMMIT}`;
+  const names = ["same.rs", "more.rs", "logo.bin", "new.rs", "base.rs", "undone.rs"];
+  given[since] = { files: names.map((name) => file(name)), diverged: false };
+  const reviewed = "/api/pull/o/r/7/range?from=ba5e&to=c1";
+  given[reviewed] = { files: [file("same.rs", { patch: of(4) }), file("more.rs", { patch: of(1) }), file("logo.bin", { patch: undefined }), file("undone.rs")], diverged: true };
+  const read = async () => {
+    const { view, window } = await page("/pr/o/r/7?since=review", given);
+    await settle(window);
+    const list = view.querySelector(".columns");
+    return [[...list.querySelectorAll(".file .path")].map((f) => f.textContent), list.querySelector("p.pad.small")?.textContent, list.querySelector("p[role=status]")?.textContent];
+  };
+  assert.deepEqual(await read(), [["more.rs", "logo.bin", "new.rs", "undone.rs"], "2 files that only the base changed are left out.", undefined]);
+  given[since].diverged = true;
+  assert.equal((await read())[1], "The branch was rebased since then: each file shows all of its changes, the base's too. 2 files that only the base changed are left out.");
+  given[since].files = [file("base.rs")];
+  assert.deepEqual(await read(), [[], "The branch was rebased since then. 1 file that only the base changed is left out.", "Nothing else changed."]);
+  // Where GitHub lists no more of what was reviewed, one that is not among it can have been.
+  given[reviewed].files = Array.from({ length: 300 }, (_, n) => file(`f${n}.rs`));
+  assert.deepEqual((await read())[0], ["base.rs"]);
+  // It can not be told: all is shown.
+  delete given[reviewed];
+  assert.deepEqual((await read()).slice(0, 2), [["base.rs"], "The branch was rebased since then: these changes include the base's."]);
+  given[since].diverged = false;
+  assert.deepEqual((await read()).slice(0, 2), [["base.rs"], "Changes of the base can be among these."]);
 });
 
 test("what came since the review is a tap away, and files changed since they were viewed are told apart", async () => {
