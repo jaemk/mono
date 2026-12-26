@@ -1547,7 +1547,7 @@ test("files show in one scroll with their threads, viewed ones closed", async ()
 test("a file GitHub lists without its changes has them read when asked for", async () => {
   const count = 700;
   const on = (id, line) => thread({ id, path: "big file.rs", line, comments: { totalCount: 1, nodes: [said(`<p>${id}</p>`)] } });
-  const p = pull({ id: "PR_1", reviewThreads: { totalCount: 3, nodes: [on("T650", 650), on("T2", 2), on("T40", 40)] } });
+  const p = pull({ id: "PR_1", headRefOid: COMMIT, reviewThreads: { totalCount: 3, nodes: [on("T650", 650), on("T2", 2), on("T40", 40)] } });
   const given = answers(p, [file("big file.rs", { patch: null, additions: count, deletions: 0 })]);
   const at = "/api/pull/o/r/7/patch?path=big+file.rs";
   given[at] = [413, { error: "Too large to show here.", kind: "too_large" }];
@@ -1562,9 +1562,10 @@ test("a file GitHub lists without its changes has them read when asked for", asy
   button(big(), "Load the diff").click();
   await settle(window);
   assert.match(big().querySelector(".note").textContent, /Too large to show here\./);
-  assert.equal(big().querySelector(".note a").href, `https://github.com/o/r/blob/undefined/big%20file.rs`);
+  assert.equal(big().querySelector(".note a").href, `https://github.com/o/r/blob/${COMMIT}/big%20file.rs`);
 
-  given[at] = { patch: `@@ -0,0 +1,${count} @@\n${Array.from({ length: count }, (_, n) => `+line ${n + 1}`).join("\n")}` };
+  const patch = `@@ -0,0 +1,${count} @@\n${Array.from({ length: count }, (_, n) => `+line ${n + 1}`).join("\n")}`;
+  given[at] = { patch, head: COMMIT };
   button(big(), "Load the diff").click();
   const lines = () => big().querySelectorAll(".ln").length;
   while (!lines()) await new Promise((next) => { window.setTimeout(next); });
@@ -1579,6 +1580,24 @@ test("a file GitHub lists without its changes has them read when asked for", asy
   big().querySelector("button").click();
   big().querySelectorAll(".ln .n")[4].click();
   assert.equal(big().querySelector("div.thread textarea").getAttribute("aria-label"), "Comment on line 5");
+
+  // After a push it is of other lines than the page is, which is read again for them.
+  given[at] = { patch, head: "f".repeat(40) };
+  given["/api/pull/o/r/7/files?page=1"] = [file("big file.rs", { patch: null, additions: count, deletions: 0 })];
+  const { view: old, window: before } = await page("/pr/o/r/7", given);
+  const now = () => old.querySelector(".file");
+  now().querySelector("button").click();
+  button(now(), "Load the diff").click();
+  await settle(before);
+  assert.match(now().querySelector(".note").textContent, /New commits were pushed\. Reload to see its changes\.$/);
+  assert.deepEqual([now().querySelectorAll(".ln").length, button(now(), "Load the diff")], [0, undefined]);
+  given["/api/pull/o/r/7"] = { ...p, headRefOid: "f".repeat(40) };
+  button(now(), "Reload").click();
+  await settle(before);
+  now().querySelector("button").click();
+  button(now(), "Load the diff").click();
+  await settle(before);
+  assert.ok(now().querySelectorAll(".ln").length);
 });
 
 test("the bar goes back and on through the threads and the files", async () => {

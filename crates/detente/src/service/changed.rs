@@ -95,7 +95,8 @@ pub(super) struct Of {
 }
 
 /// The patch of one file of the pull request, taken from the changes of all of it: GitHub lists a
-/// file without its own when it is large (DWEB-139).
+/// file without its own when it is large (DWEB-139). With the commit it is of, or one pushed since:
+/// GitHub gives the changes of the newest whatever the page was read at.
 pub(super) async fn patch(
     AxumState(state): AxumState<State>,
     Path(named): Path<Named>,
@@ -111,10 +112,17 @@ pub(super) async fn patch(
     let pull = format!("{}/pulls/{}", named.repo_path(), named.number);
     let read = github::get_diff(&state, &session.token, &pull).await;
     let found = read.and_then(|diff| match patch_of(&diff, &path) {
-        Some(patch) => Ok(json!({ "patch": patch })),
+        Some(patch) => Ok(patch.to_owned()),
         None => Err(github::Error::Failed("GitHub gives no diff of it".into())),
     });
-    answer(&state, jar, found)
+    let patch = match found {
+        Ok(patch) => patch,
+        Err(e) => return refused(&state, jar, e),
+    };
+    // Asked for once the diff is here, so that this is never of a commit before the one the diff is of.
+    let now = github::get(&state, &session.token, &pull).await;
+    let read = now.map(|now| json!({ "patch": patch, "head": now["head"]["sha"] }));
+    answer(&state, jar, read)
 }
 
 /// The hunks in `diff` of the file at `path`, or that was there when it is gone, as GitHub lists

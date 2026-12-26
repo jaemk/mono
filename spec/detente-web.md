@@ -1068,7 +1068,9 @@ which the page then says.
 ### DWEB-139
 GitHub lists a file with more than about 3000 changed lines without its patch. The page says so, with its threads in
 the order of their lines, and "Load the diff" reads it: the server takes the patch of that one file from the diff of the
-whole pull request (`/patch?path=`), which is one of the larger reads and 10 MiB at most (DWEB-38). Where GitHub does
+whole pull request (`/patch?path=`), which is one of the larger reads and 10 MiB at most (DWEB-38). GitHub gives that of
+the last commit alone, so it comes with that commit: when it is not the page's, the page says so in place of the diff
+and offers to reload. Where GitHub does
 not write that diff out the page says that it is too large, beside the link to GitHub. The rows of a file opened by a
 tap are made a few hundred at a time, so that the page can be used while those of a long one are made.
 

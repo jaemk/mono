@@ -5099,7 +5099,13 @@
     function unlisted(there) {
       const status = el("span", { class: "small", role: "status" });
       const load = el("button", { type: "button", on: { click: () => act([load], status, async () => {
-        file.patch = (await ask(`${page.api}/patch?${new URLSearchParams({ path: file.path })}`)).patch;
+        const { patch, head: at } = await ask(`${page.api}/patch?${new URLSearchParams({ path: file.path })}`);
+        // What is said on its lines goes to the commit the page is of, where they can be others.
+        if (at !== page.pull.headRefOid) {
+          load.replaceWith(el("button", { type: "button", on: { click: () => page.reload() } }, "Reload"));
+          return "New commits were pushed. Reload to see its changes.";
+        }
+        file.patch = patch;
         const anew = fileSection(file, threads, viewed, now, page);
         anew.grow();
         page.renew(anew);

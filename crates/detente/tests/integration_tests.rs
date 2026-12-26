@@ -3961,7 +3961,8 @@ async fn the_patch_of_one_file_is_taken_from_the_whole_diff() {
     sign_in(&server).await;
     let read = |of: &'static str| server.get(&format!("/api/pull/o/r/{of}"));
     let found = read("7/patch?path=my%20big.rs").await;
-    found.assert_json(&json!({ "patch": "@@ -1 +1 @@\n-x\n+\"y\"" }));
+    let head = "c".repeat(40);
+    found.assert_json(&json!({ "patch": "@@ -1 +1 @@\n-x\n+\"y\"", "head": head }));
     let none = read("7/patch?path=logo.png").await;
     none.assert_status(StatusCode::BAD_GATEWAY);
     assert_eq!(none.json::<Value>()["error"], "GitHub gives no diff of it");
