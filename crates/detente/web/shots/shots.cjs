@@ -468,6 +468,15 @@ function answer(url) {
   await page.locator(".file .ln.add .n").nth(3).click();
   await page.locator(".file .compose", { has: page.getByRole("button", { name: "Suggest a change" }) }).evaluate((e) => e.scrollIntoView({ block: "center" }));
   await shot("line-comment");
+  if (phone) {
+    // Zoomed to 150% and to 200%.
+    for (const width of [262, 196]) {
+      await page.setViewportSize({ width, height: 500 });
+      await page.locator(".file .compose .aids").first().evaluate((e) => e.scrollIntoView({ block: "center" }));
+      await shot(`zoomed-${width}`);
+    }
+    await page.setViewportSize(screen.viewport);
+  }
   // Long lines that do not wrap, scrolled, with some picked.
   await page.evaluate(() => window.localStorage.setItem("detente:wrap", "off"));
   await open(`/pr/cli/cli/${number}`, ".ln");

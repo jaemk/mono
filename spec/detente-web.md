@@ -568,7 +568,8 @@ Once none are missing it is not asked about again during the visit.
 The pages fit a phone. None is wider than the screen from 320px up, nothing goes past its edge, also not the
 long name of a branch, the buttons of a question are not under the bar, what is
 tapped is at least 40px high (but for links in what people wrote and line numbers), fields are of
-16px so iOS does not zoom to them, and text has a contrast of 4.5 or more in both themes.
+16px so iOS does not zoom to them, and text has a contrast of 4.5 or more in both themes. Zoomed to 200%
+the tools of a comment box take a second row, and the bar has its buttons without the arrows.
 `web/shots/layout.cjs` measures it on each page drawn from the fixture, and `bin/detente-e2e.sh`, which CI
 runs, fails on two phone sizes when one does not hold. A file's path breaks after a separator, and the
 menu over the bar closes when something else is touched, or with Escape.
