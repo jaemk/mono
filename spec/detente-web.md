@@ -1122,3 +1122,9 @@ run: one that began when another of the same run had failed, as a job that waits
 ### DWEB-148
 The magnifying glass over a file's lines, and over a log, finds text in it as in the changes (DWEB-110), also in the
 earlier lines of a log that are not shown yet: an app on the home screen has no other way to.
+
+### DWEB-149
+A character of code, or of the name of a file or a branch, that does not show or that turns the text around it (U+061C,
+U+200B to U+200F, U+202A to U+202E, U+2060 to U+2069, U+FEFF) is marked by its number and turns nothing, but for the
+one that joins two emoji. It is copied with the code. A file that has any, other than a mark of its encoding, says
+"hidden characters" in its head: a changed one when they are in the lines it has now.

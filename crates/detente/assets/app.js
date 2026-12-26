@@ -890,8 +890,16 @@
   const counts = (of) => el("span", { class: "counts" },
     (of.additions > 0 || !of.deletions) && el("span", { class: "good" }, `+${of.additions}`),
     of.deletions > 0 && [of.additions > 0 && " ", el("span", { class: "bad" }, `-${of.deletions}`)]);
+  /** A character that does not show, or turns the text around it, other than what joins two emoji. */
+  const UNSHOWN = /([\u061C\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u2069\uFEFF]|\u200D(?<!\p{Extended_Pictographic}[\uFE0F\u{1F3FB}-\u{1F3FF}]?\u200D)|\u200D(?!\p{Extended_Pictographic}))/u;
+  /** `text`, of code or a name, with its hidden characters marked by their number, and turning nothing (DWEB-149). */
+  const bared = (text) => (UNSHOWN.test(text) ? text.split(UNSHOWN).filter(Boolean) : [text]).map((part) => (UNSHOWN.test(part)
+    ? el("span", { class: "by-number", "data-is": `U+${part.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}` }, part) : part));
+  /** Says of a file with `lines` whether they have any: a mark of its encoding at a line's start is none. */
+  const hides = (lines) => lines.some((line) => UNSHOWN.test(line.replace(/^\uFEFF/, "")))
+    && el("span", { class: "wait", title: "They can make code read otherwise than it runs, and are marked by their number." }, "hidden characters");
   /** `name`, a branch's or a path's, or a sentence with one, which a line ends after a part of rather than within. */
-  const parted = (name) => name.split(/(?<=[/_.-])(?!\.*$)/).flatMap((word, i) => (i ? [el("wbr", {}), word] : [word]));
+  const parted = (name) => name.split(/(?<=[/_.-])(?!\.*$)/).flatMap((word, i) => (i ? [el("wbr", {}), ...bared(word)] : bared(word)));
   /** A file's path, its name told from its directories, which breaks where a word in it ends. */
   function filePath(path) {
     const name = path.lastIndexOf("/") + 1;
@@ -4613,7 +4621,7 @@
     const hunk = thread.isOutdated && thread.hunk?.nodes?.[0]?.diffHunk;
     const lines = hunk && hunk.split("\n").filter((l) => !l.startsWith("@@")).slice(-4);
     const code = lines && el("div", { class: "diff was" }, lines.map((l) => el("div", { class: { "+": "ln add", "-": "ln del" }[l[0]] || "ln" },
-      el("span", { class: "s" }, l[0] === " " ? "" : l[0]), el("span", { class: "c" }, l.slice(1) || " "))));
+      el("span", { class: "s" }, l[0] === " " ? "" : l[0]), el("span", { class: "c" }, bared(l.slice(1) || " ")))));
     // One resolved, or on code that is gone, is a line until it is opened.
     const box = el("details", { class: "thread", open: !thread.isResolved && !thread.isOutdated }, summary, code, comments,
       more > 0 && el("p", { class: "muted small" }, found[0]?.url ? outside(found[0].url, `${more} more on GitHub`) : `${more} more on GitHub`));
@@ -4710,6 +4718,11 @@
       const held = /^[\t ]*/.exec(first.textContent)[0];
       first.before(el("span", { class: "indent" }, held));
       first.textContent = first.textContent.slice(held.length);
+    }
+    if (UNSHOWN.test(text)) {
+      const texts = [];
+      for (const walk = document.createTreeWalker(cell, 4); walk.nextNode();) texts.push(walk.currentNode);
+      for (const node of texts) node.replaceWith(...bared(node.data));
     }
     return cell;
   }
@@ -5455,7 +5468,7 @@
     body.id = `file-${made_files}`;
     const button = el("button", { "aria-expanded": String(open), "aria-controls": body.id, on: { click: () => (open || made ? set(!open) : grow()) } },
       el("span", { class: "path" }, file.from && [...filePath(file.from), " -> "], filePath(file.path)),
-      el("span", { class: "facts small" }, unresolved, changesOf(file), isStale() && stale, wrong));
+      el("span", { class: "facts small" }, unresolved, changesOf(file), isStale() && stale, hides(rows.filter((row) => "+ ".includes(row.kind)).map((row) => row.text)), wrong));
     // What else can be done to it is behind one button at its head, made as it is asked for.
     const more = el("div", { class: "sheet", hidden: true });
     const dots = (tick || inAll || viewable) && el("button", { type: "button", class: "dots", "aria-label": "More on this file", "aria-expanded": "false", on: { click: () => {
@@ -7342,7 +7355,7 @@
     const row = (entry, depth, name = entry.name) => {
       const link = el("a", { class: `node ${entry.dir ? "dir" : fileKind(entry.path)}`, href: to(entry.path), title: entry.path, role: "treeitem", tabindex: "-1",
         "aria-level": depth + 1, "aria-expanded": entry.dir && "false", "aria-selected": "false" },
-      el("span", { class: "twist" }, entry.dir && icon("twist")), icon(entry.dir ? "folder" : "file"), el("span", { class: "name" }, name));
+      el("span", { class: "twist" }, entry.dir && icon("twist")), icon(entry.dir ? "folder" : "file"), el("span", { class: "name" }, typeof name === "string" ? bared(name) : name));
       link.style.setProperty("--depth", String(depth));
       return link;
     };
@@ -8003,6 +8016,8 @@
           : dir ? await directory(path, is) : await file(path, of);
         if (!is()) return;
         if (of) facts.textContent = [typeof of.text === "string" && plural(of.text.split("\n").length - (of.text.endsWith("\n") ? 1 : 0), "line"), sized(of.size)].filter(Boolean).join(", ");
+        const hidden = hides((of?.text || "").split("\n"));
+        if (hidden) facts.append(", ", hidden);
         box.classList.toggle("reading", !dir);
         body.replaceChildren(...present([made, marked]));
         offer?.();
@@ -8021,9 +8036,9 @@
       }
       body.classList.remove("stale");
       const heading = el("h1", { class: "crumbs", tabindex: "-1" }, parts.length ? el("a", { href: to("") }, repo) : repo,
-        parts.flatMap((part, i) => [el("span", { class: "muted" }, " / "), i === parts.length - 1 ? part : el("a", { href: to(parts.slice(0, i + 1).join("/")) }, part)]));
+        parts.flatMap((part, i) => [el("span", { class: "muted" }, " / "), i === parts.length - 1 ? el("span", {}, bared(part)) : el("a", { href: to(parts.slice(0, i + 1).join("/")) }, bared(part))]));
       head.replaceChildren(...present([el("div", { class: "line" }, beside, heading,
-        ref && el("span", { class: "at-ref small muted" }, icon("branch"), " ", shortRef(ref)), facts), said, !path && about, el("div", { class: "before" }, last, el("nav", { "aria-label": "Before this" },
+        ref && el("span", { class: "at-ref small muted" }, icon("branch"), " ", bared(shortRef(ref))), facts), said, !path && about, el("div", { class: "before" }, last, el("nav", { "aria-label": "Before this" },
         el("a", { href: `/commits/${at}${String(query(path)) && `?${query(path)}`}` }, icon("past"), "History"),
         !path && el("a", { href: `/branches/${at}` }, icon("branch"), "Branches"),
         !path && el("a", { href: `/releases/${at}` }, icon("release"), "Releases"), ways))]));

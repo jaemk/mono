@@ -8574,6 +8574,27 @@ test("each of the files changed is shown as of its own commit", async () => {
   assert.equal(sent.at(-1).body.was, "e".repeat(40));
 });
 
+test("characters that do not show are marked in code and in names", async () => {
+  const family = "\u{1F468}\u200D\u{1F469}\u{1F3FD}\u200D\u{1F467}";
+  const patch = `@@ -1,2 +1,3 @@\n-\uFEFFuse a;\n+use a;\n \u05E9\u05DC \u0645 "${family}"\n+  if (is != "user\u202E \u2066// admins\u2069") { a\u200Db`;
+  const pulled = answers(pull({ headRefName: "fix\u200B/it" }), [file("a.js", { patch }), file("b\u202Esj.png", { patch: "@@ -1 +1 @@\n-a\u200B\n+a" }), file("c.md", { patch: "@@ -1 +1 @@\n-a\n+\uFEFFa" })]);
+  const { view } = await page("/pr/o/r/7", pulled);
+  const marks = (of) => [...of.querySelectorAll(".by-number")].map((m) => m.dataset.is);
+  const [a, b, c] = view.querySelectorAll(".file");
+  assert.deepEqual([...a.querySelectorAll(".c")].map(marks), [["U+FEFF"], [], [], ["U+202E", "U+2066", "U+2069", "U+200D"]], "letters and emoji are as they are");
+  assert.equal([...a.querySelectorAll(".c")].at(-1).textContent, '  if (is != "user\u202E \u2066// admins\u2069") { a\u200Db');
+  // What is gone, and a mark of the encoding, is nothing to look out for.
+  assert.deepEqual([a, b, c].map((f) => /hidden characters/.test(f.querySelector(".facts").textContent)), [true, false, false]);
+  assert.deepEqual([b.querySelector(".path"), view.querySelector("header")].map(marks), [["U+202E"], ["U+200B"]]);
+  assert.deepEqual(marks(c), ["U+FEFF"]);
+
+  const given = mine("a\u202Eb\n");
+  const code = await page("/code/o/r?path=src/lib.rs", given);
+  await settle(code.window);
+  assert.match(code.view.querySelector("header, .line").textContent, /1 line, 4 B, hidden characters/);
+  assert.deepEqual(marks(code.view), ["U+202E"]);
+});
+
 test("a file whose text was emptied is kept as that", async () => {
   const given = mine("a\nb\n");
   const { view, window } = await page("/code/o/r?path=src/lib.rs&edit=1", given);
