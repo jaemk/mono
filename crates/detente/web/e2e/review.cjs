@@ -131,6 +131,49 @@ test("a list gone back to is read again where it was left", async () => {
   assert.deepEqual(wrong, []);
 });
 
+test("a pull request opened again is where it was left, with what was being written", async () => {
+  const where = `/pr/${hub.repo}/${hub.pull.number}`;
+  await signIn(where);
+  /** The first line of code that is under the names of the files, and where. */
+  const reads = () => page.evaluate(() => {
+    const line = [...document.querySelectorAll(".file .ln")].find((line) => line.getBoundingClientRect().bottom > 80);
+    return [line.closest(".file").querySelector(".path").textContent, line.textContent, Math.round(line.getBoundingClientRect().top)];
+  });
+  const file = page.locator(".file").nth(1);
+  const line = file.locator(".ln").nth(12);
+  // Its rows are made once it is near.
+  await file.evaluate((file) => file.scrollIntoView());
+  await line.waitFor();
+  await line.evaluate((line) => window.scrollTo(0, line.getBoundingClientRect().top + window.scrollY - 300));
+  await page.waitForTimeout(300);
+  const before = await reads();
+  const same = async () => {
+    await page.locator(".file .ln").first().waitFor();
+    await page.waitForTimeout(500);
+    assert.deepEqual(await reads(), before);
+  };
+  await page.reload();
+  await same();
+  await page.goto(`${origin}/about`);
+  await page.goBack();
+  await same();
+  // What is begun on a line is named at the top, and a tap away.
+  await line.locator("button.n").tap();
+  const box = page.locator("div.thread > .compose textarea");
+  await box.fill("Is this right?");
+  await page.evaluate(() => window.scrollTo(0, 0));
+  await page.reload();
+  const said = page.locator("header p", { hasText: "You were writing on" });
+  await said.waitFor();
+  assert.equal(await page.evaluate(() => window.scrollY), 0);
+  await said.locator("button").tap();
+  await page.waitForTimeout(300);
+  assert.equal(await box.inputValue(), "Is this right?");
+  const { y } = await box.boundingBox();
+  assert.ok(y > 0 && y < page.viewportSize().height, `at ${y}`);
+  assert.deepEqual(wrong, []);
+});
+
 test("a file marked viewed stays so", async () => {
   const where = `/pr/${hub.repo}/${hub.pull.number}`;
   await signIn(where);

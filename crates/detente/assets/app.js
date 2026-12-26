@@ -542,6 +542,48 @@
   let stays = false;
   /** How many pages of each list are shown, by its name, once more than the first are: as many are read again. */
   const deep = new Map();
+
+  /**
+   * Where the reader was on the last pages of this tab, by address: a phone drops a hidden tab, and going
+   * back can read the page anew (DWEB-137).
+   */
+  const lastAt = {
+    all() {
+      try { return JSON.parse(window.sessionStorage.getItem("places")) || []; } catch { return []; }
+    },
+    of: (address) => lastAt.all().find(([of]) => of === address)?.[1] || null,
+    keep(address, place) {
+      const kept = lastAt.all();
+      const others = kept.filter(([of]) => of !== address);
+      if (!place && others.length === kept.length) return;
+      if (place) others.push([address, place]);
+      try { window.sessionStorage.setItem("places", JSON.stringify(others.slice(-20))); } catch { /* it starts at its top */ }
+    },
+  };
+  const address = () => location.pathname + location.search;
+  /** How the browser came to this document: "navigate", "reload", or "back_forward". */
+  const CAME = window.performance.getEntriesByType?.("navigation")[0]?.type;
+  /** Where the page being read is to be shown, until it is or the reader moved. */
+  let bound = null;
+  /** What a list shown has on the screen: its rows, or its cards where it is of those. */
+  const rowsShown = () => [...$("view").querySelectorAll("a.row, .row a, summary")].filter((row) => !row.closest("[hidden], details:not([open]) > .body"));
+  const rowName = (row) => row.getAttribute("href") || row.textContent;
+  /** How much of the list shown is read, and where its first rows on the screen are: the first may be gone by the time it is come back to. */
+  function listAt() {
+    if (window.scrollY < 1 && !deep.size) return null;
+    const placed = rowsShown().map((row) => [row, row.getBoundingClientRect()]).filter(([, at]) => at.bottom > 0).slice(0, 5);
+    return { pages: [...deep], rows: placed.map(([row, at]) => [rowName(row), Math.round(at.top)]) };
+  }
+  /** Puts the list shown to where `listAt` said. */
+  function backToRow({ rows }) {
+    const shown = new Map(rowsShown().reverse().map((row) => [rowName(row), row]));
+    const [name, top] = rows.find(([name]) => shown.has(name)) || [];
+    const off = name ? shown.get(name).getBoundingClientRect().top - top : 0;
+    if (off) window.scrollBy(0, off);
+  }
+  const leaving = () => lastAt.keep(address(), bound || (listed ? listAt() : readerAt()));
+  window.addEventListener("pagehide", leaving);
+
   /**
    * How the page stands: its cards open or closed, long texts shown whole, what is typed, and the focus.
    * Gives what puts the page made anew into the same state.
@@ -4116,17 +4158,26 @@
       try { all = JSON.parse(window.localStorage.getItem(key)) || {}; } catch { all = {}; }
     };
     read();
-    rereads.set(key, read);
+    const watchers = [];
+    const told = () => { for (const w of watchers) w(); };
+    rereads.set(key, () => {
+      read();
+      told();
+    });
     const set = (name, text, code, emptied) => {
+      const had = name in all;
       if (text || emptied) all[name] = code === undefined ? text : { text, code };
       else delete all[name];
       try {
         if (Object.keys(all).length) window.localStorage.setItem(key, JSON.stringify(all));
         else window.localStorage.removeItem(key);
       } catch { /* not kept */ }
+      if (had !== name in all) told();
     };
     return {
       names: () => Object.keys(all),
+      /** Calls `w` when something is begun to be written, or is no longer. */
+      watch: (w) => watchers.push(w),
       /** The text under `name`, kept with the `code` of the lines it is about, if given. */
       of: (name, code) => ({
         get: () => all[name]?.text ?? all[name] ?? "",
@@ -4205,13 +4256,40 @@
     return box;
   }
 
+  /** The file at `path`, or its lines from `start` to `line`, in words. */
+  const spotIn = (path, start, line) => (line ? `${path}, ${start && start < line ? `lines ${start}-${line}` : `line ${line}`}` : path);
+  const baseName = (path) => path.split("/").at(-1);
+
+  /** What was being written when the pull request was opened, until it is sent or removed: each leads to its box (DWEB-137). */
+  function unfinished(page) {
+    const holder = el("p", { class: "small muted" });
+    const were = page.writing.names();
+    const placeOf = (name) => {
+      const [path, side, start, line] = name.split("\n");
+      if (side) return [`on ${spotIn(baseName(path), Number(start), Number(line))}`, () => page.toComment(path, side, Number(line))];
+      if (name === "review") return ["your review", leads(page, () => $("view").querySelector("#review"))];
+      const thread = page.pull.reviewThreads?.nodes.find((t) => name === `reply ${t.id}`);
+      return thread && [`a reply on ${spotIn(baseName(thread.path), thread.startLine, thread.line)}`, () => page.toThread(thread)];
+    };
+    const draw = () => {
+      const kept = page.writing.names();
+      const places = were.filter((name) => kept.includes(name)).map(placeOf).filter(Boolean);
+      holder.hidden = !places.length;
+      holder.replaceChildren("You were writing ", ...places.flatMap(([label, go], i) =>
+        [i ? "; " : "", el("button", { type: "button", class: "plain", on: { click: go } }, label)]));
+    };
+    draw();
+    page.writing.watch(draw);
+    page.unfinished = draw;
+    return holder;
+  }
+
   /** What was written on files that are no longer among the `paths` changed, to be read or removed. */
   function leftOvers(page, paths) {
-    const at = (path, start, line) => (line ? `${path}, ${start < line ? `lines ${start}-${line}` : `line ${line}`}` : path);
     const pending = page.pending.all.filter((d) => !paths.has(d.path)).map((d) =>
-      leftOver(`Written on ${at(d.path, d.start_line || d.line, d.line)}, which is no longer changed: it is not sent`, draftEdit(page, d).get() || d.body, () => dropDraft(page, d)));
+      leftOver(`Written on ${spotIn(d.path, d.start_line, d.line)}, which is no longer changed: it is not sent`, draftEdit(page, d).get() || d.body, () => dropDraft(page, d)));
     const writing = page.writing.names().map((name) => [name, ...name.split("\n")]).filter(([, path, side]) => side && !paths.has(path))
-      .map(([name, path, , start, line]) => leftOver(`Being written on ${at(path, Number(start), Number(line))}, which is no longer changed`,
+      .map(([name, path, , start, line]) => leftOver(`Being written on ${spotIn(path, Number(start), Number(line))}, which is no longer changed`,
         page.writing.of(name).get(), () => page.writing.of(name).set("")));
     return [...pending, ...writing];
   }
@@ -5190,7 +5268,7 @@
   /** Where the reader of the pull request shown is, to go back to when it is read again, or null. */
   let readerAt = () => null;
   /** Leaves the address of the page alone, so reading it again does not go to the comment again. */
-  const aimed = () => window.history.replaceState(window.history.state, "", location.pathname + location.search);
+  const aimed = () => window.history.replaceState(window.history.state, "", address());
   /** Opens all that `element` is folded in. */
   function unfolds(element) {
     for (let up = element.parentElement; up; up = up.parentElement) if (up.tagName === "DETAILS") up.open = true;
@@ -5908,6 +5986,28 @@
       const off = to.getBoundingClientRect().top - top;
       if (off) window.scrollBy(0, off);
     };
+    /** Goes to what `find` gives of the changes shown, or else of all of them, once they are here. */
+    const goFind = async (find) => {
+      await opening;
+      if (page.range && !find()) await page.all();
+      goTo(find() || page.left, sections);
+    };
+    /** Goes to `line` of `side` of the file at `path`, where something is written on it, or to that file. */
+    page.toComment = (path, side, line) => goFind(() => {
+      // Other commits have other lines, and what is removed shows only among all changes.
+      const s = (!page.range || (page.range.to === pull.headRefOid && side !== "LEFT")) && sections.find((s) => s.file.path === path);
+      if (!s) return null;
+      s.open();
+      const row = s.line(line, side);
+      return row ? belowName(s, row) : page.range ? null : s.element;
+    });
+    page.toThread = (thread) => goFind(() => {
+      const s = sections.find((s) => s.threads.includes(thread));
+      if (!s) return null;
+      s.open();
+      s.box(thread).open = true;
+      return belowName(s, s.box(thread));
+    });
     const banner = el("div", { class: "banner", role: "status", hidden: true }, el("span", {}),
       el("button", { type: "button", on: { click: () => page.reload() } }, "Reload"));
     page.check = watch(page, banner);
@@ -5916,7 +6016,8 @@
     page.parts.push(() => page.led?.());
     const talk = el("div", {}, el("p", { class: "pad muted" }, "Loading the conversation..."));
     const ranges = rangePicker(page, (range) => load(range));
-    const was = again && readerAt();
+    const was = bound || (again && readerAt()) || null;
+    bound = was;
     show(
       el("header", { class: "pad" },
         live(page, () => el("h1", {}, titled(pull.title, true), " ", el("span", { class: "muted" }, `#${pull.number}`))),
@@ -5927,7 +6028,7 @@
             parted(pull.headRefName)), " -> ", parted(pull.baseRefName)),
           commitsOf(pull) && el("button", { type: "button", class: "plain", on: { click: leads(page, () => unfolded("Commits")) } }, commitsOf(pull)),
           el("button", { type: "button", class: "plain", on: { click: leads(page, () => unfolded("Files")) } }, plural(pull.changedFiles, "file")), counts(pull))),
-        glance(page),
+        glance(page), unfinished(page),
         pull.viewerCanUpdate && editPull(page)),
       stackMap(page),
       live(page, () => pull.bodyHTML && description(page), () => pull.bodyHTML),
@@ -5937,13 +6038,16 @@
       el("div", { class: "columns" }, index, el("div", {}, wrapToggle(list, false, page, () => sections, () => load(early)), page.suggestions.box, list, progress)),
       ranges.steps, stackSteps(page), review, mergeBox(page), banner, page.finder.element);
     readerAt = placed;
-    ranges.open(!again && !location.hash);
+    ranges.open(!again && !was && !location.hash);
     if (was) {
       // Again once the files are here, but for a reader who moved on meanwhile.
-      let moved = false;
-      for (const by of ["touchmove", "wheel", "keydown"]) window.addEventListener(by, () => { moved = true; }, { once: true, passive: true });
+      for (const by of ["touchmove", "wheel", "keydown"]) window.addEventListener(by, () => { bound = null; }, { once: true, passive: true });
       goBack(was);
-      opening.then(() => { if (!moved && current()) goBack(was); });
+      opening.then(() => {
+        if (bound !== was || !current()) return;
+        goBack(was);
+        bound = null;
+      });
     }
     readStack(page, stacking);
     if (wasReadOnly()) readOnly();
@@ -5964,6 +6068,7 @@
     }
     Object.assign(pull, talked);
     page.counted();
+    page.unfinished();
     const missing = pull.reviewThreads.totalCount - pull.reviewThreads.nodes.length;
     talk.replaceChildren(...present([conversation(pull, now, page),
       missing > 0 && el("p", { class: "pad muted small" }, outside(`${pull.url}/files`, `${missing} more review threads are on GitHub.`))]));
@@ -7890,8 +7995,10 @@
     if (!listed) ask("/api/who").catch((error) => { if (error.signedOut) visit(() => Promise.reject(error)); });
   });
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "hidden") hiddenAt = Date.now();
-    else if (hiddenAt !== null) {
+    if (document.visibilityState === "hidden") {
+      hiddenAt = Date.now();
+      leaving();
+    } else if (hiddenAt !== null) {
       resumed(Date.now() - hiddenAt);
       hiddenAt = null;
     }
@@ -8252,15 +8359,6 @@
     unkey = () => {};
     unwatch = () => {};
     stays = again;
-    if (!again) {
-      deep.clear();
-      met.clear();
-      masthead();
-      // Where the page will be, until it is read.
-      show(el("div", { class: "skeleton pad", role: "status", "aria-label": "Loading" },
-        el("div", { class: "bone wide" }), el("div", { class: "bone" }), el("div", { class: "bone short" }),
-        el("div", { class: "bone" }), el("div", { class: "bone short" })));
-    }
     const pull = /^\/pr\/([^/]+\/[^/]+\/\d+)$/.exec(location.pathname);
     const repo = /^\/pr\/([^/]+)\/([^/]+)$/.exec(location.pathname);
     const issues = /^\/issues\/([^/]+)\/([^/]+)$/.exec(location.pathname);
@@ -8275,6 +8373,18 @@
     const run = /^\/run\/([^/]+)\/([^/]+)\/(\d+)$/.exec(location.pathname);
     const runs = /^\/runs\/([^/]+)\/([^/]+)$/.exec(location.pathname);
     listed = !pull && !issue && !commit && !compare && !browse && !run && !fresh && !opening && !account;
+    if (!again) {
+      deep.clear();
+      // A list that is opened, not come back to, starts at its top.
+      bound = !location.hash && (pull || (listed && ["back_forward", "reload"].includes(CAME))) ? lastAt.of(address()) : null;
+      for (const [name, pages] of bound?.pages || []) deep.set(name, pages);
+      met.clear();
+      masthead();
+      // Where the page will be, until it is read.
+      show(el("div", { class: "skeleton pad", role: "status", "aria-label": "Loading" },
+        el("div", { class: "bone wide" }), el("div", { class: "bone" }), el("div", { class: "bone short" }),
+        el("div", { class: "bone" }), el("div", { class: "bone short" })));
+    }
     // A pull request's cards are open by how it stands, and it keeps what is written in it.
     if (pull) stays = false;
     /** A number that is of the other kind is shown as that, as at GitHub. */
@@ -8284,7 +8394,7 @@
       window.history.replaceState(null, "", location.href.replace(`/${is}/`, `/${other}/`));
       return start();
     });
-    return visit((current) => (pull ? either("pr", "issue", pull[1], pullPage(pull[1], current, again && { said })) : repo ? listPage(repo[1], repo[2], false) : issues ? listPage(issues[1], issues[2], true) : issue ? either("issue", "pr", issue[1], issuePage(issue[1], current))
+    const reading = visit((current) => (pull ? either("pr", "issue", pull[1], pullPage(pull[1], current, again && { said })) : repo ? listPage(repo[1], repo[2], false) : issues ? listPage(issues[1], issues[2], true) : issue ? either("issue", "pr", issue[1], issuePage(issue[1], current))
       : fresh ? newIssuePage(fresh[1], fresh[2])
       : opening ? newPullPage(opening[1], opening[2])
       : commit ? changesPage(commit[1], commit[2], { to: commit[3] })
@@ -8294,6 +8404,12 @@
       : past ? { commits: commitsPage, releases: releasesPage, branches: branchesPage }[past[1]](past[2], past[3])
       : run ? runPage(run[1], run[2], run[3], current) : runs ? runsPage(runs[1], runs[2])
       : location.pathname === "/search" ? searchPage() : location.pathname === "/notifications" ? inboxPage(current, back) : home()), again && kept);
+    const to = listed && bound;
+    return reading.then(() => {
+      if (!to || bound !== to || $("view").querySelector(":scope > .skeleton, :scope > .center")) return;
+      backToRow(to);
+      bound = null;
+    });
   }
 
   // The menu over the bar, or at a file's head, goes when something else is touched.
@@ -8322,7 +8438,7 @@
   window.addEventListener("error", (event) => report(event.error || event.message));
   window.addEventListener("unhandledrejection", (event) => report(event.reason));
 
-  const started = start({ back: window.performance.getEntriesByType?.("navigation")[0]?.type === "back_forward" });
+  const started = start({ back: CAME === "back_forward" });
   // A worker keeps the shell, so the app opens when the network is slow or away.
   window.navigator.serviceWorker?.register("/sw.js").catch(() => {});
   return { started, parsePatch, lineChanges, rowOf, named, ago, grammar, highlight, code, resumed, wordChanges, suggestionOf, fenced, ticked };

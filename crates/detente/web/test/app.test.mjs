@@ -1479,34 +1479,209 @@ test("the bar goes back and on through the threads and the files", async () => {
   assert.equal(scrolled.at(-1), b);
 });
 
+/** Gives a pull request's page heights, scrolled to `at.top`: each file is 1000 high, its lines 20, and the review comes after them. */
+const laidOut = (at) => (w) => {
+  w.Element.prototype.getBoundingClientRect = function () {
+    const files = [...w.document.querySelectorAll("section.file")];
+    const own = this.closest("section.file");
+    const lines = own ? [...own.querySelectorAll(".ln")] : [];
+    const from = this.closest("#review") ? files.length * 1000 + 500 : own ? 500 + files.indexOf(own) * 1000 : 400;
+    const [start, height] = this.matches(".ln") ? [from + 40 + lines.indexOf(this) * 20, 20] : [from, own === this ? 1000 : 40];
+    return { top: start - at.top, bottom: start + height - at.top, height };
+  };
+  w.Element.prototype.scrollIntoView = function () { at.top += this.getBoundingClientRect().top; };
+  w.scrollBy = (_, by) => { at.top += by; };
+  w.IntersectionObserver = undefined;
+};
+/** How far down the screen line `n` of the file `path` is. */
+const lineTop = (view, path, n) => {
+  const own = [...view.querySelectorAll("section.file")].find((f) => f.querySelector(".path").textContent === path);
+  return Math.round([...own.querySelectorAll(".ln")][n].getBoundingClientRect().top);
+};
+/** Hides the page as a phone does when another app is shown. */
+const hides = (window) => {
+  Object.defineProperty(window.document, "visibilityState", { value: "hidden", configurable: true });
+  window.document.dispatchEvent(new window.Event("visibilitychange"));
+};
+
+test("a pull request opened again in the tab shows the line the reader was at", async () => {
+  const given = answers(pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 0, nodes: [] } }), [file("b.rs"), file("c.rs")]);
+  const at = { top: 0 };
+  let kept;
+  const open = async (path = "/pr/o/r/7") => {
+    at.top = 0;
+    const made = await page(path, given, (w) => {
+      laidOut(at)(w);
+      if (kept) w.sessionStorage.setItem("places", kept);
+    });
+    await settle(made.window);
+    return made;
+  };
+  const leaves = ({ window }, how = (w) => w.dispatchEvent(new w.PageTransitionEvent("pagehide", { persisted: false }))) => {
+    how(window);
+    kept = window.sessionStorage.getItem("places");
+  };
+  const first = await open();
+  assert.equal(at.top, 0, "one that was not read yet starts at its top");
+  // The second line of c.rs is the first under its name.
+  at.top = 1500 + 40 + 20 - 65;
+  leaves(first);
+  given["/api/pull/o/r/7/files?page=1"] = [file("a.rs"), file("b.rs"), file("c.rs")];
+  const second = await open();
+  assert.equal(lineTop(second.view, "c.rs", 1), 65, "a file came above it");
+  at.top -= 1000;
+  leaves(second, hides);
+  assert.equal(lineTop((await open()).view, "b.rs", 1), 65, "a hidden tab may be dropped without a word");
+  // What the address names is gone to instead.
+  await open("/pr/o/r/7#issuecomment-1");
+  assert.equal(at.top, 400, "that it is not there is said at the top");
+
+  // Left before it could be shown, it is as it was.
+  let files;
+  given["/api/pull/o/r/7/files?page=1"] = new Promise((then) => { files = then; });
+  at.top = 0;
+  const slow = await new Promise((then) => {
+    page("/pr/o/r/7", { ...given, "/api/pull/o/r/7": given["/api/pull/o/r/7"] }, (w) => {
+      laidOut(at)(w);
+      w.sessionStorage.setItem("places", kept);
+      w.setTimeout(() => then({ window: w }), 20);
+    });
+  });
+  leaves(slow, hides);
+  assert.equal(JSON.parse(kept)[0][1].path, "b.rs");
+  // A reader who moves on meanwhile is not taken back.
+  slow.window.dispatchEvent(new slow.window.Event("touchmove"));
+  at.top = 10;
+  files([file("b.rs"), file("c.rs")]);
+  await settle(slow.window);
+  await settle(slow.window);
+  assert.equal(at.top, 10);
+  // Above the files it starts at its top again, and of many pages the last are kept.
+  leaves(slow);
+  assert.equal(kept, "[]");
+  kept = JSON.stringify(Array.from({ length: 20 }, (_, n) => [`/pr/o/r/${n + 100}`, { path: "a.rs", line: [1], top: 65 }]));
+  const last = await open();
+  at.top = 1500 + 40 + 20 - 65;
+  leaves(last);
+  const places = JSON.parse(kept).map(([address]) => address);
+  assert.deepEqual([places.length, places[0], places.at(-1)], [20, "/pr/o/r/101", "/pr/o/r/7"]);
+});
+
+test("what was being written is said when its pull request is opened again", async () => {
+  const waiting = thread({ id: "T1", path: "a.rs", line: 1 });
+  const given = { ...answers(pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 1, nodes: [waiting] } }), [file("src/a.rs"), file("a.rs")]), "/api/who": { login: "me" } };
+  const line = (view) => [...view.querySelectorAll("header p")].find((p) => p.textContent.startsWith("You were writing"));
+  const none = await page("/pr/o/r/7", given);
+  assert.equal(line(none.view).hidden, true);
+  // What is begun now is in sight.
+  button(none.view, "Comment on line 3").click();
+  write(none.window, boxIn(none.view).querySelector("textarea"), "why this?");
+  assert.equal(line(none.view).hidden, true);
+
+  const kept = JSON.stringify({ "src/a.rs\nRIGHT\n2\n3": { text: "why this?", code: "TWO\n<script>" }, "a.rs\nFILE": "all of it", "reply T1": "as it was", review: "looks good" });
+  const { view, window, scrolled } = await page("/pr/o/r/7", given, (w) => w.localStorage.setItem("me/writing:o/r/7", kept));
+  assert.equal(line(view).textContent, "You were writing on a.rs, lines 2-3; on a.rs; a reply on a.rs, line 1; your review");
+  const goes = async (label) => {
+    button(line(view), label).click();
+    await settle(window);
+    return scrolled.at(-1);
+  };
+  const [first, second] = view.querySelectorAll("section.file");
+  assert.equal((await goes("on a.rs, lines 2-3")).textContent, "3+<script>");
+  assert.equal(await goes("on a.rs"), second);
+  const box = await goes("a reply on a.rs, line 1");
+  assert.ok(box.matches(".thread") && second.contains(box));
+  assert.equal((await goes("your review")).id, "review");
+  // Each is dropped once it is no longer being written.
+  button(boxIn(first), "Cancel").click();
+  button(boxIn(first), "Discard").click();
+  given["POST /api/thread/T1/reply"] = said("<p>as it was</p>", { id: "C2" });
+  button(box, "Reply").click();
+  await settle(window);
+  assert.equal(line(view).textContent, "You were writing on a.rs; your review");
+  write(window, view.querySelector("#review textarea"), "");
+  assert.equal(line(view).textContent, "You were writing on a.rs");
+  // Also when another tab sent it.
+  window.localStorage.removeItem("me/writing:o/r/7");
+  window.dispatchEvent(new window.StorageEvent("storage", { key: "me/writing:o/r/7" }));
+  assert.equal(line(view).hidden, true);
+
+  // With other changes shown it leads to those that have it.
+  const asks = `/api/pull/o/r/7/range?to=${"a".repeat(40)}`;
+  given["/api/pull/o/r/7/commits"] = [{ sha: COMMIT, message: "Do it", author: "ann", date: when }, { sha: "a".repeat(40), message: "Begin", author: "ann", date: when }];
+  given[asks] = { files: [file("a.rs")], diverged: false, base: "b".repeat(40), commit: { sha: "a".repeat(40), message: "Begin", body: "" } };
+  const one = await page(`/pr/o/r/7?commit=${"a".repeat(40)}`, given, (w) => w.localStorage.setItem("me/writing:o/r/7", kept));
+  assert.equal(one.view.querySelectorAll("section.file").length, 1);
+  button(line(one.view), "on a.rs, lines 2-3").click();
+  await settle(one.window);
+  await settle(one.window);
+  assert.equal(one.window.location.search, "");
+  assert.equal(one.scrolled.at(-1).textContent, "3+<script>");
+});
+
+test("a list opened again is as long as it was, at the row the reader was at", async () => {
+  const history = (n) => `/api/repo/o/r/history?page=${n}`;
+  const commits = (n) => ({ rows: [1, 2, 3].map((i) => ({ sha: `${n}${i}`.repeat(20), message: `Do ${n}${i}`, author: "ann", date: when })), more: true });
+  const given = Object.fromEntries([1, 2, 3].map((n) => [history(n), commits(n)]));
+  let top = 0;
+  const open = (type, kept) => page("/commits/o/r", given, (w) => {
+    if (kept) w.sessionStorage.setItem("places", kept);
+    w.performance.getEntriesByType = () => [{ type }];
+    // Each row is 100 high.
+    w.Element.prototype.getBoundingClientRect = function () {
+      const at = 200 + [...w.document.querySelectorAll("a.row")].indexOf(this) * 100;
+      return { top: at - top, bottom: at + 100 - top, height: 100 };
+    };
+    Object.defineProperty(w, "scrollY", { get: () => top });
+    w.scrollBy = (_, by) => { top += by; };
+  });
+  const first = await open("navigate");
+  button(first.view, "Load more").click();
+  await settle(first.window);
+  // "Do 22" is the first of which something shows.
+  top = 200 + 400 + 30;
+  hides(first.window);
+  const kept = first.window.sessionStorage.getItem("places");
+  top = 0;
+  const { view, asked } = await open("reload", kept);
+  assert.equal(view.querySelectorAll("a.row").length, 6);
+  assert.equal(top, 630);
+  assert.deepEqual(asked.filter((a) => a.includes("/history")), [1, 2].map((n) => `GET ${history(n)}`));
+  // What was gone to may be gone from it: the next one is where it was.
+  given[history(2)] = { ...commits(2), rows: commits(2).rows.filter((c) => !c.message.endsWith("22")) };
+  top = 0;
+  await open("back_forward", kept);
+  assert.equal(top, 200 + 400 - 70);
+  // One that can not be read keeps its place for the next try.
+  const working = given[history(1)];
+  given[history(1)] = [502, { error: "GitHub is away" }];
+  top = 0;
+  const away = await open("reload", kept);
+  given[history(1)] = working;
+  button(away.view, "Try again").click();
+  await settle(away.window);
+  await settle(away.window);
+  assert.equal(top, 200 + 400 - 70);
+  // Opened by a link it starts at its top.
+  top = 0;
+  const anew = await open("navigate", kept);
+  assert.deepEqual([anew.view.querySelectorAll("a.row").length, top], [3, 0]);
+  hides(anew.window);
+  assert.equal(anew.window.sessionStorage.getItem("places"), "[]");
+});
+
 test("a pull request read again shows the lines, or the review, the reader was at", async () => {
   const given = answers(pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 0, nodes: [] } }), [file("b.rs"), file("c.rs")]);
-  let top = 0;
-  const { view, window } = await page("/pr/o/r/7", given, (w) => {
-    // Each file is 1000 high, its lines 20, and the review comes after them.
-    w.Element.prototype.getBoundingClientRect = function () {
-      const files = [...w.document.querySelectorAll("section.file")];
-      const own = this.closest("section.file");
-      const lines = own ? [...own.querySelectorAll(".ln")] : [];
-      const from = this.closest("#review") ? files.length * 1000 + 500 : own ? 500 + files.indexOf(own) * 1000 : 400;
-      const [start, height] = this.matches(".ln") ? [from + 40 + lines.indexOf(this) * 20, 20] : [from, own === this ? 1000 : 40];
-      return { top: start - top, bottom: start + height - top, height };
-    };
-    w.scrollBy = (_, by) => { top += by; };
-    w.IntersectionObserver = undefined;
-  });
-  window.Element.prototype.scrollIntoView = function () { top += this.getBoundingClientRect().top; };
-  const line = (path, n) => {
-    const own = [...view.querySelectorAll("section.file")].find((f) => f.querySelector(".path").textContent === path);
-    return Math.round([...own.querySelectorAll(".ln")][n].getBoundingClientRect().top);
-  };
+  const at = { top: 0 };
+  const { view, window } = await page("/pr/o/r/7", given, laidOut(at));
+  const line = (path, n) => lineTop(view, path, n);
   const reload = async () => {
     button(view.querySelector(".banner"), "Reload").click();
     await settle(window);
     await settle(window);
   };
   // The second line of c.rs is the first under its name.
-  top = 1500 + 40 + 20 - 65;
+  at.top = 1500 + 40 + 20 - 65;
   assert.equal(line("c.rs", 1), 65);
   given["/api/pull/o/r/7/files?page=1"] = [file("a.rs"), file("b.rs"), file("c.rs")];
   await reload();
@@ -1514,28 +1689,28 @@ test("a pull request read again shows the lines, or the review, the reader was a
   // One gone from the changes leads to where they start, and above the files nothing is gone to.
   given["/api/pull/o/r/7/files?page=1"] = [file("a.rs"), file("b.rs")];
   await reload();
-  assert.equal(top, 400 - 65);
-  top = 10;
+  assert.equal(at.top, 400 - 65);
+  at.top = 10;
   await reload();
-  assert.equal(top, 10);
+  assert.equal(at.top, 10);
   // A reader who moves on while the files are read stays there.
-  top = 1600;
+  at.top = 1600;
   let files;
   given["/api/pull/o/r/7/files?page=1"] = new Promise((then) => { files = then; });
   button(view.querySelector(".banner"), "Reload").click();
   await settle(window);
   window.dispatchEvent(new window.Event("wheel"));
-  top = 30;
+  at.top = 30;
   files([file("a.rs"), file("b.rs")]);
   await settle(window);
-  assert.deepEqual([view.querySelectorAll("section.file").length, top], [2, 30]);
+  assert.deepEqual([view.querySelectorAll("section.file").length, at.top], [2, 30]);
   // Below them it is the review.
   given["/api/pull/o/r/7/files?page=1"] = [file("a.rs"), file("b.rs"), file("c.rs")];
-  top = 2500 - 200;
+  at.top = 2500 - 200;
   await reload();
   assert.equal(view.querySelector("#review").getBoundingClientRect().top, 200);
   // The button at the top of the page keeps it too, and says of a review sent what was done.
-  top = 1500 + 40 + 20 - 65;
+  at.top = 1500 + 40 + 20 - 65;
   assert.equal(line("b.rs", 1), 65);
   given["/api/pull/o/r/7/files?page=1"] = [file("b.rs"), file("c.rs")];
   window.document.querySelector("[aria-label=Refresh]").click();

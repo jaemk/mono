@@ -1022,3 +1022,13 @@ shows where it now is, or the directory it was deleted from, or the first above 
 A name that is taken is refused (409), and a file that is another by now stays as it is. A program (mode 755) or a
 link is renamed on GitHub only, as it would come out a plain file here; so is a file that is not text or over
 512 KB, which can be deleted here.
+
+### DWEB-137
+Where the reader was on the last 20 pages is kept for the tab, by address, as the page is left or hidden: a phone
+drops a hidden tab, and going back can read the page anew. A pull request opened again without a comment or a
+line in its address shows the same line of the same file at the same height (as DWEB-104 does), also when it was
+left before its files were there. A list that is reloaded or gone back to has as many pages as were shown, with
+the first row that was on the screen, or the next one still in it, where it was. Opened by a link it starts at its top.
+
+What was being written on a pull request when it was opened is named under its title ("You were writing on
+a.go, line 270"), each a tap that goes to its box, until it is sent or removed.
