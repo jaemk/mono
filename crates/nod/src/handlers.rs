@@ -246,9 +246,15 @@ pub async fn invite_status(AxumState(state): AxumState<State>, jar: CookieJar) -
 
 pub async fn invite_info(
     AxumState(state): AxumState<State>,
+    jar: CookieJar,
     Path(token): Path<String>,
 ) -> Result<Json<Value>> {
-    Ok(Json(accounts::invite_info(&state.db, &token).await?))
+    let me = match session_token(&jar) {
+        Some(session) => accounts::session_me(&state.db, &session).await?,
+        None => None,
+    };
+    let me = me.as_ref().map(|(me, _)| me);
+    Ok(Json(accounts::invite_info(&state.db, &token, me).await?))
 }
 
 #[derive(Deserialize)]
@@ -356,6 +362,26 @@ pub async fn new_recovery(
     let session = session_token(&jar).unwrap_or_default();
     let code = accounts::new_recovery(&state.db, &me, &session, &req.password, &client).await?;
     Ok((jar, no_store(), Json(json!({ "recovery_code": code }))).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct LeaveRequest {
+    pub password: String,
+}
+
+/// Delete the member's account (NOD-76).
+pub async fn leave(
+    AxumState(state): AxumState<State>,
+    headers: HeaderMap,
+    jar: CookieJar,
+    Json(req): Json<LeaveRequest>,
+) -> Result<Response> {
+    let client = limit(&state, &headers)?;
+    let (me, jar) = signed_in(&state, jar).await?;
+    let session = session_token(&jar).unwrap_or_default();
+    accounts::leave(&state.db, &me, &session, &req.password, &client).await?;
+    state.kick();
+    Ok((jar.remove(expired_cookie(&state.site)), ok()).into_response())
 }
 
 pub async fn account(AxumState(state): AxumState<State>, jar: CookieJar) -> Result<Response> {

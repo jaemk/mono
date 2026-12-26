@@ -63,13 +63,13 @@ impl Swept {
 }
 
 /// The household's time zone of a returned row, and the partner of the
-/// requester, with both names.
+/// requester, if they have one now (NOD-76), with both names.
 const PEOPLE: &str = "(SELECT tz FROM households h WHERE h.id = r.household_id) AS tz,
      (SELECT name FROM members WHERE id = r.requester_id) AS requester,
      (SELECT p.name FROM members p WHERE p.household_id = r.household_id
-          AND p.id <> r.requester_id) AS partner,
+          AND p.id <> r.requester_id AND p.left_at IS NULL) AS partner,
      (SELECT p.id FROM members p WHERE p.household_id = r.household_id
-          AND p.id <> r.requester_id) AS partner_id";
+          AND p.id <> r.requester_id AND p.left_at IS NULL) AS partner_id";
 
 /// The time zone of a returned row's household.
 fn zone(row: &PgRow) -> TimeZone {
@@ -322,7 +322,7 @@ async fn due(conn: &mut PgConnection, now: Timestamp, swept: &mut Swept) -> Resu
 pub async fn recaps(db: &DbPool, now: Timestamp) -> Result<u64> {
     let members = sqlx::query(
         "SELECT m.id, m.recapped, h.tz FROM members m JOIN households h ON h.id = m.household_id
-         ORDER BY m.id",
+         WHERE m.left_at IS NULL ORDER BY m.id",
     )
     .fetch_all(db)
     .await?;

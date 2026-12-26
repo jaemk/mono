@@ -7,7 +7,7 @@ use crate::error::Result;
 use crate::goals;
 use crate::money::dollars;
 use crate::no_buy;
-use crate::requests::{REQUEST_JSON, UNBUY_HOURS};
+use crate::requests::{decided_by, REQUEST_JSON, UNBUY_HOURS};
 use crate::rules::{self, Period};
 use crate::subs;
 use crate::wants;
@@ -322,17 +322,20 @@ pub async fn rated(conn: &mut PgConnection, member: i64) -> Result<Value> {
 /// What `member` asked for lately, newest first and the last of each chain,
 /// for the ask form to notice the same thing again (NOD-48).
 pub async fn earlier(conn: &mut PgConnection, member: i64) -> Result<Value> {
-    Ok(sqlx::query_scalar(
+    Ok(sqlx::query_scalar(concat!(
         "SELECT coalesce(jsonb_agg(jsonb_build_object(
              'id', r.id, 'title', r.title, 'state', r.state, 'ended_at', r.ended_at,
              'bought_at', r.bought_at, 'actual_cents', r.actual_cents, 'every', r.every,
-             'buyer_id', r.buyer_id,
+             'buyer_id', r.buyer_id, 'buyer', (SELECT name FROM members WHERE id = r.buyer_id),
+             'decided_by', ",
+        decided_by!("r"),
+        ",
              'renew_cents', r.renew_cents, 'cancelled_at', r.cancelled_at,
              'parked_until', r.parked_until, 'worth_rating', r.worth_rating) ORDER BY r.id DESC), '[]')
          FROM (SELECT * FROM requests q WHERE q.requester_id = $1
                    AND NOT EXISTS (SELECT 1 FROM requests n WHERE n.prior_id = q.id)
-               ORDER BY q.id DESC LIMIT $2) r",
-    )
+               ORDER BY q.id DESC LIMIT $2) r"
+    ))
     .bind(member)
     .bind(HISTORY_ROWS)
     .fetch_one(&mut *conn)

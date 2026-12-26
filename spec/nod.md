@@ -49,7 +49,8 @@ Amounts are US dollars, stored as integer cents. A price is from $0.01 to $100,0
 ## Households and accounts
 
 ### NOD-5
-A household is exactly two members, each the other's approver. Each household has a time zone
+A household is two members, each the other's approver, and one member until the second joins (NOD-6) or
+after one leaves (NOD-76). Each household has a time zone
 (IANA name, set from the browser when the household is created, changeable by either member),
 which sets month boundaries (NOD-22) and the dates shown.
 
@@ -69,7 +70,8 @@ members makes no more invites. The join page reads as the first member
 asking for a second opinion on their own purchases, and says that it goes both ways. The invite
 page says when a link already out ends, since it can't be
 shown again, and moves on by itself once the partner has joined. Opened by someone signed in, the
-link says who they are signed in as instead of offering to sign up. A link that has ended says so and
+link says who they are signed in as instead of offering to sign up; someone else's, opened by a member
+without a partner, says that joining takes deleting their own account first (NOD-76). A link that has ended says so and
 leads to nod, and goes straight there for someone signed in, as whoever joined may keep using it.
 
 ### NOD-8
@@ -81,7 +83,26 @@ komino account. There is no anonymous use.
 ### NOD-9
 A member can change their display name and password, see and sign out their devices (as komino
 ACCT-19), make a recovery code (NOD-75), and see and disconnect their agents (NOD-68). Changing the password
-signs out the other devices and disconnects the agents. Leaving or deleting a household is out of scope for now.
+signs out the other devices and disconnects the agents.
+
+### NOD-76
+A member can leave by deleting their account, from the account page, which says what goes and what stays and
+takes their password. A wrong one counts toward the lockout (NOD-8). It can't be undone.
+
+Everything of theirs is deleted at once: their username, which is free again, password, sessions, devices,
+agents, notifications, rules, goal, wants, no-buys, and small buys, and what they asked for with its history
+and comments. A purchase their partner made for them (NOD-59) becomes a small buy of the partner's, who paid
+for it. Any link they made stops working.
+
+Their partner is told (NOD-27) and keeps what is theirs: what they asked for, with what the other said and
+decided on it, under the name the other had, and what the other bought for them. Gift marks (NOD-25) on it are
+taken off. They are then on their own, as before anyone joined: they can't ask, and the first page is the one to
+invite someone, which says who left and that whoever joins sees what they asked for. It lists what they
+have open, and leads to their history, stats, wants, and what they are saving for, which work as before. A wait
+or a "not now" of theirs still ends on time, and notifies nobody. Such a household isn't deleted for going
+unused (NOD-6).
+
+When there is no partner, or the partner left before, the household is deleted, with everything in it.
 
 ## Rules
 
@@ -441,7 +462,7 @@ A member is notified when:
 - a request of theirs is due for "worth it?"
 - their rules changed
 - their partner skipped the wait on their request
-- their partner joined the household
+- their partner joined the household, or left it (NOD-76)
 - their partner took back a decision on their request (NOD-40)
 - a partner's request was bought: the actual price, and the approved one if it differs
 - their partner nudged them (NOD-44)
@@ -472,8 +493,8 @@ Push messages carry no payload. The service worker, on a push, fetches `GET
 hasn't shown (each subscription keeps its own place, starting after the newest notification when
 it subscribes), and marks them seen. If the fetch fails it shows one notification saying to open
 nod. It also tells open nod pages, which refresh. A tap opens the request (or the rules page for a
-rule change or a partner joining, the stats for a recap, the page of no-buys for one of those, or the
-account page for an app that was connected) in an open nod window, or a new one. The
+rule change or a partner joining, the stats for a recap, the page of no-buys for one of those, the
+account page for an app that was connected, or the first page for a partner who left) in an open nod window, or a new one. The
 push service never sees request contents. Each notification is pushed once to every device of its
 member subscribed when it is claimed. Pushes are of high urgency and share one topic, so one a push
 service hasn't delivered yet is replaced by the next, and a device that was off gets one push and
@@ -628,7 +649,8 @@ member.
 ### NOD-64
 `more` lists the other pages, each with a line on what it holds: things you want (NOD-65), history, stats (NOD-36), gift ideas,
 saving for something (NOD-62), no-buys (NOD-74), settings (NOD-35), and the account (NOD-9) with the member's display
-name. Before the partner joins, the invite page links to settings and the account instead.
+name. Without a partner, the invite page links to settings and the account instead, and after one left
+(NOD-76) to the other pages that are the member's own.
 
 ### NOD-32
 `decide` shows the partner's no-buy (NOD-74), if one is set, and then their waiting requests oldest first as full cards: title, price, link,
