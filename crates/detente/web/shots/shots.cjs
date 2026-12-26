@@ -116,6 +116,24 @@ const own = () => ({ ...fixture.pull, number: OWN, viewerDidAuthor: true, viewer
   commits: { ...fixture.pull.commits, totalCount: 1 }, comments: { totalCount: 0, nodes: [] }, reviews: { totalCount: 0, nodes: [] }, reviewThreads: { totalCount: 0, nodes: [] },
   reviewRequests: { nodes: [] }, latestReviews: { nodes: [] }, latestOpinionatedReviews: null, linked: null, milestone: null, body: "It says **who** is asked." });
 
+// Code set in by a level more, with one change among it.
+const SET_IN = { path: "internal/skills/walk.go", status: "modified", additions: 8, deletions: 5, patch: `@@ -40,10 +40,13 @@ func walk(root string, visit func(string) error) error {
+ \tentries, err := os.ReadDir(root)
+-\tfor _, entry := range entries {
+-\t\tif err := visit(entry.Name()); err != nil {
+-\t\t\treturn err
+-\t\t}
+-\t}
++\tif err == nil {
++\t\tfor _, entry := range entries {
++\t\t\tif err := visit(entry.Name()); err != nil {
++\t\t\t\treturn fmt.Errorf("%s: %w", entry.Name(), err)
++\t\t\t}
++\t\t}
++\t}
+ \treturn err
+ }` };
+
 // A file that a tool wrote.
 const WRITTEN = { path: "vendor/modules.txt", status: "modified", additions: 1, deletions: 1, generated: true, patch: "@@ -1,2 +1,2 @@\n-# github.com/cli/go-gh/v2 v2.12.1\n+# github.com/cli/go-gh/v2 v2.12.2\n ## explicit" };
 
@@ -245,7 +263,7 @@ function answer(url) {
   if (at.endsWith("/review")) return { state: "APPROVED" };
   if (/^\/api\/pull\/[^/]+\/[^/]+\/\d+(\/said)?$/.test(at)) return at.includes(HELD) ? held() : at.includes(OWN) ? own() : at.includes(STACKED) || at.includes(CHAINED) ? { ...inStack(Number(at.split("/")[5])), ...(merged && { state: "MERGED" }) } : fixture.pull;
   if (at.startsWith("/api/repo/") && at.endsWith("/files")) return { files: FILES, more: false };
-  if (at.endsWith("/files")) return at.includes(OWN) ? [DEEP, ...fixture.files] : at.includes(HELD) ? [...fixture.files, WRITTEN] : fixture.files;
+  if (at.endsWith("/files")) return at.includes(OWN) ? [DEEP, ...fixture.files] : at.includes(HELD) ? [...fixture.files, SET_IN, WRITTEN] : fixture.files;
   if (at.endsWith("/range")) {
     if (url.searchParams.get("from")) return SINCE;
     const commit = COMMITS.find((c) => c.sha.startsWith(url.searchParams.get("to")));
@@ -540,6 +558,13 @@ function answer(url) {
   await shot("files-generated");
   await to("section.file:last-child");
   await shot("generated");
+  await to(".wrap");
+  await shot("offers");
+  await page.getByLabel("Hide whitespace").check();
+  await page.waitForSelector(".ln");
+  await to("section.file:nth-last-child(2)");
+  await shot("spaces");
+  await page.getByLabel("Hide whitespace").uncheck();
   await page.locator("details.card:has(.detail)").evaluate((e) => e.scrollIntoView({ block: "center" }));
   await shot("folds");
   await page.locator("details.card > summary", { hasText: "Checks" }).click();

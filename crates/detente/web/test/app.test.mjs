@@ -5285,6 +5285,13 @@ test("a commit and a comparison show their files without a pull request", async 
   assert.equal(second.textContent, "b.rs+3 -2");
   second.click();
   assert.equal(scrolled.at(-1), view.querySelectorAll(".file")[1]);
+  // They still are when they were drawn anew without the changes of whitespace alone.
+  one.files[1].patch = "@@ -1,1 +1,1 @@\n-x\n+ x";
+  const spaced = await page("/commit/o/r/abc1234", { "/api/repo/o/r/changes?to=abc1234": one });
+  [...spaced.view.querySelectorAll(".wrap label")].find((l) => /Hide whitespace/.test(l.textContent)).querySelector("input").click();
+  spaced.view.querySelectorAll(".files .to")[1].click();
+  assert.equal(spaced.scrolled.at(-1), spaced.view.querySelectorAll(".file")[1]);
+  assert.match(spaced.scrolled.at(-1).textContent, /Only whitespace changed\./);
 
   const range = {
     title: "main...feat/x", diverged: true, head: COMMIT, base: "b".repeat(40), url: null,
@@ -8044,6 +8051,52 @@ test("a wide window has the files beside the code, and the two sides beside each
     room.turn();
     assert.equal(Boolean(narrow.view.querySelector(".pair")), matches, "as the window is made wider and narrower");
   }
+});
+
+test("changes of white space alone are left out as asked, and comments stay on their lines", async () => {
+  // In the first part a block is set in, in the second only the line's end changed, the third is of words.
+  const patch = "@@ -1,5 +1,7 @@ fn a\n a\n-b\n-\n-c\n+if (x) {\n+  b\n+\n+  c\n+}\n d\n@@ -10,3 +12,3 @@ fn b\n j\n-k \n+k\n l\n@@ -20,2 +22,2 @@ fn c\n-t\n+T\n u";
+  const given = answers(pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 0, nodes: [] } }), [file("a.rs", { patch }), file("b.rs", { patch: "@@ -1,1 +1,1 @@\n-x\n+ x" }), file("c.rs")]);
+  given["/api/pull/o/r/7/line"] = said("<p>here</p>");
+  const { view, window, sent } = await page("/pr/o/r/7", given);
+  const hide = () => [...view.querySelectorAll(".wrap label")].find((l) => /Hide whitespace/.test(l.textContent));
+  const drawn = (f = view.querySelector(".file")) => [...f.querySelectorAll(".ln, .gap")].map((l) => (l.matches(".gap") ? l.textContent : ["n", "s", "c"].map((c) => l.querySelector(`.${c}`).textContent).join("|")));
+  const before = drawn();
+  assert.equal(hide().hidden, false);
+  hide().querySelector("input").click();
+  await settle(window);
+  assert.deepEqual(drawn(), ["fn a", "1||a", "2|+|if (x) {", "3||  b", "4||", "5||  c", "6|+|}", "7||d", "14 unchanged lines fn c", "20|-|t", "22|+|T", "23||u", "More of the file"]);
+  const [, b, c] = view.querySelectorAll(".file");
+  assert.deepEqual([drawn(b), c.querySelectorAll(".ln").length], [["Only whitespace changed."], 6]);
+  // A comment on a line set in is on the head's line.
+  button(view.querySelector(".file"), "5").click();
+  const box = view.querySelector(".file .thread");
+  box.querySelector("textarea").value = "why";
+  button(box, "Comment").click();
+  await settle(window);
+  assert.deepEqual(sent.at(-1).body, { body: "why", path: "a.rs", line: 5, side: "RIGHT", commit: COMMIT });
+  hide().querySelector("input").click();
+  await settle(window);
+  assert.deepEqual(drawn(), before);
+
+  // It is kept, and what was said on a line, or is being written, keeps the line and its part.
+  const threads = [thread({ id: "T1", line: 11, diffSide: "LEFT" })];
+  given["/api/pull/o/r/7"] = pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 1, nodes: threads } });
+  const again = await page("/pr/o/r/7", given, (w) => {
+    w.localStorage.setItem("detente:spaces", "off");
+    w.localStorage.setItem("writing:o/r/7", JSON.stringify({ "a.rs\nLEFT\n4\n4": "left" }));
+  });
+  const lines = drawn(again.view.querySelector(".file"));
+  assert.deepEqual(lines.slice(3, 10), ["3||  b", "4||", "4|-|c", "5|+|  c", "6|+|}", "7||d", "4 unchanged lines fn b"]);
+  assert.deepEqual(lines.slice(10, 14), ["12||j", "11|-|k ", "13|+|k", "14||l"]);
+  const under = (l) => l.nextElementSibling;
+  const [written, spoken] = [...again.view.querySelectorAll(".file .ln.del")].map(under);
+  assert.equal(written.querySelector("textarea").value, "left");
+  assert.match(spoken.textContent, /why\?/);
+
+  // It is not offered where nothing of the kind changed.
+  const none = await page("/pr/o/r/7", answers(pull(), [file("a.rs")]));
+  assert.ok([...none.view.querySelectorAll(".wrap label")].find((l) => /Hide whitespace/.test(l.textContent)).hidden);
 });
 
 test("a pull request's header shows before what was said on it", async () => {

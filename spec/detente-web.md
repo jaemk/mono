@@ -961,3 +961,9 @@ nothing else changed: one tap opens them, and they are in the list of the files.
 generated at the head (its own rules and the repository's `.gitattributes`), and lock files, minified ones, and
 what is under `vendor`, `node_modules`, `third_party`, or `dist`. What GitHub does not say within a second is
 not waited for.
+
+### DWEB-129
+"Hide whitespace", offered over the files where a line changed only in whitespace and kept for the next visit,
+shows such lines as unchanged ones and leaves out the parts of a file in which nothing else changed. A file with
+nothing else says so. The lines keep their numbers, so comments go where they do otherwise, and one that was
+commented on, or is being, is shown as it changed.

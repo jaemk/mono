@@ -111,6 +111,51 @@
     return rows;
   }
 
+  /** What a line says without its white space. */
+  const bare = ({ text }) => text.replace(/\s+/g, "");
+
+  /** Whether `rows` of a patch have a line that changed only in white space. */
+  function spacedIn(rows) {
+    let gone = new Set();
+    return rows.some((row) => {
+      if (row.kind === "+") return gone.has(bare(row));
+      if (row.kind === "-") gone.add(bare(row));
+      else if (gone.size) gone = new Set();
+      return false;
+    });
+  }
+
+  /**
+   * `rows` of a patch with the lines that changed only in white space as ones that did not change, and
+   * without its parts where nothing else did (DWEB-129). A row that is `held` stays as it is.
+   */
+  function withoutSpaces(rows, held) {
+    /** A run of removed lines, and of those added in their place. */
+    const merged = (was, now) => compared(was.map(bare), now.map(bare)).flatMap((row) => {
+      const [old, made] = [was[row.was - 1], now[row.now - 1]];
+      return row.kind === " " && !held(old) && !held(made) ? { ...made, kind: " ", was: old.was } : present([old, made]);
+    });
+    const parts = [];
+    for (let i = 0; i < rows.length;) {
+      if (rows[i].kind === "@") parts.push([]);
+      if ("@ ".includes(rows[i].kind)) {
+        parts.at(-1).push(rows[i++]);
+        continue;
+      }
+      const run = { "-": [], "+": [] };
+      for (const kind of "-+") while (rows[i]?.kind === kind) run[kind].push(rows[i++]);
+      parts.at(-1).push(...merged(run["-"], run["+"]));
+    }
+    // What is left out goes to the unchanged lines before the next part.
+    let from = null;
+    return parts.flatMap(([at, ...lines]) => {
+      const after = from ?? at.after;
+      const shows = lines.some((row) => row.kind !== " " || held(row));
+      from = shows ? null : after;
+      return shows ? [{ ...at, after, skipped: at.after + at.skipped - after }, ...lines] : [];
+    });
+  }
+
   const words = (list) => new Set(list.split(" "));
   /** Each family of languages' keywords, by the extensions written in it. */
   const KEYWORDS = [
@@ -230,10 +275,10 @@
   }
 
   /**
-   * What makes `now` of `was`, both lists of lines, as the rows of a patch, each change with 3 of
-   * the lines around it. Between two changes too far apart to compare all is taken as changed.
+   * All of `was` and `now`, both lists of lines, as the rows of a patch from the one to the other.
+   * Between two changes too far apart to compare all is taken as changed.
    */
-  function lineChanges(was, now) {
+  function compared(was, now) {
     let start = 0;
     while (start < was.length && start < now.length && was[start] === now[start]) start += 1;
     let [a, b] = [was.length, now.length];
@@ -260,6 +305,12 @@
       }
     }
     for (let k = 0; a + k < was.length; k++) both(a + k, b + k);
+    return rows;
+  }
+
+  /** What makes `now` of `was`, as the rows of a patch, each change with 3 of the lines around it. */
+  function lineChanges(was, now) {
+    const rows = compared(was, now);
     const near = new Set();
     rows.forEach(({ kind }, i) => { if (kind !== " ") for (let k = i - 3; k <= i + 3; k++) near.add(k); });
     const shown = [];
@@ -4164,6 +4215,10 @@
   const split = () => {
     try { return wide() && window.localStorage.getItem("detente:split") === "on"; } catch { return false; }
   };
+  /** Whether what changed only in white space is shown as unchanged. */
+  const spaceless = () => {
+    try { return window.localStorage.getItem("detente:spaces") === "off"; } catch { return false; }
+  };
   /** Puts the sides of the changes shown as is chosen and there is room for. */
   let lay = () => {};
   window.matchMedia?.(WIDE).addEventListener?.("change", () => lay());
@@ -4250,7 +4305,17 @@
     const boxes = new Map();
     const body = el("div", { class: "diff" });
     const lines = file.additions + file.deletions;
-    const rows = file.patch ? parsePatch(file.patch) : [];
+    let rows = file.patch ? parsePatch(file.patch) : [];
+    const spaced = spacedIn(rows);
+    if (spaced && spaceless()) rows = withoutSpaces(rows, spokenOf());
+    /** Tells the rows on which something was said, or is being written. */
+    function spokenOf() {
+      const about = new Set([...threads.filter((t) => !t.isOutdated).map((t) => [t.diffSide, t.line]),
+        ...(page.pending?.of(file.path) || []).flatMap((d) => [[d.side, d.line], [d.side, d.start_line]]),
+        ...(page.writing?.names() || []).map((name) => name.split("\n")).filter(([path]) => path === file.path)
+          .flatMap(([, side, start, line]) => [[side, start], [side, line]])].map(String));
+      return ({ was, now }) => about.has(`LEFT,${was}`) || about.has(`RIGHT,${now}`);
+    }
     const picture = IMAGE.test(file.path);
     const head = page.head || page.pull.headRefOid;
     // The changes since a review end at the head as all changes do, so a line of the head has
@@ -4620,7 +4685,7 @@
         const why = file.status === "renamed" && !lines
           ? "Renamed without changes." : ["GitHub gives no diff: the file is binary or too large. ", outside(file.status === "removed" ? page.pull.url : blob, "Open on GitHub")];
         body.append(el("div", { class: "gap note" }, why));
-      }
+      } else if (!rows.length) body.append(el("div", { class: "gap note" }, "Only whitespace changed."));
       widest(rows.reduce((most, r) => Math.max(most, r.now || 0, r.was || 0), 1));
       // What a line of the old file and of the new one are in the middle of (a comment, a
       // string), within a hunk: a line both have moves both on.
@@ -4903,7 +4968,7 @@
     };
     count();
     return {
-      file, threads, element, count,
+      file, threads, element, count, spaced,
       get viewed() { return viewed; },
       get stale() { return isStale(); },
       get isOpen() { return open; },
@@ -5654,7 +5719,7 @@
       talk, waitingRuns(pull, page), live(page, () => checks(pull, page), () => JSON.stringify([rollup(pull), pull.required])),
       details(page, reviewers(pull, page), assignees(pull, page), labels(pull, page), milestone(pull, page), closes(pull), notified(pull, page), locking(pull, page)),
       ranges.commits, ranges.element,
-      el("div", { class: "columns" }, index, el("div", {}, wrapToggle(list, false, page, () => sections), page.suggestions.box, list, progress)),
+      el("div", { class: "columns" }, index, el("div", {}, wrapToggle(list, false, page, () => sections, () => load(early)), page.suggestions.box, list, progress)),
       ranges.steps, stackSteps(page), review, mergeBox(page), banner, page.finder.element);
     readerAt = placed;
     ranges.open(!again && !location.hash);
@@ -5805,9 +5870,10 @@
 
   /**
    * Whether long lines of code wrap or scroll sideways, kept for the next visit, whether the sides of the
-   * files that `sections` gives are beside each other, and of the pull request of `page` what else is shown.
+   * files that `sections` gives are beside each other and what changed only in white space is shown, for
+   * which `again` draws them anew, and of the pull request of `page` what else is shown.
    */
-  function wrapToggle(list, plain = false, page = null, sections = null) {
+  function wrapToggle(list, plain = false, page = null, sections = null, again = null) {
     const kept = () => {
       try { return window.localStorage.getItem("detente:wrap") !== "off"; } catch { return true; }
     };
@@ -5841,16 +5907,24 @@
     }
     const sides = el("label", { class: "wide-only" }, beside, " Side by side");
     const hiding = el("label", {}, hide, " Hide resolved threads");
-    if (page) {
-      page.hideable = () => { hiding.hidden = !(page.pull.reviewThreads?.nodes || []).some((t) => t.isResolved); };
-      page.hideable();
-    }
+    const spaces = el("input", { type: "checkbox", checked: spaceless(), on: { change: () => {
+      try { window.localStorage.setItem("detente:spaces", spaces.checked ? "off" : "on"); } catch { /* not kept */ }
+      again();
+    } } });
+    const spacing = el("label", {}, spaces, " Hide whitespace");
+    /** Offers what there is something of. */
+    const offer = () => {
+      hiding.hidden = !(page?.pull.reviewThreads?.nodes || []).some((t) => t.isResolved);
+      spacing.hidden = !sections?.().some((s) => s.spaced);
+    };
+    if (page) page.hideable = offer;
+    offer();
     // Beside buttons there is no room for more than a word on a phone.
     const label = plain === "short" ? el("label", { title: "Wrap long lines" }, box, " Wrap") : el("label", {}, box, " Wrap long lines");
-    if (plain) return el("div", { class: "wrap small muted" }, label, " ", plain === "diff" && sides);
+    if (plain) return el("div", { class: "wrap small muted" }, label, " ", plain === "diff" && [sides, spacing]);
     return el("div", { class: "wrap small muted" },
       el("label", {}, box, " Wrap long lines"), " ", sides, " ",
-      hiding,
+      spacing, hiding,
       el("p", { class: "keys" }, "Keys: j and k files, n and p open threads, v viewed, / find, Ctrl+Enter sends what is written."));
   }
 
@@ -5864,12 +5938,17 @@
     masthead(found.url || home);
     // Read as a range of a pull request is: no threads, marks, or comments.
     const page = { api, read: true, parts: [], pull: { url: home, headRefOid: found.head }, base: () => found.base };
-    const sections = found.files.map((file) => fileSection(file, [], false, now, page));
-    const list = el("div", {}, sections.map((s) => s.element));
-    const go = (s) => toFile(s, () => {
-      s.open();
-      goTo(s.element, sections);
-    }, counts(s.file), generated(s.file));
+    let sections;
+    const list = el("div", {});
+    const draw = () => {
+      sections = found.files.map((file) => fileSection(file, [], false, now, page));
+      list.replaceChildren(...sections.map((s) => s.element));
+    };
+    draw();
+    const go = (i) => toFile(sections[i], () => {
+      sections[i].open();
+      goTo(sections[i].element, sections);
+    }, counts(found.files[i]), generated(found.files[i]));
     const copied = el("span", { class: "small muted", role: "status" });
     const copy = el("button", { type: "button", class: "plain", on: { click: () => act([copy], copied, async () => {
       await window.navigator.clipboard.writeText(found.head);
@@ -5909,8 +5988,8 @@
       found.commits.length > 0 && card(`Commits (${found.total ?? found.commits.length})`, false, found.commits.map((c) => commitRow(c, `/commit/${owner}/${repo}/${c.sha}`)),
       found.total > found.commits.length && el("p", { class: "pad muted small" },
         outside(found.url || home, `${found.total - found.commits.length} older commits are on GitHub.`))),
-      sections.length > 1 && el("div", { class: "files" }, card(`Files (${sections.length})`, false, sections.map(go))),
-      wrapToggle(list, "diff", null, () => sections), list,
+      sections.length > 1 && el("div", { class: "files" }, card(`Files (${sections.length})`, false, sections.map((_, i) => go(i)))),
+      wrapToggle(list, "diff", null, () => sections, draw), list,
       !sections.length ? el("p", { class: "pad muted" }, "No files changed.")
         : sections.length >= 300 && el("p", { class: "pad muted" }, outside(found.url || home, "GitHub lists 300 files at most; the rest are there.")));
   }
