@@ -223,6 +223,29 @@ test("an invite makes a link to share or copy", async (t) => {
   assert.equal(page.toast(), "Copied.");
 });
 
+test("an invite takes the password a while after signing in", async (t) => {
+  const page = await boot({ me: ALONE, routes: { "POST /nod/api/invite": [403, { code: "password", message: "enter your nod password to allow this" }] } });
+  t.after(page.stop);
+  assert.equal(page.$("invite-form").elements.password, undefined);
+  // the page was opened before it took one
+  page.route("GET /nod/api/invite", [200, { expires: null, password: true }]);
+  await page.click(page.$("invite-btn"));
+  assert.equal(page.toast(), "enter your nod password to allow this");
+  const field = () => page.$("invite-form").elements.password;
+  field().value = "nope";
+  page.route("POST /nod/api/invite", [401, { code: "wrong_password", message: "that isn't your current password" }]);
+  await page.submit("#invite-form");
+  assert.equal(page.toast(), "that isn't your current password");
+  assert.equal(page.q(".link-out"), null);
+  assert.equal(field().value, "nope");
+  field().value = "correct horse";
+  page.route("POST /nod/api/invite", [200, { url: "https://x/nod/join/t", days: 7 }]);
+  await page.submit("#invite-form");
+  assert.deepEqual(page.last("POST /nod/api/invite").body, { password: "correct horse" });
+  assert.equal(page.q(".link-out").value, "https://x/nod/join/t");
+  assert.equal(field().value, "");
+});
+
 test("the invite page says when a link is already out", async (t) => {
   const page = await boot({ me: ALONE, routes: { "GET /nod/api/invite": [200, { expires: "2026-12-23T18:00:00Z" }] } });
   t.after(page.stop);
@@ -542,7 +565,21 @@ test("a partner reset link is made from the account page", async (t) => {
   t.after(page.stop);
   await page.click(page.$("reset-btn"));
   assert.equal(page.q(".link-out").value, "https://kominick.com/nod/reset/r1");
-  assert.match(page.text(), /new password for Alex and works once, for 24 hours/);
+  assert.match(page.text(), /new password for Alex and works once, for 24 hours. Alex is told that you made it./);
+});
+
+test("a partner reset link takes the password a while after signing in", async (t) => {
+  const page = await boot({ path: "/nod/account", routes: {
+    "GET /nod/api/account": [200, account({ password: true })],
+    "POST /nod/api/reset": [200, { url: "https://kominick.com/nod/reset/r1", hours: 24 }],
+  } });
+  t.after(page.stop);
+  assert.equal(page.$("reset-form").hidden, true);
+  await page.click("make a reset link for Alex");
+  page.$("reset-form").elements.password.value = "correct horse";
+  await page.submit("#reset-form");
+  assert.deepEqual(page.last("POST /nod/api/reset").body, { password: "correct horse" });
+  assert.equal(page.q(".link-out").value, "https://kominick.com/nod/reset/r1");
 });
 
 test("the account page works before the partner joins", async (t) => {

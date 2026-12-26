@@ -149,7 +149,7 @@ pub async fn answer(
     let Some(me) = me else {
         return not_connected(&state, token.is_some());
     };
-    if let Err(e) = check_pace(&state.pace, &me) {
+    if let Err(e) = check_pace(&state, &me) {
         return e.into_response();
     }
 
@@ -419,6 +419,7 @@ const TOOLS: [Tool; 25] = [
                     "decision": one_of(&["yes", "up_to", "todo", "later", "no"], "The member's decision"),
                     "price": dollars_arg("For yes, up_to, and todo: the request's price as the member saw it, so that a price changed since isn't approved"),
                     "every": every_arg("For yes, up_to, and todo on a subscription: how often it's paid, as the member saw it"),
+                    "version": { "type": "integer", "description": "For yes, up_to, and todo: the request's version when the member heard about it, so that one edited since in any way isn't approved" },
                     "up_to": dollars_arg("For up_to: the most that is approved"),
                     "todos": { "type": "array", "items": { "type": "string" },
                                "description": format!("For todo: all that the partner has to do first, 1 to {MAX_TODOS} things in the member's words, each at most {MAX_TODO_CHARS} characters") },
@@ -734,6 +735,7 @@ struct DecideArgs {
     decision: String,
     price: Option<f64>,
     every: Option<String>,
+    version: Option<i64>,
     up_to: Option<f64>,
     todos: Option<Vec<String>>,
     check: Option<bool>,
@@ -1039,6 +1041,7 @@ async fn decide(state: &State, me: &Me, a: DecideArgs) -> Result<i64> {
         note: a.note,
         price_cents: some_cents(a.price)?,
         every: a.every,
+        version: a.version,
         todos: a.todos.unwrap_or_default(),
         check: a.check,
         anyway: a.anyway.unwrap_or(false),
@@ -1053,8 +1056,9 @@ async fn decide(state: &State, me: &Me, a: DecideArgs) -> Result<i64> {
 
 /// The fields of a request worth an agent's reading. A gift mark isn't one:
 /// the requester would hear of it from a comment (NOD-25).
-const SHOWN: [&str; 35] = [
+const SHOWN: [&str; 36] = [
     "id",
+    "version",
     "requester",
     "mine",
     "title",

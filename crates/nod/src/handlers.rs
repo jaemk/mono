@@ -11,8 +11,9 @@ use crate::wants::{self, Want};
 use crate::{push, returns, subs, summary, Site, State};
 use axum::{
     body::Body,
-    extract::{Path, Query, State as AxumState},
+    extract::{Path, Query, Request, State as AxumState},
     http::{header, HeaderMap, HeaderValue, StatusCode, Uri},
+    middleware::Next,
     response::{IntoResponse, Redirect, Response},
     Json,
 };
@@ -52,7 +53,7 @@ async fn signed_in(state: &State, jar: CookieJar) -> Result<(Me, CookieJar)> {
     let Some((me, extended)) = accounts::session_me(&state.db, &token).await? else {
         return Err(ApiError::unauthorized("sign in first"));
     };
-    accounts::check_pace(&state.pace, &me)?;
+    accounts::check_pace(state, &me)?;
     let jar = if extended {
         jar.add(session_cookie(&state.site, &token))
     } else {
@@ -101,6 +102,17 @@ fn ok() -> Json<Value> {
 /// send it.
 #[derive(Deserialize)]
 pub struct Empty {}
+
+/// Refuse what another site makes a browser ask of the api. `SameSite=Lax`
+/// sends the cookie along when it opens an address, and getting notifications
+/// marks them seen (NOD-80).
+pub async fn same_site(req: Request, next: Next) -> Response {
+    let from = req.headers().get("sec-fetch-site");
+    if from.is_some_and(|v| v.as_bytes() == b"cross-site") {
+        return ApiError::forbidden("open nod to do that").into_response();
+    }
+    next.run(req).await
+}
 
 // ---------------------------------------------------------------------------
 // Pages
@@ -152,12 +164,24 @@ pub async fn index(AxumState(state): AxumState<State>) -> Response {
     document(&state, "index.html").await
 }
 
+/// What a page may load, and from where: nothing but nod's own files and its
+/// font (NOD-80).
+const POLICY: &str = "default-src 'none'; script-src 'self'; \
+    style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; \
+    img-src 'self' data:; connect-src 'self'; manifest-src 'self'; worker-src 'self'; \
+    form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+
 /// A document in the assets, as it is where nod is served.
 async fn document(state: &State, name: &str) -> Response {
     match tokio::fs::read_to_string(format!("crates/nod/assets/{name}")).await {
         Ok(html) => {
-            let kind = [(header::CONTENT_TYPE, "text/html; charset=utf-8")];
-            (kind, state.site.document(html)).into_response()
+            let headers = [
+                (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                (header::CONTENT_SECURITY_POLICY, POLICY),
+                // the address of an invite or a reset is a secret
+                (header::REFERRER_POLICY, "same-origin"),
+            ];
+            (headers, state.site.document(html)).into_response()
         }
         Err(e) => {
             tracing::error!("nod {name} read error: {e:?}");
@@ -262,23 +286,41 @@ fn no_store() -> [(header::HeaderName, &'static str); 1] {
     [(header::CACHE_CONTROL, "no-store")]
 }
 
+/// A link lets whoever has it into the household, so making one takes the
+/// password, unless they just signed in: a session may be a phone left
+/// unlocked (NOD-68).
+#[derive(Deserialize)]
+pub struct LinkRequest {
+    #[serde(default)]
+    pub password: Option<String>,
+}
+
 pub async fn make_invite(
     AxumState(state): AxumState<State>,
+    headers: HeaderMap,
     jar: CookieJar,
-    Json(_): Json<Empty>,
+    Json(req): Json<LinkRequest>,
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
-    let token = accounts::make_invite(&state.db, &me).await?;
+    let session = session_token(&jar).unwrap_or_default();
+    confirm(&state, &headers, &me, &session, req.password.as_deref()).await?;
+    let token = accounts::make_invite(&state.db, &me, &session).await?;
     let body = json!({ "url": link_url(&state, "join", &token), "days": accounts::INVITE_DAYS });
     Ok((jar, no_store(), Json(body)).into_response())
 }
 
 /// When the invite link already out ends, so the invite page can say that a
-/// new one replaces it.
+/// new one replaces it, and whether making one takes the password.
 pub async fn invite_status(AxumState(state): AxumState<State>, jar: CookieJar) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
+    let session = session_token(&jar).unwrap_or_default();
     let expires = accounts::invite_expires(&state.db, &me).await?;
-    Ok((jar, Json(json!({ "expires": expires }))).into_response())
+    let password = needs_password(&state, &session).await?;
+    Ok((
+        jar,
+        Json(json!({ "expires": expires, "password": password })),
+    )
+        .into_response())
 }
 
 pub async fn invite_info(
@@ -327,11 +369,15 @@ pub async fn join(
 
 pub async fn make_reset(
     AxumState(state): AxumState<State>,
+    headers: HeaderMap,
     jar: CookieJar,
-    Json(_): Json<Empty>,
+    Json(req): Json<LinkRequest>,
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
-    let token = accounts::make_reset(&state.db, &me).await?;
+    let session = session_token(&jar).unwrap_or_default();
+    confirm(&state, &headers, &me, &session, req.password.as_deref()).await?;
+    let token = accounts::make_reset(&state.db, &me, &session).await?;
+    state.kick();
     let body = json!({ "url": link_url(&state, "reset", &token), "hours": accounts::RESET_HOURS });
     Ok((jar, no_store(), Json(body)).into_response())
 }
@@ -357,6 +403,7 @@ pub async fn use_reset(
 ) -> Result<Response> {
     let client = limit(&state, &headers)?;
     let signed = accounts::use_reset(&state.db, &req.token, &req.password, &client).await?;
+    state.kick();
     let jar = sign_in(&state, jar, &signed.token).await?;
     Ok((jar, no_store(), signed_in_json(&signed)).into_response())
 }
@@ -429,6 +476,8 @@ pub async fn account(AxumState(state): AxumState<State>, jar: CookieJar) -> Resu
     body["devices"] = accounts::devices(&state.db, &me, &token).await?;
     body["agents"] = agents::list(&state.db, &me).await?;
     body["agent_url"] = json!(state.site.mcp_url());
+    // to make a link for their partner's password
+    body["password"] = json!(needs_password(&state, &token).await?);
     Ok((jar, Json(body)).into_response())
 }
 
@@ -474,11 +523,26 @@ pub async fn export_payments(
     Ok(file(jar, &me, "payments", "text/csv; charset=utf-8", body))
 }
 
-/// Whether connecting an app takes the member's password: not right after
-/// signing in, which took it.
+/// Whether connecting an app, or making a link, takes the member's password:
+/// not right after signing in, which took it.
 async fn needs_password(state: &State, session: &str) -> Result<bool> {
     let mut conn = state.db.acquire().await?;
     Ok(accounts::just_signed_in(&mut conn, session).await? != Some(true))
+}
+
+/// Check the password if it's needed for what `me` does from `session`.
+async fn confirm(
+    state: &State,
+    headers: &HeaderMap,
+    me: &Me,
+    session: &str,
+    password: Option<&str>,
+) -> Result<()> {
+    if needs_password(state, session).await? {
+        let client = limit(state, headers)?;
+        accounts::confirm_password(&state.db, me, password, &client).await?;
+    }
+    Ok(())
 }
 
 /// What the page that asks whether to connect an app shows (NOD-68).
@@ -511,9 +575,8 @@ pub async fn connect(
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
     let session = session_token(&jar).unwrap_or_default();
-    if req.allow && needs_password(&state, &session).await? {
-        let client = limit(&state, &headers)?;
-        accounts::confirm_password(&state.db, &me, req.password.as_deref(), &client).await?;
+    if req.allow {
+        confirm(&state, &headers, &me, &session, req.password.as_deref()).await?;
     }
     let to = agents::answer(&state, &me, &session, &req.asked, req.allow).await?;
     Ok((jar, no_store(), Json(json!({ "to": to }))).into_response())

@@ -178,14 +178,89 @@ async fn test_pages_are_served_uncached_and_unindexed() {
         resp.assert_status_ok();
         resp.assert_header("x-robots-tag", "noindex");
         resp.assert_header("cache-control", "private, no-store");
+        // no script but nod's own, in nobody's frame, and an invite's address
+        // goes nowhere else
+        resp.assert_header("x-content-type-options", "nosniff");
+        resp.assert_header("referrer-policy", "same-origin");
+        let policy = resp.header("content-security-policy");
+        let policy: Vec<&str> = policy.to_str().unwrap().split("; ").collect();
+        for part in [
+            "default-src 'none'",
+            "script-src 'self'",
+            "base-uri 'none'",
+            "frame-ancestors 'none'",
+        ] {
+            assert!(policy.contains(&part), "{page}: {part}");
+        }
+        // which is a promise for the whole host, and this one is shared
+        assert!(resp.maybe_header("strict-transport-security").is_none());
     }
     let resp = server.get("/api/me").await;
     resp.assert_status(StatusCode::UNAUTHORIZED);
     resp.assert_header("cache-control", "private, no-store");
+    resp.assert_header("x-content-type-options", "nosniff");
     server
         .get("/api/home")
         .await
         .assert_status(StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn test_another_site_cant_have_a_browser_ask_the_api() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let hat = id(&ask(&james, "hat", 2_000).await);
+    let from = async |site: &str, path: &str| {
+        let ask = alex.get(path).add_header("sec-fetch-site", site);
+        ask.await
+    };
+    // it would mark what came as seen
+    let resp = from("cross-site", "/api/notifications").await;
+    resp.assert_status(StatusCode::FORBIDDEN);
+    assert_eq!(code(&resp), "forbidden");
+    from("cross-site", &format!("/r/{hat}"))
+        .await
+        .assert_status_ok();
+    for own in ["same-origin", "none"] {
+        from(own, "/api/me").await.assert_status_ok();
+    }
+    assert_eq!(
+        titles(&json!(notes(&alex).await)),
+        ["James asked for hat"],
+        "still new"
+    );
+
+    // an app may ask from a page of its own
+    for path in ["/mcp", "/oauth/register", "/oauth/token", "/oauth/revoke"] {
+        let ask = client(&state).post(path);
+        let resp = ask
+            .add_header("sec-fetch-site", "cross-site")
+            .json(&json!({}))
+            .await;
+        assert_ne!(resp.status_code(), StatusCode::FORBIDDEN, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn test_only_so_much_is_read_of_a_request() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let hat = id(&ask(&james, "hat", 2_000).await);
+    let long = json!({ "text": "a".repeat(70_000) });
+    act(&alex, hat, "comment", long.clone())
+        .await
+        .assert_status(StatusCode::PAYLOAD_TOO_LARGE);
+    let agent = Agent::of(&state, "Claude", &alex).await;
+    let resp = agent.app.rpc(&agent.access, "ping", long).await;
+    resp.assert_status(StatusCode::PAYLOAD_TOO_LARGE);
+    // as many to-dos as fit are refused for how many there are
+    let many: Vec<String> = (0..7_000).map(|n| n.to_string()).collect();
+    let resp = decide(&alex, hat, json!({ "decision": "todo", "todos": many })).await;
+    resp.assert_status(StatusCode::BAD_REQUEST);
+    assert_eq!(
+        resp.json::<Value>()["message"],
+        "say 1 to 10 things to do first"
+    );
 }
 
 #[tokio::test]
@@ -514,6 +589,7 @@ async fn test_an_invite_brings_in_the_second_member_once() {
         .to_string();
     let out: Value = james.get("/api/invite").await.json();
     assert!(out["expires"].is_string());
+    assert_eq!(out["password"], false);
     let anon = client(&state);
     anon.get("/api/invite")
         .await
@@ -614,6 +690,185 @@ async fn test_sign_in_and_out_and_the_lock() {
     .await;
     locked.assert_status(StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(code(&locked), "locked");
+}
+
+#[tokio::test]
+async fn test_guesses_made_at_the_same_time_count_too() {
+    let state = get_state().await;
+    let _both = household(&state).await;
+    let server = client(&state);
+    let guess = json!({ "username": "alex", "password": "nope-nope" });
+    let guesses = (0..12).map(|_| post(&server, "/api/login", guess.clone()));
+    let mut codes: Vec<String> = futures_util::future::join_all(guesses)
+        .await
+        .iter()
+        .map(code)
+        .collect();
+    codes.sort();
+    assert_eq!(
+        codes,
+        [["locked"; 7].as_slice(), &["wrong_login"; 5]].concat()
+    );
+}
+
+/// Every session began too long ago to do without the password.
+const SIGNED_IN_BEFORE: &str = "UPDATE sessions SET created = now() - interval '11 minutes'";
+
+#[tokio::test]
+async fn test_making_a_link_takes_the_password() {
+    let state = get_state().await;
+    let james = client(&state);
+    create_household(&james, "james", "James").await;
+    let needed = async |path: &str| james.get(path).await.json::<Value>()["password"].clone();
+    // one refused leaves the one that's out alone
+    let refused = async |path: &str, password: Value| {
+        let links = "SELECT count(*) FROM links WHERE made_by = $1";
+        let maker = home(&james).await["member"]["id"].as_i64().unwrap();
+        let before = count(&state, links, maker).await;
+        let resp = post(&james, path, json!({ "password": password })).await;
+        assert_eq!(count(&state, links, maker).await, before);
+        code(&resp)
+    };
+
+    run_sql(&state, SIGNED_IN_BEFORE).await;
+    assert_eq!(needed("/api/invite").await, true);
+    for none in [Value::Null, json!("")] {
+        assert_eq!(refused("/api/invite", none).await, "password");
+    }
+    let wrong = json!("password2");
+    assert_eq!(
+        refused("/api/invite", wrong.clone()).await,
+        "wrong_password"
+    );
+    let right = json!({ "password": "password1" });
+    let made = post(&james, "/api/invite", right.clone()).await;
+    made.assert_status_ok();
+    let alex = client(&state);
+    let join = json!({ "token": token_of(made.json::<Value>()["url"].as_str().unwrap()),
+                       "username": "alex", "password": "password2", "name": "Alex" });
+    post(&alex, "/api/join", join).await.assert_status_ok();
+    notes(&james).await;
+
+    // and so does one for Alex's password, which both of them hear of
+    assert_eq!(needed("/api/account").await, true);
+    assert_eq!(refused("/api/reset", Value::Null).await, "password");
+    assert_eq!(refused("/api/reset", wrong).await, "wrong_password");
+    assert!(notes(&alex).await.is_empty());
+    let made = post(&james, "/api/reset", right).await;
+    made.assert_status_ok();
+    let told = notes(&alex).await;
+    assert_eq!(
+        titles(&json!(told)),
+        ["James made a link to set your password"]
+    );
+    assert_eq!(
+        told[0]["body"],
+        "It works for 24 hours. If you didn't ask for it, change your password, which ends it."
+    );
+    assert_eq!(told[0]["url"], "/nod/account");
+    let set = json!({ "token": token_of(made.json::<Value>()["url"].as_str().unwrap()),
+                      "password": "new-password" });
+    post(&client(&state), "/api/reset/use", set)
+        .await
+        .assert_status_ok();
+    let told = notes(&james).await;
+    assert_eq!(
+        titles(&json!(told)),
+        ["Alex set a new password with your link"]
+    );
+    assert_eq!(told[0]["url"], "/nod/account");
+}
+
+#[tokio::test]
+async fn test_a_link_ends_with_the_password_or_the_member() {
+    let state = get_state().await;
+    let james = client(&state);
+    create_household(&james, "james", "James").await;
+    let change = async |server: &TestServer, current: &str, new: &str| {
+        let body = json!({ "current": current, "new": new });
+        let resp = post(server, "/api/account/password", body).await;
+        resp.assert_status_ok();
+    };
+    let status = async |path: &str| client(&state).get(path).await.status_code();
+    let invited = invite(&james).await;
+    change(&james, "password1", "password3").await;
+    let path = format!("/api/invite/{invited}");
+    assert_eq!(status(&path).await, StatusCode::NOT_FOUND);
+
+    let alex = client(&state);
+    let join = json!({ "token": invite(&james).await, "username": "alex",
+                       "password": "password2", "name": "Alex" });
+    post(&alex, "/api/join", join).await.assert_status_ok();
+    let reset = async || {
+        let made = post(&james, "/api/reset", json!({})).await;
+        made.assert_status_ok();
+        let token = token_of(made.json::<Value>()["url"].as_str().unwrap());
+        let path = format!("/api/reset/{token}");
+        assert_eq!(status(&path).await, StatusCode::OK);
+        path
+    };
+    // of whoever it's for, or whoever made it
+    let path = reset().await;
+    change(&alex, "password2", "password4").await;
+    assert_eq!(status(&path).await, StatusCode::NOT_FOUND);
+    let path = reset().await;
+    change(&james, "password3", "password5").await;
+    assert_eq!(status(&path).await, StatusCode::NOT_FOUND);
+
+    // one that a member who left somehow has, or that is for them
+    let path = reset().await;
+    for (left, back) in [
+        (
+            "UPDATE members SET left_at = now() WHERE username = 'james'",
+            "UPDATE members SET left_at = NULL WHERE username = 'james'",
+        ),
+        (
+            "UPDATE members SET left_at = now() WHERE username = 'alex'",
+            "UPDATE members SET left_at = NULL WHERE username = 'alex'",
+        ),
+    ] {
+        run_sql(&state, left).await;
+        assert_eq!(status(&path).await, StatusCode::NOT_FOUND);
+        let body = json!({ "token": token_of(&path), "password": "new-password" });
+        post(&client(&state), "/api/reset/use", body)
+            .await
+            .assert_status(StatusCode::NOT_FOUND);
+        run_sql(&state, back).await;
+        assert_eq!(status(&path).await, StatusCode::OK);
+    }
+}
+
+#[tokio::test]
+async fn test_a_new_password_holds_against_what_the_old_one_does_meanwhile() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let changed = "UPDATE members SET password_hash = 'another' WHERE username = 'james'";
+    let sessions = "DELETE FROM sessions WHERE member_id =
+        (SELECT id FROM members WHERE username = 'james')";
+
+    // a link made from a session that it ended
+    let link = post(&james, "/api/reset", json!({}));
+    let same = "UPDATE members SET password_hash = password_hash WHERE username = 'james'";
+    let resp = while_waiting(&state, &[same, sessions], link).await;
+    resp.assert_status(StatusCode::UNAUTHORIZED);
+    assert!(notes(&alex).await.is_empty());
+
+    // a sign in with the old one, checked before it changed
+    let login = json!({ "username": "james", "password": "password1" });
+    let sign_in = post(&james, "/api/login", login);
+    let resp = while_waiting(&state, &[changed], sign_in).await;
+    resp.assert_status(StatusCode::UNAUTHORIZED);
+    assert_eq!(code(&resp), "wrong_login");
+
+    // and another change
+    let changed = "UPDATE members SET password_hash = 'another' WHERE username = 'alex'";
+    let body = json!({ "current": "password2", "new": "password9" });
+    let change = post(&alex, "/api/account/password", body);
+    let resp = while_waiting(&state, &[changed], change).await;
+    resp.assert_status(StatusCode::UNAUTHORIZED);
+    assert_eq!(code(&resp), "wrong_password");
+    let kept = "SELECT count(*) FROM members WHERE password_hash = 'another' AND $1 = 0";
+    assert_eq!(count(&state, kept, 0).await, 2);
 }
 
 #[tokio::test]
@@ -1017,6 +1272,51 @@ async fn test_yes_is_to_the_price_that_was_shown() {
 }
 
 #[tokio::test]
+async fn test_yes_is_to_the_request_as_it_was_shown() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let asked = ask(&james, "hat", 2_000).await;
+    let (hat, mut seen) = (id(&asked), asked["version"].clone());
+    let answer = |decision: &str, version: &Value| {
+        json!({ "decision": decision, "price_cents": 2_000, "amount_cents": 1_500,
+                "todos": ["sell a hat"], "version": version })
+    };
+    for (key, new) in [
+        ("title", "cap"),
+        ("why", "it looks good"),
+        ("link", "https://shop.test/1"),
+    ] {
+        let mut edited = draft("hat", 2_000);
+        edited[key] = json!(new);
+        act(&james, hat, "edit", edited).await.assert_status_ok();
+        for decision in ["yes", "up_to", "todo"] {
+            let resp = decide(&alex, hat, answer(decision, &seen)).await;
+            resp.assert_status(StatusCode::CONFLICT);
+            assert_eq!(code(&resp), "changed", "{key}: {decision}");
+            assert_eq!(
+                resp.json::<Value>()["message"],
+                "it was edited since, look again"
+            );
+        }
+        let now = view(&alex, hat).await["version"].clone();
+        assert!(now.as_i64() > seen.as_i64(), "{key}: {now}");
+        seen = now;
+    }
+    // a word about it isn't an edit
+    act(&james, hat, "comment", json!({ "text": "please" }))
+        .await
+        .assert_status_ok();
+    assert_eq!(view(&alex, hat).await["version"], seen);
+    let v: Value = decide(&alex, hat, answer("todo", &seen)).await.json();
+    assert_eq!(v["state"], "todo");
+    // nor is what is done for it
+    let mut anyway = answer("yes", &seen);
+    anyway["anyway"] = json!(true);
+    let v: Value = decide(&alex, hat, anyway).await.json();
+    assert_eq!(v["state"], "approved");
+}
+
+#[tokio::test]
 async fn test_a_short_approval_is_not_ending_at_once() {
     let state = get_state().await;
     let (james, alex) = household(&state).await;
@@ -1171,11 +1471,14 @@ async fn test_a_notification_to_decide_carries_what_its_buttons_need() {
         .assert_status_ok();
     let n = notes(&alex).await;
     assert_eq!(n[0]["body"], "$20");
+    let version = view(&alex, hat).await["version"].clone();
+    assert!(version.is_i64());
     assert_eq!(
         n[0]["decide"],
-        json!({ "price_cents": 2_550, "every": null, "price": "$25.50" })
+        json!({ "price_cents": 2_550, "every": null, "price": "$25.50", "version": version })
     );
     assert!(n[0].get("price_cents").is_none());
+    assert!(n[0].get("version").is_none());
     let v: Value = decide(
         &alex,
         hat,
@@ -1207,6 +1510,32 @@ async fn test_a_notification_to_decide_carries_what_its_buttons_need() {
     let n = notes(&james).await;
     assert_eq!(n.last().unwrap()["title"], "Still want socks?");
     assert!(n.last().unwrap().get("decide").is_none());
+}
+
+#[tokio::test]
+async fn test_a_notification_says_yes_only_to_what_it_names() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    // something else by the time it's fetched, which it doesn't say
+    let socks = id(&ask(&james, "socks", 3_200).await);
+    act(&james, socks, "edit", draft("boots", 3_200))
+        .await
+        .assert_status_ok();
+    let n = notes(&alex).await;
+    assert_eq!(n[0]["title"], "James asked for socks");
+    assert!(n[0].get("decide").is_none(), "{}", n[0]);
+
+    // or by the time its button is tapped
+    let hat = id(&ask(&james, "hat", 2_000).await);
+    let mut yes = notes(&alex).await[0]["decide"].clone();
+    yes["decision"] = json!("yes");
+    act(&james, hat, "edit", draft("boat", 2_000))
+        .await
+        .assert_status_ok();
+    let resp = decide(&alex, hat, yes).await;
+    resp.assert_status(StatusCode::CONFLICT);
+    assert_eq!(code(&resp), "changed");
+    assert_eq!(view(&alex, hat).await["state"], "waiting");
 }
 
 #[tokio::test]
@@ -2833,7 +3162,8 @@ async fn test_a_subscription_is_asked_for_by_what_it_costs_a_year() {
     assert_eq!(n[0]["body"], "$40 a year");
     assert_eq!(
         n[0]["decide"],
-        json!({ "price_cents": 4_000, "every": "year", "price": "$40 a year" })
+        json!({ "price_cents": 4_000, "every": "year", "price": "$40 a year",
+                "version": v["version"] })
     );
     // the same price, but every month, sets the wait again
     e["every"] = json!("month");
@@ -5182,6 +5512,7 @@ async fn test_own_host_serves_pages_at_its_root() {
         resp.assert_header("x-robots-tag", "noindex");
         resp.assert_header("x-frame-options", "DENY");
         resp.assert_header("cache-control", "private, no-store");
+        resp.assert_header("strict-transport-security", "max-age=31536000");
         let html = resp.text();
         assert!(html.contains("<title>Need a Nod</title>"), "{page}");
         assert!(!html.contains("\"/nod"), "{page}");
@@ -5822,6 +6153,27 @@ async fn test_an_agent_stays_connected_by_refreshing() {
 }
 
 #[tokio::test]
+async fn test_an_agent_is_given_only_so_many_tokens() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let claude = App::new(&state, "Claude", CLAUDE, "none").await;
+    let (access, first) = claude.connect(&james).await;
+    let (_, alexs) = claude.connect(&alex).await;
+    for _ in 0..nod::agents::RENEW_BURST as usize {
+        tokens(&claude.refresh(&first).await);
+    }
+    let resp = claude.refresh(&first).await;
+    resp.assert_status(StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(resp.json::<Value>()["error"], "slow_down");
+    // it stays connected, and Alex's don't wait for it
+    claude
+        .rpc(&access, "ping", json!({}))
+        .await
+        .assert_status_ok();
+    tokens(&claude.refresh(&alexs).await);
+}
+
+#[tokio::test]
 async fn test_an_agent_can_be_disconnected() {
     let state = get_state().await;
     let (james, alex) = household(&state).await;
@@ -6402,8 +6754,13 @@ async fn test_an_agent_decides_for_its_member() {
     let why = claude.cant("decide", yes.clone()).await;
     assert_eq!(why, "say the request's price as the member saw it");
     yes["price"] = json!(39);
-    let why = claude.cant("decide", yes).await;
+    let why = claude.cant("decide", yes.clone()).await;
     assert_eq!(why, "the price is $40 now, look again");
+    // and may say to which version
+    yes["price"] = json!(40);
+    yes["version"] = json!(o["to_decide"][0]["version"].as_i64().unwrap() - 1);
+    let why = claude.cant("decide", yes).await;
+    assert_eq!(why, "it was edited since, look again");
     notes(&james).await;
     notes(&alex).await;
     let r = decide(json!({ "decision": "yes", "price": 40, "note": "go for it" })).await;
@@ -7217,6 +7574,14 @@ async fn test_too_many_requests_at_once_slow_only_who_makes_them() {
         false
     };
     assert!(slowed.await);
+
+    // going on for hours at less than that is too much as well
+    let key = format!("member {}", me(&alex).await);
+    let limit = &state.long_pace;
+    while limit.take(&key, std::time::Instant::now()) {}
+    let slowed = alex.get("/api/me").await;
+    slowed.assert_status(StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(code(&slowed), "slow_down");
 }
 
 #[tokio::test]
@@ -7304,19 +7669,14 @@ async fn test_a_request_holds_only_so_much_history() {
              FROM requests r, generate_series(1, {n}) WHERE r.id = $1"
         )
     };
-    exec(
-        &state,
-        &add("comment", nod::requests::MAX_COMMENTS - 1),
-        socks,
-    )
-    .await;
-    act(&alex, socks, "comment", json!({ "text": "enough" }))
-        .await
-        .assert_status_ok();
+    exec(&state, &add("comment", nod::requests::MAX_COMMENTS), socks).await;
     let resp = act(&james, socks, "comment", json!({ "text": "one more" })).await;
     resp.assert_status(StatusCode::CONFLICT);
     assert_eq!(code(&resp), "full");
-    // it can still be decided on
+    // each has their own, so Alex can still say something and decide
+    act(&alex, socks, "comment", json!({ "text": "enough" }))
+        .await
+        .assert_status_ok();
     decide(&alex, socks, json!({ "decision": "yes" }))
         .await
         .assert_status_ok();
@@ -7324,6 +7684,9 @@ async fn test_a_request_holds_only_so_much_history() {
     let resp = act(&james, socks, "bought", json!({})).await;
     assert_eq!(code(&resp), "full");
     assert_eq!(view(&james, socks).await["state"], "approved");
+    act(&alex, socks, "comment", json!({ "text": "still here" }))
+        .await
+        .assert_status_ok();
     // what happens by itself still does
     let over = "UPDATE requests SET approval_ends = now() - interval '1 minute' WHERE id = $1";
     exec(&state, over, socks).await;

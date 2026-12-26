@@ -23,7 +23,7 @@ test("mine groups open requests by what happens next", async (t) => {
   assert.equal(tag(4), "Keyboard 1 day until Alex can say yes $180");
   assert.equal(tag(5), "Lens back Feb 1, 2027 $650");
   // a cooling tag fills toward the end of its wait
-  assert.equal(page.q('.tag-wrap[data-id="4"] .bar span').getAttribute("style"), "width:50.0%");
+  assert.equal(page.q('.tag-wrap[data-id="4"] .bar span').style.width, "50%");
   assert.equal(page.q('.tag-wrap[data-id="1"] a').getAttribute("href"), "/nod/r/1");
   assert.equal(page.$("decide-count").textContent, "1");
   // nothing to sum up yet
@@ -85,7 +85,7 @@ test("money not spent and the allowance show on top", async (t) => {
   t.after(page.stop);
   assert.equal(page.text(".unspent"), "$1,240 asked for but not spent this year.");
   assert.equal(page.text(".allow"), "December $85 of $200");
-  assert.equal(page.q(".allow-bar span").getAttribute("style"), "width:42.5%");
+  assert.equal(page.q(".allow-bar span").style.width, "42.5%");
   assert.equal(page.q(".allow-bar span").className, "");
   assert.match(page.text(), /Nothing open/);
 });
@@ -94,7 +94,7 @@ test("going over the allowance turns the bar and caps it", async (t) => {
   const page = await boot({ routes: { "GET /nod/api/home": [200, home({ allowance: { cents: 10000, spent_cents: 25000, month: "December" } })] } });
   t.after(page.stop);
   assert.equal(page.q(".allow-bar span").className, "over");
-  assert.equal(page.q(".allow-bar span").getAttribute("style"), "width:100.0%");
+  assert.equal(page.q(".allow-bar span").style.width, "100%");
 });
 
 test("what is approved and not bought yet shows on the bars", async (t) => {
@@ -104,9 +104,9 @@ test("what is approved and not bought yet shows on the bars", async (t) => {
   })] } });
   t.after(page.stop);
   assert.equal(page.text(".summary"), "December $80 of $200, $50 approved This week 3 of 4 purchases, 2 approved");
-  const bars = page.qa(".allow-bar span").map((s) => [s.className, s.getAttribute("style")]);
+  const bars = page.qa(".allow-bar span").map((s) => [s.className, s.style.width]);
   // never past the end
-  assert.deepEqual(bars, [["", "width:40.0%"], ["more", "width:25.0%"], ["", "width:75.0%"], ["more", "width:25.0%"]]);
+  assert.deepEqual(bars, [["", "40%"], ["more", "25%"], ["", "75%"], ["more", "25%"]]);
 });
 
 test("worth it? is answered with a tap, or skipped", async (t) => {
@@ -403,17 +403,17 @@ test("a card's bars show this request's part of the limits", async (t) => {
   const bars = async (extra) => {
     page.route("GET /nod/api/home", [200, home({ decide: [theirs({ price_cents: 5000 })], ...extra })]);
     await page.app.go("/nod/decide");
-    return page.qa(".card .allow-bar").map((b) => [...b.children].map((s) => `${s.className} ${s.getAttribute("style")}`.trim()));
+    return page.qa(".card .allow-bar").map((b) => [...b.children].map((s) => `${s.className} ${s.style.width}`.trim()));
   };
   assert.deepEqual(await bars({ partner_allowance: { cents: 20000, spent_cents: 6000, open_cents: 4000, due_cents: 2000, month: "December" },
     partner_buys: { count: 4, period: "week", bought: 1, open: 1 } }), [
-    ["width:30.0%", "more width:20.0%", "due width:10.0%", "this width:25.0%"],
-    ["width:25.0%", "more width:25.0%", "this width:25.0%"],
+    ["30%", "more 20%", "due 10%", "this 25%"],
+    ["25%", "more 25%", "this 25%"],
   ]);
   // over it, the bar is all of what it would come to, and nothing spent has no part
   assert.deepEqual(await bars({ partner_allowance: { cents: 4000, spent_cents: 0, month: "December" }, partner_buys: { count: 1, period: "week", bought: 1 } }), [
-    ["over width:100.0%"],
-    ["width:50.0%", "over width:50.0%"],
+    ["over 100%"],
+    ["50%", "over 50%"],
   ]);
   assert.deepEqual(await bars({}), []);
 });
@@ -426,14 +426,14 @@ test("nothing to decide says so", async (t) => {
 });
 
 test("yes approves and says until when", async (t) => {
-  const r = theirs();
+  const r = theirs({ version: 71 });
   const page = await boot({ path: "/nod/decide", routes: {
     "GET /nod/api/home": [200, home({ decide: [r] })],
     "POST /nod/api/requests/20/decide": [200, { ...r, state: "approved", approval_ends: "2026-12-30T18:00:00Z" }],
   } });
   t.after(page.stop);
   await page.click("yes", ".card");
-  assert.deepEqual(page.last("POST /nod/api/requests/20/decide").body, { decision: "yes", price_cents: 43000 });
+  assert.deepEqual(page.last("POST /nod/api/requests/20/decide").body, { decision: "yes", price_cents: 43000, version: 71 });
   assert.equal(page.toast(), "Approved. Alex has until Dec 30 to buy it.");
   assert.equal(page.callsTo("GET /nod/api/home").length, 2);
 });

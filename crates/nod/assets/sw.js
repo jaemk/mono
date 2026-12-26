@@ -43,7 +43,7 @@
   function offer(n) {
     const about = n.decide || n.let_go;
     if (about) {
-      const ask = { id: n.request_id, price_cents: about.price_cents, every: about.every, price: about.price };
+      const ask = { id: n.request_id, price_cents: about.price_cents, every: about.every, price: about.price, version: about.version };
       return [ask, n.decide ? buttons(ask) : [{ action: "let_go", title: "never mind, let it go" }]];
     }
     // more time to buy (NOD-52): asked for by one, given by the other
@@ -103,7 +103,7 @@
         await show(`Keeping ${r.title}`, { body: "You won't be asked again.", tag, silent: true, data: { url } });
       } else {
         const yes = action === "yes";
-        const r = await post(`/requests/${ask.id}/decide`, yes ? { decision: "yes", price_cents: ask.price_cents, every: ask.every } : { decision: "later", days: 7 });
+        const r = await post(`/requests/${ask.id}/decide`, yes ? { decision: "yes", price_cents: ask.price_cents, every: ask.every, version: ask.version } : { decision: "later", days: 7 });
         await show(yes ? `Approved: ${r.title}` : `Not now: ${r.title}`, {
           body: yes ? `${ask.price}. ${r.requester} can ${r.every ? "start" : "buy"} it.` : "It comes back in a week.",
           tag, silent: true, data: { url, ask }, actions: [{ action: "undo", title: "undo" }] });

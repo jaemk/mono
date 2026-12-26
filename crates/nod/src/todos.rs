@@ -22,17 +22,21 @@ pub const MAX_TODO_CHARS: usize = 120;
 
 /// The to-dos as written, without blank ones and repeats.
 fn clean(raw: &[String]) -> Result<Vec<String>> {
+    let how_many = || ApiError::invalid(format!("say 1 to {MAX_TODOS} things to do first"));
     let mut list: Vec<String> = vec![];
     for what in raw.iter().filter(|w| !w.trim().is_empty()) {
         let what = text(what, "each to-do", 1, MAX_TODO_CHARS, false)?;
-        if !list.contains(&what) {
-            list.push(what);
+        if list.contains(&what) {
+            continue;
         }
+        // before going through the rest, however many were sent (NOD-72)
+        if list.len() == MAX_TODOS {
+            return Err(how_many());
+        }
+        list.push(what);
     }
-    if list.is_empty() || list.len() > MAX_TODOS {
-        return Err(ApiError::invalid(format!(
-            "say 1 to {MAX_TODOS} things to do first"
-        )));
+    if list.is_empty() {
+        return Err(how_many());
     }
     Ok(list)
 }
@@ -301,6 +305,15 @@ mod tests {
         ] {
             assert_eq!(clean(&bad).unwrap_err().code, "invalid", "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_list_far_too_long_is_refused_at_once() {
+        let mut many: Vec<String> = (0..200_000).map(|n| format!("{n}")).collect();
+        // what comes after one too many isn't looked at
+        many.push("a\nb".to_string());
+        let e = clean(&many).unwrap_err();
+        assert_eq!(e.message, "say 1 to 10 things to do first");
     }
 
     #[test]

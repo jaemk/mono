@@ -570,6 +570,7 @@ test("nod answers when enabled, and is not mounted otherwise", async () => {
   }
   const err = JSON.parse(await expectStatus(me, 401, "anonymous nod me"));
   assert.equal(err.code, "unauthorized");
+  await c.json("GET", "/nod/api/notifications", { headers: { "sec-fetch-site": "cross-site" } }, 403);
   // without a session the first page is the one that says what nod is
   for (const path of ["/nod", "/nod/about"]) assert.match(await nodPage(c, path, "nod public page"), /<h1>Spend less by asking each other first\.<\/h1>/);
   for (const file of ["about.css", "card.png"]) await expectStatus(await c.get(`/nod/static/${file}`), 200, `nod ${file}`);
@@ -663,6 +664,7 @@ test("nod tells agents how to connect, and lets none in without that", async () 
 
   const page = await c.get("/nod/connect?client_id=x");
   assert.equal(page.headers.get("x-frame-options"), "DENY");
+  assert.match(page.headers.get("content-security-policy"), /default-src 'none'.*frame-ancestors 'none'/);
   await expectStatus(page, 200, "nod connect page");
   await c.json("GET", "/nod/api/connect?client_id=x", {}, 401);
 });
@@ -681,6 +683,10 @@ test("nod answers at the root of its own host", { skip: !HOSTS }, async () => {
   const pageResp = await c.get("/sign-in");
   assert.equal(pageResp.headers.get("x-robots-tag"), "noindex");
   assert.equal(pageResp.headers.get("x-frame-options"), "DENY");
+  assert.match(pageResp.headers.get("content-security-policy"), /script-src 'self'/);
+  assert.equal(pageResp.headers.get("referrer-policy"), "same-origin");
+  assert.equal(pageResp.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(pageResp.headers.get("strict-transport-security"), "max-age=31536000");
   const page = await expectStatus(pageResp, 200, "own nod page");
   assert.match(page, /<title>Need a Nod<\/title>/);
   assert.doesNotMatch(page, /"\/nod/);

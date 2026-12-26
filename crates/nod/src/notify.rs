@@ -4,6 +4,7 @@
 
 use crate::error::Result;
 use crate::money::days_text;
+use crate::requests::version;
 use crate::subs::{by_year, per, Every};
 use common::db::DbPool;
 use jiff::{tz::TimeZone, Timestamp, ToSpan};
@@ -31,14 +32,15 @@ pub struct Note<'a> {
 
 impl Note<'_> {
     /// Where a tap takes the member: the request, the stats for a recap, the
-    /// page of no-buys for one, the account page for an app connected there,
-    /// the first page for a partner who left, or the rules page.
+    /// page of no-buys for one, the account page for an app connected there or
+    /// a password reset, the first page for a partner who left, or the rules
+    /// page.
     fn url(&self) -> String {
         match (self.request, self.kind) {
             (Some(id), _) => format!("/nod/r/{id}"),
             (None, "recap") => "/nod/stats".to_string(),
             (None, "no_buy") => "/nod/no-buy".to_string(),
-            (None, "agent") => "/nod/account".to_string(),
+            (None, "agent" | "reset") => "/nod/account".to_string(),
             (None, "left") => "/nod".to_string(),
             (None, _) => "/nod/settings".to_string(),
         }
@@ -120,19 +122,25 @@ pub async fn release(conn: &mut PgConnection, now: Timestamp) -> Result<u64> {
 
 /// A notification's json, over a row `n` of `notifications`. `price_cents`
 /// is that of the request it asks the member to decide on, while it still
-/// waits for them (NOD-43), and `let_go_cents` that of their own request
+/// waits for them under the title that the notification ends with (NOD-43),
+/// `version` which one of it that is, and `let_go_cents` that of their own request
 /// done cooling off or back from later, while they can still let it go
 /// undecided (NOD-47). `more_days` is how much longer they may give an
 /// approval they are asked for more time on, and `ask_time` whether they may
 /// ask for it on their own one about to end (NOD-52). `every` is how often
 /// what it's about is paid, and `still` whether "still using it?" waits for
 /// an answer (NOD-57), as `keeping` is for something to return soon (NOD-61).
-pub const NOTE_JSON: &str = "jsonb_build_object(
+pub const NOTE_JSON: &str = concat!(
+    "jsonb_build_object(
     'id', n.id, 'kind', n.kind, 'request_id', n.request_id, 'title', n.title,
     'body', n.body, 'url', n.url, 'created', n.created,
     'price_cents', CASE WHEN n.kind IN ('waiting', 'nudge', 'back', 'done') THEN (
         SELECT r.price_cents FROM requests r
-        WHERE r.id = n.request_id AND r.state = 'waiting' AND r.requester_id <> n.member_id) END,
+        WHERE r.id = n.request_id AND r.state = 'waiting' AND r.requester_id <> n.member_id
+            AND right(n.title, length(r.title)) = r.title) END,
+    'version', (SELECT ",
+    version!(),
+    " FROM requests r WHERE r.id = n.request_id),
     'let_go_cents', CASE WHEN n.kind IN ('ready', 'back') THEN (
         SELECT r.price_cents FROM requests r
         WHERE r.id = n.request_id AND r.state = 'waiting' AND r.requester_id = n.member_id) END,
@@ -150,21 +158,24 @@ pub const NOTE_JSON: &str = "jsonb_build_object(
             AND r.cancelled_at IS NULL AND r.requester_id = n.member_id),
     'keeping', n.kind = 'return' AND EXISTS (
         SELECT 1 FROM requests r WHERE r.id = n.request_id AND r.return_due
-            AND r.state = 'bought' AND coalesce(r.buyer_id, r.requester_id) = n.member_id))";
+            AND r.state = 'bought' AND coalesce(r.buyer_id, r.requester_id) = n.member_id))"
+);
 
 /// Turn each notification's `price_cents` into `decide`, and its
 /// `let_go_cents` into `let_go`, what its buttons need: the price as it is
 /// now, and as text, so a button approves the price it shows even if the
-/// notification was written before an edit. `more_days` becomes `more_time`,
-/// those days as text.
+/// notification was written before an edit, and the version, so that it approves
+/// nothing edited after. `more_days` becomes `more_time`, those days as text.
 pub fn with_buttons(mut notes: Value) -> Value {
     for n in notes.as_array_mut().into_iter().flatten() {
         let Some(n) = n.as_object_mut() else { continue };
         let every = n.get("every").and_then(|e| e.as_str()).map(Every::stored);
+        let version = n.remove("version");
         if let Some(c) = n.remove("price_cents").and_then(|c| c.as_i64()) {
             n.insert(
                 "decide".to_string(),
-                json!({ "price_cents": c, "every": every, "price": per(c, every) }),
+                json!({ "price_cents": c, "every": every, "price": per(c, every),
+                        "version": version }),
             );
         }
         if let Some(c) = n.remove("let_go_cents").and_then(|c| c.as_i64()) {

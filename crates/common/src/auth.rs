@@ -3,7 +3,7 @@
 //! checks, and the client details a session records.
 
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 
@@ -18,6 +18,9 @@ pub const MAX_AGENT_CHARS: usize = 200;
 /// more after.
 pub const AUTH_BURST: f64 = 30.0;
 pub const AUTH_REFILL_SECS: f64 = 2.0;
+/// How many times what one IPv6 /64 may do the /48 it is in may: anyone can be
+/// given a whole /48, which has 65,536 of them.
+const WIDE: f64 = 8.0;
 /// Addresses the limiter remembers before it forgets the ones back to full.
 const LIMITER_KEYS: usize = 10_000;
 /// How long a password check waits for a free hashing slot.
@@ -25,9 +28,9 @@ const HASH_WAIT: Duration = Duration::from_secs(10);
 
 /// Hashing slots for the whole machine: half its cores, so password checks
 /// can't take every core from everything else.
-static HASHING: LazyLock<Semaphore> = LazyLock::new(|| {
+static HASHING: LazyLock<Arc<Semaphore>> = LazyLock::new(|| {
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    Semaphore::new(cores.div_ceil(2))
+    Arc::new(Semaphore::new(cores.div_ceil(2)))
 });
 
 /// Hashed once, so an unknown username costs a sign in as much as a wrong
@@ -46,17 +49,22 @@ pub enum HashError {
 }
 
 /// Hashing is slow on purpose, so it runs off the async workers, and only a
-/// few at a time.
+/// few at a time. A slot is held until the hash is done, even when nobody waits
+/// for it anymore.
 async fn hashing<T: Send + 'static>(
     f: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, HashError> {
-    let _slot = tokio::time::timeout(HASH_WAIT, HASHING.acquire())
+    let slot = tokio::time::timeout(HASH_WAIT, HASHING.clone().acquire_owned())
         .await
         .map_err(|_| HashError::Busy)?
         .map_err(|_| HashError::Failed)?;
-    tokio::task::spawn_blocking(f)
-        .await
-        .map_err(|_| HashError::Failed)
+    tokio::task::spawn_blocking(move || {
+        let done = f();
+        drop(slot);
+        done
+    })
+    .await
+    .map_err(|_| HashError::Failed)
 }
 
 /// [`crate::crypto::hash_password`] in a hashing slot.
@@ -156,6 +164,10 @@ impl Limiter {
 
     /// Take one for `key` at `now`, false when its bucket is empty.
     pub fn take(&self, key: &str, now: Instant) -> bool {
+        self.spend(key, 1.0, now)
+    }
+
+    fn spend(&self, key: &str, cost: f64, now: Instant) -> bool {
         let mut buckets = self.buckets.lock().unwrap();
         let level = |(left, at): (f64, Instant)| {
             (left + now.saturating_duration_since(at).as_secs_f64() / self.refill_secs)
@@ -166,21 +178,22 @@ impl Limiter {
             buckets.retain(|_, b| level(*b) < self.burst);
         }
         let left = buckets.get(key).map_or(self.burst, |b| level(*b));
-        if left < 1.0 {
+        if left < cost {
             return false;
         }
-        buckets.insert(key.to_string(), (left - 1.0, now));
+        buckets.insert(key.to_string(), (left - cost, now));
         true
     }
 
     /// [`Limiter::take`] for a request from `addr`, false when it is
-    /// refused. A request without an address (not through the proxy) is
-    /// left to the hashing slots.
+    /// refused. An IPv6 one draws from its /48 too, which gets [`WIDE`] times
+    /// as many. A request without an address (not through the proxy) is left
+    /// to the hashing slots.
     pub fn allow(&self, addr: Option<&str>) -> bool {
-        match addr.map(limit_key) {
-            Some(key) => self.take(&key, Instant::now()),
-            None => true,
-        }
+        let Some(addr) = addr else { return true };
+        let now = Instant::now();
+        self.take(&limit_key(addr), now)
+            && wide_key(addr).is_none_or(|key| self.spend(&key, 1.0 / WIDE, now))
     }
 
     #[cfg(test)]
@@ -204,6 +217,16 @@ pub fn limit_key(addr: &str) -> String {
         Ok(IpAddr::V4(v4)) => v4.to_string(),
         Err(_) => addr.trim().to_string(),
     }
+}
+
+/// The bucket of the /48 an IPv6 address is in, none for any other.
+fn wide_key(addr: &str) -> Option<String> {
+    let v6: std::net::Ipv6Addr = addr.trim().parse().ok()?;
+    if v6.to_ipv4_mapped().is_some() {
+        return None;
+    }
+    let s = v6.segments();
+    Some(format!("{:x}:{:x}:{:x}::/48", s[0], s[1], s[2]))
 }
 
 /// Who is asking: the address a wrong password locks an account for, and
@@ -285,6 +308,24 @@ mod tests {
             assert!(limiter.allow(Some(&format!("2001:db8::{i:x}"))));
         }
         assert!(!limiter.allow(Some("2001:db8::ffff")));
+    }
+
+    #[test]
+    fn an_ipv6_slash_48_has_only_so_many_64s() {
+        // slow enough that nothing refills while this runs
+        let limiter = Limiter::new(2.0, 3_600.0);
+        for i in 0..(2.0 * WIDE) as usize {
+            assert!(limiter.allow(Some(&format!("2001:db8:1:{i:x}::1"))), "{i}");
+        }
+        assert!(!limiter.allow(Some("2001:db8:1:ffff::1")));
+        // the next /48 and IPv4 have their own
+        assert!(limiter.allow(Some("2001:db8:2:ffff::1")));
+        for i in 0..100 {
+            assert!(limiter.allow(Some(&format!("10.0.0.{i}"))));
+            assert!(limiter.allow(Some(&format!("::ffff:10.0.1.{i}"))));
+        }
+        assert_eq!(wide_key("::ffff:1.2.3.4"), None);
+        assert_eq!(wide_key("not an address"), None);
     }
 
     #[test]
