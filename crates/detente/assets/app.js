@@ -723,12 +723,15 @@
         }
       }).catch(() => {});
     }
-    show(el("div", { class: "center" },
+    const box = el("div", { class: "center" },
       el("p", { role: "alert" }, error.message),
       el("p", {}, el("button", { on: { click: refreshed } }, "Try again")),
       el("p", {}, outside(onGitHub(), "Open on GitHub")),
       install,
-      location.pathname !== "/" && el("p", {}, el("a", { href: "/" }, "All pull requests"))));
+      location.pathname !== "/" && el("p", {}, el("a", { href: "/" }, "All pull requests")));
+    show(box);
+    // What got no answer is asked for again once there is a network.
+    if (!error.status) window.addEventListener("online", () => { if (box.isConnected) refreshed(); }, { once: true });
   }
 
   /** Says over the page as it was that it could not be read again. */
