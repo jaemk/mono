@@ -949,3 +949,8 @@ answer from before comes later, until something new is on them. Refreshed or ope
 A page here that a notification led to has a line under the repository's tabs: to be done with that
 notification, and to go on to the next unread one that was listed after it and has a page here, with how many
 there are. The next one is marked read as when it is opened from the list.
+
+### DWEB-127
+Once a review is sent or a pull request merged, its page leads to the next pull request that waits for the
+reader's review, as the first page lists them, with how many are left. A draft comes after the others. The page
+does not wait for it, and says nothing when there is none.

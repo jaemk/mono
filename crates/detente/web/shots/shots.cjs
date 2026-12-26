@@ -239,6 +239,7 @@ function answer(url) {
   if (at === "/api/notifications") return { rows: NOTES, more: false };
   if (at === "/api/pulls") return fixture.pulls;
   if (at.endsWith("/stack")) return { [STACKED]: STACK, [CHAINED]: CHAIN }[at.split("/").at(-2)];
+  if (at.endsWith("/review")) return { state: "APPROVED" };
   if (/^\/api\/pull\/[^/]+\/[^/]+\/\d+(\/said)?$/.test(at)) return at.includes(HELD) ? held() : at.includes(OWN) ? own() : at.includes(STACKED) || at.includes(CHAINED) ? { ...inStack(Number(at.split("/")[5])), ...(merged && { state: "MERGED" }) } : fixture.pull;
   if (at.startsWith("/api/repo/") && at.endsWith("/files")) return { files: FILES, more: false };
   if (at.endsWith("/files")) return at.includes(OWN) ? [DEEP, ...fixture.files] : fixture.files;
@@ -553,6 +554,10 @@ function answer(url) {
   await to("#review");
   await shot("review-begun");
   await page.locator("#review .sure").getByRole("button", { name: "Cancel" }).click();
+  await page.locator("#review").getByRole("button", { name: "Approve" }).click();
+  await page.locator("#review .next").waitFor();
+  await to("#review");
+  await shot("reviewed");
   await open(`/pr/cli/cli/${OWN}`, ".ln");
   await page.locator("details.card", { hasText: "Description" }).locator("summary").first().click();
   await shot("own");

@@ -830,6 +830,9 @@ button.good.primary.busy::after { border-color: var(--bg) transparent var(--bg) 
 .stands { display: flex; gap: 8px; }
 .stands > .icon { flex: none; width: 20px; height: 20px; margin-top: 2px; stroke-width: 3; }
 .stands:not(.good, .merged)::before { content: ""; flex: none; width: 10px; height: 10px; margin: 7px 5px 0; border-radius: 50%; background: currentColor; }
+/* The next one to review, once this one is done with. */
+.next { justify-content: flex-start; margin: 4px 0 8px; overflow-wrap: anywhere; }
+.pad:has(> .onward:empty:only-child) { display: none; }
 .stands.merged { color: light-dark(#7a3cc4, #b083f0); font-weight: 600; }
 /* One row at 360px, with slack for a wider font. */
 .aids { display: flex; align-items: center; margin-top: -8px; font: 15px/1.45 system-ui, sans-serif; }

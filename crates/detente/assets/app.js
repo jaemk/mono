@@ -511,6 +511,8 @@
     };
   }
 
+  /** What finds the pull requests that wait for the review of whom it ends with, as the first page lists them. */
+  const WAITING = "is:open sort:updated-desc review-requested:";
   /** GitHub's own page of what a search for `q` finds. */
   const searchThere = (q, issues) => `https://github.com/search?${new URLSearchParams({ q, type: issues ? "issues" : "pullrequests" })}`;
 
@@ -1442,7 +1444,7 @@
     // One list shows at a time, the one last chosen or else the first with anything in it,
     // so the page stays short (DWEB-59).
     const lists = (await Promise.all([
-      ["requested", "To review", section("Waiting for your review", pulls.requested, "Nothing is waiting for you.", { q: `${listed} review-requested:${me.login}`, waiting: true })],
+      ["requested", "To review", section("Waiting for your review", pulls.requested, "Nothing is waiting for you.", { q: `${WAITING}${me.login}`, waiting: true })],
       ["mine", "Yours", section("Yours", pulls.mine, null, { q: `${listed} author:${me.login}` })],
       ["issues", "Issues", section("Issues you are part of", pulls.issues, null, { q: `${listed} involves:${me.login}`, issues: true })],
       ["mentioned", "Mentions", section("Mentioning you", pulls.mentioned, null, { q: `${listed} mentions:${me.login} -author:${me.login}` })],
@@ -2984,6 +2986,7 @@
     const { pull } = page;
     const status = el("p", { class: "small", role: "status" });
     const body = el("div", { class: "pad" });
+    const onward = el("div", { class: "onward" });
     /** Runs `f` for `button`, with the others here waiting for it as well. */
     const acting = (button, f) => act([button, ...[...body.querySelectorAll("button, select")].filter((of) => of !== button && !of.disabled)], status, f).then(late);
     const repo = pull.repository || {};
@@ -3085,6 +3088,7 @@
           return how === "enqueued" ? "Added to the merge queue." : "GitHub is still merging. Refresh to see how it went.";
         }
         pull.state = "MERGED";
+        goOn(page, onward);
         // The repository may delete it by itself first: the merge stands either way.
         if (tidy && pull.headRef?.id) {
           status.textContent = "Merged. Deleting the branch...";
@@ -3286,7 +3290,7 @@
     try { left = JSON.parse(window.sessionStorage.getItem(kept)); } catch { /* nothing was kept */ }
     // Once the page shows, as it is followed while it does.
     if (left) through(left, async () => follow(await left.begun, left));
-    return el("section", { id: "merge" }, el("h2", {}, "Merge"), body);
+    return el("section", { id: "merge" }, el("h2", {}, "Merge"), body, el("div", { class: "pad" }, onward));
   }
 
   /** Stops watching the pull request shown before. */
@@ -5375,6 +5379,24 @@
   /** Stops the keys of the page shown before. */
   let unkey = () => {};
 
+  /**
+   * Offers in `holder`, once it is known, the next of the pull requests that wait for the reader's review,
+   * when they are done with the one shown (DWEB-127).
+   */
+  async function goOn(page, holder) {
+    const { found } = await ask(`/api/search?${new URLSearchParams({ q: `${WAITING}${page.user}` })}`).catch(() => ({}));
+    const all = (found?.nodes || []).filter((p) => p?.number);
+    const near = (p) => p.repository.nameWithOwner.toLowerCase() === repoShown().toLowerCase();
+    // GitHub's search may still have this one.
+    const left = all.filter((p) => p.number !== page.pull.number || !near(p));
+    if (!left.length) return;
+    const next = left.find((p) => !p.isDraft) || left[0];
+    const count = found.issueCount - (all.length - left.length);
+    const at = next.repository.nameWithOwner;
+    holder.replaceChildren(el("a", { class: "button next", href: `/pr/${at}/${next.number}` },
+      el("span", {}, `Next: ${near(next) ? "" : at}#${next.number} `, titled(next.title), count > 1 && el("span", { class: "muted" }, ` (${count} left)`))));
+  }
+
   /** Whether its reader can approve the pull request or request changes: GitHub takes neither on one's own, or once it is merged. */
   const judged = (pull) => !pull.viewerDidAuthor && pull.state !== "MERGED";
 
@@ -5382,7 +5404,14 @@
   function reviewForm(page) {
     const { api, pull, pending } = page;
     const did = (said) => el("p", { class: "small" }, said);
-    const posted = el("div", {}, page.said && did(page.said));
+    const posted = el("div", {});
+    const onward = el("div", { class: "onward" });
+    /** Says what was sent, and what there is to go on to. */
+    const told = (said) => {
+      posted.append(did(said));
+      goOn(page, onward);
+    };
+    if (page.said) told(page.said);
     const awaits = el("span", {});
     // One begun on GitHub goes with what is sent here: GitHub takes no second beside it.
     const begun = () => (pull.reviews?.nodes || []).find((r) => r.state === "PENDING");
@@ -5419,9 +5448,9 @@
         write.clear();
         await page.reload(said);
         // It could not be read again.
-        if (posted.isConnected) posted.append(did(said));
+        if (posted.isConnected) told(said);
       } else {
-        posted.append(did(said));
+        told(said);
         await page.changed();
       }
     };
@@ -5452,7 +5481,7 @@
     const says = () => heading.replaceChildren(...(judged(pull) ? ["Your review", el("span", { class: "muted" }, commitsOf(pull) && ` of ${commitsOf(pull)}`)] : ["Comment"]));
     says();
     page.parts.push(says);
-    return el("section", { id: "review" }, heading, page.left, el("div", { class: "pad" }, posted, waiting, write.element));
+    return el("section", { id: "review" }, heading, page.left, el("div", { class: "pad" }, posted, onward, waiting, write.element));
   }
 
   /** Which reading of the page is the last asked for: one before it no longer shows. */
