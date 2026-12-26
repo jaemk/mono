@@ -139,6 +139,9 @@ const SET_IN = { path: "internal/skills/walk.go", status: "modified", additions:
  \treturn err
  }` };
 
+// A file of Markdown.
+const GUIDE = { path: "docs/README.md", status: "modified", additions: 1, deletions: 1, patch: "@@ -1,3 +1,3 @@\n # GitHub CLI\n \n-`gh` is GitHub in a terminal.\n+`gh` is GitHub on the command line." };
+
 // A file that a tool wrote.
 const WRITTEN = { path: "vendor/modules.txt", status: "modified", additions: 1, deletions: 1, generated: true, patch: "@@ -1,2 +1,2 @@\n-# github.com/cli/go-gh/v2 v2.12.1\n+# github.com/cli/go-gh/v2 v2.12.2\n ## explicit" };
 
@@ -268,7 +271,7 @@ function answer(url) {
   if (at.endsWith("/review")) return { state: "APPROVED" };
   if (/^\/api\/pull\/[^/]+\/[^/]+\/\d+(\/said)?$/.test(at)) return at.includes(HELD) ? held() : at.includes(OWN) ? own() : at.includes(STACKED) || at.includes(CHAINED) ? { ...inStack(Number(at.split("/")[5])), ...(merged && { state: "MERGED" }) } : fixture.pull;
   if (at.startsWith("/api/repo/") && at.endsWith("/files")) return { files: FILES, more: false };
-  if (at.endsWith("/files")) return at.includes(OWN) ? [DEEP, ...fixture.files] : at.includes(HELD) ? [...fixture.files, SET_IN, WRITTEN] : fixture.files;
+  if (at.endsWith("/files")) return at.includes(OWN) ? [DEEP, ...fixture.files] : at.includes(HELD) ? [...fixture.files, GUIDE, SET_IN, WRITTEN] : fixture.files;
   if (at.endsWith("/range")) {
     if (url.searchParams.get("from") === fixture.pull.baseRefOid) return { files: [], diverged: true };
     if (url.searchParams.get("from")) return SINCE;
@@ -578,6 +581,25 @@ function answer(url) {
   await to("section.file:nth-last-child(2)");
   await shot("spaces");
   await page.getByLabel("Hide whitespace").uncheck();
+  await to("section.file:nth-last-child(3)");
+  await page.locator("section.file:nth-last-child(3) .dots").click();
+  await shot("read-offered");
+  await page.getByRole("button", { name: "Preview" }).click();
+  await page.locator(".reads").waitFor();
+  await shot("file-read");
+  await page.locator(".reads").getByRole("button", { name: "View changes" }).first().click();
+  // A long touch selects a word.
+  await page.locator("section.file:nth-last-child(2) .ln.del .c", { hasText: "visit" }).evaluate((line) => {
+    const text = document.createTreeWalker(line, 4);
+    while (!text.nextNode().data.includes("visit"));
+    const from = text.currentNode.data.indexOf("visit");
+    getSelection().setBaseAndExtent(text.currentNode, from, text.currentNode, from + 5);
+  });
+  await page.locator(".seeks").waitFor();
+  await shot("word");
+  await page.locator(".seeks").getByRole("button", { name: "In the changes" }).click();
+  await shot("word-found");
+  await page.getByRole("button", { name: "Stop finding" }).click();
   await page.locator("details.card:has(.detail)").evaluate((e) => e.scrollIntoView({ block: "center" }));
   await shot("folds");
   await page.locator("details.card > summary", { hasText: "Checks" }).click();
@@ -645,10 +667,23 @@ function answer(url) {
   await page.locator(".picker > summary").click();
   await page.locator(".others a").first().waitFor();
   await shot("refs");
+  await page.getByRole("button", { name: "New file" }).click();
+  await page.getByLabel("Name of the file").fill("docs/skills.md");
+  await page.locator("textarea.source").fill("# Skills\n\nA skill is a directory with a `SKILL.md`.\n");
+  await shot("code-new");
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Discard" }).click();
   await open("/code/cli/cli?path=README.md", ".pad.readme");
   await shot("markdown");
   await open("/code/cli/cli?path=internal/greet.go#L6", ".ln");
   await shot("code");
+  await page.getByRole("button", { name: "Delete" }).click();
+  await shot("code-delete");
+  await page.locator(".deletes").getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Rename" }).click();
+  await page.getByLabel("Name of the file").fill("internal/hello.go");
+  await shot("code-rename");
+  await page.locator(".edit").getByRole("button", { name: "Cancel" }).click();
   await page.locator(".marked").getByRole("button", { name: "Edit" }).click();
   await shot("code-edit");
   const source = page.locator("textarea.source");
