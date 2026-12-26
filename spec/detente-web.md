@@ -248,7 +248,7 @@ have their color.
 
 ### DWEB-30
 Reviewers can be requested by login, with the users the repository's issues can be assigned to
-offered as it is typed, and so can a team of the repository's owner, as `owner/team`; one who reviewed can be asked again (of apps, only Copilot), and a request to a user or a team taken
+offered as it is typed, and so can a team of the repository's owner, as `owner/team`; one who reviewed can be asked again (of apps, only Copilot, which has that name here as on GitHub), and a request to a user or a team taken
 back. One who approved or requested changes is shown so though they commented since. Labels are added from the repository's or removed, one
 label at a time, so labels the page did not read stay. The picker lists only labels not on the
 pull request, of the repository's first 2000. As many of its users, milestones, and workflows are there to

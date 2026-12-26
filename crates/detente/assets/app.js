@@ -787,20 +787,21 @@
   /** Whether the reader may do in the repository of `of` what takes `level` there. */
   const may = (of, level) => LEVELS.indexOf(of.repository?.viewerPermission) >= LEVELS.indexOf(level);
   const plural = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
-  const who = (user) => (user && user.login) || "ghost";
-  /** Who did something and how long ago, with the date when pointed at or held. */
+  /** The name GitHub shows for `user`: that of its own reviewer is not its login. */
+  const who = (user) => (/^copilot-pull-request-reviewer(\[bot\])?$/.test(user?.login) ? "Copilot" : user?.login || "ghost");
   /** A user's picture, small: GitHub sizes it by the address. */
   const avatar = (user) => user?.avatarUrl && el("img", { class: "avatar", alt: "", width: 20, height: 20, loading: "lazy",
     src: `${user.avatarUrl}${user.avatarUrl.includes("?") ? "&" : "?"}s=40`,
     // One that does not load is not missed.
     on: { error: (event) => event.target.remove() } });
+  /** Who did something and how long ago, with the date when pointed at or held. */
   const by = (user, when, now, leads = false) => {
     if (user?.login) met.add(user.login);
     return el("span", { class: "muted", title: new Date(when).toLocaleString() }, avatar(user), leads ? person(user) : who(user), `, ${ago(when, now)}`);
   };
   /** The name of `user`, which leads to their page (DWEB-96). An app has none: its picture's address says it is one. */
   const person = (user) => (/^[\w-]+$/.test(user?.login || "") && !/\/in\/\d/.test(user.avatarUrl || "")
-    ? el("a", { class: "who", href: `/user/${user.login}` }, user.login) : who(user));
+    ? el("a", { class: "who", href: `/user/${user.login}` }, who(user)) : who(user));
   /** The author of commit `c`, who may be no user of GitHub, and how long ago it was made. */
   const madeBy = (c) => el("span", { title: c.date && new Date(c.date).toLocaleString() }, avatar(c),
     [c.author || "ghost", c.date && ago(c.date, Date.now())].filter(Boolean).join(", "));
@@ -2794,12 +2795,12 @@
               asks.replaceChildren(why);
               why.querySelector("input").focus();
             } } }, "Dismiss"),
-          again && el("button", { type: "button", class: "plain", "aria-label": `Ask ${review.author.login} to review again`,
+          again && el("button", { type: "button", class: "plain", "aria-label": `Ask ${who(review.author)} to review again`,
             on: { click: function () { request([this], `${review.author.login}${app ? "[bot]" : ""}`); } } }, "Re-request"), asks);
       });
       // A team is asked, and the request taken back, as `OWNER/TEAM`.
       for (const a of asked) {
-        rows.push(requested(a.login || a.combinedSlug || a.name || "someone", Boolean(a.login || a.combinedSlug) && !["Bot", "Mannequin"].includes(a.__typename), a));
+        rows.push(requested((a.login && who(a)) || a.combinedSlug || a.name || "someone", Boolean(a.login || a.combinedSlug) && !["Bot", "Mannequin"].includes(a.__typename), a));
       }
       many = rows.length;
       list.replaceChildren(...rows);
@@ -3522,7 +3523,7 @@
         return [at, `${actor} force-pushed ${same.length > 1 ? `${same.length} times ` : ""}`, commit(item.beforeCommit), " -> ", commit(same.at(-1).afterCommit)];
       case "ReviewRequestedEvent": {
         // A team the reader may not see has no name here.
-        const asked = same.map((one) => one.requestedReviewer?.login || one.requestedReviewer?.name).filter(Boolean);
+        const asked = same.map(({ requestedReviewer: asked }) => (asked?.login ? who(asked) : asked?.name)).filter(Boolean);
         return [at, asked.length ? `${actor} asked ${asked.join(", ")} to review` : `${actor} asked for a review`];
       }
       case "LabeledEvent": case "UnlabeledEvent": {
