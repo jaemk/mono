@@ -5336,6 +5336,31 @@ https://github.com/o/r/blob/main/a.rs#L3`;
   assert.equal(view.querySelector("pre.message").textContent, body);
 });
 
+test("a changed file of markup is shown as it reads, and its changes a tap away", async () => {
+  const given = answers(pull({ id: "P1", headRefOid: COMMIT }), [file("docs/a.md"), file("b.rs"), file("gone.md", { status: "removed" })]);
+  given[`/api/repo/o/r/rendered?path=docs%2Fa.md&ref=${COMMIT}`] = { html: '<h2>How</h2><p><a href="../b.md#x">b</a> <img src="i.png"></p>' };
+  const { view, window, scrolled } = await page("/pr/o/r/7", given);
+  const [a, b, gone] = view.querySelectorAll(".file");
+  const offers = (f) => { button(f, "More on this file").click(); return [...f.querySelectorAll(".sheet button, .sheet a")].map((o) => o.textContent); };
+  assert.deepEqual([offers(b), offers(gone), offers(a)].map((all) => all.includes("Preview")), [false, false, true]);
+  button(a, "Preview").click();
+  await settle(window);
+  const read = a.querySelector(".readme");
+  assert.deepEqual([read.querySelector("h2").textContent, a.querySelector(".diff").hidden], ["How", true]);
+  assert.equal(read.querySelector("a").getAttribute("href"), `/code/o/r?ref=${COMMIT}&path=b.md#x`);
+  assert.equal(read.querySelector("img").getAttribute("src"), `/api/pull/o/r/7/raw?path=docs%2Fi.png&ref=${COMMIT}`);
+  assert.deepEqual(offers(a).filter((o) => /View|Preview/.test(o)), ["View changes"]);
+  button(a.querySelector(".reads"), "View changes").click();
+  assert.deepEqual([a.querySelector(".readme"), a.querySelector(".diff").hidden, scrolled.at(-1)], [null, false, a]);
+  // What GitHub refuses is said at the file.
+  given[`/api/repo/o/r/rendered?path=docs%2Fa.md&ref=${COMMIT}`] = [502, { error: "GitHub said 500" }];
+  offers(a);
+  button(a, "Preview").click();
+  await settle(window);
+  assert.match(a.querySelector(".head").textContent, /GitHub said 500/);
+  assert.equal(a.querySelector(".diff").hidden, false);
+});
+
 test("an issue is begun from a comment, which it quotes and links to", async () => {
   const url = "https://github.com/o/r/issues/7#issuecomment-1";
   const from = async (body) => {

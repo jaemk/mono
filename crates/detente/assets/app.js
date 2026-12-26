@@ -59,6 +59,7 @@
     list: `${dot(5, 6.5, 1)}${dot(5, 12, 1)}${dot(5, 17.5, 1)}M10 6.5h10M10 12h10M10 17.5h10`,
     link: "M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7L12 5M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7L12 19",
     suggest: "M5 3h14v18H5zM12 6.5v6M9 9.5h6M9 16.5h6",
+    read: "M5 3h14v18H5zM8.5 8h7M8.5 12h7M8.5 16h4",
     after: "M4 5h16M12 9.5V20M7 15l5 5 5-5",
     before: "M4 19h16M12 14.5V4M7 9l5-5 5 5",
   };
@@ -4624,27 +4625,37 @@
       whole = null;
       body.hidden = !open;
     }
+    /** Shows `what` in place of the diff, over and under it the way back. */
+    function instead(kind, ...what) {
+      const back = () => el("div", { class: "buttons pad" }, el("button", { type: "button", on: { click: () => {
+        changes();
+        element.scrollIntoView({ block: "start" });
+      } } }, "View changes"));
+      whole = el("div", { class: kind }, back(), ...what, back());
+      body.hidden = true;
+      body.after(whole);
+      element.scrollIntoView({ block: "start" });
+    }
+    /** Shows the head's file, which is of markup, as it reads (DWEB-134). */
+    async function readFile() {
+      const at = repoShown();
+      const { html } = await ask(`/api/repo/${at}/rendered?${new URLSearchParams({ path: file.path, ref: head })}`);
+      instead("reads", el("div", { class: "pad readme" },
+        placed(html, file.path, (path) => `/code/${at}?${new URLSearchParams({ ref: head, path })}`, (path) => raw(path, head))));
+    }
     async function viewFile() {
       const all = await headLines();
       // A last line break leaves an empty last entry, which is no line.
       const last = all.length - (all.at(-1) === "" ? 1 : 0);
       const shown = Math.min(last, WHOLE);
       const added = new Set(rows.filter((r) => r.kind === "+").map((r) => r.now));
-      const back = () => el("div", { class: "buttons pad" }, el("button", { type: "button", on: { click: () => {
-        changes();
-        element.scrollIntoView({ block: "start" });
-      } } }, "View changes"));
       const carry = {};
-      whole = el("div", { class: "diff whole" }, back(),
+      instead("diff whole",
         all.slice(0, shown).map((line, n) => el("div", { class: added.has(n + 1) ? "ln add" : "ln" },
           el("span", { class: "n" }, String(n + 1)), el("span", { class: "s" }), code(line, found, carry))),
-        last > shown && el("div", { class: "gap note" }, outside(blob, `${plural(last - shown, "more line")} on GitHub`)),
-        back());
+        last > shown && el("div", { class: "gap note" }, outside(blob, `${plural(last - shown, "more line")} on GitHub`)));
       whole.style.setProperty("--digits", String(String(shown).length));
       byFours(whole, all);
-      body.hidden = true;
-      body.after(whole);
-      element.scrollIntoView({ block: "start" });
     }
 
     /** Whether the old and new code are side by side now. */
@@ -4993,10 +5004,15 @@
           element.scrollIntoView({ block: "start" });
           commentOnFile();
         }),
-        viewable && (whole ? does("View changes", "file", changes) : does("View file", "file", () => {
-          set(true);
-          act([dots], wrong, viewFile);
-        })),
+        viewable && (whole ? does("View changes", "file", changes) : [
+          MARKUP.test(file.path) && does("Preview", "read", () => {
+            set(true);
+            act([dots], wrong, readFile);
+          }),
+          does("View file", "file", () => {
+            set(true);
+            act([dots], wrong, viewFile);
+          })]),
         // At what changes first: where only lines are gone, at what is there now.
         edits(rows.slice(rows.findIndex((row) => "+-".includes(row.kind))).find((row) => row.now)?.now, icon("pencil"), "Edit"),
         !page.read && waiting.length > 1 && does(`Resolve all ${waiting.length} threads`, "done",
@@ -6359,6 +6375,37 @@
   const MARKUP = /\.(md|markdown|mdx|rst|adoc|asciidoc|org)$/i;
   const inOrder = new Intl.Collator("en", { numeric: true, sensitivity: "base" });
 
+  /**
+   * What GitHub made of the markup of the file at `path`, its links and images to the repository's own files led
+   * to where `to` and `raw` say.
+   */
+  function placed(html, path, to, raw) {
+    const made = text(html);
+    const dir = path.split("/").slice(0, -1).map((part) => `${encodeURIComponent(part)}/`).join("");
+    const own = (link) => {
+      if (!link || /^([a-z][a-z\d+.-]*:|\/\/|#)/i.test(link)) return null;
+      const url = new URL(link.replace(/^\/+/, ""), `https://x.example/${link.startsWith("/") ? "" : dir}`);
+      return { path: decoded(url.pathname.slice(1)).replace(/\/+$/, ""), hash: url.hash };
+    };
+    for (const link of made.querySelectorAll("a[href]")) {
+      // Led to its page here already.
+      if (!link.target) continue;
+      const href = link.getAttribute("href");
+      const mine = own(href);
+      if (mine) link.href = to(mine.path) + mine.hash;
+      if (mine || href.startsWith("#")) link.removeAttribute("target");
+      if (href.startsWith("#")) link.addEventListener("click", (event) => {
+        event.preventDefault();
+        made.querySelector(`[id="${window.CSS.escape(`user-content-${decoded(href.slice(1))}`)}"]`)?.scrollIntoView({ block: "start" });
+      });
+    }
+    for (const image of made.querySelectorAll("img[src]")) {
+      const mine = own(image.getAttribute("src"));
+      if (mine) image.src = raw(mine.path);
+    }
+    return made;
+  }
+
   /** Each directory's entries, directories first, of the paths and sizes of all `files`. */
   function foldersOf(files) {
     const folders = new Map([["", []]]);
@@ -6693,34 +6740,7 @@
       if (!roomy()) tree.querySelector("[aria-selected=true]")?.scrollIntoView({ block: "center" });
     } } }, icon("side"));
 
-    /** What GitHub made of a file's markup, its links and images to the repository's own files led here. */
-    function placed(html, path) {
-      const made = text(html);
-      const dir = path.split("/").slice(0, -1).map((part) => `${encodeURIComponent(part)}/`).join("");
-      const own = (link) => {
-        if (!link || /^([a-z][a-z\d+.-]*:|\/\/|#)/i.test(link)) return null;
-        const url = new URL(link.replace(/^\/+/, ""), `https://x.example/${link.startsWith("/") ? "" : dir}`);
-        return { path: decoded(url.pathname.slice(1)).replace(/\/+$/, ""), hash: url.hash };
-      };
-      for (const link of made.querySelectorAll("a[href]")) {
-        // Led to its page here already.
-        if (!link.target) continue;
-        const href = link.getAttribute("href");
-        const mine = own(href);
-        if (mine) link.href = to(mine.path) + mine.hash;
-        if (mine || href.startsWith("#")) link.removeAttribute("target");
-        if (href.startsWith("#")) link.addEventListener("click", (event) => {
-          event.preventDefault();
-          made.querySelector(`[id="${window.CSS.escape(`user-content-${decoded(href.slice(1))}`)}"]`)?.scrollIntoView({ block: "start" });
-        });
-      }
-      for (const image of made.querySelectorAll("img[src]")) {
-        const mine = own(image.getAttribute("src"));
-        if (mine) image.src = raw(mine.path);
-      }
-      return made;
-    }
-    const rendered = (path) => once(`${api}/rendered?${query(path, asOf(path))}`).then(({ html }) => placed(html, path));
+    const rendered = (path) => once(`${api}/rendered?${query(path, asOf(path))}`).then(({ html }) => placed(html, path, to, raw));
 
     // What can be done with the lines the address names, in reach of the thumb.
     const marked = el("div", { class: "marked", role: "group", "aria-label": "Chosen lines", hidden: true });

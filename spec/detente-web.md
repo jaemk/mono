@@ -988,3 +988,8 @@ at the commit reviewed can not be read, all is shown, and the page says that the
 "New issue" in a comment's menu begins one in its repository: the title is the comment's first line, and the
 description quotes it, cut when it is very long, and links to it. What was being written of a new issue there
 stays, over the quote.
+
+### DWEB-134
+"Preview" in the menu of a changed file of markup (Markdown and what else GitHub draws) shows it as it reads at
+the head, in place of its diff, with "View changes" over and under it. Its links and images to the repository's
+own files are those of the head.
