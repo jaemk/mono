@@ -1219,6 +1219,18 @@ test("a repository's pull requests and issues are listed, open or closed, and fi
   assert.match(no.view.textContent, /No open issues match\./);
 });
 
+test("the lists of a repository that is not there say so", async () => {
+  const missing = "Not found, or your sign in does not reach it.";
+  for (const [path, issues, there] of [["/pr/o/r", false, "pulls"], ["/issues/o/r", true, "issues"]]) {
+    const { view } = await page(path, { ...listed("o/r", none, { issues }), "/api/repo/o/r/labels": [404, { error: missing, kind: "not_found" }] });
+    assert.equal(view.querySelector("[role=alert]").textContent, missing);
+    assert.ok(view.querySelector(`a[href="https://github.com/o/r/${there}"]`));
+  }
+  // One whose labels could not be read may be there.
+  const { view } = await page("/pr/o/r", { ...listed("o/r", none), "/api/repo/o/r/labels": [502, { error: "GitHub did not answer", kind: "unavailable" }] });
+  assert.match(view.textContent, /No open pull requests\./);
+});
+
 test("pull requests into each other's branches are listed together, joined", async () => {
   const from = (number, headRefName, baseRefName, extra = {}) => row(number, { state: "OPEN", headRefName, baseRefName, isCrossRepository: false,
     repository: { nameWithOwner: "o/r", defaultBranchRef: { name: "main" } }, ...extra });

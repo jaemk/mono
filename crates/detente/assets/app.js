@@ -1196,7 +1196,12 @@
     if (!issues && !closed && !words) ask(`/api/repo/${at}/pushed`).then((branch) => {
       if (branch) pushed.append(pushedTo(at, branch));
     }, () => {});
+    const labels = ask(`/api/repo/${at}/labels`);
+    // The list shows as well without them.
+    labels.catch(() => {});
     const [found, user] = await Promise.all([ask(`/api/search?${new URLSearchParams(issues ? { q, issues: "true" } : { q })}`), login()]);
+    // A search finds nothing in a repository that is not there, or out of reach: asked for its labels, GitHub says so.
+    if (!found.found.issueCount) await labels.catch((error) => { if (error.kind === "not_found") throw error; });
     opened = lastSeen(user);
     const kind = issues ? "Issues" : "Pull requests";
     document.title = `${kind} - ${at}`;
@@ -1225,7 +1230,7 @@
       location.assign(to(closed && "closed", (pick.value ? [...rest, `label:"${pick.value}"`] : rest).join(" ")));
     } } }, el("option", { value: "" }, label ? "Any label" : "Label"), label && el("option", { value: named, selected: true }, named));
     if (label) pick.setAttribute("aria-current", "true");
-    ask(`/api/repo/${at}/labels`).then((all) => {
+    labels.then((all) => {
       pick.append(...all.filter(({ name }) => name !== named && !name.includes('"')).map(({ name }) => el("option", { value: name }, name)));
       pick.hidden = pick.options.length < 2;
     }, () => {});
