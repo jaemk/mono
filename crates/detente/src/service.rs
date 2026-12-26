@@ -33,6 +33,7 @@ use crate::{
 };
 
 mod accounts;
+mod changed;
 mod editing;
 mod finding;
 mod inbox;
@@ -40,6 +41,8 @@ mod opening;
 mod past;
 mod runs;
 mod stacks;
+
+use changed::changed;
 
 /// Only the site's own script runs, so one in a comment would not (DWEB-3).
 const POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
@@ -1293,27 +1296,16 @@ async fn files(
     if !named.ok() || !(1..=FILE_PAGES).contains(&page) {
         return refused(&state, jar, github::Error::NotFound);
     }
-    let Named {
-        owner,
-        repo,
-        number,
-    } = named;
-    let path = format!("/repos/{owner}/{repo}/pulls/{number}/files?per_page=100&page={page}");
-    let read = github::get(&state, &session.token, &path).await;
-    answer(&state, jar, read.map(|files| files_of(&files)))
-}
-
-/// The changed files GitHub lists, as the page shows them.
-fn files_of(files: &Value) -> Value {
-    let none = Vec::new();
-    let files = files.as_array().unwrap_or(&none).iter();
-    let file = |f: &Value| {
-        json!({
-            "path": f["filename"], "from": f["previous_filename"], "status": f["status"],
-            "additions": f["additions"], "deletions": f["deletions"], "patch": f["patch"],
-        })
+    let path = format!(
+        "{}/pulls/{}/files?per_page=100&page={page}",
+        named.repo_path(),
+        named.number
+    );
+    let read = match github::get(&state, &session.token, &path).await {
+        Ok(files) => Ok(changed(&state, &session.token, &named, &files).await),
+        Err(error) => Err(error),
     };
-    files.map(file).collect()
+    answer(&state, jar, read)
 }
 
 /// A commit named in a query: 7 to 40 hex digits.
@@ -1441,6 +1433,8 @@ async fn changes(
     }
     let path = format!("{}/{ask}", named.repo_path());
     let read = github::get(&state, &session.token, &path).await;
+    let files = read.as_ref().map_or(&Value::Null, |r| &r["files"]);
+    let files = changed(&state, &session.token, &named, files).await;
     let found = read.map(|r| match &from {
         Some(from) => {
             let none = Vec::new();
@@ -1457,7 +1451,7 @@ async fn changes(
             let commits: Vec<Value> = commits.iter().rev().map(commit_row).collect();
             json!({
                 "body": body.map_or("", |(_, body)| body.trim()),
-                "title": format!("{from}...{to}"), "files": files_of(&r["files"]),
+                "title": format!("{from}...{to}"), "files": files,
                 "diverged": r["status"] == "diverged", "url": r["html_url"],
                 "base": base, "head": head, "commits": commits, "total": r["total_commits"],
             })
@@ -1467,7 +1461,7 @@ async fn changes(
             let parents = r["parents"].as_array().into_iter().flatten();
             let parents: Vec<&Value> = parents.map(|p| &p["sha"]).collect();
             json!({
-                "title": row["message"], "body": row["body"], "files": files_of(&r["files"]),
+                "title": row["message"], "body": row["body"], "files": files,
                 "url": r["html_url"], "base": r["parents"][0]["sha"], "head": r["sha"],
                 "author": row["author"], "date": row["date"], "commits": [],
                 "avatarUrl": row["avatarUrl"], "parents": parents,
@@ -1711,6 +1705,8 @@ async fn range(
         None => format!("{}/commits/{to}", named.repo_path()),
     };
     let read = github::get(&state, &session.token, &path).await;
+    let files = read.as_ref().map_or(&Value::Null, |r| &r["files"]);
+    let files = changed(&state, &session.token, &named, files).await;
     // Diverged, the comparison starts at the merge base: it holds the base's changes too.
     let found = read.map(|r| {
         let base = match from {
@@ -1718,7 +1714,7 @@ async fn range(
             None => &r["parents"][0]["sha"],
         };
         let mut found = json!({
-            "files": files_of(&r["files"]), "diverged": r["status"] == "diverged", "base": base,
+            "files": files, "diverged": r["status"] == "diverged", "base": base,
         });
         if from.is_none() {
             found["commit"] = commit_whole(&r);

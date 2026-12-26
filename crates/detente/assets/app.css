@@ -766,6 +766,7 @@ h1.crumbs a { text-decoration: none; }
   text-align: left; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: none;
   padding: 6px 0; font-size: 14px;
 }
+.files .buttons { margin-bottom: 8px; }
 .files input { width: 100%; margin-top: 8px; }
 .files .to .path { flex: 1 1 60%; min-width: 0; overflow-wrap: anywhere; }
 .event, .lull { padding: 6px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }

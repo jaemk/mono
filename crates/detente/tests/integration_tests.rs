@@ -190,6 +190,9 @@ async fn graphql(
     }
     let data = if query.contains("name: $name) { id } }") {
         json!({ "repository": { "id": "R_1" } })
+    } else if query.contains("isGenerated") {
+        fake.asked.push(("generated".into(), json!(query)));
+        json!({ "repository": { "object": { "f1": { "isGenerated": true }, "f2": { "isGenerated": false } } } })
     } else if query.contains("issueOrPullRequest(number: 7)") {
         let it = json!({ "state": "OPEN", "isDraft": false, "author": { "login": "ann" } });
         json!({ "n0": { "it": it } })
@@ -656,6 +659,20 @@ async fn files(
     Query(query): Query<HashMap<String, String>>,
 ) -> Json<Value> {
     (fake.lock().unwrap().asked).push(("files".into(), json!([path, query])));
+    if query["page"] == "3" {
+        let file = |path: &str, status: &str| {
+            json!({
+                "filename": path, "status": status, "additions": 1, "deletions": 0, "patch": "@@ -1 +1 @@",
+                "contents_url": format!("https://api.github.com/repos/o/r/contents/x?ref={}", "c".repeat(40)),
+            })
+        };
+        return Json(json!([
+            file("Cargo.lock", "modified"),
+            file("src/api.rs", "modified"),
+            file("src/\"b\".rs", "added"),
+            file("src/gone.rs", "removed"),
+        ]));
+    }
     Json(json!([{
         "filename": "new.rs", "previous_filename": "old.rs", "status": "renamed",
         "additions": 1, "deletions": 0, "patch": "@@ -1 +1 @@", "sha": "left out",
@@ -1954,7 +1971,7 @@ async fn pull_requests_are_read_as_the_user() {
     let files = server.get("/api/pull/o/r/7/files?page=2").await;
     files.assert_json(&json!([{
         "path": "new.rs", "from": "old.rs", "status": "renamed",
-        "additions": 1, "deletions": 0, "patch": "@@ -1 +1 @@",
+        "additions": 1, "deletions": 0, "patch": "@@ -1 +1 @@", "generated": false,
     }]));
     let of = json!([["o", "r", 7], { "per_page": "100", "page": "2" }]);
     assert_eq!(asked(&github, "files"), [of]);
@@ -2547,6 +2564,7 @@ async fn commits_and_the_files_of_a_range_are_read() {
     // A branch rebased since then is said to be: the comparison holds the base's changes.
     since.assert_json(&json!({ "diverged": true, "base": "b".repeat(40), "files": [{
         "path": "a.rs", "from": null, "status": "added", "additions": 2, "deletions": 0, "patch": null,
+        "generated": false,
     }] }));
     assert_eq!(asked(&github, "compare"), [json!(format!("{a}...{b}"))]);
     let one = server.get(&format!("/api/pull/o/r/7/range?to={a}")).await;
@@ -3747,6 +3765,40 @@ async fn workflow_runs_are_listed_read_and_approved_as_the_user() {
         .expect_failure()
         .await;
     assert_eq!(elsewhere.status_code(), 403);
+}
+
+#[tokio::test]
+async fn files_a_tool_wrote_are_told_by_name_and_by_github() {
+    // DWEB-128
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let read = || async {
+        let files = server.get("/api/pull/o/r/7/files?page=3").await;
+        files.assert_status_ok();
+        let files = files.json::<Vec<Value>>();
+        let told = files
+            .iter()
+            .map(|f| (f["path"].clone(), f["generated"].clone()));
+        told.collect::<Vec<_>>()
+    };
+    let told = |api: bool| {
+        [
+            (json!("Cargo.lock"), json!(true)),
+            (json!("src/api.rs"), json!(api)),
+            (json!("src/\"b\".rs"), json!(false)),
+            (json!("src/gone.rs"), json!(false)),
+        ]
+    };
+    assert_eq!(read().await, told(true));
+    // Those that are known, or gone, are not asked about.
+    let query = asked(&github, "generated")[0].as_str().unwrap().to_owned();
+    assert!(query.contains(&format!("object(oid: \"{}\")", "c".repeat(40))));
+    assert!(query.contains(r#"f1: file(path: "src/api.rs")"#), "{query}");
+    assert!(
+        query.contains(r#"f2: file(path: "src/\"b\".rs")"#),
+        "{query}"
+    );
+    assert!(!query.contains("f0") && !query.contains("f3"), "{query}");
 }
 
 #[tokio::test]
