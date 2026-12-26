@@ -2148,7 +2148,7 @@
           const made = shown(done.bodyHTML);
           box.element.replaceWith(made);
           body = made;
-        }]], [], editing(page, comment.id, comment.body || ""), { cancel, suggest });
+        }]], [], editing(page, comment.id, comment.body || ""), { cancel, suggest, was: comment.body || "" });
         body.replaceWith(box.element);
         box.text.focus();
         shut();
@@ -3673,14 +3673,15 @@
   /**
    * A text box with a button for each `[label, f(text), optional]`, where `f` sends the text. The
    * text is kept until it is sent, and must be there unless `optional`. Over it are what marks the
-   * text up, `suggest` giving the lines a suggestion would replace, Preview, and Cancel with a `cancel`.
+   * text up, `suggest` giving the lines a suggestion would replace, Preview, and Cancel with a `cancel`, which
+   * asks first when something else than `was`, which is edited, is written.
    */
-  function composer(placeholder, actions, extra = [], kept = null, { cancel, suggest } = {}) {
+  function composer(placeholder, actions, extra = [], kept = null, { cancel, suggest, was = "" } = {}) {
     const textOf = text;
-    return composing(textOf, placeholder, actions, extra, kept, cancel, suggest);
+    return composing(textOf, placeholder, actions, extra, kept, cancel, suggest, was);
   }
 
-  function composing(textOf, placeholder, actions, extra, kept, cancel, suggest) {
+  function composing(textOf, placeholder, actions, extra, kept, cancel, suggest, was) {
     const text = el("textarea", { placeholder, "aria-label": placeholder, rows: 3 });
     // What is being written is kept until it is sent, so a reload does not lose it.
     if (kept) {
@@ -3746,7 +3747,12 @@
       look.textContent = on ? "Write" : "Preview";
       look.setAttribute("aria-pressed", String(on));
     };
-    const aids = el("div", { class: "aids" }, marks, look, cancel && el("button", { type: "button", class: "plain", on: { click: cancel } }, "Cancel"));
+    const leave = () => {
+      const written = text.value.trim();
+      if (!written || written === was.replace(/\r\n/g, "\n").trim()) cancel();
+      else sure(aids, "Discard what you wrote?", "Discard", cancel);
+    };
+    const aids = el("div", { class: "aids" }, marks, look, cancel && el("button", { type: "button", class: "plain", on: { click: leave } }, "Cancel"));
     const element = el("div", { class: "compose" }, aids, text, mentions(text), drawn, el("div", { class: "buttons" }, buttons, extra, status));
     // It stays as high as it became: a button under it must not move while it is pressed.
     text.addEventListener("focus", () => element.classList.add("used"), { once: true });
@@ -4120,7 +4126,7 @@
         page.pending.keep();
         said.textContent = body;
         write.element.replaceWith(said);
-      }]], [], null, { cancel: () => write.element.replaceWith(said), suggest });
+      }]], [], null, { cancel: () => write.element.replaceWith(said), suggest, was: d.body });
       write.text.value = d.body;
       said.replaceWith(write.element);
       write.text.focus();

@@ -528,6 +528,10 @@ function answer(url) {
   await shot("since");
   await page.locator(".ln.add .n", { hasText: "1088" }).click();
   await page.keyboard.type("Is this one still needed?");
+  await page.locator(".aids").getByRole("button", { name: "Cancel" }).last().click();
+  await page.locator(".thread .sure").evaluate((e) => e.scrollIntoView({ block: "center" }));
+  await shot("comment-asked");
+  await page.locator(".thread .sure").getByRole("button", { name: "Cancel" }).click();
   await page.getByRole("button", { name: "Add to review" }).click();
   await page.locator(".pending").evaluate((e) => e.scrollIntoView({ block: "center" }));
   await shot("since-pending");

@@ -330,6 +330,7 @@ p[role=status]:empty { display: none; }
 /* Asked in place of what was pressed, and brought into view over the bar. */
 .sure { scroll-margin-bottom: calc(76px + env(safe-area-inset-bottom)); }
 .sure > span { font-weight: 600; }
+.compose > .sure { margin-bottom: 8px; }
 .sure > input[type=text], .sure > textarea, .edit > input { display: block; width: 100%; margin: 8px 0; }
 .sure > label { display: flex; gap: 8px; align-items: center; min-height: 44px; }
 .sure > label > input { flex: none; }

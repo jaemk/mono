@@ -2577,6 +2577,7 @@ test("lines are commented on in ranges, with suggestions, or kept for the review
   numbers()[5].click();
   assert.equal(a.querySelectorAll(".thread").length, 2, "what is suggested is kept, as what is typed is");
   button(holder, "Cancel").click();
+  button(holder, "Discard").click();
   assert.equal(a.querySelectorAll(".thread").length, 1, "another hunk starts again");
   assert.equal(a.querySelector(".thread textarea").placeholder, "Comment on line 9");
   numbers()[2].click();
@@ -3000,7 +3001,15 @@ test("what is written is kept, pending comments are edited, and old ones are not
   numbers(other.view)[0].click();
   const open = other.view.querySelector(".thread");
   type(other.window, open.querySelector("textarea"), "never mind");
+  // It asks first, as there is something written.
   button(open, "Cancel").click();
+  const asked = open.querySelector(".sure");
+  assert.deepEqual([asked.firstChild.textContent, open.querySelector("textarea").value], ["Discard what you wrote?", "never mind"]);
+  button(asked, "Cancel").click();
+  assert.deepEqual([open.querySelector(".sure"), open.isConnected, Boolean(button(open, "Preview"))], [null, true, true]);
+  button(open, "Cancel").click();
+  button(open, "Discard").click();
+  assert.equal(open.isConnected, false);
   assert.equal(other.window.localStorage.getItem("writing:o/r/7"), null);
   numbers(other.view)[0].click();
   other.view.querySelector(".thread textarea").value = "post";
@@ -4595,6 +4604,7 @@ test("a file is commented on and viewed whole, and the conversation says what ha
   write("not this");
   assert.deepEqual(JSON.parse(window.localStorage.getItem("writing:o/r/7")), { "a.rs\nFILE": "not this" });
   button(a, "Cancel").click();
+  button(a, "Discard").click();
   assert.equal(boxes().length, 0);
   assert.equal(window.localStorage.getItem("writing:o/r/7"), null);
   onFile(a, "Comment on file");
@@ -6237,6 +6247,7 @@ test("an edit that was not saved is offered again, and one put back to what it w
   button(second.view.querySelector(".edit"), "Cancel").click();
   button(second.view.querySelector(".edit"), "Discard").click();
   button(second.view.querySelector("#issuecomment-1"), "Cancel").click();
+  button(second.view.querySelector("#issuecomment-1"), "Discard").click();
   assert.deepEqual([second.store(), again[0].isConnected], [null, false]);
   assert.deepEqual(second.edits().map((field) => field.value), ["It", "theirs", "first"]);
 
@@ -6321,6 +6332,11 @@ test("what is written is marked up by a tap, and a suggestion made in any box on
   button(pending, "Edit").click();
   button(pending, "Suggest a change").click();
   assert.equal(pending.querySelector("textarea").value, "why\n```suggestion\nnew\n```");
+  button(pending, "Cancel").click();
+  button(pending, "Discard").click();
+  assert.equal(pending.querySelector(".draft").textContent, "why");
+  // With nothing changed there is nothing to ask.
+  button(pending, "Edit").click();
   button(pending, "Cancel").click();
   assert.equal(pending.querySelector(".draft").textContent, "why");
 });
