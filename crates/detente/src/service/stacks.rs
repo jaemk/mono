@@ -96,7 +96,8 @@ fn offered(layers: &[Value]) -> Value {
     let numbers = |of: &[Value]| -> Vec<Value> { of.iter().map(|l| l["number"].clone()).collect() };
     let top = layers.iter().take_while(|layer| !free(layer)).count();
     let (stacked, rest) = layers.split_at(top);
-    if rest.is_empty() || !rest.iter().all(|layer| free(&layer)) {
+    let fits = |layer: &Value| free(&layer) && layer["state"] == "OPEN";
+    if rest.is_empty() || !rest.iter().all(fits) {
         return Value::Null;
     }
     match stacked.last() {
@@ -132,7 +133,8 @@ async fn with_below(
     Ok(layers)
 }
 
-/// `layers` with the open ones chained on its top, and those there when they are several.
+/// `layers` with the open ones chained on its top, and those there when they are several. The top
+/// may be merged or closed: its branch can still have others opened into it.
 async fn with_above(
     state: &State,
     token: &str,
@@ -143,7 +145,7 @@ async fn with_above(
     for _ in 0..WALKED {
         let top = &layers[layers.len() - 1];
         // What is made into the default branch is not on top of what merges it elsewhere.
-        if top["state"] != "OPEN" || top["branch"] == *main {
+        if top["branch"] == *main {
             break;
         }
         let branch = top["branch"].clone();
@@ -178,10 +180,15 @@ async fn read_stack(state: &State, token: &str, named: &Named) -> Result<Value, 
     let is_stack = !layers.is_empty();
     let (mut layers, mut branches) = if is_stack {
         with_above(state, token, named, main, layers).await?
-    } else {
-        if pull["state"] != "OPEN" || pull["isCrossRepository"] == true {
+    } else if pull["isCrossRepository"] == true {
+        return Ok(Value::Null);
+    } else if pull["state"] != "OPEN" {
+        // Those left on its branch, which there are none of once that is gone.
+        if pull["headRef"].is_null() {
             return Ok(Value::Null);
         }
+        with_above(state, token, named, main, vec![layer_of(pull)]).await?
+    } else {
         let alone = vec![layer_of(pull)];
         let (mut below, (above, branches)) = tokio::try_join!(
             with_below(state, token, named, main, alone.clone()),

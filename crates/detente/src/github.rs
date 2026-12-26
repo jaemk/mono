@@ -1182,6 +1182,7 @@ query($owner: String!, $name: String!, $number: Int!) {
     defaultBranchRef { name }
     pullRequest(number: $number) {
       ...layer
+      headRef { id }
       stackEntry { stack { number baseRefName entries(first: 100) { nodes { pullRequest { ...layer } } } } }
     }
   }
@@ -1587,12 +1588,29 @@ mutation($id: ID!, $of: ID!) {
   }
 }"#;
 
-/// The branch of a pull request, which has none once it is deleted.
+/// The branch of a pull request, which has none once it is deleted, and what it goes into.
 pub const BRANCH: &str = r#"
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
-    pullRequest(number: $number) { isCrossRepository headRef { id } }
+    pullRequest(number: $number) {
+      state baseRefName headRefName isCrossRepository headRef { id }
+      stackEntry { stack { baseRefName } } # preview
+    }
   }
+}"#;
+
+/// The open pull requests into a branch, also those from forks.
+pub const ON_BRANCH: &str = r#"
+query($owner: String!, $name: String!, $branch: String!) {
+  repository(owner: $owner, name: $name) {
+    pullRequests(baseRefName: $branch, states: OPEN, first: 100) { totalCount nodes { id number } }
+  }
+}"#;
+
+/// Opens a pull request into another branch.
+pub const SET_BASE: &str = r#"
+mutation($id: ID!, $base: String!) {
+  updatePullRequest(input: { pullRequestId: $id, baseRefName: $base }) { clientMutationId }
 }"#;
 
 pub const DELETE_REF: &str = r#"

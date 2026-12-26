@@ -4515,7 +4515,8 @@ test("pull requests are merged, auto-merged, made drafts, and their branches del
   assert.equal(scrolled.at(-1), merge.querySelector(".sure"));
   button(merge.querySelector(".sure"), "Delete").click();
   await settle(window);
-  assert.deepEqual(sent.at(-1).body, { action: "delete_branch", id: "R1" });
+  assert.deepEqual(sent.at(-1).body, { action: "delete_branch" });
+  assert.match(merge.textContent, /The branch fix is deleted\./);
   assert.equal(button(merge, "Delete branch"), undefined);
 
   // The branch goes with the merge that is sent. It may not: the repository had deleted it, or it stays.
@@ -4675,6 +4676,52 @@ test("merging one in a stack says what goes with it, and follows it to its end",
   assert.match(queue.merge.textContent, /In the merge queue\..*Added to the merge queue\./s);
 });
 
+test("what is opened into a branch is said before that is deleted, and where it went after", async () => {
+  // #7 is into #6's branch, with #8 on its own: these are not linked, so each is merged by itself.
+  const chain = (...above) => ({ number: null, base: "main", offered: null, branches: [], layers: [layer(6, { stack: null }), layer(7, { stack: null, branch: "fix" }), ...above] });
+  const on = layer(8, { stack: null, base: "fix" });
+  const { given, merge, window, sent, p, view } = await stacked(chain(on), { stackEntry: null });
+  button(merge, "Merge").click();
+  const tidy = merge.querySelector(".sure label");
+  assert.equal(tidy.textContent, " Delete the branch after merging, and open #8 into b6");
+  tidy.querySelector("input").checked = true;
+  given["/api/pull/o/r/7/act"] = { merged: true, branch: { deleted: true, moved: ["#8"], into: "b6" } };
+  const act = window.fetch;
+  window.fetch = (url, options) => {
+    if (/"merge"/.test(options?.body)) Object.assign(given, { "/api/pull/o/r/7": { ...p, state: "MERGED", headRef: null }, "/api/pull/o/r/7/stack": [200, null] });
+    return act(url, options);
+  };
+  button(merge.querySelector(".sure"), "Merge").click();
+  await settle(window);
+  await settle(window);
+  assert.equal(sent.at(-1).body.tidy, true);
+  assert.match(merge.textContent, /The branch fix is deleted, and #8 is now opened into b6\./);
+  assert.equal(view.querySelector("#stack").textContent, "", "it is chained to nothing now");
+
+  // The same of one merged before, with several on it.
+  const left = { ...chain(), layers: [layer(7, { stack: null, branch: "fix", state: "MERGED", base: "b6" })], branches: [8, 9, 10].map((n) => layer(n, { stack: null, base: "fix" })) };
+  const before = await stacked(left, { stackEntry: null, state: "MERGED" });
+  button(before.merge, "Delete branch").click();
+  assert.equal(before.merge.querySelector(".sure span").textContent, "Delete the branch fix, and open #8, #9, and #10 into b6?");
+  before.given["/api/pull/o/r/7/act"] = [409, { error: "#8 is now opened into b6. #9 could not be opened into b6: No.", kind: "held" }];
+  before.given["/api/pull/o/r/7/stack"] = { ...left, branches: left.branches.slice(1) };
+  button(before.merge.querySelector(".sure"), "Delete").click();
+  await settle(before.window);
+  await settle(before.window);
+  assert.match(before.merge.textContent, /#8 is now opened into b6\. #9 could not be opened into b6: No\./);
+  before.given["/api/pull/o/r/7/act"] = { deleted: true, moved: ["#9", "#10"], into: "b6" };
+  button(before.merge, "Delete branch").click();
+  assert.equal(before.merge.querySelector(".sure span").textContent, "Delete the branch fix, and open #9 and #10 into b6?");
+  button(before.merge.querySelector(".sure"), "Delete").click();
+  await settle(before.window);
+  assert.match(before.merge.textContent, /The branch fix is deleted, and #9 and #10 are now opened into b6\./);
+
+  // One that was closed takes nothing with it: the site refuses that.
+  const closed = await stacked(left, { stackEntry: null, state: "CLOSED" });
+  button(closed.merge, "Delete branch").click();
+  assert.equal(closed.merge.querySelector(".sure span").textContent, "Delete the branch fix?");
+});
+
 test("a merge whose end was not heard of is looked up, and a stack's is followed again when the page is read", async () => {
   // The connection dropped: the pull request says whether it was merged.
   for (const [state, said] of [["MERGED", /^MergeMerged into main\.The branch fix is deleted\./], ["OPEN", /Ready to merge\..*No answer came from the site\./]]) {
@@ -4729,7 +4776,7 @@ test("a merge whose end was not heard of is looked up, and a stack's is followed
     await settle(next.window);
     await settle(next.window);
     assert.match(next.merge.textContent, /^MergeMerged into main\.Merged 2 pull requests\. The branch fix is deleted\./);
-    assert.deepEqual([next.sent.at(-1).body, next.window.sessionStorage.getItem("merging:/api/pull/o/r/7")], [{ action: "delete_branch", id: "R1" }, null]);
+    assert.deepEqual([next.sent.at(-1).body, next.window.sessionStorage.getItem("merging:/api/pull/o/r/7")], [{ action: "delete_branch" }, null]);
   }
   // One GitHub no longer knows of is not asked about again.
   const waits = [];

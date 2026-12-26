@@ -3435,6 +3435,8 @@
   /** What each does with the commits, and to which side of the base. */
   const DOES = { MERGE: ["Merge", "into"], SQUASH: ["Squash", "into"], REBASE: ["Rebase", "onto"] };
   const worded = (...words) => words.filter(Boolean).join(" ");
+  /** `names` as a sentence has them. */
+  const anded = (names) => (names.length < 3 ? names.join(" and ") : `${names.slice(0, -1).join(", ")}, and ${names.at(-1)}`);
 
   /** Merging, auto-merge, draft or ready, and deleting the branch once merged or closed. */
   function mergeBox(page) {
@@ -3446,12 +3448,25 @@
     const acting = (button, f) => act([button, ...[...body.querySelectorAll("button, select")].filter((of) => of !== button && !of.disabled)], status, f).then(late);
     const repo = pull.repository || {};
     const writer = ["WRITE", "MAINTAIN", "ADMIN"].includes(repo.viewerPermission);
+    /** The branch it is merged into: in a stack, what that is. */
+    const into = () => stackedMerge(page)?.base || pull.baseRefName;
+    /** What deleting the branch does to the open ones into it, as far as the stack that was read has them. */
+    const moving = () => {
+      const on = [...(page.stack?.layers || []), ...(page.stack?.branches || [])].filter((of) => of.state === "OPEN" && of.base === pull.headRefName);
+      return on.length ? `, and open ${anded(on.map(({ number }) => `#${number}`))} into ${into()}` : "";
+    };
+    /** What is said once the branch is deleted, and what was `moved` out of its way. */
+    const deleted = ({ moved = [], into: to }) => `The branch ${pull.headRefName} is deleted${moved.length ? `, and ${anded(moved)} ${moved.length > 1 ? "are" : "is"} now opened into ${to}` : ""}.`;
+    const deleting = () => send(`${page.api}/act`, { action: "delete_branch" });
+    /** Has those chained to it read again, which are not with what is read of it. */
+    const chained = () => { if (page.stack && !pull.stackEntry) readStack(page); };
     const branch = () => pull.headRef?.id && !pull.isCrossRepository && writer && el("button", { type: "button", on: { click: function () {
-      sure(this.parentElement, `Delete the branch ${pull.headRefName}?`, "Delete", () => acting(this, async () => {
-        await send(`${page.api}/act`, { action: "delete_branch", id: pull.headRef.id });
+      const moves = pull.state === "MERGED" ? moving() : "";
+      sure(this.parentElement, `Delete the branch ${pull.headRefName}${moves}?`, "Delete", () => acting(this, async () => {
+        const done = await deleting().finally(chained);
         pull.headRef = null;
         draw();
-        return "Branch deleted.";
+        return deleted(done);
       }));
     } } }, "Delete branch");
     /** Makes the branch again where it was, once it is gone. */
@@ -3548,7 +3563,7 @@
         goOn(page, onward);
         if (tidy && !gone && pull.headRef?.id) {
           status.textContent = "Merged. Deleting the branch...";
-          gone = await send(`${page.api}/act`, { action: "delete_branch", id: pull.headRef.id }).catch((error) => ({ error: error.message }));
+          gone = await deleting().catch((error) => ({ error: error.message }));
         }
       } catch (error) {
         merging = false;
@@ -3562,9 +3577,9 @@
       }
       if (gone?.deleted) pull.headRef = null;
       await page.changed();
+      chained();
       // The repository may have deleted it by itself first.
-      return worded(count > 1 && `Merged ${count} pull requests.`,
-        gone?.deleted ? `The branch ${pull.headRefName} is deleted.` : gone && pull.headRef && `The branch ${pull.headRefName} was not deleted. ${gone.error}`);
+      return worded(count > 1 && `Merged ${count} pull requests.`, gone?.deleted ? deleted(gone) : gone && pull.headRef && `The branch ${pull.headRefName} was not deleted. ${gone.error}`);
     });
     const stands = (tone, ...text) => el("p", { class: `stands ${tone}` }, tone === "good" || tone === "merged" ? icon("done") : null, el("span", {}, text));
     /** Whether it was to be drawn anew while a question in it was open, which stays: it is once that ends. */
@@ -3577,7 +3592,7 @@
       if (owed) return;
       if (pull.state !== "OPEN") {
         const merged = pull.state === "MERGED";
-        body.replaceChildren(...present([stands(merged ? "merged" : "bad", merged ? parted(`Merged into ${stackedMerge(page)?.base || pull.baseRefName}.`) : "Closed without being merged."),
+        body.replaceChildren(...present([stands(merged ? "merged" : "bad", merged ? parted(`Merged into ${into()}.`) : "Closed without being merged."),
           status, el("div", { class: "buttons" }, !merged && toggle(true), revert(), branch(), restore())]));
         return;
       }
@@ -3590,7 +3605,7 @@
       });
       const stacked = stackedMerge(page);
       const several = stacked?.count > 1;
-      const base = stacked?.base || pull.baseRefName;
+      const base = into();
       const total = several && stacked.all.reduce((sum, layer) => sum + (layer.commits ?? NaN), 0);
       const commits = !several ? commitsOf(pull) : total >= 0 ? plural(total, "commit") : "";
       /** Merges it, or adds it to the queue, with nothing else to press until that has ended. */
@@ -3639,7 +3654,7 @@
         offers.replaceChildren(el("div", { class: "sure merging", role: "group" },
           el("span", {}, parted(question)),
           own && title, own && message,
-          tidy && el("label", { class: "small" }, tidy, several ? ` Delete ${pull.headRefName} after merging` : " Delete the branch after merging"),
+          tidy && el("label", { class: "small" }, tidy, ` Delete ${several ? pull.headRefName : "the branch"} after merging${moving()}`),
           el("div", { class: "buttons" }, go, el("button", { type: "button", on: { click: () => {
             asking = false;
             draw();

@@ -259,7 +259,13 @@ draft change, auto-merge, or a reviewer request, the pull request is read again 
 conflicts, checks, reviewers, and merge box are shown as they now are; what is being written in
 them stays. That the branch goes too is sent with the merge, and the site does both once it was asked,
 also when the browser goes away meanwhile; the page says when the branch could not be deleted, and why.
-When a merge is not answered, as the connection dropped, the pull request is read to see
+GitHub closes what is opened into a branch that is deleted over its API, where its own page opens it into
+another. So the site reads the pull requests opened into the branch first, those from forks too, and opens
+each into what the merged one went into, the stack's base when it is in one; only then the branch goes. It
+stays when one of them can not be moved, or there are more than a hundred, which is said with what was moved
+until then, and when the pull request was closed without being merged and others are opened into its branch,
+which are named. The page says what will move where the stack it read has it ("Delete the branch after
+merging, and open #6 into main"), and what did after. When a merge is not answered, as the connection dropped, the pull request is read to see
 whether it was merged. While GitHub works out whether it can be merged the box says so, and it is asked
 again a few times.
 
@@ -630,7 +636,8 @@ review, this one marked, and each leading to its page. The ones below and above 
 the files too. A row of the lists shows the position in the stack (`2/3`), and the conversation says
 when it was added to one or removed. Pull requests that are not linked, but each into the branch of
 another open one of the repository, show the same way, up to 10 below and 10 above; where several are
-on the top one they are listed apart, when they are no more than 5. The stack is read by itself
+on the top one they are listed apart, when they are no more than 5. A merged or closed one whose branch is
+still there shows with those opened into that. The stack is read by itself
 (`/api/pull/.../stack`), and the page shows without it. Stacks are in preview at GitHub: what asks for
 them in the other queries is marked `# preview`, and left out when GitHub no longer knows it.
 

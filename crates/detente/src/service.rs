@@ -2006,7 +2006,7 @@ fn commit_ok(commit: &str) -> bool {
     commit.len() == 40 && commit.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-/// Whether `id` could be one of GitHub's node ids. A branch's holds its name, of up to 255 bytes.
+/// Whether `id` could be one of GitHub's node ids.
 fn id_ok(id: &str) -> bool {
     let plain = |c: char| c.is_ascii_alphanumeric() || "_-=".contains(c);
     !id.is_empty() && id.len() <= 500 && id.chars().all(plain)
@@ -3172,9 +3172,7 @@ enum Act {
         name: String,
         on: bool,
     },
-    DeleteBranch {
-        id: String,
-    },
+    DeleteBranch,
     UpdateBranch {
         commit: String,
         /// The pull request's id, when its commits are put on the base's instead of merging it in.
@@ -3387,13 +3385,7 @@ async fn act(
             };
             done.map(|_| json!({ "name": name, "on": on }))
         }
-        Act::DeleteBranch { id } => {
-            if !id_ok(&id) {
-                return bad(jar, "Not a branch.");
-            }
-            let done = mutate(github::DELETE_REF, json!({ "id": id })).await;
-            done.map(|_| json!({ "deleted": true }))
-        }
+        Act::DeleteBranch => branch::leave(&state, token, &named).await,
         Act::Edit {
             title,
             body,

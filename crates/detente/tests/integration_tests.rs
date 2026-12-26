@@ -227,8 +227,10 @@ async fn graphql(
                 { "path": b, "viewerViewedState": if last { "DISMISSED" } else { "UNVIEWED" } },
             ],
         } } } })
-    } else if query.contains("isCrossRepository headRef") {
+    } else if query.contains("isCrossRepository headRef { id }") {
         json!({ "repository": { "pullRequest": branch_of(&body["variables"]["number"]) } })
+    } else if query.contains("nodes { id number } }") {
+        json!({ "repository": { "pullRequests": on_branch(&body["variables"]["branch"]) } })
     } else if query.contains("commits(last: 100)") {
         let commit = |oid: &str, rollup: Value| json!({ "commit": { "oid": oid, "statusCheckRollup": rollup } });
         let went = |state: &str| json!({ "state": state });
@@ -438,8 +440,9 @@ fn rerun(query: &str) -> Value {
 
 /// Pull requests with the branch each is into: 21 is merged, below 22 and 20 in stack 5, with 23
 /// on its top; 30 is on 31; 41 and 42 are on 40; 50 is alone; 60 is on 22, within the stack;
-/// 70 is from the default branch; and 80 and 81 are on one another, with 82 on 80.
-const CHAINED: [(u32, &str, u64); 15] = [
+/// 70 is from the default branch; 80 and 81 are on one another, with 82 on 80; and 90 and 92 are
+/// merged, with 91 left on the first one's branch and the other's gone.
+const CHAINED: [(u32, &str, u64); 18] = [
     (21, "main", 1),
     (22, "b21", 2),
     (20, "b22", 3),
@@ -455,13 +458,17 @@ const CHAINED: [(u32, &str, u64); 15] = [
     (80, "b81", 0),
     (81, "b80", 0),
     (82, "b80", 0),
+    (90, "main", 0),
+    (91, "b90", 0),
+    (92, "main", 0),
 ];
 
 fn chained((number, base, position): (u32, &str, u64)) -> Value {
     let entry = json!({ "position": position, "stack": { "number": 5, "size": 3 } });
     json!({
         "number": number, "title": format!("change {number}"), "isDraft": false,
-        "state": if number == 21 { "MERGED" } else { "OPEN" }, "isCrossRepository": false,
+        "state": if [21, 90, 92].contains(&number) { "MERGED" } else { "OPEN" },
+        "isCrossRepository": false, "headRef": if number == 92 { Value::Null } else { json!({ "id": "R" }) },
         "baseRefName": base,
         "headRefName": if number == 70 { "main".to_owned() } else { format!("b{number}") },
         "reviewDecision": "APPROVED", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
@@ -471,15 +478,43 @@ fn chained((number, base, position): (u32, &str, u64)) -> Value {
     })
 }
 
-/// The branch of a pull request: 12's is gone, 13's is in a fork, and 14's can not be deleted.
+/// The branch of a pull request: 12's is gone, 13's is in a fork, and 14's can not be deleted. 16 and
+/// 17 are open, 18 and 19 closed, 23 is of a stack, and the others are merged.
 fn branch_of(number: &Value) -> Value {
-    let id = match number.as_u64().unwrap() {
+    let number = number.as_u64().unwrap();
+    let id = match number {
         12 => Value::Null,
-        14 => json!({ "id": "gone" }),
+        14 | 22 => json!({ "id": "gone" }),
         15 => return Value::Null,
         n => json!({ "id": format!("REF_{n}") }),
     };
-    json!({ "isCrossRepository": number == 13, "headRef": id })
+    let state = match number {
+        16 | 17 => "OPEN",
+        18 | 19 => "CLOSED",
+        _ => "MERGED",
+    };
+    let entry = json!({ "stack": { "baseRefName": "release" } });
+    json!({
+        "state": state, "baseRefName": "main", "headRefName": format!("b{number}"),
+        "isCrossRepository": number == 13, "headRef": id,
+        "stackEntry": if number == 23 { entry } else { Value::Null },
+    })
+}
+
+/// What is opened into the branch of a pull request above. The one that is `gone` can not be moved.
+fn on_branch(branch: &Value) -> Value {
+    let on: &[(&str, u32)] = match branch.as_str().unwrap() {
+        "b19" | "b22" | "b23" => &[("P31", 31)],
+        "b20" => &[("P31", 31), ("P32", 32), ("P33", 33)],
+        "b21" => &[("P31", 31), ("gone", 32), ("P33", 33)],
+        "b24" => return json!({ "totalCount": 101, "nodes": [{ "id": "P31", "number": 31 }] }),
+        "b25" => return Value::Null,
+        _ => &[],
+    };
+    let nodes = on
+        .iter()
+        .map(|(id, number)| json!({ "id": id, "number": number }));
+    json!({ "totalCount": on.len(), "nodes": nodes.collect::<Vec<_>>() })
 }
 
 /// The branches pushed to: `main`, one with a pull request open, one that is gone, one with nothing
@@ -568,7 +603,7 @@ async fn stacking(
     (StatusCode::from_u16(status).unwrap(), Json(answer)).into_response()
 }
 
-const MUTATIONS: [&str; 30] = [
+const MUTATIONS: [&str; 31] = [
     "closeIssue",
     "createIssue",
     "updatePullRequestBranch",
@@ -599,6 +634,8 @@ const MUTATIONS: [&str; 30] = [
     "resolveReviewThread",
     "unmarkFileAsViewed",
     "markFileAsViewed",
+    // After those whose names begin with it.
+    "updatePullRequest",
 ];
 
 fn mutation(fake: &mut Fake, query: &str, variables: &Value) -> axum::response::Response {
@@ -3220,11 +3257,6 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
         let refused = act(json!({ "action": "label", "name": name, "on": false })).await;
         refused.assert_status_bad_request();
     }
-    // The id of a branch grows with its name.
-    let long = format!("REF_{}", "k".repeat(400));
-    act(json!({ "action": "delete_branch", "id": long }))
-        .await
-        .assert_json(&json!({ "deleted": true }));
     act(json!({ "action": "rerun", "run": 5 }))
         .await
         .assert_json(&json!({ "rerun": true }));
@@ -3327,8 +3359,7 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
         [
             "enablePullRequestAutoMerge",
             "disablePullRequestAutoMerge",
-            "convertPullRequestToDraft",
-            "deleteRef"
+            "convertPullRequestToDraft"
         ]
     );
 
@@ -3738,8 +3769,9 @@ async fn a_branch_goes_with_the_merge_that_is_asked_for_also_when_the_browser_go
     let deleted = || -> Vec<Value> { asked(&github, "mutation") };
     // One that is gone already, as the repository deletes them, is gone.
     for number in [11, 12] {
-        let gone = json!({ "merged": true, "branch": { "deleted": true } });
-        merge(number).await.assert_json(&gone);
+        let gone = json!({ "deleted": true, "moved": [], "into": "main" });
+        let merged = json!({ "merged": true, "branch": gone });
+        merge(number).await.assert_json(&merged);
     }
     assert_eq!(deleted(), [json!(["deleteRef", { "id": "REF_11" }])]);
     // It is merged whatever becomes of the branch.
@@ -3770,6 +3802,67 @@ async fn a_branch_goes_with_the_merge_that_is_asked_for_also_when_the_browser_go
         deleted()[before..],
         [json!(["deleteRef", { "id": "REF_16" }])]
     );
+}
+
+/// DWEB-28
+#[tokio::test]
+async fn what_is_opened_into_a_branch_is_opened_elsewhere_before_that_is_deleted() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    // The id is what a page read before sends.
+    let delete = async |number: u32| {
+        let sent = json!({ "action": "delete_branch", "id": "REF_X" });
+        write(&server, &format!("/api/pull/o/r/{number}/act"), sent).await
+    };
+    let done = || -> Vec<Value> {
+        let mut fake = github.lock().unwrap();
+        let of = (fake.asked.drain(..)).filter(|(what, _)| what == "mutation");
+        of.map(|(_, with)| with).collect()
+    };
+    let moves = |id: &str, base: &str| json!(["updatePullRequest", { "id": id, "base": base }]);
+    let gone = |id: &str| json!(["deleteRef", { "id": id }]);
+
+    let all = json!({ "deleted": true, "moved": ["#31", "#32", "#33"], "into": "main" });
+    delete(20).await.assert_json(&all);
+    let ids = ["P31", "P32", "P33"];
+    let mut expected: Vec<Value> = ids.iter().map(|id| moves(id, "main")).collect();
+    expected.push(gone("REF_20"));
+    assert_eq!(done(), expected);
+    // One of a stack is merged into what that is.
+    let stacked = json!({ "deleted": true, "moved": ["#31"], "into": "release" });
+    delete(23).await.assert_json(&stacked);
+    assert_eq!(done(), [moves("P31", "release"), gone("REF_23")]);
+    // A closed one takes nothing with it.
+    delete(18).await.assert_status_ok();
+    assert_eq!(done(), [gone("REF_18")]);
+
+    // The branch stays where one can not be moved, and what was moved is said.
+    for (number, said, moved) in [
+        (16, "#16 is still open.", 0),
+        (
+            19,
+            "#31 is opened into b19: GitHub closes it when that is deleted.",
+            0,
+        ),
+        (
+            21,
+            "#31 is now opened into main. #32 could not be opened into main: GitHub refused: Could not",
+            2,
+        ),
+        (22, "#31 is now opened into main. GitHub refused: Could not", 2),
+        (24, "More than 1 pull requests are opened into b24.", 0),
+        (25, "What is opened into b25 could not be read.", 0),
+        (13, "The branch is in another repository.", 0),
+    ] {
+        let refused = delete(number).await;
+        refused.assert_status(StatusCode::CONFLICT);
+        let refused: Value = refused.json();
+        assert_eq!(refused["kind"], "held");
+        let error = refused["error"].as_str().unwrap();
+        assert!(error.starts_with(said), "{error}");
+        assert_eq!(done().len(), moved, "{number}");
+    }
+    delete(15).await.assert_status_not_found();
 }
 
 /// DWEB-69
@@ -3826,7 +3919,14 @@ async fn a_stack_is_read_from_the_bottom_up() {
     let forked = read(40).await;
     assert_eq!(numbers(&forked, "branches"), [41, 42]);
     assert_eq!(numbers(&read(80).await, "layers"), [81, 80, 82]);
-    for alone in [50, 70] {
+    // What is left on the branch of a merged one is shown on it, and is not linked with it.
+    let merged = read(90).await;
+    assert_eq!(numbers(&merged, "layers"), [90, 91]);
+    assert_eq!(
+        [&merged["offered"], &merged["base"]],
+        [&Value::Null, &json!("main")]
+    );
+    for alone in [50, 70, 92] {
         assert_eq!(read(alone).await, Value::Null, "{alone}");
     }
     server.get(&path(99)).await.assert_status_not_found();
