@@ -323,6 +323,16 @@ pub async fn set_for_partner(
     new: Rules,
 ) -> Result<Vec<String>> {
     let new = new.validated()?;
+    change_for_partner(db, me, |_| Ok(new)).await
+}
+
+/// [`set_for_partner`] to what `change` makes of the rules there are, which
+/// nothing else changes meanwhile.
+pub async fn change_for_partner(
+    db: &common::db::DbPool,
+    me: &crate::accounts::Me,
+    change: impl FnOnce(Rules) -> Result<Rules> + Send,
+) -> Result<Vec<String>> {
     let partner = me.partner()?.id;
     let mut tx = db.begin().await?;
     sqlx::query("SELECT member_id FROM rules WHERE member_id = $1 FOR UPDATE")
@@ -330,6 +340,7 @@ pub async fn set_for_partner(
         .execute(&mut *tx)
         .await?;
     let old = load(&mut tx, partner).await?;
+    let new = change(old.clone())?.validated()?;
     let lines = old.changes(&new);
     if lines.is_empty() {
         return Ok(lines);
@@ -354,6 +365,8 @@ pub async fn set_for_partner(
         },
     )
     .await?;
+    let did = "An agent changed your partner's rules for you".to_string();
+    crate::notify::agent_did(&mut tx, me, "rules", did, &lines.join("; ")).await?;
     tx.commit().await?;
     Ok(lines)
 }

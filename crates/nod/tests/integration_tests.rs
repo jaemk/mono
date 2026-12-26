@@ -3876,8 +3876,8 @@ async fn test_what_is_asked_for_in_a_no_buy_waits_until_it_is_over() {
     let v = claude.does("overview", json!({})).await;
     assert_eq!(
         v["no_buy"],
-        json!({ "first_day": day(0), "last_day": day(6), "running": true, "bought": 2,
-                "spent": 32.0 })
+        json!({ "id": n["id"], "first_day": day(0), "last_day": day(6), "running": true,
+                "bought": 2, "spent": 32.0, "can": "call it off" })
     );
     assert_eq!(v.get("partner_no_buy"), None);
     let waits: Vec<_> = v["requests"]
@@ -7021,8 +7021,348 @@ async fn test_an_agent_starts_and_ends_a_subscription() {
         gemini.cant("mark_returned", one.clone()).await,
         "a subscription can't be returned; mark it cancelled"
     );
-    let r = gemini.does("mark_cancelled", one).await;
+    let r = gemini.does("mark_cancelled", one.clone()).await;
     assert!(r["cancelled_at"].is_string());
+
+    // taken back, kept, and changed
+    let r = gemini.does("mark_not_cancelled", one.clone()).await;
+    assert_eq!(r.get("cancelled_at"), None);
+    run_sql(&state, "UPDATE requests SET check_due = true").await;
+    let o = gemini.does("overview", json!({})).await;
+    assert_eq!(o["subscriptions"][0]["check_due"], true);
+    let r = gemini.does("keep_it", one.clone()).await;
+    assert_eq!(r["check_due"], false);
+    let r = gemini
+        .does("change_subscription", json!({ "id": req, "price": 3.75 }))
+        .await;
+    assert_eq!(
+        (&r["next_payment"], &r["renews_on"]),
+        (&json!(3.75), &json!(day(7)))
+    );
+    let r = gemini
+        .does(
+            "change_subscription",
+            json!({ "id": req, "renews_on": day(9) }),
+        )
+        .await;
+    assert_eq!(
+        (&r["next_payment"], &r["renews_on"]),
+        (&json!(3.75), &json!(day(9)))
+    );
+    let why = gemini
+        .cant("change_subscription", json!({ "id": req, "price": 9 }))
+        .await;
+    assert!(why.ends_with("ask for it at the new price"), "{why}");
+    assert_eq!(
+        gemini.cant("change_subscription", one.clone()).await,
+        "give the new price, renews_on, or both"
+    );
+    for (tool, args) in [
+        ("keep_it", one.clone()),
+        ("mark_not_cancelled", one),
+        (
+            "change_subscription",
+            json!({ "id": req, "renews_on": day(9) }),
+        ),
+    ] {
+        assert_eq!(
+            claude.cant(tool, args).await,
+            "only the person who asked can do that",
+            "{tool}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_an_agent_keeps_and_rates_what_was_bought() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let gemini = Agent::of(&state, "Gemini", &james).await;
+    let claude = Agent::of(&state, "Claude", &alex).await;
+    let hat = id(&ask(&james, "hat", 4_000).await);
+    decide(&alex, hat, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    let one = json!({ "id": hat });
+    gemini.does("mark_bought", one.clone()).await;
+    let by = json!({ "id": hat, "return_by": day(9) });
+    let r = gemini.does("set_return_day", by.clone()).await;
+    assert_eq!(r["return_by"], day(9));
+    assert_eq!(
+        claude.cant("set_return_day", by).await,
+        "only the person who bought it can do that"
+    );
+    assert_eq!(
+        gemini
+            .cant("set_return_day", json!({ "id": hat, "return_by": " " }))
+            .await,
+        "say the day, or use keep_it to clear it"
+    );
+
+    // what the home page asks, an agent is told
+    run_sql(
+        &state,
+        "UPDATE requests SET return_due = true, bought_at = bought_at - interval '31 days'",
+    )
+    .await;
+    let o = gemini.does("overview", json!({})).await;
+    assert_eq!(titles(&o["to_keep_or_return"]), ["hat"]);
+    assert_eq!(titles(&o["to_rate"]), ["hat"]);
+    let r = gemini.does("keep_it", one.clone()).await;
+    assert_eq!(r.get("return_by"), None);
+    let rate = async |mut args: Value| {
+        args["id"] = json!(hat);
+        gemini.does("rate_purchase", args).await
+    };
+    let r = rate(json!({ "rating": 4.0, "note": "warm" })).await;
+    assert_eq!(
+        (&r["worth_rating"], &r["worth_note"]),
+        (&json!(4), &json!("warm"))
+    );
+    let o = gemini.does("overview", json!({})).await;
+    assert_eq!(o["to_keep_or_return"], json!([]));
+    assert_eq!(o["to_rate"], json!([]));
+    let r = rate(json!({ "undo": true })).await;
+    assert_eq!(r.get("worth_rating"), None);
+    let o = gemini.does("overview", json!({})).await;
+    assert_eq!(titles(&o["to_rate"]), ["hat"]);
+    rate(json!({ "skip": true })).await;
+    let o = gemini.does("overview", json!({})).await;
+    assert_eq!(o["to_rate"], json!([]));
+    for args in [one, json!({ "id": hat, "rating": 3, "skip": true })] {
+        assert_eq!(
+            gemini.cant("rate_purchase", args).await,
+            "give one of rating, skip, and undo"
+        );
+    }
+    assert_eq!(
+        claude
+            .cant("rate_purchase", json!({ "id": hat, "rating": 5 }))
+            .await,
+        "only the person who asked can do that"
+    );
+}
+
+#[tokio::test]
+async fn test_an_agent_sets_the_partners_rules_and_no_buys() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let claude = Agent::of(&state, "Claude", &alex).await;
+    let gemini = Agent::of(&state, "Gemini", &james).await;
+    notes(&james).await;
+    notes(&alex).await;
+    let r = claude
+        .does(
+            "set_partner_rules",
+            json!({ "allowance": 200, "cooling_off": [{ "floor": 80, "wait_hours": 48 }] }),
+        )
+        .await;
+    assert_eq!(r["partner"]["allowance"], 200.0);
+    assert_eq!(
+        r["partner"]["cooling_off"],
+        json!([{ "floor": 80.0, "wait_hours": 48 }])
+    );
+    // what wasn't given is as it was, and so are Alex's own
+    assert_eq!(r["partner"]["ask_over"], 10.0);
+    assert_eq!(r["mine"].get("allowance"), None);
+    assert_eq!(r["changed"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        titles(&json!(notes(&james).await)),
+        ["Alex changed your rules"]
+    );
+    let told = notes(&alex).await;
+    assert_eq!(
+        titles(&json!(told)),
+        ["An agent changed your partner's rules for you"]
+    );
+    let body = told[0]["body"].as_str().unwrap();
+    assert!(body.contains("allowance $200 (was off)"), "{body}");
+    assert!(body.contains("through \"Claude\""), "{body}");
+    assert_eq!(told[0]["url"], "/nod/settings");
+    let r = gemini.does("get_rules", json!({})).await;
+    assert_eq!(r["mine"]["allowance"], 200.0);
+    assert_eq!(r["changes_to_mine"][0]["by"], "Alex");
+    // the same again changes nothing and tells nobody
+    let r = claude
+        .does("set_partner_rules", json!({ "allowance": 200 }))
+        .await;
+    assert_eq!(r["changed"], json!([]));
+    assert!(notes(&alex).await.is_empty());
+    assert_eq!(
+        claude
+            .cant("set_partner_rules", json!({ "slack_pct": 101 }))
+            .await,
+        "price slack must be from 0% to 100%"
+    );
+
+    // two at once both count
+    let (a, b) = tokio::join!(
+        claude.does("set_partner_rules", json!({ "ask_over": 25 })),
+        claude.does("set_partner_rules", json!({ "approval_days": 7 })),
+    );
+    assert_eq!(
+        (a["changed"].is_array(), b["changed"].is_array()),
+        (true, true)
+    );
+    let r = gemini.does("get_rules", json!({})).await;
+    assert_eq!(
+        (&r["mine"]["ask_over"], &r["mine"]["approval_days"]),
+        (&json!(25.0), &json!(7))
+    );
+    notes(&james).await;
+    notes(&alex).await;
+
+    let span = |who: &str| json!({ "who": who, "first_day": day(0), "last_day": day(6) });
+    let r = claude.does("set_no_buy", span("both")).await;
+    assert_eq!(r["mine"]["last_day"], day(6));
+    assert_eq!(r["partner"]["can"], "call it off");
+    assert_eq!(
+        titles(&json!(notes(&alex).await)),
+        ["An agent set a no-buy for both of you"]
+    );
+    let theirs = json!({ "id": r["partner"]["id"] });
+    assert_eq!(
+        claude.cant("set_no_buy", span("James")).await,
+        "who must be me, partner, or both"
+    );
+    // whoever it's for can't end it, whoever does it for them
+    assert_eq!(
+        gemini.cant("end_no_buy", theirs.clone()).await,
+        "only your partner can end your no-buy"
+    );
+    run_sql(
+        &state,
+        "UPDATE no_buys SET created = created - interval '2 hours'",
+    )
+    .await;
+    let r = claude.does("no_buys", json!({})).await;
+    assert_eq!(r["partner"]["can"], "end it early");
+    assert_eq!(r["mine"].get("can"), None);
+    let r = claude.does("end_no_buy", theirs).await;
+    assert_eq!(r.get("partner"), None);
+    assert_eq!(
+        (&r["over"][0]["whose"], &r["over"][0]["ended_early"]),
+        (&json!("partner"), &json!(true))
+    );
+    assert_eq!(
+        titles(&json!(notes(&alex).await)),
+        ["An agent ended your partner's no-buy for you"]
+    );
+
+    let r = claude
+        .does("set_time_zone", json!({ "time_zone": "Europe/Paris" }))
+        .await;
+    assert_eq!(r["time_zone"], "Europe/Paris");
+    let o = gemini.does("overview", json!({})).await;
+    assert_eq!(o["time_zone"], "Europe/Paris");
+}
+
+#[tokio::test]
+async fn test_an_agent_sees_gift_ideas_the_goal_and_stats_of_its_member_alone() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let gemini = Agent::of(&state, "Gemini", &james).await;
+    let claude = Agent::of(&state, "Claude", &alex).await;
+    let hat = id(&ask(&james, "hat", 4_000).await);
+    decide(&alex, hat, json!({ "decision": "no" }))
+        .await
+        .assert_status_ok();
+    let lamp = gemini
+        .does("add_want", json!({ "title": "lamp", "price": 35 }))
+        .await;
+
+    // only what is given changes
+    let lamp = lamp["id"].clone();
+    gemini
+        .does("edit_want", json!({ "id": lamp, "note": "the brass one" }))
+        .await;
+    let list = gemini.does("list_wants", json!({})).await;
+    assert_eq!(list["wants"][0]["price"], 35.0);
+    assert_eq!(list["wants"][0]["note"], "the brass one");
+    gemini
+        .does("edit_want", json!({ "id": lamp, "price": 0, "note": "" }))
+        .await;
+    let list = gemini.does("list_wants", json!({})).await;
+    assert_eq!(list["wants"][0]["title"], "lamp");
+    assert_eq!(list["wants"][0].get("price"), None);
+    assert_eq!(list["wants"][0].get("note"), None);
+    let one = json!({ "id": lamp });
+    gemini.does("remove_want", one.clone()).await;
+    assert_eq!(gemini.cant("edit_want", one.clone()).await, "no such want");
+    gemini.does("restore_want", one.clone()).await;
+    assert_eq!(claude.cant("edit_want", one).await, "no such want");
+
+    for (id, from) in [(lamp, "wants"), (json!(hat), "requests")] {
+        let args = json!({ "id": id, "from": from });
+        claude.does("mark_gift", args).await;
+        let ideas = claude.does("gift_ideas", json!({})).await;
+        assert_eq!(ideas[from][0]["gift"], true, "{from}");
+        // whose gift it is hears nothing of it
+        let r = gemini.does("get_request", json!({ "id": hat })).await;
+        let list = gemini.does("list_wants", json!({})).await;
+        assert!(!format!("{r}{list}").contains("gift"), "{from}");
+        let args = json!({ "id": id, "from": from, "gift": false });
+        claude.does("mark_gift", args.clone()).await;
+        let ideas = claude.does("gift_ideas", json!({})).await;
+        assert_eq!(ideas[from][0]["gift"], false, "{from}");
+        gemini.cant("mark_gift", args).await;
+    }
+
+    let goal = json!({ "title": "canoe", "price": 900 });
+    let g = gemini.does("set_goal", goal).await;
+    assert_eq!(g["saving_for"]["price"], 900.0);
+    let bag = id(&ask(&james, "bag", 6_000).await);
+    gemini.does("withdraw_request", json!({ "id": bag })).await;
+    let o = gemini.does("overview", json!({})).await;
+    assert_eq!(o["saving_for"]["title"], "canoe");
+    assert_eq!(o["saving_for"]["not_spent"], 60.0);
+    assert_eq!(o["not_spent_this_year"], 100.0);
+    let o = claude.does("overview", json!({})).await;
+    assert!(!o.to_string().contains("canoe"));
+    gemini.does("remove_goal", json!({})).await;
+    let o = gemini.does("overview", json!({})).await;
+    assert_eq!(o.get("saving_for"), None);
+
+    let small = json!({ "title": "gum", "price": 3, "category": "other" });
+    gemini.does("log_small_buy", small).await;
+    for (agent, who) in [(&gemini, "me"), (&claude, "partner")] {
+        let s = agent.does("stats", json!({ "who": who })).await;
+        let months = s["months"].as_array().unwrap();
+        assert_eq!(months.len(), 12);
+        assert_eq!(months[11]["small_buys"], 3.0);
+        assert_eq!(months[11]["not_spent"], 100.0);
+        assert_eq!(months[11]["refused"], 1);
+        assert_eq!(s["categories"][0]["spent"], 3.0);
+    }
+}
+
+#[tokio::test]
+async fn test_an_agent_goes_back_through_a_long_history() {
+    let state = get_state().await;
+    let (james, _alex) = household(&state).await;
+    let gemini = Agent::of(&state, "Gemini", &james).await;
+    sqlx::query(
+        "INSERT INTO small_buys (member_id, title, price_cents, category, at)
+         SELECT $1, 'gum ' || n, 300, 'other', now() - make_interval(hours => n)
+         FROM generate_series(1, 130) n",
+    )
+    .bind(me(&james).await)
+    .execute(&state.db)
+    .await
+    .unwrap();
+    for (skip, first, shown, more) in [
+        (0, "gum 1", 30, true),
+        (90, "gum 91", 30, true),
+        (100, "gum 101", 30, false),
+        (120, "gum 121", 10, false),
+    ] {
+        let h = gemini.does("history", json!({ "skip": skip })).await;
+        assert_eq!(h["small_buys"][0]["title"], first);
+        assert_eq!(h["small_buys"].as_array().unwrap().len(), shown, "{skip}");
+        assert_eq!(h["older_not_shown"], more, "{skip}");
+    }
+    let h = gemini.does("history", json!({ "skip": 5000 })).await;
+    assert_eq!(h["small_buys"], json!([]));
 }
 
 // ---------------------------------------------------------------------------

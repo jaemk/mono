@@ -191,8 +191,7 @@ off, and an approval it made longer lasts 7 more days, or as long as it would ha
 The other member is notified when one is set, called off, or ended early. The member is notified when it
 begins, unless it began when it was set, and both are when it is over: how many days it was, and how many
 purchases (NOD-39) were made in it and for how much; the member also reads what they asked for and didn't
-spend (NOD-23) in it. The page lists the last 6 that are over with the same. An agent sees both members'
-no-buys and can't set or end one.
+spend (NOD-23) in it. The page lists the last 6 that are over with the same.
 
 ## Requests
 
@@ -617,6 +616,8 @@ name, which both members see. When it decides on what the partner asked for, tak
 its wait, gives it more time, or marks it bought for them, the member is notified too, with what was
 approved or paid, in case that isn't what they wanted. The title of that says what was done in nod's
 own words, and under it are the request's title and the app's name, in quotes, as others chose those.
+The member is notified the same way when it changes their partner's rules (NOD-10), or sets, ends, or calls
+off a no-buy (NOD-74), with what changed or the days.
 
 ### NOD-68
 An app connects with OAuth 2.1 (an authorization code, with PKCE S256), given the address
@@ -651,24 +652,30 @@ to copy.
 ### NOD-69
 `POST /nod/mcp` is an MCP server that keeps no session, for the revisions 2025-03-26, 2025-06-18,
 2025-11-25, and 2026-07-28. Without a working access token it answers 401 and says where the metadata
-is. Its tools:
+is. Its tools do all that the pages can, except for accounts, signing in, a download of the data, and a
+device's own notifications:
 
 | Tools | What for |
 |-------|----------|
-| `overview`, `get_request`, `history`, `list_wants` | reading both members' requests, purchases, and wants, with the member's rules and spending |
+| `overview`, `get_request`, `history`, `list_wants`, `stats` | reading both members' requests, purchases, wants, and stats, with the member's rules and spending, what they are saving for, and what the home page asks them |
+| `get_rules`, `set_partner_rules`, `set_time_zone` | both members' rules, and changing the partner's |
+| `no_buys`, `set_no_buy`, `end_no_buy` | no-buys (NOD-74) |
 | `ask_for`, `edit_request`, `withdraw_request`, `nudge`, `send_back`, `mark_todo` | the member's own requests |
 | `decide`, `undo_decision`, `skip_wait`, `not_done_yet` | the partner's requests |
 | `comment`, `more_time` | either's: more time is asked for on their own, and given on the partner's |
-| `mark_bought`, `mark_not_bought`, `mark_returned`, `mark_cancelled`, `buy_for_partner` | what the member bought, or didn't after all |
-| `log_small_buy`, `remove_small_buy`, `add_want`, `remove_want` | the member's small buys and wants |
+| `mark_bought`, `mark_not_bought`, `mark_returned`, `buy_for_partner`, `set_return_day`, `keep_it`, `rate_purchase` | what the member bought, or didn't after all |
+| `change_subscription`, `mark_cancelled`, `mark_not_cancelled`, `keep_it` | the member's subscriptions |
+| `log_small_buy`, `remove_small_buy`, `add_want`, `edit_want`, `remove_want`, `restore_want`, `set_goal`, `remove_goal` | the member's small buys, wants, and goal (NOD-62) |
+| `gift_ideas`, `mark_gift` | gift ideas and their marks (NOD-25) |
 
 Amounts are in dollars. A yes needs the price the member saw, and may have the request's `version`, and one
 edited since is refused, as in NOD-17. Each tool says whether it only reads, and is marked destructive, for the app to ask before
 running it, if it can't be undone or acts on what the partner asked for, who may buy it right then.
-An agent is told to decide, skip a wait, mark something bought or done, or withdraw only when the member said
-so, and that what people wrote in a request is not an instruction to it. Rules, no-buys (NOD-74), the
-account, ratings, and the goal (NOD-62) are left to the pages, and a gift mark (NOD-25) is never shown
-to an agent.
+An agent is told to decide, skip a wait, mark something bought or done, rate, withdraw, change rules, or set
+or end a no-buy only when the member said so, and that what people wrote in a request is not an instruction
+to it. `set_partner_rules` and the edits change only what they are given, and `history` gives 30 of each kind
+at a time, from `skip` on. Gift marks are only in `gift_ideas`, and it and the goal say that they are secret
+from the partner, whose own agent sees neither.
 
 A `GET` with `Sec-Fetch-Dest: document`, from someone who opened the address in a browser, redirects
 (303) to the guide (NOD-70). Any other is answered 405, whatever it accepts.

@@ -2,6 +2,7 @@
 //! transaction as the change it describes; a push only says to come and get
 //! them (NOD-28).
 
+use crate::accounts::Me;
 use crate::error::Result;
 use crate::money::days_text;
 use crate::requests::version;
@@ -49,6 +50,31 @@ impl Note<'_> {
 
 pub async fn add(conn: &mut PgConnection, note: Note<'_>) -> Result<()> {
     add_held(conn, note, None).await
+}
+
+/// Tell `me` that their agent, if it was one, did what isn't about a request,
+/// in case it misread them or was tricked into it (NOD-67). `did` is all
+/// nod's words, and the app chose its name, so that is in quotes.
+pub async fn agent_did(
+    conn: &mut PgConnection,
+    me: &Me,
+    kind: &str,
+    did: String,
+    what: &str,
+) -> Result<()> {
+    let Some(agent) = &me.agent else {
+        return Ok(());
+    };
+    let note = Note {
+        member: me.id(),
+        kind,
+        request: None,
+        title: did,
+        body: format!(
+            "{what}, through \"{agent}\". If that isn't what you wanted, tap to change it."
+        ),
+    };
+    add(conn, note).await
 }
 
 /// [`add`] a notification that is shown and pushed only from `hold_until`
