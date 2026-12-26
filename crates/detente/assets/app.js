@@ -4658,7 +4658,8 @@
           widest(b);
           const shown = [];
           for (let n = a; n <= b; n++) {
-            const line = el("div", { class: "ln" }, el("span", { class: "n" }, String(n)), el("span", { class: "s" }), code(all[n - 1] ?? "", found));
+            const line = el("div", { class: "ln far" }, el("span", { class: "n" }, String(n)), el("span", { class: "s" }), code(all[n - 1] ?? "", found));
+            tapped(line, () => refuse(line, "This line is too far from the changes shown to take comments."));
             both.set(line, ["", n]);
             if (beside) level(line);
             shown.push(line);
@@ -4705,26 +4706,34 @@
       refusal?.remove();
       refusal = null;
     };
-    /** Why the line tapped takes no comment, under it. */
+    /** `why` the line tapped takes no comment, under it. */
     let refusal = null;
-    function refuse(i) {
-      const again = refusal?.previousSibling === lineAt.get(i);
+    function refuse(line, why) {
+      const again = refusal?.previousSibling === line;
       unpick();
       if (again) return;
-      const why = page.newest?.over() ? "New commits were pushed, so this takes no comments. Reload to comment."
-        : !inAll ? "This file is not in the pull request's changes, so it takes no comments."
-        : rows[i].kind === "-" ? "Removed lines take comments only under All changes."
-          : "This line is not in the pull request's changes, so it takes no comments.";
       refusal = el("div", { class: "gap note", role: "status" }, why);
-      lineAt.get(i).after(refusal);
+      line.after(refusal);
     }
+    /** The same, of row `i`. */
+    const refuseRow = (i) => refuse(lineAt.get(i), page.newest?.over() ? "New commits were pushed, so this takes no comments. Reload to comment."
+      : !inAll ? "This file is not in the pull request's changes, so it takes no comments."
+      : rows[i].kind === "-" ? "Removed lines take comments only under All changes."
+        : "This line is not in the pull request's changes, so it takes no comments.");
+    /** Calls `does` when `line` is tapped; text being selected is not a tap. */
+    const tapped = (line, does) => {
+      if (page.read && !page.whole) return;
+      line.addEventListener("click", (event) => {
+        if (!event.target.closest("button, a") && !String(window.getSelection?.() || "")) does();
+      });
+    };
     /**
      * A tap on row `i`: it joins the comment box open on its side of its hunk; else it is
      * picked, with Comment and Edit at its end, or with the line picked before it (same side,
      * same hunk) the lines between them are. A tap on the one line picked lets it go.
      */
     function tap(i) {
-      if (!takes(rows[i]) || page.newest?.over()) return refuse(i);
+      if (!takes(rows[i]) || page.newest?.over()) return refuseRow(i);
       const side = sideOf(rows[i]);
       if (drafting(i)) return comment(i, lineAt.get(i));
       const alone = picked && picked.from === i && picked.to === i;
@@ -5036,17 +5045,12 @@
           const line = el("div", { class: kind }, !takes(row) ? el("span", { class: "n" }, String(number)) :
             el("button", {
               class: "n", type: "button", "aria-label": `Comment on ${{ "+": "added ", "-": "removed " }[row.kind] || ""}line ${number}`,
-              on: { click: () => (page.newest?.over() ? refuse(i) : comment(i, line)) },
+              on: { click: () => (page.newest?.over() ? refuseRow(i) : comment(i, line)) },
             }, String(number)),
             // The button says it.
             el("span", { class: "s", "aria-hidden": takes(row) && "true" }, row.kind.trim()),
             cell);
-          // A tap anywhere on the line picks it; text being selected is not a tap.
-          if (!page.read || page.whole) {
-            line.addEventListener("click", (event) => {
-              if (!event.target.closest("button, a") && !String(window.getSelection?.() || "")) tap(i);
-            });
-          }
+          tapped(line, () => tap(i));
           if (row.kind === " ") open.old = { open: open.now.open };
           if (row.kind === " ") both.set(line, [row.was, row.now]);
           body.append(line);

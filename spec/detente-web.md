@@ -272,7 +272,8 @@ shown and counted, though GitHub counts the cancelled ones of the run before as 
 The "N unchanged lines" row before a hunk, one line high with the hunk's heading, shows those
 lines of the head's file: all of them, or with more than 20, 20 at a time after the code above
 or before the code below, by an arrow for each, which the heading gives way to. A row after the last hunk shows the rest of the file the same way, unless the
-diff shows where the file ends. The files of a range, a commit, or a comparison have these too.
+diff shows where the file ends. Those lines are on another background, as GitHub takes no comment on them,
+which a tap on one says. The files of a range, a commit, or a comparison have these too.
 
 ### DWEB-33
 Code is highlighted (comments, strings, numbers, keywords) by the file's extension, by the page's

@@ -5210,6 +5210,15 @@ test("long gaps open 20 lines at a time, and the files are listed to go to", asy
   await press(gaps()[1], "10 more lines");
   assert.equal(gaps().length, 1);
   assert.equal(lines().at(-1), "130line 130");
+  // Those are not the diff's, so they look otherwise, and one tapped says why it takes no comment.
+  const far = [...a.querySelectorAll(".ln.far")];
+  assert.deepEqual([far.length, a.querySelectorAll(".ln:not(.far)").length], [128, 4]);
+  const tap = () => far[0].querySelector(".c").dispatchEvent(new window.Event("click", { bubbles: true }));
+  tap();
+  assert.equal(far[0].nextElementSibling.textContent, "This line is too far from the changes shown to take comments.");
+  assert.equal(a.querySelector(".pick"), null);
+  tap();
+  assert.ok(far[0].nextElementSibling.matches(".ln"));
 
   // The files: how far along, which have open threads, and going to one.
   const index = view.querySelector("details.files");
