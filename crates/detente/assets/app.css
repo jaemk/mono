@@ -332,7 +332,7 @@ input[type=checkbox] { accent-color: var(--fill); min-height: 0; width: 18px; he
 p[role=status]:empty { display: none; }
 .waits { border-left: 3px solid var(--wait); }
 /* Asked in place of what was pressed, and brought into view over the bar. */
-.sure { scroll-margin-bottom: calc(76px + env(safe-area-inset-bottom)); }
+.sure, .bad[role=status] { scroll-margin-bottom: calc(76px + env(safe-area-inset-bottom)); }
 .sure > span { font-weight: 600; }
 .compose > .sure { margin-bottom: 8px; }
 .sure > input[type=text], .sure > textarea, .edit > input { display: block; width: 100%; margin: 8px 0; }
