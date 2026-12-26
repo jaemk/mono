@@ -1182,7 +1182,7 @@ test("what waits for a review does not say so of each, and a file says only what
 
   const files = [file("src/long_name.rs", { deletions: 0 }), file("b.rs", { additions: 0 }), file("c.rs", { additions: 0, deletions: 0 })];
   const read = await page("/pr/o/r/7", answers(pull(), files));
-  const heads = [...read.view.querySelectorAll(".file > .head > button:first-child")];
+  const heads = [...read.view.querySelectorAll(".file > .head > h3 > button")];
   assert.deepEqual(heads.map((h) => h.textContent.replace("viewed", "")), ["src/long_name.rs+3", "b.rs-2", "c.rs"]);
   // It breaks where a word in it ends.
   assert.equal(heads[0].querySelector(".path").innerHTML, '<span class="muted">src/<wbr></span>long_<wbr>name.<wbr>rs');
@@ -1639,7 +1639,7 @@ test("what was being written is said when its pull request is opened again", asy
   const none = await page("/pr/o/r/7", given);
   assert.equal(line(none.view).hidden, true);
   // What is begun now is in sight.
-  button(none.view, "Comment on line 3").click();
+  button(none.view, "Comment on added line 3").click();
   write(none.window, boxIn(none.view).querySelector("textarea"), "why this?");
   assert.equal(line(none.view).hidden, true);
 
@@ -1711,14 +1711,14 @@ test("the review box lists what is sent with it and what is not, each leading to
   // One begun now is there too, until it is finished, and many are folded.
   const rest = review.querySelector("details");
   assert.equal(rest.hidden, true);
-  button(second, "Comment on line 3").click();
+  button(second, "Comment on added line 3").click();
   write(window, boxIn(second).querySelector("textarea"), "and");
   assert.deepEqual([rows().length, rows()[1]], [4, "a.rs, line 3 not finished"]);
   button(boxIn(second), "Add to review").click();
   await settle(window);
   assert.deepEqual([rows().length, rows()[3]], [4, "a.rs, line 3 and"]);
   for (const text of ["more", "still more"]) {
-    button(first, "Comment on line 2").click();
+    button(first, "Comment on added line 2").click();
     write(window, boxIn(first).querySelector("textarea"), text);
     button(boxIn(first), "Add to review").click();
     await settle(window);
@@ -5211,7 +5211,7 @@ test("long gaps open 20 lines at a time, and the files are listed to go to", asy
   rows[1].click();
   assert.equal(scrolled.at(-1), b);
   // Folding and unfolding all of them.
-  const open = () => [...view.querySelectorAll(".file > .head > button:first-child")].map((f) => f.getAttribute("aria-expanded"));
+  const open = () => [...view.querySelectorAll(".file > .head > h3 > button")].map((f) => f.getAttribute("aria-expanded"));
   assert.deepEqual(open(), ["true", "true", "false"]);
   button(index, "Collapse all").click();
   assert.deepEqual(open(), ["false", "false", "false"]);
@@ -5380,6 +5380,18 @@ test("a link to a line that hidden whitespace leaves out shows it as it changed"
   const before = b();
   await go("R15");
   assert.deepEqual([marked(), scrolled.at(-1), b()], [[], before, before]);
+});
+
+test("a line is named by what was done to it, and each file is a heading", async () => {
+  const { view } = await page("/pr/o/r/7", answers(pull({ id: "P1" }), [file("a.rs"), file("b.rs")]));
+  assert.deepEqual([...view.querySelectorAll("section.file h3")].map((h) => h.querySelector(".path").textContent), ["a.rs", "b.rs"]);
+  const [a] = view.querySelectorAll("section.file");
+  assert.deepEqual([...a.querySelectorAll(".ln")].slice(0, 3).map((l) => [l.querySelector(".n").getAttribute("aria-label"), l.querySelector(".s").getAttribute("aria-hidden")]),
+    [["Comment on line 1", "true"], ["Comment on removed line 2", "true"], ["Comment on added line 2", "true"]]);
+  // Where a line takes no comment its sign is read.
+  const one = { title: "fix", author: "ann", date: when, head: COMMIT, base: "b".repeat(40), url: "https://github.com/o/r/commit/c", commits: [], files: [file("a.rs")] };
+  const read = await page("/commit/o/r/abc1234", { "/api/repo/o/r/changes?to=abc1234": one });
+  assert.deepEqual([...read.view.querySelectorAll(".ln .s")].slice(0, 3).map((s) => [s.textContent, s.getAttribute("aria-hidden")]), [["", null], ["-", null], ["+", null]]);
 });
 
 test("a changed file says that it is new, deleted, or renamed", async () => {

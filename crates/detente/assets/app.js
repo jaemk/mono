@@ -5030,10 +5030,11 @@
           if (row.cut) cell.append(el("span", { class: "cut" }, " no newline at end"));
           const line = el("div", { class: kind }, !takes(row) ? el("span", { class: "n" }, String(number)) :
             el("button", {
-              class: "n", type: "button", "aria-label": `Comment on line ${number}`,
+              class: "n", type: "button", "aria-label": `Comment on ${{ "+": "added ", "-": "removed " }[row.kind] || ""}line ${number}`,
               on: { click: () => (page.newest?.over() ? refuse(i) : comment(i, line)) },
             }, String(number)),
-            el("span", { class: "s", "aria-hidden": "true" }, row.kind.trim()),
+            // The button says it.
+            el("span", { class: "s", "aria-hidden": takes(row) && "true" }, row.kind.trim()),
             cell);
           // A tap anywhere on the line picks it; text being selected is not a tap.
           if (!page.read || page.whole) {
@@ -5240,7 +5241,7 @@
       dots.setAttribute("aria-expanded", String(!more.hidden));
       if (!more.hidden) more.scrollIntoView?.({ block: "nearest" });
     } } }, icon("ellipsis"));
-    const element = el("section", { class: "file" }, el("div", { class: "head" }, button, dots, tick, more), body);
+    const element = el("section", { class: "file" }, el("div", { class: "head" }, el("h3", {}, button), dots, tick, more), body);
     function others() {
       const does = (label, look, run) => el("button", { type: "button", on: { click: () => {
         dots.click();
@@ -7499,7 +7500,7 @@
         const cell = code(row.text, grammarOf, row.kind === "-" ? within.was : within.now, differ.get(i));
         if (row.kind === " ") within.was = { open: within.now.open };
         return el("div", { class: { "+": "ln add", "-": "ln del", " ": "ln" }[row.kind] }, el("span", { class: "n" }, String(row.now || row.was)),
-          el("span", { class: "s", "aria-hidden": "true" }, row.kind.trim()), cell);
+          el("span", { class: "s" }, row.kind.trim()), cell);
       }));
       drawn.style.setProperty("--digits", String(String(Math.max(linesOf(was).length, linesOf(now).length)).length));
       byFours(drawn, linesOf(now));
