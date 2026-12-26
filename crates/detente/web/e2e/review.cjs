@@ -467,6 +467,7 @@ test("a file is changed on the phone and committed", async () => {
   await box.fill(text.replace("Greet()", "Greet(name string)"));
   // It is there after the page is left.
   await page.reload();
+  await button("Go on").tap();
   await page.locator("textarea.source").waitFor();
   await button("Review").tap();
   await page.locator(".ln.add", { hasText: "Greet(name string)" }).waitFor();

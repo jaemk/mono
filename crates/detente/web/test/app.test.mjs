@@ -7082,6 +7082,12 @@ test("a change is kept until it is committed or discarded, and can go to a branc
   const keep = (w) => { for (const [key, text] of Object.entries(kept)) w.localStorage.setItem(key, text); };
   const again = await page("/code/o/r?path=src/lib.rs", given, keep);
   await settle(again.window);
+  // The file shows, and says that there is one.
+  assert.deepEqual([again.view.querySelector("textarea"), again.view.querySelectorAll(".ln").length, button(again.view, "Edit").hidden], [null, 2, true]);
+  assert.match(again.view.querySelector(".unsent").textContent, /You have an edit that is not committed\.Go on/);
+  button(again.view, "Go on").click();
+  await settle(again.window);
+  assert.equal(again.view.querySelector(".unsent .buttons"), null);
   assert.equal(again.view.querySelector("textarea").value, "a\nB");
   button(again.view, "Review").click();
   assert.match(again.view.textContent, /does not end with a line break any more/);
@@ -7112,20 +7118,35 @@ test("a change is kept until it is committed or discarded, and can go to a branc
   // One that got no answer but went through is the file's text by now, and is not gone on with.
   const through = await page("/code/o/r?path=src/lib.rs", mine("a\r\nB", "f".repeat(40)), keep);
   await settle(through.window);
-  assert.equal(through.view.querySelector("textarea"), null);
+  assert.equal(through.view.querySelector(".unsent .buttons"), null);
   assert.deepEqual(drafts(through.window), []);
 
-  // Of a file that is another by now it is shown, not sent.
-  const moved = await page("/code/o/r?path=src/lib.rs", mine("c\n", "f".repeat(40)), keep);
+  // Of a file that is another by now it is shown as what it changes of that, to be copied, not sent.
+  const moved = await page("/code/o/r?path=src/lib.rs#L2", mine("new\na\nb\n", "f".repeat(40)), keep);
+  await settle(moved.window);
+  assert.equal(moved.scrolled.at(-1).id, "L2", "the line is in view under what came over the file");
+  assert.match(moved.view.querySelector(".unsent").textContent, /The file was changed since\./);
+  button(moved.view, "Show it").click();
   await settle(moved.window);
   assert.match(moved.view.textContent, /can not be committed/);
-  assert.equal(moved.view.querySelector("textarea").value, "a\nB");
-  assert.equal(button(moved.view, "Review"), undefined);
-  button(moved.view, "Discard").click();
-  button(moved.view.querySelector(".sure"), "Discard").click();
+  assert.deepEqual([...moved.view.querySelectorAll(".diff.whole > *")].map((r) => r.textContent), ["1-new", "1a", "3-b", "2+B"]);
+  assert.deepEqual([moved.view.querySelector("textarea"), button(moved.view, "Review")], [null, undefined]);
+  const copied = [];
+  Object.defineProperty(moved.window.navigator, "clipboard", { value: { writeText: async (text) => { copied.push(text); } } });
+  button(moved.view, "Copy").click();
   await settle(moved.window);
-  assert.equal(moved.view.querySelector("textarea"), null);
-  assert.match(moved.view.querySelector(".ln").textContent, /c/);
+  assert.deepEqual(copied, ["a\nB"]);
+  // The file is there again, and the edit until it is discarded.
+  button(moved.view, "Back to the file").click();
+  await settle(moved.window);
+  assert.equal(moved.view.querySelectorAll(".ln").length, 3);
+  button(moved.view.querySelector(".unsent"), "Discard").click();
+  assert.equal(drafts(moved.window).length, 1, "asked first");
+  button(moved.view.querySelector(".sure"), "Discard").click();
+  assert.deepEqual([drafts(moved.window), moved.view.querySelector(".unsent .buttons"), button(moved.view, "Edit").hidden], [[], null, false]);
+  button(moved.view, "Edit").click();
+  await settle(moved.window);
+  assert.equal(moved.view.querySelector("textarea").value, "new\na\nb\n");
 });
 
 test("changing a file is offered where it can be", async () => {

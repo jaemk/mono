@@ -757,9 +757,10 @@ the file's mode, and the branch's rules hold for it. It is refused (409) when th
 was read (`was`, its blob); commits to other files do not matter. A branch made for a commit that is then
 refused is deleted.
 
-What is written is kept in the browser until it is committed or discarded, and is gone on with when the
-file is opened again; when the file is another by then it is shown to be copied, not committed, and when it
-is what the file says by then it is dropped. The file's
+What is written is kept in the browser until it is committed or discarded. The file opened again shows as it
+is, with a line over it that says so, to go on with it or discard it. When the file is another by then, that
+line leads to what the edit would change of it now, to be copied, not committed; when the edit is what the
+file says by then it is dropped. The file's
 line endings are kept, and one with more than one kind of them is left to GitHub, as is one over 512 KB
 or not text. An open pull request whose files the reader may change leads there from each file, on the
 branch it is from, at the first line changed, and from the lines picked in it, at the first of them. So does GitHub's own path (`/OWNER/NAME/edit/REF/PATH`).

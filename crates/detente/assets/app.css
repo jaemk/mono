@@ -881,6 +881,10 @@ textarea {
   border: 1px solid var(--line); border-radius: 8px; background: var(--bg);
 }
 .compose { padding: 8px 0; }
+/* Over a file: what the reader changed of it is not committed. */
+.pad.unsent { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; justify-content: space-between; padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.unsent > .buttons { margin: 0; }
+@media (min-width: 800px) { .pad.unsent { margin-bottom: 12px; } }
 /* A file's text while it is changed, and where it is committed. */
 .source {
   height: 70vh; height: 70dvh; padding: 8px 16px; border-width: 0 0 1px; border-radius: 0;
