@@ -757,6 +757,9 @@ the file's mode, and the branch's rules hold for it. It is refused (409) when th
 was read (`was`, its blob); commits to other files do not matter. A branch made for a commit that is then
 refused is deleted.
 
+A line break keeps the line's indent, Tab indents as the file does (all lines chosen, when there are more), and
+Shift with Tab takes that back. After Escape, Tab leaves the box, which a screen reader says.
+
 What is written is kept in the browser until it is committed or discarded, with the commit's message and the
 new branch it is to go to. The file opened again shows as it
 is, with a line over it that says so, to go on with it or discard it. When the file is another by then, that

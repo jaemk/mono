@@ -3926,6 +3926,62 @@
     };
   }
 
+  /**
+   * Makes `box`, which has a file's text, keep the indent of a line on the next one, and indent with Tab as the
+   * file does (with Shift, the other way). Escape gives Tab back, to leave the box, as the note given says
+   * (DWEB-92).
+   */
+  function indents(box) {
+    const tabs = box.value.match(/^\t/gm) || [];
+    const spaces = box.value.match(/^ {2,}(?=\S)/gm) || [];
+    const unit = tabs.length > spaces.length ? "\t" : spaces.reduce((least, indent) => (least && least.length <= indent.length ? least : indent), "") || "  ";
+    const note = el("span", { id: "indents", hidden: true }, "Tab indents. To leave the text, press Escape, then Tab.");
+    box.setAttribute("aria-describedby", note.id);
+    /** Puts `text` in place of what is between `from` and `to`, as if typed, so that it can be undone. */
+    const put = (text, from, to) => {
+      box.setSelectionRange(from, to);
+      if (document.execCommand?.(text ? "insertText" : "delete", false, text)) return;
+      box.setRangeText(text, from, to, "end");
+      box.dispatchEvent(new window.Event("input"));
+    };
+    /** Where the line that `at` is in starts. */
+    const startOf = (at) => (at ? box.value.lastIndexOf("\n", at - 1) + 1 : 0);
+    let leaving = false;
+    box.addEventListener("keydown", (event) => {
+      if (event.key === "Shift") return;
+      const leave = leaving;
+      leaving = event.key === "Escape";
+      if (event.key !== "Tab" || leave || event.ctrlKey || event.altKey || event.metaKey) return;
+      event.preventDefault();
+      const { selectionStart: from, selectionEnd: to, value } = box;
+      const several = value.slice(from, to).includes("\n");
+      if (!event.shiftKey && !several) {
+        put(unit, from, to);
+        return;
+      }
+      const start = startOf(from);
+      // A line that only its start is chosen of is not one of them.
+      const end = `${value}\n`.indexOf("\n", several && value[to - 1] === "\n" ? to - 1 : to);
+      const was = value.slice(start, end);
+      const now = event.shiftKey ? was.replace(new RegExp(`^(\t| {1,${unit === "\t" ? 4 : unit.length}})`, "gm"), "") : was.replace(/^(?=.)/gm, unit);
+      if (now === was) return;
+      put(now, start, end);
+      if (several) box.setSelectionRange(start, start + now.length);
+      else box.setSelectionRange(Math.max(from + now.length - was.length, start), Math.max(to + now.length - was.length, start));
+    });
+    box.addEventListener("blur", () => { leaving = false; });
+    box.addEventListener("input", ({ inputType }) => {
+      if (inputType !== "insertLineBreak") return;
+      const at = box.selectionStart;
+      const from = startOf(at - 1);
+      const line = box.value.slice(from, at - 1);
+      const [indent] = /^[ \t]*/.exec(line);
+      // A line with nothing else in it does not keep it.
+      if (indent) put(indent === line ? `\n${indent}` : indent, indent === line ? from : at, at);
+    });
+    return note;
+  }
+
   /** What is being written in a pull request's boxes, kept in the browser by `name`. */
   function writingStore(path, user = "") {
     const key = own(user, `writing:${path}`);
@@ -6709,7 +6765,7 @@
       const box = el("textarea", { class: "source", "aria-label": `Text of ${path}`, autocapitalize: "off", autocorrect: "off", autocomplete: "off", spellcheck: "false" });
       box.value = kept.get() || text;
       box.addEventListener("input", () => kept.set(box.value === text ? "" : box.value));
-      const wrapped = el("div", {}, box);
+      const wrapped = el("div", {}, box, indents(box));
       const leaves = () => {
         drop();
         back();
