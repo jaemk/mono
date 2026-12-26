@@ -3307,8 +3307,9 @@ async fn milestones_locks_reverts_queues_and_new_issues_go_to_github() {
             json!({ "action": "lock", "on": false }),
             json!({ "locked": false }),
         ),
+        // At the commit it is at now, whatever the page was read at.
         (
-            json!({ "action": "restore_branch", "branch": "feat/x", "commit": commit }),
+            json!({ "action": "restore_branch", "branch": "feat/x", "commit": "a".repeat(40) }),
             json!({ "id": "REF_1" }),
         ),
         (
@@ -3331,8 +3332,7 @@ async fn milestones_locks_reverts_queues_and_new_issues_go_to_github() {
         act(body).await.assert_json(&said);
     }
     for body in [
-        json!({ "action": "restore_branch", "branch": "a..b", "commit": commit }),
-        json!({ "action": "restore_branch", "branch": "x", "commit": "main" }),
+        json!({ "action": "restore_branch", "branch": "a..b" }),
         json!({ "action": "subscribe", "id": "a b", "on": true }),
         json!({ "action": "revert", "id": "" }),
         json!({ "action": "queue", "id": "P1", "on": true, "commit": "main" }),

@@ -3063,7 +3063,6 @@ enum Act {
     /// Makes the branch of a merged or closed pull request again, at its last commit.
     RestoreBranch {
         branch: String,
-        commit: String,
     },
     /// Puts it in the merge queue, or takes it out.
     Queue {
@@ -3401,12 +3400,18 @@ async fn act(
             let done = mutate(github::REVERT, json!({ "id": id })).await;
             done.map(|mut d| d["revertPullRequest"]["revertPullRequest"].take())
         }
-        Act::RestoreBranch { branch, commit } => {
+        Act::RestoreBranch { branch } => {
             // GitHub's own rules for a name are checked by it; this keeps to one ref.
-            if ref_path(&branch).is_none() || !commit_ok(&commit) {
+            if ref_path(&branch).is_none() {
                 return bad(jar, "Not a branch.");
             }
-            let sent = json!({ "ref": format!("refs/heads/{branch}"), "sha": commit });
+            // The last commit is asked for: more may have been pushed since the page was read.
+            let pull = match github::get(&state, token, &format!("{repo}/pulls/{n}")).await {
+                Ok(pull) => pull,
+                Err(e) => return refused(&state, jar, e),
+            };
+            let last = &pull["head"]["sha"];
+            let sent = json!({ "ref": format!("refs/heads/{branch}"), "sha": last });
             let done = github::post(&state, token, &format!("{repo}/git/refs"), sent).await;
             done.map(|d| json!({ "id": d["node_id"] }))
         }

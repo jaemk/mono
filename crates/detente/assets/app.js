@@ -3379,7 +3379,7 @@
     /** Makes the branch again where it was, once it is gone. */
     const restore = () => !pull.headRef && !pull.isCrossRepository && writer && el("button", { type: "button", on: { click: function () {
       acting(this, async () => {
-        pull.headRef = await send(`${page.api}/act`, { action: "restore_branch", branch: pull.headRefName, commit: pull.headRefOid });
+        pull.headRef = await send(`${page.api}/act`, { action: "restore_branch", branch: pull.headRefName });
         draw();
         return "Branch restored.";
       });

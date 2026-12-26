@@ -7152,13 +7152,13 @@ test("where nothing was said, a conversation is a line that counts what happened
 });
 
 test("a merged pull request is reverted, and its branch restored", async () => {
-  const merged = pull({ id: "P1", state: "MERGED", headRef: null, headRefOid: COMMIT });
+  const merged = pull({ id: "P1", state: "MERGED", headRef: null });
   const given = { ...answers(merged, [file("a.rs")]), "/api/pull/o/r/7/act": { id: "REF_1" } };
   const { view, window, sent } = await page("/pr/o/r/7", given);
   const merge = view.querySelector("#merge");
   button(merge, "Restore branch").click();
   await settle(window);
-  assert.deepEqual(sent.at(-1).body, { action: "restore_branch", branch: "fix", commit: COMMIT });
+  assert.deepEqual(sent.at(-1).body, { action: "restore_branch", branch: "fix" });
   assert.ok(button(merge, "Delete branch"), "it is there again");
   given["/api/pull/o/r/7/act"] = { number: 13 };
   button(merge, "Revert").click();
