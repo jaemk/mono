@@ -257,7 +257,9 @@ Merging, deleting a branch, and deleting a comment ask first in the page ("Squas
 with Merge and Cancel in place of the buttons, brought into view over the bar), not in a dialog. After a review, a merge, a
 draft change, auto-merge, or a reviewer request, the pull request is read again and its state,
 conflicts, checks, reviewers, and merge box are shown as they now are; what is being written in
-them stays. When a merge is not answered, as the connection dropped, the pull request is read to see
+them stays. That the branch goes too is sent with the merge, and the site does both once it was asked,
+also when the browser goes away meanwhile; the page says when the branch could not be deleted, and why.
+When a merge is not answered, as the connection dropped, the pull request is read to see
 whether it was merged. While GitHub works out whether it can be merged the box says so, and it is asked
 again a few times.
 

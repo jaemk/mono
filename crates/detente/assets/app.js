@@ -3517,26 +3517,28 @@
       if (how === "enqueued") pull.isInMergeQueue = true;
       return how;
     };
-    /** Gives "merged" when it was, though what asked for it was not answered; else what went wrong stands. */
+    /** Says that it was merged when it was, though what asked for it was not answered; else what went wrong stands. */
     const unanswered = async (error) => {
       if (error.github || (error.status < 500 && error.kind !== "not_found")) throw error;
       const now = await ask(page.api).catch(() => null);
       if (now?.state !== "MERGED") throw error;
-      return "merged";
+      return { how: "merged" };
     };
     /**
-     * Shows only that it is being merged, as `doing` says, until `merge` gives how that ended, and then
-     * deletes the branch if it is to go too (`tidy`). A stack's merge is of `count` pull requests.
+     * Shows only that it is being merged, as `doing` says, until `merge` gives `how` that ended. If the
+     * branch is to go too (`tidy`), `merge` gives what came of that as well (`branch`), or it is deleted
+     * then. A stack's merge is of `count` pull requests.
      */
     const through = ({ doing, count, tidy }, merge) => act([], status, async () => {
-      let tidied = false;
+      let gone;
       merging = true;
       page.still(true);
       status.replaceChildren(...parted(doing));
       body.replaceChildren(el("div", { class: "doing" }, el("div", {}, status,
         count > 0 && el("p", { class: "small muted" }, "This can take a few minutes. GitHub goes on with it if you leave."))));
       try {
-        const how = await merge().catch(unanswered);
+        const { how, branch } = await merge().catch(unanswered);
+        gone = branch;
         if (how !== "merged") {
           merging = false;
           await page.changed();
@@ -3544,10 +3546,9 @@
         }
         pull.state = "MERGED";
         goOn(page, onward);
-        // The repository may delete it by itself first: the merge stands either way.
-        if (tidy && pull.headRef?.id) {
+        if (tidy && !gone && pull.headRef?.id) {
           status.textContent = "Merged. Deleting the branch...";
-          tidied = await send(`${page.api}/act`, { action: "delete_branch", id: pull.headRef.id }).then(() => true, () => false);
+          gone = await send(`${page.api}/act`, { action: "delete_branch", id: pull.headRef.id }).catch((error) => ({ error: error.message }));
         }
       } catch (error) {
         merging = false;
@@ -3559,10 +3560,11 @@
         merging = false;
         page.still(false);
       }
-      if (tidied) pull.headRef = null;
+      if (gone?.deleted) pull.headRef = null;
       await page.changed();
+      // The repository may have deleted it by itself first.
       return worded(count > 1 && `Merged ${count} pull requests.`,
-        tidied ? `The branch ${pull.headRefName} is deleted.` : tidy && pull.headRef && `The branch ${pull.headRefName} was not deleted.`);
+        gone?.deleted ? `The branch ${pull.headRefName} is deleted.` : gone && pull.headRef && `The branch ${pull.headRefName} was not deleted. ${gone.error}`);
     });
     const stands = (tone, ...text) => el("p", { class: `stands ${tone}` }, tone === "good" || tone === "merged" ? icon("done") : null, el("span", {}, text));
     /** Whether it was to be drawn anew while a question in it was open, which stays: it is once that ends. */
@@ -3597,9 +3599,9 @@
         const what = { doing, count: stacked?.count, tidy };
         const commit = page.tip || pull.headRefOid;
         through(what, async () => {
-          if (stacked) return follow(await send(`${page.api}/stack`, { action: "merge", method, commit, ...said, ...(anyway ? { bypass: true } : {}) }), what);
-          await send(`${page.api}/act`, { action: "merge", method, commit, ...said });
-          return "merged";
+          if (stacked) return { how: await follow(await send(`${page.api}/stack`, { action: "merge", method, commit, ...said, ...(anyway ? { bypass: true } : {}) }), what) };
+          // The branch goes with it there, so also when this page is left meanwhile.
+          return { how: "merged", ...await send(`${page.api}/act`, { action: "merge", method, commit, ...said, ...(tidy && { tidy }) }) };
         });
         body.scrollIntoView?.({ block: "nearest" });
       };
@@ -3748,7 +3750,7 @@
     let left = null;
     try { left = JSON.parse(window.sessionStorage.getItem(kept)); } catch { /* nothing was kept */ }
     // Once the page shows, as it is followed while it does.
-    if (left) through(left, async () => follow(await left.begun, left));
+    if (left) through(left, async () => ({ how: await follow(await left.begun, left) }));
     return el("section", { id: "merge" }, el("h2", {}, "Merge"), body, el("div", { class: "pad" }, onward));
   }
 

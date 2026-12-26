@@ -4518,24 +4518,26 @@ test("pull requests are merged, auto-merged, made drafts, and their branches del
   assert.deepEqual(sent.at(-1).body, { action: "delete_branch", id: "R1" });
   assert.equal(button(merge, "Delete branch"), undefined);
 
-  // Merged, though the branch could not be deleted: the repository had done it, or not.
-  for (const [headRef, said] of [[null, /Merged into main\.Revert/], [{ id: "R1" }, /The branch fix was not deleted\./]]) {
+  // The branch goes with the merge that is sent. It may not: the repository had deleted it, or it stays.
+  const no = { error: "Reference does not exist" };
+  for (const [headRef, branch, said] of [[null, { deleted: true }, /Merged into main\.The branch fix is deleted\.Revert/], [null, no, /Merged into main\.Revert/],
+    [{ id: "R1" }, no, /The branch fix was not deleted\. Reference does not exist/]]) {
     const open = pull({ id: "P1", headRefOid: COMMIT, mergeStateStatus: "CLEAN", headRef: { id: "R1" }, isCrossRepository: false, repository });
     const tidy = answers(open, [file("a.rs")]);
     const one = await page("/pr/o/r/7", tidy);
     const at = one.view.querySelector("#merge");
     button(at, "Merge").click();
     at.querySelector(".sure input[type=checkbox]").checked = true;
+    tidy["/api/pull/o/r/7/act"] = { merged: true, branch };
     const act = one.window.fetch;
     one.window.fetch = (url, options) => {
-      if (/delete_branch/.test(options?.body)) return Promise.resolve({ ok: false, status: 502, json: async () => ({ error: "Reference does not exist" }) });
-      tidy["/api/pull/o/r/7"] = { ...open, state: "MERGED", headRef };
-      tidy["/api/pull/o/r/7/act"] = { merged: true };
+      if (/"merge"/.test(options?.body)) tidy["/api/pull/o/r/7"] = { ...open, state: "MERGED", headRef };
       return act(url, options);
     };
     button(at.querySelector(".sure"), "Merge").click();
     await settle(one.window);
     await settle(one.window);
+    assert.deepEqual(one.sent.map((s) => s.body), [{ action: "merge", method: "SQUASH", commit: COMMIT, title: "Fix <b>it</b> (#7)", message: "", tidy: true }]);
     assert.match(at.textContent, said);
     assert.equal(Boolean(button(at, "Delete branch")), Boolean(headRef));
   }
@@ -5418,11 +5420,10 @@ test("a pull request is edited, assigned, closed, reopened, and merged with its 
   assert.equal(asked.querySelector("input[type=text]").value, "New `title` (#7)");
   asked.querySelector("textarea").value = "Why it changed.";
   asked.querySelector("input[type=checkbox]").checked = true;
-  given["/api/pull/o/r/7/act"] = { merged: true };
+  given["/api/pull/o/r/7/act"] = { merged: true, branch: { deleted: true } };
   button(asked, "Merge").click();
   await settle(window);
-  assert.deepEqual(sent.at(-2).body, { action: "merge", method: "SQUASH", commit: COMMIT, title: "New `title` (#7)", message: "Why it changed." });
-  assert.deepEqual(sent.at(-1).body, { action: "delete_branch", id: "R1" });
+  assert.deepEqual(sent.at(-1).body, { action: "merge", method: "SQUASH", commit: COMMIT, title: "New `title` (#7)", message: "Why it changed.", tidy: true });
   assert.match(merge.textContent, /Merged into main\.The branch fix is deleted\./);
   assert.equal(button(merge, "Reopen"), undefined, "a merged one is not reopened");
 

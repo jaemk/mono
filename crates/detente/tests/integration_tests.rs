@@ -227,6 +227,8 @@ async fn graphql(
                 { "path": b, "viewerViewedState": if last { "DISMISSED" } else { "UNVIEWED" } },
             ],
         } } } })
+    } else if query.contains("isCrossRepository headRef") {
+        json!({ "repository": { "pullRequest": branch_of(&body["variables"]["number"]) } })
     } else if query.contains("commits(last: 100)") {
         let commit = |oid: &str, rollup: Value| json!({ "commit": { "oid": oid, "statusCheckRollup": rollup } });
         let went = |state: &str| json!({ "state": state });
@@ -467,6 +469,17 @@ fn chained((number, base, position): (u32, &str, u64)) -> Value {
         "commits": { "totalCount": 2, "nodes": [{ "commit": { "statusCheckRollup": { "state": "SUCCESS" } } }] },
         "stackEntry": if position == 0 { Value::Null } else { entry },
     })
+}
+
+/// The branch of a pull request: 12's is gone, 13's is in a fork, and 14's can not be deleted.
+fn branch_of(number: &Value) -> Value {
+    let id = match number.as_u64().unwrap() {
+        12 => Value::Null,
+        14 => json!({ "id": "gone" }),
+        15 => return Value::Null,
+        n => json!({ "id": format!("REF_{n}") }),
+    };
+    json!({ "isCrossRepository": number == 13, "headRef": id })
 }
 
 /// The branches pushed to: `main`, one with a pull request open, one that is gone, one with nothing
@@ -3711,6 +3724,52 @@ async fn a_pull_request_is_opened_from_a_branch() {
         server.get(odd).await.assert_status_not_found();
     }
     assert!(server.get("/pr/o/r/new").await.text().contains("app.js"));
+}
+
+/// DWEB-28
+#[tokio::test]
+async fn a_branch_goes_with_the_merge_that_is_asked_for_also_when_the_browser_goes_away() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let merge = async |number: u32| {
+        let sent = json!({ "action": "merge", "method": "SQUASH", "commit": "c".repeat(40), "tidy": true });
+        write(&server, &format!("/api/pull/o/r/{number}/act"), sent).await
+    };
+    let deleted = || -> Vec<Value> { asked(&github, "mutation") };
+    // One that is gone already, as the repository deletes them, is gone.
+    for number in [11, 12] {
+        let gone = json!({ "merged": true, "branch": { "deleted": true } });
+        merge(number).await.assert_json(&gone);
+    }
+    assert_eq!(deleted(), [json!(["deleteRef", { "id": "REF_11" }])]);
+    // It is merged whatever becomes of the branch.
+    for (number, why) in [
+        (13, "The branch is in another repository."),
+        (14, "Could not resolve to a node"),
+        (15, "Not found"),
+    ] {
+        let merged = merge(number).await;
+        merged.assert_status_ok();
+        let merged: Value = merged.json();
+        assert_eq!(merged["merged"], true);
+        let said = merged["branch"]["error"].as_str().unwrap();
+        assert!(said.contains(why), "{said}");
+    }
+
+    github.lock().unwrap().slow = true;
+    let before = deleted().len();
+    let left = tokio::time::timeout(Duration::from_millis(30), merge(16)).await;
+    assert!(left.is_err(), "left while it was merged");
+    for _ in 0..100 {
+        if deleted().len() > before {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        deleted()[before..],
+        [json!(["deleteRef", { "id": "REF_16" }])]
+    );
 }
 
 /// DWEB-69

@@ -36,6 +36,8 @@ pub enum Error {
     Lost,
     /// The same of a write, or GitHub gave up on it: it may have been done. With what to say.
     Unsure(String),
+    /// What the site itself does not do as things stand, and why.
+    Held(String),
     /// GitHub could not be reached or refused, and what it said.
     Failed(String),
 }
@@ -1582,6 +1584,14 @@ pub const DUPLICATE: &str = r#"
 mutation($id: ID!, $of: ID!) {
   closeIssue(input: { issueId: $id, stateReason: DUPLICATE, duplicateIssueId: $of }) {
     issue { state stateReason duplicateOf { number repository { nameWithOwner } } }
+  }
+}"#;
+
+/// The branch of a pull request, which has none once it is deleted.
+pub const BRANCH: &str = r#"
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) { isCrossRepository headRef { id } }
   }
 }"#;
 

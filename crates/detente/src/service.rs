@@ -34,6 +34,7 @@ use crate::{
 };
 
 mod accounts;
+mod branch;
 mod changed;
 mod editing;
 mod finding;
@@ -893,15 +894,35 @@ fn minutes(seconds: u64) -> String {
 /// The answer to a request that failed: what went wrong in words (`error`), and of what
 /// `kind`, for the page to offer what helps (DWEB-47).
 fn refused(state: &State, jar: CookieJar, error: github::Error) -> Response {
-    let (status, kind, said) = match error {
-        github::Error::SignedOut => {
-            let wider = state.config.wider();
-            let said = json!({ "error": "signed out", "kind": "signed_out", "wider": wider });
-            // One who was not signed in has no files to forget, and would load the site again.
-            let forget = session::had(state, &jar).then_some([FORGET]);
-            let jar = session::end(state, jar);
-            return (StatusCode::UNAUTHORIZED, forget, jar, Json(said)).into_response();
-        }
+    let wait = match error {
+        github::Error::RateLimited(wait) => wait,
+        _ => None,
+    };
+    let (status, kind, said) = told(error);
+    if status == StatusCode::UNAUTHORIZED {
+        let said = json!({ "error": said, "kind": kind, "wider": state.config.wider() });
+        // One who was not signed in has no files to forget, and would load the site again.
+        let forget = session::had(state, &jar).then_some([FORGET]);
+        let jar = session::end(state, jar);
+        return (status, forget, jar, Json(said)).into_response();
+    }
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        let body = json!({ "error": said, "kind": kind, "retry_after": wait });
+        let headers = [(header::RETRY_AFTER, wait.unwrap_or(300).to_string())];
+        return (status, jar, headers, Json(body)).into_response();
+    }
+    (status, jar, Json(json!({ "error": said, "kind": kind }))).into_response()
+}
+
+/// The status a request that failed is answered with, the kind of what went wrong, and what is
+/// said of it.
+fn told(error: github::Error) -> (StatusCode, &'static str, String) {
+    match error {
+        github::Error::SignedOut => (
+            StatusCode::UNAUTHORIZED,
+            "signed_out",
+            "signed out".to_owned(),
+        ),
         github::Error::NotFound => (
             StatusCode::NOT_FOUND,
             "not_found",
@@ -926,16 +947,14 @@ fn refused(state: &State, jar: CookieJar, error: github::Error) -> Response {
             let when = wait.map_or("a few minutes".to_owned(), minutes);
             let said =
                 format!("GitHub's rate limit for your account is used up. Try again in {when}.");
-            let body = json!({ "error": said, "kind": "rate_limited", "retry_after": wait });
-            let after = wait.unwrap_or(300).to_string();
-            let headers = [(header::RETRY_AFTER, after)];
-            return (StatusCode::TOO_MANY_REQUESTS, jar, headers, Json(body)).into_response();
+            (StatusCode::TOO_MANY_REQUESTS, "rate_limited", said)
         }
         github::Error::Lost => (
             StatusCode::BAD_GATEWAY,
             "failed",
             github::NO_ANSWER.to_owned(),
         ),
+        github::Error::Held(said) => (StatusCode::CONFLICT, "held", said),
         github::Error::Failed(said) | github::Error::GaveUp(said) => {
             tracing::warn!("detente: {said}");
             (StatusCode::BAD_GATEWAY, "failed", said)
@@ -944,8 +963,7 @@ fn refused(state: &State, jar: CookieJar, error: github::Error) -> Response {
             tracing::warn!("detente: {said}");
             (StatusCode::BAD_GATEWAY, "unsure", said)
         }
-    };
-    (status, jar, Json(json!({ "error": said, "kind": kind }))).into_response()
+    }
 }
 
 fn answer(state: &State, jar: CookieJar, read: Result<impl Serialize, github::Error>) -> Response {
@@ -1223,7 +1241,7 @@ impl Repo {
 }
 
 /// A pull request named in a path.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Named {
     owner: String,
     repo: String,
@@ -3103,6 +3121,9 @@ enum Act {
         /// The merge or squash commit's title and message, when not GitHub's own.
         title: Option<String>,
         message: Option<String>,
+        /// Whether the branch is deleted once it is merged.
+        #[serde(default)]
+        tidy: bool,
     },
     Edit {
         /// Left out, it stays as it is.
@@ -3284,13 +3305,13 @@ async fn act(
             commit,
             title,
             message,
+            tidy,
         } => {
             let sent = match merging(&method, &commit, title, message) {
                 Ok(sent) => sent,
                 Err(said) => return bad(jar, said),
             };
-            let done = github::put(&state, token, &format!("{repo}/pulls/{n}/merge"), sent).await;
-            done.map(|d| json!({ "merged": d["merged"] }))
+            branch::merge(&state, token, &named, sent, tidy).await
         }
         Act::AutoMerge { id, method } => {
             if !id_ok(&id) || method.as_deref().is_some_and(|m| !METHODS.contains(&m)) {
