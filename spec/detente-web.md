@@ -1036,3 +1036,9 @@ the first row that was on the screen, or the next one still in it, where it was.
 
 What was being written on a pull request when it was opened is named under its title ("You were writing on
 a.go, line 270"), each a tap that goes to its box, until it is sent or removed.
+
+### DWEB-138
+Under "Reviewers", how a review stands leads to what its author wrote with it in the conversation, or else to what
+they wrote last. Beside it, and at the end of each review with a text, are the comments its author began on the lines
+("5 comments, 2 open"), which lead to the first open one. A comment on a file that is no longer changed is on GitHub,
+which the page then says.

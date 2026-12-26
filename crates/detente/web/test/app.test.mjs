@@ -3524,6 +3524,47 @@ test("an approval stands though its author commented since, and what is left out
   assert.deepEqual([offers("Reviewers"), offers("Assignees")], [["bo"], ["ann", "bo"]]);
 });
 
+test("who reviews leads to their review and threads, and a review to its own", async () => {
+  const review = (state, login, databaseId) => ({ state, author: login && { login }, databaseId });
+  const wrote = (n, login, state, bodyHTML) => ({ id: `PRR_${n}`, url: `https://github.com/o/r/pull/7#pullrequestreview-${n}`, submittedAt: when, createdAt: when, state, bodyHTML, author: { login } });
+  const by = (id, login, of, extra = {}) => thread({ id, comments: { totalCount: 1, nodes: [said(`<p>${id}</p>`, { id: `PRRC_${id}`, url: `https://github.com/o/r/pull/7#discussion_r${id}`, author: { login } })] },
+    hunk: { nodes: [{ diffHunk: "@@ -1 +1 @@\n+x", pullRequestReview: { id: of } }] }, ...extra });
+  const p = pull({
+    latestReviews: { nodes: [review("CHANGES_REQUESTED", "bo", 4), review("COMMENTED", "cy", 6), review("APPROVED", "di", 8), review("APPROVED", null, 9)] },
+    reviews: { totalCount: 4, nodes: [wrote(4, "bo", "CHANGES_REQUESTED", "<p>Please squash</p>"), wrote(5, "bo", "COMMENTED", "<p>And this</p>"), wrote(6, "cy", "COMMENTED", ""), wrote(7, "di", "COMMENTED", "<p>Nice</p>")] },
+    reviewThreads: { totalCount: 5, nodes: [by("1", "bo", "PRR_4", { isResolved: true }), by("2", "bo", "PRR_4", { isOutdated: true, line: null }), by("3", "bo", "PRR_4"),
+      by("4", "bo", "PRR_5"), by("5", "cy", "PRR_6", { path: "gone.rs", isResolved: true })] },
+  });
+  const given = answers(p, [file("a.rs")]);
+  given["/api/thread/3/resolve"] = { isResolved: true };
+  const { view, window, scrolled } = await page("/pr/o/r/7", given);
+  await settle(window);
+  const rows = () => [...detail(view, "Reviewers").querySelectorAll(".check")].map((c) => [...c.querySelectorAll("button.plain:not(.beside > *)")].filter((b) => !b.hidden).map((b) => b.textContent));
+  assert.deepEqual(rows().slice(0, 4), [["changes requested", "4 comments, 3 open"], ["1 comment"], ["approved"], []]);
+  const talk = card(view, "Conversation");
+  const from = (n) => [...view.querySelector(`#pullrequestreview-${n}`).querySelectorAll(":scope > button.plain")].filter((b) => !b.hidden).map((b) => b.textContent);
+  assert.deepEqual([from(4), from(5), from(7)], [["3 comments, 2 open"], ["1 comment, 1 open"], []]);
+  // Who refused leads to what they wrote with it, not to what they said since, and who said it elsewhere to that.
+  talk.open = false;
+  button(detail(view, "Reviewers"), "changes requested").click();
+  assert.deepEqual([scrolled.at(-1).id, talk.open], ["pullrequestreview-4", true]);
+  button(detail(view, "Reviewers"), "approved").click();
+  assert.equal(scrolled.at(-1).id, "pullrequestreview-7");
+  // Its threads lead to the first that is open, on lines that are still there.
+  button(view.querySelector("#pullrequestreview-4"), "3 comments, 2 open").click();
+  await settle(window);
+  assert.equal(scrolled.at(-1).querySelector(".said").id, "discussion_r3");
+  // They count as they are resolved.
+  button(scrolled.at(-1), "Resolve").click();
+  await settle(window);
+  assert.deepEqual([from(4), rows()[0]], [["3 comments, 1 open"], ["changes requested", "4 comments, 2 open"]]);
+  // One on a file that is no longer changed is not here.
+  button(detail(view, "Reviewers"), "1 comment").click();
+  await settle(window);
+  assert.equal(view.querySelector(".missed").textContent, "The comment linked to is not shown here. Open on GitHub");
+  assert.equal(view.querySelector(".missed a").href, "https://github.com/o/r/pull/7#discussion_r5");
+});
+
 test("reviewers are requested and labels changed", async () => {
   const given = answers(pull({ labels: { nodes: [{ name: "bug" }] } }), [file("a.rs")]);
   given["/api/pull/o/r/7/labels"] = [{ name: "bug" }, { name: "docs" }];
