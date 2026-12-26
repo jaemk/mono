@@ -2492,6 +2492,13 @@
       el("details", { class: "quiet" }, el("summary", { class: "small muted" }, tally), ...quiet.map((r) => r.row)));
   }
 
+  /** Says `what` could not be read of a page that shows without it, which `again` asks for (DWEB-145). */
+  function lacking(what, again) {
+    const status = el("span", { role: "status" });
+    const retry = el("button", { type: "button", on: { click: () => act([retry], status, again) } }, "Try again");
+    return el("p", { class: "pad small wait" }, `${what} `, retry, " ", status);
+  }
+
   /**
    * The runs of a pull request's head that wait for a person, which its checks do not say: read
    * after the page shows, and nothing when there are none.
@@ -2521,13 +2528,17 @@
     };
     let of = null;
     const draw = () => {
-      if (pull.state !== "OPEN" || !pull.headRefOid || of === pull.headRefOid + rollup(pull)?.state) return;
+      if (pull.state !== "OPEN" || !pull.headRefOid || of === pull.headRefOid + rollup(pull)?.state) return null;
       of = pull.headRefOid + rollup(pull)?.state;
-      ask(`/api/repo/${repoShown()}/runs?head=${pull.headRefOid}`).then(({ runs }) => {
+      return ask(`/api/repo/${repoShown()}/runs?head=${pull.headRefOid}`).then(({ runs }) => {
         const [unapproved, deploys] = [true, false].map((is) => runs.filter((run) => (run.state === "ACTION_REQUIRED") === is));
         holder.replaceChildren(...present([unapproved.length > 0 && approval(unapproved), ...deploys.map((run) => el("p", { class: "pad waits" },
           el("b", {}, run.workflow), " waits to deploy. ", el("a", { class: "button", href: at(run) }, "Review")))]));
-      }).catch(() => {});
+      }).catch((error) => {
+        of = null;
+        // One who may not read them has none to approve.
+        if (![403, 404].includes(error.status)) holder.replaceChildren(lacking("Whether workflows wait for approval could not be read.", draw));
+      });
     };
     draw();
     page.parts.push(draw);
@@ -6025,8 +6036,9 @@
    */
   async function pullPage(path, current, again = null) {
     const api = `/api/pull/${path}`;
-    // Marks are no reason to show nothing.
-    const marks = ask(`${api}/viewed?changed=true`).catch(() => ({ viewed: [], changed: [] }));
+    const readMarks = () => ask(`${api}/viewed?changed=true`);
+    // They are no reason to show nothing.
+    const marks = readMarks().catch(() => ({ viewed: [], changed: [], failed: true }));
     const asked = [];
     /** Asks for a page of the files, once: one that fails is said when it is its turn. */
     const askFiles = (n) => {
@@ -6058,6 +6070,7 @@
     remember(user, { path: `/pr/${known}`, repo: known.replace(/\/\d+$/, ""), number: pull.number, title: pull.title, updated: pull.updatedAt });
     const list = el("div", {});
     const index = el("div", {});
+    const unmarked = el("div", {});
     // As high as the screen, so what is over the files is gone to before they are here.
     const progress = el("p", { class: "pad muted filling", role: "status" }, "Loading files...");
     const page = { api, pull, user, pending: pendingStore(known, () => page.pull.headRefOid, user), writing: writingStore(known, user), said: again?.said,
@@ -6231,7 +6244,7 @@
       talk, waitingRuns(pull, page), live(page, () => checks(pull, page), () => JSON.stringify([rollup(pull), pull.required])),
       details(page, reviewers(pull, page), assignees(pull, page), labels(pull, page), milestone(pull, page), closes(pull), notified(pull, page), locking(pull, page)),
       ranges.commits, ranges.element,
-      el("div", { class: "columns" }, index, el("div", {}, wrapToggle(list, false, page, () => sections, () => load(early)), page.suggestions.box, list, progress)),
+      el("div", { class: "columns" }, index, el("div", {}, unmarked, wrapToggle(list, false, page, () => sections, () => load(early)), page.suggestions.box, list, progress)),
       ranges.steps, stackSteps(page), review, mergeBox(page), banner, page.finder.element);
     readerAt = placed;
     ranges.open(!again && !was && !location.hash);
@@ -6275,6 +6288,15 @@
     const viewed = new Set(marked.viewed);
     page.viewed = viewed;
     page.stale = new Set(marked.changed);
+    if (marked.failed) {
+      unmarked.append(lacking("Which files you viewed could not be read.", async () => {
+        const { viewed: before, changed } = await readMarks();
+        for (const path of before) viewed.add(path);
+        page.stale = new Set(changed);
+        unmarked.replaceChildren();
+        await load(early);
+      }));
+    }
     // The newest commit's changes take comments while it is the newest: asked as one is sent,
     // as what was pushed is otherwise known within a minute.
     const newest = {

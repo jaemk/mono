@@ -7702,6 +7702,42 @@ test("a pull request says which of its runs wait for a person, and its checks le
   assert.equal(closed.view.querySelector(".waits"), null);
 });
 
+test("what a pull request shows without says that it could not be read, and is asked for again", async () => {
+  const runs = `/api/repo/o/r/runs?head=${COMMIT}`;
+  const viewed = "/api/pull/o/r/7/viewed?changed=true";
+  const failed = [502, { error: "GitHub answered 502." }];
+  const given = { ...answers(pull({ id: "P1", headRefOid: COMMIT }), [file("a.rs"), file("b.rs"), file("c.rs")]), "/api/viewed": { viewed: true } };
+  const read = given[viewed];
+  Object.assign(given, { [runs]: failed, [viewed]: failed });
+  const { view, window, bar } = await page("/pr/o/r/7", given);
+  await settle(window);
+  const says = () => [...view.querySelectorAll("p.wait")].map((p) => p.textContent).filter((text) => /could not be read/.test(text));
+  const again = async (what) => {
+    button([...view.querySelectorAll("p.wait")].find((p) => p.textContent.includes(what)), "Try again").click();
+    for (let i = 0; i < 4; i++) await settle(window);
+  };
+  assert.deepEqual(says(), ["Whether workflows wait for approval could not be read. Try again ", "Which files you viewed could not be read. Try again "]);
+  assert.equal(view.querySelectorAll("section.file").length, 3, "the page shows without");
+  await again("Which files");
+  assert.match(says()[1], /GitHub answered 502\./);
+  // What was marked meanwhile stays so.
+  view.querySelector("section.file .tick").click();
+  await settle(window);
+  given[viewed] = { ...read, viewed: ["b.rs"], changed: ["c.rs"] };
+  await again("Which files");
+  assert.deepEqual([...view.querySelectorAll("section.file .tick")].map((mark) => mark.getAttribute("aria-pressed")), ["true", "true", "false"]);
+  assert.match(view.querySelectorAll("section.file")[2].textContent, /changed since viewed/);
+  assert.ok(bar.querySelector("[aria-label='Next file not viewed (1)']"));
+  assert.equal(says().length, 1);
+  given[runs] = { runs: [aRun()] };
+  await again("Whether workflows");
+  assert.deepEqual([says(), /release waits to deploy/.test(view.textContent)], [[], true]);
+  // One who may not read the runs has none to approve.
+  const reader = await page("/pr/o/r/7", { ...given, [viewed]: read, [runs]: [403, { error: "no" }] });
+  await settle(reader.window);
+  assert.doesNotMatch(reader.view.textContent, /could not be read/);
+});
+
 test("workflows that wait for approval are one box, and one tap approves them all", async () => {
   const runs = ["Lint", "Tests", "Code Scanning"].map((workflow, i) => aRun({ id: 20 + i, workflow, state: "ACTION_REQUIRED" }));
   const given = { ...answers(pull({ headRefOid: COMMIT }), [file("a.rs")]), [`/api/repo/o/r/runs?head=${COMMIT}`]: { runs } };
