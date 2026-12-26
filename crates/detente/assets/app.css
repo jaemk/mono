@@ -438,6 +438,7 @@ p[role=status]:empty { display: none; }
 .mark { flex: 1; max-width: 480px; }
 /* What it has beside a long name goes under it. */
 .file .path { flex: 1 1 60%; min-width: 0; overflow-wrap: anywhere; }
+.file .facts > :empty { display: none; }
 .diff { font: var(--code-size, 12px)/1.5 ui-monospace, Menlo, Consolas, monospace; }
 .diff.pending { background: repeating-linear-gradient(var(--bg) 0 12px, var(--panel) 12px 24px, var(--bg) 24px 36px) 16px 12px / 60% 108px no-repeat; }
 .hide-done .thread.done { display: none; }
@@ -503,12 +504,16 @@ p[role=status]:empty { display: none; }
    as a line's tabs are counted from where the rest of it starts. */
 .ln .c {
   --tab: var(--tab-width, 4);
-  --in: min(round(up, (var(--tabs, 0) * var(--tab) + var(--spaces, 0)) * 1ch, var(--tab) * 1ch) + var(--tab) * 1ch,
+  --in: min(round(up, (var(--tabs, 0) * var(--tab) + var(--spaces, 0)) * 1ch - var(--out, 0ch), var(--tab) * 1ch) + var(--tab) * 1ch,
     round(down, min(24ch, 45vw), var(--tab) * 1ch));
   flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: var(--tab);
-  padding: 0 8px 0 var(--in); text-indent: calc(var(--in) * -1);
+  padding: 0 8px 0 var(--in); text-indent: calc(var(--in) * -1 - var(--out, 0ch));
 }
-@media (max-width: 600px) { .ln .c { --tab: var(--tab-width, 2); } }
+@media (max-width: 600px) {
+  .ln .c { --tab: var(--tab-width, 2); }
+  /* 4 spaces are as wide as a tab: the rest of them is under the sign. Not after tabs, which are counted from where the line starts. */
+  .fours .c { --out: calc(var(--spaces, 0) * (1 - min(1, var(--tabs, 0))) * max(0, 1 - var(--tab) / 4) * 1ch); }
+}
 /* All lines are as long as the longest. Their numbers, the button to comment on them, and what is
    between them stay in view. */
 .nowrap { container-type: inline-size; }
@@ -519,7 +524,7 @@ p[role=status]:empty { display: none; }
 .nowrap .ln .n { position: sticky; left: 0; z-index: 1; background: inherit; }
 .nowrap .ln .pick { position: sticky; flex: none; align-self: center; margin: -22px 0 -22px auto; }
 .indent { white-space: pre; }
-.nowrap .ln .c { white-space: pre; overflow-wrap: normal; padding-left: 0; text-indent: 0; }
+.nowrap .ln .c { white-space: pre; overflow-wrap: normal; padding-left: 0; text-indent: calc(var(--out, 0ch) * -1); }
 /* A keyword's or a string's color is hard to read on these. */
 mark.w, mark.w span { color: var(--text); }
 mark.w { border-radius: 2px; }
@@ -539,7 +544,14 @@ mark.w { border-radius: 2px; }
   min-height: 0; padding: 0 4px 0 0; border: 0; background: none; color: var(--accent);
   font: inherit; line-height: inherit; cursor: pointer;
 }
-@media (pointer: coarse) { .gap .show { padding: 8px 10px 8px 0; } }
+.gap:has(> .show) { display: flex; align-items: center; }
+.gap > .show { flex: none; padding-right: 10px; }
+.gap > .more { display: flex; align-items: center; justify-content: center; width: 34px; padding: 0; }
+.gap > .more:first-child { margin-left: -9px; }
+.gap > .more .icon { width: 17px; height: 17px; }
+.gap > .more + :not(.more) { margin-left: 4px; }
+.gap > .in { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+@media (pointer: coarse) { .gap .show { padding-block: 8px; } .gap > .more { width: 40px; min-height: 40px; } }
 .ln { position: relative; }
 .ln span.n { cursor: default; }
 .ln a.n { color: var(--muted); text-decoration: none; }
@@ -678,7 +690,7 @@ h1.crumbs a { text-decoration: none; }
 .at-ref .icon { width: 15px; height: 15px; vertical-align: -0.2em; }
 .whole .by b { color: var(--text); font-weight: 600; }
 .whole .by .why { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.ln.at { background: light-dark(#fff3c4, #3b3011); }
+.ln.at { background: light-dark(#fff3c4, #33290e); }
 .ln.at .n { color: inherit; }
 @media (hover: hover) {
   .node:hover, .others a:hover { background-color: var(--panel); }
@@ -790,8 +802,23 @@ button.good.primary.busy::after { border-color: var(--bg) transparent var(--bg) 
 .stands > .icon { flex: none; width: 20px; height: 20px; margin-top: 2px; stroke-width: 3; }
 .stands:not(.good, .merged)::before { content: ""; flex: none; width: 10px; height: 10px; margin: 7px 5px 0; border-radius: 50%; background: currentColor; }
 .stands.merged { color: light-dark(#7a3cc4, #b083f0); font-weight: 600; }
-.compose > .buttons > .look { min-height: 44px; padding: 8px 8px 8px 2px; }
-.compose:has(> textarea:placeholder-shown) > .buttons > .look { display: none; }
+/* One row at 360px, with slack for a wider font. */
+.aids { display: flex; align-items: center; margin-top: -8px; font: 15px/1.45 system-ui, sans-serif; }
+.aids > button { min-height: 44px; padding: 8px 6px; }
+.aids > button:last-child { margin-right: -6px; }
+.marks { display: flex; margin: 0 auto 0 -8px; }
+.marks + button { margin-left: auto; }
+.marks > button { flex: none; width: 36px; min-height: 44px; padding: 0; border: 0; background: none; color: var(--muted); }
+.marks > :last-child:has(> span) { color: var(--accent); }
+.marks span { display: none; }
+@media (max-width: 339px) { .marks > button { width: 31px; } }
+@media (min-width: 380px) {
+  .marks > :has(> span) { width: auto; padding: 0 8px; font-size: 15px; text-decoration: underline; }
+  .marks span { display: inline; }
+  .marks .icon:has(+ span) { display: none; }
+}
+@media (hover: hover) { .marks > button:hover { color: var(--accent); } }
+:is(.thread, #review) .compose:not(.used):has(> textarea:placeholder-shown) > .aids { display: none; }
 :is(.thread, #review) .compose:not(.used) > textarea:placeholder-shown { min-height: 44px; height: 44px; }
 .compose.quiet:not(.used):has(> textarea:placeholder-shown) > .buttons { display: none; }
 .lead { display: flex; margin-top: 8px; }
@@ -816,7 +843,7 @@ button.good.primary.busy::after { border-color: var(--bg) transparent var(--bg) 
   .sure.merging > .buttons > *, #merge > .pad > .buttons > *, .rest > .buttons:not(.sure) > * { flex: 1 1 40%; }
   /* In one row, as those under a file. */
   #review .compose > .buttons { gap: 6px; }
-  #review .compose > .buttons > button:not(.look) { flex: 1 1 auto; padding: 8px 4px; font-size: clamp(13px, 4vw, 16px); }
+  #review .compose > .buttons > button { flex: 1 1 auto; padding: 8px 4px; font-size: clamp(13px, 4vw, 16px); }
 }
 textarea {
   display: block; width: 100%; min-height: 88px; padding: 8px 10px; resize: vertical;
@@ -840,11 +867,24 @@ textarea {
 .buttons > input[type=text] { flex: 1 1 180px; min-width: 0; max-width: 400px; }
 .buttons > input[type=text]:has(+ .primary) { flex-basis: 100%; }
 .diff .buttons { font: 15px/1.45 system-ui, sans-serif; }
-#bar {
+#bar, .finding {
   position: fixed; inset: auto 0 0 0; display: flex; gap: 8px; z-index: 2;
   padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
   background: var(--bg); border-top: 1px solid var(--line);
 }
+/* In place of the bar, over the menus of the files. */
+body:has(.finding:not([hidden])) #bar { visibility: hidden; }
+.finding { z-index: 4; align-items: center; }
+.finding > input { flex: 1 1 0; min-width: 0; max-width: 480px; }
+.finding > [role=status] { flex: none; }
+.finding > button { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 44px; padding: 0; }
+.finding > button > .icon { width: 20px; height: 20px; }
+@media (max-width: 350px) {
+  .finding { gap: 5px; padding-left: 8px; padding-right: 8px; }
+  .finding > input { padding: 8px; }
+  .finding > button { width: 38px; }
+}
+::highlight(found) { background-color: light-dark(#ffd24d, #8a6a00); color: light-dark(#1b1f24, #fff); }
 #bar > button, .ways { flex: 1 1 auto; }
 #bar > button, .ways button { padding: 8px 2px; white-space: nowrap; font-size: 15px; }
 /* Back and on, as one button of two halves. */

@@ -114,6 +114,19 @@ const own = () => ({ ...fixture.pull, number: OWN, viewerDidAuthor: true, viewer
   commits: { ...fixture.pull.commits, totalCount: 1 }, comments: { totalCount: 0, nodes: [] }, reviews: { totalCount: 0, nodes: [] }, reviewThreads: { totalCount: 0, nodes: [] },
   reviewRequests: { nodes: [] }, latestReviews: { nodes: [] }, latestOpinionatedReviews: null, linked: null, milestone: null, body: "It says **who** is asked." });
 
+// Code set in deep, by 4 spaces a level, far into its file.
+const DEEP = { path: "script/label_assets.py", status: "modified", additions: 4, deletions: 1, patch: `@@ -162,9 +162,12 @@ def label_assets(paths, labels, dry_run=False):
+     for path in paths:
+         for label in labels:
+             try:
+-                asset = upload(path, label, timeout=30)
++                asset = upload(path, label, timeout=30, retries=3, checksum=digests[path])
++                if asset.state != "uploaded":
++                    for other in asset.release.assets_named(label):
++                        raise AssetError(f"{path} was not uploaded as {label}")
+             except AssetError as error:
+                 failed.append((path, label, error))
+     return failed` };
 const { author, comments, createdAt, bodyHTML } = fixture.pull;
 const TASKS = [["x", "Read the tree once"], [" ", "Batch the blobs with GraphQL, 100 at a time, and spill the largest ones to disk"], [" ", "Say how far along it is"]];
 const ISSUE = {
@@ -207,7 +220,7 @@ function answer(url) {
   if (at.endsWith("/stack")) return { [STACKED]: STACK, [CHAINED]: CHAIN }[at.split("/").at(-2)];
   if (/^\/api\/pull\/[^/]+\/[^/]+\/\d+(\/said)?$/.test(at)) return at.includes(HELD) ? held() : at.includes(OWN) ? own() : at.includes(STACKED) || at.includes(CHAINED) ? { ...inStack(Number(at.split("/")[5])), ...(merged && { state: "MERGED" }) } : fixture.pull;
   if (at.startsWith("/api/repo/") && at.endsWith("/files")) return { files: FILES, more: false };
-  if (at.endsWith("/files")) return fixture.files;
+  if (at.endsWith("/files")) return at.includes(OWN) ? [DEEP, ...fixture.files] : fixture.files;
   if (at.endsWith("/range")) {
     if (url.searchParams.get("from")) return SINCE;
     const commit = COMMITS.find((c) => c.sha.startsWith(url.searchParams.get("to")));
@@ -486,6 +499,20 @@ function answer(url) {
   await open(`/pr/cli/cli/${OWN}`, ".ln");
   await page.locator("details.card", { hasText: "Description" }).locator("summary").first().click();
   await shot("own");
+  await page.getByRole("button", { name: /^Edit title/ }).click();
+  await page.locator(".edit > input").fill("Speed up skill installs, add nested files");
+  await page.locator(".edit").getByRole("button", { name: "Cancel" }).click();
+  await shot("title-edit");
+  await page.getByRole("button", { name: "Discard" }).click();
+  await to(".file:has(.fours)");
+  await shot("deep");
+  await page.locator("#bar > button", { hasText: "More" }).click();
+  await page.getByRole("button", { name: "Find in the changes" }).click();
+  await page.keyboard.type("frontmatter");
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: "Next line found" }).click();
+  await shot("found");
+  await page.getByRole("button", { name: "Stop finding" }).click();
   await page.locator("#bar > button", { hasText: "Merge" }).click();
   await page.locator("#bar > button", { hasText: "More" }).click();
   await shot("own-end");
