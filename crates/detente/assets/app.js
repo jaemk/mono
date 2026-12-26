@@ -565,23 +565,28 @@
   const CAME = window.performance.getEntriesByType?.("navigation")[0]?.type;
   /** Where the page being read is to be shown, until it is or the reader moved. */
   let bound = null;
-  /** What a list shown has on the screen: its rows, or its cards where it is of those. */
-  const rowsShown = () => [...$("view").querySelectorAll("a.row, .row a, summary")].filter((row) => !row.closest("[hidden], details:not([open]) > .body"));
-  const rowName = (row) => row.getAttribute("href") || row.textContent;
-  /** How much of the list shown is read, and where its first rows on the screen are: the first may be gone by the time it is come back to. */
+  /** What the page shown has that can be found again: the rows of a list, or its cards where it is of those, and of any other page also what has an id. */
+  const rowsShown = () => [...$("view").querySelectorAll(`a.row, .row a, .hit > a, summary${listed ? "" : ", [id]"}`)].filter((row) => !row.closest("[hidden], details:not([open]) > .body"));
+  const rowName = (row) => row.getAttribute("href") || row.id || row.textContent;
+  /** How much of the list shown is read, how far down the page is, and where its first rows on the screen are: the first may be gone by the time it is come back to. */
   function listAt() {
     if (window.scrollY < 1 && !deep.size) return null;
     const placed = rowsShown().map((row) => [row, row.getBoundingClientRect()]).filter(([, at]) => at.bottom > 0).slice(0, 5);
-    return { pages: [...deep], rows: placed.map(([row, at]) => [rowName(row), Math.round(at.top)]) };
+    return { pages: [...deep], down: window.scrollY, rows: placed.map(([row, at]) => [rowName(row), Math.round(at.top)]) };
   }
-  /** Puts the list shown to where `listAt` said. */
-  function backToRow({ rows }) {
+  /** Puts the page shown to where `listAt` said. */
+  function backToRow({ down = 0, rows }) {
     const shown = new Map(rowsShown().reverse().map((row) => [rowName(row), row]));
-    const [name, top] = rows.find(([name]) => shown.has(name)) || [];
-    const off = name ? shown.get(name).getBoundingClientRect().top - top : 0;
-    if (off) window.scrollBy(0, off);
+    const [name, top] = rows.find(([name]) => shown.get(name)?.getBoundingClientRect().height) || [];
+    const go = () => {
+      const off = name ? shown.get(name).getBoundingClientRect().top - top : down - window.scrollY;
+      if (off) window.scrollBy(0, off);
+    };
+    go();
+    // What is made only now that it is near may be higher than was thought.
+    if (arrive()) go();
   }
-  const leaving = () => lastAt.keep(address(), bound || (listed ? listAt() : readerAt()));
+  const leaving = () => lastAt.keep(address(), bound || (ofPull ? readerAt() : listAt()));
   window.addEventListener("pagehide", leaving);
 
   /**
@@ -4370,11 +4375,12 @@
     const [path, side, start, line] = name.split("\n");
     if (side) return { on: spotIn(baseName(path), Number(start), Number(line)), go: () => page.toComment(path, side, Number(line)) };
     if (name === "review") return { what: "your review", go: leads(page, () => $("view").querySelector("#review")) };
+    if (name === "comment" && page.toWrite) return { what: "a comment", go: page.toWrite };
     const thread = page.pull.reviewThreads?.nodes.find((t) => name === `reply ${t.id}`);
     return thread && { what: "a reply", on: spotIn(baseName(thread.path), thread.startLine, thread.line), go: () => page.toThread(thread) };
   }
 
-  /** What was being written when the pull request was opened, until it is sent or removed: each leads to its box (DWEB-137). */
+  /** What was being written when the pull request or the issue was opened, until it is sent or removed: each leads to its box (DWEB-137). */
   function unfinished(page) {
     const holder = el("p", { class: "small muted" });
     const were = page.writing.names();
@@ -5399,6 +5405,19 @@
     }, { rootMargin: "1500px" });
     waiting.set(element, f);
     watcher.observe(element);
+  }
+  /** Does at once what waits for elements that are near the screen now: whether there was any. */
+  function arrive() {
+    const here = [...waiting].filter(([element]) => {
+      const { top, bottom } = element.getBoundingClientRect();
+      return element.isConnected && bottom > -1500 && top < window.innerHeight + 1500;
+    });
+    for (const [element, f] of here) {
+      watcher.unobserve(element);
+      waiting.delete(element);
+      f();
+    }
+    return here.length > 0;
   }
 
   /**
@@ -7682,12 +7701,14 @@
         box.scrollTop = Math.max((box.scrollHeight * (Number(line) - 1)) / box.value.split("\n").length - box.clientHeight / 3, 0);
       } else if (roomy()) box.focus({ preventScroll: true });
     }
+    /** Ends once the readme of the directory shown is, which comes after its entries. */
+    let readmeHere = null;
     /** A directory's entries, which the tree has in a narrow window, and what its readme says. */
     async function directory(path, is) {
       const all = await entries(path);
       const readme = all.find((e) => !e.dir && /^readme(\.(md|markdown|rst|adoc|org|txt))?$/i.test(e.name));
       const about = el("div", {});
-      if (readme) rendered(readme.path).then((made) => {
+      readmeHere = readme && rendered(readme.path).then((made) => {
         if (is()) about.replaceChildren(el("section", { class: "readme box" }, el("h2", {}, el("a", { href: to(readme.path) }, readme.name)), made));
       }, () => {});
       return [all.length ? el("div", { class: "listing" }, all.map((e) => el("a", { class: `row entry ${e.dir ? "dir" : fileKind(e.name)}`, href: to(e.path) },
@@ -7706,11 +7727,14 @@
         history.replaceState({ top: window.scrollY }, "");
         history.pushState(null, "", to(path) + hash);
       }
+      // Something else is gone to than where the page was left.
+      if (push || top !== null) bound = null;
       shown = path;
       masthead();
       document.title = `${path || repo} - ${at}`;
       if (!roomy()) box.classList.remove("turned");
       body.classList.add("stale");
+      readmeHere = null;
       const parts = path ? path.split("/") : [];
       const last = el("div", { class: "latest small muted" });
       const facts = el("span", { class: "muted small" });
@@ -7773,6 +7797,12 @@
         history.replaceState(history.state, "", to(path) + (n < 0 ? "" : `#L${n + 1}`));
       }
       const line = markLines();
+      if (bound || top !== null) {
+        await readmeHere;
+        if (!is()) return;
+        // One who read on meanwhile is not taken back.
+        if (bound && window.scrollY > 0) bound = null;
+      }
       if (top !== null) window.scrollTo(0, top);
       else if (line) line.scrollIntoView({ block: "center" });
       else if (path && !roomy() && !box.classList.contains("reading")) tree.querySelector("[aria-selected=true]")?.scrollIntoView({ block: "nearest" });
@@ -8244,6 +8274,8 @@
 
   /** Whether the page shown is a list, which is read again when come back to. */
   let listed = false;
+  /** Whether it is a pull request, which knows itself where its reader is. */
+  let ofPull = false;
   let hiddenAt = null;
   /**
    * Reads a list again when the page shows after `away` ms: it has likely changed. What is shown
@@ -8294,6 +8326,11 @@
     }]], [], page.writing.of("comment"));
     write.element.classList.add("quiet");
     page.quote = write.quote;
+    page.toWrite = !mute && (() => {
+      // It is as high as it will be once it is used.
+      write.text.focus({ preventScroll: true });
+      write.element.scrollIntoView({ block: "center" });
+    });
     const status = el("p", { class: "small", role: "status" });
     /** Closes the issue for the reason picked, or opens it again, saying first what is written. */
     const turn = () => {
@@ -8344,6 +8381,7 @@
       el("header", { class: "pad" },
         live(page, () => el("h1", {}, titled(issue.title, true), " ", el("span", { class: "muted" }, `#${issue.number}`))),
         live(page, () => el("div", { class: "facts small" }, chip(issue), issue.stateReason === "DUPLICATE" && issue.duplicateOf && el("span", {}, "of ", numberOf(issue.duplicateOf)), issue.issueType && el("span", {}, issue.issueType.name), by(issue.author, issue.createdAt, Date.now(), true))),
+        unfinished(page),
         issue.viewerCanUpdate && editPull(page)),
       live(page, () => issue.bodyHTML && description(page), () => issue.bodyHTML),
       details(page, assignees(issue, page), labels(issue, page), milestone(issue, page), notified(issue, page), locking(issue, page)),
@@ -8369,11 +8407,7 @@
     page.parts.at(-1)();
     const share = el("button", { type: "button", on: { click: () => act([share], status, () => shareLink(location.href)) } }, "Share");
     $("bar").replaceChildren(el("button", { type: "button", on: { click: () => $("view").scrollIntoView() } }, "Top"), latest,
-      ...present([!mute && el("button", { type: "button", on: { click: () => {
-        // It is as high as it will be once it is used.
-        write.text.focus({ preventScroll: true });
-        write.element.scrollIntoView({ block: "center" });
-      } } }, "Comment"), share]));
+      ...present([!mute && el("button", { type: "button", on: { click: page.toWrite } }, "Comment"), share]));
     $("bar").hidden = false;
     if (wasReadOnly()) readOnly();
     aim = () => {
@@ -8638,10 +8672,11 @@
     const run = /^\/run\/([^/]+)\/([^/]+)\/(\d+)$/.exec(location.pathname);
     const runs = /^\/runs\/([^/]+)\/([^/]+)$/.exec(location.pathname);
     listed = !pull && !issue && !commit && !compare && !browse && !run && !fresh && !opening && !account;
+    ofPull = Boolean(pull);
     if (!again) {
       deep.clear();
-      // A list that is opened, not come back to, starts at its top.
-      bound = !location.hash && (pull || (listed && ["back_forward", "reload"].includes(CAME))) ? lastAt.of(address()) : null;
+      // One that is opened, not come back to, starts at its top, but for a pull request.
+      bound = !location.hash && (pull || ["back_forward", "reload"].includes(CAME)) ? lastAt.of(address()) : null;
       for (const [name, pages] of bound?.pages || []) deep.set(name, pages);
       met.clear();
       masthead();
@@ -8669,7 +8704,7 @@
       : past ? { commits: commitsPage, releases: releasesPage, branches: branchesPage }[past[1]](past[2], past[3])
       : run ? runPage(run[1], run[2], run[3], current) : runs ? runsPage(runs[1], runs[2])
       : location.pathname === "/search" ? searchPage() : location.pathname === "/notifications" ? inboxPage(current, back) : home()), again && kept);
-    const to = listed && bound;
+    const to = !pull && bound;
     return reading.then(() => {
       if (!to || bound !== to || $("view").querySelector(":scope > .skeleton, :scope > .center")) return;
       backToRow(to);

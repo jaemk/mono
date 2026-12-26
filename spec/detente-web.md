@@ -1039,9 +1039,11 @@ Where the reader was on the last 20 pages is kept for the tab, by address, as th
 drops a hidden tab, and going back can read the page anew. A pull request opened again without a comment or a
 line in its address shows the same line of the same file at the same height (as DWEB-104 does), also when it was
 left before its files were there. A list that is reloaded or gone back to has as many pages as were shown, with
-the first row that was on the screen, or the next one still in it, where it was. Opened by a link it starts at its top.
+the first row that was on the screen, or the next one still in it, where it was. Any other page (an issue, a file, a
+commit, a run) is then as far down as it was, by the comment, the line, or the file that was on the screen. Opened by
+a link they start at their top.
 
-What was being written on a pull request when it was opened is named under its title ("You were writing on
+What was being written on a pull request or an issue when it was opened is named under its title ("You were writing on
 a.go, line 270"), each a tap that goes to its box, until it is sent or removed.
 
 ### DWEB-138
