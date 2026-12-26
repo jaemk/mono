@@ -69,6 +69,7 @@ ones they reviewed. Its one box opens what names a pull request or a repository 
 the repositories link, and signing out are at the foot. Every page has Refresh, as a home screen
 app has no reload, and a list is read again when the page shows after 5 minutes hidden or is gone back to
 (DWEB-102).
+A row of a list says when what it is of was updated (`updated 3h ago`), or opened where the list is sorted by that.
 Times are relative (`3h ago`, `2w ago`, `5mo ago`, `2y ago`) with the date as their title, a state is a
 colored chip (open, draft, merged, closed), and what a title has between backticks is code.
 

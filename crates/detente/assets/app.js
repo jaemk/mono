@@ -850,11 +850,15 @@
     src: `${user.avatarUrl}${user.avatarUrl.includes("?") ? "&" : "?"}s=40`,
     // One that does not load is not missed.
     on: { error: (event) => event.target.remove() } });
-  /** Who did something and how long ago, with the date when pointed at or held. */
-  const by = (user, when, now, leads = false) => {
+  /** Who did something and how long ago, with the date when pointed at or held; `did` says what when that is not plain. */
+  const by = (user, when, now, leads = false, did = "") => {
     if (user?.login) met.add(user.login);
-    return el("span", { class: "muted", title: new Date(when).toLocaleString() }, avatar(user), leads ? person(user) : who(user), `, ${ago(when, now)}`);
+    return el("span", { class: "muted", title: new Date(when).toLocaleString() }, avatar(user), leads ? person(user) : who(user), `, ${did}${ago(when, now)}`);
   };
+  /** Whose `one` of a list is, and when it was updated last, or opened where the search `q` sorts by that. */
+  const whose = (one, q) => (one.createdAt && /(^|\s)sort:created/.test(q)
+    ? by(one.author, one.createdAt, Date.now(), false, "opened ")
+    : by(one.author, one.updatedAt, Date.now(), false, "updated "));
   /** The name of `user`, which leads to their page (DWEB-96). An app has none: its picture's address says it is one. */
   const person = (user) => (/^[\w-]+$/.test(user?.login || "") && !/\/in\/\d/.test(user.avatarUrl || "")
     ? el("a", { class: "who", href: `/user/${user.login}` }, who(user)) : who(user));
@@ -1062,7 +1066,7 @@
    * A pull request in a list; in one `waiting` for a review, or of one repository, that is not said
    * of each. The one it is into is joined to it when that is the next of `all`, else named.
    */
-  function pullRow(pull, { waiting, within } = {}, all = [pull]) {
+  function pullRow(pull, { waiting, within, q } = {}, all = [pull]) {
     const repo = pull.repository.nameWithOwner;
     const path = `/pr/${repo}/${pull.number}`;
     const at = all.indexOf(pull);
@@ -1074,7 +1078,7 @@
       el("span", { class: "muted small" }, news(path, pull.updatedAt), `${within ? "" : `${repo} `}#${pull.number}`),
       el("b", {}, titled(pull.title)),
       el("span", { class: "facts small" },
-        by(pull.author, pull.updatedAt, Date.now()),
+        whose(pull, q),
         (pull.isDraft || (pull.state && pull.state !== "OPEN")) && chip(pull),
         stackMark(pull),
         below && el("span", { class: joined ? "unseen" : "muted" }, `on #${below.number}`),
@@ -1085,16 +1089,16 @@
         tags(pull.labels)));
   }
 
-  function issueRow(issue, { within } = {}) {
+  function issueRow(issue, { within, q } = {}) {
     const repo = issue.repository.nameWithOwner;
     const path = `/issue/${repo}/${issue.number}`;
     return el("a", { class: "row", href: path },
       el("span", { class: "muted small" }, news(path, issue.updatedAt), `${within ? "" : `${repo} `}#${issue.number}`),
       el("b", {}, titled(issue.title)),
       el("span", { class: "facts small" },
-        by(issue.author, issue.updatedAt, Date.now()),
+        whose(issue, q),
         issue.state !== "OPEN" && chip(issue),
-        el("span", { class: "muted" }, plural(issue.comments.totalCount, "comment")),
+        issue.comments.totalCount > 0 && el("span", { class: "muted" }, plural(issue.comments.totalCount, "comment")),
         tags(issue.labels)));
   }
 

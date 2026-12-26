@@ -5940,6 +5940,18 @@ test("rows updated since they were opened have a dot, but not for what the reade
   assert.deepEqual(updated(), [Date.parse(wrote), 5]);
 });
 
+test("a row says when it was updated, or opened in a list sorted by that", async () => {
+  const opened = new Date(Date.now() - 50 * 3600e3).toISOString();
+  const issue = { ...row(9), __typename: "Issue", state: "OPEN", createdAt: opened, comments: { totalCount: 0 } };
+  const facts = async (path, answer) => [...(await page(path, answer)).view.querySelectorAll("a.row .facts")].map((of) => of.textContent);
+  for (const [q, says] of [["x", "ann, updated 3h ago"], ["x sort:updated-asc", "ann, updated 3h ago"], ["x sort:created-asc", "ann, opened 2d ago"]]) {
+    const [pulls, issues] = [new URLSearchParams({ q }), new URLSearchParams({ q, issues: "true" })];
+    assert.ok((await facts(`/search?${pulls}`, { [`/api/search?${pulls}`]: { found: { issueCount: 1, nodes: [row(1, { createdAt: opened })] } } }))[0].startsWith(says), q);
+    // One without comments says nothing of them.
+    assert.deepEqual(await facts(`/search?${issues}`, { [`/api/search?${issues}`]: { found: { issueCount: 1, nodes: [issue] } } }), [says]);
+  }
+});
+
 test("pull requests and issues are searched for", async () => {
   const issue = { __typename: "Issue", number: 9, title: "Broken", url: "https://github.com/o/r/issues/9", state: "OPEN",
     updatedAt: when, repository: { nameWithOwner: "o/r" }, author: { login: "bo" }, comments: { totalCount: 1 } };
@@ -5948,7 +5960,7 @@ test("pull requests and issues are searched for", async () => {
   assert.equal(window.document.title, "repo:o/r is:open - search");
   const link = view.querySelector("a.row");
   assert.deepEqual([link.getAttribute("href"), link.target], ["/issue/o/r/9", ""]);
-  assert.match(link.textContent, /o\/r #9Brokenbo, 3h ago1 comment/);
+  assert.match(link.textContent, /o\/r #9Brokenbo, updated 3h ago1 comment/);
   const form = view.querySelector("form[role=search]");
   assert.equal(form.querySelector("input").value, "repo:o/r is:open");
   // The other kind, what is open or closed, and the order are a tap away.

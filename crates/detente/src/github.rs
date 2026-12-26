@@ -947,7 +947,7 @@ fragment repositoryRow on Repository {
 
 pub const ISSUE_ROW: &str = r#"
 fragment issueRow on Issue {
-  number title url state updatedAt
+  number title url state createdAt updatedAt
   repository { nameWithOwner }
   author { login avatarUrl }
   comments { totalCount }
@@ -957,7 +957,7 @@ fragment issueRow on Issue {
 /// What a list shows of each pull request, added to the queries listing them.
 pub const ROW: &str = r#"
 fragment row on PullRequest {
-  number title state isDraft updatedAt additions deletions changedFiles reviewDecision
+  number title state isDraft createdAt updatedAt additions deletions changedFiles reviewDecision
   baseRefName headRefName isCrossRepository
   repository { nameWithOwner defaultBranchRef { name } }
   author { login avatarUrl }
