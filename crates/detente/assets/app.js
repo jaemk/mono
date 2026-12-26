@@ -4976,11 +4976,16 @@
       const images = () => {
         const side = (label, path, ref) => {
           const img = el("img", { alt: `${label}: ${path}`, loading: "lazy" });
+          // A tap shows it at its own size.
+          const link = el("a", { target: "_blank", rel: "noopener", title: "Open the picture" }, img);
+          const figure = el("figure", {}, el("figcaption", { class: "small muted" }, label), link);
+          img.addEventListener("load", () => figure.classList.toggle("wide", img.naturalWidth > Math.max(300, img.naturalHeight)));
           Promise.resolve(ref).then((ref) => {
-            img.addEventListener("error", () => img.replaceWith(outside(onHub(path, ref), "View it on GitHub")));
+            img.addEventListener("error", () => link.replaceWith(outside(onHub(path, ref), "View it on GitHub")));
+            link.href = raw(path, ref);
             img.src = raw(path, ref);
           });
-          return el("figure", {}, el("figcaption", { class: "small muted" }, label), img);
+          return figure;
         };
         return el("div", { class: "images" },
           file.status !== "added" && side("Before", file.from || file.path, page.base()),
