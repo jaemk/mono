@@ -855,10 +855,10 @@ button.good.primary.busy::after { border-color: var(--bg) transparent var(--bg) 
 .pad:has(> .onward:empty:only-child) { display: none; }
 .stands.merged { color: light-dark(#7a3cc4, #b083f0); font-weight: 600; }
 /* One row at 360px, with slack for a wider font. */
-.aids { display: flex; align-items: center; margin-top: -8px; font: 15px/1.45 system-ui, sans-serif; }
+.aids { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; margin-top: -8px; font: 15px/1.45 system-ui, sans-serif; }
 .aids > button { min-height: 44px; padding: 8px 6px; }
 .aids > button:last-child { margin-right: -6px; }
-.marks { display: flex; margin: 0 auto 0 -8px; }
+.marks { display: flex; flex-wrap: wrap; margin: 0 auto 0 -8px; }
 .marks + button { margin-left: auto; }
 .marks > button { flex: none; width: 36px; min-height: 44px; padding: 0; border: 0; background: none; color: var(--muted); }
 .marks > :last-child:has(> span) { color: var(--accent); }
@@ -953,11 +953,11 @@ body:has(:is(.finding, .seeks):not([hidden])) #bar { visibility: hidden; }
 .seeks > .button, .seeks > button { flex: none; padding: 8px 12px; white-space: nowrap; font-size: 15px; }
 @media (max-width: 350px) { .seeks > .button, .seeks > button { padding: 8px; font-size: 14px; } }
 ::highlight(found) { background-color: light-dark(#ffd24d, #8a6a00); color: light-dark(#1b1f24, #fff); }
-#bar > button, .ways { flex: 1 1 auto; }
-#bar > button, .ways button { padding: 8px 2px; white-space: nowrap; font-size: 15px; }
+#bar > button, .ways { flex: 1 1 auto; min-width: 0; }
+#bar > button, .ways button { padding: 8px 2px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 15px; }
 /* Back and on, as one button of two halves. */
 .ways { display: flex; }
-.ways button { display: flex; flex: 1 1 auto; gap: 4px; align-items: center; justify-content: center; }
+.ways button { display: flex; flex: 1 1 auto; gap: 4px; align-items: center; justify-content: safe center; }
 .ways button:first-child { flex: 0 0 40px; border-right: 0; border-radius: 8px 0 0 8px; }
 .ways button:last-child { border-radius: 0 8px 8px 0; }
 .ways .icon, #bar > button > .icon { width: 16px; height: 16px; color: var(--muted); }
@@ -979,4 +979,10 @@ body:has(:is(.finding, .seeks):not([hidden])) #bar { visibility: hidden; }
   #bar { gap: 4px; padding-left: 6px; padding-right: 6px; }
   #bar > button { font-size: 13px; }
   .ways button { gap: 2px; }
+}
+/* The page zoomed. */
+@media (max-width: 299px) { .ways button:last-child > .icon { display: none; } }
+@media (max-width: 239px) {
+  .ways button:first-child { display: none; }
+  .ways button:last-child { border-radius: 8px; }
 }
