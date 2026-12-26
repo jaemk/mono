@@ -1,4 +1,4 @@
-use crate::accounts::{self, Me, NewMember};
+use crate::accounts::{self, Me, NewMember, SignedIn};
 use crate::agents::{self, Asked};
 use crate::error::{ApiError, Result};
 use crate::goals::{self, Goal};
@@ -72,6 +72,16 @@ fn limit(state: &State, headers: &HeaderMap) -> Result<common::auth::Client> {
     Ok(common::auth::Client::new(client_addr(headers), agent))
 }
 
+/// The answer to a new password or account, with the recovery code that came
+/// with it, if one did, to be shown once (NOD-75).
+fn signed_in_json(signed: &SignedIn) -> Json<Value> {
+    let mut body = json!({ "ok": true });
+    if let Some(code) = &signed.recovery_code {
+        body["recovery_code"] = json!(code);
+    }
+    Json(body)
+}
+
 /// Replace this browser's session with `token`'s, ending the old one.
 async fn sign_in(state: &State, jar: CookieJar, token: &str) -> Result<CookieJar> {
     if let Some(old) = session_token(&jar) {
@@ -143,7 +153,6 @@ pub async fn me(AxumState(state): AxumState<State>, jar: CookieJar) -> Result<Re
 
 #[derive(Deserialize)]
 pub struct HouseholdRequest {
-    pub code: String,
     pub username: String,
     pub password: String,
     pub name: String,
@@ -156,11 +165,15 @@ pub async fn create_household(
     jar: CookieJar,
     Json(req): Json<HouseholdRequest>,
 ) -> Result<Response> {
+    if !state.config.signup_open {
+        return Err(ApiError::forbidden(
+            "nod isn't taking new households right now",
+        ));
+    }
     let client = limit(&state, &headers)?;
-    let token = accounts::create_household(
+    let signed = accounts::create_household(
         &state.db,
-        &state.config.signup_code,
-        &req.code,
+        &state.signups,
         &req.tz,
         NewMember {
             username: &req.username,
@@ -170,8 +183,8 @@ pub async fn create_household(
         &client,
     )
     .await?;
-    let jar = sign_in(&state, jar, &token).await?;
-    Ok((jar, ok()).into_response())
+    let jar = sign_in(&state, jar, &signed.token).await?;
+    Ok((jar, no_store(), signed_in_json(&signed)).into_response())
 }
 
 #[derive(Deserialize)]
@@ -300,15 +313,56 @@ pub async fn use_reset(
     Json(req): Json<UseResetRequest>,
 ) -> Result<Response> {
     let client = limit(&state, &headers)?;
-    let token = accounts::use_reset(&state.db, &req.token, &req.password, &client).await?;
-    let jar = sign_in(&state, jar, &token).await?;
-    Ok((jar, ok()).into_response())
+    let signed = accounts::use_reset(&state.db, &req.token, &req.password, &client).await?;
+    let jar = sign_in(&state, jar, &signed.token).await?;
+    Ok((jar, no_store(), signed_in_json(&signed)).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct RecoverRequest {
+    pub username: String,
+    pub code: String,
+    pub password: String,
+}
+
+/// Set a new password with a recovery code, and sign in (NOD-75).
+pub async fn recover(
+    AxumState(state): AxumState<State>,
+    headers: HeaderMap,
+    jar: CookieJar,
+    Json(req): Json<RecoverRequest>,
+) -> Result<Response> {
+    let client = limit(&state, &headers)?;
+    let signed =
+        accounts::recover(&state.db, &req.username, &req.code, &req.password, &client).await?;
+    let jar = sign_in(&state, jar, &signed.token).await?;
+    Ok((jar, no_store(), signed_in_json(&signed)).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct RecoveryRequest {
+    pub password: String,
+}
+
+/// Make the member a recovery code (NOD-75).
+pub async fn new_recovery(
+    AxumState(state): AxumState<State>,
+    headers: HeaderMap,
+    jar: CookieJar,
+    Json(req): Json<RecoveryRequest>,
+) -> Result<Response> {
+    let client = limit(&state, &headers)?;
+    let (me, jar) = signed_in(&state, jar).await?;
+    let session = session_token(&jar).unwrap_or_default();
+    let code = accounts::new_recovery(&state.db, &me, &session, &req.password, &client).await?;
+    Ok((jar, no_store(), Json(json!({ "recovery_code": code }))).into_response())
 }
 
 pub async fn account(AxumState(state): AxumState<State>, jar: CookieJar) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
     let token = session_token(&jar).unwrap_or_default();
     let mut body = me.to_json();
+    body["recovery"] = json!(accounts::has_recovery(&state.db, &me).await?);
     body["devices"] = accounts::devices(&state.db, &me, &token).await?;
     body["agents"] = agents::list(&state.db, &me).await?;
     body["agent_url"] = json!(state.site.mcp_url());
@@ -384,8 +438,9 @@ pub async fn change_password(
 ) -> Result<Response> {
     let client = limit(&state, &headers)?;
     let (me, jar) = signed_in(&state, jar).await?;
-    let token = accounts::change_password(&state.db, &me, &req.current, &req.new, &client).await?;
-    Ok((jar.add(session_cookie(&state.site, &token)), ok()).into_response())
+    let signed = accounts::change_password(&state.db, &me, &req.current, &req.new, &client).await?;
+    let jar = jar.add(session_cookie(&state.site, &signed.token));
+    Ok((jar, no_store(), signed_in_json(&signed)).into_response())
 }
 
 #[derive(Deserialize)]

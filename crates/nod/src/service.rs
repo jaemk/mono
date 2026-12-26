@@ -11,11 +11,13 @@ use tower_http::services::ServeDir;
 use tower_http::set_header::SetResponseHeaderLayer;
 use tracing::{debug, error, info};
 
-use crate::{agents, handlers, mcp, sweep, State};
+use crate::{accounts, agents, handlers, mcp, sweep, State};
 
 /// Pages of the app, all served the same shell (NOD-1).
-const PAGES: [&str; 16] = [
+const PAGES: [&str; 18] = [
     "/",
+    "/start",
+    "/recover",
     "/ask",
     "/decide",
     "/settings",
@@ -64,7 +66,9 @@ where
         .route("/api/reset", post(handlers::make_reset))
         .route("/api/reset/{token}", get(handlers::reset_info))
         .route("/api/reset/use", post(handlers::use_reset))
+        .route("/api/recover", post(handlers::recover))
         .route("/api/account", get(handlers::account))
+        .route("/api/account/recovery", post(handlers::new_recovery))
         .route("/api/account/password", post(handlers::change_password))
         .route("/api/account/name", post(handlers::rename))
         .route(
@@ -297,6 +301,7 @@ pub async fn init(config: crate::Config) -> anyhow::Result<State> {
         db,
         config,
         limiter: Default::default(),
+        signups: common::auth::Limiter::new(accounts::SIGNUP_BURST, accounts::SIGNUP_REFILL_SECS),
         pace: common::auth::Limiter::new(PACE_BURST, PACE_REFILL_SECS),
         pushes: Default::default(),
         push,

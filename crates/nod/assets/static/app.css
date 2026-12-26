@@ -357,6 +357,19 @@ textarea.note, .reply textarea { display: block; resize: none; field-sizing: con
 .forgot summary { list-style: none; cursor: pointer; padding: 10px 0; text-decoration: underline; }
 .forgot summary::-webkit-details-marker { display: none; }
 .forgot p { margin: 0; text-align: left; }
+.forgot p + p { margin-top: 12px; text-align: center; }
+.forgot .btn { color: var(--ink); }
+/* the other way in, under the tag */
+.other-way { display: grid; justify-items: center; gap: 8px; margin-top: 26px; text-align: center; color: var(--muted); }
+.other-way p { margin: 0; text-wrap: balance; }
+.other-way .btn { color: var(--ink); }
+/* a code to write down: a tap selects all of it, and it breaks between groups */
+.recovery-code {
+  margin: 16px 0 0; padding: 14px 10px; border: 2px dashed var(--line); border-radius: 10px; background: var(--paper);
+  font-size: 20px; font-weight: 650; line-height: 1.5; letter-spacing: .05em; text-align: center; text-wrap: balance;
+  font-variant-numeric: slashed-zero tabular-nums; -webkit-user-select: all; user-select: all;
+}
+.recovery-code + .form-actions { margin-top: 16px; }
 @keyframes swing {
   0% { transform: rotate(-5deg); }
   30% { transform: rotate(3deg); }

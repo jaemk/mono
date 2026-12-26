@@ -126,6 +126,8 @@ test("paths name their page", () => {
   assert.equal(parseRoute("/nod/decide", "").name, "decide");
   assert.equal(parseRoute("/nod/more", "").name, "more");
   assert.equal(parseRoute("/nod/agents", "").name, "agents");
+  assert.equal(parseRoute("/nod/start", "").name, "start");
+  assert.equal(parseRoute("/nod/recover", "").name, "recover");
   assert.equal(parseRoute("/nod/r/42", "").id, 42);
   assert.deepEqual([parseRoute("/nod/join/abc", "").name, parseRoute("/nod/join/abc", "").token], ["join", "abc"]);
   assert.equal(parseRoute("/nod/reset/xyz", "").name, "reset");

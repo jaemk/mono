@@ -508,13 +508,36 @@ test("nod answers when enabled, and is not mounted otherwise", async () => {
   assert.equal(manifest.start_url, "/nod");
   for (const icon of manifest.icons) await expectStatus(await c.get(icon.src), 200, icon.src);
   const script = await expectStatus(await c.get("/nod/static/app.js"), 200, "nod app.js");
-  for (const word of ["/push/subscribe", "createNod", "not-bought", "I returned it", "sameThing", "Things you want", "Getting started", "no-buy-form"]) assert.ok(script.includes(word), `nod app.js ${word}`);
+  for (const word of ["/push/subscribe", "createNod", "not-bought", "I returned it", "sameThing", "Things you want", "Getting started", "no-buy-form", "household-form", "recovery-code"]) assert.ok(script.includes(word), `nod app.js ${word}`);
   await c.json("GET", "/nod/api/push/key", {}, 401);
   await nodPage(c, "/nod/wants", "nod wants page");
   await nodPage(c, "/nod/ask?title=a%20lamp", "nod ask page");
   await c.json("GET", "/nod/api/wants", {}, 401);
   await nodPage(c, "/nod/no-buy", "nod no-buy page");
   await c.json("GET", "/nod/api/no-buy", {}, 401);
+});
+
+test("nod takes new households, and recovery codes", async () => {
+  const c = new Client();
+  // a username too short to be one, so nothing is created
+  const resp = await c.post("/nod/api/household", { json: { username: "x", password: "acceptance-run", name: "Acceptance", tz: "UTC" } });
+  if (resp.status === 404) {
+    await resp.text();
+    await expectStatus(await c.get("/nod"), 404, "disabled nod");
+    return;
+  }
+  // closed (403) unless it's set open, as it is where people use it
+  if (HOSTS || resp.status !== 403) {
+    const err = JSON.parse(await expectStatus(resp, 400, "nod household with a bad username"));
+    assert.match(err.message, /^username must be/);
+  } else {
+    await resp.text();
+  }
+  for (const page of ["start", "recover"]) await nodPage(c, `/nod/${page}`, `nod ${page} page`);
+  const wrong = await c.json("POST", "/nod/api/recover",
+    { json: { username: "acceptance-nobody", code: "00000-00000-00000-00000-00000", password: "acceptance-run" } }, 401);
+  assert.equal(wrong.code, "wrong_login");
+  await c.json("POST", "/nod/api/account/recovery", { json: { password: "acceptance-run" } }, 401);
 });
 
 test("nod tells agents how to connect, and lets none in without that", async () => {

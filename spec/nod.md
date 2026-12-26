@@ -21,8 +21,8 @@ Nod is mounted only when `NOD_ENABLED` is `true`. It has its own postgres databa
 ### NOD-3
 Pages are one client shell, served to anyone; the shell shows sign in when the api says there is
 no session, except on the guide to agents (NOD-70). Every api endpoint except sign in, creating a
-household (NOD-6), and the invite and reset links (NOD-7, NOD-38) needs a session (NOD-8) and answers
-401 without one; agents have their own endpoints (NOD-68, NOD-69), where a session means nothing. Responses are
+household (NOD-6), the invite and reset links (NOD-7, NOD-38), and recovery codes (NOD-75) needs a session
+(NOD-8) and answers 401 without one; agents have their own endpoints (NOD-68, NOD-69), where a session means nothing. Responses are
 `Cache-Control: private, no-store` unless they set their own, files under `/nod/static/` are
 `no-cache` (kept, but checked each time, so the client is never older than the server), every
 response has `X-Robots-Tag: noindex`, and every page has `<meta name="robots" content="noindex">`.
@@ -54,11 +54,12 @@ A household is exactly two members, each the other's approver. Each household ha
 which sets month boundaries (NOD-22) and the dates shown.
 
 ### NOD-6
-Creating a household needs `NOD_SIGNUP_CODE`, compared as SHA-256 digests in constant time; with
-it unset, no
-household can be created. The creator picks a username, password, and display name, and becomes
-the first member. Requests can't be made until the second member joins; until then the app shows
-the invite page, the account page, and settings without the rules.
+Anyone can create a household, at `/nod/start`, while `NOD_SIGNUP_OPEN` is `true`; otherwise it is refused
+with 403. The creator picks a username, password, and display name, becomes the first member, and is
+given a recovery code (NOD-75). Requests can't be made until the second member joins; until then the app
+shows the invite page, the account page, and settings without the rules. A household that nobody has joined
+is deleted once it goes 30 days without being used and has no invite out, which frees its username. The
+invite page says so. How many can be created is limited (NOD-72).
 
 ### NOD-7
 The first member makes an invite link (`/nod/join/<token>`), a random 256-bit token of which only
@@ -79,8 +80,8 @@ komino account. There is no anonymous use.
 
 ### NOD-9
 A member can change their display name and password, see and sign out their devices (as komino
-ACCT-19), and see and disconnect their agents (NOD-68). Changing the password signs out the other
-devices and disconnects the agents. Leaving or deleting a household is out of scope for now.
+ACCT-19), make a recovery code (NOD-75), and see and disconnect their agents (NOD-68). Changing the password
+signs out the other devices and disconnects the agents. Leaving or deleting a household is out of scope for now.
 
 ## Rules
 
@@ -654,8 +655,9 @@ or the browser's back; staying keeps what was typed. `cancel` doesn't ask. A bac
 redraws the page while an action is being sent.
 
 ### NOD-66
-Signing in, joining (NOD-7), resetting a password (NOD-38), and allowing an app (NOD-68) are forms on
-a hang tag, hung from the app's name. The tag nods when that lets someone in, and shakes its head
+Signing in, starting a household (NOD-6), joining (NOD-7), setting a new password (NOD-38, NOD-75), and
+allowing an app (NOD-68) are forms on a hang tag, hung from the app's name. The page to sign in leads to the
+one to start a household and back, and each says what nod is. The tag nods when that lets someone in, and shakes its head
 when it is refused. It stays still when the device asks for less motion.
 
 ### NOD-34
@@ -682,7 +684,8 @@ down included (NOD-55), begins and ends no-buys (NOD-74), and sends the notifica
 "worth it?", "still using it?", "keeping it?" (NOD-61), and recap (NOD-50) ones. About once an hour
 it also deletes expired sessions, invite and reset links, and lockouts, notifications more than 30
 days old, seen or not, wants taken off their list (NOD-65) more than 30 days ago, agents' expired
-codes and tokens, agents left with none, and apps that nobody has had connected for 90 days (NOD-68).
+codes and tokens, agents left with none, apps that nobody has had connected for 90 days (NOD-68), and
+households that nobody joined or uses (NOD-6).
 The sweep holds a postgres advisory lock, so each change is made once even with more than one machine
 running it. It takes on at most 200 of each kind in a transaction, and goes on until none is due. Each
 recap is a transaction of its own, and one that fails is tried again without keeping the others from
@@ -691,6 +694,9 @@ theirs.
 ### NOD-72
 No household can take nod away from the others.
 
+- One address may create 5 households at once and gets one more each half hour, per machine, and 200 are
+  created in 24 hours by everyone together. More is refused with 429 `slow_down`. A name that is taken or a
+  field that is wrong doesn't count.
 - A member may make 240 requests at once and gets one more each second, per machine, and their agents
   together as many again. More than that is refused with 429 `slow_down`.
 - A member has at most 200 open requests, asks for at most 100 things and logs at most 200 small buys
@@ -709,6 +715,19 @@ The server's log leaves out the tokens in invite and reset links.
 A member can make a password reset link for their partner (`/nod/reset/<token>`), stored and
 expiring like an invite (NOD-7) but lasting 24 hours. A new one replaces the old. Using it sets a
 new password, clears any lockout, signs out all of that member's sessions, and disconnects their
-agents (NOD-68). There is no email reset. The sign in page says where the partner makes the link.
+agents (NOD-68). There is no email reset. The sign in page says where the partner makes the link, and leads
+to the page for a recovery code (NOD-75).
 Opened by someone signed in as another member, it says who it is for instead of the form; one that has
 ended does as an invite does (NOD-7).
+
+### NOD-75
+A recovery code sets a new password without the partner, who may not have joined yet. It is like komino's
+(ACCT-18): 25 random characters in five groups, of which only the SHA-256 is stored, typed with any case,
+spaces, and dashes. Creating a household gives one, and a member can make one on the account page with
+their password, which replaces the one they had. `/nod/recover` takes the username, the code, and a new
+password, and does what a reset link does (NOD-38). A wrong username and a wrong code get the same
+answer.
+
+A code works once. Each time a member who has one sets a new password, in any way, it is replaced, so
+whoever had the old password and made a code with it can't come back. A new code is shown once, on a page
+that stays until they say it is saved, with a button to copy it, and the response with it is `no-store`.

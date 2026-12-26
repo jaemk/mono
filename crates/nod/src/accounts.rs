@@ -41,6 +41,16 @@ pub const INVITE_DAYS: i32 = 7;
 /// How long a reset link works (NOD-38).
 pub const RESET_HOURS: i32 = 24;
 
+/// Households one address may create at once, and how fast it gets more after
+/// (NOD-72).
+pub const SIGNUP_BURST: f64 = 5.0;
+pub const SIGNUP_REFILL_SECS: f64 = 1_800.0;
+/// Most households created in 24 hours, by everyone together (NOD-72).
+pub const MAX_NEW_HOUSEHOLDS: i64 = 200;
+/// How long a household that nobody has joined is kept without being used
+/// (NOD-6).
+pub const UNJOINED_DAYS: i32 = 30;
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Member {
     pub id: i64,
@@ -256,24 +266,22 @@ pub fn validate_tz(raw: &str) -> Result<String> {
     Ok(tz.to_string())
 }
 
-/// Whether `given` is the sign up code, compared in constant time over
-/// their SHA-256 digests (NOD-6). An empty code matches nothing.
-pub fn signup_code_matches(given: &str, code: &str) -> bool {
-    if code.is_empty() {
-        return false;
-    }
-    let a = common::crypto::sha256(given.as_bytes());
-    let b = common::crypto::sha256(code.as_bytes());
-    a.iter().zip(&b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+fn taken() -> ApiError {
+    ApiError::new(StatusCode::CONFLICT, "taken", "that username is taken")
 }
 
 fn taken_or(e: sqlx::Error) -> ApiError {
     match e {
-        sqlx::Error::Database(e) if e.is_unique_violation() => {
-            ApiError::new(StatusCode::CONFLICT, "taken", "that username is taken")
-        }
+        sqlx::Error::Database(e) if e.is_unique_violation() => taken(),
         e => e.into(),
     }
+}
+
+/// A session begun, and the recovery code to show once if there is a new one
+/// (NOD-75).
+pub struct SignedIn {
+    pub token: String,
+    pub recovery_code: Option<String>,
 }
 
 /// Start a session for `member`, returning the cookie token. Past
@@ -309,6 +317,15 @@ pub struct NewMember<'a> {
     pub name: &'a str,
 }
 
+impl NewMember<'_> {
+    /// Check every field, returning the username and name as they're stored.
+    fn validate(&self) -> Result<(String, String)> {
+        let username = validate_username(self.username)?;
+        validate_password(self.password)?;
+        Ok((username, validate_name(self.name)?))
+    }
+}
+
 struct CheckedMember {
     username: String,
     hash: String,
@@ -316,9 +333,7 @@ struct CheckedMember {
 }
 
 async fn check_new_member(m: &NewMember<'_>) -> Result<CheckedMember> {
-    let username = validate_username(m.username)?;
-    validate_password(m.password)?;
-    let name = validate_name(m.name)?;
+    let (username, name) = m.validate()?;
     let hash = hash_password(m.password).await?;
     Ok(CheckedMember {
         username,
@@ -343,23 +358,53 @@ async fn insert_member(conn: &mut PgConnection, household: i64, m: &CheckedMembe
     Ok(id)
 }
 
-/// Create a household with its first member, given the sign up code
-/// (NOD-6), and sign them in. Returns the session token.
+/// Count a new household against its creator's address, in `signups`, and
+/// against everyone's in a day (NOD-72).
+async fn check_new_household(db: &DbPool, signups: &Limiter, client: &Client) -> Result<()> {
+    let refuse = |message: &str| {
+        Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "slow_down",
+            message,
+        ))
+    };
+    let today: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM households WHERE created > now() - make_interval(days => 1)",
+    )
+    .fetch_one(db)
+    .await?;
+    if today >= MAX_NEW_HOUSEHOLDS {
+        tracing::warn!("nod sign ups refused: {today} new households in a day");
+        return refuse("a lot of people are starting with nod today, try again tomorrow");
+    }
+    let addr = (!client.addr.is_empty()).then_some(client.addr.as_str());
+    if !signups.allow(addr) {
+        return refuse("too many new households from where you are, try again later");
+    }
+    Ok(())
+}
+
+/// Create a household with its first member (NOD-6), and sign them in, with
+/// a recovery code as they have no partner to reset their password yet.
 pub async fn create_household(
     db: &DbPool,
-    signup_code: &str,
-    given_code: &str,
+    signups: &Limiter,
     tz: &str,
     m: NewMember<'_>,
     client: &Client,
-) -> Result<String> {
-    if signup_code.is_empty() {
-        return Err(ApiError::forbidden("sign up is closed"));
-    }
-    if !signup_code_matches(given_code, signup_code) {
-        return Err(ApiError::forbidden("wrong sign up code"));
-    }
+) -> Result<SignedIn> {
     let tz = validate_tz(tz)?;
+    // what they can put right doesn't count against them
+    let (username, _) = m.validate()?;
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM members WHERE username = $1)")
+            .bind(&username)
+            .fetch_one(db)
+            .await?;
+    if exists {
+        return Err(taken());
+    }
+    check_new_household(db, signups, client).await?;
     let m = check_new_member(&m).await?;
     let mut tx = db.begin().await?;
     let household: i64 = sqlx::query_scalar("INSERT INTO households (tz) VALUES ($1) RETURNING id")
@@ -367,9 +412,43 @@ pub async fn create_household(
         .fetch_one(&mut *tx)
         .await?;
     let id = insert_member(&mut tx, household, &m).await?;
+    let code = set_recovery(&mut tx, id).await?;
     let token = new_session(&mut tx, id, client).await?;
     tx.commit().await?;
-    Ok(token)
+    Ok(SignedIn {
+        token,
+        recovery_code: Some(code),
+    })
+}
+
+fn new_recovery_code() -> Result<String> {
+    common::auth::new_recovery_code().map_err(|_| ApiError::internal("recovery code"))
+}
+
+/// Give `member` a new recovery code in place of any they had (NOD-75).
+async fn set_recovery(conn: &mut PgConnection, member: i64) -> Result<String> {
+    let code = new_recovery_code()?;
+    sqlx::query("UPDATE members SET recovery_hash = $2 WHERE id = $1")
+        .bind(member)
+        .bind(common::auth::recovery_hash(&code))
+        .execute(&mut *conn)
+        .await?;
+    Ok(code)
+}
+
+/// Replace the recovery code of a member who has one, as their password is
+/// new: whoever made it with the old one can't use it (NOD-75).
+async fn renew_recovery(conn: &mut PgConnection, member: i64) -> Result<Option<String>> {
+    let code = new_recovery_code()?;
+    let had = sqlx::query(
+        "UPDATE members SET recovery_hash = $2 WHERE id = $1 AND recovery_hash IS NOT NULL",
+    )
+    .bind(member)
+    .bind(common::auth::recovery_hash(&code))
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    Ok((had == 1).then_some(code))
 }
 
 /// A one-time link: a fresh token whose hash replaces the household's
@@ -556,26 +635,19 @@ pub async fn reset_info(db: &DbPool, token: &str) -> Result<Value> {
     Ok(json!({ "name": name, "username": username, "from": made_by }))
 }
 
-/// Set a new password with a reset link (NOD-38): every session of that
-/// member ends, every agent is disconnected, every lock lifts, the link is
-/// used up, and this browser signs in.
-pub async fn use_reset(
-    db: &DbPool,
-    token: &str,
-    password: &str,
+/// Give `member` a password they set without knowing the old one: every
+/// session of theirs ends, every agent is disconnected, every lock lifts, a
+/// reset link is used up, and this browser signs in.
+async fn replace_password(
+    conn: &mut PgConnection,
+    member: i64,
+    hash: &str,
     client: &Client,
-) -> Result<String> {
-    validate_password(password)?;
-    let hash = hash_password(password).await?;
-    let mut tx = db.begin().await?;
-    let (_, member, _) = live_link(&mut tx, "reset", token, true)
-        .await?
-        .ok_or_else(|| dead_link("reset"))?;
-    let member = member.ok_or_else(|| ApiError::internal("reset link"))?;
+) -> Result<SignedIn> {
     sqlx::query("UPDATE members SET password_hash = $2, last_seen = now() WHERE id = $1")
         .bind(member)
-        .bind(&hash)
-        .execute(&mut *tx)
+        .bind(hash)
+        .execute(&mut *conn)
         .await?;
     for sql in [
         "DELETE FROM sessions WHERE member_id = $1",
@@ -584,11 +656,105 @@ pub async fn use_reset(
         "DELETE FROM agent_codes WHERE member_id = $1",
         "DELETE FROM agents WHERE member_id = $1",
     ] {
-        sqlx::query(sql).bind(member).execute(&mut *tx).await?;
+        sqlx::query(sql).bind(member).execute(&mut *conn).await?;
     }
-    let token = new_session(&mut tx, member, client).await?;
+    Ok(SignedIn {
+        recovery_code: renew_recovery(conn, member).await?,
+        token: new_session(conn, member, client).await?,
+    })
+}
+
+/// Set a new password with a reset link (NOD-38).
+pub async fn use_reset(
+    db: &DbPool,
+    token: &str,
+    password: &str,
+    client: &Client,
+) -> Result<SignedIn> {
+    validate_password(password)?;
+    let hash = hash_password(password).await?;
+    let mut tx = db.begin().await?;
+    let (_, member, _) = live_link(&mut tx, "reset", token, true)
+        .await?
+        .ok_or_else(|| dead_link("reset"))?;
+    let member = member.ok_or_else(|| ApiError::internal("reset link"))?;
+    let signed = replace_password(&mut tx, member, &hash, client).await?;
     tx.commit().await?;
-    Ok(token)
+    Ok(signed)
+}
+
+/// Set a new password with a recovery code (NOD-75).
+pub async fn recover(
+    db: &DbPool,
+    username: &str,
+    code: &str,
+    password: &str,
+    client: &Client,
+) -> Result<SignedIn> {
+    // like a wrong password, not a lost session
+    let wrong = || {
+        ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "wrong_login",
+            "wrong username or recovery code",
+        )
+    };
+    validate_password(password)?;
+    let given = common::auth::recovery_hash(code);
+    let member: i64 =
+        sqlx::query_scalar("SELECT id FROM members WHERE username = $1 AND recovery_hash = $2")
+            .bind(normalize_username(username))
+            .bind(&given)
+            .fetch_optional(db)
+            .await?
+            .ok_or_else(wrong)?;
+    let hash = hash_password(password).await?;
+    let mut tx = db.begin().await?;
+    // it must still be their code, so it works once
+    let theirs: Option<i64> = sqlx::query_scalar(
+        "SELECT id FROM members WHERE id = $1 AND recovery_hash = $2 FOR UPDATE",
+    )
+    .bind(member)
+    .bind(&given)
+    .fetch_optional(&mut *tx)
+    .await?;
+    theirs.ok_or_else(wrong)?;
+    let signed = replace_password(&mut tx, member, &hash, client).await?;
+    tx.commit().await?;
+    Ok(signed)
+}
+
+/// Make the member a recovery code, given their password, in place of any
+/// they had (NOD-75). `token` is the session they ask from.
+pub async fn new_recovery(
+    db: &DbPool,
+    me: &Me,
+    token: &str,
+    password: &str,
+    client: &Client,
+) -> Result<String> {
+    if !check_password(db, me.id(), password, client).await? {
+        return Err(wrong_password());
+    }
+    let mut tx = db.begin().await?;
+    let code = set_recovery(&mut tx, me.id()).await?;
+    // a password changed since the check ended this session, and a code made
+    // with the old one must not outlive it
+    if just_signed_in(&mut tx, token).await?.is_none() {
+        return Err(ApiError::unauthorized("sign in first"));
+    }
+    tx.commit().await?;
+    Ok(code)
+}
+
+/// Whether the member has a recovery code (NOD-75).
+pub async fn has_recovery(db: &DbPool, me: &Me) -> Result<bool> {
+    Ok(
+        sqlx::query_scalar("SELECT recovery_hash IS NOT NULL FROM members WHERE id = $1")
+            .bind(me.id())
+            .fetch_one(db)
+            .await?,
+    )
 }
 
 /// Check `password` against member `id` from `client`. A wrong one counts
@@ -737,7 +903,7 @@ pub async fn change_password(
     current: &str,
     new: &str,
     client: &Client,
-) -> Result<String> {
+) -> Result<SignedIn> {
     validate_password(new)?;
     if !check_password(db, me.id(), current, client).await? {
         return Err(wrong_password());
@@ -756,9 +922,12 @@ pub async fn change_password(
     ] {
         sqlx::query(sql).bind(me.id()).execute(&mut *tx).await?;
     }
-    let token = new_session(&mut tx, me.id(), client).await?;
+    let signed = SignedIn {
+        recovery_code: renew_recovery(&mut tx, me.id()).await?,
+        token: new_session(&mut tx, me.id(), client).await?,
+    };
     tx.commit().await?;
-    Ok(token)
+    Ok(signed)
 }
 
 pub async fn rename(db: &DbPool, me: &Me, name: &str) -> Result<String> {
@@ -853,10 +1022,35 @@ pub async fn session_me(db: &DbPool, token: &str) -> Result<Option<(Me, bool)>> 
     Ok(row.map(|row| (Me::from_row(&row), row.get("stale"))))
 }
 
-/// Delete expired sessions and links, and wrong password counts gone quiet,
-/// with the hourly cleanup (NOD-37).
+/// Delete households nobody has joined, once they go [`UNJOINED_DAYS`]
+/// without being used and have no invite out (NOD-6).
+async fn sweep_unjoined(db: &DbPool) -> Result<u64> {
+    let n = sqlx::query(
+        "DELETE FROM households h
+         WHERE h.created < now() - make_interval(days => $1)
+             AND (SELECT count(*) FROM members m WHERE m.household_id = h.id) < 2
+             AND NOT EXISTS (
+                 SELECT 1 FROM links l WHERE l.household_id = h.id AND l.expires > now())
+             AND NOT EXISTS (
+                 SELECT 1 FROM members m LEFT JOIN sessions s ON s.member_id = m.id
+                 WHERE m.household_id = h.id
+                     AND greatest(m.last_seen, s.last_used) > now() - make_interval(days => $1))",
+    )
+    .bind(UNJOINED_DAYS)
+    .execute(db)
+    .await?
+    .rows_affected();
+    if n > 0 {
+        tracing::info!("nod deleted {n} households that nobody joined");
+    }
+    Ok(n)
+}
+
+/// Delete expired sessions and links, wrong password counts gone quiet, and
+/// households nobody joined or uses, with the hourly cleanup (NOD-37).
 pub async fn sweep(db: &DbPool) -> Result<u64> {
-    let mut n = 0;
+    // while the sessions that say when they were used are there
+    let mut n = sweep_unjoined(db).await?;
     for sql in [
         "DELETE FROM sessions WHERE expires <= now()",
         "DELETE FROM links WHERE expires <= now()",
@@ -906,13 +1100,5 @@ mod tests {
         assert_eq!(validate_tz("UTC").unwrap(), "UTC");
         assert!(validate_tz("Mars/Olympus").is_err());
         assert!(validate_tz("").is_err());
-    }
-
-    #[test]
-    fn the_signup_code_must_match_and_be_set() {
-        assert!(signup_code_matches("open sesame", "open sesame"));
-        assert!(!signup_code_matches("open sesam", "open sesame"));
-        assert!(!signup_code_matches("", ""));
-        assert!(!signup_code_matches("anything", ""));
     }
 }

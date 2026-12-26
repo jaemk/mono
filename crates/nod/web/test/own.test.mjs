@@ -46,6 +46,24 @@ test("signing in opens the first page", async (t) => {
   assert.equal(page.$("tabs").hidden, false);
 });
 
+test("someone new starts a household there, and reads its full name", async (t) => {
+  const page = await boot({ own: true, me: null, routes: { "POST /api/household": () => {
+    page.route("GET /api/me", [200, { ...JAMES, partner: null }]);
+    return [200, { ok: true, recovery_code: "abcde-fghjk-mnpqr-stvwx-yz012" }];
+  } } });
+  t.after(page.stop);
+  assert.match(page.text("#signin-form"), /^Need a Nod is for two people who check with each other/);
+  assert.match(page.text(), /New to Need a Nod\? start a household$/);
+  await page.click("start a household");
+  assert.equal(page.path(), "/start");
+  assert.equal(page.doc.title, "start a household - Need a Nod");
+  assert.match(page.text("#household-form"), /^Need a Nod is for two people/);
+  await page.submit("#household-form");
+  await page.click("I saved it");
+  assert.equal(page.path(), "/");
+  assert.ok(page.$("invite-btn"));
+});
+
 test("the worker is for the whole host", async (t) => {
   const push = fakePush();
   const page = await boot({ own: true, path: "/settings", push, routes: {

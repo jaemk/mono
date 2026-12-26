@@ -90,6 +90,46 @@ pub fn token_hash(token: &str) -> String {
     hex::encode(crate::crypto::sha256(token.as_bytes()))
 }
 
+/// Characters in a recovery code, 5 bits each.
+pub const RECOVERY_CHARS: usize = 25;
+/// Lower case, without `i`, `l`, `o`, and `u`, which read as other things.
+const RECOVERY_ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
+
+/// A new recovery code, which sets a new password for whoever kept it:
+/// [`RECOVERY_CHARS`] random characters in groups of five.
+pub fn new_recovery_code() -> crate::Result<String> {
+    let bytes = crate::crypto::rand_bytes(RECOVERY_CHARS)?;
+    // 256 is a multiple of 32, so the low five bits are uniform
+    let chars: Vec<char> = bytes
+        .iter()
+        .map(|b| RECOVERY_ALPHABET[usize::from(b & 31)] as char)
+        .collect();
+    Ok(chars
+        .chunks(5)
+        .map(|c| c.iter().collect::<String>())
+        .collect::<Vec<_>>()
+        .join("-"))
+}
+
+/// A recovery code as typed: case, spaces, and dashes don't matter, and the
+/// letters it leaves out read as the digits they look like.
+fn normalize_recovery_code(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .map(|c| match c.to_ascii_lowercase() {
+            'i' | 'l' => '1',
+            'o' => '0',
+            c => c,
+        })
+        .collect()
+}
+
+/// What a table stores for a recovery code. The code is random enough that a
+/// plain hash keeps it safe.
+pub fn recovery_hash(code: &str) -> String {
+    token_hash(&normalize_recovery_code(code))
+}
+
 /// A bucket for each key, of `burst` that refills one every `refill_secs`.
 /// By default it is for password checks per client address: [`AUTH_BURST`]
 /// and [`AUTH_REFILL_SECS`]. Each machine keeps its own.
@@ -271,6 +311,22 @@ mod tests {
         assert_eq!(h.len(), 64);
         assert_ne!(h, t);
         assert_eq!(h, token_hash(&t));
+    }
+
+    #[test]
+    fn recovery_codes_are_grouped_and_forgiving() {
+        let code = new_recovery_code().unwrap();
+        assert_eq!(code.len(), RECOVERY_CHARS + 4);
+        assert_eq!(code.split('-').count(), 5);
+        assert!(code
+            .chars()
+            .all(|c| c == '-' || RECOVERY_ALPHABET.contains(&(c as u8))));
+        assert_ne!(code, new_recovery_code().unwrap());
+        // typed back with other spacing and case, it is the same code
+        let typed = code.to_uppercase().replace('-', " ");
+        assert_eq!(recovery_hash(&typed), recovery_hash(&code));
+        assert_eq!(normalize_recovery_code("Il-O0 x"), "1100x");
+        assert_ne!(recovery_hash(&code), recovery_hash("00000-00000"));
     }
 
     #[test]

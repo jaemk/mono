@@ -6,9 +6,8 @@ pub struct Config {
 
     pub database_url: String,
 
-    /// Needed to create a household; empty means no household can be
-    /// created (NOD-6).
-    pub signup_code: String,
+    /// Let anyone create a household; otherwise nobody can (NOD-6).
+    pub signup_open: bool,
 
     /// External origin of the host nod shares, where it is under `/nod`.
     pub real_hostname: String,
@@ -84,7 +83,7 @@ impl Config {
         Self {
             enabled: common::utils::env_or("NOD_ENABLED", "false") == "true",
             database_url: common::utils::env_or("NOD_DATABASE_URL", "postgres://localhost/nod"),
-            signup_code: common::utils::env_or("NOD_SIGNUP_CODE", ""),
+            signup_open: common::utils::env_or("NOD_SIGNUP_OPEN", "false") == "true",
             real_hostname: common::utils::env_or("NOD_REAL_HOSTNAME", "http://localhost:3000"),
             own_origin: common::utils::env_or("NOD_ORIGIN", ""),
             vapid_private_key: common::utils::env_or("NOD_VAPID_PRIVATE_KEY", ""),
