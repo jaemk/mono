@@ -130,6 +130,13 @@ minutes or as the network went, it may have gone through, and the page says to l
 read is given up after one minute. The same is said when it is GitHub that did not answer the site's write, or
 gave up on it (a 502 or a 504).
 
+That a text was sent is kept with it (DWEB-17) until an answer comes. A page opened before that, as when the last
+one was left, has the text in its box again, and under it that it may have gone through. Where what is read has it,
+by the reader, saying the same, and written since, the box is empty instead: a comment, a reply, a comment on a line
+or a file, and a review of the same verdict, when all the pending comments sent with it are there, which then
+go too. A new issue is looked for by its title, and says what it went through as; a new pull request is the one open
+from its branch.
+
 ### DWEB-17
 The page comments on the whole pull request, replies to a review thread, and resolves a thread or
 opens it again. A reply shows under the thread once GitHub has it. With a reply written, the button that

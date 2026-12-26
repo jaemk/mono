@@ -491,7 +491,7 @@
     unanswered.add(patience);
     const late = window.setTimeout(() => patience.abort(), options.method === "POST" ? 120000 : 60000);
     return window.fetch(path, { ...options, signal: patience.signal }).then(versioned, () => {
-      throw new Error(unsent || (off() && lost === UNREACHED) ? "You are offline." : lost);
+      throw silent(unsent || (off() && lost === UNREACHED) ? "You are offline." : lost);
     }).finally(() => {
       window.clearTimeout(late);
       unanswered.delete(patience);
@@ -548,6 +548,8 @@
   const ask = (path) => reach(path, { headers: { accept: "application/json" } }).then((answer) => result(answer));
   /** What is said of a write that got no answer: tried again, it may be done twice. */
   const LOST = "No answer came from the site. This may have gone through: look before you try again.";
+  /** The error of an answer that did not come, as `said`, which is `unsure` where what was sent may have been done. */
+  const silent = (said) => Object.assign(new Error(said), { unsure: said === LOST });
   const send = (path, body, lost = path === "/api/preview" ? UNREACHED : LOST) => underway(reach(path, {
     method: "POST",
     headers: { accept: "application/json", "content-type": "application/json" },
@@ -562,7 +564,7 @@
   async function result(answer, lost = UNREACHED) {
     const body = await answer.json().catch((error) => {
       // One without a body is an answer, one cut off is not.
-      if (answer.ok && error.name !== "SyntaxError") throw new Error(lost);
+      if (answer.ok && error.name !== "SyntaxError") throw silent(lost);
       return {};
     });
     if (answer.ok) return body;
@@ -572,6 +574,8 @@
     error.signedOut = answer.status === 401;
     error.status = answer.status;
     error.kind = body.kind;
+    // GitHub did not answer the site either.
+    error.unsure = body.kind === "unsure";
     error.retryAfter = body.retry_after;
     error.wider = body.wider;
     throw error;
@@ -4071,8 +4075,11 @@
     });
   }
 
+  /** What is said of a text that was sent when the page was left, or in another tab, before an answer came. */
+  const UNKNOWN = "This was sent, and no answer came: it may have gone through. Look before you send it again.";
+
   /**
-   * A text box with a button for each `[label, f(text), optional]`, where `f` sends the text. The
+   * A text box with a button for each `[label, f(text, post), optional]`, where `f` sends the text with `post`. The
    * text is kept until it is sent, and must be there unless `optional`. Over it are what marks the
    * text up, `suggest` giving the lines a suggestion would replace, Preview, and Cancel with a `cancel`, which
    * asks first when something else than `was`, which is edited, is written.
@@ -4112,9 +4119,33 @@
       text.dispatchEvent(new window.Event("input"));
       // An edit is kept though its box was emptied.
       if (!theirs) kept?.clear?.();
+      else kept.note?.(null);
       theirs = false;
     };
     const status = el("span", { class: "small", role: "status" });
+    /** Says under the box that what is in it was sent, where it is not known whether it went through. */
+    const unsure = () => {
+      if (!kept?.sent) return;
+      status.className = "small wait";
+      status.textContent = UNKNOWN;
+    };
+    unsure();
+    /**
+     * `send`, of what is written: until it is answered, that it was sent is kept with it, and with that what else
+     * `goes`, for the page opened again in the meantime (DWEB-16).
+     */
+    const post = async (path, body, goes = {}) => {
+      kept?.note?.({ at: Date.now(), ...goes });
+      try {
+        const done = await send(path, body);
+        // A text goes once what was made of it shows.
+        if (!text.value) kept?.note?.(null);
+        return done;
+      } catch (error) {
+        if (!error.unsure) kept?.note?.(null);
+        throw error;
+      }
+    };
     /** Runs `f`, which takes what is written: until that is done it can not be changed, and all buttons here wait. */
     const sending = (f) => {
       text.readOnly = true;
@@ -4128,7 +4159,7 @@
         return null;
       }
       return sending(async () => {
-        await f(body);
+        await f(body, post);
         // Unless what sent it did: another box may keep its text under the same name by now.
         if (text.value) clear();
       });
@@ -4183,7 +4214,7 @@
       element.scrollIntoView({ block: "center" });
       text.focus({ preventScroll: true });
     };
-    return { element, text, status, buttons, lead, quote, clear, sending };
+    return { element, text, status, buttons, lead, quote, clear, sending, post, unsure };
   }
 
   /** Marks up what is written in `text`, or what is chosen of it: the signs are far away on a phone's keyboard (DWEB-108). */
@@ -4517,9 +4548,9 @@
       told();
       for (const f of others) f(before);
     });
-    const set = (name, text, code, emptied) => {
+    const put = (name, text, code, sent, emptied) => {
       const had = name in all;
-      if (text || emptied) all[name] = code === undefined ? text : { text, code };
+      if (text || sent || emptied) all[name] = code === undefined && !sent ? text : { text, code, sent };
       else delete all[name];
       try {
         if (Object.keys(all).length) window.localStorage.setItem(key, JSON.stringify(all));
@@ -4533,9 +4564,14 @@
       watch: (w) => watchers.push(w),
       /** Calls `f` with the text there was under what `name` gives once another tab sent or dropped it. */
       follow: (name, f) => others.push((before) => {
-        const was = textOf(before[name()]);
-        if (was && !textOf(all[name()])) f(was);
+        if (name() in before && !(name() in all)) f(textOf(before[name()]));
       }),
+      /** Drops what is under `name`, and what the box it is written in says. */
+      drop: (name) => {
+        const before = { ...all };
+        put(name, "");
+        for (const f of others) f(before);
+      },
       /** The text under `name`, kept with the `code` of the lines it is about, if given. */
       of: (name, code) => ({
         name,
@@ -4543,7 +4579,10 @@
         /** Whether anything is kept, an emptied text too. */
         has: () => name in all,
         /** Keeps `text`: nothing is kept of an empty one, unless it was `emptied`. */
-        set: (text, emptied) => set(name, text, code, emptied),
+        set: (text, emptied) => put(name, text, code, text ? all[name]?.sent : undefined, emptied),
+        /** When it was sent (`at`) and what went with it, until an answer comes (DWEB-16). */
+        get sent() { return all[name]?.sent; },
+        note: (sent) => put(name, textOf(all[name]), code ?? all[name]?.code, sent),
         follow: (f) => store.follow(() => name, f),
         /** The lines' code when it was written, undefined when that was not kept. */
         get code() { return all[name]?.code; },
@@ -4627,6 +4666,32 @@
   /** The file at `path`, or its lines from `start` to `line`, in words. */
   const spotIn = (path, start, line) => (line ? `${path}, ${start && start < line ? `lines ${start}-${line}` : `line ${line}`}` : path);
   const baseName = (path) => path.split("/").at(-1);
+
+  /**
+   * Drops what was sent before the page was read without an answer, where the page has it (DWEB-16): by the
+   * reader, saying the same, and written since. A review goes with the pending comments that were sent with it.
+   */
+  function arrived({ pull, user, writing, pending }) {
+    const plain = (of) => (of || "").replace(/\r\n/g, "\n").trim();
+    const threads = pull.reviewThreads?.nodes || [];
+    const saidIn = (path) => threads.filter((t) => t.path === path).flatMap((t) => t.comments.nodes);
+    for (const name of writing.names()) {
+      const { sent, get } = writing.of(name);
+      if (!sent) continue;
+      /** Whether one of `all` is `text`, as it was sent. The clock here may be another than GitHub's. */
+      const among = (all, text) => all.some((one) => one.author?.login?.toLowerCase() === user.toLowerCase() && plain(one.body) === plain(text)
+        && Date.parse(one.submittedAt || one.createdAt) > sent.at - 60_000);
+      const [path, side] = name.split("\n");
+      const went = (pending?.all || []).filter((d) => sent.ids?.includes(d.id));
+      const all = side ? saidIn(path) : sent.event ? pull.reviews.nodes.filter((r) => r.state === GIVES[sent.event])
+        : threads.find((t) => name === `reply ${t.id}`)?.comments.nodes || pull.comments.nodes;
+      if (!among(all, get()) || !went.every((d) => among(saidIn(d.path), draftEdit({ writing }, d).get()))) continue;
+      for (const d of went) dropDraft({ writing, pending }, d);
+      writing.drop(name);
+    }
+  }
+  /** What each event of a review makes it. */
+  const GIVES = { APPROVE: "APPROVED", REQUEST_CHANGES: "CHANGES_REQUESTED", COMMENT: "COMMENTED" };
 
   /** `what` is being written under `name`, the lines or the file it is `on`, and what goes there, if it has a box of its own. */
   function writtenAt(page, name) {
@@ -4716,7 +4781,7 @@
       return box;
     }
     const answer = async (body) => {
-      const made = await send(`/api/thread/${thread.id}/reply`, { body });
+      const made = await reply.post(`/api/thread/${thread.id}/reply`, { body });
       found.push(made);
       comments.append(said(made, Date.now(), { page, thread, deleted, quote, suggest }));
       thread.comments.totalCount += 1;
@@ -5108,9 +5173,9 @@
         kept.set("");
         onFile.remove();
       };
-      const write = composer("Comment on the file", [["Comment", async (text) => {
+      const write = composer("Comment on the file", [["Comment", async (text, post) => {
         await page.newest?.check();
-        const posted = await send(`${page.api}/file`, { body: text, path: file.path, commit: page.pull.headRefOid });
+        const posted = await post(`${page.api}/file`, { body: text, path: file.path, commit: page.pull.headRefOid });
         const box = await started(posted, { subjectType: "FILE" });
         onFile.replaceWith(box);
         box.querySelector("summary").focus();
@@ -5374,8 +5439,8 @@
       body.classList.remove("pending");
       hold(body, was);
       // The boxes that were being written in open again with their text.
-      const written = (page.read && !inAll ? [] : page.writing?.names() || []).map((name) => [name, page.writing.of(name).get(), page.writing.of(name).code]);
-      for (const [name, text, code] of written) {
+      const written = (page.read && !inAll ? [] : page.writing?.names() || []).map((name) => [name, page.writing.of(name)]).map(([name, kept]) => [name, kept.get(), kept.code, kept.sent]);
+      for (const [name, text, code, sent] of written) {
         const [path, side, start, line] = name.split("\n");
         if (path === file.path && side === "FILE") {
           commentOnFile(true);
@@ -5398,14 +5463,14 @@
             box.remove();
             commentOnFile(false, text);
           } } }, "Comment on file");
-          const box = leftOver(`Being written on ${at}, ${gone ? "which the changes no longer show" : other ? "which changed since" : "where another box is open"}`, text, forget, move);
+          const box = leftOver(`Being written on ${at}, ${gone ? "which the changes no longer show" : other ? "which changed since" : "where another box is open"}${sent ? `. ${UNKNOWN}` : ""}`, text, forget, move);
           body.prepend(box);
           continue;
         }
         page.writing.of(name).set("");
         comment(from, lineAt.get(from), true);
         const d = to === from ? drafting(from) : comment(to, lineAt.get(to), true);
-        d.fill(text);
+        d.fill(text, sent);
       }
     }
 
@@ -5454,16 +5519,16 @@
       };
       // Kept under the lines it is on, which change as the range grows.
       d.kept = () => page.writing.of([file.path, side, at(rows[d.from]), at(rows[d.to])].join("\n"), codeOf(d.from, d.to));
-      const kept = { get: () => d.kept().get(), set: (text) => d.kept().set(text), follow: (f) => page.writing.follow(() => d.kept().name, f) };
+      const kept = { get: () => d.kept().get(), set: (text) => d.kept().set(text), note: (sent) => d.kept().note(sent), get sent() { return d.kept().sent; }, follow: (f) => page.writing.follow(() => d.kept().name, f) };
       const cancel = () => {
         kept.set("");
         holder.remove();
       };
-      const write = composer("Comment", [["Comment", async (body) => {
+      const write = composer("Comment", [["Comment", async (body, post) => {
         await page.newest?.check();
         const { line, start_line } = lines();
         const commit = page.pull.headRefOid;
-        const posted = await send(`${page.api}/line`, { body, path: file.path, line, start_line, side, commit });
+        const posted = await post(`${page.api}/line`, { body, path: file.path, line, start_line, side, commit });
         const box = await started(posted, { line, startLine: start_line, diffSide: side });
         holder.replaceWith(box);
         // The keys stay where the comment now is.
@@ -5483,9 +5548,11 @@
         write.text.setAttribute("aria-label", said);
       };
       d.label();
-      d.fill = (text) => {
+      d.fill = (text, sent) => {
         write.text.value = text;
         kept.set(text);
+        if (sent) kept.note(sent);
+        write.unsure();
       };
       const holder = el("div", { class: "thread" }, write.element);
       Object.assign(d, { holder, box: write.text });
@@ -6283,7 +6350,7 @@
       more.textContent = `${rows.length - 5} more`;
       turn();
     };
-    const review = (event) => async (body) => {
+    const review = (event) => async (body, post) => {
       const sent = pending.ready;
       const comments = sent.map((d) => {
         const { path, line, side, start_line } = d;
@@ -6291,7 +6358,7 @@
         if (!body) throw new Error(`The pending comment on ${path}, line ${line} is empty: write it or remove it.`);
         return { path, line, side, start_line, body };
       });
-      const done = await send(`${api}/review`, { event, body, commit: pull.headRefOid, comments });
+      const done = await post(`${api}/review`, { event, body, commit: pull.headRefOid, comments }, { event, ids: sent.map((d) => d.id) });
       const said = { APPROVED: "You approved this.", CHANGES_REQUESTED: "You requested changes.", COMMENTED: "You reviewed this." }[done.state] || done.state;
       if (comments.length || begun()) {
         // One added while they were sent waits for the next review.
@@ -6308,9 +6375,9 @@
       }
     };
     const write = composer("Comment", [
-      ["Comment", async (body) => {
-        if (waits()) return review("COMMENT")(body);
-        return posted.append(said(await send(`${api}/comment`, { body }), Date.now(), { page }));
+      ["Comment", async (body, post) => {
+        if (waits()) return review("COMMENT")(body, post);
+        return posted.append(said(await post(`${api}/comment`, { body }), Date.now(), { page }));
       }, waits],
       !pull.viewerDidAuthor && ["Approve", review("APPROVE"), true, "good"],
       !pull.viewerDidAuthor && ["Request changes", review("REQUEST_CHANGES"), false, "bad"],
@@ -6626,6 +6693,7 @@
       return;
     }
     Object.assign(pull, talked);
+    arrived(page);
     page.counted();
     page.unfinished();
     page.reviewed();
@@ -8657,9 +8725,10 @@
     const known = proper(path, issue.url);
     remember(user, { path: `/issue/${known}`, repo: known.replace(/\/\d+$/, ""), number: issue.number, title: issue.title, updated: issue.updatedAt });
     const page = { api: `/api/pull/${path}`, pull: issue, user, issue: true, writing: writingStore(`issue/${known}`, user), parts: [] };
+    arrived(page);
     const redraw = () => { for (const draw of page.parts) draw(); };
     const comment = async (body) => {
-      issue.comments.nodes.push(await send(`${page.api}/comment`, { body }));
+      issue.comments.nodes.push(await write.post(`${page.api}/comment`, { body }));
       issue.comments.totalCount += 1;
     };
     // Once it is locked only those who may write to the repository may say something.
@@ -8772,13 +8841,12 @@
     title.value = heading.get();
     title.addEventListener("input", () => heading.set(title.value));
     heading.follow((was) => { if (title.value === was) title.value = ""; });
-    const write = composer("Description", [["Open issue", async (body) => {
+    const write = composer("Description", [["Open issue", async (body, post) => {
       if (!title.value.trim()) throw new Error("Give it a title first.");
       // GitHub takes labels from those who may set them, and adds the template's for the others.
       const more = labels ? { ...(from.get() && { labels: from.get().split("\n") }), ...(self.checked && { assignees: [user] }) } : given() && { template: given().name };
-      const { number } = await send(`/api/repo/${at}/issue`, { title: title.value, body, ...more });
-      heading.set("");
-      for (const one of [from, used, taken]) one.set("");
+      const { number } = await post(`/api/repo/${at}/issue`, { title: title.value, body, ...more });
+      for (const one of [heading, from, used, taken]) one.set("");
       location.assign(`/issue/${at}/${number}`);
     }, true]], [], kept.of("body"));
     write.text.rows = 10;
@@ -8816,6 +8884,18 @@
       labeled.hidden = !names.length;
       pick.replaceChildren(el("option", { value: "" }, "Add a label"), ...all.filter((l) => !names.includes(l.name)).map(({ name }) => el("option", { value: name }, name)));
     };
+    // One sent before without an answer may be there: it is looked for by its title.
+    const { sent } = kept.of("body");
+    if (sent) {
+      const mine = `author:${user} sort:created-desc`;
+      write.status.append(" ", el("a", { href: `/issues/${at}?${new URLSearchParams({ q: mine })}` }, "Your issues"));
+      ask(`/api/search?${new URLSearchParams({ q: `repo:${at} is:issue ${mine}`, issues: "true" })}`).then(({ found }) => {
+        const made = found.nodes.find((one) => one.title === heading.get().trim() && Date.parse(one.createdAt) > sent.at - 60_000);
+        if (!made) return;
+        for (const name of kept.names()) kept.drop(name);
+        write.status.replaceChildren("It went through: ", el("a", { href: `/issue/${at}/${made.number}` }, `#${made.number}`), ".");
+      }).catch(() => {});
+    }
     // A link can say what it starts as; what was written before stays, over it. It is added once.
     if (!title.value) title.value = asked.get("title") || "";
     const [begun, taken] = [asked.get("body"), kept.of("start")];
@@ -8930,14 +9010,16 @@
     if (!total) return show(top, el("p", { class: "pad muted" }, `${base} has all of ${head} already: there is nothing to merge.`));
 
     const kept = writingStore(`pr/${at}/new/${head}`, user);
+    // Sent before without an answer, it is the one that is open from the branch.
+    if (kept.of("body").sent && pullOf(head)) for (const name of kept.names()) kept.drop(name);
     const title = el("input", { type: "text", "aria-label": "Title", placeholder: "Title", maxlength: 256 });
     const heading = kept.of("title");
     // The first commit says what the branch is for, when GitHub gave that one.
     title.value = heading.get() || (total > changed.commits.length ? "" : changed.commits.at(-1).message.slice(0, 256));
     title.addEventListener("input", () => heading.set(title.value));
-    const opens = (draft) => async (body) => {
+    const opens = (draft) => async (body, post) => {
       if (!title.value.trim()) throw new Error("Give it a title first.");
-      const { number } = await send(`${api}/pull`, { title: title.value, body, head, base: into.value, draft });
+      const { number } = await post(`${api}/pull`, { title: title.value, body, head, base: into.value, draft });
       heading.set("");
       location.assign(`/pr/${at}/${number}`);
     };

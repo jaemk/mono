@@ -3621,6 +3621,130 @@ test("a box empties once another tab sent or dropped just what it says", async (
   assert.deepEqual([title.value, body.value, fresh.view.querySelector(".labels").hidden], ["", "", true]);
 });
 
+test("what was sent as the page was left says so when it is opened again, or is gone when it is there", async () => {
+  const key = "ann/writing:o/r/7";
+  const unknown = "This was sent, and no answer came: it may have gone through. Look before you send it again.";
+  const its = (nodes) => ({ totalCount: nodes.length, nodes });
+  const mine = (body, extra = {}) => said(`<p>${body}</p>`, { body, createdAt: new Date().toISOString(), ...extra });
+  const asIs = { headRefOid: COMMIT, comments: its([]), reviews: its([]), reviewThreads: its([thread({ id: "T1" })]) };
+  const never = new Promise(() => {});
+  const given = (extra = {}) => ({ ...answers(pull({ ...asIs, ...extra }), [file("a.rs")]), "/api/who": { login: "ann" },
+    "/api/pull/o/r/7/comment": never, "/api/pull/o/r/7/line": never, "/api/pull/o/r/7/file": never, "/api/pull/o/r/7/review": never, "/api/thread/T1/reply": never });
+  /** What the browser keeps of the page of `window`, for another. */
+  const keeps = (window) => (w) => { for (const name of [key, "ann/pending:o/r/7"]) if (window.localStorage.getItem(name)) w.localStorage.setItem(name, window.localStorage.getItem(name)); };
+  const boxes = (view) => [view.querySelector("#review textarea"), view.querySelector(".file details.thread textarea"), ...view.querySelectorAll(".file div.thread textarea")];
+  const under = (box) => box.closest(".compose").querySelector("[role=status]").textContent;
+
+  const first = await page("/pr/o/r/7", given());
+  const number = (view, n) => [...view.querySelectorAll(".file button.n")].find((b) => b.textContent === n);
+  number(first.view, "3").click();
+  button(first.view.querySelector(".file"), "Comment on file")?.click();
+  for (const [box, text] of boxes(first.view).map((box, i) => [box, ["all in all", "done", "here"][i]])) {
+    write(first.window, box, text);
+    button(box.closest(".compose"), box === boxes(first.view)[1] ? "Reply" : "Comment").click();
+  }
+  await settle(first.window);
+  assert.equal(first.sent.length, 3);
+  const kept = JSON.parse(first.window.localStorage.getItem(key));
+  assert.deepEqual(Object.values(kept).map((of) => [of.text, Date.now() - of.sent.at < 5000]), [["all in all", true], ["done", true], ["here", true]]);
+
+  // They are not there: each is, with what may have become of it, until it is answered.
+  const again = await page("/pr/o/r/7", given(), keeps(first.window));
+  assert.deepEqual(boxes(again.view).map((box) => [box.value, under(box)]), [["all in all", unknown], ["done", unknown], ["here", unknown]]);
+  const [review] = boxes(again.view);
+  write(again.window, review, "all in all, fine");
+  assert.ok(JSON.parse(again.window.localStorage.getItem(key)).review.sent, "what was changed since may have gone as it was");
+  write(again.window, review, "");
+  write(again.window, review, "all in all");
+  assert.equal(JSON.parse(again.window.localStorage.getItem(key)).review, "all in all");
+
+  // One that was refused was not sent.
+  const refused = await page("/pr/o/r/7", { ...given(), "/api/pull/o/r/7/comment": [502, { error: "GitHub said 500", kind: "failed" }] });
+  write(refused.window, boxes(refused.view)[0], "all in all");
+  button(refused.view.querySelector("#review"), "Comment").click();
+  await settle(refused.window);
+  assert.equal(JSON.parse(refused.window.localStorage.getItem(key)).review, "all in all");
+  // One that GitHub did not answer the site for may be there.
+  const lost = await page("/pr/o/r/7", { ...given(), "/api/pull/o/r/7/comment": [502, { error: "GitHub did not answer. Look.", kind: "unsure" }] });
+  write(lost.window, boxes(lost.view)[0], "all in all");
+  button(lost.view.querySelector("#review"), "Comment").click();
+  await settle(lost.window);
+  assert.ok(JSON.parse(lost.window.localStorage.getItem(key)).review.sent);
+
+  // Another's, an older one, or one that says something else is not it.
+  const not = [mine("all in all", { author: { login: "bo" } }), mine("all in all", { createdAt: when }), mine("all")];
+  const others = await page("/pr/o/r/7", given({ comments: its(not) }), keeps(first.window));
+  assert.equal(under(boxes(others.view)[0]), unknown);
+  // They are: the boxes are empty.
+  const there = await page("/pr/o/r/7", given({ comments: its([mine("all in all")]),
+    reviewThreads: its([thread({ id: "T1", comments: its([said("<p>why?</p>"), mine("done")]) }), thread({ id: "T2", line: 3, comments: its([mine("here")]) })]) }), keeps(first.window));
+  assert.deepEqual(boxes(there.view).map((box) => [box.value, under(box)]), [["", ""], ["", ""]]);
+  assert.equal(there.window.localStorage.getItem(key), null);
+
+  // Lines that are others now say it too.
+  const moved = await page("/pr/o/r/7", { ...given(), "/api/pull/o/r/7/files?page=1": [file("a.rs", { patch: PATCH.replace("<script>", "<style>") })] }, keeps(first.window));
+  assert.equal(moved.view.querySelector(".file .thread.pending").firstChild.textContent, `Being written on line 3, which changed since. ${unknown}`);
+});
+
+test("a review sent as the page was left goes with its pending comments once it is there", async () => {
+  const [key, pending] = ["ann/writing:o/r/7", "ann/pending:o/r/7"];
+  const its = (nodes) => ({ totalCount: nodes.length, nodes });
+  const given = (reviews = [], threads = []) => ({ ...answers(pull({ headRefOid: COMMIT, author: { login: "bo" }, reviews: its(reviews), reviewThreads: its(threads) }), [file("a.rs")]),
+    "/api/who": { login: "ann" }, "/api/pull/o/r/7/review": new Promise(() => {}) });
+  const first = await page("/pr/o/r/7", given());
+  [...first.view.querySelectorAll(".file button.n")].find((b) => b.textContent === "3").click();
+  write(first.window, first.view.querySelector(".file .thread textarea"), "why?");
+  button(first.view.querySelector(".file"), "Add to review").click();
+  await settle(first.window);
+  // Without a text.
+  button(first.view.querySelector("#review"), "Approve").click();
+  await settle(first.window);
+  const again = async (...now) => {
+    const { view, window } = await page("/pr/o/r/7", given(...now), (w) => { for (const name of [key, pending]) w.localStorage.setItem(name, first.window.localStorage.getItem(name)); });
+    return [view.querySelector("#review .compose [role=status]").textContent.split(":")[0], JSON.parse(window.localStorage.getItem(pending)).length, Boolean(window.localStorage.getItem(key))];
+  };
+  const now = new Date().toISOString();
+  const review = (state) => said("", { state, submittedAt: now, createdAt: now, body: "" });
+  const comment = thread({ id: "T2", line: 3, comments: its([said("<p>why?</p>", { body: "why?", createdAt: now })]) });
+  const unknown = ["This was sent, and no answer came", 1, true];
+  assert.deepEqual(await again(), unknown);
+  assert.deepEqual(await again([review("COMMENTED")], [comment]), unknown, "another of theirs");
+  assert.deepEqual(await again([review("APPROVED")]), unknown, "without its comment");
+  assert.deepEqual(await again([review("APPROVED")], [comment]), ["", 0, false]);
+});
+
+test("an issue or a pull request sent as the page was left is not opened again", async () => {
+  const search = `/api/search?${new URLSearchParams({ q: "repo:o/r is:issue author:ann sort:created-desc", issues: "true" })}`;
+  const never = new Promise(() => {});
+  const given = (nodes) => ({ "/api/who": { login: "ann" }, "/api/repo/o/r/issue": never, [search]: { found: { issueCount: nodes.length, nodes } } });
+  const first = await page("/issue/o/r/new", given([]));
+  write(first.window, first.view.querySelector("input"), "It breaks ");
+  button(first.view, "Open issue").click();
+  await settle(first.window);
+  const key = "ann/writing:issue/o/r/new";
+  const again = async (nodes) => {
+    const it = await page("/issue/o/r/new", given(nodes), (w) => w.localStorage.setItem(key, first.window.localStorage.getItem(key)));
+    await settle(it.window);
+    return [it.view.querySelector("input").value, it.view.querySelector(".compose [role=status]"), it.window.localStorage.getItem(key)];
+  };
+  const [title, status] = await again([{ number: 11, title: "It breaks", createdAt: when }]);
+  assert.equal(title, "It breaks ");
+  assert.equal(status.textContent, "This was sent, and no answer came: it may have gone through. Look before you send it again. Your issues");
+  assert.equal(status.querySelector("a").getAttribute("href"), "/issues/o/r?q=author%3Aann+sort%3Acreated-desc");
+  const [emptied, went, kept] = await again([{ number: 12, title: "It breaks", createdAt: new Date().toISOString() }]);
+  assert.deepEqual([emptied, went.textContent, kept], ["", "It went through: #12.", null]);
+  assert.equal(went.querySelector("a").getAttribute("href"), "/issue/o/r/12");
+
+  // A pull request is the one open from the branch.
+  const sent = (head) => page(`/pr/o/r/new?head=${head}`, { "/api/repo/o/r/branches": BRANCHES, [comparing("main", head)]: differ },
+    (w) => w.localStorage.setItem(`writing:pr/o/r/new/${head}`, JSON.stringify({ title: "Mine", body: { text: "so", sent: { at: Date.now() } } })));
+  const [open, not] = [await sent("lower"), await sent("feat/x")];
+  assert.match(open.view.textContent, /#8 is open from this branch already\./);
+  assert.deepEqual([open, not].map(({ view, window }) => [view.querySelector("input[type=text]").value, view.querySelector("textarea").value, window.localStorage.length]),
+    [["first", "and why\n\n## Testing", 0], ["Mine", "so", 1]]);
+  assert.match(not.view.querySelector(".compose [role=status]").textContent, /it may have gone through/);
+});
+
 test("what is being written stays when another box is opened, and when its lines or file are gone", async () => {
   const given = answers(pull({ headRefOid: COMMIT, changedFiles: 1, reviewThreads: { totalCount: 0, nodes: [] } }), [file("a.rs")]);
   const type = (window, box, text) => {

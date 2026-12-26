@@ -2425,6 +2425,7 @@ async fn a_review_whose_submit_got_no_answer_is_looked_at_first() {
     let (done, deleted) = review("").await;
     done.assert_status(StatusCode::BAD_GATEWAY);
     done.assert_text_contains("It is not known whether GitHub took the review.");
+    done.assert_text_contains("\"kind\":\"unsure\"");
     assert!(!deleted);
 }
 

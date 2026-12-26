@@ -2123,7 +2123,7 @@ async fn finish(
                 None => {
                     let said = "It is not known whether GitHub took the review. Look there \
                                 before you send it again.";
-                    return Err(Failed(said.into()));
+                    return Err(Unsure(said.into()));
                 }
             }
         }
