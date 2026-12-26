@@ -294,7 +294,8 @@ as one, unless the two share less than a third of their words.
 
 ### DWEB-34
 An image file shows its base and head versions side by side, or on a phone one over the other where they are wide,
-served by the site from GitHub in a sandbox. A tap opens one by itself, at its own size. One with a diff (an svg)
+served by the site from GitHub in a sandbox. A tap opens one by itself, at its own size, and an svg on GitHub: by itself
+the site sends one as text, as it can look like a page of the site. One with a diff (an svg)
 shows the diff, with "Show image" for the pictures. The base version is of the commit the changes start at (`/base`,
 the merge base), not of what the base branch has since. A range's files and those of a commit or comparison (DWEB-57) show theirs too.
 One that fails to load is a link to GitHub.

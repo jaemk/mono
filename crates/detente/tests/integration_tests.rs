@@ -4085,22 +4085,33 @@ async fn files_are_read_at_a_commit_and_images_sandboxed() {
     let (server, github) = site(ORIGIN).await;
     sign_in(&server).await;
     let commit = "c".repeat(40);
-    let svg = server
-        .get(&format!(
-            "/api/pull/o/r/7/raw?path=img/a%20b.svg&ref={commit}"
-        ))
-        .await;
+    let drawing = format!("/api/pull/o/r/7/raw?path=img/a%20b.svg&ref={commit}");
+    let svg = server.get(&drawing).await;
     svg.assert_status_ok();
     assert_eq!(svg.header("content-type"), "image/svg+xml");
     assert_eq!(
         svg.header("content-security-policy"),
-        "sandbox; default-src 'none'"
+        "sandbox; default-src 'none'; frame-ancestors 'none'"
     );
     assert_eq!(svg.header("x-content-type-options"), "nosniff");
+    let plain = "text/plain; charset=utf-8";
     let text = server
         .get(&format!("/api/pull/o/r/7/raw?path=src/a.rs&ref={commit}"))
         .await;
-    assert_eq!(text.header("content-type"), "text/plain; charset=utf-8");
+    assert_eq!(text.header("content-type"), plain);
+    // An svg is a picture only within a page, others by themselves too.
+    let branch = "/api/repo/o/r/raw?path=a.SVG&ref=main";
+    let photo = "/api/repo/o/r/raw?path=a.png&ref=main";
+    for (path, shown, kind) in [
+        (drawing.as_str(), "image", "image/svg+xml"),
+        (&drawing, "document", plain),
+        (branch, "document", plain),
+        (photo, "document", "image/png"),
+    ] {
+        let sent = server.get(path).add_header("sec-fetch-dest", shown).await;
+        assert_eq!(sent.header("content-type"), kind, "{path} {shown}");
+        assert_eq!(sent.header("vary"), "sec-fetch-dest");
+    }
     let read = format!("/repos/o/r/contents/img/a%20b.svg?ref={commit}");
     assert_eq!(asked(&github, "contents")[0], json!(read));
     for query in ["path=../x&ref=", "path=a.rs&ref=main"] {

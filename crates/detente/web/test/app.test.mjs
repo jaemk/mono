@@ -5424,6 +5424,7 @@ test("unchanged lines are shown, and images before and after", async () => {
   };
   assert.deepEqual([loads(logo.querySelector("img"), 1200, 564), loads(svg.querySelector("img"), 40, 20)], [true, false]);
   assert.deepEqual(images(svg).map((i) => i[0]), ["After: new.svg"]);
+  assert.equal(svg.querySelector("figure a").href, `https://github.com/o/r/blob/${COMMIT}/new.svg`, "the site shows its text by itself");
   // One that can not be shown is on GitHub.
   svg.querySelector("img").dispatchEvent(new window.Event("error"));
   assert.equal(svg.querySelector("figure a").href, `https://github.com/o/r/blob/${COMMIT}/new.svg`);

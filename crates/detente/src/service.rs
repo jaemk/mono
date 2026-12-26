@@ -2801,10 +2801,12 @@ fn kind_of(path: &str) -> &'static str {
         "avif" => "image/avif",
         "bmp" => "image/bmp",
         "ico" => "image/x-icon",
-        "svg" => "image/svg+xml",
-        _ => "text/plain; charset=utf-8",
+        "svg" => SVG,
+        _ => TEXT,
     }
 }
+const SVG: &str = "image/svg+xml";
+const TEXT: &str = "text/plain; charset=utf-8";
 
 /// A file of the pull request at a commit, for unchanged lines and images (DWEB-32, DWEB-34).
 /// It is sandboxed, as an svg opened alone could run scripts.
@@ -2812,12 +2814,13 @@ async fn raw(
     AxumState(state): AxumState<State>,
     Path(named): Path<Named>,
     Query(raw): Query<Raw>,
+    headers: HeaderMap,
     signed_in: SignedIn,
 ) -> Response {
     if !commit_ok(&raw.at) {
         return refused(&state, signed_in.jar, github::Error::NotFound);
     }
-    raw_of(state, named, raw, signed_in).await
+    raw_of(state, named, raw, &headers, signed_in).await
 }
 
 /// The same of a repository, for a commit shown without a pull request (DWEB-57), or at a branch
@@ -2826,13 +2829,26 @@ async fn repo_raw(
     AxumState(state): AxumState<State>,
     Path(repo): Path<Repo>,
     Query(raw): Query<Raw>,
+    headers: HeaderMap,
     signed_in: SignedIn,
 ) -> Response {
-    raw_of(state, repo.named(), raw, signed_in).await
+    raw_of(state, repo.named(), raw, &headers, signed_in).await
 }
 
-async fn raw_of(state: State, named: Named, raw: Raw, signed_in: SignedIn) -> Response {
+async fn raw_of(
+    state: State,
+    named: Named,
+    raw: Raw,
+    headers: &HeaderMap,
+    signed_in: SignedIn,
+) -> Response {
     let (Raw { path, at }, SignedIn { session, jar }) = (raw, signed_in);
+    // By itself an svg is a page at this site's address, with the text and links of who wrote it. A
+    // browser that does not say what it is for gets it as it is, or no picture would show there.
+    let kind = match (kind_of(&path), headers.get("sec-fetch-dest")) {
+        (SVG, Some(shown)) if shown != "image" => TEXT,
+        (kind, _) => kind,
+    };
     let Some(file) = url_path(&path) else {
         return refused(&state, jar, github::Error::NotFound);
     };
@@ -2852,12 +2868,13 @@ async fn raw_of(state: State, named: Named, raw: Raw, signed_in: SignedIn) -> Re
         Ok(file) => (
             jar,
             [
-                (header::CONTENT_TYPE, kind_of(&path)),
+                (header::CONTENT_TYPE, kind),
                 (
                     header::CONTENT_SECURITY_POLICY,
-                    "sandbox; default-src 'none'",
+                    "sandbox; default-src 'none'; frame-ancestors 'none'",
                 ),
                 (header::CACHE_CONTROL, cache),
+                (header::VARY, "sec-fetch-dest"),
             ],
             Body::new(file),
         )

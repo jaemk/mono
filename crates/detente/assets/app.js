@@ -5240,7 +5240,8 @@
           img.addEventListener("load", () => figure.classList.toggle("wide", img.naturalWidth > Math.max(300, img.naturalHeight)));
           Promise.resolve(ref).then((ref) => {
             img.addEventListener("error", () => link.replaceWith(outside(onHub(path, ref), "View it on GitHub")));
-            link.href = raw(path, ref);
+            // The site shows an svg by itself as its text.
+            link.href = /\.svg$/i.test(path) ? onHub(path, ref) : raw(path, ref);
             img.src = raw(path, ref);
           });
           return figure;
