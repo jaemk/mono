@@ -906,13 +906,13 @@ textarea {
 .buttons > input[type=text] { flex: 1 1 180px; min-width: 0; max-width: 400px; }
 .buttons > input[type=text]:has(+ .primary) { flex-basis: 100%; }
 .diff .buttons { font: 15px/1.45 system-ui, sans-serif; }
-#bar, .finding {
+#bar, .finding, .seeks {
   position: fixed; inset: auto 0 0 0; display: flex; gap: 8px; z-index: 2;
   padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
   background: var(--bg); border-top: 1px solid var(--line);
 }
 /* In place of the bar, over the menus of the files. */
-body:has(.finding:not([hidden])) #bar { visibility: hidden; }
+body:has(:is(.finding, .seeks):not([hidden])) #bar { visibility: hidden; }
 .finding { z-index: 4; align-items: center; }
 .finding > input { flex: 1 1 0; min-width: 0; max-width: 480px; }
 .finding > [role=status] { flex: none; }
@@ -923,6 +923,10 @@ body:has(.finding:not([hidden])) #bar { visibility: hidden; }
   .finding > input { padding: 8px; }
   .finding > button { width: 38px; }
 }
+.seeks { z-index: 5; align-items: center; user-select: none; }
+.seeks > span { min-width: 0; margin-right: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.seeks > .button, .seeks > button { flex: none; padding: 8px 12px; white-space: nowrap; font-size: 15px; }
+@media (max-width: 350px) { .seeks > .button, .seeks > button { padding: 8px; font-size: 14px; } }
 ::highlight(found) { background-color: light-dark(#ffd24d, #8a6a00); color: light-dark(#1b1f24, #fff); }
 #bar > button, .ways { flex: 1 1 auto; }
 #bar > button, .ways button { padding: 8px 2px; white-space: nowrap; font-size: 15px; }
