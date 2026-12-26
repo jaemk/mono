@@ -2851,10 +2851,11 @@
       const write = composer("Description", [["Save", async (body) => {
         const base = into && into.value !== pull.baseRefName ? into.value : undefined;
         title.readOnly = true;
-        // What someone else wrote meanwhile is not written over.
-        const done = await send(`${page.api}/act`, { action: "edit", title: title.value, body, was: described.from, issue: page.issue, base }).catch((error) => {
+        // What someone else wrote meanwhile is not written over: a title not changed here is not sent.
+        const retitled = title.value !== pull.title && { title: title.value, title_was: named.from };
+        const done = await send(`${page.api}/act`, { action: "edit", ...retitled, body, was: described.from, issue: page.issue, base }).catch((error) => {
           title.readOnly = false;
-          throw error.status === 409 ? new Error("The description was edited meanwhile, so nothing was saved. Copy what you wrote, cancel, and refresh.") : error;
+          throw error.status === 409 ? new Error("It was edited meanwhile, so nothing was saved. Copy what you wrote, cancel, and refresh.") : error;
         });
         close();
         if (base) return page.reload();

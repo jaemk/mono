@@ -2981,6 +2981,8 @@ enum Act {
         base: Option<String>,
         /// The description the change was made to: nothing is changed unless it is still that.
         was: Option<String>,
+        /// The title it was made to, in the same way.
+        title_was: Option<String>,
     },
     State {
         open: bool,
@@ -3240,6 +3242,7 @@ async fn act(
             issue,
             base,
             was,
+            title_was,
         } => {
             let title = title.as_deref().map(str::trim);
             if title.is_some_and(|title| !title_ok(title)) {
@@ -3258,9 +3261,12 @@ async fn act(
             if let Some(base) = base {
                 sent["base"] = base.into();
             }
-            if let Some(was) = was {
+            if was.is_some() || title_was.is_some() {
+                let still = |was: &Option<String>, now: &Value| {
+                    (was.as_deref()).is_none_or(|was| now.as_str().unwrap_or_default() == was)
+                };
                 match github::get(&state, token, &format!("{repo}/issues/{n}")).await {
-                    Ok(now) if now["body"].as_str().unwrap_or_default() == was => {}
+                    Ok(now) if still(&was, &now["body"]) && still(&title_was, &now["title"]) => {}
                     Ok(_) => {
                         let said = "It was edited since this page was read. Refresh to see it.";
                         let said = Json(json!({ "error": said }));

@@ -5100,7 +5100,7 @@ test("a pull request is edited, assigned, closed, reopened, and merged with its 
   given["/api/pull/o/r/7/act"] = { title: "New `title`", body: "", bodyHTML: "" };
   button(view.querySelector("header .edit"), "Save").click();
   await settle(window);
-  assert.deepEqual(sent.at(-1).body, { action: "edit", title: "New `title`", body: "", was: "old *text*" });
+  assert.deepEqual(sent.at(-1).body, { action: "edit", title: "New `title`", title_was: "Old title", body: "", was: "old *text*" });
   assert.deepEqual([view.querySelector("h1").textContent, view.querySelector("h1 code").textContent], ["New title #7", "title"]);
   assert.equal(window.document.title, "New `title` #7");
   assert.ok(![...view.querySelectorAll("summary")].some((s) => s.textContent === "Description"), "an empty description is not shown");
@@ -6015,7 +6015,7 @@ test("an issue is read, commented on, edited, labeled, assigned, closed, and reo
   view.querySelector("input[aria-label=Title]").value = "Fixed";
   button(view, "Save").click();
   await settle(window);
-  assert.deepEqual(sent.at(-1).body, { action: "edit", title: "Fixed", body: "It broke", was: "It broke", issue: true });
+  assert.deepEqual(sent.at(-1).body, { action: "edit", title: "Fixed", title_was: "Broken `x`", body: "It broke", was: "It broke", issue: true });
   assert.equal(view.querySelector("h1").textContent, "Fixed #8");
   assert.match(view.textContent, /Assignees.*bo/s);
   assert.match(view.textContent, /Labels.*bug/s);
@@ -7285,7 +7285,7 @@ test("a pull request is put into another branch", async () => {
   const before = asked.filter((a) => a === "GET /api/pull/o/r/7").length;
   button(view.querySelector(".edit"), "Save").click();
   await settle(window);
-  assert.deepEqual(sent.at(-1).body, { action: "edit", title: "It", body: "", was: "", base: "lower" });
+  assert.deepEqual(sent.at(-1).body, { action: "edit", body: "", was: "", base: "lower" }, "the title was not changed here");
   assert.equal(asked.filter((a) => a === "GET /api/pull/o/r/7").length, before + 1, "its changes are read again");
   // What someone else wrote meanwhile is not written over, and what was written here stays.
   given["/api/pull/o/r/7/act"] = [409, { error: "It was edited since this page was read. Refresh to see it." }];
@@ -7379,19 +7379,19 @@ test("an edit that was not saved is offered again, and one put back to what it w
   first.type(comment, "second");
   kept = { ...first.window.localStorage };
 
-  // The description was edited by another meanwhile: what this one was begun from is sent, to be told so.
+  // The description, and then the title, were edited by another meanwhile: what these were begun from is sent, to be told so.
   const second = await read({ body: "theirs" });
   const again = second.edits();
   assert.deepEqual(again.map((field) => field.value), ["That", "one\ntwo\nthree", "second"]);
   second.type(again[1], "one\ntwo\nfour");
   kept = { ...second.window.localStorage };
-  const third = await read({ body: "theirs" });
+  const third = await read({ body: "theirs", title: "Their own" });
   const [, last] = third.edits();
   third.given["/api/pull/o/r/7/act"] = { title: "That", body: "one\ntwo\nfour", bodyHTML: "<p>one two four</p>" };
   button(third.view.querySelector(".edit"), "Save").click();
   await settle(third.window);
   assert.equal(last.isConnected, false);
-  assert.deepEqual(third.sent.at(-1).body, { action: "edit", title: "That", body: "one\ntwo\nfour", was: "one\r\ntwo" });
+  assert.deepEqual(third.sent.at(-1).body, { action: "edit", title: "That", title_was: "It", body: "one\ntwo\nfour", was: "one\r\ntwo" });
   assert.deepEqual(Object.keys(third.store()), ["edit IC_1"]);
   third.given["/api/comment/IC_1/edit"] = { bodyHTML: "<p>second</p>" };
   button(third.view.querySelector("#issuecomment-1"), "Save").click();

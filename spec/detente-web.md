@@ -228,8 +228,8 @@ review's heading how many are reviewed. Auto-merge names no number, as it takes 
 until then too. One the
 user may change can be closed (asked first) and opened again, its title and description
 edited under the header (in place of both, and Cancel asks first when something was changed), and users assigned or unassigned, with the repository's assignable
-users offered. An edit is refused when the description was edited since the page read it, and what was
-written stays. An edit of the title, the description, or a comment that was not saved is kept like other
+users offered. An edit is refused when the description was edited since the page read it, or the title when that
+is changed too, and what was written stays; a title that was not changed here is not sent. An edit of the title, the description, or a comment that was not saved is kept like other
 text (DWEB-17) while it differs from what is there, also when it was emptied, and offered when it is edited
 again. It goes with a comment that is deleted. The way to merge
 is at first the one the user merged with last in the repository, and whether the branch goes too as it was

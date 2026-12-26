@@ -782,7 +782,7 @@ async fn rest(
         "requested_reviewers" => json!({ "requested_reviewers": [{ "login": "cy", "id": 1 }] }),
         "labels" if method == "PUT" => json!([label("bug")]),
         "issues" => json!({ "number": 12, "title": body["title"] }),
-        "7" if method == "GET" => json!({ "number": 7, "body": "- [ ] one" }),
+        "7" if method == "GET" => json!({ "number": 7, "title": "Seven", "body": "- [ ] one" }),
         "pulls" if body["head"] == "main" => {
             let wrong = json!([{ "message": "No commits between main and main" }]);
             let said = json!({ "message": "Validation Failed", "errors": wrong });
@@ -3444,6 +3444,13 @@ async fn templates_are_read_tasks_ticked_and_the_base_changed() {
     let late = edit("- [x] two", json!({ "was": "- [ ] two" })).await;
     assert_eq!(late.status_code(), StatusCode::CONFLICT);
     assert!(late.text().contains("It was edited since"));
+    // So is a new title.
+    let titled = |title_was: &str| {
+        let more = json!({ "title": "8", "was": "- [ ] one", "title_was": title_was });
+        edit("", more)
+    };
+    titled("Seven").await.assert_status_ok();
+    assert_eq!(titled("Six").await.status_code(), StatusCode::CONFLICT);
     edit("", json!({ "title": "It", "base": "lower" }))
         .await
         .assert_status_ok();
@@ -3460,6 +3467,9 @@ async fn templates_are_read_tasks_ticked_and_the_base_changed() {
             json!(["POST", "/repos/o/r/issues", { "title": "x", "body": "", "labels": ["bug"] }]),
             json!(["GET", path, null]),
             json!(["PATCH", "/repos/o/r/pulls/7", { "body": "- [x] one" }]),
+            json!(["GET", path, null]),
+            json!(["GET", path, null]),
+            json!(["PATCH", "/repos/o/r/pulls/7", { "title": "8", "body": "" }]),
             json!(["GET", path, null]),
             json!(["PATCH", "/repos/o/r/pulls/7", { "title": "It", "body": "", "base": "lower" }]),
         ]
