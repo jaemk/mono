@@ -1699,8 +1699,11 @@ async fn rendered(
     if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
         return refusal;
     }
-    let read = github::get_html(&state, &session.token, &path).await;
-    answer(&state, jar, read.map(|html| json!({ "html": html })))
+    let (html, _held) = match github::get_html(&state, &session.token, &path).await {
+        Ok(read) => read,
+        Err(e) => return refused(&state, jar, e),
+    };
+    answer(&state, jar, Ok(json!({ "html": html })))
 }
 
 /// The last commit that changed a file or directory (DWEB-58).
@@ -2300,6 +2303,8 @@ struct Suggestions {
 
 /// The most suggestions made one commit.
 const SUGGESTIONS: usize = 50;
+/// How many of the files they change are read at once.
+const FILES_AT_ONCE: usize = 4;
 
 /// The text put in place of the lines `start` to `end` of a file: nothing removes them.
 #[derive(Deserialize)]
@@ -2386,6 +2391,9 @@ async fn suggestions(
     if items.len() > SUGGESTIONS {
         return bad(jar, "Too many suggestions for one commit.");
     }
+    if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
+        return refusal;
+    }
     let token = &session.token;
     let path = format!("{}/pulls/{}", named.repo_path(), named.number);
     let pull = match github::get(&state, token, &path).await {
@@ -2411,28 +2419,38 @@ async fn suggestions(
         };
         paths.push(format!("/repos/{repo}/contents/{file}?ref={commit}"));
     }
-    let read = paths.iter().map(|at| github::get(&state, token, at));
-    let read = github::together(read).await;
+    // They are in memory until they are committed (DWEB-38).
+    let _held = state.whole.acquire().await;
     let mut additions = Vec::new();
-    for ((path, items), found) in files.iter_mut().zip(read) {
-        let found = match found {
-            Ok(found) => found,
-            Err(e) => return refused(&state, jar, e),
-        };
-        let packed: String = found["content"]
-            .as_str()
-            .unwrap_or_default()
-            .split_whitespace()
-            .collect();
-        let content = STANDARD.decode(packed).ok();
-        let content = content.and_then(|c| String::from_utf8(c).ok());
-        let Some(made) = content.and_then(|c| all_suggested(c, items)) else {
-            return bad(
-                jar,
-                "The suggestion's lines are not in the file, or two are of the same lines.",
-            );
-        };
-        additions.push(json!({ "path": path, "contents": STANDARD.encode(made) }));
+    let mut size = 0;
+    let mut files: Vec<_> = files.into_iter().zip(paths).collect();
+    for some in files.chunks_mut(FILES_AT_ONCE) {
+        let read = some.iter().map(|(_, at)| github::get(&state, token, at));
+        let read = github::together(read).await;
+        for (((path, items), _), found) in some.iter_mut().zip(read) {
+            let found = match found {
+                Ok(found) => found,
+                Err(e) => return refused(&state, jar, e),
+            };
+            let packed: String = found["content"]
+                .as_str()
+                .unwrap_or_default()
+                .split_whitespace()
+                .collect();
+            let content = STANDARD.decode(packed).ok();
+            let content = content.and_then(|c| String::from_utf8(c).ok());
+            let Some(made) = content.and_then(|c| all_suggested(c, items)) else {
+                return bad(
+                    jar,
+                    "The suggestion's lines are not in the file, or two are of the same lines.",
+                );
+            };
+            size += made.len();
+            if size > github::RAW_LIMIT {
+                return bad(jar, "These files are too large for one commit: send fewer.");
+            }
+            additions.push(json!({ "path": path, "contents": STANDARD.encode(made) }));
+        }
     }
     let headline = match items.as_slice() {
         [one] => format!("Apply suggestion to {}", one.path),

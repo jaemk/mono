@@ -1050,6 +1050,12 @@ async fn contents(
         )
         .into_response();
     }
+    // A mebibyte of lines.
+    if uri.path().ends_with("long.rs") {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let lines = STANDARD.encode("a\n".repeat(512 * 1024));
+        return Json(json!({ "content": lines })).into_response();
+    }
     // GitHub wraps its base64 in lines.
     Json(json!({
         "content": "YQpi\nCmMK\n", "encoding": "base64", "sha": "blob", "size": 6, "path": "a.rs",
@@ -1785,6 +1791,11 @@ async fn large_files_are_refused_and_the_larger_reads_are_counted() {
             .await
             .assert_status(StatusCode::TOO_MANY_REQUESTS);
     }
+    let one = json!({ "path": "a.rs", "start": 1, "end": 1, "text": "x" });
+    let commit = json!({ "commit": commit, "items": [one] });
+    write(&server, "/api/pull/o/r/7/suggestions", commit)
+        .await
+        .assert_status(StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(asked(&github, "variables").len(), 117, "none sent on");
     // Other reads go on.
     server.get("/api/pulls").await.assert_status_ok();
@@ -1846,7 +1857,8 @@ async fn what_does_not_wait_for_another_answer_is_asked_for_at_once() {
     let (server, github) = site(ORIGIN).await;
     sign_in(&server).await;
     let one = |path: &str| json!({ "path": path, "start": 2, "end": 2, "text": "x" });
-    let applied = json!({ "commit": "c".repeat(40), "items": [one("a.rs"), one("b.rs")] });
+    let six = ["a", "b", "c", "d", "e", "f"].map(one);
+    let applied = json!({ "commit": "c".repeat(40), "items": six });
     for (path, body, most) in [
         // The run, its jobs, and what the reader may do.
         ("/api/repo/o/r/run/5", None, 3),
@@ -1857,7 +1869,8 @@ async fn what_does_not_wait_for_another_answer_is_asked_for_at_once() {
         // The pages after the first.
         ("/api/pull/o/r/7/commits", None, 2),
         ("/api/repo/o/many/labels", None, 19),
-        ("/api/pull/o/r/7/suggestions", Some(applied), 2),
+        // Not all of the files that suggestions change.
+        ("/api/pull/o/r/7/suggestions", Some(applied), 4),
     ] {
         {
             let mut fake = github.lock().unwrap();
@@ -2966,6 +2979,13 @@ async fn suggestions_ranges_reviews_and_comments_are_changed_as_the_user() {
             .assert_status_bad_request();
     }
     assert_eq!(asked(&github, "mutation").len(), 2);
+    // Files of 11 MiB together are too much to hold for one commit (DWEB-38).
+    let long: Vec<Value> = (1..=11)
+        .map(|n| item(&format!("{n}/long.rs"), 1, 1, "b"))
+        .collect();
+    let refused = write(&server, to, batch(&long)).await;
+    refused.assert_status_bad_request();
+    refused.assert_text_contains("too large for one commit");
 
     let range = json!({
         "body": "both", "path": "a.rs", "line": 4, "start_line": 2, "side": "RIGHT", "commit": commit,

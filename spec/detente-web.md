@@ -316,9 +316,11 @@ there offers the notifications and searching when held.
 ### DWEB-38
 The server reads no more than it shows: a file over 10 MiB is answered 413, as is an answer of
 GitHub's over 16 MiB, and only the last 256 KiB of a job's log is asked for and kept. A file is
-passed on as it arrives, not kept whole. Two repositories' trees are read at once, other readers
-waiting, and one over 24 MiB is as one GitHub cuts short. Each login may make 120 of the larger
-reads (files, logs, searches, ranges) a minute; more are answered 429 with `Retry-After`.
+passed on as it arrives, not kept whole. What is held whole until its answer is made (a repository's tree, a file as
+GitHub renders it, a pull request's diff, the files that suggestions change) is held for two readers at once, others
+waiting. A tree over 24 MiB is as one GitHub cuts short, and suggestions whose files are more than 10 MiB together
+are refused. Each login may make 120 of the larger reads (files, logs, searches, ranges, and commits of suggestions) a
+minute; more are answered 429 with `Retry-After`.
 
 ### DWEB-39
 The menu at a file's head (DWEB-107) has "Comment on file", which starts a thread on the file as a whole
@@ -874,7 +876,7 @@ review's box drops the one begun and its comments, asked about first, with how m
 ### DWEB-101
 Requests to GitHub for one answer are made at once where none needs what another says: the lists of the first page,
 the pages of a list after its first, the runs in each state, a run with its jobs, what is below a pull request and
-on top of it, and the files that suggestions change.
+on top of it, and the files that suggestions change, four at a time.
 
 ### DWEB-102
 A list read again, as it is when it is gone back to, stays as it is on the screen until the new one is

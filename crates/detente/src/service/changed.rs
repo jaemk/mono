@@ -110,15 +110,15 @@ pub(super) async fn patch(
         return refusal;
     }
     let pull = format!("{}/pulls/{}", named.repo_path(), named.number);
-    let read = github::get_diff(&state, &session.token, &pull).await;
-    let found = read.and_then(|diff| match patch_of(&diff, &path) {
-        Some(patch) => Ok(patch.to_owned()),
-        None => Err(github::Error::Failed("GitHub gives no diff of it".into())),
-    });
-    let patch = match found {
-        Ok(patch) => patch,
+    let (diff, _held) = match github::get_diff(&state, &session.token, &pull).await {
+        Ok(read) => read,
         Err(e) => return refused(&state, jar, e),
     };
+    let Some(patch) = patch_of(&diff, &path).map(str::to_owned) else {
+        let none = github::Error::Failed("GitHub gives no diff of it".into());
+        return refused(&state, jar, none);
+    };
+    drop(diff);
     // Asked for once the diff is here, so that this is never of a commit before the one the diff is of.
     let now = github::get(&state, &session.token, &pull).await;
     let read = now.map(|now| json!({ "patch": patch, "head": now["head"]["sha"] }));
