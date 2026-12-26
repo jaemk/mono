@@ -390,15 +390,16 @@ fn wrong_password() -> ApiError {
 }
 
 /// Change an account's password, given its current one (ACCT-15). Every
-/// session of the account ends, and the one returned replaces this
-/// browser's.
+/// session of the account ends, and the one whose token is returned replaces
+/// this browser's. A recovery code is replaced too, by the one returned:
+/// whoever knew the old password may have made it.
 pub async fn change_password(
     db: &DbPool,
     player: &Player,
     current: &str,
     new: &str,
     client: &Client,
-) -> Result<String> {
+) -> Result<(String, Option<String>)> {
     if player.username.is_none() {
         return Err(sign_in_first());
     }
@@ -407,25 +408,27 @@ pub async fn change_password(
         return Err(wrong_password());
     };
     let hash = hash_password(new.to_string()).await?;
+    let code = new_recovery_code()?;
     let mut tx = db.begin().await?;
-    let changed =
-        sqlx::query("UPDATE players SET password_hash = $2 WHERE id = $1 AND password_hash = $3")
-            .bind(&player.id)
-            .bind(&hash)
-            .bind(&was)
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
-    if changed != 1 {
-        return Err(wrong_password());
-    }
+    let had_code: Option<bool> = sqlx::query_scalar(
+        "UPDATE players SET password_hash = $2,
+             recovery_hash = CASE WHEN recovery_hash IS NOT NULL THEN $4 END
+         WHERE id = $1 AND password_hash = $3 RETURNING recovery_hash IS NOT NULL",
+    )
+    .bind(&player.id)
+    .bind(&hash)
+    .bind(&was)
+    .bind(recovery_hash(&code))
+    .fetch_optional(&mut *tx)
+    .await?;
+    let had_code = had_code.ok_or_else(wrong_password)?;
     sqlx::query("DELETE FROM sessions WHERE player_id = $1")
         .bind(&player.id)
         .execute(&mut *tx)
         .await?;
     let token = new_session(&mut *tx, &player.id, client).await?;
     tx.commit().await?;
-    Ok(token)
+    Ok((token, had_code.then_some(code)))
 }
 
 /// Delete an account for good, given its password (ACCT-16): it leaves every

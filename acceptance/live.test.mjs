@@ -1283,7 +1283,7 @@ test("komino accounts sign up, recover, rename, and delete without a trace", asy
   const ids = [
     "account-page", "password-form", "pw-current", "pw-new", "delete-form", "delete-password", "stats-totals",
     "stats-partners", "acct-rooms", "username-form", "recovery-form", "sessions-submit", "account-forgot",
-    "account-code", "recovery-code", "acct-devices", "stats-partners-gone",
+    "account-code", "recovery-code", "recovery-replaced", "acct-devices", "stats-partners-gone",
   ];
   for (const id of ids) {
     assert.match(page, new RegExp(`id="${id}"`), `komino account page #${id}`);
@@ -1336,8 +1336,9 @@ test("komino accounts sign up, recover, rename, and delete without a trace", asy
   assert.equal(signedIn.id, anonId, "the account signs in from another browser");
   const wrong = await phone.json("POST", "/komino/api/account/password", { json: { current: "not it", new: "acceptance pw 2" } }, 401);
   assert.equal(wrong.message, "wrong password");
-  await phone.json("POST", "/komino/api/account/password", { json: { current: password, new: "acceptance pw 2" } });
+  const changed = await phone.json("POST", "/komino/api/account/password", { json: { current: password, new: "acceptance pw 2" } });
   password = "acceptance pw 2";
+  assert.notEqual(changed.recovery_code, made.recovery_code, "a new password comes with a new recovery code");
   assert.equal((await phone.json("GET", "/komino/api/me")).id, anonId, "the changing browser stays signed in");
   assert.notEqual((await laptop.json("GET", "/komino/api/me")).id, anonId, "other sessions end");
   await laptop.json("POST", "/komino/api/login", { json: { username, password: "acceptance pw 1" } }, 401);
@@ -1369,12 +1370,14 @@ test("komino accounts sign up, recover, rename, and delete without a trace", asy
 
   // the recovery code sets a new password once, and hands out the next one
   await expectStatus(await tablet.get("/komino"), 200, "komino page");
+  const old = { username: renamed, code: made.recovery_code, password: "acceptance pw 3" };
+  await tablet.json("POST", "/komino/api/account/recover", { json: old }, 401);
   const recovered = await tablet.json("POST", "/komino/api/account/recover", {
-    json: { username: renamed, code: made.recovery_code.toUpperCase(), password: "acceptance pw 3" },
+    json: { ...old, code: changed.recovery_code.toUpperCase() },
   });
   password = "acceptance pw 3";
   assert.equal(recovered.id, anonId, "recovery signs in to the account");
-  assert.notEqual(recovered.recovery_code, made.recovery_code, "a used code is replaced");
+  assert.notEqual(recovered.recovery_code, changed.recovery_code, "a used code is replaced");
   assert.notEqual((await phone.json("GET", "/komino/api/me")).id, anonId, "recovery ends the other sessions");
   await phone.json("POST", "/komino/api/login", { json: { username: renamed, password } });
 

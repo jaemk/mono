@@ -1957,11 +1957,16 @@
       }
     }
 
-    // a recovery code, shown once until the player says it is saved (ACCT-18)
+    // a recovery code, shown once until the player says it is saved (ACCT-18).
+    // `replaced` says that the one they had no longer works, when they didn't
+    // ask for a new one
     let recoveryDone = null;
-    function showRecovery(code, done) {
+    function showRecovery(code, done, replaced = false) {
       recoveryDone = done;
       $("recovery-code").textContent = code;
+      // absent from a page served before a deploy
+      const note = $("recovery-replaced");
+      if (note) note.hidden = !replaced;
       $("recovery").hidden = false;
       $("recovery-done").focus();
     }
@@ -2104,10 +2109,13 @@
       $("pw-submit").disabled = true;
       $("pw-error").textContent = "";
       try {
-        await api("POST", "/komino/api/account/password", { current: $("pw-current").value, new: $("pw-new").value });
+        const r = await api("POST", "/komino/api/account/password", { current: $("pw-current").value, new: $("pw-new").value });
         $("pw-current").value = "";
         $("pw-new").value = "";
         toast("password changed; other devices are signed out");
+        if (r && r.recovery_code) showRecovery(r.recovery_code, null, true);
+        // the other devices are gone from the list
+        loadAccount();
       } catch (err) {
         $("pw-error").textContent = err.message;
       }

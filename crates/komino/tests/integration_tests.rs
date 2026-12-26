@@ -3410,6 +3410,47 @@ async fn test_a_new_recovery_code_replaces_the_old() {
 }
 
 #[tokio::test]
+async fn test_changing_the_password_replaces_the_recovery_code() {
+    let state = get_state().await;
+    let server = client(&state);
+    let resp = signup(&server, "ada", "correct horse").await;
+    let old = resp.json::<Value>()["recovery_code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let resp = change_password(&server, "correct horse", "battery staple").await;
+    resp.assert_status_ok();
+    assert_eq!(resp.header("cache-control"), "no-store");
+    let new = resp.json::<Value>()["recovery_code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(new, old);
+    // whoever made the old one with the old password is left with nothing
+    recover(&client(&state), "ada", &old, "taken back")
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    // one refused leaves it alone
+    change_password(&server, "wrong horse", "another one")
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    let laptop = client(&state);
+    recover(&laptop, "ada", &new, "another one")
+        .await
+        .assert_status_ok();
+
+    // an account without one is not given one it didn't ask for
+    sqlx::query("UPDATE players SET recovery_hash = NULL WHERE username = 'ada'")
+        .execute(&state.db)
+        .await
+        .unwrap();
+    let resp = change_password(&laptop, "another one", "correct horse").await;
+    resp.assert_status_ok();
+    assert_eq!(resp.json::<Value>()["recovery_code"], Value::Null);
+    assert_eq!(account_info(&laptop).await["recovery"], false);
+}
+
+#[tokio::test]
 async fn test_guesses_made_at_the_same_time_count_too() {
     let state = get_state().await;
     signup(&client(&state), "ada", "correct horse")

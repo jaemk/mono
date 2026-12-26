@@ -551,6 +551,50 @@ test("the account page changes the password and clears the fields", async (t) =>
   assert.equal(page.$("pw-current").value, "");
   assert.equal(page.$("pw-new").value, "");
   assert.match(page.toast(), /other devices are signed out/);
+  assert.equal(page.$("recovery").hidden, true, "no code, no dialog");
+});
+
+test("a changed password shows the recovery code that replaces the old one", async (t) => {
+  let sessions = 3;
+  const page = await boot({
+    path: "/komino/account",
+    me: signedIn,
+    routes: {
+      "GET /komino/api/account": () => [200, info({ sessions })],
+      "POST /komino/api/account/password": () => {
+        sessions = 1;
+        return [200, { ...signedIn, recovery_code: "abcde-fghjk-mnpqr-stvwx-yz012" }];
+      },
+      "POST /komino/api/account/recovery": [200, { recovery_code: "zzzzz-zzzzz-zzzzz-zzzzz-zzzzz" }],
+    },
+  });
+  t.after(page.stop);
+  assert.match(page.$("sessions-text").textContent, /3 devices/);
+  page.$("pw-current").value = "correct horse";
+  page.$("pw-new").value = "battery staple";
+  await submitForm(page, "password-form");
+  assert.equal(page.$("recovery").hidden, false);
+  assert.equal(page.$("recovery-code").textContent, "abcde-fghjk-mnpqr-stvwx-yz012");
+  assert.equal(page.$("recovery-replaced").hidden, false);
+  assert.equal(page.$("pw-submit").disabled, false);
+  // the devices signed out are gone from the page behind it
+  assert.match(page.$("sessions-text").textContent, /1 device,/);
+  page.$("recovery-done").click();
+  assert.equal(page.$("recovery").hidden, true);
+  assert.equal(page.$("recovery-code").textContent, "");
+
+  // one they ask for doesn't come as a surprise
+  page.$("recovery-password").value = "battery staple";
+  await submitForm(page, "recovery-form");
+  assert.equal(page.$("recovery-code").textContent, "zzzzz-zzzzz-zzzzz-zzzzz-zzzzz");
+  assert.equal(page.$("recovery-replaced").hidden, true);
+  page.$("recovery-done").click();
+
+  // a page from before the note still shows the code
+  page.$("recovery-replaced").remove();
+  await submitForm(page, "password-form");
+  assert.equal(page.$("recovery").hidden, false);
+  assert.equal(page.$("recovery-code").textContent, "abcde-fghjk-mnpqr-stvwx-yz012");
 });
 
 test("deleting the account confirms first, then leaves for the lobby", async (t) => {
