@@ -757,7 +757,8 @@ the file's mode, and the branch's rules hold for it. It is refused (409) when th
 was read (`was`, its blob); commits to other files do not matter. A branch made for a commit that is then
 refused is deleted.
 
-What is written is kept in the browser until it is committed or discarded. The file opened again shows as it
+What is written is kept in the browser until it is committed or discarded, with the commit's message and the
+new branch it is to go to. The file opened again shows as it
 is, with a line over it that says so, to go on with it or discard it. When the file is another by then, that
 line leads to what the edit would change of it now, to be copied, not committed; when the edit is what the
 file says by then it is dropped. The file's
