@@ -41,26 +41,50 @@ fn layer_of(pull: &Value) -> Value {
     })
 }
 
-/// The open pull requests from `branch` (`github::BELOW`) or into it (`github::ABOVE`), but for
-/// those from forks, which can not be in a stack, and those already in `layers`.
+/// What the repository has of the open pull requests from `branch` (`github::BELOW`) or into it
+/// (`github::ABOVE`).
 async fn beside(
     state: &State,
     token: &str,
     named: &Named,
     query: &str,
     branch: &Value,
-    layers: &[Value],
-) -> Result<Vec<Value>, github::Error> {
+) -> Result<Value, github::Error> {
+    let mut of = json!({ "owner": named.owner, "name": named.repo, "branch": branch });
+    if query == github::BELOW {
+        let name = branch.as_str().unwrap_or_default();
+        of["at"] = format!("refs/heads/{name}").into();
+    }
     let query = format!("{query}{}", github::LAYER);
-    let of = json!({ "owner": named.owner, "name": named.repo, "branch": branch });
-    let read = github::graphql(state, token, &query, of).await?;
-    let nodes = read["repository"]["pullRequests"]["nodes"].as_array();
-    let new = |pull: &&Value| {
-        pull["isCrossRepository"] == false && !layers.iter().any(|l| l["number"] == pull["number"])
-    };
-    Ok((nodes.into_iter().flatten().filter(new))
-        .map(layer_of)
-        .collect())
+    let mut read = github::graphql(state, token, &query, of).await?;
+    Ok(read["repository"].take())
+}
+
+/// Those of `read` that are of the repository: a fork's can not be in a stack.
+fn ours(read: &Value) -> impl Iterator<Item = &Value> {
+    let nodes = read["nodes"].as_array().into_iter().flatten();
+    nodes.filter(|pull| pull["isCrossRepository"] == false)
+}
+
+/// The open ones that [`beside`] `read`, but for those already in `layers`.
+fn others(read: &Value, layers: &[Value]) -> Vec<Value> {
+    let new = |pull: &&Value| !layers.iter().any(|l| l["number"] == pull["number"]);
+    let all = ours(&read["pullRequests"]).filter(new);
+    all.map(layer_of).collect()
+}
+
+/// The pull request that merged the branch `read` is about, when what is merged into that now goes no
+/// further: only one is from it, none of them open, and nothing was pushed to it since. One that is
+/// merged again and again is not such a branch.
+fn landed(read: &Value) -> Value {
+    let mut merged = ours(&read["landed"]);
+    let at = &read["ref"]["target"]["oid"];
+    match (merged.next(), merged.next()) {
+        (Some(one), None) if at.is_string() && one["headRefOid"] == *at => {
+            json!({ "number": one["number"], "base": one["baseRefName"] })
+        }
+        _ => Value::Null,
+    }
 }
 
 /// Says of each open layer, from the bottom, how many commits of what it is on it lacks
@@ -96,7 +120,8 @@ fn offered(layers: &[Value]) -> Value {
     let numbers = |of: &[Value]| -> Vec<Value> { of.iter().map(|l| l["number"].clone()).collect() };
     let top = layers.iter().take_while(|layer| !free(layer)).count();
     let (stacked, rest) = layers.split_at(top);
-    if rest.is_empty() || !rest.iter().all(|layer| free(&layer)) {
+    let fits = |layer: &Value| free(&layer) && layer["state"] == "OPEN";
+    if rest.is_empty() || !rest.iter().all(fits) {
         return Value::Null;
     }
     match stacked.last() {
@@ -110,29 +135,35 @@ fn offered(layers: &[Value]) -> Value {
     }
 }
 
-/// `layers`, one pull request, with the open ones its branch is chained to below it.
+/// `layers`, one pull request, with the open ones its branch is chained to below it, or the merged
+/// one it is into the branch of ([`landed`]).
 async fn with_below(
     state: &State,
     token: &str,
     named: &Named,
     main: &Value,
     mut layers: Vec<Value>,
-) -> Result<Vec<Value>, github::Error> {
+) -> Result<(Vec<Value>, Value), github::Error> {
     for _ in 0..WALKED {
         if layers[0]["base"] == *main {
             break;
         }
-        let base = layers[0]["base"].clone();
-        let mut below = beside(state, token, named, github::BELOW, &base, &layers).await?;
+        let read = beside(state, token, named, github::BELOW, &layers[0]["base"]).await?;
+        let mut below = others(&read, &layers);
         if below.is_empty() {
-            break;
+            let of = match layers.len() {
+                1 => landed(&read),
+                _ => Value::Null,
+            };
+            return Ok((layers, of));
         }
         layers.insert(0, below.swap_remove(0));
     }
-    Ok(layers)
+    Ok((layers, Value::Null))
 }
 
-/// `layers` with the open ones chained on its top, and those there when they are several.
+/// `layers` with the open ones chained on its top, and those there when they are several. The top
+/// may be merged or closed: its branch can still have others opened into it.
 async fn with_above(
     state: &State,
     token: &str,
@@ -143,11 +174,11 @@ async fn with_above(
     for _ in 0..WALKED {
         let top = &layers[layers.len() - 1];
         // What is made into the default branch is not on top of what merges it elsewhere.
-        if top["state"] != "OPEN" || top["branch"] == *main {
+        if top["branch"] == *main {
             break;
         }
-        let branch = top["branch"].clone();
-        let mut above = beside(state, token, named, github::ABOVE, &branch, &layers).await?;
+        let read = beside(state, token, named, github::ABOVE, &top["branch"]).await?;
+        let mut above = others(&read, &layers);
         if above.len() != 1 {
             return Ok((layers, above));
         }
@@ -158,7 +189,8 @@ async fn with_above(
 
 /// The stack a pull request is in, or the open ones its branches chain it to: `layers` from the
 /// bottom up, the stack's `number` when they are one, the `base` it is merged into, what is
-/// `offered`, and the `branches` when several are on its top. Null when it is alone.
+/// `offered`, the `branches` when several are on its top, and the pull request that merged the branch
+/// it is into (`landed`). Null when there is nothing of that.
 async fn read_stack(state: &State, token: &str, named: &Named) -> Result<Value, github::Error> {
     let query = format!("{}{}", github::STACK, github::LAYER);
     let read = github::graphql(state, token, &query, named.variables()).await?;
@@ -176,17 +208,24 @@ async fn read_stack(state: &State, token: &str, named: &Named) -> Result<Value, 
         .filter(|layer| layer["number"].is_number())
         .collect();
     let is_stack = !layers.is_empty();
+    let mut into = Value::Null;
     let (mut layers, mut branches) = if is_stack {
         with_above(state, token, named, main, layers).await?
-    } else {
-        if pull["state"] != "OPEN" || pull["isCrossRepository"] == true {
+    } else if pull["isCrossRepository"] == true {
+        return Ok(Value::Null);
+    } else if pull["state"] != "OPEN" {
+        // Those left on its branch, which there are none of once that is gone.
+        if pull["headRef"].is_null() {
             return Ok(Value::Null);
         }
+        with_above(state, token, named, main, vec![layer_of(pull)]).await?
+    } else {
         let alone = vec![layer_of(pull)];
-        let (mut below, (above, branches)) = tokio::try_join!(
+        let ((mut below, merged), (above, branches)) = tokio::try_join!(
             with_below(state, token, named, main, alone.clone()),
             with_above(state, token, named, main, alone),
         )?;
+        into = merged;
         let is_below = |layer: &Value| below.iter().any(|b| b["number"] == layer["number"]);
         if above[1..].iter().chain(&branches).any(is_below) {
             // The branches go in a circle: what is below is not above too.
@@ -201,7 +240,7 @@ async fn read_stack(state: &State, token: &str, named: &Named) -> Result<Value, 
     } else {
         BRANCHES
     });
-    if layers.len() < 2 && branches.is_empty() && !is_stack {
+    if layers.len() < 2 && branches.is_empty() && !is_stack && into.is_null() {
         return Ok(Value::Null);
     }
     let base = match is_stack {
@@ -213,7 +252,7 @@ async fn read_stack(state: &State, token: &str, named: &Named) -> Result<Value, 
     }
     Ok(json!({
         "number": stack["number"], "base": base, "offered": offered(&layers),
-        "layers": layers, "branches": branches,
+        "layers": layers, "branches": branches, "landed": into,
     }))
 }
 

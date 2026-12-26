@@ -536,6 +536,8 @@ test("a file is changed on the phone and committed", async () => {
 
 test("a file is renamed, deleted, and made on the phone", async () => {
   await signIn(`/code/${hub.repo}?path=internal/greet.go`);
+  const more = page.getByRole("button", { name: "More for this file" });
+  await more.tap();
   await button("Rename").tap();
   await page.getByLabel("Name of the file").fill("internal/hello/hi.go");
   assert.equal(await page.getByLabel("Commit message").inputValue(), "Rename greet.go to internal/hello/hi.go");
@@ -543,6 +545,7 @@ test("a file is renamed, deleted, and made on the phone", async () => {
   await page.locator("h1", { hasText: "hi.go" }).waitFor();
   assert.equal(new URL(page.url()).search, "?path=internal%2Fhello%2Fhi.go");
   await page.locator("#L3", { hasText: "func Greet" }).waitFor();
+  await more.tap();
   await button("Delete").tap();
   await page.locator(".deletes").getByRole("button", { name: "Delete" }).tap();
   // Nothing is left of its directories.

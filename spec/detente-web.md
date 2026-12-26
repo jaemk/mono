@@ -127,7 +127,15 @@ Changes are `POST` json requests with the site's own `Origin`, refused with 403 
 is refused with 400 before GitHub is asked when it is empty or over 65536 characters. Text that
 could not be sent stays in its box, with what went wrong under it. When no answer came to a write, in two
 minutes or as the network went, it may have gone through, and the page says to look before trying again; a
-read is given up after one minute.
+read is given up after one minute. The same is said when it is GitHub that did not answer the site's write, or
+gave up on it (a 502 or a 504).
+
+That a text was sent is kept with it (DWEB-17) until an answer comes. A page opened before that, as when the last
+one was left, has the text in its box again, and under it that it may have gone through. Where what is read has it,
+by the reader, saying the same, and written since, the box is empty instead: a comment, a reply, a comment on a line
+or a file, and a review of the same verdict, when all the pending comments sent with it are there, which then
+go too. A new issue is looked for by its title, and the page says over its boxes what it went through as; a new pull request is the one open
+from its branch.
 
 ### DWEB-17
 The page comments on the whole pull request, replies to a review thread, and resolves a thread or
@@ -136,8 +144,11 @@ resolves the thread sends it first ("Reply and resolve"). What is being written 
 review box or a line's box is kept in the browser until it is sent or cancelled, so a reload
 opens it again. A box with something in it stays open when another is opened, and text whose lines
 or file the changes no longer have, or whose lines say something else since, is shown, on the
-file or by the review, to move or remove. A write refused as signed out offers "Sign in again" in
-a new tab, keeping the text. Two tabs on one pull request share what is kept. It is kept for each login:
+file or by the review, to copy, move, or remove. So is a reply or an edit whose thread or comment is gone,
+or was not read (on an issue over the box to write in), and a reply to a thread on a file that is no longer
+changed. A write refused as signed out offers "Sign in again" in
+a new tab, keeping the text. Two tabs on one pull request share what is kept: once one of them sent or dropped a text, the box of the other that
+says just that empties (not one a comment is edited in). It is kept for each login:
 when who is signed in can not be asked, for the one of last time, until they sign out. While its text is
 sent a box can not be written in, and all its buttons wait. Once it is sent the box is
 empty and can be written in, also when the preview (DWEB-54) was showing.
@@ -197,7 +208,8 @@ and asked about first. A comment with more than one such block, or with one wher
 HTML comment, or other HTML), offers none, nor does one on lines that start with a removed one (`startDiffSide`),
 whose number is of the base. "Add to batch" keeps it to
 be committed with others as one commit. A suggestion below lines already committed from the page
-is moved by the lines those added or removed, and one for the same lines is refused. A comment edited on
+is moved by the lines those added or removed, and one for the same lines is refused. The checks and the merge
+box are then of the commit made, read until GitHub has it. A comment edited on
 the page offers what it suggests then, also in the batch. A box to write
 in about the head's lines (a new comment, a reply, one being edited) has "Suggest a change", which
 puts those lines in such a block, to be changed there. A block is read as Markdown is, so one holding
@@ -247,7 +259,26 @@ Merging, deleting a branch, and deleting a comment ask first in the page ("Squas
 with Merge and Cancel in place of the buttons, brought into view over the bar), not in a dialog. After a review, a merge, a
 draft change, auto-merge, or a reviewer request, the pull request is read again and its state,
 conflicts, checks, reviewers, and merge box are shown as they now are; what is being written in
-them stays. When a merge is not answered, as the connection dropped, the pull request is read to see
+them stays. That the branch goes too is sent with the merge, and the site does both once it was asked,
+also when the browser goes away meanwhile; the page says when the branch could not be deleted, and why.
+A branch with commits pushed since the merge, or since its pull request was closed, stays, as deleting it would lose
+them: the page says so, and that it can be deleted on GitHub if they can go.
+GitHub closes what is opened into a branch that is deleted over its API, where its own page opens it into
+another. So the site reads the pull requests opened into the branch first, those from forks too, and opens
+each into what the merged one went into, the stack's base when it is in one; only then the branch goes. It
+stays when one of them can not be moved, or there are more than a hundred, which is said with what was moved
+until then, and when the pull request was closed without being merged and others are opened into its branch,
+which are named. The page says what will move where the stack it read has it ("Delete the branch after
+merging, and open #6 into main"), and what did after.
+
+One into a branch that was merged already goes no further when it is merged. The merge box says so ("#5 merged
+orders-1 into main. Merged here, this goes into orders-1, not into main.") in place of that it is ready, and
+"Change base to main" is the main button then, before the merge: one press, which changes nothing but the
+base. It is read with the stack (DWEB-69), and only said where a single merged pull request of the repository
+is from that branch, no open one is, the branch is still at the commit that one had, and it is not the default
+one: a `develop` that is merged again and again is not such a branch.
+
+When a merge is not answered, as the connection dropped, the pull request is read to see
 whether it was merged. While GitHub works out whether it can be merged the box says so, and it is asked
 again a few times.
 
@@ -270,7 +301,9 @@ choose from.
 
 ### DWEB-31
 While a pull request or an issue is shown, it is checked every minute, and when the page is shown again,
-for new commits or a change of state; a banner then offers to reload it. What the reader does here is no news
+for new commits or a change of state; a banner then offers to reload it. With new commits, which a refused merge or
+the reader's review may show first, the merge box offers only to reload, as GitHub merges the newest commit alone.
+What the reader does here is no news
 to them, and the banner goes once the page shows the state it told of. It also says when someone else
 commented or reviewed, which can be put off. How many of a pull request's checks are in each state,
 its review, and whether it can be merged are asked with that, every 30 seconds while any check runs, and
@@ -510,6 +543,9 @@ shows what was there, as far down as it was left.
   at the bottom of the screen has these. Markdown and other
   markup is shown as GitHub renders it, with links and images of the repository leading here, or
   as its text. Images are shown. A file can be copied, and opened as it is ("Raw").
+- In a window narrower than 600px, one row over a file has Preview and Code, or whether its lines wrap, "Edit", the
+  search in it, "Blame", and a button that shows the rest under it: "Copy", "Raw", "Rename", and "Delete", and for a file
+  shown in two ways also the wrapping and "Blame". Its history is beside the last commit that changed it, up to 480px as an icon.
 - Under the name of the repository its description, language, and stars, and whether it is private, a fork (and of what),
   or archived, as in a list of repositories (DWEB-96).
 - The last commit that changed what is shown, linked.
@@ -561,7 +597,7 @@ to deploy to, with a comment, once they said they are sure; for others it says w
 access it can be cancelled (asked about first), started again whole, by its failed jobs, or by one
 job, and approved to start when it waits for that. While it goes on it is read again every 10
 seconds, and a few times after something was done to it: only the jobs that changed are shown anew, and a
-log being read stays where it was. It says what started it and how long it, its
+log being read stays where it was. What it says of that ("Cancelling.") is gone once the run stands otherwise. It says what started it and how long it, its
 jobs, and their steps took, and once it ended lists its artifacts, which GitHub's page of each
 downloads. `/runs/OWNER/NAME` lists a repository's runs, 50 at a time: all, those waiting for
 approval, running (or yet to start), or failed (or timed out, or not started for an error), of any workflow and branch or of one chosen (`workflow`, an id or its file, and
@@ -616,7 +652,8 @@ review, this one marked, and each leading to its page. The ones below and above 
 the files too. A row of the lists shows the position in the stack (`2/3`), and the conversation says
 when it was added to one or removed. Pull requests that are not linked, but each into the branch of
 another open one of the repository, show the same way, up to 10 below and 10 above; where several are
-on the top one they are listed apart, when they are no more than 5. The stack is read by itself
+on the top one they are listed apart, when they are no more than 5. A merged or closed one whose branch is
+still there shows with those opened into that. The stack is read by itself
 (`/api/pull/.../stack`), and the page shows without it. Stacks are in preview at GitHub: what asks for
 them in the other queries is marked `# preview`, and left out when GitHub no longer knows it.
 
@@ -638,7 +675,8 @@ the base branch has a merge queue they are added to it.
 ### DWEB-72
 Under the title an open pull request says how it stands: its checks (how many failed, or were cancelled when none failed), review, open
 threads, and whether it can be merged or what is in the way (of a draft only conflicts or a
-stack to rebase, as GitHub says of a draft what would hold were it none). Each is a button to where that is shown:
+stack to rebase, as GitHub says of a draft what would hold were it none). Where no rule asks for a review, changes
+that one who can push asked for are said all the same, there and in the merge box. Each is a button to where that is shown:
 the card opened, the next open thread, or the merge box. They follow what changes on the page. To one who
 reviewed it before its last commits the first says how many are new, and shows their changes (DWEB-24).
 
@@ -866,8 +904,8 @@ line until it is written in, with Comment, Approve, and Request changes in one r
 pull request, or a merged one, which are only commented on, "Comment" shows once the box is used. The
 merge box says how the pull request stands and shows at most two things to do, what can be done now
 first, each as wide as the screen; the way to merge is picked at the side of the button that takes one.
-The rest (updating or rebasing the branch, a draft, closing) is under "Other actions". "Preview" shows
-once there is something to preview.
+The rest (updating or rebasing the branch, a draft, closing) is under "Other actions", which comes into sight
+over the bar when it is opened. "Preview" shows once there is something to preview.
 
 Once a merge is confirmed, only that it is being merged shows in the box, with what of and into where,
 and the review can not be pressed, until it has ended: then where it was merged into, or why it was not,
@@ -1054,7 +1092,8 @@ While one word is selected in a line of code, the bar's place says "Find" with t
 that has it, and "In the code" of the repository (DWEB-85).
 
 ### DWEB-136
-One who may write to the repository has "Rename" and "Delete" beside a file's history, and "New file" beside a
+One who may write to the repository has "Rename" and "Delete" beside a file's history (in a narrow window with what else
+is seldom done with it, DWEB-58, and beside the history while it is edited), and "New file" beside a
 directory's (an icon alone at the top of the repository on a phone). They commit as a changed file does
 (DWEB-92): with a message, "Rename a.rs to b.rs" at first, to the branch or to a new one. A new file is named
 over its text, by its whole path, and is kept in the browser until it is committed or discarded: until then its

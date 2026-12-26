@@ -227,6 +227,10 @@ async fn graphql(
                 { "path": b, "viewerViewedState": if last { "DISMISSED" } else { "UNVIEWED" } },
             ],
         } } } })
+    } else if query.contains("headRef { id target { oid } }") {
+        json!({ "repository": { "pullRequest": branch_of(&body["variables"]["number"]) } })
+    } else if query.contains("nodes { id number } }") {
+        json!({ "repository": { "pullRequests": on_branch(&body["variables"]["branch"]) } })
     } else if query.contains("commits(last: 100)") {
         let commit = |oid: &str, rollup: Value| json!({ "commit": { "oid": oid, "statusCheckRollup": rollup } });
         let went = |state: &str| json!({ "state": state });
@@ -436,8 +440,10 @@ fn rerun(query: &str) -> Value {
 
 /// Pull requests with the branch each is into: 21 is merged, below 22 and 20 in stack 5, with 23
 /// on its top; 30 is on 31; 41 and 42 are on 40; 50 is alone; 60 is on 22, within the stack;
-/// 70 is from the default branch; and 80 and 81 are on one another, with 82 on 80.
-const CHAINED: [(u32, &str, u64); 15] = [
+/// 70 is from the default branch; 80 and 81 are on one another, with 82 on 80; and 90 and 92 are
+/// merged, with 91 left on the first one's branch and the other's gone. 94 and 95 are into branches
+/// that were merged too, but one was pushed to since, and one is merged again and again.
+const CHAINED: [(u32, &str, u64); 20] = [
     (21, "main", 1),
     (22, "b21", 2),
     (20, "b22", 3),
@@ -453,13 +459,19 @@ const CHAINED: [(u32, &str, u64); 15] = [
     (80, "b81", 0),
     (81, "b80", 0),
     (82, "b80", 0),
+    (90, "main", 0),
+    (91, "b90", 0),
+    (92, "main", 0),
+    (94, "since", 0),
+    (95, "dev", 0),
 ];
 
 fn chained((number, base, position): (u32, &str, u64)) -> Value {
     let entry = json!({ "position": position, "stack": { "number": 5, "size": 3 } });
     json!({
         "number": number, "title": format!("change {number}"), "isDraft": false,
-        "state": if number == 21 { "MERGED" } else { "OPEN" }, "isCrossRepository": false,
+        "state": if [21, 90, 92].contains(&number) { "MERGED" } else { "OPEN" },
+        "isCrossRepository": false, "headRef": if number == 92 { Value::Null } else { json!({ "id": "R" }) },
         "baseRefName": base,
         "headRefName": if number == 70 { "main".to_owned() } else { format!("b{number}") },
         "reviewDecision": "APPROVED", "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
@@ -467,6 +479,49 @@ fn chained((number, base, position): (u32, &str, u64)) -> Value {
         "commits": { "totalCount": 2, "nodes": [{ "commit": { "statusCheckRollup": { "state": "SUCCESS" } } }] },
         "stackEntry": if position == 0 { Value::Null } else { entry },
     })
+}
+
+/// The branch of a pull request: 12's is gone, 13's is in a fork, and 14's can not be deleted. 16 and
+/// 17 are open, 18, 19, and 27 closed, 23 is of a stack, and the others are merged. 26's and 27's were
+/// pushed to since, and of 11's it is not said what it is at.
+fn branch_of(number: &Value) -> Value {
+    let number = number.as_u64().unwrap();
+    let at = json!({ "oid": if matches!(number, 26 | 27) { "d" } else { "c" }.repeat(40) });
+    let id = match number {
+        11 => json!({ "id": "REF_11", "target": null }),
+        12 => Value::Null,
+        14 | 22 => json!({ "id": "gone", "target": at }),
+        15 => return Value::Null,
+        n => json!({ "id": format!("REF_{n}"), "target": at }),
+    };
+    let state = match number {
+        16 | 17 => "OPEN",
+        18 | 19 | 27 => "CLOSED",
+        _ => "MERGED",
+    };
+    let entry = json!({ "stack": { "baseRefName": "release" } });
+    json!({
+        "state": state, "baseRefName": "main", "headRefName": format!("b{number}"),
+        "headRefOid": "c".repeat(40), "isCrossRepository": number == 13, "headRef": id,
+        "stackEntry": if number == 23 { entry } else { Value::Null },
+    })
+}
+
+/// What is opened into the branch of a pull request above. The one that is `gone` can not be moved.
+fn on_branch(branch: &Value) -> Value {
+    let on: &[(&str, u32)] = match branch.as_str().unwrap() {
+        "b19" | "b23" | "b26" => &[("P31", 31)],
+        "b22" => &[("P31", 31), ("P33", 33)],
+        "b20" => &[("P31", 31), ("P32", 32), ("P33", 33)],
+        "b21" => &[("P31", 31), ("gone", 32), ("P33", 33)],
+        "b24" => return json!({ "totalCount": 101, "nodes": [{ "id": "P31", "number": 31 }] }),
+        "b25" => return Value::Null,
+        _ => &[],
+    };
+    let nodes = on
+        .iter()
+        .map(|(id, number)| json!({ "id": id, "number": number }));
+    json!({ "totalCount": on.len(), "nodes": nodes.collect::<Vec<_>>() })
 }
 
 /// The branches pushed to: `main`, one with a pull request open, one that is gone, one with nothing
@@ -511,7 +566,19 @@ fn stacks(query: &str, variables: &Value) -> Value {
             pull["state"] == "OPEN" && pull[at] == branch
         });
         let nodes: Vec<Value> = std::iter::once(fork).chain(of).collect();
-        return json!({ "pullRequests": { "nodes": nodes } });
+        let mut read = json!({ "pullRequests": { "nodes": nodes } });
+        if query.contains("landed:") {
+            assert_eq!(variables["at"], format!("refs/heads/{branch}"));
+            let merged = |number: u32, at: &str, fork: bool| json!({ "number": number, "baseRefName": "main", "headRefOid": at, "isCrossRepository": fork });
+            read["ref"] = json!({ "target": { "oid": "tip" } });
+            read["landed"]["nodes"] = match branch {
+                "b90" => json!([merged(9, "tip", true), merged(90, "tip", false)]),
+                "since" => json!([merged(93, "before", false)]),
+                "dev" => json!([merged(61, "before", false), merged(62, "tip", false)]),
+                _ => json!([]),
+            };
+        }
+        return read;
     }
     let of = CHAINED.iter().find(|(n, ..)| variables["number"] == *n);
     let mut pull = of.map_or(Value::Null, |of| chained(*of));
@@ -555,7 +622,7 @@ async fn stacking(
     (StatusCode::from_u16(status).unwrap(), Json(answer)).into_response()
 }
 
-const MUTATIONS: [&str; 30] = [
+const MUTATIONS: [&str; 31] = [
     "closeIssue",
     "createIssue",
     "updatePullRequestBranch",
@@ -586,6 +653,8 @@ const MUTATIONS: [&str; 30] = [
     "resolveReviewThread",
     "unmarkFileAsViewed",
     "markFileAsViewed",
+    // After those whose names begin with it.
+    "updatePullRequest",
 ];
 
 fn mutation(fake: &mut Fake, query: &str, variables: &Value) -> axum::response::Response {
@@ -671,13 +740,19 @@ async fn posted(
         let said = json!({ "message": "Unprocessable Entity", "errors": [said] });
         return (StatusCode::UNPROCESSABLE_ENTITY, Json(said)).into_response();
     }
+    match body["body"].as_str() {
+        Some("given up") => return StatusCode::BAD_GATEWAY.into_response(),
+        // Cut off before its end.
+        Some("lost") => return ([(header::CONTENT_LENGTH, "99")], "{").into_response(),
+        _ => {}
+    }
     if body["line"] == 999 {
         let errors = [json!({ "message": "line must be part of the diff" })];
         let said = json!({ "message": "Validation Failed", "errors": errors });
         return (StatusCode::UNPROCESSABLE_ENTITY, Json(said)).into_response();
     }
     Json(json!({
-        "node_id": "IC_9", "body": body["body"],
+        "node_id": "IC_9", "body": (accept == FULL).then(|| body["body"].clone()),
         "created_at": "2026-12-20T00:00:00Z", "body_html": "<p>posted</p>",
         "user": { "login": "Ann" }, "state": "APPROVED",
         "html_url": "https://github.com/o/r/pull/7#issuecomment-9",
@@ -2179,7 +2254,8 @@ async fn write(server: &TestServer, path: &str, body: Value) -> TestResponse {
         .await
 }
 
-const HTML: &str = "application/vnd.github.html+json";
+/// What asks GitHub for a text both as written and as HTML.
+const FULL: &str = "application/vnd.github.full+json";
 
 /// DWEB-16
 #[tokio::test]
@@ -2243,17 +2319,17 @@ async fn comments_and_reviews_are_posted_as_the_user() {
         asked(&github, "post").pop(),
         Some(json!(["/repos/o/r/pulls/7/comments", {
             "body": "whole", "path": "src/a.rs", "commit_id": commit, "subject_type": "file",
-        }, HTML]))
+        }, FULL]))
     );
     assert_eq!(
         asked(&github, "post")[..4],
         [
-            json!(["/repos/o/r/issues/7/comments", { "body": "hi" }, HTML]),
-            json!(["/repos/o/r/pulls/7/reviews", { "event": "APPROVE", "commit_id": commit }, HTML]),
-            json!(["/repos/o/r/pulls/7/reviews", { "event": "REQUEST_CHANGES", "commit_id": commit, "body": "why" }, HTML]),
+            json!(["/repos/o/r/issues/7/comments", { "body": "hi" }, FULL]),
+            json!(["/repos/o/r/pulls/7/reviews", { "event": "APPROVE", "commit_id": commit }, FULL]),
+            json!(["/repos/o/r/pulls/7/reviews", { "event": "REQUEST_CHANGES", "commit_id": commit, "body": "why" }, FULL]),
             json!(["/repos/o/r/pulls/7/comments", {
             "body": "here", "path": "src/a.rs", "line": 3, "side": "LEFT", "commit_id": commit,
-        }, HTML]),
+        }, FULL]),
         ]
     );
 
@@ -2297,6 +2373,24 @@ async fn comments_and_reviews_are_posted_as_the_user() {
     let failed = write(&server, "/api/pull/o/r/7/line", off).await;
     failed.assert_status(StatusCode::BAD_GATEWAY);
     assert!(failed.text().contains("line must be part of the diff"));
+}
+
+/// DWEB-16
+#[tokio::test]
+async fn a_write_github_did_not_answer_may_have_gone_through() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    for (body, said) in [
+        ("given up", "GitHub said 502 Bad Gateway. "),
+        ("lost", "GitHub did not answer. "),
+    ] {
+        let sent = json!({ "body": body });
+        let failed = write(&server, "/api/pull/o/r/7/comment", sent).await;
+        failed.assert_status(StatusCode::BAD_GATEWAY);
+        let said = format!("{said}This may have gone through: look before you try again.");
+        failed.assert_json(&json!({ "error": said, "kind": "unsure" }));
+    }
+    assert_eq!(asked(&github, "post").len(), 2, "each was sent once");
 }
 
 /// DWEB-100
@@ -2393,11 +2487,14 @@ async fn a_review_whose_submit_got_no_answer_is_looked_at_first() {
     // It was not.
     let (done, deleted) = review("PENDING").await;
     done.assert_status(StatusCode::BAD_GATEWAY);
+    let said = "GitHub did not take the review. Try again.";
+    done.assert_json(&json!({ "error": said, "kind": "failed" }));
     assert!(deleted);
     // GitHub does not say.
     let (done, deleted) = review("").await;
     done.assert_status(StatusCode::BAD_GATEWAY);
     done.assert_text_contains("It is not known whether GitHub took the review.");
+    done.assert_text_contains("\"kind\":\"unsure\"");
     assert!(!deleted);
 }
 
@@ -3179,11 +3276,6 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
         let refused = act(json!({ "action": "label", "name": name, "on": false })).await;
         refused.assert_status_bad_request();
     }
-    // The id of a branch grows with its name.
-    let long = format!("REF_{}", "k".repeat(400));
-    act(json!({ "action": "delete_branch", "id": long }))
-        .await
-        .assert_json(&json!({ "deleted": true }));
     act(json!({ "action": "rerun", "run": 5 }))
         .await
         .assert_json(&json!({ "rerun": true }));
@@ -3212,6 +3304,10 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
     act(json!({ "action": "edit", "title": " New ", "body": "text" }))
         .await
         .assert_json(&json!({ "title": "New", "body": "text", "bodyHTML": "<p>made</p>" }));
+    // The base alone, with the title and the description left as they are.
+    act(json!({ "action": "edit", "base": "main" }))
+        .await
+        .assert_status_ok();
     for title in ["", "two\nlines"] {
         act(json!({ "action": "edit", "title": title, "body": "" }))
             .await
@@ -3286,16 +3382,16 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
         [
             "enablePullRequestAutoMerge",
             "disablePullRequestAutoMerge",
-            "convertPullRequestToDraft",
-            "deleteRef"
+            "convertPullRequestToDraft"
         ]
     );
 
-    let later: Vec<Value> = sent.split_off(sent.len() - 6);
+    let later: Vec<Value> = sent.split_off(sent.len() - 7);
     assert_eq!(
         later,
         [
             json!(["PATCH", "/repos/o/r/pulls/7", { "title": "New", "body": "text" }]),
+            json!(["PATCH", "/repos/o/r/pulls/7", { "base": "main" }]),
             json!(["PATCH", "/repos/o/r/pulls/7", { "state": "closed" }]),
             json!(["POST", "/repos/o/r/issues/7/assignees", { "assignees": ["bo"] }]),
             json!(["DELETE", "/repos/o/r/issues/7/assignees", { "assignees": ["ann"] }]),
@@ -3685,6 +3781,126 @@ async fn a_pull_request_is_opened_from_a_branch() {
     assert!(server.get("/pr/o/r/new").await.text().contains("app.js"));
 }
 
+/// DWEB-28
+#[tokio::test]
+async fn a_branch_goes_with_the_merge_that_is_asked_for_also_when_the_browser_goes_away() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let merge = async |number: u32| {
+        let sent = json!({ "action": "merge", "method": "SQUASH", "commit": "c".repeat(40), "tidy": true });
+        write(&server, &format!("/api/pull/o/r/{number}/act"), sent).await
+    };
+    let deleted = || -> Vec<Value> { asked(&github, "mutation") };
+    // One that is gone already, as the repository deletes them, is gone.
+    for number in [11, 12] {
+        let gone = json!({ "deleted": true, "moved": [], "into": "main" });
+        let merged = json!({ "merged": true, "branch": gone });
+        merge(number).await.assert_json(&merged);
+    }
+    assert_eq!(deleted(), [json!(["deleteRef", { "id": "REF_11" }])]);
+    // It is merged whatever becomes of the branch.
+    for (number, why) in [
+        (13, "The branch is in another repository."),
+        (14, "Could not resolve to a node"),
+        (15, "Not found"),
+        (26, "The branch has commits pushed since the merge"),
+    ] {
+        let merged = merge(number).await;
+        merged.assert_status_ok();
+        let merged: Value = merged.json();
+        assert_eq!(merged["merged"], true);
+        let said = merged["branch"]["error"].as_str().unwrap();
+        assert!(said.contains(why), "{said}");
+    }
+
+    github.lock().unwrap().slow = true;
+    let before = deleted().len();
+    let left = tokio::time::timeout(Duration::from_millis(30), merge(16)).await;
+    assert!(left.is_err(), "left while it was merged");
+    for _ in 0..100 {
+        if deleted().len() > before {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        deleted()[before..],
+        [json!(["deleteRef", { "id": "REF_16" }])]
+    );
+}
+
+/// DWEB-28
+#[tokio::test]
+async fn what_is_opened_into_a_branch_is_opened_elsewhere_before_that_is_deleted() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    // The id is what a page read before sends.
+    let delete = async |number: u32| {
+        let sent = json!({ "action": "delete_branch", "id": "REF_X" });
+        write(&server, &format!("/api/pull/o/r/{number}/act"), sent).await
+    };
+    let done = || -> Vec<Value> {
+        let mut fake = github.lock().unwrap();
+        let of = (fake.asked.drain(..)).filter(|(what, _)| what == "mutation");
+        of.map(|(_, with)| with).collect()
+    };
+    let moves = |id: &str, base: &str| json!(["updatePullRequest", { "id": id, "base": base }]);
+    let gone = |id: &str| json!(["deleteRef", { "id": id }]);
+
+    let all = json!({ "deleted": true, "moved": ["#31", "#32", "#33"], "into": "main" });
+    delete(20).await.assert_json(&all);
+    let ids = ["P31", "P32", "P33"];
+    let mut expected: Vec<Value> = ids.iter().map(|id| moves(id, "main")).collect();
+    expected.push(gone("REF_20"));
+    assert_eq!(done(), expected);
+    // One of a stack is merged into what that is.
+    let stacked = json!({ "deleted": true, "moved": ["#31"], "into": "release" });
+    delete(23).await.assert_json(&stacked);
+    assert_eq!(done(), [moves("P31", "release"), gone("REF_23")]);
+    // A closed one takes nothing with it.
+    delete(18).await.assert_status_ok();
+    assert_eq!(done(), [gone("REF_18")]);
+
+    // The branch stays where one can not be moved, and what was moved is said.
+    for (number, said, moved) in [
+        (16, "#16 is still open.", 0),
+        (
+            19,
+            "#31 is opened into b19: GitHub closes it when that is deleted.",
+            0,
+        ),
+        (
+            21,
+            "#31 is now opened into main. #32 could not be opened into main: GitHub refused: Could not",
+            2,
+        ),
+        (
+            22,
+            "#31 and #33 are now opened into main. GitHub refused: Could not",
+            3,
+        ),
+        (24, "More than 1 pull requests are opened into b24.", 0),
+        (25, "What is opened into b25 could not be read.", 0),
+        (13, "The branch is in another repository.", 0),
+        // What was pushed since would be lost.
+        (
+            26,
+            "The branch has commits pushed since the merge: delete it on GitHub if they can go.",
+            0,
+        ),
+        (27, "The branch has commits pushed since it was closed: ", 0),
+    ] {
+        let refused = delete(number).await;
+        refused.assert_status(StatusCode::CONFLICT);
+        let refused: Value = refused.json();
+        assert_eq!(refused["kind"], "held");
+        let error = refused["error"].as_str().unwrap();
+        assert!(error.starts_with(said), "{error}");
+        assert_eq!(done().len(), moved, "{number}");
+    }
+    delete(15).await.assert_status_not_found();
+}
+
 /// DWEB-69
 #[tokio::test]
 async fn a_stack_is_read_from_the_bottom_up() {
@@ -3739,7 +3955,19 @@ async fn a_stack_is_read_from_the_bottom_up() {
     let forked = read(40).await;
     assert_eq!(numbers(&forked, "branches"), [41, 42]);
     assert_eq!(numbers(&read(80).await, "layers"), [81, 80, 82]);
-    for alone in [50, 70] {
+    // What is left on the branch of a merged one is shown on it, and is not linked with it.
+    let merged = read(90).await;
+    assert_eq!(numbers(&merged, "layers"), [90, 91]);
+    assert_eq!(
+        [&merged["offered"], &merged["base"]],
+        [&Value::Null, &json!("main")]
+    );
+    // One into the branch of a merged one is said to be, unless that branch goes on.
+    let left = read(91).await;
+    assert_eq!(numbers(&left, "layers"), [91]);
+    assert_eq!(left["landed"], json!({ "number": 90, "base": "main" }));
+    assert_eq!(read(41).await["landed"], Value::Null);
+    for alone in [50, 70, 92, 94, 95] {
         assert_eq!(read(alone).await, Value::Null, "{alone}");
     }
     server.get(&path(99)).await.assert_status_not_found();

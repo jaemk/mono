@@ -491,7 +491,7 @@
     unanswered.add(patience);
     const late = window.setTimeout(() => patience.abort(), options.method === "POST" ? 120000 : 60000);
     return window.fetch(path, { ...options, signal: patience.signal }).then(versioned, () => {
-      throw new Error(unsent || (off() && lost === UNREACHED) ? "You are offline." : lost);
+      throw silent(unsent || (off() && lost === UNREACHED) ? "You are offline." : lost);
     }).finally(() => {
       window.clearTimeout(late);
       unanswered.delete(patience);
@@ -548,6 +548,8 @@
   const ask = (path) => reach(path, { headers: { accept: "application/json" } }).then((answer) => result(answer));
   /** What is said of a write that got no answer: tried again, it may be done twice. */
   const LOST = "No answer came from the site. This may have gone through: look before you try again.";
+  /** The error of an answer that did not come, as `said`, which is `unsure` where what was sent may have been done. */
+  const silent = (said) => Object.assign(new Error(said), { unsure: said === LOST });
   const send = (path, body, lost = path === "/api/preview" ? UNREACHED : LOST) => underway(reach(path, {
     method: "POST",
     headers: { accept: "application/json", "content-type": "application/json" },
@@ -562,7 +564,7 @@
   async function result(answer, lost = UNREACHED) {
     const body = await answer.json().catch((error) => {
       // One without a body is an answer, one cut off is not.
-      if (answer.ok && error.name !== "SyntaxError") throw new Error(lost);
+      if (answer.ok && error.name !== "SyntaxError") throw silent(lost);
       return {};
     });
     if (answer.ok) return body;
@@ -572,6 +574,8 @@
     error.signedOut = answer.status === 401;
     error.status = answer.status;
     error.kind = body.kind;
+    // GitHub did not answer the site either.
+    error.unsure = body.kind === "unsure";
     error.retryAfter = body.retry_after;
     error.wider = body.wider;
     throw error;
@@ -993,6 +997,11 @@
   }
   const rollup = (pull) => pull.commits?.nodes?.[0]?.commit?.statusCheckRollup;
   /** How many commits `pull` has, in words, or nothing where that is not known. */
+  /** Whether one who can push asks for changes to `pull` where its branch's rules ask for no review: it can be merged all the same. */
+  const unruled = (pull) => !pull.reviewDecision
+    && (pull.latestOpinionatedReviews?.nodes || []).some((r) => r.state === "CHANGES_REQUESTED" && r.authorCanPushToRepository);
+  /** How the reviews of `pull` stand. */
+  const decisionOf = (pull) => (unruled(pull) ? "CHANGES_REQUESTED" : pull.reviewDecision);
   const commitsOf = (pull) => (pull.commits?.totalCount >= 0 ? plural(pull.commits.totalCount, "commit") : "");
 
   // -------------------------------------------------------------------------
@@ -2261,6 +2270,7 @@
         s.done();
       }
       draw();
+      page.committed();
     };
     const spot = ({ start, end }) => (start === end ? `line ${start}` : `lines ${start}-${end}`);
     /** Asks in place of `row` whether to commit `some`, whose lines it shows as they will be, and where unless it is at them. */
@@ -2588,7 +2598,9 @@
       const bad = all.filter((name) => STATES[name]?.[0] === "bad").length;
       const some = bad ? `${plural(bad, "check")} failed`
         : went === "CANCELLED" && `${plural(all.filter((name) => name === went).length, "check")} cancelled`;
-      const decided = { APPROVED: "Approved", CHANGES_REQUESTED: "Changes requested", REVIEW_REQUIRED: "Review required" }[pull.reviewDecision];
+      const decision = decisionOf(pull);
+      const decided = { APPROVED: "Approved", CHANGES_REQUESTED: "Changes requested", REVIEW_REQUIRED: "Review required" }[decision];
+      const ready = ["good", unruled(pull) ? "Can be merged" : "Ready to merge"];
       const threads = (pull.reviewThreads?.nodes || []).filter((t) => !t.isResolved && !t.isOutdated);
       // With other changes shown it is of the threads there, as the bar's button is, or leads to the rest.
       const here = page.range ? page.threads() : threads;
@@ -2601,14 +2613,14 @@
           : pull.mergeable === "CONFLICTING" ? ["bad", "Conflicts"]
             : stacked?.lag?.length ? ["bad", "Stack needs a rebase"]
               : pull.isDraft ? null : pull.mergeStateStatus === "CLEAN" && stacked?.held?.length ? ["wait", "Held up below"]
-                : { CLEAN: ["good", "Ready to merge"], HAS_HOOKS: ["good", "Ready to merge"], UNSTABLE: ["good", "Can be merged"],
+                : { CLEAN: ready, HAS_HOOKS: ready, UNSTABLE: ["good", "Can be merged"],
                   BEHIND: ["wait", `Behind ${pull.baseRefName}`], BLOCKED: ["wait", "Merging blocked"] }[pull.mergeStateStatus];
       // Reviewed since on this page, there is nothing new.
       const since = !pull.viewerDidAuthor && page.since?.of === pull.viewerLatestReview?.commit?.oid && page.since;
       holder.replaceChildren(...present([
         since && pill("wait", since.commits ? `${plural(since.commits, "new commit")} since your review` : "Changed since your review", since.show),
         word && pill(color, some || `Checks ${word}`, go(() => unfolded("Checks"))),
-        decided && pill(STATES[pull.reviewDecision][0], decided, go(() => unfolded("Details"))),
+        decided && pill(STATES[decision][0], decided, go(() => unfolded("Details"))),
         (here.length || threads.length) > 0 && page.nextThread
           && pill("wait", here.length ? plural(here.length, "open thread") + theirs : `${plural(threads.length, "open thread")} in all changes`, () => page.nextThread()),
         merge && pill(...merge, go(() => $("view").querySelector("#merge"))),
@@ -2729,9 +2741,10 @@
     };
     let of = null;
     const draw = () => {
-      if (pull.state !== "OPEN" || !pull.headRefOid || of === pull.headRefOid + rollup(pull)?.state) return null;
-      of = pull.headRefOid + rollup(pull)?.state;
-      return ask(`/api/repo/${repoShown()}/runs?head=${pull.headRefOid}`).then(({ runs }) => {
+      const head = page.tip || pull.headRefOid;
+      if (pull.state !== "OPEN" || !head || of === head + rollup(pull)?.state) return null;
+      of = head + rollup(pull)?.state;
+      return ask(`/api/repo/${repoShown()}/runs?head=${head}`).then(({ runs }) => {
         const [unapproved, deploys] = [true, false].map((is) => runs.filter((run) => (run.state === "ACTION_REQUIRED") === is));
         holder.replaceChildren(...present([unapproved.length > 0 && approval(unapproved), ...deploys.map((run) => el("p", { class: "pad waits" },
           el("b", {}, run.workflow), " waits to deploy. ", el("a", { class: "button", href: at(run) }, "Review")))]));
@@ -2995,6 +3008,7 @@
       const name = login.value.trim().replace(/^@/, "");
       return name ? save([add], name, true) : null;
     } } }, "Assign");
+    enters(login, add);
     const self = el("button", { type: "button", class: "plain", on: { click: () => save([self], page.user, true) } }, "Assign yourself");
     function draw() {
       const mine = names.some((name) => name.toLowerCase() === page.user?.toLowerCase());
@@ -3082,6 +3096,7 @@
         dismissing = false;
         await page.changed();
       }) } }, "Dismiss review");
+      enters(why, yes);
       return el("div", { class: "buttons" }, why, yes, el("button", { type: "button", class: "plain", on: { click: () => {
         dismissing = false;
         draw();
@@ -3095,6 +3110,7 @@
       if (!name) return null;
       return request([ask], name);
     } } }, "Request");
+    enters(login, ask);
     const adding = el("div", { class: "buttons" }, login, names, ask);
     const row = detail("Reviewers", adding, status, list);
     let many = 0;
@@ -3135,7 +3151,7 @@
     page.reviewed = draw;
     return {
       row,
-      set: () => state(pull.reviewDecision) || (many > 0 && plural(many, "reviewer")),
+      set: () => state(decisionOf(pull)) || (many > 0 && plural(many, "reviewer")),
       // Offered as the name is typed.
       offer: () => open() && people(page.api).then((found) => names.replaceChildren(
         ...found.filter((name) => name !== who(pull.author)).map((name) => el("option", { value: name })))),
@@ -3319,7 +3335,8 @@
     const draw = () => {
       const { stack } = page;
       const at = pull.stackEntry;
-      if (!stack && !(at && stack === undefined)) {
+      const alone = stack && !at && stack.layers.length < 2 && !stack.branches.length;
+      if (alone || (!stack && !(at && stack === undefined))) {
         holder.replaceChildren(...(at ? [el("p", { class: "pad small" }, `${at.position} of ${at.stack.size} in a stack, which could not be read. `, outside(pull.url, "Open on GitHub"))] : []));
         return;
       }
@@ -3419,6 +3436,8 @@
   /** What each does with the commits, and to which side of the base. */
   const DOES = { MERGE: ["Merge", "into"], SQUASH: ["Squash", "into"], REBASE: ["Rebase", "onto"] };
   const worded = (...words) => words.filter(Boolean).join(" ");
+  /** `names` as a sentence has them. */
+  const anded = (names) => (names.length < 3 ? names.join(" and ") : `${names.slice(0, -1).join(", ")}, and ${names.at(-1)}`);
 
   /** Merging, auto-merge, draft or ready, and deleting the branch once merged or closed. */
   function mergeBox(page) {
@@ -3430,12 +3449,25 @@
     const acting = (button, f) => act([button, ...[...body.querySelectorAll("button, select")].filter((of) => of !== button && !of.disabled)], status, f).then(late);
     const repo = pull.repository || {};
     const writer = ["WRITE", "MAINTAIN", "ADMIN"].includes(repo.viewerPermission);
+    /** The branch it is merged into: in a stack, what that is. */
+    const into = () => stackedMerge(page)?.base || pull.baseRefName;
+    /** What deleting the branch does to the open ones into it, as far as the stack that was read has them. */
+    const moving = () => {
+      const on = [...(page.stack?.layers || []), ...(page.stack?.branches || [])].filter((of) => of.state === "OPEN" && of.base === pull.headRefName);
+      return on.length ? `, and open ${anded(on.map(({ number }) => `#${number}`))} into ${into()}` : "";
+    };
+    /** What is said once the branch is deleted, and what was `moved` out of its way. */
+    const deleted = ({ moved = [], into: to }) => `The branch ${pull.headRefName} is deleted${moved.length ? `, and ${anded(moved)} ${moved.length > 1 ? "are" : "is"} now opened into ${to}` : ""}.`;
+    const deleting = () => send(`${page.api}/act`, { action: "delete_branch" });
+    /** Has those chained to it read again, which are not with what is read of it. */
+    const chained = () => { if (page.stack && !pull.stackEntry) readStack(page); };
     const branch = () => pull.headRef?.id && !pull.isCrossRepository && writer && el("button", { type: "button", on: { click: function () {
-      sure(this.parentElement, `Delete the branch ${pull.headRefName}?`, "Delete", () => acting(this, async () => {
-        await send(`${page.api}/act`, { action: "delete_branch", id: pull.headRef.id });
+      const moves = pull.state === "MERGED" ? moving() : "";
+      sure(this.parentElement, `Delete the branch ${pull.headRefName}${moves}?`, "Delete", () => acting(this, async () => {
+        const done = await deleting().finally(chained);
         pull.headRef = null;
         draw();
-        return "Branch deleted.";
+        return deleted(done);
       }));
     } } }, "Delete branch");
     /** Makes the branch again where it was, once it is gone. */
@@ -3451,7 +3483,7 @@
     const revert = () => pull.state === "MERGED" && writer && (reverted || el("button", { type: "button", on: { click: function () {
       sure(this.parentElement, "Open a pull request that reverts this one?", "Revert", () => acting(this, async () => {
         const { number } = await send(`${page.api}/act`, { action: "revert", id: pull.id });
-        reverted = el("a", { class: "button", href: `/pr/${repoShown()}/${number}` }, `Reverted by #${number}`);
+        reverted = el("a", { class: "button", href: `/pr/${repoShown()}/${number}` }, `Go to the revert, #${number}`);
         draw();
       }));
     } } }, "Revert"));
@@ -3479,7 +3511,13 @@
     const folded = (...buttons) => {
       const all = present(buttons);
       const open = rest?.open;
-      rest = all.length ? el("details", { class: "rest", open }, el("summary", {}, "Other actions"), el("div", { class: "buttons" }, all)) : null;
+      // Opened at the end of the screen, what is in it would be behind the bar. Drawn open again it stays where it is.
+      let by = false;
+      const fold = all.length ? el("details", { class: "rest", open, on: { toggle: () => {
+        if (by && fold.open) fold.scrollIntoView?.({ block: "nearest" });
+        by = false;
+      } } }, el("summary", { on: { click: () => { by = true; } } }, "Other actions"), el("div", { class: "buttons" }, all)) : null;
+      rest = fold;
       return rest;
     };
     // A stack's merge under way is kept, to be followed again when the page is read meanwhile.
@@ -3501,26 +3539,28 @@
       if (how === "enqueued") pull.isInMergeQueue = true;
       return how;
     };
-    /** Gives "merged" when it was, though what asked for it was not answered; else what went wrong stands. */
+    /** Says that it was merged when it was, though what asked for it was not answered; else what went wrong stands. */
     const unanswered = async (error) => {
       if (error.github || (error.status < 500 && error.kind !== "not_found")) throw error;
       const now = await ask(page.api).catch(() => null);
       if (now?.state !== "MERGED") throw error;
-      return "merged";
+      return { how: "merged" };
     };
     /**
-     * Shows only that it is being merged, as `doing` says, until `merge` gives how that ended, and then
-     * deletes the branch if it is to go too (`tidy`). A stack's merge is of `count` pull requests.
+     * Shows only that it is being merged, as `doing` says, until `merge` gives `how` that ended. If the
+     * branch is to go too (`tidy`), `merge` gives what came of that as well (`branch`), or it is deleted
+     * then. A stack's merge is of `count` pull requests.
      */
     const through = ({ doing, count, tidy }, merge) => act([], status, async () => {
-      let tidied = false;
+      let gone;
       merging = true;
       page.still(true);
       status.replaceChildren(...parted(doing));
       body.replaceChildren(el("div", { class: "doing" }, el("div", {}, status,
         count > 0 && el("p", { class: "small muted" }, "This can take a few minutes. GitHub goes on with it if you leave."))));
       try {
-        const how = await merge().catch(unanswered);
+        const { how, branch } = await merge().catch(unanswered);
+        gone = branch;
         if (how !== "merged") {
           merging = false;
           await page.changed();
@@ -3528,23 +3568,25 @@
         }
         pull.state = "MERGED";
         goOn(page, onward);
-        // The repository may delete it by itself first: the merge stands either way.
-        if (tidy && pull.headRef?.id) {
+        if (tidy && !gone && pull.headRef?.id) {
           status.textContent = "Merged. Deleting the branch...";
-          tidied = await send(`${page.api}/act`, { action: "delete_branch", id: pull.headRef.id }).then(() => true, () => false);
+          gone = await deleting().catch((error) => ({ error: error.message }));
         }
       } catch (error) {
         merging = false;
+        // GitHub refuses one it has other commits of than the page.
+        if (error.status && !error.signedOut) await page.changed();
         draw();
-        throw error;
+        throw page.moved ? new Error("New commits were pushed, so it was not merged.") : error;
       } finally {
         merging = false;
         page.still(false);
       }
-      if (tidied) pull.headRef = null;
+      if (gone?.deleted) pull.headRef = null;
       await page.changed();
-      return worded(count > 1 && `Merged ${count} pull requests.`,
-        tidied ? `The branch ${pull.headRefName} is deleted.` : tidy && pull.headRef && `The branch ${pull.headRefName} was not deleted.`);
+      chained();
+      // The repository may have deleted it by itself first.
+      return worded(count > 1 && `Merged ${count} pull requests.`, gone?.deleted ? deleted(gone) : gone && pull.headRef && `The branch ${pull.headRefName} was not deleted. ${gone.error}`);
     });
     const stands = (tone, ...text) => el("p", { class: `stands ${tone}` }, tone === "good" || tone === "merged" ? icon("done") : null, el("span", {}, text));
     /** Whether it was to be drawn anew while a question in it was open, which stays: it is once that ends. */
@@ -3557,7 +3599,7 @@
       if (owed) return;
       if (pull.state !== "OPEN") {
         const merged = pull.state === "MERGED";
-        body.replaceChildren(...present([stands(merged ? "merged" : "bad", merged ? parted(`Merged into ${stackedMerge(page)?.base || pull.baseRefName}.`) : "Closed without being merged."),
+        body.replaceChildren(...present([stands(merged ? "merged" : "bad", merged ? parted(`Merged into ${into()}.`) : "Closed without being merged."),
           status, el("div", { class: "buttons" }, !merged && toggle(true), revert(), branch(), restore())]));
         return;
       }
@@ -3570,7 +3612,7 @@
       });
       const stacked = stackedMerge(page);
       const several = stacked?.count > 1;
-      const base = stacked?.base || pull.baseRefName;
+      const base = into();
       const total = several && stacked.all.reduce((sum, layer) => sum + (layer.commits ?? NaN), 0);
       const commits = !several ? commitsOf(pull) : total >= 0 ? plural(total, "commit") : "";
       /** Merges it, or adds it to the queue, with nothing else to press until that has ended. */
@@ -3579,9 +3621,9 @@
         const what = { doing, count: stacked?.count, tidy };
         const commit = page.tip || pull.headRefOid;
         through(what, async () => {
-          if (stacked) return follow(await send(`${page.api}/stack`, { action: "merge", method, commit, ...said, ...(anyway ? { bypass: true } : {}) }), what);
-          await send(`${page.api}/act`, { action: "merge", method, commit, ...said });
-          return "merged";
+          if (stacked) return { how: await follow(await send(`${page.api}/stack`, { action: "merge", method, commit, ...said, ...(anyway ? { bypass: true } : {}) }), what) };
+          // The branch goes with it there, so also when this page is left meanwhile.
+          return { how: "merged", ...await send(`${page.api}/act`, { action: "merge", method, commit, ...said, ...(tidy && { tidy }) }) };
         });
         body.scrollIntoView?.({ block: "nearest" });
       };
@@ -3619,7 +3661,7 @@
         offers.replaceChildren(el("div", { class: "sure merging", role: "group" },
           el("span", {}, parted(question)),
           own && title, own && message,
-          tidy && el("label", { class: "small" }, tidy, several ? ` Delete ${pull.headRefName} after merging` : " Delete the branch after merging"),
+          tidy && el("label", { class: "small" }, tidy, ` Delete ${several ? pull.headRefName : "the branch"} after merging${moving()}`),
           el("div", { class: "buttons" }, go, el("button", { type: "button", on: { click: () => {
             asking = false;
             draw();
@@ -3664,7 +3706,7 @@
       // One in a stack is rebased with it: a merge of its base would not leave it in a line.
       // One held for another reason, or in a repository that always offers it, may be behind too.
       const must = pull.mergeStateStatus === "BEHIND";
-      const behind = !stacked && (must || pull.mergeStateStatus === "BLOCKED" || repo.allowUpdateBranch) && (pull.viewerCanUpdateBranch ?? (must && writer));
+      const behind = !stacked && !page.moved && (must || pull.mergeStateStatus === "BLOCKED" || repo.allowUpdateBranch) && (pull.viewerCanUpdateBranch ?? (must && writer));
       const updating = (rebase) => acting(rebase ? rebased : update, async () => {
         await send(`${page.api}/act`, { action: "update_branch", commit: page.tip || pull.headRefOid, ...(rebase && { rebase: pull.id }) });
         // The new commit shows as the banner's, once GitHub has made it.
@@ -3679,29 +3721,39 @@
       const can = writer && methods.length > 0 && !pull.isDraft;
       const conflicts = pull.mergeStateStatus === "DIRTY" && pull.viewerCanUpdate && outside(`${pull.url}/conflicts`, "Resolve the conflicts on GitHub");
       conflicts && conflicts.classList.add("button");
-      const ways = pull.isDraft ? [draft, conflicts] : [conflicts, held && must && update, can && held && !must && !auto && !queued && toggleAuto,
+      const anew = page.moved && el("button", { type: "button", on: { click: () => page.reload() } }, "Reload");
+      const ways = anew ? [anew] : pull.isDraft ? [draft, conflicts] : [conflicts, held && must && update, can && held && !must && !auto && !queued && toggleAuto,
         can && (queue || (!merge.disabled && merge)), can && auto && !queued && toggleAuto];
-      const lead = ways.filter(Boolean).slice(0, 2);
+      // The branch it is into was merged already, and will not be again.
+      const landed = page.stack?.landed;
+      const elsewhere = landed && !anew && pull.viewerCanUpdate && el("button", { type: "button", on: { click: () => acting(elsewhere, async () => {
+        await send(`${page.api}/act`, { action: "edit", base: landed.base });
+        await page.reload();
+      }) } }, "Change base to ", parted(landed.base));
+      const lead = [elsewhere, ...ways].filter(Boolean).slice(0, 2);
       if (!lead.length && can) lead.push(merge);
       if (![queued && queue, auto && toggleAuto].includes(lead[0])) lead[0]?.classList.add("primary");
       // The way to merge is picked at the side of the first that takes one.
       const taking = methods.length > 1 && !queues && lead.find((of) => !of.disabled && (of === merge || (of === toggleAuto && !auto && !queue)));
       const leading = (of) => el("div", { class: "lead" }, of === taking
         && el("span", { class: `way${of === lead[0] ? " primary" : ""}` }, how, icon("below")), of);
-      const others = [can && !queued && toggleAuto, update, rebased, draft, toggle(false)].filter((of) => of && !lead.includes(of));
+      const others = [can && !queued && toggleAuto, update, rebased, draft, landed && conflicts, toggle(false)].filter((of) => of && !lead.includes(of));
       const went = outcome(rollup(pull));
       const missing = wanted(pull.reviewDecision, went);
       const blocked = missing.length ? `Merging is blocked: ${missing.join(", ")}.` : "Merging is blocked by the branch's rules.";
       const checks = { PENDING: ["wait", "Some checks are still running."], CANCELLED: ["wait", "Some checks were cancelled."], SUCCESS: ["good", "Can be merged."] }[went] || ["wait", "Some checks failed."];
+      const ready = unruled(pull) ? ["wait", "Can be merged, though changes were requested."] : ["good", "Ready to merge."];
       // GitHub says of a draft what would hold were it none.
-      const said = pull.isDraft ? ["muted", worded("Drafts can not be merged.", pull.mergeStateStatus === "DIRTY" && "The branch has conflicts.")]
-        : { CLEAN: ["good", "Ready to merge."], HAS_HOOKS: ["good", "Ready to merge."], BLOCKED: ["wait", blocked], BEHIND: ["wait", "The branch is behind its base."],
+      const said = anew ? ["wait", "New commits were pushed. Reload before you merge."] : pull.isDraft ? ["muted", worded("Drafts can not be merged.", pull.mergeStateStatus === "DIRTY" && "The branch has conflicts.")]
+        : { CLEAN: ready, HAS_HOOKS: ready, BLOCKED: ["wait", blocked], BEHIND: ["wait", "The branch is behind its base."],
           DIRTY: ["bad", "The branch has conflicts."], UNSTABLE: checks,
           UNKNOWN: ["muted", "GitHub is working out whether it can be merged."] }[pull.mergeStateStatus];
       const offers = el("div", {}, lead.map(leading), status, folded(...others));
       body.replaceChildren(...present([
+        landed && stands("wait", el("a", { href: `/pr/${repoShown()}/${landed.number}` }, `#${landed.number}`), " merged ", parted(pull.baseRefName), " into ", parted(landed.base),
+          ". Merged here, this goes into ", parted(pull.baseRefName), ", not into ", parted(landed.base), "."),
         queued ? stands("wait", `In the merge queue${pull.mergeQueueEntry ? `, number ${pull.mergeQueueEntry.position}` : ""}.`)
-          : said && stands(said[0], said[1], update && (!must || pull.isDraft) && ` The branch is behind ${pull.baseRefName}.`,
+          : said && !(landed && said[0] === "good" && !update && !auto) && stands(said[0], said[1], update && (!must || pull.isDraft) && ` The branch is behind ${pull.baseRefName}.`,
             auto && ` Auto-merge is on (${(MERGE[auto.mergeMethod] || auto.mergeMethod).toLowerCase()}).`),
         stacked && !queued && stackSaid(stacked),
         offers]));
@@ -3728,7 +3780,7 @@
     let left = null;
     try { left = JSON.parse(window.sessionStorage.getItem(kept)); } catch { /* nothing was kept */ }
     // Once the page shows, as it is followed while it does.
-    if (left) through(left, async () => follow(await left.begun, left));
+    if (left) through(left, async () => ({ how: await follow(await left.begun, left) }));
     return el("section", { id: "merge" }, el("h2", {}, "Merge"), body, el("div", { class: "pad" }, onward));
   }
 
@@ -3763,6 +3815,13 @@
       else banner.append(later);
       banner.hidden = false;
     };
+    /** Has the reader told that there are commits after those the page shows, and what depends on that drawn. */
+    page.pushed = () => {
+      if (page.moved && over) return;
+      [page.moved, over] = [true, true];
+      tell("New commits were pushed. ");
+      for (const draw of page.parts) draw();
+    };
     // The state told of, until the page shows it itself.
     let told = null;
     page.parts.push(() => {
@@ -3782,13 +3841,14 @@
         const now = await ask(`${page.issue ? page.api.replace("/pull/", "/issue/") : page.api}/head`);
         const moved = !page.issue && ![was, tip()].includes(now.headRefOid);
         // It may be the reader's own commit, which the page is not told of yet.
-        if (moved && page.committing) return;
-        if (moved) page.moved = true;
+        if (moved) {
+          if (!page.committing) page.pushed();
+          return;
+        }
         // The reader changes it here as well: before the page knows of it, or while this was asked.
-        if (moved || (!acts && ![state, page.pull.state].includes(now.state))) {
-          over = true;
-          if (!moved) told = now.state;
-          tell(moved ? "New commits were pushed. " : `It was ${now.state === "OPEN" ? "reopened" : now.state.toLowerCase()}. `);
+        if (!acts && ![state, page.pull.state].includes(now.state)) {
+          [over, told] = [true, now.state];
+          tell(`It was ${now.state === "OPEN" ? "reopened" : now.state.toLowerCase()}. `);
           return;
         }
         // Known once the conversation is here. What the reader said from elsewhere is no news.
@@ -3983,6 +4043,8 @@
       const found = await ask(`${page.api}/older?${new URLSearchParams({ before: place })}`);
       pull.comments.nodes.unshift(...found.nodes);
       pull.comments.pageInfo = found.pageInfo;
+      page.adrift();
+      page.unfinished();
       // They come above what was read, which stays where it is.
       const under = document.documentElement.scrollHeight - window.scrollY;
       box.replaceWith(conversation(pull, Date.now(), page, true));
@@ -4038,8 +4100,20 @@
     }
   }
 
+  /** Has Enter in `input` press `button`. */
+  function enters(input, button) {
+    input.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" || event.isComposing) return;
+      event.preventDefault();
+      button.click();
+    });
+  }
+
+  /** What is said of a text that was sent when the page was left, or in another tab, before an answer came. */
+  const UNKNOWN = "This was sent, and no answer came: it may have gone through. Look before you send it again.";
+
   /**
-   * A text box with a button for each `[label, f(text), optional]`, where `f` sends the text. The
+   * A text box with a button for each `[label, f(text, post), optional]`, where `f` sends the text with `post`. The
    * text is kept until it is sent, and must be there unless `optional`. Over it are what marks the
    * text up, `suggest` giving the lines a suggestion would replace, Preview, and Cancel with a `cancel`, which
    * asks first when something else than `was`, which is edited, is written.
@@ -4055,6 +4129,7 @@
     if (kept) {
       text.value = kept.get();
       text.addEventListener("input", () => { if (!theirs) kept.set(text.value); });
+      kept.follow?.((was) => { if (text.value === was) clear(); });
     }
     /** Whether what is kept was written in another tab since. */
     let theirs = false;
@@ -4070,15 +4145,41 @@
     /** Empties the box, as when what was in it is sent. */
     const clear = () => {
       shown(false);
+      // What went wrong before was of what is sent now.
+      status.textContent = "";
       const now = kept?.get();
       theirs = Boolean(now) && now !== text.value;
       text.value = "";
       text.dispatchEvent(new window.Event("input"));
       // An edit is kept though its box was emptied.
       if (!theirs) kept?.clear?.();
+      else kept.note?.(null);
       theirs = false;
     };
     const status = el("span", { class: "small", role: "status" });
+    /** Says under the box that what is in it was sent, where it is not known whether it went through. */
+    const unsure = () => {
+      if (!kept?.sent) return;
+      status.className = "small wait";
+      status.textContent = UNKNOWN;
+    };
+    unsure();
+    /**
+     * `send`, of what is written: until it is answered, that it was sent is kept with it, and with that what else
+     * `goes`, for the page opened again in the meantime (DWEB-16).
+     */
+    const post = async (path, body, goes = {}) => {
+      kept?.note?.({ at: Date.now(), ...goes });
+      try {
+        const done = await send(path, body);
+        // A text goes once what was made of it shows.
+        if (!text.value) kept?.note?.(null);
+        return done;
+      } catch (error) {
+        if (!error.unsure) kept?.note?.(null);
+        throw error;
+      }
+    };
     /** Runs `f`, which takes what is written: until that is done it can not be changed, and all buttons here wait. */
     const sending = (f) => {
       text.readOnly = true;
@@ -4092,7 +4193,7 @@
         return null;
       }
       return sending(async () => {
-        await f(body);
+        await f(body, post);
         // Unless what sent it did: another box may keep its text under the same name by now.
         if (text.value) clear();
       });
@@ -4147,7 +4248,7 @@
       element.scrollIntoView({ block: "center" });
       text.focus({ preventScroll: true });
     };
-    return { element, text, status, buttons, lead, quote, clear, sending };
+    return { element, text, status, buttons, lead, quote, clear, sending, post, unsure };
   }
 
   /** Marks up what is written in `text`, or what is chosen of it: the signs are far away on a phone's keyboard (DWEB-108). */
@@ -4472,15 +4573,18 @@
       try { all = JSON.parse(window.localStorage.getItem(key)) || {}; } catch { all = {}; }
     };
     read();
-    const watchers = [];
+    const textOf = (of) => of?.text ?? of ?? "";
+    const [watchers, others] = [[], []];
     const told = () => { for (const w of watchers) w(); };
     rereads.set(key, () => {
+      const before = all;
       read();
       told();
+      for (const f of others) f(before);
     });
-    const set = (name, text, code, emptied) => {
+    const put = (name, text, code, sent, emptied) => {
       const had = name in all;
-      if (text || emptied) all[name] = code === undefined ? text : { text, code };
+      if (text || sent || emptied) all[name] = code === undefined && !sent ? text : { text, code, sent };
       else delete all[name];
       try {
         if (Object.keys(all).length) window.localStorage.setItem(key, JSON.stringify(all));
@@ -4488,21 +4592,37 @@
       } catch { /* not kept */ }
       if (had !== name in all) told();
     };
-    return {
+    const store = {
       names: () => Object.keys(all),
       /** Calls `w` when something is begun to be written, or is no longer. */
       watch: (w) => watchers.push(w),
+      /** Calls `f` with the text there was under what `name` gives once another tab sent or dropped it. */
+      follow: (name, f) => others.push((before) => {
+        if (name() in before && !(name() in all)) f(textOf(before[name()]));
+      }),
+      /** Drops what is under `name`, and what the box it is written in says. */
+      drop: (name) => {
+        const before = { ...all };
+        put(name, "");
+        for (const f of others) f(before);
+      },
       /** The text under `name`, kept with the `code` of the lines it is about, if given. */
       of: (name, code) => ({
-        get: () => all[name]?.text ?? all[name] ?? "",
+        name,
+        get: () => textOf(all[name]),
         /** Whether anything is kept, an emptied text too. */
         has: () => name in all,
         /** Keeps `text`: nothing is kept of an empty one, unless it was `emptied`. */
-        set: (text, emptied) => set(name, text, code, emptied),
+        set: (text, emptied) => put(name, text, code, text ? all[name]?.sent : undefined, emptied),
+        /** When it was sent (`at`) and what went with it, until an answer comes (DWEB-16). */
+        get sent() { return all[name]?.sent; },
+        note: (sent) => put(name, textOf(all[name]), code ?? all[name]?.code, sent),
+        follow: (f) => store.follow(() => name, f),
         /** The lines' code when it was written, undefined when that was not kept. */
         get code() { return all[name]?.code; },
       }),
     };
+    return store;
   }
 
   /** Throws the `error` of an edit that was not saved, saying what to do where someone else edited the same. */
@@ -4567,19 +4687,91 @@
     return box;
   }
 
-  /** Text `written` for a place that is `gone`, with `acts` and Remove, which `forget`s it. */
+  /** Text `written` for a place that is `gone`, to be copied, with `acts` and Remove, which `forget`s it. */
   function leftOver(gone, written, forget, ...acts) {
+    const status = el("span", { class: "small muted", role: "status" });
+    const copy = el("button", { type: "button", on: { click: () => act([copy], status, async () => {
+      await window.navigator.clipboard.writeText(written);
+      return "Copied.";
+    }) } }, "Copy");
     const box = el("div", { class: "thread pending" }, el("div", { class: "small wait" }, gone), el("p", { class: "draft" }, written),
-      el("div", { class: "buttons" }, ...acts, el("button", { type: "button", on: { click: () => {
+      el("div", { class: "buttons" }, ...acts, copy, el("button", { type: "button", on: { click: () => {
         forget();
         box.remove();
-      } } }, "Remove")));
+      } } }, "Remove"), status));
     return box;
+  }
+
+  /**
+   * What was being written in a thread, or in place of a comment, when the page was opened, where the page
+   * has that no more: it was deleted, or is among what was not read. Drawn by `page.adrift` as more is read.
+   */
+  function adrift(page) {
+    const { writing } = page;
+    const holder = el("div", {});
+    const were = writing.names();
+    const strays = new Set();
+    const draw = () => {
+      const { comments, reviews, reviewThreads } = page.pull;
+      if (!comments) return;
+      const threads = reviewThreads?.nodes || [];
+      const said = [comments, reviews, ...threads.map((t) => t.comments)].filter(Boolean);
+      const ids = new Set(said.flatMap(({ nodes }) => nodes.filter((c) => !c.deleted).map((c) => c.id)));
+      const away = (...lists) => (lists.every((of) => !of || of.totalCount <= of.nodes.length) ? "is gone" : "is not shown here");
+      /** Where what is under `name` belongs, when that is not here. */
+      const place = (name) => {
+        const [, what, id] = /^(reply|edit) ([^\n]+)$/.exec(name) || [];
+        if (!what || id === "title" || id === "description") return null;
+        if (what === "reply") return !threads.some((t) => t.id === id) && `Being written in a thread that ${away(reviewThreads)}`;
+        const [, pending] = /^pending (.+)$/.exec(id) || [];
+        if (pending) return !page.pending?.all.some((d) => String(d.id) === pending) && "Being written in place of a comment that was sent or removed";
+        return !ids.has(id) && `Being written in place of a comment that ${away(reviewThreads, ...said)}`;
+      };
+      strays.clear();
+      holder.replaceChildren(...were.flatMap((name) => {
+        const { get, sent } = writing.of(name);
+        const gone = get() && place(name);
+        if (!gone) return [];
+        strays.add(name);
+        return [leftOver(`${gone}${sent ? `. ${UNKNOWN}` : ""}`, get(), () => writing.of(name).set(""))];
+      }));
+    };
+    page.strays = { has: (name) => strays.has(name), go: leads(page, () => holder) };
+    page.adrift = draw;
+    writing.watch(draw);
+    draw();
+    return holder;
   }
 
   /** The file at `path`, or its lines from `start` to `line`, in words. */
   const spotIn = (path, start, line) => (line ? `${path}, ${start && start < line ? `lines ${start}-${line}` : `line ${line}`}` : path);
   const baseName = (path) => path.split("/").at(-1);
+
+  /**
+   * Drops what was sent before the page was read without an answer, where the page has it (DWEB-16): by the
+   * reader, saying the same, and written since. A review goes with the pending comments that were sent with it.
+   */
+  function arrived({ pull, user, writing, pending }) {
+    const plain = (of) => (of || "").replace(/\r\n/g, "\n").trim();
+    const threads = pull.reviewThreads?.nodes || [];
+    const saidIn = (path) => threads.filter((t) => t.path === path).flatMap((t) => t.comments.nodes);
+    for (const name of writing.names()) {
+      const { sent, get } = writing.of(name);
+      if (!sent) continue;
+      /** Whether one of `all` is `text`, as it was sent. The clock here may be another than GitHub's. */
+      const among = (all, text) => all.some((one) => one.author?.login?.toLowerCase() === user.toLowerCase() && plain(one.body) === plain(text)
+        && Date.parse(one.submittedAt || one.createdAt) > sent.at - 60_000);
+      const [path, side] = name.split("\n");
+      const went = (pending?.all || []).filter((d) => sent.ids?.includes(d.id));
+      const all = side ? saidIn(path) : sent.event ? pull.reviews.nodes.filter((r) => r.state === GIVES[sent.event])
+        : threads.find((t) => name === `reply ${t.id}`)?.comments.nodes || pull.comments.nodes;
+      if (!among(all, get()) || !went.every((d) => among(saidIn(d.path), draftEdit({ writing }, d).get()))) continue;
+      for (const d of went) dropDraft({ writing, pending }, d);
+      writing.drop(name);
+    }
+  }
+  /** What each event of a review makes it. */
+  const GIVES = { APPROVE: "APPROVED", REQUEST_CHANGES: "CHANGES_REQUESTED", COMMENT: "COMMENTED" };
 
   /** `what` is being written under `name`, the lines or the file it is `on`, and what goes there, if it has a box of its own. */
   function writtenAt(page, name) {
@@ -4587,6 +4779,7 @@
     if (side) return { on: spotIn(baseName(path), Number(start), Number(line)), go: () => page.toComment(path, side, Number(line)) };
     if (name === "review") return { what: "your review", go: leads(page, () => $("view").querySelector("#review")) };
     if (name === "comment" && page.toWrite) return { what: "a comment", go: page.toWrite };
+    if (page.strays?.has(name)) return { what: name.startsWith("reply ") ? "a reply" : "a change to a comment", go: page.strays.go };
     const thread = page.pull.reviewThreads?.nodes.find((t) => name === `reply ${t.id}`);
     return thread && { what: "a reply", on: spotIn(baseName(thread.path), thread.startLine, thread.line), go: () => page.toThread(thread) };
   }
@@ -4608,14 +4801,20 @@
     return holder;
   }
 
-  /** What was written on files that are no longer among the `paths` changed, to be read or removed. */
+  /** Whether the reader wrote in the thread `t`. */
+  const wroteIn = ({ user }, t) => Boolean(user) && t.comments.nodes.some((c) => c.author?.login?.toLowerCase() === user.toLowerCase());
+
+  /** What was written on files that are no longer among the `paths` changed, or in threads on them, to be read or removed. */
   function leftOvers(page, paths) {
     const pending = page.pending.all.filter((d) => !paths.has(d.path)).map((d) =>
       leftOver(`Written on ${spotIn(d.path, d.start_line, d.line)}, which is no longer changed: it is not sent`, draftEdit(page, d).get() || d.body, () => dropDraft(page, d)));
     const writing = page.writing.names().map((name) => [name, ...name.split("\n")]).filter(([, path, side]) => side && !paths.has(path))
       .map(([name, path, , start, line]) => leftOver(`Being written on ${spotIn(path, Number(start), Number(line))}, which is no longer changed`,
         page.writing.of(name).get(), () => page.writing.of(name).set("")));
-    return [...pending, ...writing];
+    // The outdated ones the reader wrote in are shown by themselves.
+    const replies = page.pull.reviewThreads.nodes.filter((t) => !paths.has(t.path) && !(t.isOutdated && wroteIn(page, t))).map((t) => [t, page.writing.of(`reply ${t.id}`)])
+      .filter(([, of]) => of.get()).map(([t, of]) => leftOver(`Being written in a thread on ${t.path}, which is no longer changed`, of.get(), () => of.set("")));
+    return [...pending, ...writing, ...replies];
   }
 
   /** What the bottom bar counts changed. */
@@ -4669,7 +4868,7 @@
       return box;
     }
     const answer = async (body) => {
-      const made = await send(`/api/thread/${thread.id}/reply`, { body });
+      const made = await reply.post(`/api/thread/${thread.id}/reply`, { body });
       found.push(made);
       comments.append(said(made, Date.now(), { page, thread, deleted, quote, suggest }));
       thread.comments.totalCount += 1;
@@ -4773,9 +4972,7 @@
    * (DWEB-87). Null when there are none.
    */
   function ownThreads(page, now) {
-    const me = page.user?.toLowerCase();
-    const mine = (t) => me && t.comments.nodes.some((c) => c.author?.login?.toLowerCase() === me);
-    const all = page.pull.reviewThreads.nodes.filter((t) => t.isOutdated && mine(t));
+    const all = page.pull.reviewThreads.nodes.filter((t) => t.isOutdated && wroteIn(page, t));
     if (!all.length) return null;
     const threads = [...all.filter((t) => !t.isResolved), ...all.filter((t) => t.isResolved)];
     const title = el("span", {});
@@ -5061,9 +5258,9 @@
         kept.set("");
         onFile.remove();
       };
-      const write = composer("Comment on the file", [["Comment", async (text) => {
+      const write = composer("Comment on the file", [["Comment", async (text, post) => {
         await page.newest?.check();
-        const posted = await send(`${page.api}/file`, { body: text, path: file.path, commit: page.pull.headRefOid });
+        const posted = await post(`${page.api}/file`, { body: text, path: file.path, commit: page.pull.headRefOid });
         const box = await started(posted, { subjectType: "FILE" });
         onFile.replaceWith(box);
         box.querySelector("summary").focus();
@@ -5327,8 +5524,8 @@
       body.classList.remove("pending");
       hold(body, was);
       // The boxes that were being written in open again with their text.
-      const written = (page.read && !inAll ? [] : page.writing?.names() || []).map((name) => [name, page.writing.of(name).get(), page.writing.of(name).code]);
-      for (const [name, text, code] of written) {
+      const written = (page.read && !inAll ? [] : page.writing?.names() || []).map((name) => [name, page.writing.of(name)]).map(([name, kept]) => [name, kept.get(), kept.code, kept.sent]);
+      for (const [name, text, code, sent] of written) {
         const [path, side, start, line] = name.split("\n");
         if (path === file.path && side === "FILE") {
           commentOnFile(true);
@@ -5351,14 +5548,14 @@
             box.remove();
             commentOnFile(false, text);
           } } }, "Comment on file");
-          const box = leftOver(`Being written on ${at}, ${gone ? "which the changes no longer show" : other ? "which changed since" : "where another box is open"}`, text, forget, move);
+          const box = leftOver(`Being written on ${at}, ${gone ? "which the changes no longer show" : other ? "which changed since" : "where another box is open"}${sent ? `. ${UNKNOWN}` : ""}`, text, forget, move);
           body.prepend(box);
           continue;
         }
         page.writing.of(name).set("");
         comment(from, lineAt.get(from), true);
         const d = to === from ? drafting(from) : comment(to, lineAt.get(to), true);
-        d.fill(text);
+        d.fill(text, sent);
       }
     }
 
@@ -5407,16 +5604,16 @@
       };
       // Kept under the lines it is on, which change as the range grows.
       d.kept = () => page.writing.of([file.path, side, at(rows[d.from]), at(rows[d.to])].join("\n"), codeOf(d.from, d.to));
-      const kept = { get: () => d.kept().get(), set: (text) => d.kept().set(text) };
+      const kept = { get: () => d.kept().get(), set: (text) => d.kept().set(text), note: (sent) => d.kept().note(sent), get sent() { return d.kept().sent; }, follow: (f) => page.writing.follow(() => d.kept().name, f) };
       const cancel = () => {
         kept.set("");
         holder.remove();
       };
-      const write = composer("Comment", [["Comment", async (body) => {
+      const write = composer("Comment", [["Comment", async (body, post) => {
         await page.newest?.check();
         const { line, start_line } = lines();
         const commit = page.pull.headRefOid;
-        const posted = await send(`${page.api}/line`, { body, path: file.path, line, start_line, side, commit });
+        const posted = await post(`${page.api}/line`, { body, path: file.path, line, start_line, side, commit });
         const box = await started(posted, { line, startLine: start_line, diffSide: side });
         holder.replaceWith(box);
         // The keys stay where the comment now is.
@@ -5436,9 +5633,11 @@
         write.text.setAttribute("aria-label", said);
       };
       d.label();
-      d.fill = (text) => {
+      d.fill = (text, sent) => {
         write.text.value = text;
         kept.set(text);
+        if (sent) kept.note(sent);
+        write.unsure();
       };
       const holder = el("div", { class: "thread" }, write.element);
       Object.assign(d, { holder, box: write.text });
@@ -6107,7 +6306,7 @@
       to("Files", "file", () => {
         index.querySelector("details").open = true;
         return index;
-      }, () => sections.length > 0), finds, to("Stack", "stack", () => page.stack && $("view").querySelector("#stack")),
+      }, () => sections.length > 0), finds, to("Stack", "stack", () => page.stack && $("view").querySelector("#stack > *")),
       // The one of these that the bar has not.
       to("Comment", "talk", () => review, merging), to("Merge", "pulls", () => $("view").querySelector("#merge"), () => !merging()), share,
       el("button", { type: "button", on: { click: () => page.reload() } }, icon("refresh"), "Refresh"),
@@ -6236,7 +6435,7 @@
       more.textContent = `${rows.length - 5} more`;
       turn();
     };
-    const review = (event) => async (body) => {
+    const review = (event) => async (body, post) => {
       const sent = pending.ready;
       const comments = sent.map((d) => {
         const { path, line, side, start_line } = d;
@@ -6244,7 +6443,7 @@
         if (!body) throw new Error(`The pending comment on ${path}, line ${line} is empty: write it or remove it.`);
         return { path, line, side, start_line, body };
       });
-      const done = await send(`${api}/review`, { event, body, commit: pull.headRefOid, comments });
+      const done = await post(`${api}/review`, { event, body, commit: pull.headRefOid, comments }, { event, ids: sent.map((d) => d.id) });
       const said = { APPROVED: "You approved this.", CHANGES_REQUESTED: "You requested changes.", COMMENTED: "You reviewed this." }[done.state] || done.state;
       if (comments.length || begun()) {
         // One added while they were sent waits for the next review.
@@ -6261,9 +6460,9 @@
       }
     };
     const write = composer("Comment", [
-      ["Comment", async (body) => {
-        if (waits()) return review("COMMENT")(body);
-        return posted.append(said(await send(`${api}/comment`, { body }), Date.now(), { page }));
+      ["Comment", async (body, post) => {
+        if (waits()) return review("COMMENT")(body, post);
+        return posted.append(said(await post(`${api}/comment`, { body }), Date.now(), { page }));
       }, waits],
       !pull.viewerDidAuthor && ["Approve", review("APPROVE"), true, "good"],
       !pull.viewerDidAuthor && ["Request changes", review("REQUEST_CHANGES"), false, "bad"],
@@ -6288,7 +6487,7 @@
     const says = () => heading.replaceChildren(...(judged(pull) ? ["Your review", el("span", { class: "muted" }, commitsOf(pull) && ` of ${commitsOf(pull)}`)] : ["Comment"]));
     says();
     page.parts.push(says);
-    return el("section", { id: "review" }, heading, page.left, el("div", { class: "pad" }, posted, onward, waiting, listed, rest, write.element));
+    return el("section", { id: "review" }, heading, page.left, adrift(page), el("div", { class: "pad" }, posted, onward, waiting, listed, rest, write.element));
   }
 
   /** Which reading of the page is the last asked for: one before it no longer shows. */
@@ -6399,11 +6598,23 @@
           "reviewRequests", "viewerLatestReview", "autoMergeRequest", "viewerCanUpdateBranch", "headRef"]) pull[name] = now[name];
         for (const name of ["isInMergeQueue", "mergeQueueEntry", "viewerCanEnableAutoMerge"]) if (now[name] !== undefined) pull[name] = now[name];
         if (now.headRefOid === (page.tip || pull.headRefOid)) [pull.commits, pull.required] = [now.commits, now.required];
+        // GitHub does not have the commit made here yet.
+        else if (now.headRefOid === pull.headRefOid) unknown();
+        else if (!page.committing) page.pushed();
       }
       for (const draw of page.parts) draw();
       if (pull.stackEntry) readStack(page);
       settled();
       return null;
+    };
+    const unknown = () => Object.assign(pull, { mergeable: "UNKNOWN", mergeStateStatus: "UNKNOWN" });
+    // What was known of its checks, and of whether it can be merged, was of the commit before the one made here.
+    page.committed = () => {
+      pull.commits = { nodes: [] };
+      pull.required = null;
+      unknown();
+      asks = 0;
+      page.changed();
     };
     // Whether it can be merged is worked out once GitHub is asked, so it is asked again soon.
     let asks = 0;
@@ -6499,7 +6710,11 @@
       s.open();
       s.box(thread).open = true;
       return belowName(s, s.box(thread));
-    }, () => missed(thread.comments.nodes[0]?.url || pull.url));
+    }, () => {
+      // A reply to one on a file that is no longer changed is by the review.
+      if (page.writing.of(`reply ${thread.id}`).get()) page.go(page.left);
+      else missed(thread.comments.nodes[0]?.url || pull.url);
+    });
     /** Shows `anew` in place of the section of the same file, if that is still shown. */
     page.renew = (anew) => {
       const i = sections.findIndex((s) => s.file === anew.file);
@@ -6567,6 +6782,8 @@
       return;
     }
     Object.assign(pull, talked);
+    arrived(page);
+    page.adrift();
     page.counted();
     page.unfinished();
     page.reviewed();
@@ -6927,7 +7144,9 @@
     if (!current()) return;
     const at = `${owner}/${repo}`;
     const page = { parts: [] };
-    const status = el("p", { class: "pad small", role: "status" });
+    const status = el("p", { class: "small", role: "status" });
+    /** How the run stood when it was last said what was done to it: that is over once it stands otherwise. */
+    let stood = null;
     const comment = el("input", { type: "text", placeholder: "Comment (optional)", "aria-label": "Comment", maxlength: 1000 });
     const goes = () => underWay(found.run.state);
     // As a run of a workflow file with a mistake does. One that waits for approval ends when its pull request is closed.
@@ -6939,16 +7158,22 @@
       if (!current()) return;
       found = now;
       document.title = `${found.run.workflow} #${found.run.number} - ${at}`;
+      if (stood && stood !== found.run.state) {
+        status.textContent = "";
+        stood = null;
+      }
       for (const draw of page.parts) draw();
     };
     const does = (label, sent, said, kind) => el("button", { type: "button", class: kind, on: { click: function () { run([this], sent, said); } } }, label);
     const run = (buttons, sent, said) => act(buttons, status, async () => {
+      stood = null;
       await send(`${api}/run/${id}/act`, sent).catch((error) => { throw Object.assign(error, { github: found.run.url }); });
       if (sent.action === "deploy") comment.value = "";
       follow = 3;
       // It went through whether or not the run is read again now.
       await read().catch(() => {});
-      return said;
+      stood = found.run.state;
+      return sent.action === "cancel" && !goes() ? "" : said;
     });
     // `sent` gives what is sent once it is sure: a comment is as it is then.
     const asked = (label, question, sent, said, kind) => el("button", { type: "button", class: kind, on: { click: function () {
@@ -7105,7 +7330,7 @@
           el("a", { href: `/commit/${at}/${found.run.head}` }, el("code", {}, String(found.run.head).slice(0, 7))),
           found.run.pulls.map((number) => el("a", { href: `/pr/${at}/${number}` }, `#${number}`))))),
       live(page, waits, () => JSON.stringify([found.gates, found.run.state, found.canWrite])),
-      live(page, buttons, () => JSON.stringify([found.run.state, found.canWrite, found.jobs.length])), status,
+      live(page, buttons, () => JSON.stringify([found.run.state, found.canWrite, found.jobs.length])), el("div", { class: "pad" }, status),
       jobs,
       live(page, () => !found.jobs.length && found.run.state !== "ACTION_REQUIRED" && el("p", { class: "pad muted" }, goes() ? "No job has started yet." : "No job ran.",
         broke(found.run.state) && [atOnce() ? " The workflow file may have a mistake. " : " It may have waited for an approval that did not come. ", outside(found.run.url, "Open on GitHub")])),
@@ -7613,6 +7838,12 @@
     let offer = null;
     // Beside its history: to rename and delete the file that shows, or to make one in the directory (DWEB-136).
     const ways = el("span", { class: "may" });
+    const besideHistory = () => head.querySelector(".before nav")?.append(ways);
+    // In a phone's width these, and what else is seldom done with a file, are behind a button over its text.
+    const phone = window.matchMedia?.("(max-width: 599px)");
+    const narrow = () => Boolean(phone?.matches) && !roomy();
+    /** Puts what is over the file that shows where there is room for it. */
+    let seat = () => {};
     const way = (look, label, f) => el("button", { type: "button", on: { click: f } }, icon(look), label);
     /** Nothing is found in what was shown any more. */
     const leaveFinding = () => {
@@ -7621,7 +7852,7 @@
     };
     // Whether markup and drawings are shown as their text.
     let plain = blamed;
-    async function file(path, of) {
+    async function file(path, of, is) {
       const pictured = MARKUP.test(path) || IMAGE.test(path);
       if (typeof of.text !== "string" && !IMAGE.test(path)) {
         return el("p", { class: "pad muted" }, outside(onGitHub(), "This file is large or not text: view it on GitHub."));
@@ -7632,6 +7863,11 @@
       const tools = el("div", { class: "file-tools" });
       const unsent = el("div", {});
       const change = el("button", { type: "button", hidden: true }, "Edit");
+      const rare = el("div", { class: "rare", hidden: true });
+      const others = el("button", { type: "button", class: "look", "aria-label": "More for this file", "aria-expanded": "false", on: { click: () => {
+        rare.hidden = !rare.hidden;
+        others.setAttribute("aria-expanded", String(!rare.hidden));
+      } } }, icon("ellipsis"));
       const draw = async () => {
         const preview = pictured && !(plain && typeof of.text === "string");
         const made = !preview && lines(path, of.text);
@@ -7642,21 +7878,32 @@
           plain = is;
           draw();
         } } }, name);
-        tools.replaceChildren(...present([
-          pictured && typeof of.text === "string" && el("div", { class: "either", role: "group", "aria-label": "Show as" }, pick("Preview", false), pick("Code", true)),
-          !preview && wrapToggle(wrapped, "short"),
-          el("span", { class: "acts" }, said, change, made && findButton(finding),
-            !preview && el("button", { type: "button", "aria-pressed": String(blamed), on: { click: () => {
-              blamed = !blamed;
-              draw();
-            } } }, "Blame"),
-            typeof of.text === "string" && el("button", { type: "button", on: { click: function () {
-              act([this], said, async () => {
-                await window.navigator.clipboard.writeText(of.text);
-                return "Copied.";
-              });
-            } } }, "Copy"),
-            el("a", { class: "button", href: raw(path), target: "_blank", rel: "noopener" }, "Raw"))]));
+        const either = pictured && typeof of.text === "string" && el("div", { class: "either", role: "group", "aria-label": "Show as" }, pick("Preview", false), pick("Code", true));
+        const wrap = !preview && wrapToggle(wrapped, "short");
+        const search = made && findButton(finding);
+        const who = !preview && el("button", { type: "button", "aria-pressed": String(blamed), on: { click: () => {
+          blamed = !blamed;
+          draw();
+        } } }, "Blame");
+        const copy = typeof of.text === "string" && el("button", { type: "button", on: { click: () => act([copy], said, async () => {
+          await window.navigator.clipboard.writeText(of.text);
+          return "Copied.";
+        }) } }, "Copy");
+        const link = el("a", { class: "button", href: raw(path), target: "_blank", rel: "noopener" }, "Raw");
+        const arrange = () => {
+          if (!narrow()) {
+            tools.replaceChildren(...present([either, wrap, el("span", { class: "acts" }, said, change, search, who, copy, link)]));
+            if (rare.contains(ways)) besideHistory();
+            return;
+          }
+          // What it is shown as takes the place of these, and a picture has none of them.
+          const alone = !either && !wrap;
+          rare.replaceChildren(...present([either && [wrap, who], copy, !alone && link, is() && ways]));
+          tools.replaceChildren(...present([either || wrap, el("span", { class: "acts" }, change, search, !either && who, alone && link, others), rare, said]));
+        };
+        arrange();
+        // While it is edited, its place has what that needs.
+        if (is()) seat = () => { if (tools.contains(change)) arrange(); };
         if (made) {
           wrapped.replaceChildren(made);
           if (blamed) act([], said, () => blame(path, made)).then(() => { if (location.hash) markLines()?.scrollIntoView({ block: "center" }); });
@@ -7686,6 +7933,7 @@
           return draw().then(markLines);
         };
         const edit = (renames = false) => {
+          if (rare.contains(ways)) besideHistory();
           (stale() ? outdated : editing)({ path, of, branch, user, known, kept, saying, into, drop, tools, holder, back, renames });
           unsent.replaceChildren();
         };
@@ -7907,7 +8155,7 @@
       };
       const naming = !of.sha && field();
       const said = el("span", { class: "small muted", role: "status" });
-      const box = el("textarea", { class: "source", "aria-label": `Text of ${of.sha ? path : "the file"}`, autocapitalize: "off", autocorrect: "off", autocomplete: "off", spellcheck: "false" });
+      const box = el("textarea", { class: "source", "aria-label": `Text of ${of.sha ? path : "the file"}`, placeholder: !of.sha && "Text of the file", autocapitalize: "off", autocorrect: "off", autocomplete: "off", spellcheck: "false" });
       box.value = kept.has() ? kept.get() : text;
       box.addEventListener("input", () => (box.value === text ? kept.set("") : kept.set(box.value, true)));
       const wrapped = el("div", {}, box, indents(box));
@@ -8036,7 +8284,7 @@
         const revealed = reveal(path);
         if (dir) await revealed;
         const made = module ? el("p", { class: "pad muted" }, outside(onGitHub(), "This is another repository, kept as a submodule: view it on GitHub."))
-          : dir ? await directory(path, is) : await file(path, of);
+          : dir ? await directory(path, is) : await file(path, of, is);
         if (!is()) return;
         if (of) facts.textContent = [typeof of.text === "string" && plural(of.text.split("\n").length - (of.text.endsWith("\n") ? 1 : 0), "line"), sized(of.size)].filter(Boolean).join(", ");
         const hidden = hides((of?.text || "").split("\n"));
@@ -8062,9 +8310,10 @@
         parts.flatMap((part, i) => [el("span", { class: "muted" }, " / "), i === parts.length - 1 ? el("span", {}, bared(part)) : el("a", { href: to(parts.slice(0, i + 1).join("/")) }, bared(part))]));
       head.replaceChildren(...present([el("div", { class: "line" }, beside, heading,
         ref && el("span", { class: "at-ref small muted" }, icon("branch"), " ", bared(shortRef(ref))), facts), said, !path && about, el("div", { class: "before" }, last, el("nav", { "aria-label": "Before this" },
-        el("a", { href: `/commits/${at}${String(query(path)) && `?${query(path)}`}` }, icon("past"), "History"),
+        // Beside the last commit of a file its picture says it on a phone.
+        el("a", { href: `/commits/${at}${String(query(path)) && `?${query(path)}`}` }, icon("past"), el("span", { class: box.classList.contains("reading") && "word" }, "History")),
         !path && el("a", { href: `/branches/${at}` }, icon("branch"), "Branches"),
-        !path && el("a", { href: `/releases/${at}` }, icon("release"), "Releases"), ways))]));
+        !path && el("a", { href: `/releases/${at}` }, icon("release"), "Releases"), !body.contains(ways) && ways))]));
       // What was pressed is gone, or hidden with the tree in a narrow window.
       const hidden = !roomy() && box.classList.contains("reading") && side.contains(document.activeElement);
       if (hidden || (from && document.activeElement === document.body)) heading.focus({ preventScroll: true });
@@ -8158,13 +8407,16 @@
       box.classList.remove("turned");
       wanted.focus();
     };
+    const turned = () => seat();
     window.addEventListener("popstate", back);
     document.addEventListener("keydown", keyed);
+    phone?.addEventListener?.("change", turned);
     const gone = unkey;
     unkey = () => {
       gone();
       window.removeEventListener("popstate", back);
       document.removeEventListener("keydown", keyed);
+      phone?.removeEventListener?.("change", turned);
       history.scrollRestoration = "auto";
     };
     await open(named());
@@ -8336,7 +8588,7 @@
     let listed = null;
     let went = {};
     const total = () => pull.commits?.totalCount ?? listed?.length;
-    const checksOf = (sha) => state(sha === head ? outcome(rollup(pull)) : went[sha], "checks ");
+    const checksOf = (sha) => state(sha === (page.tip || head) ? outcome(rollup(pull)) : went[sha], "checks ");
 
     const marks = new Map();
     const mark = () => { for (const [sha, holder] of marks) holder.replaceChildren(...present([checksOf(sha)])); };
@@ -8535,8 +8787,9 @@
     // One made from here, of suggestions, is among them once it is known.
     let known = pull.commits?.totalCount;
     page.parts.push(() => {
-      if (pull.commits?.totalCount !== known) {
-        known = pull.commits?.totalCount;
+      const now = pull.commits?.totalCount ?? known;
+      if (now !== known) {
+        known = now;
         readCommits();
       }
       drawTitle();
@@ -8597,9 +8850,10 @@
     const known = proper(path, issue.url);
     remember(user, { path: `/issue/${known}`, repo: known.replace(/\/\d+$/, ""), number: issue.number, title: issue.title, updated: issue.updatedAt });
     const page = { api: `/api/pull/${path}`, pull: issue, user, issue: true, writing: writingStore(`issue/${known}`, user), parts: [] };
+    arrived(page);
     const redraw = () => { for (const draw of page.parts) draw(); };
     const comment = async (body) => {
-      issue.comments.nodes.push(await send(`${page.api}/comment`, { body }));
+      issue.comments.nodes.push(await write.post(`${page.api}/comment`, { body }));
       issue.comments.totalCount += 1;
     };
     // Once it is locked only those who may write to the repository may say something.
@@ -8661,6 +8915,7 @@
     const banner = el("div", { class: "banner", role: "status", hidden: true }, el("span", {}),
       el("button", { type: "button", on: { click: refreshed } }, "Reload"));
     page.check = watch(page, banner);
+    const strays = adrift(page);
     show(
       el("header", { class: "pad" },
         live(page, () => el("h1", {}, titled(issue.title, true), " ", el("span", { class: "muted" }, `#${issue.number}`))),
@@ -8674,6 +8929,7 @@
       linked("Sub-issues", issue.subIssues, "issue", issue.subIssues?.totalCount),
       linked("Linked pull requests", issue.linked, "pr"),
       live(page, () => conversation(issue, Date.now(), page, true)),
+      strays,
       el("div", { class: "pad ending" }, mute ? el("p", { class: "muted" }, "The conversation is locked: only those with write access can comment.")
         : [write.element, issue.viewerCanUpdate && [first, el("div", { class: "lead" }, picks, turns)]], status), banner);
     redraw();
@@ -8711,18 +8967,19 @@
     const heading = kept.of("title");
     title.value = heading.get();
     title.addEventListener("input", () => heading.set(title.value));
-    const write = composer("Description", [["Open issue", async (body) => {
+    heading.follow((was) => { if (title.value === was) title.value = ""; });
+    const write = composer("Description", [["Open issue", async (body, post) => {
       if (!title.value.trim()) throw new Error("Give it a title first.");
       // GitHub takes labels from those who may set them, and adds the template's for the others.
       const more = labels ? { ...(from.get() && { labels: from.get().split("\n") }), ...(self.checked && { assignees: [user] }) } : given() && { template: given().name };
-      const { number } = await send(`/api/repo/${at}/issue`, { title: title.value, body, ...more });
-      heading.set("");
-      for (const one of [from, used, taken]) one.set("");
+      const { number } = await post(`/api/repo/${at}/issue`, { title: title.value, body, ...more });
+      for (const one of [heading, from, used, taken]) one.set("");
       location.assign(`/issue/${at}/${number}`);
     }, true]], [], kept.of("body"));
     write.text.rows = 10;
     // The labels of the template it was started from, which go with it.
     const from = kept.of("labels");
+    from.follow(() => says());
     const used = kept.of("template");
     let all = [];
     let starts = [];
@@ -8754,6 +9011,21 @@
       labeled.hidden = !names.length;
       pick.replaceChildren(el("option", { value: "" }, "Add a label"), ...all.filter((l) => !names.includes(l.name)).map(({ name }) => el("option", { value: name }, name)));
     };
+    // One sent before without an answer may be there: it is looked for by its title.
+    const { sent } = kept.of("body");
+    if (sent) {
+      const mine = `author:${user} sort:created-desc`;
+      write.status.append(" ", el("a", { href: `/issues/${at}?${new URLSearchParams({ q: mine })}` }, "Your issues"));
+      ask(`/api/search?${new URLSearchParams({ q: `repo:${at} is:issue ${mine}`, issues: "true" })}`).then(({ found }) => {
+        const made = found.nodes.find((one) => one.title === heading.get().trim() && Date.parse(one.createdAt) > sent.at - 60_000);
+        if (!made) return;
+        for (const name of kept.names()) kept.drop(name);
+        write.status.textContent = "";
+        // Over the boxes, which are empty now.
+        elsewhere.before(el("div", { class: "pad unsent", role: "status" }, el("span", {}, `What you wrote here went through as #${made.number}.`),
+          el("a", { class: "button", href: `/issue/${at}/${made.number}` }, "Open it")));
+      }).catch(() => {});
+    }
     // A link can say what it starts as; what was written before stays, over it. It is added once.
     if (!title.value) title.value = asked.get("title") || "";
     const [begun, taken] = [asked.get("body"), kept.of("start")];
@@ -8868,14 +9140,16 @@
     if (!total) return show(top, el("p", { class: "pad muted" }, `${base} has all of ${head} already: there is nothing to merge.`));
 
     const kept = writingStore(`pr/${at}/new/${head}`, user);
+    // Sent before without an answer, it is the one that is open from the branch.
+    if (kept.of("body").sent && pullOf(head)) for (const name of kept.names()) kept.drop(name);
     const title = el("input", { type: "text", "aria-label": "Title", placeholder: "Title", maxlength: 256 });
     const heading = kept.of("title");
     // The first commit says what the branch is for, when GitHub gave that one.
     title.value = heading.get() || (total > changed.commits.length ? "" : changed.commits.at(-1).message.slice(0, 256));
     title.addEventListener("input", () => heading.set(title.value));
-    const opens = (draft) => async (body) => {
+    const opens = (draft) => async (body, post) => {
       if (!title.value.trim()) throw new Error("Give it a title first.");
-      const { number } = await send(`${api}/pull`, { title: title.value, body, head, base: into.value, draft });
+      const { number } = await post(`${api}/pull`, { title: title.value, body, head, base: into.value, draft });
       heading.set("");
       location.assign(`/pr/${at}/${number}`);
     };

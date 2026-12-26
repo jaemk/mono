@@ -714,10 +714,19 @@ function answer(url) {
   await shot("markdown");
   await open("/code/cli/cli?path=internal/greet.go#L6", ".ln");
   await shot("code");
-  await page.getByRole("button", { name: "Delete" }).click();
+  // What is seldom done with a file is behind a button on a phone.
+  const more = page.getByRole("button", { name: "More for this file" });
+  const rare = async (name) => {
+    if (await more.count() && await more.getAttribute("aria-expanded") === "false") {
+      await more.click();
+      await shot("code-more");
+    }
+    await page.getByRole("button", { name }).click();
+  };
+  await rare("Delete");
   await shot("code-delete");
   await page.locator(".deletes").getByRole("button", { name: "Cancel" }).click();
-  await page.getByRole("button", { name: "Rename" }).click();
+  await rare("Rename");
   await page.getByLabel("Name of the file").fill("internal/hello.go");
   await shot("code-rename");
   await page.locator(".edit").getByRole("button", { name: "Cancel" }).click();
@@ -740,10 +749,10 @@ function answer(url) {
   await open("/code/cli/cli?path=internal/greet.go", ".unsent button");
   await page.getByRole("button", { name: "Show it" }).click();
   await shot("code-outdated");
-  await page.getByRole("button", { name: "Rename" }).click();
+  await rare("Rename");
   await shot("code-outdated-rename");
   await page.locator(".sure").getByRole("button", { name: "Cancel" }).click();
-  await page.getByRole("button", { name: "Delete" }).click();
+  await rare("Delete");
   await shot("code-delete-kept");
   await page.locator(".deletes").getByRole("button", { name: "Cancel" }).click();
   await page.getByRole("button", { name: "Discard" }).click();

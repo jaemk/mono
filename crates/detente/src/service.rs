@@ -34,6 +34,7 @@ use crate::{
 };
 
 mod accounts;
+mod branch;
 mod changed;
 mod editing;
 mod finding;
@@ -893,15 +894,35 @@ fn minutes(seconds: u64) -> String {
 /// The answer to a request that failed: what went wrong in words (`error`), and of what
 /// `kind`, for the page to offer what helps (DWEB-47).
 fn refused(state: &State, jar: CookieJar, error: github::Error) -> Response {
-    let (status, kind, said) = match error {
-        github::Error::SignedOut => {
-            let wider = state.config.wider();
-            let said = json!({ "error": "signed out", "kind": "signed_out", "wider": wider });
-            // One who was not signed in has no files to forget, and would load the site again.
-            let forget = session::had(state, &jar).then_some([FORGET]);
-            let jar = session::end(state, jar);
-            return (StatusCode::UNAUTHORIZED, forget, jar, Json(said)).into_response();
-        }
+    let wait = match error {
+        github::Error::RateLimited(wait) => wait,
+        _ => None,
+    };
+    let (status, kind, said) = told(error);
+    if status == StatusCode::UNAUTHORIZED {
+        let said = json!({ "error": said, "kind": kind, "wider": state.config.wider() });
+        // One who was not signed in has no files to forget, and would load the site again.
+        let forget = session::had(state, &jar).then_some([FORGET]);
+        let jar = session::end(state, jar);
+        return (status, forget, jar, Json(said)).into_response();
+    }
+    if status == StatusCode::TOO_MANY_REQUESTS {
+        let body = json!({ "error": said, "kind": kind, "retry_after": wait });
+        let headers = [(header::RETRY_AFTER, wait.unwrap_or(300).to_string())];
+        return (status, jar, headers, Json(body)).into_response();
+    }
+    (status, jar, Json(json!({ "error": said, "kind": kind }))).into_response()
+}
+
+/// The status a request that failed is answered with, the kind of what went wrong, and what is
+/// said of it.
+fn told(error: github::Error) -> (StatusCode, &'static str, String) {
+    match error {
+        github::Error::SignedOut => (
+            StatusCode::UNAUTHORIZED,
+            "signed_out",
+            "signed out".to_owned(),
+        ),
         github::Error::NotFound => (
             StatusCode::NOT_FOUND,
             "not_found",
@@ -926,17 +947,23 @@ fn refused(state: &State, jar: CookieJar, error: github::Error) -> Response {
             let when = wait.map_or("a few minutes".to_owned(), minutes);
             let said =
                 format!("GitHub's rate limit for your account is used up. Try again in {when}.");
-            let body = json!({ "error": said, "kind": "rate_limited", "retry_after": wait });
-            let after = wait.unwrap_or(300).to_string();
-            let headers = [(header::RETRY_AFTER, after)];
-            return (StatusCode::TOO_MANY_REQUESTS, jar, headers, Json(body)).into_response();
+            (StatusCode::TOO_MANY_REQUESTS, "rate_limited", said)
         }
+        github::Error::Lost => (
+            StatusCode::BAD_GATEWAY,
+            "failed",
+            github::NO_ANSWER.to_owned(),
+        ),
+        github::Error::Held(said) => (StatusCode::CONFLICT, "held", said),
         github::Error::Failed(said) | github::Error::GaveUp(said) => {
             tracing::warn!("detente: {said}");
             (StatusCode::BAD_GATEWAY, "failed", said)
         }
-    };
-    (status, jar, Json(json!({ "error": said, "kind": kind }))).into_response()
+        github::Error::Unsure(said) => {
+            tracing::warn!("detente: {said}");
+            (StatusCode::BAD_GATEWAY, "unsure", said)
+        }
+    }
 }
 
 fn answer(state: &State, jar: CookieJar, read: Result<impl Serialize, github::Error>) -> Response {
@@ -1214,7 +1241,7 @@ impl Repo {
 }
 
 /// A pull request named in a path.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Named {
     owner: String,
     repo: String,
@@ -1979,7 +2006,7 @@ fn commit_ok(commit: &str) -> bool {
     commit.len() == 40 && commit.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-/// Whether `id` could be one of GitHub's node ids. A branch's holds its name, of up to 255 bytes.
+/// Whether `id` could be one of GitHub's node ids.
 fn id_ok(id: &str) -> bool {
     let plain = |c: char| c.is_ascii_alphanumeric() || "_-=".contains(c);
     !id.is_empty() && id.len() <= 500 && id.chars().all(plain)
@@ -2066,7 +2093,7 @@ async fn finish(
     id: &Value,
     review: &Review,
 ) -> Result<Value, github::Error> {
-    use github::Error::{Failed, GaveUp};
+    use github::Error::{Failed, Unsure};
     let mut added = Vec::new();
     let adding = async {
         for on in &review.comments {
@@ -2100,17 +2127,21 @@ async fn finish(
             Err(e) => done = Err(e),
         }
         // One whose answer did not come may have been taken all the same.
-        if let Err(Failed(_) | GaveUp(_)) = done {
+        if let Err(Failed(_) | Unsure(_)) = done {
             let of = json!({ "id": id });
             let read = github::graphql(state, token, github::REVIEW_STATE, of).await;
             let now = read.map_or(Value::Null, |mut d| d["node"].take());
             match now["state"].as_str() {
-                Some("PENDING") => {}
+                Some("PENDING") => {
+                    if let Err(Unsure(_)) = done {
+                        done = Err(Failed("GitHub did not take the review. Try again.".into()));
+                    }
+                }
                 Some(_) => return Ok(now),
                 None => {
                     let said = "It is not known whether GitHub took the review. Look there \
                                 before you send it again.";
-                    return Err(Failed(said.into()));
+                    return Err(Unsure(said.into()));
                 }
             }
         }
@@ -3090,11 +3121,14 @@ enum Act {
         /// The merge or squash commit's title and message, when not GitHub's own.
         title: Option<String>,
         message: Option<String>,
+        /// Whether the branch is deleted once it is merged.
+        #[serde(default)]
+        tidy: bool,
     },
     Edit {
-        /// Left out, it stays as it is.
+        /// Left out, it stays as it is, and so does the description.
         title: Option<String>,
-        body: String,
+        body: Option<String>,
         /// Whether it is an issue, not a pull request, that is edited.
         #[serde(default)]
         issue: bool,
@@ -3138,9 +3172,7 @@ enum Act {
         name: String,
         on: bool,
     },
-    DeleteBranch {
-        id: String,
-    },
+    DeleteBranch,
     UpdateBranch {
         commit: String,
         /// The pull request's id, when its commits are put on the base's instead of merging it in.
@@ -3271,13 +3303,13 @@ async fn act(
             commit,
             title,
             message,
+            tidy,
         } => {
             let sent = match merging(&method, &commit, title, message) {
                 Ok(sent) => sent,
                 Err(said) => return bad(jar, said),
             };
-            let done = github::put(&state, token, &format!("{repo}/pulls/{n}/merge"), sent).await;
-            done.map(|d| json!({ "merged": d["merged"] }))
+            branch::merge(&state, token, &named, sent, tidy).await
         }
         Act::AutoMerge { id, method } => {
             if !id_ok(&id) || method.as_deref().is_some_and(|m| !METHODS.contains(&m)) {
@@ -3353,13 +3385,7 @@ async fn act(
             };
             done.map(|_| json!({ "name": name, "on": on }))
         }
-        Act::DeleteBranch { id } => {
-            if !id_ok(&id) {
-                return bad(jar, "Not a branch.");
-            }
-            let done = mutate(github::DELETE_REF, json!({ "id": id })).await;
-            done.map(|_| json!({ "deleted": true }))
-        }
+        Act::DeleteBranch => branch::leave(&state, token, &named).await,
         Act::Edit {
             title,
             body,
@@ -3372,13 +3398,17 @@ async fn act(
             if title.is_some_and(|title| !title_ok(title)) {
                 return bad(jar, "A title is one line.");
             }
-            if body.chars().count() > LONGEST {
+            let long = |body: &String| body.chars().count() > LONGEST;
+            if body.as_ref().is_some_and(long) {
                 return bad(jar, "The description is too long.");
             }
             if (base.as_deref()).is_some_and(|base| issue || ref_path(base).is_none()) {
                 return bad(jar, "That is not a branch.");
             }
-            let mut sent = json!({ "body": body });
+            let mut sent = json!({});
+            if let Some(body) = body {
+                sent["body"] = body.into();
+            }
             if let Some(title) = title {
                 sent["title"] = title.into();
             }
