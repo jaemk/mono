@@ -1790,6 +1790,81 @@ test("a list opened again is as long as it was, at the row the reader was at", a
   assert.equal(anew.window.sessionStorage.getItem("places"), "[]");
 });
 
+test("an issue, a file, and a commit gone back to are where they were left", async () => {
+  let top = 0;
+  let near;
+  /** The page at `path`, its elements that are `what` each 100 high, or as `high` says, from 200 on. */
+  const open = (path, given, what, type, kept, high = () => 100) => {
+    top = 0;
+    return page(path, given, (w) => {
+      if (kept) w.sessionStorage.setItem("places", kept);
+      w.performance.getEntriesByType = () => [{ type }];
+      w.Element.prototype.getBoundingClientRect = function () {
+        const all = [...w.document.querySelectorAll(what)];
+        if (!all.includes(this)) return { top: 0, bottom: 0, height: 0 };
+        const at = all.slice(0, all.indexOf(this)).reduce((sum, e) => sum + high(e), 200);
+        return { top: at - top, bottom: at + high(this) - top, height: high(this) };
+      };
+      Object.defineProperty(w, "scrollY", { get: () => top });
+      w.scrollBy = (_, by) => { top += by; };
+      w.IntersectionObserver = class {
+        constructor(f) { near = f; }
+        observe() {}
+        unobserve() {}
+      };
+    });
+  };
+  const leaves = ({ window }, to) => {
+    top = to;
+    hides(window);
+    return window.sessionStorage.getItem("places");
+  };
+  const comment = (n) => said(`<p>${n}</p>`, { id: `C${n}`, url: `https://github.com/o/r/issues/8#issuecomment-${n}` });
+  const issue = (...of) => ({ "/api/issue/o/r/8": { id: "I1", number: 8, title: "Broken", url: "https://github.com/o/r/issues/8", state: "OPEN", createdAt: when,
+    bodyHTML: "", author: { login: "ann" }, comments: { totalCount: of.length, nodes: of.map(comment) } } });
+  let kept = leaves(await open("/issue/o/r/8", issue(1, 2, 3, 4), ".said", "navigate"), 200 + 130);
+  await open("/issue/o/r/8", issue(2, 3, 4, 5), ".said", "back_forward", kept);
+  assert.equal(top, 200 + 30, "the second comment is where it was, though it is the first now");
+  await open("/issue/o/r/8", issue(1, 2, 3, 4), ".said", "navigate", kept);
+  assert.equal(top, 0, "opened by a link it starts at its top");
+  // With nothing of it there any more it is as far down as it was.
+  await open("/issue/o/r/8", issue(6, 7), ".said", "reload", kept);
+  assert.equal(top, 330);
+
+  kept = leaves(await open("/code/o/r?path=a.rs", code(), ".ln", "navigate"), 200 + 230);
+  const { view, window } = await open("/code/o/r?path=a.rs", code(), ".ln", "reload", kept);
+  assert.equal(top, 430);
+  // What is gone to from there is another place.
+  top = 50;
+  view.querySelector("h1 a").click();
+  await settle(window);
+  assert.equal(top, 50);
+
+  // The readme of a directory comes after its entries, and is waited for, but by one who reads on.
+  kept = leaves(await open("/code/o/r", code(), ".readme [id]", "navigate"), 250);
+  for (const [reads, then] of [[0, 250], [20, 20]]) {
+    const rendered = later();
+    const opened = open("/code/o/r", { ...code(), "/api/repo/o/r/rendered?path=README.md": rendered }, ".readme [id]", "reload", kept);
+    await settle(window);
+    await settle(window);
+    top = reads;
+    rendered.give({ html: README });
+    await opened;
+    assert.equal(top, then);
+  }
+
+  // The rows of a commit's files are made as they are near, and are higher than was thought.
+  const one = { title: "Do it", files: [1, 2, 3].map((n) => file(`${n}.rs`)), commits: [], base: "ba5e", head: COMMIT, diverged: false };
+  const given = { "/api/repo/o/r/changes?to=abc1234": one };
+  const high = (body) => (body.querySelector(".ln") ? 1000 : 300);
+  const first = await open("/commit/o/r/abc1234", given, "section.file > [id]", "navigate", null, high);
+  near([...first.view.querySelectorAll("section.file")].map((target) => ({ target, isIntersecting: true })));
+  assert.equal(first.view.querySelectorAll(".ln").length, 18);
+  kept = leaves(first, 200 + 1000 + 700);
+  await open("/commit/o/r/abc1234", given, "section.file > [id]", "back_forward", kept, high);
+  assert.equal(top, 1900);
+});
+
 test("a pull request read again shows the lines, or the review, the reader was at", async () => {
   const given = answers(pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 0, nodes: [] } }), [file("b.rs"), file("c.rs")]);
   const at = { top: 0 };
@@ -5634,6 +5709,17 @@ test("an issue is read, commented on, edited, labeled, assigned, closed, and reo
   await settle(window);
   assert.deepEqual(sent.at(-1), { url: "/api/pull/o/r/8/comment", body: { body: "me too" } });
   assert.match(view.textContent, /Conversation \(2\).*same here.*me too/s);
+
+  // What was being written when it is opened again is named, and leads to its box.
+  const line = (of) => [...of.querySelectorAll("header p")].find((p) => p.textContent.startsWith("You were writing"));
+  assert.equal(line(view).hidden, true);
+  const again = await page("/issue/o/r/8", given, (w) => w.localStorage.setItem("writing:issue/o/r/8", '{"comment":"and then"}'));
+  assert.equal(line(again.view).textContent, "You were writing a comment");
+  button(line(again.view), "a comment").click();
+  assert.equal(again.window.document.activeElement.value, "and then");
+  // Locked, there is no box to lead to.
+  const shut = await page("/issue/o/r/8", { ...given, "/api/issue/o/r/8": issue({ locked: true }) }, (w) => w.localStorage.setItem("writing:issue/o/r/8", '{"comment":"and then"}'));
+  assert.equal(line(shut.view).hidden, true);
 
   // One edited or deleted stays so when the conversation is shown again.
   given["/api/comment/IC_1/edit"] = { bodyHTML: "<p>and here</p>" };
