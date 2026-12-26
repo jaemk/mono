@@ -284,7 +284,8 @@ pub struct PasswordRequest {
 }
 
 /// Change the signed in account's password (ACCT-15). Its other sessions
-/// end, and this browser gets a new one.
+/// end, and this browser gets a new one, and a new recovery code if there
+/// was one.
 pub async fn change_password(
     AxumState(state): AxumState<State>,
     headers: HeaderMap,
@@ -293,10 +294,12 @@ pub async fn change_password(
 ) -> Result<Response> {
     let client = limit(&state, &headers)?;
     let (player, jar) = identify(&state, jar).await?;
-    let token =
+    let (token, code) =
         accounts::change_password(&state.db, &player, &req.current, &req.new, &client).await?;
     let jar = jar.add(session_cookie(&token));
-    Ok((jar, Json(me_json(&player))).into_response())
+    let mut body = me_json(&player);
+    body["recovery_code"] = json!(code);
+    Ok((jar, no_store(), Json(body)).into_response())
 }
 
 #[derive(Deserialize)]

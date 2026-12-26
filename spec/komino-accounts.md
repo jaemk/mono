@@ -105,7 +105,8 @@ A signed in account can change its password by giving the current one and a new 
 ACCT-4. A wrong current password gets `401` "wrong password" and counts toward the lock
 (ACCT-9), so a stolen session can't be used to guess the password. A change ends every session
 of the account, and the browser that made it gets a new one, so it stays signed in and every
-other device is signed out. Whatever a password allows (signing in, a change, a new recovery
+other device is signed out. It also replaces the account's recovery code (ACCT-18), if it has
+one, since whoever knew the old password may have made it. Whatever a password allows (signing in, a change, a new recovery
 code, a new username, deletion) is refused as a wrong password if the password was changed
 after it was checked.
 
@@ -125,8 +126,9 @@ it, how many players are in it, whether a game is running, and how many games th
 won there (once they have played one); and their lifetime stats (STAT-11). An anonymous player is told these belong to this browser and offered sign in. An
 account also sees its username and its devices (ACCT-19), and forms to change the username (ACCT-20), change the password,
 make a new recovery code (ACCT-18), and delete the account, which asks to confirm before
-sending. Errors show under each form. A changed password clears both fields and says other
-devices were signed out; a deleted account returns to `/komino` as a new anonymous player.
+sending. Errors show under each form. A changed password clears both fields, says other
+devices were signed out, and shows the new recovery code, if there is one, saying the old one
+no longer works; a deleted account returns to `/komino` as a new anonymous player.
 `GET /komino/api/account` returns the player, `sessions` (live sessions), `devices` (ACCT-19),
 `recovery` (whether a recovery code is set), and `rooms` (`code`, `host`, `members`,
 `playing`, `games`, `wins`, `last_active`).
@@ -135,7 +137,8 @@ devices were signed out; a deleted account returns to `/komino` as a new anonymo
 An account has at most one recovery code: 25 random characters from `0-9a-z` without `i`, `l`,
 `o`, and `u` (125 bits), shown in five groups of five. Only its SHA-256 is stored. Sign up
 returns one, and so does `POST /komino/api/account/recovery` given the password (checked as in
-ACCT-15), which replaces the old one. `POST /komino/api/account/recover` takes the username,
+ACCT-15), which replaces the old one, and a password change on an account that has one
+(`recovery_code`, null without). `POST /komino/api/account/recover` takes the username,
 the code, and a new password meeting ACCT-4: it sets the password, replaces the code with a new
 one, lifts the lock (ACCT-9), ends every session, and signs this browser in. Case, spaces, and
 dashes in a typed code don't matter, and `i`, `l`, and `o` read as `1`, `1`, and `0`. A wrong
