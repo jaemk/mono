@@ -4208,6 +4208,8 @@
   let made_files = 0;
   /** What is said of a file viewed before its last change. */
   const CHANGED = "changed since viewed";
+  /** Says of a file that a tool wrote it (DWEB-128). */
+  const generated = (file) => file.generated && el("span", { class: "muted" }, "generated");
 
   /**
    * The outdated threads the reader started or commented in: what to check again after a review
@@ -4273,7 +4275,7 @@
     const image = picture && !file.patch;
     /** Whether it can be shown whole. */
     const viewable = file.status !== "removed" && !image;
-    let open = !viewed && (Boolean(file.patch) || image) && lines <= LARGE;
+    let open = !viewed && !file.generated && (Boolean(file.patch) || image) && lines <= LARGE;
     const found = grammar(file.path);
     const raw = (path, ref) => `${page.api}/raw?path=${encodeURIComponent(path)}&ref=${ref}`;
     /** The file at `path` of commit `ref` on GitHub. */
@@ -4837,7 +4839,7 @@
     body.id = `file-${made_files}`;
     const button = el("button", { "aria-expanded": String(open), "aria-controls": body.id, on: { click: () => set(!open) } },
       el("span", { class: "path" }, file.from && [...filePath(file.from), " -> "], filePath(file.path)),
-      el("span", { class: "facts small" }, unresolved, counts(file), isStale() && stale, wrong));
+      el("span", { class: "facts small" }, unresolved, counts(file), generated(file), isStale() && stale, wrong));
     // What else can be done to it is behind one button at its head, made as it is asked for.
     const more = el("div", { class: "sheet", hidden: true });
     const dots = (tick || inAll || viewable) && el("button", { type: "button", class: "dots", "aria-label": "More on this file", "aria-expanded": "false", on: { click: () => {
@@ -5164,6 +5166,8 @@
       ...sections.flatMap((s) => s.threads.filter((t) => !t.isOutdated).map((thread) => ({ s, thread })))];
     const open = () => threads().filter(({ thread }) => !thread.isResolved);
     const files = () => sections.filter((s) => !s.viewed);
+    /** Those that were written by hand, or all when none was. */
+    const written = (all) => (sections.some((s) => !s.file.generated) ? all.filter((s) => !s.file.generated) : all);
     const topOf = (s) => s.element.getBoundingClientRect().top;
     // The file gone to or marked last, and where on the screen it was then.
     let gone = null;
@@ -5191,8 +5195,8 @@
     };
     const nextFile = () => {
       // The first below the one at the top of the screen, else around to the first.
-      const [left, top] = [files(), from()];
-      const all = left.length ? left : sections;
+      const [left, top] = [written(files()), from()];
+      const all = left.length ? left : written(sections);
       const next = all.find((s) => topOf(s) > top + 8) || all[0];
       go(next, () => next.element);
     };
@@ -5200,7 +5204,8 @@
       // Those above were mostly viewed on the way down, so it goes to them too. From within a
       // file it goes to its start.
       const top = from();
-      const above = sections.findLast((s) => topOf(s) < top - 8) || sections.at(-1);
+      const all = written(sections);
+      const above = all.findLast((s) => topOf(s) < top - 8) || all.at(-1);
       go(above, () => above.element);
     };
     /** Marks the one of `all` that is read viewed, or no longer, or goes to the first while none is. */
@@ -5269,7 +5274,7 @@
       const shown = sections.filter(({ file }) => words.every((word) => file.path.toLowerCase().includes(word)));
       all.replaceChildren(...shown.map((s) => {
         const waiting = s.threads.filter((t) => !t.isResolved && !t.isOutdated).length;
-        return toFile(s, () => go(s, () => s.element), waiting > 0 && el("span", { class: "wait" }, `${waiting} open`), counts(s.file),
+        return toFile(s, () => go(s, () => s.element), waiting > 0 && el("span", { class: "wait" }, `${waiting} open`), counts(s.file), generated(s.file),
           s.viewed && el("span", { class: "good" }, "viewed"), s.stale && el("span", { class: "wait" }, CHANGED));
       }));
       if (!shown.length && words.length) all.append(el("p", { class: "small muted" }, "No changed file is named so."));
@@ -5297,7 +5302,7 @@
       drawIndex();
       page.glance?.();
       page.hideable?.();
-      const [comments, unviewed] = [open().length, files().length];
+      const [comments, unviewed] = [open().length, written(files()).length];
       for (const s of sections) s.count();
       own?.count();
       comment.says(comments, "open thread", !comments);
@@ -5864,7 +5869,7 @@
     const go = (s) => toFile(s, () => {
       s.open();
       goTo(s.element, sections);
-    }, counts(s.file));
+    }, counts(s.file), generated(s.file));
     const copied = el("span", { class: "small muted", role: "status" });
     const copy = el("button", { type: "button", class: "plain", on: { click: () => act([copy], copied, async () => {
       await window.navigator.clipboard.writeText(found.head);

@@ -954,3 +954,10 @@ there are. The next one is marked read as when it is opened from the list.
 Once a review is sent or a pull request merged, its page leads to the next pull request that waits for the
 reader's review, as the first page lists them, with how many are left. A draft comes after the others. The page
 does not wait for it, and says nothing when there is none.
+
+### DWEB-128
+Changed files that a tool wrote start closed, say so, and are skipped by the steps through the files, unless
+nothing else changed: one tap opens them, and they are in the list of the files. They are those GitHub takes for
+generated at the head (its own rules and the repository's `.gitattributes`), and lock files, minified ones, and
+what is under `vendor`, `node_modules`, `third_party`, or `dist`. What GitHub does not say within a second is
+not waited for.

@@ -1647,6 +1647,44 @@ test("threads are replied to and resolved, and files marked viewed", async () =>
   assert.deepEqual([diff.hidden, scrolled.length, by], [true, count, [-760]]);
 });
 
+test("files a tool wrote start closed, and the steps through the files skip them", async () => {
+  const lock = file("Cargo.lock", { generated: true });
+  const given = answers(pull({ id: "P1" }), [lock, file("b.rs"), file("c.rs"), file("dist/d.js", { generated: true })]);
+  given["/api/viewed"] = { viewed: true };
+  const { view, bar, window, scrolled } = await page("/pr/o/r/7", given);
+  const [first, b, c, last] = view.querySelectorAll(".file");
+  const isOpen = (f) => !f.querySelector(".diff").hidden;
+  assert.deepEqual([first, b, c, last].map(isOpen), [false, true, true, false]);
+  assert.deepEqual([...view.querySelectorAll(".file .head")].map((h) => /generated/.test(h.textContent)), [true, false, false, true]);
+  assert.deepEqual([...view.querySelectorAll(".files .to")].map((h) => /generated/.test(h.textContent)), [true, false, false, true]);
+  // One tap shows it.
+  first.querySelector(".head button").click();
+  assert.deepEqual([isOpen(first), first.querySelectorAll(".ln").length > 0], [true, true]);
+
+  const on = [...bar.querySelectorAll("button")].find((x) => x.getAttribute("aria-label") === "Next file not viewed (2)");
+  const at = (top) => { let n = 0; for (const f of [first, b, c, last]) { const here = top + 1000 * n++; f.getBoundingClientRect = () => ({ top: here, bottom: here + 900 }); } };
+  at(100);
+  on.click();
+  assert.equal(scrolled.at(-1), b);
+  at(-2000);
+  on.click();
+  assert.equal(scrolled.at(-1), b, "around to the first");
+  at(-5000);
+  button(bar, "Previous file").click();
+  assert.equal(scrolled.at(-1), c, "from the end");
+  // Marking all is of all of them.
+  button(view, "Mark all viewed").click();
+  await settle(window);
+  assert.match(view.querySelector(".files summary").textContent, /4 viewed/);
+
+  // Where nothing else changed they are stepped through.
+  const only = await page("/pr/o/r/7", answers(pull({ id: "P1" }), [lock]));
+  assert.match(only.bar.textContent, /Files 1/);
+  button(only.bar, "Next file not viewed (1)").click();
+  assert.equal(only.scrolled.at(-1), only.view.querySelector(".file"));
+  assert.ok(isOpen(only.view.querySelector(".file")));
+});
+
 test("lines are commented on, and the pull request reviewed", async () => {
   const given = answers(pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 0, nodes: [] } }), [file("a.rs")]);
   given["/api/pull/o/r/7/line"] = said("<p>here</p>");
