@@ -70,6 +70,7 @@ where
         .route("/api/account", get(handlers::account))
         .route("/api/account/recovery", post(handlers::new_recovery))
         .route("/api/account/password", post(handlers::change_password))
+        .route("/api/account/leave", post(handlers::leave))
         .route("/api/account/name", post(handlers::rename))
         .route(
             "/api/account/sign-out-device",

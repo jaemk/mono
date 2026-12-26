@@ -466,7 +466,8 @@ pub async fn sweep(
     // is then held to the household's own
     let rows = sqlx::query(
         "SELECT n.*, now() AS now, h.tz, m.name, (SELECT p.id FROM members p
-             WHERE p.household_id = m.household_id AND p.id <> m.id) AS partner_id
+             WHERE p.household_id = m.household_id AND p.id <> m.id
+                 AND p.left_at IS NULL) AS partner_id
          FROM no_buys n JOIN members m ON m.id = n.member_id
              JOIN households h ON h.id = m.household_id
          WHERE n.ended IS NULL AND n.id > $1 AND (n.last_on <= current_date

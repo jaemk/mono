@@ -1,7 +1,7 @@
 //! What a member wants and hasn't asked for (NOD-65). It isn't a request: no
 //! rule applies to it, nobody decides on it, and it counts toward nothing.
 
-use crate::accounts::Me;
+use crate::accounts::{self, Me};
 use crate::error::{ApiError, Result};
 use crate::money::check_price;
 use crate::requests::{check_link, full, optional, text, MAX_NOTE_CHARS, MAX_TITLE_CHARS};
@@ -80,10 +80,7 @@ pub async fn add(db: &DbPool, me: &Me, want: &Want) -> Result<i64> {
     let w = want.clean()?;
     let mut tx = db.begin().await?;
     // one at a time, so a second try waits to see the first
-    sqlx::query("SELECT 1 FROM members WHERE id = $1 FOR NO KEY UPDATE")
-        .bind(me.id())
-        .execute(&mut *tx)
-        .await?;
+    accounts::take_turn(&mut tx, me).await?;
     let same: Option<i64> = sqlx::query_scalar(
         "SELECT id FROM wants
          WHERE member_id = $1 AND ended IS NULL AND title = $2

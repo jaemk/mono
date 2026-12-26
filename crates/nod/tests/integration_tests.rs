@@ -4018,6 +4018,314 @@ async fn test_account_changes() {
     .assert_status_ok();
 }
 
+async fn leave(server: &TestServer, password: &str) -> TestResponse {
+    post(
+        server,
+        "/api/account/leave",
+        json!({ "password": password }),
+    )
+    .await
+}
+
+async fn invite(server: &TestServer) -> String {
+    let resp = post(server, "/api/invite", json!({})).await;
+    resp.assert_status_ok();
+    token_of(resp.json::<Value>()["url"].as_str().unwrap())
+}
+
+async fn count(state: &State, sql: &str, member: i64) -> i64 {
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_string()))
+        .bind(member)
+        .fetch_one(&state.db)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn test_leaving_deletes_what_is_theirs_and_nothing_of_the_partners() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let gone = me(&alex).await;
+    limited(&james, &alex).await;
+
+    // what james asked for: refused with a word on it, a surprise, approved,
+    // and bought for him
+    let hat = id(&ask(&james, "hat", 2_000).await);
+    act(&alex, hat, "comment", json!({ "text": "you have three" }))
+        .await
+        .assert_status_ok();
+    decide(&alex, hat, json!({ "decision": "no" }))
+        .await
+        .assert_status_ok();
+    act(&alex, hat, "gift", json!({ "gift": true }))
+        .await
+        .assert_status_ok();
+    let lens = id(&ask(&james, "lens", 4_900).await);
+    decide(&alex, lens, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    let mug = id(&ask(&james, "mug", 2_500).await);
+    act(&alex, mug, "buy-for", json!({ "actual_cents": 2_400 }))
+        .await
+        .assert_status_ok();
+    act(&alex, mug, "return-by", json!({ "return_by": day(3) }))
+        .await
+        .assert_status_ok();
+    exec(
+        &state,
+        "UPDATE requests SET return_ask_on = current_date - 1 WHERE id = $1",
+        mug,
+    )
+    .await;
+    let pen = want(&james, json!({ "title": "Pen" })).await;
+    post(
+        &alex,
+        &format!("/api/wants/{pen}/gift"),
+        json!({ "gift": true }),
+    )
+    .await
+    .assert_status_ok();
+
+    // and one of everything of alex's
+    let bag = id(&ask(&alex, "bag", 3_000).await);
+    act(&james, bag, "buy-for", json!({ "actual_cents": 2_950 }))
+        .await
+        .assert_status_ok();
+    ask(&alex, "lamp", 4_000).await;
+    let gum = json!({ "title": "gum", "price_cents": 200, "category": "home" });
+    post(&alex, "/api/small-buys", gum).await.assert_status_ok();
+    want(&alex, json!({ "title": "Kite" })).await;
+    let trip = json!({ "title": "A trip", "price_cents": 120_000 });
+    post(&alex, "/api/goal", trip).await.assert_status_ok();
+    no_buy(&james, &[gone], 1, 5).await;
+    let mut rules = james.get("/api/rules").await.json::<Value>()["partner"].clone();
+    rules["ask_over_cents"] = json!(2_500);
+    post(&james, "/api/rules", rules).await.assert_status_ok();
+    let reset = post(&james, "/api/reset", json!({})).await.json::<Value>()["url"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    notes(&james).await;
+
+    leave(&client(&state), "password2")
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    let wrong = leave(&alex, "password1").await;
+    wrong.assert_status(StatusCode::UNAUTHORIZED);
+    assert_eq!(code(&wrong), "wrong_password");
+    alex.get("/api/me").await.assert_status_ok();
+    assert!(notes(&james).await.is_empty());
+
+    leave(&alex, "password2").await.assert_status_ok();
+    alex.get("/api/me")
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    let login = json!({ "username": "alex", "password": "password2" });
+    post(&client(&state), "/api/login", login)
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    client(&state)
+        .get(&format!("/api/reset/{}", token_of(&reset)))
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    for (table, column) in [
+        ("sessions", "member_id"),
+        ("links", "member_id"),
+        ("notifications", "member_id"),
+        ("requests", "requester_id"),
+        ("small_buys", "member_id"),
+        ("wants", "member_id"),
+        ("goals", "member_id"),
+        ("no_buys", "member_id"),
+        ("rule_changes", "member_id"),
+        ("rules", "member_id"),
+    ] {
+        let sql = format!("SELECT count(*) FROM {table} WHERE {column} = $1");
+        assert_eq!(count(&state, &sql, gone).await, 0, "{table}");
+    }
+    let sql = "SELECT count(*) FROM members WHERE id = $1 AND username IS NULL
+                   AND password_hash = '' AND recovery_hash IS NULL";
+    assert_eq!(count(&state, sql, gone).await, 1, "all but the name");
+
+    // james is told, once, and is on his own with what is his
+    let n = notes(&james).await;
+    assert_eq!(n.len(), 1);
+    assert_eq!(n[0]["title"], "Alex left nod");
+    assert_eq!(n[0]["url"], "/nod");
+    let h = home(&james).await;
+    assert_eq!(h["partner"], Value::Null);
+    assert_eq!(h["former"], "Alex");
+    assert_eq!(h["mine"][0]["title"], "lens");
+    assert_eq!(h["ended"][0]["title"], "hat");
+    assert_eq!(h["bought_for"][0]["buyer"], "Alex");
+    assert_eq!(h["decide"], json!([]));
+    // he paid for the bag, whoever it was for
+    assert_eq!(h["allowance"]["spent_cents"], 2_950);
+    assert_eq!(h["buys"]["bought"], 1);
+    let own: Value = james.get("/api/history").await.json();
+    assert_eq!(own["small_buys"][0]["title"], "bag");
+    assert_eq!(own["bought_for"], json!([]));
+
+    // who decided and what they said still has their name
+    let v = view(&james, hat).await;
+    assert_eq!(v["decided_by"], json!({ "mine": false, "name": "Alex" }));
+    let events = v["events"].as_array().unwrap();
+    assert!(events
+        .iter()
+        .any(|e| e["by"] == "Alex" && e["data"]["text"] == "you have three"));
+    let marked: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM requests WHERE gift) + (SELECT count(*) FROM wants WHERE gift)",
+    )
+    .fetch_one(&state.db)
+    .await
+    .unwrap();
+    assert_eq!(marked, 0, "a surprise isn't the next partner's to see");
+
+    // the approval stands, and nothing new can be asked
+    act(&james, lens, "bought", json!({}))
+        .await
+        .assert_status_ok();
+    let resp = post(&james, "/api/requests", draft("socks", 3_200)).await;
+    resp.assert_status(StatusCode::CONFLICT);
+    assert_eq!(
+        resp.json::<Value>()["message"],
+        "Alex left nod; invite someone to go on"
+    );
+    // nobody is asked about returning what alex paid for
+    assert_eq!(sweep(&state).await.keeping, 0);
+
+    // the name is free for anyone
+    create_household(&client(&state), "alex", "Another").await;
+}
+
+#[tokio::test]
+async fn test_someone_else_joins_after_a_partner_left() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let hat = id(&ask(&james, "hat", 2_000).await);
+    decide(&alex, hat, json!({ "decision": "no" }))
+        .await
+        .assert_status_ok();
+    let sofa = id(&ask(&james, "sofa", 90_000).await);
+    let lens = id(&ask(&james, "lens", 4_900).await);
+    leave(&alex, "password2").await.assert_status_ok();
+    notes(&james).await;
+
+    // a wait goes on, ends on time, and tells nobody
+    exec(
+        &state,
+        "UPDATE requests SET decide_after = now() WHERE id = $1",
+        sofa,
+    )
+    .await;
+    sweep(&state).await;
+    assert_eq!(view(&james, sofa).await["state"], "waiting");
+    assert_eq!(
+        count(
+            &state,
+            "SELECT count(*) FROM notifications WHERE request_id = $1",
+            sofa
+        )
+        .await,
+        0
+    );
+    // and a household that someone left isn't one that nobody joined
+    for sql in [
+        "UPDATE households SET created = created - make_interval(days => $1::int)",
+        "UPDATE members SET last_seen = last_seen - make_interval(days => $1::int)",
+        "UPDATE sessions SET last_used = last_used - make_interval(days => $1::int)",
+    ] {
+        exec(&state, sql, i64::from(nod::accounts::UNJOINED_DAYS) + 1).await;
+    }
+    nod::sweep::cleanup(&state.db).await.unwrap();
+    james.get("/api/me").await.assert_status_ok();
+
+    let token = invite(&james).await;
+    let whose = async |server: &TestServer| {
+        let resp = server.get(&format!("/api/invite/{token}")).await;
+        resp.assert_status_ok();
+        resp.json::<Value>()
+    };
+    let other = client(&state);
+    create_household(&other, "ada", "Ada").await;
+    let own = json!({ "from": "James", "own": true });
+    let not = json!({ "from": "James", "own": false });
+    assert_eq!(whose(&james).await, own);
+    assert_eq!(whose(&other).await, not);
+    let sam = client(&state);
+    assert_eq!(whose(&sam).await, not);
+    let join = json!({ "token": token, "username": "sam", "password": "password3",
+                       "name": "Sam" });
+    post(&sam, "/api/join", join).await.assert_status_ok();
+
+    let n = notes(&james).await;
+    assert_eq!(n[0]["title"], "Sam joined nod");
+    let me: Value = james.get("/api/me").await.json();
+    assert_eq!(me["partner"]["name"], "Sam");
+    assert_eq!(me["former"], Value::Null);
+    post(&james, "/api/invite", json!({}))
+        .await
+        .assert_status(StatusCode::CONFLICT);
+
+    // sam decides on what was left waiting, and sees who decided before
+    let waiting = home(&sam).await["decide"].clone();
+    assert_eq!(waiting.as_array().unwrap().len(), 2);
+    decide(&sam, lens, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    let by = |v: Value| v["decided_by"].clone();
+    let (sams, alexs) = (view(&sam, lens).await, view(&sam, hat).await);
+    assert_eq!(by(sams), json!({ "mine": true, "name": "Sam" }));
+    assert_eq!(by(alexs), json!({ "mine": false, "name": "Alex" }));
+    assert_eq!(by(view(&sam, sofa).await), Value::Null);
+    // asked again, it says who said no to it
+    let again: Value = act(&james, hat, "again", json!({})).await.json();
+    assert_eq!(
+        again["prior"]["decided_by"],
+        json!({ "mine": false, "name": "Alex" })
+    );
+}
+
+#[tokio::test]
+async fn test_the_last_to_leave_deletes_the_household() {
+    let state = get_state().await;
+    let households = async || {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM households")
+            .fetch_one(&state.db)
+            .await
+            .unwrap()
+    };
+    let solo = client(&state);
+    create_household(&solo, "sam", "Sam").await;
+    leave(&solo, "password1").await.assert_status_ok();
+    assert_eq!(households().await, 0);
+
+    let (james, alex) = household(&state).await;
+    let hat = id(&ask(&james, "hat", 2_000).await);
+    decide(&alex, hat, json!({ "decision": "no" }))
+        .await
+        .assert_status_ok();
+    leave(&james, "password1").await.assert_status_ok();
+    assert_eq!(home(&alex).await["former"], "James");
+    leave(&alex, "password2").await.assert_status_ok();
+    assert_eq!(households().await, 0);
+    let members = "SELECT count(*) FROM members WHERE id > $1";
+    assert_eq!(count(&state, members, 0).await, 0);
+}
+
+#[tokio::test]
+async fn test_two_who_leave_at_once_leave_nothing() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    ask(&james, "hat", 2_000).await;
+    ask(&alex, "bag", 2_000).await;
+    let (a, b) = tokio::join!(leave(&james, "password1"), leave(&alex, "password2"));
+    a.assert_status_ok();
+    b.assert_status_ok();
+    let households = "SELECT count(*) FROM households WHERE id > $1";
+    assert_eq!(count(&state, households, 0).await, 0);
+}
+
 #[tokio::test]
 async fn test_mutations_need_a_json_body() {
     let state = get_state().await;

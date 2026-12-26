@@ -72,6 +72,10 @@
     connect: "connect an app", agents: "connect an agent", start: "start a household", recover: "set a new password" };
   // the pages `more` leads to (NOD-64)
   const UNDER_MORE = ["wants", "history", "stats", "gifts", "goal", "no_buy", "settings", "account", "agents"];
+  // the pages for someone without a partner, and those with what is theirs once
+  // one left (NOD-76); the rest are between two people
+  const ALONE = ["account", "settings", "connect", "agents"];
+  const LEFT = ["request", "history", "stats", "wants", "goal"];
   // how far out a no-buy may begin, in days (NOD-74)
   const NO_BUY_AHEAD = 90;
 
@@ -486,7 +490,14 @@
     }
 
     function partnerName() {
-      return me && me.partner ? me.partner.name : "your partner";
+      return me && me.partner ? me.partner.name : me && me.former ? "whoever joins" : "your partner";
+    }
+
+    /** Who last said yes or no to request `r`: "you", or a name, which may
+     *  be of a partner who left since (NOD-76). Null from a server a deploy
+     *  hasn't reached yet. */
+    function decidedBy(r) {
+      return r.decided_by ? (r.decided_by.mine ? "you" : r.decided_by.name) : null;
     }
 
     // -----------------------------------------------------------------------
@@ -691,8 +702,7 @@
           pushSynced = true;
           syncPush();
         }
-        // the rest is between two people
-        if (!me.partner && !["account", "settings", "connect", "agents"].includes(route.name)) return await invitePage();
+        if (!me.partner && !ALONE.includes(route.name) && !(me.former && LEFT.includes(route.name))) return await invitePage();
         return await PAGES[route.name](route);
       } catch (e) {
         // a page left while it loaded has nothing more to say
@@ -912,7 +922,9 @@
       if (turn !== seq) return undefined;
       if (here) {
         return notForYou(here, here.partner ? `You share nod with ${here.partner.name} already, and an invite is for someone who isn't in it yet.`
-          : "This invite is for your partner. Send them the link, or sign out in account to use it here.");
+          // absent from a server a deploy hasn't reached yet
+          : info.own === false ? `${info.from} invited you, and you have a household of your own here. To join theirs instead, delete your account, then open this link again.`
+            : "This invite is for your partner. Send them the link, or sign out in account to use it here.");
       }
       const form = el("form", { class: "form", id: "join-form" }, accountFields("new"),
         el("div", { class: "form-actions" }, el("button", { class: "btn yes", type: "submit" }, "join")));
@@ -1038,8 +1050,13 @@
       return el("div", { class: "link-box" }, el("div", { class: "row" }, box, share), el("p", { class: "hint" }, note));
     }
 
-    async function invitePage() {
+    /** For someone without a partner: to invite one. After one left it has
+     *  what is still open too, from `home` if that was loaded (NOD-76). */
+    async function invitePage(home) {
       const turn = seq;
+      const left = me.former;
+      const d = left ? home || await loadHome() : null;
+      if (left && !d) return undefined;
       const invite = await load("/invite");
       if (!invite) return undefined;
       const setup = await setupList(null, "Hear when they join");
@@ -1053,10 +1070,19 @@
           { text: "I'd like to check with you before I buy things. Would you be my second opinion?" }));
         make.textContent = "make a new link";
       }, make));
+      const to = (path, text) => nav(BASE + path, text);
+      if (left) {
+        const open = d.mine.map((r) => tag(r, r.state === "approved" ? `${untilText(r.approval_ends)} left to ${r.every ? "start" : "buy"}` : "nobody to decide on it"));
+        return show(el("h1", { class: "lede" }, `${left} left nod.`),
+          el("p", {}, "What you asked for and bought is still here. To ask for more, invite someone to be your second opinion. Whoever joins sees what you asked for."),
+          el("p", {}, make), out, setup, group("Still open", null, open), subsGroup("Subscriptions", d.subs),
+          el("nav", { class: "links" }, to("/history", "history"), to("/stats", "stats"), to("/wants", "things you want"),
+            to("/goal", "saving for something"), to("/settings", "settings"), to("/account", "account")));
+      }
       return show(el("h1", { class: "lede" }, "Invite your partner."),
         el("p", {}, "Ask them to be your second opinion. Once they join, you check with them before buying something for yourself, they check with you, and each of you sets when the other asks."),
         el("p", {}, make), out, setup,
-        el("nav", { class: "links" }, nav(BASE + "/settings", "settings"), nav(BASE + "/account", "account")),
+        el("nav", { class: "links" }, to("/settings", "settings"), to("/account", "account")),
         el("p", { class: "hint" }, "If nobody joins, nod deletes your household after 30 days without you."));
     }
 
@@ -1387,16 +1413,25 @@
 
     /** Whether my request has waited long enough to nudge (NOD-44). */
     function canNudge(r) {
-      return Boolean(r.nudge_after) && Date.parse(r.nudge_after) <= now();
+      return Boolean(r.nudge_after && me.partner) && Date.parse(r.nudge_after) <= now();
+    }
+
+    /** What the home tabs show, with who is in the household by now; null if
+     *  the page changed while it loaded. */
+    async function loadHome() {
+      const d = await load("/home");
+      if (!d) return null;
+      me = { member: d.member, partner: d.partner, former: d.former, tz: d.tz };
+      chrome(true);
+      setCount(d.decide.length);
+      return d;
     }
 
     async function minePage() {
       const turn = seq;
-      const d = await load("/home");
+      const d = await loadHome();
       if (!d) return undefined;
-      me = { member: d.member, partner: d.partner, tz: d.tz };
-      chrome(true);
-      setCount(d.decide.length);
+      if (!d.partner) return invitePage(d);
       const p = partnerName();
       const setup = await setupList(d.start, `Hear when ${p} asks or answers`);
       if (turn !== seq) return undefined;
@@ -1438,7 +1473,7 @@
         r.waits_for_no_buy ? " until your no-buy is over" : ` until ${p} can say yes`], coolingBar(r)));
       const parked = by("parked", "parked_until").map((r) => tag(r, "back " + dateText(r.parked_until)));
       // absent from a server a deploy hasn't reached yet
-      const ended = (d.ended || []).map((r) => tag(r, r.state === "refused" ? `${p} said no, ${dateText(r.ended_at)}`
+      const ended = (d.ended || []).map((r) => tag(r, r.state === "refused" ? stateText(r)
         : endedMeta(r) + (r.time_asked ? ", more time asked for" : "")));
       const boughtFor = (d.bought_for || []).map((r) => tag(r, dateText(r.bought_at)));
       const open = approved.length + waiting.length + cooling.length + parked.length;
@@ -1459,7 +1494,7 @@
         group("Later", "not now", parked),
         open ? null : el("p", { class: "empty" }, "Nothing open. Ask before you buy something."),
         subsGroup("Subscriptions", subs),
-        group(`${p} bought for you`, "the last week", boughtFor),
+        group(`${boughtFor.length ? d.bought_for[0].buyer : p} bought for you`, "the last week", boughtFor),
         group("Not this time", "the last week", ended));
     }
 
@@ -1576,7 +1611,7 @@
       if (!r.prior_id) return null;
       // absent from a server a deploy hasn't reached yet
       const { state, ended_at: ended } = r.prior || {};
-      return el("p", { class: "sub" }, nav(`${BASE}/r/${r.prior_id}`, state === "refused" ? `asked for before, and you said no ${dateText(ended)}`
+      return el("p", { class: "sub" }, nav(`${BASE}/r/${r.prior_id}`, state === "refused" ? `asked for before, and ${decidedBy(r.prior) || "you"} said no ${dateText(ended)}`
         : state === "expired" ? `asked for before, and not bought by ${dateText(ended)}` : "asked for before"));
     }
 
@@ -1824,11 +1859,9 @@
     }
 
     async function decidePage() {
-      const d = await load("/home");
+      const d = await loadHome();
       if (!d) return undefined;
-      me = { member: d.member, partner: d.partner, tz: d.tz };
-      chrome(true);
-      setCount(d.decide.length);
+      if (!d.partner) return invitePage(d);
       const p = partnerName();
       const sleeping = d.sleeping.map((r) => {
         const wrap = el("div", { class: "tag-wrap", "data-id": String(r.id) });
@@ -1855,7 +1888,8 @@
         d.decide.length ? el("div", { class: "decide" }, d.decide.map((r) => decideCard(r, d.partner_allowance, d.partner_buys, d)))
           : el("p", { class: "empty" }, "Nothing to decide."),
         group(`${p} is sleeping on`, null, sleeping),
-        group("You decided", "open one to change your mind", decided),
+        // some by whoever was here before (NOD-76)
+        group((d.decided || []).some((r) => r.decided_by && !r.decided_by.mine) ? "Decided" : "You decided", "open one to change your mind", decided),
         subsGroup(`${p}'s subscriptions`, d.partner_subs || []));
     }
 
@@ -1889,22 +1923,23 @@
     /** What became of an earlier request of mine, on the form for a new one
      *  like it (NOD-48). */
     function beforeText(r) {
-      const p = partnerName();
+      const p = decidedBy(r) || partnerName();
+      const giver = r.buyer || partnerName();
       switch (r.state) {
         case "cooling":
           return `You're already sleeping on ${r.title}.`;
         case "waiting":
-          return `${r.title} is already waiting on ${p}.`;
+          return `${r.title} is already waiting on ${partnerName()}.`;
         case "parked":
           return `${r.title} is already coming back ${dateText(r.parked_until)}.`;
         case "approved":
           return `${p} already said yes to ${r.title}.`;
         case "bought":
           if (r.every) return r.cancelled_at ? `You had ${r.title} until ${dateText(r.cancelled_at)}.` : `You already have ${r.title}, ${perText(r.renew_cents, r.every)}.`;
-          if (r.buyer_id) return `${p} bought you ${r.title} ${dateText(r.bought_at)}${r.worth_rating ? `, and you rated it ${r.worth_rating} of 5` : ""}.`;
+          if (r.buyer_id) return `${giver} bought you ${r.title} ${dateText(r.bought_at)}${r.worth_rating ? `, and you rated it ${r.worth_rating} of 5` : ""}.`;
           return `You bought ${r.title} ${dateText(r.bought_at)} for ${dollars(r.actual_cents)}${r.worth_rating ? `, and rated it ${r.worth_rating} of 5` : ""}.`;
         case "returned":
-          return `${r.buyer_id ? `${p} bought you` : "You bought"} ${r.title} and returned it ${dateText(r.ended_at)}.`;
+          return `${r.buyer_id ? `${giver} bought you` : "You bought"} ${r.title} and returned it ${dateText(r.ended_at)}.`;
         case "refused":
           return `You asked for ${r.title}, and ${p} said no ${dateText(r.ended_at)}.`;
         case "withdrawn":
@@ -2163,12 +2198,12 @@
             + `, ${untilText(r.approval_ends)} left to ${r.every ? "start" : "buy"}`;
         case "bought":
           if (r.every) return r.cancelled_at ? endedMeta(r) : r.paid_cents ? `next paid ${dayText(r.renews_on)}` : `free until ${dayText(r.renews_on)}`;
-          if (r.buyer_id) return `${boughtByMe(r) ? `you bought it for ${r.requester}` : `${r.buyer} bought it for you`}, ${dateText(r.bought_at)}`;
+          if (r.buyer_id) return `${boughtByMe(r) ? `you bought it for ${r.requester}` : `${r.buyer} bought it for ${r.mine ? "you" : r.requester}`}, ${dateText(r.bought_at)}`;
           return `bought for ${dollars(r.actual_cents)}, ${dateText(r.bought_at)}`;
         case "returned":
           return `returned ${dateText(r.ended_at)}, ${dollars(r.actual_cents)} back`;
         case "refused":
-          return `${p} said no, ${dateText(r.ended_at)}`;
+          return `${decidedBy(r) || p} said no, ${dateText(r.ended_at)}`;
         default:
           return endedMeta(r);
       }
@@ -2392,7 +2427,7 @@
           out.append(again);
         }
         // more time to buy (NOD-52)
-        if (r.can_ask_time) extras.append(button("ask for more time", "small", (b) => post("ask-time", {}, b, `Asked ${partnerName()} for more time.`)));
+        if (r.can_ask_time && me.partner) extras.append(button("ask for more time", "small", (b) => post("ask-time", {}, b, `Asked ${partnerName()} for more time.`)));
       } else if (r.state === "waiting") {
         return decisionControls(r, wrap, reload, mine);
       } else if (r.state === "cooling") {
@@ -2915,13 +2950,13 @@
         me ? null : el("nav", { class: "links" }, nav(HOME, "sign in to nod"))));
     }
 
-    /** Make a recovery code, given the password; `has` says there is one it
-     *  would replace (NOD-75). */
-    function recoveryGroup(has) {
+    /** The button `opener`, which asks for the password and then does `send`
+     *  with it from the button `sender`. Their ids begin with `name`. */
+    function withPassword(name, opener, sender, send) {
       const password = input({ name: "password", type: "password", autocomplete: "current-password", required: true });
-      const form = el("form", { class: "form", id: "recovery-form", hidden: true }, field("Your password", password),
-        el("div", { class: "form-actions" }, el("button", { class: "btn", type: "submit" }, "make a code")));
-      const open = el("button", { class: "btn small", type: "button", id: "recovery-btn" }, has ? "make a new one" : "make a recovery code");
+      const form = el("form", { class: "form", id: name + "-form", hidden: true }, field("Your password", password),
+        el("div", { class: "form-actions" }, sender));
+      const open = el("button", { class: "btn small", type: "button", id: name + "-btn" }, opener);
       const button = el("p", {}, open);
       open.addEventListener("click", () => {
         button.hidden = true;
@@ -2930,15 +2965,43 @@
       });
       form.addEventListener("submit", (e) => {
         e.preventDefault();
-        act(async () => {
-          const v = await api("POST", "/account/recovery", { password: password.value });
-          codePage(v.recovery_code, () => render(), has);
-        }, form.querySelector("button"));
+        act(() => send(password.value), sender);
       });
+      return [button, form];
+    }
+
+    /** Make a recovery code, given the password; `has` says there is one it
+     *  would replace (NOD-75). */
+    function recoveryGroup(has) {
       return el("section", { class: "group", id: "recovery" }, el("h2", {}, "Recovery code"),
         el("p", {}, has ? "You have one. It sets a new password if you forget yours. Making another replaces it."
           : `It sets a new password if you forget yours${me.partner ? `, without needing ${partnerName()}` : ""}.`),
-        button, form);
+        withPassword("recovery", has ? "make a new one" : "make a recovery code", el("button", { class: "btn", type: "submit" }, "make a code"), async (password) => {
+          const v = await api("POST", "/account/recovery", { password });
+          codePage(v.recovery_code, () => render(), has);
+        }));
+    }
+
+    /** Leave nod, given the password: what goes with the account, and what
+     *  the partner keeps (NOD-76). */
+    function leaveGroup() {
+      const p = me.partner ? me.partner.name : null;
+      return el("section", { class: "group", id: "leave" }, el("h2", {}, "Delete your account"),
+        el("p", {}, p ? `This deletes your account and everything you asked for, logged, or want. ${p} is told, keeps what they asked for with what you said on it, and can invite someone else.`
+          : "You're the only one here, so this deletes your household and everything in it."),
+        el("p", {}, "It can't be undone."),
+        withPassword("leave", "delete my account", el("button", { class: "btn no", type: "submit" }, "delete it for good"), async (password) => {
+          await api("POST", "/account/leave", { password });
+          // nothing of theirs stays on the device either
+          clearNotes();
+          keepDraft(null);
+          typed.clear();
+          me = null;
+          pushSynced = false;
+          setCount(0);
+          await go(HOME, true);
+          say("Your account is deleted.");
+        }));
     }
 
     async function accountPage() {
@@ -3007,7 +3070,9 @@
         reset ? el("section", { class: "group" }, el("h2", {}, `${a.partner.name} forgot their password?`), el("p", {}, reset), resetOut) : null,
         el("section", { class: "group" }, el("h2", {}, "Devices"), devices, el("p", {}, others)),
         a.agent_url ? agentsGroup(agents, a.agent_url) : null,
-        el("p", { class: "center apart" }, signOut));
+        el("p", { class: "center apart" }, signOut),
+        // absent from a server a deploy hasn't reached yet
+        a.former === undefined ? null : leaveGroup());
     }
 
     // -----------------------------------------------------------------------
@@ -3101,7 +3166,7 @@
         return find();
       });
       const any = d.requests.length || d.small_buys.length || (d.bought_for || []).length;
-      return show(backToMore(), switcher, any || q ? form : null, found);
+      return show(backToMore(), me.partner ? switcher : null, any || q ? form : null, found);
     }
 
     function historyLists(d, who, q, older) {

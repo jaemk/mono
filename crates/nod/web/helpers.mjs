@@ -85,7 +85,7 @@ export function theirs(extra = {}) {
 }
 
 export function home(extra = {}) {
-  return { ...JAMES, mine: [], worth_due: [], ended: [], kept_year_cents: 0, allowance: null, decide: [], sleeping: [],
+  return { ...JAMES, mine: [], worth_due: [], ended: [], subs: [], kept_year_cents: 0, allowance: null, decide: [], sleeping: [],
     partner_allowance: null, buys: null, partner_buys: null, decided: [], ...extra };
 }
 

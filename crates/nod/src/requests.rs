@@ -3,7 +3,7 @@
 //! NOD-21, NOD-24, NOD-25). What a subscription does once bought is in
 //! `subs.rs`.
 
-use crate::accounts::Me;
+use crate::accounts::{self, Me};
 use crate::error::{ApiError, Result};
 use crate::money::{check_price, days_text, dollars};
 use crate::no_buy::{self, Hold};
@@ -164,6 +164,21 @@ impl Draft {
     }
 }
 
+/// The SQL for who last said yes or no to request `$r`, and whether that was
+/// `$1`: not always the partner there is now, as one may have left (NOD-76).
+macro_rules! decided_by {
+    ($r:literal) => {
+        concat!(
+            "(SELECT jsonb_build_object('mine', d.member_id = $1, 'name', dm.name)
+        FROM request_events d JOIN members dm ON dm.id = d.member_id
+        WHERE d.request_id = ",
+            $r,
+            ".id AND d.kind IN ('approved', 'refused') ORDER BY d.id DESC LIMIT 1)"
+        )
+    };
+}
+pub(crate) use decided_by;
+
 /// A request's json for `$1`, the viewing member. The gift mark shows only
 /// to the requester's partner (NOD-25). `nudge_after` is when the requester
 /// may nudge: two days since it began to wait, or since the last nudge
@@ -179,7 +194,9 @@ impl Draft {
 /// day to return it, and `return_due` whether keeping it is being asked about
 /// (NOD-61). `waits_for_no_buy` is true when it waits for the requester's
 /// no-buy to be over, rather than for its own cooling off (NOD-74).
-pub const REQUEST_JSON: &str = "(jsonb_build_object(
+/// `decided_by` is who said yes or no last.
+pub const REQUEST_JSON: &str = concat!(
+    "(jsonb_build_object(
     'id', r.id, 'requester_id', r.requester_id,
     'requester', (SELECT name FROM members WHERE id = r.requester_id),
     'mine', r.requester_id = $1,
@@ -233,12 +250,18 @@ pub const REQUEST_JSON: &str = "(jsonb_build_object(
     'return_by', r.return_by, 'return_due', r.return_due,
     'waits_for_no_buy', CASE WHEN r.state = 'cooling' AND r.own_decide_after IS NOT NULL THEN true END,
     'buyer', (SELECT name FROM members WHERE id = r.buyer_id),
-    'prior', (SELECT jsonb_build_object('state', p.state, 'ended_at', p.ended_at)
+    'decided_by', ",
+    decided_by!("r"),
+    ",
+    'prior', (SELECT jsonb_build_object('state', p.state, 'ended_at', p.ended_at, 'decided_by', ",
+    decided_by!("p"),
+    ")
         FROM requests p WHERE p.id = r.prior_id),
     'instead_of', (
         SELECT jsonb_build_object('cents', o.renew_cents, 'every', o.every) FROM requests o
         WHERE o.id = r.prior_id AND o.state = 'bought' AND o.every IS NOT NULL
-            AND o.cancelled_at IS NULL)))";
+            AND o.cancelled_at IS NULL)))"
+);
 
 /// The states a request ends in (NOD-14).
 pub const FINAL_STATES: [&str; 5] = ["bought", "returned", "refused", "withdrawn", "expired"];
@@ -622,10 +645,7 @@ pub async fn create(db: &DbPool, me: &Me, draft: &Draft, want: Option<i64>) -> R
     let d = draft.clean()?;
     let mut tx = db.begin().await?;
     // one at a time, so a second try waits to see the first
-    sqlx::query("SELECT 1 FROM members WHERE id = $1 FOR NO KEY UPDATE")
-        .bind(me.id())
-        .execute(&mut *tx)
-        .await?;
+    accounts::take_turn(&mut tx, me).await?;
     if let Some(id) = just_asked(&mut tx, me, &d).await? {
         return Ok(id);
     }
@@ -739,8 +759,8 @@ pub async fn edit(db: &DbPool, me: &Me, id: i64, draft: &Draft) -> Result<()> {
         json!({ "changes": changes, "state": state }),
     )
     .await?;
-    if r.state == "cooling" && state == "waiting" {
-        let partner = me.partner()?;
+    // it waits all the same for whoever joins after a partner left (NOD-76)
+    if let (Some(partner), "cooling", "waiting") = (&me.partner, r.state.as_str(), state.as_str()) {
         let price = cost(d.price_cents, d.every);
         let note = waiting_note(partner.id, &me.member.name, id, &d.title, price);
         notify::add(&mut tx, note).await?;
