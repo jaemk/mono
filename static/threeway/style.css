@@ -156,11 +156,12 @@ nav button:disabled {
 
 main {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 40rem) minmax(0, 1fr);
-  gap: 1.5rem 3.2rem;
-  max-width: 92rem;
+  /* The sides hold code too, so they get their share before the middle is full size. */
+  grid-template-columns: minmax(0, 1fr) minmax(0, clamp(30rem, 44vw, 40rem)) minmax(0, 1fr);
+  gap: 1.5rem clamp(1.2rem, 2.6vw, 3.2rem);
+  max-width: 100rem;
   margin: 0 auto;
-  padding: 2.2rem 3.2rem 5rem;
+  padding: 2.2rem clamp(1.2rem, 2.6vw, 3.2rem) 5rem;
 }
 
 #brief {

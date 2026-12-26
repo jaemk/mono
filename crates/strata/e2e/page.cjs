@@ -205,6 +205,28 @@ test("it fits a phone", async () => {
       return document.documentElement.scrollWidth <= innerWidth && time.bottom <= innerHeight;
     });
   assert.ok(await fits());
+
+  // What is picked is said on the screen, from the lists below and from the rock.
+  const said = async (text) => {
+    await page.locator("#picked").getByText(text).waitFor();
+    await page.waitForFunction(() => {
+      const { top, bottom } = document.querySelector("#picked h2").getBoundingClientRect();
+      return top >= 0 && bottom <= innerHeight;
+    });
+  };
+  await page.locator("#gap-list button").first().click();
+  await said(/^Removed [\d,]+ lines, \d+% of the code at the time$/);
+  await page.locator("#ages button").first().click();
+  await said(/on the main branch$/);
+  await page.locator("#ages button").first().click();
+  await page.evaluate(() => scrollTo(0, 0));
+  const rock = await page.locator("#marks").boundingBox();
+  // Near the ground, where every part has layers. The zoom takes half a second to go back.
+  await page.waitForFunction(() => document.querySelector("#whole").hidden);
+  await page.mouse.click(rock.x + rock.width * 0.45, rock.y + rock.height * 0.85);
+  await said(/still in the code$/);
+  await page.evaluate(() => scrollTo(0, 0));
+
   await signIn();
   await drawn("quarry");
   await shot("phone-signed-in");

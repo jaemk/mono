@@ -240,7 +240,7 @@ void main() {
 
   // Water takes the red first, and the harbor is not clear.
   // At high tide it would hide everything, so what is far down counts for less.
-  float far = 340.0 * (1.0 - exp(-max(depth, 0.0) / 340.0));
+  float far = 220.0 * (1.0 - exp(-max(depth, 0.0) / 220.0));
   seen *= exp(-far * vec3(0.0031, 0.0009, 0.0011));
   vec3 murk = vec3(0.055, 0.155, 0.150) * (sunlight * 0.5 + skylight * 1.3) + warm * vec3(0.03, 0.05, 0.04);
   seen = mix(seen, murk, (1.0 - exp(-far / 1050.0)) * under);

@@ -63,9 +63,11 @@ body {
   cursor: pointer;
 }
 
+/* Not quite opaque: Chromium leaves out what an opaque box covers of the canvas, and
+   without a graphics card it did so upside down, as a black box at the other end. */
 .paper {
   position: fixed;
-  background: var(--land);
+  background: color-mix(in srgb, var(--land) 99.6%, transparent);
 }
 
 :focus-visible {
@@ -118,8 +120,17 @@ h1 {
   margin-top: 0.35rem;
 }
 
+#hint,
 #news {
   margin-top: 0.45rem;
+}
+
+#hint:empty,
+#news:empty {
+  display: none;
+}
+
+#news {
   font-style: italic;
 }
 
@@ -137,7 +148,7 @@ h1 {
 #log {
   top: var(--margin);
   right: var(--margin);
-  bottom: 11.5rem;
+  bottom: calc(var(--foot, 11rem) + var(--margin));
   width: min(23rem, calc(100vw - 2 * var(--margin)));
   padding: 0.8rem 1rem 1rem;
   overflow-y: auto;
@@ -186,7 +197,7 @@ li.ahead {
 
 #card {
   left: var(--margin);
-  bottom: 11.5rem;
+  bottom: calc(var(--foot, 11rem) + var(--margin));
   width: min(25rem, calc(100vw - 2 * var(--margin)));
   max-height: 38vh;
   padding: 0.7rem 1rem 0.8rem;
@@ -385,28 +396,48 @@ footer {
     font-size: 1rem;
   }
 
+  /* The log beside the title, to leave more of the pool to see. */
   header {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    align-items: center;
     width: auto;
-    max-width: calc(100vw - 2 * var(--margin));
-    padding: 0.5rem 0.75rem 0.45rem;
+    right: var(--margin);
+    padding: 0.2rem 0.75rem 0.5rem;
+    line-height: 1.25;
   }
 
   h1 {
-    font-size: 1.5rem;
+    font-size: 1.4rem;
   }
 
   #status,
-  #news,
+  #hint,
+  #news {
+    grid-column: 1 / -1;
+    margin-top: 0.1rem;
+  }
+
+  #hint:not(:empty) + #news {
+    display: none;
+  }
+
   #open-log {
-    margin-top: 0.2rem;
+    grid-row: 1;
+    grid-column: 2;
+    min-height: 2.5rem;
+    margin: 0;
   }
 
   #log,
   #card {
     right: var(--margin);
-    bottom: 10.4rem;
     left: var(--margin);
     width: auto;
+  }
+
+  #card {
+    max-height: 26vh;
   }
 
   #log {
@@ -421,7 +452,25 @@ footer {
     min-height: 2.5rem;
   }
 
+  /* The time and the way back to now, then the speeds. */
   #when {
+    flex: 1 1 60%;
     min-width: 0;
+  }
+
+  #replay {
+    display: contents;
+  }
+
+  #now {
+    order: 1;
+  }
+
+  #replay [data-speed] {
+    order: 2;
+  }
+
+  #play {
+    order: 1;
   }
 }

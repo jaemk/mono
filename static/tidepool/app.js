@@ -47,6 +47,8 @@ const view = { x: WIDTH / 2, y: HEIGHT / 2, zoom: 1 };
 const lamp = { x: WIDTH / 2, y: HEIGHT / 2, toX: WIDTH / 2, toY: HEIGHT / 2 };
 const opened = new Map();
 let chosen = 0;
+/** Whether an animal was ever chosen, which is what the hint is for. */
+let met = false;
 
 // ---- the view
 
@@ -64,7 +66,24 @@ function keepInside() {
   view.zoom = clamp(view.zoom, 1, CLOSEST);
   const [w, h] = [innerWidth / scale() / 2, innerHeight / scale() / 2];
   view.x = clamp(view.x, w, WIDTH - w);
-  view.y = clamp(view.y, h, HEIGHT - h);
+  // As far as it takes to see the lower edge above what covers the screen there.
+  view.y = clamp(view.y, h, HEIGHT - h + (innerHeight - free()[1]) / scale());
+}
+
+/** From where to where down the screen the pool is not covered. */
+function free() {
+  // The title and the card are beside the pool on a wide screen, over and under it on a phone.
+  const box = (node) => node.getBoundingClientRect();
+  const foot = box(document.querySelector("footer")).top;
+  if (innerWidth >= 640) return [0, foot];
+  return [box(document.querySelector("header")).bottom, chosen ? box($("card")).top : foot];
+}
+
+/** Puts a height of the pool in the middle of what can be seen. */
+function lookAt(y) {
+  const [top, bottom] = free();
+  view.y = y + (innerHeight / 2 - (top + bottom) / 2) / scale();
+  keepInside();
 }
 
 function zoomAt(px, py, by) {
@@ -110,7 +129,8 @@ function light(time) {
       mix(0.62, 1.08, warm) * direct + 0.19 * moon,
       mix(0.34, 0.94, warm) * direct + 0.27 * moon,
     ],
-    skylight: [mix(0.03, 0.42, day), mix(0.045, 0.5, day), mix(0.075, 0.58, day)],
+    // Real nights are darker, but then only what is under the lamp could be seen.
+    skylight: [mix(0.1, 0.42, day), mix(0.135, 0.5, day), mix(0.19, 0.58, day)],
     lamp: 1 - smooth(-8, -2, sun),
   };
 }
@@ -261,6 +281,7 @@ function showTime() {
   if (document.activeElement !== $("time") || show.live) $("time").value = minutes;
   $("time").setAttribute("aria-valuetext", label);
   $("status").textContent = status(show.time);
+  $("hint").textContent = hint(show.time);
   $("later").style.left = `${((now() - pool.start) / (pool.end - pool.start)) * 100}%`;
   if (chosen) showCard();
 }
@@ -276,14 +297,19 @@ function crossing(time) {
 function status(time) {
   const sea = sim.sea(time);
   const rising = sim.sea(time + 60) > sea;
-  let tide;
-  if (sea <= 0) tide = `The tide is out. The sea is back at ${clockTime(crossing(time))}.`;
-  else if (rising)
-    tide = `The tide is coming in. High water is at ${clockTime(sim.nextTide(time, true))}.`;
-  else tide = `The tide is going out. The pool is cut off at ${clockTime(crossing(time))}.`;
-  if (sim.sun(time) > -4) return tide;
-  const how = matchMedia("(hover: hover)").matches ? "your pointer" : "your finger";
-  return `${tide} It is dark in Boston: the lamp follows ${how}.`;
+  if (sea <= 0) return `The tide is out until ${clockTime(crossing(time))}.`;
+  if (rising)
+    return `The tide is coming in. High tide is at ${clockTime(sim.nextTide(time, true))}.`;
+  return `The tide is going out, and leaves the pool at ${clockTime(crossing(time))}.`;
+}
+
+/** What to do here, until it has been done. */
+function hint(time) {
+  if (met) return "";
+  const mouse = matchMedia("(hover: hover)").matches;
+  const meet = `${mouse ? "Click" : "Tap"} an animal to see what it's doing.`;
+  if (sim.sun(time) > -4) return meet;
+  return `${meet} It's dark in Boston, so a lamp follows your ${mouse ? "pointer" : "finger"}.`;
 }
 
 function refreshLog() {
@@ -308,7 +334,14 @@ function ago(time) {
   return shortDate(time) === shortDate(show.time) ? clockTime(time) : shortDate(time);
 }
 
-function eventItem(event, label) {
+/** What an animal did, under a heading that already says who it is. */
+function withoutName(text, name) {
+  if (!text.startsWith(`${name} `)) return text;
+  const rest = text.slice(name.length + 1);
+  return rest[0].toUpperCase() + rest.slice(1);
+}
+
+function eventItem(event, label, name = "") {
   const item = document.createElement("li");
   item.dataset.minute = event.minute;
   item.classList.toggle("big", event.weight === 2);
@@ -317,7 +350,7 @@ function eventItem(event, label) {
   when.dateTime = new Date(event.time * 1000).toISOString();
   when.textContent = label;
   const text = document.createElement("span");
-  text.textContent = event.text;
+  text.textContent = name ? withoutName(event.text, name) : event.text;
   button.append(when, text);
   button.addEventListener("click", () => watch(event));
   item.append(button);
@@ -357,7 +390,13 @@ function choose(id) {
   chosen = id;
   $("card").hidden = !id;
   $("mark").hidden = !id;
-  if (id) showCard();
+  if (!id) return keepInside();
+  met = true;
+  $("hint").textContent = "";
+  showCard();
+  // On a phone the card can come up over the very animal it is about.
+  const animal = animals.find((a) => a.id === chosen);
+  if (animal && toScreen(animal.x, animal.y + reachOf(animal))[1] > free()[1]) lookAt(animal.y);
 }
 
 function showCard() {
@@ -370,7 +409,7 @@ function showCard() {
   } else {
     const kind = about.kind;
     $("card").querySelector("h2").textContent = about.name
-      ? `${about.name}, ${/^[aeiou]/.test(kind) ? "an" : "a"} ${kind}`
+      ? `${about.name} the ${kind}`
       : kind[0].toUpperCase() + kind.slice(1);
     $("mark").querySelector("span").textContent = about.name || kind;
     $("card-now").textContent = about.doing;
@@ -378,6 +417,7 @@ function showCard() {
       about.came === 0 ? "Here from the start" : `Here since ${shortDate(pool.start + about.came * 60)}`;
     $("card-facts").textContent = `${about.size} mm. ${since}. ${about.shell}`;
   }
+  const name = $("card").querySelector("h2").textContent;
   const story = events.filter((e) => (e.who === chosen || e.other === chosen) && happened(e));
   $("card")
     .querySelector("ol")
@@ -385,7 +425,7 @@ function showCard() {
       ...story
         .slice(-12)
         .reverse()
-        .map((e) => eventItem(e, `${shortDate(e.time)}, ${clockTime(e.time)}`)),
+        .map((e) => eventItem(e, `${shortDate(e.time)}, ${clockTime(e.time)}`, name)),
     );
 }
 
@@ -442,15 +482,13 @@ function showReplay() {
 /** Goes back to just before something happened, and looks at it. */
 function watch(event) {
   goTo(event.time - 5 * 60, 60);
-  view.zoom = Math.max(view.zoom, 1.6);
+  if (innerWidth < 640) toggleLog(false);
+  choose(event.who || event.other);
+  view.zoom = Math.max(view.zoom, innerWidth < 640 ? 2 : 1.6);
   view.x = event.x;
-  view.y = event.y;
-  keepInside();
+  lookAt(event.y);
   lamp.toX = event.x;
   lamp.toY = event.y;
-  if (event.weight < 2 || event.who || event.other) choose(event.who || event.other);
-  else choose(0);
-  if (innerWidth < 640) toggleLog(false);
 }
 
 function toggleLog(open) {
@@ -485,7 +523,7 @@ function drawTide() {
     node.style.left = `${(minute / minutes) * 100}%`;
     labels.push(node);
   };
-  const every = innerWidth < 640 ? 7 : 3;
+  const every = innerWidth < 640 ? 5 : 3;
   for (let day = 2; day < minutes / 1440 - 1; day += every) {
     const span = document.createElement("span");
     span.textContent = shortDate(pool.start + day * 86_400);
@@ -504,7 +542,7 @@ function drawTide() {
   // A moon goes before a date it would cover.
   const moons = labels.filter((label) => label.className);
   const near = (a, b) =>
-    (Math.abs(parseFloat(a.style.left) - parseFloat(b.style.left)) / 100) * innerWidth < 42;
+    (Math.abs(parseFloat(a.style.left) - parseFloat(b.style.left)) / 100) * innerWidth < 34;
   $("dates").replaceChildren(
     ...labels.filter((label) => label.className || !moons.some((moon) => near(moon, label))),
   );
@@ -521,6 +559,7 @@ function begin(time) {
   water.setRock(sim.rock(), (pool.number % 50) * 3.7);
   drawTide();
   showReplay();
+  lookAt(HEIGHT / 2);
 }
 
 function bind() {
@@ -590,6 +629,11 @@ function bind() {
     resize();
     drawTide();
   });
+  // The log and the card stand on the footer, which grows with the replay's buttons.
+  const footer = document.querySelector("footer");
+  new ResizeObserver(() =>
+    document.body.style.setProperty("--foot", `${footer.offsetHeight}px`),
+  ).observe(footer);
   canvas.addEventListener("webglcontextlost", () => location.reload());
 }
 
