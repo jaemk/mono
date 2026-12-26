@@ -101,6 +101,10 @@ const held = () => {
   const job = (c, databaseId, conclusion) => ({ ...c, databaseId, conclusion, checkSuite: { workflowRun: { databaseId: 9 } } });
   const nodes = contexts.nodes.map((c, i) => (i === 2 ? job(c, 77, "FAILURE") : i > 2 && i < 6 ? job(c, 77 + i, "CANCELLED") : c));
   const [first, ...threads] = fixture.pull.reviewThreads.nodes;
+  // One waits for the reader, who asked in it.
+  const [asked] = first.comments.nodes;
+  const open = threads.findIndex((t) => !t.isResolved);
+  if (open >= 0) threads[open] = { ...threads[open], comments: { totalCount: 2, nodes: [{ ...asked, author: { login: "me" } }, asked] } };
   const rollup = (more) => ({ totalCount: COMMITS.length, nodes: [{ commit: { statusCheckRollup: { state: "FAILURE", contexts: { totalCount: nodes.length, nodes: more } } } }] });
   return { ...fixture.pull, number: HELD, mergeStateStatus: "BLOCKED", reviewDecision: "REVIEW_REQUIRED", viewerCanUpdate: true, viewerCanEnableAutoMerge: true, viewerCanUpdateBranch: true,
     commits: rollup(nodes), required: rollup([{ databaseId: 77, isRequired: true }]), repository: { ...RULES, viewerDefaultMergeMethod: "SQUASH" },
@@ -115,6 +119,27 @@ const OWN = 15241;
 const own = () => ({ ...fixture.pull, number: OWN, viewerDidAuthor: true, viewerCanUpdate: true, mergeStateStatus: "CLEAN", reviewDecision: null, repository: RULES,
   commits: { ...fixture.pull.commits, totalCount: 1 }, comments: { totalCount: 0, nodes: [] }, reviews: { totalCount: 0, nodes: [] }, reviewThreads: { totalCount: 0, nodes: [] },
   reviewRequests: { nodes: [] }, latestReviews: { nodes: [] }, latestOpinionatedReviews: null, linked: null, milestone: null, body: "It says **who** is asked." });
+
+// Code set in by a level more, with one change among it.
+const SET_IN = { path: "internal/skills/walk.go", status: "modified", additions: 8, deletions: 5, patch: `@@ -40,10 +40,13 @@ func walk(root string, visit func(string) error) error {
+ \tentries, err := os.ReadDir(root)
+-\tfor _, entry := range entries {
+-\t\tif err := visit(entry.Name()); err != nil {
+-\t\t\treturn err
+-\t\t}
+-\t}
++\tif err == nil {
++\t\tfor _, entry := range entries {
++\t\t\tif err := visit(entry.Name()); err != nil {
++\t\t\t\treturn fmt.Errorf("%s: %w", entry.Name(), err)
++\t\t\t}
++\t\t}
++\t}
+ \treturn err
+ }` };
+
+// A file that a tool wrote.
+const WRITTEN = { path: "vendor/modules.txt", status: "modified", additions: 1, deletions: 1, generated: true, patch: "@@ -1,2 +1,2 @@\n-# github.com/cli/go-gh/v2 v2.12.1\n+# github.com/cli/go-gh/v2 v2.12.2\n ## explicit" };
 
 // Code set in deep, by 4 spaces a level, far into its file.
 const DEEP = { path: "script/label_assets.py", status: "modified", additions: 4, deletions: 1, patch: `@@ -162,9 +162,12 @@ def label_assets(paths, labels, dry_run=False):
@@ -239,9 +264,10 @@ function answer(url) {
   if (at === "/api/notifications") return { rows: NOTES, more: false };
   if (at === "/api/pulls") return fixture.pulls;
   if (at.endsWith("/stack")) return { [STACKED]: STACK, [CHAINED]: CHAIN }[at.split("/").at(-2)];
+  if (at.endsWith("/review")) return { state: "APPROVED" };
   if (/^\/api\/pull\/[^/]+\/[^/]+\/\d+(\/said)?$/.test(at)) return at.includes(HELD) ? held() : at.includes(OWN) ? own() : at.includes(STACKED) || at.includes(CHAINED) ? { ...inStack(Number(at.split("/")[5])), ...(merged && { state: "MERGED" }) } : fixture.pull;
   if (at.startsWith("/api/repo/") && at.endsWith("/files")) return { files: FILES, more: false };
-  if (at.endsWith("/files")) return at.includes(OWN) ? [DEEP, ...fixture.files] : fixture.files;
+  if (at.endsWith("/files")) return at.includes(OWN) ? [DEEP, ...fixture.files] : at.includes(HELD) ? [...fixture.files, SET_IN, WRITTEN] : fixture.files;
   if (at.endsWith("/range")) {
     if (url.searchParams.get("from")) return SINCE;
     const commit = COMMITS.find((c) => c.sha.startsWith(url.searchParams.get("to")));
@@ -532,6 +558,17 @@ function answer(url) {
   await to("#merge");
   await shot("merged");
   await open(`/pr/cli/cli/${HELD}`, ".ln");
+  await page.locator(".files").evaluate((e) => { e.open = true; e.scrollIntoView(); });
+  await shot("files-generated");
+  await to("section.file:last-child");
+  await shot("generated");
+  await to(".wrap");
+  await shot("offers");
+  await page.getByLabel("Hide whitespace").check();
+  await page.waitForSelector(".ln");
+  await to("section.file:nth-last-child(2)");
+  await shot("spaces");
+  await page.getByLabel("Hide whitespace").uncheck();
   await page.locator("details.card:has(.detail)").evaluate((e) => e.scrollIntoView({ block: "center" }));
   await shot("folds");
   await page.locator("details.card > summary", { hasText: "Checks" }).click();
@@ -553,6 +590,10 @@ function answer(url) {
   await to("#review");
   await shot("review-begun");
   await page.locator("#review .sure").getByRole("button", { name: "Cancel" }).click();
+  await page.locator("#review").getByRole("button", { name: "Approve" }).click();
+  await page.locator("#review .next").waitFor();
+  await to("#review");
+  await shot("reviewed");
   await open(`/pr/cli/cli/${OWN}`, ".ln");
   await page.locator("details.card", { hasText: "Description" }).locator("summary").first().click();
   await shot("own");

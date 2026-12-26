@@ -111,6 +111,51 @@
     return rows;
   }
 
+  /** What a line says without its white space. */
+  const bare = ({ text }) => text.replace(/\s+/g, "");
+
+  /** Whether `rows` of a patch have a line that changed only in white space. */
+  function spacedIn(rows) {
+    let gone = new Set();
+    return rows.some((row) => {
+      if (row.kind === "+") return gone.has(bare(row));
+      if (row.kind === "-") gone.add(bare(row));
+      else if (gone.size) gone = new Set();
+      return false;
+    });
+  }
+
+  /**
+   * `rows` of a patch with the lines that changed only in white space as ones that did not change, and
+   * without its parts where nothing else did (DWEB-129). A row that is `held` stays as it is.
+   */
+  function withoutSpaces(rows, held) {
+    /** A run of removed lines, and of those added in their place. */
+    const merged = (was, now) => compared(was.map(bare), now.map(bare)).flatMap((row) => {
+      const [old, made] = [was[row.was - 1], now[row.now - 1]];
+      return row.kind === " " && !held(old) && !held(made) ? { ...made, kind: " ", was: old.was } : present([old, made]);
+    });
+    const parts = [];
+    for (let i = 0; i < rows.length;) {
+      if (rows[i].kind === "@") parts.push([]);
+      if ("@ ".includes(rows[i].kind)) {
+        parts.at(-1).push(rows[i++]);
+        continue;
+      }
+      const run = { "-": [], "+": [] };
+      for (const kind of "-+") while (rows[i]?.kind === kind) run[kind].push(rows[i++]);
+      parts.at(-1).push(...merged(run["-"], run["+"]));
+    }
+    // What is left out goes to the unchanged lines before the next part.
+    let from = null;
+    return parts.flatMap(([at, ...lines]) => {
+      const after = from ?? at.after;
+      const shows = lines.some((row) => row.kind !== " " || held(row));
+      from = shows ? null : after;
+      return shows ? [{ ...at, after, skipped: at.after + at.skipped - after }, ...lines] : [];
+    });
+  }
+
   const words = (list) => new Set(list.split(" "));
   /** Each family of languages' keywords, by the extensions written in it. */
   const KEYWORDS = [
@@ -230,10 +275,10 @@
   }
 
   /**
-   * What makes `now` of `was`, both lists of lines, as the rows of a patch, each change with 3 of
-   * the lines around it. Between two changes too far apart to compare all is taken as changed.
+   * All of `was` and `now`, both lists of lines, as the rows of a patch from the one to the other.
+   * Between two changes too far apart to compare all is taken as changed.
    */
-  function lineChanges(was, now) {
+  function compared(was, now) {
     let start = 0;
     while (start < was.length && start < now.length && was[start] === now[start]) start += 1;
     let [a, b] = [was.length, now.length];
@@ -260,6 +305,12 @@
       }
     }
     for (let k = 0; a + k < was.length; k++) both(a + k, b + k);
+    return rows;
+  }
+
+  /** What makes `now` of `was`, as the rows of a patch, each change with 3 of the lines around it. */
+  function lineChanges(was, now) {
+    const rows = compared(was, now);
     const near = new Set();
     rows.forEach(({ kind }, i) => { if (kind !== " ") for (let k = i - 3; k <= i + 3; k++) near.add(k); });
     const shown = [];
@@ -511,6 +562,8 @@
     };
   }
 
+  /** What finds the pull requests that wait for the review of whom it ends with, as the first page lists them. */
+  const WAITING = "is:open sort:updated-desc review-requested:";
   /** GitHub's own page of what a search for `q` finds. */
   const searchThere = (q, issues) => `https://github.com/search?${new URLSearchParams({ q, type: issues ? "issues" : "pullrequests" })}`;
 
@@ -1442,7 +1495,7 @@
     // One list shows at a time, the one last chosen or else the first with anything in it,
     // so the page stays short (DWEB-59).
     const lists = (await Promise.all([
-      ["requested", "To review", section("Waiting for your review", pulls.requested, "Nothing is waiting for you.", { q: `${listed} review-requested:${me.login}`, waiting: true })],
+      ["requested", "To review", section("Waiting for your review", pulls.requested, "Nothing is waiting for you.", { q: `${WAITING}${me.login}`, waiting: true })],
       ["mine", "Yours", section("Yours", pulls.mine, null, { q: `${listed} author:${me.login}` })],
       ["issues", "Issues", section("Issues you are part of", pulls.issues, null, { q: `${listed} involves:${me.login}`, issues: true })],
       ["mentioned", "Mentions", section("Mentioning you", pulls.mentioned, null, { q: `${listed} mentions:${me.login} -author:${me.login}` })],
@@ -2189,6 +2242,16 @@
   };
 
   /**
+   * Whether `thread` waits for the reader (DWEB-130): they took part in it, or the pull request is theirs,
+   * and what was said last is another's.
+   */
+  function forReader(page, thread) {
+    const me = page.user?.toLowerCase();
+    const by = thread.comments.nodes.filter((c) => !c.deleted).map((c) => c.author?.login?.toLowerCase());
+    return Boolean(me) && !thread.isResolved && by.length > 0 && by.at(-1) !== me && (page.pull.viewerDidAuthor || by.includes(me));
+  }
+
+  /**
    * How an open pull request stands, under its title: its checks, review, open threads, and
    * whether it can be merged, each leading to where that is shown (DWEB-72).
    */
@@ -2210,9 +2273,11 @@
       const some = bad ? `${plural(bad, "check")} failed`
         : went === "CANCELLED" && `${plural(all.filter((name) => name === went).length, "check")} cancelled`;
       const decided = { APPROVED: "Approved", CHANGES_REQUESTED: "Changes requested", REVIEW_REQUIRED: "Review required" }[pull.reviewDecision];
-      const threads = (pull.reviewThreads?.nodes || []).filter((t) => !t.isResolved && !t.isOutdated).length;
+      const threads = (pull.reviewThreads?.nodes || []).filter((t) => !t.isResolved && !t.isOutdated);
       // With other changes shown it is of the threads there, as the bar's button is, or leads to the rest.
       const here = page.range ? page.threads() : threads;
+      const waiting = here.filter((t) => forReader(page, t)).length;
+      const theirs = !waiting ? "" : waiting === here.length ? " for you" : `, ${waiting} for you`;
       const stacked = stackedMerge(page);
       // That it is a draft its chip says, and GitHub does not say it here.
       const merge = pull.isInMergeQueue ? ["wait", "In the merge queue"]
@@ -2228,8 +2293,8 @@
         since && pill("wait", since.commits ? `${plural(since.commits, "new commit")} since your review` : "Changed since your review", since.show),
         word && pill(color, some || `Checks ${word}`, go(() => unfolded("Checks"))),
         decided && pill(STATES[pull.reviewDecision][0], decided, go(() => unfolded("Details"))),
-        (here || threads) > 0 && page.nextThread
-          && pill("wait", here ? plural(here, "open thread") : `${plural(threads, "open thread")} in all changes`, () => page.nextThread()),
+        (here.length || threads.length) > 0 && page.nextThread
+          && pill("wait", here.length ? plural(here.length, "open thread") + theirs : `${plural(threads.length, "open thread")} in all changes`, () => page.nextThread()),
         merge && pill(...merge, go(() => $("view").querySelector("#merge"))),
       ]));
     };
@@ -2984,6 +3049,7 @@
     const { pull } = page;
     const status = el("p", { class: "small", role: "status" });
     const body = el("div", { class: "pad" });
+    const onward = el("div", { class: "onward" });
     /** Runs `f` for `button`, with the others here waiting for it as well. */
     const acting = (button, f) => act([button, ...[...body.querySelectorAll("button, select")].filter((of) => of !== button && !of.disabled)], status, f).then(late);
     const repo = pull.repository || {};
@@ -3085,6 +3151,7 @@
           return how === "enqueued" ? "Added to the merge queue." : "GitHub is still merging. Refresh to see how it went.";
         }
         pull.state = "MERGED";
+        goOn(page, onward);
         // The repository may delete it by itself first: the merge stands either way.
         if (tidy && pull.headRef?.id) {
           status.textContent = "Merged. Deleting the branch...";
@@ -3286,7 +3353,7 @@
     try { left = JSON.parse(window.sessionStorage.getItem(kept)); } catch { /* nothing was kept */ }
     // Once the page shows, as it is followed while it does.
     if (left) through(left, async () => follow(await left.begun, left));
-    return el("section", { id: "merge" }, el("h2", {}, "Merge"), body);
+    return el("section", { id: "merge" }, el("h2", {}, "Merge"), body, el("div", { class: "pad" }, onward));
   }
 
   /** Stops watching the pull request shown before. */
@@ -4132,6 +4199,7 @@
       comments.append(said(made, Date.now(), { page, thread, deleted, quote, suggest }));
       thread.comments.totalCount += 1;
       update();
+      refresh();
     };
     reply = composer("Reply", [["Reply", answer]], [resolve], page?.writing?.of(`reply ${thread.id}`), { suggest });
     reply.text.addEventListener("input", update);
@@ -4159,6 +4227,10 @@
   /** Whether the old and new code are side by side: chosen, and only where there is room. */
   const split = () => {
     try { return wide() && window.localStorage.getItem("detente:split") === "on"; } catch { return false; }
+  };
+  /** Whether what changed only in white space is shown as unchanged. */
+  const spaceless = () => {
+    try { return window.localStorage.getItem("detente:spaces") === "off"; } catch { return false; }
   };
   /** Puts the sides of the changes shown as is chosen and there is room for. */
   let lay = () => {};
@@ -4204,6 +4276,8 @@
   let made_files = 0;
   /** What is said of a file viewed before its last change. */
   const CHANGED = "changed since viewed";
+  /** Says of a file that a tool wrote it (DWEB-128). */
+  const generated = (file) => file.generated && el("span", { class: "muted" }, "generated");
 
   /**
    * The outdated threads the reader started or commented in: what to check again after a review
@@ -4244,7 +4318,17 @@
     const boxes = new Map();
     const body = el("div", { class: "diff" });
     const lines = file.additions + file.deletions;
-    const rows = file.patch ? parsePatch(file.patch) : [];
+    let rows = file.patch ? parsePatch(file.patch) : [];
+    const spaced = spacedIn(rows);
+    if (spaced && spaceless()) rows = withoutSpaces(rows, spokenOf());
+    /** Tells the rows on which something was said, or is being written. */
+    function spokenOf() {
+      const about = new Set([...threads.filter((t) => !t.isOutdated).map((t) => [t.diffSide, t.line]),
+        ...(page.pending?.of(file.path) || []).flatMap((d) => [[d.side, d.line], [d.side, d.start_line]]),
+        ...(page.writing?.names() || []).map((name) => name.split("\n")).filter(([path]) => path === file.path)
+          .flatMap(([, side, start, line]) => [[side, start], [side, line]])].map(String));
+      return ({ was, now }) => about.has(`LEFT,${was}`) || about.has(`RIGHT,${now}`);
+    }
     const picture = IMAGE.test(file.path);
     const head = page.head || page.pull.headRefOid;
     // The changes since a review end at the head as all changes do, so a line of the head has
@@ -4269,7 +4353,7 @@
     const image = picture && !file.patch;
     /** Whether it can be shown whole. */
     const viewable = file.status !== "removed" && !image;
-    let open = !viewed && (Boolean(file.patch) || image) && lines <= LARGE;
+    let open = !viewed && !file.generated && (Boolean(file.patch) || image) && lines <= LARGE;
     const found = grammar(file.path);
     const raw = (path, ref) => `${page.api}/raw?path=${encodeURIComponent(path)}&ref=${ref}`;
     /** The file at `path` of commit `ref` on GitHub. */
@@ -4614,7 +4698,7 @@
         const why = file.status === "renamed" && !lines
           ? "Renamed without changes." : ["GitHub gives no diff: the file is binary or too large. ", outside(file.status === "removed" ? page.pull.url : blob, "Open on GitHub")];
         body.append(el("div", { class: "gap note" }, why));
-      }
+      } else if (!rows.length) body.append(el("div", { class: "gap note" }, "Only whitespace changed."));
       widest(rows.reduce((most, r) => Math.max(most, r.now || 0, r.was || 0), 1));
       // What a line of the old file and of the new one are in the middle of (a comment, a
       // string), within a hunk: a line both have moves both on.
@@ -4833,7 +4917,7 @@
     body.id = `file-${made_files}`;
     const button = el("button", { "aria-expanded": String(open), "aria-controls": body.id, on: { click: () => set(!open) } },
       el("span", { class: "path" }, file.from && [...filePath(file.from), " -> "], filePath(file.path)),
-      el("span", { class: "facts small" }, unresolved, counts(file), isStale() && stale, wrong));
+      el("span", { class: "facts small" }, unresolved, counts(file), generated(file), isStale() && stale, wrong));
     // What else can be done to it is behind one button at its head, made as it is asked for.
     const more = el("div", { class: "sheet", hidden: true });
     const dots = (tick || inAll || viewable) && el("button", { type: "button", class: "dots", "aria-label": "More on this file", "aria-expanded": "false", on: { click: () => {
@@ -4897,7 +4981,7 @@
     };
     count();
     return {
-      file, threads, element, count,
+      file, threads, element, count, spaced,
       get viewed() { return viewed; },
       get stale() { return isStale(); },
       get isOpen() { return open; },
@@ -5160,6 +5244,8 @@
       ...sections.flatMap((s) => s.threads.filter((t) => !t.isOutdated).map((thread) => ({ s, thread })))];
     const open = () => threads().filter(({ thread }) => !thread.isResolved);
     const files = () => sections.filter((s) => !s.viewed);
+    /** Those that were written by hand, or all when none was. */
+    const written = (all) => (sections.some((s) => !s.file.generated) ? all.filter((s) => !s.file.generated) : all);
     const topOf = (s) => s.element.getBoundingClientRect().top;
     // The file gone to or marked last, and where on the screen it was then.
     let gone = null;
@@ -5174,21 +5260,27 @@
       stay(s);
     };
     let last;
+    // Those that wait for the reader are gone to first, each once.
+    page.gone = page.gone || new Set();
+    const first = () => open().filter(({ thread }) => forReader(page, thread) && !page.gone.has(thread));
     const nextComment = (step = 1) => {
+      const waiting = step > 0 ? first() : [];
       // From the one gone to last also when it was resolved since.
-      const all = threads();
+      const all = waiting.length ? waiting : threads();
       const placeOf = ({ s, thread }) => (s ? s.placeOf(s.box(thread)) : own.box(thread).getBoundingClientRect());
       let n = stepFrom(all, all.findIndex((o) => o.thread === last), step, placeOf);
       do n = (n + step + all.length) % all.length; while (all[n].thread.isResolved);
       const { s, thread } = all[n];
       last = thread;
+      page.gone.add(thread);
       if (!s) goTo(own.box(thread), sections);
       else go(s, () => belowName(s, s.box(thread)));
+      count();
     };
     const nextFile = () => {
       // The first below the one at the top of the screen, else around to the first.
-      const [left, top] = [files(), from()];
-      const all = left.length ? left : sections;
+      const [left, top] = [written(files()), from()];
+      const all = left.length ? left : written(sections);
       const next = all.find((s) => topOf(s) > top + 8) || all[0];
       go(next, () => next.element);
     };
@@ -5196,7 +5288,8 @@
       // Those above were mostly viewed on the way down, so it goes to them too. From within a
       // file it goes to its start.
       const top = from();
-      const above = sections.findLast((s) => topOf(s) < top - 8) || sections.at(-1);
+      const all = written(sections);
+      const above = all.findLast((s) => topOf(s) < top - 8) || all.at(-1);
       go(above, () => above.element);
     };
     /** Marks the one of `all` that is read viewed, or no longer, or goes to the first while none is. */
@@ -5211,17 +5304,24 @@
     const toReview = () => goTo(review, sections);
     /** Two buttons in one, going back and on through what `name` says, with how many there are. */
     const ways = (name, one, back, on) => {
-      const count = el("b", {});
+      const [label, count] = [el("span", {}), el("b", {})];
       const before = el("button", { type: "button", "aria-label": `Previous ${one}`, on: { click: back } }, icon("above"));
-      const after = el("button", { type: "button", on: { click: on } }, el("span", {}, name, " ", count), icon("below"));
+      const after = el("button", { type: "button", on: { click: on } }, el("span", {}, label, " ", count), icon("below"));
       const element = el("div", { class: "ways", role: "group", "aria-label": name }, before, after);
-      return { element, says: (n, next, none) => {
+      return { element, says: (n, next, none, called = name) => {
+        label.textContent = called;
         count.textContent = n;
         after.setAttribute("aria-label", `Next ${next} (${n})`);
         element.hidden = none;
       } };
     };
     const comment = ways("Threads", "open thread", () => nextComment(-1), () => nextComment());
+    /** Says how many threads the next step goes through: those that wait for the reader, or all. */
+    const count = () => {
+      const [waiting, all] = [first().length, open().length];
+      if (waiting) comment.says(waiting, "thread that waits for you", false, "For you");
+      else comment.says(all, "open thread", !all);
+    };
     const file = ways("Files", "file", lastFile, nextFile);
     const { pull } = page;
     const merging = () => pull.viewerDidAuthor && pull.state === "OPEN" && may(pull, "WRITE") && !page.pending.ready.length;
@@ -5265,7 +5365,7 @@
       const shown = sections.filter(({ file }) => words.every((word) => file.path.toLowerCase().includes(word)));
       all.replaceChildren(...shown.map((s) => {
         const waiting = s.threads.filter((t) => !t.isResolved && !t.isOutdated).length;
-        return toFile(s, () => go(s, () => s.element), waiting > 0 && el("span", { class: "wait" }, `${waiting} open`), counts(s.file),
+        return toFile(s, () => go(s, () => s.element), waiting > 0 && el("span", { class: "wait" }, `${waiting} open`), counts(s.file), generated(s.file),
           s.viewed && el("span", { class: "good" }, "viewed"), s.stale && el("span", { class: "wait" }, CHANGED));
       }));
       if (!shown.length && words.length) all.append(el("p", { class: "small muted" }, "No changed file is named so."));
@@ -5276,10 +5376,10 @@
       // The changes shown can have none of them.
       else if (range) {
         await page.all();
-        if (page.threads()) page.nextThread();
+        if (page.threads().length) page.nextThread();
       }
     };
-    page.threads = () => open().length;
+    page.threads = () => open().map(({ thread }) => thread);
     page.range = range;
     /** Goes to `line` of `path`, and gives whether the changes show it. */
     page.toLine = (path, line) => {
@@ -5293,10 +5393,10 @@
       drawIndex();
       page.glance?.();
       page.hideable?.();
-      const [comments, unviewed] = [open().length, files().length];
+      const [comments, unviewed] = [open().length, written(files()).length];
       for (const s of sections) s.count();
       own?.count();
-      comment.says(comments, "open thread", !comments);
+      count();
       file.says(unviewed, "file not viewed", !sections.length);
       viewing.hidden = comments > 0 || !unviewed || Boolean(range) || !pull.id;
       page.led();
@@ -5375,6 +5475,24 @@
   /** Stops the keys of the page shown before. */
   let unkey = () => {};
 
+  /**
+   * Offers in `holder`, once it is known, the next of the pull requests that wait for the reader's review,
+   * when they are done with the one shown (DWEB-127).
+   */
+  async function goOn(page, holder) {
+    const { found } = await ask(`/api/search?${new URLSearchParams({ q: `${WAITING}${page.user}` })}`).catch(() => ({}));
+    const all = (found?.nodes || []).filter((p) => p?.number);
+    const near = (p) => p.repository.nameWithOwner.toLowerCase() === repoShown().toLowerCase();
+    // GitHub's search may still have this one.
+    const left = all.filter((p) => p.number !== page.pull.number || !near(p));
+    if (!left.length) return;
+    const next = left.find((p) => !p.isDraft) || left[0];
+    const count = found.issueCount - (all.length - left.length);
+    const at = next.repository.nameWithOwner;
+    holder.replaceChildren(el("a", { class: "button next", href: `/pr/${at}/${next.number}` },
+      el("span", {}, `Next: ${near(next) ? "" : at}#${next.number} `, titled(next.title), count > 1 && el("span", { class: "muted" }, ` (${count} left)`))));
+  }
+
   /** Whether its reader can approve the pull request or request changes: GitHub takes neither on one's own, or once it is merged. */
   const judged = (pull) => !pull.viewerDidAuthor && pull.state !== "MERGED";
 
@@ -5382,7 +5500,14 @@
   function reviewForm(page) {
     const { api, pull, pending } = page;
     const did = (said) => el("p", { class: "small" }, said);
-    const posted = el("div", {}, page.said && did(page.said));
+    const posted = el("div", {});
+    const onward = el("div", { class: "onward" });
+    /** Says what was sent, and what there is to go on to. */
+    const told = (said) => {
+      posted.append(did(said));
+      goOn(page, onward);
+    };
+    if (page.said) told(page.said);
     const awaits = el("span", {});
     // One begun on GitHub goes with what is sent here: GitHub takes no second beside it.
     const begun = () => (pull.reviews?.nodes || []).find((r) => r.state === "PENDING");
@@ -5419,9 +5544,9 @@
         write.clear();
         await page.reload(said);
         // It could not be read again.
-        if (posted.isConnected) posted.append(did(said));
+        if (posted.isConnected) told(said);
       } else {
-        posted.append(did(said));
+        told(said);
         await page.changed();
       }
     };
@@ -5452,7 +5577,7 @@
     const says = () => heading.replaceChildren(...(judged(pull) ? ["Your review", el("span", { class: "muted" }, commitsOf(pull) && ` of ${commitsOf(pull)}`)] : ["Comment"]));
     says();
     page.parts.push(says);
-    return el("section", { id: "review" }, heading, page.left, el("div", { class: "pad" }, posted, waiting, write.element));
+    return el("section", { id: "review" }, heading, page.left, el("div", { class: "pad" }, posted, onward, waiting, write.element));
   }
 
   /** Which reading of the page is the last asked for: one before it no longer shows. */
@@ -5620,7 +5745,7 @@
       talk, waitingRuns(pull, page), live(page, () => checks(pull, page), () => JSON.stringify([rollup(pull), pull.required])),
       details(page, reviewers(pull, page), assignees(pull, page), labels(pull, page), milestone(pull, page), closes(pull), notified(pull, page), locking(pull, page)),
       ranges.commits, ranges.element,
-      el("div", { class: "columns" }, index, el("div", {}, wrapToggle(list, false, page, () => sections), page.suggestions.box, list, progress)),
+      el("div", { class: "columns" }, index, el("div", {}, wrapToggle(list, false, page, () => sections, () => load(early)), page.suggestions.box, list, progress)),
       ranges.steps, stackSteps(page), review, mergeBox(page), banner, page.finder.element);
     readerAt = placed;
     ranges.open(!again && !location.hash);
@@ -5771,9 +5896,10 @@
 
   /**
    * Whether long lines of code wrap or scroll sideways, kept for the next visit, whether the sides of the
-   * files that `sections` gives are beside each other, and of the pull request of `page` what else is shown.
+   * files that `sections` gives are beside each other and what changed only in white space is shown, for
+   * which `again` draws them anew, and of the pull request of `page` what else is shown.
    */
-  function wrapToggle(list, plain = false, page = null, sections = null) {
+  function wrapToggle(list, plain = false, page = null, sections = null, again = null) {
     const kept = () => {
       try { return window.localStorage.getItem("detente:wrap") !== "off"; } catch { return true; }
     };
@@ -5807,16 +5933,24 @@
     }
     const sides = el("label", { class: "wide-only" }, beside, " Side by side");
     const hiding = el("label", {}, hide, " Hide resolved threads");
-    if (page) {
-      page.hideable = () => { hiding.hidden = !(page.pull.reviewThreads?.nodes || []).some((t) => t.isResolved); };
-      page.hideable();
-    }
+    const spaces = el("input", { type: "checkbox", checked: spaceless(), on: { change: () => {
+      try { window.localStorage.setItem("detente:spaces", spaces.checked ? "off" : "on"); } catch { /* not kept */ }
+      again();
+    } } });
+    const spacing = el("label", {}, spaces, " Hide whitespace");
+    /** Offers what there is something of. */
+    const offer = () => {
+      hiding.hidden = !(page?.pull.reviewThreads?.nodes || []).some((t) => t.isResolved);
+      spacing.hidden = !sections?.().some((s) => s.spaced);
+    };
+    if (page) page.hideable = offer;
+    offer();
     // Beside buttons there is no room for more than a word on a phone.
     const label = plain === "short" ? el("label", { title: "Wrap long lines" }, box, " Wrap") : el("label", {}, box, " Wrap long lines");
-    if (plain) return el("div", { class: "wrap small muted" }, label, " ", plain === "diff" && sides);
+    if (plain) return el("div", { class: "wrap small muted" }, label, " ", plain === "diff" && [sides, spacing]);
     return el("div", { class: "wrap small muted" },
       el("label", {}, box, " Wrap long lines"), " ", sides, " ",
-      hiding,
+      spacing, hiding,
       el("p", { class: "keys" }, "Keys: j and k files, n and p open threads, v viewed, / find, Ctrl+Enter sends what is written."));
   }
 
@@ -5830,12 +5964,17 @@
     masthead(found.url || home);
     // Read as a range of a pull request is: no threads, marks, or comments.
     const page = { api, read: true, parts: [], pull: { url: home, headRefOid: found.head }, base: () => found.base };
-    const sections = found.files.map((file) => fileSection(file, [], false, now, page));
-    const list = el("div", {}, sections.map((s) => s.element));
-    const go = (s) => toFile(s, () => {
-      s.open();
-      goTo(s.element, sections);
-    }, counts(s.file));
+    let sections;
+    const list = el("div", {});
+    const draw = () => {
+      sections = found.files.map((file) => fileSection(file, [], false, now, page));
+      list.replaceChildren(...sections.map((s) => s.element));
+    };
+    draw();
+    const go = (i) => toFile(sections[i], () => {
+      sections[i].open();
+      goTo(sections[i].element, sections);
+    }, counts(found.files[i]), generated(found.files[i]));
     const copied = el("span", { class: "small muted", role: "status" });
     const copy = el("button", { type: "button", class: "plain", on: { click: () => act([copy], copied, async () => {
       await window.navigator.clipboard.writeText(found.head);
@@ -5875,8 +6014,8 @@
       found.commits.length > 0 && card(`Commits (${found.total ?? found.commits.length})`, false, found.commits.map((c) => commitRow(c, `/commit/${owner}/${repo}/${c.sha}`)),
       found.total > found.commits.length && el("p", { class: "pad muted small" },
         outside(found.url || home, `${found.total - found.commits.length} older commits are on GitHub.`))),
-      sections.length > 1 && el("div", { class: "files" }, card(`Files (${sections.length})`, false, sections.map(go))),
-      wrapToggle(list, "diff", null, () => sections), list,
+      sections.length > 1 && el("div", { class: "files" }, card(`Files (${sections.length})`, false, sections.map((_, i) => go(i)))),
+      wrapToggle(list, "diff", null, () => sections, draw), list,
       !sections.length ? el("p", { class: "pad muted" }, "No files changed.")
         : sections.length >= 300 && el("p", { class: "pad muted" }, outside(found.url || home, "GitHub lists 300 files at most; the rest are there.")));
   }

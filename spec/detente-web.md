@@ -949,3 +949,27 @@ answer from before comes later, until something new is on them. Refreshed or ope
 A page here that a notification led to has a line under the repository's tabs: to be done with that
 notification, and to go on to the next unread one that was listed after it and has a page here, with how many
 there are. The next one is marked read as when it is opened from the list.
+
+### DWEB-127
+Once a review is sent or a pull request merged, its page leads to the next pull request that waits for the
+reader's review, as the first page lists them, with how many are left. A draft comes after the others. The page
+does not wait for it, and says nothing when there is none.
+
+### DWEB-128
+Changed files that a tool wrote start closed, say so, and are skipped by the steps through the files, unless
+nothing else changed: one tap opens them, and they are in the list of the files. They are those GitHub takes for
+generated at the head (its own rules and the repository's `.gitattributes`), and lock files, minified ones, and
+what is under `vendor`, `node_modules`, `third_party`, or `dist`. What GitHub does not say within a second is
+not waited for.
+
+### DWEB-129
+"Hide whitespace", offered over the files where a line changed only in whitespace and kept for the next visit,
+shows such lines as unchanged ones and leaves out the parts of a file in which nothing else changed. A file with
+nothing else says so. The lines keep their numbers, so comments go where they do otherwise, and one that was
+commented on, or is being, is shown as it changed.
+
+### DWEB-130
+An open thread waits for the reader when they took part in it, or the pull request is theirs, and what was said
+last in it is another's. The count of the open threads under the title says how many do. The bar's button goes
+to those first, each once, and says how many are left ("For you 2"); then it goes through all. Back goes
+through all.
