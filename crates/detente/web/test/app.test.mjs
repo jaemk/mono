@@ -1756,6 +1756,58 @@ test("a pull request read again shows the lines, or the review, the reader was a
   assert.equal(line("b.rs", 1), 65);
 });
 
+test("a tap that leads far away offers the way back to the line one came from", async () => {
+  const files = ["src/a.rs", "b.rs", "c.rs", "d.rs", "e.rs"].map((path) => file(path));
+  const at = { top: 0 };
+  const { view, bar, window } = await page("/pr/o/r/7", answers(pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 0, nodes: [] } }), files), laidOut(at));
+  const back = bar.querySelector(".back");
+  const offered = () => !back.hidden && back.textContent;
+  const scrollTo = (top) => {
+    at.top = top;
+    window.dispatchEvent(new window.Event("scroll"));
+  };
+  const goes = (path) => {
+    [...view.querySelectorAll(".files .to")].find((to) => to.textContent.includes(path)).click();
+    window.dispatchEvent(new window.Event("scroll"));
+  };
+  // From above the files there is nothing to come back to.
+  goes("a.rs");
+  assert.equal(offered(), false);
+
+  scrollTo(500 + 40 + 20 - 65);
+  goes("c.rs");
+  assert.equal(offered(), "Back to a.rs:2");
+  // Led on without reading there, it is still to where they came from, and reading a little keeps it.
+  goes("d.rs");
+  scrollTo(at.top + 300);
+  assert.equal(offered(), "Back to a.rs:2");
+  back.click();
+  assert.deepEqual([lineTop(view, "src/a.rs", 1), offered()], [65, false]);
+
+  // Having read on, it is to there; and it goes with who comes back or reads on far.
+  goes("c.rs");
+  scrollTo(2500 + 40 + 20 - 65);
+  goes("e.rs");
+  assert.equal(offered(), "Back to a.rs:2", "c.rs was left where it was gone to");
+  scrollTo(at.top + 500);
+  goes("b.rs");
+  assert.equal(offered(), "Back to e.rs");
+  scrollTo(4500);
+  assert.equal(offered(), false);
+  goes("a.rs");
+  assert.equal(offered(), "Back to e.rs:2");
+  scrollTo(at.top + 1600);
+  assert.equal(offered(), false);
+  // Not for what is near, and from the review it is to the review.
+  goes("c.rs");
+  assert.equal(offered(), false);
+  scrollTo(5500);
+  goes("a.rs");
+  assert.equal(offered(), "Back to the review");
+  back.click();
+  assert.equal(at.top, 5500);
+});
+
 test("files come a hundred at a time, and their rows as they come near", async () => {
   const many = Array.from({ length: 100 }, (_, i) => file(`f${i}.rs`));
   const given = answers(pull({ changedFiles: 101, reviewThreads: { totalCount: 0, nodes: [] } }), many, [500, {}]);

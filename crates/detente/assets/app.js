@@ -5457,9 +5457,9 @@
 
   /**
    * Finds text in the changes shown, of the files `sections` gives: a row in the bar's place that goes
-   * through the lines with it, also those of files that are closed or not drawn yet (DWEB-110).
+   * through the lines with it, by `jump`, also those of files that are closed or not drawn yet (DWEB-110).
    */
-  function finder(sections) {
+  function finder(sections, jump) {
     let last = null;
     const wanted = () => input.value.toLowerCase();
     const all = () => (wanted() ? sections().flatMap((s) => s.having(wanted()).map((i) => ({ s, i }))) : []);
@@ -5483,7 +5483,7 @@
       const line = last.s.lineOf(last.i);
       // With some of what is before it.
       line.style.scrollMarginTop = "30vh";
-      goTo(line, sections());
+      jump(() => goTo(line, sections()));
       point(line);
       return says(found, n);
     };
@@ -5581,8 +5581,10 @@
     /** Where the files are gone on from: the top of the screen, or the one gone to where the end of the page keeps it from there. */
     const from = () => (still() ? Math.max(0, gone.top) : 0);
     const go = (s, to) => {
-      s.open();
-      goTo(to(), sections);
+      page.jump(() => {
+        s.open();
+        goTo(to(), sections);
+      });
       stay(s);
     };
     let last;
@@ -5598,7 +5600,7 @@
       const { s, thread } = all[n];
       last = thread;
       goneTo.set(thread.id, lastIn(thread)?.id);
-      if (!s) goTo(own.box(thread), sections);
+      if (!s) page.go(own.box(thread));
       else go(s, () => belowName(s, s.box(thread)));
       count();
     };
@@ -5629,7 +5631,7 @@
       if (s) s.turn().then(() => stay(s));
       else nextFile();
     };
-    const toReview = () => goTo(review, sections);
+    const toReview = () => page.go(review);
     /** Two buttons in one, going back and on through what `name` says, with how many there are. */
     const ways = (name, one, back, on) => {
       const [label, count] = [el("span", {}), el("b", {})];
@@ -5653,7 +5655,7 @@
     const file = ways("Files", "file", lastFile, nextFile);
     const { pull } = page;
     const merging = () => pull.viewerDidAuthor && pull.state === "OPEN" && may(pull, "WRITE") && !page.pending.ready.length;
-    const toMerge = () => goTo($("view").querySelector("#merge"), sections);
+    const toMerge = () => page.go($("view").querySelector("#merge"));
     const reviewing = el("button", { on: { click: () => (merging() ? toMerge() : toReview()) } });
     // Without threads to go to, the file being read is marked from here, or gone to when none is yet.
     const viewing = el("button", { type: "button", "aria-label": "Mark the file on the screen viewed", on: { click: () => turn(files()) } }, icon("done"), "Viewed");
@@ -5698,7 +5700,7 @@
       }));
       if (!shown.length && words.length) all.append(el("p", { class: "small muted" }, "No changed file is named so."));
     };
-    page.go = (to) => goTo(to, sections);
+    page.go = (to) => page.jump(() => goTo(to, sections));
     page.nextThread = async () => {
       if (open().length) nextComment();
       // The changes shown can have none of them.
@@ -5714,7 +5716,7 @@
       // The lines of an older commit are others.
       const s = (!range || range.to === page.pull.headRefOid) && sections.find((s) => s.file.path === path);
       const row = s?.element.isConnected && s.line(line);
-      if (row) goTo(belowName(s, row), sections);
+      if (row) page.go(belowName(s, row));
       return Boolean(row);
     };
     refresh = () => {
@@ -5745,7 +5747,7 @@
     const to = (label, look, where, is = where) => {
       const button = el("button", { type: "button", on: { click: () => {
         unfold(false);
-        goTo(where(), sections);
+        page.go(where());
       } } }, icon(look), label);
       places.push([button, is]);
       return button;
@@ -5775,7 +5777,7 @@
       sheet.hidden = !on;
       more.setAttribute("aria-expanded", String(on));
     };
-    $("bar").replaceChildren(comment.element, file.element, viewing, reviewing, more, sheet);
+    $("bar").replaceChildren(comment.element, file.element, viewing, reviewing, more, page.back, sheet);
     $("bar").hidden = false;
 
     // With a keyboard: j and k go through the files as the bar's buttons do, n and p the open
@@ -6052,14 +6054,19 @@
     const review = reviewForm(page);
     /** Keeps the review from being pressed while the pull request is merged. */
     page.still = (on) => review.toggleAttribute("inert", on);
-    /** The line, file, or review the reader is at and how far down the screen it is, or null above the files. */
-    const placed = () => {
-      const topOf = (element) => element.getBoundingClientRect().top;
+    const topOf = (element) => element.getBoundingClientRect().top;
+    /** The line, file, or review the reader is at (`at`), and what finds it again, or null above the files. */
+    const whereabouts = () => {
       const half = window.innerHeight / 2;
       const s = topOf(review) > half && sections.find(({ element }) => element.getBoundingClientRect().bottom > 80);
       if (!sections.length || (s && topOf(s.element) > half)) return null;
       const line = s && s.lineBelow(80);
-      return { path: s && s.file.path, line, top: topOf(line ? s.line(...line) : s ? s.element : review) };
+      return { at: line ? s.line(...line) : s ? s.element : review, path: s && s.file.path, line };
+    };
+    /** The same, to be kept: how far down the screen it is, in place of itself. */
+    const placed = () => {
+      const { at, ...found } = whereabouts() || {};
+      return at ? { ...found, top: topOf(at) } : null;
     };
     /** Goes to where the reader was `placed`, or while there are no files yet to where they come. */
     const goBack = ({ path, line, top }) => {
@@ -6069,12 +6076,49 @@
       const off = to.getBoundingClientRect().top - top;
       if (off) window.scrollBy(0, off);
     };
+    /** Where the reader was before a button led them away, with how far down the screen that was after it. */
+    let left = null;
+    page.back = el("button", { type: "button", class: "back", hidden: true, on: { click: () => {
+      const { place } = left;
+      stays();
+      goBack(place);
+    } } });
+    /** Offers no way back any more. */
+    const stays = () => {
+      left = null;
+      page.back.hidden = true;
+      window.removeEventListener("scroll", readsOn);
+    };
+    /** Offers none to one who came back by themselves, or went on by two screens. */
+    function readsOn() {
+      const { top, bottom, height } = left.at.getBoundingClientRect();
+      const seen = bottom > 0 && top < window.innerHeight;
+      if (!left.at.isConnected || (height && (seen || Math.abs(top - left.top) > 2 * window.innerHeight))) stays();
+    }
+    /**
+     * Does `go`, which a button does to lead elsewhere in the page, and offers the way back when that is
+     * more than a screen away (DWEB-140): led on without reading there, it is to where they came from first.
+     */
+    page.jump = (go) => {
+      const { at, ...place } = whereabouts() || {};
+      const was = at && topOf(at);
+      const stopped = !left || Math.abs(topOf(left.at) - left.top) > window.innerHeight / 2;
+      go();
+      if (at && stopped && Math.abs(topOf(at) - was) > window.innerHeight) {
+        left = { place: { ...place, top: was }, at };
+        const name = place.path ? baseName(place.path) : "the review";
+        page.back.replaceChildren(icon("past"), el("b", {}, `Back to ${place.line ? `${name}:${place.line[0]}` : name}`));
+        page.back.hidden = false;
+        window.addEventListener("scroll", readsOn, { passive: true });
+      }
+      if (left) left.top = topOf(left.at);
+    };
     /** Goes to what `find` gives of the changes shown, or else of all of them, once they are here, or does `without`. */
-    const goFind = async (find, without = () => goTo(page.left, sections)) => {
+    const goFind = async (find, without = () => page.go(page.left)) => {
       await opening;
       if (page.range && !find()) await page.all();
       const to = find();
-      if (to) goTo(to, sections);
+      if (to) page.go(to);
       else without();
     };
     /** Goes to `line` of `side` of the file at `path`, where something is written on it, or to that file. */
@@ -6105,7 +6149,7 @@
     const banner = el("div", { class: "banner", role: "status", hidden: true }, el("span", {}),
       el("button", { type: "button", on: { click: () => page.reload() } }, "Reload"));
     page.check = watch(page, banner);
-    page.finder = finder(() => sections);
+    page.finder = finder(() => sections, page.jump);
     finding = page.finder;
     page.parts.push(() => page.led?.());
     const talk = el("div", {}, el("p", { class: "pad muted" }, "Loading the conversation..."));
@@ -6223,6 +6267,7 @@
       if (wanted()) progress.classList.remove("filling");
     }
     async function read(range, wanted) {
+      stays();
       sections = [];
       list.replaceChildren();
       progress.textContent = "Loading files...";
