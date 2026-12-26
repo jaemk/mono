@@ -13,9 +13,10 @@ use tracing::{debug, error, info};
 
 use crate::{accounts, agents, handlers, mcp, sweep, State};
 
-/// Pages of the app, all served the same shell (NOD-1).
+/// Pages of the app, all served the same shell (NOD-1), as is the first page
+/// to someone signed in.
 const PAGES: [&str; 18] = [
-    "/",
+    "/sign-in",
     "/start",
     "/recover",
     "/ask",
@@ -42,7 +43,10 @@ where
 {
     // an app that was given the address of nod on a shared host is answered
     // there, so its page doesn't move with the others (NOD-73)
-    let mut pages = Router::new().route("/connect", get(handlers::index));
+    let mut pages = Router::new()
+        .route("/connect", get(handlers::index))
+        .route("/", get(handlers::first_page))
+        .route("/about", get(handlers::about));
     for page in PAGES {
         pages = pages.route(page, get(handlers::page));
     }
@@ -158,6 +162,7 @@ where
         .route("/api/push/unsubscribe", post(handlers::push_unsubscribe))
         .route("/sw.js", get(handlers::service_worker));
     // no page or answer is for caches, and nothing for search engines (NOD-3)
+    // but the public page (NOD-77), which says so itself
     pages
         .merge(api)
         .layer(SetResponseHeaderLayer::if_not_present(
@@ -171,7 +176,7 @@ where
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-cache"),
         ))
-        .layer(SetResponseHeaderLayer::overriding(
+        .layer(SetResponseHeaderLayer::if_not_present(
             header::HeaderName::from_static("x-robots-tag"),
             HeaderValue::from_static("noindex"),
         ))

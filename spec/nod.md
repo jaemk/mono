@@ -9,23 +9,42 @@ but not spent is counted.
 ## Serving and storage
 
 ### NOD-1
-`GET /nod` serves the app. `GET /nod/` redirects (308) to `/nod`. The client scripts, stylesheet,
-web app manifest, and service worker are served under `/nod/static/`, except the service worker
-itself, served at `/nod/sw.js` with `Service-Worker-Allowed: /nod` so its scope `/nod` covers the
-app page too. The json api is under `/nod/api/`.
+`GET /nod` serves the app, or the public page (NOD-77) to someone signed out. `GET /nod/` redirects
+(308) to `/nod`. The client scripts, stylesheets, and web app manifest are served under
+`/nod/static/`, and the service worker at `/nod/sw.js` with `Service-Worker-Allowed: /nod` so its
+scope `/nod` covers the app page too. The json api is under `/nod/api/`.
 
 ### NOD-2
 Nod is mounted only when `NOD_ENABLED` is `true`. It has its own postgres database
 (`NOD_DATABASE_URL`) with migrations in `migrations/nod`, run at start only when nod is enabled.
 
 ### NOD-3
-Pages are one client shell, served to anyone; the shell shows sign in when the api says there is
-no session, except on the guide to agents (NOD-70). Every api endpoint except sign in, creating a
-household (NOD-6), the invite and reset links (NOD-7, NOD-38), and recovery codes (NOD-75) needs a session
-(NOD-8) and answers 401 without one; agents have their own endpoints (NOD-68, NOD-69), where a session means nothing. Responses are
-`Cache-Control: private, no-store` unless they set their own, files under `/nod/static/` are
-`no-cache` (kept, but checked each time, so the client is never older than the server), every
-response has `X-Robots-Tag: noindex`, and every page has `<meta name="robots" content="noindex">`.
+Pages are one client shell, served to anyone, except the public page (NOD-77). The shell shows sign in
+when the api says there is no session, except on the guide to agents (NOD-70). Every api endpoint
+except sign in, creating a household (NOD-6), the invite and reset links (NOD-7, NOD-38), and recovery
+codes (NOD-75) needs a session (NOD-8) and answers 401 without one; agents have their own endpoints
+(NOD-68, NOD-69), where a session means nothing. Responses are `Cache-Control: private, no-store`
+unless they set their own, and files under `/nod/static/` are `no-cache` (kept, but checked each time,
+so the client is never older than the server). Every response has `X-Robots-Tag: noindex`, except the
+public page on nod's own host, and the shell has `<meta name="robots" content="noindex">`.
+
+### NOD-77
+Someone without a session cookie who opens the first page gets a public page that says what nod is, and
+`/nod/about` is that page for anyone. It is plain HTML without a script. It has:
+
+- a request to try answering, as it looks on `decide` (NOD-32). It is made up, nothing is sent, and yes, not
+  now, and no each show what happens next
+- how a request goes, with the amounts, waits, and days a new household starts with (NOD-10, NOD-11)
+- that each sets the other's rules, and what else nod does
+- what nod keeps, who can read it, and what deleting an account leaves (`#keeps`)
+- links to start a household (NOD-6), to sign in, and to the guide to agents (NOD-70), and what to do with an
+  invite link instead
+
+On nod's own host (NOD-73) it is for search engines, with `X-Robots-Tag: all` and a canonical address at the
+root. Links to nod, an invite included, are shown with a picture where they are sent. `/nod/sign-in` is the
+page to sign in, and goes to the first page for someone who already is. The pages to sign in, start a
+household, and join (NOD-7), the guide to agents, and the account page lead to the public page, and so does the
+app's name for someone signed out.
 
 ### NOD-73
 `NOD_ORIGIN`, when set, is an origin of nod's own, where it is served at the root and no other site

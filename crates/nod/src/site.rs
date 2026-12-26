@@ -71,9 +71,10 @@ impl Site {
         }
     }
 
-    /// The app's document as it is here. The file has it as it is on a shared
-    /// host.
+    /// A document as it is here. The file has it as it is on a shared host,
+    /// with `{nod}` where the whole address of the first page goes.
     pub fn document(&self, html: String) -> String {
+        let html = html.replace("{nod}", &self.url(""));
         if self.base == SHARED {
             return html;
         }
@@ -133,12 +134,35 @@ mod tests {
         assert_eq!(Site::own(&none), None);
     }
 
-    #[test]
-    fn document_on_the_own_host_names_no_shared_path() {
-        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/index.html");
+    /// A document in the assets, as it is on nod's own host and names nothing
+    /// under `/nod`.
+    fn on_own_host(name: &str) -> String {
+        let file = format!("{}/assets/{name}", env!("CARGO_MANIFEST_DIR"));
         let html = std::fs::read_to_string(file).unwrap();
         let own = Site::own(&config()).unwrap().document(html);
         assert!(!own.contains("/nod"), "{own}");
+        assert!(!own.contains("{nod}"), "{own}");
+        own
+    }
+
+    #[test]
+    fn public_page_on_the_own_host_has_its_whole_address() {
+        let own = on_own_host("about.html");
+        for has in [
+            "<link rel=\"canonical\" href=\"https://Own.test:8443\">",
+            "content=\"https://Own.test:8443/static/card.png\"",
+            "href=\"/static/about.css\"",
+            "href=\"/start\"",
+            "href=\"/sign-in\"",
+            "href=\"/agents\"",
+        ] {
+            assert!(own.contains(has), "no {has}");
+        }
+    }
+
+    #[test]
+    fn document_on_the_own_host_names_no_shared_path() {
+        let own = on_own_host("index.html");
         for has in [
             "<html lang=\"en\" data-base=\"\">",
             "<title>Need a Nod</title>",

@@ -597,10 +597,17 @@ async fn test_nod_has_its_own_host() {
     let server = TestServer::new(mono::with_nod(rest, &state));
     let at = |host: &'static str, path: &str| server.get(path).add_header(header::HOST, host);
 
-    let page = at("needanod.test", "/").await;
+    // the public page to someone signed out, and the app (NOD-77)
+    let public = at("needanod.test", "/").await;
+    public.assert_status_ok();
+    public.assert_header("x-robots-tag", "all");
+    assert!(public
+        .text()
+        .contains("<title>Need a Nod: ask before you buy</title>"));
+    let page = at("needanod.test", "/sign-in").await;
     page.assert_status_ok();
+    page.assert_header("x-robots-tag", "noindex");
     assert!(page.text().contains("<title>Need a Nod</title>"));
-    at("needanod.test", "/ask").await.assert_status_ok();
     at("needanod.test", "/api/me")
         .await
         .assert_status(StatusCode::UNAUTHORIZED);

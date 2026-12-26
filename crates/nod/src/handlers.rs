@@ -9,7 +9,7 @@ use crate::wants::{self, Want};
 use crate::{push, returns, subs, summary, Site, State};
 use axum::{
     extract::{Path, Query, State as AxumState},
-    http::{header, HeaderMap, StatusCode, Uri},
+    http::{header, HeaderMap, HeaderValue, StatusCode, Uri},
     response::{IntoResponse, Redirect, Response},
     Json,
 };
@@ -106,24 +106,58 @@ pub struct Empty {}
 /// A page: the shell, or, on the host nod shares, a redirect to the same page
 /// on its own if it has one (NOD-73).
 pub async fn page(state: AxumState<State>, uri: Uri) -> Response {
-    match state.moved_to() {
-        Some(own) => {
-            let page = uri.path_and_query().map_or("/", |p| p.as_str());
-            Redirect::permanent(&own.url(page)).into_response()
-        }
+    match moved(&state, &uri) {
+        Some(there) => there,
         None => index(state).await,
     }
 }
 
+/// The first page: the shell, or the public page to someone who has no
+/// session (NOD-77).
+pub async fn first_page(state: AxumState<State>, jar: CookieJar, uri: Uri) -> Response {
+    match session_token(&jar) {
+        Some(_) => page(state, uri).await,
+        None => about(state, uri).await,
+    }
+}
+
+/// The public page, for anyone. Search engines may list it on nod's own host,
+/// and on no other (NOD-77).
+pub async fn about(state: AxumState<State>, uri: Uri) -> Response {
+    if let Some(there) = moved(&state, &uri) {
+        return there;
+    }
+    let mut response = document(&state, "about.html").await;
+    if state.site.base.is_empty() && response.status().is_success() {
+        response
+            .headers_mut()
+            .insert("x-robots-tag", HeaderValue::from_static("all"));
+    }
+    response
+}
+
+/// The redirect to the page at `uri` on nod's own host, from the one it
+/// shares.
+fn moved(state: &State, uri: &Uri) -> Option<Response> {
+    let own = state.moved_to()?;
+    let page = uri.path_and_query().map_or("/", |p| p.as_str());
+    Some(Redirect::permanent(&own.url(page)).into_response())
+}
+
 /// The app shell for every page; the api decides what it shows.
 pub async fn index(AxumState(state): AxumState<State>) -> Response {
-    match tokio::fs::read_to_string("crates/nod/assets/index.html").await {
+    document(&state, "index.html").await
+}
+
+/// A document in the assets, as it is where nod is served.
+async fn document(state: &State, name: &str) -> Response {
+    match tokio::fs::read_to_string(format!("crates/nod/assets/{name}")).await {
         Ok(html) => {
             let kind = [(header::CONTENT_TYPE, "text/html; charset=utf-8")];
             (kind, state.site.document(html)).into_response()
         }
         Err(e) => {
-            tracing::error!("nod index read error: {e:?}");
+            tracing::error!("nod {name} read error: {e:?}");
             (StatusCode::INTERNAL_SERVER_ERROR, "content error").into_response()
         }
     }

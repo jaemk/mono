@@ -24,6 +24,7 @@ test("an account is deleted with its password, and nothing stays on the device",
   const text = page.text("#leave");
   assert.match(text, /^Delete your account This deletes your account and everything you asked for, logged, or want./);
   assert.match(text, /Alex is told, keeps what they asked for with what you said on it, and can invite someone else. It can't be undone./);
+  assert.equal(page.button("What nod keeps").getAttribute("href"), "/nod/about#keeps");
   assert.equal(page.$("leave-form").hidden, true);
   await page.click("delete my account");
   assert.equal(page.$("leave-form").hidden, false);
