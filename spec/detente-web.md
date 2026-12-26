@@ -1077,3 +1077,7 @@ searched for.
 "Since" beside a commit in a pull request's list of them shows what came after it, up to the head, as the changes since
 a review are shown (DWEB-24, DWEB-86, DWEB-132). "Compare" on a force push in the conversation shows the same from the
 commit it replaced; one that is not the last push leads to the comparison of its two commits (DWEB-57).
+
+### DWEB-145
+A pull request shows without the marks of the files viewed, and without the runs that wait for a person, when those
+could not be read, and says which of them could not, with "Try again". Files marked in the meantime stay marked.
