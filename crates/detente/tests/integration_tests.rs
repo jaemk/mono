@@ -483,7 +483,7 @@ async fn stacking(
     (StatusCode::from_u16(status).unwrap(), Json(answer)).into_response()
 }
 
-const MUTATIONS: [&str; 28] = [
+const MUTATIONS: [&str; 29] = [
     "createIssue",
     "updatePullRequestBranch",
     "unminimizeComment",
@@ -506,6 +506,7 @@ const MUTATIONS: [&str; 28] = [
     "updatePullRequestReview",
     "deleteIssueComment",
     "deletePullRequestReviewComment",
+    "deletePullRequestReview",
     "addReaction",
     "removeReaction",
     "unresolveReviewThread",
@@ -2120,6 +2121,20 @@ async fn a_review_begun_on_github_is_submitted_with_what_is_added() {
     let refused = write(&server, "/api/pull/o/r/7/line", line).await;
     refused.assert_status(StatusCode::BAD_GATEWAY);
     refused.assert_text_contains("Add this to your review, or send your review first.");
+
+    // It can be dropped instead, and only a review is.
+    let discard = |id: &'static str| {
+        let act = json!({ "action": "discard_review", "id": id });
+        write(&server, "/api/pull/o/r/7/act", act)
+    };
+    let done = discard("PRR_5").await;
+    done.assert_json(&json!({ "discarded": true }));
+    discard("PRRC_5").await.assert_status_bad_request();
+    let last = asked(&github, "mutation").pop();
+    assert_eq!(
+        last,
+        Some(json!(["deletePullRequestReview", { "id": "PRR_5" }]))
+    );
 }
 
 /// DWEB-17, DWEB-20

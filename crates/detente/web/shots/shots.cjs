@@ -36,6 +36,7 @@ const GATES = [
 Object.assign(fixture.pull, {
   viewerCanSubscribe: true, viewerSubscription: "SUBSCRIBED", locked: false, milestone: { number: 1, title: "2.90" },
   linked: { nodes: [{ number: 12, title: "Skills install one by one", state: "OPEN", repository: { nameWithOwner: "cli/cli" } }] },
+  viewerCanEditFiles: true, headRef: { id: "R" }, headRepository: { nameWithOwner: "cli/cli" },
 });
 
 /** Its commits, newest first, and what the third says more of itself. */
@@ -103,6 +104,7 @@ const held = () => {
   const rollup = (more) => ({ totalCount: COMMITS.length, nodes: [{ commit: { statusCheckRollup: { state: "FAILURE", contexts: { totalCount: nodes.length, nodes: more } } } }] });
   return { ...fixture.pull, number: HELD, mergeStateStatus: "BLOCKED", reviewDecision: "REVIEW_REQUIRED", viewerCanUpdate: true, viewerCanEnableAutoMerge: true, viewerCanUpdateBranch: true,
     commits: rollup(nodes), required: rollup([{ databaseId: 77, isRequired: true }]), repository: { ...RULES, viewerDefaultMergeMethod: "SQUASH" },
+    reviews: { totalCount: 1, nodes: [{ id: "PRR_9", state: "PENDING", bodyHTML: "", createdAt: fixture.pull.createdAt, author: { login: "bo" } }] },
     reviewThreads: { totalCount: threads.length + 2, nodes: [first, { ...first, id: "PRRT_was", isOutdated: true, line: null }, ...threads] },
     labels: { nodes: [{ name: "enhancement", color: "a2eeef" }, { name: "gh-skill", color: "5319e7" }] },
     latestReviews: { nodes: [{ databaseId: 8, state: "COMMENTED", author: { __typename: "Bot", login: "copilot-pull-request-reviewer" } }] }, latestOpinionatedReviews: null };
@@ -404,9 +406,22 @@ function answer(url) {
   await open(`/pr/cli/cli/${number}#${new URL(fixture.pull.reviewThreads.nodes[1].comments.nodes[1].url).hash.slice(1)}`, ".aimed");
   await shot("comment-linked");
   if (size === "wide") {
+    // The files folded give their column to the code, and a thread is no wider than it is read well.
+    await open(`/pr/cli/cli/${number}`, ".thread");
+    await page.setViewportSize({ width: 1700, height: 860 });
+    await page.locator(".files > summary").click();
+    await page.locator(".file").first().evaluate((e) => e.scrollIntoView());
+    await shot("files-folded");
+    const [code, thread] = await page.evaluate(() => [".file", ".file .thread"].map((which) => document.querySelector(which).offsetWidth));
+    if (code < 1500 || thread > 1000) {
+      failed = true;
+      console.error(`files-folded (${size}, ${scheme}): the code is ${code}px wide, a thread ${thread}px`);
+    }
+    await page.setViewportSize(screen.viewport);
     await page.evaluate(() => window.localStorage.setItem("detente:split", "on"));
     await open(`/pr/cli/cli/${number}`, ".pair");
-    await page.locator(".file").nth(3).evaluate((e) => e.scrollIntoView());
+    await page.locator(".file").nth(4).evaluate((e) => e.scrollIntoView());
+    await page.locator(".pair:has(.del + .add)").first().evaluate((e) => e.scrollIntoView({ block: "center" }));
     await shot("split");
   }
   await open(`/pr/cli/cli/${number}`, ".ln");
@@ -496,6 +511,10 @@ function answer(url) {
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await page.locator(".banner").waitFor();
   await shot("held-merge");
+  await page.getByRole("button", { name: "Discard it" }).click();
+  await to("#review");
+  await shot("review-begun");
+  await page.locator("#review .sure").getByRole("button", { name: "Cancel" }).click();
   await open(`/pr/cli/cli/${OWN}`, ".ln");
   await page.locator("details.card", { hasText: "Description" }).locator("summary").first().click();
   await shot("own");

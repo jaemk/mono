@@ -1770,7 +1770,8 @@
     };
     const commit = async (all) => {
       const sent = { commit: page.tip || page.pull.headRefOid, items: all.map((s) => moved(s)) };
-      const done = await send(`${page.api}/suggestions`, sent);
+      page.committing = true;
+      const done = await send(`${page.api}/suggestions`, sent).finally(() => { page.committing = false; });
       page.tip = done.commit;
       for (const s of all) {
         const lines = s.text ? s.text.replace(/\n$/, "").split("\n").length : 0;
@@ -3136,9 +3137,13 @@
       if (document.visibilityState === "hidden" || asking || over || Date.now() < limitedUntil) return;
       asking = true;
       const { state } = page.pull;
+      const tip = () => page.tip || page.pull.headRefOid;
+      const was = tip();
       try {
         const now = await ask(`${page.issue ? page.api.replace("/pull/", "/issue/") : page.api}/head`);
-        const moved = !page.issue && now.headRefOid !== (page.tip || page.pull.headRefOid);
+        const moved = !page.issue && ![was, tip()].includes(now.headRefOid);
+        // It may be the reader's own commit, which the page is not told of yet.
+        if (moved && page.committing) return;
         if (moved) page.moved = true;
         // The reader changes it here as well: before the page knows of it, or while this was asked.
         if (moved || (!acts && ![state, page.pull.state].includes(now.state))) {
@@ -3369,6 +3374,12 @@
     // The first is what is usually meant, until another is said to be.
     const lead = (to) => buttons.forEach((b) => b.classList.toggle("primary", b === to));
     lead(buttons[0]);
+    // Ctrl or Cmd with Enter presses it, but says nothing for or against a pull request unasked.
+    text.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
+      event.preventDefault();
+      (buttons.find((b) => b.matches(".primary:not(.good, .bad)")) || buttons[0]).click();
+    });
     // What is written, as GitHub will draw it: asked for, in place of the box.
     const drawn = el("div", { class: "preview", hidden: true });
     const look = el("button", { type: "button", class: "plain", "aria-pressed": "false", on: { click: () => {
@@ -3825,11 +3836,15 @@
   }
 
   /** Whether the window is as wide as a desktop's (DWEB-60). */
-  const wide = () => Boolean(window.matchMedia?.("(min-width: 1000px)").matches);
+  const WIDE = "(min-width: 1000px)";
+  const wide = () => Boolean(window.matchMedia?.(WIDE).matches);
   /** Whether the old and new code are side by side: chosen, and only where there is room. */
   const split = () => {
     try { return wide() && window.localStorage.getItem("detente:split") === "on"; } catch { return false; }
   };
+  /** Puts the sides of the changes shown as is chosen and there is room for. */
+  let lay = () => {};
+  window.matchMedia?.(WIDE).addEventListener?.("change", () => lay());
   /** The new side of a line both sides have, beside it: a copy, so not read out twice. */
   const twin = (line, number) => {
     const cell = line.querySelector(".c").cloneNode(true);
@@ -3988,11 +4003,8 @@
           const shown = [];
           for (let n = a; n <= b; n++) {
             const line = el("div", { class: "ln" }, el("span", { class: "n" }, String(n)), el("span", { class: "s" }), code(all[n - 1] ?? "", found));
-            if (split()) {
-              // The number is the new file's.
-              twin(line, n);
-              line.firstChild.textContent = "";
-            }
+            both.set(line, ["", n]);
+            if (beside) level(line);
             shown.push(line);
           }
           if (a === start) {
@@ -4020,10 +4032,18 @@
       return row;
     }
 
-    /** The lines picked by taps, with the button to comment on them. */
+    /** What opens the file to be changed at `line`, on the branch the pull request is from, where that can be done. */
+    const edits = (line, ...label) => {
+      const { pull } = page;
+      const can = !page.read && viewable && file.patch && pull.viewerCanEditFiles && pull.state === "OPEN" && pull.headRef && pull.headRepository;
+      const of = can && new URLSearchParams({ ref: pull.headRefName, path: file.path, edit: "1" });
+      return can && el("a", { href: `/code/${pull.headRepository.nameWithOwner}?${of}${line ? `#L${line}` : ""}` }, ...label);
+    };
+
+    /** The lines picked by taps, with what can be done to them. */
     let picked = null;
     const unpick = () => {
-      picked?.button.remove();
+      picked?.does.remove();
       for (const line of lineAt.values()) line.classList.remove("picked");
       picked = null;
       refusal?.remove();
@@ -4044,7 +4064,7 @@
     }
     /**
      * A tap on row `i`: it joins the comment box open on its side of its hunk; else it is
-     * picked, with a Comment button at its end, or with the line picked before it (same side,
+     * picked, with Comment and Edit at its end, or with the line picked before it (same side,
      * same hunk) the lines between them are. A tap on the one line picked lets it go.
      */
     function tap(i) {
@@ -4057,13 +4077,14 @@
       unpick();
       if (alone) return null;
       for (let j = from; j <= to; j++) if (sideOf(rows[j]) === side || rows[j].kind === " ") lineAt.get(j)?.classList.add("picked");
-      const button = el("button", { type: "button", class: "pick", on: { click: () => {
+      const button = el("button", { type: "button", class: "primary", on: { click: () => {
         unpick();
         comment(from, lineAt.get(from));
         if (to !== from) comment(to, lineAt.get(to));
       } } }, from === to ? "Comment" : `Comment on ${body.querySelectorAll(".picked").length} lines`);
-      lineAt.get(to).append(button);
-      picked = { side, from, to, button };
+      const does = el("span", { class: "pick" }, side === "RIGHT" && edits(rows[from].now, "Edit"), button);
+      lineAt.get(to).append(does);
+      picked = { side, from, to, does };
       return null;
     }
 
@@ -4177,6 +4198,53 @@
       element.scrollIntoView({ block: "start" });
     }
 
+    /** Whether the old and new code are side by side now. */
+    let beside = false;
+    /** The lines both have, each with its number in the old file, where that is known, and in the new one. */
+    const both = new Map();
+    /** Draws `line`, which both have, once or on each side. */
+    function level(line) {
+      const [was, now] = both.get(line);
+      if (beside) twin(line, now);
+      else for (const part of line.querySelectorAll(".twin")) part.remove();
+      line.firstChild.textContent = String(beside ? was : now);
+    }
+    /** The runs of changed lines: in each those removed, and those added in their place. */
+    function runs() {
+      const all = [];
+      rows.forEach((row, i) => {
+        if (!"+-".includes(row.kind)) return;
+        const before = rows[i - 1]?.kind;
+        if (row.kind !== before && !(row.kind === "+" && before === "-")) all.push({ was: [], now: [] });
+        all.at(-1)[row.kind === "-" ? "was" : "now"].push(lineAt.get(i));
+      });
+      return all;
+    }
+    /** `line` with the threads and boxes under it. */
+    const along = (line) => {
+      const all = [line];
+      while (all.at(-1).nextElementSibling?.matches(".thread, .note")) all.push(all.at(-1).nextElementSibling);
+      return all;
+    };
+    /**
+     * Puts the old and new code side by side, or in one column again, as is chosen: each line removed in
+     * a row with the one added in its place, which keeps them level. A file of one side is one column.
+     */
+    function arrange() {
+      const to = split() && !["added", "removed"].includes(file.status);
+      if (!made || beside === to) return;
+      beside = to;
+      for (const line of both.keys()) level(line);
+      for (const { was, now } of runs()) {
+        const lines = [...was, ...now];
+        const place = el("div", {});
+        (beside ? lines[0] : lines[0].parentNode).before(place);
+        place.replaceWith(...(beside ? Array.from({ length: Math.max(was.length, now.length) }, (_, n) =>
+          el("div", { class: "pair" }, present([was[n], now[n]]).flatMap(along))) : lines.flatMap(along)));
+      }
+      for (const pair of body.querySelectorAll(".pair:empty")) pair.remove();
+    }
+
     function make() {
       if (made) return;
       made = true;
@@ -4235,24 +4303,9 @@
       const open = { old: {}, now: {} };
       const carried = (kind) => (kind === "-" ? open.old : open.now);
       const differ = wordsIn(rows);
-      const sides = split();
       // What is selected is of the side it was begun on: the other's lines are between its own.
-      if (sides) body.addEventListener("pointerdown", ({ target }) => { body.dataset.side = target.closest(".twin, .pair > :last-child") ? "new" : "old"; });
-      // Side by side, the lines removed and those added in their place.
-      let pair = null;
-      const place = (kind) => {
-        if (!sides || !"+-".includes(kind)) {
-          pair = null;
-          return body;
-        }
-        if (!pair || (kind === "-" && pair.now.childNodes.length)) {
-          pair = { was: el("div", {}), now: el("div", {}) };
-          body.append(el("div", { class: "pair" }, pair.was, pair.now));
-        }
-        return kind === "-" ? pair.was : pair.now;
-      };
+      body.addEventListener("pointerdown", ({ target }) => { body.dataset.side = target.closest(".twin, .pair > .add") ? "new" : "old"; });
       rows.forEach((row, i) => {
-        const into = place(row.kind);
         if (row.kind === "@") {
           open.old = {};
           open.now = {};
@@ -4281,15 +4334,13 @@
             });
           }
           if (row.kind === " ") open.old = { open: open.now.open };
-          if (sides && row.kind === " ") {
-            twin(line, row.now);
-            line.firstChild.textContent = String(row.was);
-          }
-          into.append(line);
+          if (row.kind === " ") both.set(line, [row.was, row.now]);
+          body.append(line);
           lineAt.set(i, line);
         }
-        into.append(...(under.get(i) || []));
+        body.append(...(under.get(i) || []));
       });
+      arrange();
       // What follows the last hunk, of unknown length until it is read.
       const below = rows.reduce((most, r) => Math.max(most, r.now || 0), 0) + 1;
       if (below > 1 && !["added", "removed"].includes(file.status) && !rows.at(-1).cut) body.append(gap(below, null, ""));
@@ -4422,12 +4473,22 @@
     }
 
     // The same at the file's head, to leave one without reading to its end.
-    const tick = !page.read && page.pull.id && el("button", { type: "button", class: "tick", "aria-label": "Viewed", "aria-pressed": String(viewed), on: { click: () => {
+    const tick = !page.read && page.pull.id && el("button", { type: "button", class: "tick", "aria-label": "Viewed", "aria-pressed": String(viewed), on: { click: turn } }, icon("done"));
+    /** Marks it viewed, or no longer, at its head, which says when that failed. */
+    async function turn() {
+      if (tick.disabled) return;
       tick.disabled = true;
       wrong.className = "bad";
       wrong.textContent = "";
-      mark(!viewed, true).then(() => refresh(), (error) => { wrong.textContent = error.message; }).finally(() => { tick.disabled = false; });
-    } } }, icon("done"));
+      try {
+        await mark(!viewed, true);
+        refresh();
+      } catch (error) {
+        wrong.textContent = error.message;
+      } finally {
+        tick.disabled = false;
+      }
+    }
     const wrong = el("span", { class: "bad", role: "status" });
     const marker = el("button", { type: "button", class: "mark" });
     /** Marks the file viewed on GitHub, or not, closing one that is. */
@@ -4469,7 +4530,6 @@
         dots.click();
         run();
       } } }, icon(look), label);
-      const { pull } = page;
       const waiting = threads.filter((t) => !t.isResolved && t.id);
       const old = waiting.filter((t) => t.isOutdated).length;
       // Several are resolved together, then the page is read again.
@@ -4488,9 +4548,8 @@
           set(true);
           act([dots], wrong, viewFile);
         })),
-        // It is changed on the branch the pull request is from.
-        !page.read && viewable && file.patch && pull.viewerCanEditFiles && pull.state === "OPEN" && pull.headRef && pull.headRepository
-          && el("a", { href: `/code/${pull.headRepository.nameWithOwner}?${new URLSearchParams({ ref: pull.headRefName, path: file.path, edit: "1" })}` }, icon("pencil"), "Edit"),
+        // At what changes first: where only lines are gone, at what is there now.
+        edits(rows.slice(rows.findIndex((row) => "+-".includes(row.kind))).find((row) => row.now)?.now, icon("pencil"), "Edit"),
         !page.read && waiting.length > 1 && does(`Resolve all ${waiting.length} threads`, "done",
           () => sure(more, `Resolve all ${waiting.length} threads of this file${old ? `, ${old} of them outdated` : ""}?`, "Resolve", settle)),
       ]);
@@ -4524,9 +4583,7 @@
       get viewed() { return viewed; },
       get stale() { return isStale(); },
       get isOpen() { return open; },
-      mark,
-      /** Marks it at its head, which says when that failed. */
-      tick: () => tick.click(),
+      mark, turn, arrange,
       /** Makes its rows if it is open: whether that was still to be done. */
       settle() {
         const waited = open && !made;
@@ -4780,12 +4837,18 @@
       ...sections.flatMap((s) => s.threads.filter((t) => !t.isOutdated).map((thread) => ({ s, thread })))];
     const open = () => threads().filter(({ thread }) => !thread.isResolved);
     const files = () => sections.filter((s) => !s.viewed);
-    // The file gone to last, which the keys go on from.
-    let at = -1;
+    const topOf = (s) => s.element.getBoundingClientRect().top;
+    // The file gone to or marked last, and where on the screen it was then.
+    let gone = null;
+    const stay = (s) => { gone = { s, top: topOf(s) }; };
+    /** The file gone to last, until the page is scrolled on from it. */
+    const still = () => (gone && Math.abs(topOf(gone.s) - gone.top) < 2 ? gone.s : null);
+    /** Where the files are gone on from: the top of the screen, or the one gone to where the end of the page keeps it from there. */
+    const from = () => (still() ? Math.max(0, gone.top) : 0);
     const go = (s, to) => {
-      at = sections.indexOf(s);
       s.open();
       goTo(to(), sections);
+      stay(s);
     };
     let last;
     const nextComment = (step = 1) => {
@@ -4801,16 +4864,26 @@
     };
     const nextFile = () => {
       // The first below the one at the top of the screen, else around to the first.
-      const left = files();
+      const [left, top] = [files(), from()];
       const all = left.length ? left : sections;
-      const next = all.find((s) => s.element.getBoundingClientRect().top > 8) || all[0];
+      const next = all.find((s) => topOf(s) > top + 8) || all[0];
       go(next, () => next.element);
     };
     const lastFile = () => {
       // Those above were mostly viewed on the way down, so it goes to them too. From within a
       // file it goes to its start.
-      const above = sections.findLast((s) => s.element.getBoundingClientRect().top < -8) || sections.at(-1);
+      const top = from();
+      const above = sections.findLast((s) => topOf(s) < top - 8) || sections.at(-1);
       go(above, () => above.element);
+    };
+    /** Marks the one of `all` that is read viewed, or no longer, or goes to the first while none is. */
+    const turn = (all) => {
+      const s = all.includes(still()) ? gone.s : all.find(({ element }) => {
+        const { top, bottom } = element.getBoundingClientRect();
+        return bottom > 80 && top < window.innerHeight / 2;
+      });
+      if (s) s.turn().then(() => stay(s));
+      else nextFile();
     };
     const toReview = () => goTo(review, sections);
     /** Two buttons in one, going back and on through what `name` says, with how many there are. */
@@ -4832,14 +4905,7 @@
     const toMerge = () => goTo($("view").querySelector("#merge"), sections);
     const reviewing = el("button", { on: { click: () => (merging() ? toMerge() : toReview()) } });
     // Without threads to go to, the file being read is marked from here, or gone to when none is yet.
-    const viewing = el("button", { type: "button", "aria-label": "Mark the file on the screen viewed", on: { click: () => {
-      const read = files().find(({ element }) => {
-        const { top, bottom } = element.getBoundingClientRect();
-        return bottom > 80 && top < window.innerHeight / 2;
-      });
-      if (read) read.tick();
-      else nextFile();
-    } } }, icon("done"), "Viewed");
+    const viewing = el("button", { type: "button", "aria-label": "Mark the file on the screen viewed", on: { click: () => turn(files()) } }, icon("done"), "Viewed");
     // The files, to see how far along the review is and to go to any of them.
     const status = el("span", { class: "small", role: "status" });
     const summary = el("summary", {});
@@ -4959,8 +5025,8 @@
     $("bar").replaceChildren(comment.element, file.element, viewing, reviewing, more, sheet);
     $("bar").hidden = false;
 
-    // With a keyboard: j and k go through the files, n and p the open threads, v marks the
-    // file gone to as viewed, or not.
+    // With a keyboard: j and k go through the files as the bar's buttons do, n and p the open
+    // threads, v marks the file on the screen as viewed, or not.
     unkey();
     const keyed = (event) => {
       const typing = event.target.closest?.("input, textarea, select, [contenteditable]");
@@ -4971,15 +5037,12 @@
         return;
       }
       if (event.key === "/") page.finder.open();
-      const step = { j: 1, k: -1 }[event.key];
-      if (step) {
-        const s = sections[Math.max(0, Math.min(sections.length - 1, at + step))];
-        go(s, () => s.element);
-      } else if (event.key === "n" && open().length) nextComment();
+      else if (event.key === "j") nextFile();
+      else if (event.key === "k") lastFile();
+      else if (event.key === "n" && open().length) nextComment();
       else if (event.key === "p" && open().length) nextComment(-1);
-      else if (event.key === "v" && at >= 0 && !range && page.pull.id) {
-        sections[at].mark(!sections[at].viewed).then(() => refresh(), () => {});
-      } else if (event.key !== "/") return;
+      else if (event.key === "v" && !range && page.pull.id) turn(sections);
+      else return;
       event.preventDefault();
     };
     document.addEventListener("keydown", keyed);
@@ -4997,18 +5060,28 @@
     const { api, pull, pending } = page;
     const did = (said) => el("p", { class: "small" }, said);
     const posted = el("div", {}, page.said && did(page.said));
-    const waiting = el("p", { class: "small wait" });
+    const awaits = el("span", {});
     // One begun on GitHub goes with what is sent here: GitHub takes no second beside it.
-    const begun = () => (pull.reviews?.nodes || []).some((r) => r.state === "PENDING");
-    const waits = () => pending.ready.length > 0 || begun();
+    const begun = () => (pull.reviews?.nodes || []).find((r) => r.state === "PENDING");
+    const discard = el("button", { type: "button", class: "plain", on: { click: () => {
+      const { id } = begun();
+      const said = (pull.reviewThreads?.nodes || []).flatMap((t) => t.comments.nodes).filter((c) => c.commentState === "PENDING").length;
+      sure(waiting, `Discard the review you began on GitHub${said ? ` and its ${plural(said, "comment")}` : ""}?`, "Discard", () => act([discard], write.status, async () => {
+        await send(`${api}/act`, { action: "discard_review", id });
+        await page.reload();
+      }));
+    } } }, "Discard it");
+    const waiting = el("p", { class: "small wait" }, awaits, " ", discard);
+    const waits = () => pending.ready.length > 0 || Boolean(begun());
     const count = () => {
       const [ready, old] = [pending.ready.length, pending.all.length - pending.ready.length];
-      waiting.textContent = [
+      awaits.textContent = [
         ready ? `${plural(ready, "pending comment")} will be sent with it.` : "",
         begun() ? "The review you began on GitHub will be sent with it." : "",
         old ? `${plural(old, "comment")} written on an older commit will not: see ${old === 1 ? "it" : "them"} in the files.` : "",
       ].filter(Boolean).join(" ");
-      waiting.hidden = !waiting.textContent;
+      waiting.hidden = !awaits.textContent;
+      discard.hidden = !begun();
       turn();
     };
     const review = (event) => async (body) => {
@@ -5224,7 +5297,7 @@
       talk, waitingRuns(pull, page), live(page, () => checks(pull, page), () => JSON.stringify([rollup(pull), pull.required])),
       details(page, reviewers(pull, page), assignees(pull, page), labels(pull, page), milestone(pull, page), closes(pull), notified(pull, page), locking(pull, page)),
       ranges.commits, ranges.element,
-      el("div", { class: "columns" }, index, el("div", {}, wrapToggle(list, false, page), page.suggestions.box, list, progress)),
+      el("div", { class: "columns" }, index, el("div", {}, wrapToggle(list, false, page, () => sections), page.suggestions.box, list, progress)),
       ranges.steps, stackSteps(page), review, mergeBox(page), banner, page.finder.element);
     readerAt = placed;
     ranges.open(!again && !location.hash);
@@ -5373,8 +5446,11 @@
     if (!found) aim();
   }
 
-  /** Whether long lines of code wrap or scroll sideways, kept for the next visit, and of the pull request of `page` what else is shown. */
-  function wrapToggle(list, plain = false, page = null) {
+  /**
+   * Whether long lines of code wrap or scroll sideways, kept for the next visit, whether the sides of the
+   * files that `sections` gives are beside each other, and of the pull request of `page` what else is shown.
+   */
+  function wrapToggle(list, plain = false, page = null, sections = null) {
     const kept = () => {
       try { return window.localStorage.getItem("detente:wrap") !== "off"; } catch { return true; }
     };
@@ -5391,12 +5467,21 @@
     // Resolved threads can be left out, to read what is still open.
     const hide = el("input", { type: "checkbox" });
     hide.addEventListener("change", () => list.classList.toggle("hide-done", hide.checked));
-    // The rows are made anew for it, so the page is.
     const beside = el("input", { type: "checkbox", on: { change: () => {
       try { window.localStorage.setItem("detente:split", beside.checked ? "on" : "off"); } catch { /* not kept */ }
-      start();
+      // What is over it can become wider too.
+      const { top } = beside.getBoundingClientRect();
+      lay();
+      const off = beside.getBoundingClientRect().top - top;
+      if (off) window.scrollBy(0, off);
     } } });
     beside.checked = split();
+    if (sections) {
+      lay = () => {
+        beside.checked = split();
+        for (const s of sections()) s.arrange();
+      };
+    }
     const sides = el("label", { class: "wide-only" }, beside, " Side by side");
     const hiding = el("label", {}, hide, " Hide resolved threads");
     if (page) {
@@ -5409,7 +5494,7 @@
     return el("div", { class: "wrap small muted" },
       el("label", {}, box, " Wrap long lines"), " ", sides, " ",
       hiding,
-      el("p", { class: "keys" }, "Keys: j and k files, n and p open threads, v viewed, / find."));
+      el("p", { class: "keys" }, "Keys: j and k files, n and p open threads, v viewed, / find, Ctrl+Enter sends what is written."));
   }
 
   /** A commit's changes, or those from one ref to another, without a pull request (DWEB-57). */
@@ -5471,7 +5556,7 @@
       found.total > found.commits.length && el("p", { class: "pad muted small" },
         outside(found.url || home, `${found.total - found.commits.length} older commits are on GitHub.`))),
       sections.length > 1 && el("div", { class: "files" }, card(`Files (${sections.length})`, false, sections.map(go))),
-      wrapToggle(list, "diff"), list,
+      wrapToggle(list, "diff", null, () => sections), list,
       !sections.length ? el("p", { class: "pad muted" }, "No files changed.")
         : sections.length >= 300 && el("p", { class: "pad muted" }, outside(found.url || home, "GitHub lists 300 files at most; the rest are there.")));
   }

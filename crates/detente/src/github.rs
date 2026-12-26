@@ -1321,6 +1321,12 @@ mutation($review: ID!, $event: PullRequestReviewEvent!, $body: String) {
   }
 }"#;
 
+/// Drops a review not submitted, with its comments.
+pub const DISCARD_REVIEW: &str = r#"
+mutation($id: ID!) {
+  deletePullRequestReview(input: { pullRequestReviewId: $id }) { clientMutationId }
+}"#;
+
 pub const RESOLVE: &str = r#"
 mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { isResolved } } }"#;
 

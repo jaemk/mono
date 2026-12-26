@@ -134,7 +134,8 @@ sent a box can not be written in, and all its buttons wait. Once it is sent the 
 empty and can be written in, also when the preview (DWEB-54) was showing.
 
 ### DWEB-18
-Tapping a line picks it and shows a Comment button at its end; tapping another line on the same
+Tapping a line picks it and shows a Comment button at its end, and Edit where the file can be changed
+(DWEB-92); tapping another line on the same
 side of the same hunk picks the lines between them, and tapping the one picked line lets it go.
 Comment opens a box to comment on what is picked, on the side it is on (a line's number opens
 it at once). The new
@@ -418,8 +419,9 @@ Settings are kept in the browser and offered on the first page: the theme (the s
 light, or dark), the code's size, and the tab width. A pull request's bar has More: the top, and of
 the conversation, checks, commits, files, stack, review, and merge box those there are and the bar does not lead to, sharing the page's link (the system's share sheet, else
 the clipboard), reading it again, GitHub, and on a wide screen the desktop app
-(`detente://pr/...`). With a keyboard, `j` and `k` go through the
-files, `n` and `p` the open threads, and `v` marks the file gone to as viewed or not, and `/` finds (DWEB-110). Resolved
+(`detente://pr/...`). With a keyboard, `j` and `k` go to the next and the previous file as the bar does
+(DWEB-14), `n` and `p` through the open threads, `v` marks the file on the screen as viewed or not, and `/`
+finds (DWEB-110). The file gone to last is the one on the screen until the page is scrolled. Resolved
 threads can be hidden, and a file's open threads resolved together, asked about first. A page is a skeleton
 until it is read; the page is not announced whole on every change, a file's header names the
 body it opens, and the keys stay on a comment once it is posted.
@@ -485,8 +487,12 @@ tab to tab.
 
 ### DWEB-60
 From 1000px wide, a pull request's files are listed in a column beside the code that stays
-while scrolling, and "Side by side" (kept in the browser) shows the old and new code next to
-each other. Narrower, there is one column whatever was chosen.
+while scrolling. Folded, it is a strip as wide as its button, and the code has the rest. Descriptions,
+comments, and threads are 1000px wide at most, as a readme is. "Side by side" (kept in the browser) shows the old and new code next to
+each other. Nothing is read again for it, and the place, the lines shown around the changes, and what is
+being written stay. A line removed is level with the one in its place, also where one of
+them wraps, and a file added or deleted is one column, as wide as there is room. Narrower, there is one
+column whatever was chosen.
 
 ### DWEB-61
 A pull request is read in two parts at once: its header, checks, and reviewers, which show as
@@ -744,7 +750,7 @@ file is opened again; when the file is another by then it is shown to be copied,
 is what the file says by then it is dropped. The file's
 line endings are kept, and one with more than one kind of them is left to GitHub, as is one over 512 KB
 or not text. An open pull request whose files the reader may change leads there from each file, on the
-branch it is from. So does GitHub's own path (`/OWNER/NAME/edit/REF/PATH`).
+branch it is from, at the first line changed, and from the lines picked in it, at the first of them. So does GitHub's own path (`/OWNER/NAME/edit/REF/PATH`).
 
 ### DWEB-93
 A pull request says under its title how many commits it has, which opens the list of them above the
@@ -816,7 +822,8 @@ submitted. The review's box says when there is one, and what is sent from it sub
 and text, with the comments pending here added. With nothing written, Comment sends it as it is. When
 something in it is refused, the comments that were added are taken back, and stay pending here. It is not
 submitted when the branch has commits the page did not read. A comment sent by itself is refused with
-what to do instead, "Add to review", which then is the first button of a line's box.
+what to do instead, "Add to review", which then is the first button of a line's box. "Discard it" in the
+review's box drops the one begun and its comments, asked about first, with how many of them the page shows.
 
 ### DWEB-101
 Requests to GitHub for one answer are made at once where none needs what another says: the pages of a list
@@ -870,7 +877,8 @@ goes when something else is touched, or with Escape.
 Over each box a comment or a description is written in is a row of what marks up the text: code, a
 quote, a list, and a link, each around what is chosen or at the place written at, then "Suggest a
 change" where one can be made (DWEB-25), Preview (DWEB-54), and Cancel. It is one row at 360px, and
-only shows once a box that waits for an answer is written in. What sends the text is under the box.
+only shows once a box that waits for an answer is written in. What sends the text is under the box, and
+Ctrl or Cmd with Enter presses the button that leads there, but for Approve: in the review box it comments.
 
 ### DWEB-109
 Code set in by 4 spaces a level is drawn on a phone as if by 2, as a tab is, or by the chosen tab width
