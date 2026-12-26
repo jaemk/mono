@@ -1,7 +1,7 @@
 # Tidepool
 
-A simulated tide pool in Boston Harbor that runs with the real tide, the same for everyone who looks.
-It is a page without a server of its own, built and tested in its own project. `bin/side-projects.sh`
+A simulated tide pool in Quonochontaug Pond, Rhode Island, the same for everyone who looks. Its tide
+is worked out from NOAA's for the sea outside. It is a page without a server of its own, built and tested in its own project. `bin/side-projects.sh`
 copies it to `static/tidepool`.
 
 ### SIDE-1

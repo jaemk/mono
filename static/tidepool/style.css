@@ -67,6 +67,7 @@ body {
    without a graphics card it did so upside down, as a black box at the other end. */
 .paper {
   position: fixed;
+  touch-action: pan-y;
   background: color-mix(in srgb, var(--land) 99.6%, transparent);
 }
 
@@ -120,6 +121,132 @@ h1 {
   margin-top: 0.35rem;
 }
 
+#sky {
+  margin-top: 0.5rem;
+}
+
+#sky svg {
+  display: block;
+  width: 100%;
+}
+
+#sky div {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.9rem;
+  line-height: 1.2;
+}
+
+/* East and west are a sixth of the way in, as the summer sun rises north of east. */
+#sky div {
+  padding: 0 calc(100% / 6);
+}
+
+#sky div span {
+  width: 0;
+  display: flex;
+  justify-content: center;
+}
+
+#sky .way {
+  fill: none;
+  stroke: var(--deep);
+  stroke-width: 1.5;
+  stroke-dasharray: 4 3;
+}
+
+#sky .sun {
+  fill: #f6b422;
+  stroke: var(--ink);
+  stroke-width: 1.2;
+}
+
+#sky .ground {
+  fill: #6d6a55;
+}
+
+#sky .moon circle {
+  fill: #54636c;
+  stroke: var(--ink);
+}
+
+#sky .moon path {
+  fill: var(--deep);
+}
+
+#zoom {
+  top: 50%;
+  right: var(--margin);
+  translate: 0 -50%;
+}
+
+#zoom button {
+  display: block;
+  width: 2.75rem;
+  height: 2.75rem;
+  font-size: 1.7rem;
+  line-height: 1;
+  text-align: center;
+}
+
+#zoom button:hover {
+  text-decoration: none;
+}
+
+#zoom button + button {
+  border-top: 1.5px solid color-mix(in srgb, var(--ink) 30%, transparent);
+}
+
+#zoom button:disabled {
+  color: color-mix(in srgb, var(--ink) 35%, transparent);
+  cursor: default;
+}
+
+#story {
+  top: 42%;
+  left: 50%;
+  width: min(24rem, calc(100vw - 2 * var(--margin)));
+  padding: 0.9rem 1.2rem 0.8rem;
+  translate: -50% -50%;
+}
+
+#story-date {
+  font-size: 2.1rem;
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+#story-date:empty {
+  display: none;
+}
+
+#story progress {
+  display: block;
+  width: 100%;
+  height: 0.6rem;
+  margin: 0.5rem 0 0.4rem;
+  appearance: none;
+  border: 0;
+  background: var(--deep);
+  color: var(--note);
+}
+
+#story progress::-webkit-progress-bar {
+  background: var(--deep);
+}
+
+#story progress::-webkit-progress-value {
+  background: var(--note);
+}
+
+#story progress::-moz-progress-bar {
+  background: var(--note);
+}
+
+#skip {
+  min-height: 2rem;
+}
+
 #hint,
 #news {
   margin-top: 0.45rem;
@@ -134,9 +261,40 @@ h1 {
   font-style: italic;
 }
 
-#open-log {
+#actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1.4rem;
   margin-top: 0.45rem;
+}
+
+#actions button {
   min-height: 1.75rem;
+}
+
+/* In reach however long the story below it is. */
+.tour {
+  position: sticky;
+  top: -0.7rem;
+  z-index: 1;
+  display: flex;
+  gap: 1.2rem;
+  align-items: center;
+  margin: -0.7rem -1rem 0.1rem;
+  padding: 0.4rem 1rem 0.2rem;
+  background: var(--land);
+}
+
+.tour button {
+  min-height: 2.25rem;
+}
+
+.tour .close {
+  margin-left: auto;
+}
+
+#tour-place {
+  font-variant-numeric: tabular-nums;
 }
 
 .close {
@@ -146,6 +304,7 @@ h1 {
 }
 
 #log {
+  z-index: 1;
   top: var(--margin);
   right: var(--margin);
   bottom: calc(var(--foot, 11rem) + var(--margin));
@@ -408,7 +567,8 @@ footer {
   }
 
   h1 {
-    font-size: 1.4rem;
+    font-size: 1.1rem;
+    white-space: nowrap;
   }
 
   #status,
@@ -422,11 +582,18 @@ footer {
     display: none;
   }
 
-  #open-log {
+  #actions {
     grid-row: 1;
     grid-column: 2;
-    min-height: 2.5rem;
     margin: 0;
+  }
+
+  #actions button {
+    min-height: 2.5rem;
+  }
+
+  .tour button {
+    min-height: 2.75rem;
   }
 
   #log,
@@ -440,8 +607,17 @@ footer {
     max-height: 26vh;
   }
 
-  #log {
-    z-index: 1;
+  #sky {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: 9rem 1fr;
+    column-gap: 0.8rem;
+    align-items: center;
+    margin-top: 0.25rem;
+  }
+
+  #sky div {
+    display: none;
   }
 
   #tide {

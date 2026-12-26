@@ -6,7 +6,7 @@
     <title>Tide pool</title>
     <meta
       name="description"
-      content="A tide pool in Boston Harbor that is the same for everyone who looks."
+      content="A tide pool in Quonochontaug Pond, Rhode Island, that is the same for everyone who looks."
     />
     <meta name="theme-color" content="#12302f" />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='-10 -10 20 20'%3E%3Cpath fill='%239b2a6b' stroke='%239b2a6b' stroke-width='3' stroke-linejoin='round' d='M0-8 2-2.6 7.6-2.5 3.2 1.1 4.7 6.5 0 3.3-4.7 6.5-3.2 1.1-7.6-2.5-2-2.6z'/%3E%3C/svg%3E" />
@@ -17,25 +17,60 @@
     <div id="mark" hidden><span></span></div>
 
     <header class="paper">
-      <h1>Tide pool</h1>
+      <h1>Quonnie tide pool</h1>
       <p id="status"></p>
+      <div id="sky" hidden>
+        <svg viewBox="0 0 300 64" role="img" aria-labelledby="sun">
+          <rect class="air" width="300" height="64" />
+          <path class="way" />
+          <g class="moon">
+            <circle r="6.5" />
+            <path />
+          </g>
+          <circle class="sun" r="7.5" />
+          <rect class="ground" y="52" width="300" height="12" />
+        </svg>
+        <div aria-hidden="true"><span>East</span><span>South</span><span>West</span></div>
+        <p id="sun"></p>
+      </div>
       <p id="hint"></p>
       <p id="news"></p>
-      <button id="open-log" aria-expanded="false" aria-controls="log">Read the log</button>
+      <div id="actions">
+        <button id="open-log" aria-expanded="false" aria-controls="log">Read the log</button>
+        <button id="meet" hidden>Meet the animals</button>
+      </div>
     </header>
+
+    <div id="zoom" class="paper" role="group" aria-label="Zoom" hidden>
+      <button data-zoom="1.6" aria-label="Zoom in" title="Zoom in (+)">+</button>
+      <button data-zoom="0.625" aria-label="Zoom out" title="Zoom out (-)">&minus;</button>
+    </div>
+
+    <section id="story" class="paper" aria-label="The pool so far">
+      <p id="story-text" role="status">Loading the pool</p>
+      <p id="story-date"></p>
+      <progress max="1" value="0" aria-label="How far the replay is"></progress>
+      <button id="skip" hidden>Skip to now</button>
+    </section>
 
     <aside id="log" class="paper" aria-label="Log" hidden>
       <button class="close" aria-label="Close the log">Close</button>
       <p>
-        Everyone who visits sees the same pool. It follows the real tides, sun, and moon of Boston
-        Harbor, and nobody can change it. At each new moon the sea washes it clean and a new pool
-        begins. Pick anything below to watch it happen.
+        This pool is among the rocks of Quonnie Pond in Charlestown, Rhode Island, and everyone who
+        visits sees the same one. It follows the tide, sun, and moon there, and nobody can change
+        it. At each new moon the sea washes it clean and a new pool begins. Pick anything below to
+        watch it happen.
       </p>
       <ol></ol>
     </aside>
 
     <section id="card" class="paper" aria-label="An animal" hidden>
-      <button class="close" aria-label="Close">Close</button>
+      <div class="tour">
+        <button data-step="-1">Previous</button>
+        <button data-step="1">Next</button>
+        <span id="tour-place"></span>
+        <button class="close" aria-label="Close">Close</button>
+      </div>
       <h2></h2>
       <p id="card-now"></p>
       <p id="card-facts"></p>
