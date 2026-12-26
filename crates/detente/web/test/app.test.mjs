@@ -1802,6 +1802,61 @@ test("a pull request opened again in the tab shows the line the reader was at", 
   assert.deepEqual([places.length, places[0], places.at(-1)], [20, "/pr/o/r/101", "/pr/o/r/7"]);
 });
 
+test("a reply or an edit whose thread or comment is gone is shown to be copied or removed", async () => {
+  const here = said("<p>here</p>", { id: "IC_1", body: "here", viewerCanUpdate: true });
+  const kept = JSON.stringify({ "reply T9": "to no one", "reply T1": "in its box", "reply T2": "on a file", "reply T3": "to my own", "edit IC_9": { text: "it said", code: "it" }, "edit IC_1": { text: "is here", code: "here" },
+    "edit IC_8": { text: "", code: "emptied" }, "edit title": { text: "Better", code: "Fix <b>it</b>" }, "edit pending 3": { text: "sent since", code: "sent" } });
+  const p = pull({ id: "P1", headRefOid: COMMIT, comments: { totalCount: 1, nodes: [here] }, reviews: { totalCount: 0, nodes: [] }, reviewThreads: { totalCount: 3, nodes: [thread({ id: "T1" }), thread({ id: "T2", path: "gone.rs", isOutdated: true }),
+    thread({ id: "T3", path: "gone.rs", isOutdated: true, comments: { totalCount: 1, nodes: [said("<p>mine</p>", { id: "PRRC_3", author: { login: "me" } })] } })] } });
+  const given = { ...answers({ ...p, changedFiles: 1 }, [file("a.rs")]), "/api/who": { login: "me" } };
+  const open = (path, of, held) => page(path, of, (w) => w.localStorage.setItem(`me/writing:${path.split("/")[1] === "issue" ? "issue/" : ""}o/r/7`, held));
+  const { view, window, scrolled } = await open("/pr/o/r/7", given, kept);
+  const left = (root) => [...root.querySelectorAll("#view > .thread.pending, #view > div > .thread.pending, #review .thread.pending")].map((b) => [...b.children].slice(0, 2).map((c) => c.textContent));
+  const strays = [["Being written in a thread that is gone", "to no one"], ["Being written in place of a comment that is gone", "it said"], ["Being written in place of a comment that was sent or removed", "sent since"]];
+  assert.deepEqual(left(window.document), [["Being written in a thread on gone.rs, which is no longer changed", "on a file"], ...strays]);
+  // They are named with what else was being written, and that leads to them.
+  const line = [...view.querySelectorAll("header p")].find((one) => one.textContent.startsWith("You were writing"));
+  assert.equal(line.textContent, "You were writing a reply; a reply on a.rs, line 2; a reply on gone.rs, line 2; a reply on gone.rs, line 2; a change to a comment; a change to a comment");
+  const [stray, , onFile] = [...line.querySelectorAll("button")];
+  stray.click();
+  await settle(window);
+  assert.equal(scrolled.at(-1).querySelector(".draft").textContent, "to no one");
+  onFile.click();
+  await settle(window);
+  assert.equal(scrolled.at(-1).querySelector(".draft").textContent, "on a file");
+
+  let copied;
+  Object.defineProperty(window.navigator, "clipboard", { value: { writeText: async (text) => { copied = text; } } });
+  const box = (n) => view.querySelectorAll("#review .thread.pending")[n];
+  button(box(1), "Copy").click();
+  await settle(window);
+  assert.deepEqual([copied, box(1).querySelector("[role=status]").textContent], ["to no one", "Copied."]);
+  button(box(1), "Remove").click();
+  assert.deepEqual(left(window.document).slice(1), strays.slice(1));
+  button(box(0), "Remove").click();
+  // Also when another tab removed it.
+  const now = JSON.parse(window.localStorage.getItem("me/writing:o/r/7"));
+  assert.deepEqual(Object.keys(now).filter((name) => name.startsWith("reply")), ["reply T1", "reply T3"]);
+  delete now["edit IC_9"];
+  window.localStorage.setItem("me/writing:o/r/7", JSON.stringify(now));
+  window.dispatchEvent(new window.StorageEvent("storage", { key: "me/writing:o/r/7" }));
+  assert.deepEqual(left(window.document), strays.slice(2));
+
+  // Where not all was read, it may be there still. Once it is read the text is in its place again.
+  const early = said("<p>early</p>", { id: "IC_9", body: "it", viewerCanUpdate: true });
+  const long = { id: "I1", number: 7, title: "It", url: "https://github.com/o/r/issues/7", state: "OPEN", createdAt: when, bodyHTML: "", body: "", author: { login: "ann" }, repository: { viewerPermission: "READ" },
+    timelineItems: { nodes: [], pageInfo: {} }, comments: { totalCount: 2, pageInfo: { hasPreviousPage: true, startCursor: "c1" }, nodes: [here] } };
+  const issue = await open("/issue/o/r/7", { "/api/issue/o/r/7": long, "/api/who": { login: "me" }, "/api/pull/o/r/7/older?before=c1": { nodes: [early], pageInfo: { hasPreviousPage: false } } },
+    JSON.stringify({ "edit IC_9": { text: "it said", code: "it", sent: { at: 1 } } }));
+  assert.deepEqual(left(issue.window.document), [["Being written in place of a comment that is not shown here. This was sent, and no answer came: it may have gone through. Look before you send it again.", "it said"]]);
+  button(issue.view, "Load older comments (1)").click();
+  await settle(issue.window);
+  assert.deepEqual(left(issue.window.document), []);
+  const edited = [...issue.view.querySelectorAll(".said")].find((one) => /early/.test(one.textContent));
+  button(edited, "Edit").click();
+  assert.equal(edited.querySelector("textarea").value, "it said");
+});
+
 test("what was being written is said when its pull request is opened again", async () => {
   const waiting = thread({ id: "T1", path: "a.rs", line: 1 });
   const given = { ...answers(pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 1, nodes: [waiting] } }), [file("src/a.rs"), file("a.rs")]), "/api/who": { login: "me" } };

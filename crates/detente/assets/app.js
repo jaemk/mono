@@ -4037,6 +4037,8 @@
       const found = await ask(`${page.api}/older?${new URLSearchParams({ before: place })}`);
       pull.comments.nodes.unshift(...found.nodes);
       pull.comments.pageInfo = found.pageInfo;
+      page.adrift();
+      page.unfinished();
       // They come above what was read, which stays where it is.
       const under = document.documentElement.scrollHeight - window.scrollY;
       box.replaceWith(conversation(pull, Date.now(), page, true));
@@ -4679,14 +4681,60 @@
     return box;
   }
 
-  /** Text `written` for a place that is `gone`, with `acts` and Remove, which `forget`s it. */
+  /** Text `written` for a place that is `gone`, to be copied, with `acts` and Remove, which `forget`s it. */
   function leftOver(gone, written, forget, ...acts) {
+    const status = el("span", { class: "small muted", role: "status" });
+    const copy = el("button", { type: "button", on: { click: () => act([copy], status, async () => {
+      await window.navigator.clipboard.writeText(written);
+      return "Copied.";
+    }) } }, "Copy");
     const box = el("div", { class: "thread pending" }, el("div", { class: "small wait" }, gone), el("p", { class: "draft" }, written),
-      el("div", { class: "buttons" }, ...acts, el("button", { type: "button", on: { click: () => {
+      el("div", { class: "buttons" }, ...acts, copy, el("button", { type: "button", on: { click: () => {
         forget();
         box.remove();
-      } } }, "Remove")));
+      } } }, "Remove"), status));
     return box;
+  }
+
+  /**
+   * What was being written in a thread, or in place of a comment, when the page was opened, where the page
+   * has that no more: it was deleted, or is among what was not read. Drawn by `page.adrift` as more is read.
+   */
+  function adrift(page) {
+    const { writing } = page;
+    const holder = el("div", {});
+    const were = writing.names();
+    const strays = new Set();
+    const draw = () => {
+      const { comments, reviews, reviewThreads } = page.pull;
+      if (!comments) return;
+      const threads = reviewThreads?.nodes || [];
+      const said = [comments, reviews, ...threads.map((t) => t.comments)].filter(Boolean);
+      const ids = new Set(said.flatMap(({ nodes }) => nodes.filter((c) => !c.deleted).map((c) => c.id)));
+      const away = (...lists) => (lists.every((of) => !of || of.totalCount <= of.nodes.length) ? "is gone" : "is not shown here");
+      /** Where what is under `name` belongs, when that is not here. */
+      const place = (name) => {
+        const [, what, id] = /^(reply|edit) ([^\n]+)$/.exec(name) || [];
+        if (!what || id === "title" || id === "description") return null;
+        if (what === "reply") return !threads.some((t) => t.id === id) && `Being written in a thread that ${away(reviewThreads)}`;
+        const [, pending] = /^pending (.+)$/.exec(id) || [];
+        if (pending) return !page.pending?.all.some((d) => String(d.id) === pending) && "Being written in place of a comment that was sent or removed";
+        return !ids.has(id) && `Being written in place of a comment that ${away(reviewThreads, ...said)}`;
+      };
+      strays.clear();
+      holder.replaceChildren(...were.flatMap((name) => {
+        const { get, sent } = writing.of(name);
+        const gone = get() && place(name);
+        if (!gone) return [];
+        strays.add(name);
+        return [leftOver(`${gone}${sent ? `. ${UNKNOWN}` : ""}`, get(), () => writing.of(name).set(""))];
+      }));
+    };
+    page.strays = { has: (name) => strays.has(name), go: leads(page, () => holder) };
+    page.adrift = draw;
+    writing.watch(draw);
+    draw();
+    return holder;
   }
 
   /** The file at `path`, or its lines from `start` to `line`, in words. */
@@ -4725,6 +4773,7 @@
     if (side) return { on: spotIn(baseName(path), Number(start), Number(line)), go: () => page.toComment(path, side, Number(line)) };
     if (name === "review") return { what: "your review", go: leads(page, () => $("view").querySelector("#review")) };
     if (name === "comment" && page.toWrite) return { what: "a comment", go: page.toWrite };
+    if (page.strays?.has(name)) return { what: name.startsWith("reply ") ? "a reply" : "a change to a comment", go: page.strays.go };
     const thread = page.pull.reviewThreads?.nodes.find((t) => name === `reply ${t.id}`);
     return thread && { what: "a reply", on: spotIn(baseName(thread.path), thread.startLine, thread.line), go: () => page.toThread(thread) };
   }
@@ -4746,14 +4795,20 @@
     return holder;
   }
 
-  /** What was written on files that are no longer among the `paths` changed, to be read or removed. */
+  /** Whether the reader wrote in the thread `t`. */
+  const wroteIn = ({ user }, t) => Boolean(user) && t.comments.nodes.some((c) => c.author?.login?.toLowerCase() === user.toLowerCase());
+
+  /** What was written on files that are no longer among the `paths` changed, or in threads on them, to be read or removed. */
   function leftOvers(page, paths) {
     const pending = page.pending.all.filter((d) => !paths.has(d.path)).map((d) =>
       leftOver(`Written on ${spotIn(d.path, d.start_line, d.line)}, which is no longer changed: it is not sent`, draftEdit(page, d).get() || d.body, () => dropDraft(page, d)));
     const writing = page.writing.names().map((name) => [name, ...name.split("\n")]).filter(([, path, side]) => side && !paths.has(path))
       .map(([name, path, , start, line]) => leftOver(`Being written on ${spotIn(path, Number(start), Number(line))}, which is no longer changed`,
         page.writing.of(name).get(), () => page.writing.of(name).set("")));
-    return [...pending, ...writing];
+    // The outdated ones the reader wrote in are shown by themselves.
+    const replies = page.pull.reviewThreads.nodes.filter((t) => !paths.has(t.path) && !(t.isOutdated && wroteIn(page, t))).map((t) => [t, page.writing.of(`reply ${t.id}`)])
+      .filter(([, of]) => of.get()).map(([t, of]) => leftOver(`Being written in a thread on ${t.path}, which is no longer changed`, of.get(), () => of.set("")));
+    return [...pending, ...writing, ...replies];
   }
 
   /** What the bottom bar counts changed. */
@@ -4911,9 +4966,7 @@
    * (DWEB-87). Null when there are none.
    */
   function ownThreads(page, now) {
-    const me = page.user?.toLowerCase();
-    const mine = (t) => me && t.comments.nodes.some((c) => c.author?.login?.toLowerCase() === me);
-    const all = page.pull.reviewThreads.nodes.filter((t) => t.isOutdated && mine(t));
+    const all = page.pull.reviewThreads.nodes.filter((t) => t.isOutdated && wroteIn(page, t));
     if (!all.length) return null;
     const threads = [...all.filter((t) => !t.isResolved), ...all.filter((t) => t.isResolved)];
     const title = el("span", {});
@@ -6428,7 +6481,7 @@
     const says = () => heading.replaceChildren(...(judged(pull) ? ["Your review", el("span", { class: "muted" }, commitsOf(pull) && ` of ${commitsOf(pull)}`)] : ["Comment"]));
     says();
     page.parts.push(says);
-    return el("section", { id: "review" }, heading, page.left, el("div", { class: "pad" }, posted, onward, waiting, listed, rest, write.element));
+    return el("section", { id: "review" }, heading, page.left, adrift(page), el("div", { class: "pad" }, posted, onward, waiting, listed, rest, write.element));
   }
 
   /** Which reading of the page is the last asked for: one before it no longer shows. */
@@ -6651,7 +6704,11 @@
       s.open();
       s.box(thread).open = true;
       return belowName(s, s.box(thread));
-    }, () => missed(thread.comments.nodes[0]?.url || pull.url));
+    }, () => {
+      // A reply to one on a file that is no longer changed is by the review.
+      if (page.writing.of(`reply ${thread.id}`).get()) page.go(page.left);
+      else missed(thread.comments.nodes[0]?.url || pull.url);
+    });
     /** Shows `anew` in place of the section of the same file, if that is still shown. */
     page.renew = (anew) => {
       const i = sections.findIndex((s) => s.file === anew.file);
@@ -6720,6 +6777,7 @@
     }
     Object.assign(pull, talked);
     arrived(page);
+    page.adrift();
     page.counted();
     page.unfinished();
     page.reviewed();
@@ -8816,6 +8874,7 @@
     const banner = el("div", { class: "banner", role: "status", hidden: true }, el("span", {}),
       el("button", { type: "button", on: { click: refreshed } }, "Reload"));
     page.check = watch(page, banner);
+    const strays = adrift(page);
     show(
       el("header", { class: "pad" },
         live(page, () => el("h1", {}, titled(issue.title, true), " ", el("span", { class: "muted" }, `#${issue.number}`))),
@@ -8829,6 +8888,7 @@
       linked("Sub-issues", issue.subIssues, "issue", issue.subIssues?.totalCount),
       linked("Linked pull requests", issue.linked, "pr"),
       live(page, () => conversation(issue, Date.now(), page, true)),
+      strays,
       el("div", { class: "pad ending" }, mute ? el("p", { class: "muted" }, "The conversation is locked: only those with write access can comment.")
         : [write.element, issue.viewerCanUpdate && [first, el("div", { class: "lead" }, picks, turns)]], status), banner);
     redraw();

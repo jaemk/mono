@@ -144,7 +144,9 @@ resolves the thread sends it first ("Reply and resolve"). What is being written 
 review box or a line's box is kept in the browser until it is sent or cancelled, so a reload
 opens it again. A box with something in it stays open when another is opened, and text whose lines
 or file the changes no longer have, or whose lines say something else since, is shown, on the
-file or by the review, to move or remove. A write refused as signed out offers "Sign in again" in
+file or by the review, to copy, move, or remove. So is a reply or an edit whose thread or comment is gone,
+or was not read (on an issue over the box to write in), and a reply to a thread on a file that is no longer
+changed. A write refused as signed out offers "Sign in again" in
 a new tab, keeping the text. Two tabs on one pull request share what is kept: once one of them sent or dropped a text, the box of the other that
 says just that empties (not one a comment is edited in). It is kept for each login:
 when who is signed in can not be asked, for the one of last time, until they sign out. While its text is
