@@ -1696,6 +1696,43 @@ test("lines are commented on, and the pull request reviewed", async () => {
   assert.equal(text.value, "");
 });
 
+test("a review sent or a merge made leads to the next pull request that waits for the reader's", async () => {
+  const waiting = `/api/search?${new URLSearchParams({ q: "is:open sort:updated-desc review-requested:me" })}`;
+  const repository = { squashMergeAllowed: true, viewerPermission: "WRITE" };
+  const given = { ...answers(pull({ id: "P1", headRefOid: COMMIT, mergeStateStatus: "CLEAN", repository }), [file("a.rs")]), "/api/who": { login: "me" } };
+  given["/api/pull/o/r/7/review"] = { state: "APPROVED" };
+  /** What there is to go on to once it is approved while `nodes` are found. */
+  const after = async (found) => {
+    given[waiting] = found;
+    const { view, window, asked } = await page("/pr/o/r/7", given);
+    assert.equal(asked.some((a) => a.endsWith(waiting)), false, "nothing is looked for before");
+    button(view.querySelector("#review"), "Approve").click();
+    await settle(window);
+    assert.match(view.querySelector("#review").textContent, /You approved this\./);
+    return view.querySelector("#review .next");
+  };
+  const of = (issueCount, ...nodes) => ({ found: { issueCount, nodes } });
+  // The search still has this one, and a draft can wait.
+  const next = await after(of(4, row(7), row(8, { isDraft: true }), row(9), row(10)));
+  assert.deepEqual([next.textContent, next.getAttribute("href")], ["Next: #9 Change 9 (3 left)", "/pr/o/r/9"]);
+  const other = await after(of(1, row(7, { repository: { nameWithOwner: "o/other" } })));
+  assert.deepEqual([other.textContent, other.getAttribute("href")], ["Next: o/other#7 Change 7", "/pr/o/other/7"]);
+  assert.equal((await after(of(1, row(8, { isDraft: true })))).getAttribute("href"), "/pr/o/r/8");
+  assert.equal(await after(of(1, row(7))), null, "nothing else waits");
+  assert.equal(await after([502, { error: "GitHub did not answer" }]), null);
+
+  given[waiting] = of(1, row(9));
+  given["/api/pull/o/r/7/act"] = { merged: true };
+  const { view, window } = await page("/pr/o/r/7", given);
+  const merge = view.querySelector("#merge");
+  button(merge, "Merge").click();
+  button(merge.querySelector(".sure"), "Merge").click();
+  await settle(window);
+  await settle(window);
+  assert.match(merge.textContent, /^MergeMerged into main\./);
+  assert.equal(merge.querySelector(".next").textContent, "Next: #9 Change 9");
+});
+
 test("the files show all changes, those since your last review, or one commit's", async () => {
   const [c3, c2, c1] = ["c3", "c2", "c1"].map((c) => c.padEnd(40, "0"));
   const given = answers(pull({ headRefOid: c3, viewerLatestReview: { commit: { oid: c1 } } }), [file("a.rs")]);
