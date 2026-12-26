@@ -9826,3 +9826,45 @@ test("several suggestions are one commit, and later ones move with the lines com
   assert.equal(sent.length, before);
   assert.match(boxes[3].textContent, /Another suggestion for these lines was committed/);
 });
+
+test("a suggestion is committed as an edit of its comment left it", async () => {
+  const block = (text) => `\`\`\`suggestion\n${text}\n\`\`\``;
+  const nodes = [block("old"), "Why?", block("third")].map((body, i) => thread({ id: `t${i}`, line: i + 1, comments: { totalCount: 1, nodes: [
+    said("<p>use this</p>", { id: `PRRC_${i}`, body, viewerCanUpdate: true, viewerCanDelete: true })] } }));
+  const given = answers(pull({ headRefOid: COMMIT, reviewThreads: { totalCount: 3, nodes } }), [file("a.rs")]);
+  for (const i of [0, 1]) given[`/api/comment/PRRC_${i}/edit`] = { bodyHTML: "<p>edited</p>" };
+  given["/api/comment/PRRC_2/delete"] = { deleted: true };
+  given["/api/pull/o/r/7/suggestions"] = { commit: "d".repeat(40) };
+  const { view, sent, window } = await page("/pr/o/r/7", given);
+  const boxes = [...view.querySelectorAll(".thread")];
+  const strip = view.querySelector(".batch");
+  const press = async (root, label) => {
+    button(root, label).click();
+    await settle(window);
+  };
+  const edit = async (box, text) => {
+    await press(box, "Edit");
+    write(window, box.querySelector(".said textarea"), text);
+    await press(box, "Save");
+  };
+  await press(boxes[0], "Add to batch");
+  await press(boxes[2], "Add to batch");
+  await press(boxes[0], "Commit suggestion");
+  await edit(boxes[0], block("new"));
+  assert.equal(boxes[0].querySelector(".sure"), null, "what was asked was of the lines before");
+  assert.match(strip.textContent, /^2 suggestions to commit/);
+  // That of a comment deleted goes with it.
+  await press(boxes[2], "Delete");
+  await press(boxes[2].querySelector(".sure"), "Delete");
+  await press(strip, "Commit as one");
+  assert.match(strip.textContent, /^a\.rs, line 1new\nPut this in place of line 1\?/);
+  await press(strip, "Commit");
+  assert.deepEqual(sent.at(-1).body.items, [{ path: "a.rs", start: 1, end: 1, text: "new\n" }]);
+  // One an edit adds is offered, and one it takes away is not.
+  assert.equal(button(boxes[1], "Commit suggestion"), undefined);
+  await edit(boxes[1], block("mine"));
+  await press(boxes[1], "Add to batch");
+  assert.ok(button(boxes[1], "Commit suggestion") && !strip.hidden);
+  await edit(boxes[1], "Never mind.");
+  assert.deepEqual([button(boxes[1], "Commit suggestion"), button(boxes[1], "Remove from batch"), strip.hidden], [undefined, undefined, true]);
+});

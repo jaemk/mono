@@ -2201,10 +2201,17 @@
         if (!waiting.delete(s.id)) waiting.set(s.id, s);
         draw();
       },
-      /** Takes `s` for the one its comment had when the files were made before. */
+      /** Takes `s` for the one its comment had when the files were made before, or before it was edited. */
       shown(s) {
-        if (waiting.has(s.id)) waiting.set(s.id, s);
+        if (waiting.has(s.id)) {
+          waiting.set(s.id, s);
+          draw();
+        }
         if (committed.some((c) => c.id === s.id)) s.done();
+      },
+      /** Leaves out the one of comment `id`, which has none any more. */
+      drop(id) {
+        if (waiting.delete(id)) draw();
       },
     };
   }
@@ -2312,6 +2319,7 @@
           const made = shown(done.bodyHTML);
           box.element.replaceWith(made);
           body = made;
+          suggesting();
         }]], [], editing(page, comment.id, comment.body || ""), { cancel, suggest, was: comment.body || "" });
         body.replaceWith(box.element);
         box.text.focus();
@@ -2325,6 +2333,7 @@
         sure(acts, "Delete this comment?", "Delete", () => act([remove], status, async () => {
           await send(`${of}/delete`, {});
           editing(page, comment.id, "").clear();
+          page?.suggestions?.drop(comment.id);
           comment.deleted = true;
           element.remove();
           deleted?.();
@@ -2362,10 +2371,20 @@
       menu.append(issue);
     }
     if (comment.url) menu.append(el("a", { class: "button", href: comment.url, target: "_blank", rel: "noopener noreferrer" }, "Open on GitHub"));
-    const suggested = suggestionOf(comment.body);
-    if (suggested !== null && thread && page && (!page.read || page.whole) && thread.diffSide === "RIGHT" && !thread.isOutdated
-      && thread.line && page.pull.state === "OPEN") {
+    const both = el("span", { class: "buttons" });
+    /** Offers to commit what the comment suggests, which an edit of it changes. */
+    const suggesting = () => {
+      if (!thread || !page || (page.read && !page.whole) || thread.diffSide !== "RIGHT" || thread.isOutdated || !thread.line
+        || page.pull.state !== "OPEN") return;
       const batch = page.suggestions;
+      const suggested = suggestionOf(comment.body);
+      // What was asked was of the lines there were.
+      element.querySelector(":scope > .sure")?.replaceWith(acts);
+      if (suggested === null) {
+        both.replaceChildren();
+        batch.drop(comment.id);
+        return;
+      }
       const suggestion = {
         id: comment.id, path: thread.path, start: thread.startLine || thread.line, end: thread.line, text: suggested,
         done: () => {
@@ -2383,12 +2402,12 @@
       batched();
       const apply = el("button", { type: "button", on: { click: () =>
         batch.ask(acts, [suggestion], () => act([apply, later], status, () => batch.commit([suggestion])), true) } }, "Commit suggestion");
-      const both = el("span", { class: "buttons" }, apply, later);
+      both.replaceChildren(apply, later);
       batch.shown(suggestion);
-      acts.append(both);
-    }
-    acts.append(status);
+    };
+    acts.append(both, status);
     element.append(acts);
+    suggesting();
     fold();
     return element;
   }

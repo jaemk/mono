@@ -191,7 +191,8 @@ only when the branch is still at the commit the page read or made. The lines as 
 and asked about first. A comment with more than one such block, or with one where it does not show (in an
 HTML comment, or other HTML), offers none. "Add to batch" keeps it to
 be committed with others as one commit. A suggestion below lines already committed from the page
-is moved by the lines those added or removed, and one for the same lines is refused. A box to write
+is moved by the lines those added or removed, and one for the same lines is refused. A comment edited on
+the page offers what it suggests then, also in the batch. A box to write
 in about the head's lines (a new comment, a reply, one being edited) has "Suggest a change", which
 puts those lines in such a block, to be changed there. A block is read as Markdown is, so one holding
 code blocks of its own is in a longer fence.
