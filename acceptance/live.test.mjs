@@ -131,6 +131,7 @@ const hostTest = HOSTS ? test : test.skip;
 const SITES = [
   "https://kominick.com/komino",
   "https://detente.kominick.com",
+  "https://needanod.com",
   "https://kominick.com/tick",
   "https://kominick.com/santa-run/2026",
   "https://kominick.com/flip",
@@ -170,6 +171,7 @@ test("the homepage links every project", async () => {
     "https://jaemk.github.io/detente/",
     "https://jaemk.github.io/sirene/",
     "https://github.com/jaemk/migrant",
+    "https://needanod.com/about",
   ]);
 });
 

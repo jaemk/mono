@@ -437,6 +437,7 @@ async fn test_homepage_host() {
         "https://jaemk.github.io/mind/",
         "https://jaemk.github.io/sirene/",
         "https://github.com/jaemk/migrant",
+        "https://needanod.com/about",
     ] {
         assert!(
             text.contains(&format!(
@@ -456,6 +457,7 @@ async fn test_homepage_host() {
     for site in [
         "https://kominick.com/komino",
         "https://detente.kominick.com",
+        "https://needanod.com",
         "https://kominick.com/tick",
         "https://kominick.com/santa-run/2026",
         "https://kominick.com/flip",
