@@ -7643,8 +7643,8 @@ test("the first job that failed is opened on its failed step and its log, the re
 });
 
 test("a run says how far it is, and that no job ran", async () => {
-  const run = async (state, jobs, canWrite = false) => {
-    const { view } = await page("/run/o/r/9", { "/api/repo/o/r/run/9": { run: aRun({ state }), jobs, gates: [], canWrite } });
+  const run = async (state, jobs, canWrite = false, extra = {}) => {
+    const { view } = await page("/run/o/r/9", { "/api/repo/o/r/run/9": { run: aRun({ state, ...extra }), jobs, gates: [], canWrite } });
     return view;
   };
   const going = { id: 21, name: "test", state: "IN_PROGRESS", startedAt: when, completedAt: null,
@@ -7658,6 +7658,10 @@ test("a run says how far it is, and that no job ran", async () => {
 
   const broken = await run("FAILURE", [], true);
   assert.match(broken.textContent, /No job ran\. The workflow file may have a mistake\. Open on GitHub/);
+  const waited = await run("FAILURE", [], true, { updatedAt: new Date(Date.parse(when) + 8 * 60e3).toISOString() });
+  assert.match(waited.textContent, /No job ran\. It may have waited for an approval that did not come\. Open on GitHub/);
+  assert.doesNotMatch(waited.querySelector(".facts").textContent, /took/, "nothing took the time");
+  assert.match((await run("FAILURE", [JOBS[1]])).querySelector(".facts").textContent, /took 0s/);
   assert.equal([...broken.querySelectorAll("a")].at(-1).href, "https://github.com/o/r/actions/runs/9");
   assert.deepEqual([button(broken, "Re-run failed jobs"), Boolean(button(broken, "Re-run all jobs"))], [undefined, true]);
   assert.match((await run("SKIPPED", [])).textContent, /No job ran\.$/);

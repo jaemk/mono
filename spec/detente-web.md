@@ -924,8 +924,9 @@ A run says beside how it stands how many of its jobs failed, or are done while i
 jobs"). The first job that failed is open, on the step that failed, what was noted, and its log, which is read
 without being asked for; the other jobs are a line each, and one that failed shows its log once it is opened.
 The steps that passed, were skipped, or are still to come are one closed line that counts them ("12 steps
-passed, 3 skipped"), unless they are all there is. A run without jobs says that none ran, and when it failed
-that the workflow file may have a mistake, with a link to GitHub, which says what it is.
+passed, 3 skipped"), unless they are all there is. A run without jobs says that none ran, not how long
+it took, and when it failed that the workflow file may have a mistake, or, when that was not at once, that it may
+have waited for an approval that did not come, with a link to GitHub, which says what it is.
 
 ### DWEB-121
 The workflows of an open pull request's head that wait for approval to run, as GitHub asks for a new
