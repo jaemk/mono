@@ -369,7 +369,8 @@ and carry Open Graph tags; every other page stays `noindex`. Signed in, `/` is t
 ### DWEB-46
 What the browser keeps (comments being written, comments pending for a review) is kept under
 the login signed in (`/api/who`), and removed when they sign out, with the files it holds: one
-read at a commit is `max-age` a day.
+read at a commit is `max-age` a day. Signing out asks first when comments not sent or changes to files not
+committed would go, and names which.
 
 ### DWEB-47
 An api error says what went wrong (`error`) and of what `kind`: `signed_out`, `not_found`,
@@ -1010,9 +1011,12 @@ repository (DWEB-85).
 One who may write to the repository has "Rename" and "Delete" beside a file's history, and "New file" beside a
 directory's (an icon alone at the top of the repository on a phone). They commit as a changed file does
 (DWEB-92): with a message, "Rename a.rs to b.rs" at first, to the branch or to a new one. A new file is named
-over its text, by its whole path, and is kept in the browser until it is committed or discarded. A name can have
-directories that are not there yet, and what was being changed of a file goes with its new name. After it the file
-shows where it now is, or the directory it was deleted from.
+over its text, by its whole path, and is kept in the browser until it is committed or discarded: until then its
+directory says so, to go on with it or discard it. A name can have
+directories that are not there yet, and what was being changed of a file goes with its new name. "Back to the text"
+ends the renaming. An edit of an older text can not go along: it is asked whether to discard it first. The edit
+kept of a file that is deleted goes with it, which the page says before. After it the file
+shows where it now is, or the directory it was deleted from, or the first above that is still there.
 
 A name that is taken is refused (409), and a file that is another by now stays as it is. A program (mode 755) or a
 link is renamed on GitHub only, as it would come out a plain file here; so is a file that is not text or over

@@ -1487,14 +1487,21 @@
       if (wanted) location.assign(named(wanted) || searchPath(wanted));
     };
     const leaving = el("span", { role: "status" });
-    /** Whether comments not sent yet are kept, here or by another tab: they go with the sign in. */
+    /** What is kept that was not sent yet, here or by another tab: it goes with the sign in. */
     const unsent = () => {
       try {
-        return Object.entries(window.localStorage).some(([key, kept]) => /^\/(?:pending|writing):/.test(key.slice(me.login.length))
-          && key.startsWith(me.login) && !/^(?:\[\]|\{\}|null)$/.test(kept));
-      } catch { return false; }
+        const kept = Object.entries(window.localStorage).filter(([key, kept]) => key.startsWith(`${me.login}/`) && !/^(?:\[\]|\{\}|null)$/.test(kept))
+          .map(([key]) => key.slice(me.login.length + 1)).filter((key) => /^(?:pending|writing):/.test(key));
+        // One of a file has its repository, branch, and path after this.
+        const files = kept.filter((key) => /^writing:edit\/[^/]+\/[^/]+\//.test(key)).length;
+        return [kept.length > files && "comments you have not sent", files > 0 && "changes to files you have not committed"].filter(Boolean).join(" and ");
+      } catch { return ""; }
     };
-    const out = el("button", { type: "button", class: "plain", on: { click: () => (unsent() ? sure(out, "Comments you have not sent are deleted.", "Sign out", leave) : leave()) } }, "Sign out");
+    const out = el("button", { type: "button", class: "plain", on: { click: () => {
+      const goes = unsent();
+      if (goes) sure(out, `${goes[0].toUpperCase()}${goes.slice(1)} are deleted.`, "Sign out", leave);
+      else leave();
+    } } }, "Sign out");
     const leave = () => act([out], leaving, async () => {
       const answer = await reach("/logout", { method: "POST" }, "No answer came from the site. You may still be signed in: try again.");
       // Still signed in, so what is kept stays too.
@@ -6947,6 +6954,11 @@
 
     const nameOf = (path) => path.slice(path.lastIndexOf("/") + 1);
     const dirOf = (path) => path.slice(0, Math.max(path.lastIndexOf("/"), 0));
+    /** Says over what shows that something is not committed: `go` goes on with it, and asked first it is `forgot`. */
+    const unsentRow = (what, go, forgot) => {
+      const row = el("div", { class: "buttons" }, go, el("button", { type: "button", class: "plain", on: { click: () => sure(row, "Discard it?", "Discard", forgot) } }, "Discard"));
+      return el("div", { class: "pad waits unsent" }, el("span", {}, what), row);
+    };
     // Offers to change the file that shows, once it is on the page.
     let offer = null;
     // Beside its history: to rename and delete the file that shows, or to make one in the directory (DWEB-136).
@@ -7024,18 +7036,27 @@
           const has = Boolean(kept.get());
           change.hidden = has;
           const go = el("button", { type: "button", on: { click: () => act([go], said, () => edit()) } }, stale() ? "Show it" : "Go on");
-          const row = el("div", { class: "buttons" }, go, el("button", { type: "button", class: "plain", on: { click: () => sure(row, "Discard it?", "Discard", () => {
+          unsent.replaceChildren(...present([has && unsentRow(`You have an edit that is not committed.${stale() ? " The file was changed since." : ""}`, go, () => {
             drop();
             waiting();
-          }) } }, "Discard"));
-          unsent.replaceChildren(...present([has && el("div", { class: "pad waits unsent" },
-            el("span", {}, "You have an edit that is not committed.", stale() && " The file was changed since."), row)]));
+          })]));
+        };
+        const rename = async () => {
+          if (!stale()) return edit(true);
+          // An edit of an older text can not go with it, and has nowhere to stay.
+          if (unsent.firstChild) waiting();
+          else await back();
+          return sure(unsent.querySelector(".buttons"), "Discard it to rename the file?", "Discard", () => {
+            drop();
+            waiting();
+            edit(true);
+          });
         };
         waiting();
         change.addEventListener("click", () => act([change], said, () => edit()));
         if (shown === path) {
           toEdit = () => edit();
-          ways.prepend(way("pencil", "Rename", () => act([], said, () => edit(true))));
+          ways.prepend(way("pencil", "Rename", () => act([], said, rename)));
         }
         pencil.hidden = !toEdit;
         // An address can ask to change it.
@@ -7052,7 +7073,10 @@
     const told = (what, { sha, branch }) => el("p", { class: "pad small", role: "status" }, `${what} as `,
       el("a", { href: `/commit/${at}/${sha}` }, el("code", {}, sha.slice(0, 7))), ` to ${branch}.`);
 
-    /** Offers to delete the file `of` at `path`, or to make one in the directory there, where the reader may. */
+    /**
+     * Offers to delete the file `of` at `path`, or to make one in the directory there, where the reader may, and
+     * to go on with one begun there.
+     */
     async function offerWays(path, of, is) {
       const known = await once(`${api}/refs`);
       const branch = branchOf(known);
@@ -7062,30 +7086,53 @@
       // Beside a repository's branches and releases a phone has no room for its name.
       ways.append(of ? way("bin", "Delete", () => deleting(where, of))
         : way("new-file", path ? "New file" : el("span", { class: "word" }, "New file"), () => making(where)));
+      if (of) return;
+      const { kept, called, drop } = newIn(where);
+      const name = nameOf(called.get());
+      if (!kept.get() && !name) return;
+      const begun = unsentRow(`You have a new file${name && `, ${name},`} that is not committed.`,
+        el("button", { type: "button", on: { click: () => making(where) } }, "Go on"), () => {
+          drop();
+          begun.remove();
+        });
+      // Over the tree, which a narrow window has before what is in the directory.
+      head.append(begun);
     }
+    /** What is kept of the edit of the file at `path`, or with a "/" after it of a new one there. */
+    const editOf = ({ path, branch, user }) => {
+      const store = writingStore(`edit/${at}/${branch}/${path}`, user);
+      const [kept, called, saying, into] = ["text", "path", "message", "to"].map((name) => store.of(name));
+      return { kept, called, saying, into, drop: () => [kept, called, saying, into].forEach((one) => one.set("")) };
+    };
+    const newIn = ({ path, ...where }) => editOf({ ...where, path: path && `${path}/` });
     /** Asks over the file for what commits that it is deleted. */
     function deleting({ path, ...where }, of) {
       const unkept = () => {
         let now = "";
         return { get: () => now, set: (text) => { now = text; } };
       };
-      const cancel = el("button", { type: "button", class: "plain", on: { click: () => form.remove() } }, "Cancel");
-      const form = committing({ ...where, saying: unkept(), into: unkept(), drop() {}, usual: () => `Delete ${nameOf(path)}`, verb: "Delete",
+      const from = pressed;
+      const { kept, drop } = editOf({ path, ...where });
+      const cancel = el("button", { type: "button", class: "plain", on: { click: () => {
+        form.remove();
+        from?.focus({ preventScroll: true });
+      } } }, "Cancel");
+      const form = committing({ ...where, saying: unkept(), into: unkept(), drop, usual: () => `Delete ${nameOf(path)}`, verb: "Delete",
         change: () => ({ path, was: of.sha }), done: (commit, still) => moveOn(commit, still, { gone: path }) }, cancel);
       form.classList.add("deletes");
+      if (kept.get()) form.prepend(el("p", { class: "small wait" }, "Your edit of it is deleted too."));
       body.querySelector(".deletes")?.remove();
       body.prepend(form);
+      form.focus({ preventScroll: true });
       form.scrollIntoView({ block: "nearest" });
     }
     /** Puts what a new file is written in, in the place of what the directory at `path` has. */
     function making({ path, ...where }) {
-      const store = writingStore(`edit/${at}/${where.branch}/${path && `${path}/`}`, where.user);
-      const [kept, called, saying, into] = ["text", "path", "message", "to"].map((name) => store.of(name));
       const [tools, holder] = [el("div", { class: "file-tools" }), el("div", {})];
+      head.querySelector(".unsent")?.remove();
       box.classList.add("reading");
       body.replaceChildren(tools, holder);
-      editing({ ...where, path: path && `${path}/`, of: { text: "" }, called, kept, saying, into, tools, holder,
-        drop: () => [kept, called, saying, into].forEach((one) => one.set("")), back: () => open(path) });
+      editing({ ...where, ...newIn({ path, ...where }), path: path && `${path}/`, of: { text: "" }, tools, holder, back: () => open(path) });
     }
     /** Has the list of files as `commit` left it, without `gone` and with `made`, and goes there when what it was done to is `still` shown. */
     async function moveOn(commit, still, { gone, made, size }) {
@@ -7098,7 +7145,9 @@
       if (made) committed.set(made, commit);
       if (!still) return;
       let path = made || dirOf(gone);
-      while (path && folders && !made && !folders.has(path)) path = dirOf(path);
+      // Its directory goes with the last file in it.
+      const isThere = async (dir) => (folders ? folders.has(dir) : read(dir).then(() => true, (error) => error.status !== 404));
+      while (path && !made && !(await isThere(path))) path = dirOf(path);
       history.replaceState(null, "", to(path));
       await open(path, { said: !made && told(`Deleted ${nameOf(gone)}, committed`, commit) });
     }
@@ -7156,7 +7205,7 @@
       const free = `${user}-patch-${n}`;
       const name = el("input", { type: "text", "aria-label": "New branch", placeholder: "New branch", hidden: !into.get(), autocapitalize: "off", autocorrect: "off", spellcheck: "false", on: { input: () => into.set(name.value || free) } });
       name.value = into.get() || free;
-      const where = (is, ...label) => el("label", {}, el("input", { type: "radio", name: "where", checked: is === Boolean(into.get()), on: { change: () => {
+      const where = (is, ...label) => el("label", {}, el("input", { type: "radio", name: `where-${verb}`, checked: is === Boolean(into.get()), on: { change: () => {
         name.hidden = !is;
         into.set(is ? name.value || free : "");
       } } }), el("span", {}, label));
@@ -7172,7 +7221,7 @@
         if (fresh) location.assign(`/pr/${at}/new?${new URLSearchParams({ head: fresh, base: branch })}`);
         else await done({ sha, branch }, shown === here);
       }) } }, verb);
-      return el("div", { class: "pad edit" }, over, message, place, name, el("div", { class: "buttons" }, commit, other, status));
+      return el("div", { class: "pad edit", role: "group", tabindex: "-1", "aria-label": verb }, over, message, place, name, el("div", { class: "buttons" }, commit, other, status));
     }
 
     /**
@@ -7241,15 +7290,19 @@
             leaves();
             return;
           }
+          // It is no longer to be renamed either.
+          if (renames) [renames, name] = [false, path];
           write();
           if (roomy()) box.focus();
         } } }, renames && same ? "Cancel" : "Back to the text");
-        const form = committing({ ...where, drop, usual, verb: "Commit", change, done }, again, renames ? field() : null);
+        const over = renames ? field() : null;
+        const form = committing({ ...where, drop, usual, verb: "Commit", change, done }, again, over);
         const drawn = !same && changes(name, text, now);
         bar(drawn && wrapToggle(drawn, true));
         const ended = of.sha && text.endsWith("\n") !== now.endsWith("\n") && el("p", { class: "pad small muted" },
           now.endsWith("\n") ? "It ends with a line break now." : "It does not end with a line break any more.");
         holder.replaceChildren(...present([form, drawn, ended]));
+        (over || form).focus({ preventScroll: true });
         tools.scrollIntoView({ block: "nearest" });
       };
       if (renames) {
