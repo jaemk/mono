@@ -266,8 +266,9 @@ async fn graphql(
                 } } })
             }
             true if query.contains("reviewThreads(first: 100, after: $after)") => {
-                // DWEB-138
+                // DWEB-138, DWEB-25
                 assert!(query.contains("pullRequestReview { id }"));
+                assert!(query.contains(" startDiffSide "));
                 let thread = json!({ "hunk": { "nodes": [{ "diffHunk": "@@\n1\n2\n3\n4\n5" }] } });
                 let after = body["variables"]["after"].as_str();
                 // The last of them is refused.

@@ -430,6 +430,9 @@
     return rows.findIndex((row) => row[side] === thread.line);
   }
 
+  /** Whether `thread` starts on a line of the other side than it ends on: its first number is not one of the last's. */
+  const mixed = (thread) => Boolean(thread.startDiffSide) && thread.startDiffSide !== thread.diffSide;
+
   /** The head's lines among a patch's `rows`, by number: the text of each and the `hunk` it is in. */
   function headLinesOf(rows) {
     const found = new Map();
@@ -2404,7 +2407,7 @@
     const both = el("span", { class: "buttons" });
     /** Offers to commit what the comment suggests, which an edit of it changes. */
     const suggesting = () => {
-      if (!thread || !page || (page.read && !page.whole) || thread.diffSide !== "RIGHT" || thread.isOutdated || !thread.line
+      if (!thread || !page || (page.read && !page.whole) || thread.diffSide !== "RIGHT" || mixed(thread) || thread.isOutdated || !thread.line
         || page.pull.state !== "OPEN") return;
       const batch = page.suggestions;
       const suggested = suggestionOf(comment.body);
@@ -4952,7 +4955,7 @@
           if (list.includes(thread)) list.splice(list.indexOf(thread), 1);
         }
         refresh();
-      }, { suggest: replaced(thread.diffSide, thread.startLine, thread.line) });
+      }, { suggest: !mixed(thread) && replaced(thread.diffSide, thread.startLine, thread.line) });
       boxes.set(thread, box);
       return box;
     }

@@ -9935,6 +9935,15 @@ test("several suggestions are one commit, and later ones move with the lines com
   assert.match(boxes[3].textContent, /Another suggestion for these lines was committed/);
 });
 
+test("a suggestion on lines that start with a removed one is not offered", async () => {
+  const of = (id, startDiffSide) => thread({ id, line: 3, startLine: 2, startDiffSide, comments: { totalCount: 1, nodes: [
+    said("<p>use this</p>", { id: `PRRC_${id}`, body: "```suggestion\nx\n```" })] } });
+  const nodes = [of("both", "RIGHT"), of("mixed", "LEFT")];
+  const { view } = await page("/pr/o/r/7", answers(pull({ headRefOid: COMMIT, reviewThreads: { totalCount: 2, nodes } }), [file("a.rs")]));
+  const offers = [...view.querySelectorAll(".thread")].map((box) => ["Commit suggestion", "Add to batch", "Suggest a change"].map((label) => Boolean(button(box, label))));
+  assert.deepEqual(offers, [[true, true, true], [false, false, false]]);
+});
+
 test("a suggestion is committed as an edit of its comment left it", async () => {
   const block = (text) => `\`\`\`suggestion\n${text}\n\`\`\``;
   const nodes = [block("old"), "Why?", block("third")].map((body, i) => thread({ id: `t${i}`, line: i + 1, comments: { totalCount: 1, nodes: [

@@ -189,7 +189,8 @@ A review comment on the head's lines holding a ` ```suggestion ` block offers "C
 suggestion", which commits the block's text in place of the comment's lines to the head branch,
 only when the branch is still at the commit the page read or made. The lines as they will be are shown
 and asked about first. A comment with more than one such block, or with one where it does not show (in an
-HTML comment, or other HTML), offers none. "Add to batch" keeps it to
+HTML comment, or other HTML), offers none, nor does one on lines that start with a removed one (`startDiffSide`),
+whose number is of the base. "Add to batch" keeps it to
 be committed with others as one commit. A suggestion below lines already committed from the page
 is moved by the lines those added or removed, and one for the same lines is refused. A comment edited on
 the page offers what it suggests then, also in the batch. A box to write
