@@ -141,7 +141,7 @@ test("a visitor's own repo is read in the browser, and once while it stays the s
   project.commit({ "more.rs": lines(30, "more") }, "add more");
   project.push();
   await context.route("**/api/pack/**", async (route) => {
-    await page.getByText("Asking GitHub for it").waitFor();
+    await page.getByText("Waiting for GitHub").waitFor();
     await shot("asking");
     await route.continue();
   });
@@ -156,13 +156,13 @@ test("what cannot be drawn says why, with the choice of another", async () => {
   await signIn();
   await drawn("quarry");
   await page.locator("#repo").selectOption("ann/nothing-private");
-  await page.getByText("This repo has no commits.").waitFor();
+  await page.getByText("This repo doesn't have any commits yet.").waitFor();
   await shot("trouble");
   await page.locator("#repo").selectOption("ann/quarry");
   await drawn("quarry");
 
   await page.goto(`${origin}/?repo=ann/unknown`);
-  await page.getByText("There is no such repo, or your sign in does not reach it.").waitFor();
+  await page.getByText("This repo doesn't exist, or strata doesn't have access to it.").waitFor();
   assert.ok(await page.locator("#repo").isVisible());
   // Its own message is all that went wrong.
   assert.deepEqual(wrong, []);
@@ -179,7 +179,7 @@ test("signing out leaves nothing of a repo in the browser", async () => {
   assert.ok(hub.asked.includes("DELETE /applications/app/token"));
 
   await page.goto(`${origin}/?repo=ann/quarry`);
-  await page.getByText("Sign in to draw ann/quarry.").waitFor();
+  await page.getByText("Sign in to see ann/quarry.").waitFor();
   await page.getByRole("link", { name: "Sign in with GitHub" }).click();
   await page.waitForURL(/\?repo=ann(\/|%2F)quarry$/);
 });
@@ -205,6 +205,28 @@ test("it fits a phone", async () => {
       return document.documentElement.scrollWidth <= innerWidth && time.bottom <= innerHeight;
     });
   assert.ok(await fits());
+
+  // What is picked is said on the screen, from the lists below and from the rock.
+  const said = async (text) => {
+    await page.locator("#picked").getByText(text).waitFor();
+    await page.waitForFunction(() => {
+      const { top, bottom } = document.querySelector("#picked h2").getBoundingClientRect();
+      return top >= 0 && bottom <= innerHeight;
+    });
+  };
+  await page.locator("#gap-list button").first().click();
+  await said(/^Removed [\d,]+ lines, \d+% of the code at the time$/);
+  await page.locator("#ages button").first().click();
+  await said(/on the main branch$/);
+  await page.locator("#ages button").first().click();
+  await page.evaluate(() => scrollTo(0, 0));
+  const rock = await page.locator("#marks").boundingBox();
+  // Near the ground, where every part has layers. The zoom takes half a second to go back.
+  await page.waitForFunction(() => document.querySelector("#whole").hidden);
+  await page.mouse.click(rock.x + rock.width * 0.45, rock.y + rock.height * 0.85);
+  await said(/still in the code$/);
+  await page.evaluate(() => scrollTo(0, 0));
+
   await signIn();
   await drawn("quarry");
   await shot("phone-signed-in");

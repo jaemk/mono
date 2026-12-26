@@ -44,10 +44,10 @@ function open(which) {
   $("earlier").disabled = number === 1;
   $("later").disabled = number === today;
   $("brief").textContent = clean
-    ? "Git merged this one without a conflict, and it is broken all the same. Edit the file until " +
-      "it does what both commits set out to do. Hidden tests check both."
-    : "Two commits changed the same lines, and git gave up. Edit the file until it does what both " +
-      "of them set out to do. Hidden tests check both.";
+    ? "Git merged these two commits without a conflict, but the result is broken. Edit the file so " +
+      "it does what both commits were meant to do. Hidden tests check both."
+    : "Two commits changed the same lines, and git couldn't merge them. Edit the file so it does " +
+      "what both commits were meant to do. Hidden tests check both.";
   $("title").textContent = `${puzzle.title} (${LEVELS[puzzle.level]})`;
   for (const side of ["ours", "theirs"]) {
     $(`${side}-says`).textContent = puzzle.says[side];
@@ -68,6 +68,8 @@ function finish() {
   const play = plays[number];
   const won = solved(play);
   document.body.classList.toggle("merged", won);
+  // Once it is merged there is nothing left to commit, so nothing to start over for.
+  $("reset").hidden = won;
   $("share").hidden = !play?.done;
   $("share").textContent = "Copy the result";
   $("solution").hidden = !play?.done;
