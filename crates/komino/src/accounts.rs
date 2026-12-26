@@ -234,48 +234,79 @@ fn taken_or(e: sqlx::Error) -> ApiError {
     }
 }
 
-/// Check `password` against account `id` from `client`. A wrong one counts
-/// toward locking the account for the client's address after
-/// [`MAX_FAILED_LOGINS`] in a row, and a right one resets that address's
-/// count (ACCT-9). False for a wrong password or an id that is not an
-/// account.
-async fn check_password(db: &DbPool, id: &str, password: &str, client: &Client) -> Result<bool> {
-    let row = sqlx::query(
-        "SELECT p.password_hash, EXISTS (
-             SELECT 1 FROM login_locks l
-             WHERE l.player_id = p.id AND l.addr = $2 AND l.locked_until > now()
-         ) AS locked
-         FROM players p WHERE p.id = $1 AND p.username IS NOT NULL",
+/// Count a wrong password for account `id` from `addr`, which locks the
+/// account for that address at [`MAX_FAILED_LOGINS`] in a row. False if it is
+/// locked.
+async fn count_wrong(db: &DbPool, id: &str, addr: &str) -> Result<bool> {
+    let counted = sqlx::query(
+        "INSERT INTO login_locks (player_id, addr, failures) VALUES ($1, $2, 1)
+         ON CONFLICT (player_id, addr) DO UPDATE SET
+             failures = CASE WHEN login_locks.failures + 1 >= $3
+                 THEN 0 ELSE login_locks.failures + 1 END,
+             locked_until = CASE WHEN login_locks.failures + 1 >= $3
+                 THEN now() + make_interval(secs => $4) END,
+             updated = now()
+         WHERE login_locks.locked_until IS NULL OR login_locks.locked_until <= now()",
     )
     .bind(id)
-    .bind(&client.addr)
+    .bind(addr)
+    .bind(MAX_FAILED_LOGINS)
+    .bind(LOCK_SECS as f64)
+    .execute(db)
+    .await?
+    .rows_affected();
+    Ok(counted == 1)
+}
+
+/// Take back one [`count_wrong`], and the lock if that began it.
+async fn uncount_wrong(db: &DbPool, id: &str, addr: &str) -> Result<()> {
+    sqlx::query(
+        "UPDATE login_locks SET locked_until = NULL,
+             failures = CASE WHEN failures = 0 THEN $3 ELSE failures END - 1
+         WHERE player_id = $1 AND addr = $2",
+    )
+    .bind(id)
+    .bind(addr)
+    .bind(MAX_FAILED_LOGINS)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Check `password` against account `id` from `client`, giving the stored
+/// hash that it matches, or none for a wrong password or an id that is not an
+/// account. It counts as wrong until it is known to be right, so guesses made
+/// at the same time count too, and a right one resets that address's count
+/// (ACCT-9).
+///
+/// The password may be changed while this runs, so what it lets someone do
+/// has to see that the hash is still the account's when it does it.
+async fn check_password(
+    db: &DbPool,
+    id: &str,
+    password: &str,
+    client: &Client,
+) -> Result<Option<String>> {
+    let hash: Option<String> = sqlx::query_scalar(
+        "SELECT password_hash FROM players WHERE id = $1 AND username IS NOT NULL",
+    )
+    .bind(id)
     .fetch_optional(db)
     .await?;
-    let Some(row) = row else {
-        return Ok(false);
+    let Some(hash) = hash else {
+        return Ok(None);
     };
-    if row.get::<bool, _>("locked") {
+    if !count_wrong(db, id, &client.addr).await? {
         return Err(locked());
     }
-    let hash: String = row.get("password_hash");
-    let stale = common::crypto::password_needs_rehash(&hash);
-    if !verify_password(password.to_string(), hash).await? {
-        sqlx::query(
-            "INSERT INTO login_locks (player_id, addr, failures) VALUES ($1, $2, 1)
-             ON CONFLICT (player_id, addr) DO UPDATE SET
-                 failures = CASE WHEN login_locks.failures + 1 >= $3
-                     THEN 0 ELSE login_locks.failures + 1 END,
-                 locked_until = CASE WHEN login_locks.failures + 1 >= $3
-                     THEN now() + make_interval(secs => $4) ELSE login_locks.locked_until END,
-                 updated = now()",
-        )
-        .bind(id)
-        .bind(&client.addr)
-        .bind(MAX_FAILED_LOGINS)
-        .bind(LOCK_SECS as f64)
-        .execute(db)
-        .await?;
-        return Ok(false);
+    match verify_password(password.to_string(), hash.clone()).await {
+        Ok(true) => {}
+        Ok(false) => return Ok(None),
+        // it wasn't looked at
+        Err(e) => {
+            uncount_wrong(db, id, &client.addr).await?;
+            return Err(e);
+        }
     }
     sqlx::query("DELETE FROM login_locks WHERE player_id = $1 AND addr = $2")
         .bind(id)
@@ -286,17 +317,24 @@ async fn check_password(db: &DbPool, id: &str, password: &str, client: &Client) 
         .bind(id)
         .execute(db)
         .await?;
-    if stale {
+    if common::crypto::password_needs_rehash(&hash) {
         // the password is known only now, so this is when it moves to
         // today's rounds (ACCT-23)
-        let hash = hash_password(password.to_string()).await?;
-        sqlx::query("UPDATE players SET password_hash = $2 WHERE id = $1")
-            .bind(id)
-            .bind(&hash)
-            .execute(db)
-            .await?;
+        let new = hash_password(password.to_string()).await?;
+        let moved = sqlx::query(
+            "UPDATE players SET password_hash = $2 WHERE id = $1 AND password_hash = $3",
+        )
+        .bind(id)
+        .bind(&new)
+        .bind(&hash)
+        .execute(db)
+        .await?
+        .rows_affected();
+        if moved == 1 {
+            return Ok(Some(new));
+        }
     }
-    Ok(true)
+    Ok(Some(hash))
 }
 
 /// Check a username and password and start a session (ACCT-5). Wrong
@@ -319,10 +357,22 @@ pub async fn login(
         return Err(unauthorized());
     };
     let id: String = row.get("id");
-    if !check_password(db, &id, password, client).await? {
+    let Some(hash) = check_password(db, &id, password, client).await? else {
         return Err(unauthorized());
-    }
-    let token = new_session(db, &id, client).await?;
+    };
+    let mut tx = db.begin().await?;
+    // still the password, which can't change now until the session is there
+    // for the change to end
+    let same: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM players WHERE id = $1 AND password_hash = $2 FOR NO KEY UPDATE",
+    )
+    .bind(&id)
+    .bind(&hash)
+    .fetch_optional(&mut *tx)
+    .await?;
+    same.ok_or_else(unauthorized)?;
+    let token = new_session(&mut *tx, &id, client).await?;
+    tx.commit().await?;
     let account = Player {
         id,
         name: row.get("name"),
@@ -353,16 +403,22 @@ pub async fn change_password(
         return Err(sign_in_first());
     }
     validate_password(new)?;
-    if !check_password(db, &player.id, current, client).await? {
+    let Some(was) = check_password(db, &player.id, current, client).await? else {
         return Err(wrong_password());
-    }
+    };
     let hash = hash_password(new.to_string()).await?;
     let mut tx = db.begin().await?;
-    sqlx::query("UPDATE players SET password_hash = $2 WHERE id = $1")
-        .bind(&player.id)
-        .bind(&hash)
-        .execute(&mut *tx)
-        .await?;
+    let changed =
+        sqlx::query("UPDATE players SET password_hash = $2 WHERE id = $1 AND password_hash = $3")
+            .bind(&player.id)
+            .bind(&hash)
+            .bind(&was)
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+    if changed != 1 {
+        return Err(wrong_password());
+    }
     sqlx::query("DELETE FROM sessions WHERE player_id = $1")
         .bind(&player.id)
         .execute(&mut *tx)
@@ -384,9 +440,9 @@ pub async fn delete_account(
     if player.username.is_none() {
         return Err(sign_in_first());
     }
-    if !check_password(db, &player.id, password, client).await? {
+    let Some(hash) = check_password(db, &player.id, password, client).await? else {
         return Err(wrong_password());
-    }
+    };
     let mut tx = db.begin().await?;
     models::leave_everywhere(&mut tx, &player.id).await?;
     sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -396,10 +452,16 @@ pub async fn delete_account(
     .bind(&player.id)
     .execute(&mut *tx)
     .await?;
-    sqlx::query("DELETE FROM players WHERE id = $1")
+    // a password changed since the check takes back all of it
+    let deleted = sqlx::query("DELETE FROM players WHERE id = $1 AND password_hash = $2")
         .bind(&player.id)
+        .bind(&hash)
         .execute(&mut *tx)
-        .await?;
+        .await?
+        .rows_affected();
+    if deleted != 1 {
+        return Err(wrong_password());
+    }
     tx.commit().await?;
     Ok(())
 }
@@ -487,15 +549,21 @@ pub async fn new_recovery(
     if player.username.is_none() {
         return Err(sign_in_first());
     }
-    if !check_password(db, &player.id, password, client).await? {
+    let Some(hash) = check_password(db, &player.id, password, client).await? else {
+        return Err(wrong_password());
+    };
+    let code = new_recovery_code()?;
+    let set =
+        sqlx::query("UPDATE players SET recovery_hash = $2 WHERE id = $1 AND password_hash = $3")
+            .bind(&player.id)
+            .bind(recovery_hash(&code))
+            .bind(&hash)
+            .execute(db)
+            .await?
+            .rows_affected();
+    if set != 1 {
         return Err(wrong_password());
     }
-    let code = new_recovery_code()?;
-    sqlx::query("UPDATE players SET recovery_hash = $2 WHERE id = $1")
-        .bind(&player.id)
-        .bind(recovery_hash(&code))
-        .execute(db)
-        .await?;
     Ok(code)
 }
 
@@ -551,23 +619,25 @@ pub async fn change_username(
         return Err(sign_in_first());
     };
     let username = validate_username(username)?;
-    if !check_password(db, &player.id, password, client).await? {
+    let Some(hash) = check_password(db, &player.id, password, client).await? else {
         return Err(wrong_password());
-    }
+    };
     if &username == old {
         return Ok(player.clone());
     }
     let mut tx = db.begin().await?;
-    let name: String = sqlx::query_scalar(
+    let name: Option<String> = sqlx::query_scalar(
         "UPDATE players SET username = $2,
              name = CASE WHEN name = username THEN $2 ELSE name END
-         WHERE id = $1 RETURNING name",
+         WHERE id = $1 AND password_hash = $3 RETURNING name",
     )
     .bind(&player.id)
     .bind(&username)
-    .fetch_one(&mut *tx)
+    .bind(&hash)
+    .fetch_optional(&mut *tx)
     .await
     .map_err(taken_or)?;
+    let name = name.ok_or_else(wrong_password)?;
     models::notify_rooms_of(&mut tx, &player.id).await?;
     tx.commit().await?;
     Ok(Player {
