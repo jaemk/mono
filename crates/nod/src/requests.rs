@@ -47,8 +47,8 @@ pub const MAX_PARK_DAYS: i64 = 366;
 pub const PARK_DAYS: [i32; 3] = [7, 30, 90];
 
 /// The most a member may have open, ask for in a day, and log in a day, and
-/// the most comments and entries of any kind that members may add to one
-/// request (NOD-72). Nobody shopping gets near them.
+/// the most comments and entries of any kind that each may add to one request
+/// (NOD-72). Nobody shopping gets near them.
 pub const MAX_OPEN: i64 = 200;
 pub const MAX_ASKS_A_DAY: i64 = 100;
 pub const MAX_SMALL_A_DAY: i64 = 200;
@@ -180,6 +180,16 @@ macro_rules! decided_by {
 }
 pub(crate) use decided_by;
 
+/// The SQL for which version of request `r` there is now: the last event that
+/// changed what is asked for (NOD-17).
+macro_rules! version {
+    () => {
+        "(SELECT max(v.id) FROM request_events v WHERE v.request_id = r.id
+        AND v.kind IN ('asked', 'edited', 'sent_back'))"
+    };
+}
+pub(crate) use version;
+
 /// A request's json for `$1`, the viewing member. The gift mark shows only
 /// to the requester's partner (NOD-25). `nudge_after` is when the requester
 /// may nudge: two days since it began to wait, or since the last nudge
@@ -197,12 +207,17 @@ pub(crate) use decided_by;
 /// no-buy to be over, rather than for its own cooling off (NOD-74).
 /// `decided_by` is who said yes or no last. `todos` is what had to be done
 /// first, or null, and `todo_check` whether the approver checks it (NOD-79).
+/// `version` is another one after each edit, for a yes to say what it is to
+/// (NOD-17).
 pub const REQUEST_JSON: &str = concat!(
     "(jsonb_build_object(
     'id', r.id, 'requester_id', r.requester_id,
     'requester', (SELECT name FROM members WHERE id = r.requester_id),
     'mine', r.requester_id = $1,
     'title', r.title, 'price_cents', r.price_cents, 'every', r.every, 'category', r.category,
+    'version', ",
+    version!(),
+    ",
     'link', r.link, 'why', r.why, 'replaces', r.replaces, 'use', r.use_freq,
     'checked', r.checked_used, 'state', r.state, 'asked_at', r.asked_at,
     'decide_after', r.decide_after, 'approved_cents', r.approved_cents,
@@ -485,19 +500,25 @@ pub async fn event(
     kind: &str,
     data: Value,
 ) -> Result<()> {
-    if by.is_some() {
+    if let Some(me) = by {
+        // each has their own, so neither can use up the other's
         let (all, comments): (i64, i64) = sqlx::query_as(
             "SELECT count(*), count(*) FILTER (WHERE kind = 'comment')
-             FROM request_events WHERE request_id = $1 AND member_id IS NOT NULL",
+             FROM request_events WHERE request_id = $1 AND member_id = $2",
         )
         .bind(request)
+        .bind(me.id())
         .fetch_one(&mut *conn)
         .await?;
         if kind == "comment" && comments >= MAX_COMMENTS {
-            return Err(full("there's no room for more comments on this one"));
+            return Err(full(
+                "there's no room for more comments from you on this one",
+            ));
         }
         if all >= MAX_EVENTS {
-            return Err(full("too much has happened to this one to change it again"));
+            return Err(full(
+                "you've changed this one too many times to change it again",
+            ));
         }
     }
     let agent = by.and_then(|me| me.agent.as_deref());
@@ -845,6 +866,10 @@ pub struct Decision {
     /// `year`, and once without it (NOD-54).
     #[serde(default)]
     pub every: Option<String>,
+    /// For `yes`, `up_to`, and `todo`: the `version` the approver was looking
+    /// at. One edited since, in any way, is refused like another price.
+    #[serde(default)]
+    pub version: Option<i64>,
     /// For `todo`: what the requester has to do first (NOD-79).
     #[serde(default)]
     pub todos: Vec<String>,
@@ -859,8 +884,9 @@ pub struct Decision {
 }
 
 impl Decision {
-    /// Refuse a yes to a price other than the one `r` has now (NOD-17).
-    fn check_seen(&self, r: &Req) -> Result<()> {
+    /// Refuse a yes to a price or a version other than the one `r`, which is
+    /// locked, has now (NOD-17).
+    async fn check_seen(&self, conn: &mut PgConnection, r: &Req) -> Result<()> {
         let every = Every::asked(self.every.as_deref())?;
         if self
             .price_cents
@@ -870,6 +896,19 @@ impl Decision {
                 "the price is {} now, look again",
                 per(r.price_cents, r.every)
             )));
+        }
+        if self.version.is_some() {
+            let now: Option<i64> = sqlx::query_scalar(concat!(
+                "SELECT ",
+                version!(),
+                " FROM requests r WHERE r.id = $1"
+            ))
+            .bind(r.id)
+            .fetch_one(&mut *conn)
+            .await?;
+            if now != self.version {
+                return Err(changed("it was edited since, look again"));
+            }
         }
         Ok(())
     }
@@ -971,7 +1010,7 @@ pub async fn decide(db: &DbPool, me: &Me, id: i64, d: &Decision) -> Result<()> {
             if !r.is(&["waiting", "todo"]) {
                 return Err(not_now(&r));
             }
-            d.check_seen(&r)?;
+            d.check_seen(&mut tx, &r).await?;
             if r.is(&["todo"]) && !d.anyway {
                 return Err(changed("not all of it is done, look again"));
             }
@@ -1006,7 +1045,7 @@ pub async fn decide(db: &DbPool, me: &Me, id: i64, d: &Decision) -> Result<()> {
             if !r.is(&["waiting", "todo"]) {
                 return Err(not_now(&r));
             }
-            d.check_seen(&r)?;
+            d.check_seen(&mut tx, &r).await?;
             let check = d.check.unwrap_or(true);
             let Some(list) = todos::set(&mut tx, &r, &d.todos, check).await? else {
                 return Ok(());

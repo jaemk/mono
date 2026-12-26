@@ -84,7 +84,7 @@ test("a push shows each notification the device hasn't shown", async () => {
   assert.deepEqual(sw.shown, [{ title: "Alex said yes", ...note(4) }, { title: "Alex said yes", ...note(5) }]);
 });
 
-const ASK = { id: 4, price_cents: 4500, price: "$45" };
+const ASK = { id: 4, price_cents: 4500, price: "$45", version: 71 };
 
 /** Press `action` on a notification about request 4; `reply` is the
  *  server's answer. */
@@ -99,7 +99,7 @@ async function press(action, reply, data = { url: "/nod/r/4", ask: ASK }) {
 
 test("a request to decide on has buttons that say what they approve", async () => {
   const sw = worker({ fetch: async () => ({ ok: true, json: async () => ({ notifications: [
-    { id: 9, request_id: 4, title: "Alex asked for a lamp", body: "$40", url: "/nod/r/4", decide: { price_cents: 4500, price: "$45" } },
+    { id: 9, request_id: 4, title: "Alex asked for a lamp", body: "$40", url: "/nod/r/4", decide: { price_cents: 4500, price: "$45", version: 71 } },
   ] }) }) });
   await sw.fire("push");
   assert.deepEqual(sw.shown[0].actions, [{ action: "yes", title: "yes, $45" }, { action: "later", title: "not now, 1 week" }]);
@@ -109,7 +109,7 @@ test("a request to decide on has buttons that say what they approve", async () =
 test("the buttons decide without opening nod, and can be undone", async () => {
   const lamp = async () => ({ ok: true, json: async () => ({ title: "Lamp", requester: "Alex" }) });
   let sw = await press("yes", lamp);
-  assert.deepEqual(sw.posts, [{ url: "/nod/api/requests/4/decide", type: "application/json", body: { decision: "yes", price_cents: 4500 } }]);
+  assert.deepEqual(sw.posts, [{ url: "/nod/api/requests/4/decide", type: "application/json", body: { decision: "yes", price_cents: 4500, version: 71 } }]);
   assert.equal(sw.shown[0].title, "Approved: Lamp");
   assert.equal(sw.shown[0].body, "$45. Alex can buy it.");
   assert.deepEqual(sw.shown[0].actions, [{ action: "undo", title: "undo" }]);

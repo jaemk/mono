@@ -79,8 +79,12 @@ pub struct Resources {
     pub limiter: common::auth::Limiter,
     /// Households created per client address (NOD-72).
     pub signups: common::auth::Limiter,
-    /// Requests per member, and those of their agents apart (NOD-72).
+    /// Requests per member at once, and those of their agents apart (NOD-72).
     pub pace: common::auth::Limiter,
+    /// The same over a day.
+    pub long_pace: common::auth::Limiter,
+    /// Times that a member's agents are given new tokens (NOD-72).
+    pub renewals: common::auth::Limiter,
     /// Copies of their data per member (NOD-72).
     pub copies: common::auth::Limiter,
     /// Woken when notifications were written, so they are pushed soon.

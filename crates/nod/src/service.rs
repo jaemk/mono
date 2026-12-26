@@ -1,6 +1,7 @@
 use axum::{
-    extract::FromRef,
+    extract::{DefaultBodyLimit, FromRef},
     http::{header, HeaderValue},
+    middleware::from_fn,
     routing::{get, post},
     Router,
 };
@@ -35,6 +36,10 @@ const PAGES: [&str; 18] = [
     "/join/{token}",
     "/reset/{token}",
 ];
+
+/// The most that may be sent at once: many times the longest request, with
+/// every field as long as it can be (NOD-72).
+const MAX_BODY_BYTES: usize = 64 * 1024;
 
 pub fn router<S>(_state: S) -> Router<S>
 where
@@ -94,15 +99,6 @@ where
             "/api/connect",
             get(handlers::connect_info).post(handlers::connect),
         )
-        .route("/oauth/register", post(agents::register))
-        .route("/oauth/token", post(agents::give_token))
-        .route("/oauth/revoke", post(agents::revoke))
-        // an app may look next to the address it was given
-        .route(
-            "/mcp/.well-known/oauth-authorization-server",
-            get(agents::server_metadata),
-        )
-        .route("/mcp", get(mcp::visit).post(mcp::answer))
         .route(
             "/api/rules",
             get(handlers::get_rules).post(handlers::set_partner_rules),
@@ -164,11 +160,25 @@ where
         .route("/api/push/key", get(handlers::push_key))
         .route("/api/push/subscribe", post(handlers::push_subscribe))
         .route("/api/push/unsubscribe", post(handlers::push_unsubscribe))
-        .route("/sw.js", get(handlers::service_worker));
+        .layer(from_fn(handlers::same_site));
+    // for apps, which may ask from a page of their own
+    let apps = Router::new()
+        .route("/oauth/register", post(agents::register))
+        .route("/oauth/token", post(agents::give_token))
+        .route("/oauth/revoke", post(agents::revoke))
+        // an app may look next to the address it was given
+        .route(
+            "/mcp/.well-known/oauth-authorization-server",
+            get(agents::server_metadata),
+        )
+        .route("/mcp", get(mcp::visit).post(mcp::answer));
     // no page or answer is for caches, and nothing for search engines (NOD-3)
     // but the public page (NOD-77), which says so itself
     pages
         .merge(api)
+        .merge(apps)
+        .route("/sw.js", get(handlers::service_worker))
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(SetResponseHeaderLayer::if_not_present(
             header::CACHE_CONTROL,
             HeaderValue::from_static("private, no-store"),
@@ -184,6 +194,10 @@ where
             header::HeaderName::from_static("x-robots-tag"),
             HeaderValue::from_static("noindex"),
         ))
+        .layer(SetResponseHeaderLayer::overriding(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ))
 }
 
 /// nod on its own host, all of it (NOD-73). `state` is one from
@@ -195,6 +209,11 @@ pub fn own_site(state: State) -> Router {
         .layer(SetResponseHeaderLayer::overriding(
             header::X_FRAME_OPTIONS,
             HeaderValue::from_static("DENY"),
+        ))
+        // a year, for this host alone (NOD-80)
+        .layer(SetResponseHeaderLayer::overriding(
+            header::STRICT_TRANSPORT_SECURITY,
+            HeaderValue::from_static("max-age=31536000"),
         ))
         .with_state(state)
 }
@@ -301,6 +320,10 @@ const STATEMENT_TIMEOUT: Duration = Duration::from_secs(15);
 /// (NOD-72).
 pub const PACE_BURST: f64 = 240.0;
 const PACE_REFILL_SECS: f64 = 1.0;
+/// The same over a day, which holds what one can write to the database by
+/// going at that pace all along. A page left open asks once a minute.
+const LONG_PACE_BURST: f64 = 3_000.0;
+const LONG_PACE_REFILL_SECS: f64 = 20.0;
 
 pub async fn init(config: crate::Config) -> anyhow::Result<State> {
     let push = crate::push::Pusher::new(&config)?;
@@ -313,6 +336,8 @@ pub async fn init(config: crate::Config) -> anyhow::Result<State> {
         limiter: Default::default(),
         signups: common::auth::Limiter::new(accounts::SIGNUP_BURST, accounts::SIGNUP_REFILL_SECS),
         pace: common::auth::Limiter::new(PACE_BURST, PACE_REFILL_SECS),
+        long_pace: common::auth::Limiter::new(LONG_PACE_BURST, LONG_PACE_REFILL_SECS),
+        renewals: common::auth::Limiter::new(agents::RENEW_BURST, agents::RENEW_REFILL_SECS),
         copies: common::auth::Limiter::new(export::BURST, export::REFILL_SECS),
         pushes: Default::default(),
         push,

@@ -86,7 +86,7 @@ test("mine lists subscriptions and what they cost a year", async (t) => {
   assert.match(text, /Netflix next paid Jan 14 \$15 a month/);
   assert.match(text, /A course free until Dec 30 \$40 a year/);
   assert.match(text, /\$50 of \$200, \$30 approved, \$40 to renew/);
-  assert.equal(p.q(".allow-bar .due").getAttribute("style"), "width:20.0%");
+  assert.equal(p.q(".allow-bar .due").style.width, "20%");
   assert.equal(p.qa(".worth").length, 0);
 });
 

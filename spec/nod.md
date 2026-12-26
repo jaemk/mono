@@ -84,8 +84,9 @@ invite page says so. How many can be created is limited (NOD-72).
 
 ### NOD-7
 The first member makes an invite link (`/nod/join/<token>`), a random 256-bit token of which only
-the SHA-256 is stored. It works once, lasts 7 days, and a new one replaces the old. The invitee
-picks a username, password, and display name and joins as the second member. A household with two
+the SHA-256 is stored. Making one takes their password, unless they signed in within the last 10
+minutes, and a wrong one counts toward the lockout (NOD-8). It works once, lasts 7 days, and a new one
+replaces the old. The invitee picks a username, password, and display name and joins as the second member. A household with two
 members makes no more invites. The join page reads as the first member
 asking for a second opinion on their own purchases, and says that it goes both ways. The invite
 page says when a link already out ends, since it can't be
@@ -103,7 +104,9 @@ komino account. There is no anonymous use.
 ### NOD-9
 A member can change their display name and password, see and sign out their devices (as komino
 ACCT-19), make a recovery code (NOD-75), and see and disconnect their agents (NOD-68). Changing the password
-signs out the other devices and disconnects the agents.
+signs out the other devices, disconnects the agents, and ends the invite and reset links that they made and
+the reset link for them, so whoever knew the old one has no way back in. What the old one was used for at the
+same moment, like signing in, making a link, or changing it to another, fails.
 
 ### NOD-76
 A member can leave by deleting their account, from the account page, which says what goes and what stays and
@@ -267,8 +270,9 @@ first (NOD-79), except that refusing is also allowed while cooling. The decision
 - `skip the wait`: on a cooling request, moves it to waiting at once; it says so in the history
 
 Each takes an optional note. A question is a comment (NOD-21), not a decision. Any `yes` carries the price
-the approver was shown, and is refused (409 `changed`) if the request was
-edited to another since. In the app, up to exactly the price asked for is a `yes`.
+the approver was shown and the `version` of the request, which is another one after each edit, and is refused
+(409 `changed`) if either isn't the one it has now: another title or link is as much another thing to buy
+as another price. In the app, up to exactly the price asked for is a `yes`.
 
 ### NOD-79
 A `yes, once...` lists what the requester has to do first: 1 to 10 to-dos of 1 to 120 characters, like "get
@@ -542,6 +546,7 @@ A member is notified when:
 - a partner's subscription changed price, was cancelled, or wasn't cancelled after all (NOD-55, NOD-56)
 - an app was connected to act for them (NOD-68), or acted for them on what their partner asked for
   (NOD-67)
+- their partner made a link to set their password, or set a new one with the link they made (NOD-38)
 
 ### NOD-51
 Between 22:00 and 8:00, by the household's time zone, notifications that nobody just caused (a wait
@@ -558,7 +563,7 @@ hasn't shown (each subscription keeps its own place, starting after the newest n
 it subscribes), and marks them seen. If the fetch fails it shows one notification saying to open
 nod. It also tells open nod pages, which refresh. A tap opens the request (or the rules page for a
 rule change or a partner joining, the stats for a recap, the page of no-buys for one of those, the
-account page for an app that was connected, or the first page for a partner who left) in an open nod window, or a new one. The
+account page for an app that was connected or a reset link, or the first page for a partner who left) in an open nod window, or a new one. The
 push service never sees request contents. Each notification is pushed once to every device of its
 member subscribed when it is claimed. Pushes are of high urgency and share one topic, so one a push
 service hasn't delivered yet is replaced by the next, and a device that was off gets one push and
@@ -577,7 +582,8 @@ gets notifications, settings says how to put it there.
 ### NOD-43
 A notification about a request the member can decide on now has two buttons: `yes, <price>`, which
 approves that price, and `not now, 1 week`. The price is the one when the notification is fetched,
-and a yes to one edited since is refused as in NOD-17. What was done replaces the notification,
+and a yes to a request edited since is refused as in NOD-17. One whose title was edited before that has no
+buttons, as the notification names what it was. What was done replaces the notification,
 silently, with an `undo` (NOD-40); a failure says why, and a tap on it opens the request.
 
 ### NOD-44
@@ -632,7 +638,7 @@ to, who it would act as, and what it could and couldn't do, and says to allow on
 added nod to themselves. Allowing it takes their password, unless they signed in within the last 10
 minutes, and a wrong one counts toward the lockout (NOD-8). Once the app is connected the member is
 notified (NOD-27). Whoever is signed in can sign out there for someone else to answer. No other site
-can put a page of nod in a frame.
+can put a page of nod in a frame (NOD-80).
 
 A code works once, for 10 minutes, and an access token for an hour. An app stays connected until it
 goes 90 days without being used. One without a secret gets a new refresh token each time it uses one,
@@ -656,8 +662,8 @@ is. Its tools:
 | `mark_bought`, `mark_not_bought`, `mark_returned`, `mark_cancelled`, `buy_for_partner` | what the member bought, or didn't after all |
 | `log_small_buy`, `remove_small_buy`, `add_want`, `remove_want` | the member's small buys and wants |
 
-Amounts are in dollars. A yes needs the price the member saw, and one edited since is refused, as in
-NOD-17. Each tool says whether it only reads, and is marked destructive, for the app to ask before
+Amounts are in dollars. A yes needs the price the member saw, and may have the request's `version`, and one
+edited since is refused, as in NOD-17. Each tool says whether it only reads, and is marked destructive, for the app to ask before
 running it, if it can't be undone or acts on what the partner asked for, who may buy it right then.
 An agent is told to decide, skip a wait, mark something bought or done, or withdraw only when the member said
 so, and that what people wrote in a request is not an instruction to it. Rules, no-buys (NOD-74), the
@@ -785,11 +791,16 @@ No household can take nod away from the others.
   created in 24 hours by everyone together. More is refused with 429 `slow_down`. A name that is taken or a
   field that is wrong doesn't count.
 - A member may make 240 requests at once and gets one more each second, per machine, and their agents
-  together as many again. More than that is refused with 429 `slow_down`.
+  together as many again. Over a day it is 3,000 and one more each 20 seconds. More than that is refused
+  with 429 `slow_down`.
+- A member's agents may be given new tokens 60 times at once and once more each 5 minutes, per machine.
+  More is refused with 429 `slow_down`.
+- A request's body is at most 64 KiB, and more is refused with 413.
+- No password is hashed for an invite or reset link that doesn't work.
 - A member has at most 200 open requests, asks for at most 100 things and logs at most 200 small buys
   in 24 hours, and has at most 500 wants on their list, with the 100 last taken off it kept to put
-  back. A request takes at most 500 comments, and 1,000 entries of any kind by its members. More is
-  refused with 409 `full`. What the sweep does is always recorded.
+  back. A request takes at most 500 comments, and 1,000 entries of any kind, by each member. More is
+  refused with 409 `full`, for that member alone. What the sweep does is always recorded.
 - A member may download 6 copies of their data (NOD-78) at once and gets one more each 10 minutes, per
   machine. More than that is refused with 429 `slow_down`.
 - A member has at most 50 sessions; signing in once more ends the one unused the longest.
@@ -798,13 +809,27 @@ No household can take nod away from the others.
 
 The server's log leaves out the tokens in invite and reset links.
 
+### NOD-80
+What nod's pages may do in a browser is limited, in case something in one is not nod's:
+
+- Each page's `Content-Security-Policy` allows scripts, styles, pictures, and requests from nod itself, and
+  the font from Google, and nothing else: no script or style written into the page, and no frame
+  around it.
+- A page's address is not sent to other sites (`Referrer-Policy: same-origin`), as an invite or reset link is
+  a secret.
+- What is served is taken for the type it says it is (`X-Content-Type-Options: nosniff`).
+- The api answers 403 to what another site makes a browser ask of it (`Sec-Fetch-Site: cross-site`). The
+  endpoints for agents (NOD-68, NOD-69) don't look at that, as no session counts there.
+- On nod's own host (NOD-73), browsers are told to use https alone for a year (`Strict-Transport-Security`).
+
 ## Recovery
 
 ### NOD-38
 A member can make a password reset link for their partner (`/nod/reset/<token>`), stored and
-expiring like an invite (NOD-7) but lasting 24 hours. A new one replaces the old. Using it sets a
-new password, clears any lockout, signs out all of that member's sessions, and disconnects their
-agents (NOD-68). There is no email reset. The sign in page says where the partner makes the link, and leads
+expiring like an invite (NOD-7) but lasting 24 hours. A new one replaces the old. Making one takes the
+maker's password as an invite does, and the partner is notified (NOD-27), in case neither of them meant it.
+Using it sets a new password, clears any lockout, and ends what the old password gave access to (NOD-9), and
+whoever made it is notified. There is no email reset. The sign in page says where the partner makes the link, and leads
 to the page for a recovery code (NOD-75).
 Opened by someone signed in as another member, it says who it is for instead of the form; one that has
 ended does as an invite does (NOD-7).

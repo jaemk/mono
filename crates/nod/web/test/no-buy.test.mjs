@@ -129,7 +129,7 @@ test("the page says who can end one, and how the past ones went", async (t) => {
   assert.equal(own.querySelectorAll("button").length, 0);
   assert.match(p.text(), /Your no-buy day 3 of 10 Until Dec 23, 2 purchases for \$45 so far\. Only Alex can end it early\./);
   assert.match(p.text(), /Alex's no-buy day 1 of 1 Until tonight, nothing bought so far\. end it early/);
-  assert.equal(own.querySelector(".this").getAttribute("style"), "width:30.0%");
+  assert.equal(own.querySelector(".this").style.width, "30%");
   assert.equal(p.qa("#no-buy-form").length, 0, "both have one");
   assert.match(p.text(".smalls"), /^Nov 1 to Nov 30 30 days, nothing bought, \$320 asked for but not spent you Oct 1 to Oct 3 ended early after 3 days, 1 purchase for \$9 Alex$/);
 

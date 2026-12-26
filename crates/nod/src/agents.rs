@@ -16,7 +16,7 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine,
 };
-use common::auth::{new_token, token_hash};
+use common::auth::{new_token, token_hash, Limiter};
 use common::db::DbPool;
 use reqwest::Url;
 use serde::Deserialize;
@@ -33,6 +33,11 @@ pub const CONNECTED_DAYS: i32 = 90;
 /// How long a replaced refresh token still works, for an app that never got
 /// the new one.
 const REPLACED_MINUTES: i32 = 10;
+/// How often the agents of a member may use their refresh tokens, each of which
+/// is remembered once it's replaced (NOD-72). An app does when its access
+/// token has ended, so once an hour.
+pub const RENEW_BURST: f64 = 60.0;
+pub const RENEW_REFILL_SECS: f64 = 300.0;
 /// How long an app nobody has connected stays registered.
 const REGISTERED_DAYS: i32 = 90;
 /// How many of those there may be. Anyone can register one, so this is what
@@ -528,7 +533,9 @@ pub async fn give_token(
     let mut tx = conn.begin().await?;
     let given = match req.grant_type.as_str() {
         "authorization_code" => use_code(&mut tx, &client, &req).await?,
-        "refresh_token" => use_refresh(&mut tx, &client, &req.refresh_token).await?,
+        "refresh_token" => {
+            use_refresh(&mut tx, &state.renewals, &client, &req.refresh_token).await?
+        }
         _ => {
             return Err(refused(
                 "unsupported_grant_type",
@@ -651,13 +658,14 @@ async fn connect(
 /// app is disconnected (RFC 9700).
 async fn use_refresh(
     conn: &mut PgConnection,
+    renewals: &Limiter,
     client: &AppClient,
     refresh: &str,
 ) -> OauthResult<Option<(i64, String)>> {
     let hash = token_hash(refresh);
     // the agent is locked before its tokens, as when it's disconnected
-    let agent: Option<i64> = sqlx::query_scalar(
-        "SELECT a.id FROM agent_tokens t JOIN agents a ON a.id = t.agent_id
+    let agent: Option<(i64, i64)> = sqlx::query_as(
+        "SELECT a.id, a.member_id FROM agent_tokens t JOIN agents a ON a.id = t.agent_id
          WHERE t.token_hash = $1 AND t.kind = 'refresh' AND t.expires > now()
              AND a.client_id = $2
          FOR UPDATE OF a",
@@ -666,9 +674,16 @@ async fn use_refresh(
     .bind(&client.id)
     .fetch_optional(&mut *conn)
     .await?;
-    let Some(agent) = agent else {
+    let Some((agent, member)) = agent else {
         return Ok(None);
     };
+    if !renewals.take(&member.to_string(), std::time::Instant::now()) {
+        return Err(OauthError {
+            status: StatusCode::TOO_MANY_REQUESTS,
+            code: "slow_down",
+            message: "too many new tokens, try again in a few minutes".to_string(),
+        });
+    }
     let rotates = client.rotates();
     let copied: Option<bool> = sqlx::query_scalar(
         "UPDATE agent_tokens SET

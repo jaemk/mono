@@ -161,7 +161,7 @@ test("a goal is set, shown on home, and removed", async (t) => {
   await p.click("mine", "#tabs");
   assert.equal(p.confirms.length, 0, "it was saved");
   assert.match(p.text(".summary"), /Saving for A weekend away \$225 of \$900/);
-  assert.equal(p.q(".goal .more").getAttribute("style"), "width:25.0%");
+  assert.equal(p.q(".goal .more").style.width, "25%");
 
   await p.click("A weekend away");
   await p.click("stop saving for it");
@@ -184,7 +184,7 @@ test("a goal that isn't saved isn't lost without asking, nor removed", async (t)
 test("a goal that's reached is asked for", async (t) => {
   const p = await boot({ routes: { "GET /nod/api/home": [200, home({ goal: { ...TRIP, kept_cents: 95000 } })] } });
   t.after(p.stop);
-  assert.equal(p.q(".goal .more").getAttribute("style"), "width:100.0%");
+  assert.equal(p.q(".goal .more").style.width, "100%");
   assert.match(p.text(".goal"), /That's enough for it\. ask for it/);
   await p.click("ask for it");
   assert.equal(p.q('[name="title"]').value, "A weekend away");

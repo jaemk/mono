@@ -302,8 +302,8 @@ test("stats chart what was spent each month", async (t) => {
   // from the first month with something in it
   assert.deepEqual(columns.map((c) => c.textContent).join(""), "MAMJJASOND");
   assert.equal(columns[0].getAttribute("aria-label"), "Mar: $50");
-  assert.deepEqual(columns.map((c) => c.querySelector(".col span")).filter(Boolean).map((b) => b.getAttribute("style")),
-    ["height:25.0%", "height:5.0%", "height:100.0%"]);
+  assert.deepEqual(columns.map((c) => c.querySelector(".col span")).filter(Boolean).map((b) => b.style.height),
+    ["25%", "5%", "100%"]);
   const figure = () => page.text(".chart-figure");
   const picked = () => columns.filter((c) => c.getAttribute("aria-pressed") === "true").map((c) => c.getAttribute("aria-label"));
   assert.equal(figure(), "$200 spent in Dec $25 small");

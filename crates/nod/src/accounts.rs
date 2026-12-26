@@ -3,7 +3,9 @@
 //! follow komino's accounts (ACCT-3 to ACCT-6, ACCT-9, ACCT-22, ACCT-23).
 
 use crate::error::{ApiError, Result};
+use crate::notify::{self, Note};
 use crate::rules::{self, Rules};
+use crate::Resources;
 use axum::http::StatusCode;
 use common::auth::{Client, HashError, Limiter};
 use common::db::DbPool;
@@ -198,15 +200,16 @@ pub fn check_limit(limiter: &Limiter, addr: Option<&str>) -> Result<()> {
     }
 }
 
-/// Count a request against what `me` may make, or what their agents may for
-/// them, as `429 slow_down` when it's too many at once (NOD-72).
-pub fn check_pace(pace: &Limiter, me: &Me) -> Result<()> {
+/// Count a request against what `me` may make at once and over a day, or what
+/// their agents may for them, as `429 slow_down` when it's too many (NOD-72).
+pub fn check_pace(limits: &Resources, me: &Me) -> Result<()> {
     let who = if me.agent.is_some() {
         "agents"
     } else {
         "member"
     };
-    if pace.take(&format!("{who} {}", me.id()), std::time::Instant::now()) {
+    let (who, now) = (format!("{who} {}", me.id()), std::time::Instant::now());
+    if limits.pace.take(&who, now) && limits.long_pace.take(&who, now) {
         return Ok(());
     }
     Err(ApiError::new(
@@ -464,27 +467,32 @@ async fn renew_recovery(conn: &mut PgConnection, member: i64) -> Result<Option<S
     Ok((had == 1).then_some(code))
 }
 
-/// A one-time link: a fresh token whose hash replaces the household's
-/// invite, or the member's reset.
+/// A one-time link that `me` makes from `session`: a fresh token whose hash
+/// replaces the household's invite, or the member's reset.
 async fn make_link(
-    db: &DbPool,
+    conn: &mut PgConnection,
     kind: &str,
-    household: i64,
+    me: &Me,
+    session: &str,
     member: Option<i64>,
-    made_by: i64,
     hours: i32,
 ) -> Result<String> {
     let token = common::auth::new_token().map_err(|_| ApiError::internal("link"))?;
-    let mut tx = db.begin().await?;
+    // a link doesn't outlive the account or the password it was made with, so
+    // it isn't made once either is gone (NOD-9, NOD-76)
+    take_turn(conn, me).await?;
+    if just_signed_in(conn, session).await?.is_none() {
+        return Err(ApiError::unauthorized("sign in first"));
+    }
     match member {
         Some(m) => sqlx::query("DELETE FROM links WHERE kind = $1 AND member_id = $2")
             .bind(kind)
             .bind(m),
         None => sqlx::query("DELETE FROM links WHERE kind = $1 AND household_id = $2")
             .bind(kind)
-            .bind(household),
+            .bind(me.household()),
     }
-    .execute(&mut *tx)
+    .execute(&mut *conn)
     .await?;
     sqlx::query(
         "INSERT INTO links (token_hash, kind, household_id, member_id, made_by, expires)
@@ -492,67 +500,89 @@ async fn make_link(
     )
     .bind(common::auth::token_hash(&token))
     .bind(kind)
-    .bind(household)
+    .bind(me.household())
     .bind(member)
-    .bind(made_by)
+    .bind(me.id())
     .bind(hours)
-    .execute(&mut *tx)
+    .execute(&mut *conn)
     .await?;
-    tx.commit().await?;
     Ok(token)
 }
 
 /// Make the household's invite link token, replacing an earlier one
 /// (NOD-7). A household that already has two members makes none.
-pub async fn make_invite(db: &DbPool, me: &Me) -> Result<String> {
+pub async fn make_invite(db: &DbPool, me: &Me, session: &str) -> Result<String> {
     if me.partner.is_some() {
         return Err(ApiError::conflict("your household already has two members"));
     }
-    make_link(
-        db,
-        "invite",
-        me.household(),
-        None,
-        me.id(),
-        INVITE_DAYS * 24,
-    )
-    .await
+    let mut tx = db.begin().await?;
+    let token = make_link(&mut tx, "invite", me, session, None, INVITE_DAYS * 24).await?;
+    tx.commit().await?;
+    Ok(token)
 }
 
-/// Make a reset link token for the partner's password (NOD-38).
-pub async fn make_reset(db: &DbPool, me: &Me) -> Result<String> {
+/// Make a reset link token for the partner's password, and tell them, in case
+/// it isn't their partner who made it or they didn't ask for it (NOD-38).
+pub async fn make_reset(db: &DbPool, me: &Me, session: &str) -> Result<String> {
     let partner = me.partner()?.id;
-    make_link(
-        db,
-        "reset",
-        me.household(),
-        Some(partner),
-        me.id(),
-        RESET_HOURS,
-    )
-    .await
+    let mut tx = db.begin().await?;
+    let token = make_link(&mut tx, "reset", me, session, Some(partner), RESET_HOURS).await?;
+    let note = Note {
+        member: partner,
+        kind: "reset",
+        request: None,
+        title: format!("{} made a link to set your password", me.member.name),
+        body: format!(
+            "It works for {RESET_HOURS} hours. If you didn't ask for it, change your password, which ends it."
+        ),
+    };
+    notify::add(&mut tx, note).await?;
+    tx.commit().await?;
+    Ok(token)
 }
 
-/// The live link behind `token`: its household, the member a reset is for,
-/// and who made it.
-async fn live_link(
-    conn: &mut PgConnection,
-    kind: &str,
-    token: &str,
-    lock: bool,
-) -> Result<Option<(i64, Option<i64>, String)>> {
+/// A link that still works.
+struct Link {
+    household: i64,
+    /// Whose password a reset sets.
+    member: Option<i64>,
+    /// Who made it, and their name.
+    maker: i64,
+    from: String,
+}
+
+/// The live link behind `token`, `404` without one. Whoever made it, and
+/// whoever a reset is for, is still here.
+async fn live_link(conn: &mut PgConnection, kind: &str, token: &str, lock: bool) -> Result<Link> {
     let sql = format!(
-        "SELECT l.household_id, l.member_id, m.name AS made_by
-         FROM links l JOIN members m ON m.id = l.made_by
-         WHERE l.token_hash = $1 AND l.kind = $2 AND l.expires > now() {}",
+        "SELECT l.household_id, l.member_id, l.made_by, m.name
+         FROM links l JOIN members m ON m.id = l.made_by AND m.left_at IS NULL
+         WHERE l.token_hash = $1 AND l.kind = $2 AND l.expires > now()
+             AND NOT EXISTS (SELECT 1 FROM members t
+                 WHERE t.id = l.member_id AND t.left_at IS NOT NULL) {}",
         if lock { "FOR UPDATE OF l" } else { "" }
     );
     let row = sqlx::query(sqlx::AssertSqlSafe(sql))
         .bind(common::auth::token_hash(token))
         .bind(kind)
         .fetch_optional(&mut *conn)
-        .await?;
-    Ok(row.map(|r| (r.get("household_id"), r.get("member_id"), r.get("made_by"))))
+        .await?
+        .ok_or_else(|| dead_link(kind))?;
+    Ok(Link {
+        household: row.get("household_id"),
+        member: row.get("member_id"),
+        maker: row.get("made_by"),
+        from: row.get("name"),
+    })
+}
+
+/// The live link behind `token`, before a password is hashed for it: that is
+/// slow, and anyone can make up a token (NOD-72). It is looked up again to use
+/// it, after its household and member are locked, as whatever else ends links
+/// locks those first.
+async fn check_link(db: &DbPool, kind: &str, token: &str) -> Result<Link> {
+    let mut conn = db.acquire().await?;
+    live_link(&mut conn, kind, token, false).await
 }
 
 fn dead_link(kind: &str) -> ApiError {
@@ -567,12 +597,10 @@ fn dead_link(kind: &str) -> ApiError {
 /// is signed in where it was opened, is who made it (NOD-7).
 pub async fn invite_info(db: &DbPool, token: &str, me: Option<&Me>) -> Result<Value> {
     let mut conn = db.acquire().await?;
-    let (household, _, made_by) = live_link(&mut conn, "invite", token, false)
-        .await?
-        .ok_or_else(|| dead_link("invite"))?;
+    let link = live_link(&mut conn, "invite", token, false).await?;
     // a household makes invites only while there is one of them
-    let own = me.is_some_and(|me| me.household() == household);
-    Ok(json!({ "from": made_by, "own": own }))
+    let own = me.is_some_and(|me| me.household() == link.household);
+    Ok(json!({ "from": link.from, "own": own }))
 }
 
 /// When the household's live invite link ends, or null without one (NOD-7).
@@ -591,15 +619,15 @@ pub async fn invite_expires(db: &DbPool, me: &Me) -> Result<Value> {
 /// Join the household behind an invite as its second member, and sign in
 /// (NOD-7). The link is used up, and the first member is told (NOD-27).
 pub async fn join(db: &DbPool, token: &str, m: NewMember<'_>, client: &Client) -> Result<String> {
+    m.validate()?;
+    let household = check_link(db, "invite", token).await?.household;
     let m = check_new_member(&m).await?;
     let mut tx = db.begin().await?;
-    let (household, _, _) = live_link(&mut tx, "invite", token, true)
-        .await?
-        .ok_or_else(|| dead_link("invite"))?;
     sqlx::query("SELECT id FROM households WHERE id = $1 FOR UPDATE")
         .bind(household)
         .execute(&mut *tx)
         .await?;
+    live_link(&mut tx, "invite", token, true).await?;
     let members: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM members WHERE household_id = $1 AND left_at IS NULL",
     )
@@ -615,9 +643,9 @@ pub async fn join(db: &DbPool, token: &str, m: NewMember<'_>, client: &Client) -
         .execute(&mut *tx)
         .await?;
     if let Some(member) = other_member(&mut tx, household, id).await? {
-        crate::notify::add(
+        notify::add(
             &mut tx,
-            crate::notify::Note {
+            Note {
                 member,
                 kind: "joined",
                 request: None,
@@ -654,7 +682,10 @@ pub async fn leave(
     password: &str,
     client: &Client,
 ) -> Result<()> {
-    if !check_password(db, me.id(), password, client).await? {
+    if check_password(db, me.id(), password, client)
+        .await?
+        .is_none()
+    {
         return Err(wrong_password());
     }
     let mut tx = db.begin().await?;
@@ -725,9 +756,9 @@ pub async fn leave(
         .bind(me.id())
         .execute(&mut *tx)
         .await?;
-    crate::notify::add(
+    notify::add(
         &mut tx,
-        crate::notify::Note {
+        Note {
             member: partner,
             kind: "left",
             request: None,
@@ -744,20 +775,33 @@ pub async fn leave(
 /// link (NOD-38).
 pub async fn reset_info(db: &DbPool, token: &str) -> Result<Value> {
     let mut conn = db.acquire().await?;
-    let (_, member, made_by) = live_link(&mut conn, "reset", token, false)
-        .await?
-        .ok_or_else(|| dead_link("reset"))?;
+    let link = live_link(&mut conn, "reset", token, false).await?;
     let (name, username): (String, String) =
         sqlx::query_as("SELECT name, username FROM members WHERE id = $1")
-            .bind(member)
+            .bind(link.member)
             .fetch_one(&mut *conn)
             .await?;
-    Ok(json!({ "name": name, "username": username, "from": made_by }))
+    Ok(json!({ "name": name, "username": username, "from": link.from }))
 }
 
-/// Give `member` a password they set without knowing the old one: every
-/// session of theirs ends, every agent is disconnected, every lock lifts, a
-/// reset link is used up, and this browser signs in.
+/// What ends with a member's old password: their sessions, agents, and the
+/// links that they made or that would set theirs. Whoever knew it or had one
+/// of their devices keeps no way back in (NOD-9).
+async fn end_access(conn: &mut PgConnection, member: i64) -> Result<()> {
+    for sql in [
+        "DELETE FROM sessions WHERE member_id = $1",
+        "DELETE FROM links WHERE member_id = $1 OR made_by = $1",
+        "DELETE FROM agent_codes WHERE member_id = $1",
+        "DELETE FROM agents WHERE member_id = $1",
+    ] {
+        sqlx::query(sql).bind(member).execute(&mut *conn).await?;
+    }
+    Ok(())
+}
+
+/// Give `member` a password they set without knowing the old one: what the
+/// old one gave access to ends, every lock lifts, a reset link is used up, and
+/// this browser signs in.
 async fn replace_password(
     conn: &mut PgConnection,
     member: i64,
@@ -769,22 +813,19 @@ async fn replace_password(
         .bind(hash)
         .execute(&mut *conn)
         .await?;
-    for sql in [
-        "DELETE FROM sessions WHERE member_id = $1",
-        "DELETE FROM login_locks WHERE member_id = $1",
-        "DELETE FROM links WHERE kind = 'reset' AND member_id = $1",
-        "DELETE FROM agent_codes WHERE member_id = $1",
-        "DELETE FROM agents WHERE member_id = $1",
-    ] {
-        sqlx::query(sql).bind(member).execute(&mut *conn).await?;
-    }
+    end_access(conn, member).await?;
+    sqlx::query("DELETE FROM login_locks WHERE member_id = $1")
+        .bind(member)
+        .execute(&mut *conn)
+        .await?;
     Ok(SignedIn {
         recovery_code: renew_recovery(conn, member).await?,
         token: new_session(conn, member, client).await?,
     })
 }
 
-/// Set a new password with a reset link (NOD-38).
+/// Set a new password with a reset link (NOD-38). Whoever made it is told, in
+/// case it was made from a device of theirs by someone else.
 pub async fn use_reset(
     db: &DbPool,
     token: &str,
@@ -792,13 +833,32 @@ pub async fn use_reset(
     client: &Client,
 ) -> Result<SignedIn> {
     validate_password(password)?;
+    let link = check_link(db, "reset", token).await?;
+    let member = link
+        .member
+        .ok_or_else(|| ApiError::internal("reset link"))?;
     let hash = hash_password(password).await?;
     let mut tx = db.begin().await?;
-    let (_, member, _) = live_link(&mut tx, "reset", token, true)
-        .await?
-        .ok_or_else(|| dead_link("reset"))?;
-    let member = member.ok_or_else(|| ApiError::internal("reset link"))?;
+    sqlx::query("SELECT 1 FROM households WHERE id = $1 FOR NO KEY UPDATE")
+        .bind(link.household)
+        .execute(&mut *tx)
+        .await?;
+    let name: Option<String> =
+        sqlx::query_scalar("SELECT name FROM members WHERE id = $1 FOR NO KEY UPDATE")
+            .bind(member)
+            .fetch_optional(&mut *tx)
+            .await?;
+    let name = name.ok_or_else(|| dead_link("reset"))?;
+    live_link(&mut tx, "reset", token, true).await?;
     let signed = replace_password(&mut tx, member, &hash, client).await?;
+    let note = Note {
+        member: link.maker,
+        kind: "reset",
+        request: None,
+        title: format!("{name} set a new password with your link"),
+        body: "If you didn't make one, change your password too.".to_string(),
+    };
+    notify::add(&mut tx, note).await?;
     tx.commit().await?;
     Ok(signed)
 }
@@ -853,7 +913,10 @@ pub async fn new_recovery(
     password: &str,
     client: &Client,
 ) -> Result<String> {
-    if !check_password(db, me.id(), password, client).await? {
+    if check_password(db, me.id(), password, client)
+        .await?
+        .is_none()
+    {
         return Err(wrong_password());
     }
     let mut tx = db.begin().await?;
@@ -877,49 +940,77 @@ pub async fn has_recovery(db: &DbPool, me: &Me) -> Result<bool> {
     )
 }
 
-/// Check `password` against member `id` from `client`. A wrong one counts
-/// toward locking the account for the client's address; a right one resets
-/// that address's count and moves a stale hash to today's rounds.
-async fn check_password(db: &DbPool, id: i64, password: &str, client: &Client) -> Result<bool> {
-    let row = sqlx::query(
-        "SELECT m.password_hash, EXISTS (
-             SELECT 1 FROM login_locks l
-             WHERE l.member_id = m.id AND l.addr = $2 AND l.locked_until > now()
-         ) AS locked
-         FROM members m WHERE m.id = $1",
+/// Count a wrong password for member `id` from `addr`, which locks the account
+/// for that address at [`MAX_FAILED_LOGINS`] in a row. False if it is locked.
+async fn count_wrong(db: &DbPool, id: i64, addr: &str) -> Result<bool> {
+    let counted = sqlx::query(
+        "INSERT INTO login_locks (member_id, addr, failures) VALUES ($1, $2, 1)
+         ON CONFLICT (member_id, addr) DO UPDATE SET
+             failures = CASE WHEN login_locks.failures + 1 >= $3
+                 THEN 0 ELSE login_locks.failures + 1 END,
+             locked_until = CASE WHEN login_locks.failures + 1 >= $3
+                 THEN now() + make_interval(secs => $4) END,
+             updated = now()
+         WHERE login_locks.locked_until IS NULL OR login_locks.locked_until <= now()",
     )
     .bind(id)
-    .bind(&client.addr)
-    .fetch_optional(db)
+    .bind(addr)
+    .bind(MAX_FAILED_LOGINS)
+    .bind(LOCK_SECS as f64)
+    .execute(db)
+    .await?
+    .rows_affected();
+    Ok(counted == 1)
+}
+
+/// Take back one [`count_wrong`], and the lock if that began it.
+async fn uncount_wrong(db: &DbPool, id: i64, addr: &str) -> Result<()> {
+    sqlx::query(
+        "UPDATE login_locks SET locked_until = NULL,
+             failures = CASE WHEN failures = 0 THEN $3 ELSE failures END - 1
+         WHERE member_id = $1 AND addr = $2",
+    )
+    .bind(id)
+    .bind(addr)
+    .bind(MAX_FAILED_LOGINS)
+    .execute(db)
     .await?;
-    let Some(row) = row else {
-        return Ok(false);
+    Ok(())
+}
+
+/// Check `password` against member `id` from `client`, giving the stored hash
+/// that it matches, or none for a wrong one. It counts as wrong until it's
+/// known to be right, so that guesses made at the same time count too. A right
+/// one resets that address's count and moves a stale hash to today's rounds.
+///
+/// The password may be changed while this runs: what it lets someone do has to
+/// see that the hash is the same ([`still_theirs`]) or their session is still
+/// there ([`just_signed_in`]), in the transaction that does it.
+async fn check_password(
+    db: &DbPool,
+    id: i64,
+    password: &str,
+    client: &Client,
+) -> Result<Option<String>> {
+    let hash: Option<String> =
+        sqlx::query_scalar("SELECT password_hash FROM members WHERE id = $1")
+            .bind(id)
+            .fetch_optional(db)
+            .await?;
+    let Some(hash) = hash else {
+        return Ok(None);
     };
-    if row.get::<bool, _>("locked") {
+    if !count_wrong(db, id, &client.addr).await? {
         return Err(locked());
     }
-    let hash: String = row.get("password_hash");
-    let stale = common::crypto::password_needs_rehash(&hash);
-    let ok = common::auth::verify_password(password.to_string(), hash)
-        .await
-        .map_err(hash_error)?;
-    if !ok {
-        sqlx::query(
-            "INSERT INTO login_locks (member_id, addr, failures) VALUES ($1, $2, 1)
-             ON CONFLICT (member_id, addr) DO UPDATE SET
-                 failures = CASE WHEN login_locks.failures + 1 >= $3
-                     THEN 0 ELSE login_locks.failures + 1 END,
-                 locked_until = CASE WHEN login_locks.failures + 1 >= $3
-                     THEN now() + make_interval(secs => $4) ELSE login_locks.locked_until END,
-                 updated = now()",
-        )
-        .bind(id)
-        .bind(&client.addr)
-        .bind(MAX_FAILED_LOGINS)
-        .bind(LOCK_SECS as f64)
-        .execute(db)
-        .await?;
-        return Ok(false);
+    match common::auth::verify_password(password.to_string(), hash.clone()).await {
+        Ok(true) => {}
+        Ok(false) => return Ok(None),
+        // it wasn't looked at
+        Err(e) => {
+            uncount_wrong(db, id, &client.addr).await?;
+            return Err(hash_error(e));
+        }
     }
     sqlx::query("DELETE FROM login_locks WHERE member_id = $1 AND addr = $2")
         .bind(id)
@@ -930,15 +1021,35 @@ async fn check_password(db: &DbPool, id: i64, password: &str, client: &Client) -
         .bind(id)
         .execute(db)
         .await?;
-    if stale {
-        let hash = hash_password(password).await?;
-        sqlx::query("UPDATE members SET password_hash = $2 WHERE id = $1")
-            .bind(id)
-            .bind(&hash)
-            .execute(db)
-            .await?;
+    if common::crypto::password_needs_rehash(&hash) {
+        let new = hash_password(password).await?;
+        let moved = sqlx::query(
+            "UPDATE members SET password_hash = $2 WHERE id = $1 AND password_hash = $3",
+        )
+        .bind(id)
+        .bind(&new)
+        .bind(&hash)
+        .execute(db)
+        .await?
+        .rows_affected();
+        if moved == 1 {
+            return Ok(Some(new));
+        }
     }
-    Ok(true)
+    Ok(Some(hash))
+}
+
+/// Whether `hash` is still member `id`'s, which it then stays until the
+/// transaction `conn` is in ends.
+async fn still_theirs(conn: &mut PgConnection, id: i64, hash: &str) -> Result<bool> {
+    let row: Option<i32> = sqlx::query_scalar(
+        "SELECT 1 FROM members WHERE id = $1 AND password_hash = $2 FOR NO KEY UPDATE",
+    )
+    .bind(id)
+    .bind(hash)
+    .fetch_optional(&mut *conn)
+    .await?;
+    Ok(row.is_some())
 }
 
 /// Whether the session began so lately that whoever holds it just gave the
@@ -969,7 +1080,10 @@ pub async fn confirm_password(
             "enter your nod password to allow this",
         )
     })?;
-    if !check_password(db, me.id(), password, client).await? {
+    if check_password(db, me.id(), password, client)
+        .await?
+        .is_none()
+    {
         return Err(wrong_password());
     }
     Ok(())
@@ -1011,11 +1125,16 @@ pub async fn login(db: &DbPool, username: &str, password: &str, client: &Client)
             .map_err(hash_error)?;
         return Err(wrong_login());
     };
-    if !check_password(db, id, password, client).await? {
+    let Some(hash) = check_password(db, id, password, client).await? else {
+        return Err(wrong_login());
+    };
+    let mut tx = db.begin().await?;
+    if !still_theirs(&mut tx, id, &hash).await? {
         return Err(wrong_login());
     }
-    let mut conn = db.acquire().await?;
-    new_session(&mut conn, id, client).await
+    let token = new_session(&mut tx, id, client).await?;
+    tx.commit().await?;
+    Ok(token)
 }
 
 /// End one session.
@@ -1027,9 +1146,8 @@ pub async fn logout(db: &DbPool, token: &str) -> Result<()> {
     Ok(())
 }
 
-/// Change the password given the current one. Every session ends and every
-/// agent is disconnected (NOD-67), and the session returned replaces this
-/// browser's.
+/// Change the password given the current one. What the old one gave access to
+/// ends (NOD-9), and the session returned replaces this browser's.
 pub async fn change_password(
     db: &DbPool,
     me: &Me,
@@ -1038,23 +1156,20 @@ pub async fn change_password(
     client: &Client,
 ) -> Result<SignedIn> {
     validate_password(new)?;
-    if !check_password(db, me.id(), current, client).await? {
+    let Some(was) = check_password(db, me.id(), current, client).await? else {
         return Err(wrong_password());
-    }
+    };
     let hash = hash_password(new).await?;
     let mut tx = db.begin().await?;
+    if !still_theirs(&mut tx, me.id(), &was).await? {
+        return Err(wrong_password());
+    }
     sqlx::query("UPDATE members SET password_hash = $2 WHERE id = $1")
         .bind(me.id())
         .bind(&hash)
         .execute(&mut *tx)
         .await?;
-    for sql in [
-        "DELETE FROM sessions WHERE member_id = $1",
-        "DELETE FROM agent_codes WHERE member_id = $1",
-        "DELETE FROM agents WHERE member_id = $1",
-    ] {
-        sqlx::query(sql).bind(me.id()).execute(&mut *tx).await?;
-    }
+    end_access(&mut tx, me.id()).await?;
     let signed = SignedIn {
         recovery_code: renew_recovery(&mut tx, me.id()).await?,
         token: new_session(&mut tx, me.id(), client).await?,

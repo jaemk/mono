@@ -356,6 +356,8 @@
         else if (k === "text") n.textContent = v;
         else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
         else if (k === "value") n.value = v;
+        // as an attribute the page's policy would drop it (NOD-80)
+        else if (k === "style") n.style.cssText = v;
         else n.setAttribute(k, v === true ? "" : v);
       }
       for (const kid of kids.flat(Infinity)) {
@@ -1082,26 +1084,34 @@
       if (turn !== seq) return undefined;
       const out = el("div", { id: "invite-out" }, invite.expires ? el("p", { class: "hint" },
         `The link you made works until ${dateText(invite.expires)}. It can't be shown again, and a new one replaces it.`) : null);
-      const make = el("button", { class: "btn yes", id: "invite-btn" }, invite.expires ? "make a new link" : "make an invite link");
-      make.addEventListener("click", () => act(async () => {
-        const r = await api("POST", "/invite");
-        out.replaceChildren(linkBox(r.url, `It works once, for ${daysText(r.days)}. A new link replaces this one.`,
-          { text: "I'd like to check with you before I buy things. Would you be my second opinion?" }));
-        make.textContent = "make a new link";
-      }, make));
+      const make = el("button", { class: "btn yes", id: "invite-btn", type: "submit" }, invite.expires ? "make a new link" : "make an invite link");
+      // whoever has the link gets in, so it takes the password unless they
+      // just signed in
+      const password = invite.password ? input({ name: "password", type: "password", autocomplete: "current-password", required: true }) : null;
+      const form = el("form", { class: "form", id: "invite-form" }, password ? field("Your password", password) : null, el("p", {}, make));
+      form.addEventListener("submit", (e) => {
+        e.preventDefault();
+        act(async () => {
+          const r = await api("POST", "/invite", password ? { password: password.value } : {});
+          if (password) password.value = "";
+          out.replaceChildren(linkBox(r.url, `It works once, for ${daysText(r.days)}. A new link replaces this one.`,
+            { text: "I'd like to check with you before I buy things. Would you be my second opinion?" }));
+          make.textContent = "make a new link";
+        }, make);
+      });
       const to = (path, text) => nav(BASE + path, text);
       if (left) {
         const open = d.mine.map((r) => tag(r, r.state === "approved" ? `${untilText(r.approval_ends)} left to ${r.every ? "start" : "buy"}`
           : r.state === "todo" && !r.todo_check ? `approved ${onceText(r)}` : "nobody to decide on it"));
         return show(el("h1", { class: "lede" }, `${left} left nod.`),
           el("p", {}, "What you asked for and bought is still here. To ask for more, invite someone to be your second opinion. Whoever joins sees what you asked for."),
-          el("p", {}, make), out, setup, group("Still open", null, open), subsGroup("Subscriptions", d.subs),
+          form, out, setup, group("Still open", null, open), subsGroup("Subscriptions", d.subs),
           el("nav", { class: "links" }, to("/history", "history"), to("/stats", "stats"), to("/wants", "things you want"),
             to("/goal", "saving for something"), to("/settings", "settings"), to("/account", "account")));
       }
       return show(el("h1", { class: "lede" }, "Invite your partner."),
         el("p", {}, "Ask them to be your second opinion. Once they join, you check with them before buying something for yourself, they check with you, and each of you sets when the other asks."),
-        el("p", {}, make), out, setup,
+        form, out, setup,
         el("nav", { class: "links" }, to("/settings", "settings"), to("/account", "account")),
         el("p", { class: "hint" }, "If nobody joins, nod deletes your household after 30 days without you."));
     }
@@ -1781,10 +1791,10 @@
       }, button);
     }
 
-    /** The price of `r` as it's shown, sent with a yes: the server refuses one
-     *  to a price edited since. */
+    /** The price of `r` as it's shown, and which version of it, sent with a
+     *  yes: the server refuses one to a request edited since. */
     function shown(r) {
-      return { price_cents: r.price_cents, every: r.every || undefined };
+      return { price_cents: r.price_cents, every: r.every || undefined, version: r.version };
     }
 
     /** What to say once `r` is approved, by the api's `v`. */
@@ -3261,17 +3271,25 @@
         await go(HOME, true);
       }, signOut));
       const resetOut = el("div", {});
-      const reset = a.partner ? el("button", { class: "btn small", type: "button", id: "reset-btn" }, `make a reset link for ${a.partner.name}`) : null;
-      if (reset) reset.addEventListener("click", () => act(async () => {
-        const v = await api("POST", "/reset");
-        resetOut.replaceChildren(linkBox(v.url, `It sets a new password for ${a.partner.name} and works once, for ${v.hours} hours.`));
-      }, reset));
+      const makeReset = async (password) => {
+        const v = await api("POST", "/reset", { password });
+        resetOut.replaceChildren(linkBox(v.url, `It sets a new password for ${a.partner.name} and works once, for ${v.hours} hours. ${a.partner.name} is told that you made it.`));
+      };
+      const resetText = a.partner ? `make a reset link for ${a.partner.name}` : null;
+      let reset = null;
+      if (a.partner && a.password) {
+        reset = withPassword("reset", resetText, el("button", { class: "btn", type: "submit" }, "make the link"), makeReset);
+      } else if (a.partner) {
+        const button = el("button", { class: "btn small", type: "button", id: "reset-btn" }, resetText);
+        button.addEventListener("click", () => act(() => makeReset(), button));
+        reset = el("p", {}, button);
+      }
       return show(backToMore(),
         el("section", { class: "group first" }, el("h2", {}, "Name", el("small", {}, `signed in as ${a.member.username}`)), nameForm),
         el("section", { class: "group" }, el("h2", {}, "Password"), pw),
         // absent from a server a deploy hasn't reached yet
         a.recovery === undefined ? null : recoveryGroup(a.recovery),
-        reset ? el("section", { class: "group" }, el("h2", {}, `${a.partner.name} forgot their password?`), el("p", {}, reset), resetOut) : null,
+        reset ? el("section", { class: "group" }, el("h2", {}, `${a.partner.name} forgot their password?`), reset, resetOut) : null,
         el("section", { class: "group" }, el("h2", {}, "Devices"), devices, el("p", {}, others)),
         a.agent_url ? agentsGroup(agents, a.agent_url) : null,
         el("p", { class: "center apart" }, signOut),
