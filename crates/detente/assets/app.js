@@ -993,6 +993,11 @@
   }
   const rollup = (pull) => pull.commits?.nodes?.[0]?.commit?.statusCheckRollup;
   /** How many commits `pull` has, in words, or nothing where that is not known. */
+  /** Whether one who can push asks for changes to `pull` where its branch's rules ask for no review: it can be merged all the same. */
+  const unruled = (pull) => !pull.reviewDecision
+    && (pull.latestOpinionatedReviews?.nodes || []).some((r) => r.state === "CHANGES_REQUESTED" && r.authorCanPushToRepository);
+  /** How the reviews of `pull` stand. */
+  const decisionOf = (pull) => (unruled(pull) ? "CHANGES_REQUESTED" : pull.reviewDecision);
   const commitsOf = (pull) => (pull.commits?.totalCount >= 0 ? plural(pull.commits.totalCount, "commit") : "");
 
   // -------------------------------------------------------------------------
@@ -2261,6 +2266,7 @@
         s.done();
       }
       draw();
+      page.committed();
     };
     const spot = ({ start, end }) => (start === end ? `line ${start}` : `lines ${start}-${end}`);
     /** Asks in place of `row` whether to commit `some`, whose lines it shows as they will be, and where unless it is at them. */
@@ -2588,7 +2594,9 @@
       const bad = all.filter((name) => STATES[name]?.[0] === "bad").length;
       const some = bad ? `${plural(bad, "check")} failed`
         : went === "CANCELLED" && `${plural(all.filter((name) => name === went).length, "check")} cancelled`;
-      const decided = { APPROVED: "Approved", CHANGES_REQUESTED: "Changes requested", REVIEW_REQUIRED: "Review required" }[pull.reviewDecision];
+      const decision = decisionOf(pull);
+      const decided = { APPROVED: "Approved", CHANGES_REQUESTED: "Changes requested", REVIEW_REQUIRED: "Review required" }[decision];
+      const ready = ["good", unruled(pull) ? "Can be merged" : "Ready to merge"];
       const threads = (pull.reviewThreads?.nodes || []).filter((t) => !t.isResolved && !t.isOutdated);
       // With other changes shown it is of the threads there, as the bar's button is, or leads to the rest.
       const here = page.range ? page.threads() : threads;
@@ -2601,14 +2609,14 @@
           : pull.mergeable === "CONFLICTING" ? ["bad", "Conflicts"]
             : stacked?.lag?.length ? ["bad", "Stack needs a rebase"]
               : pull.isDraft ? null : pull.mergeStateStatus === "CLEAN" && stacked?.held?.length ? ["wait", "Held up below"]
-                : { CLEAN: ["good", "Ready to merge"], HAS_HOOKS: ["good", "Ready to merge"], UNSTABLE: ["good", "Can be merged"],
+                : { CLEAN: ready, HAS_HOOKS: ready, UNSTABLE: ["good", "Can be merged"],
                   BEHIND: ["wait", `Behind ${pull.baseRefName}`], BLOCKED: ["wait", "Merging blocked"] }[pull.mergeStateStatus];
       // Reviewed since on this page, there is nothing new.
       const since = !pull.viewerDidAuthor && page.since?.of === pull.viewerLatestReview?.commit?.oid && page.since;
       holder.replaceChildren(...present([
         since && pill("wait", since.commits ? `${plural(since.commits, "new commit")} since your review` : "Changed since your review", since.show),
         word && pill(color, some || `Checks ${word}`, go(() => unfolded("Checks"))),
-        decided && pill(STATES[pull.reviewDecision][0], decided, go(() => unfolded("Details"))),
+        decided && pill(STATES[decision][0], decided, go(() => unfolded("Details"))),
         (here.length || threads.length) > 0 && page.nextThread
           && pill("wait", here.length ? plural(here.length, "open thread") + theirs : `${plural(threads.length, "open thread")} in all changes`, () => page.nextThread()),
         merge && pill(...merge, go(() => $("view").querySelector("#merge"))),
@@ -2729,9 +2737,10 @@
     };
     let of = null;
     const draw = () => {
-      if (pull.state !== "OPEN" || !pull.headRefOid || of === pull.headRefOid + rollup(pull)?.state) return null;
-      of = pull.headRefOid + rollup(pull)?.state;
-      return ask(`/api/repo/${repoShown()}/runs?head=${pull.headRefOid}`).then(({ runs }) => {
+      const head = page.tip || pull.headRefOid;
+      if (pull.state !== "OPEN" || !head || of === head + rollup(pull)?.state) return null;
+      of = head + rollup(pull)?.state;
+      return ask(`/api/repo/${repoShown()}/runs?head=${head}`).then(({ runs }) => {
         const [unapproved, deploys] = [true, false].map((is) => runs.filter((run) => (run.state === "ACTION_REQUIRED") === is));
         holder.replaceChildren(...present([unapproved.length > 0 && approval(unapproved), ...deploys.map((run) => el("p", { class: "pad waits" },
           el("b", {}, run.workflow), " waits to deploy. ", el("a", { class: "button", href: at(run) }, "Review")))]));
@@ -2995,6 +3004,7 @@
       const name = login.value.trim().replace(/^@/, "");
       return name ? save([add], name, true) : null;
     } } }, "Assign");
+    enters(login, add);
     const self = el("button", { type: "button", class: "plain", on: { click: () => save([self], page.user, true) } }, "Assign yourself");
     function draw() {
       const mine = names.some((name) => name.toLowerCase() === page.user?.toLowerCase());
@@ -3082,6 +3092,7 @@
         dismissing = false;
         await page.changed();
       }) } }, "Dismiss review");
+      enters(why, yes);
       return el("div", { class: "buttons" }, why, yes, el("button", { type: "button", class: "plain", on: { click: () => {
         dismissing = false;
         draw();
@@ -3095,6 +3106,7 @@
       if (!name) return null;
       return request([ask], name);
     } } }, "Request");
+    enters(login, ask);
     const adding = el("div", { class: "buttons" }, login, names, ask);
     const row = detail("Reviewers", adding, status, list);
     let many = 0;
@@ -3135,7 +3147,7 @@
     page.reviewed = draw;
     return {
       row,
-      set: () => state(pull.reviewDecision) || (many > 0 && plural(many, "reviewer")),
+      set: () => state(decisionOf(pull)) || (many > 0 && plural(many, "reviewer")),
       // Offered as the name is typed.
       offer: () => open() && people(page.api).then((found) => names.replaceChildren(
         ...found.filter((name) => name !== who(pull.author)).map((name) => el("option", { value: name })))),
@@ -3451,7 +3463,7 @@
     const revert = () => pull.state === "MERGED" && writer && (reverted || el("button", { type: "button", on: { click: function () {
       sure(this.parentElement, "Open a pull request that reverts this one?", "Revert", () => acting(this, async () => {
         const { number } = await send(`${page.api}/act`, { action: "revert", id: pull.id });
-        reverted = el("a", { class: "button", href: `/pr/${repoShown()}/${number}` }, `Reverted by #${number}`);
+        reverted = el("a", { class: "button", href: `/pr/${repoShown()}/${number}` }, `Go to the revert, #${number}`);
         draw();
       }));
     } } }, "Revert"));
@@ -3535,8 +3547,10 @@
         }
       } catch (error) {
         merging = false;
+        // GitHub refuses one it has other commits of than the page.
+        if (error.status && !error.signedOut) await page.changed();
         draw();
-        throw error;
+        throw page.moved ? new Error("New commits were pushed, so it was not merged.") : error;
       } finally {
         merging = false;
         page.still(false);
@@ -3664,7 +3678,7 @@
       // One in a stack is rebased with it: a merge of its base would not leave it in a line.
       // One held for another reason, or in a repository that always offers it, may be behind too.
       const must = pull.mergeStateStatus === "BEHIND";
-      const behind = !stacked && (must || pull.mergeStateStatus === "BLOCKED" || repo.allowUpdateBranch) && (pull.viewerCanUpdateBranch ?? (must && writer));
+      const behind = !stacked && !page.moved && (must || pull.mergeStateStatus === "BLOCKED" || repo.allowUpdateBranch) && (pull.viewerCanUpdateBranch ?? (must && writer));
       const updating = (rebase) => acting(rebase ? rebased : update, async () => {
         await send(`${page.api}/act`, { action: "update_branch", commit: page.tip || pull.headRefOid, ...(rebase && { rebase: pull.id }) });
         // The new commit shows as the banner's, once GitHub has made it.
@@ -3679,7 +3693,8 @@
       const can = writer && methods.length > 0 && !pull.isDraft;
       const conflicts = pull.mergeStateStatus === "DIRTY" && pull.viewerCanUpdate && outside(`${pull.url}/conflicts`, "Resolve the conflicts on GitHub");
       conflicts && conflicts.classList.add("button");
-      const ways = pull.isDraft ? [draft, conflicts] : [conflicts, held && must && update, can && held && !must && !auto && !queued && toggleAuto,
+      const anew = page.moved && el("button", { type: "button", on: { click: () => page.reload() } }, "Reload");
+      const ways = anew ? [anew] : pull.isDraft ? [draft, conflicts] : [conflicts, held && must && update, can && held && !must && !auto && !queued && toggleAuto,
         can && (queue || (!merge.disabled && merge)), can && auto && !queued && toggleAuto];
       const lead = ways.filter(Boolean).slice(0, 2);
       if (!lead.length && can) lead.push(merge);
@@ -3693,9 +3708,10 @@
       const missing = wanted(pull.reviewDecision, went);
       const blocked = missing.length ? `Merging is blocked: ${missing.join(", ")}.` : "Merging is blocked by the branch's rules.";
       const checks = { PENDING: ["wait", "Some checks are still running."], CANCELLED: ["wait", "Some checks were cancelled."], SUCCESS: ["good", "Can be merged."] }[went] || ["wait", "Some checks failed."];
+      const ready = unruled(pull) ? ["wait", "Can be merged, though changes were requested."] : ["good", "Ready to merge."];
       // GitHub says of a draft what would hold were it none.
-      const said = pull.isDraft ? ["muted", worded("Drafts can not be merged.", pull.mergeStateStatus === "DIRTY" && "The branch has conflicts.")]
-        : { CLEAN: ["good", "Ready to merge."], HAS_HOOKS: ["good", "Ready to merge."], BLOCKED: ["wait", blocked], BEHIND: ["wait", "The branch is behind its base."],
+      const said = anew ? ["wait", "New commits were pushed. Reload before you merge."] : pull.isDraft ? ["muted", worded("Drafts can not be merged.", pull.mergeStateStatus === "DIRTY" && "The branch has conflicts.")]
+        : { CLEAN: ready, HAS_HOOKS: ready, BLOCKED: ["wait", blocked], BEHIND: ["wait", "The branch is behind its base."],
           DIRTY: ["bad", "The branch has conflicts."], UNSTABLE: checks,
           UNKNOWN: ["muted", "GitHub is working out whether it can be merged."] }[pull.mergeStateStatus];
       const offers = el("div", {}, lead.map(leading), status, folded(...others));
@@ -3763,6 +3779,13 @@
       else banner.append(later);
       banner.hidden = false;
     };
+    /** Has the reader told that there are commits after those the page shows, and what depends on that drawn. */
+    page.pushed = () => {
+      if (page.moved && over) return;
+      [page.moved, over] = [true, true];
+      tell("New commits were pushed. ");
+      for (const draw of page.parts) draw();
+    };
     // The state told of, until the page shows it itself.
     let told = null;
     page.parts.push(() => {
@@ -3782,13 +3805,14 @@
         const now = await ask(`${page.issue ? page.api.replace("/pull/", "/issue/") : page.api}/head`);
         const moved = !page.issue && ![was, tip()].includes(now.headRefOid);
         // It may be the reader's own commit, which the page is not told of yet.
-        if (moved && page.committing) return;
-        if (moved) page.moved = true;
+        if (moved) {
+          if (!page.committing) page.pushed();
+          return;
+        }
         // The reader changes it here as well: before the page knows of it, or while this was asked.
-        if (moved || (!acts && ![state, page.pull.state].includes(now.state))) {
-          over = true;
-          if (!moved) told = now.state;
-          tell(moved ? "New commits were pushed. " : `It was ${now.state === "OPEN" ? "reopened" : now.state.toLowerCase()}. `);
+        if (!acts && ![state, page.pull.state].includes(now.state)) {
+          [over, told] = [true, now.state];
+          tell(`It was ${now.state === "OPEN" ? "reopened" : now.state.toLowerCase()}. `);
           return;
         }
         // Known once the conversation is here. What the reader said from elsewhere is no news.
@@ -4038,6 +4062,15 @@
     }
   }
 
+  /** Has Enter in `input` press `button`. */
+  function enters(input, button) {
+    input.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" || event.isComposing) return;
+      event.preventDefault();
+      button.click();
+    });
+  }
+
   /**
    * A text box with a button for each `[label, f(text), optional]`, where `f` sends the text. The
    * text is kept until it is sent, and must be there unless `optional`. Over it are what marks the
@@ -4070,6 +4103,8 @@
     /** Empties the box, as when what was in it is sent. */
     const clear = () => {
       shown(false);
+      // What went wrong before was of what is sent now.
+      status.textContent = "";
       const now = kept?.get();
       theirs = Boolean(now) && now !== text.value;
       text.value = "";
@@ -6399,11 +6434,23 @@
           "reviewRequests", "viewerLatestReview", "autoMergeRequest", "viewerCanUpdateBranch", "headRef"]) pull[name] = now[name];
         for (const name of ["isInMergeQueue", "mergeQueueEntry", "viewerCanEnableAutoMerge"]) if (now[name] !== undefined) pull[name] = now[name];
         if (now.headRefOid === (page.tip || pull.headRefOid)) [pull.commits, pull.required] = [now.commits, now.required];
+        // GitHub does not have the commit made here yet.
+        else if (now.headRefOid === pull.headRefOid) unknown();
+        else if (!page.committing) page.pushed();
       }
       for (const draw of page.parts) draw();
       if (pull.stackEntry) readStack(page);
       settled();
       return null;
+    };
+    const unknown = () => Object.assign(pull, { mergeable: "UNKNOWN", mergeStateStatus: "UNKNOWN" });
+    // What was known of its checks, and of whether it can be merged, was of the commit before the one made here.
+    page.committed = () => {
+      pull.commits = { nodes: [] };
+      pull.required = null;
+      unknown();
+      asks = 0;
+      page.changed();
     };
     // Whether it can be merged is worked out once GitHub is asked, so it is asked again soon.
     let asks = 0;
@@ -8336,7 +8383,7 @@
     let listed = null;
     let went = {};
     const total = () => pull.commits?.totalCount ?? listed?.length;
-    const checksOf = (sha) => state(sha === head ? outcome(rollup(pull)) : went[sha], "checks ");
+    const checksOf = (sha) => state(sha === (page.tip || head) ? outcome(rollup(pull)) : went[sha], "checks ");
 
     const marks = new Map();
     const mark = () => { for (const [sha, holder] of marks) holder.replaceChildren(...present([checksOf(sha)])); };
@@ -8535,8 +8582,9 @@
     // One made from here, of suggestions, is among them once it is known.
     let known = pull.commits?.totalCount;
     page.parts.push(() => {
-      if (pull.commits?.totalCount !== known) {
-        known = pull.commits?.totalCount;
+      const now = pull.commits?.totalCount ?? known;
+      if (now !== known) {
+        known = now;
         readCommits();
       }
       drawTitle();

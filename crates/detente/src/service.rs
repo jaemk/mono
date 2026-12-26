@@ -931,9 +931,18 @@ fn refused(state: &State, jar: CookieJar, error: github::Error) -> Response {
             let headers = [(header::RETRY_AFTER, after)];
             return (StatusCode::TOO_MANY_REQUESTS, jar, headers, Json(body)).into_response();
         }
+        github::Error::Lost => (
+            StatusCode::BAD_GATEWAY,
+            "failed",
+            github::NO_ANSWER.to_owned(),
+        ),
         github::Error::Failed(said) | github::Error::GaveUp(said) => {
             tracing::warn!("detente: {said}");
             (StatusCode::BAD_GATEWAY, "failed", said)
+        }
+        github::Error::Unsure(said) => {
+            tracing::warn!("detente: {said}");
+            (StatusCode::BAD_GATEWAY, "unsure", said)
         }
     };
     (status, jar, Json(json!({ "error": said, "kind": kind }))).into_response()
@@ -2066,7 +2075,7 @@ async fn finish(
     id: &Value,
     review: &Review,
 ) -> Result<Value, github::Error> {
-    use github::Error::{Failed, GaveUp};
+    use github::Error::{Failed, Unsure};
     let mut added = Vec::new();
     let adding = async {
         for on in &review.comments {
@@ -2100,12 +2109,16 @@ async fn finish(
             Err(e) => done = Err(e),
         }
         // One whose answer did not come may have been taken all the same.
-        if let Err(Failed(_) | GaveUp(_)) = done {
+        if let Err(Failed(_) | Unsure(_)) = done {
             let of = json!({ "id": id });
             let read = github::graphql(state, token, github::REVIEW_STATE, of).await;
             let now = read.map_or(Value::Null, |mut d| d["node"].take());
             match now["state"].as_str() {
-                Some("PENDING") => {}
+                Some("PENDING") => {
+                    if let Err(Unsure(_)) = done {
+                        done = Err(Failed("GitHub did not take the review. Try again.".into()));
+                    }
+                }
                 Some(_) => return Ok(now),
                 None => {
                     let said = "It is not known whether GitHub took the review. Look there \

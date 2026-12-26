@@ -4172,7 +4172,10 @@ test("reviewers are requested and labels changed", async () => {
   const asked = (...logins) => ({ nodes: logins.map((login) => ({ requestedReviewer: { login } })) });
   const reviewed = { nodes: [{ databaseId: 9, state: "CHANGES_REQUESTED", author: { login: "bo" } }, { state: "APPROVED", author: null }] };
   given["/api/pull/o/r/7"] = pull({ labels: { nodes: [{ name: "bug" }] }, reviewRequests: asked("me", "cy"), latestReviews: reviewed });
-  button(people, "Request").click();
+  // The keyboard's own button does as the one beside the box.
+  login.dispatchEvent(new window.KeyboardEvent("keydown", { key: "y" }));
+  assert.deepEqual(sent, []);
+  login.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Enter", cancelable: true }));
   await settle(window);
   assert.deepEqual(sent.at(-1).body, { action: "reviewers", reviewers: ["cy"] });
   const row = () => detail(view, "Reviewers");
@@ -7316,7 +7319,7 @@ test("a merged pull request is reverted, and its branch restored", async () => {
   button(merge, "Revert").click();
   await settle(window);
   assert.deepEqual(sent.at(-1).body, { action: "revert", id: "P1" });
-  const to = [...merge.querySelectorAll("a")].find((a) => a.textContent === "Reverted by #13");
+  const to = [...merge.querySelectorAll("a")].find((a) => a.textContent === "Go to the revert, #13");
   assert.equal(to.getAttribute("href"), "/pr/o/r/13");
   assert.equal(button(merge, "Revert"), undefined);
   const reader = await page("/pr/o/r/7", answers({ ...merged, repository: { viewerPermission: "READ" } }, [file("a.rs")]));
@@ -7765,14 +7768,20 @@ test("an issue starts from a template, and is closed with what is written", asyn
 
   const issue = { id: "I_9", number: 9, title: "Nine", url: "https://github.com/o/r/issues/9", state: "OPEN", createdAt: when, updatedAt: when, author: { login: "ann" },
     viewerCanUpdate: true, comments: { totalCount: 0, nodes: [] }, repository: { viewerPermission: "READ" } };
-  const at = await page("/issue/o/r/9", { "/api/issue/o/r/9": issue, "/api/pull/o/r/9/comment": said("<p>done</p>"), "/api/pull/o/r/9/act": { state: "closed", stateReason: "completed" } });
+  const answers = { "/api/issue/o/r/9": issue, "/api/pull/o/r/9/comment": [502, { error: "GitHub gave up." }], "/api/pull/o/r/9/act": { state: "closed", stateReason: "completed" } };
+  const at = await page("/issue/o/r/9", answers);
   const box = at.view.querySelector("textarea");
   assert.ok(button(at.view, "Close issue"));
   box.value = "done";
   box.dispatchEvent(new at.window.Event("input"));
+  button(at.view, "Comment").click();
+  await settle(at.window);
+  assert.match(at.view.textContent, /GitHub gave up\./);
+  answers["/api/pull/o/r/9/comment"] = said("<p>done</p>");
   button(at.view, "Comment and close").click();
   await settle(at.window);
-  assert.deepEqual(at.sent.map((s) => s.body), [{ body: "done" }, { action: "state", open: false, issue: true, reason: "completed" }]);
+  assert.doesNotMatch(at.view.textContent, /GitHub gave up\./, "it was sent since");
+  assert.deepEqual(at.sent.map((s) => s.body), [{ body: "done" }, { body: "done" }, { action: "state", open: false, issue: true, reason: "completed" }]);
   assert.deepEqual([box.value, Boolean(button(at.view, "Reopen issue")), at.view.querySelectorAll(".said").length], ["", true, 1]);
   box.value = "again";
   box.dispatchEvent(new at.window.Event("input"));
@@ -10122,6 +10131,92 @@ test("several suggestions are one commit, and later ones move with the lines com
   await settle(window);
   assert.equal(sent.length, before);
   assert.match(boxes[3].textContent, /Another suggestion for these lines was committed/);
+});
+
+test("once a suggestion is committed, the checks and the merge box are of the commit made", async () => {
+  const checks = (totalCount, state) => ({ totalCount, nodes: [{ commit: { statusCheckRollup: state && { state, tally: state, contexts: { nodes: [
+    { __typename: "CheckRun", name: "ci", status: state === "SUCCESS" ? "COMPLETED" : "IN_PROGRESS", conclusion: state === "SUCCESS" ? state : null }] } } } }] });
+  const nodes = [thread({ id: "t1", line: 2, comments: { totalCount: 1, nodes: [said("<p>use this</p>", { id: "PRRC_1", body: "```suggestion\nx\n```" })] } })];
+  const p = pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 1, nodes }, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", commits: checks(1, "SUCCESS"),
+    repository: { viewerPermission: "WRITE", squashMergeAllowed: true } });
+  const made = "d".repeat(40);
+  const given = { ...answers(p, [file("a.rs")]), "/api/pull/o/r/7/suggestions": { commit: made } };
+  const waits = [];
+  const { view, window, sent } = await page("/pr/o/r/7", given, (w) => {
+    const real = w.setTimeout.bind(w);
+    w.setTimeout = (f, ms) => (ms >= 1000 && ms < 60000 ? waits.push([f, ms]) : real(f, ms));
+  });
+  const merge = view.querySelector("#merge");
+  assert.match(merge.textContent, /Ready to merge\..*Squash 1 commit/);
+  assert.match(view.querySelector(".glance").textContent, /Checks passed.*Ready to merge/);
+  const box = view.querySelector(".thread");
+  button(box, "Commit suggestion").click();
+  button(box, "Commit").click();
+  await settle(window);
+  // GitHub still answers with the commit before.
+  const unknown = /GitHub is working out whether it can be merged\./;
+  assert.match(merge.textContent, unknown);
+  assert.doesNotMatch(merge.textContent, /1 commit/);
+  assert.doesNotMatch(view.querySelector(".glance").textContent, /Checks|Ready/);
+  assert.deepEqual(waits.map(([, ms]) => ms), [2000]);
+  given["/api/pull/o/r/7"] = { ...p, headRefOid: made, mergeStateStatus: "UNSTABLE", commits: checks(2, "PENDING") };
+  waits[0][0]();
+  await settle(window);
+  assert.match(merge.textContent, /Some checks are still running\..*Squash 2 commits/);
+  assert.match(view.querySelector(".glance").textContent, /Checks running.*Can be merged/);
+  assert.equal(waits.length, 1);
+  button(merge, "Squash 2 commits and merge").click();
+  given["/api/pull/o/r/7/act"] = { merged: true };
+  button(merge, "Merge").click();
+  await settle(window);
+  assert.equal(sent.at(-1).body.commit, made);
+});
+
+test("a push is told of at once when a merge or a review shows it, and merging waits for a reload", async () => {
+  const repository = { viewerPermission: "WRITE", squashMergeAllowed: true };
+  const p = pull({ id: "P1", headRefOid: COMMIT, reviewDecision: null, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", viewerCanUpdateBranch: true, commits: { totalCount: 2, nodes: [] },
+    repository: { ...repository, allowUpdateBranch: true } });
+  const given = { ...answers(p, [file("a.rs")]), "/api/pull/o/r/7/act": [502, { error: "GitHub said 409 Conflict: Head branch was modified.", kind: "failed" }] };
+  const { view, window } = await page("/pr/o/r/7", given);
+  const banner = view.querySelector(".banner");
+  const merge = view.querySelector("#merge");
+  assert.ok(button(merge, "Update branch"));
+  // It is of another reason while the page has the newest commit.
+  const press = async () => {
+    button(merge, "Squash 2 commits and merge").click();
+    button(merge, "Merge").click();
+    await settle(window);
+  };
+  await press();
+  assert.match(merge.textContent, /^MergeReady to merge\..*Head branch was modified\./);
+  assert.ok(banner.hidden);
+  given["/api/pull/o/r/7"] = { ...p, headRefOid: "d".repeat(40) };
+  await press();
+  assert.match(merge.textContent, /New commits were pushed\. Reload before you merge\..*New commits were pushed, so it was not merged\./);
+  assert.deepEqual([button(merge, "Squash 2 commits and merge"), button(merge, "Update branch")], [undefined, undefined]);
+  assert.match(banner.textContent, /^New commits were pushed\. Reload/);
+  assert.equal(banner.hidden, false);
+  button(merge, "Reload").click();
+  await settle(window);
+  assert.match(view.querySelector("#merge").textContent, /^MergeReady to merge\./);
+
+  given["/api/pull/o/r/7"] = { ...p, headRefOid: "e".repeat(40) };
+  given["/api/pull/o/r/7/review"] = { state: "APPROVED" };
+  button(view.querySelector("#review"), "Approve").click();
+  await settle(window);
+  assert.match(view.querySelector("#review").textContent, /You approved this\./);
+  assert.equal(view.querySelector(".banner").hidden, false);
+});
+
+test("changes asked for where no rule needs a review are said beside that it can be merged", async () => {
+  const asks = (authorCanPushToRepository) => pull({ reviewDecision: null, commits: null, reviewThreads: { totalCount: 0, nodes: [] }, mergeable: "MERGEABLE", mergeStateStatus: "CLEAN", repository: { viewerPermission: "WRITE", squashMergeAllowed: true },
+    latestOpinionatedReviews: { nodes: [{ state: "CHANGES_REQUESTED", authorCanPushToRepository, author: { login: "bo" } }] } });
+  const said = async (p) => {
+    const { view } = await page("/pr/o/r/7", answers(p, [file("a.rs")]));
+    return [[...view.querySelectorAll(".glance button")].map((b) => b.textContent), view.querySelector("#merge .stands").textContent];
+  };
+  assert.deepEqual(await said(asks(true)), [["Changes requested", "Can be merged"], "Can be merged, though changes were requested."]);
+  assert.deepEqual(await said(asks(false)), [["Ready to merge"], "Ready to merge."], "of one whose review does not count");
 });
 
 test("a suggestion on lines that start with a removed one is not offered", async () => {

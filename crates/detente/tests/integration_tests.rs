@@ -671,13 +671,19 @@ async fn posted(
         let said = json!({ "message": "Unprocessable Entity", "errors": [said] });
         return (StatusCode::UNPROCESSABLE_ENTITY, Json(said)).into_response();
     }
+    match body["body"].as_str() {
+        Some("given up") => return StatusCode::BAD_GATEWAY.into_response(),
+        // Cut off before its end.
+        Some("lost") => return ([(header::CONTENT_LENGTH, "99")], "{").into_response(),
+        _ => {}
+    }
     if body["line"] == 999 {
         let errors = [json!({ "message": "line must be part of the diff" })];
         let said = json!({ "message": "Validation Failed", "errors": errors });
         return (StatusCode::UNPROCESSABLE_ENTITY, Json(said)).into_response();
     }
     Json(json!({
-        "node_id": "IC_9", "body": body["body"],
+        "node_id": "IC_9", "body": (accept == FULL).then(|| body["body"].clone()),
         "created_at": "2026-12-20T00:00:00Z", "body_html": "<p>posted</p>",
         "user": { "login": "Ann" }, "state": "APPROVED",
         "html_url": "https://github.com/o/r/pull/7#issuecomment-9",
@@ -2179,7 +2185,8 @@ async fn write(server: &TestServer, path: &str, body: Value) -> TestResponse {
         .await
 }
 
-const HTML: &str = "application/vnd.github.html+json";
+/// What asks GitHub for a text both as written and as HTML.
+const FULL: &str = "application/vnd.github.full+json";
 
 /// DWEB-16
 #[tokio::test]
@@ -2243,17 +2250,17 @@ async fn comments_and_reviews_are_posted_as_the_user() {
         asked(&github, "post").pop(),
         Some(json!(["/repos/o/r/pulls/7/comments", {
             "body": "whole", "path": "src/a.rs", "commit_id": commit, "subject_type": "file",
-        }, HTML]))
+        }, FULL]))
     );
     assert_eq!(
         asked(&github, "post")[..4],
         [
-            json!(["/repos/o/r/issues/7/comments", { "body": "hi" }, HTML]),
-            json!(["/repos/o/r/pulls/7/reviews", { "event": "APPROVE", "commit_id": commit }, HTML]),
-            json!(["/repos/o/r/pulls/7/reviews", { "event": "REQUEST_CHANGES", "commit_id": commit, "body": "why" }, HTML]),
+            json!(["/repos/o/r/issues/7/comments", { "body": "hi" }, FULL]),
+            json!(["/repos/o/r/pulls/7/reviews", { "event": "APPROVE", "commit_id": commit }, FULL]),
+            json!(["/repos/o/r/pulls/7/reviews", { "event": "REQUEST_CHANGES", "commit_id": commit, "body": "why" }, FULL]),
             json!(["/repos/o/r/pulls/7/comments", {
             "body": "here", "path": "src/a.rs", "line": 3, "side": "LEFT", "commit_id": commit,
-        }, HTML]),
+        }, FULL]),
         ]
     );
 
@@ -2297,6 +2304,24 @@ async fn comments_and_reviews_are_posted_as_the_user() {
     let failed = write(&server, "/api/pull/o/r/7/line", off).await;
     failed.assert_status(StatusCode::BAD_GATEWAY);
     assert!(failed.text().contains("line must be part of the diff"));
+}
+
+/// DWEB-16
+#[tokio::test]
+async fn a_write_github_did_not_answer_may_have_gone_through() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    for (body, said) in [
+        ("given up", "GitHub said 502 Bad Gateway. "),
+        ("lost", "GitHub did not answer. "),
+    ] {
+        let sent = json!({ "body": body });
+        let failed = write(&server, "/api/pull/o/r/7/comment", sent).await;
+        failed.assert_status(StatusCode::BAD_GATEWAY);
+        let said = format!("{said}This may have gone through: look before you try again.");
+        failed.assert_json(&json!({ "error": said, "kind": "unsure" }));
+    }
+    assert_eq!(asked(&github, "post").len(), 2, "each was sent once");
 }
 
 /// DWEB-100
@@ -2393,6 +2418,8 @@ async fn a_review_whose_submit_got_no_answer_is_looked_at_first() {
     // It was not.
     let (done, deleted) = review("PENDING").await;
     done.assert_status(StatusCode::BAD_GATEWAY);
+    let said = "GitHub did not take the review. Try again.";
+    done.assert_json(&json!({ "error": said, "kind": "failed" }));
     assert!(deleted);
     // GitHub does not say.
     let (done, deleted) = review("").await;

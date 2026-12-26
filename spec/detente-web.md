@@ -127,7 +127,8 @@ Changes are `POST` json requests with the site's own `Origin`, refused with 403 
 is refused with 400 before GitHub is asked when it is empty or over 65536 characters. Text that
 could not be sent stays in its box, with what went wrong under it. When no answer came to a write, in two
 minutes or as the network went, it may have gone through, and the page says to look before trying again; a
-read is given up after one minute.
+read is given up after one minute. The same is said when it is GitHub that did not answer the site's write, or
+gave up on it (a 502 or a 504).
 
 ### DWEB-17
 The page comments on the whole pull request, replies to a review thread, and resolves a thread or
@@ -197,7 +198,8 @@ and asked about first. A comment with more than one such block, or with one wher
 HTML comment, or other HTML), offers none, nor does one on lines that start with a removed one (`startDiffSide`),
 whose number is of the base. "Add to batch" keeps it to
 be committed with others as one commit. A suggestion below lines already committed from the page
-is moved by the lines those added or removed, and one for the same lines is refused. A comment edited on
+is moved by the lines those added or removed, and one for the same lines is refused. The checks and the merge
+box are then of the commit made, read until GitHub has it. A comment edited on
 the page offers what it suggests then, also in the batch. A box to write
 in about the head's lines (a new comment, a reply, one being edited) has "Suggest a change", which
 puts those lines in such a block, to be changed there. A block is read as Markdown is, so one holding
@@ -270,7 +272,9 @@ choose from.
 
 ### DWEB-31
 While a pull request or an issue is shown, it is checked every minute, and when the page is shown again,
-for new commits or a change of state; a banner then offers to reload it. What the reader does here is no news
+for new commits or a change of state; a banner then offers to reload it. With new commits, which a refused merge or
+the reader's review may show first, the merge box offers only to reload, as GitHub merges the newest commit alone.
+What the reader does here is no news
 to them, and the banner goes once the page shows the state it told of. It also says when someone else
 commented or reviewed, which can be put off. How many of a pull request's checks are in each state,
 its review, and whether it can be merged are asked with that, every 30 seconds while any check runs, and
@@ -638,7 +642,8 @@ the base branch has a merge queue they are added to it.
 ### DWEB-72
 Under the title an open pull request says how it stands: its checks (how many failed, or were cancelled when none failed), review, open
 threads, and whether it can be merged or what is in the way (of a draft only conflicts or a
-stack to rebase, as GitHub says of a draft what would hold were it none). Each is a button to where that is shown:
+stack to rebase, as GitHub says of a draft what would hold were it none). Where no rule asks for a review, changes
+that one who can push asked for are said all the same, there and in the merge box. Each is a button to where that is shown:
 the card opened, the next open thread, or the merge box. They follow what changes on the page. To one who
 reviewed it before its last commits the first says how many are new, and shows their changes (DWEB-24).
 

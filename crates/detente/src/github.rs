@@ -32,6 +32,10 @@ pub enum Error {
     RateLimited(Option<u64>),
     /// GitHub gave up on the answer (a 502 or a 504), and what it said: it may have it when asked for less.
     GaveUp(String),
+    /// What was asked for was sent and no answer came, or only a part of one.
+    Lost,
+    /// The same of a write, or GitHub gave up on it: it may have been done. With what to say.
+    Unsure(String),
     /// GitHub could not be reached or refused, and what it said.
     Failed(String),
 }
@@ -39,8 +43,26 @@ pub enum Error {
 impl From<reqwest::Error> for Error {
     fn from(e: reqwest::Error) -> Self {
         // Without the URL, whose query can hold what should not be logged.
-        Error::Failed(format!("GitHub could not be reached: {}", e.without_url()))
+        let e = e.without_url();
+        if e.is_connect() || e.is_builder() {
+            return Error::Failed(format!("GitHub could not be reached: {e}"));
+        }
+        tracing::warn!("detente: no answer from GitHub: {e}");
+        Error::Lost
     }
+}
+
+/// What the page says of an answer that did not come.
+pub const NO_ANSWER: &str = "GitHub did not answer.";
+
+/// How a write went: one without an answer may have been done (DWEB-16).
+fn wrote<T>(done: Result<T, Error>) -> Result<T, Error> {
+    let look = "This may have gone through: look before you try again.";
+    done.map_err(|error| match error {
+        Error::Lost => Error::Unsure(format!("{NO_ANSWER} {look}")),
+        Error::GaveUp(said) => Error::Unsure(format!("{said}. {look}")),
+        error => error,
+    })
 }
 
 /// What GitHub says when the app is not installed where it is asked about (DWEB-22).
@@ -244,6 +266,8 @@ pub async fn revoke(state: &Resources, wide: bool, token: &str) -> Result<(), Er
 
 /// Asks for comments' HTML, rendered from their Markdown.
 const HTML: &str = "application/vnd.github.html+json";
+/// Asks for their HTML and for what was written: [`HTML`] leaves that out.
+const FULL: &str = "application/vnd.github.full+json";
 const JSON: &str = "application/vnd.github+json";
 const MATCHED: &str = "application/vnd.github.text-match+json";
 
@@ -354,6 +378,7 @@ pub async fn stacked(
     path: &str,
     body: Option<Value>,
 ) -> Result<Value, Error> {
+    let reads = method == reqwest::Method::GET;
     let mut sent = (state.http)
         .request(method, format!("{}{path}", state.config.api_url))
         .bearer_auth(token)
@@ -362,20 +387,26 @@ pub async fn stacked(
     if let Some(body) = body {
         sent = sent.json(&body);
     }
-    let answer = reach(state, sent).await?;
-    match answer.status().as_u16() {
-        200..=299 => body_of(answer).await,
-        409 => {
-            let body = body_of(answer).await.unwrap_or_default();
-            match body["details"]["uuid"].is_string() {
-                true => Ok(body),
-                false => {
-                    let said = body["message"].as_str().unwrap_or("it is being changed");
-                    Err(refused(said, "GitHub said 409 Conflict"))
+    let done = async {
+        let answer = reach(state, sent).await?;
+        match answer.status().as_u16() {
+            200..=299 => body_of(answer).await,
+            409 => {
+                let body = body_of(answer).await.unwrap_or_default();
+                match body["details"]["uuid"].is_string() {
+                    true => Ok(body),
+                    false => {
+                        let said = body["message"].as_str().unwrap_or("it is being changed");
+                        Err(refused(said, "GitHub said 409 Conflict"))
+                    }
                 }
             }
+            _ => Err(refusal(answer).await),
         }
-        _ => Err(refusal(answer).await),
+    };
+    match reads {
+        true => done.await,
+        false => wrote(done.await),
     }
 }
 
@@ -489,7 +520,7 @@ pub async fn get_matched(state: &Resources, token: &str, path: &str) -> Result<V
 
 pub async fn post(state: &Resources, token: &str, path: &str, body: Value) -> Result<Value, Error> {
     let url = format!("{}{path}", state.config.api_url);
-    read(state, state.http.post(url).json(&body), token, HTML).await
+    wrote(read(state, state.http.post(url).json(&body), token, FULL).await)
 }
 
 /// `text` (GitHub's Markdown) as the HTML GitHub makes of it in repository `context`
@@ -627,7 +658,7 @@ async fn get_as(
 
 pub async fn delete(state: &Resources, token: &str, path: &str) -> Result<Value, Error> {
     let url = format!("{}{path}", state.config.api_url);
-    read(state, state.http.delete(url), token, JSON).await
+    wrote(read(state, state.http.delete(url), token, JSON).await)
 }
 
 pub async fn delete_with(
@@ -637,7 +668,7 @@ pub async fn delete_with(
     body: Value,
 ) -> Result<Value, Error> {
     let url = format!("{}{path}", state.config.api_url);
-    read(state, state.http.delete(url).json(&body), token, JSON).await
+    wrote(read(state, state.http.delete(url).json(&body), token, JSON).await)
 }
 
 /// Changes what is at `path`, answered with its text as written and as HTML.
@@ -648,13 +679,12 @@ pub async fn patch(
     body: Value,
 ) -> Result<Value, Error> {
     let url = format!("{}{path}", state.config.api_url);
-    let full = "application/vnd.github.full+json";
-    read(state, state.http.patch(url).json(&body), token, full).await
+    wrote(read(state, state.http.patch(url).json(&body), token, FULL).await)
 }
 
 pub async fn put(state: &Resources, token: &str, path: &str, body: Value) -> Result<Value, Error> {
     let url = format!("{}{path}", state.config.api_url);
-    read(state, state.http.put(url).json(&body), token, JSON).await
+    wrote(read(state, state.http.put(url).json(&body), token, JSON).await)
 }
 
 async fn ask(
@@ -729,7 +759,7 @@ pub async fn mutate(
     mutation: &str,
     variables: Value,
 ) -> Result<Value, Error> {
-    let mut answer = ask(state, token, mutation, variables).await?;
+    let mut answer = wrote(ask(state, token, mutation, variables).await)?;
     if let Some(said) = answer["errors"][0]["message"].as_str() {
         return Err(refused(said, "GitHub refused"));
     }
@@ -1025,7 +1055,7 @@ query($owner: String!, $name: String!, $number: Int!) {
       }
       latestReviews(first: 30) { nodes { databaseId state author { __typename login avatarUrl } } }
       latestOpinionatedReviews(first: 30) {
-        nodes { databaseId state author { __typename login avatarUrl } }
+        nodes { databaseId state authorCanPushToRepository author { __typename login avatarUrl } }
       }
       commits(last: 1) { totalCount nodes { commit { statusCheckRollup {
         state
