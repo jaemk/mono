@@ -261,6 +261,8 @@ draft change, auto-merge, or a reviewer request, the pull request is read again 
 conflicts, checks, reviewers, and merge box are shown as they now are; what is being written in
 them stays. That the branch goes too is sent with the merge, and the site does both once it was asked,
 also when the browser goes away meanwhile; the page says when the branch could not be deleted, and why.
+A branch with commits pushed since the merge, or since its pull request was closed, stays, as deleting it would lose
+them: the page says so, and that it can be deleted on GitHub if they can go.
 GitHub closes what is opened into a branch that is deleted over its API, where its own page opens it into
 another. So the site reads the pull requests opened into the branch first, those from forks too, and opens
 each into what the merged one went into, the stack's base when it is in one; only then the branch goes. It

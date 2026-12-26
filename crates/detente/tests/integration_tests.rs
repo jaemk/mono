@@ -227,7 +227,7 @@ async fn graphql(
                 { "path": b, "viewerViewedState": if last { "DISMISSED" } else { "UNVIEWED" } },
             ],
         } } } })
-    } else if query.contains("isCrossRepository headRef { id }") {
+    } else if query.contains("headRef { id target { oid } }") {
         json!({ "repository": { "pullRequest": branch_of(&body["variables"]["number"]) } })
     } else if query.contains("nodes { id number } }") {
         json!({ "repository": { "pullRequests": on_branch(&body["variables"]["branch"]) } })
@@ -482,24 +482,27 @@ fn chained((number, base, position): (u32, &str, u64)) -> Value {
 }
 
 /// The branch of a pull request: 12's is gone, 13's is in a fork, and 14's can not be deleted. 16 and
-/// 17 are open, 18 and 19 closed, 23 is of a stack, and the others are merged.
+/// 17 are open, 18, 19, and 27 closed, 23 is of a stack, and the others are merged. 26's and 27's were
+/// pushed to since, and of 11's it is not said what it is at.
 fn branch_of(number: &Value) -> Value {
     let number = number.as_u64().unwrap();
+    let at = json!({ "oid": if matches!(number, 26 | 27) { "d" } else { "c" }.repeat(40) });
     let id = match number {
+        11 => json!({ "id": "REF_11", "target": null }),
         12 => Value::Null,
-        14 | 22 => json!({ "id": "gone" }),
+        14 | 22 => json!({ "id": "gone", "target": at }),
         15 => return Value::Null,
-        n => json!({ "id": format!("REF_{n}") }),
+        n => json!({ "id": format!("REF_{n}"), "target": at }),
     };
     let state = match number {
         16 | 17 => "OPEN",
-        18 | 19 => "CLOSED",
+        18 | 19 | 27 => "CLOSED",
         _ => "MERGED",
     };
     let entry = json!({ "stack": { "baseRefName": "release" } });
     json!({
         "state": state, "baseRefName": "main", "headRefName": format!("b{number}"),
-        "isCrossRepository": number == 13, "headRef": id,
+        "headRefOid": "c".repeat(40), "isCrossRepository": number == 13, "headRef": id,
         "stackEntry": if number == 23 { entry } else { Value::Null },
     })
 }
@@ -507,7 +510,8 @@ fn branch_of(number: &Value) -> Value {
 /// What is opened into the branch of a pull request above. The one that is `gone` can not be moved.
 fn on_branch(branch: &Value) -> Value {
     let on: &[(&str, u32)] = match branch.as_str().unwrap() {
-        "b19" | "b22" | "b23" => &[("P31", 31)],
+        "b19" | "b23" | "b26" => &[("P31", 31)],
+        "b22" => &[("P31", 31), ("P33", 33)],
         "b20" => &[("P31", 31), ("P32", 32), ("P33", 33)],
         "b21" => &[("P31", 31), ("gone", 32), ("P33", 33)],
         "b24" => return json!({ "totalCount": 101, "nodes": [{ "id": "P31", "number": 31 }] }),
@@ -3799,6 +3803,7 @@ async fn a_branch_goes_with_the_merge_that_is_asked_for_also_when_the_browser_go
         (13, "The branch is in another repository."),
         (14, "Could not resolve to a node"),
         (15, "Not found"),
+        (26, "The branch has commits pushed since the merge"),
     ] {
         let merged = merge(number).await;
         merged.assert_status_ok();
@@ -3869,10 +3874,21 @@ async fn what_is_opened_into_a_branch_is_opened_elsewhere_before_that_is_deleted
             "#31 is now opened into main. #32 could not be opened into main: GitHub refused: Could not",
             2,
         ),
-        (22, "#31 is now opened into main. GitHub refused: Could not", 2),
+        (
+            22,
+            "#31 and #33 are now opened into main. GitHub refused: Could not",
+            3,
+        ),
         (24, "More than 1 pull requests are opened into b24.", 0),
         (25, "What is opened into b25 could not be read.", 0),
         (13, "The branch is in another repository.", 0),
+        // What was pushed since would be lost.
+        (
+            26,
+            "The branch has commits pushed since the merge: delete it on GitHub if they can go.",
+            0,
+        ),
+        (27, "The branch has commits pushed since it was closed: ", 0),
     ] {
         let refused = delete(number).await;
         refused.assert_status(StatusCode::CONFLICT);

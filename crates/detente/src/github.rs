@@ -1593,12 +1593,13 @@ mutation($id: ID!, $of: ID!) {
   }
 }"#;
 
-/// The branch of a pull request, which has none once it is deleted, and what it goes into.
+/// The branch of a pull request, which has none once it is deleted, with the commit it is at and the
+/// last one of the pull request, and what it goes into.
 pub const BRANCH: &str = r#"
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      state baseRefName headRefName isCrossRepository headRef { id }
+      state baseRefName headRefName headRefOid isCrossRepository headRef { id target { oid } }
       stackEntry { stack { baseRefName } } # preview
     }
   }

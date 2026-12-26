@@ -52,9 +52,10 @@ fn listed(numbers: &[String], one: &str, several: &str) -> String {
     }
 }
 
-/// Deletes the branch of a pull request, unless it is gone already. GitHub closes what is opened
-/// into a branch that is deleted this way. So those into the branch of one that was `merged` (just
-/// now, or before) are first opened into what it was merged into, as on GitHub's own page.
+/// Deletes the branch of a pull request, unless it is gone already, or has commits that the pull
+/// request has not. GitHub closes what is opened into a branch that is deleted this way. So those
+/// into the branch of one that was `merged` (just now, or before) are first opened into what it was
+/// merged into, as on GitHub's own page.
 async fn delete(
     state: &State,
     token: &str,
@@ -73,6 +74,14 @@ async fn delete(
     let merged = merged || pull["state"] == "MERGED";
     if !merged && pull["state"] == "OPEN" {
         return held(format!("#{} is still open.", named.number));
+    }
+    // What is pushed once it is merged or closed is not in the pull request, and would be lost.
+    let (last, tip) = (&pull["headRefOid"], &pull["headRef"]["target"]["oid"]);
+    if !last.is_null() && !tip.is_null() && last != tip {
+        let since = if merged { "the merge" } else { "it was closed" };
+        return held(format!(
+            "The branch has commits pushed since {since}: delete it on GitHub if they can go."
+        ));
     }
     // One of a stack is merged into what the stack is.
     let into = &pull["stackEntry"]["stack"]["baseRefName"];
