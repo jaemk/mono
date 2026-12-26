@@ -1395,7 +1395,7 @@ test("files show in one scroll with their threads, viewed ones closed", async ()
     thread({ path: "b.rs", line: 2, isResolved: true }),
     thread({ path: "b.rs", line: null, isOutdated: true, comments: { totalCount: 3, nodes: [said("<p>old</p>")] } }),
   ];
-  const files = [file("a.rs"), file("b.rs", { from: "c.rs" }), file("logo.bin", { patch: undefined })];
+  const files = [file("a.rs"), file("b.rs", { from: "c.rs" }), file("logo.bin", { patch: undefined, additions: 0, deletions: 0 })];
   const { view, bar, scrolled } = await page("/pr/o/r/7",
     answers(pull({ reviewThreads: { totalCount: 5, nodes: threads } }), files, ["b.rs"]));
   const [a, b, logo] = view.querySelectorAll(".file");
@@ -1426,6 +1426,43 @@ test("files show in one scroll with their threads, viewed ones closed", async ()
   assert.equal(scrolled.at(-1).closest(".file"), a);
   assert.deepEqual([back, comment, before, next].map((b) => b.getAttribute("aria-label")),
     ["Previous open thread", "Next open thread (1)", "Previous file", "Next file not viewed (2)"]);
+});
+
+test("a file GitHub lists without its changes has them read when asked for", async () => {
+  const count = 700;
+  const on = (id, line) => thread({ id, path: "big file.rs", line, comments: { totalCount: 1, nodes: [said(`<p>${id}</p>`)] } });
+  const p = pull({ id: "PR_1", reviewThreads: { totalCount: 3, nodes: [on("T650", 650), on("T2", 2), on("T40", 40)] } });
+  const given = answers(p, [file("big file.rs", { patch: null, additions: count, deletions: 0 })]);
+  const at = "/api/pull/o/r/7/patch?path=big+file.rs";
+  given[at] = [413, { error: "Too large to show here.", kind: "too_large" }];
+  const { view, window } = await page("/pr/o/r/7", given);
+  const big = () => view.querySelector(".file");
+  big().querySelector("button").click();
+  assert.match(big().textContent, /GitHub lists this file without its changes: there are too many\./);
+  const threads = () => [...big().querySelectorAll(".diff .thread .said")].map((s) => s.textContent.match(/T\d+/)[0]);
+  assert.deepEqual(threads(), ["T2", "T40", "T650"], "in the order of their lines");
+  write(window, big().querySelector(".thread textarea"), "so?");
+  // One too large as a whole stays a link to GitHub.
+  button(big(), "Load the diff").click();
+  await settle(window);
+  assert.match(big().querySelector(".note").textContent, /Too large to show here\./);
+  assert.equal(big().querySelector(".note a").href, `https://github.com/o/r/blob/undefined/big%20file.rs`);
+
+  given[at] = { patch: `@@ -0,0 +1,${count} @@\n${Array.from({ length: count }, (_, n) => `+line ${n + 1}`).join("\n")}` };
+  button(big(), "Load the diff").click();
+  const lines = () => big().querySelectorAll(".ln").length;
+  while (!lines()) await new Promise((next) => { window.setTimeout(next); });
+  assert.ok(lines() < count, "a long one is not made at once");
+  assert.equal(window.document.activeElement, big().querySelector("button"));
+  while (lines() < count) await new Promise((next) => { window.setTimeout(next); });
+  assert.deepEqual([threads(), big().querySelector(".thread textarea").value], [["T2", "T40", "T650"], "so?"]);
+  assert.equal(big().querySelector(".thread").previousSibling.textContent, "2+line 2");
+  // It is as any other from here: closed, opened, and commented on.
+  big().querySelector("button").click();
+  assert.equal(big().querySelector(".diff").hidden, true);
+  big().querySelector("button").click();
+  big().querySelectorAll(".ln .n")[4].click();
+  assert.equal(big().querySelector("div.thread textarea").getAttribute("aria-label"), "Comment on line 5");
 });
 
 test("the bar goes back and on through the threads and the files", async () => {

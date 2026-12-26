@@ -172,6 +172,10 @@ pub fn router(state: State) -> Router {
         .route("/api/pull/{owner}/{repo}/{number}/older", get(older))
         .route("/api/issue/{owner}/{repo}/{number}/head", get(issue_head))
         .route("/api/pull/{owner}/{repo}/{number}/files", get(files))
+        .route(
+            "/api/pull/{owner}/{repo}/{number}/patch",
+            get(changed::patch),
+        )
         .route("/api/pull/{owner}/{repo}/{number}/viewed", get(viewed))
         .route("/api/pull/{owner}/{repo}/{number}/commits", get(commits))
         .route(

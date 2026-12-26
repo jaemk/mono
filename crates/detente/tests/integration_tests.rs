@@ -964,13 +964,27 @@ async fn raw_log(AxumState(fake): AxumState<GitHub>, headers: HeaderMap) -> Stri
     log
 }
 
-async fn head(Path(path): Path<(String, String, u32)>) -> Json<Value> {
+async fn head(
+    Path(path): Path<(String, String, u32)>,
+    headers: HeaderMap,
+) -> axum::response::Response {
+    if headers[header::ACCEPT] == "application/vnd.github.diff" {
+        let too_large =
+            json!({ "message": "Sorry, the diff exceeded the maximum number of lines (20000)" });
+        return match path.2 {
+            7 => "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-a\n+b\n\
+                diff --git a/my big.rs b/my big.rs\n--- a/my big.rs\t\n+++ b/my big.rs\t\n@@ -1 +1 @@\n-x\n+\"y\"\n"
+                .into_response(),
+            _ => (StatusCode::NOT_ACCEPTABLE, Json(too_large)).into_response(),
+        };
+    }
     let sha = if path.2 == 7 {
         "c".repeat(40)
     } else {
         "e".repeat(40)
     };
-    Json(json!({ "head": { "sha": sha, "ref": "fix", "repo": { "full_name": "fork/r" } } }))
+    let of = json!({ "head": { "sha": sha, "ref": "fix", "repo": { "full_name": "fork/r" } } });
+    Json(of).into_response()
 }
 
 async fn contents(
@@ -3878,6 +3892,26 @@ async fn files_a_tool_wrote_are_told_by_name_and_by_github() {
         "{query}"
     );
     assert!(!query.contains("f0") && !query.contains("f3"), "{query}");
+}
+
+#[tokio::test]
+async fn the_patch_of_one_file_is_taken_from_the_whole_diff() {
+    // DWEB-139
+    let (server, _) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let read = |of: &'static str| server.get(&format!("/api/pull/o/r/{of}"));
+    let found = read("7/patch?path=my%20big.rs").await;
+    found.assert_json(&json!({ "patch": "@@ -1 +1 @@\n-x\n+\"y\"" }));
+    let none = read("7/patch?path=logo.png").await;
+    none.assert_status(StatusCode::BAD_GATEWAY);
+    assert_eq!(none.json::<Value>()["error"], "GitHub gives no diff of it");
+    // One of a pull request that GitHub does not write out.
+    let large = read("9/patch?path=a.rs").await;
+    large.assert_status(StatusCode::PAYLOAD_TOO_LARGE);
+    let said = "Too large to show here.";
+    large.assert_json(&json!({ "error": said, "kind": "too_large" }));
+    let bad = server.get("/api/pull/o/r%3Fx/7/patch?path=a.rs").await;
+    bad.assert_status_not_found();
 }
 
 #[tokio::test]
