@@ -79,6 +79,7 @@ const inStack = (number) => ({ ...fixture.pull, ...(number === STACKED && { revi
   ...(number === CHAINED && { baseRefName: "feature_add_user_authentication_flow_v2", headRef: { id: "R1" }, isCrossRepository: false }),
   stackEntry: number === STACKED ? { position: 3, stack: { number: 15260, size: 5 } } : null });
 // The lists show where one is in its stack.
+Object.assign(fixture.pulls.reviewed.nodes[1], { state: "OPEN", headRefOid: "b".repeat(40), viewerLatestReview: { commit: { oid: "a".repeat(40) } } });
 fixture.pulls.requested.nodes[0].stackEntry = { position: 3, stack: { size: 5 } };
 // It and the two after it are each into the branch of the next.
 fixture.pulls.requested.nodes.slice(0, 3).forEach((pull, i) => Object.assign(pull, { state: "OPEN", headRefName: `part-${i}`, baseRefName: `part-${i + 1}` }));
@@ -90,7 +91,7 @@ const SINCE = (() => {
   const patch = ["@@ -12,3 +12,4 @@ import (", ' \t"net/http"', '+\t"os"', ' \t"path/filepath"', ' \t"testing"',
     "@@ -1083,7 +1084,8 @@ func TestDiscoverSkillsWithOptions(t *testing.T) {", ...head(" ", 1084, 1086),
     '-\t\treg.Register(httpmock.REST("GET", "repos/monalisa/octocat-skills/git/trees/HEAD"),', ...head("+", 1087, 1088), ...head(" ", 1089, 1091)].join("\n");
-  return { files: [{ ...first, additions: 3, deletions: 1, patch }], diverged: false, base: "b".repeat(40) };
+  return { files: [{ ...first, additions: 3, deletions: 1, patch }, { ...first, path: "go.mod" }], diverged: true, base: "b".repeat(40) };
 })();
 
 // One held up: by a check its base asks for, a review, and the base's own commits.
@@ -269,6 +270,7 @@ function answer(url) {
   if (at.startsWith("/api/repo/") && at.endsWith("/files")) return { files: FILES, more: false };
   if (at.endsWith("/files")) return at.includes(OWN) ? [DEEP, ...fixture.files] : at.includes(HELD) ? [...fixture.files, SET_IN, WRITTEN] : fixture.files;
   if (at.endsWith("/range")) {
+    if (url.searchParams.get("from") === fixture.pull.baseRefOid) return { files: [], diverged: true };
     if (url.searchParams.get("from")) return SINCE;
     const commit = COMMITS.find((c) => c.sha.startsWith(url.searchParams.get("to")));
     return { files: fixture.files.slice(1, 3), diverged: false, base: "d".repeat(40), commit: { ...commit, body: commit === COMMITS[2] ? BODY : "" } };
@@ -386,6 +388,9 @@ function answer(url) {
   // What is closed at first, open.
   const unfold = () => page.evaluate(() => { for (const card of document.querySelectorAll("details.card")) card.open = true; });
   await unfold();
+  await page.getByRole("tab", { name: /^Reviewed/ }).click();
+  await shot("home-reviewed");
+  await page.getByRole("tab", { name: /^To review/ }).click();
   await page.locator("footer").scrollIntoViewIfNeeded();
   await shot("home-end");
   await page.locator("form.open input").tap().catch(() => page.locator("form.open input").click());
@@ -523,6 +528,10 @@ function answer(url) {
   await shot("since");
   await page.locator(".ln.add .n", { hasText: "1088" }).click();
   await page.keyboard.type("Is this one still needed?");
+  await page.locator(".aids").getByRole("button", { name: "Cancel" }).last().click();
+  await page.locator(".thread .sure").evaluate((e) => e.scrollIntoView({ block: "center" }));
+  await shot("comment-asked");
+  await page.locator(".thread .sure").getByRole("button", { name: "Cancel" }).click();
   await page.getByRole("button", { name: "Add to review" }).click();
   await page.locator(".pending").evaluate((e) => e.scrollIntoView({ block: "center" }));
   await shot("since-pending");

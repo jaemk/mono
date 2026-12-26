@@ -175,9 +175,8 @@ host redirect there, and the first page's box also opens `owner/repo`.
 A menu above the files, where there is more than one commit, shows all changes, the changes since the user's last review (when the
 head has moved since), or one commit's (the commits listed newest first). A commit's
 changes are only read: no threads, viewed marks, or line comments. Those since a review and those
-of the newest commit take comments (DWEB-86), but have no viewed marks. When the branch was
-rebased since the review (the two commits diverged), the page says the changes include the
-base's. What was done to the files before another range was shown (comments, marks, a batch of
+of the newest commit take comments (DWEB-86), but have no viewed marks. Those since a review leave out what the base brought
+in (DWEB-132). What was done to the files before another range was shown (comments, marks, a batch of
 suggestions) is there when all changes are shown again. The address names what is shown
 (`?since=review`, `?commit=SHA`), so it survives a reload, and going back shows what was there before.
 
@@ -893,7 +892,8 @@ goes when something else is touched, or with Escape.
 ### DWEB-108
 Over each box a comment or a description is written in is a row of what marks up the text: code, a
 quote, a list, and a link, each around what is chosen or at the place written at, then "Suggest a
-change" where one can be made (DWEB-25), Preview (DWEB-54), and Cancel. It is one row at 360px, and
+change" where one can be made (DWEB-25), Preview (DWEB-54), and Cancel, which asks first when something was
+written or changed. It is one row at 360px, and
 only shows once a box that waits for an answer is written in. What sends the text is under the box, and
 Ctrl or Cmd with Enter presses the button that leads there, but for Approve: in the review box it comments.
 
@@ -973,3 +973,18 @@ An open thread waits for the reader when they took part in it, or the pull reque
 last in it is another's. The count of the open threads under the title says how many do. The bar's button goes
 to those first, each once, and says how many are left ("For you 2"); then it goes through all. Back goes
 through all.
+
+### DWEB-131
+An open pull request in a list says "pushed since your review" when its head is not the commit that the reader's
+last review was of. It does not on the reader's own.
+
+### DWEB-132
+The changes since a review leave out the files that only the base branch changed, and say how many: those whose
+changes by the pull request are the same, but for the numbers of the lines, as they were at the commit reviewed. When the branch was rebased
+since (the two commits diverged) the page says so, and that each file shows all of its changes. Where the changes
+at the commit reviewed can not be read, all is shown, and the page says that the base's changes are among it.
+
+### DWEB-133
+"New issue" in a comment's menu begins one in its repository: the title is the comment's first line, and the
+description quotes it, cut when it is very long, and links to it. What was being written of a new issue there
+stays, over the quote.

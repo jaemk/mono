@@ -111,6 +111,21 @@
     return rows;
   }
 
+  /**
+   * Which of the files that changed `since` a review changed by the pull request, whose changes `was` when it was
+   * reviewed and `now` are given: the others are the base's (DWEB-132).
+   */
+  function ownSince(since, was, now) {
+    const old = new Map(was.map((file) => [file.path, file]));
+    const says = (file) => file?.patch?.replace(/^@@.*$/gm, "@@");
+    return since.filter(({ path }) => {
+      const [before, after] = [old.get(path), now.get(path)];
+      // GitHub lists 300 of a range at most.
+      if (!before && !after) return was.length >= 300;
+      return !says(after) || says(before) !== says(after);
+    });
+  }
+
   /** What a line says without its white space. */
   const bare = ({ text }) => text.replace(/\s+/g, "");
 
@@ -969,6 +984,7 @@
     const below = all.find((other) => onto(pull, other));
     const joined = below && below === all[at + 1];
     const under = at > 0 && onto(all[at - 1], pull);
+    const reviewed = pull.state === "OPEN" && !pull.viewerDidAuthor && pull.viewerLatestReview?.commit?.oid;
     return el("a", { class: ["row", joined && "over", under && "under"].filter(Boolean).join(" "), href: path },
       el("span", { class: "muted small" }, news(path, pull.updatedAt), `${within ? "" : `${repo} `}#${pull.number}`),
       el("b", {}, titled(pull.title)),
@@ -980,6 +996,7 @@
         counts(pull),
         state(rollup(pull)?.state, "checks "),
         !(waiting && pull.reviewDecision === "REVIEW_REQUIRED") && state(pull.reviewDecision),
+        reviewed && reviewed !== pull.headRefOid && el("span", { class: "wait" }, "pushed since your review"),
         tags(pull.labels)));
   }
 
@@ -2131,7 +2148,7 @@
           const made = shown(done.bodyHTML);
           box.element.replaceWith(made);
           body = made;
-        }]], [], editing(page, comment.id, comment.body || ""), { cancel, suggest });
+        }]], [], editing(page, comment.id, comment.body || ""), { cancel, suggest, was: comment.body || "" });
         body.replaceWith(box.element);
         box.text.focus();
         shut();
@@ -2175,6 +2192,11 @@
       } } }, "Share");
       menu.append(share);
     }
+    if (comment.url && comment.body) {
+      const issue = el("a", { class: "button" }, "New issue");
+      more.addEventListener("click", () => { issue.href = issueFrom(comment); });
+      menu.append(issue);
+    }
     if (comment.url) menu.append(el("a", { class: "button", href: comment.url, target: "_blank", rel: "noopener noreferrer" }, "Open on GitHub"));
     const suggested = suggestionOf(comment.body);
     if (suggested !== null && thread && page && (!page.read || page.whole) && thread.diffSide === "RIGHT" && !thread.isOutdated
@@ -2206,6 +2228,25 @@
     return element;
   }
 
+
+  /**
+   * Where an issue is begun from `comment`: named by its first line, it quotes the comment, as much of it as an
+   * address should hold, and links to it (DWEB-133).
+   */
+  function issueFrom(comment) {
+    const body = comment.body.trim().replace(/\r\n/g, "\n");
+    const first = body.split("\n").find((line) => /[^\s>#*`~-]/.test(line) && !/^\s*(>|```)/.test(line)) || "";
+    const plain = first.replace(/^[\s#*+-]+/, "").replace(/\*\*|__/g, "").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").trim();
+    const title = plain.length > 100 ? `${plain.slice(0, 100).replace(/\s+\S*$/, "")}...` : plain;
+    const at = (n) => {
+      const cut = n < body.length ? `${body.slice(0, n)}...` : body;
+      const quoted = cut.split("\n").map((line) => `> ${line}`.trimEnd()).join("\n");
+      return `/issue/${repoShown()}/new?${new URLSearchParams({ title, body: `${quoted}\n\nFrom ${comment.url}` })}`;
+    };
+    let n = body.length;
+    while (at(n).length > 6000) n = Math.floor(n * 0.8);
+    return at(n);
+  }
 
   /** A long description, cut to about 12 lines until "Show all" (text and blocks counted). */
   function clamped(body) {
@@ -3656,14 +3697,15 @@
   /**
    * A text box with a button for each `[label, f(text), optional]`, where `f` sends the text. The
    * text is kept until it is sent, and must be there unless `optional`. Over it are what marks the
-   * text up, `suggest` giving the lines a suggestion would replace, Preview, and Cancel with a `cancel`.
+   * text up, `suggest` giving the lines a suggestion would replace, Preview, and Cancel with a `cancel`, which
+   * asks first when something else than `was`, which is edited, is written.
    */
-  function composer(placeholder, actions, extra = [], kept = null, { cancel, suggest } = {}) {
+  function composer(placeholder, actions, extra = [], kept = null, { cancel, suggest, was = "" } = {}) {
     const textOf = text;
-    return composing(textOf, placeholder, actions, extra, kept, cancel, suggest);
+    return composing(textOf, placeholder, actions, extra, kept, cancel, suggest, was);
   }
 
-  function composing(textOf, placeholder, actions, extra, kept, cancel, suggest) {
+  function composing(textOf, placeholder, actions, extra, kept, cancel, suggest, was) {
     const text = el("textarea", { placeholder, "aria-label": placeholder, rows: 3 });
     // What is being written is kept until it is sent, so a reload does not lose it.
     if (kept) {
@@ -3729,7 +3771,12 @@
       look.textContent = on ? "Write" : "Preview";
       look.setAttribute("aria-pressed", String(on));
     };
-    const aids = el("div", { class: "aids" }, marks, look, cancel && el("button", { type: "button", class: "plain", on: { click: cancel } }, "Cancel"));
+    const leave = () => {
+      const written = text.value.trim();
+      if (!written || written === was.replace(/\r\n/g, "\n").trim()) cancel();
+      else sure(aids, "Discard what you wrote?", "Discard", cancel);
+    };
+    const aids = el("div", { class: "aids" }, marks, look, cancel && el("button", { type: "button", class: "plain", on: { click: leave } }, "Cancel"));
     const element = el("div", { class: "compose" }, aids, text, mentions(text), drawn, el("div", { class: "buttons" }, buttons, extra, status));
     // It stays as high as it became: a button under it must not move while it is pressed.
     text.addEventListener("focus", () => element.classList.add("used"), { once: true });
@@ -4103,7 +4150,7 @@
         page.pending.keep();
         said.textContent = body;
         write.element.replaceWith(said);
-      }]], [], null, { cancel: () => write.element.replaceWith(said), suggest });
+      }]], [], null, { cancel: () => write.element.replaceWith(said), suggest, was: d.body });
       write.text.value = d.body;
       said.replaceWith(write.element);
       write.text.focus();
@@ -5840,18 +5887,25 @@
       progress.classList.add("filling");
       list.after(progress);
       if (range) {
-        const { files, diverged, base, commit } = await ranges.read(range);
+        const reviewed = range.from ? ranges.read({ from: pull.baseRefOid, to: range.from }).catch(() => null) : null;
+        const { files: changed, diverged, base, commit } = await ranges.read(range);
         if (!wanted()) return;
         // An address may have only the start of a commit's.
         const to = commit?.sha || range.to;
-        if (diverged) {
-          list.append(el("p", { class: "pad small wait" },
-            "The branch was rebased since then: these changes include the base's."));
-        }
         const ends = to === pull.headRefOid;
         // Without all changes they can still be read.
-        const whole = ends ? await wholeOf(new Set(files.map((f) => f.path))).catch(() => null) : null;
+        const whole = ends ? await wholeOf(new Set(changed.map((f) => f.path))).catch(() => null) : null;
+        const before = whole && await reviewed;
         if (!wanted()) return;
+        const files = before ? ownSince(changed, before.files, whole) : changed;
+        const others = changed.length - files.length;
+        const told = [
+          diverged && (!before ? "The branch was rebased since then: these changes include the base's."
+            : files.length ? "The branch was rebased since then: each file shows all of its changes, the base's too." : "The branch was rebased since then."),
+          range.from && !diverged && !before && "Changes of the base can be among these.",
+          others > 0 && `${plural(others, "file")} that only the base changed ${others === 1 ? "is" : "are"} left out.`,
+        ].filter(Boolean);
+        if (told.length) list.append(el("p", { class: `pad small ${diverged || !before ? "wait" : "muted"}` }, told.join(" ")));
         const own = range.from ? ownThreads(page, now) : null;
         if (own) list.append(own.element);
         for (const file of files) add(file, { ...range, to, base, whole, own });
@@ -5859,8 +5913,8 @@
         if (ends && !whole) {
           progress.replaceChildren("No comments can be written here, as the pull request's files could not be read. ",
             el("button", { type: "button", on: { click: () => load(range) } }, "Try again"), " ", outside(`${pull.url}/files`, "Open on GitHub"));
-        } else if (files.length >= 300) progress.textContent = "GitHub lists 300 files of a range at most.";
-        else if (!files.length) progress.textContent = "No files changed.";
+        } else if (changed.length >= 300) progress.textContent = "GitHub lists 300 files of a range at most.";
+        else if (!files.length) progress.textContent = others ? "Nothing else changed." : "No files changed.";
         else progress.remove();
         return;
       }
@@ -7676,8 +7730,7 @@
       const more = labels ? { ...(from.get() && { labels: from.get().split("\n") }), ...(self.checked && { assignees: [user] }) } : given() && { template: given().name };
       const { number } = await send(`/api/repo/${at}/issue`, { title: title.value, body, ...more });
       heading.set("");
-      from.set("");
-      used.set("");
+      for (const one of [from, used, taken]) one.set("");
       location.assign(`/issue/${at}/${number}`);
     }, true]], [], kept.of("body"));
     write.text.rows = 10;
@@ -7714,9 +7767,13 @@
       labeled.hidden = !names.length;
       pick.replaceChildren(el("option", { value: "" }, "Add a label"), ...all.filter((l) => !names.includes(l.name)).map(({ name }) => el("option", { value: name }, name)));
     };
-    // A link can say what it starts as; what was written before stays.
+    // A link can say what it starts as; what was written before stays, over it. It is added once.
     if (!title.value) title.value = asked.get("title") || "";
-    if (!write.text.value) write.text.value = asked.get("body") || "";
+    const [begun, taken] = [asked.get("body"), kept.of("start")];
+    if (begun && (!write.text.value || taken.get() !== begun)) {
+      write.text.value = [write.text.value.trim(), begun].filter(Boolean).join("\n\n");
+      taken.set(begun);
+    }
     if (!from.get() && asked.get("labels")) from.set(asked.get("labels").split(",").map((name) => name.trim()).filter(Boolean).join("\n"));
     says();
     const into = filler(write);
