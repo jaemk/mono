@@ -1396,22 +1396,26 @@ mutation($repo: String!, $branch: String!, $headline: String!, $head: GitObjectI
   }) { commit { oid } }
 }"#;
 
+/// What a comment or a review says.
+pub const SAYS: &str = r#"
+query($id: ID!) { node(id: $id) { ... on Comment { body } } }"#;
+
 pub const EDIT_ISSUE_COMMENT: &str = r#"
 mutation($id: ID!, $body: String!) {
-  updateIssueComment(input: { id: $id, body: $body }) { issueComment { bodyHTML } }
+  updateIssueComment(input: { id: $id, body: $body }) { issueComment { body bodyHTML } }
 }"#;
 
 pub const EDIT_REVIEW_COMMENT: &str = r#"
 mutation($id: ID!, $body: String!) {
   updatePullRequestReviewComment(input: { pullRequestReviewCommentId: $id, body: $body }) {
-    pullRequestReviewComment { bodyHTML }
+    pullRequestReviewComment { body bodyHTML }
   }
 }"#;
 
 pub const EDIT_REVIEW: &str = r#"
 mutation($id: ID!, $body: String!) {
   updatePullRequestReview(input: { pullRequestReviewId: $id, body: $body }) {
-    pullRequestReview { bodyHTML }
+    pullRequestReview { body bodyHTML }
   }
 }"#;
 

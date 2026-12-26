@@ -211,7 +211,8 @@ written on an older commit, and is not sent.
 
 ### DWEB-27
 Comments show their reactions, which the user can add or take back, and the user's own comments
-can be edited or deleted (a review's text only edited). Adding a reaction, Edit, Delete, and
+can be edited or deleted (a review's text only edited). An edit is sent with the text it was begun from, and refused
+when the comment says something else by then; what was written stays. Adding a reaction, Edit, Delete, and
 "Open on GitHub" are behind one "..." button. In a box to write in, the usual action is filled
 (Comment; "Add to review" on a line once a review is under way) and Cancel is plain text.
 Comments' Markdown is styled as GitHub's: inline code, quotes, rules, task lists, tables,

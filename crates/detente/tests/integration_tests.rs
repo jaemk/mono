@@ -190,7 +190,9 @@ async fn graphql(
         let answer = json!({ "data": { "repository": of }, "errors": errors });
         return Json(answer).into_response();
     }
-    let data = if query.contains("name: $name) { id } }") {
+    let data = if query.contains("node(id: $id) { ... on Comment { body } }") {
+        json!({ "node": { "body": "one\r\ntwo" } })
+    } else if query.contains("name: $name) { id } }") {
         json!({ "repository": { "id": "R_1" } })
     } else if query.contains("isGenerated") {
         fake.asked.push(("generated".into(), json!(query)));
@@ -626,7 +628,8 @@ fn mutation(fake: &mut Fake, query: &str, variables: &Value) -> axum::response::
         "unresolveReviewThread" => json!({ "thread": { "isResolved": false } }),
         "updateIssueComment" => json!({ "issueComment": { "bodyHTML": "<p>edited</p>" } }),
         "updatePullRequestReviewComment" => {
-            json!({ "pullRequestReviewComment": { "bodyHTML": "<p>edited</p>" } })
+            assert!(query.contains("{ body bodyHTML }"));
+            json!({ "pullRequestReviewComment": { "body": variables["body"], "bodyHTML": "<p>edited</p>" } })
         }
         "enablePullRequestAutoMerge" => {
             json!({ "pullRequest": { "autoMergeRequest": { "mergeMethod": variables["method"] } } })
@@ -2956,13 +2959,16 @@ async fn suggestions_ranges_reviews_and_comments_are_changed_as_the_user() {
         .await
         .assert_status_bad_request();
 
-    let edited = write(
-        &server,
-        "/api/comment/PRRC_1/edit",
-        json!({ "body": "new" }),
-    )
-    .await;
-    edited.assert_json(&json!({ "bodyHTML": "<p>edited</p>" }));
+    // Only what still says what the edit was begun from is edited.
+    let edit = |was: &str| {
+        let body = json!({ "body": "new", "was": was });
+        write(&server, "/api/comment/PRRC_1/edit", body)
+    };
+    let edited = edit("one\ntwo").await;
+    edited.assert_json(&json!({ "body": "new", "bodyHTML": "<p>edited</p>" }));
+    let late = edit("one").await;
+    assert_eq!(late.status_code(), StatusCode::CONFLICT);
+    assert!(late.text().contains("It was edited since"));
     write(&server, "/api/comment/IC_1/delete", json!({}))
         .await
         .assert_json(&json!({ "deleted": true }));

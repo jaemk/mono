@@ -3886,7 +3886,7 @@ test("comments are reacted to, edited, deleted, and their suggestions committed"
   box.querySelector("textarea").value = "changed";
   button(box, "Save").click();
   await settle(window);
-  assert.deepEqual(sent.at(-1), { url: "/api/comment/PRRC_1/edit", body: { body: "changed" } });
+  assert.deepEqual(sent.at(-1), { url: "/api/comment/PRRC_1/edit", body: { body: "changed", was: "use this\r\n```suggestion\r\nfixed\r\n```" } });
   assert.match(box.textContent, /changed/);
 
   button(box, "Delete").click();
@@ -7463,6 +7463,31 @@ test("an edit that was not saved is offered again, and one put back to what it w
   await settle(fourth.window);
   assert.equal(fourth.sent.at(-1).body.body, "");
   assert.equal(fourth.store(), null);
+});
+
+test("an edit of a comment someone else edited since is not saved over it, and stays", async () => {
+  const newer = said("<p>theirs</p>", { id: "IC_1", url: "https://github.com/o/r/pull/7#issuecomment-1", body: "theirs", viewerCanUpdate: true });
+  const given = { ...answers(pull({ id: "P1", comments: { totalCount: 1, nodes: [newer] } }), [file("a.rs")]), "/api/comment/IC_1/edit": [409, { error: "It was edited since." }] };
+  const { view, sent, window } = await page("/pr/o/r/7", given, (w) => w.localStorage.setItem("writing:o/r/7", JSON.stringify({ "edit IC_1": { text: "mine", code: "older" } })));
+  const comment = view.querySelector("#issuecomment-1");
+  const save = async () => {
+    button(comment, "Save").click();
+    await settle(window);
+    return sent.at(-1).body;
+  };
+  button(comment, "Edit").click();
+  assert.deepEqual(await save(), { body: "mine", was: "older" });
+  assert.match(comment.textContent, /It was edited meanwhile, so nothing was saved\. Copy what you wrote, cancel, and refresh\./);
+  assert.equal(comment.querySelector("textarea").value, "mine");
+  // Cancelled, the next is begun from what it says now, and the one after it from what GitHub made of that.
+  button(comment, "Cancel").click();
+  button(comment, "Discard").click();
+  given["/api/comment/IC_1/edit"] = { body: "both", bodyHTML: "<p>both</p>" };
+  for (const [text, was] of [["both ", "theirs"], ["all", "both"]]) {
+    button(comment, "Edit").click();
+    write(window, comment.querySelector("textarea"), text);
+    assert.equal((await save()).was, was);
+  }
 });
 
 test("a box is as high as its text, by the script where the styles can not do it", async () => {

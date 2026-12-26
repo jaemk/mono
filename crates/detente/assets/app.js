@@ -2370,15 +2370,16 @@
           box.clear();
           box.element.replaceWith(body);
         };
+        const kept = editing(page, comment.id, comment.body || "");
         const box = composer("Edit", [["Save", async (written) => {
-          const done = await send(`${of}/edit`, { body: written });
-          comment.body = written;
+          const done = await send(`${of}/edit`, { body: written, was: kept.from }).catch(unedited);
+          comment.body = done.body ?? written;
           comment.bodyHTML = done.bodyHTML;
           const made = shown(done.bodyHTML);
           box.element.replaceWith(made);
           body = made;
           suggesting();
-        }]], [], editing(page, comment.id, comment.body || ""), { cancel, suggest, was: comment.body || "" });
+        }]], [], kept, { cancel, suggest, was: comment.body || "" });
         body.replaceWith(box.element);
         box.text.focus();
         shut();
@@ -2880,7 +2881,7 @@
         const retitled = title.value !== pull.title && { title: title.value, title_was: named.from };
         const done = await send(`${page.api}/act`, { action: "edit", ...retitled, body, was: described.from, issue: page.issue, base }).catch((error) => {
           title.readOnly = false;
-          throw error.status === 409 ? new Error("It was edited meanwhile, so nothing was saved. Copy what you wrote, cancel, and refresh.") : error;
+          return unedited(error);
         });
         close();
         if (base) return page.reload();
@@ -4459,6 +4460,11 @@
         get code() { return all[name]?.code; },
       }),
     };
+  }
+
+  /** Throws the `error` of an edit that was not saved, saying what to do where someone else edited the same. */
+  function unedited(error) {
+    throw error.status === 409 ? new Error("It was edited meanwhile, so nothing was saved. Copy what you wrote, cancel, and refresh.") : error;
   }
 
   /** What is written in place of `text`, kept on `page` as the edit of `name` while it says something else. */

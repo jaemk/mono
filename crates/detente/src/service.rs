@@ -2431,12 +2431,32 @@ async fn suggestions(
     answer(&state, jar, done.map(commit))
 }
 
+/// Whether GitHub's text `now` is what the page read, or that is not said.
+fn still(was: &Option<String>, now: &Value) -> bool {
+    let plain = |text: &str| text.replace("\r\n", "\n");
+    let now = now.as_str().unwrap_or_default();
+    was.as_deref().is_none_or(|was| plain(was) == plain(now))
+}
+
+/// Refuses a change of what someone else changed since the page read it.
+fn edited_since(jar: CookieJar) -> Response {
+    let said = "It was edited since this page was read. Refresh to see it.";
+    (StatusCode::CONFLICT, jar, Json(json!({ "error": said }))).into_response()
+}
+
+#[derive(Deserialize)]
+struct Edited {
+    body: String,
+    /// What it said when the edit was begun: nothing is changed unless it still does.
+    was: Option<String>,
+}
+
 /// Editing a comment, a review comment, or a review's text (DWEB-27).
 async fn edit(
     AxumState(state): AxumState<State>,
     Path(id): Path<String>,
     Writer(SignedIn { session, jar }): Writer,
-    Json(text): Json<Text>,
+    Json(Edited { body, was }): Json<Edited>,
 ) -> Response {
     let (mutation, field, kind) = match id.split('_').next() {
         Some("IC") => (
@@ -2459,10 +2479,19 @@ async fn edit(
     if !id_ok(&id) {
         return refused(&state, jar, github::Error::NotFound);
     }
-    if !text_ok(&text.body) {
+    if !text_ok(&body) {
         return bad(jar, "Write something first.");
     }
-    let variables = json!({ "id": id, "body": text.body });
+    if was.is_some() {
+        let read = json!({ "id": id });
+        match github::graphql(&state, &session.token, github::SAYS, read).await {
+            // Of one that is gone GitHub says so to the edit.
+            Ok(now) if now["node"].is_null() || still(&was, &now["node"]["body"]) => {}
+            Ok(_) => return edited_since(jar),
+            Err(e) => return refused(&state, jar, e),
+        }
+    }
+    let variables = json!({ "id": id, "body": body });
     let done = github::mutate(&state, &session.token, mutation, variables).await;
     answer(&state, jar, done.map(|mut d| d[field][kind].take()))
 }
@@ -3262,16 +3291,9 @@ async fn act(
                 sent["base"] = base.into();
             }
             if was.is_some() || title_was.is_some() {
-                let still = |was: &Option<String>, now: &Value| {
-                    (was.as_deref()).is_none_or(|was| now.as_str().unwrap_or_default() == was)
-                };
                 match github::get(&state, token, &format!("{repo}/issues/{n}")).await {
                     Ok(now) if still(&was, &now["body"]) && still(&title_was, &now["title"]) => {}
-                    Ok(_) => {
-                        let said = "It was edited since this page was read. Refresh to see it.";
-                        let said = Json(json!({ "error": said }));
-                        return (StatusCode::CONFLICT, jar, said).into_response();
-                    }
+                    Ok(_) => return edited_since(jar),
                     Err(e) => return refused(&state, jar, e),
                 }
             }
