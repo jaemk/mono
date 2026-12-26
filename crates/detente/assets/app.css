@@ -678,6 +678,7 @@ h1.crumbs a { text-decoration: none; }
 .file-tools { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; min-height: 52px; padding: 4px 16px; border-bottom: 1px solid var(--line); }
 .file-tools:empty { display: none; }
 .deletes { padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.deletes > p { margin: 0; }
 .file-tools .wrap { padding: 0; }
 .file-tools .acts { display: flex; gap: 8px; align-items: center; margin: 0 0 0 auto; }
 .file-tools .acts > button { min-height: 44px; padding: 4px 12px; }
@@ -892,10 +893,15 @@ textarea {
   border: 1px solid var(--line); border-radius: 8px; background: var(--bg);
 }
 .compose { padding: 8px 0; }
-/* Over a file: what the reader changed of it is not committed. */
+/* Over a file, or a directory: what the reader wrote there is not committed. */
 .pad.unsent { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; justify-content: space-between; padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
 .unsent > .buttons { margin: 0; }
-@media (min-width: 800px) { .pad.unsent { margin-bottom: 12px; } }
+@media (max-width: 480px) { .unsent > .sure > span { flex: 1 0 100%; } }
+.about > .unsent { margin: 10px -16px 0; border-top: 1px solid var(--line); }
+@media (min-width: 800px) {
+  .pad.unsent { margin-bottom: 12px; }
+  .about > .unsent { margin: 8px 0 0; border: 0; border-left: 3px solid var(--wait); }
+}
 /* A file's text while it is changed, and where it is committed. */
 .source {
   height: 70vh; height: 70dvh; padding: 8px 16px; border-width: 0 0 1px; border-radius: 0;

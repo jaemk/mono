@@ -671,8 +671,10 @@ function answer(url) {
   await page.getByLabel("Name of the file").fill("docs/skills.md");
   await page.locator("textarea.source").fill("# Skills\n\nA skill is a directory with a `SKILL.md`.\n");
   await shot("code-new");
-  await page.getByRole("button", { name: "Cancel" }).click();
+  await open("/code/cli/cli", ".unsent");
+  await shot("code-new-kept");
   await page.getByRole("button", { name: "Discard" }).click();
+  await page.locator(".sure").getByRole("button", { name: "Discard" }).click();
   await open("/code/cli/cli?path=README.md", ".pad.readme");
   await shot("markdown");
   await open("/code/cli/cli?path=internal/greet.go#L6", ".ln");
@@ -703,7 +705,12 @@ function answer(url) {
   await open("/code/cli/cli?path=internal/greet.go", ".unsent button");
   await page.getByRole("button", { name: "Show it" }).click();
   await shot("code-outdated");
-  await page.getByRole("button", { name: "Back to the file" }).click();
+  await page.getByRole("button", { name: "Rename" }).click();
+  await shot("code-outdated-rename");
+  await page.locator(".sure").getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Delete" }).click();
+  await shot("code-delete-kept");
+  await page.locator(".deletes").getByRole("button", { name: "Cancel" }).click();
   await page.getByRole("button", { name: "Discard" }).click();
   await page.locator(".sure").getByRole("button", { name: "Discard" }).click();
   await open("/code/cli/cli?path=internal/greet.go&blame=1", ".by");

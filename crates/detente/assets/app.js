@@ -787,20 +787,21 @@
   /** Whether the reader may do in the repository of `of` what takes `level` there. */
   const may = (of, level) => LEVELS.indexOf(of.repository?.viewerPermission) >= LEVELS.indexOf(level);
   const plural = (n, one) => `${n} ${one}${n === 1 ? "" : "s"}`;
-  const who = (user) => (user && user.login) || "ghost";
-  /** Who did something and how long ago, with the date when pointed at or held. */
+  /** The name GitHub shows for `user`: that of its own reviewer is not its login. */
+  const who = (user) => (/^copilot-pull-request-reviewer(\[bot\])?$/.test(user?.login) ? "Copilot" : user?.login || "ghost");
   /** A user's picture, small: GitHub sizes it by the address. */
   const avatar = (user) => user?.avatarUrl && el("img", { class: "avatar", alt: "", width: 20, height: 20, loading: "lazy",
     src: `${user.avatarUrl}${user.avatarUrl.includes("?") ? "&" : "?"}s=40`,
     // One that does not load is not missed.
     on: { error: (event) => event.target.remove() } });
+  /** Who did something and how long ago, with the date when pointed at or held. */
   const by = (user, when, now, leads = false) => {
     if (user?.login) met.add(user.login);
     return el("span", { class: "muted", title: new Date(when).toLocaleString() }, avatar(user), leads ? person(user) : who(user), `, ${ago(when, now)}`);
   };
   /** The name of `user`, which leads to their page (DWEB-96). An app has none: its picture's address says it is one. */
   const person = (user) => (/^[\w-]+$/.test(user?.login || "") && !/\/in\/\d/.test(user.avatarUrl || "")
-    ? el("a", { class: "who", href: `/user/${user.login}` }, user.login) : who(user));
+    ? el("a", { class: "who", href: `/user/${user.login}` }, who(user)) : who(user));
   /** The author of commit `c`, who may be no user of GitHub, and how long ago it was made. */
   const madeBy = (c) => el("span", { title: c.date && new Date(c.date).toLocaleString() }, avatar(c),
     [c.author || "ghost", c.date && ago(c.date, Date.now())].filter(Boolean).join(", "));
@@ -1487,14 +1488,21 @@
       if (wanted) location.assign(named(wanted) || searchPath(wanted));
     };
     const leaving = el("span", { role: "status" });
-    /** Whether comments not sent yet are kept, here or by another tab: they go with the sign in. */
+    /** What is kept that was not sent yet, here or by another tab: it goes with the sign in. */
     const unsent = () => {
       try {
-        return Object.entries(window.localStorage).some(([key, kept]) => /^\/(?:pending|writing):/.test(key.slice(me.login.length))
-          && key.startsWith(me.login) && !/^(?:\[\]|\{\}|null)$/.test(kept));
-      } catch { return false; }
+        const kept = Object.entries(window.localStorage).filter(([key, kept]) => key.startsWith(`${me.login}/`) && !/^(?:\[\]|\{\}|null)$/.test(kept))
+          .map(([key]) => key.slice(me.login.length + 1)).filter((key) => /^(?:pending|writing):/.test(key));
+        // One of a file has its repository, branch, and path after this.
+        const files = kept.filter((key) => /^writing:edit\/[^/]+\/[^/]+\//.test(key)).length;
+        return [kept.length > files && "comments you have not sent", files > 0 && "changes to files you have not committed"].filter(Boolean).join(" and ");
+      } catch { return ""; }
     };
-    const out = el("button", { type: "button", class: "plain", on: { click: () => (unsent() ? sure(out, "Comments you have not sent are deleted.", "Sign out", leave) : leave()) } }, "Sign out");
+    const out = el("button", { type: "button", class: "plain", on: { click: () => {
+      const goes = unsent();
+      if (goes) sure(out, `${goes[0].toUpperCase()}${goes.slice(1)} are deleted.`, "Sign out", leave);
+      else leave();
+    } } }, "Sign out");
     const leave = () => act([out], leaving, async () => {
       const answer = await reach("/logout", { method: "POST" }, "No answer came from the site. You may still be signed in: try again.");
       // Still signed in, so what is kept stays too.
@@ -2787,12 +2795,12 @@
               asks.replaceChildren(why);
               why.querySelector("input").focus();
             } } }, "Dismiss"),
-          again && el("button", { type: "button", class: "plain", "aria-label": `Ask ${review.author.login} to review again`,
+          again && el("button", { type: "button", class: "plain", "aria-label": `Ask ${who(review.author)} to review again`,
             on: { click: function () { request([this], `${review.author.login}${app ? "[bot]" : ""}`); } } }, "Re-request"), asks);
       });
       // A team is asked, and the request taken back, as `OWNER/TEAM`.
       for (const a of asked) {
-        rows.push(requested(a.login || a.combinedSlug || a.name || "someone", Boolean(a.login || a.combinedSlug) && !["Bot", "Mannequin"].includes(a.__typename), a));
+        rows.push(requested((a.login && who(a)) || a.combinedSlug || a.name || "someone", Boolean(a.login || a.combinedSlug) && !["Bot", "Mannequin"].includes(a.__typename), a));
       }
       many = rows.length;
       list.replaceChildren(...rows);
@@ -3515,7 +3523,7 @@
         return [at, `${actor} force-pushed ${same.length > 1 ? `${same.length} times ` : ""}`, commit(item.beforeCommit), " -> ", commit(same.at(-1).afterCommit)];
       case "ReviewRequestedEvent": {
         // A team the reader may not see has no name here.
-        const asked = same.map((one) => one.requestedReviewer?.login || one.requestedReviewer?.name).filter(Boolean);
+        const asked = same.map(({ requestedReviewer: asked }) => (asked?.login ? who(asked) : asked?.name)).filter(Boolean);
         return [at, asked.length ? `${actor} asked ${asked.join(", ")} to review` : `${actor} asked for a review`];
       }
       case "LabeledEvent": case "UnlabeledEvent": {
@@ -4013,7 +4021,8 @@
   function pendingStore(path, head, user = "") {
     const key = own(user, `pending:${path}`);
     const read = () => {
-      try { return JSON.parse(window.localStorage.getItem(key)) || []; } catch { return []; }
+      // Those of before each had an id have their place for one.
+      try { return JSON.parse(window.localStorage.getItem(key)).map((d, i) => ({ id: `${i}`, ...d })); } catch { return []; }
     };
     let all = read();
     const watchers = [];
@@ -4024,7 +4033,7 @@
     };
     rereads.set(key, () => {
       // The ones shown here stay the same objects.
-      all = read().map((d) => Object.assign(all.find((o) => o.id && o.id === d.id) || {}, d));
+      all = read().map((d) => Object.assign(all.find((o) => o.id === d.id) || {}, d));
       told();
     });
     // One kept before commits were, is taken to be of this one.
@@ -4140,24 +4149,37 @@
     return { from, get: () => kept?.get() || (kept?.code === undefined ? text : ""), set: (now) => kept?.set(same(now) ? "" : now, !same(now)), clear: () => kept?.set("") };
   }
 
+  /** The edit of the pending comment `d`, which is sent as it stands (DWEB-26). */
+  const draftEdit = (page, d) => editing(page, `pending ${d.id}`, d.body);
+
+  /** Drops the pending comment `d`, and the edit of it. */
+  function dropDraft(page, d) {
+    draftEdit(page, d).clear();
+    page.pending.remove(d);
+  }
+
   function draftBox(d, page, suggest) {
     const at = d.start_line ? `lines ${d.start_line}-${d.line}` : `line ${d.line}`;
     const remove = el("button", { type: "button", on: { click: () => {
-      page.pending.remove(d);
+      dropDraft(page, d);
       box.remove();
     } } }, "Remove");
     const said = el("p", { class: "draft" }, d.body);
-    const edit = el("button", { type: "button", on: { click: () => {
+    const open = () => {
+      const kept = draftEdit(page, d);
       const write = composer("Edit", [["Save", async (body) => {
         d.body = body;
         page.pending.keep();
         said.textContent = body;
         write.element.replaceWith(said);
-      }]], [], null, { cancel: () => write.element.replaceWith(said), suggest, was: d.body });
-      write.text.value = d.body;
+      }]], [], kept, { cancel: () => {
+        kept.clear();
+        write.element.replaceWith(said);
+      }, suggest, was: d.body });
       said.replaceWith(write.element);
-      write.text.focus();
-    } } }, "Edit");
+      return write.text;
+    };
+    const edit = el("button", { type: "button", on: { click: () => (box.querySelector("textarea") || open()).focus() } }, "Edit");
     const stale = page.pending.stale(d);
     const box = el("div", { class: "thread pending" },
       el("div", { class: `small ${stale ? "wait" : "muted"}` }, stale
@@ -4169,6 +4191,7 @@
       if (page.pending.all.includes(d)) said.textContent = d.body;
       else box.remove();
     });
+    if (draftEdit(page, d).get() !== d.body) open();
     return box;
   }
 
@@ -4186,7 +4209,7 @@
   function leftOvers(page, paths) {
     const at = (path, start, line) => (line ? `${path}, ${start < line ? `lines ${start}-${line}` : `line ${line}`}` : path);
     const pending = page.pending.all.filter((d) => !paths.has(d.path)).map((d) =>
-      leftOver(`Written on ${at(d.path, d.start_line || d.line, d.line)}, which is no longer changed: it is not sent`, d.body, () => page.pending.remove(d)));
+      leftOver(`Written on ${at(d.path, d.start_line || d.line, d.line)}, which is no longer changed: it is not sent`, draftEdit(page, d).get() || d.body, () => dropDraft(page, d)));
     const writing = page.writing.names().map((name) => [name, ...name.split("\n")]).filter(([, path, side]) => side && !paths.has(path))
       .map(([name, path, , start, line]) => leftOver(`Being written on ${at(path, Number(start), Number(line))}, which is no longer changed`,
         page.writing.of(name).get(), () => page.writing.of(name).set("")));
@@ -4363,21 +4386,25 @@
       } };
   }
 
-  /** A file's section, whose rows are made when it is first near the screen or opened. */
-  function fileSection(file, threads, viewed, now, page) {
+  /**
+   * A file's section, whose rows are made when it is first near the screen or opened. The lines that are
+   * `linked` to are shown as they changed.
+   */
+  function fileSection(file, threads, viewed, now, page, linked = null) {
     const boxes = new Map();
     const body = el("div", { class: "diff" });
     const lines = file.additions + file.deletions;
     let rows = file.patch ? parsePatch(file.patch) : [];
     const spaced = spacedIn(rows);
     if (spaced && spaceless()) rows = withoutSpaces(rows, spokenOf());
-    /** Tells the rows on which something was said, or is being written. */
+    /** Tells the rows on which something was said, or is being written, and those linked to. */
     function spokenOf() {
       const about = new Set([...threads.filter((t) => !t.isOutdated).map((t) => [t.diffSide, t.line]),
         ...(page.pending?.of(file.path) || []).flatMap((d) => [[d.side, d.line], [d.side, d.start_line]]),
         ...(page.writing?.names() || []).map((name) => name.split("\n")).filter(([path]) => path === file.path)
           .flatMap(([, side, start, line]) => [[side, start], [side, line]])].map(String));
-      return ({ was, now }) => about.has(`LEFT,${was}`) || about.has(`RIGHT,${now}`);
+      const named = ({ was, now }) => { const n = linked?.side === "LEFT" ? was : now; return linked && n >= linked.from && n <= linked.till; };
+      return (row) => about.has(`LEFT,${row.was}`) || about.has(`RIGHT,${row.now}`) || named(row);
     }
     const picture = IMAGE.test(file.path);
     const head = page.head || page.pull.headRefOid;
@@ -4621,28 +4648,42 @@
 
     /** The head's whole file, shown in place of the diff. */
     let whole = null;
+    /** What is being read to be shown so, until the diff is asked for again. */
+    let coming = null;
     /** Shows the diff again. */
     function changes() {
+      coming = null;
       whole?.remove();
       whole = null;
       body.hidden = !open;
     }
-    /** Shows `what` in place of the diff, over and under it the way back. */
-    function instead(kind, ...what) {
+    /**
+     * Shows what `read` gives in place of the diff, over and under it the way back. A reader who closed the
+     * file or went to its changes meanwhile is left there, and one who went on to another file is not taken back.
+     */
+    async function instead(read) {
+      const mine = {};
+      coming = mine;
+      const made = await read();
+      if (coming !== mine || !open) return;
       const back = () => el("div", { class: "buttons pad" }, el("button", { type: "button", on: { click: () => {
         changes();
         element.scrollIntoView({ block: "start" });
       } } }, "View changes"));
-      whole = el("div", { class: kind }, back(), ...what, back());
+      made.prepend(back());
+      made.append(back());
+      whole = made;
+      const [was, head] = [element, element.firstChild].map((e) => e.getBoundingClientRect());
       body.hidden = true;
       body.after(whole);
-      element.scrollIntoView({ block: "start" });
+      if (head.bottom >= 0 && head.top <= window.innerHeight) element.scrollIntoView({ block: "start" });
+      else hold(element, was);
     }
-    /** Shows the head's file, which is of markup, as it reads (DWEB-134). */
+    /** The head's file, which is of markup, as it reads (DWEB-134). */
     async function readFile() {
       const at = repoShown();
       const { html } = await ask(`/api/repo/${at}/rendered?${new URLSearchParams({ path: file.path, ref: head })}`);
-      instead("reads", el("div", { class: "pad readme" },
+      return el("div", { class: "reads" }, el("div", { class: "pad readme" },
         placed(html, file.path, (path) => `/code/${at}?${new URLSearchParams({ ref: head, path })}`, (path) => raw(path, head))));
     }
     async function viewFile() {
@@ -4652,12 +4693,13 @@
       const shown = Math.min(last, WHOLE);
       const added = new Set(rows.filter((r) => r.kind === "+").map((r) => r.now));
       const carry = {};
-      instead("diff whole",
+      const made = el("div", { class: "diff whole" },
         all.slice(0, shown).map((line, n) => el("div", { class: added.has(n + 1) ? "ln add" : "ln" },
           el("span", { class: "n" }, String(n + 1)), el("span", { class: "s" }), code(line, found, carry))),
         last > shown && el("div", { class: "gap note" }, outside(blob, `${plural(last - shown, "more line")} on GitHub`)));
-      whole.style.setProperty("--digits", String(String(shown).length));
-      byFours(whole, all);
+      made.style.setProperty("--digits", String(String(shown).length));
+      byFours(made, all);
+      return made;
     }
 
     /** Whether the old and new code are side by side now. */
@@ -5009,11 +5051,11 @@
         viewable && (whole ? does("View changes", "file", changes) : [
           MARKUP.test(file.path) && does("Preview", "read", () => {
             set(true);
-            act([dots], wrong, readFile);
+            act([dots], wrong, () => instead(readFile));
           }),
           does("View file", "file", () => {
             set(true);
-            act([dots], wrong, viewFile);
+            act([dots], wrong, () => instead(viewFile));
           })]),
         // At what changes first: where only lines are gone, at what is there now.
         edits(rows.slice(rows.findIndex((row) => "+-".includes(row.kind))).find((row) => row.now)?.now, icon("pencil"), "Edit"),
@@ -5072,6 +5114,8 @@
         this.open();
         return lineAt.get(i);
       },
+      /** It made anew with the lines `from` to `till` of `side`, where "Hide whitespace" can be what leaves them out. */
+      showing: (side, from, till) => spaced && spaceless() && fileSection(file, threads, viewed, now, page, { side, from, till }),
       /** The rows whose code has `text`, which is in lower case. */
       having: (text) => rows.flatMap((row, i) => (row.kind !== "@" && row.text.toLowerCase().includes(text) ? [i] : [])),
       /** The line of row `i`, its file opened. */
@@ -5186,24 +5230,33 @@
   async function toChange(sections, page) {
     const [, name, side, from, till = from] = CHANGE.exec(location.hash) || [];
     if (!name) return true;
-    const named = async ({ file }) => {
+    const isNamed = async ({ file }) => {
       const sum = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(file.path));
       return [...new Uint8Array(sum)].map((n) => n.toString(16).padStart(2, "0")).join("") === name;
     };
-    const are = await Promise.all(sections.map(named)).catch(() => []);
-    const s = sections[are.indexOf(true)];
-    if (!s) return false;
+    const are = await Promise.all(sections.map(isNamed)).catch(() => []);
+    const i = are.indexOf(true);
+    if (i < 0) return false;
     aimed();
-    s.open();
-    for (const old of $("view").querySelectorAll(".ln.at")) old.classList.remove("at");
-    let first = null;
     // The first is what the line numbers may be far from: not all of a long range is looked for.
-    for (let n = Number(from); n <= Math.min(Number(till), Number(from) + 1000); n++) {
-      const line = s.line(n, side === "L" ? "LEFT" : "RIGHT");
-      line?.classList.add("at");
-      first = first || line;
+    const named = [side === "L" ? "LEFT" : "RIGHT", Number(from), Math.min(Number(till), Number(from) + 1000)];
+    const linesOf = (s) => {
+      const [side, from, till] = named;
+      return Array.from({ length: till - from + 1 || 0 }, (_, k) => s.line(from + k, side)).filter(Boolean);
+    };
+    sections[i].open();
+    let lines = linesOf(sections[i]);
+    const anew = lines.length <= till - from && sections[i].showing(...named);
+    const all = anew ? linesOf(anew) : [];
+    if (all.length > lines.length) {
+      lines = all;
+      sections[i].element.replaceWith(anew.element);
+      sections[i] = anew;
+      refresh();
     }
-    page.go(first ? belowName(s, first) : s.element);
+    for (const old of $("view").querySelectorAll(".ln.at")) old.classList.remove("at");
+    for (const line of lines) line.classList.add("at");
+    page.go(lines.length ? belowName(sections[i], lines[0]) : sections[i].element);
     return true;
   }
 
@@ -5345,6 +5398,11 @@
     document.body.append(element);
   }
 
+  const lastIn = (thread) => thread.comments.nodes.findLast((c) => !c.deleted);
+  /** The threads gone to from the bar, each by its id with the id of its last comment then: one with a newer waits again. */
+  const goneTo = new Map();
+  const wasGoneTo = (thread) => goneTo.has(thread.id) && goneTo.get(thread.id) === lastIn(thread)?.id;
+
   /** The buttons going to the open comments and the files, either way, and to the review. */
   function bar(sections, review, page, index, range = null, own = null) {
     // An outdated thread is on code that is gone: it is told apart, and not gone to, but for
@@ -5370,8 +5428,7 @@
     };
     let last;
     // Those that wait for the reader are gone to first, each once.
-    page.gone = page.gone || new Set();
-    const first = () => open().filter(({ thread }) => forReader(page, thread) && !page.gone.has(thread));
+    const first = () => open().filter(({ thread }) => forReader(page, thread) && !wasGoneTo(thread));
     const nextComment = (step = 1) => {
       const waiting = step > 0 ? first() : [];
       // From the one gone to last also when it was resolved since.
@@ -5381,7 +5438,7 @@
       do n = (n + step + all.length) % all.length; while (all[n].thread.isResolved);
       const { s, thread } = all[n];
       last = thread;
-      page.gone.add(thread);
+      goneTo.set(thread.id, lastIn(thread)?.id);
       if (!s) goTo(own.box(thread), sections);
       else go(s, () => belowName(s, s.box(thread)));
       count();
@@ -5401,9 +5458,12 @@
       const above = all.findLast((s) => topOf(s) < top - 8) || all.at(-1);
       go(above, () => above.element);
     };
-    /** Marks the one of `all` that is read viewed, or no longer, or goes to the first while none is. */
+    /**
+     * Marks the one of `all` that is read viewed, or no longer, or goes to the first while none is. One a
+     * tool wrote is read when it was gone to or is open.
+     */
     const turn = (all) => {
-      const s = all.includes(still()) ? gone.s : all.find(({ element }) => {
+      const s = all.includes(still()) ? gone.s : all.filter((s) => s.isOpen || written([s]).length).find(({ element }) => {
         const { top, bottom } = element.getBoundingClientRect();
         return bottom > 80 && top < window.innerHeight / 2;
       });
@@ -5585,21 +5645,34 @@
   let unkey = () => {};
 
   /**
+   * The pull requests the reader was done with in this tab of late, `name` now among them, by name: GitHub's
+   * search lists each as waiting for a while after.
+   */
+  function doneOfLate(name) {
+    let done = {};
+    try { done = JSON.parse(window.sessionStorage.getItem("reviewed")) || {}; } catch { /* none was kept */ }
+    done = Object.fromEntries([...Object.entries(done).filter(([, at]) => Date.now() - at < 10 * 60_000), [name, Date.now()]]);
+    try { window.sessionStorage.setItem("reviewed", JSON.stringify(done)); } catch { /* the one shown is known */ }
+    return done;
+  }
+
+  /**
    * Offers in `holder`, once it is known, the next of the pull requests that wait for the reader's review,
    * when they are done with the one shown (DWEB-127).
    */
   async function goOn(page, holder) {
+    const nameOf = (repo, number) => `${repo}#${number}`.toLowerCase();
+    const done = doneOfLate(nameOf(repoShown(), page.pull.number));
     const { found } = await ask(`/api/search?${new URLSearchParams({ q: `${WAITING}${page.user}` })}`).catch(() => ({}));
     const all = (found?.nodes || []).filter((p) => p?.number);
-    const near = (p) => p.repository.nameWithOwner.toLowerCase() === repoShown().toLowerCase();
-    // GitHub's search may still have this one.
-    const left = all.filter((p) => p.number !== page.pull.number || !near(p));
+    const left = all.filter((p) => !(nameOf(p.repository.nameWithOwner, p.number) in done));
     if (!left.length) return;
     const next = left.find((p) => !p.isDraft) || left[0];
     const count = found.issueCount - (all.length - left.length);
     const at = next.repository.nameWithOwner;
+    const near = at.toLowerCase() === repoShown().toLowerCase();
     holder.replaceChildren(el("a", { class: "button next", href: `/pr/${at}/${next.number}` },
-      el("span", {}, `Next: ${near(next) ? "" : at}#${next.number} `, titled(next.title), count > 1 && el("span", { class: "muted" }, ` (${count} left)`))));
+      el("span", {}, `Next: ${near ? "" : at}#${next.number} `, titled(next.title), count > 1 && el("span", { class: "muted" }, ` (${count} left)`))));
   }
 
   /** Whether its reader can approve the pull request or request changes: GitHub takes neither on one's own, or once it is merged. */
@@ -5643,11 +5716,17 @@
     };
     const review = (event) => async (body) => {
       const sent = pending.ready;
-      const comments = sent.map(({ path, line, side, start_line, body }) => ({ path, line, side, start_line, body }));
+      const comments = sent.map((d) => {
+        const { path, line, side, start_line } = d;
+        const body = draftEdit(page, d).get().trim();
+        if (!body) throw new Error(`The pending comment on ${path}, line ${line} is empty: write it or remove it.`);
+        return { path, line, side, start_line, body };
+      });
       const done = await send(`${api}/review`, { event, body, commit: pull.headRefOid, comments });
       const said = { APPROVED: "You approved this.", CHANGES_REQUESTED: "You requested changes.", COMMENTED: "You reviewed this." }[done.state] || done.state;
       if (comments.length || begun()) {
         // One added while they were sent waits for the next review.
+        for (const d of sent) draftEdit(page, d).clear();
         pending.clear(sent);
         // The page read again has a box of its own, which starts with what is kept.
         write.clear();
@@ -5961,12 +6040,15 @@
         const before = whole && await reviewed;
         if (!wanted()) return;
         const files = before ? ownSince(changed, before.files, whole) : changed;
-        const others = changed.length - files.length;
+        const others = changed.filter((f) => !files.includes(f));
+        // After a rebase the comparison has the files of the pull request that are as they were reviewed too.
+        const same = diverged ? others.filter((f) => whole.has(f.path)).length : 0;
+        const leftOut = (n, what) => n > 0 && `${plural(n, "file")} ${what} ${n === 1 ? "is" : "are"} left out.`;
         const told = [
           diverged && (!before ? "The branch was rebased since then: these changes include the base's."
             : files.length ? "The branch was rebased since then: each file shows all of its changes, the base's too." : "The branch was rebased since then."),
           range.from && !diverged && !before && "Changes of the base can be among these.",
-          others > 0 && `${plural(others, "file")} that only the base changed ${others === 1 ? "is" : "are"} left out.`,
+          leftOut(same, `as you reviewed ${same === 1 ? "it" : "them"}`), leftOut(others.length - same, "that only the base changed"),
         ].filter(Boolean);
         if (told.length) list.append(el("p", { class: `pad small ${diverged || !before ? "wait" : "muted"}` }, told.join(" ")));
         const own = range.from ? ownThreads(page, now) : null;
@@ -5977,7 +6059,7 @@
           progress.replaceChildren("No comments can be written here, as the pull request's files could not be read. ",
             el("button", { type: "button", on: { click: () => load(range) } }, "Try again"), " ", outside(`${pull.url}/files`, "Open on GitHub"));
         } else if (changed.length >= 300) progress.textContent = "GitHub lists 300 files of a range at most.";
-        else if (!files.length) progress.textContent = others ? "Nothing else changed." : "No files changed.";
+        else if (!files.length) progress.textContent = others.length ? "Nothing else changed." : "No files changed.";
         else progress.remove();
         return;
       }
@@ -6876,6 +6958,11 @@
 
     const nameOf = (path) => path.slice(path.lastIndexOf("/") + 1);
     const dirOf = (path) => path.slice(0, Math.max(path.lastIndexOf("/"), 0));
+    /** Says over what shows that something is not committed: `go` goes on with it, and asked first it is `forgot`. */
+    const unsentRow = (what, go, forgot) => {
+      const row = el("div", { class: "buttons" }, go, el("button", { type: "button", class: "plain", on: { click: () => sure(row, "Discard it?", "Discard", forgot) } }, "Discard"));
+      return el("div", { class: "pad waits unsent" }, el("span", {}, what), row);
+    };
     // Offers to change the file that shows, once it is on the page.
     let offer = null;
     // Beside its history: to rename and delete the file that shows, or to make one in the directory (DWEB-136).
@@ -6953,18 +7040,27 @@
           const has = Boolean(kept.get());
           change.hidden = has;
           const go = el("button", { type: "button", on: { click: () => act([go], said, () => edit()) } }, stale() ? "Show it" : "Go on");
-          const row = el("div", { class: "buttons" }, go, el("button", { type: "button", class: "plain", on: { click: () => sure(row, "Discard it?", "Discard", () => {
+          unsent.replaceChildren(...present([has && unsentRow(`You have an edit that is not committed.${stale() ? " The file was changed since." : ""}`, go, () => {
             drop();
             waiting();
-          }) } }, "Discard"));
-          unsent.replaceChildren(...present([has && el("div", { class: "pad waits unsent" },
-            el("span", {}, "You have an edit that is not committed.", stale() && " The file was changed since."), row)]));
+          })]));
+        };
+        const rename = async () => {
+          if (!stale()) return edit(true);
+          // An edit of an older text can not go with it, and has nowhere to stay.
+          if (unsent.firstChild) waiting();
+          else await back();
+          return sure(unsent.querySelector(".buttons"), "Discard it to rename the file?", "Discard", () => {
+            drop();
+            waiting();
+            edit(true);
+          });
         };
         waiting();
         change.addEventListener("click", () => act([change], said, () => edit()));
         if (shown === path) {
           toEdit = () => edit();
-          ways.prepend(way("pencil", "Rename", () => act([], said, () => edit(true))));
+          ways.prepend(way("pencil", "Rename", () => act([], said, rename)));
         }
         pencil.hidden = !toEdit;
         // An address can ask to change it.
@@ -6981,7 +7077,10 @@
     const told = (what, { sha, branch }) => el("p", { class: "pad small", role: "status" }, `${what} as `,
       el("a", { href: `/commit/${at}/${sha}` }, el("code", {}, sha.slice(0, 7))), ` to ${branch}.`);
 
-    /** Offers to delete the file `of` at `path`, or to make one in the directory there, where the reader may. */
+    /**
+     * Offers to delete the file `of` at `path`, or to make one in the directory there, where the reader may, and
+     * to go on with one begun there.
+     */
     async function offerWays(path, of, is) {
       const known = await once(`${api}/refs`);
       const branch = branchOf(known);
@@ -6991,30 +7090,53 @@
       // Beside a repository's branches and releases a phone has no room for its name.
       ways.append(of ? way("bin", "Delete", () => deleting(where, of))
         : way("new-file", path ? "New file" : el("span", { class: "word" }, "New file"), () => making(where)));
+      if (of) return;
+      const { kept, called, drop } = newIn(where);
+      const name = nameOf(called.get());
+      if (!kept.get() && !name) return;
+      const begun = unsentRow(`You have a new file${name && `, ${name},`} that is not committed.`,
+        el("button", { type: "button", on: { click: () => making(where) } }, "Go on"), () => {
+          drop();
+          begun.remove();
+        });
+      // Over the tree, which a narrow window has before what is in the directory.
+      head.append(begun);
     }
+    /** What is kept of the edit of the file at `path`, or with a "/" after it of a new one there. */
+    const editOf = ({ path, branch, user }) => {
+      const store = writingStore(`edit/${at}/${branch}/${path}`, user);
+      const [kept, called, saying, into] = ["text", "path", "message", "to"].map((name) => store.of(name));
+      return { kept, called, saying, into, drop: () => [kept, called, saying, into].forEach((one) => one.set("")) };
+    };
+    const newIn = ({ path, ...where }) => editOf({ ...where, path: path && `${path}/` });
     /** Asks over the file for what commits that it is deleted. */
     function deleting({ path, ...where }, of) {
       const unkept = () => {
         let now = "";
         return { get: () => now, set: (text) => { now = text; } };
       };
-      const cancel = el("button", { type: "button", class: "plain", on: { click: () => form.remove() } }, "Cancel");
-      const form = committing({ ...where, saying: unkept(), into: unkept(), drop() {}, usual: () => `Delete ${nameOf(path)}`, verb: "Delete",
+      const from = pressed;
+      const { kept, drop } = editOf({ path, ...where });
+      const cancel = el("button", { type: "button", class: "plain", on: { click: () => {
+        form.remove();
+        from?.focus({ preventScroll: true });
+      } } }, "Cancel");
+      const form = committing({ ...where, saying: unkept(), into: unkept(), drop, usual: () => `Delete ${nameOf(path)}`, verb: "Delete",
         change: () => ({ path, was: of.sha }), done: (commit, still) => moveOn(commit, still, { gone: path }) }, cancel);
       form.classList.add("deletes");
+      if (kept.get()) form.prepend(el("p", { class: "small wait" }, "Your edit of it is deleted too."));
       body.querySelector(".deletes")?.remove();
       body.prepend(form);
+      form.focus({ preventScroll: true });
       form.scrollIntoView({ block: "nearest" });
     }
     /** Puts what a new file is written in, in the place of what the directory at `path` has. */
     function making({ path, ...where }) {
-      const store = writingStore(`edit/${at}/${where.branch}/${path && `${path}/`}`, where.user);
-      const [kept, called, saying, into] = ["text", "path", "message", "to"].map((name) => store.of(name));
       const [tools, holder] = [el("div", { class: "file-tools" }), el("div", {})];
+      head.querySelector(".unsent")?.remove();
       box.classList.add("reading");
       body.replaceChildren(tools, holder);
-      editing({ ...where, path: path && `${path}/`, of: { text: "" }, called, kept, saying, into, tools, holder,
-        drop: () => [kept, called, saying, into].forEach((one) => one.set("")), back: () => open(path) });
+      editing({ ...where, ...newIn({ path, ...where }), path: path && `${path}/`, of: { text: "" }, tools, holder, back: () => open(path) });
     }
     /** Has the list of files as `commit` left it, without `gone` and with `made`, and goes there when what it was done to is `still` shown. */
     async function moveOn(commit, still, { gone, made, size }) {
@@ -7027,7 +7149,9 @@
       if (made) committed.set(made, commit);
       if (!still) return;
       let path = made || dirOf(gone);
-      while (path && folders && !made && !folders.has(path)) path = dirOf(path);
+      // Its directory goes with the last file in it.
+      const isThere = async (dir) => (folders ? folders.has(dir) : read(dir).then(() => true, (error) => error.status !== 404));
+      while (path && !made && !(await isThere(path))) path = dirOf(path);
       history.replaceState(null, "", to(path));
       await open(path, { said: !made && told(`Deleted ${nameOf(gone)}, committed`, commit) });
     }
@@ -7085,7 +7209,7 @@
       const free = `${user}-patch-${n}`;
       const name = el("input", { type: "text", "aria-label": "New branch", placeholder: "New branch", hidden: !into.get(), autocapitalize: "off", autocorrect: "off", spellcheck: "false", on: { input: () => into.set(name.value || free) } });
       name.value = into.get() || free;
-      const where = (is, ...label) => el("label", {}, el("input", { type: "radio", name: "where", checked: is === Boolean(into.get()), on: { change: () => {
+      const where = (is, ...label) => el("label", {}, el("input", { type: "radio", name: `where-${verb}`, checked: is === Boolean(into.get()), on: { change: () => {
         name.hidden = !is;
         into.set(is ? name.value || free : "");
       } } }), el("span", {}, label));
@@ -7101,7 +7225,7 @@
         if (fresh) location.assign(`/pr/${at}/new?${new URLSearchParams({ head: fresh, base: branch })}`);
         else await done({ sha, branch }, shown === here);
       }) } }, verb);
-      return el("div", { class: "pad edit" }, over, message, place, name, el("div", { class: "buttons" }, commit, other, status));
+      return el("div", { class: "pad edit", role: "group", tabindex: "-1", "aria-label": verb }, over, message, place, name, el("div", { class: "buttons" }, commit, other, status));
     }
 
     /**
@@ -7170,15 +7294,19 @@
             leaves();
             return;
           }
+          // It is no longer to be renamed either.
+          if (renames) [renames, name] = [false, path];
           write();
           if (roomy()) box.focus();
         } } }, renames && same ? "Cancel" : "Back to the text");
-        const form = committing({ ...where, drop, usual, verb: "Commit", change, done }, again, renames ? field() : null);
+        const over = renames ? field() : null;
+        const form = committing({ ...where, drop, usual, verb: "Commit", change, done }, again, over);
         const drawn = !same && changes(name, text, now);
         bar(drawn && wrapToggle(drawn, true));
         const ended = of.sha && text.endsWith("\n") !== now.endsWith("\n") && el("p", { class: "pad small muted" },
           now.endsWith("\n") ? "It ends with a line break now." : "It does not end with a line break any more.");
         holder.replaceChildren(...present([form, drawn, ended]));
+        (over || form).focus({ preventScroll: true });
         tools.scrollIntoView({ block: "nearest" });
       };
       if (renames) {

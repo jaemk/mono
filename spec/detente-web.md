@@ -194,7 +194,9 @@ code blocks of its own is in a longer fence.
 With a line comment box open, tapping another line on the same side of the same hunk makes the
 comment cover the lines between them. "Add to review" keeps a line comment in the browser,
 shown under its line, until the review is sent with it (as a plain comment when there is no
-approval or request for changes); it can be edited or removed before then. Each is kept with
+approval or request for changes); it can be edited or removed before then. An edit that was not saved
+is kept, shown open whenever the file is drawn, and sent as it stands; the review is not sent while one is
+empty. Each is kept with
 the commit it was written on and its line's text: after new commits, one whose line still says
 the same goes with the review, and one whose line changed is shown at the top of its file as
 written on an older commit, and is not sent.
@@ -246,7 +248,7 @@ have their color.
 
 ### DWEB-30
 Reviewers can be requested by login, with the users the repository's issues can be assigned to
-offered as it is typed, and so can a team of the repository's owner, as `owner/team`; one who reviewed can be asked again (of apps, only Copilot), and a request to a user or a team taken
+offered as it is typed, and so can a team of the repository's owner, as `owner/team`; one who reviewed can be asked again (of apps, only Copilot, which has that name here as on GitHub), and a request to a user or a team taken
 back. One who approved or requested changes is shown so though they commented since. Labels are added from the repository's or removed, one
 label at a time, so labels the page did not read stay. The picker lists only labels not on the
 pull request, of the repository's first 2000. As many of its users, milestones, and workflows are there to
@@ -309,7 +311,8 @@ reads (files, logs, searches, ranges) a minute; more are answered 429 with `Retr
 The menu at a file's head (DWEB-107) has "Comment on file", which starts a thread on the file as a whole
 (`subject_type: file`), and "View file", which shows the head's file (5000 lines at most, its
 added lines marked) in place of the diff until "View changes" or until the file or a thread in it is
-gone to. The files of a range, a commit, or a comparison have "View file" too.
+gone to. The files of a range, a commit, or a comparison have "View file" too. While it is read the page can be
+gone on with: a file closed or gone to meanwhile stays so, and the page stays at another file scrolled to.
 
 ### DWEB-40
 The conversation tells what happened between what was said: commits, force pushes, review
@@ -366,7 +369,8 @@ and carry Open Graph tags; every other page stays `noindex`. Signed in, `/` is t
 ### DWEB-46
 What the browser keeps (comments being written, comments pending for a review) is kept under
 the login signed in (`/api/who`), and removed when they sign out, with the files it holds: one
-read at a commit is `max-age` a day.
+read at a commit is `max-age` a day. Signing out asks first when comments not sent or changes to files not
+committed would go, and names which.
 
 ### DWEB-47
 An api error says what went wrong (`error`) and of what `kind`: `signed_out`, `not_found`,
@@ -731,7 +735,8 @@ in all changes, and shows those.
 ### DWEB-88
 An address that names a changed file as GitHub does (`#diff-` and the SHA-256 of its path, with `R5` or
 `R5-R8` for lines of the new file and `L` for those of the old one) opens the file and goes to it, the
-lines marked where the changes show them. A file that is not on the page is linked to on GitHub.
+lines marked where the changes show them. Lines that "Hide whitespace" leaves out (DWEB-129) are shown as they
+changed. A file that is not on the page is linked to on GitHub.
 
 ### DWEB-89
 `/branches/OWNER/NAME` lists a repository's branches (those of DWEB-58), the default one first and then the
@@ -952,12 +957,14 @@ there are. The next one is marked read as when it is opened from the list.
 
 ### DWEB-127
 Once a review is sent or a pull request merged, its page leads to the next pull request that waits for the
-reader's review, as the first page lists them, with how many are left. A draft comes after the others. The page
-does not wait for it, and says nothing when there is none.
+reader's review, as the first page lists them, with how many are left. A draft comes after the others. Those
+reviewed or merged in the tab within the last 10 minutes are left out, as GitHub's search still lists them. The
+page does not wait for it, and says nothing when there is none.
 
 ### DWEB-128
 Changed files that a tool wrote start closed, say so, and are skipped by the steps through the files, unless
-nothing else changed: one tap opens them, and they are in the list of the files. They are those GitHub takes for
+nothing else changed: one tap opens them, and they are in the list of the files. The bar's "Viewed" marks one
+only when it is open or was gone to. They are those GitHub takes for
 generated at the head (its own rules and the repository's `.gitattributes`), and lock files, minified ones, and
 what is under `vendor`, `node_modules`, `third_party`, or `dist`. What GitHub does not say within a second is
 not waited for.
@@ -971,8 +978,9 @@ commented on, or is being, is shown as it changed.
 ### DWEB-130
 An open thread waits for the reader when they took part in it, or the pull request is theirs, and what was said
 last in it is another's. The count of the open threads under the title says how many do. The bar's button goes
-to those first, each once, and says how many are left ("For you 2"); then it goes through all. Back goes
-through all.
+to those first, each once, and says how many are left ("For you 2"); then it goes through all. One gone to
+counts again once another comment is in it, and not because the pull request was read again. Back goes through
+all.
 
 ### DWEB-131
 An open pull request in a list says "pushed since your review" when its head is not the commit that the reader's
@@ -981,7 +989,8 @@ last review was of. It does not on the reader's own.
 ### DWEB-132
 The changes since a review leave out the files that only the base branch changed, and say how many: those whose
 changes by the pull request are the same, but for the numbers of the lines, as they were at the commit reviewed. When the branch was rebased
-since (the two commits diverged) the page says so, and that each file shows all of its changes. Where the changes
+since (the two commits diverged) the page says so, and that each file shows all of its changes; those left out are
+then told apart, the ones as they were reviewed and the ones that only the base changed. Where the changes
 at the commit reviewed can not be read, all is shown, and the page says that the base's changes are among it.
 
 ### DWEB-133
@@ -991,7 +1000,7 @@ stays, over the quote.
 
 ### DWEB-134
 "Preview" in the menu of a changed file of markup (Markdown and what else GitHub draws) shows it as it reads at
-the head, in place of its diff, with "View changes" over and under it. Its links and images to the repository's
+the head, in place of its diff as "View file" does (DWEB-39), with "View changes" over and under it. Its links and images to the repository's
 own files are those of the head.
 
 ### DWEB-135
@@ -1003,9 +1012,12 @@ repository (DWEB-85).
 One who may write to the repository has "Rename" and "Delete" beside a file's history, and "New file" beside a
 directory's (an icon alone at the top of the repository on a phone). They commit as a changed file does
 (DWEB-92): with a message, "Rename a.rs to b.rs" at first, to the branch or to a new one. A new file is named
-over its text, by its whole path, and is kept in the browser until it is committed or discarded. A name can have
-directories that are not there yet, and what was being changed of a file goes with its new name. After it the file
-shows where it now is, or the directory it was deleted from.
+over its text, by its whole path, and is kept in the browser until it is committed or discarded: until then its
+directory says so, to go on with it or discard it. A name can have
+directories that are not there yet, and what was being changed of a file goes with its new name. "Back to the text"
+ends the renaming. An edit of an older text can not go along: it is asked whether to discard it first. The edit
+kept of a file that is deleted goes with it, which the page says before. After it the file
+shows where it now is, or the directory it was deleted from, or the first above that is still there.
 
 A name that is taken is refused (409), and a file that is another by now stays as it is. A program (mode 755) or a
 link is renamed on GitHub only, as it would come out a plain file here; so is a file that is not text or over
