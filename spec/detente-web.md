@@ -993,3 +993,8 @@ stays, over the quote.
 "Preview" in the menu of a changed file of markup (Markdown and what else GitHub draws) shows it as it reads at
 the head, in place of its diff, with "View changes" over and under it. Its links and images to the repository's
 own files are those of the head.
+
+### DWEB-135
+While one word is selected in a line of code, the bar's place says "Find" with that word, and offers to look for it
+"In the changes" of a pull request (DWEB-110), from that line on to the next that has it, and "In the code" of the
+repository (DWEB-85).

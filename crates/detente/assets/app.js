@@ -5291,12 +5291,56 @@
     const does = (label, look, f) => el("button", { type: "button", "aria-label": label, title: label, on: { click: f } }, icon(look));
     const [back, on] = [does("Previous line found", "above", () => go(-1)), does("Next line found", "below", () => go(1))];
     const element = el("div", { class: "finding", role: "search", hidden: true }, input, said, back, on, does("Stop finding", "close", close));
-    return { element, open() {
+    return { element,
+      open() {
+        element.hidden = false;
+        says(all());
+        input.focus();
+        input.select();
+      },
+      /** Goes on from `line` to the next that has `text`. */
+      from(line, text) {
+        element.hidden = false;
+        input.value = text;
+        last = all().find(({ s, i }) => s.element.contains(line) && s.lineOf(i) === line);
+        go(1);
+      } };
+  }
+
+  /** The finder of the pull request shown. */
+  let finding = null;
+
+  /** The word selected in a line of code, and that line. */
+  function wordSelected() {
+    const selection = window.getSelection();
+    const word = String(selection).trim();
+    const line = selection.anchorNode?.parentElement?.closest(".ln > .c")?.parentElement;
+    return line && /^\S{2,100}$/.test(word) && /[\p{L}\p{N}]/u.test(word) ? { word, line } : null;
+  }
+
+  /** In the bar's place while a word is selected in code: where to find it (DWEB-135). */
+  function offerToFind() {
+    const element = el("div", { class: "seeks", role: "group", "aria-label": "The selected word", hidden: true });
+    let hiding;
+    document.addEventListener("selectionchange", () => {
+      window.clearTimeout(hiding);
+      const selected = wordSelected();
+      if (!selected) {
+        // The tap on one of its buttons can take the selection away first.
+        hiding = window.setTimeout(() => { element.hidden = true; }, 300);
+        return;
+      }
+      const { word, line } = selected;
+      element.replaceChildren(...present([el("span", {}, "Find ", el("b", {}, word)),
+        finding && el("button", { type: "button", on: { click: () => {
+          window.getSelection().removeAllRanges();
+          element.hidden = true;
+          finding.from(line, word);
+        } } }, "In the changes"),
+        el("a", { class: "button", href: finds(repoShown(), word) }, "In the code")]));
       element.hidden = false;
-      says(all());
-      input.focus();
-      input.select();
-    } };
+    });
+    document.body.append(element);
   }
 
   /** The buttons going to the open comments and the files, either way, and to the review. */
@@ -5787,6 +5831,7 @@
       el("button", { type: "button", on: { click: () => page.reload() } }, "Reload"));
     page.check = watch(page, banner);
     page.finder = finder(() => sections);
+    finding = page.finder;
     page.parts.push(() => page.led?.());
     const talk = el("div", {}, el("p", { class: "pad muted" }, "Loading the conversation..."));
     const ranges = rangePicker(page, (range) => load(range));
@@ -8025,6 +8070,8 @@
   };
   document.addEventListener("click", ({ target }) => leaveMenus(target));
   document.addEventListener("keydown", (event) => { if (event.key === "Escape") leaveMenus(); });
+
+  offerToFind();
 
   // An error nothing caught is told to the server, a few at most and without what was being
   // read, so breakage on a phone shows somewhere (DWEB-51).

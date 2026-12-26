@@ -588,6 +588,18 @@ function answer(url) {
   await page.locator(".reads").waitFor();
   await shot("file-read");
   await page.locator(".reads").getByRole("button", { name: "View changes" }).first().click();
+  // A long touch selects a word.
+  await page.locator("section.file:nth-last-child(2) .ln.del .c", { hasText: "visit" }).evaluate((line) => {
+    const text = document.createTreeWalker(line, 4);
+    while (!text.nextNode().data.includes("visit"));
+    const from = text.currentNode.data.indexOf("visit");
+    getSelection().setBaseAndExtent(text.currentNode, from, text.currentNode, from + 5);
+  });
+  await page.locator(".seeks").waitFor();
+  await shot("word");
+  await page.locator(".seeks").getByRole("button", { name: "In the changes" }).click();
+  await shot("word-found");
+  await page.getByRole("button", { name: "Stop finding" }).click();
   await page.locator("details.card:has(.detail)").evaluate((e) => e.scrollIntoView({ block: "center" }));
   await shot("folds");
   await page.locator("details.card > summary", { hasText: "Checks" }).click();

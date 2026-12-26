@@ -6090,6 +6090,55 @@ test("text is found in the changes, also in files that are closed", async () => 
   assert.equal(phone.view.querySelector(".ln.at").textContent, "2-old Needle(a)");
 });
 
+test("a word selected in code is offered to be found", async () => {
+  const files = [file("a.rs", { patch: "@@ -1,2 +1,3 @@\n let a = 1;\n-old needle(a)\n+new needle(b)" }), file("b.rs", { patch: "@@ -1,1 +1,1 @@\n-a\n+b needle" })];
+  const select = (window, line, from, to) => {
+    const range = window.document.createRange();
+    const text = window.document.createTreeWalker(line.querySelector(".c"), 4);
+    const at = (n) => {
+      text.currentNode = text.root;
+      let node = text.nextNode();
+      for (; n > node.length; node = text.nextNode()) n -= node.length;
+      return [node, n];
+    };
+    range.setStart(...at(from));
+    range.setEnd(...at(to));
+    window.getSelection().removeAllRanges();
+    window.getSelection().addRange(range);
+    window.document.dispatchEvent(new window.Event("selectionchange"));
+  };
+  const { view, window } = await page("/pr/o/r/7", answers(pull({ id: "P1", headRefOid: COMMIT }), files));
+  const picked = window.document.querySelector(".seeks");
+  const [a, b] = view.querySelectorAll(".file");
+  const line = a.querySelector(".ln.add");
+  assert.equal(picked.hidden, true);
+  select(window, line, 0, 10);
+  assert.equal(picked.hidden, true, "two words are none");
+  select(window, line, 4, 10);
+  assert.deepEqual([picked.hidden, picked.textContent], [false, "Find needleIn the changesIn the code"]);
+  assert.equal(picked.querySelector("a").getAttribute("href"), "/code/o/r?find=needle");
+  // The changes are gone through from that line on.
+  button(picked, "In the changes").click();
+  const finding = view.querySelector(".finding");
+  assert.deepEqual([picked.hidden, finding.hidden, finding.querySelector("input").value, finding.querySelector("[role=status]").textContent], [true, false, "needle", "3 of 3"]);
+  assert.equal(view.querySelector(".ln.at"), b.querySelector(".ln.add"));
+  assert.equal(String(window.getSelection()), "");
+
+  // It stays for the tap that takes the selection away, and goes then.
+  select(window, line, 4, 10);
+  window.getSelection().removeAllRanges();
+  window.document.dispatchEvent(new window.Event("selectionchange"));
+  assert.equal(picked.hidden, false);
+  await new Promise((r) => window.setTimeout(r, 320));
+  assert.equal(picked.hidden, true);
+
+  // A file has no changes to look in.
+  const alone = await page("/code/o/r?path=a.rs", code());
+  await settle(alone.window);
+  select(alone.window, alone.view.querySelector(".ln"), 0, 2);
+  assert.equal(alone.window.document.querySelector(".seeks").textContent, "Find fnIn the code");
+});
+
 test("a comment is hidden for everyone, and one hidden is a line until asked for", async () => {
   const comments = { totalCount: 2, nodes: [
     said("<p>old news</p>", { id: "IC_1", isMinimized: true, minimizedReason: "off-topic", viewerCanMinimize: true, reactionGroups: [] }),
