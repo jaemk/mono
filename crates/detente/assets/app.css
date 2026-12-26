@@ -216,6 +216,9 @@ header .facts { margin-top: 6px; }
 .counts { white-space: nowrap; }
 /* A finger's height, without setting the lines apart. */
 .facts a, .facts > button.plain, .check a, .event a, .who { padding: 14px 0; margin: -14px 0; }
+/* Links that go on to a second line stay off each other. */
+.facts.links { gap: 22px 14px; }
+.facts.links a { padding: 11px 0; margin: -11px 0; }
 .log a, .message a { padding: 6px 0; }
 .event a { display: inline-block; }
 details.card { border-top: 1px solid var(--line); }
