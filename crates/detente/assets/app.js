@@ -6628,6 +6628,8 @@
     const status = el("p", { class: "pad small", role: "status" });
     const comment = el("input", { type: "text", placeholder: "Comment (optional)", "aria-label": "Comment", maxlength: 1000 });
     const goes = () => underWay(found.run.state);
+    // As a run of a workflow file with a mistake does. One that waits for approval ends when its pull request is closed.
+    const atOnce = () => Date.parse(found.run.updatedAt) - Date.parse(found.run.startedAt) < 60e3;
     // Reads that follow what was done here, though the run ended: GitHub takes a moment.
     let follow = 0;
     const read = async () => {
@@ -6792,7 +6794,7 @@
           by(found.run.actor, found.run.startedAt, Date.now(), true),
           el("span", { class: "muted" }, startedBy(found.run.event)),
           found.run.state === "IN_PROGRESS" ? el("span", { class: "muted" }, `for ${took(found.run.startedAt)}`)
-            : !goes() && found.run.state !== "ACTION_REQUIRED" && el("span", { class: "muted" }, `took ${took(found.run.startedAt, found.run.updatedAt)}`),
+            : !goes() && found.jobs.length > 0 && el("span", { class: "muted" }, `took ${took(found.run.startedAt, found.run.updatedAt)}`),
           found.run.branch && el("a", { href: `/runs/${at}?${new URLSearchParams({ branch: found.run.branch })}`, title: "The runs of this branch" }, parted(found.run.branch)),
           el("a", { href: `/commit/${at}/${found.run.head}` }, el("code", {}, String(found.run.head).slice(0, 7))),
           found.run.pulls.map((number) => el("a", { href: `/pr/${at}/${number}` }, `#${number}`))))),
@@ -6800,7 +6802,7 @@
       live(page, buttons, () => JSON.stringify([found.run.state, found.canWrite, found.jobs.length])), status,
       jobs,
       live(page, () => !found.jobs.length && found.run.state !== "ACTION_REQUIRED" && el("p", { class: "pad muted" }, goes() ? "No job has started yet." : "No job ran.",
-        broke(found.run.state) && [" The workflow file may have a mistake. ", outside(found.run.url, "Open on GitHub")])),
+        broke(found.run.state) && [atOnce() ? " The workflow file may have a mistake. " : " It may have waited for an approval that did not come. ", outside(found.run.url, "Open on GitHub")])),
       live(page, () => found.artifacts?.length > 0 && card(`Artifacts (${found.artifacts.length})`, false, found.artifacts.map((artifact) =>
         el("div", { class: "check" }, artifact.expired ? artifact.name : outside(artifact.url, artifact.name), " ",
           el("span", { class: "muted small" }, artifact.expired ? "expired" : sized(artifact.size))))), () => JSON.stringify(found.artifacts)));
