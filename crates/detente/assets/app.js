@@ -6612,16 +6612,19 @@
         const branch = branchOf(known);
         if (!branch) return;
         const user = await login();
-        const kept = writingStore(`edit/${at}/${branch}/${path}`, user).of("text", of.sha);
+        const store = writingStore(`edit/${at}/${branch}/${path}`, user);
+        // The text, and what the commit of it says and the new branch it goes to.
+        const [kept, saying, into] = [store.of("text", of.sha), store.of("message"), store.of("to")];
+        const drop = () => [kept, saying, into].forEach((one) => one.set(""));
         // What a commit without an answer did to the file is not to be done again.
-        if (kept.get() === of.text.replaceAll("\r\n", "\n")) kept.set("");
+        if (!kept.get() || kept.get() === of.text.replaceAll("\r\n", "\n")) drop();
         const stale = () => kept.get() && kept.code !== of.sha;
         const back = () => {
           waiting();
           return draw().then(markLines);
         };
         const edit = () => {
-          (stale() ? outdated : editing)({ path, of, branch, user, known, kept, tools, holder, back });
+          (stale() ? outdated : editing)({ path, of, branch, user, known, kept, saying, into, drop, tools, holder, back });
           unsent.replaceChildren();
         };
         /** Says over the file that there is an edit of it, to go on with or to drop. */
@@ -6630,7 +6633,7 @@
           change.hidden = has;
           const go = el("button", { type: "button", on: { click: () => act([go], said, edit) } }, stale() ? "Show it" : "Go on");
           const row = el("div", { class: "buttons" }, go, el("button", { type: "button", class: "plain", on: { click: () => sure(row, "Discard it?", "Discard", () => {
-            kept.set("");
+            drop();
             waiting();
           }) } }, "Discard"));
           unsent.replaceChildren(...present([has && el("div", { class: "pad waits unsent" },
@@ -6694,7 +6697,7 @@
      * Puts the file's text in a box to change, in place of `tools` and what is in `holder`, then shows
      * what that changes with the ways to commit it (DWEB-92).
      */
-    function editing({ path, of, branch, user, known, kept, tools, holder, back }) {
+    function editing({ path, of, branch, user, known, kept, saying, into, drop, tools, holder, back }) {
       // A text box has one kind of line ending: the file's is put back.
       const parts = (end) => of.text.split(end).length;
       const crlf = parts("\r\n") > 1;
@@ -6708,17 +6711,22 @@
       box.addEventListener("input", () => kept.set(box.value === text ? "" : box.value));
       const wrapped = el("div", {}, box);
       const leaves = () => {
-        kept.set("");
+        drop();
         back();
       };
       const bar = (...made) => tools.replaceChildren(...present(made));
-      const message = el("input", { type: "text", "aria-label": "Commit message", placeholder: "Commit message", maxlength: 256 });
-      message.value = `Update ${path.split("/").at(-1)}`;
-      const name = el("input", { type: "text", "aria-label": "New branch", placeholder: "New branch", hidden: true, autocapitalize: "off", autocorrect: "off", spellcheck: "false" });
+      const usual = `Update ${path.split("/").at(-1)}`;
+      const message = el("input", { type: "text", "aria-label": "Commit message", placeholder: "Commit message", maxlength: 256, on: { input: () => saying.set(message.value === usual ? "" : message.value) } });
+      message.value = saying.get() || usual;
       let n = 1;
       while (known.branches.includes(`${user}-patch-${n}`)) n += 1;
-      name.value = `${user}-patch-${n}`;
-      const where = (is, ...label) => el("label", {}, el("input", { type: "radio", name: "where", checked: !is, on: { change: () => { name.hidden = !is; } } }), el("span", {}, label));
+      const free = `${user}-patch-${n}`;
+      const name = el("input", { type: "text", "aria-label": "New branch", placeholder: "New branch", hidden: !into.get(), autocapitalize: "off", autocorrect: "off", spellcheck: "false", on: { input: () => into.set(name.value || free) } });
+      name.value = into.get() || free;
+      const where = (is, ...label) => el("label", {}, el("input", { type: "radio", name: "where", checked: is === Boolean(into.get()), on: { change: () => {
+        name.hidden = !is;
+        into.set(is ? name.value || free : "");
+      } } }), el("span", {}, label));
       const place = el("div", { class: "commit-to", role: "group", "aria-label": "Where to commit" },
         where(false, "To ", el("b", {}, branch)), where(true, "To a new branch, for a pull request"));
       const write = () => {
@@ -6743,7 +6751,7 @@
           if (!name.hidden && !fresh) throw new Error("Name the branch first.");
           const { commit: sha } = await send(`${api}/edit`, { branch, path, was: of.sha, message: message.value,
             text: crlf ? now.replaceAll("\n", "\r\n") : now, ...(fresh && { to: fresh }) });
-          kept.set("");
+          drop();
           if (fresh) {
             location.assign(`/pr/${at}/new?${new URLSearchParams({ head: fresh, base: branch })}`);
             return;

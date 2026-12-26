@@ -7102,16 +7102,32 @@ test("a change is kept until it is committed or discarded, and can go to a branc
   button(again.view, "Commit").click();
   await settle(again.window);
   assert.match(again.view.textContent, /Name the branch first\./);
-  name.value = "fix/b";
+  write(again.window, name, "fix/b");
+  write(again.window, again.view.querySelector("input[aria-label='Commit message']"), "Shout b");
   given[EDIT] = [409, { error: "The file was changed since you opened it. Refresh to see it." }];
   button(again.view, "Commit").click();
   await settle(again.window);
   assert.match(again.view.textContent, /changed since you opened it/);
+  // What it says and where it goes are kept with it, until it goes to the branch itself after all.
+  const written = { ...again.window.localStorage };
+  const later = await page("/code/o/r?path=src/lib.rs", given, (w) => { for (const [key, text] of Object.entries(written)) w.localStorage.setItem(key, text); });
+  await settle(later.window);
+  button(later.view, "Go on").click();
+  await settle(later.window);
+  button(later.view, "Review").click();
+  const [said, branch] = ["Commit message", "New branch"].map((label) => later.view.querySelector(`input[aria-label='${label}']`));
+  assert.deepEqual([said.value, branch.value, branch.hidden, [...later.view.querySelectorAll("input[type=radio]")].map((r) => r.checked)], ["Shout b", "fix/b", false, [false, true]]);
+  const stored = () => JSON.parse(later.window.localStorage.getItem(drafts(later.window)[0]));
+  write(later.window, branch, "");
+  assert.equal(stored().to, "ann-patch-2", "still a new one");
+  later.view.querySelector("input[type=radio]").dispatchEvent(new later.window.Event("change"));
+  write(later.window, said, "Update lib.rs");
+  assert.deepEqual([branch.hidden, Object.keys(stored())], [true, ["text"]]);
   given[EDIT] = { commit: "d".repeat(40) };
   button(again.view, "Commit").click();
   await settle(again.window);
   // The line endings are the file's own.
-  assert.deepEqual(again.sent.at(-1).body, { branch: "main", path: "src/lib.rs", was: BLOB, message: "Update lib.rs", text: "a\r\nB", to: "fix/b" });
+  assert.deepEqual(again.sent.at(-1).body, { branch: "main", path: "src/lib.rs", was: BLOB, message: "Shout b", text: "a\r\nB", to: "fix/b" });
   assert.equal(again.left.length, 1, "to opening a pull request");
   assert.deepEqual(drafts(again.window), []);
 
