@@ -2139,6 +2139,32 @@ async fn signing_out_ends_the_token_and_only_from_the_site() {
     server.get("/api/me").await.assert_status_unauthorized();
 }
 
+/// DWEB-9
+#[tokio::test]
+async fn signing_out_with_an_expired_token_ends_the_one_that_follows_it() {
+    let (server, github) = site(ORIGIN).await;
+    github.lock().unwrap().expires_in = 1;
+    let sent = login(&server, "/").await;
+    let back = callback(&server, "good", &sent["state"]).await;
+    let old = back.cookie("detente");
+    // The one that a request sent just before it got, too.
+    let read = async { server.get("/api/pulls").add_cookie(old.clone()).await };
+    let out = server.post("/logout").add_cookie(old.clone());
+    let out = async { out.add_header("origin", ORIGIN).await };
+    let (read, out) = tokio::join!(read, out);
+    read.assert_status_ok();
+    out.assert_status(StatusCode::NO_CONTENT);
+    assert_eq!(
+        asked(&github, "token").len(),
+        2,
+        "the sign in and one refresh"
+    );
+    assert_eq!(
+        asked(&github, "revoke"),
+        [json!({ "access_token": "second" })]
+    );
+}
+
 /// A change sent by the site's own page.
 async fn write(server: &TestServer, path: &str, body: Value) -> TestResponse {
     server

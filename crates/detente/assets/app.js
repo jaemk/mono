@@ -488,14 +488,18 @@
     const off = () => window.navigator.onLine === false;
     const unsent = off();
     const patience = new window.AbortController();
+    unanswered.add(patience);
     const late = window.setTimeout(() => patience.abort(), options.method === "POST" ? 120000 : 60000);
     return window.fetch(path, { ...options, signal: patience.signal }).then(versioned, () => {
       throw new Error(unsent || (off() && lost === UNREACHED) ? "You are offline." : lost);
     }).finally(() => {
       window.clearTimeout(late);
+      unanswered.delete(patience);
       asks(-1);
     });
   };
+  /** What ends each request that is not answered yet. */
+  const unanswered = new Set();
   /** The version of this script, as the document names it (DWEB-41). */
   const version = new URLSearchParams(document.querySelector('script[src^="/app.js"]')?.getAttribute("src").split("?")[1]).get("v");
   /** Whether the site has a newer version than this page. */
@@ -1686,6 +1690,9 @@
       else leave();
     } } }, "Sign out");
     const leave = () => act([out], leaving, async () => {
+      // An answer that comes after it can sign in again: what is sent is waited for, what is read is not.
+      await answered();
+      for (const patience of unanswered) patience.abort();
       const answer = await reach("/logout", { method: "POST" }, "No answer came from the site. You may still be signed in: try again.");
       // Still signed in, so what is kept stays too.
       if (!answer.ok) throw new Error("Could not sign out. Try again.");

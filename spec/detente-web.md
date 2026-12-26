@@ -49,8 +49,10 @@ before it had the new cookie. One login's refresh does not hold up another's. Wh
 cookie is cleared.
 
 ### DWEB-9
-`POST /logout` revokes the token and clears the cookie. It needs the site's own `Origin`. The page
-asks first when comments not sent yet are kept in the browser, as they go with the sign in. Without an
+`POST /logout` revokes the token and clears the cookie. A token that has expired is refreshed first and the new one
+revoked, as its refresh token would go on working. It needs the site's own `Origin`. The page
+asks first when comments not sent yet are kept in the browser, as they go with the sign in. It waits for what is being
+sent and drops what is being read, whose answer could sign in again. Without an
 answer it says that they may still be signed in; to sign out again does no harm.
 
 ## Reading

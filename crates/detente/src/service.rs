@@ -800,7 +800,13 @@ async fn logout(
         return StatusCode::FORBIDDEN.into_response();
     }
     if let Some(session) = session::session(&state, &jar) {
-        if let Err(e) = github::revoke(&state, session.wide, &session.token).await {
+        // A token that has expired can not be ended, and its refresh token would go on: what that gives
+        // is ended, also when a request got it that is not answered yet.
+        let ended = async {
+            let session = session::fresh(&state, session).await?;
+            github::revoke(&state, session.wide, &session.token).await
+        };
+        if let Err(e) = ended.await {
             tracing::warn!("detente sign out: {e:?}");
         }
     }

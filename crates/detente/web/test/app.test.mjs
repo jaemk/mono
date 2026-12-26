@@ -514,6 +514,26 @@ test("what the browser keeps is kept for each login, and goes when they sign out
   assert.ok(first.asked.includes("GET /api/me"), "whether the app is installed is asked of the next one signed in");
 });
 
+test("nothing asked before a sign out is answered after it", async () => {
+  const given = { "/api/me": { login: "me", installed: true }, "/api/pulls": { requested: none, mine: none, reviewed: none }, "/api/repos": { then: () => {} }, "/logout": [204, {}] };
+  const cut = [];
+  const { view, window, asked } = await page("/", given, (w) => {
+    const { fetch } = w;
+    w.fetch = (url, options) => {
+      options.signal.addEventListener("abort", () => cut.push([url, asked.includes("POST /logout")]));
+      return fetch(url, options);
+    };
+  });
+  const repositories = card(view, "Repositories");
+  repositories.open = true;
+  await settle(window);
+  assert.equal(asked.at(-1), "GET /api/repos");
+  button(view, "Sign out").click();
+  await settle(window);
+  assert.deepEqual(cut, [["/api/repos", false]]);
+  assert.ok(asked.includes("POST /logout"));
+});
+
 test("what is written is kept for who was signed in last when that can not be asked", async () => {
   const given = { ...answers(pull(), [file("a.rs")]), "/api/who": { login: "ann" } };
   const first = await page("/pr/o/r/7", given);
