@@ -7744,9 +7744,9 @@ test("what a pull request shows without says that it could not be read, and is a
   Object.assign(given, { [runs]: failed, [viewed]: failed });
   const { view, window, bar } = await page("/pr/o/r/7", given);
   await settle(window);
-  const says = () => [...view.querySelectorAll("p.wait")].map((p) => p.textContent).filter((text) => /could not be read/.test(text));
+  const says = () => [...view.querySelectorAll("p:has(> .wait)")].map((p) => p.textContent).filter((text) => /could not be read/.test(text));
   const again = async (what) => {
-    button([...view.querySelectorAll("p.wait")].find((p) => p.textContent.includes(what)), "Try again").click();
+    button([...view.querySelectorAll("p:has(> .wait)")].find((p) => p.textContent.includes(what)), "Try again").click();
     for (let i = 0; i < 4; i++) await settle(window);
   };
   assert.deepEqual(says(), ["Whether workflows wait for approval could not be read. Try again ", "Which files you viewed could not be read. Try again "]);

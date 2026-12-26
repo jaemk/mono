@@ -2505,7 +2505,7 @@
   function lacking(what, again) {
     const status = el("span", { role: "status" });
     const retry = el("button", { type: "button", on: { click: () => act([retry], status, again) } }, "Try again");
-    return el("p", { class: "pad small wait" }, `${what} `, retry, " ", status);
+    return el("p", { class: "pad small" }, el("span", { class: "wait" }, what), " ", retry, " ", status);
   }
 
   /**

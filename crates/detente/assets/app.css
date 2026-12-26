@@ -382,6 +382,7 @@ p[role=status]:empty { display: none; }
 .tn { color: light-dark(#0b62c4, #79c0ff); }
 .images { display: flex; flex-wrap: wrap; gap: 12px; padding: 12px 16px; }
 .images figure { margin: 0; flex: 1 1 140px; }
+.images a { display: block; min-height: 40px; }
 /* Beside each other there is nothing to see on them. */
 @media (max-width: 599px) { .images > .wide { flex-basis: 100%; } }
 .images img {
@@ -570,6 +571,7 @@ mark.w { border-radius: 2px; }
 }
 .gap.note { padding: 8px 16px; font: 14px/1.4 system-ui, sans-serif; white-space: normal; }
 .gap.note button { color: var(--text); }
+.gap.note .buttons > a { padding: 10px 0; }
 .gap .after { margin-left: 8px; }
 .ln .cut { color: var(--muted); font-style: italic; user-select: none; }
 .gap .show {
@@ -802,6 +804,7 @@ h1.crumbs a { text-decoration: none; }
 .thread .was { margin: 4px 0 8px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 .check .plain { margin: -6px 0 -6px 8px; padding: 11px 0; font-size: 0.9em; }
 .beside > .plain { margin: 0; }
+.with > :first-child > .plain { margin: 0 8px 0 0; }
 .thread > summary {
   position: relative; min-height: 44px; display: flex; flex-wrap: wrap; align-items: center; align-content: center; gap: 0 8px;
   padding: 6px 24px 6px 0; cursor: pointer; font-size: 13px;
