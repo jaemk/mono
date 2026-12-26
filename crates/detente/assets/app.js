@@ -4476,8 +4476,14 @@
   let made_files = 0;
   /** What is said of a file viewed before its last change. */
   const CHANGED = "changed since viewed";
-  /** Says of a file that a tool wrote it (DWEB-128). */
-  const generated = (file) => file.generated && el("span", { class: "muted" }, "generated");
+  /** Whether a changed file is there only now, or no more, or has another name (DWEB-142), and the color of that. */
+  const FILE_IS = { added: ["good", "new"], removed: ["bad", "deleted"], renamed: ["muted", "renamed"] };
+  /** What is said of a changed file: that, how many lines of it changed, and that a tool wrote it (DWEB-128). */
+  function changesOf(file) {
+    const [color, word] = FILE_IS[file.status] || [];
+    return [word && el("span", { class: color }, word), (file.additions > 0 || file.deletions > 0) && counts(file),
+      file.generated && el("span", { class: "muted" }, "generated")];
+  }
 
   /**
    * The outdated threads the reader started or commented in: what to check again after a review
@@ -4951,9 +4957,9 @@
         body.append(el("div", { class: "buttons pad" }, toggle));
       } else if (!file.patch) {
         const there = outside(file.status === "removed" ? page.pull.url : blob, "Open on GitHub");
-        const why = file.status === "renamed" && !lines
-          ? "Renamed without changes." : lines && !page.read ? unlisted(there) : ["GitHub gives no diff: the file is binary or too large. ", there];
-        body.append(el("div", { class: "gap note" }, why));
+        const why = lines ? "GitHub gives no diff: too many lines changed. " : "The file is empty or binary. ";
+        body.append(el("div", { class: "gap note" },
+          file.status === "renamed" && !lines ? "Renamed without changes." : lines && !page.read ? unlisted(there) : [why, there]));
       } else if (!rows.length) body.append(el("div", { class: "gap note" }, "Only whitespace changed."));
       widest(rows.reduce((most, r) => Math.max(most, r.now || 0, r.was || 0), 1));
       // What a line of the old file and of the new one are in the middle of (a comment, a
@@ -5181,7 +5187,7 @@
     body.id = `file-${made_files}`;
     const button = el("button", { "aria-expanded": String(open), "aria-controls": body.id, on: { click: () => (open || made ? set(!open) : grow()) } },
       el("span", { class: "path" }, file.from && [...filePath(file.from), " -> "], filePath(file.path)),
-      el("span", { class: "facts small" }, unresolved, counts(file), generated(file), isStale() && stale, wrong));
+      el("span", { class: "facts small" }, unresolved, changesOf(file), isStale() && stale, wrong));
     // What else can be done to it is behind one button at its head, made as it is asked for.
     const more = el("div", { class: "sheet", hidden: true });
     const dots = (tick || inAll || viewable) && el("button", { type: "button", class: "dots", "aria-label": "More on this file", "aria-expanded": "false", on: { click: () => {
@@ -5697,7 +5703,7 @@
       const shown = sections.filter(({ file }) => words.every((word) => file.path.toLowerCase().includes(word)));
       all.replaceChildren(...shown.map((s) => {
         const waiting = s.threads.filter((t) => !t.isResolved && !t.isOutdated).length;
-        return toFile(s, () => go(s, () => s.element), waiting > 0 && el("span", { class: "wait" }, `${waiting} open`), counts(s.file), generated(s.file),
+        return toFile(s, () => go(s, () => s.element), waiting > 0 && el("span", { class: "wait" }, `${waiting} open`), changesOf(s.file),
           s.viewed && el("span", { class: "good" }, "viewed"), s.stale && el("span", { class: "wait" }, CHANGED));
       }));
       if (!shown.length && words.length) all.append(el("p", { class: "small muted" }, "No changed file is named so."));
@@ -6437,7 +6443,7 @@
     const go = (i) => toFile(sections[i], () => {
       sections[i].open();
       goTo(sections[i].element, sections);
-    }, counts(found.files[i]), generated(found.files[i]));
+    }, changesOf(found.files[i]));
     const copied = el("span", { class: "small muted", role: "status" });
     const copy = el("button", { type: "button", class: "plain", on: { click: () => act([copy], copied, async () => {
       await window.navigator.clipboard.writeText(found.head);
