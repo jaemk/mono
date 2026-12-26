@@ -26,4 +26,5 @@ base64.workspace = true
 
 [dev-dependencies]
 axum-test = { workspace = true, features = ["ws"] }
+futures-util.workspace = true
 tokio.workspace = true

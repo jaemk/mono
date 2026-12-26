@@ -56,7 +56,8 @@ gets a fresh one.
 Five wrong passwords in a row from one client address (as ACCT-22 counts addresses) lock the
 account's password checks from that address for 5 minutes, during which even the right
 password gets `429 locked`. Other addresses are not locked, so a stranger can't lock the owner
-out. A successful check resets that address's count, and a recovery (ACCT-18) lifts every
+out. A password counts as wrong until it is found to be right, so guesses made at the same time
+count too. A successful check resets that address's count, and a recovery (ACCT-18) lifts every
 lock. Open sessions are not affected. Counts and locks with nothing new for a day are swept
 with the hourly cleanup (ROOM-11).
 
@@ -104,7 +105,9 @@ A signed in account can change its password by giving the current one and a new 
 ACCT-4. A wrong current password gets `401` "wrong password" and counts toward the lock
 (ACCT-9), so a stolen session can't be used to guess the password. A change ends every session
 of the account, and the browser that made it gets a new one, so it stays signed in and every
-other device is signed out.
+other device is signed out. Whatever a password allows (signing in, a change, a new recovery
+code, a new username, deletion) is refused as a wrong password if the password was changed
+after it was checked.
 
 ### ACCT-16
 A signed in account can delete itself by giving its password, checked as in ACCT-15. Deletion

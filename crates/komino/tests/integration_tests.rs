@@ -3410,6 +3410,121 @@ async fn test_a_new_recovery_code_replaces_the_old() {
 }
 
 #[tokio::test]
+async fn test_guesses_made_at_the_same_time_count_too() {
+    let state = get_state().await;
+    signup(&client(&state), "ada", "correct horse")
+        .await
+        .assert_status_ok();
+    let server = client(&state);
+    let guesses = (0..12).map(|_| login(&server, "ada", "wrong horse"));
+    let mut codes: Vec<String> = futures_util::future::join_all(guesses)
+        .await
+        .iter()
+        .map(|r| r.json::<Value>()["code"].as_str().unwrap().to_string())
+        .collect();
+    codes.sort();
+    assert_eq!(
+        codes,
+        [["locked"; 7].as_slice(), &["unauthorized"; 5]].concat()
+    );
+}
+
+/// Run `sql` in a transaction that ends only once `asked` waits for it.
+async fn while_waiting(
+    state: &State,
+    sql: &'static str,
+    asked: impl std::future::Future<Output = axum_test::TestResponse>,
+) -> axum_test::TestResponse {
+    let mut tx = state.db.begin().await.unwrap();
+    sqlx::query(sql).execute(&mut *tx).await.unwrap();
+    let end = async {
+        for _ in 0..200 {
+            let waits: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                     WHERE datname = current_database() AND wait_event_type = 'Lock')",
+            )
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+            if waits {
+                return tx.commit().await.unwrap();
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("it didn't wait");
+    };
+    tokio::join!(asked, end).0
+}
+
+#[tokio::test]
+async fn test_a_new_password_holds_against_what_the_old_one_does_meanwhile() {
+    let state = get_state().await;
+    let (host, guest, code) = room_of_two(&state).await;
+    let resp = signup(&host, "ada", "correct horse").await;
+    let recovery = resp.json::<Value>()["recovery_code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let id = me(&host).await;
+    let hash: String = sqlx::query_scalar("SELECT password_hash FROM players WHERE id = $1")
+        .bind(&id)
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    let old = "correct horse";
+    for (path, body, message) in [
+        (
+            "/api/login",
+            json!({ "username": "ada", "password": old }),
+            "wrong username or password",
+        ),
+        (
+            "/api/account/password",
+            json!({ "current": old, "new": "battery staple" }),
+            "wrong password",
+        ),
+        (
+            "/api/account/recovery",
+            json!({ "password": old }),
+            "wrong password",
+        ),
+        (
+            "/api/account/username",
+            json!({ "username": "countess", "password": old }),
+            "wrong password",
+        ),
+        (
+            "/api/account/delete",
+            json!({ "password": old }),
+            "wrong password",
+        ),
+    ] {
+        let changed = "UPDATE players SET password_hash = 'another' WHERE username = 'ada'";
+        let asked = async { host.post(path).json(&body).await };
+        let resp = while_waiting(&state, changed, asked).await;
+        assert_eq!(resp.status_code(), StatusCode::UNAUTHORIZED, "{path}");
+        assert_eq!(resp.json::<Value>()["message"], message, "{path}");
+        assert!(resp.maybe_cookie("komino_session").is_none(), "{path}");
+        let kept = sqlx::query(
+            "UPDATE players SET password_hash = $2 WHERE id = $1 AND password_hash = 'another'",
+        )
+        .bind(&id)
+        .bind(&hash)
+        .execute(&state.db)
+        .await
+        .unwrap();
+        assert_eq!(kept.rows_affected(), 1, "{path}");
+    }
+    // the account is as it was, in its room, with its recovery code
+    assert_eq!(me(&host).await, id);
+    assert_eq!(session_count(&state).await, 1);
+    assert_eq!(member_name(&guest, &code, &id).await, "ada");
+    recover(&client(&state), "ada", &recovery, "battery staple")
+        .await
+        .assert_status_ok();
+}
+
+#[tokio::test]
 async fn test_signing_out_other_devices_keeps_this_one() {
     let state = get_state().await;
     let server = client(&state);
