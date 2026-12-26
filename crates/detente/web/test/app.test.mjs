@@ -1125,6 +1125,15 @@ test("a write refused for want of a permission says which, though put off", asyn
   assert.equal(view.querySelector(".readonly"), null, "it is installed");
 });
 
+test("a pull request pushed to since the reader's review says so in the lists", async () => {
+  const at = (oid) => ({ state: "OPEN", headRefOid: "b2", viewerLatestReview: oid && { commit: { oid } } });
+  const nodes = [row(1, at("a1")), row(2, at("b2")), row(3, at(null)), row(4, { ...at("a1"), state: "MERGED" }), row(5, { ...at("a1"), viewerDidAuthor: true }),
+    row(6, { ...at("a1"), viewerLatestReview: { commit: null } })];
+  const { view } = await page("/", { "/api/me": { login: "me", installed: true }, "/api/pulls": { requested: none, mine: none, reviewed: { issueCount: 6, nodes } } });
+  const says = [...view.querySelectorAll("#list-reviewed a.row")].map((r) => /pushed since your review/.test(r.textContent));
+  assert.deepEqual(says, [true, false, false, false, false, false]);
+});
+
 test("what waits for a review does not say so of each, and a file says only what changed", async () => {
   const pulls = { requested: { issueCount: 2, nodes: [row(1), row(2, { reviewDecision: "APPROVED" })] }, mine: { issueCount: 1, nodes: [row(3)] }, reviewed: none };
   const { view } = await page("/", { "/api/me": { login: "me", installed: true }, "/api/pulls": pulls });

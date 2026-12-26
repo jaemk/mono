@@ -79,6 +79,7 @@ const inStack = (number) => ({ ...fixture.pull, ...(number === STACKED && { revi
   ...(number === CHAINED && { baseRefName: "feature_add_user_authentication_flow_v2", headRef: { id: "R1" }, isCrossRepository: false }),
   stackEntry: number === STACKED ? { position: 3, stack: { number: 15260, size: 5 } } : null });
 // The lists show where one is in its stack.
+Object.assign(fixture.pulls.reviewed.nodes[1], { state: "OPEN", headRefOid: "b".repeat(40), viewerLatestReview: { commit: { oid: "a".repeat(40) } } });
 fixture.pulls.requested.nodes[0].stackEntry = { position: 3, stack: { size: 5 } };
 // It and the two after it are each into the branch of the next.
 fixture.pulls.requested.nodes.slice(0, 3).forEach((pull, i) => Object.assign(pull, { state: "OPEN", headRefName: `part-${i}`, baseRefName: `part-${i + 1}` }));
@@ -386,6 +387,9 @@ function answer(url) {
   // What is closed at first, open.
   const unfold = () => page.evaluate(() => { for (const card of document.querySelectorAll("details.card")) card.open = true; });
   await unfold();
+  await page.getByRole("tab", { name: /^Reviewed/ }).click();
+  await shot("home-reviewed");
+  await page.getByRole("tab", { name: /^To review/ }).click();
   await page.locator("footer").scrollIntoViewIfNeeded();
   await shot("home-end");
   await page.locator("form.open input").tap().catch(() => page.locator("form.open input").click());
