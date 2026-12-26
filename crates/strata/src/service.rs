@@ -183,7 +183,7 @@ async fn callback(
         if session::session(&state, &jar).is_some() {
             return (jar, Redirect::to("/")).into_response();
         }
-        let failed = "That sign in was cancelled or took too long.";
+        let failed = "The sign in was cancelled or took too long.";
         return (jar, said(StatusCode::BAD_REQUEST, failed)).into_response();
     };
     let signed_in = async {
@@ -197,14 +197,14 @@ async fn callback(
         Ok(session) => session,
         Err(e) => {
             tracing::warn!("strata sign in: {e:?}");
-            let failed = "GitHub did not complete the sign in.";
+            let failed = "GitHub couldn't sign you in. Please try again.";
             return (jar, said(StatusCode::BAD_GATEWAY, failed)).into_response();
         }
     };
     if !state.config.allows(&session.login) {
         tracing::warn!("strata refused {}", session.login);
         let _ = github::revoke(&state, session.wide, &session.token).await;
-        let failed = "This GitHub account may not use this site.";
+        let failed = "This GitHub account isn't allowed to use strata.";
         return (jar, said(StatusCode::FORBIDDEN, failed)).into_response();
     }
     match session::put_session(&state, jar, &session) {
@@ -240,7 +240,7 @@ fn said(status: StatusCode, said: &'static str) -> Response {
         "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
          <title>strata</title><link rel=\"stylesheet\" href=\"/style.css\">\
-         <p id=\"trouble\">{said} <a href=\"/\">Back to the first page</a></p></html>"
+         <p id=\"trouble\">{said} <a href=\"/\">Back to strata</a></p></html>"
     );
     (status, html, page).into_response()
 }
@@ -307,24 +307,24 @@ impl FromRequestParts<State> for SignedIn {
 fn refused(state: &State, jar: CookieJar, error: Error) -> Response {
     let (status, kind, said) = match error {
         Error::SignedOut => {
-            let said = json!({ "error": "You are signed out.", "kind": "signed_out" });
+            let said = json!({ "error": "You've been signed out.", "kind": "signed_out" });
             let jar = session::end(state, jar);
             return (StatusCode::UNAUTHORIZED, jar, Json(said)).into_response();
         }
         Error::NotFound => (
             StatusCode::NOT_FOUND,
             "not_found",
-            "There is no such repo, or your sign in does not reach it.".to_owned(),
+            "This repo doesn't exist, or strata doesn't have access to it.".to_owned(),
         ),
         Error::Empty => (
             StatusCode::NOT_FOUND,
             "empty",
-            "This repo has no commits.".to_owned(),
+            "This repo doesn't have any commits yet.".to_owned(),
         ),
         Error::RateLimited => (
             StatusCode::TOO_MANY_REQUESTS,
             "rate_limited",
-            "That is too many requests for now. Try again in a few minutes.".to_owned(),
+            "You've made a lot of requests. Try again in a few minutes.".to_owned(),
         ),
         Error::Failed(said) => {
             tracing::warn!("strata: {said}");
