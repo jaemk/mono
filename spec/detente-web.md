@@ -1057,3 +1057,8 @@ A tap that leads more than a screen away within a pull request (the bar, its men
 line named in a comment, finding text) offers "Back to ci.go:14" above the bar: the line, the file, or the review that
 was being read, at the same height. Led on from there without reading, it stays the place one came from first. It goes
 once it is used, one is back there, or one has read on by two screens. The browser's history has nothing of it.
+
+### DWEB-141
+The review's box says how many comments go with it, and how many do not: those written on an older commit (DWEB-26),
+and those not finished, replies included. Under that is a row for each, with its file, its lines, and how it starts or
+why it stays, which leads to it. From the sixth on they are folded.

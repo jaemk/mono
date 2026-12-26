@@ -4307,23 +4307,25 @@
   const spotIn = (path, start, line) => (line ? `${path}, ${start && start < line ? `lines ${start}-${line}` : `line ${line}`}` : path);
   const baseName = (path) => path.split("/").at(-1);
 
+  /** `what` is being written under `name`, the lines or the file it is `on`, and what goes there, if it has a box of its own. */
+  function writtenAt(page, name) {
+    const [path, side, start, line] = name.split("\n");
+    if (side) return { on: spotIn(baseName(path), Number(start), Number(line)), go: () => page.toComment(path, side, Number(line)) };
+    if (name === "review") return { what: "your review", go: leads(page, () => $("view").querySelector("#review")) };
+    const thread = page.pull.reviewThreads?.nodes.find((t) => name === `reply ${t.id}`);
+    return thread && { what: "a reply", on: spotIn(baseName(thread.path), thread.startLine, thread.line), go: () => page.toThread(thread) };
+  }
+
   /** What was being written when the pull request was opened, until it is sent or removed: each leads to its box (DWEB-137). */
   function unfinished(page) {
     const holder = el("p", { class: "small muted" });
     const were = page.writing.names();
-    const placeOf = (name) => {
-      const [path, side, start, line] = name.split("\n");
-      if (side) return [`on ${spotIn(baseName(path), Number(start), Number(line))}`, () => page.toComment(path, side, Number(line))];
-      if (name === "review") return ["your review", leads(page, () => $("view").querySelector("#review"))];
-      const thread = page.pull.reviewThreads?.nodes.find((t) => name === `reply ${t.id}`);
-      return thread && [`a reply on ${spotIn(baseName(thread.path), thread.startLine, thread.line)}`, () => page.toThread(thread)];
-    };
     const draw = () => {
       const kept = page.writing.names();
-      const places = were.filter((name) => kept.includes(name)).map(placeOf).filter(Boolean);
+      const places = were.filter((name) => kept.includes(name)).map((name) => writtenAt(page, name)).filter(Boolean);
       holder.hidden = !places.length;
-      holder.replaceChildren("You were writing ", ...places.flatMap(([label, go], i) =>
-        [i ? "; " : "", el("button", { type: "button", class: "plain", on: { click: go } }, label)]));
+      holder.replaceChildren("You were writing ", ...places.flatMap(({ what, on, go }, i) =>
+        [i ? "; " : "", el("button", { type: "button", class: "plain", on: { click: go } }, [what, on && `on ${on}`].filter(Boolean).join(" "))]));
     };
     draw();
     page.writing.watch(draw);
@@ -5866,15 +5868,31 @@
     } } }, "Discard it");
     const waiting = el("p", { class: "small wait" }, awaits, " ", discard);
     const waits = () => pending.ready.length > 0 || Boolean(begun());
+    // What waits, the first few in sight: each leads to its place, with what it says or why it is not sent (DWEB-141).
+    const [listed, others, more] = [el("ul", { class: "drafts" }), el("ul", { class: "drafts" }), el("summary", {})];
+    const rest = el("details", { class: "quiet" }, more, others);
+    const row = (on, go, not, says) => el("li", {}, el("button", { type: "button", on: { click: go } },
+      on, not && el("span", { class: "wait" }, ` ${not}`), says && el("span", { class: "muted" }, ` ${says}`)));
     const count = () => {
       const [ready, old] = [pending.ready.length, pending.all.length - pending.ready.length];
+      const begunHere = page.writing.names().map((name) => writtenAt(page, name)).filter((at) => at?.on);
       awaits.textContent = [
         ready ? `${plural(ready, "pending comment")} will be sent with it.` : "",
         begun() ? "The review you began on GitHub will be sent with it." : "",
-        old ? `${plural(old, "comment")} written on an older commit will not: see ${old === 1 ? "it" : "them"} in the files.` : "",
+        old ? `${plural(old, "comment")} written on an older commit will not be sent.` : "",
+        begunHere.length ? `${plural(begunHere.length, "comment")} you have not finished will not be sent.` : "",
       ].filter(Boolean).join(" ");
       waiting.hidden = !awaits.textContent;
       discard.hidden = !begun();
+      const rows = [
+        ...begunHere.map(({ what, on, go }) => row(on, go, what ? "reply not finished" : "not finished")),
+        ...pending.all.map((d) => row(spotIn(baseName(d.path), d.start_line, d.line), () => page.toComment(d.path, d.side, d.line),
+          pending.stale(d) && "older commit", draftEdit(page, d).get() || d.body)),
+      ];
+      listed.replaceChildren(...rows.slice(0, 5));
+      others.replaceChildren(...rows.slice(5));
+      rest.hidden = rows.length <= 5;
+      more.textContent = `${rows.length - 5} more`;
       turn();
     };
     const review = (event) => async (body) => {
@@ -5920,6 +5938,7 @@
       write.element.classList.toggle("quiet", !open && !waits());
     }
     pending.watch(count);
+    page.writing.watch(count);
     count();
     Object.assign(page, { counted: count, waits });
     page.parts.push(turn);
@@ -5928,7 +5947,7 @@
     const says = () => heading.replaceChildren(...(judged(pull) ? ["Your review", el("span", { class: "muted" }, commitsOf(pull) && ` of ${commitsOf(pull)}`)] : ["Comment"]));
     says();
     page.parts.push(says);
-    return el("section", { id: "review" }, heading, page.left, el("div", { class: "pad" }, posted, onward, waiting, write.element));
+    return el("section", { id: "review" }, heading, page.left, el("div", { class: "pad" }, posted, onward, waiting, listed, rest, write.element));
   }
 
   /** Which reading of the page is the last asked for: one before it no longer shows. */
