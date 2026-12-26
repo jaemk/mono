@@ -644,7 +644,9 @@ title, leading to it, and beside that the blame of the file before that commit. 
 
 ### DWEB-79
 `/releases/OWNER/NAME` lists a repository's releases, 10 at a time, the latest open: what is new in it,
-its files, its code, and the changes since the one before and not released yet. `?tag=` shows one. A
+its files, its code, and the changes since the one before and not released yet. `?tag=` shows one, and so
+does `?id=`, as a notification names it, which becomes the address of its tag; when that one can not be read
+all are listed. A
 repository without releases has its tags there. The top of a repository's code leads to them. GitHub's
 paths of all these lead to the pages.
 
@@ -684,10 +686,13 @@ box to comment in, and sharing it.
 
 ### DWEB-83
 `/notifications` lists the user's notifications on GitHub: those not read, those of them they take part
-in, or all, 50 at a time. Each says why GitHub sent it, what asks something of the reader standing out,
+in, or all but those done with, 50 at a time. Each says why GitHub sent it, what asks something of the reader standing out,
 and how its pull request or issue stands. A tap opens it, at the comment it is for, and marks it read;
-the circle beside it marks it done, which takes it off the list. All can be marked read (asked first), but
-for those that came since the list was read. What has no page here leads to GitHub. The first page has a
+the circle beside it marks it done, which takes it off the list. "Clean up" at the top marks all read (asked first), but
+for those that came since the list was read; of those they take part in, the ones listed are, and the
+question says how many. It is also done with all that are read, all of what is merged or closed, or all releases,
+of the ones listed: the question says how many, and how many of them are unread, and when none is left the next come. The list is then read again in place. One of a release or a run leads to
+that one when GitHub names it. What has no page here leads to GitHub. The first page has a
 bell with how many are not read. When there are more repositories than one, those of one can be chosen
 (`repo=OWNER/NAME`), and marked read. GitHub gives them to an OAuth app's token only (DWEB-48): signed in with
 the GitHub App there is no bell, and the page says so and offers the other sign in.
@@ -929,3 +934,13 @@ with a button to open a pull request from it: one pushed to in the last day, wit
 branch has not, and no pull request open from it or at its last commit. Of the branches pushed to the last
 five are looked at. The list does not wait for it, and there is no word of it when there is none or GitHub
 does not say.
+
+### DWEB-125
+Come back to in the same tab, the notifications (DWEB-83) read since are still where they were, drawn as read,
+though GitHub lists them no more, so that no row moves under a finger. Those done with stay gone when an
+answer from before comes later, until something new is on them. Refreshed or opened anew, the list is GitHub's.
+
+### DWEB-126
+A page here that a notification led to has a line under the repository's tabs: to be done with that
+notification, and to go on to the next unread one that was listed after it and has a page here, with how many
+there are. The next one is marked read as when it is opened from the list.

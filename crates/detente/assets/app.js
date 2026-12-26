@@ -572,6 +572,7 @@
           el("a", { href: github, target: "_blank", rel: "noopener noreferrer", "aria-label": "Open on GitHub", title: "Open on GitHub" }, icon("github")))),
       at && el("nav", { class: "repo", "aria-label": "The repository" }, tabs.map(([is, label, href]) =>
         el("a", { href, "aria-current": is === tab ? "page" : undefined }, icon(is), label))),
+      trail(),
     ]));
     if (!head.isConnected) $("view").before(head);
   }
@@ -1527,8 +1528,69 @@
     author: ["yours"], comment: ["you commented"], state_change: ["you changed it"], ci_activity: ["Actions"], manual: ["subscribed"], subscribed: ["watching"],
   };
 
-  /** What GitHub tells the reader of, each to be opened or done with (DWEB-83). */
-  async function inboxPage(current) {
+  /**
+   * Marks the notifications `ids` as `action` says ("read", or "done"), and gives those it was done to
+   * to `each`. GitHub takes them one by one, so it can be some of them.
+   */
+  async function several(action, ids, each) {
+    let taken = 0;
+    for (let at = 0; at < ids.length; at += 50) {
+      const some = ids.slice(at, at + 50).map(Number);
+      const { done } = await send("/api/notifications/several", { action, ids: some });
+      done.map(String).forEach(each);
+      taken += done.length;
+      if (done.length < some.length) throw new Error(`GitHub took ${taken} of ${ids.length}. Try again for the others.`);
+    }
+  }
+
+  /**
+   * What was done with notifications in this tab, by their ids: those `read` since the inbox was opened, as
+   * they were listed, and when those `done` with were updated last. Also the one opened last (`at`), and
+   * those to go on to from it (`next`).
+   */
+  const inbox = {
+    get: () => {
+      try { return { read: {}, done: {}, ...JSON.parse(window.sessionStorage.getItem("inbox")) }; } catch { return { read: {}, done: {} }; }
+    },
+    set: (part) => {
+      try { window.sessionStorage.setItem("inbox", JSON.stringify({ ...inbox.get(), ...part })); } catch { /* they are as GitHub says */ }
+    },
+    read: (note) => inbox.set({ read: { ...inbox.get().read, [note.id]: { ...note, unread: false } } }),
+    /** Notes that `note` is done with, or `not`. */
+    done: ({ id, updatedAt }, not = false) => inbox.set({ done: { ...inbox.get().done, [id]: not ? undefined : updatedAt } }),
+  };
+
+  /** Notes that `note` is opened, with those to go on to `next`, and marks it read when it is not. */
+  function opens(note, next) {
+    inbox.set({ at: note, next });
+    if (!note.unread) return;
+    inbox.read(note);
+    // Sent though the page is left for what it is about.
+    reach(`/api/notifications/${note.id}`, { method: "POST", keepalive: true, headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "read" }) }).catch(() => {});
+  }
+
+  /** On the page a notification led to: being done with that one, and the page of the next (DWEB-126). */
+  function trail() {
+    const { at, next = [], done } = inbox.get();
+    if (at?.path?.split(/[?#]/)[0] !== location.pathname) return null;
+    const status = el("span", { class: "small", role: "status" });
+    const ended = () => el("span", { class: "muted" }, "Done with it");
+    const finish = el("button", { type: "button", on: { click: () => act([finish], status, async () => {
+      inbox.done(at);
+      await send(`/api/notifications/${at.id}`, { action: "done" }).catch((error) => {
+        inbox.done(at, true);
+        throw error;
+      });
+      finish.replaceWith(ended());
+    }) } }, icon("done"), "Done");
+    const [to, ...others] = next.filter(({ id, updatedAt }) => !(done[id] >= updatedAt));
+    return el("div", { class: "trail" }, el("a", { href: "/notifications", "aria-label": "Notifications" }, icon("bell"), el("span", {}, "Notifications")), status,
+      done[at.id] >= at.updatedAt ? ended() : finish,
+      to && el("a", { class: "button", href: to.path, title: to.title, "aria-label": `Next: ${to.title}`, on: { click: () => opens(to, others) } }, `Next (${others.length + 1})`));
+  }
+
+  /** The notifications (DWEB-83), or them come back to (`again`): then those read meanwhile are still where they were. */
+  async function inboxPage(current, again) {
     document.title = "Notifications";
     const { login: user, wide, wider } = await account();
     if (user && !wide) {
@@ -1548,6 +1610,7 @@
     // Those of one repository, of the ones listed.
     const repos = new Set(of && [of]);
     const only = el("select", { class: "quick", "aria-label": "Repository", "aria-current": of ? "true" : undefined, on: { change: () => location.assign(to(which, only.value)) } });
+    if (!again) inbox.set({ read: {} });
     const until = new Date().toISOString();
     const first = await ask(`/api/notifications?${asks}page=1`);
     if (!current()) return null;
@@ -1555,32 +1618,50 @@
     /** The notifications listed, by their id, and whether each is still in the list at GitHub. */
     const listed = new Map();
     const settle = (id) => { if (which !== "all") listed.set(id, false); };
+    /** The notification of each row. */
+    const notes = new Map();
+    /** What draws each that is not read as read, by its id. */
+    const unseen = new Map();
     const list = el("div", {});
+    /** Takes the row `made` away, as its notification is done with: GitHub lists it no more. */
+    const drop = (made) => {
+      const { id } = notes.get(made);
+      listed.set(id, false);
+      unseen.delete(id);
+      notes.delete(made);
+      made.remove();
+    };
     const row = (note) => {
       const { id, title, repo, number, kind, reason, updatedAt, path, url, author } = note;
       const [why, asked] = REASONS[reason] || [String(reason).replaceAll("_", " ")];
       const said = el("span", { class: "small bad", role: "status" });
       const dot = note.unread && el("span", { class: "news", role: "img", "aria-label": "Unread", title: "Unread" });
-      const seen = () => {
-        if (made.classList.contains("seen")) return;
+      if (note.unread) unseen.set(id, () => {
+        unseen.delete(id);
         made.classList.add("seen");
         dot.remove();
         settle(id);
         draw();
-        // Sent though the page is left for what it is about.
-        reach(`/api/notifications/${id}`, { method: "POST", keepalive: true, headers: { "content-type": "application/json" }, body: JSON.stringify({ action: "read" }) }).catch(() => {});
+      });
+      const seen = () => {
+        const rows = [...list.children].map((row) => notes.get(row));
+        const next = rows.slice(rows.findIndex((of) => of.id === id) + 1).filter((of) => of.path && unseen.has(of.id));
+        opens({ ...notes.get(made), unread: unseen.has(id) }, next);
+        unseen.get(id)?.();
       };
       const done = el("button", { type: "button", class: "tick", "aria-label": `Done with ${title}`, title: "Done", on: { click: async () => {
         done.disabled = true;
         said.textContent = "";
+        // By now, as a list that is on its way may still have it.
+        inbox.done(note);
         try {
           await send(`/api/notifications/${id}`, { action: "done" });
-          settle(id);
           const next = made.nextElementSibling || made.previousElementSibling;
-          made.remove();
+          drop(made);
           next?.querySelector(".tick").focus({ preventScroll: true });
           draw();
         } catch (error) {
+          inbox.done(note, true);
           said.textContent = error.message;
           done.disabled = false;
         }
@@ -1593,12 +1674,21 @@
             note.state && (note.isDraft || note.state !== "OPEN") && chip(note), el("span", { class: asked ? "wait" : "muted" }, why),
             kind === "Issue" && el("span", { class: "muted" }, "issue"))),
         said, done);
+      notes.set(made, { ...note, from: asks });
       return made;
     };
     let longer = false;
     const add = (found) => {
-      const fresh = found.rows.filter(({ id }) => !listed.has(id));
-      for (const { id } of fresh) listed.set(id, true);
+      const { read, done } = inbox.get();
+      const shows = ({ id, updatedAt }) => !listed.has(id) && !(done[id] >= updatedAt);
+      const fresh = found.rows.filter(shows).map((note) => (read[note.id]?.updatedAt >= note.updatedAt ? { ...note, unread: false } : note));
+      // GitHub no longer lists those that were read: they go before the first that is older.
+      for (const note of Object.values(read)) {
+        if (note.from !== asks || !shows(note) || fresh.some(({ id }) => id === note.id)) continue;
+        const at = fresh.findIndex(({ updatedAt }) => updatedAt < note.updatedAt);
+        if (at >= 0 || !found.more) fresh.splice(at < 0 ? fresh.length : at, 0, note);
+      }
+      for (const { id, unread } of fresh) listed.set(id, unread || which === "all");
       list.append(...fresh.map(row));
       for (const { repo } of fresh) repos.add(repo);
       only.replaceChildren(el("option", { value: "" }, of ? "Every repository" : "Repository"), ...[...repos].sort().map((repo) => el("option", { value: repo, selected: repo === of }, repo)));
@@ -1606,30 +1696,93 @@
       longer = found.more;
       draw();
     };
-    const more = el("button", { type: "button", on: { click: () => act([more], status, async () => {
+    const further = async () => {
       // Those read or done with left GitHub's list, so the rest moved up in it.
       const there = [...listed.values()].filter(Boolean).length;
-      const page = Math.floor(there / 50) + 1;
-      add(await ask(`/api/notifications?${asks}page=${page}`));
-      deep.set("", page);
-    }) } }, "Load more");
-    const all = el("button", { type: "button", on: { click: () => sure(all.parentElement, `Mark all${of && ` of ${of}`} as read?`, "Mark as read", () => act([all], status, async () => {
-      await send("/api/notifications", { until, ...(of && { repo: of }) });
-      await start();
-    })) } }, "Mark all as read");
+      const before = list.childNodes.length;
+      // Past a page that has only those done with, which GitHub may still list.
+      for (let page = Math.floor(there / 50) + 1; ; page++) {
+        add(await ask(`/api/notifications?${asks}page=${page}`));
+        deep.set("", page);
+        if (list.childNodes.length > before || !longer) break;
+      }
+    };
+    const more = el("button", { type: "button", on: { click: () => act([more], status, further) } }, "Load more");
+    // GitHub marks all there are at once, but not those one takes part in: these are the ones listed.
+    const mine = which === "mine";
+    const asking = el("div", {});
+    const said = el("div", { class: "small", role: "status" });
+    const confirm = (...asked) => {
+      const row = el("div", {});
+      asking.replaceChildren(row);
+      sure(row, ...asked);
+    };
+    const readAll = () => {
+      const ids = [...unseen.keys()];
+      confirm(`Mark ${mine ? plural(ids.length, "notification") : `all${of && ` of ${of}`}`} as read?`, "Mark as read", () => act([clean], said, async () => {
+        if (mine) await several("read", ids, (id) => unseen.get(id)?.());
+        else await send("/api/notifications", { until, ...(of && { repo: of }) });
+        await refreshed();
+      }));
+    };
+    /** The rows that can be done with at once, by what they are. */
+    const kinds = () => [
+      ["read notification", ({ id }) => !unseen.has(id)],
+      ["merged or closed one", ({ state }) => state === "MERGED" || state === "CLOSED"],
+      ["release", ({ kind }) => kind === "Release"],
+    ].map(([what, is]) => [what, [...notes].filter(([, note]) => is(note)).map(([row]) => row)]).filter(([, rows]) => rows.length);
+    const doneAll = (what, rows) => {
+      const news = rows.filter((row) => unseen.has(notes.get(row).id)).length;
+      confirm(`Done with ${plural(rows.length, what)}?${news ? ` ${news} unread.` : ""}`, "Done", () => act([clean], said, async () => {
+        // Some may have been done with while it was asked.
+        const left = new Map(rows.filter((row) => notes.has(row)).map((row) => [notes.get(row).id, row]));
+        for (const row of left.values()) inbox.done(notes.get(row));
+        try {
+          await several("done", [...left.keys()], (id) => {
+            drop(left.get(id));
+            left.delete(id);
+          });
+        } finally {
+          for (const row of left.values()) inbox.done(notes.get(row), true);
+          draw();
+        }
+        if (!list.childNodes.length && longer) await further();
+      }));
+    };
+    const clean = el("select", { "aria-label": "Clean up", on: { change: () => {
+      const { value } = clean;
+      clean.value = "";
+      // Cancelled, it is come back to.
+      pressed = clean;
+      if (value === "seen") readAll();
+      else doneAll(...kinds().find(([what]) => what === value));
+    } } });
     const nothing = el("p", { class: "pad muted" }, which === "all" ? "No notifications." : "Nothing unread.");
     const draw = () => {
       nothing.hidden = list.childNodes.length > 0 || longer;
       more.hidden = !longer;
-      all.hidden = !list.querySelector(".note:not(.seen)");
+      const ways = [unseen.size > 0 && ["seen", mine ? "Mark these as read" : "Mark all as read"], ...kinds().map(([what, rows]) => [what, `Done with ${plural(rows.length, what)}`])].filter(Boolean);
+      clean.replaceChildren(el("option", { value: "" }, "Clean up"), ...ways.map(([value, label]) => el("option", { value }, label)));
+      clean.hidden = !ways.length;
     };
     const tabs = [["", "Unread"], ["mine", "Participating"], ["all", "All"]].map(([is, label]) =>
       el("a", { href: to(is, of), "aria-current": is === which ? "page" : undefined }, label));
     add(first);
     for (let page = 2; longer && page <= deep.get(""); page++) add(await ask(`/api/notifications?${asks}page=${page}`));
     if (!current()) return null;
-    return show(el("header", { class: "pad" }, el("h1", {}, "Notifications"), el("nav", { class: "tabs", "aria-label": "Which" }, tabs, only)),
-      list, nothing, el("div", { class: "pad" }, el("div", { class: "buttons" }, more, all), status));
+    // Come back to, it shows at once what was done from the page of one.
+    const back = ({ persisted }) => {
+      const { read, done } = persisted ? inbox.get() : { read: {}, done: {} };
+      for (const [row, { id, updatedAt }] of notes) {
+        if (read[id]) unseen.get(id)?.();
+        if (done[id] >= updatedAt) drop(row);
+      }
+      draw();
+    };
+    window.addEventListener("pageshow", back);
+    unwatch = () => window.removeEventListener("pageshow", back);
+    return show(el("header", { class: "pad heading" }, el("h1", {}, "Notifications"), clean), el("nav", { class: "tabs", "aria-label": "Which" }, tabs, only),
+      el("div", { class: "pad cleaning" }, asking, said), list, nothing, el("div", { class: "pad" }, el("div", { class: "buttons" }, more), status));
   }
 
   // -------------------------------------------------------------------------
@@ -6831,7 +6984,15 @@
   /** A repository's releases, or the one of a tag (DWEB-79). */
   async function releasesPage(owner, repo) {
     const at = `${owner}/${repo}`;
-    const tag = new URLSearchParams(location.search).get("tag");
+    const asked = new URLSearchParams(location.search);
+    let tag = asked.get("tag");
+    // A notification names one by its id. All are listed when that one can not be read.
+    const known = !tag && asked.get("id") && await ask(`/api/repo/${at}/releases?${new URLSearchParams({ id: asked.get("id") })}`).catch(() => null);
+    if (known) {
+      tag = known.rows[0].tag;
+      window.history.replaceState(window.history.state, "", `${location.pathname}?${new URLSearchParams({ tag })}`);
+      masthead();
+    }
     const compare = (from, to, label) => el("a", { href: `/compare/${at}/${encodeURIComponent(from)}...${encodeURIComponent(to)}` }, label);
     // The one listed before is compared with the next one out, which is older.
     let newer = null;
@@ -6857,11 +7018,11 @@
         el("b", {}, a.name), el("span", { class: "facts small muted" }, el("span", {}, sized(a.size)), el("span", {}, plural(a.downloads, "download")))))));
       return made;
     };
-    const made = await paged((page) => ask(`/api/repo/${at}/releases?${new URLSearchParams(tag ? { tag } : { page })}`), row, "No releases yet.");
+    const made = await paged(async (page) => known || ask(`/api/repo/${at}/releases?${new URLSearchParams(tag ? { tag } : { page })}`), row, "No releases yet.");
     // One that only tags its versions has those to look at.
     const tags = el("div", {});
-    if (!tag && !newer) ask(`/api/repo/${at}/refs`).then((known) => {
-      if (known.tags.length) tags.replaceChildren(card(`Tags (${known.tags.length})`, true, known.tags.map((name) => el("a", { class: "row", href: `/code/${at}?${new URLSearchParams({ ref: name })}` }, el("b", {}, name)))));
+    if (!tag && !newer) ask(`/api/repo/${at}/refs`).then((refs) => {
+      if (refs.tags.length) tags.replaceChildren(card(`Tags (${refs.tags.length})`, true, refs.tags.map((name) => el("a", { class: "row", href: `/code/${at}?${new URLSearchParams({ ref: name })}` }, el("b", {}, name)))));
     }, () => {});
     document.title = `${tag || "Releases"} - ${at}`;
     show(el("header", { class: "pad" }, el("h1", {}, tag ? "Release" : "Releases"), tag && el("div", { class: "facts small" }, el("a", { href: `/releases/${at}` }, "All releases"))), made, tags);
@@ -7124,7 +7285,7 @@
    * stays until then, and so does the place in it.
    */
   function resumed(away) {
-    if (listed && away > 5 * 60000) start({ again: true, kept: () => {} });
+    if (listed && away > 5 * 60000) start({ again: true, back: true, kept: () => {} });
   }
   // A page the browser kept and shows again on going back is as old as when it was left.
   window.addEventListener("pageshow", (event) => {
@@ -7480,8 +7641,8 @@
       fold("Merged", others.filter((b) => b.merged), (b) => to(b.name)));
   }
 
-  /** Reads the page of the address, or it `again`: then what is shown of it stays until the new one is there, and `kept` is given why it can not be. A pull request also shows what was `said` of a review. */
-  function start({ again = false, said, kept = unread } = {}) {
+  /** Reads the page of the address, or it `again`: then what is shown of it stays until the new one is there, and `kept` is given why it can not be. A pull request also shows what was `said` of a review, and the inbox whether it is come `back` to. */
+  function start({ again = false, back = false, said, kept = unread } = {}) {
     // The site leads there too, but is not asked when the worker has the page (DWEB-98).
     const short = /^\/(issue|commit|run)(\/[^/]+\/[^/]+)$/.exec(location.pathname);
     if (short) window.history.replaceState(null, "", `/${short[1]}s${short[2]}`);
@@ -7534,7 +7695,7 @@
       : browse ? codePage(browse[1], browse[2], current, again)
       : past ? { commits: commitsPage, releases: releasesPage, branches: branchesPage }[past[1]](past[2], past[3])
       : run ? runPage(run[1], run[2], run[3], current) : runs ? runsPage(runs[1], runs[2])
-      : location.pathname === "/search" ? searchPage() : location.pathname === "/notifications" ? inboxPage(current) : home()), again && kept);
+      : location.pathname === "/search" ? searchPage() : location.pathname === "/notifications" ? inboxPage(current, back) : home()), again && kept);
   }
 
   // The menu over the bar, or at a file's head, goes when something else is touched.
@@ -7561,7 +7722,7 @@
   window.addEventListener("error", (event) => report(event.error || event.message));
   window.addEventListener("unhandledrejection", (event) => report(event.reason));
 
-  const started = start();
+  const started = start({ back: window.performance.getEntriesByType?.("navigation")[0]?.type === "back_forward" });
   // A worker keeps the shell, so the app opens when the network is slow or away.
   window.navigator.serviceWorker?.register("/sw.js").catch(() => {});
   return { started, parsePatch, lineChanges, rowOf, named, ago, grammar, highlight, code, resumed, wordChanges, suggestionOf, fenced, ticked };

@@ -9,6 +9,7 @@ pub fn routes() -> Router<State> {
     Router::new()
         .route("/notifications", get(index))
         .route("/api/notifications", get(listed).post(read_all))
+        .route("/api/notifications/several", post(act_on_several))
         .route("/api/notifications/{id}", post(act))
 }
 
@@ -66,8 +67,10 @@ fn leads(node: &Value, github: &str) -> (Option<String>, Option<String>) {
             Some(sha) if commit_ok(sha) => format!("/commit/{repo}/{sha}"),
             _ => format!("/commits/{repo}"),
         },
-        // Neither says which one it is.
-        ("Release", _) => format!("/releases/{repo}"),
+        ("Release", Some((_, id))) => format!("/releases/{repo}?id={id}"),
+        ("CheckSuite" | "WorkflowRun", Some(("runs", id))) => format!("/run/{repo}/{id}"),
+        // Of these it can be left out which one it is.
+        ("Release", None) => format!("/releases/{repo}"),
         ("CheckSuite" | "WorkflowRun", _) => format!("/runs/{repo}"),
         (kind, _) => {
             let place = match kind {
@@ -152,9 +155,13 @@ async fn listed(
     if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
         return refusal;
     }
+    // All are those done with too, unless they are left out.
+    let all = match which.all {
+        true => "true&is_done=false",
+        false => "false",
+    };
     let path = format!(
-        "{place}?all={}&participating={}&per_page={LISTED}&page={}",
-        which.all,
+        "{place}?all={all}&participating={}&per_page={LISTED}&page={}",
         which.participating,
         which.page.max(1)
     );
@@ -229,12 +236,66 @@ async fn act(
     if !session.wide {
         return needs_oauth(jar);
     }
-    let path = format!("/notifications/threads/{id}");
-    let done = match act {
-        InboxAct::Read => github::patch(&state, &session.token, &path, json!({})).await,
-        InboxAct::Done => github::delete(&state, &session.token, &path).await,
-    };
+    let done = act_on(&state, &session.token, id, &act).await;
     answer(&state, jar, done.map(|_| json!({ "done": true })))
+}
+
+async fn act_on(
+    state: &State,
+    token: &str,
+    id: u64,
+    act: &InboxAct,
+) -> Result<Value, github::Error> {
+    let path = format!("/notifications/threads/{id}");
+    match act {
+        InboxAct::Read => github::patch(state, token, &path, json!({})).await,
+        InboxAct::Done => github::delete(state, token, &path).await,
+    }
+}
+
+/// How many are taken at a time, and how many of them GitHub is asked for at once.
+const SEVERAL: usize = 50;
+const AT_ONCE: usize = 10;
+
+#[derive(Deserialize)]
+struct Several {
+    ids: Vec<u64>,
+    #[serde(flatten)]
+    act: InboxAct,
+}
+
+/// Does the same to several of them, and answers which it was done to: GitHub takes them one by one.
+async fn act_on_several(
+    AxumState(state): AxumState<State>,
+    Writer(SignedIn { session, jar }): Writer,
+    Json(Several { ids, act }): Json<Several>,
+) -> Response {
+    if !session.wide {
+        return needs_oauth(jar);
+    }
+    if ids.len() > SEVERAL {
+        return bad(jar, "Those are too many at a time.");
+    }
+    if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
+        return refusal;
+    }
+    let (mut done, mut refusal) = (Vec::new(), None);
+    for some in ids.chunks(AT_ONCE) {
+        let asked = (some.iter()).map(|id| act_on(&state, &session.token, *id, &act));
+        for (id, went) in some.iter().zip(github::together(asked).await) {
+            match went {
+                Ok(_) => done.push(*id),
+                Err(e) => refusal = Some(e),
+            }
+        }
+        if refusal.is_some() {
+            break;
+        }
+    }
+    match refusal {
+        Some(e) if done.is_empty() => refused(&state, jar, e),
+        _ => answer(&state, jar, Ok(json!({ "done": done }))),
+    }
 }
 
 #[cfg(test)]
@@ -273,8 +334,21 @@ mod tests {
                 "/commit/o/r/0123456789012345678901234567890123456789",
             ),
             ("Commit", Value::Null, Value::Null, "/commits/o/r"),
-            ("Release", at("releases/5"), Value::Null, "/releases/o/r"),
+            (
+                "Release",
+                at("releases/5"),
+                Value::Null,
+                "/releases/o/r?id=5",
+            ),
+            ("Release", Value::Null, Value::Null, "/releases/o/r"),
             ("CheckSuite", Value::Null, Value::Null, "/runs/o/r"),
+            ("CheckSuite", at("check-suites/6"), Value::Null, "/runs/o/r"),
+            (
+                "WorkflowRun",
+                at("actions/runs/9"),
+                Value::Null,
+                "/run/o/r/9",
+            ),
             (
                 "Discussion",
                 Value::Null,
