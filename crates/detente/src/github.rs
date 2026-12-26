@@ -949,6 +949,7 @@ fragment row on PullRequest {
   author { login avatarUrl }
   commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
   labels(first: 5) { nodes { name color } }
+  headRefOid viewerDidAuthor viewerLatestReview { commit { oid } }
   stackEntry { position stack { size } } # preview
 }"#;
 

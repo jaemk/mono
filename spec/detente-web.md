@@ -973,3 +973,7 @@ An open thread waits for the reader when they took part in it, or the pull reque
 last in it is another's. The count of the open threads under the title says how many do. The bar's button goes
 to those first, each once, and says how many are left ("For you 2"); then it goes through all. Back goes
 through all.
+
+### DWEB-131
+An open pull request in a list says "pushed since your review" when its head is not the commit that the reader's
+last review was of. It does not on the reader's own.

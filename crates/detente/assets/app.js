@@ -969,6 +969,7 @@
     const below = all.find((other) => onto(pull, other));
     const joined = below && below === all[at + 1];
     const under = at > 0 && onto(all[at - 1], pull);
+    const reviewed = pull.state === "OPEN" && !pull.viewerDidAuthor && pull.viewerLatestReview?.commit?.oid;
     return el("a", { class: ["row", joined && "over", under && "under"].filter(Boolean).join(" "), href: path },
       el("span", { class: "muted small" }, news(path, pull.updatedAt), `${within ? "" : `${repo} `}#${pull.number}`),
       el("b", {}, titled(pull.title)),
@@ -980,6 +981,7 @@
         counts(pull),
         state(rollup(pull)?.state, "checks "),
         !(waiting && pull.reviewDecision === "REVIEW_REQUIRED") && state(pull.reviewDecision),
+        reviewed && reviewed !== pull.headRefOid && el("span", { class: "wait" }, "pushed since your review"),
         tags(pull.labels)));
   }
 
