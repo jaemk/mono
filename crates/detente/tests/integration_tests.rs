@@ -865,8 +865,8 @@ async fn rest(
             { "id": 12, "name": "publish", "status": "waiting", "conclusion": null },
         ] }),
         "workflows" => json!({ "workflows": [
-            { "id": 2, "name": "release", "state": "active" },
-            { "id": 1, "name": "CI", "state": "active" },
+            { "id": 2, "name": "release", "state": "active", "path": ".github/workflows/release.yml" },
+            { "id": 1, "name": "CI", "state": "active", "path": ".github/workflows/ci.yml" },
             { "id": 3, "name": "old", "state": "disabled_manually" },
         ] }),
         "artifacts" => json!({ "artifacts": [
@@ -3742,6 +3742,11 @@ async fn workflow_runs_are_listed_read_and_approved_as_the_user() {
             "per_page=50&status=requested",
         ]
     );
+    // A workflow is also named by its file.
+    let named = server.get("/api/repo/o/r/runs?workflow=ci.yml").await;
+    assert_eq!(ids(named.json()), [9, 7, 5]);
+    let last = asked(&github, "rest").pop().unwrap();
+    assert_eq!(last[1], "/repos/o/r/actions/workflows/ci.yml/runs");
     for (path, status) in [
         ("/api/repo/o/r/runs?state=x%26y", 400),
         ("/api/repo/o/r/runs?head=x%26y", 404),
@@ -3757,7 +3762,7 @@ async fn workflow_runs_are_listed_read_and_approved_as_the_user() {
 
     let workflows = server.get("/api/repo/o/r/workflows").await;
     workflows.assert_json(&json!({ "workflows": [
-        { "id": 1, "name": "CI" }, { "id": 2, "name": "release" },
+        { "id": 1, "name": "CI", "file": "ci.yml" }, { "id": 2, "name": "release", "file": "release.yml" },
     ] }));
 
     let run: Value = server.get("/api/repo/o/r/run/9").await.json();
