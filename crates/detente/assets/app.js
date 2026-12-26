@@ -2429,6 +2429,12 @@
     return holder;
   }
 
+  /**
+   * Whether `job`, which failed, began when another of the `failed` jobs of its run had: one that waits for the
+   * others and fails for them, which says less than they do.
+   */
+  const failedFor = (job, failed) => failed.some((other) => other !== job && Date.parse(other.completedAt) <= Date.parse(job.startedAt));
+
   function checks(pull, page) {
     const found = rollup(pull);
     if (!found) return null;
@@ -2439,7 +2445,10 @@
     const all = present(found.contexts?.nodes || []).map((check) => {
       const stands = standOf(check);
       return { check, stands, place: placeOf(stands), needed: required.has(check.databaseId || check.context), run: check.checkSuite?.workflowRun?.databaseId };
-    }).sort((a, b) => a.place - b.place || b.needed - a.needed);
+    });
+    const bad = all.filter(({ place }) => place === order.bad);
+    const late = new Set(bad.filter((one) => one.run && failedFor(one.check, bad.filter(({ run }) => run === one.run).map(({ check }) => check))));
+    all.sort((a, b) => a.place - b.place || late.has(a) - late.has(b) || b.needed - a.needed);
     const going = new Set(all.filter(({ place }) => place === order.wait).map(({ run }) => run));
     // What is done to a run is offered once, at the first of its checks.
     const offered = new Set();
@@ -6698,7 +6707,11 @@
 
     // What failed is why one looks: those jobs are first, then those still to finish.
     const order = (job) => (broke(job.state) ? 0 : underWay(job.state) ? 1 : job.state === "CANCELLED" ? 2 : 3);
-    const inOrder = () => [...found.jobs].sort((a, b) => order(a) - order(b));
+    const inOrder = () => {
+      const bad = found.jobs.filter((job) => broke(job.state));
+      const late = new Set(bad.filter((job) => failedFor(job, bad)));
+      return [...found.jobs].sort((a, b) => order(a) - order(b) || late.has(a) - late.has(b));
+    };
     /** How a step stands: one that waits for those before it is pending to GitHub. */
     const stateOf = (step) => (step.state === "PENDING" ? "QUEUED" : step.state);
     /** Whether there is nothing to look at in a step. */

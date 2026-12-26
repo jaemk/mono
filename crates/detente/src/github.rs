@@ -1020,7 +1020,7 @@ query($owner: String!, $name: String!, $number: Int!) {
           nodes {
             __typename
             ... on CheckRun {
-              name status conclusion detailsUrl databaseId
+              name status conclusion detailsUrl databaseId startedAt completedAt
               checkSuite { workflowRun { databaseId event workflow { name } } }
             }
             ... on StatusContext { context state targetUrl }
