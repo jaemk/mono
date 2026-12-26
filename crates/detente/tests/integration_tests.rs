@@ -1899,10 +1899,7 @@ async fn an_expired_token_is_refreshed_once_for_requests_sent_together() {
         2,
         "the sign in and one refresh"
     );
-    assert_eq!(
-        asked(&github, "graphql"),
-        ["Bearer second", "Bearer second"]
-    );
+    assert_eq!(asked(&github, "graphql"), ["Bearer second"; 12]);
     assert_ne!(a.cookie("detente").value(), old.value());
 }
 
@@ -1975,13 +1972,34 @@ async fn a_token_github_no_longer_takes_signs_out() {
 async fn pull_requests_are_read_as_the_user() {
     let (server, github) = site(ORIGIN).await;
     sign_in(&server).await;
-    server.get("/api/pulls").await.assert_status_ok();
-    assert_eq!(asked(&github, "graphql"), ["Bearer first"]);
-    let searched = &asked(&github, "variables")[0];
-    let ends = |list: &str, with: &str| searched[list].as_str().unwrap().ends_with(with);
-    assert!(ends("requested", "review-requested:Ann"));
+    // DWEB-10, DWEB-101: a search for each list.
+    let lists = server.get("/api/pulls").await.json::<Value>();
+    let names: Vec<&String> = lists.as_object().unwrap().keys().collect();
+    let wanted = [
+        "assigned",
+        "issues",
+        "mentioned",
+        "mine",
+        "requested",
+        "reviewed",
+    ];
+    assert_eq!(names, wanted);
+    assert_eq!(
+        lists["mine"],
+        json!({ "issueCount": 0, "nodes": [] }),
+        "{lists}"
+    );
+    assert_eq!(asked(&github, "graphql"), ["Bearer first"; 6]);
+    let searched = asked(&github, "variables");
+    let open = "is:open archived:false sort:updated-desc";
+    let asks = |kind: &str, whose: &str, first: u32| {
+        let wanted = json!({ "found": format!("is:{kind} {open} {whose}"), "first": first });
+        assert!(searched.contains(&wanted), "{wanted} in {searched:?}");
+    };
+    asks("pr", "review-requested:Ann", 50);
+    asks("pr", "author:Ann", 30);
     // DWEB-76
-    assert!(ends("issues", "involves:Ann"));
+    asks("issue", "involves:Ann", 20);
 
     let pull = server.get("/api/pull/o/r/7").await;
     pull.assert_json(&json!({ "title": "Seven" }));
@@ -4019,7 +4037,7 @@ async fn a_search_github_gives_up_on_is_asked_once_more_for_less() {
     let failed = server.get("/api/search?q=repo:o/r").await;
     failed.assert_status(StatusCode::BAD_GATEWAY);
     assert!(failed.text().contains("GitHub's search took too long."));
-    assert_eq!(rows(), [20, 10, 50, 10], "and not again");
+    assert_eq!(rows(), [20, 10, 25, 10], "and not again");
     // Another refusal is not for the length of the answer.
     github.lock().unwrap().refuse = Some(StatusCode::INTERNAL_SERVER_ERROR);
     server.get("/api/search?q=x").await;
@@ -4060,7 +4078,7 @@ async fn searches_go_to_github_and_the_site_can_be_added_to_a_home_screen() {
         [
             json!(["is:pr archived:false label:bug", 20]),
             json!(["is:issue archived:false x", 50]),
-            json!(["is:pr repo:o/r is:open", 50])
+            json!(["is:pr repo:o/r is:open", 25])
         ]
     );
     // The results after a place an earlier answer gave.

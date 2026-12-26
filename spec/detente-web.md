@@ -109,7 +109,8 @@ theirs when they are near the screen.
 ### DWEB-15
 Where GitHub has more than is shown (files past 3000, older comments, more threads), the page
 says so with a link to it there. Lists (the first page's, a repository's, a search's) read the
-rest 50 at a time with "Load more" (20 of pull requests that are not of one repository, DWEB-35), as far as
+rest 50 at a time with "Load more" (20 of pull requests that are not of one repository, DWEB-35, and 25 of those that
+are, which take GitHub long: the second 25 are read as the end of the first comes near), as far as
 GitHub's search gives them (1000), with a link to it for
 the others. Of more than 100 checks, the rest are linked.
 
@@ -857,9 +858,9 @@ what to do instead, "Add to review", which then is the first button of a line's 
 review's box drops the one begun and its comments, asked about first, with how many of them the page shows.
 
 ### DWEB-101
-Requests to GitHub for one answer are made at once where none needs what another says: the pages of a list
-after its first, the runs in each state, a run with its jobs, what is below a pull request and on top of
-it, and the files that suggestions change.
+Requests to GitHub for one answer are made at once where none needs what another says: the lists of the first page,
+the pages of a list after its first, the runs in each state, a run with its jobs, what is below a pull request and
+on top of it, and the files that suggestions change.
 
 ### DWEB-102
 A list read again, as it is when it is gone back to, stays as it is on the screen until the new one is

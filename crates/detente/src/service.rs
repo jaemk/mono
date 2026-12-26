@@ -1022,17 +1022,32 @@ async fn repos(AxumState(state): AxumState<State>, signed_in: SignedIn) -> Respo
 async fn pulls(AxumState(state): AxumState<State>, signed_in: SignedIn) -> Response {
     let SignedIn { session, jar } = signed_in;
     let login = &session.login;
-    let open = "is:pr is:open archived:false sort:updated-desc";
-    let variables = json!({
-        "requested": format!("{open} review-requested:{login}"),
-        "mine": format!("{open} author:{login}"),
-        "reviewed": format!("{open} reviewed-by:{login} -author:{login} -review-requested:{login}"),
-        "mentioned": format!("{open} mentions:{login} -author:{login}"),
-        "assigned": format!("{open} assignee:{login}"),
-        "issues": format!("is:issue is:open archived:false sort:updated-desc involves:{login}"),
-    });
-    let query = format!("{}{}{}", github::PULLS, github::ROW, github::ISSUE_ROW);
-    let read = github::graphql(&state, &session.token, &query, variables).await;
+    let others = format!("reviewed-by:{login} -author:{login} -review-requested:{login}");
+    let lists = [
+        ("requested", 50, "pr", format!("review-requested:{login}")),
+        ("mine", 30, "pr", format!("author:{login}")),
+        ("reviewed", 30, "pr", others),
+        (
+            "mentioned",
+            20,
+            "pr",
+            format!("mentions:{login} -author:{login}"),
+        ),
+        ("assigned", 20, "pr", format!("assignee:{login}")),
+        ("issues", 20, "issue", format!("involves:{login}")),
+    ];
+    let query = format!("{}{}{}", github::SEARCH, github::ROW, github::ISSUE_ROW);
+    // GitHub does the searches of one query one after the other.
+    let each = github::together(lists.map(|(list, first, kind, whose)| {
+        let (state, token, query) = (&state, &session.token, &query);
+        let found = format!("is:{kind} is:open archived:false sort:updated-desc {whose}");
+        async move {
+            let variables = json!({ "found": found, "first": first });
+            let mut read = github::graphql(state, token, query, variables).await?;
+            Ok((list.to_owned(), read["found"].take()))
+        }
+    }));
+    let read: Result<serde_json::Map<_, _>, _> = each.await.into_iter().collect();
     answer(&state, jar, read)
 }
 
@@ -1052,8 +1067,10 @@ fn cursor_ok(cursor: &str) -> bool {
 }
 
 /// How many results of a search are read at once. GitHub gives up on an answer after 10 seconds, which 50
-/// pull requests of many repositories take: fewer of those are, and fewer still once it gave up.
+/// pull requests of many repositories take: fewer of those are, and fewer still once it gave up. Those of one
+/// repository are waited for half as long when they are half as many.
 const FOUND: u32 = 50;
+const FOUND_IN_ONE: u32 = 25;
 const FOUND_ANYWHERE: u32 = 20;
 const FOUND_AGAIN: u32 = 10;
 
@@ -1084,9 +1101,10 @@ async fn search(
         let variables = json!({ "found": found, "first": first, "after": after });
         github::graphql(&state, &session.token, &query, variables).await
     };
-    let first = match of_one || issues {
-        true => FOUND,
-        false => FOUND_ANYWHERE,
+    let first = match (issues, of_one) {
+        (true, _) => FOUND,
+        (false, true) => FOUND_IN_ONE,
+        (false, false) => FOUND_ANYWHERE,
     };
     let mut found = read(first).await;
     if matches!(found, Err(github::Error::GaveUp(_))) {

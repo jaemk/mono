@@ -807,16 +807,6 @@ pub fn latest_checks(rollup: &mut Value) {
     }
 }
 
-pub const PULLS: &str = r#"
-query($requested: String!, $mine: String!, $reviewed: String!, $mentioned: String!, $assigned: String!, $issues: String!) {
-  issues: search(type: ISSUE, query: $issues, first: 20) { issueCount pageInfo { hasNextPage endCursor } nodes { __typename ...issueRow } }
-  mentioned: search(type: ISSUE, query: $mentioned, first: 20) { issueCount pageInfo { hasNextPage endCursor } nodes { ...row } }
-  assigned: search(type: ISSUE, query: $assigned, first: 20) { issueCount pageInfo { hasNextPage endCursor } nodes { ...row } }
-  requested: search(type: ISSUE, query: $requested, first: 50) { issueCount pageInfo { hasNextPage endCursor } nodes { ...row } }
-  mine: search(type: ISSUE, query: $mine, first: 30) { issueCount pageInfo { hasNextPage endCursor } nodes { ...row } }
-  reviewed: search(type: ISSUE, query: $reviewed, first: 30) { issueCount pageInfo { hasNextPage endCursor } nodes { ...row } }
-}"#;
-
 /// A repository's branches and tags, the latest tags first (DWEB-58). GitHub sorts branches by
 /// name alone and gives 100 at once, so both ends are asked for ([`branches`]).
 pub const REFS: &str = r#"
