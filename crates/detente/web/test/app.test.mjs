@@ -8738,10 +8738,10 @@ test("releases are listed with what is in them, and compared with the ones befor
   assert.equal(window.document.title, "Releases - o/r");
   const cards = [...view.querySelectorAll("#view > details.card, .release-name")].map((c) => c.closest("details"));
   assert.deepEqual(cards.map((c) => [c.querySelector("summary").textContent, c.open]), [["v3draft", false], ["v3-rcpre-release", false], ["Two xlatest", true], ["a/v1", false]]);
-  const links = (c) => [...c.querySelector(".facts").querySelectorAll("a:not(.who)")].map((a) => [a.textContent, a.getAttribute("href")]);
+  const links = (c) => [...c.querySelectorAll(".facts.links a")].map((a) => [a.textContent, a.getAttribute("href")]);
   assert.deepEqual(links(cards[0]), []);
   assert.deepEqual(links(cards[1]), [["Browse code", "/code/o/r?ref=v3-rc"], ["Since v2", "/compare/o/r/v2...v3-rc"]]);
-  assert.deepEqual(links(cards[2]), [["Browse code", "/code/o/r?ref=v2"], ["Not released yet", "/compare/o/r/v2...HEAD"], ["Since a/v1", "/compare/o/r/a%2Fv1...v2"]]);
+  assert.deepEqual(links(cards[2]), [["Browse code", "/code/o/r?ref=v2"], ["Unreleased", "/compare/o/r/v2...HEAD"], ["Since a/v1", "/compare/o/r/a%2Fv1...v2"]]);
   const file = cards[2].querySelector("a.row");
   assert.deepEqual([file.textContent, file.href], ["a.zip2 KB1 download", assets[0].url]);
   const one = await page("/releases/o/r?tag=a/v1", { "/api/repo/o/r/releases?tag=a%2Fv1": { rows: [rows[3]], more: false } });

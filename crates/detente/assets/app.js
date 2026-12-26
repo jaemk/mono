@@ -7950,17 +7950,18 @@
       const is = !tag && out && !isPrerelease && !latest;
       if (is) latest = release;
       const facts = el("div", { class: "facts small muted" }, el("span", {}, icon("release"), " ", release.tag),
-        by(author && { login: author, avatarUrl: release.avatarUrl }, date, Date.now()),
-        out && el("a", { href: `/code/${at}?${new URLSearchParams({ ref: release.tag })}` }, "Browse code"),
-        is && compare(release.tag, "HEAD", "Not released yet"));
+        by(author && { login: author, avatarUrl: release.avatarUrl }, date, Date.now()));
+      const links = out && el("div", { class: "facts links small" },
+        el("a", { href: `/code/${at}?${new URLSearchParams({ ref: release.tag })}` }, "Browse code"),
+        is && compare(release.tag, "HEAD", "Unreleased"));
       if (out) {
-        newer?.facts.append(compare(release.tag, newer.tag, `Since ${release.tag}`));
-        newer = { tag: release.tag, facts };
+        newer?.links.append(compare(release.tag, newer.tag, `Since ${release.tag}`));
+        newer = { tag: release.tag, links };
       }
       const made = card(el("span", { class: "release-name" }, el("b", {}, titled(name || release.tag)),
         is && el("span", { class: "chip small open" }, "latest"), isDraft && el("span", { class: "chip small draft" }, "draft"),
         isPrerelease && el("span", { class: "chip small draft" }, "pre-release")), Boolean(tag) || is,
-      facts, bodyHTML && clamped(text(bodyHTML)),
+      facts, links, bodyHTML && clamped(text(bodyHTML)),
       assets.length > 0 && card(`Assets (${assets.length})`, assets.length <= 3, assets.map((a) => el("a", { class: "row", href: a.url, rel: "noopener" },
         el("b", {}, a.name), el("span", { class: "facts small muted" }, el("span", {}, sized(a.size)), el("span", {}, plural(a.downloads, "download")))))));
       return made;
