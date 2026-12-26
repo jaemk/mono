@@ -1586,7 +1586,7 @@ async fn test_a_yes_can_come_by_itself_once_things_are_done() {
     mark(&james, gym, 0, true).await.assert_status_ok();
     assert_eq!(
         notes(&alex).await[0]["body"],
-        "$3 a month. 14 days to start it."
+        "$3 a month, $36 a year. 14 days to start it."
     );
     leave(&alex, "password2").await.assert_status_ok();
     let v: Value = mark(&james, mug, 0, true).await.json();
