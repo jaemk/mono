@@ -414,7 +414,7 @@ async fn graphql(
 fn rerun(query: &str) -> Value {
     assert!(query.contains("checkRunCountsByState { state count }"));
     let check = |run: u32, went: &str| {
-        let of = json!({ "databaseId": run, "event": "push", "workflow": { "name": "ci" } });
+        let of = json!({ "databaseId": run, "event": "push", "workflow": { "id": "W1" } });
         json!({
             "__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": went,
             "checkSuite": { "workflowRun": of },
@@ -427,6 +427,7 @@ fn rerun(query: &str) -> Value {
     });
     if query.contains("conclusion detailsUrl") {
         assert!(query.contains("startedAt completedAt"));
+        assert!(query.contains("workflowRun { databaseId event workflow { id } }"));
         contexts["totalCount"] = 2.into();
         contexts["nodes"] = json!([check(1, "CANCELLED"), check(2, "SUCCESS")]);
     }

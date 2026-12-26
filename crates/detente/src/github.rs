@@ -793,7 +793,8 @@ pub fn latest_checks(rollup: &mut Value) {
         let run = &check["checkSuite"]["workflowRun"];
         let of = (
             check["name"].as_str()?.to_owned(),
-            run["workflow"]["name"].as_str()?.to_owned(),
+            // Two workflows can have the same name.
+            run["workflow"]["id"].as_str()?.to_owned(),
             run["event"].as_str()?.to_owned(),
         );
         Some((of, run["databaseId"].as_u64()?))
@@ -1035,7 +1036,7 @@ query($owner: String!, $name: String!, $number: Int!) {
             __typename
             ... on CheckRun {
               name status conclusion detailsUrl databaseId startedAt completedAt
-              checkSuite { workflowRun { databaseId event workflow { name } } }
+              checkSuite { workflowRun { databaseId event workflow { id } } }
             }
             ... on StatusContext { context state targetUrl }
           }

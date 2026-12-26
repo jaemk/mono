@@ -275,7 +275,8 @@ the checks, reviewers, and merge box are shown again when one changes, the card 
 opened and what was said under a check, while it is shown, the field being written in, and a question of
 the merge box or of dismissing a review: what is around that is drawn once it is answered.
 Of a workflow run more than once for the same commit by the same event only the last run's checks are
-shown and counted, though GitHub counts the cancelled ones of the run before as failed.
+shown and counted, though GitHub counts the cancelled ones of the run before as failed. Two workflows of one name are
+two.
 
 ### DWEB-32
 The "N unchanged lines" row before a hunk, one line high with the hunk's heading, shows those

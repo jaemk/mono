@@ -3528,7 +3528,7 @@ mod tests {
     #[test]
     fn the_checks_are_of_each_workflows_last_run() {
         let check = |name: &str, run: u32, event: &str, went: &str| {
-            let of = json!({ "databaseId": run, "event": event, "workflow": { "name": "ci" } });
+            let of = json!({ "databaseId": run, "event": event, "workflow": { "id": "W1" } });
             json!({
                 "__typename": "CheckRun", "name": name, "checkSuite": { "workflowRun": of },
                 "status": if went.is_empty() { "IN_PROGRESS" } else { "COMPLETED" },
@@ -3582,6 +3582,10 @@ mod tests {
             of(3, apart.to_vec()),
             (vec![1, 2, 2], "FAILURE".to_owned(), 3)
         );
+        // Nor is one of another workflow, whatever its name.
+        let mut other = check("test", 2, "push", "SUCCESS");
+        other["checkSuite"]["workflowRun"]["workflow"]["id"] = "W2".into();
+        assert_eq!(went(other), (vec![2, 1], "FAILURE".to_owned(), 2));
         // So it is where some of the checks are not known.
         let some = vec![replaced(), check("test", 2, "push", "SUCCESS")];
         assert_eq!(of(120, some), (vec![2], "FAILURE".to_owned(), 119));
