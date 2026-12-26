@@ -109,7 +109,8 @@ theirs when they are near the screen.
 ### DWEB-15
 Where GitHub has more than is shown (files past 3000, older comments, more threads), the page
 says so with a link to it there. Lists (the first page's, a repository's, a search's) read the
-rest 50 at a time with "Load more", as far as GitHub's search gives them (1000), with a link to it for
+rest 50 at a time with "Load more" (20 of pull requests that are not of one repository, DWEB-35), as far as
+GitHub's search gives them (1000), with a link to it for
 the others. Of more than 100 checks, the rest are linked.
 
 ## Writing
@@ -139,7 +140,8 @@ Tapping a line picks it and shows a Comment button at its end, and Edit where th
 (DWEB-92); tapping another line on the same
 side of the same hunk picks the lines between them, and tapping the one picked line lets it go.
 Comment opens a box to comment on what is picked, on the side it is on (a line's number opens
-it at once). The new
+it at once), and a tap on a line of that hunk then adds it to the lines commented on: the box moves under the last of
+them, and is still written in where it was. The new
 thread shows under the line, and is asked for by its comment (`/threads`), so it can be replied
 to and resolved at once; when it is not found, replying needs the page reloaded.
 
@@ -178,7 +180,7 @@ changes are only read: no threads, viewed marks, or line comments. Those since a
 of the newest commit take comments (DWEB-86), but have no viewed marks. Those since a review leave out what the base brought
 in (DWEB-132). What was done to the files before another range was shown (comments, marks, a batch of
 suggestions) is there when all changes are shown again. The address names what is shown
-(`?since=review`, `?commit=SHA`), so it survives a reload, and going back shows what was there before.
+(`?since=review`, `?commit=SHA`, `?since=SHA`), so it survives a reload, and going back shows what was there before.
 
 ### DWEB-25
 A review comment on the head's lines holding a ` ```suggestion ` block offers "Commit
@@ -270,7 +272,8 @@ shown and counted, though GitHub counts the cancelled ones of the run before as 
 The "N unchanged lines" row before a hunk, one line high with the hunk's heading, shows those
 lines of the head's file: all of them, or with more than 20, 20 at a time after the code above
 or before the code below, by an arrow for each, which the heading gives way to. A row after the last hunk shows the rest of the file the same way, unless the
-diff shows where the file ends. The files of a range, a commit, or a comparison have these too.
+diff shows where the file ends. Those lines are on another background, as GitHub takes no comment on them,
+which a tap on one says. The files of a range, a commit, or a comparison have these too.
 
 ### DWEB-33
 Code is highlighted (comments, strings, numbers, keywords) by the file's extension, by the page's
@@ -281,10 +284,10 @@ removed ones, the words that differ between each pair are marked, words that fol
 as one, unless the two share less than a third of their words.
 
 ### DWEB-34
-An image file shows its base and head versions side by side, served by the site from GitHub
-in a sandbox. One with a diff (an svg) shows the diff, with "Show image" for the pictures. The
-base version is of the commit the changes start at (`/base`, the merge base), not of what the base
-branch has since. A range's files and those of a commit or comparison (DWEB-57) show theirs too.
+An image file shows its base and head versions side by side, or on a phone one over the other where they are wide,
+served by the site from GitHub in a sandbox. A tap opens one by itself, at its own size. One with a diff (an svg)
+shows the diff, with "Show image" for the pictures. The base version is of the commit the changes start at (`/base`,
+the merge base), not of what the base branch has since. A range's files and those of a commit or comparison (DWEB-57) show theirs too.
 One that fails to load is a link to GitHub.
 
 ### DWEB-35
@@ -292,6 +295,9 @@ One that fails to load is a link to GitHub.
 `author:`, ...). The first page and a repository's page lead to it. A tap cuts what is found down to the
 open or the closed ones, one in place of the other, and sorts them. The address of one, or `owner/repo#12`, is opened. The last 8
 searches are kept in the browser for each login, to be done again from the page before one is typed.
+GitHub gives up on an answer after 10 seconds, which 50 pull requests of many repositories take: without `repo:` 20
+are asked for, and when it gave up, once more for 10. When it gives up on those too the page says so, and to
+search for less.
 
 ### DWEB-36
 The search can be of issues instead (`&issues=true`), a tap away with what is typed.
@@ -531,7 +537,7 @@ seconds, and a few times after something was done to it: only the jobs that chan
 log being read stays where it was. It says what started it and how long it, its
 jobs, and their steps took, and once it ended lists its artifacts, which GitHub's page of each
 downloads. `/runs/OWNER/NAME` lists a repository's runs, 50 at a time: all, those waiting for
-approval, running (or yet to start), or failed (or timed out, or not started for an error), of any workflow and branch or of one chosen (`workflow`, an id, and
+approval, running (or yet to start), or failed (or timed out, or not started for an error), of any workflow and branch or of one chosen (`workflow`, an id or its file, and
 `branch` in the address). GitHub's own paths for both lead there. An open pull request says which runs of its head wait for a person.
 
 Approving a deployment needs the GitHub App's Deployments permission (read and write), accepted
@@ -562,8 +568,9 @@ Once none are missing it is not asked about again during the visit.
 ### DWEB-67
 The pages fit a phone. None is wider than the screen from 320px up, nothing goes past its edge, also not the
 long name of a branch, the buttons of a question are not under the bar, what is
-tapped is at least 40px high (but for links in what people wrote and line numbers), fields are of
-16px so iOS does not zoom to them, and text has a contrast of 4.5 or more in both themes.
+tapped is at least 40px high (but for links in what people wrote and line numbers) and not over the button
+beside it, fields are of 16px so iOS does not zoom to them, and text has a contrast of 4.5 or more in both themes. Zoomed to 200%
+the tools of a comment box take a second row, and the bar has its buttons without the arrows.
 `web/shots/layout.cjs` measures it on each page drawn from the fixture, and `bin/detente-e2e.sh`, which CI
 runs, fails on two phone sizes when one does not hold. A file's path breaks after a separator, and the
 menu over the bar closes when something else is touched, or with Escape.
@@ -901,6 +908,7 @@ change" where one can be made (DWEB-25), Preview (DWEB-54), and Cancel, which as
 written or changed. It is one row at 360px, and
 only shows once a box that waits for an answer is written in. What sends the text is under the box, and
 Ctrl or Cmd with Enter presses the button that leads there, but for Approve: in the review box it comments.
+The box is as high as its text, up to a little less than half the screen.
 
 ### DWEB-109
 Code set in by 4 spaces a level is drawn on a phone as if by 2, as a tab is, or by the chosen tab width
@@ -917,8 +925,9 @@ A run says beside how it stands how many of its jobs failed, or are done while i
 jobs"). The first job that failed is open, on the step that failed, what was noted, and its log, which is read
 without being asked for; the other jobs are a line each, and one that failed shows its log once it is opened.
 The steps that passed, were skipped, or are still to come are one closed line that counts them ("12 steps
-passed, 3 skipped"), unless they are all there is. A run without jobs says that none ran, and when it failed
-that the workflow file may have a mistake, with a link to GitHub, which says what it is.
+passed, 3 skipped"), unless they are all there is. A run without jobs says that none ran, not how long
+it took, and when it failed that the workflow file may have a mistake, or, when that was not at once, that it may
+have waited for an approval that did not come, with a link to GitHub, which says what it is.
 
 ### DWEB-121
 The workflows of an open pull request's head that wait for approval to run, as GitHub asks for a new
@@ -1022,3 +1031,64 @@ shows where it now is, or the directory it was deleted from, or the first above 
 A name that is taken is refused (409), and a file that is another by now stays as it is. A program (mode 755) or a
 link is renamed on GitHub only, as it would come out a plain file here; so is a file that is not text or over
 512 KB, which can be deleted here.
+
+### DWEB-137
+Where the reader was on the last 20 pages is kept for the tab, by address, as the page is left or hidden: a phone
+drops a hidden tab, and going back can read the page anew. A pull request opened again without a comment or a
+line in its address shows the same line of the same file at the same height (as DWEB-104 does), also when it was
+left before its files were there. A list that is reloaded or gone back to has as many pages as were shown, with
+the first row that was on the screen, or the next one still in it, where it was. Opened by a link it starts at its top.
+
+What was being written on a pull request when it was opened is named under its title ("You were writing on
+a.go, line 270"), each a tap that goes to its box, until it is sent or removed.
+
+### DWEB-138
+Under "Reviewers", how a review stands leads to what its author wrote with it in the conversation, or else to what
+they wrote last. Beside it, and at the end of each review with a text, are the comments its author began on the lines
+("5 comments, 2 open"), which lead to the first open one. A comment on a file that is no longer changed is on GitHub,
+which the page then says.
+
+### DWEB-139
+GitHub lists a file with more than about 3000 changed lines without its patch. The page says so, with its threads in
+the order of their lines, and "Load the diff" reads it: the server takes the patch of that one file from the diff of the
+whole pull request (`/patch?path=`), which is one of the larger reads and 10 MiB at most (DWEB-38). Where GitHub does
+not write that diff out the page says that it is too large, beside the link to GitHub. The rows of a file opened by a
+tap are made a few hundred at a time, so that the page can be used while those of a long one are made.
+
+### DWEB-140
+A tap that leads more than a screen away within a pull request (the bar, its menu, the list of files, the chips, a
+line named in a comment, finding text) offers "Back to ci.go:14" above the bar: the line, the file, or the review that
+was being read, at the same height. Led on from there without reading, it stays the place one came from first. It goes
+once it is used, one is back there, or one has read on by two screens. The browser's history has nothing of it.
+
+### DWEB-141
+The review's box says how many comments go with it, and how many do not: those written on an older commit (DWEB-26),
+and those not finished, replies included. Under that is a row for each, with its file, its lines, and how it starts or
+why it stays, which leads to it. From the sixth on they are folded.
+
+### DWEB-142
+A changed file says beside its counts, in its head and in the list of the files, that it is new, deleted, or renamed.
+One of which no lines changed has no counts, and says where its diff would be that it is empty or binary.
+
+### DWEB-143
+An address at GitHub that is typed, pasted, or shared (DWEB-91) opens its page here. A list with a filter (`?q=`) or a
+search leads to the same search here, `/releases/latest` to the releases, and a workflow's runs to those of it. One
+that has no page here (a wiki, discussions, milestones, a gist) is said to have none, with the link to it: it is not
+searched for.
+
+### DWEB-144
+"Since" beside a commit in a pull request's list of them shows what came after it, up to the head, as the changes since
+a review are shown (DWEB-24, DWEB-86, DWEB-132). "Compare" on a force push in the conversation shows the same from the
+commit it replaced; one that is not the last push leads to the comparison of its two commits (DWEB-57).
+
+### DWEB-145
+A pull request shows without the marks of the files viewed, and without the runs that wait for a person, when those
+could not be read, and says which of them could not, with "Try again". Files marked in the meantime stay marked.
+
+### DWEB-146
+To a screen reader each file is a heading, and a line's number says what was done to it ("Comment on removed line 9");
+where a line takes no comment, its sign is read.
+
+### DWEB-147
+A check that failed because others did is listed after them, though the base branch asks for it, and so is a job in its
+run: one that began when another of the same run had failed, as a job that waits for all the others does.

@@ -38,6 +38,7 @@ Object.assign(fixture.pull, {
   linked: { nodes: [{ number: 12, title: "Skills install one by one", state: "OPEN", repository: { nameWithOwner: "cli/cli" } }] },
   viewerCanEditFiles: true, headRef: { id: "R" }, headRepository: { nameWithOwner: "cli/cli" },
 });
+fixture.pull.reviews.nodes.forEach((review, i) => Object.assign(review, { id: `PRR_${i}`, url: `${fixture.pull.url}#pullrequestreview-${i}` }));
 
 /** Its commits, newest first, and what the third says more of itself. */
 const COMMITS = [
@@ -144,6 +145,11 @@ const GUIDE = { path: "docs/README.md", status: "modified", additions: 1, deleti
 
 // A file that a tool wrote.
 const WRITTEN = { path: "vendor/modules.txt", status: "modified", additions: 1, deletions: 1, generated: true, patch: "@@ -1,2 +1,2 @@\n-# github.com/cli/go-gh/v2 v2.12.1\n+# github.com/cli/go-gh/v2 v2.12.2\n ## explicit" };
+
+// Files without lines: a wide picture, and one that GitHub lists without its diff.
+const BARE = [{ path: "docs/skills.png", status: "modified", additions: 0, deletions: 0, patch: null },
+  { path: "internal/skills/testdata/trees.go", status: "modified", additions: 2957, deletions: 642, patch: null }];
+const PICTURE = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400"><rect width="1200" height="400" fill="hsl(200 60% 55%)"/></svg>`;
 
 // Code set in deep, by 4 spaces a level, far into its file.
 const DEEP = { path: "script/label_assets.py", status: "modified", additions: 4, deletions: 1, patch: `@@ -162,9 +162,12 @@ def label_assets(paths, labels, dry_run=False):
@@ -271,7 +277,7 @@ function answer(url) {
   if (at.endsWith("/review")) return { state: "APPROVED" };
   if (/^\/api\/pull\/[^/]+\/[^/]+\/\d+(\/said)?$/.test(at)) return at.includes(HELD) ? held() : at.includes(OWN) ? own() : at.includes(STACKED) || at.includes(CHAINED) ? { ...inStack(Number(at.split("/")[5])), ...(merged && { state: "MERGED" }) } : fixture.pull;
   if (at.startsWith("/api/repo/") && at.endsWith("/files")) return { files: FILES, more: false };
-  if (at.endsWith("/files")) return at.includes(OWN) ? [DEEP, ...fixture.files] : at.includes(HELD) ? [...fixture.files, GUIDE, SET_IN, WRITTEN] : fixture.files;
+  if (at.endsWith("/files")) return at.includes(OWN) ? [DEEP, ...fixture.files] : at.includes(HELD) ? [...fixture.files, ...BARE, GUIDE, SET_IN, WRITTEN] : fixture.files;
   if (at.endsWith("/range")) {
     if (url.searchParams.get("from") === fixture.pull.baseRefOid) return { files: [], diverged: true };
     if (url.searchParams.get("from")) return SINCE;
@@ -345,6 +351,7 @@ function answer(url) {
       return route.fulfill({ contentType: "image/svg+xml", body: `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><rect width="40" height="40" fill="hsl(${hue} 60% 55%)"/></svg>` });
     }
     if (url.host !== "detente.test") return route.abort();
+    if (url.pathname.endsWith("/raw") && url.searchParams.get("path").endsWith(".png")) return route.fulfill({ contentType: "image/svg+xml", body: PICTURE });
     if (url.pathname.startsWith("/api/") && signedOut) {
       return route.fulfill({ status: 401, contentType: "application/json", body: JSON.stringify({ error: "signed out", kind: "signed_out", wider: true }) });
     }
@@ -468,6 +475,15 @@ function answer(url) {
   await page.locator(".file .ln.add .n").nth(3).click();
   await page.locator(".file .compose", { has: page.getByRole("button", { name: "Suggest a change" }) }).evaluate((e) => e.scrollIntoView({ block: "center" }));
   await shot("line-comment");
+  if (phone) {
+    // Zoomed to 150% and to 200%.
+    for (const width of [262, 196]) {
+      await page.setViewportSize({ width, height: 500 });
+      await page.locator(".file .compose .aids").first().evaluate((e) => e.scrollIntoView({ block: "center" }));
+      await shot(`zoomed-${width}`);
+    }
+    await page.setViewportSize(screen.viewport);
+  }
   // Long lines that do not wrap, scrolled, with some picked.
   await page.evaluate(() => window.localStorage.setItem("detente:wrap", "off"));
   await open(`/pr/cli/cli/${number}`, ".ln");
@@ -574,6 +590,10 @@ function answer(url) {
   await shot("files-generated");
   await to("section.file:last-child");
   await shot("generated");
+  await to("section.file:nth-last-child(5)");
+  await page.locator("section.file:nth-last-child(4) .head > h3 > button").click();
+  await page.locator("figure.wide").nth(1).waitFor();
+  await shot("without-lines");
   await to(".wrap");
   await shot("offers");
   await page.getByLabel("Hide whitespace").check();

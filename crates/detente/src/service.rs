@@ -172,6 +172,10 @@ pub fn router(state: State) -> Router {
         .route("/api/pull/{owner}/{repo}/{number}/older", get(older))
         .route("/api/issue/{owner}/{repo}/{number}/head", get(issue_head))
         .route("/api/pull/{owner}/{repo}/{number}/files", get(files))
+        .route(
+            "/api/pull/{owner}/{repo}/{number}/patch",
+            get(changed::patch),
+        )
         .route("/api/pull/{owner}/{repo}/{number}/viewed", get(viewed))
         .route("/api/pull/{owner}/{repo}/{number}/commits", get(commits))
         .route(
@@ -865,7 +869,7 @@ fn refused(state: &State, jar: CookieJar, error: github::Error) -> Response {
             let headers = [(header::RETRY_AFTER, after)];
             return (StatusCode::TOO_MANY_REQUESTS, jar, headers, Json(body)).into_response();
         }
-        github::Error::Failed(said) => {
+        github::Error::Failed(said) | github::Error::GaveUp(said) => {
             tracing::warn!("detente: {said}");
             (StatusCode::BAD_GATEWAY, "failed", said)
         }
@@ -1047,6 +1051,12 @@ fn cursor_ok(cursor: &str) -> bool {
     !cursor.is_empty() && cursor.len() <= 200 && cursor.chars().all(plain)
 }
 
+/// How many results of a search are read at once. GitHub gives up on an answer after 10 seconds, which 50
+/// pull requests of many repositories take: fewer of those are, and fewer still once it gave up.
+const FOUND: u32 = 50;
+const FOUND_ANYWHERE: u32 = 20;
+const FOUND_AGAIN: u32 = 10;
+
 /// Pull requests or issues found by GitHub's search, with its qualifiers (DWEB-35, DWEB-36).
 async fn search(
     AxumState(state): AxumState<State>,
@@ -1070,9 +1080,30 @@ async fn search(
         false => format!("{kind} archived:false {q}"),
     };
     let query = format!("{}{}{}", github::SEARCH, github::ROW, github::ISSUE_ROW);
-    let variables = json!({ "found": found, "after": after });
-    let read = github::graphql(&state, &session.token, &query, variables).await;
-    answer(&state, jar, read)
+    let read = async |first: u32| {
+        let variables = json!({ "found": found, "first": first, "after": after });
+        github::graphql(&state, &session.token, &query, variables).await
+    };
+    let first = match of_one || issues {
+        true => FOUND,
+        false => FOUND_ANYWHERE,
+    };
+    let mut found = read(first).await;
+    if matches!(found, Err(github::Error::GaveUp(_))) {
+        if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
+            return refusal;
+        }
+        found = read(FOUND_AGAIN).await;
+    }
+    let found = found.map_err(|error| match error {
+        github::Error::GaveUp(_) => github::Error::Failed(
+            "GitHub's search took too long. Try again, or search for less, such as one \
+             repository's (repo:owner/name)."
+                .into(),
+        ),
+        error => error,
+    });
+    answer(&state, jar, found)
 }
 
 /// A repository named in a path.

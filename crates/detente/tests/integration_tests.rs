@@ -49,6 +49,8 @@ struct Fake {
     under_way: (usize, usize),
     /// Where a file sent in parts is ([`in_parts`]).
     parts: String,
+    /// The most rows of a search it answers with before it gives up, when it does.
+    patience: Option<u64>,
 }
 type GitHub = Arc<Mutex<Fake>>;
 
@@ -264,6 +266,8 @@ async fn graphql(
                 } } })
             }
             true if query.contains("reviewThreads(first: 100, after: $after)") => {
+                // DWEB-138
+                assert!(query.contains("pullRequestReview { id }"));
                 let thread = json!({ "hunk": { "nodes": [{ "diffHunk": "@@\n1\n2\n3\n4\n5" }] } });
                 let after = body["variables"]["after"].as_str();
                 // The last of them is refused.
@@ -382,6 +386,10 @@ async fn graphql(
     } else if query.contains("$repositories") {
         json!({ "found": { "totalCount": 0, "nodes": [] } })
     } else if query.contains("$found") {
+        let first = body["variables"]["first"].as_u64().unwrap();
+        if fake.patience.is_some_and(|most| first > most) {
+            return StatusCode::BAD_GATEWAY.into_response();
+        }
         json!({ "found": { "issueCount": 0, "nodes": [] } })
     } else if query.contains("$open") {
         json!({ "open": { "issueCount": 0, "nodes": [] } })
@@ -408,6 +416,7 @@ fn rerun(query: &str) -> Value {
         "statusContextCountsByState": [],
     });
     if query.contains("conclusion detailsUrl") {
+        assert!(query.contains("startedAt completedAt"));
         contexts["totalCount"] = 2.into();
         contexts["nodes"] = json!([check(1, "CANCELLED"), check(2, "SUCCESS")]);
     }
@@ -857,8 +866,8 @@ async fn rest(
             { "id": 12, "name": "publish", "status": "waiting", "conclusion": null },
         ] }),
         "workflows" => json!({ "workflows": [
-            { "id": 2, "name": "release", "state": "active" },
-            { "id": 1, "name": "CI", "state": "active" },
+            { "id": 2, "name": "release", "state": "active", "path": ".github/workflows/release.yml" },
+            { "id": 1, "name": "CI", "state": "active", "path": ".github/workflows/ci.yml" },
             { "id": 3, "name": "old", "state": "disabled_manually" },
         ] }),
         "artifacts" => json!({ "artifacts": [
@@ -956,13 +965,27 @@ async fn raw_log(AxumState(fake): AxumState<GitHub>, headers: HeaderMap) -> Stri
     log
 }
 
-async fn head(Path(path): Path<(String, String, u32)>) -> Json<Value> {
+async fn head(
+    Path(path): Path<(String, String, u32)>,
+    headers: HeaderMap,
+) -> axum::response::Response {
+    if headers[header::ACCEPT] == "application/vnd.github.diff" {
+        let too_large =
+            json!({ "message": "Sorry, the diff exceeded the maximum number of lines (20000)" });
+        return match path.2 {
+            7 => "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-a\n+b\n\
+                diff --git a/my big.rs b/my big.rs\n--- a/my big.rs\t\n+++ b/my big.rs\t\n@@ -1 +1 @@\n-x\n+\"y\"\n"
+                .into_response(),
+            _ => (StatusCode::NOT_ACCEPTABLE, Json(too_large)).into_response(),
+        };
+    }
     let sha = if path.2 == 7 {
         "c".repeat(40)
     } else {
         "e".repeat(40)
     };
-    Json(json!({ "head": { "sha": sha, "ref": "fix", "repo": { "full_name": "fork/r" } } }))
+    let of = json!({ "head": { "sha": sha, "ref": "fix", "repo": { "full_name": "fork/r" } } });
+    Json(of).into_response()
 }
 
 async fn contents(
@@ -3720,6 +3743,11 @@ async fn workflow_runs_are_listed_read_and_approved_as_the_user() {
             "per_page=50&status=requested",
         ]
     );
+    // A workflow is also named by its file.
+    let named = server.get("/api/repo/o/r/runs?workflow=ci.yml").await;
+    assert_eq!(ids(named.json()), [9, 7, 5]);
+    let last = asked(&github, "rest").pop().unwrap();
+    assert_eq!(last[1], "/repos/o/r/actions/workflows/ci.yml/runs");
     for (path, status) in [
         ("/api/repo/o/r/runs?state=x%26y", 400),
         ("/api/repo/o/r/runs?head=x%26y", 404),
@@ -3735,7 +3763,7 @@ async fn workflow_runs_are_listed_read_and_approved_as_the_user() {
 
     let workflows = server.get("/api/repo/o/r/workflows").await;
     workflows.assert_json(&json!({ "workflows": [
-        { "id": 1, "name": "CI" }, { "id": 2, "name": "release" },
+        { "id": 1, "name": "CI", "file": "ci.yml" }, { "id": 2, "name": "release", "file": "release.yml" },
     ] }));
 
     let run: Value = server.get("/api/repo/o/r/run/9").await.json();
@@ -3873,6 +3901,26 @@ async fn files_a_tool_wrote_are_told_by_name_and_by_github() {
 }
 
 #[tokio::test]
+async fn the_patch_of_one_file_is_taken_from_the_whole_diff() {
+    // DWEB-139
+    let (server, _) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let read = |of: &'static str| server.get(&format!("/api/pull/o/r/{of}"));
+    let found = read("7/patch?path=my%20big.rs").await;
+    found.assert_json(&json!({ "patch": "@@ -1 +1 @@\n-x\n+\"y\"" }));
+    let none = read("7/patch?path=logo.png").await;
+    none.assert_status(StatusCode::BAD_GATEWAY);
+    assert_eq!(none.json::<Value>()["error"], "GitHub gives no diff of it");
+    // One of a pull request that GitHub does not write out.
+    let large = read("9/patch?path=a.rs").await;
+    large.assert_status(StatusCode::PAYLOAD_TOO_LARGE);
+    let said = "Too large to show here.";
+    large.assert_json(&json!({ "error": said, "kind": "too_large" }));
+    let bad = server.get("/api/pull/o/r%3Fx/7/patch?path=a.rs").await;
+    bad.assert_status_not_found();
+}
+
+#[tokio::test]
 async fn files_are_read_at_a_commit_and_images_sandboxed() {
     let (server, github) = site(ORIGIN).await;
     sign_in(&server).await;
@@ -3949,6 +3997,43 @@ async fn an_account_is_read_with_its_repositories_and_repositories_are_found() {
     server.get("/about").await.assert_status_ok();
 }
 
+/// DWEB-35, DWEB-38
+#[tokio::test]
+async fn a_search_github_gives_up_on_is_asked_once_more_for_less() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let rows = || -> Vec<Value> {
+        let asked = asked(&github, "variables");
+        asked.iter().map(|v| v["first"].clone()).collect()
+    };
+    github.lock().unwrap().patience = Some(10);
+    let found = server.get("/api/search?q=x&after=Y3Vyc29yOjUw").await;
+    found.assert_json(&json!({ "found": { "issueCount": 0, "nodes": [] } }));
+    assert_eq!(rows(), [20, 10]);
+    assert_eq!(
+        asked(&github, "variables")[1]["after"],
+        "Y3Vyc29yOjUw",
+        "from the same place"
+    );
+    github.lock().unwrap().patience = Some(0);
+    let failed = server.get("/api/search?q=repo:o/r").await;
+    failed.assert_status(StatusCode::BAD_GATEWAY);
+    assert!(failed.text().contains("GitHub's search took too long."));
+    assert_eq!(rows(), [20, 10, 50, 10], "and not again");
+    // Another refusal is not for the length of the answer.
+    github.lock().unwrap().refuse = Some(StatusCode::INTERNAL_SERVER_ERROR);
+    server.get("/api/search?q=x").await;
+    assert_eq!(rows().len(), 5);
+    github.lock().unwrap().refuse = None;
+    // Each asking counts, as it is GitHub's time.
+    for _ in 0..57 {
+        server.get("/api/search?q=x").await;
+    }
+    let last = server.get("/api/search?q=x").await;
+    last.assert_status(StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(rows().len(), 120);
+}
+
 /// DWEB-35, DWEB-36, DWEB-37
 #[tokio::test]
 async fn searches_go_to_github_and_the_site_can_be_added_to_a_home_screen() {
@@ -3965,16 +4050,17 @@ async fn searches_go_to_github_and_the_site_can_be_added_to_a_home_screen() {
         .get("/api/search?q=repo:o/r%20is:open")
         .await
         .assert_status_ok();
+    // GitHub takes long for pull requests of many repositories: fewer are asked for.
     let searched: Vec<Value> = asked(&github, "variables")
         .iter()
-        .map(|v| v["found"].clone())
+        .map(|v| json!([v["found"], v["first"]]))
         .collect();
     assert_eq!(
         searched,
         [
-            "is:pr archived:false label:bug",
-            "is:issue archived:false x",
-            "is:pr repo:o/r is:open"
+            json!(["is:pr archived:false label:bug", 20]),
+            json!(["is:issue archived:false x", 50]),
+            json!(["is:pr repo:o/r is:open", 50])
         ]
     );
     // The results after a place an earlier answer gave.

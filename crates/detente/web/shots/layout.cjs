@@ -61,6 +61,9 @@ function layout() {
       const target = (e.matches("input[type=checkbox]") && e.closest("label")) || e;
       const { height } = target.getBoundingClientRect();
       if (height < 40) wrong.add(`${px(height)}px high to tap: ${label(target)}`);
+      const next = e.nextElementSibling;
+      const beside = next?.matches("button, a") && !next.matches(".back") && next.checkVisibility() && next.getBoundingClientRect();
+      if (beside && box.right > beside.left + 1 && beside.right > box.left + 1 && box.bottom > beside.top + 1 && beside.bottom > box.top + 1) wrong.add(`over what is beside it: ${label(e)}, ${label(next)}`);
     }
     if (e.matches("select, textarea, input:not([type=checkbox])") && parseFloat(style.fontSize) < 16) wrong.add(`iOS zooms to it, under 16px: ${label(e)}`);
     const words = [...e.childNodes].some((n) => n.nodeType === 3 && n.data.trim());

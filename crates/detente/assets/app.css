@@ -216,6 +216,9 @@ header .facts { margin-top: 6px; }
 .counts { white-space: nowrap; }
 /* A finger's height, without setting the lines apart. */
 .facts a, .facts > button.plain, .check a, .event a, .who { padding: 14px 0; margin: -14px 0; }
+/* Links that go on to a second line stay off each other. */
+.facts.links { gap: 22px 14px; }
+.facts.links a { padding: 11px 0; margin: -11px 0; }
 .log a, .message a { padding: 6px 0; }
 .event a { display: inline-block; }
 details.card { border-top: 1px solid var(--line); }
@@ -255,7 +258,8 @@ details.card[open] > summary::before, .quiet[open] > summary::before { transform
   font-size: 14px; font-weight: 600;
 }
 details.card > .body { padding: 0 16px 12px; }
-details.card > .body .row { margin: 0 -16px; }
+details.card > .body :is(.row, .two) { margin: 0 -16px; }
+details.card > .body .two > .row { margin: 0; }
 details.card > .body .row:last-child { border-bottom: 0; }
 .check { display: block; padding: 6px 0; }
 .check > .chip { font-size: 13px; }
@@ -381,6 +385,9 @@ p[role=status]:empty { display: none; }
 .tn { color: light-dark(#0b62c4, #79c0ff); }
 .images { display: flex; flex-wrap: wrap; gap: 12px; padding: 12px 16px; }
 .images figure { margin: 0; flex: 1 1 140px; }
+.images a { display: block; min-height: 40px; }
+/* Beside each other there is nothing to see on them. */
+@media (max-width: 599px) { .images > .wide { flex-basis: 100%; } }
 .images img {
   max-width: 100%; max-height: 60vh; border: 1px solid var(--line); border-radius: 6px;
   background: repeating-conic-gradient(#8883 0% 25%, transparent 0% 50%) 50% / 16px 16px;
@@ -440,10 +447,11 @@ p[role=status]:empty { display: none; }
 .head:has(> .dots[aria-expanded=true]) { z-index: 3; }
 .head > .sheet { top: calc(100% - 4px); bottom: auto; max-height: none; scroll-margin-bottom: 8px; }
 .head > .dots { align-self: stretch; margin: 0; }
-.head > .dots:has(+ .tick) { margin-right: -10px; }
+.head > .dots:has(+ .tick) { width: 40px; }
 .head > .sure { flex: 0 0 100%; margin: 0; padding: 4px 14px 12px; }
-.head > button { border: 0; border-radius: 0; background: none; font-size: 14px; }
-.head > button:first-child { display: flex; flex: 1; flex-wrap: wrap; gap: 0 8px; align-items: center; min-width: 0; text-align: left; }
+.head > button, .head > h3 > button { border: 0; border-radius: 0; background: none; font-size: 14px; }
+.head > h3 { display: flex; flex: 1; min-width: 0; margin: 0; font: inherit; }
+.head > h3 > button { display: flex; flex: 1; flex-wrap: wrap; gap: 0 8px; align-items: center; min-width: 0; text-align: left; }
 /* A circle to tick once the file is read. */
 .head > .tick { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 52px; padding: 0; cursor: pointer; }
 .tick .icon { width: 24px; height: 24px; padding: 4px; border: 2px solid var(--muted); border-radius: 50%; stroke-width: 3; color: transparent; }
@@ -557,12 +565,16 @@ mark.w { border-radius: 2px; }
 .del mark.w { background: light-dark(#f7b3b0, #8a2a2e); }
 .add { background: var(--add); }
 .del { background: var(--del); }
+/* Not of the diff: shown from the file. */
+.ln.far { background: var(--panel); }
 .gap {
   display: block; width: 100%; padding: 0 16px; background: var(--panel); color: var(--muted);
   text-align: left; font: inherit; line-height: 2; user-select: none;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .gap.note { padding: 8px 16px; font: 14px/1.4 system-ui, sans-serif; white-space: normal; }
+.gap.note button { color: var(--text); }
+.gap.note .buttons > a { padding: 10px 0; }
 .gap .after { margin-left: 8px; }
 .ln .cut { color: var(--muted); font-style: italic; user-select: none; }
 .gap .show {
@@ -795,6 +807,7 @@ h1.crumbs a { text-decoration: none; }
 .thread .was { margin: 4px 0 8px; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
 .check .plain { margin: -6px 0 -6px 8px; padding: 11px 0; font-size: 0.9em; }
 .beside > .plain { margin: 0; }
+.with > :first-child > .plain { margin: 0 8px 0 0; }
 .thread > summary {
   position: relative; min-height: 44px; display: flex; flex-wrap: wrap; align-items: center; align-content: center; gap: 0 8px;
   padding: 6px 24px 6px 0; cursor: pointer; font-size: 13px;
@@ -833,6 +846,13 @@ button.good.primary.busy::after { border-color: var(--bg) transparent var(--bg) 
 #merge > .pad { overflow-wrap: anywhere; }
 #review .compose { padding: 0; }
 #review .sure { margin-bottom: 12px; }
+.drafts { margin: 0; padding: 0; list-style: none; }
+.drafts:last-of-type { margin-bottom: 8px; }
+.drafts button {
+  display: block; width: 100%; min-height: 40px; padding: 8px 0; border: 0; border-radius: 0; background: none;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; text-align: left;
+}
+.drafts > li + li { border-top: 1px solid var(--line); }
 #merge { margin-top: 20px; border-top: 1px solid var(--line); }
 #merge p { margin: 0 0 8px; }
 #merge p[role=status] { margin: 8px 0 0; }
@@ -844,10 +864,10 @@ button.good.primary.busy::after { border-color: var(--bg) transparent var(--bg) 
 .pad:has(> .onward:empty:only-child) { display: none; }
 .stands.merged { color: light-dark(#7a3cc4, #b083f0); font-weight: 600; }
 /* One row at 360px, with slack for a wider font. */
-.aids { display: flex; align-items: center; margin-top: -8px; font: 15px/1.45 system-ui, sans-serif; }
+.aids { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; margin-top: -8px; font: 15px/1.45 system-ui, sans-serif; }
 .aids > button { min-height: 44px; padding: 8px 6px; }
 .aids > button:last-child { margin-right: -6px; }
-.marks { display: flex; margin: 0 auto 0 -8px; }
+.marks { display: flex; flex-wrap: wrap; margin: 0 auto 0 -8px; }
 .marks + button { margin-left: auto; }
 .marks > button { flex: none; width: 36px; min-height: 44px; padding: 0; border: 0; background: none; color: var(--muted); }
 .marks > :last-child:has(> span) { color: var(--accent); }
@@ -893,6 +913,8 @@ textarea {
   border: 1px solid var(--line); border-radius: 8px; background: var(--bg);
 }
 .compose { padding: 8px 0; }
+/* As high as its text, while the keyboard leaves room for it. */
+.compose > textarea { field-sizing: content; max-height: 45vh; }
 /* Over a file, or a directory: what the reader wrote there is not committed. */
 .pad.unsent { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; justify-content: space-between; padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
 .unsent > .buttons { margin: 0; }
@@ -940,15 +962,21 @@ body:has(:is(.finding, .seeks):not([hidden])) #bar { visibility: hidden; }
 .seeks > .button, .seeks > button { flex: none; padding: 8px 12px; white-space: nowrap; font-size: 15px; }
 @media (max-width: 350px) { .seeks > .button, .seeks > button { padding: 8px; font-size: 14px; } }
 ::highlight(found) { background-color: light-dark(#ffd24d, #8a6a00); color: light-dark(#1b1f24, #fff); }
-#bar > button, .ways { flex: 1 1 auto; }
-#bar > button, .ways button { padding: 8px 2px; white-space: nowrap; font-size: 15px; }
+#bar > button, .ways { flex: 1 1 auto; min-width: 0; }
+#bar > button, .ways button { padding: 8px 2px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 15px; }
 /* Back and on, as one button of two halves. */
 .ways { display: flex; }
-.ways button { display: flex; flex: 1 1 auto; gap: 4px; align-items: center; justify-content: center; }
+.ways button { display: flex; flex: 1 1 auto; gap: 4px; align-items: center; justify-content: safe center; }
 .ways button:first-child { flex: 0 0 40px; border-right: 0; border-radius: 8px 0 0 8px; }
 .ways button:last-child { border-radius: 0 8px 8px 0; }
 .ways .icon, #bar > button > .icon { width: 16px; height: 16px; color: var(--muted); }
 #bar > button:has(> .icon) { display: flex; gap: 4px; align-items: center; justify-content: center; }
+/* Over the page, above the bar, for as long as it is of use. */
+#bar > .back {
+  position: absolute; left: 12px; bottom: calc(100% + 8px); max-width: calc(100% - 24px); min-height: 40px; padding: 8px 14px 8px 10px;
+  background: var(--bg); border-radius: 20px; box-shadow: 0 3px 12px #0003;
+}
+#bar > .back > b { overflow: hidden; text-overflow: ellipsis; font-size: 15px; font-weight: 600; }
 /* How many under what they are, where both do not fit beside each other. */
 @media (max-width: 519px) {
   #bar { gap: 6px; padding-left: 8px; padding-right: 8px; }
@@ -960,4 +988,10 @@ body:has(:is(.finding, .seeks):not([hidden])) #bar { visibility: hidden; }
   #bar { gap: 4px; padding-left: 6px; padding-right: 6px; }
   #bar > button { font-size: 13px; }
   .ways button { gap: 2px; }
+}
+/* The page zoomed. */
+@media (max-width: 299px) { .ways button:last-child > .icon { display: none; } }
+@media (max-width: 239px) {
+  .ways button:first-child { display: none; }
+  .ways button:last-child { border-radius: 8px; }
 }
