@@ -66,7 +66,7 @@ const thread = (extra = {}) => ({
 const pull = (extra = {}) => ({
   number: 7, title: "Fix <b>it</b>", url: "https://github.com/o/r/pull/7", state: "OPEN", isDraft: false,
   createdAt: when, bodyHTML: '<p>Does <a href="https://x.example">this</a></p>', author: { login: "ann" },
-  baseRefName: "main", headRefName: "fix", additions: 3, deletions: 1, changedFiles: 3,
+  baseRefName: "main", baseRefOid: "ba5e", headRefName: "fix", additions: 3, deletions: 1, changedFiles: 3,
   reviewDecision: "CHANGES_REQUESTED", mergeable: "CONFLICTING", repository: { viewerPermission: "WRITE" },
   reviewRequests: { nodes: [{ requestedReviewer: { login: "me" } }, { requestedReviewer: { name: "core" } }] },
   latestReviews: { nodes: [{ state: "APPROVED", author: null }] },
@@ -1125,6 +1125,15 @@ test("a write refused for want of a permission says which, though put off", asyn
   assert.equal(view.querySelector(".readonly"), null, "it is installed");
 });
 
+test("a pull request pushed to since the reader's review says so in the lists", async () => {
+  const at = (oid) => ({ state: "OPEN", headRefOid: "b2", viewerLatestReview: oid && { commit: { oid } } });
+  const nodes = [row(1, at("a1")), row(2, at("b2")), row(3, at(null)), row(4, { ...at("a1"), state: "MERGED" }), row(5, { ...at("a1"), viewerDidAuthor: true }),
+    row(6, { ...at("a1"), viewerLatestReview: { commit: null } })];
+  const { view } = await page("/", { "/api/me": { login: "me", installed: true }, "/api/pulls": { requested: none, mine: none, reviewed: { issueCount: 6, nodes } } });
+  const says = [...view.querySelectorAll("#list-reviewed a.row")].map((r) => /pushed since your review/.test(r.textContent));
+  assert.deepEqual(says, [true, false, false, false, false, false]);
+});
+
 test("what waits for a review does not say so of each, and a file says only what changed", async () => {
   const pulls = { requested: { issueCount: 2, nodes: [row(1), row(2, { reviewDecision: "APPROVED" })] }, mine: { issueCount: 1, nodes: [row(3)] }, reviewed: none };
   const { view } = await page("/", { "/api/me": { login: "me", installed: true }, "/api/pulls": pulls });
@@ -1810,6 +1819,36 @@ test("the files show all changes, those since your last review, or one commit's"
   const same = await page("/pr/o/r/7", answers(reviewed, [file("a.rs")]));
   assert.deepEqual([...same.view.querySelectorAll(".range option")].map((o) => o.value), [""]);
   assert.equal(button(same.view, "Changed since your review"), undefined);
+});
+
+test("what the base brought in is left out of the changes since the review", async () => {
+  const of = (at, more = "+a") => `@@ -${at},1 +${at},2 @@ fn f() {\n x\n${more}`;
+  const p = pull({ id: "P1", headRefOid: COMMIT, viewerLatestReview: { commit: { oid: "c1" } }, reviewThreads: { totalCount: 0, nodes: [] } });
+  const given = answers(p, [file("same.rs", { patch: of(40) }), file("more.rs", { patch: of(1, "+a\n+b") }), file("logo.bin", { patch: undefined }), file("new.rs")]);
+  const since = `/api/pull/o/r/7/range?from=c1&to=${COMMIT}`;
+  const names = ["same.rs", "more.rs", "logo.bin", "new.rs", "base.rs", "undone.rs"];
+  given[since] = { files: names.map((name) => file(name)), diverged: false };
+  const reviewed = "/api/pull/o/r/7/range?from=ba5e&to=c1";
+  given[reviewed] = { files: [file("same.rs", { patch: of(4) }), file("more.rs", { patch: of(1) }), file("logo.bin", { patch: undefined }), file("undone.rs")], diverged: true };
+  const read = async () => {
+    const { view, window } = await page("/pr/o/r/7?since=review", given);
+    await settle(window);
+    const list = view.querySelector(".columns");
+    return [[...list.querySelectorAll(".file .path")].map((f) => f.textContent), list.querySelector("p.pad.small")?.textContent, list.querySelector("p[role=status]")?.textContent];
+  };
+  assert.deepEqual(await read(), [["more.rs", "logo.bin", "new.rs", "undone.rs"], "2 files that only the base changed are left out.", undefined]);
+  given[since].diverged = true;
+  assert.equal((await read())[1], "The branch was rebased since then: each file shows all of its changes, the base's too. 2 files that only the base changed are left out.");
+  given[since].files = [file("base.rs")];
+  assert.deepEqual(await read(), [[], "The branch was rebased since then. 1 file that only the base changed is left out.", "Nothing else changed."]);
+  // Where GitHub lists no more of what was reviewed, one that is not among it can have been.
+  given[reviewed].files = Array.from({ length: 300 }, (_, n) => file(`f${n}.rs`));
+  assert.deepEqual((await read())[0], ["base.rs"]);
+  // It can not be told: all is shown.
+  delete given[reviewed];
+  assert.deepEqual((await read()).slice(0, 2), [["base.rs"], "The branch was rebased since then: these changes include the base's."]);
+  given[since].diverged = false;
+  assert.deepEqual((await read()).slice(0, 2), [["base.rs"], "Changes of the base can be among these."]);
 });
 
 test("what came since the review is a tap away, and files changed since they were viewed are told apart", async () => {
@@ -2538,6 +2577,7 @@ test("lines are commented on in ranges, with suggestions, or kept for the review
   numbers()[5].click();
   assert.equal(a.querySelectorAll(".thread").length, 2, "what is suggested is kept, as what is typed is");
   button(holder, "Cancel").click();
+  button(holder, "Discard").click();
   assert.equal(a.querySelectorAll(".thread").length, 1, "another hunk starts again");
   assert.equal(a.querySelector(".thread textarea").placeholder, "Comment on line 9");
   numbers()[2].click();
@@ -2961,7 +3001,15 @@ test("what is written is kept, pending comments are edited, and old ones are not
   numbers(other.view)[0].click();
   const open = other.view.querySelector(".thread");
   type(other.window, open.querySelector("textarea"), "never mind");
+  // It asks first, as there is something written.
   button(open, "Cancel").click();
+  const asked = open.querySelector(".sure");
+  assert.deepEqual([asked.firstChild.textContent, open.querySelector("textarea").value], ["Discard what you wrote?", "never mind"]);
+  button(asked, "Cancel").click();
+  assert.deepEqual([open.querySelector(".sure"), open.isConnected, Boolean(button(open, "Preview"))], [null, true, true]);
+  button(open, "Cancel").click();
+  button(open, "Discard").click();
+  assert.equal(open.isConnected, false);
   assert.equal(other.window.localStorage.getItem("writing:o/r/7"), null);
   numbers(other.view)[0].click();
   other.view.querySelector(".thread textarea").value = "post";
@@ -3020,8 +3068,8 @@ test("comments are reacted to, edited, deleted, and their suggestions committed"
   assert.deepEqual([more.hidden, dots.getAttribute("aria-expanded")], [false, "true"]);
   dots.click();
   assert.equal(more.hidden, true);
-  assert.deepEqual([...more.querySelectorAll("button, a, select")].map((b) => b.textContent.slice(0, 5)), ["React", "Quote", "Edit", "Delet", "Share", "Open "]);
-  const link = more.querySelector("a");
+  assert.deepEqual([...more.querySelectorAll("button, a, select")].map((b) => b.textContent.slice(0, 5)), ["React", "Quote", "Edit", "Delet", "Share", "New i", "Open "]);
+  const [, link] = more.querySelectorAll("a");
   assert.deepEqual([link.getAttribute("href"), link.target], ["https://github.com/o/r/pull/7#discussion_r1", "_blank"]);
   assert.equal(view.querySelector("details.card .said .menu a"), null, "no link without its address");
 
@@ -4556,6 +4604,7 @@ test("a file is commented on and viewed whole, and the conversation says what ha
   write("not this");
   assert.deepEqual(JSON.parse(window.localStorage.getItem("writing:o/r/7")), { "a.rs\nFILE": "not this" });
   button(a, "Cancel").click();
+  button(a, "Discard").click();
   assert.equal(boxes().length, 0);
   assert.equal(window.localStorage.getItem("writing:o/r/7"), null);
   onFile(a, "Comment on file");
@@ -5285,6 +5334,39 @@ https://github.com/o/r/blob/main/a.rs#L3`;
     ["#12", "/pr/o/r/12"], ["x/y#3", "/pr/x/y/3"], [other, `/commit/o/r/${other}`],
     ["https://github.com/o/r/blob/main/a.rs#L3", "/code/o/r?ref=main&path=a.rs#L3"]]);
   assert.equal(view.querySelector("pre.message").textContent, body);
+});
+
+test("an issue is begun from a comment, which it quotes and links to", async () => {
+  const url = "https://github.com/o/r/issues/7#issuecomment-1";
+  const from = async (body) => {
+    const comment = said("<p>x</p>", { id: "IC_1", url, body });
+    const { view } = await page("/issue/o/r/7", { "/api/issue/o/r/7": { number: 7, title: "It", url: "https://github.com/o/r/issues/7", state: "OPEN", createdAt: when, author: { login: "ann" }, repository: {}, comments: { totalCount: 1, nodes: [comment] } } });
+    const element = view.querySelector("#issuecomment-1");
+    button(element, "More actions").click();
+    const href = [...element.querySelectorAll(".menu a")].find((a) => a.textContent === "New issue").getAttribute("href");
+    const at = new URL(href, "https://detente.example");
+    return { href, at: at.pathname, title: at.searchParams.get("title"), body: at.searchParams.get("body") };
+  };
+  const made = await from("> They said\r\n\r\n### **Also** [the `cache`](https://x.example) grows\r\nwithout end");
+  assert.deepEqual([made.at, made.title], ["/issue/o/r/new", "Also the `cache` grows"]);
+  assert.equal(made.body, `> > They said\n>\n> ### **Also** [the \`cache\`](https://x.example) grows\n> without end\n\nFrom ${url}`);
+  // A long one is cut, as an address is not to be of any length.
+  const long = await from(`${"word ".repeat(40)}\n${"\u00e9".repeat(5000)}`);
+  assert.deepEqual([long.href.length <= 6000, long.title.length <= 103, /word\.\.\.$/.test(long.title)], [true, true, true]);
+  assert.match(long.body, new RegExp(`\u00e9\\.\\.\\.\\n\\nFrom ${url}$`));
+
+  // What was being written of another issue stays over it, and it is added once.
+  const given = { "/api/who": { login: "ann" } };
+  let kept = { "ann/writing:issue/o/r/new": JSON.stringify({ title: "Mine", body: "begun" }) };
+  const open = async () => {
+    const { view, window } = await page(made.href, given, (w) => { for (const [name, text] of Object.entries(kept)) w.localStorage.setItem(name, text); });
+    const box = view.querySelector("textarea");
+    box.dispatchEvent(new window.Event("input"));
+    kept = { ...window.localStorage };
+    return [view.querySelector("input").value, box.value];
+  };
+  assert.deepEqual(await open(), ["Mine", `begun\n\n${made.body}`]);
+  assert.deepEqual(await open(), ["Mine", `begun\n\n${made.body}`]);
 });
 
 test("a commit and a comparison show their files without a pull request", async () => {
@@ -6198,6 +6280,7 @@ test("an edit that was not saved is offered again, and one put back to what it w
   button(second.view.querySelector(".edit"), "Cancel").click();
   button(second.view.querySelector(".edit"), "Discard").click();
   button(second.view.querySelector("#issuecomment-1"), "Cancel").click();
+  button(second.view.querySelector("#issuecomment-1"), "Discard").click();
   assert.deepEqual([second.store(), again[0].isConnected], [null, false]);
   assert.deepEqual(second.edits().map((field) => field.value), ["It", "theirs", "first"]);
 
@@ -6282,6 +6365,11 @@ test("what is written is marked up by a tap, and a suggestion made in any box on
   button(pending, "Edit").click();
   button(pending, "Suggest a change").click();
   assert.equal(pending.querySelector("textarea").value, "why\n```suggestion\nnew\n```");
+  button(pending, "Cancel").click();
+  button(pending, "Discard").click();
+  assert.equal(pending.querySelector(".draft").textContent, "why");
+  // With nothing changed there is nothing to ask.
+  button(pending, "Edit").click();
   button(pending, "Cancel").click();
   assert.equal(pending.querySelector(".draft").textContent, "why");
 });
