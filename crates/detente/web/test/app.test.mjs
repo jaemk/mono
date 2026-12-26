@@ -6201,8 +6201,8 @@ test("notifications are opened, done with, and marked read", async () => {
   const notes = () => [...view.querySelectorAll(".note")];
   assert.deepEqual(notes().map((n) => n.querySelector("a").getAttribute("href")), ["/pr/o/r/7#issuecomment-1", "/pr/o/r/7#issuecomment-2", "https://github.com/o/r/discussions"]);
   assert.match(notes()[0].textContent, /o\/r #7Note 1ann, 3h agowants your review/);
-  assert.match(notes()[1].textContent, /mergedwatching/);
-  assert.match(notes()[2].textContent, /some new one/);
+  assert.match(notes()[1].textContent, /mergedwatching$/);
+  assert.match(notes()[2].textContent, /some new onediscussion$/, "what is no pull request says what it is");
   assert.deepEqual(notes().map((n) => Boolean(n.querySelector(".news"))), [true, false, true]);
   assert.equal(notes()[2].querySelector("a").target, "_blank");
 

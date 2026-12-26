@@ -1691,6 +1691,9 @@
     author: ["yours"], comment: ["you commented"], state_change: ["you changed it"], ci_activity: ["Actions"], manual: ["subscribed"], subscribed: ["watching"],
   };
 
+  /** What a notification is of, by GitHub's name for it, where that is no pull request and the reason does not say it. */
+  const SUBJECTS = { Issue: "issue", Release: "release", Discussion: "discussion", Commit: "commit", CheckSuite: "run", WorkflowRun: "run" };
+
   /**
    * Marks the notifications `ids` as `action` says ("read", or "done"), and gives those it was done to
    * to `each`. GitHub takes them one by one, so it can be some of them.
@@ -1835,7 +1838,7 @@
           el("b", {}, titled(title)),
           el("span", { class: "facts small" }, author ? by(author, updatedAt, Date.now()) : el("span", { class: "muted" }, ago(updatedAt, Date.now())),
             note.state && (note.isDraft || note.state !== "OPEN") && chip(note), el("span", { class: asked ? "wait" : "muted" }, why),
-            kind === "Issue" && el("span", { class: "muted" }, "issue"))),
+            SUBJECTS[kind] && el("span", { class: "muted" }, SUBJECTS[kind]))),
         said, done);
       notes.set(made, { ...note, from: asks });
       return made;
