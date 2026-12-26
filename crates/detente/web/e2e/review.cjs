@@ -490,3 +490,28 @@ test("a file is changed on the phone and committed", async () => {
   assert.deepEqual([body.variables.branch, body.variables.headline, body.variables.head], ["trunk", "Greet by name", "c".repeat(40)]);
   assert.deepEqual(wrong, []);
 });
+
+test("a file is renamed, deleted, and made on the phone", async () => {
+  await signIn(`/code/${hub.repo}?path=internal/greet.go`);
+  await button("Rename").tap();
+  await page.getByLabel("Name of the file").fill("internal/hello/hi.go");
+  assert.equal(await page.getByLabel("Commit message").inputValue(), "Rename greet.go to internal/hello/hi.go");
+  await button("Commit").tap();
+  await page.locator("h1", { hasText: "hi.go" }).waitFor();
+  assert.equal(new URL(page.url()).search, "?path=internal%2Fhello%2Fhi.go");
+  await page.locator("#L3", { hasText: "func Greet" }).waitFor();
+  await button("Delete").tap();
+  await page.locator(".deletes").getByRole("button", { name: "Delete" }).tap();
+  // Nothing is left of its directories.
+  await page.getByText("Deleted hi.go, committed as ddddddd to trunk.").waitFor();
+  assert.equal(new URL(page.url()).search, "");
+  await button("New file").tap();
+  await page.keyboard.type("notes/one.txt");
+  await page.locator("textarea.source").fill("one\n");
+  await button("Review").tap();
+  await button("Commit").tap();
+  await page.locator("#L1", { hasText: "one" }).waitFor();
+  await button("Files").tap();
+  await page.locator(".tree").getByRole("treeitem", { name: "one.txt" }).waitFor();
+  assert.deepEqual(wrong, []);
+});
