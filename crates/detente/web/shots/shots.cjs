@@ -606,9 +606,21 @@ function answer(url) {
   await page.getByRole("button", { name: "Review" }).click();
   await page.getByText("To a new branch, for a pull request").click();
   await shot("code-review");
-  await page.getByRole("button", { name: "Back to the text" }).click();
-  await page.getByRole("button", { name: "Cancel" }).click();
+  await page.reload();
+  await page.locator(".unsent button").first().waitFor();
+  await shot("code-kept");
+  // As if it had been written of what the file was before.
+  await page.evaluate(() => {
+    const key = Object.keys(window.localStorage).find((name) => name.includes("writing:edit/"));
+    const kept = JSON.parse(window.localStorage.getItem(key));
+    window.localStorage.setItem(key, JSON.stringify({ ...kept, text: { ...kept.text, code: "f".repeat(40) } }));
+  });
+  await open("/code/cli/cli?path=internal/greet.go", ".unsent button");
+  await page.getByRole("button", { name: "Show it" }).click();
+  await shot("code-outdated");
+  await page.getByRole("button", { name: "Back to the file" }).click();
   await page.getByRole("button", { name: "Discard" }).click();
+  await page.locator(".sure").getByRole("button", { name: "Discard" }).click();
   await open("/code/cli/cli?path=internal/greet.go&blame=1", ".by");
   await shot("blame");
   await open("/commits/cli/cli", "a.row");
