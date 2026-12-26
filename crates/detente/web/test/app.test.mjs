@@ -5019,6 +5019,14 @@ test("unchanged lines are shown, and images before and after", async () => {
     ["Before: old.png", `/api/pull/o/r/7/raw?path=old.png&ref=${"e".repeat(40)}`],
     ["After: logo.png", `/api/pull/o/r/7/raw?path=logo.png&ref=${COMMIT}`],
   ]);
+  // A tap opens one at its own size, and those a phone is too narrow for have a line each.
+  assert.deepEqual([...logo.querySelectorAll("figure a")].map((a) => [a.getAttribute("href"), a.target]), images(logo).map(([, src]) => [src, "_blank"]));
+  const loads = (img, naturalWidth, naturalHeight) => {
+    Object.defineProperties(img, { naturalWidth: { value: naturalWidth }, naturalHeight: { value: naturalHeight } });
+    img.dispatchEvent(new window.Event("load"));
+    return img.closest("figure").classList.contains("wide");
+  };
+  assert.deepEqual([loads(logo.querySelector("img"), 1200, 564), loads(svg.querySelector("img"), 40, 20)], [true, false]);
   assert.deepEqual(images(svg).map((i) => i[0]), ["After: new.svg"]);
   // One that can not be shown is on GitHub.
   svg.querySelector("img").dispatchEvent(new window.Event("error"));
