@@ -4643,12 +4643,15 @@
         await answer(body);
         reply.clear();
       }
-      const done = await send(`/api/thread/${thread.id}/resolve`, { resolved: !thread.isResolved });
+      await box.resolve(!thread.isResolved);
+    }));
+    box.resolve = async (resolved) => {
+      const done = await send(`/api/thread/${thread.id}/resolve`, { resolved });
       thread.isResolved = done.isResolved;
       box.open = !thread.isResolved;
       update();
       refresh();
-    }));
+    };
     box.append(reply.element);
     return box;
   }
@@ -5456,9 +5459,9 @@
       } } }, icon(look), label);
       const waiting = threads.filter((t) => !t.isResolved && t.id);
       const old = waiting.filter((t) => t.isOutdated).length;
-      // Several are resolved together, then the page is read again.
+      // Several are resolved together, then the page is read again. Those before one that fails are shown resolved.
       const settle = () => act([dots], wrong, async () => {
-        for (const thread of waiting) await send(`/api/thread/${thread.id}/resolve`, { resolved: true });
+        for (const thread of waiting) await (boxes.get(thread) || boxOf(thread, now)).resolve(true);
         await page.reload();
       });
       return present([

@@ -923,6 +923,23 @@ test("settings, keys, and the bar's other places", async () => {
   assert.equal(slow.view.querySelector(".skeleton"), null);
 });
 
+test("threads resolved together before one that fails show it", async () => {
+  const nodes = [1, 2, 3].map((n) => thread({ id: `T${n}`, line: 2, comments: { totalCount: 1, nodes: [said(`<p>c${n}</p>`)] } }));
+  const given = answers(pull({ id: "P1", reviewThreads: { totalCount: 3, nodes } }), [file("a.rs")]);
+  given["/api/thread/T1/resolve"] = { isResolved: true };
+  given["/api/thread/T2/resolve"] = [502, { error: "GitHub is down" }];
+  const { view, window, sent } = await page("/pr/o/r/7", given);
+  const section = view.querySelector(".file");
+  onFile(section, "Resolve all 3 threads");
+  button(section.querySelector(".sure"), "Resolve").click();
+  await settle(window);
+  assert.equal(sent.length, 2);
+  assert.deepEqual([...section.querySelectorAll(".thread")].map((t) => [t.open, Boolean(button(t, "Unresolve"))]), [[false, true], [true, false], [true, false]]);
+  assert.match(section.querySelector(".facts").textContent, /2 open comments.*GitHub is down/);
+  onFile(section, "Resolve all 2 threads");
+  assert.ok(button(section.querySelector(".sure"), "Resolve"));
+});
+
 test("a box waits while what is in it is sent", async () => {
   const mine = said("<p>first</p>", { id: "IC_1", url: "https://github.com/o/r/pull/7#issuecomment-1", body: "first", viewerCanUpdate: true });
   const given = answers(pull({ viewerCanUpdate: true, body: "why", comments: { totalCount: 1, nodes: [mine] },

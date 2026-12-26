@@ -444,7 +444,8 @@ the clipboard), reading it again, GitHub, and on a wide screen the desktop app
 (`detente://pr/...`). With a keyboard, `j` and `k` go to the next and the previous file as the bar does
 (DWEB-14), `n` and `p` through the open threads, `v` marks the file on the screen as viewed or not, and `/`
 finds (DWEB-110). The file gone to last is the one on the screen until the page is scrolled. Resolved
-threads can be hidden, and a file's open threads resolved together, asked about first. A page is a skeleton
+threads can be hidden, and a file's open threads resolved together, asked about first; when that fails on
+the way, the ones it resolved show it. A page is a skeleton
 until it is read; the page is not announced whole on every change, a file's header names the
 body it opens, and the keys stay on a comment once it is posted.
 
