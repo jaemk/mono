@@ -8900,10 +8900,23 @@ test("checks the base asks for are marked, labels have their color, and Copilot 
   const [label] = detail(view, "Labels").querySelectorAll(".label .tag");
   assert.deepEqual([label.textContent, label.style.getPropertyValue("--label")], ["bug", "#ff0000"]);
   assert.deepEqual([...view.querySelectorAll("[aria-label$='to review again']")].map((b) => b.getAttribute("aria-label")),
-    ["Ask copilot-pull-request-reviewer to review again", "Ask cy to review again"], "GitHub takes no other app");
-  view.querySelector("[aria-label='Ask copilot-pull-request-reviewer to review again']").click();
+    ["Ask Copilot to review again", "Ask cy to review again"], "GitHub takes no other app");
+  assert.deepEqual([...detail(view, "Reviewers").querySelectorAll(".check")].map((c) => c.firstChild.textContent), ["Copilot commented", "other-app commented", "cy commented"]);
+  view.querySelector("[aria-label='Ask Copilot to review again']").click();
   await settle(window);
   assert.deepEqual(sent.at(-1).body, { action: "reviewers", reviewers: ["copilot-pull-request-reviewer[bot]"] });
+});
+
+test("GitHub's own reviewer has the name GitHub shows", async () => {
+  const [bot, rest] = ["copilot-pull-request-reviewer", "copilot-pull-request-reviewer[bot]"].map((login) => ({ __typename: "Bot", login, avatarUrl: "https://avatars.example/in/9?v=4" }));
+  const p = pull({ comments: { totalCount: 1, nodes: [said("<p>one</p>", { author: bot })] }, reviews: { totalCount: 1, nodes: [{ submittedAt: when, state: "COMMENTED", bodyHTML: "<p>two</p>", author: rest }] },
+    reviewRequests: { nodes: [{ requestedReviewer: bot }] },
+    timelineItems: { pageInfo: {}, nodes: [{ __typename: "ReviewRequestedEvent", createdAt: when, actor: { login: "ann" }, requestedReviewer: bot }] } });
+  const { view } = await page("/pr/o/r/7", answers(p, [file("a.rs")]));
+  assert.match(view.textContent, /ann asked Copilot to review/);
+  assert.match(detail(view, "Reviewers").textContent, /Copilot requested/);
+  assert.equal([...view.querySelectorAll(".said .about-it")].filter((about) => /^Copilot, /.test(about.textContent)).length, 2);
+  assert.doesNotMatch(view.textContent, /copilot-pull/);
 });
 
 test("a suggestion holding code blocks is read and written whole", async () => {
