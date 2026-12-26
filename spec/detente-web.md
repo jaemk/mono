@@ -536,7 +536,7 @@ seconds, and a few times after something was done to it: only the jobs that chan
 log being read stays where it was. It says what started it and how long it, its
 jobs, and their steps took, and once it ended lists its artifacts, which GitHub's page of each
 downloads. `/runs/OWNER/NAME` lists a repository's runs, 50 at a time: all, those waiting for
-approval, running (or yet to start), or failed (or timed out, or not started for an error), of any workflow and branch or of one chosen (`workflow`, an id, and
+approval, running (or yet to start), or failed (or timed out, or not started for an error), of any workflow and branch or of one chosen (`workflow`, an id or its file, and
 `branch` in the address). GitHub's own paths for both lead there. An open pull request says which runs of its head wait for a person.
 
 Approving a deployment needs the GitHub App's Deployments permission (read and write), accepted
@@ -1066,3 +1066,9 @@ why it stays, which leads to it. From the sixth on they are folded.
 ### DWEB-142
 A changed file says beside its counts, in its head and in the list of the files, that it is new, deleted, or renamed.
 One of which no lines changed has no counts, and says where its diff would be that it is empty or binary.
+
+### DWEB-143
+An address at GitHub that is typed, pasted, or shared (DWEB-91) opens its page here. A list with a filter (`?q=`) or a
+search leads to the same search here, `/releases/latest` to the releases, and a workflow's runs to those of it. One
+that has no page here (a wiki, discussions, milestones, a gist) is said to have none, with the link to it: it is not
+searched for.

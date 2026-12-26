@@ -914,18 +914,33 @@
   const OWN = new Set(["about", "account", "apps", "codespaces", "collections", "contact", "copilot", "customer-stories", "dashboard", "enterprise",
     "events", "explore", "features", "issues", "join", "login", "logout", "marketplace", "mobile", "new", "organizations", "orgs", "pricing", "projects",
     "pulls", "search", "security", "sessions", "settings", "site", "sponsors", "stars", "team", "topics", "trending", "watching"]);
+  /** The address at GitHub, or of a gist, that `text` is, or null. */
+  function atGitHub(text) {
+    const [, address] = /^(?:https?:\/\/)?((?:(?:www|gist)\.)?github\.com(?:\/\S*)?)$/i.exec(text.trim()) || [];
+    return address ? `https://${address}` : null;
+  }
+  /** The search here for what `path` at GitHub finds: a search, or a list with a filter. Null when it is neither. */
+  function soughtAt(path) {
+    const [, repo, list, asks] = /^(?:([\w.-]+\/[\w.-]+)\/)?(pulls|issues|search)\/?\?([^#]*)/.exec(path) || [];
+    const { q, type = list } = Object.fromEntries(new URLSearchParams(asks));
+    // One of a repository is of its code, when it does not say of what.
+    const kind = { pulls: false, pullrequests: false, issues: true, repositories: "repos", search: repo ? undefined : "repos" }[type];
+    return q && kind !== undefined ? searchPath(repo ? `repo:${repo} ${q}` : q, kind && !/\bis:pr\b/.test(q) && kind) : null;
+  }
   /**
    * The page here of what `text` names: a GitHub URL of a pull request, an issue, a commit, a
-   * comparison, code, a workflow run, a repository, or an account, or `owner/name#12`, `owner/name`,
-   * or `@login`.
+   * comparison, code, a workflow run, a repository, an account, or a search, or `owner/name#12`,
+   * `owner/name`, or `@login`. Null when it names none, or what has no page here.
    */
   function named(text) {
     const url = /^(?:https?:\/\/)?(?:www\.)?github\.com(?:\/|$)(.*)$/i.exec(text.trim());
     if (url && /^notifications(?:[/?#]|$)/.test(url[1])) return "/notifications";
+    const search = url && soughtAt(url[1]);
+    if (search) return search;
     const [, login] = (url ? /^(?:orgs\/)?([A-Za-z\d][\w-]*)\/?(?:[?#].*)?$/.exec(url[1]) : /^@([A-Za-z\d][\w-]*)$/.exec(text.trim())) || [];
     if (login) return OWN.has(login.toLowerCase()) ? null : `/user/${login}`;
     const name = /^([\w.-]+)\/([\w.-]+)(?:(?:#|\/pull\/)(\d+)(?:[/?#].*)?|\/(.*)|[?#].*)?$/.exec(url ? url[1] : text.trim());
-    if (!name) return null;
+    if (!name || OWN.has(name[1].toLowerCase())) return null;
     const [, owner, repo, number, rest = ""] = name;
     const at = `${owner}/${repo.replace(/\.git$/, "")}`;
     // One of its commits is shown on its page (DWEB-93).
@@ -939,13 +954,16 @@
     if (pushed) return `/pr/${at}/new?${new URLSearchParams({ head: decoded(pushed[1]) })}`;
     const run = kind === "actions" && /^runs\/(\d+)/.exec(what);
     if (run) return `/run/${at}/${run[1]}`;
+    const workflow = kind === "actions" && /^workflows\/([^/]+)\/?$/.exec(what);
+    if (workflow) return `/runs/${at}?${new URLSearchParams({ workflow: decoded(workflow[1]) })}`;
     if (/^actions\/?(?:[?#].*)?$/.test(rest)) return `/runs/${at}`;
     if (/^issues\/?(?:[?#].*)?$/.test(rest)) return `/issues/${at}`;
     if (kind === "commit" && /^[0-9a-f]{7,40}$/.test(what)) return `/commit/${at}/${what}`;
     if (kind === "compare" && what.includes("...")) return `/compare/${at}/${what}`;
     const tag = kind === "releases" && /^tag\/(.+)/.exec(what);
     if (tag) return `/releases/${at}?${new URLSearchParams({ tag: decoded(tag[1]) })}`;
-    if (/^(releases|tags)\/?(?:[?#].*)?$/.test(rest)) return `/releases/${at}`;
+    // The latest is the first of them.
+    if (/^(releases(?:\/latest)?|tags)\/?(?:[?#].*)?$/.test(rest)) return `/releases/${at}`;
     if (/^branches\/?(?:[?#].*)?$/.test(rest)) return `/branches/${at}`;
     if (/^commits\/?(?:[?#].*)?$/.test(rest)) return `/commits/${at}`;
     if (["blob", "tree", "blame", "edit", "commits"].includes(kind)) {
@@ -955,8 +973,15 @@
       const query = new URLSearchParams({ ref, ...(path.length && { path: path.join("/") }), ...(kind === "blame" && { blame: "1" }), ...(kind === "edit" && { edit: "1" }) });
       return `/${kind === "commits" ? kind : "code"}/${at}?${query}${lines ? `#L${lines[1]}${lines[2] ? `-L${lines[2]}` : ""}` : ""}`;
     }
-    return `/pr/${at}`;
+    return /^(?:pulls\/?)?(?:[?#].*)?$/.test(rest) ? `/pr/${at}` : null;
   }
+  /** Goes to `path`, or else to the search for `wanted`: an address at GitHub without a page here `says` so (DWEB-143). */
+  function goFor(wanted, path, says, kind) {
+    const there = !path && atGitHub(wanted);
+    if (there) says.replaceChildren(...unpaged(there));
+    else location.assign(path || searchPath(wanted, kind));
+  }
+  const unpaged = (there) => ["That has no page here. ", outside(there, "Open on GitHub")];
   /** The issue `text` names, as `#12`, `owner/name#12`, or by its address on GitHub or here. */
   function issueNamed(text) {
     const said = text.trim();
@@ -1239,8 +1264,9 @@
     const go = (event) => {
       event.preventDefault();
       const wanted = input.value.trim();
-      if (wanted) location.assign((/github\.com\/|#\d+$|^@/.test(wanted) && named(wanted)) || searchPath(wanted, kind));
+      if (wanted) goFor(wanted, /github\.com\/|#\d+$|^@/.test(wanted) && named(wanted), said, kind);
     };
+    const said = el("p", { class: "pad small wait", role: "status" });
     const parts = partsOf(q);
     // Nothing is open and closed: the one tapped takes the other's place.
     const turn = (part) => searchPath([...parts.filter((p) => !/^(is|state):(open|closed)$/i.test(p)), ...(parts.includes(part) ? [] : [part])].join(" "), kind);
@@ -1250,7 +1276,7 @@
       el("a", { href: searchPath(q, is), "aria-current": is === kind ? "page" : undefined, on: { click: function () { this.href = searchPath(input.value.trim(), is); } } }, label)),
     q && !repos && [["Open", "is:open"], ["Closed", "is:closed"]].map(([label, part]) => el("a", { class: "quick", href: turn(part), "aria-current": parts.includes(part) ? "true" : undefined }, label)),
     q && sorter(parts, "Best match", (some) => location.assign(searchPath(some.join(" "), kind)), repos ? REPO_SORTS : SORTS));
-    return { input, element: el("div", {}, el("form", { class: "open", role: "search", on: { submit: go } }, input, el("button", {}, "Search")), which) };
+    return { input, said, element: el("div", {}, el("form", { class: "open", role: "search", on: { submit: go } }, input, el("button", {}, "Search")), said, which) };
   }
 
   /** What `user` searched for lately, the last first. */
@@ -1275,26 +1301,28 @@
   }
 
   /**
-   * Where the search asked for by `params` leads when it is no search: to what a link at GitHub is
-   * of, given as all there is to search for or by another app that shares it (DWEB-91).
+   * The link at GitHub that `params` ask for when it is no search: given as all there is to search for, or by
+   * another app that shares it (DWEB-91).
    */
   function shared(params) {
-    const link = (text, all) => (all ? /^\s*(https?:\/\/(?:www\.)?github\.com\/\S+)\s*$/i : /(https?:\/\/(?:www\.)?github\.com\/\S+)/i).exec(text || "")?.[1];
-    const found = link(params.get("q"), true) || link(params.get("url")) || link(params.get("text")) || link(params.get("title"));
-    return found && named(found);
+    const link = (text) => /https?:\/\/(?:(?:www|gist)\.)?github\.com\/\S+/i.exec(text || "")?.[0];
+    const q = (params.get("q") || "").trim();
+    return (link(q) === q && q) || link(params.get("url")) || link(params.get("text")) || link(params.get("title"));
   }
 
   async function searchPage() {
     const params = new URLSearchParams(location.search);
-    const leads = shared(params);
+    const link = shared(params);
+    const leads = link && named(link);
     if (leads) return location.replace(leads);
     const q = params.get("q") || params.get("text") || params.get("title") || "";
     const issues = params.get("repos") === "true" ? "repos" : params.get("issues") === "true";
     document.title = q ? `${q} - search` : "Search";
     const header = el("header", { class: "pad" },
       el("h1", {}, "Search"));
-    if (!q.trim()) {
+    if (link || !q.trim()) {
       const form = searchForm("", issues);
+      if (link) form.said.append(...unpaged(link));
       const user = await login();
       return show(header, form.element, places(form.input, user, true), searched(user));
     }
@@ -1527,8 +1555,9 @@
     const open = (event) => {
       event.preventDefault();
       const wanted = input.value.trim();
-      if (wanted) location.assign(named(wanted) || searchPath(wanted));
+      if (wanted) goFor(wanted, named(wanted), said);
     };
+    const said = el("p", { class: "pad small wait", role: "status" });
     const leaving = el("span", { role: "status" });
     /** What is kept that was not sent yet, here or by another tab: it goes with the sign in. */
     const unsent = () => {
@@ -1613,6 +1642,7 @@
         me.wider && el("p", { class: "small" }, el("a", { href: signInPath(true) }, "Or sign in with OAuth"), `. ${WIDER}`)),
       permissionsBox(me.login, notPutOff(me.login, me.missing)),
       el("form", { class: "open", role: "search", on: { submit: open } }, input, el("button", {}, "Go")),
+      said,
       places(input, me.login),
       lists.length > 1 && el("div", { class: "tabs", role: "tablist", "aria-label": "Lists", on: { keydown: turn } }, lists.map((l) => l.tab)),
       lists.map((l) => l.panel),
@@ -6551,7 +6581,8 @@
         el("nav", { class: "tabs", "aria-label": "Which runs" }, RUNS.map(([state, label]) =>
           el("a", { href: to({ state }), "aria-current": state === (kept.state || "") ? "page" : undefined }, label)), workflow, branch)),
       rows);
-    ask(`${api}/workflows`).then(({ workflows }) => fill(workflow, workflows.map(({ id, name }) => [id, name])), () => {});
+    // GitHub's address of its runs names a workflow by its file.
+    ask(`${api}/workflows`).then(({ workflows }) => fill(workflow, workflows.map(({ id, name, file }) => [file === kept.workflow ? file : id, name])), () => {});
     ask(`${api}/refs`).then(({ branches }) => fill(branch, [...new Set([...branches, ...(kept.branch ? [kept.branch] : [])])].map((name) => [name, name])), () => {});
   }
 

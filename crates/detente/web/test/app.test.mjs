@@ -286,6 +286,29 @@ test("a link shared to the app, or searched for, opens what it is of", async () 
   }
 });
 
+test("a link at GitHub without a page here is said to be so, with the link", async () => {
+  const wiki = "https://github.com/o/r/wiki";
+  const says = (view) => view.querySelector("p.wait[role=status]");
+  const given = { "/api/me": { login: "me" }, "/api/pulls": { requested: none, mine: none, reviewed: none } };
+  for (const at of ["/", "/search"]) {
+    const { view, window, left } = await page(at, given);
+    const form = view.querySelector("form[role=search]");
+    const enter = (text) => {
+      form.querySelector("input").value = text;
+      form.dispatchEvent(new window.Event("submit", { cancelable: true }));
+    };
+    assert.equal(says(view).textContent, "");
+    for (const [text, href] of [["github.com/o/r/wiki", wiki], ["https://gist.github.com/ann/1f", "https://gist.github.com/ann/1f"], ["https://github.com/pulls", "https://github.com/pulls"]]) {
+      enter(text);
+      assert.deepEqual([says(view).textContent, says(view).querySelector("a").href, left.length], ["That has no page here. Open on GitHub", href, 0], text);
+    }
+    enter("https://github.com/o/r/pull/7");
+    assert.equal(left.length, 1);
+  }
+  const { view, asked, left } = await page(`/search?${new URLSearchParams({ text: `See ${wiki}` })}`, given);
+  assert.deepEqual([says(view).querySelector("a").href, left.length, asked.some((a) => a.includes("/api/search"))], [wiki, 0, false]);
+});
+
 test("a page the browser kept is not read by who signed out since", async () => {
   const given = { ...answers(pull(), [file("a.rs")]), "/api/who": { login: "ann" } };
   const { view, window } = await page("/pr/o/r/7", given);
@@ -1010,22 +1033,27 @@ test("the first page lists what waits for review, and opens any other", async ()
   assert.equal(made.named(" o/r#12 "), "/pr/o/r/12");
   assert.equal(made.named("https://github.com/o/r/pull/new/feat/x"), "/pr/o/r/new?head=feat%2Fx");
   assert.equal(made.named("o/r.rs"), "/pr/o/r.rs");
-  assert.equal(made.named("https://github.com/o/r/pulls?q=is%3Aopen"), "/pr/o/r");
+  assert.equal(made.named("https://github.com/o/r/pulls?q=is%3Aopen"), "/search?q=repo%3Ao%2Fr+is%3Aopen");
   assert.equal(made.named("https://github.com/o/r"), "/pr/o/r");
   assert.equal(made.named("https://evil.example/o/r/pull/1"), null);
   const at = {
     "github.com/o/r/pull/12": "/pr/o/r/12", "http://www.github.com/o/r.git": "/pr/o/r", "https://github.com/o/r/": "/pr/o/r",
-    "https://github.com/o/r/issues/5#issuecomment-1": "/issue/o/r/5#issuecomment-1", "https://github.com/o/r/pull/12/files#r34": "/pr/o/r/12#discussion_r34", "https://github.com/o/r/issues": "/issues/o/r", "https://github.com/o/r/issues?q=x": "/issues/o/r",
-    "https://github.com/o/r/commit/abc1234": "/commit/o/r/abc1234", "https://github.com/o/r/commit/HEAD": "/pr/o/r",
-    "https://github.com/o/r/compare/v1...ann:x/y?expand=1": "/compare/o/r/v1...ann:x/y", "https://github.com/o/r/compare/x": "/pr/o/r",
+    "https://github.com/o/r/issues/5#issuecomment-1": "/issue/o/r/5#issuecomment-1", "https://github.com/o/r/pull/12/files#r34": "/pr/o/r/12#discussion_r34", "https://github.com/o/r/issues": "/issues/o/r", "https://github.com/o/r/issues?q=is%3Aopen+label%3Abug": "/search?q=repo%3Ao%2Fr+is%3Aopen+label%3Abug&issues=true", "https://github.com/o/r/issues?page=2": "/issues/o/r",
+    "https://github.com/o/r/commit/abc1234": "/commit/o/r/abc1234",
+    "https://github.com/o/r/compare/v1...ann:x/y?expand=1": "/compare/o/r/v1...ann:x/y",
     "https://github.com/o/r/blob/main/src/a%20b.rs#L12-L14": "/code/o/r?ref=main&path=src%2Fa+b.rs#L12-L14", "https://github.com/o/r/blob/main/a.rs#L3C1-L4C2": "/code/o/r?ref=main&path=a.rs#L3-L4", "https://github.com/o/r/tree/v1": "/code/o/r?ref=v1",
     "https://github.com/o/r/tree/%zz": "/code/o/r?ref=%25zz",
     "https://github.com/o/r/actions/runs/9/job/11?pr=7": "/run/o/r/9", "https://github.com/o/r/actions": "/runs/o/r",
     "https://github.com/ann": "/user/ann", "github.com/orgs/o/?tab=x": "/user/o", "@ann-b": "/user/ann-b",
-    "https://github.com/o/r/actions?query=x": "/runs/o/r", "https://github.com/o/r/actions/workflows/ci.yml": "/pr/o/r",
+    "https://github.com/o/r/actions?query=x": "/runs/o/r", "https://github.com/o/r/actions/workflows/ci.yml?query=x": "/runs/o/r?workflow=ci.yml",
+    "https://github.com/o/r/releases/latest": "/releases/o/r", "https://github.com/o/r/pulls": "/pr/o/r", "https://github.com/o/r/issues?q=is%3Apr+x": "/search?q=repo%3Ao%2Fr+is%3Apr+x",
+    "https://github.com/pulls?q=x": "/search?q=x", "github.com/issues?q=x": "/search?q=x&issues=true", "https://github.com/search?q=x&type=pullrequests": "/search?q=x", "https://github.com/search?type=issues&q=x": "/search?q=x&issues=true",
+    "https://github.com/search?q=x": "/search?q=x&repos=true",
   };
   assert.deepEqual(Object.keys(at).map(made.named), Object.values(at));
-  for (const other of ["github.com", "https://github.com/settings", "https://github.com/pulls?q=x", "ann", "@ann fix", "fix a/b", "repo:o/r is:open"]) assert.equal(made.named(other), null, other);
+  for (const other of ["github.com", "https://github.com/settings", "https://github.com/pulls", "https://github.com/search?q=x&type=code", "https://github.com/o/r/search?q=x",
+    "https://github.com/orgs/o/repositories", "https://github.com/pulls/review-requested", "https://github.com/issues/assigned",
+    ...["milestones", "labels/bug", "discussions", "discussions/4", "wiki", "security", "commit/HEAD", "compare/x"].map((rest) => `https://github.com/o/r/${rest}`), "ann", "@ann fix", "fix a/b", "repo:o/r is:open"]) assert.equal(made.named(other), null, other);
   // A draft says so, and what a title has in backticks is code.
   const [, draft] = view.querySelectorAll("a.row");
   assert.equal(draft.querySelector(".chip.draft").textContent, "draft");
@@ -7386,6 +7414,13 @@ test("the runs of a workflow and a branch are listed, and older ones asked for",
   assert.equal(labels(of)[0], "Every workflow");
   assert.deepEqual([...some.view.querySelectorAll("nav.tabs a")].map((a) => a.getAttribute("href")).slice(0, 2),
     ["/runs/o/r?workflow=2&branch=gone", "/runs/o/r?state=waiting&workflow=2&branch=gone"]);
+
+  // GitHub's address names a workflow by its file.
+  const file = await page("/runs/o/r?workflow=b.yml", { ...given, "/api/repo/o/r/runs?workflow=b.yml": { runs: [], more: false },
+    "/api/repo/o/r/workflows": { workflows: [{ id: 1, name: "CI", file: "a.yml" }, { id: 2, name: "release", file: "b.yml" }] } });
+  await settle(file.window);
+  assert.deepEqual([...file.view.querySelector("select.quick").options].map((o) => [o.value, o.textContent, o.selected]),
+    [["", "Every workflow", false], ["1", "CI", false], ["b.yml", "release", true]]);
 
   // With nothing to choose from, there is no list.
   const few = await page("/runs/o/r", { ...given, "/api/repo/o/r/workflows": { workflows: [{ id: 1, name: "CI" }] }, "/api/repo/o/r/refs": [502, { error: "no" }] });
