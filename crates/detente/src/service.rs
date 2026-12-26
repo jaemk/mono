@@ -290,12 +290,32 @@ async fn about(AxumState(state): AxumState<State>) -> Response {
     open_page(&state, include_str!("../assets/about.html"), "max-age=3600")
 }
 
-/// A repository's pull requests on GitHub, as when only the host of their link is changed.
-async fn github_repo_path(Path(repo): Path<Repo>) -> Response {
-    match repo.named().ok() {
-        true => Redirect::to(&format!("/pr/{}/{}", repo.owner, repo.repo)).into_response(),
-        false => StatusCode::NOT_FOUND.into_response(),
+/// The filter in the address of a list on GitHub.
+#[derive(Deserialize)]
+struct Filter {
+    #[serde(default)]
+    q: String,
+}
+
+/// Where the list of a repository at GitHub is here: the one under `list`, or with a filter the search that
+/// finds the same (DWEB-143).
+fn listed_at(repo: &Repo, list: &str, q: &str) -> Response {
+    if !repo.named().ok() {
+        return StatusCode::NOT_FOUND.into_response();
     }
+    let (owner, name) = (&repo.owner, &repo.repo);
+    if q.trim().is_empty() {
+        return Redirect::to(&format!("/{list}/{owner}/{name}")).into_response();
+    }
+    let issues = list == "issues" && !q.split_whitespace().any(|word| word == "is:pr");
+    let of = if issues { "&issues=true" } else { "" };
+    let sought = segment(&format!("repo:{owner}/{name} {}", q.trim()));
+    Redirect::to(&format!("/search?q={sought}{of}")).into_response()
+}
+
+/// A repository's pull requests on GitHub, as when only the host of their link is changed.
+async fn github_repo_path(Path(repo): Path<Repo>, Query(filter): Query<Filter>) -> Response {
+    listed_at(&repo, "pr", &filter.q)
 }
 
 /// A pull request's GitHub path, as when only the host of its link is changed (DWEB-21).
@@ -405,11 +425,8 @@ async fn github_file_path(Path((owner, repo, rest)): Path<(String, String, Strin
 }
 
 /// A repository's issues on GitHub (DWEB-68).
-async fn github_issues_path(Path(repo): Path<Repo>) -> Response {
-    match repo.named().ok() {
-        true => Redirect::to(&format!("/issues/{}/{}", repo.owner, repo.repo)).into_response(),
-        false => StatusCode::NOT_FOUND.into_response(),
-    }
+async fn github_issues_path(Path(repo): Path<Repo>, Query(filter): Query<Filter>) -> Response {
+    listed_at(&repo, "issues", &filter.q)
 }
 
 /// A new issue's GitHub path, with what the link says it starts as.
@@ -1069,6 +1086,15 @@ fn cursor_ok(cursor: &str) -> bool {
     !cursor.is_empty() && cursor.len() <= 200 && cursor.chars().all(plain)
 }
 
+/// Why `q` is not searched for, if it is not: GitHub takes no more than 256 characters.
+fn unsought(q: &str) -> Option<&'static str> {
+    match q.chars().count() {
+        _ if q.trim().is_empty() => Some("Search for something."),
+        257.. => Some("A search can have 256 characters at most."),
+        _ => None,
+    }
+}
+
 /// How many results of a search are read at once. GitHub gives up on an answer after 10 seconds, which 50
 /// pull requests of many repositories take: fewer of those are, and fewer still once it gave up. Those of one
 /// repository are waited for half as long when they are half as many.
@@ -1083,8 +1109,8 @@ async fn search(
     Query(Search { q, issues, after }): Query<Search>,
     SignedIn { session, jar }: SignedIn,
 ) -> Response {
-    if q.trim().is_empty() || q.chars().count() > 256 {
-        return bad(jar, "Search for something.");
+    if let Some(why) = unsought(&q) {
+        return bad(jar, why);
     }
     if after.as_deref().is_some_and(|after| !cursor_ok(after)) {
         return bad(jar, "Not a place in the results.");

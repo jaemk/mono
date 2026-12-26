@@ -1627,6 +1627,27 @@ async fn a_commit_a_comparison_and_code_are_read_without_a_pull_request() {
     assert_eq!(moved.header("location"), "/compare/o/r/main...feat/x");
     let moved = server.get("/o/r/compare/v1@2...ann:feat/x").await;
     assert_eq!(moved.header("location"), "/compare/o/r/v1%402...ann:feat/x");
+    // A list with a filter is the search for the same.
+    for (path, to) in [
+        ("/o/r/pulls", "/pr/o/r"),
+        ("/o/r/issues?page=2", "/issues/o/r"),
+        (
+            "/o/r/pulls?q=is%3Aopen+label%3A%22a+b%22",
+            "/search?q=repo%3Ao%2Fr%20is%3Aopen%20label%3A%22a%20b%22",
+        ),
+        (
+            "/o/r/issues?q=is%3Aopen",
+            "/search?q=repo%3Ao%2Fr%20is%3Aopen&issues=true",
+        ),
+        (
+            "/o/r/issues?q=is%3Apr+x",
+            "/search?q=repo%3Ao%2Fr%20is%3Apr%20x",
+        ),
+    ] {
+        assert_eq!(server.get(path).await.header("location"), to);
+    }
+    let odd = server.get("/o/r%20x/pulls?q=x").await;
+    odd.assert_status_not_found();
     // Two dots, one ref, and the last commit of a branch lead there too, as at GitHub.
     for (path, to) in [
         ("/o/r/compare/v1..feat/x", "/compare/o/r/v1...feat/x"),
@@ -4113,10 +4134,12 @@ async fn searches_go_to_github_and_the_site_can_be_added_to_a_home_screen() {
         .await
         .assert_status_bad_request();
     let long = "a".repeat(257);
-    server
-        .get(&format!("/api/search?q={long}"))
-        .await
-        .assert_status_bad_request();
+    for list in ["search", "repositories"] {
+        let refused = server.get(&format!("/api/{list}?q={long}")).await;
+        refused.assert_status_bad_request();
+        let said = refused.json::<Value>()["error"].clone();
+        assert_eq!(said, "A search can have 256 characters at most.");
+    }
     server.get("/search").await.assert_status_ok();
 
     let manifest = server.get("/manifest.webmanifest").await;

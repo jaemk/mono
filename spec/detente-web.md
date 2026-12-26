@@ -1080,8 +1080,8 @@ A changed file says beside its counts, in its head and in the list of the files,
 One of which no lines changed has no counts, and says where its diff would be that it is empty or binary.
 
 ### DWEB-143
-An address at GitHub that is typed, pasted, or shared (DWEB-91) opens its page here. A list with a filter (`?q=`) or a
-search leads to the same search here, `/releases/latest` to the releases, and a workflow's runs to those of it. One
+An address at GitHub that is typed, pasted, or shared (DWEB-91) opens its page here. A list with a filter (`?q=`), also
+where only the host of its address was changed, or a search leads to the same search here, `/releases/latest` to the releases, and a workflow's runs to those of it. One
 that has no page here (a wiki, discussions, milestones, a gist) is said to have none, with the link to it: it is not
 searched for.
 
