@@ -464,9 +464,21 @@ test("a file is changed on the phone and committed", async () => {
   const box = page.locator("textarea.source");
   const text = await box.inputValue();
   assert.equal(await box.evaluate((e) => e.value.slice(e.selectionStart)), "func Greet() {}\n", "at the line that was chosen");
+  // A line break keeps the indent, Tab adds to it, and both are undone as what is typed is.
+  await box.evaluate((e) => { e.setSelectionRange(e.value.length, e.value.length); });
+  for (const key of ["Tab", "x", "Enter", "Tab", "y"]) await page.keyboard.press(key);
+  assert.equal(await box.inputValue(), `${text}  x\n    y`);
+  await page.keyboard.press("Shift+Tab");
+  assert.equal(await box.inputValue(), `${text}  x\n  y`);
+  for (let n = 0; n < 9 && await box.inputValue() !== text; n++) await page.keyboard.press("Control+z");
+  assert.equal(await box.inputValue(), text);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Tab");
+  assert.equal(await box.evaluate((e) => e === document.activeElement), false);
   await box.fill(text.replace("Greet()", "Greet(name string)"));
   // It is there after the page is left.
   await page.reload();
+  await button("Go on").tap();
   await page.locator("textarea.source").waitFor();
   await button("Review").tap();
   await page.locator(".ln.add", { hasText: "Greet(name string)" }).waitFor();

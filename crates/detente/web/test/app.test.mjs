@@ -7082,6 +7082,12 @@ test("a change is kept until it is committed or discarded, and can go to a branc
   const keep = (w) => { for (const [key, text] of Object.entries(kept)) w.localStorage.setItem(key, text); };
   const again = await page("/code/o/r?path=src/lib.rs", given, keep);
   await settle(again.window);
+  // The file shows, and says that there is one.
+  assert.deepEqual([again.view.querySelector("textarea"), again.view.querySelectorAll(".ln").length, button(again.view, "Edit").hidden], [null, 2, true]);
+  assert.match(again.view.querySelector(".unsent").textContent, /You have an edit that is not committed\.Go on/);
+  button(again.view, "Go on").click();
+  await settle(again.window);
+  assert.equal(again.view.querySelector(".unsent .buttons"), null);
   assert.equal(again.view.querySelector("textarea").value, "a\nB");
   button(again.view, "Review").click();
   assert.match(again.view.textContent, /does not end with a line break any more/);
@@ -7096,36 +7102,130 @@ test("a change is kept until it is committed or discarded, and can go to a branc
   button(again.view, "Commit").click();
   await settle(again.window);
   assert.match(again.view.textContent, /Name the branch first\./);
-  name.value = "fix/b";
+  write(again.window, name, "fix/b");
+  write(again.window, again.view.querySelector("input[aria-label='Commit message']"), "Shout b");
   given[EDIT] = [409, { error: "The file was changed since you opened it. Refresh to see it." }];
   button(again.view, "Commit").click();
   await settle(again.window);
   assert.match(again.view.textContent, /changed since you opened it/);
+  // What it says and where it goes are kept with it, until it goes to the branch itself after all.
+  const written = { ...again.window.localStorage };
+  const later = await page("/code/o/r?path=src/lib.rs", given, (w) => { for (const [key, text] of Object.entries(written)) w.localStorage.setItem(key, text); });
+  await settle(later.window);
+  button(later.view, "Go on").click();
+  await settle(later.window);
+  button(later.view, "Review").click();
+  const [said, branch] = ["Commit message", "New branch"].map((label) => later.view.querySelector(`input[aria-label='${label}']`));
+  assert.deepEqual([said.value, branch.value, branch.hidden, [...later.view.querySelectorAll("input[type=radio]")].map((r) => r.checked)], ["Shout b", "fix/b", false, [false, true]]);
+  const stored = () => JSON.parse(later.window.localStorage.getItem(drafts(later.window)[0]));
+  write(later.window, branch, "");
+  assert.equal(stored().to, "ann-patch-2", "still a new one");
+  later.view.querySelector("input[type=radio]").dispatchEvent(new later.window.Event("change"));
+  write(later.window, said, "Update lib.rs");
+  assert.deepEqual([branch.hidden, Object.keys(stored())], [true, ["text"]]);
   given[EDIT] = { commit: "d".repeat(40) };
   button(again.view, "Commit").click();
   await settle(again.window);
   // The line endings are the file's own.
-  assert.deepEqual(again.sent.at(-1).body, { branch: "main", path: "src/lib.rs", was: BLOB, message: "Update lib.rs", text: "a\r\nB", to: "fix/b" });
+  assert.deepEqual(again.sent.at(-1).body, { branch: "main", path: "src/lib.rs", was: BLOB, message: "Shout b", text: "a\r\nB", to: "fix/b" });
   assert.equal(again.left.length, 1, "to opening a pull request");
   assert.deepEqual(drafts(again.window), []);
 
   // One that got no answer but went through is the file's text by now, and is not gone on with.
   const through = await page("/code/o/r?path=src/lib.rs", mine("a\r\nB", "f".repeat(40)), keep);
   await settle(through.window);
-  assert.equal(through.view.querySelector("textarea"), null);
+  assert.equal(through.view.querySelector(".unsent .buttons"), null);
   assert.deepEqual(drafts(through.window), []);
 
-  // Of a file that is another by now it is shown, not sent.
-  const moved = await page("/code/o/r?path=src/lib.rs", mine("c\n", "f".repeat(40)), keep);
+  // Of a file that is another by now it is shown as what it changes of that, to be copied, not sent.
+  const moved = await page("/code/o/r?path=src/lib.rs#L2", mine("new\na\nb\n", "f".repeat(40)), keep);
+  await settle(moved.window);
+  assert.equal(moved.scrolled.at(-1).id, "L2", "the line is in view under what came over the file");
+  assert.match(moved.view.querySelector(".unsent").textContent, /The file was changed since\./);
+  button(moved.view, "Show it").click();
   await settle(moved.window);
   assert.match(moved.view.textContent, /can not be committed/);
-  assert.equal(moved.view.querySelector("textarea").value, "a\nB");
-  assert.equal(button(moved.view, "Review"), undefined);
-  button(moved.view, "Discard").click();
-  button(moved.view.querySelector(".sure"), "Discard").click();
+  assert.deepEqual([...moved.view.querySelectorAll(".diff.whole > *")].map((r) => r.textContent), ["1-new", "1a", "3-b", "2+B"]);
+  assert.deepEqual([moved.view.querySelector("textarea"), button(moved.view, "Review")], [null, undefined]);
+  const copied = [];
+  Object.defineProperty(moved.window.navigator, "clipboard", { value: { writeText: async (text) => { copied.push(text); } } });
+  button(moved.view, "Copy").click();
   await settle(moved.window);
-  assert.equal(moved.view.querySelector("textarea"), null);
-  assert.match(moved.view.querySelector(".ln").textContent, /c/);
+  assert.deepEqual(copied, ["a\nB"]);
+  // The file is there again, and the edit until it is discarded.
+  button(moved.view, "Back to the file").click();
+  await settle(moved.window);
+  assert.equal(moved.view.querySelectorAll(".ln").length, 3);
+  button(moved.view.querySelector(".unsent"), "Discard").click();
+  assert.equal(drafts(moved.window).length, 1, "asked first");
+  button(moved.view.querySelector(".sure"), "Discard").click();
+  assert.deepEqual([drafts(moved.window), moved.view.querySelector(".unsent .buttons"), button(moved.view, "Edit").hidden], [[], null, false]);
+  button(moved.view, "Edit").click();
+  await settle(moved.window);
+  assert.equal(moved.view.querySelector("textarea").value, "new\na\nb\n");
+});
+
+test("the indent of a file is kept and changed with the keyboard while it is written", async () => {
+  /** The box with `text`, and what presses a key in it: `Enter` as the browser does it, before the page is told. */
+  const writes = async (text) => {
+    const { view, window } = await page("/code/o/r?path=src/lib.rs&edit=1", mine(text));
+    await settle(window);
+    const box = view.querySelector("textarea.source");
+    const press = (key, from = box.selectionStart, to = from, more = {}) => {
+      box.setSelectionRange(from, to);
+      const event = new window.KeyboardEvent("keydown", { key, cancelable: true, bubbles: true, ...more });
+      box.dispatchEvent(event);
+      if (key === "Enter") {
+        box.setRangeText("\n", from, to, "end");
+        box.dispatchEvent(new window.InputEvent("input", { inputType: "insertLineBreak" }));
+      }
+      return event.defaultPrevented;
+    };
+    const chosen = () => box.value.slice(box.selectionStart, box.selectionEnd);
+    return { view, window, box, press, chosen };
+  };
+
+  const { view, window, box, press, chosen } = await writes("a {\n    b\n        c\n}\n");
+  assert.equal(view.querySelector(`#${box.getAttribute("aria-describedby")}`).textContent, "Tab indents. To leave the text, press Escape, then Tab.");
+  press("Enter", 9);
+  assert.equal(box.value, "a {\n    b\n    \n        c\n}\n");
+  // An empty line gives it to the next one.
+  press("Enter");
+  assert.equal(box.value, "a {\n    b\n\n    \n        c\n}\n");
+  assert.equal(box.selectionStart, 15);
+  assert.ok(press("Tab"));
+  assert.equal(box.value.slice(0, box.selectionStart), "a {\n    b\n\n        ", "by as much as the file does");
+  assert.ok(press("Tab", box.selectionStart, box.selectionStart, { shiftKey: true }));
+  assert.equal(box.value.slice(0, box.selectionStart), "a {\n    b\n\n    ");
+  assert.equal(JSON.parse(window.localStorage.getItem(drafts(window)[0])).text.text, box.value, "kept as what is typed is");
+  press("Enter", 0);
+  assert.equal(box.value.slice(0, 5), "\na {\n");
+
+  // All lines chosen, but not the one after them; an empty one gets none.
+  box.value = "a\n\n  b\nc\n";
+  press("Tab", 0, 7);
+  assert.deepEqual([box.value, chosen()], ["    a\n\n      b\nc\n", "    a\n\n      b"]);
+  press("Tab", box.selectionStart, box.selectionEnd, { shiftKey: true });
+  assert.deepEqual([box.value, chosen()], ["a\n\n  b\nc\n", "a\n\n  b"]);
+  press("Tab", 1, 1, { shiftKey: true });
+  assert.equal(box.value, "a\n\n  b\nc\n", "nothing to take");
+
+  // Escape gives Tab back, until something else is pressed.
+  press("Escape");
+  press("Shift");
+  assert.equal(press("Tab", 0, 0, { shiftKey: true }), false);
+  assert.ok(press("Tab", 0));
+  press("Escape");
+  box.dispatchEvent(new window.Event("blur"));
+  assert.ok(press("Tab", 0));
+  assert.equal(press("Tab", 0, 0, { ctrlKey: true }), false);
+
+  const tabbed = await writes("a:\n\tb\n\tc\n  d\n");
+  tabbed.press("Tab", 0);
+  assert.equal(tabbed.box.value.slice(0, 3), "\ta:");
+  const flat = await writes("a\n");
+  flat.press("Tab", 0);
+  assert.equal(flat.box.value, "  a\n");
 });
 
 test("changing a file is offered where it can be", async () => {
