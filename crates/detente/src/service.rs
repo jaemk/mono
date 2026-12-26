@@ -1731,7 +1731,7 @@ async fn latest(
     answer(&state, jar, found)
 }
 
-/// A repository's default branch, branches, and tags, to choose what its code is shown at
+/// What a repository is, and its default branch, branches, and tags, to choose what its code is shown at
 /// (DWEB-58).
 async fn refs(
     AxumState(state): AxumState<State>,
@@ -1743,13 +1743,16 @@ async fn refs(
         return refused(&state, jar, github::Error::NotFound);
     }
     let variables = json!({ "owner": named.owner, "name": named.repo });
-    let read = github::graphql(&state, &session.token, github::REFS, variables).await;
-    let found = read.map(|r| {
-        let r = &r["repository"];
+    let query = format!("{}{}", github::REFS, github::REPOSITORY_ROW);
+    let read = github::graphql(&state, &session.token, &query, variables).await;
+    let found = read.map(|mut read| {
+        let about = read["about"].take();
+        let r = &read["repository"];
         let names = |of: &[Value]| of.iter().map(|n| n["name"].clone()).collect::<Vec<_>>();
         let (branches, others) = github::branches(r);
         let tags = r["tags"]["nodes"].as_array().cloned().unwrap_or_default();
         json!({
+            "about": about,
             "default": r["defaultBranchRef"]["name"], "branches": names(&branches), "tags": names(&tags),
             "more": others || r["tags"]["totalCount"].as_u64() > Some(50),
             "canWrite": r["isArchived"] != true

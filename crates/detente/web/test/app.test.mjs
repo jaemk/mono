@@ -8066,6 +8066,29 @@ const code = (ref = "") => {
     ...Object.fromEntries([read("a.rs", TEXT), read("src/lib.rs", TEXT), read("README.md", "# Hi\n"), read("img/a b.png", null), read("img/logo.svg", "<svg/>")]),
   };
 };
+test("a repository's page says what it is", async () => {
+  const told = (about) => ({ ...code(), "/api/repo/o/r/refs": { ...code()["/api/repo/o/r/refs"], about } });
+  const says = (view) => [...view.querySelectorAll(".about :is(.about-repo, .facts > *)")].map((n) => n.textContent);
+  const about = { nameWithOwner: "o/r", description: "A tool", isPrivate: true, isFork: true, isArchived: true, pushedAt: when, stargazerCount: 2100,
+    primaryLanguage: { name: "Go", color: "#00add8" }, parent: { nameWithOwner: "ann/r" } };
+  const { view, window, asked } = await page("/code/o/r", told(about));
+  await settle(window);
+  assert.deepEqual(says(view), ["A tool", "Go", "2.1k stars", "private", "fork of ann/r", "archived"]);
+  assert.equal(view.querySelector(".about .facts a").getAttribute("href"), "/code/ann/r");
+  assert.equal(asked.filter((a) => a.endsWith("/refs")).length, 1);
+  // A file is not the repository, and going up from it shows it.
+  nodeOf(view, "a.rs").click();
+  await settle(window);
+  assert.deepEqual(says(view), []);
+  view.querySelector("h1 a").click();
+  await settle(window);
+  assert.equal(says(view)[0], "A tool");
+  // Without an answer the files are there all the same.
+  const quiet = await page("/code/o/r", { ...code(), "/api/repo/o/r/refs": [502, { error: "no" }] });
+  await settle(quiet.window);
+  assert.deepEqual([says(quiet.view), Boolean(nodeOf(quiet.view, "a.rs"))], [[], true]);
+});
+
 const nodesOf = (view) => [...view.querySelectorAll(".tree .node")].filter((n) => !n.closest("[hidden]"));
 const treeOf = (view) => nodesOf(view).map((n) => `${"  ".repeat(Number(n.getAttribute("aria-level")) - 1)}${n.textContent}${{ true: " v", false: " >" }[n.getAttribute("aria-expanded")] || ""}`);
 const nodeOf = (view, name) => nodesOf(view).find((n) => n.textContent === name);

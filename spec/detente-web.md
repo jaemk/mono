@@ -490,6 +490,8 @@ shows what was there, as far down as it was left.
   at the bottom of the screen has these. Markdown and other
   markup is shown as GitHub renders it, with links and images of the repository leading here, or
   as its text. Images are shown. A file can be copied, and opened as it is ("Raw").
+- Under the name of the repository its description, language, and stars, and whether it is private, a fork (and of what),
+  or archived, as in a list of repositories (DWEB-96).
 - The last commit that changed what is shown, linked.
 - Files over 512 KB or not text, and submodules, get a link to GitHub. A path that is not there, or could not be read,
   is said under the heading, over the tree.

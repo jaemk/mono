@@ -351,7 +351,7 @@ async fn graphql(
             } } }),
         } })
     } else if query.contains("refs/heads/") {
-        json!({ "repository": {
+        json!({ "about": { "description": "A tool" }, "repository": {
             "defaultBranchRef": { "name": "main" },
             "viewerPermission": if body["variables"]["name"] == "read" { "READ" } else { "WRITE" },
             "isArchived": body["variables"]["name"] == "old",
@@ -2557,7 +2557,7 @@ async fn a_repositorys_files_are_listed_at_once_and_read_at_a_ref() {
 
     let refs = server.get("/api/repo/o/r/refs").await;
     refs.assert_json(&json!({
-        "default": "main", "branches": ["main", "fix/it", "then"], "tags": ["v1"], "more": true,
+        "about": { "description": "A tool" }, "default": "main", "branches": ["main", "fix/it", "then"], "tags": ["v1"], "more": true,
         "canWrite": true,
     }));
     for repo in ["read", "old"] {
