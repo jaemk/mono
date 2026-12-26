@@ -9020,7 +9020,10 @@
         const made = found.nodes.find((one) => one.title === heading.get().trim() && Date.parse(one.createdAt) > sent.at - 60_000);
         if (!made) return;
         for (const name of kept.names()) kept.drop(name);
-        write.status.replaceChildren("It went through: ", el("a", { href: `/issue/${at}/${made.number}` }, `#${made.number}`), ".");
+        write.status.textContent = "";
+        // Over the boxes, which are empty now.
+        elsewhere.before(el("div", { class: "pad unsent", role: "status" }, el("span", {}, `What you wrote here went through as #${made.number}.`),
+          el("a", { class: "button", href: `/issue/${at}/${made.number}` }, "Open it")));
       }).catch(() => {});
     }
     // A link can say what it starts as; what was written before stays, over it. It is added once.

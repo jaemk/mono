@@ -3780,14 +3780,14 @@ test("an issue or a pull request sent as the page was left is not opened again",
   const again = async (nodes) => {
     const it = await page("/issue/o/r/new", given(nodes), (w) => w.localStorage.setItem(key, first.window.localStorage.getItem(key)));
     await settle(it.window);
-    return [it.view.querySelector("input").value, it.view.querySelector(".compose [role=status]"), it.window.localStorage.getItem(key)];
+    return [it.view.querySelector("input").value, it.view.querySelector(".unsent") || it.view.querySelector(".compose [role=status]"), it.window.localStorage.getItem(key)];
   };
   const [title, status] = await again([{ number: 11, title: "It breaks", createdAt: when }]);
   assert.equal(title, "It breaks ");
   assert.equal(status.textContent, "This was sent, and no answer came: it may have gone through. Look before you send it again. Your issues");
   assert.equal(status.querySelector("a").getAttribute("href"), "/issues/o/r?q=author%3Aann+sort%3Acreated-desc");
   const [emptied, went, kept] = await again([{ number: 12, title: "It breaks", createdAt: new Date().toISOString() }]);
-  assert.deepEqual([emptied, went.textContent, kept], ["", "It went through: #12.", null]);
+  assert.deepEqual([emptied, went.textContent, kept], ["", "What you wrote here went through as #12.Open it", null]);
   assert.equal(went.querySelector("a").getAttribute("href"), "/issue/o/r/12");
 
   // A pull request is the one open from the branch.

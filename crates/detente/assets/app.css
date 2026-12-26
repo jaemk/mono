@@ -331,6 +331,8 @@ input[type=checkbox] { accent-color: var(--fill); min-height: 0; width: 18px; he
 .install > :is(div, input) + div { margin-top: 16px; }
 .install .sure > span { flex: 1 0 100%; }
 p[role=status]:empty { display: none; }
+/* A link in what is said is as high to tap as others are. */
+.compose [role=status] a { display: inline-block; margin-block: -11px; padding-block: 11px; }
 .waits { border-left: 3px solid var(--wait); }
 /* Asked in place of what was pressed, and brought into view over the bar. */
 .sure, .rest, .bad[role=status] { scroll-margin-bottom: calc(76px + env(safe-area-inset-bottom)); }
@@ -936,6 +938,7 @@ button.good.primary.busy::after { border-color: var(--bg) transparent var(--bg) 
 .rest > summary::-webkit-details-marker { display: none; }
 .rest > summary::before { content: ""; width: 7px; height: 7px; margin: 0 2px; border: solid; border-width: 0 2px 2px 0; transform: rotate(-45deg); transition: transform 0.12s; }
 .rest[open] > summary::before { transform: translateY(-2px) rotate(45deg); }
+#merge > .pad > .buttons { align-items: stretch; }
 .rest > .buttons { align-items: stretch; margin-top: 0; }
 .sure.merging > textarea { min-height: 66px; }
 @media (min-width: 600px) { .lead, .doing, .sure.merging { max-width: 480px; } }
