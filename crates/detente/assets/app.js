@@ -4013,7 +4013,8 @@
   function pendingStore(path, head, user = "") {
     const key = own(user, `pending:${path}`);
     const read = () => {
-      try { return JSON.parse(window.localStorage.getItem(key)) || []; } catch { return []; }
+      // Those of before each had an id have their place for one.
+      try { return JSON.parse(window.localStorage.getItem(key)).map((d, i) => ({ id: `${i}`, ...d })); } catch { return []; }
     };
     let all = read();
     const watchers = [];
@@ -4024,7 +4025,7 @@
     };
     rereads.set(key, () => {
       // The ones shown here stay the same objects.
-      all = read().map((d) => Object.assign(all.find((o) => o.id && o.id === d.id) || {}, d));
+      all = read().map((d) => Object.assign(all.find((o) => o.id === d.id) || {}, d));
       told();
     });
     // One kept before commits were, is taken to be of this one.
@@ -4140,24 +4141,37 @@
     return { from, get: () => kept?.get() || (kept?.code === undefined ? text : ""), set: (now) => kept?.set(same(now) ? "" : now, !same(now)), clear: () => kept?.set("") };
   }
 
+  /** The edit of the pending comment `d`, which is sent as it stands (DWEB-26). */
+  const draftEdit = (page, d) => editing(page, `pending ${d.id}`, d.body);
+
+  /** Drops the pending comment `d`, and the edit of it. */
+  function dropDraft(page, d) {
+    draftEdit(page, d).clear();
+    page.pending.remove(d);
+  }
+
   function draftBox(d, page, suggest) {
     const at = d.start_line ? `lines ${d.start_line}-${d.line}` : `line ${d.line}`;
     const remove = el("button", { type: "button", on: { click: () => {
-      page.pending.remove(d);
+      dropDraft(page, d);
       box.remove();
     } } }, "Remove");
     const said = el("p", { class: "draft" }, d.body);
-    const edit = el("button", { type: "button", on: { click: () => {
+    const open = () => {
+      const kept = draftEdit(page, d);
       const write = composer("Edit", [["Save", async (body) => {
         d.body = body;
         page.pending.keep();
         said.textContent = body;
         write.element.replaceWith(said);
-      }]], [], null, { cancel: () => write.element.replaceWith(said), suggest, was: d.body });
-      write.text.value = d.body;
+      }]], [], kept, { cancel: () => {
+        kept.clear();
+        write.element.replaceWith(said);
+      }, suggest, was: d.body });
       said.replaceWith(write.element);
-      write.text.focus();
-    } } }, "Edit");
+      return write.text;
+    };
+    const edit = el("button", { type: "button", on: { click: () => (box.querySelector("textarea") || open()).focus() } }, "Edit");
     const stale = page.pending.stale(d);
     const box = el("div", { class: "thread pending" },
       el("div", { class: `small ${stale ? "wait" : "muted"}` }, stale
@@ -4169,6 +4183,7 @@
       if (page.pending.all.includes(d)) said.textContent = d.body;
       else box.remove();
     });
+    if (draftEdit(page, d).get() !== d.body) open();
     return box;
   }
 
@@ -4186,7 +4201,7 @@
   function leftOvers(page, paths) {
     const at = (path, start, line) => (line ? `${path}, ${start < line ? `lines ${start}-${line}` : `line ${line}`}` : path);
     const pending = page.pending.all.filter((d) => !paths.has(d.path)).map((d) =>
-      leftOver(`Written on ${at(d.path, d.start_line || d.line, d.line)}, which is no longer changed: it is not sent`, d.body, () => page.pending.remove(d)));
+      leftOver(`Written on ${at(d.path, d.start_line || d.line, d.line)}, which is no longer changed: it is not sent`, draftEdit(page, d).get() || d.body, () => dropDraft(page, d)));
     const writing = page.writing.names().map((name) => [name, ...name.split("\n")]).filter(([, path, side]) => side && !paths.has(path))
       .map(([name, path, , start, line]) => leftOver(`Being written on ${at(path, Number(start), Number(line))}, which is no longer changed`,
         page.writing.of(name).get(), () => page.writing.of(name).set("")));
@@ -5643,11 +5658,17 @@
     };
     const review = (event) => async (body) => {
       const sent = pending.ready;
-      const comments = sent.map(({ path, line, side, start_line, body }) => ({ path, line, side, start_line, body }));
+      const comments = sent.map((d) => {
+        const { path, line, side, start_line } = d;
+        const body = draftEdit(page, d).get().trim();
+        if (!body) throw new Error(`The pending comment on ${path}, line ${line} is empty: write it or remove it.`);
+        return { path, line, side, start_line, body };
+      });
       const done = await send(`${api}/review`, { event, body, commit: pull.headRefOid, comments });
       const said = { APPROVED: "You approved this.", CHANGES_REQUESTED: "You requested changes.", COMMENTED: "You reviewed this." }[done.state] || done.state;
       if (comments.length || begun()) {
         // One added while they were sent waits for the next review.
+        for (const d of sent) draftEdit(page, d).clear();
         pending.clear(sent);
         // The page read again has a box of its own, which starts with what is kept.
         write.clear();

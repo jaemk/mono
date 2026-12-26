@@ -6129,7 +6129,7 @@ test("a word selected in code is offered to be found", async () => {
   window.getSelection().removeAllRanges();
   window.document.dispatchEvent(new window.Event("selectionchange"));
   assert.equal(picked.hidden, false);
-  await new Promise((r) => window.setTimeout(r, 320));
+  for (let n = 0; n < 100 && !picked.hidden; n++) await new Promise((r) => window.setTimeout(r, 20));
   assert.equal(picked.hidden, true);
 
   // A file has no changes to look in.
@@ -6297,6 +6297,56 @@ test("a pull request is put into another branch", async () => {
   await settle(window);
   assert.match(form.textContent, /edited meanwhile, so nothing was saved\. Copy what you wrote/);
   assert.equal(form.querySelector("textarea").value, "mine");
+});
+
+test("the edit of a pending comment is kept, shown again, and sent with the review as it stands", async () => {
+  const kept = [
+    { id: "a", path: "a.rs", side: "RIGHT", line: 3, body: "first", text: "new", commit: COMMIT },
+    { path: "a.rs", side: "RIGHT", line: 3, body: "second", text: "new", commit: COMMIT },
+    { path: "a.rs", side: "RIGHT", line: 3, body: "third", text: "new", commit: COMMIT },
+    { id: "b", path: "gone.rs", side: "RIGHT", line: 4, body: "fourth", text: "x", commit: "0".repeat(40) },
+  ];
+  const given = answers(pull({ id: "P1", headRefOid: COMMIT, changedFiles: 1 }), [file("a.rs", { patch: "@@ -1,3 +1,3 @@\n one\n two\n-old\n+ old" })]);
+  given["/api/pull/o/r/7/review"] = { state: "APPROVED" };
+  const { view, window, sent } = await page("/pr/o/r/7", given, (w) => {
+    w.localStorage.setItem("pending:o/r/7", JSON.stringify(kept));
+    w.localStorage.setItem("writing:o/r/7", JSON.stringify({ "edit pending b": { text: "fourth, edited", code: "fourth" } }));
+  });
+  const store = () => JSON.parse(window.localStorage.getItem("writing:o/r/7"));
+  const boxes = () => [...view.querySelectorAll(".file .pending")];
+  const texts = () => boxes().map((box) => box.querySelector("textarea")?.value ?? box.querySelector(".draft").textContent);
+  // One on a file that is no longer changed says what was written last.
+  const left = view.querySelector("#review .pending");
+  assert.equal(left.querySelector(".draft").textContent, "fourth, edited");
+  button(left, "Remove").click();
+  assert.equal(store(), null);
+
+  for (const [i, text] of [[0, "first, edited"], [1, ""], [2, "thrown away"]]) {
+    button(boxes()[i], "Edit").click();
+    write(window, boxes()[i].querySelector("textarea"), text);
+  }
+  button(boxes()[2], "Cancel").click();
+  button(boxes()[2], "Discard").click();
+  assert.deepEqual(texts(), ["first, edited", "", "third"]);
+  // The files drawn anew show the edits open, and Edit goes to the one there is.
+  [...view.querySelectorAll("label")].find((label) => label.textContent === " Hide whitespace").querySelector("input").click();
+  await settle(window);
+  assert.deepEqual(texts(), ["first, edited", "", "third"]);
+  button(boxes()[0], "Edit").click();
+  assert.equal(window.document.activeElement, boxes()[0].querySelector("textarea"));
+
+  const review = view.querySelector("#review");
+  button(review, "Approve").click();
+  await settle(window);
+  assert.match(review.textContent, /The pending comment on a\.rs, line 3 is empty: write it or remove it\./);
+  assert.equal(sent.length, 0);
+  button(boxes()[1], "Remove").click();
+  assert.deepEqual(Object.keys(store()), ["edit pending a"]);
+  button(review, "Approve").click();
+  await settle(window);
+  assert.deepEqual(sent.find((s) => s.url.endsWith("/review")).body.comments.map((c) => c.body), ["first, edited", "third"]);
+  assert.equal(store(), null);
+  assert.equal(window.localStorage.getItem("pending:o/r/7"), "[]");
 });
 
 test("an edit that was not saved is offered again, and one put back to what it was is not kept", async () => {
