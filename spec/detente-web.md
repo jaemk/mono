@@ -204,8 +204,8 @@ shown under its line, until the review is sent with it (as a plain comment when 
 approval or request for changes); it can be edited or removed before then. An edit that was not saved
 is kept, shown open whenever the file is drawn, and sent as it stands; the review is not sent while one is
 empty. Each is kept with
-the commit it was written on and its line's text: after new commits, one whose line still says
-the same goes with the review, and one whose line changed is shown at the top of its file as
+the commit it was written on and the text of all its lines: after new commits, one whose lines still say
+the same, in one hunk, goes with the review, and one where any of them changed is shown at the top of its file as
 written on an older commit, and is not sent.
 
 ### DWEB-27

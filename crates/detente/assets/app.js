@@ -4300,8 +4300,8 @@
 
   /**
    * Line comments kept in the browser until they are sent with a review. Each is of the
-   * `commit` it was written on, with the `text` of its line: one of another commit is `stale`
-   * unless its line is still there with that text, and is not sent.
+   * `commit` it was written on, with the `text` of its lines: one of another commit is `stale`
+   * unless its lines are still there with that text, and is not sent.
    */
   function pendingStore(path, head, user = "") {
     const key = own(user, `pending:${path}`);
@@ -4477,7 +4477,7 @@
     const stale = page.pending.stale(d);
     const box = el("div", { class: "thread pending" },
       el("div", { class: `small ${stale ? "wait" : "muted"}` }, stale
-        ? `Written on ${at} of an older commit: its line changed, so it is not sent`
+        ? `Written on ${at} of an older commit: its ${d.start_line ? "lines" : "line"} changed, so it is not sent`
         : `Pending on ${at}, sent with your review`),
       said, el("div", { class: "buttons" }, edit, remove));
     // Edited, removed, or sent in another tab, it is here too.
@@ -4914,17 +4914,21 @@
       const i = page.read && side === "LEFT" ? -1 : rowAt(side, line);
       return i >= 0 && takes(rows[i]) ? i : -1;
     };
-    /** What rows `from` to `to` say in the head. */
-    const inHead = (from, to) => rows.slice(from, to + 1).filter((r) => r.kind !== "-").map((r) => r.text).join("\n");
+    /** What the lines of `side` in rows `from` to `to` say. */
+    const saying = (side, from, to) => rows.slice(from, to + 1).filter((r) => r.kind !== (side === "LEFT" ? "+" : "-")).map((r) => r.text).join("\n");
+    const inHead = (from, to) => saying("RIGHT", from, to);
     /** Gives the head's lines `start` to `line`, for a suggestion to replace, where they are shown. */
     const replaced = (side, start, line) => {
       const [from, to] = [rowAt("RIGHT", start || line), rowAt("RIGHT", line)];
       return side !== "LEFT" && from >= 0 && to >= 0 && (() => inHead(from, to));
     };
-    // A comment written on another commit is of this one when its line still says the same.
+    // A comment written on another commit is of this one when all its lines are still together and say the same.
     if (page.pending) {
-      const moved = page.pending.of(file.path).filter((d) => page.pending.stale(d)
-        && rows[spot(d.side, d.line)]?.text === d.text);
+      const stands = (d) => {
+        const [from, to] = [spot(d.side, d.start_line || d.line), spot(d.side, d.line)];
+        return from >= 0 && to >= 0 && hunk(from) === hunk(to) && saying(d.side, from, to) === d.text;
+      };
+      const moved = page.pending.of(file.path).filter((d) => page.pending.stale(d) && stands(d));
       for (const d of moved) d.commit = page.pull.headRefOid;
       if (moved.length) page.pending.keep();
     }
@@ -5327,7 +5331,7 @@
         refresh();
       }], ["Add to review", async (body) => {
         await page.newest?.check();
-        const made = page.pending.add({ path: file.path, side, body, text: rows[d.to].text, ...lines() });
+        const made = page.pending.add({ path: file.path, side, body, text: saying(side, d.from, d.to), ...lines() });
         holder.replaceWith(draftBox(made, page, replaced(made.side, made.start_line, made.line)));
       }]], [], kept, { cancel, suggest: side === "RIGHT" && (() => inHead(d.from, d.to)) });
       // With a review under way, a comment most likely joins it.

@@ -3517,6 +3517,36 @@ test("what is being written stays when another box is opened, and when its lines
   assert.deepEqual(JSON.parse(later.window.localStorage.getItem("writing:o/r/7")), pushed, "and stays kept");
 });
 
+test("a pending comment on several lines goes with the review after a push only while all of them say the same", async () => {
+  const patch = (middle) => `@@ -1,1 +1,2 @@\n+top\n }\n@@ -8,4 +9,5 @@\n fn new() {\n-  before();\n+  ${middle}();\n+  after();\n }\n other`;
+  const opened = (at, middle, kept) => page("/pr/o/r/7", { ...answers(pull({ id: "P1", headRefOid: at, reviewThreads: { totalCount: 0, nodes: [] } }), [file("a.rs", { patch: patch(middle) })]),
+    "/api/pull/o/r/7/review": { state: "COMMENTED" } }, (w) => kept && w.localStorage.setItem("pending:o/r/7", kept));
+  const first = await opened("a".repeat(40), "first");
+  const lines = [...first.view.querySelectorAll(".file .ln")];
+  lines.find((line) => line.textContent.endsWith("fn new() {")).querySelector(".n").click();
+  lines.filter((line) => line.textContent.endsWith("}"))[1].querySelector(".n").click();
+  const box = first.view.querySelector(".file .thread");
+  box.querySelector("textarea").value = "why not one?";
+  button(box, "Add to review").click();
+  await settle(first.window);
+  const kept = first.window.localStorage.getItem("pending:o/r/7");
+  const [{ start_line, line, text }] = JSON.parse(kept);
+  assert.deepEqual([start_line, line, text], [9, 12, "fn new() {\n  first();\n  after();\n}"]);
+
+  const says = (view) => view.querySelector(".file .pending > div").textContent;
+  const same = await opened("b".repeat(40), "first", kept);
+  assert.equal(says(same.view), "Pending on lines 9-12, sent with your review");
+  button(same.view.querySelector("#review"), "Comment").click();
+  await settle(same.window);
+  assert.deepEqual(same.sent.at(-1).body.comments, [{ path: "a.rs", side: "RIGHT", line: 12, start_line: 9, body: "why not one?" }]);
+
+  // A line between the first and the last is another; and one kept by its last line alone, whose first is in another hunk.
+  const old = "Written on lines 9-12 of an older commit: its lines changed, so it is not sent";
+  assert.equal(says((await opened("b".repeat(40), "second", kept)).view), old);
+  const apart = [{ path: "a.rs", side: "RIGHT", start_line: 2, line: 12, body: "all", text: "}", commit: "a".repeat(40) }];
+  assert.equal(says((await opened("b".repeat(40), "first", JSON.stringify(apart))).view), old.replace("9-", "2-"));
+});
+
 test("only the page asked for last is shown, and a reload that fails says so", async () => {
   const given = answers(pull({ headRefOid: COMMIT }), [file("a.rs")]);
   const { view, window, top, bar } = await page("/pr/o/r/7", given);
