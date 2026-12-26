@@ -809,12 +809,14 @@ query($owner: String!, $name: String!) {
   }
 }"#;
 
-/// A branch's last commit, and what is at `$file` (`REF:PATH`) in it (DWEB-92).
+/// A branch's last commit, and what is at the paths `$from` and `$to` in it (DWEB-92).
 pub const FILE_NOW: &str = r#"
-query($owner: String!, $name: String!, $branch: String!, $file: String!) {
+query($owner: String!, $name: String!, $branch: String!, $from: String!, $to: String!) {
   repository(owner: $owner, name: $name) {
-    ref(qualifiedName: $branch) { target { oid } }
-    object(expression: $file) { oid }
+    ref(qualifiedName: $branch) { target { oid ... on Commit {
+      from: file(path: $from) { oid mode }
+      to: file(path: $to) { oid }
+    } } }
   }
 }"#;
 
@@ -1374,10 +1376,10 @@ mutation($id: ID!, $path: String!) {
 }"#;
 
 pub const COMMIT: &str = r#"
-mutation($repo: String!, $branch: String!, $headline: String!, $head: GitObjectID!, $files: [FileAddition!]!) {
+mutation($repo: String!, $branch: String!, $headline: String!, $head: GitObjectID!, $files: [FileAddition!]!, $gone: [FileDeletion!]) {
   createCommitOnBranch(input: {
     branch: { repositoryNameWithOwner: $repo, branchName: $branch }
-    message: { headline: $headline }, expectedHeadOid: $head, fileChanges: { additions: $files }
+    message: { headline: $headline }, expectedHeadOid: $head, fileChanges: { additions: $files, deletions: $gone }
   }) { commit { oid } }
 }"#;
 

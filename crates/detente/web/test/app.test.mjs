@@ -5336,6 +5336,31 @@ https://github.com/o/r/blob/main/a.rs#L3`;
   assert.equal(view.querySelector("pre.message").textContent, body);
 });
 
+test("a changed file of markup is shown as it reads, and its changes a tap away", async () => {
+  const given = answers(pull({ id: "P1", headRefOid: COMMIT }), [file("docs/a.md"), file("b.rs"), file("gone.md", { status: "removed" })]);
+  given[`/api/repo/o/r/rendered?path=docs%2Fa.md&ref=${COMMIT}`] = { html: '<h2>How</h2><p><a href="../b.md#x">b</a> <img src="i.png"></p>' };
+  const { view, window, scrolled } = await page("/pr/o/r/7", given);
+  const [a, b, gone] = view.querySelectorAll(".file");
+  const offers = (f) => { button(f, "More on this file").click(); return [...f.querySelectorAll(".sheet button, .sheet a")].map((o) => o.textContent); };
+  assert.deepEqual([offers(b), offers(gone), offers(a)].map((all) => all.includes("Preview")), [false, false, true]);
+  button(a, "Preview").click();
+  await settle(window);
+  const read = a.querySelector(".readme");
+  assert.deepEqual([read.querySelector("h2").textContent, a.querySelector(".diff").hidden], ["How", true]);
+  assert.equal(read.querySelector("a").getAttribute("href"), `/code/o/r?ref=${COMMIT}&path=b.md#x`);
+  assert.equal(read.querySelector("img").getAttribute("src"), `/api/pull/o/r/7/raw?path=docs%2Fi.png&ref=${COMMIT}`);
+  assert.deepEqual(offers(a).filter((o) => /View|Preview/.test(o)), ["View changes"]);
+  button(a.querySelector(".reads"), "View changes").click();
+  assert.deepEqual([a.querySelector(".readme"), a.querySelector(".diff").hidden, scrolled.at(-1)], [null, false, a]);
+  // What GitHub refuses is said at the file.
+  given[`/api/repo/o/r/rendered?path=docs%2Fa.md&ref=${COMMIT}`] = [502, { error: "GitHub said 500" }];
+  offers(a);
+  button(a, "Preview").click();
+  await settle(window);
+  assert.match(a.querySelector(".head").textContent, /GitHub said 500/);
+  assert.equal(a.querySelector(".diff").hidden, false);
+});
+
 test("an issue is begun from a comment, which it quotes and links to", async () => {
   const url = "https://github.com/o/r/issues/7#issuecomment-1";
   const from = async (body) => {
@@ -6063,6 +6088,55 @@ test("text is found in the changes, also in files that are closed", async () => 
   button(phone.view, "Next line found").click();
   assert.notEqual(phone.window.document.activeElement, box);
   assert.equal(phone.view.querySelector(".ln.at").textContent, "2-old Needle(a)");
+});
+
+test("a word selected in code is offered to be found", async () => {
+  const files = [file("a.rs", { patch: "@@ -1,2 +1,3 @@\n let a = 1;\n-old needle(a)\n+new needle(b)" }), file("b.rs", { patch: "@@ -1,1 +1,1 @@\n-a\n+b needle" })];
+  const select = (window, line, from, to) => {
+    const range = window.document.createRange();
+    const text = window.document.createTreeWalker(line.querySelector(".c"), 4);
+    const at = (n) => {
+      text.currentNode = text.root;
+      let node = text.nextNode();
+      for (; n > node.length; node = text.nextNode()) n -= node.length;
+      return [node, n];
+    };
+    range.setStart(...at(from));
+    range.setEnd(...at(to));
+    window.getSelection().removeAllRanges();
+    window.getSelection().addRange(range);
+    window.document.dispatchEvent(new window.Event("selectionchange"));
+  };
+  const { view, window } = await page("/pr/o/r/7", answers(pull({ id: "P1", headRefOid: COMMIT }), files));
+  const picked = window.document.querySelector(".seeks");
+  const [a, b] = view.querySelectorAll(".file");
+  const line = a.querySelector(".ln.add");
+  assert.equal(picked.hidden, true);
+  select(window, line, 0, 10);
+  assert.equal(picked.hidden, true, "two words are none");
+  select(window, line, 4, 10);
+  assert.deepEqual([picked.hidden, picked.textContent], [false, "Find needleIn the changesIn the code"]);
+  assert.equal(picked.querySelector("a").getAttribute("href"), "/code/o/r?find=needle");
+  // The changes are gone through from that line on.
+  button(picked, "In the changes").click();
+  const finding = view.querySelector(".finding");
+  assert.deepEqual([picked.hidden, finding.hidden, finding.querySelector("input").value, finding.querySelector("[role=status]").textContent], [true, false, "needle", "3 of 3"]);
+  assert.equal(view.querySelector(".ln.at"), b.querySelector(".ln.add"));
+  assert.equal(String(window.getSelection()), "");
+
+  // It stays for the tap that takes the selection away, and goes then.
+  select(window, line, 4, 10);
+  window.getSelection().removeAllRanges();
+  window.document.dispatchEvent(new window.Event("selectionchange"));
+  assert.equal(picked.hidden, false);
+  await new Promise((r) => window.setTimeout(r, 320));
+  assert.equal(picked.hidden, true);
+
+  // A file has no changes to look in.
+  const alone = await page("/code/o/r?path=a.rs", code());
+  await settle(alone.window);
+  select(alone.window, alone.view.querySelector(".ln"), 0, 2);
+  assert.equal(alone.window.document.querySelector(".seeks").textContent, "Find fnIn the code");
 });
 
 test("a comment is hidden for everyone, and one hidden is a line until asked for", async () => {
@@ -7366,6 +7440,138 @@ test("a change is kept until it is committed or discarded, and can go to a branc
   button(moved.view, "Edit").click();
   await settle(moved.window);
   assert.equal(moved.view.querySelector("textarea").value, "new\na\nb\n");
+});
+
+test("a file is renamed, with what was changed of it or without", async () => {
+  const at = "d".repeat(40);
+  const given = { ...mine("a\nb\n"), [`/api/repo/o/r/tree?ref=${at}&path=src%2Fx%2Flib.rs`]: { file: { path: "src/x/lib.rs", size: 4, text: "a\nb\n", sha: "e".repeat(40) } } };
+  const { view, window, sent } = await page("/code/o/r?path=src/lib.rs", given);
+  await settle(window);
+  assert.deepEqual([...view.querySelectorAll(".before nav > a, .before nav button")].map((b) => b.textContent), ["History", "Rename", "Delete"]);
+  button(view, "Rename").click();
+  const [name, message] = view.querySelectorAll(".edit input[type=text]");
+  assert.deepEqual([name.value, message.value, view.querySelector(".file-tools").childElementCount], ["src/lib.rs", "Rename lib.rs to lib.rs", 0]);
+  const said = async (path) => {
+    write(window, name, path);
+    button(view, "Commit").click();
+    await settle(window);
+    return view.querySelector(".edit [role=status]").textContent;
+  };
+  assert.equal(await said("src/lib.rs"), "Give it another name first.");
+  assert.equal(await said("a.rs/lib.rs"), "a.rs is a file, not a directory.");
+  assert.equal(sent.length, 0);
+  write(window, name, "src/main.rs");
+  assert.equal(message.value, "Rename lib.rs to main.rs");
+  write(window, message, "Move it");
+  write(window, name, "src/x/lib.rs");
+  assert.equal(message.value, "Move it", "what was written stays");
+  write(window, message, "");
+  button(view, "Cancel").click();
+  await settle(window);
+  assert.deepEqual([view.querySelector(".edit"), drafts(window)], [null, []]);
+  // Beside what is being changed of it, that goes with it.
+  button(view, "Edit").click();
+  await settle(window);
+  write(window, view.querySelector("textarea.source"), "a\nc\n");
+  button(view, "Rename").click();
+  write(window, view.querySelector(".edit input"), "src/x/lib.rs");
+  assert.deepEqual([...view.querySelectorAll(".diff.whole > *")].map((r) => r.textContent), ["1a", "2-b", "2+c"]);
+  assert.ok(button(view, "Back to the text"));
+  button(view, "Commit").click();
+  await settle(window);
+  await settle(window);
+  assert.deepEqual(sent.at(-1), { url: "/api/repo/o/r/edit", body: { branch: "main", path: "src/x/lib.rs", from: "src/lib.rs", was: BLOB, message: "Rename lib.rs to src/x/lib.rs", text: "a\nc\n" } });
+  // It is where it is now, in the list too.
+  assert.equal(window.location.search, "?path=src%2Fx%2Flib.rs");
+  assert.match(view.textContent, /Committed as ddddddd to main\./);
+  assert.deepEqual([chosen(view), nodeOf(view, "lib.rs").title], [["src/x/lib.rs"], "src/x/lib.rs"]);
+  assert.deepEqual(drafts(window), []);
+});
+
+test("a file is deleted once that is committed, and its directory shows", async () => {
+  const given = mine();
+  for (const name of ["x9", "x10"]) given[`/api/repo/o/r/tree?path=src%2Fdeep%2Fer%2F${name}.rs`] = { file: { path: `src/deep/er/${name}.rs`, size: 5000, text: null, sha: BLOB } };
+  const { view, window, sent } = await page("/code/o/r?path=src/deep/er/x9.rs", given);
+  await settle(window);
+  // One that is not shown here can go too, but not be renamed.
+  assert.deepEqual([button(view, "Rename"), sent.length], [undefined, 0]);
+  button(view, "Delete").click();
+  button(view, "Delete").click();
+  const forms = view.querySelectorAll(".deletes");
+  assert.deepEqual([forms.length, forms[0].querySelector("input").value], [1, "Delete x9.rs"]);
+  button(forms[0], "Cancel").click();
+  assert.equal(view.querySelector(".deletes"), null);
+  button(view, "Delete").click();
+  const form = view.querySelector(".deletes");
+  write(window, form.querySelector("input"), "Drop it");
+  button(form, "Delete").click();
+  await settle(window);
+  await settle(window);
+  assert.deepEqual(sent, [{ url: "/api/repo/o/r/edit", body: { branch: "main", path: "src/deep/er/x9.rs", was: BLOB, message: "Drop it" } }]);
+  assert.equal(window.location.search, "?path=src%2Fdeep%2Fer");
+  assert.match(view.querySelector(".about").textContent, /Deleted x9\.rs, committed as ddddddd to main\./);
+  assert.deepEqual([...view.querySelectorAll(".listing .entry")].map((e) => e.textContent), ["x10.rs1 B"]);
+  // With the last one of a directory that goes as well.
+  nodeOf(view, "x10.rs").click();
+  await settle(window);
+  button(view, "Delete").click();
+  button(view.querySelector(".deletes"), "Delete").click();
+  await settle(window);
+  await settle(window);
+  assert.deepEqual([window.location.search, nodeOf(view, "deep/er")], ["?path=src", undefined]);
+
+  // To a branch of its own, as a change goes.
+  const apart = await page("/code/o/r?path=src/lib.rs", given);
+  await settle(apart.window);
+  button(apart.view, "Delete").click();
+  const fresh = apart.view.querySelectorAll(".deletes input[type=radio]")[1];
+  fresh.checked = true;
+  fresh.dispatchEvent(new apart.window.Event("change"));
+  button(apart.view.querySelector(".deletes"), "Delete").click();
+  await settle(apart.window);
+  assert.deepEqual([apart.sent.at(-1).body.to, apart.left.length], ["ann-patch-2", 1]);
+});
+
+test("a new file is named and written in the directory shown", async () => {
+  const at = "d".repeat(40);
+  const given = { ...mine(), [`/api/repo/o/r/tree?ref=${at}&path=src%2Fnew.rs`]: { file: { path: "src/new.rs", size: 5, text: "one\n", sha: BLOB } } };
+  const made = await page("/code/o/r?path=src", given);
+  await settle(made.window);
+  const { view, window, sent } = made;
+  button(view, "New file").click();
+  const [name, box] = [view.querySelector("input[aria-label='Name of the file']"), view.querySelector("textarea.source")];
+  assert.doesNotMatch(view.querySelector(".about").textContent, /null|false/);
+  assert.deepEqual([name.value, window.document.activeElement, view.querySelector(".browse").classList.contains("reading")], ["src/", name, true]);
+  button(view, "Review").click();
+  assert.match(view.querySelector(".file-tools").textContent, /Name the file first\./);
+  write(window, name, "src/new.rs");
+  write(window, box, "one\n");
+  // It is kept until it is there, and then goes on.
+  const kept = { ...window.localStorage };
+  const again = await page("/code/o/r?path=src", given, (w) => { for (const [key, text] of Object.entries(kept)) w.localStorage.setItem(key, text); });
+  await settle(again.window);
+  button(again.view, "New file").click();
+  assert.deepEqual([...again.view.querySelectorAll("input[aria-label='Name of the file'], textarea.source")].map((i) => i.value), ["src/new.rs", "one\n"]);
+  button(again.view, "Cancel").click();
+  button(again.view, "Discard").click();
+  await settle(again.window);
+  assert.deepEqual([drafts(again.window), again.view.querySelectorAll(".listing .entry").length], [[], 2]);
+
+  button(view, "Review").click();
+  assert.deepEqual([...view.querySelectorAll(".diff.whole > *")].map((r) => r.textContent), ["1+one"]);
+  assert.doesNotMatch(view.textContent, /line break/);
+  assert.equal(view.querySelector("input[aria-label='Commit message']").value, "Create new.rs");
+  button(view, "Commit").click();
+  await settle(window);
+  await settle(window);
+  assert.deepEqual(sent, [{ url: "/api/repo/o/r/edit", body: { branch: "main", path: "src/new.rs", message: "Create new.rs", text: "one\n" } }]);
+  assert.deepEqual([window.location.search, chosen(view), drafts(window)], ["?path=src%2Fnew.rs", ["src/new.rs"], []]);
+  assert.match(view.textContent, /Committed as ddddddd to main\./);
+
+  // Nothing of this for one who may only read, or at a commit.
+  const reader = await page("/code/o/r?path=src", code());
+  await settle(reader.window);
+  assert.equal(button(reader.view, "New file"), undefined);
 });
 
 test("the indent of a file is kept and changed with the keyboard while it is written", async () => {

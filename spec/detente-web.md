@@ -988,3 +988,25 @@ at the commit reviewed can not be read, all is shown, and the page says that the
 "New issue" in a comment's menu begins one in its repository: the title is the comment's first line, and the
 description quotes it, cut when it is very long, and links to it. What was being written of a new issue there
 stays, over the quote.
+
+### DWEB-134
+"Preview" in the menu of a changed file of markup (Markdown and what else GitHub draws) shows it as it reads at
+the head, in place of its diff, with "View changes" over and under it. Its links and images to the repository's
+own files are those of the head.
+
+### DWEB-135
+While one word is selected in a line of code, the bar's place says "Find" with that word, and offers to look for it
+"In the changes" of a pull request (DWEB-110), from that line on to the next that has it, and "In the code" of the
+repository (DWEB-85).
+
+### DWEB-136
+One who may write to the repository has "Rename" and "Delete" beside a file's history, and "New file" beside a
+directory's (an icon alone at the top of the repository on a phone). They commit as a changed file does
+(DWEB-92): with a message, "Rename a.rs to b.rs" at first, to the branch or to a new one. A new file is named
+over its text, by its whole path, and is kept in the browser until it is committed or discarded. A name can have
+directories that are not there yet, and what was being changed of a file goes with its new name. After it the file
+shows where it now is, or the directory it was deleted from.
+
+A name that is taken is refused (409), and a file that is another by now stays as it is. A program (mode 755) or a
+link is renamed on GitHub only, as it would come out a plain file here; so is a file that is not text or over
+512 KB, which can be deleted here.
