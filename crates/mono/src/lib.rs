@@ -26,7 +26,15 @@ pub use common::{Error, Result};
 pub use config::CONFIG;
 
 lazy_static::lazy_static! {
-    pub static ref TERA: Tera = Tera::new("templates/**/*.html").expect("unable to compile tera templates");
+    pub static ref TERA: Tera = compile_templates("templates/**/*.html");
+}
+
+fn compile_templates(glob: &str) -> Tera {
+    let mut tera = Tera::new();
+    if let Err(e) = tera.load_from_glob(glob) {
+        panic!("unable to compile tera templates: {e}");
+    }
+    tera
 }
 
 /// Compile the workspace templates from an absolute path so tests do not
@@ -40,7 +48,7 @@ pub(crate) fn workspace_tera() -> Tera {
         .parent() // workspace root
         .unwrap()
         .join("templates/**/*.html");
-    Tera::new(glob.to_str().unwrap()).expect("unable to compile tera templates")
+    compile_templates(glob.to_str().unwrap())
 }
 
 #[derive(Clone)]

@@ -1,5 +1,4 @@
 {% extends "base.html" %}
-{% import "macros.html" as macros %}
 
 {% block content %}
 
@@ -7,18 +6,18 @@
 
 <nav id="nav" class="nav" aria-label="Sections">
     <a href="#top" class="nav-brand">James Kominick</a>
-    {{ macros::nav(hash="#projects", icon="star", text="Projects") }}
-    {{ macros::nav(hash="#sites", icon="language", text="Sites") }}
-    {{ macros::nav(hash="#about", icon="person", text="About") }}
-    {{ macros::nav(hash="#technology", icon="laptop", text="Technology") }}
-    {{ macros::nav(hash="#experience", icon="business", text="Experience") }}
-    {{ macros::nav(hash="#education", icon="book", text="Education") }}
+    {{ <nav hash="#projects" icon="star" text="Projects" /> }}
+    {{ <nav hash="#sites" icon="language" text="Sites" /> }}
+    {{ <nav hash="#about" icon="person" text="About" /> }}
+    {{ <nav hash="#technology" icon="laptop" text="Technology" /> }}
+    {{ <nav hash="#experience" icon="business" text="Experience" /> }}
+    {{ <nav hash="#education" icon="book" text="Education" /> }}
 </nav>
 <div id="scrim" class="scrim" hidden></div>
 
 <header class="header">
     <button id="nav-toggle" class="nav-toggle" type="button" aria-label="Sections" aria-controls="nav" aria-expanded="false">
-        {{ macros::icon(name="menu") }}
+        {{ <icon name="menu" /> }}
     </button>
     <a href="#top">James Kominick</a>
 </header>
@@ -28,51 +27,51 @@
         <h1>James Kominick</h1>
         <p class="hero-role">Software Engineer</p>
         <div class="pills">
-            {{ macros::pill(url="https://github.com/jaemk", icon="github", text="github/jaemk") }}
-            {{ macros::pill(url="https://www.linkedin.com/in/james-kominick/", icon="linkedin", text="linkedin/james-kominick") }}
-            {{ macros::pill(url="https://photo.kominick.com", icon="camera", text="photography") }}
-            {{ macros::pill(url="mailto:james@kominick.com", icon="mail", text="james@kominick.com") }}
+            {{ <pill url="https://github.com/jaemk" icon="github" text="github/jaemk" /> }}
+            {{ <pill url="https://www.linkedin.com/in/james-kominick/" icon="linkedin" text="linkedin/james-kominick" /> }}
+            {{ <pill url="https://photo.kominick.com" icon="camera" text="photography" /> }}
+            {{ <pill url="mailto:james@kominick.com" icon="mail" text="james@kominick.com" /> }}
         </div>
-        <a href="#projects" class="hero-next" aria-label="Projects">{{ macros::icon(name="down") }}</a>
+        <a href="#projects" class="hero-next" aria-label="Projects">{{ <icon name="down" /> }}</a>
     </section>
 
     <section id="projects" class="section">
         <h2>Projects</h2>
         <ul class="cards">
-            {{ macros::proj(name="cached", url="https://github.com/jaemk/cached",
-                            desc="Rust cache structures and function memoization") }}
-            {{ macros::proj(name="self_update", url="https://github.com/jaemk/self_update",
-                            desc="Self updates for Rust executables") }}
-            {{ macros::proj(name="mind", url="https://jaemk.github.io/mind/",
-                            desc="Package manager for agent tooling: meld git repos of skills, agents, rules, and tools into Claude Code, Gemini, and Codex") }}
-            {{ macros::proj_app(name="detente", docs="https://jaemk.github.io/detente/", app="https://detente.kominick.com",
-                                desc="Native GUI for reviewing code beside a coding agent, reviewing GitHub pull requests, and resolving merge conflicts, with a web app for reviewing on a phone") }}
-            {{ macros::proj(name="sirene", url="https://jaemk.github.io/sirene/",
-                            desc="Local editor and viewer for Mermaid, PlantUML, and Graphviz DOT diagrams") }}
-            {{ macros::proj(name="migrant", url="https://github.com/jaemk/migrant",
-                            desc="Database migration management for PostgreSQL, SQLite, and MySQL") }}
+            {{ <proj name="cached" url="https://github.com/jaemk/cached"
+                     desc="Rust cache structures and function memoization" /> }}
+            {{ <proj name="self_update" url="https://github.com/jaemk/self_update"
+                     desc="Self updates for Rust executables" /> }}
+            {{ <proj name="mind" url="https://jaemk.github.io/mind/"
+                     desc="Package manager for agent tooling: meld git repos of skills, agents, rules, and tools into Claude Code, Gemini, and Codex" /> }}
+            {{ <proj_app name="detente" docs="https://jaemk.github.io/detente/" app="https://detente.kominick.com"
+                         desc="Native GUI for reviewing code beside a coding agent, reviewing GitHub pull requests, and resolving merge conflicts, with a web app for reviewing on a phone" /> }}
+            {{ <proj name="sirene" url="https://jaemk.github.io/sirene/"
+                     desc="Local editor and viewer for Mermaid, PlantUML, and Graphviz DOT diagrams" /> }}
+            {{ <proj name="migrant" url="https://github.com/jaemk/migrant"
+                     desc="Database migration management for PostgreSQL, SQLite, and MySQL" /> }}
         </ul>
     </section>
 
     <section id="sites" class="section">
         <h2>Sites</h2>
         <ul class="cards">
-            {{ macros::site(name="komino", url="https://kominick.com/komino", label="kominick.com/komino", icon="cards",
-                            desc="Multiplayer memory card game played in shared rooms") }}
-            {{ macros::site(name="detente", url="https://detente.kominick.com", label="detente.kominick.com", icon="review",
-                            desc="GitHub pull request review for the phone") }}
-            {{ macros::site(name="tick", url="https://kominick.com/tick", label="kominick.com/tick", icon="watch",
-                            desc="Mechanical watch timegrapher that listens through the microphone") }}
-            {{ macros::site(name="santa run", url="https://kominick.com/santa-run/2026", label="kominick.com/santa-run", icon="map",
-                            desc="Turn-by-turn map of the Charlestown-Richmond Fire Department Santa Runs") }}
-            {{ macros::site(name="flip", url="https://kominick.com/flip", label="kominick.com/flip", icon="coins",
-                            desc="Coin flip with adjustable odds") }}
-            {{ macros::site(name="spotie", url="https://spotie.app", label="spotie.app", icon="music",
-                            desc="Loops a passage of the song you are playing on Spotify, for learning it by ear") }}
-            {{ macros::site(name="outside", url="https://outside.kominick.com", label="outside.kominick.com", icon="sun",
-                            desc="Weather forecast and alerts for the Rhode Island coast") }}
-            {{ macros::site(name="ip", url="https://ip.kominick.com", label="ip.kominick.com", icon="globe",
-                            desc="Your public IP address as plain text") }}
+            {{ <site name="komino" url="https://kominick.com/komino" label="kominick.com/komino" icon="cards"
+                     desc="Multiplayer memory card game played in shared rooms" /> }}
+            {{ <site name="detente" url="https://detente.kominick.com" label="detente.kominick.com" icon="review"
+                     desc="GitHub pull request review for the phone" /> }}
+            {{ <site name="tick" url="https://kominick.com/tick" label="kominick.com/tick" icon="watch"
+                     desc="Mechanical watch timegrapher that listens through the microphone" /> }}
+            {{ <site name="santa run" url="https://kominick.com/santa-run/2026" label="kominick.com/santa-run" icon="map"
+                     desc="Turn-by-turn map of the Charlestown-Richmond Fire Department Santa Runs" /> }}
+            {{ <site name="flip" url="https://kominick.com/flip" label="kominick.com/flip" icon="coins"
+                     desc="Coin flip with adjustable odds" /> }}
+            {{ <site name="spotie" url="https://spotie.app" label="spotie.app" icon="music"
+                     desc="Loops a passage of the song you are playing on Spotify, for learning it by ear" /> }}
+            {{ <site name="outside" url="https://outside.kominick.com" label="outside.kominick.com" icon="sun"
+                     desc="Weather forecast and alerts for the Rhode Island coast" /> }}
+            {{ <site name="ip" url="https://ip.kominick.com" label="ip.kominick.com" icon="globe"
+                     desc="Your public IP address as plain text" /> }}
         </ul>
     </section>
 
@@ -115,7 +114,7 @@
         <h2>Experience</h2>
         <div class="jobs">
             <div class="job">
-                {{ macros::job_head(title="Lead Software Engineer", org="Capital One", time="2021 to Present") }}
+                {{ <job_head title="Lead Software Engineer" org="Capital One" time="2021 to Present" /> }}
             </div>
 
             <details class="job" open>
@@ -141,7 +140,7 @@
             </details>
 
             <details class="job">
-                <summary>{{ macros::job_head(title="Application Programmer Analyst", org="Communally", time="2016 to 2018") }}</summary>
+                <summary>{{ <job_head title="Application Programmer Analyst" org="Communally" time="2016 to 2018" /> }}</summary>
                 <ul>
                     <li>Led development of a responsive budgeting tool webapp (JavaScript/React)
                         <ul>
@@ -161,7 +160,7 @@
             </details>
 
             <details class="job">
-                <summary>{{ macros::job_head(title="Hull Designer", org="Philly Shipyard", time="2015 to 2016") }}</summary>
+                <summary>{{ <job_head title="Hull Designer" org="Philly Shipyard" time="2015 to 2016" /> }}</summary>
                 <ul>
                     <li>Developed and maintained purpose built Python modules utilized by designers across multiple companies
                         <ul>
@@ -181,7 +180,7 @@
             </details>
 
             <details class="job">
-                <summary>{{ macros::job_head(title="Moment Arm Propulsion System for Cube Satellites", org="Capstone / Senior Design", time="2014 to 2015") }}</summary>
+                <summary>{{ <job_head title="Moment Arm Propulsion System for Cube Satellites" org="Capstone / Senior Design" time="2014 to 2015" /> }}</summary>
                 <ul>
                     <li>Designed and constructed attitude control system capable of momentum wheel recharge via deployed arm mounted thrusters</li>
                     <li>Developed real-time wireless communication system using on-board Raspberry Pi for remote control and data acquisition</li>
@@ -191,7 +190,7 @@
             </details>
 
             <details class="job">
-                <summary>{{ macros::job_head(title="Hull Design Engineering Intern", org="Philly Shipyard", time="2013 to 2015") }}</summary>
+                <summary>{{ <job_head title="Hull Design Engineering Intern" org="Philly Shipyard" time="2013 to 2015" /> }}</summary>
                 <ul>
                     <li>Developed automated report generation system (Python), reducing preparation time from hours to minutes</li>
                     <li>Designed and analyzed hull support structures required for assembly and transportation of various hull sections using AutoCAD, Autodesk Inventor, and Nastran</li>
@@ -201,7 +200,7 @@
             </details>
 
             <details class="job">
-                <summary>{{ macros::job_head(title="Engineering Intern", org="Philadelphia Department of Commerce, Division of Aviation", time="2012 to 2013") }}</summary>
+                <summary>{{ <job_head title="Engineering Intern" org="Philadelphia Department of Commerce, Division of Aviation" time="2012 to 2013" /> }}</summary>
                 <ul>
                     <li>Oversaw and documented work completed for mechanical and electrical contracts to ensure adherence to contract documents and plans</li>
                     <li>Produced daily construction reports detailing work completed and issues encountered</li>
@@ -210,7 +209,7 @@
             </details>
 
             <details class="job">
-                <summary>{{ macros::job_head(title="Product Development Co-op Engineer", org="SFS intec", time="2011 to 2012") }}</summary>
+                <summary>{{ <job_head title="Product Development Co-op Engineer" org="SFS intec" time="2011 to 2012" /> }}</summary>
                 <ul>
                     <li>Designed and conducted product performance tests for new and existing products</li>
                     <li>Quantified and delivered laboratory test results for product documentation and customer requests</li>
@@ -225,8 +224,8 @@
         <h2>Education</h2>
         <div class="jobs">
             <div class="job">
-                {{ macros::job_head(title="Drexel University, Philadelphia, PA",
-                                    org="Mechanical Engineering (BSME), Magna Cum Laude, GPA 3.7/4.0", time="June 2015") }}
+                {{ <job_head title="Drexel University, Philadelphia, PA"
+                             org="Mechanical Engineering (BSME), Magna Cum Laude, GPA 3.7/4.0" time="June 2015" /> }}
                 <ul>
                     <li>Teaching Assistant / Grader, Mechanics of Materials II</li>
                 </ul>

@@ -443,7 +443,7 @@ async fn test_a_store_that_fails_is_not_a_missing_paste() {
             .assert_status(StatusCode::INTERNAL_SERVER_ERROR);
     }
     let text = broken.get(&format!("/{key}")).await.text();
-    assert!(text.contains("This paste didn&#x27;t load"), "{text}");
+    assert!(text.contains("This paste didn&#39;t load"), "{text}");
     setup(&state).await;
 }
 

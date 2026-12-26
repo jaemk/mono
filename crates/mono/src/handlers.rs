@@ -137,7 +137,7 @@ pub async fn fallback_handler(headers: HeaderMap) -> Response {
     if wants_html(&headers) {
         match TERA.render("not_found.html", &tera::Context::new()) {
             Ok(page) => return (StatusCode::NOT_FOUND, Html(page)).into_response(),
-            Err(e) => tracing::error!("tera render error: {:?}", e),
+            Err(e) => tracing::error!("tera render error: {e}"),
         }
     }
     (

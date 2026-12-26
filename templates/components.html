@@ -1,0 +1,56 @@
+{% component icon(name: string) %}<svg class="icon" aria-hidden="true" focusable="false"><use href="#i-{{name}}"/></svg>{% endcomponent icon %}
+
+
+{% component nav(hash: string, icon: string, text: string) %}
+    <a href="{{hash}}" class="nav-link">{{ <icon name={icon} /> }}{{text}}</a>
+{% endcomponent nav %}
+
+
+{% component pill(url: string, icon: string, text: string) %}
+    <a href="{{url}}"{% if url is not starting_with(pat="mailto:") %} target="_blank" rel="noopener"{% endif %} class="pill pill-{{icon}}">
+        {{ <icon name={icon} /> }}{{text}}
+    </a>
+{% endcomponent pill %}
+
+
+{% component proj(name: string, url: string, desc: string) %}
+    <li>
+        <a href="{{url}}" target="_blank" rel="noopener" class="card">
+            <span class="card-head"><span class="card-name">{{name}}</span>{{ <icon name="out" /> }}</span>
+            <span class="card-text">{{desc}}</span>
+        </a>
+    </li>
+{% endcomponent proj %}
+
+
+{# A project with a site to use besides its docs, which the rest of the card leads to. #}
+{% component proj_app(name: string, docs: string, app: string, desc: string) %}
+    <li>
+        <div class="card card-split">
+            <span class="card-head"><span class="card-name">{{name}}</span></span>
+            <span class="card-text">{{desc}}</span>
+            <span class="card-links">
+                <a href="{{docs}}" target="_blank" rel="noopener" class="card-main" aria-label="{{name}} docs">{{ <icon name="book" /> }}Docs</a>
+                <a href="{{app}}" aria-label="{{name}} web app">{{ <icon name="language" /> }}Web app</a>
+            </span>
+        </div>
+    </li>
+{% endcomponent proj_app %}
+
+
+{% component site(name: string, url: string, label: string, icon: string, desc: string) %}
+    <li>
+        <a href="{{url}}" class="card">
+            <span class="card-head">{{ <icon name={icon} /> }}<span class="card-name">{{name}}</span>{{ <icon name="out" /> }}</span>
+            <span class="card-url">{{label}}</span>
+            <span class="card-text">{{desc}}</span>
+        </a>
+    </li>
+{% endcomponent site %}
+
+
+{% component job_head(title: string, org: string, time: string) %}
+    <span class="job-title">{{title}}</span>
+    <span class="job-org">{{org}}</span>
+    <span class="job-time">{{time}}</span>
+{% endcomponent job_head %}
