@@ -1366,6 +1366,9 @@ mutation($review: ID!, $event: PullRequestReviewEvent!, $body: String) {
   }
 }"#;
 
+pub const REVIEW_STATE: &str = r#"
+query($id: ID!) { node(id: $id) { ... on PullRequestReview { state } } }"#;
+
 /// Drops a review not submitted, with its comments.
 pub const DISCARD_REVIEW: &str = r#"
 mutation($id: ID!) {

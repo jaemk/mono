@@ -2013,16 +2013,17 @@ impl Draft {
     }
 }
 
-/// Submits the review `id`, begun on GitHub, as `review`, with its comments added. When that fails
-/// those added are taken back, as the page keeps them to be sent again (DWEB-100).
+/// Submits the review `id`, begun on GitHub, as `review`, with its comments added. When GitHub does
+/// not take it those added are taken back, as the page keeps them to be sent again (DWEB-100).
 async fn finish(
     state: &State,
     token: &str,
     id: &Value,
     review: &Review,
 ) -> Result<Value, github::Error> {
+    use github::Error::{Failed, GaveUp};
     let mut added = Vec::new();
-    let submitted = async {
+    let adding = async {
         for on in &review.comments {
             let mut variables = json!({
                 "review": id, "body": on.body, "path": on.path, "line": on.line, "side": on.side,
@@ -2037,29 +2038,43 @@ async fn finish(
             if made.is_null() {
                 let (line, path) = (on.line, &on.path);
                 let said = format!("GitHub did not take the comment on line {line} of {path}.");
-                return Err(github::Error::Failed(said));
+                return Err(Failed(said));
             }
             added.push(made.clone());
         }
+        Ok(())
+    };
+    let mut done = adding.await;
+    if done.is_ok() {
         let mut variables = json!({ "review": id, "event": review.event });
         if !review.body.trim().is_empty() {
             variables["body"] = review.body.clone().into();
         }
-        github::mutate(state, token, github::SUBMIT_REVIEW, variables).await
-    };
-    let submitted = submitted.await;
-    if submitted.is_err() {
-        for id in added {
-            let _ = github::mutate(
-                state,
-                token,
-                github::DELETE_REVIEW_COMMENT,
-                json!({ "id": id }),
-            )
-            .await;
+        match github::mutate(state, token, github::SUBMIT_REVIEW, variables).await {
+            Ok(mut d) => return Ok(d["submitPullRequestReview"]["pullRequestReview"].take()),
+            Err(e) => done = Err(e),
+        }
+        // One whose answer did not come may have been taken all the same.
+        if let Err(Failed(_) | GaveUp(_)) = done {
+            let of = json!({ "id": id });
+            let read = github::graphql(state, token, github::REVIEW_STATE, of).await;
+            let now = read.map_or(Value::Null, |mut d| d["node"].take());
+            match now["state"].as_str() {
+                Some("PENDING") => {}
+                Some(_) => return Ok(now),
+                None => {
+                    let said = "It is not known whether GitHub took the review. Look there \
+                                before you send it again.";
+                    return Err(Failed(said.into()));
+                }
+            }
         }
     }
-    submitted.map(|mut d| d["submitPullRequestReview"]["pullRequestReview"].take())
+    for id in added {
+        let of = json!({ "id": id });
+        let _ = github::mutate(state, token, github::DELETE_REVIEW_COMMENT, of).await;
+    }
+    done.map(|()| Value::Null)
 }
 
 /// Approving or requesting changes, of the commit that was read (DWEB-19).

@@ -862,7 +862,9 @@ until what it does is done, and the others it goes with wait.
 GitHub takes no second review, and no comment on a line or a file, beside one that was begun there and not
 submitted. The review's box says when there is one, and what is sent from it submits that one: its verdict
 and text, with the comments pending here added. With nothing written, Comment sends it as it is. When
-something in it is refused, the comments that were added are taken back, and stay pending here. It is not
+something in it is refused, the comments that were added are taken back, and stay pending here. When GitHub
+gives no answer to the submit it is asked whether it took the review, which then counts as sent. When it
+does not say that either, nothing is taken back, and the error says to look there first. It is not
 submitted when the branch has commits the page did not read. A comment sent by itself is refused with
 what to do instead, "Add to review", which then is the first button of a line's box. "Discard it" in the
 review's box drops the one begun and its comments, asked about first, with how many of them the page shows.

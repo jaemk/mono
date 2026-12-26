@@ -44,6 +44,8 @@ struct Fake {
     settled: bool,
     /// Whether the user has a review that is not submitted.
     begun: bool,
+    /// The state of a review whose submit it gives no answer to, "" when it does not say that either.
+    lost: Option<&'static str>,
     /// Whether it takes a while, with how many it is asked at once then, and the most there were.
     slow: bool,
     under_way: (usize, usize),
@@ -192,6 +194,11 @@ async fn graphql(
     }
     let data = if query.contains("node(id: $id) { ... on Comment { body } }") {
         json!({ "node": { "body": "one\r\ntwo" } })
+    } else if query.contains("... on PullRequestReview { state }") {
+        match fake.lost {
+            Some("") => return StatusCode::BAD_GATEWAY.into_response(),
+            state => json!({ "node": { "state": state } }),
+        }
     } else if query.contains("name: $name) { id } }") {
         json!({ "repository": { "id": "R_1" } })
     } else if query.contains("isGenerated") {
@@ -606,6 +613,9 @@ fn mutation(fake: &mut Fake, query: &str, variables: &Value) -> axum::response::
         "addPullRequestReviewThread" => {
             let id = format!("PRRC_{}", variables["line"]);
             json!({ "thread": { "comments": { "nodes": [{ "id": id }] } } })
+        }
+        "submitPullRequestReview" if fake.lost.is_some() => {
+            return StatusCode::BAD_GATEWAY.into_response();
         }
         "submitPullRequestReview" => {
             json!({ "pullRequestReview": { "state": variables["event"] } })
@@ -2316,6 +2326,35 @@ async fn a_review_begun_on_github_is_submitted_with_what_is_added() {
         last,
         Some(json!(["deletePullRequestReview", { "id": "PRR_5" }]))
     );
+}
+
+/// DWEB-100
+#[tokio::test]
+async fn a_review_whose_submit_got_no_answer_is_looked_at_first() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    github.lock().unwrap().begun = true;
+    let one = json!({ "body": "one", "path": "a.rs", "line": 3, "side": "LEFT" });
+    let sent = json!({ "event": "APPROVE", "commit": "a1".repeat(20), "comments": [one] });
+    let review = async |state: &'static str| {
+        github.lock().unwrap().lost = Some(state);
+        let done = write(&server, "/api/pull/o/r/7/review", sent.clone()).await;
+        let last = asked(&github, "mutation").pop().unwrap();
+        (done, last[0] == "deletePullRequestReviewComment")
+    };
+    // It was taken, so its comments are not taken back.
+    let (done, deleted) = review("APPROVED").await;
+    done.assert_json(&json!({ "state": "APPROVED" }));
+    assert!(!deleted);
+    // It was not.
+    let (done, deleted) = review("PENDING").await;
+    done.assert_status(StatusCode::BAD_GATEWAY);
+    assert!(deleted);
+    // GitHub does not say.
+    let (done, deleted) = review("").await;
+    done.assert_status(StatusCode::BAD_GATEWAY);
+    done.assert_text_contains("It is not known whether GitHub took the review.");
+    assert!(!deleted);
 }
 
 /// DWEB-17, DWEB-20
