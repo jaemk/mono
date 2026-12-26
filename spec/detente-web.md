@@ -592,7 +592,7 @@ to deploy to, with a comment, once they said they are sure; for others it says w
 access it can be cancelled (asked about first), started again whole, by its failed jobs, or by one
 job, and approved to start when it waits for that. While it goes on it is read again every 10
 seconds, and a few times after something was done to it: only the jobs that changed are shown anew, and a
-log being read stays where it was. It says what started it and how long it, its
+log being read stays where it was. What it says of that ("Cancelling.") is gone once the run stands otherwise. It says what started it and how long it, its
 jobs, and their steps took, and once it ended lists its artifacts, which GitHub's page of each
 downloads. `/runs/OWNER/NAME` lists a repository's runs, 50 at a time: all, those waiting for
 approval, running (or yet to start), or failed (or timed out, or not started for an error), of any workflow and branch or of one chosen (`workflow`, an id or its file, and
@@ -899,8 +899,8 @@ line until it is written in, with Comment, Approve, and Request changes in one r
 pull request, or a merged one, which are only commented on, "Comment" shows once the box is used. The
 merge box says how the pull request stands and shows at most two things to do, what can be done now
 first, each as wide as the screen; the way to merge is picked at the side of the button that takes one.
-The rest (updating or rebasing the branch, a draft, closing) is under "Other actions". "Preview" shows
-once there is something to preview.
+The rest (updating or rebasing the branch, a draft, closing) is under "Other actions", which comes into sight
+over the bar when it is opened. "Preview" shows once there is something to preview.
 
 Once a merge is confirmed, only that it is being merged shows in the box, with what of and into where,
 and the review can not be pressed, until it has ended: then where it was merged into, or why it was not,

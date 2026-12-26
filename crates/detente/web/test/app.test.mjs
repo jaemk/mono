@@ -4500,6 +4500,12 @@ test("pull requests are merged, auto-merged, made drafts, and their branches del
   assert.deepEqual([button(merge, "Merge"), button(merge, "Enable auto-merge (squash)").className], [undefined, "primary"]);
   // What is rarely done is out of the way.
   assert.deepEqual([...merge.querySelectorAll("details.rest button")].map((b) => b.textContent), ["Convert to draft", "Close"]);
+  // Once opened it is brought into sight over the bar.
+  const rest = merge.querySelector("details.rest");
+  assert.ok(!scrolled.includes(rest));
+  rest.querySelector("summary").click();
+  await settle(window);
+  assert.deepEqual([rest.open, scrolled.at(-1)], [true, rest]);
   const held = async (extra) => {
     const blocked = await page("/pr/o/r/7", answers(pull({ id: "P1", headRefOid: COMMIT, repository, ...extra }), [file("a.rs")]));
     return blocked.view.querySelector("#merge");
@@ -8376,6 +8382,7 @@ test("a run waiting to deploy is approved once it is sure, with a comment", asyn
   assert.deepEqual(sent.at(-1).body, { action: "deploy", environment: 3, approve: true, comment: "ship it" });
   assert.equal(view.querySelector("[aria-label='Waiting for approval']"), null);
   assert.match(view.textContent, /Approved: it goes on\./);
+  assert.equal([...view.querySelectorAll(".pad > [role=status]")].at(-1).textContent, "Approved: it goes on.");
   assert.equal([...view.querySelectorAll("details.card")][0].querySelector(".log").textContent, "error: unused", "the log read stays");
 
   // It is read again while it goes on, and no more once it ended.
@@ -8385,6 +8392,7 @@ test("a run waiting to deploy is approved once it is sure, with a comment", asyn
   for (let n = 0; n < 5; n++) await check();
   const reads = () => asked.filter((a) => a === "GET /api/repo/o/r/run/9").length;
   assert.equal(reads(), 5, "the page, after the approval, and the three that follow it");
+  assert.doesNotMatch(view.textContent, /it goes on\./, "over once it ended");
   for (const [label, body] of [["Re-run failed jobs", { action: "rerun_failed" }], ["Re-run all jobs", { action: "rerun" }], ["Re-run job", { action: "rerun_job", job: 12 }]]) {
     button(view, label).click();
     await settle(window);
@@ -8514,6 +8522,13 @@ test("a run says what was refused, and offers a reader nothing to press", async 
   button(view, "Cancel run").click();
   await settle(window);
   assert.deepEqual(sent.at(-1).body, { action: "cancel" });
+  assert.match(view.textContent, /Cancelling\./);
+  // Read as cancelled right away, that says it.
+  given["/api/repo/o/r/run/9"] = { run: aRun({ state: "CANCELLED" }), jobs: [], gates: [], canWrite: true };
+  button(view, "Cancel run").click();
+  button(view, "Cancel run").click();
+  await settle(window);
+  assert.doesNotMatch(view.textContent, /Cancelling\./);
 
   const reader = await page("/run/o/r/9", {
     "/api/repo/o/r/run/9": { run: aRun(), jobs: JOBS, gates: [{ ...GATE, canApprove: false, reviewers: [], wait: 30 }, { ...GATE, canApprove: false, reviewers: [] }], canWrite: false },
@@ -9258,6 +9273,7 @@ test("a new file is named and written in the directory shown", async () => {
   const [name, box] = [view.querySelector("input[aria-label='Name of the file']"), view.querySelector("textarea.source")];
   assert.doesNotMatch(view.querySelector(".about").textContent, /null|false/);
   assert.deepEqual([name.value, window.document.activeElement, view.querySelector(".browse").classList.contains("reading")], ["src/", name, true]);
+  assert.equal(box.placeholder, "Text of the file");
   button(view, "Review").click();
   assert.match(view.querySelector(".file-tools").textContent, /Name the file first\./);
   write(window, name, "src/new.rs");

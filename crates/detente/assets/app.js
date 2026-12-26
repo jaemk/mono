@@ -3511,7 +3511,13 @@
     const folded = (...buttons) => {
       const all = present(buttons);
       const open = rest?.open;
-      rest = all.length ? el("details", { class: "rest", open }, el("summary", {}, "Other actions"), el("div", { class: "buttons" }, all)) : null;
+      // Opened at the end of the screen, what is in it would be behind the bar. Drawn open again it stays where it is.
+      let by = false;
+      const fold = all.length ? el("details", { class: "rest", open, on: { toggle: () => {
+        if (by && fold.open) fold.scrollIntoView?.({ block: "nearest" });
+        by = false;
+      } } }, el("summary", { on: { click: () => { by = true; } } }, "Other actions"), el("div", { class: "buttons" }, all)) : null;
+      rest = fold;
       return rest;
     };
     // A stack's merge under way is kept, to be followed again when the page is read meanwhile.
@@ -7138,7 +7144,9 @@
     if (!current()) return;
     const at = `${owner}/${repo}`;
     const page = { parts: [] };
-    const status = el("p", { class: "pad small", role: "status" });
+    const status = el("p", { class: "small", role: "status" });
+    /** How the run stood when it was last said what was done to it: that is over once it stands otherwise. */
+    let stood = null;
     const comment = el("input", { type: "text", placeholder: "Comment (optional)", "aria-label": "Comment", maxlength: 1000 });
     const goes = () => underWay(found.run.state);
     // As a run of a workflow file with a mistake does. One that waits for approval ends when its pull request is closed.
@@ -7150,16 +7158,22 @@
       if (!current()) return;
       found = now;
       document.title = `${found.run.workflow} #${found.run.number} - ${at}`;
+      if (stood && stood !== found.run.state) {
+        status.textContent = "";
+        stood = null;
+      }
       for (const draw of page.parts) draw();
     };
     const does = (label, sent, said, kind) => el("button", { type: "button", class: kind, on: { click: function () { run([this], sent, said); } } }, label);
     const run = (buttons, sent, said) => act(buttons, status, async () => {
+      stood = null;
       await send(`${api}/run/${id}/act`, sent).catch((error) => { throw Object.assign(error, { github: found.run.url }); });
       if (sent.action === "deploy") comment.value = "";
       follow = 3;
       // It went through whether or not the run is read again now.
       await read().catch(() => {});
-      return said;
+      stood = found.run.state;
+      return sent.action === "cancel" && !goes() ? "" : said;
     });
     // `sent` gives what is sent once it is sure: a comment is as it is then.
     const asked = (label, question, sent, said, kind) => el("button", { type: "button", class: kind, on: { click: function () {
@@ -7316,7 +7330,7 @@
           el("a", { href: `/commit/${at}/${found.run.head}` }, el("code", {}, String(found.run.head).slice(0, 7))),
           found.run.pulls.map((number) => el("a", { href: `/pr/${at}/${number}` }, `#${number}`))))),
       live(page, waits, () => JSON.stringify([found.gates, found.run.state, found.canWrite])),
-      live(page, buttons, () => JSON.stringify([found.run.state, found.canWrite, found.jobs.length])), status,
+      live(page, buttons, () => JSON.stringify([found.run.state, found.canWrite, found.jobs.length])), el("div", { class: "pad" }, status),
       jobs,
       live(page, () => !found.jobs.length && found.run.state !== "ACTION_REQUIRED" && el("p", { class: "pad muted" }, goes() ? "No job has started yet." : "No job ran.",
         broke(found.run.state) && [atOnce() ? " The workflow file may have a mistake. " : " It may have waited for an approval that did not come. ", outside(found.run.url, "Open on GitHub")])),
@@ -8118,7 +8132,7 @@
       };
       const naming = !of.sha && field();
       const said = el("span", { class: "small muted", role: "status" });
-      const box = el("textarea", { class: "source", "aria-label": `Text of ${of.sha ? path : "the file"}`, autocapitalize: "off", autocorrect: "off", autocomplete: "off", spellcheck: "false" });
+      const box = el("textarea", { class: "source", "aria-label": `Text of ${of.sha ? path : "the file"}`, placeholder: !of.sha && "Text of the file", autocapitalize: "off", autocorrect: "off", autocomplete: "off", spellcheck: "false" });
       box.value = kept.has() ? kept.get() : text;
       box.addEventListener("input", () => (box.value === text ? kept.set("") : kept.set(box.value, true)));
       const wrapped = el("div", {}, box, indents(box));
