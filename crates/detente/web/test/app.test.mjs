@@ -7279,6 +7279,9 @@ test("a mention is finished with a tap, and an issue has a bar", async () => {
   assert.equal(scrolled.at(-1), view);
   const quiet = await page("/issue/o/r/9", { "/api/issue/o/r/9": { ...issue, comments: { totalCount: 0, nodes: [] } } });
   assert.equal(button(quiet.bar, "Latest (0)").disabled, true);
+  // Of many, the last are read: it counts them all.
+  const long = await page("/issue/o/r/9", { "/api/issue/o/r/9": { ...issue, comments: { totalCount: 113, nodes: [said("<p>x</p>"), said("<p>y</p>", { deleted: true })] } } });
+  assert.ok(button(long.bar, "Latest (112)"));
 });
 
 test("a block of code in what was written is copied by its button", async () => {

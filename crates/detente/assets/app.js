@@ -8402,7 +8402,7 @@
       last().scrollIntoView({ block: "start" });
     } } });
     page.parts.push(() => {
-      latest.textContent = `Latest (${issue.comments.nodes.filter((c) => !c.deleted).length})`;
+      latest.textContent = `Latest (${issue.comments.totalCount - issue.comments.nodes.filter((c) => c.deleted).length})`;
       latest.setAttribute("aria-label", "Latest comment");
       latest.disabled = !last();
     });
