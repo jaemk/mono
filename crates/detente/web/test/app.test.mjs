@@ -7165,6 +7165,69 @@ test("a change is kept until it is committed or discarded, and can go to a branc
   assert.equal(moved.view.querySelector("textarea").value, "new\na\nb\n");
 });
 
+test("the indent of a file is kept and changed with the keyboard while it is written", async () => {
+  /** The box with `text`, and what presses a key in it: `Enter` as the browser does it, before the page is told. */
+  const writes = async (text) => {
+    const { view, window } = await page("/code/o/r?path=src/lib.rs&edit=1", mine(text));
+    await settle(window);
+    const box = view.querySelector("textarea.source");
+    const press = (key, from = box.selectionStart, to = from, more = {}) => {
+      box.setSelectionRange(from, to);
+      const event = new window.KeyboardEvent("keydown", { key, cancelable: true, bubbles: true, ...more });
+      box.dispatchEvent(event);
+      if (key === "Enter") {
+        box.setRangeText("\n", from, to, "end");
+        box.dispatchEvent(new window.InputEvent("input", { inputType: "insertLineBreak" }));
+      }
+      return event.defaultPrevented;
+    };
+    const chosen = () => box.value.slice(box.selectionStart, box.selectionEnd);
+    return { view, window, box, press, chosen };
+  };
+
+  const { view, window, box, press, chosen } = await writes("a {\n    b\n        c\n}\n");
+  assert.equal(view.querySelector(`#${box.getAttribute("aria-describedby")}`).textContent, "Tab indents. To leave the text, press Escape, then Tab.");
+  press("Enter", 9);
+  assert.equal(box.value, "a {\n    b\n    \n        c\n}\n");
+  // An empty line gives it to the next one.
+  press("Enter");
+  assert.equal(box.value, "a {\n    b\n\n    \n        c\n}\n");
+  assert.equal(box.selectionStart, 15);
+  assert.ok(press("Tab"));
+  assert.equal(box.value.slice(0, box.selectionStart), "a {\n    b\n\n        ", "by as much as the file does");
+  assert.ok(press("Tab", box.selectionStart, box.selectionStart, { shiftKey: true }));
+  assert.equal(box.value.slice(0, box.selectionStart), "a {\n    b\n\n    ");
+  assert.equal(JSON.parse(window.localStorage.getItem(drafts(window)[0])).text.text, box.value, "kept as what is typed is");
+  press("Enter", 0);
+  assert.equal(box.value.slice(0, 5), "\na {\n");
+
+  // All lines chosen, but not the one after them; an empty one gets none.
+  box.value = "a\n\n  b\nc\n";
+  press("Tab", 0, 7);
+  assert.deepEqual([box.value, chosen()], ["    a\n\n      b\nc\n", "    a\n\n      b"]);
+  press("Tab", box.selectionStart, box.selectionEnd, { shiftKey: true });
+  assert.deepEqual([box.value, chosen()], ["a\n\n  b\nc\n", "a\n\n  b"]);
+  press("Tab", 1, 1, { shiftKey: true });
+  assert.equal(box.value, "a\n\n  b\nc\n", "nothing to take");
+
+  // Escape gives Tab back, until something else is pressed.
+  press("Escape");
+  press("Shift");
+  assert.equal(press("Tab", 0, 0, { shiftKey: true }), false);
+  assert.ok(press("Tab", 0));
+  press("Escape");
+  box.dispatchEvent(new window.Event("blur"));
+  assert.ok(press("Tab", 0));
+  assert.equal(press("Tab", 0, 0, { ctrlKey: true }), false);
+
+  const tabbed = await writes("a:\n\tb\n\tc\n  d\n");
+  tabbed.press("Tab", 0);
+  assert.equal(tabbed.box.value.slice(0, 3), "\ta:");
+  const flat = await writes("a\n");
+  flat.press("Tab", 0);
+  assert.equal(flat.box.value, "  a\n");
+});
+
 test("changing a file is offered where it can be", async () => {
   const offered = async (path, given) => {
     const { view, window } = await page(path, given);
