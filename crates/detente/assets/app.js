@@ -4536,10 +4536,10 @@
     const takes = (row) => !page.read || allHunk(row) > 0;
     // Those on a removed line are of the base's lines, whose numbers are others here.
     if (page.read) threads = threads.filter((t) => t.subjectType === "FILE" || (t.diffSide !== "LEFT" && rowOf(t, rows) >= 0));
-    /** Puts the threads in the order they are read in: GitHub gives them as they were begun. */
+    /** Puts the threads in the order they are read in: GitHub gives them as they were begun. Without a diff it is that of their lines. */
     const order = () => {
       const at = new Map(threads.map((t) => [t, rowOf(t, rows)]));
-      threads.sort((a, b) => at.get(a) - at.get(b));
+      threads.sort((a, b) => at.get(a) - at.get(b) || a.line - b.line);
     };
     order();
     byFours(body, rows.map((row) => row.text));
@@ -4865,9 +4865,35 @@
       for (const pair of body.querySelectorAll(".pair:empty")) pair.remove();
     }
 
-    function make() {
-      if (made) return;
-      made = true;
+    /** What is said of a file that GitHub lists without its diff, as it is large: reading it shows the file anew (DWEB-139). */
+    function unlisted(there) {
+      const status = el("span", { class: "small", role: "status" });
+      const load = el("button", { type: "button", on: { click: () => act([load], status, async () => {
+        file.patch = (await ask(`${page.api}/patch?${new URLSearchParams({ path: file.path })}`)).patch;
+        const anew = fileSection(file, threads, viewed, now, page);
+        anew.grow();
+        page.renew(anew);
+        // The keys stay at the file.
+        anew.element.querySelector("button").focus({ preventScroll: true });
+      }) } }, "Load the diff");
+      return ["GitHub lists this file without its changes: there are too many.", el("div", { class: "buttons" }, load, there, status)];
+    }
+
+    /** The rows, made as this is gone through, a few hundred at a time. */
+    const rest = making();
+    const make = () => { while (!rest.next().done); };
+    /** Opens the file with the first of them, and adds the others by and by: the page goes on while those of a long one are made. */
+    async function grow() {
+      let { done } = rest.next();
+      set(true, () => {});
+      while (!done) {
+        await new Promise((next) => { window.setTimeout(next); });
+        const was = element.getBoundingClientRect();
+        ({ done } = rest.next());
+        hold(element, was);
+      }
+    }
+    function* making() {
       const was = body.getBoundingClientRect();
       const under = new Map();
       const apart = [];
@@ -4913,8 +4939,9 @@
         } } }, "Show image");
         body.append(el("div", { class: "buttons pad" }, toggle));
       } else if (!file.patch) {
+        const there = outside(file.status === "removed" ? page.pull.url : blob, "Open on GitHub");
         const why = file.status === "renamed" && !lines
-          ? "Renamed without changes." : ["GitHub gives no diff: the file is binary or too large. ", outside(file.status === "removed" ? page.pull.url : blob, "Open on GitHub")];
+          ? "Renamed without changes." : lines && !page.read ? unlisted(there) : ["GitHub gives no diff: the file is binary or too large. ", there];
         body.append(el("div", { class: "gap note" }, why));
       } else if (!rows.length) body.append(el("div", { class: "gap note" }, "Only whitespace changed."));
       widest(rows.reduce((most, r) => Math.max(most, r.now || 0, r.was || 0), 1));
@@ -4925,7 +4952,7 @@
       const differ = wordsIn(rows);
       // What is selected is of the side it was begun on: the other's lines are between its own.
       body.addEventListener("pointerdown", ({ target }) => { body.dataset.side = target.closest(".twin, .pair > .add") ? "new" : "old"; });
-      rows.forEach((row, i) => {
+      for (const [i, row] of rows.entries()) {
         if (row.kind === "@") {
           open.old = {};
           open.now = {};
@@ -4959,7 +4986,9 @@
           lineAt.set(i, line);
         }
         body.append(...(under.get(i) || []));
-      });
+        if (i % 300 === 299) yield;
+      }
+      made = true;
       arrange();
       // What follows the last hunk, of unknown length until it is read.
       const below = rows.reduce((most, r) => Math.max(most, r.now || 0), 0) + 1;
@@ -5133,7 +5162,7 @@
     const stale = el("span", { class: "wait" }, CHANGED);
     made_files += 1;
     body.id = `file-${made_files}`;
-    const button = el("button", { "aria-expanded": String(open), "aria-controls": body.id, on: { click: () => set(!open) } },
+    const button = el("button", { "aria-expanded": String(open), "aria-controls": body.id, on: { click: () => (open || made ? set(!open) : grow()) } },
       el("span", { class: "path" }, file.from && [...filePath(file.from), " -> "], filePath(file.path)),
       el("span", { class: "facts small" }, unresolved, counts(file), generated(file), isStale() && stale, wrong));
     // What else can be done to it is behind one button at its head, made as it is asked for.
@@ -5187,9 +5216,10 @@
       body.classList.add("pending");
       near(element, () => open && make());
     }
-    function set(to, soon = true) {
+    /** Opens the file, with its rows by `fill`, or closes it. */
+    function set(to, fill = make) {
       open = to;
-      if (open) (soon ? make : later)();
+      if (open) fill();
       body.hidden = !open || Boolean(whole);
       if (whole) whole.hidden = !open;
       button.setAttribute("aria-expanded", String(open));
@@ -5208,7 +5238,7 @@
       get viewed() { return viewed; },
       get stale() { return isStale(); },
       get isOpen() { return open; },
-      mark, turn, arrange,
+      mark, turn, arrange, grow,
       /** Makes its rows if it is open: whether that was still to be done. */
       settle() {
         const waited = open && !made;
@@ -5220,7 +5250,7 @@
         changes();
         set(true);
       },
-      unfold: () => set(true, false),
+      unfold: () => set(true, later),
       close: () => set(false),
       box: (t) => boxes.get(t),
       /** The row of line `n` of the new file, or of the old one, its file opened, if the changes show it. */
@@ -5366,9 +5396,7 @@
     const all = anew ? linesOf(anew) : [];
     if (all.length > lines.length) {
       lines = all;
-      sections[i].element.replaceWith(anew.element);
-      sections[i] = anew;
-      refresh();
+      page.renew(anew);
     }
     for (const old of $("view").querySelectorAll(".ln.at")) old.classList.remove("at");
     for (const line of lines) line.classList.add("at");
@@ -6051,6 +6079,14 @@
       s.box(thread).open = true;
       return belowName(s, s.box(thread));
     }, () => missed(thread.comments.nodes[0]?.url || pull.url));
+    /** Shows `anew` in place of the section of the same file, if that is still shown. */
+    page.renew = (anew) => {
+      const i = sections.findIndex((s) => s.file === anew.file);
+      if (i < 0) return;
+      sections[i].element.replaceWith(anew.element);
+      sections[i] = anew;
+      refresh();
+    };
     const banner = el("div", { class: "banner", role: "status", hidden: true }, el("span", {}),
       el("button", { type: "button", on: { click: () => page.reload() } }, "Reload"));
     page.check = watch(page, banner);

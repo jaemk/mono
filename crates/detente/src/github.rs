@@ -298,6 +298,8 @@ async fn refusal(answer: Response) -> Error {
     match (status.as_u16(), wait) {
         (401, _) => Error::SignedOut,
         (404 | 410, _) => Error::NotFound,
+        // It has a diff, of more lines or files than it writes out.
+        (406, _) => Error::TooLarge,
         (_, Some(wait)) => Error::RateLimited(wait),
         _ => {
             let body = body_of(answer).await.unwrap_or_default();
@@ -574,6 +576,14 @@ pub async fn get_html(state: &Resources, token: &str, path: &str) -> Result<Stri
     let answer = get_as(state, token, path, "application/vnd.github.html", WAIT).await?;
     let html = all_of(answer, RAW_LIMIT).await?;
     Ok(String::from_utf8_lossy(&html).into_owned())
+}
+
+/// The changes of the pull request at `path` as git writes them, when they are no more than `RAW_LIMIT`.
+pub async fn get_diff(state: &Resources, token: &str, path: &str) -> Result<String, Error> {
+    let answer = get_as(state, token, path, "application/vnd.github.diff", WAIT).await?;
+    let _held = state.whole.acquire().await;
+    let diff = all_of(answer, RAW_LIMIT).await?;
+    Ok(String::from_utf8_lossy(&diff).into_owned())
 }
 
 /// The tree at `path` as GitHub writes it, when it is no more than `TREE_LIMIT`.

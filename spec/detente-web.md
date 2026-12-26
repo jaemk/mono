@@ -1042,3 +1042,10 @@ Under "Reviewers", how a review stands leads to what its author wrote with it in
 they wrote last. Beside it, and at the end of each review with a text, are the comments its author began on the lines
 ("5 comments, 2 open"), which lead to the first open one. A comment on a file that is no longer changed is on GitHub,
 which the page then says.
+
+### DWEB-139
+GitHub lists a file with more than about 3000 changed lines without its patch. The page says so, with its threads in
+the order of their lines, and "Load the diff" reads it: the server takes the patch of that one file from the diff of the
+whole pull request (`/patch?path=`), which is one of the larger reads and 10 MiB at most (DWEB-38). Where GitHub does
+not write that diff out the page says that it is too large, beside the link to GitHub. The rows of a file opened by a
+tap are made a few hundred at a time, so that the page can be used while those of a long one are made.
