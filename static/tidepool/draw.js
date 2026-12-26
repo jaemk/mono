@@ -251,6 +251,142 @@ function barnacle(variant, empty) {
   });
 }
 
+const LIMPET = [
+  ["#8d8468", "#c9bf9d", "#4a3b28"],
+  ["#7b7a63", "#b9b596", "#3a3324"],
+  ["#93795a", "#d2b78e", "#4f3521"],
+];
+
+/** A tortoiseshell limpet 100 long, front to the right. */
+function limpet(variant, empty) {
+  return sprite(`limpet${variant}${empty}`, 120, (c) => {
+    const [body, light, dark] = LIMPET[variant];
+    const outline = () => {
+      c.beginPath();
+      c.ellipse(0, 0, 50, 40, 0, 0, TAU);
+    };
+    // The top of the cone sits a little toward the front.
+    const [tx, ty] = [9, -2];
+    const shade = c.createRadialGradient(tx - 6, ty - 8, 2, 0, 0, 52);
+    shade.addColorStop(0, light);
+    shade.addColorStop(0.55, body);
+    shade.addColorStop(1, dark);
+    c.fillStyle = empty ? "#d9d4c4" : shade;
+    outline();
+    c.fill();
+    c.save();
+    c.clip();
+    if (empty) {
+      const inside = c.createRadialGradient(tx, ty, 3, 0, 0, 48);
+      inside.addColorStop(0, "rgba(92,58,34,0.9)");
+      inside.addColorStop(0.45, "rgba(170,140,110,0.5)");
+      inside.addColorStop(1, "rgba(255,255,255,0)");
+      c.fillStyle = inside;
+      outline();
+      c.fill();
+    } else {
+      // Rays from the top, broken into checks.
+      const rays = 22;
+      for (let i = 0; i < rays; i++) {
+        const turn = (i / rays) * TAU + 0.1 * dice(variant + 90, i);
+        for (let k = 0; k < 4; k++) {
+          if (dice(variant + 91, i * 5 + k) < 0.38) continue;
+          const [from, to] = [0.24 + k * 0.2, 0.24 + k * 0.2 + 0.17];
+          const [ex, ey] = [cos(turn) * 50, sin(turn) * 40];
+          c.strokeStyle = dark;
+          c.globalAlpha = 0.4 + 0.35 * dice(variant + 92, i * 5 + k);
+          c.lineWidth = 2 + 5 * to;
+          c.beginPath();
+          c.moveTo(mix(tx, ex, from), mix(ty, ey, from));
+          c.lineTo(mix(tx, ex, to), mix(ty, ey, to));
+          c.stroke();
+        }
+      }
+      c.globalAlpha = 0.3;
+      c.strokeStyle = dark;
+      c.lineWidth = 1;
+      for (const k of [0.4, 0.6, 0.8]) {
+        c.beginPath();
+        c.ellipse(mix(tx, 0, k), mix(ty, 0, k), 50 * k, 40 * k, 0, 0, TAU);
+        c.stroke();
+      }
+      c.globalAlpha = 0.8;
+      c.fillStyle = light;
+      c.beginPath();
+      c.arc(tx, ty, 4.5, 0, TAU);
+      c.fill();
+    }
+    c.restore();
+    c.strokeStyle = empty ? "#8a7d66" : dark;
+    c.lineWidth = 2.4;
+    outline();
+    c.stroke();
+  });
+}
+
+/** Slate feathers with pale edges, from the shoulder back to the tail. */
+function feathers(c, rows, wide, long, seed) {
+  for (let row = rows - 1; row >= 0; row--) {
+    const t = row / (rows - 1);
+    const across = 3 + Math.round(3 * sin(PI * (0.2 + 0.65 * t)));
+    for (let i = 0; i < across; i++) {
+      const side = across === 1 ? 0 : (i / (across - 1)) * 2 - 1;
+      const x = long * (0.4 - 0.85 * t);
+      const y = side * wide * sin(PI * (0.22 + 0.6 * t)) * 0.84;
+      const tone = 44 + 30 * dice(seed, row * 9 + i);
+      c.fillStyle = `rgb(${tone + 8},${tone + 2},${tone + 12})`;
+      c.strokeStyle = "rgba(196,188,196,0.26)";
+      c.lineWidth = long * 0.009;
+      c.beginPath();
+      c.ellipse(x, y, long * 0.15, wide * 0.2, side * -0.12, 0, TAU);
+      c.fill();
+      c.beginPath();
+      c.ellipse(x, y, long * 0.15, wide * 0.2, side * -0.12, PI / 2, (3 * PI) / 2);
+      c.stroke();
+    }
+  }
+}
+
+/** A purple sandpiper's body, 100 from breast to tail, without its head. */
+function bird(variant) {
+  return sprite(`bird${variant}`, 130, (c) => {
+    // The tail, under the wing tips.
+    c.fillStyle = "#2e2a30";
+    c.beginPath();
+    c.moveTo(-34, -9);
+    c.quadraticCurveTo(-58, -7, -60, 0);
+    c.quadraticCurveTo(-58, 7, -34, 9);
+    c.fill();
+    const shade = c.createRadialGradient(10, -8, 4, 0, 0, 52);
+    shade.addColorStop(0, "#77707b");
+    shade.addColorStop(0.6, "#544e59");
+    shade.addColorStop(1, "#35313a");
+    c.fillStyle = shade;
+    c.beginPath();
+    c.moveTo(44, 0);
+    c.bezierCurveTo(42, 20, 16, 27, -10, 22);
+    c.bezierCurveTo(-32, 17, -46, 8, -54, 2);
+    c.lineTo(-54, -2);
+    c.bezierCurveTo(-46, -8, -32, -17, -10, -22);
+    c.bezierCurveTo(16, -27, 42, -20, 44, 0);
+    c.closePath();
+    c.fill();
+    c.save();
+    c.clip();
+    feathers(c, 8, 26, 88, variant + 500);
+    c.restore();
+    // The folded wings meet over the back.
+    c.strokeStyle = "rgba(20,17,24,0.7)";
+    c.lineWidth = 1.6;
+    c.beginPath();
+    for (const side of [1, -1]) {
+      c.moveTo(22, side * 5);
+      c.quadraticCurveTo(-14, side * 7, -52, side * 1);
+    }
+    c.stroke();
+  });
+}
+
 // ---- the animals
 
 const draw = {
@@ -289,6 +425,7 @@ const draw = {
     c.globalAlpha = 0.92;
     if (a.grewIt === "mussel") stamp(c, mussel("empty", 0), a.size / 100);
     else if (a.grewIt === "barnacle") stamp(c, barnacle(a.id % 5, true), a.size / 90);
+    else if (a.grewIt === "limpet") stamp(c, limpet(0, true), a.size / 100);
     else {
       stamp(c, snail(a.grewIt, variantOf(a.grewIt, a.id)), a.size / 88);
       c.fillStyle = "rgba(10,8,6,0.75)";
@@ -448,7 +585,213 @@ const draw = {
   husk(c, a, scene) {
     c.rotate(a.heading + PI / 2);
     c.globalAlpha = 0.6;
-    crab(c, a, scene, true);
+    (a.grewIt === "shorecrab" ? shoreCrab : crab)(c, a, scene, true);
+  },
+
+  shorecrab(c, a, scene) {
+    c.rotate(a.heading + PI / 2);
+    shoreCrab(c, a, scene, false);
+  },
+
+  limpet(c, a, scene) {
+    c.rotate(a.heading);
+    const s = a.size;
+    if (a.doing === "graze" || a.doing === "seek") {
+      // Lifted off the rock a little, with its head out.
+      c.fillStyle = "#b9ad8c";
+      c.beginPath();
+      c.ellipse(s * 0.44, 0, s * 0.13, s * 0.14, 0, 0, TAU);
+      c.fill();
+      c.strokeStyle = "#cfc4a4";
+      c.lineWidth = s * 0.035;
+      c.lineCap = "round";
+      c.beginPath();
+      for (const side of [1, -1]) {
+        c.moveTo(s * 0.5, side * s * 0.07);
+        c.lineTo(s * 0.68, side * s * (0.15 + 0.03 * sin(scene.time * 0.8 + a.id + side)));
+      }
+      c.stroke();
+    }
+    stamp(c, limpet(a.id % LIMPET.length, false), s / 100);
+  },
+
+  lumpfish(c, a, scene) {
+    c.rotate(a.heading);
+    const s = a.size;
+    const [body, light, dark] = pick(
+      [
+        ["#6f8f4e", "#b3c777", "#3f5a30"],
+        ["#8d8a45", "#cdc67a", "#55522a"],
+        ["#5b8a7c", "#a0c9b4", "#335248"],
+      ],
+      a.id,
+      11,
+    );
+    const still = a.doing === "rest";
+    const beat = sin(scene.time * (still ? 1.2 : 13) + a.id) * (still ? 0.12 : 0.5);
+    // Tail and fins, thin enough to see through.
+    c.fillStyle = light;
+    c.globalAlpha = 0.6;
+    c.save();
+    c.translate(-s * 0.34, 0);
+    c.rotate(beat);
+    c.beginPath();
+    c.moveTo(0, -s * 0.05);
+    c.quadraticCurveTo(-s * 0.16, -s * 0.12, -s * 0.21, -s * 0.05);
+    c.lineTo(-s * 0.21, s * 0.05);
+    c.quadraticCurveTo(-s * 0.16, s * 0.12, 0, s * 0.05);
+    c.fill();
+    c.restore();
+    for (const side of [1, -1]) {
+      const fan = 0.16 * sin(scene.time * (still ? 2.4 : 11) + a.id + side);
+      c.beginPath();
+      c.ellipse(s * 0.06, side * s * 0.29, s * 0.13, s * 0.08, side * (2.2 + fan), 0, TAU);
+      c.fill();
+    }
+    c.globalAlpha = 1;
+    // Nearly a ball.
+    const shade = c.createRadialGradient(s * 0.06, -s * 0.09, s * 0.02, 0, 0, s * 0.42);
+    shade.addColorStop(0, light);
+    shade.addColorStop(0.55, body);
+    shade.addColorStop(1, dark);
+    c.fillStyle = shade;
+    c.beginPath();
+    c.moveTo(s * 0.45, 0);
+    c.bezierCurveTo(s * 0.43, s * 0.23, s * 0.2, s * 0.31, 0, s * 0.27);
+    c.bezierCurveTo(-s * 0.2, s * 0.22, -s * 0.3, s * 0.07, -s * 0.37, s * 0.05);
+    c.lineTo(-s * 0.37, -s * 0.05);
+    c.bezierCurveTo(-s * 0.3, -s * 0.07, -s * 0.2, -s * 0.22, 0, -s * 0.27);
+    c.bezierCurveTo(s * 0.2, -s * 0.31, s * 0.43, -s * 0.23, s * 0.45, 0);
+    c.fill();
+    // Rows of bumps, and the crest along its back.
+    for (const [y, count, size] of [
+      [0, 6, 0.032],
+      [0.1, 5, 0.022],
+      [-0.1, 5, 0.022],
+      [0.19, 4, 0.02],
+      [-0.19, 4, 0.02],
+    ])
+      for (let i = 0; i < count; i++) {
+        const x = s * (0.2 - (i / count) * 0.5);
+        const row = s * y * (1 - max(0, -x / s) * 1.7);
+        c.fillStyle = dark;
+        c.beginPath();
+        c.arc(x - s * 0.008, row + s * 0.008, s * size, 0, TAU);
+        c.fill();
+        c.fillStyle = light;
+        c.beginPath();
+        c.arc(x, row, s * size * 0.7, 0, TAU);
+        c.fill();
+      }
+    for (const side of [1, -1]) {
+      c.fillStyle = "#e9c46a";
+      c.beginPath();
+      c.arc(s * 0.3, side * s * 0.17, s * 0.065, 0, TAU);
+      c.fill();
+      c.fillStyle = "#14110c";
+      c.beginPath();
+      c.arc(s * 0.315, side * s * 0.18, s * 0.038, 0, TAU);
+      c.fill();
+    }
+  },
+
+  sandpiper(c, a, scene) {
+    c.rotate(a.heading);
+    const flying = a.moving > 1;
+    const up = flying ? a.moving - 1 : 0;
+    const s = a.size * (1 + 0.45 * up);
+    const step = a.stride * 0.09;
+    const walking = a.moving === 1;
+    const orange = "#d98a2b";
+    c.lineCap = "round";
+    c.lineJoin = "round";
+    if (flying) {
+      // Open wings, dark along the tips and with a white bar.
+      const flap = 0.62 + 0.38 * sin(scene.time * 46);
+      for (const side of [1, -1]) {
+        c.save();
+        c.scale(1, side * flap);
+        c.fillStyle = "#3a353f";
+        c.beginPath();
+        c.moveTo(s * 0.24, s * 0.06);
+        c.quadraticCurveTo(s * 0.34, s * 0.42, s * 0.02, s * 0.92);
+        c.quadraticCurveTo(-s * 0.1, s * 0.5, -s * 0.2, s * 0.08);
+        c.closePath();
+        c.fill();
+        c.strokeStyle = "rgba(240,238,236,0.85)";
+        c.lineWidth = s * 0.028;
+        c.beginPath();
+        c.moveTo(-s * 0.08, s * 0.16);
+        c.quadraticCurveTo(s * 0.06, s * 0.44, s * 0.0, s * 0.76);
+        c.stroke();
+        c.restore();
+      }
+    } else {
+      for (const side of [1, -1]) {
+        const swing = walking ? sin(step + (side > 0 ? 0 : PI)) * 0.13 : side * 0.03;
+        const [fx, fy] = [s * (0.03 + swing), side * s * 0.125];
+        c.strokeStyle = orange;
+        c.lineWidth = s * 0.018;
+        c.beginPath();
+        c.moveTo(-s * 0.02, side * s * 0.05);
+        c.lineTo(fx, fy);
+        for (const toe of [-0.5, 0, 0.5]) {
+          c.moveTo(fx, fy);
+          c.lineTo(fx + s * 0.075 * cos(toe), fy + s * 0.075 * sin(toe));
+        }
+        c.stroke();
+      }
+    }
+    c.save();
+    c.translate(-s * 0.1, 0);
+    stamp(c, bird(a.id % 3), (s * 0.68) / 100);
+    c.restore();
+    // It looks around as it stands, and pecks as it goes for something.
+    const busy = a.doing === "seek" || a.doing === "eat";
+    const peck = busy && !flying ? max(0, sin(scene.time * 5)) * 0.05 : 0;
+    const look = flying || busy ? 0 : 0.35 * sin(scene.time * 0.7 + a.id) * abs(sin(scene.time * 0.31));
+    c.translate(s * 0.17, 0);
+    c.rotate(look);
+    c.translate(s * peck, 0);
+    // The neck fades into the back.
+    const neck = c.createRadialGradient(s * 0.05, 0, s * 0.03, s * 0.02, 0, s * 0.13);
+    neck.addColorStop(0, "#5a525e");
+    neck.addColorStop(0.55, "#514a55");
+    neck.addColorStop(1, "rgba(76,69,80,0)");
+    c.fillStyle = neck;
+    c.beginPath();
+    c.ellipse(s * 0.02, 0, s * 0.13, s * 0.1, 0, 0, TAU);
+    c.fill();
+    const head = c.createRadialGradient(s * 0.1, -s * 0.03, 0, s * 0.1, 0, s * 0.09);
+    head.addColorStop(0, "#7d7580");
+    head.addColorStop(1, "#454049");
+    c.fillStyle = head;
+    c.beginPath();
+    c.ellipse(s * 0.1, 0, s * 0.082, s * 0.066, 0, 0, TAU);
+    c.fill();
+    // The bill: orange at the base, dark and a little bent at the tip.
+    c.strokeStyle = orange;
+    c.lineWidth = s * 0.026;
+    c.beginPath();
+    c.moveTo(s * 0.17, 0);
+    c.lineTo(s * 0.23, 0);
+    c.stroke();
+    c.strokeStyle = "#2a231f";
+    c.lineWidth = s * 0.018;
+    c.beginPath();
+    c.moveTo(s * 0.23, 0);
+    c.quadraticCurveTo(s * 0.29, 0, s * 0.33, s * 0.006);
+    c.stroke();
+    for (const side of [1, -1]) {
+      c.fillStyle = "#e6e1e4";
+      c.beginPath();
+      c.arc(s * 0.125, side * s * 0.05, s * 0.014, 0, TAU);
+      c.fill();
+      c.fillStyle = "#0e0c10";
+      c.beginPath();
+      c.arc(s * 0.127, side * s * 0.051, s * 0.01, 0, TAU);
+      c.fill();
+    }
   },
 
   hermit(c, a, scene) {
@@ -934,6 +1277,126 @@ function crab(c, a, scene, empty) {
   }
 }
 
+/** An Asian shore crab, facing up: a square shell, three teeth, banded legs. */
+function shoreCrab(c, a, scene, empty) {
+  const s = a.size;
+  const [shell, light, dark] = pick(
+    [
+      ["#6a4038", "#a97a62", "#331c1c"],
+      ["#5a4a34", "#998560", "#2b2217"],
+      ["#5b3a4a", "#94707c", "#2c1a24"],
+    ],
+    a.id,
+    12,
+  );
+  const low = a.doing === "hide" || empty;
+  const step = a.stride * 0.16;
+  c.lineCap = "round";
+  c.lineJoin = "round";
+  for (const side of [1, -1])
+    for (let i = 0; i < 4; i++) {
+      const swing = a.moving && !empty ? sin(step + i * 1.7 + (side > 0 ? 0 : PI)) : 0;
+      const turn = 0.42 - i * 0.4 + swing * 0.16;
+      const [hx, hy] = [side * s * 0.38, s * (-0.08 + i * 0.12)];
+      const out = low ? 0.28 : 0.4;
+      const [kx, ky] = [hx + side * s * out * cos(turn), hy - s * out * sin(turn) - s * 0.05];
+      const tip = turn - 0.7;
+      const reach = (low ? 0.22 : 0.38) + swing * 0.03;
+      const [ex, ey] = [kx + side * s * reach * cos(tip), ky - s * reach * sin(tip)];
+      // Light, with dark bands over it.
+      for (const [color, dash] of [
+        [light, []],
+        [dark, [s * 0.05, s * 0.11]],
+      ]) {
+        c.strokeStyle = color;
+        c.setLineDash(dash);
+        c.lineCap = dash.length ? "butt" : "round";
+        c.lineWidth = s * 0.075;
+        c.beginPath();
+        c.moveTo(hx, hy);
+        c.lineTo(kx, ky);
+        c.stroke();
+        c.lineWidth = s * 0.042;
+        c.beginPath();
+        c.moveTo(kx, ky);
+        c.lineTo(ex, ey);
+        c.stroke();
+      }
+      c.setLineDash([]);
+      c.lineCap = "round";
+    }
+  for (const side of [1, -1]) {
+    if (!empty && a.claw === (side < 0 ? 1 : 2)) continue;
+    const eat = a.doing === "eat" ? 0.1 * sin(scene.time * 2.4 + side) : 0;
+    const [cx, cy] = [side * s * (0.24 + eat), -s * (0.6 - abs(eat))];
+    c.strokeStyle = shell;
+    c.lineWidth = s * 0.13;
+    c.beginPath();
+    c.moveTo(side * s * 0.32, -s * 0.2);
+    c.lineTo(side * s * 0.46, -s * 0.42);
+    c.lineTo(cx, cy);
+    c.stroke();
+    c.save();
+    c.translate(cx, cy);
+    c.scale(side, 1);
+    c.rotate(-0.35);
+    c.fillStyle = light;
+    c.beginPath();
+    c.ellipse(-s * 0.04, 0, s * 0.18, s * 0.13, 0, 0, TAU);
+    c.fill();
+    speckle(c, a.id + 500, 9, s * 0.1, dark, s * 0.018);
+    c.fillStyle = dark;
+    const gape = 0.035 + (a.doing === "eat" ? 0.03 * (1 + sin(scene.time * 3 + side)) : 0.015);
+    for (const jaw of [1, -1]) {
+      c.beginPath();
+      c.moveTo(-s * 0.15, jaw * s * 0.1);
+      c.quadraticCurveTo(-s * 0.31, jaw * s * 0.11, -s * 0.34, jaw * s * gape);
+      c.quadraticCurveTo(-s * 0.25, jaw * s * 0.02, -s * 0.15, jaw * s * 0.01);
+      c.fill();
+    }
+    c.restore();
+  }
+  const edge = [
+    [0.27, -0.37],
+    [0.4, -0.36],
+    [0.41, -0.27],
+    [0.47, -0.26],
+    [0.46, -0.16],
+    [0.5, -0.14],
+    [0.46, -0.02],
+  ];
+  c.beginPath();
+  c.moveTo(0, -s * 0.36);
+  for (const [x, y] of edge) c.lineTo(x * s, y * s);
+  c.bezierCurveTo(s * 0.43, s * 0.2, s * 0.36, s * 0.36, s * 0.24, s * 0.38);
+  c.lineTo(-s * 0.24, s * 0.38);
+  c.bezierCurveTo(-s * 0.36, s * 0.36, -s * 0.43, s * 0.2, -s * 0.46, -s * 0.02);
+  for (const [x, y] of [...edge].reverse().slice(1)) c.lineTo(-x * s, y * s);
+  c.closePath();
+  const shade = c.createRadialGradient(-s * 0.08, -s * 0.12, s * 0.02, 0, 0, s * 0.56);
+  shade.addColorStop(0, light);
+  shade.addColorStop(0.5, shell);
+  shade.addColorStop(1, dark);
+  c.fillStyle = shade;
+  c.fill();
+  c.strokeStyle = dark;
+  c.lineWidth = s * 0.016;
+  c.stroke();
+  c.save();
+  c.clip();
+  speckle(c, a.id + 600, 26, s * 0.46, "rgba(30,12,14,0.45)", s * 0.028);
+  speckle(c, a.id + 700, 16, s * 0.42, "rgba(236,214,186,0.4)", s * 0.016);
+  c.restore();
+  if (empty) return;
+  // The eyes are far apart, at the corners.
+  c.fillStyle = "#0f0b0a";
+  for (const side of [1, -1]) {
+    c.beginPath();
+    c.arc(side * s * 0.27, -s * 0.39, s * 0.034, 0, TAU);
+    c.fill();
+  }
+}
+
 /** From the bottom up. */
 const ORDER = [
   "barnacle",
@@ -942,6 +1405,7 @@ const ORDER = [
   "husk",
   "anemone",
   "urchin",
+  "limpet",
   "periwinkle",
   "whelk",
   "star",
@@ -949,8 +1413,11 @@ const ORDER = [
   "hermit",
   "shrimp",
   "fish",
+  "shorecrab",
   "crab",
   "weed",
+  "lumpfish",
+  "sandpiper",
 ];
 
 /**

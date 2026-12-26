@@ -29,7 +29,7 @@ const picture = document.createElement("canvas");
 const brush = picture.getContext("2d");
 
 /** Seconds that the first run through the pool's life takes. */
-const OPENING = 2.6;
+const OPENING = 4.5;
 /** The most pixels to draw, so that a large screen stays smooth. */
 const PIXELS = 2_600_000;
 const CLOSEST = 3.5;
@@ -41,12 +41,14 @@ let pool;
 let events = [];
 let animals = [];
 /** What is shown: the time, how fast it goes, and whether it is the present. */
-const show = { time: 0, speed: 1, live: true, minute: -1, opening: true };
+const show = { time: 0, speed: 1, live: true, minute: -1, opening: true, skip: false };
 /** The middle of what is on the screen, in millimeters. */
-const view = { x: WIDTH / 2, y: HEIGHT / 2, zoom: 1 };
+const view = { x: WIDTH / 2, y: HEIGHT / 2, zoom: 1, goal: 0 };
 const lamp = { x: WIDTH / 2, y: HEIGHT / 2, toX: WIDTH / 2, toY: HEIGHT / 2 };
 const opened = new Map();
 let chosen = 0;
+/** The ids that Next goes through, until the view is moved. */
+let tour = [];
 /** Whether an animal was ever chosen, which is what the hint is for. */
 let met = false;
 
@@ -62,12 +64,26 @@ const toScreen = (x, y) => [
   innerHeight / 2 + (y - view.y) * scale(),
 ];
 
+/** The zoom at which the whole pool can be seen. At 1 it fills the screen. */
+function farthest() {
+  const [top, bottom] = free();
+  const whole = Math.min(innerWidth / WIDTH, (bottom - top) / HEIGHT);
+  return Math.min(1, whole / Math.max(innerWidth / WIDTH, innerHeight / HEIGHT));
+}
+
 function keepInside() {
-  view.zoom = clamp(view.zoom, 1, CLOSEST);
-  const [w, h] = [innerWidth / scale() / 2, innerHeight / scale() / 2];
-  view.x = clamp(view.x, w, WIDTH - w);
-  // As far as it takes to see the lower edge above what covers the screen there.
-  view.y = clamp(view.y, h, HEIGHT - h + (innerHeight - free()[1]) / scale());
+  view.zoom = clamp(view.zoom, farthest(), CLOSEST);
+  const s = scale();
+  const [w, h] = [innerWidth / s / 2, innerHeight / s / 2];
+  view.x = 2 * w >= WIDTH ? WIDTH / 2 : clamp(view.x, w, WIDTH - w);
+  // As far as it takes to see both edges between what covers the screen there.
+  const [top, bottom] = free();
+  const [lo, hi] = [h - top / s, HEIGHT - h + (innerHeight - bottom) / s];
+  view.y = lo >= hi ? (lo + hi) / 2 : clamp(view.y, lo, hi);
+  for (const button of $("zoom").children) {
+    const closer = Number(button.dataset.zoom) > 1;
+    button.disabled = closer ? view.zoom >= CLOSEST - 0.01 : view.zoom <= farthest() + 0.005;
+  }
 }
 
 /** From where to where down the screen the pool is not covered. */
@@ -86,9 +102,28 @@ function lookAt(y) {
   keepInside();
 }
 
+/** What the buttons and keys do: gets there within a moment. */
+function zoomBy(by) {
+  view.goal = clamp((view.goal || view.zoom) * by, farthest(), CLOSEST);
+}
+
+function zoomOn(passed) {
+  if (!view.goal) return;
+  const rest = view.goal / view.zoom;
+  const by = calm.matches || Math.abs(rest - 1) < 0.004 ? rest : rest ** (1 - Math.exp(-passed * 11));
+  const goal = by === rest ? 0 : view.goal;
+  // Around the chosen animal, or else the middle.
+  const animal = chosen && animals.find((a) => a.id === chosen);
+  const [top, bottom] = free();
+  zoomAt(...(animal ? toScreen(animal.x, animal.y) : [innerWidth / 2, (top + bottom) / 2]), by);
+  view.goal = goal;
+}
+
 function zoomAt(px, py, by) {
+  view.goal = 0;
+  tour = [];
   const [x, y] = toPool(px, py);
-  view.zoom = clamp(view.zoom * by, 1, CLOSEST);
+  view.zoom = clamp(view.zoom * by, farthest(), CLOSEST);
   view.x = x - (px - innerWidth / 2) / scale();
   view.y = y - (py - innerHeight / 2) / scale();
   keepInside();
@@ -111,17 +146,20 @@ function resize() {
 
 function light(time) {
   const sun = sim.sun(time);
-  const [hours, minutes] = hourOf(time).split(":").map(Number);
-  const noon = ((hours + minutes / 60 - 6) / 12) * Math.PI;
   const day = smooth(-9, 10, sun);
   const direct = smooth(-1, 14, sun);
   const warm = smooth(2, 22, sun);
   const moon = sim.moonLit(time) * smooth(0, 25, sim.moon(time)) * (1 - smooth(-10, -3, sun));
-  const night = 1 - direct;
+  // The top of the screen is south, as in the view of the sky, so east is left.
+  const from = (azimuth) => [
+    -0.8 * Math.sin((azimuth * Math.PI) / 180),
+    0.8 * Math.cos((azimuth * Math.PI) / 180),
+  ];
+  const [day_, night_] = [from(sim.sunAzimuth(time)), from(moon > 0 ? sim.moonAzimuth(time) : 150)];
   return {
     sun: [
-      Math.cos(noon) * 0.85 * direct + 0.5 * night,
-      0.45,
+      mix(night_[0], day_[0], direct),
+      mix(night_[1], day_[1], direct),
       0.3 + Math.max(0, Math.sin((sun * Math.PI) / 180)),
     ],
     sunlight: [
@@ -136,7 +174,7 @@ function light(time) {
 }
 
 const NOON = {
-  sun: [0.35, 0.45, 0.75],
+  sun: [-0.35, -0.6, 0.75],
   sunlight: [1.18, 1.08, 0.94],
   skylight: [0.42, 0.5, 0.58],
 };
@@ -162,12 +200,16 @@ function frame(at) {
     // speed would flicker.
     const steps = Math.ceil((((present - pool.start) / 60) * passed) / OPENING);
     const goal = minuteOf(present);
-    show.minute = sim.go(goal, calm.matches ? undefined : Math.max(steps, 40));
+    // In parts also when nothing moves, so that the page can say how far it is.
+    const quick = calm.matches || show.skip;
+    show.minute = sim.go(goal, quick ? Math.max(steps, 2000) : Math.max(steps, 40));
     show.time = pool.start + show.minute * 60;
+    showStory(show.minute / goal);
     if (show.minute >= goal) {
       show.opening = false;
+      endStory();
       refreshLog();
-    }
+    } else if (quick) return;
   } else {
     if (show.live) show.time = present;
     else {
@@ -185,6 +227,7 @@ function frame(at) {
     water.setFilm(sim.film());
   }
 
+  zoomOn(passed);
   const live = show.speed === 1 && !show.opening;
   const part = show.opening ? 1 : clamp((show.time - pool.start) / 60 - (show.minute - 1), 0, 1);
   animals = sim.animals(part, live);
@@ -263,7 +306,67 @@ function paint(at, passed, part, live) {
     skylight: lights.skylight,
     lamp: [lamp.x, lamp.y, 185, lights.lamp * 1.5],
     gull,
+    zoomed: view.zoom < 1 ? 1 : 0,
   });
+}
+
+// ---- the pool's life so far, on opening the page
+
+function showStory(done) {
+  $("story-date").textContent = longDate(show.time);
+  $("story").querySelector("progress").value = done;
+}
+
+function endStory() {
+  $("story").hidden = true;
+  $("sky").hidden = $("zoom").hidden = $("meet").hidden = false;
+  if (document.activeElement === $("skip")) canvas.focus();
+  keepInside();
+}
+
+// ---- the sky
+
+const HORIZON = -0.83;
+
+/** Where something is in the picture of the sky, which looks south. */
+const inSky = (azimuth, altitude) => [((azimuth - 45) / 270) * 300, 52 - (altitude / 75) * 46];
+
+/** When the sun next rises or sets. */
+function sunCrossing(time) {
+  const up = sim.sun(time) > HORIZON;
+  let t = time;
+  while (sim.sun(t) > HORIZON === up) t += 60;
+  return t;
+}
+
+function showSky(time) {
+  const [hours, minutes] = hourOf(time).split(":").map(Number);
+  const midnight = time - (hours * 60 + minutes) * 60;
+  const way = [];
+  for (let t = midnight; t < midnight + 86_400; t += 900)
+    if (sim.sun(t) > -4) way.push(inSky(sim.sunAzimuth(t), sim.sun(t)).map((n) => n.toFixed(1)).join());
+  const sky = $("sky");
+  sky.querySelector(".way").setAttribute("d", `M${way.join("L")}`);
+
+  const place = (node, azimuth, altitude) => {
+    node.style.display = altitude > -9 && azimuth > 40 && azimuth < 320 ? "" : "none";
+    node.setAttribute("transform", `translate(${inSky(azimuth, altitude)})`);
+  };
+  const sun = sim.sun(time);
+  place(sky.querySelector(".sun"), sim.sunAzimuth(time), sun);
+  const moon = sky.querySelector(".moon");
+  place(moon, sim.moonAzimuth(time), sim.moon(time));
+  // The lit side of the moon: the right one while it grows.
+  const lit = sim.moonLit(time);
+  const side = sim.moonLit(time + 3600) > lit ? 1 : 0;
+  const bulge = 6 * Math.abs(1 - 2 * lit);
+  moon
+    .querySelector("path")
+    .setAttribute("d", `M0,-6A6,6 0 0 ${side} 0,6A${bulge},6 0 0 ${lit > 0.5 ? side : 1 - side} 0,-6Z`);
+
+  const share = smooth(-10, 8, sun) * 100;
+  sky.querySelector(".air").style.fill = `color-mix(in oklab, var(--shoal) ${share}%, #1d3040)`;
+  $("sun").textContent = `The sun ${sun > HORIZON ? "sets" : "rises"} at ${clockTime(sunCrossing(time))}.`;
 }
 
 // ---- words
@@ -282,6 +385,7 @@ function showTime() {
   $("time").setAttribute("aria-valuetext", label);
   $("status").textContent = status(show.time);
   $("hint").textContent = hint(show.time);
+  showSky(show.time);
   $("later").style.left = `${((now() - pool.start) / (pool.end - pool.start)) * 100}%`;
   if (chosen) showCard();
 }
@@ -386,8 +490,74 @@ function listEvents() {
 
 // ---- one animal
 
+/** What Next goes through, the liveliest first. */
+const TOUR = [
+  "sandpiper",
+  "crab",
+  "shorecrab",
+  "hermit",
+  "fish",
+  "lumpfish",
+  "star",
+  "slug",
+  "urchin",
+  "whelk",
+  "limpet",
+  "periwinkle",
+  "anemone",
+  "shrimp",
+  "mussel",
+  "barnacle",
+  "weed",
+  "husk",
+  "shell",
+];
+/** Of these there are many, and one is as good as another. */
+const ALIKE = ["mussel", "barnacle", "weed", "shell", "husk", "shrimp"];
+
+/** Whether an animal is off the screen or under a box. */
+const isCovered = (animal) =>
+  document.elementFromPoint(...toScreen(animal.x, animal.y)) !== canvas;
+
+/** All that is on the screen and not under a box. */
+function onScreen() {
+  const seen = animals.filter((a) => !isCovered(a));
+  return TOUR.flatMap((kind) => {
+    const all = seen.filter((a) => a.kind === kind).sort((a, b) => a.x - b.x);
+    return ALIKE.includes(kind) ? all.slice(0, 1) : all;
+  }).map((a) => a.id);
+}
+
+function step(by) {
+  if (!tour.length) tour = onScreen();
+  // Those that left or got eaten meanwhile are passed over.
+  const here = new Set(animals.map((a) => a.id));
+  tour = tour.filter((id) => here.has(id) || id === chosen);
+  if (!tour.length) return;
+  const at = tour.indexOf(chosen);
+  const list = tour;
+  choose(list[at < 0 ? (by > 0 ? 0 : list.length - 1) : (at + by + list.length) % list.length]);
+  tour = list;
+  showPlace();
+  const animal = animals.find((a) => a.id === chosen);
+  if (!animal) return;
+  [lamp.toX, lamp.toY] = [animal.x, animal.y];
+  if (isCovered(animal)) {
+    // The card came up over it, or it walked off.
+    view.x = animal.x;
+    lookAt(animal.y);
+  }
+}
+
+function showPlace() {
+  const at = tour.indexOf(chosen);
+  $("tour-place").textContent = at < 0 ? "" : `${at + 1} of ${tour.length}`;
+}
+
 function choose(id) {
   chosen = id;
+  tour = [];
+  showPlace();
   $("card").hidden = !id;
   $("mark").hidden = !id;
   if (!id) return keepInside();
@@ -484,6 +654,7 @@ function watch(event) {
   goTo(event.time - 5 * 60, 60);
   if (innerWidth < 640) toggleLog(false);
   choose(event.who || event.other);
+  view.goal = 0;
   view.zoom = Math.max(view.zoom, innerWidth < 640 ? 2 : 1.6);
   view.x = event.x;
   lookAt(event.y);
@@ -550,7 +721,13 @@ function drawTide() {
 
 function begin(time) {
   pool = sim.open(time);
-  Object.assign(show, { opening: true, live: true, speed: 1, minute: -1, time: pool.start });
+  Object.assign(show, { opening: true, skip: false, live: true, speed: 1, minute: -1, time: pool.start });
+  $("story-text").textContent =
+    `This pool began on ${longDate(pool.start)}. Here is its life up to now, sped up.`;
+  $("story").hidden = $("skip").hidden = false;
+  $("sky").hidden = $("zoom").hidden = $("meet").hidden = true;
+  $("status").textContent = $("hint").textContent = "";
+  showStory(0);
   events = [];
   statusMinute = painted = -1;
   settled = calm.matches ? 1 : 0;
@@ -565,38 +742,50 @@ function begin(time) {
 function bind() {
   const fingers = new Map();
   let moved = 0;
-  canvas.addEventListener("pointerdown", (event) => {
-    canvas.setPointerCapture(event.pointerId);
-    fingers.set(event.pointerId, [event.clientX, event.clientY]);
+  // One finger of a pinch may be on a box, so all of them count.
+  document.addEventListener("pointerdown", (event) => {
+    const onPool = event.target === canvas;
+    if (!onPool && event.pointerType !== "touch") return;
+    if (onPool) canvas.setPointerCapture(event.pointerId);
+    fingers.set(event.pointerId, [event.clientX, event.clientY, onPool]);
     moved = fingers.size > 1 ? 100 : 0;
+    if (!onPool) return;
     [lamp.toX, lamp.toY] = toPool(event.clientX, event.clientY);
   });
-  canvas.addEventListener("pointermove", (event) => {
+  document.addEventListener("pointermove", (event) => {
     const { clientX: x, clientY: y } = event;
     const was = fingers.get(event.pointerId);
+    if (!was && event.target !== canvas) return;
     if (!was) canvas.classList.toggle("over", Boolean(animalAt(x, y)));
     if (was) {
       const others = [...fingers].filter(([id]) => id !== event.pointerId);
-      if (others.length) {
+      if (others.length && (was[2] || others[0][1][2])) {
         const [ox, oy] = others[0][1];
         const [before, after] = [Math.hypot(was[0] - ox, was[1] - oy), Math.hypot(x - ox, y - oy)];
         if (before > 0) zoomAt((x + ox) / 2, (y + oy) / 2, after / before);
-      } else {
+      } else if (was[2]) {
+        tour = [];
         view.x -= (x - was[0]) / scale();
         view.y -= (y - was[1]) / scale();
         keepInside();
       }
       moved += Math.hypot(x - was[0], y - was[1]);
-      fingers.set(event.pointerId, [x, y]);
+      fingers.set(event.pointerId, [x, y, was[2]]);
+      if (!was[2]) return;
     }
     [lamp.toX, lamp.toY] = toPool(x, y);
   });
   const lift = (event) => {
-    const tapped = fingers.delete(event.pointerId) && moved < 8 && event.type === "pointerup";
+    const onPool = fingers.get(event.pointerId)?.[2];
+    fingers.delete(event.pointerId);
+    const tapped = onPool && moved < 8 && event.type === "pointerup";
     if (tapped) choose(animalAt(event.clientX, event.clientY)?.id ?? 0);
   };
-  canvas.addEventListener("pointerup", lift);
-  canvas.addEventListener("pointercancel", lift);
+  document.addEventListener("pointerup", lift);
+  document.addEventListener("pointercancel", lift);
+  // Safari on a phone zooms the page itself when only one of the fingers is on the pool.
+  for (const type of ["gesturestart", "gesturechange"])
+    document.addEventListener(type, (event) => event.preventDefault());
   canvas.addEventListener(
     "wheel",
     (event) => {
@@ -606,10 +795,29 @@ function bind() {
     { passive: false },
   );
   addEventListener("keydown", (event) => {
-    if (event.key !== "Escape") return;
-    if (chosen) choose(0);
-    else toggleLog(false);
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.key === "+" || event.key === "=") zoomBy(1.6);
+    else if (event.key === "-") zoomBy(1 / 1.6);
+    else if (event.key === "Escape") {
+      if (chosen) choose(0);
+      else toggleLog(false);
+    }
   });
+  // The arrow keys move the view while the pool has the focus.
+  canvas.addEventListener("keydown", (event) => {
+    const way = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+    if (!way) return;
+    event.preventDefault();
+    view.x += (way[0] * 80) / scale();
+    view.y += (way[1] * 80) / scale();
+    keepInside();
+  });
+  for (const button of $("zoom").children)
+    button.addEventListener("click", () => zoomBy(Number(button.dataset.zoom)));
+  for (const button of document.querySelectorAll("[data-step]"))
+    button.addEventListener("click", () => step(Number(button.dataset.step)));
+  $("meet").addEventListener("click", () => step(1));
+  $("skip").addEventListener("click", () => (show.skip = true));
   $("time").addEventListener("input", () => {
     const time = pool.start + Number($("time").value) * 60;
     if (time >= now() - 60) goLive();
@@ -638,6 +846,7 @@ function bind() {
 }
 
 function fail(text) {
+  $("story").hidden = true;
   $("trouble").textContent = text;
   $("trouble").hidden = false;
 }

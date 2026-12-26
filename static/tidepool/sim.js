@@ -23,6 +23,10 @@ export const KINDS = [
   "slug",
   "shell",
   "husk",
+  "limpet",
+  "lumpfish",
+  "shorecrab",
+  "sandpiper",
 ];
 
 /** In the order of `Doing` in src/animal.rs. */
@@ -78,6 +82,9 @@ export async function load(bytes) {
     swell: wasm.swell,
     sun: wasm.sun,
     moon: wasm.moon,
+    /** Which way they are, in degrees: 90 is east, 180 south, 270 west. */
+    sunAzimuth: wasm.sun_azimuth,
+    moonAzimuth: wasm.moon_azimuth,
     moonLit: wasm.moon_lit,
     gull: wasm.gull,
     fingerprint: () => BigInt.asUintN(64, wasm.fingerprint()).toString(16).padStart(16, "0"),

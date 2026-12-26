@@ -19,10 +19,39 @@
     <header class="paper">
       <h1>Tide pool</h1>
       <p id="status"></p>
+      <div id="sky" hidden>
+        <svg viewBox="0 0 300 64" role="img" aria-labelledby="sun">
+          <rect class="air" width="300" height="64" />
+          <path class="way" />
+          <g class="moon">
+            <circle r="6.5" />
+            <path />
+          </g>
+          <circle class="sun" r="7.5" />
+          <rect class="ground" y="52" width="300" height="12" />
+        </svg>
+        <div aria-hidden="true"><span>East</span><span>South</span><span>West</span></div>
+        <p id="sun"></p>
+      </div>
       <p id="hint"></p>
       <p id="news"></p>
-      <button id="open-log" aria-expanded="false" aria-controls="log">Read the log</button>
+      <div id="actions">
+        <button id="open-log" aria-expanded="false" aria-controls="log">Read the log</button>
+        <button id="meet" hidden>Meet the animals</button>
+      </div>
     </header>
+
+    <div id="zoom" class="paper" role="group" aria-label="Zoom" hidden>
+      <button data-zoom="1.6" aria-label="Zoom in" title="Zoom in (+)">+</button>
+      <button data-zoom="0.625" aria-label="Zoom out" title="Zoom out (-)">&minus;</button>
+    </div>
+
+    <section id="story" class="paper" aria-label="The pool so far">
+      <p id="story-text" role="status">Loading the pool</p>
+      <p id="story-date"></p>
+      <progress max="1" value="0" aria-label="How far the replay is"></progress>
+      <button id="skip" hidden>Skip to now</button>
+    </section>
 
     <aside id="log" class="paper" aria-label="Log" hidden>
       <button class="close" aria-label="Close the log">Close</button>
@@ -35,7 +64,12 @@
     </aside>
 
     <section id="card" class="paper" aria-label="An animal" hidden>
-      <button class="close" aria-label="Close">Close</button>
+      <div class="tour">
+        <button data-step="-1">Previous</button>
+        <button data-step="1">Next</button>
+        <span id="tour-place"></span>
+        <button class="close" aria-label="Close">Close</button>
+      </div>
       <h2></h2>
       <p id="card-now"></p>
       <p id="card-facts"></p>

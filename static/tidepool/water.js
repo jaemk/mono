@@ -119,6 +119,7 @@ uniform sampler2D rock, heights, film, animals;
 uniform vec2 corner;    // of the view, in millimeters
 uniform vec2 span;      // of the view, in millimeters
 uniform float time, level, wetline, swell, calm;
+uniform float zoomed;   // 1 when more than the rock is in view
 uniform vec3 sun, sunlight, skylight; // where it is, and its color and the sky's
 uniform vec4 lamp;      // place in millimeters, reach, strength
 uniform vec4 gull;      // place in millimeters, heading, strength
@@ -260,6 +261,10 @@ void main() {
   float foam = smoothstep(0.60, 0.72, rough(p * 0.02 + vec2(time * 0.10, -time * 0.06) + lean * 0.15));
   foam *= smoothstep(70.0, 0.0, depth) * under * smoothstep(0.35, 0.6, noise(p * 0.22 + time * 0.3));
   seen = mix(seen, (sunlight + skylight) * 0.72 + warm * 0.4, clamp(foam * wash, 0.0, 0.85));
+
+  // Past the edge of the rock, which shows when zoomed out.
+  vec2 past = max(-p, p - vec2(${WIDTH}.0, ${HEIGHT}.0));
+  seen = mix(seen, vec3(0.006, 0.030, 0.028), smoothstep(-22.0, 0.0, max(past.x, past.y)) * zoomed);
 
   seen = seen / (1.0 + 0.22 * seen);
   color = vec4(pow(seen, vec3(1.0 / 1.45)), 1.0);
