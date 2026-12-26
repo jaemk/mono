@@ -487,7 +487,8 @@ shows what was there, as far down as it was left.
   markup is shown as GitHub renders it, with links and images of the repository leading here, or
   as its text. Images are shown. A file can be copied, and opened as it is ("Raw").
 - The last commit that changed what is shown, linked.
-- Files over 512 KB or not text, and submodules, get a link to GitHub.
+- Files over 512 KB or not text, and submodules, get a link to GitHub. A path that is not there, or could not be read,
+  is said under the heading, over the tree.
 - From 800px wide the tree is beside what it shows, and can be put away. Narrower, a file takes
   its place, and a button shows it again.
 

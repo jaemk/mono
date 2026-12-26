@@ -7770,8 +7770,10 @@
           return;
         }
         box.classList.remove("reading");
-        body.replaceChildren(el("div", { class: "pad" }, el("p", { role: "alert" }, error.message),
-          el("p", { class: "buttons" }, el("button", { type: "button", on: { click: () => open(path) } }, "Try again"), outside(onGitHub(), "Open on GitHub"))));
+        body.replaceChildren();
+        // Over the tree, which in a narrow window is longer than the screen.
+        said = [el("p", { role: "alert" }, error.message),
+          el("p", { class: "buttons" }, el("button", { type: "button", on: { click: () => open(path) } }, "Try again"), outside(onGitHub(), "Open on GitHub"))];
       }
       body.classList.remove("stale");
       const heading = el("h1", { class: "crumbs", tabindex: "-1" }, parts.length ? el("a", { href: to("") }, repo) : repo,

@@ -9065,7 +9065,10 @@ test("what cannot be shown of a repository says why, beside its tree", async () 
   const given = { ...code(), "/api/repo/o/r/tree?path=.gitignore": { file: { path: ".gitignore", size: 9000, text: null } } };
   const { view, window } = await page("/code/o/r?path=gone.rs", given);
   const says = () => view.querySelector(".what").textContent;
-  assert.match(says(), /There is no gone\.rs here\./);
+  // It is said under the heading, over the tree.
+  const wrong = () => view.querySelector(".about [role=alert]").textContent;
+  assert.equal(wrong(), "There is no gone.rs here.");
+  assert.equal(says(), "");
   assert.equal(nodesOf(view).length, 6);
   const go = async (name) => {
     nodeOf(view, name).click();
@@ -9078,11 +9081,12 @@ test("what cannot be shown of a repository says why, beside its tree", async () 
   // One that fails is asked for again.
   given["/api/repo/o/r/tree?path=a.rs"] = [502, { error: "down" }];
   await go("a.rs");
-  assert.match(says(), /down/);
+  assert.equal(wrong(), "down");
   given["/api/repo/o/r/tree?path=a.rs"] = code()["/api/repo/o/r/tree?path=a.rs"];
   button(view, "Try again").click();
   await settle(window);
   assert.equal(view.querySelectorAll(".ln").length, 3);
+  assert.equal(view.querySelector(".about [role=alert]"), null);
   given["/api/repo/o/r/tree?path=README.md"] = [401, { error: "signed out" }];
   await go("README.md");
   assert.match(view.querySelector("a.button").getAttribute("href"), /^\/login\?next=/);
@@ -9175,7 +9179,7 @@ test("a file shows as soon as it is read, and the tree once all files are listed
   // What is not a file waits for it.
   one.view.querySelector("h1 a").click();
   await settle(one.window);
-  assert.match(one.view.querySelector(".what").textContent, /GitHub is away/);
+  assert.match(one.view.querySelector(".about").textContent, /GitHub is away/);
   one.window.history.back();
   await settle(one.window);
   await settle(one.window);
