@@ -1674,11 +1674,14 @@
     };
     const said = el("p", { class: "pad small wait", role: "status" });
     const leaving = el("span", { role: "status" });
+    /** What the browser keeps for them under `key`, also from when it was not known who they are, or null. */
+    const theirs = (key) => (key.startsWith(`${me.login}/`) ? key.slice(me.login.length + 1)
+      : /^(?:(?:pending|writing):|(?:recent|searches|list|permissions-later)$)/.test(key) ? key : null);
     /** What is kept that was not sent yet, here or by another tab: it goes with the sign in. */
     const unsent = () => {
       try {
-        const kept = Object.entries(window.localStorage).filter(([key, kept]) => key.startsWith(`${me.login}/`) && !/^(?:\[\]|\{\}|null)$/.test(kept))
-          .map(([key]) => key.slice(me.login.length + 1)).filter((key) => /^(?:pending|writing):/.test(key));
+        const kept = Object.entries(window.localStorage).filter(([, kept]) => !/^(?:\[\]|\{\}|null)$/.test(kept))
+          .map(([key]) => theirs(key)).filter((key) => /^(?:pending|writing):/.test(key));
         // One of a file has its repository, branch, and path after this.
         const files = kept.filter((key) => /^writing:edit\/[^/]+\/[^/]+\//.test(key)).length;
         return [kept.length > files && "comments you have not sent", files > 0 && "changes to files you have not committed"].filter(Boolean).join(" and ");
@@ -1700,8 +1703,11 @@
       // their installations.
       try {
         for (const key of Object.keys(window.localStorage)) {
-          if (key.startsWith(`${me.login}/`)) window.localStorage.removeItem(key);
+          if (theirs(key) !== null) window.localStorage.removeItem(key);
         }
+        // Tells the other tabs, and leaves nothing of it.
+        window.localStorage.setItem(LEFT, "1");
+        window.localStorage.removeItem(LEFT);
       } catch { /* nothing was kept */ }
       forgetVisit();
       whoIs = null;
@@ -4350,7 +4356,16 @@
    * write over what the other keeps: the readers by name, of the page shown last.
    */
   const rereads = new Map();
-  window.addEventListener("storage", ({ key }) => {
+  /** What is put in the browser as one tab signs out: the others drop what they show and what they learned. */
+  const LEFT = "detente:left";
+  window.addEventListener("storage", ({ key, newValue }) => {
+    if (key === LEFT && newValue) {
+      forgetVisit();
+      whoIs = null;
+      for (const patience of unanswered) patience.abort();
+      start();
+      return;
+    }
     for (const [name, read] of rereads) if (key === null || key === name) read();
   });
 

@@ -810,10 +810,11 @@ async fn logout(
             tracing::warn!("detente sign out: {e:?}");
         }
     }
-    // Files read at a commit are held by the browser for a day (`raw_of`): not past this.
-    let forget = [(HeaderName::from_static("clear-site-data"), "\"cache\"")];
-    (session::end(&state, jar), forget, StatusCode::NO_CONTENT).into_response()
+    (session::end(&state, jar), [FORGET], StatusCode::NO_CONTENT).into_response()
 }
+
+/// Files read at a commit are held by the browser for a day (`raw_of`): not past the sign in.
+const FORGET: (HeaderName, &str) = (HeaderName::from_static("clear-site-data"), "\"cache\"");
 
 // ---------------------------------------------------------------------------
 // Reading
@@ -863,8 +864,10 @@ fn refused(state: &State, jar: CookieJar, error: github::Error) -> Response {
         github::Error::SignedOut => {
             let wider = state.config.wider();
             let said = json!({ "error": "signed out", "kind": "signed_out", "wider": wider });
+            // One who was not signed in has no files to forget, and would load the site again.
+            let forget = session::had(state, &jar).then_some([FORGET]);
             let jar = session::end(state, jar);
-            return (StatusCode::UNAUTHORIZED, jar, Json(said)).into_response();
+            return (StatusCode::UNAUTHORIZED, forget, jar, Json(said)).into_response();
         }
         github::Error::NotFound => (
             StatusCode::NOT_FOUND,

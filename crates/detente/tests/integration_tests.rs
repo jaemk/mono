@@ -2026,7 +2026,11 @@ async fn a_token_github_no_longer_takes_signs_out() {
     let pulls = server.get("/api/pulls").await;
     pulls.assert_status_unauthorized();
     pulls.assert_json(&json!({ "error": "signed out", "kind": "signed_out", "wider": false }));
-    server.get("/api/me").await.assert_status_unauthorized();
+    // DWEB-46: the files the browser holds go with it.
+    assert_eq!(pulls.header("clear-site-data"), "\"cache\"");
+    let me = server.get("/api/me").await;
+    me.assert_status_unauthorized();
+    assert_eq!(me.maybe_header("clear-site-data"), None, "nothing is over");
 }
 
 /// DWEB-8

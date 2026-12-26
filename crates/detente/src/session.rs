@@ -158,6 +158,12 @@ pub fn take_signing_in(state: &Resources, jar: CookieJar) -> (Option<SigningIn>,
     (signing_in, jar)
 }
 
+/// Whether the request came with a session, also one that is over.
+pub fn had(state: &Resources, jar: &CookieJar) -> bool {
+    jar.get(&name(&state.config, SESSION))
+        .is_some_and(|session| !session.value().is_empty())
+}
+
 pub fn end(state: &Resources, jar: CookieJar) -> CookieJar {
     jar.add(cookie(&state.config, SESSION, String::new(), 0))
 }

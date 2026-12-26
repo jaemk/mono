@@ -490,6 +490,8 @@ test("what the browser keeps is kept for each login, and goes when they sign out
     w.localStorage.setItem("ann/pending:o/r/7", "[]");
     w.localStorage.setItem("bo/writing:o/r/7", "{}");
     w.localStorage.setItem("detente:wrap", "off");
+    // Written while it was not known who is signed in.
+    for (const key of ["pending:o/r/8", "recent", "searches", "list", "permissions-later"]) w.localStorage.setItem(key, "[]");
     w.sessionStorage.setItem("installed", "1");
   });
   // One that fails keeps everything, and says so.
@@ -512,6 +514,30 @@ test("what the browser keeps is kept for each login, and goes when they sign out
   await settle(first.window);
   assert.deepEqual(Object.keys(first.window.localStorage).sort(), ["bo/writing:o/r/7", "detente:wrap"]);
   assert.ok(first.asked.includes("GET /api/me"), "whether the app is installed is asked of the next one signed in");
+
+  const last = await page("/", home, (w) => w.localStorage.setItem("writing:o/r/7", JSON.stringify({ review: "mine" })));
+  button(last.view, "Sign out").click();
+  assert.match(last.view.querySelector("footer").textContent, /Comments you have not sent are deleted\./);
+});
+
+test("a sign out in one tab signs the others out", async () => {
+  const given = { ...answers(pull(), [file("a.rs")]), "/api/who": { login: "ann" } };
+  const { view, window, asked } = await page("/pr/o/r/7", given);
+  for (const key of ["inbox", "repos", "places"]) window.sessionStorage.setItem(key, "[]");
+  const told = (newValue) => window.dispatchEvent(new window.StorageEvent("storage", { key: "detente:left", newValue }));
+  // It is taken out of the browser again, which says nothing.
+  told(null);
+  assert.equal(window.sessionStorage.getItem("inbox"), "[]");
+  for (const path of Object.keys(given)) given[path] = [401, { error: "signed out" }];
+  // What is being read is of the one who left.
+  given["/api/who"] = { then: () => {} };
+  asked.length = 0;
+  told("1");
+  await settle(window);
+  assert.equal(window.sessionStorage.length, 0);
+  assert.equal(window.localStorage.getItem("detente:who"), null);
+  assert.ok(asked.includes("GET /api/pull/o/r/7"));
+  assert.ok(!view.querySelector(".file") && view.querySelector('a[href^="/login"]'), "what was shown is gone");
 });
 
 test("nothing asked before a sign out is answered after it", async () => {
