@@ -5229,6 +5229,13 @@ test("a commit and a comparison show their files without a pull request", async 
   assert.match(full.view.textContent, /GitHub lists 300 files at most/);
 });
 
+/** Chooses `label` of what can be done with the notifications at once. */
+function tidy(window, view, label) {
+  const pick = view.querySelector("select[aria-label='Clean up']");
+  assert.equal(pick.hidden, false);
+  choose(window, pick, [...pick.options].find((o) => o.textContent === label).value);
+}
+
 test("notifications are opened, done with, and marked read", async () => {
   const note = (id, extra = {}) => ({ id, unread: true, reason: "review_requested", updatedAt: when, title: `Note \`${id}\``, kind: "PullRequest", repo: "o/r", number: 7,
     path: `/pr/o/r/7#issuecomment-${id}`, url: null, state: "OPEN", author: { login: "ann" }, ...extra });
@@ -5273,9 +5280,16 @@ test("notifications are opened, done with, and marked read", async () => {
   await settle(window);
   assert.deepEqual(notes().map((n) => n.querySelector("b").textContent), ["Note 1", "Note 3", "Note 4"]);
   assert.equal(button(view, "Load more").hidden, true);
-  given["/api/notifications?page=1"] = { rows: [], more: false };
-  button(view, "Mark all as read").click();
+  // All are marked, and the list is read again in place of what shows, which stays when it can not be.
+  given["/api/notifications?page=1"] = [502, { error: "GitHub is away" }];
+  tidy(window, view, "Mark all as read");
   assert.equal(sent.some((s) => s.body.until), false, "asked first");
+  button(view, "Mark as read").click();
+  await settle(window);
+  assert.match(view.querySelector("[role=alert]").textContent, /GitHub is away\. What is shown is from before\./);
+  assert.equal(notes().length, 3);
+  given["/api/notifications?page=1"] = { rows: [], more: false };
+  tidy(window, view, "Mark all as read");
   button(view, "Mark as read").click();
   await settle(window);
   assert.ok(Date.now() - Date.parse(sent.find((s) => s.body.until).body.until) < 60e3);
@@ -5284,14 +5298,33 @@ test("notifications are opened, done with, and marked read", async () => {
   // Those of one repository, once there are more.
   const only = (of) => of.view.querySelector("select[aria-label=Repository]");
   const listing = [note("1"), note("2", { repo: "a/b" })];
-  const both = await page("/notifications?show=mine", { "/api/who": who, "/api/notifications?participating=true&page=1": { rows: listing, more: false } });
+  const gives = { "/api/who": who, "/api/notifications?participating=true&page=1": { rows: listing, more: false } };
+  const both = await page("/notifications?show=mine", gives);
   assert.deepEqual([only(both).hidden, only(both).value, [...only(both).options].map((o) => o.textContent)], [false, "", ["Repository", "a/b", "o/r"]]);
   only(both).value = "a/b";
   only(both).dispatchEvent(new both.window.Event("change"));
+
+  // Of those the reader takes part in, only the ones listed are marked: GitHub would mark all others too.
+  gives["/api/notifications/several"] = { done: [1] };
+  tidy(both.window, both.view, "Mark these as read");
+  assert.match(both.view.textContent, /Mark 2 notifications as read\?/);
+  button(both.view, "Mark as read").click();
+  await settle(both.window);
+  assert.deepEqual(both.sent.splice(0), [{ url: "/api/notifications/several", body: { action: "read", ids: [1, 2] } }]);
+  assert.match(both.view.textContent, /GitHub took 1 of 2\. Try again for the others\./);
+  assert.deepEqual([...both.view.querySelectorAll(".note")].map((n) => n.classList.contains("seen")), [true, false]);
+  gives["/api/notifications/several"] = { done: [2] };
+  gives["/api/notifications?participating=true&page=1"] = { rows: [], more: false };
+  tidy(both.window, both.view, "Mark these as read");
+  assert.match(both.view.textContent, /Mark 1 notification as read\?/);
+  button(both.view, "Mark as read").click();
+  await settle(both.window);
+  assert.deepEqual(both.sent.map((s) => s.body), [{ action: "read", ids: [2] }]);
+  assert.match(both.view.textContent, /Nothing unread\./);
   const one = await page("/notifications?repo=a/b", { "/api/who": who, "/api/notifications?repo=a%2Fb&page=1": { rows: [listing[1]], more: false }, "POST /api/notifications": {} });
   assert.deepEqual([only(one).hidden, only(one).value], [false, "a/b"]);
   assert.deepEqual([...one.view.querySelectorAll(".tabs a")].map((a) => a.getAttribute("href")), ["/notifications?repo=a%2Fb", "/notifications?show=mine&repo=a%2Fb", "/notifications?show=all&repo=a%2Fb"]);
-  button(one.view, "Mark all as read").click();
+  tidy(one.window, one.view, "Mark all as read");
   assert.match(one.view.textContent, /Mark all of a\/b as read\?/);
   button(one.view, "Mark as read").click();
   await settle(one.window);
@@ -5318,6 +5351,164 @@ test("notifications are opened, done with, and marked read", async () => {
   const app = await page("/", { ...home, "/api/me": { login: "me", wide: false } });
   assert.equal(app.top.querySelector(".bell"), null);
   assert.equal(app.made.named("https://github.com/notifications?query=x"), "/notifications");
+});
+
+test("the notifications of a kind are done with at once", async () => {
+  const note = (id, extra = {}) => ({ id, unread: true, reason: "subscribed", updatedAt: when, title: `Note ${id}`, kind: "PullRequest", repo: "o/r", number: 7, path: `/pr/o/r/${id}`, url: null, state: "OPEN", ...extra });
+  const release = { kind: "Release", number: null, state: undefined };
+  const rows = [note("1"), note("2", { state: "MERGED", unread: false }), note("3", { kind: "Issue", state: "CLOSED" }), note("4", release), note("5", release), note("6", { unread: false })];
+  const list = "/api/notifications?all=true&page=1";
+  const several = "/api/notifications/several";
+  const given = { "/api/who": { login: "me", wide: true }, [list]: { rows, more: true }, [several]: { done: [2, 3] } };
+  const { window, view, sent, asked } = await page("/notifications?show=all", given);
+  const shown = () => [...view.querySelectorAll(".note b")].map((b) => b.textContent.slice(5)).join(" ");
+  const pick = view.querySelector("select[aria-label='Clean up']");
+  const offers = () => [...pick.options].map((o) => o.textContent);
+  assert.deepEqual(offers(), ["Clean up", "Mark all as read", "Done with 2 read notifications", "Done with 2 merged or closed ones", "Done with 2 releases"]);
+
+  // Asked first, with how many: another choice asks anew, and one that is cancelled does nothing.
+  tidy(window, view, "Done with 2 releases");
+  assert.equal(pick.value, "");
+  tidy(window, view, "Done with 2 merged or closed ones");
+  assert.deepEqual([...view.querySelectorAll(".sure")].map((s) => s.getAttribute("aria-label")), ["Done with 2 merged or closed ones? 1 unread."]);
+  button(view, "Cancel").click();
+  assert.deepEqual([view.querySelector(".sure"), window.document.activeElement, sent.length], [null, pick, 0]);
+
+  tidy(window, view, "Done with 2 merged or closed ones");
+  button(view.querySelector(".sure"), "Done").click();
+  await settle(window);
+  assert.deepEqual(sent.splice(0), [{ url: several, body: { action: "done", ids: [2, 3] } }]);
+  assert.equal(shown(), "1 4 5 6");
+  assert.deepEqual(offers(), ["Clean up", "Mark all as read", "Done with 1 read notification", "Done with 2 releases"]);
+
+  // One that GitHub did not take stays, and can be tried again.
+  given[several] = { done: [4] };
+  tidy(window, view, "Done with 2 releases");
+  button(view.querySelector(".sure"), "Done").click();
+  await settle(window);
+  assert.equal(shown(), "1 5 6");
+  assert.match(view.querySelector(".cleaning").textContent, /GitHub took 1 of 2\. Try again for the others\./);
+  assert.deepEqual(Object.keys(JSON.parse(window.sessionStorage.getItem("inbox")).done), ["2", "3", "4"]);
+
+  // When none is left the next ones come by themselves, past those GitHub still has though they are done with.
+  given["/api/notifications/1"] = {};
+  given["/api/notifications/6"] = {};
+  for (const id of [1, 6]) button(view, `Done with Note ${id}`).click();
+  given[several] = { done: [5] };
+  given[list] = { rows, more: true };
+  given["/api/notifications?all=true&page=2"] = { rows: [note("7")], more: true };
+  tidy(window, view, "Done with 1 release");
+  button(view.querySelector(".sure"), "Done").click();
+  await settle(window);
+  assert.deepEqual([shown(), asked.filter((a) => a.includes("&page=")).map((a) => a.at(-1)).join("")], ["7", "112"]);
+});
+
+test("come back to, the notifications read are where they were, and those done with stay gone", async () => {
+  const hours = (n) => new Date(Date.now() - n * 3600e3).toISOString();
+  const note = (id, ago, extra = {}) => ({ id, unread: true, reason: "mention", updatedAt: hours(ago), title: `Note ${id}`, kind: "PullRequest", repo: "o/r", number: 7, path: `/pr/o/r/${id}`, url: null, state: "OPEN", ...extra });
+  const list = "/api/notifications?page=1";
+  const [one, two, three] = [note("1", 1), note("2", 2), note("3", 3)];
+  const given = { "/api/who": { login: "me", wide: true }, [list]: { rows: [one, two, three], more: false }, "/api/notifications/2": {}, "/api/notifications/3": {}, "/api/notifications/1": [502, { error: "GitHub said no" }] };
+  const { window, view, top } = await page("/notifications", given);
+  const shown = (of = view) => [...of.querySelectorAll(".note")].map((n) => `${n.querySelector("b").textContent.slice(5)}${n.classList.contains("seen") ? " read" : ""}`);
+  const comeBack = () => window.dispatchEvent(new window.PageTransitionEvent("pageshow", { persisted: true }));
+  window.document.addEventListener("click", (event) => event.preventDefault());
+  view.querySelectorAll(".note > a")[1].click();
+  assert.deepEqual(shown(), ["1", "2 read", "3"]);
+
+  // What GitHub had before one was read and another done with comes after both.
+  let old;
+  given[list] = new Promise((answer) => { old = () => answer({ rows: [one, two, three], more: false }); });
+  comeBack();
+  await settle(window);
+  button(view, "Done with Note 3").click();
+  await settle(window);
+  old();
+  await settle(window);
+  assert.deepEqual(shown(), ["1", "2 read"]);
+  // Then the one read is no longer in its list, and there is a later one.
+  given[list] = { rows: [note("4", 0), one], more: false };
+  comeBack();
+  await settle(window);
+  assert.deepEqual(shown(), ["4", "1", "2 read"]);
+  // A longer list has it once it is that far.
+  given[list] = { rows: [note("4", 0), one], more: true };
+  comeBack();
+  await settle(window);
+  assert.deepEqual(shown(), ["4", "1"]);
+  given[list] = { rows: [note("5", 5)], more: false };
+  button(view, "Load more").click();
+  await settle(window);
+  assert.deepEqual(shown(), ["4", "1", "2 read", "5"]);
+  // One that could not be marked is listed again, and so is one that something new is on.
+  given[list] = { rows: [note("3", 0), one, note("2", 0.5)], more: false };
+  button(view, "Done with Note 1").click();
+  await settle(window);
+  comeBack();
+  await settle(window);
+  assert.deepEqual(shown(), ["3", "1", "2"]);
+
+  // The browser may not have kept the page. Opened anew, or refreshed, it is what GitHub lists.
+  given[list] = { rows: [one], more: false };
+  const store = window.sessionStorage.getItem("inbox");
+  const opened = (type) => page("/notifications", given, (w) => {
+    w.sessionStorage.setItem("inbox", store);
+    w.performance.getEntriesByType = () => [{ type }];
+  });
+  assert.deepEqual(shown((await opened("back_forward")).view), ["1", "2 read"]);
+  assert.deepEqual(shown((await opened("navigate")).view), ["1"]);
+  button(top, "Refresh").click();
+  await settle(window);
+  assert.deepEqual(shown(), ["1"]);
+});
+
+test("the page of a notification is done with it, and leads to the next one", async () => {
+  const hours = (n) => new Date(Date.now() - n * 3600e3).toISOString();
+  const note = (id, extra = {}) => ({ id, unread: true, reason: "mention", updatedAt: hours(Number(id)), title: `Note ${id}`, kind: "PullRequest", repo: "o/r", number: 7, path: `/pr/o/r/${id}`, url: null, state: "OPEN", ...extra });
+  const rows = [note("1"), note("7", { path: "/pr/o/r/7#issuecomment-1" }), note("8", { unread: false }), note("9", { path: null, url: "https://github.com/o/r/discussions" }), note("10", { kind: "Issue", path: "/issue/o/r/10" }), note("11")];
+  const inbox = await page("/notifications", { "/api/who": { login: "me", wide: true }, "/api/notifications?page=1": { rows, more: false }, "/api/notifications/7": {} });
+  inbox.window.document.addEventListener("click", (event) => event.preventDefault());
+  const { view } = inbox;
+  view.querySelectorAll(".note > a")[1].click();
+  let store = inbox.window.sessionStorage.getItem("inbox");
+  const at = (path, given) => page(path, given, (w) => {
+    w.sessionStorage.setItem("inbox", store);
+    w.document.addEventListener("click", (event) => { if (event.target.closest("a")) event.preventDefault(); });
+  });
+  const given = { ...answers(pull(), [file("a.rs")]), "/api/notifications/7": [502, { error: "GitHub said no" }], "/api/notifications/10": {}, "/api/notifications/11": {} };
+  const { window, top, sent } = await at("/pr/o/r/7", given);
+  const trail = () => top.querySelector(".trail");
+  assert.equal(trail().textContent, "NotificationsDoneNext (2)", "but for what was read, and what is only on GitHub");
+  button(trail(), "Done").click();
+  await settle(window);
+  assert.match(trail().textContent, /GitHub said no/);
+  assert.equal(button(trail(), "Done").disabled, false);
+  given["/api/notifications/7"] = {};
+  button(trail(), "Done").click();
+  await settle(window);
+  assert.deepEqual(sent.map((s) => [s.url, s.body]), Array(2).fill(["/api/notifications/7", { action: "done" }]));
+  assert.equal(trail().textContent, "NotificationsDone with itNext (2)");
+  button(top, "Refresh").click();
+  await settle(window);
+  assert.equal(trail().textContent, "NotificationsDone with itNext (2)");
+  const next = trail().querySelector("a.button");
+  assert.deepEqual([next.getAttribute("href"), next.title], ["/issue/o/r/10", "Note 10"]);
+  next.click();
+  assert.deepEqual(sent.at(-1), { url: "/api/notifications/10", body: { action: "read" } });
+  store = window.sessionStorage.getItem("inbox");
+
+  // From that one it is one more, and no page that was not led to has any of it.
+  const second = await at("/issue/o/r/10", {});
+  assert.match(second.top.querySelector(".trail").textContent, /Next \(1\)/);
+  second.top.querySelector(".trail a.button").click();
+  store = second.window.sessionStorage.getItem("inbox");
+  assert.equal((await at("/pr/o/r/11", {})).top.querySelector(".trail").textContent, "NotificationsDone");
+  assert.equal((await at("/pr/o/r/7", given)).top.querySelector(".trail"), null);
+
+  // Gone back to, the notifications show it at once.
+  inbox.window.sessionStorage.setItem("inbox", store);
+  inbox.window.dispatchEvent(new inbox.window.PageTransitionEvent("pageshow", { persisted: true }));
+  assert.deepEqual([...view.querySelectorAll(".note")].map((n) => `${n.querySelector("b").textContent.slice(5)}${n.classList.contains("seen") ? " read" : ""}`), ["1", "8 read", "9", "10 read", "11 read"]);
 });
 
 const card = (view, name) =>[...view.querySelectorAll("details.card")].find((c) => c.querySelector("summary").textContent.startsWith(name));
@@ -7198,6 +7389,13 @@ test("releases are listed with what is in them, and compared with the ones befor
   assert.deepEqual([file.textContent, file.href], ["a.zip2 KB1 download", assets[0].url]);
   const one = await page("/releases/o/r?tag=a/v1", { "/api/repo/o/r/releases?tag=a%2Fv1": { rows: [rows[3]], more: false } });
   assert.deepEqual([one.view.querySelector("h1").textContent, one.view.querySelector("details").open, one.view.querySelector("header a").getAttribute("href")], ["Release", true, "/releases/o/r"]);
+  // As a notification names it, with the address of its tag from then on, or else all.
+  const byId = await page("/releases/o/r?id=5", { "/api/repo/o/r/releases?id=5": { rows: [rows[3]], more: false } });
+  assert.deepEqual([byId.view.querySelector("h1").textContent, byId.view.querySelectorAll("details.card").length], ["Release", one.view.querySelectorAll("details.card").length]);
+  assert.equal(byId.window.location.search, "?tag=a%2Fv1");
+  assert.equal(byId.top.querySelector("a[target]").href, "https://github.com/o/r/releases/tag/a%2Fv1");
+  const gone = await page("/releases/o/r?id=6", { "/api/repo/o/r/releases?id=6": [404, { error: "gone" }], "/api/repo/o/r/releases?page=1": { rows, more: false } });
+  assert.equal(gone.view.querySelector("h1").textContent, "Releases");
   const none = await page("/releases/o/r", { "/api/repo/o/r/releases?page=1": { rows: [], more: false } });
   assert.match(none.view.textContent, /No releases yet\./);
   const tagged = await page("/releases/o/r", { "/api/repo/o/r/releases?page=1": { rows: [], more: false }, "/api/repo/o/r/refs": { default: "main", branches: ["main"], tags: ["v2", "v1"], more: false } });

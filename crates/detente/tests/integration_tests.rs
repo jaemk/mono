@@ -1061,9 +1061,9 @@ async fn released(AxumState(fake): AxumState<GitHub>, headers: HeaderMap, uri: U
         "published_at": null, "created_at": "2026-12-20T01:00:00Z",
         "assets": [{ "name": "a.zip", "size": 5, "download_count": 2, "id": 1, "browser_download_url": "https://x/a.zip" }],
     });
-    match uri.path().contains("/tags/") {
-        true => Json(release),
-        false => Json(json!([release])),
+    match uri.path().ends_with("/releases") {
+        true => Json(json!([release])),
+        false => Json(release),
     }
 }
 
@@ -1247,6 +1247,7 @@ async fn routes_with(config: Config) -> (Router, GitHub) {
         .route("/repos/{owner}/{repo}/commits", get(listed))
         .route("/repos/{owner}/{repo}/releases", get(released))
         .route("/repos/{owner}/{repo}/releases/tags/{tag}", get(released))
+        .route("/repos/{owner}/{repo}/releases/{id}", get(released))
         .route("/repos/{owner}/{repo}/git/trees/{*at}", get(listed))
         .route("/repos/{owner}/{repo}/contents/", get(contents))
         .route(
@@ -2359,11 +2360,14 @@ async fn commits_blame_and_releases_are_read() {
     listed.assert_json(&whole);
     let one = server.get("/api/repo/o/r/releases?tag=%40a%2Fb%401").await;
     one.assert_json(&whole);
+    let by_id = server.get("/api/repo/o/r/releases?id=5").await;
+    by_id.assert_json(&whole);
     assert_eq!(
         asked(&github, "released"),
         [
             "/repos/o/r/releases?per_page=10&page=3",
             "/repos/o/r/releases/tags/%40a%2Fb%401",
+            "/repos/o/r/releases/5",
         ]
     );
     for path in [
@@ -4171,6 +4175,10 @@ async fn notified(
         "notified".into(),
         json!([method.as_str(), uri.to_string(), body]),
     ));
+    if uri.path().ends_with("/99") {
+        let said = json!({ "message": "Not that one" });
+        return (StatusCode::UNPROCESSABLE_ENTITY, Json(said)).into_response();
+    }
     if method != "GET" {
         return StatusCode::RESET_CONTENT.into_response();
     }
@@ -4191,13 +4199,58 @@ async fn notified(
 
 /// DWEB-83
 #[tokio::test]
-async fn notifications_are_read_and_done_with_by_an_oauth_sign_in() {
-    let wide = Config {
+async fn several_notifications_are_marked_until_one_is_refused() {
+    let (server, github) = site_with(wide()).await;
+    let several = "/api/notifications/several";
+    sign_in(&server).await;
+    let act = |action: &str, ids: Vec<u64>| {
+        write(&server, several, json!({ "action": action, "ids": ids }))
+    };
+    act("done", vec![1]).await.assert_status_forbidden();
+    sign_in_wide(&server).await;
+    act("read", vec![1, 2])
+        .await
+        .assert_json(&json!({ "done": [1, 2] }));
+    // Those asked for with it are answered, and no more are asked for.
+    let some = (1..10).chain([99]).chain(11..=20).collect();
+    let marked = act("done", some).await;
+    marked.assert_json(&json!({ "done": (1..10).collect::<Vec<u64>>() }));
+    let none = act("done", vec![99]).await;
+    assert!(none.text().contains("Not that one"));
+    act("done", (1..=51).collect())
+        .await
+        .assert_status_bad_request();
+    let asked = asked(&github, "notified");
+    assert_eq!(asked.len(), 13);
+    assert_eq!(
+        [&asked[0], &asked[2]],
+        [
+            &json!(["PATCH", "/notifications/threads/1", {}]),
+            &json!(["DELETE", "/notifications/threads/1", null])
+        ]
+    );
+}
+
+/// A site that offers the OAuth sign in too.
+fn wide() -> Config {
+    Config {
         oauth_client_id: "Ov1.wide".into(),
         oauth_client_secret: "wsecret".into(),
         ..config(ORIGIN)
-    };
-    let (server, github) = site_with(wide).await;
+    }
+}
+
+async fn sign_in_wide(server: &TestServer) {
+    let response = server.get("/login?with=oauth").await;
+    let url = reqwest::Url::parse(&location(&response)).unwrap();
+    let sent: HashMap<String, String> = url.query_pairs().into_owned().collect();
+    callback(server, "good", &sent["state"]).await;
+}
+
+/// DWEB-83
+#[tokio::test]
+async fn notifications_are_read_and_done_with_by_an_oauth_sign_in() {
+    let (server, github) = site_with(wide()).await;
     server
         .get("/api/notifications")
         .await
@@ -4213,10 +4266,7 @@ async fn notifications_are_read_and_done_with_by_an_oauth_sign_in() {
     }
     assert!(asked(&github, "notified").is_empty());
 
-    let response = server.get("/login?with=oauth").await;
-    let url = reqwest::Url::parse(&location(&response)).unwrap();
-    let sent: HashMap<String, String> = url.query_pairs().into_owned().collect();
-    callback(&server, "good", &sent["state"]).await;
+    sign_in_wide(&server).await;
     let listed: Value = server.get("/api/notifications").await.json();
     assert_eq!(
         listed,
@@ -4278,7 +4328,7 @@ async fn notifications_are_read_and_done_with_by_an_oauth_sign_in() {
             ]),
             json!([
                 "GET",
-                "/notifications?all=true&participating=true&per_page=50&page=2",
+                "/notifications?all=true&is_done=false&participating=true&per_page=50&page=2",
                 null
             ]),
             json!(["PATCH", "/notifications/threads/70", {}]),

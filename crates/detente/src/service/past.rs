@@ -87,6 +87,8 @@ struct Of {
     #[serde(default)]
     path: String,
     tag: Option<String>,
+    /// The release a notification is of.
+    id: Option<u64>,
     #[serde(default = "first")]
     page: u32,
 }
@@ -228,7 +230,7 @@ fn release_row(release: &Value) -> Value {
     pictured(row, &release["author"]["avatar_url"])
 }
 
-/// A repository's releases, the latest first, or the one of a tag (DWEB-79).
+/// A repository's releases, the latest first, or the one of a tag or an id (DWEB-79).
 async fn releases(
     AxumState(state): AxumState<State>,
     Path(repo): Path<Repo>,
@@ -236,9 +238,10 @@ async fn releases(
     SignedIn { session, jar }: SignedIn,
 ) -> Response {
     let named = repo.named();
-    let which = match &of.tag {
-        Some(tag) => ref_path(tag).map(|_| format!("/tags/{}", segment(tag))),
-        None => Some(format!("?per_page={RELEASES}&page={}", of.page.max(1))),
+    let which = match (&of.tag, of.id) {
+        (Some(tag), _) => ref_path(tag).map(|_| format!("/tags/{}", segment(tag))),
+        (None, Some(id)) => Some(format!("/{id}")),
+        (None, None) => Some(format!("?per_page={RELEASES}&page={}", of.page.max(1))),
     };
     let (Some(which), true) = (which, named.ok()) else {
         return refused(&state, jar, github::Error::NotFound);
@@ -248,9 +251,10 @@ async fn releases(
     }
     let path = format!("{}/releases{which}", named.repo_path());
     let read = github::get_drawn(&state, &session.token, &path).await;
-    let found = read.map(|read| match of.tag {
-        Some(_) => json!({ "rows": [release_row(&read)], "more": false }),
-        None => page_of(&read, RELEASES, release_row),
+    let one = of.tag.is_some() || of.id.is_some();
+    let found = read.map(|read| match one {
+        true => json!({ "rows": [release_row(&read)], "more": false }),
+        false => page_of(&read, RELEASES, release_row),
     });
     answer(&state, jar, found)
 }
