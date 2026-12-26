@@ -30,6 +30,8 @@ pub enum Error {
     NoPermission(&'static str),
     /// GitHub's limit is used up, with the seconds until it takes requests again when it says.
     RateLimited(Option<u64>),
+    /// GitHub gave up on the answer (a 502 or a 504), and what it said: it may have it when asked for less.
+    GaveUp(String),
     /// GitHub could not be reached or refused, and what it said.
     Failed(String),
 }
@@ -268,17 +270,17 @@ async fn reach(state: &Resources, sent: reqwest::RequestBuilder) -> Result<Respo
 }
 
 /// What was wrong, as `body` of GitHub's REST API says: the first of its `errors`, which are texts
-/// or say a `message` or a `field` and a `code`, else that it was refused.
-fn reason(body: &Value) -> String {
+/// or say a `message` or a `field` and a `code`, else that it was refused. None when it does not say.
+fn reason(body: &Value) -> Option<String> {
     let errors = &body["errors"];
     let first = errors.get(0).unwrap_or(errors);
     if let Some(text) = first.as_str().or(first["message"].as_str()) {
-        return text.to_owned();
+        return Some(text.to_owned());
     }
     let code = first["code"].as_str().map(|code| code.replace('_', " "));
     match (first["field"].as_str(), code) {
-        (Some(field), Some(code)) => format!("{field} {code}"),
-        _ => (body["message"].as_str().unwrap_or("nothing more")).to_owned(),
+        (Some(field), Some(code)) => Some(format!("{field} {code}")),
+        _ => body["message"].as_str().map(str::to_owned),
     }
 }
 
@@ -299,7 +301,15 @@ async fn refusal(answer: Response) -> Error {
         (_, Some(wait)) => Error::RateLimited(wait),
         _ => {
             let body = body_of(answer).await.unwrap_or_default();
-            refused(&reason(&body), &format!("GitHub said {status}"))
+            let how = format!("GitHub said {status}");
+            let error = match reason(&body) {
+                Some(said) => refused(&said, &how),
+                None => Error::Failed(how),
+            };
+            match error {
+                Error::Failed(said) if matches!(status.as_u16(), 502 | 504) => Error::GaveUp(said),
+                error => error,
+            }
         }
     }
 }
@@ -673,7 +683,7 @@ pub async fn graphql(
     let refusal = errors.find(|error| error["type"] != "NOT_FOUND");
     if data.is_null() || (refusal.is_some() && nothing(&data)) {
         let error = refusal.unwrap_or(&answer["errors"][0]);
-        let said = error["message"].as_str().unwrap_or("nothing more");
+        let said = error["message"].as_str().unwrap_or("no reason given");
         return Err(refused(said, "GitHub refused"));
     }
     Ok(data)
@@ -900,8 +910,8 @@ query($owner: String!, $name: String!, $at: String!) {
 }"#;
 
 pub const SEARCH: &str = r#"
-query($found: String!, $after: String) {
-  found: search(type: ISSUE, query: $found, first: 50, after: $after) {
+query($found: String!, $first: Int!, $after: String) {
+  found: search(type: ISSUE, query: $found, first: $first, after: $after) {
     issueCount pageInfo { hasNextPage endCursor } nodes { __typename ...row ...issueRow }
   }
 }"#;
@@ -1546,7 +1556,8 @@ mod tests {
 
     #[test]
     fn a_refusal_says_what_was_wrong() {
-        let said = |errors: Value| reason(&json!({ "message": "Refused", "errors": errors }));
+        let said =
+            |errors: Value| reason(&json!({ "message": "Refused", "errors": errors })).unwrap();
         assert_eq!(said(json!([{ "message": "not a line" }])), "not a line");
         assert_eq!(said(json!(["one at a time", "x"])), "one at a time");
         assert_eq!(said(json!("not now")), "not now");
@@ -1560,6 +1571,6 @@ mod tests {
         ] {
             assert_eq!(said(nothing), "Refused");
         }
-        assert_eq!(reason(&Value::Null), "nothing more");
+        assert_eq!(reason(&Value::Null), None);
     }
 }

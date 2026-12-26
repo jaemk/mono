@@ -109,7 +109,8 @@ theirs when they are near the screen.
 ### DWEB-15
 Where GitHub has more than is shown (files past 3000, older comments, more threads), the page
 says so with a link to it there. Lists (the first page's, a repository's, a search's) read the
-rest 50 at a time with "Load more", as far as GitHub's search gives them (1000), with a link to it for
+rest 50 at a time with "Load more" (20 of pull requests that are not of one repository, DWEB-35), as far as
+GitHub's search gives them (1000), with a link to it for
 the others. Of more than 100 checks, the rest are linked.
 
 ## Writing
@@ -292,6 +293,9 @@ One that fails to load is a link to GitHub.
 `author:`, ...). The first page and a repository's page lead to it. A tap cuts what is found down to the
 open or the closed ones, one in place of the other, and sorts them. The address of one, or `owner/repo#12`, is opened. The last 8
 searches are kept in the browser for each login, to be done again from the page before one is typed.
+GitHub gives up on an answer after 10 seconds, which 50 pull requests of many repositories take: without `repo:` 20
+are asked for, and when it gave up, once more for 10. When it gives up on those too the page says so, and to
+search for less.
 
 ### DWEB-36
 The search can be of issues instead (`&issues=true`), a tap away with what is typed.

@@ -49,6 +49,8 @@ struct Fake {
     under_way: (usize, usize),
     /// Where a file sent in parts is ([`in_parts`]).
     parts: String,
+    /// The most rows of a search it answers with before it gives up, when it does.
+    patience: Option<u64>,
 }
 type GitHub = Arc<Mutex<Fake>>;
 
@@ -382,6 +384,10 @@ async fn graphql(
     } else if query.contains("$repositories") {
         json!({ "found": { "totalCount": 0, "nodes": [] } })
     } else if query.contains("$found") {
+        let first = body["variables"]["first"].as_u64().unwrap();
+        if fake.patience.is_some_and(|most| first > most) {
+            return StatusCode::BAD_GATEWAY.into_response();
+        }
         json!({ "found": { "issueCount": 0, "nodes": [] } })
     } else if query.contains("$open") {
         json!({ "open": { "issueCount": 0, "nodes": [] } })
@@ -3949,6 +3955,43 @@ async fn an_account_is_read_with_its_repositories_and_repositories_are_found() {
     server.get("/about").await.assert_status_ok();
 }
 
+/// DWEB-35, DWEB-38
+#[tokio::test]
+async fn a_search_github_gives_up_on_is_asked_once_more_for_less() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let rows = || -> Vec<Value> {
+        let asked = asked(&github, "variables");
+        asked.iter().map(|v| v["first"].clone()).collect()
+    };
+    github.lock().unwrap().patience = Some(10);
+    let found = server.get("/api/search?q=x&after=Y3Vyc29yOjUw").await;
+    found.assert_json(&json!({ "found": { "issueCount": 0, "nodes": [] } }));
+    assert_eq!(rows(), [20, 10]);
+    assert_eq!(
+        asked(&github, "variables")[1]["after"],
+        "Y3Vyc29yOjUw",
+        "from the same place"
+    );
+    github.lock().unwrap().patience = Some(0);
+    let failed = server.get("/api/search?q=repo:o/r").await;
+    failed.assert_status(StatusCode::BAD_GATEWAY);
+    assert!(failed.text().contains("GitHub's search took too long."));
+    assert_eq!(rows(), [20, 10, 50, 10], "and not again");
+    // Another refusal is not for the length of the answer.
+    github.lock().unwrap().refuse = Some(StatusCode::INTERNAL_SERVER_ERROR);
+    server.get("/api/search?q=x").await;
+    assert_eq!(rows().len(), 5);
+    github.lock().unwrap().refuse = None;
+    // Each asking counts, as it is GitHub's time.
+    for _ in 0..57 {
+        server.get("/api/search?q=x").await;
+    }
+    let last = server.get("/api/search?q=x").await;
+    last.assert_status(StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(rows().len(), 120);
+}
+
 /// DWEB-35, DWEB-36, DWEB-37
 #[tokio::test]
 async fn searches_go_to_github_and_the_site_can_be_added_to_a_home_screen() {
@@ -3965,16 +4008,17 @@ async fn searches_go_to_github_and_the_site_can_be_added_to_a_home_screen() {
         .get("/api/search?q=repo:o/r%20is:open")
         .await
         .assert_status_ok();
+    // GitHub takes long for pull requests of many repositories: fewer are asked for.
     let searched: Vec<Value> = asked(&github, "variables")
         .iter()
-        .map(|v| v["found"].clone())
+        .map(|v| json!([v["found"], v["first"]]))
         .collect();
     assert_eq!(
         searched,
         [
-            "is:pr archived:false label:bug",
-            "is:issue archived:false x",
-            "is:pr repo:o/r is:open"
+            json!(["is:pr archived:false label:bug", 20]),
+            json!(["is:issue archived:false x", 50]),
+            json!(["is:pr repo:o/r is:open", 50])
         ]
     );
     // The results after a place an earlier answer gave.

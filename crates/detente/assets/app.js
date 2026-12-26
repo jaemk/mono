@@ -1091,7 +1091,7 @@
 
   /**
    * A list of pull requests or issues under `title`. With `search` (GitHub's qualifiers that
-   * find the same list, and whether issues), the rest is read 50 at a time by "Load more".
+   * find the same list, and whether issues), the rest is read by "Load more".
    */
   async function section(title, found, none, search) {
     // Those of a stack are together, unless the reader chose another order.
