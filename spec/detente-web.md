@@ -634,6 +634,8 @@ A repository's list of pull requests or issues is cut down with a tap to those w
 review, theirs, assigned to them, or with a label. Each adds its qualifier to the filter or takes it
 out, so they go together and with what is typed. They can be sorted by when they were updated or opened,
 or by their comments, which adds a `sort:` qualifier; one typed holds too. The rows of every list show the first 5 labels.
+GitHub's search finds nothing in a repository that is not there, or that the sign in does not reach: the list says
+that it is not found, not that it is empty.
 
 ### DWEB-76
 Tapping the search box of the first page offers the repositories opened lately, then the others the
