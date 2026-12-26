@@ -255,7 +255,8 @@ details.card[open] > summary::before, .quiet[open] > summary::before { transform
   font-size: 14px; font-weight: 600;
 }
 details.card > .body { padding: 0 16px 12px; }
-details.card > .body .row { margin: 0 -16px; }
+details.card > .body :is(.row, .two) { margin: 0 -16px; }
+details.card > .body .two > .row { margin: 0; }
 details.card > .body .row:last-child { border-bottom: 0; }
 .check { display: block; padding: 6px 0; }
 .check > .chip { font-size: 13px; }
@@ -442,7 +443,7 @@ p[role=status]:empty { display: none; }
 .head:has(> .dots[aria-expanded=true]) { z-index: 3; }
 .head > .sheet { top: calc(100% - 4px); bottom: auto; max-height: none; scroll-margin-bottom: 8px; }
 .head > .dots { align-self: stretch; margin: 0; }
-.head > .dots:has(+ .tick) { margin-right: -10px; }
+.head > .dots:has(+ .tick) { width: 40px; }
 .head > .sure { flex: 0 0 100%; margin: 0; padding: 4px 14px 12px; }
 .head > button, .head > h3 > button { border: 0; border-radius: 0; background: none; font-size: 14px; }
 .head > h3 { display: flex; flex: 1; min-width: 0; margin: 0; font: inherit; }
