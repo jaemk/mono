@@ -21,6 +21,7 @@ jiff-sqlx.workspace = true
 reqwest.workspace = true
 ring.workspace = true
 base64.workspace = true
+futures-util.workspace = true
 
 [dev-dependencies]
 axum-test.workspace = true

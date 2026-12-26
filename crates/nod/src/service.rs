@@ -11,7 +11,7 @@ use tower_http::services::ServeDir;
 use tower_http::set_header::SetResponseHeaderLayer;
 use tracing::{debug, error, info};
 
-use crate::{accounts, agents, handlers, mcp, sweep, State};
+use crate::{accounts, agents, export, handlers, mcp, sweep, State};
 
 /// Pages of the app, all served the same shell (NOD-1), as is the first page
 /// to someone signed in.
@@ -75,6 +75,8 @@ where
         .route("/api/account/recovery", post(handlers::new_recovery))
         .route("/api/account/password", post(handlers::change_password))
         .route("/api/account/leave", post(handlers::leave))
+        .route("/api/export.json", get(handlers::export_everything))
+        .route("/api/export.csv", get(handlers::export_payments))
         .route("/api/account/name", post(handlers::rename))
         .route(
             "/api/account/sign-out-device",
@@ -309,6 +311,7 @@ pub async fn init(config: crate::Config) -> anyhow::Result<State> {
         limiter: Default::default(),
         signups: common::auth::Limiter::new(accounts::SIGNUP_BURST, accounts::SIGNUP_REFILL_SECS),
         pace: common::auth::Limiter::new(PACE_BURST, PACE_REFILL_SECS),
+        copies: common::auth::Limiter::new(export::BURST, export::REFILL_SECS),
         pushes: Default::default(),
         push,
     });

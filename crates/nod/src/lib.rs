@@ -5,6 +5,7 @@ pub mod accounts;
 pub mod agents;
 pub mod config;
 pub mod error;
+pub mod export;
 pub mod goals;
 pub mod handlers;
 pub mod mcp;
@@ -79,6 +80,8 @@ pub struct Resources {
     pub signups: common::auth::Limiter,
     /// Requests per member, and those of their agents apart (NOD-72).
     pub pace: common::auth::Limiter,
+    /// Copies of their data per member (NOD-72).
+    pub copies: common::auth::Limiter,
     /// Woken when notifications were written, so they are pushed soon.
     pub pushes: Notify,
     pub push: push::Pusher,

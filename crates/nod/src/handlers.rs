@@ -1,6 +1,7 @@
 use crate::accounts::{self, Me, NewMember, SignedIn};
 use crate::agents::{self, Asked};
 use crate::error::{ApiError, Result};
+use crate::export;
 use crate::goals::{self, Goal};
 use crate::no_buy;
 use crate::requests::{self, Decision, Draft, SmallBuy, Worth};
@@ -8,6 +9,7 @@ use crate::rules::{self, Rules};
 use crate::wants::{self, Want};
 use crate::{push, returns, subs, summary, Site, State};
 use axum::{
+    body::Body,
     extract::{Path, Query, State as AxumState},
     http::{header, HeaderMap, HeaderValue, StatusCode, Uri},
     response::{IntoResponse, Redirect, Response},
@@ -427,6 +429,48 @@ pub async fn account(AxumState(state): AxumState<State>, jar: CookieJar) -> Resu
     body["agents"] = agents::list(&state.db, &me).await?;
     body["agent_url"] = json!(state.site.mcp_url());
     Ok((jar, Json(body)).into_response())
+}
+
+/// A file to save rather than show, named for the day it was made.
+fn file(jar: CookieJar, me: &Me, of: &str, kind: &'static str, body: Body) -> Response {
+    let today = jiff::Timestamp::now()
+        .to_zoned_datetime(me.time_zone())
+        .date();
+    let ext = if kind.starts_with("text/csv") {
+        "csv"
+    } else {
+        "json"
+    };
+    let headers = [
+        (header::CONTENT_TYPE, kind.to_string()),
+        (
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"nod-{of}-{today}.{ext}\""),
+        ),
+    ];
+    (jar, headers, body).into_response()
+}
+
+/// Everything nod has about the member, as json (NOD-78).
+pub async fn export_everything(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    export::check(&state.copies, &me)?;
+    let body = export::everything(state.db.clone(), me.clone());
+    Ok(file(jar, &me, "everything", "application/json", body))
+}
+
+/// What the member paid, as a csv (NOD-78).
+pub async fn export_payments(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    export::check(&state.copies, &me)?;
+    let body = export::payments(state.db.clone(), me.clone());
+    Ok(file(jar, &me, "payments", "text/csv; charset=utf-8", body))
 }
 
 /// Whether connecting an app takes the member's password: not right after

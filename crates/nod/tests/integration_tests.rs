@@ -4328,6 +4328,228 @@ async fn test_two_who_leave_at_once_leave_nothing() {
     assert_eq!(count(&state, households, 0).await, 0);
 }
 
+/// Everything nod has about a member, as they'd download it.
+async fn everything(server: &TestServer) -> Value {
+    let resp = server.get("/api/export.json").await;
+    resp.assert_status_ok();
+    resp.assert_header("cache-control", "private, no-store");
+    let name = format!("attachment; filename=\"nod-everything-{}.json\"", day(0));
+    resp.assert_header("content-disposition", name.as_str());
+    resp.json()
+}
+
+/// The lines of what a member paid, as they'd download it.
+async fn paid(server: &TestServer) -> Vec<String> {
+    let resp = server.get("/api/export.csv").await;
+    resp.assert_status_ok();
+    resp.assert_header("content-type", "text/csv; charset=utf-8");
+    let name = format!("attachment; filename=\"nod-payments-{}.csv\"", day(0));
+    resp.assert_header("content-disposition", name.as_str());
+    let text = resp.text();
+    let text = text
+        .strip_prefix("\u{feff}date,what,kind,category,for,amount\r\n")
+        .unwrap();
+    text.split_terminator("\r\n").map(str::to_string).collect()
+}
+
+#[tokio::test]
+async fn test_a_member_downloads_everything_about_them_and_no_secrets() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    limited(&james, &alex).await;
+    Agent::of(&state, "Claude", &james).await;
+
+    // refused, with a word on it, and a surprise
+    let hat = id(&ask(&james, "hat", 2_000).await);
+    act(&alex, hat, "comment", json!({ "text": "you have three" }))
+        .await
+        .assert_status_ok();
+    decide(&alex, hat, json!({ "decision": "no", "note": "enough" }))
+        .await
+        .assert_status_ok();
+    act(&alex, hat, "gift", json!({ "gift": true }))
+        .await
+        .assert_status_ok();
+    let sub = subscribed(&state, &james, &alex, 1_500).await;
+    exec(&state, DUE, sub).await;
+    sweep(&state).await;
+    let gum = json!({ "title": "gum", "price_cents": 200, "category": "home" });
+    post(&james, "/api/small-buys", gum)
+        .await
+        .assert_status_ok();
+    let pen = want(&james, json!({ "title": "Pen", "note": "blue" })).await;
+    let path = format!("/api/wants/{pen}/gift");
+    post(&alex, &path, json!({ "gift": true }))
+        .await
+        .assert_status_ok();
+    let trip = json!({ "title": "A trip", "price_cents": 120_000 });
+    post(&james, "/api/goal", trip).await.assert_status_ok();
+    no_buy(&alex, &[me(&james).await], 3, 5).await;
+
+    // what alex asked for: one james said something on and bought, and one he
+    // has nothing to do with
+    let bag = id(&ask(&alex, "bag", 3_000).await);
+    act(&james, bag, "comment", json!({ "text": "nice" }))
+        .await
+        .assert_status_ok();
+    act(&james, bag, "buy-for", json!({ "actual_cents": 2_950 }))
+        .await
+        .assert_status_ok();
+    ask(&alex, "lamp", 4_000).await;
+
+    let v = everything(&james).await;
+    assert_eq!(v["you"]["username"], "james");
+    assert_eq!(v["you"]["name"], "James");
+    assert_eq!(v["you"]["time_zone"], "America/New_York");
+    assert_eq!(v["you"]["rules"]["allowance_cents"], 20_000);
+    assert!(v["you"]["joined"].is_string());
+    assert_eq!(v["partner"]["name"], "Alex");
+    assert_eq!(v["saving_for"]["title"], "A trip");
+    assert_eq!(titles(&v["requests"]), ["hat", "Netflix"]);
+    let asked = &v["requests"][0];
+    assert_eq!(asked["state"], "refused");
+    assert_eq!(asked["why"], "the old one broke");
+    assert_eq!(asked["link"], Value::Null);
+    let history: Vec<_> = asked["history"].as_array().unwrap().iter().collect();
+    let what: Vec<_> = history
+        .iter()
+        .map(|e| e["what"].as_str().unwrap())
+        .collect();
+    assert_eq!(what, ["asked", "comment", "refused"]);
+    assert_eq!(history[1]["by"], "Alex");
+    assert_eq!(history[1]["data"]["text"], "you have three");
+    assert_eq!(history[2]["data"]["note"], "enough");
+    assert_eq!(v["requests"][1]["payments"][0]["cents"], 1_500);
+    assert_eq!(titles(&v["partner_requests"]), ["bag"]);
+    let theirs = &v["partner_requests"][0];
+    assert_eq!(theirs["actual_cents"], 2_950);
+    assert_eq!(theirs["why"], Value::Null, "what alex wrote is alex's");
+    assert_eq!(theirs["you"][0]["data"]["text"], "nice");
+    assert_eq!(theirs["you"][1]["what"], "bought_for");
+    assert_eq!(titles(&v["small_buys"]), ["gum"]);
+    assert_eq!(v["wants"][0]["note"], "blue");
+    assert_eq!(v["no_buys"][0]["set_by"], "Alex");
+    assert_eq!(v["no_buys"][0]["first_on"], day(3));
+    assert_eq!(v["rule_changes"][0]["by"], "Alex");
+    assert_eq!(v["rule_changes_you_made"][0]["for"], "Alex");
+    assert_eq!(v["devices"].as_array().unwrap().len(), 1);
+    assert_eq!(v["agents"][0]["name"], "Claude");
+
+    // nothing to sign in with, and no surprise given away
+    let text = v.to_string().to_lowercase();
+    for word in ["password", "hash", "token", "recovery", "gift", "secret"] {
+        assert!(!text.contains(word), "{word}");
+    }
+    // nor to alex what james is saving for
+    let theirs = everything(&alex).await;
+    assert!(!theirs.to_string().contains("A trip"));
+    assert_eq!(titles(&theirs["requests"]), ["bag", "lamp"]);
+    assert_eq!(titles(&theirs["partner_requests"]), ["hat", "Netflix"]);
+
+    // someone on their own has little, and it's the same shape
+    let sam = client(&state);
+    create_household(&sam, "sam", "Sam").await;
+    let v = everything(&sam).await;
+    assert_eq!(v["partner"], Value::Null);
+    assert_eq!(v["saving_for"], Value::Null);
+    for list in [
+        "requests",
+        "partner_requests",
+        "small_buys",
+        "wants",
+        "agents",
+    ] {
+        assert_eq!(v[list], json!([]), "{list}");
+    }
+    assert!(paid(&sam).await.is_empty());
+    for file in ["json", "csv"] {
+        client(&state)
+            .get(&format!("/api/export.{file}"))
+            .await
+            .assert_status(StatusCode::UNAUTHORIZED);
+    }
+}
+
+#[tokio::test]
+async fn test_a_download_has_each_payment_that_counts() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let sub = subscribed(&state, &james, &alex, 1_500).await;
+    exec(&state, DUE, sub).await;
+    sweep(&state).await;
+    let bag = id(&ask(&alex, "bag, blue", 3_000).await);
+    act(&james, bag, "buy-for", json!({ "actual_cents": 2_950 }))
+        .await
+        .assert_status_ok();
+    let gum = json!({ "title": "=1+1", "price_cents": 205, "category": "home" });
+    post(&james, "/api/small-buys", gum)
+        .await
+        .assert_status_ok();
+    // money that came back isn't spent
+    let lamp = returnable(&james, &alex, "lamp", json!(day(30))).await;
+    act(&james, lamp, "returned", json!({}))
+        .await
+        .assert_status_ok();
+    ask(&james, "hat", 2_000).await;
+
+    // the renewal is of the start of today, and the rest of since
+    let today = day(0);
+    let lines = paid(&james).await;
+    assert_eq!(
+        lines,
+        [
+            format!("{today},Netflix,subscription payment,tech,,15.00"),
+            format!("{today},Netflix,bought,tech,,15.00"),
+            format!("{today},\"bag, blue\",bought,tech,Alex,29.50"),
+            format!("{today},'=1+1,small buy,home,,2.05"),
+        ]
+    );
+    let stats: Value = james.get("/api/stats").await.json();
+    let month = stats["mine"]["months"].as_array().unwrap().last().unwrap();
+    let counted = month["bought_cents"].as_i64().unwrap() + month["small_cents"].as_i64().unwrap();
+    assert_eq!(counted, 1_500 + 1_500 + 2_950 + 205);
+    assert!(paid(&alex).await.is_empty(), "alex didn't pay for the bag");
+}
+
+#[tokio::test]
+async fn test_a_long_history_downloads_whole() {
+    let state = get_state().await;
+    let (james, _) = household(&state).await;
+    let member = me(&james).await;
+    let socks = id(&ask(&james, "socks", 3_200).await);
+    // more than is read at once, with the last read full, and all at the same
+    // moment, so only their ids tell them apart
+    exec(&state, &copies(29), socks).await;
+    let many = "INSERT INTO small_buys (member_id, title, price_cents, category, at)
+         SELECT $1, 'Gum ' || n, 100, 'other', '2026-03-01T12:00:00Z' FROM generate_series(1, 1000) n";
+    exec(&state, many, member).await;
+    let v = everything(&james).await;
+    let requests = v["requests"].as_array().unwrap();
+    let ids: std::collections::BTreeSet<_> = requests.iter().map(id).collect();
+    assert_eq!((requests.len(), ids.len()), (30, 30));
+    let gums: Vec<_> = (1..=1000).map(|n| format!("Gum {n}")).collect();
+    assert_eq!(titles(&v["small_buys"]), gums);
+    let lines = paid(&james).await;
+    assert_eq!(lines.len(), 1000);
+    for (line, gum) in lines.iter().zip(gums) {
+        assert_eq!(*line, format!("2026-03-01,{gum},small buy,other,,1.00"));
+    }
+}
+
+#[tokio::test]
+async fn test_a_member_downloads_only_so_many_copies() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    for _ in 0..(nod::export::BURST as usize) / 2 {
+        everything(&james).await;
+        paid(&james).await;
+    }
+    let resp = james.get("/api/export.json").await;
+    resp.assert_status(StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(code(&resp), "slow_down");
+    everything(&alex).await;
+}
+
 #[tokio::test]
 async fn test_mutations_need_a_json_body() {
     let state = get_state().await;
