@@ -101,6 +101,10 @@ const held = () => {
   const job = (c, databaseId, conclusion) => ({ ...c, databaseId, conclusion, checkSuite: { workflowRun: { databaseId: 9 } } });
   const nodes = contexts.nodes.map((c, i) => (i === 2 ? job(c, 77, "FAILURE") : i > 2 && i < 6 ? job(c, 77 + i, "CANCELLED") : c));
   const [first, ...threads] = fixture.pull.reviewThreads.nodes;
+  // One waits for the reader, who asked in it.
+  const [asked] = first.comments.nodes;
+  const open = threads.findIndex((t) => !t.isResolved);
+  if (open >= 0) threads[open] = { ...threads[open], comments: { totalCount: 2, nodes: [{ ...asked, author: { login: "me" } }, asked] } };
   const rollup = (more) => ({ totalCount: COMMITS.length, nodes: [{ commit: { statusCheckRollup: { state: "FAILURE", contexts: { totalCount: nodes.length, nodes: more } } } }] });
   return { ...fixture.pull, number: HELD, mergeStateStatus: "BLOCKED", reviewDecision: "REVIEW_REQUIRED", viewerCanUpdate: true, viewerCanEnableAutoMerge: true, viewerCanUpdateBranch: true,
     commits: rollup(nodes), required: rollup([{ databaseId: 77, isRequired: true }]), repository: { ...RULES, viewerDefaultMergeMethod: "SQUASH" },

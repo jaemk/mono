@@ -967,3 +967,9 @@ not waited for.
 shows such lines as unchanged ones and leaves out the parts of a file in which nothing else changed. A file with
 nothing else says so. The lines keep their numbers, so comments go where they do otherwise, and one that was
 commented on, or is being, is shown as it changed.
+
+### DWEB-130
+An open thread waits for the reader when they took part in it, or the pull request is theirs, and what was said
+last in it is another's. The count of the open threads under the title says how many do. The bar's button goes
+to those first, each once, and says how many are left ("For you 2"); then it goes through all. Back goes
+through all.
