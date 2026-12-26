@@ -4378,21 +4378,25 @@
       } };
   }
 
-  /** A file's section, whose rows are made when it is first near the screen or opened. */
-  function fileSection(file, threads, viewed, now, page) {
+  /**
+   * A file's section, whose rows are made when it is first near the screen or opened. The lines that are
+   * `linked` to are shown as they changed.
+   */
+  function fileSection(file, threads, viewed, now, page, linked = null) {
     const boxes = new Map();
     const body = el("div", { class: "diff" });
     const lines = file.additions + file.deletions;
     let rows = file.patch ? parsePatch(file.patch) : [];
     const spaced = spacedIn(rows);
     if (spaced && spaceless()) rows = withoutSpaces(rows, spokenOf());
-    /** Tells the rows on which something was said, or is being written. */
+    /** Tells the rows on which something was said, or is being written, and those linked to. */
     function spokenOf() {
       const about = new Set([...threads.filter((t) => !t.isOutdated).map((t) => [t.diffSide, t.line]),
         ...(page.pending?.of(file.path) || []).flatMap((d) => [[d.side, d.line], [d.side, d.start_line]]),
         ...(page.writing?.names() || []).map((name) => name.split("\n")).filter(([path]) => path === file.path)
           .flatMap(([, side, start, line]) => [[side, start], [side, line]])].map(String));
-      return ({ was, now }) => about.has(`LEFT,${was}`) || about.has(`RIGHT,${now}`);
+      const named = ({ was, now }) => { const n = linked?.side === "LEFT" ? was : now; return linked && n >= linked.from && n <= linked.till; };
+      return (row) => about.has(`LEFT,${row.was}`) || about.has(`RIGHT,${row.now}`) || named(row);
     }
     const picture = IMAGE.test(file.path);
     const head = page.head || page.pull.headRefOid;
@@ -4636,28 +4640,42 @@
 
     /** The head's whole file, shown in place of the diff. */
     let whole = null;
+    /** What is being read to be shown so, until the diff is asked for again. */
+    let coming = null;
     /** Shows the diff again. */
     function changes() {
+      coming = null;
       whole?.remove();
       whole = null;
       body.hidden = !open;
     }
-    /** Shows `what` in place of the diff, over and under it the way back. */
-    function instead(kind, ...what) {
+    /**
+     * Shows what `read` gives in place of the diff, over and under it the way back. A reader who closed the
+     * file or went to its changes meanwhile is left there, and one who went on to another file is not taken back.
+     */
+    async function instead(read) {
+      const mine = {};
+      coming = mine;
+      const made = await read();
+      if (coming !== mine || !open) return;
       const back = () => el("div", { class: "buttons pad" }, el("button", { type: "button", on: { click: () => {
         changes();
         element.scrollIntoView({ block: "start" });
       } } }, "View changes"));
-      whole = el("div", { class: kind }, back(), ...what, back());
+      made.prepend(back());
+      made.append(back());
+      whole = made;
+      const [was, head] = [element, element.firstChild].map((e) => e.getBoundingClientRect());
       body.hidden = true;
       body.after(whole);
-      element.scrollIntoView({ block: "start" });
+      if (head.bottom >= 0 && head.top <= window.innerHeight) element.scrollIntoView({ block: "start" });
+      else hold(element, was);
     }
-    /** Shows the head's file, which is of markup, as it reads (DWEB-134). */
+    /** The head's file, which is of markup, as it reads (DWEB-134). */
     async function readFile() {
       const at = repoShown();
       const { html } = await ask(`/api/repo/${at}/rendered?${new URLSearchParams({ path: file.path, ref: head })}`);
-      instead("reads", el("div", { class: "pad readme" },
+      return el("div", { class: "reads" }, el("div", { class: "pad readme" },
         placed(html, file.path, (path) => `/code/${at}?${new URLSearchParams({ ref: head, path })}`, (path) => raw(path, head))));
     }
     async function viewFile() {
@@ -4667,12 +4685,13 @@
       const shown = Math.min(last, WHOLE);
       const added = new Set(rows.filter((r) => r.kind === "+").map((r) => r.now));
       const carry = {};
-      instead("diff whole",
+      const made = el("div", { class: "diff whole" },
         all.slice(0, shown).map((line, n) => el("div", { class: added.has(n + 1) ? "ln add" : "ln" },
           el("span", { class: "n" }, String(n + 1)), el("span", { class: "s" }), code(line, found, carry))),
         last > shown && el("div", { class: "gap note" }, outside(blob, `${plural(last - shown, "more line")} on GitHub`)));
-      whole.style.setProperty("--digits", String(String(shown).length));
-      byFours(whole, all);
+      made.style.setProperty("--digits", String(String(shown).length));
+      byFours(made, all);
+      return made;
     }
 
     /** Whether the old and new code are side by side now. */
@@ -5024,11 +5043,11 @@
         viewable && (whole ? does("View changes", "file", changes) : [
           MARKUP.test(file.path) && does("Preview", "read", () => {
             set(true);
-            act([dots], wrong, readFile);
+            act([dots], wrong, () => instead(readFile));
           }),
           does("View file", "file", () => {
             set(true);
-            act([dots], wrong, viewFile);
+            act([dots], wrong, () => instead(viewFile));
           })]),
         // At what changes first: where only lines are gone, at what is there now.
         edits(rows.slice(rows.findIndex((row) => "+-".includes(row.kind))).find((row) => row.now)?.now, icon("pencil"), "Edit"),
@@ -5087,6 +5106,8 @@
         this.open();
         return lineAt.get(i);
       },
+      /** It made anew with the lines `from` to `till` of `side`, where "Hide whitespace" can be what leaves them out. */
+      showing: (side, from, till) => spaced && spaceless() && fileSection(file, threads, viewed, now, page, { side, from, till }),
       /** The rows whose code has `text`, which is in lower case. */
       having: (text) => rows.flatMap((row, i) => (row.kind !== "@" && row.text.toLowerCase().includes(text) ? [i] : [])),
       /** The line of row `i`, its file opened. */
@@ -5201,24 +5222,33 @@
   async function toChange(sections, page) {
     const [, name, side, from, till = from] = CHANGE.exec(location.hash) || [];
     if (!name) return true;
-    const named = async ({ file }) => {
+    const isNamed = async ({ file }) => {
       const sum = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(file.path));
       return [...new Uint8Array(sum)].map((n) => n.toString(16).padStart(2, "0")).join("") === name;
     };
-    const are = await Promise.all(sections.map(named)).catch(() => []);
-    const s = sections[are.indexOf(true)];
-    if (!s) return false;
+    const are = await Promise.all(sections.map(isNamed)).catch(() => []);
+    const i = are.indexOf(true);
+    if (i < 0) return false;
     aimed();
-    s.open();
-    for (const old of $("view").querySelectorAll(".ln.at")) old.classList.remove("at");
-    let first = null;
     // The first is what the line numbers may be far from: not all of a long range is looked for.
-    for (let n = Number(from); n <= Math.min(Number(till), Number(from) + 1000); n++) {
-      const line = s.line(n, side === "L" ? "LEFT" : "RIGHT");
-      line?.classList.add("at");
-      first = first || line;
+    const named = [side === "L" ? "LEFT" : "RIGHT", Number(from), Math.min(Number(till), Number(from) + 1000)];
+    const linesOf = (s) => {
+      const [side, from, till] = named;
+      return Array.from({ length: till - from + 1 || 0 }, (_, k) => s.line(from + k, side)).filter(Boolean);
+    };
+    sections[i].open();
+    let lines = linesOf(sections[i]);
+    const anew = lines.length <= till - from && sections[i].showing(...named);
+    const all = anew ? linesOf(anew) : [];
+    if (all.length > lines.length) {
+      lines = all;
+      sections[i].element.replaceWith(anew.element);
+      sections[i] = anew;
+      refresh();
     }
-    page.go(first ? belowName(s, first) : s.element);
+    for (const old of $("view").querySelectorAll(".ln.at")) old.classList.remove("at");
+    for (const line of lines) line.classList.add("at");
+    page.go(lines.length ? belowName(sections[i], lines[0]) : sections[i].element);
     return true;
   }
 
