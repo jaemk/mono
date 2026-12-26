@@ -88,6 +88,8 @@
 .keeps { max-width: 40em; }
 .keeps p { margin-bottom: 16px; }
 .keeps b { font-weight: 750; }
+.keeps summary { width: fit-content; padding: 10px 0; color: var(--dusk); text-decoration: underline; cursor: pointer; }
+.keeps details p { margin: 6px 0 14px; color: var(--muted); font-size: 16px; }
 
 .last { padding-block: clamp(80px, 13vw, 140px) clamp(72px, 10vw, 120px); }
 .last .say { margin: 14px 0 22px; }

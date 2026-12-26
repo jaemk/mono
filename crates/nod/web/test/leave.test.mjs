@@ -23,7 +23,7 @@ test("an account is deleted with its password, and nothing stays on the device",
   push.notify("/nod/r/1");
   const text = page.text("#leave");
   assert.match(text, /^Delete your account This deletes your account and everything you asked for, logged, or want./);
-  assert.match(text, /Alex is told, keeps what they asked for with what you said on it, and can invite someone else. It can't be undone./);
+  assert.match(text, /Alex is told, keeps what they asked for with what you said on it, and can invite someone else. It can't be undone, so download what you want to keep first./);
   assert.equal(page.button("What nod keeps").getAttribute("href"), "/nod/about#keeps");
   assert.equal(page.$("leave-form").hidden, true);
   await page.click("delete my account");
@@ -46,6 +46,24 @@ test("an account is deleted with its password, and nothing stays on the device",
   assert.ok(page.$("signin-form"));
   assert.equal(page.$("tabs").hidden, true);
   assert.deepEqual(push.notes, []);
+});
+
+test("a copy of what nod has can be downloaded, above where the account is deleted (NOD-78)", async (t) => {
+  for (const own of [false, true]) {
+    const api = own ? "/api" : "/nod/api";
+    const page = await boot({ own, path: own ? "/account" : "/nod/account", routes: { [`GET ${api}/account`]: [200, account()] } });
+    t.after(page.stop);
+    assert.match(page.text("#data"), /^Your data What you paid each purchase, for a spreadsheet \(csv\) download Everything what you asked for/);
+    const files = page.qa("#data a");
+    assert.deepEqual(files.map((a) => a.getAttribute("href")), [`${api}/export.csv`, `${api}/export.json`]);
+    assert.deepEqual(files.map((a) => a.getAttribute("aria-label")), ["download what you paid", "download everything"]);
+    // the browser saves them, and the page stays
+    for (const a of files) {
+      assert.ok(a.hasAttribute("download"));
+      assert.ok(!a.hasAttribute("data-nav"));
+    }
+    assert.equal(page.$("data").nextElementSibling, page.$("leave"));
+  }
 });
 
 test("the last one is told that the household goes with them", async (t) => {

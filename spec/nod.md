@@ -36,7 +36,8 @@ Someone without a session cookie who opens the first page gets a public page tha
   now, and no each show what happens next
 - how a request goes, with the amounts, waits, and days a new household starts with (NOD-10, NOD-11)
 - that each sets the other's rules, and what else nod does
-- what nod keeps, who can read it, and what deleting an account leaves (`#keeps`)
+- what nod keeps and who can read it (`#keeps`), in a few plain words, with the technical details and what
+  deleting an account leaves folded under them
 - links to start a household (NOD-6), to sign in, and to the guide to agents (NOD-70), and what to do with an
   invite link instead
 
@@ -122,6 +123,22 @@ or a "not now" of theirs still ends on time, and notifies nobody. Such a househo
 unused (NOD-6).
 
 When there is no partner, or the partner left before, the household is deleted, with everything in it.
+
+### NOD-78
+A member can download a copy of what nod has about them, from the account page, next to where the account is
+deleted (NOD-76). There are two files:
+
+- everything, as json: their name, username, and time zone, rules and what changed in them, what they are
+  saving for, wants, no-buys, small buys, devices, and agents, what they asked for with its history and
+  payments, and, of what their partner asked for, what they decided, said, and bought
+- what they paid, as a csv for a spreadsheet: the day, by the household's time zone, and the amount of each
+  purchase, subscription payment, and small buy, the first ones first. It adds up to what the stats count as
+  bought (NOD-36).
+
+Neither has a password, token, or code, or what is stored of one, and neither says anything of gift marks
+(NOD-25). Notifications are left out, as they say what the history does. A file is written as it is sent, a few
+requests at a time, and one that can't be finished fails rather than looking whole. Text in the csv that a
+spreadsheet would run as a formula is kept as text.
 
 ## Rules
 
@@ -744,6 +761,8 @@ No household can take nod away from the others.
   in 24 hours, and has at most 500 wants on their list, with the 100 last taken off it kept to put
   back. A request takes at most 500 comments, and 1,000 entries of any kind by its members. More is
   refused with 409 `full`. What the sweep does is always recorded.
+- A member may download 6 copies of their data (NOD-78) at once and gets one more each 10 minutes, per
+  machine. More than that is refused with 429 `slow_down`.
 - A member has at most 50 sessions; signing in once more ends the one unused the longest.
 - Pushes go out 16 at once, and one that isn't answered in 10 seconds is given up on.
 - A database statement that takes 15 seconds is cancelled.

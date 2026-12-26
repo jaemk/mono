@@ -47,6 +47,7 @@ hex = "0.4"
 ring = "0.17"
 p521 = { version = "0.14", default-features = false, features = ["ecdh", "std"] }
 async-trait = "0.1"
+futures-util = { version = "0.3", default-features = false }
 time = "0.3"
 aws-config = { version = "1", features = ["behavior-version-latest"] }
 # default features minus "rustls": that pulls the legacy hyper-0.14/rustls-0.21

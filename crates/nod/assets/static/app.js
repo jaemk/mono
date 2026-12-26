@@ -2999,6 +2999,15 @@
         }));
     }
 
+    /** What nod has about them, as files to keep (NOD-78). */
+    function dataGroup() {
+      const file = (ext, name, about) => el("div", { class: "setting" }, el("span", { class: "k" }, name, el("small", {}, about)),
+        el("a", { class: "btn small", href: `${API}/export.${ext}`, download: true, "aria-label": `download ${name.toLowerCase()}` }, "download"));
+      return el("section", { class: "group", id: "data" }, el("h2", {}, "Your data"), el("div", { class: "panel" },
+        file("csv", "What you paid", "each purchase, for a spreadsheet (csv)"),
+        file("json", "Everything", "what you asked for and all that was said about it, small buys, wants, and rules (json)")));
+    }
+
     /** Leave nod, given the password: what goes with the account, and what
      *  the partner keeps (NOD-76). */
     function leaveGroup() {
@@ -3006,7 +3015,7 @@
       return el("section", { class: "group", id: "leave" }, el("h2", {}, "Delete your account"),
         el("p", {}, p ? `This deletes your account and everything you asked for, logged, or want. ${p} is told, keeps what they asked for with what you said on it, and can invite someone else.`
           : "You're the only one here, so this deletes your household and everything in it."),
-        el("p", {}, "It can't be undone. ", aboutLink("What nod keeps", "#keeps")),
+        el("p", {}, "It can't be undone, so download what you want to keep first. ", aboutLink("What nod keeps", "#keeps")),
         withPassword("leave", "delete my account", el("button", { class: "btn no", type: "submit" }, "delete it for good"), async (password) => {
           await api("POST", "/account/leave", { password });
           // nothing of theirs stays on the device either
@@ -3088,6 +3097,7 @@
         el("section", { class: "group" }, el("h2", {}, "Devices"), devices, el("p", {}, others)),
         a.agent_url ? agentsGroup(agents, a.agent_url) : null,
         el("p", { class: "center apart" }, signOut),
+        dataGroup(),
         // absent from a server a deploy hasn't reached yet
         a.former === undefined ? null : leaveGroup());
     }

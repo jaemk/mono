@@ -587,6 +587,7 @@ test("nod takes new households, and recovery codes", async () => {
   assert.equal(wrong.code, "wrong_login");
   await c.json("POST", "/nod/api/account/recovery", { json: { password: "acceptance-run" } }, 401);
   await c.json("POST", "/nod/api/account/leave", { json: { password: "acceptance-run" } }, 401);
+  for (const file of ["json", "csv"]) await c.json("GET", `/nod/api/export.${file}`, {}, 401);
 });
 
 test("nod tells agents how to connect, and lets none in without that", async () => {
