@@ -119,6 +119,12 @@ test("signed out, every page offers to sign in and come back", async () => {
   const code = await page("/code/o/r", { "/api/repo/o/r/files": [401, { error: "signed out", wider: true }], "/api/repo/o/r/tree": [401, { error: "signed out", wider: true }] });
   assert.match(code.view.textContent, /Sign in to see o\/r\./);
   assert.deepEqual(links(code.view)[1], ["Sign in with OAuth", "/login?with=oauth&next=%2Fcode%2Fo%2Fr"]);
+  const out = [401, { error: "signed out" }];
+  for (const [path, asks, says] of [["/notifications", "/api/notifications?page=1", "see your notifications"], ["/user/cli", "/api/user/cli", "see cli"],
+    ["/search?q=is%3Aopen+fix", "/api/search?q=is%3Aopen+fix", "search for is:open fix"]]) {
+    const { view: made } = await page(path, { "/api/me": out, "/api/who": out, [asks]: out });
+    assert.equal(made.querySelector("p.muted")?.textContent, `Sign in to ${says}.`);
+  }
   const first = await page("/", { "/api/me": [401, { error: "signed out" }], "/api/pulls": [401, { error: "signed out" }] });
   assert.match(first.view.textContent, /Review pull requests on your phone\./);
   assert.deepEqual(links(first.view), [["Sign in with GitHub", "/login?next=%2F"], ["About and privacy", "/about"]]);
@@ -1397,6 +1403,13 @@ test("the top of a page leads home, around its repository, and to GitHub, before
     assert.deepEqual([where, now], ["o/r", tab], path);
   }
   assert.equal((await at("/issues/o/r")).search, "/search?q=repo%3Ao%2Fr+&issues=true");
+  // The tab one is under is brought into view.
+  const { top: wide } = await page("/runs/o/r", {}, (w) => {
+    Object.defineProperty(w.HTMLElement.prototype, "offsetLeft", { get() { return this.parentElement ? [...this.parentElement.children].indexOf(this) * 100 : 0; } });
+    Object.defineProperty(w.HTMLElement.prototype, "offsetWidth", { value: 100 });
+    Object.defineProperty(w.Element.prototype, "clientWidth", { value: 300 });
+  });
+  assert.ok(wide.querySelector("nav").scrollLeft > 0);
   for (const path of ["/", "/search?q=x"]) {
     const { where, tabs, search } = await at(path);
     assert.deepEqual([where, tabs, search], [undefined, [], "/search"], path);
@@ -7572,6 +7585,7 @@ test("a repository's workflow runs are listed by state", async () => {
   const { view } = await page("/runs/o/r", given);
   assert.deepEqual([...view.querySelectorAll("a.row")].map((a) => a.getAttribute("href")), ["/run/o/r/9", "/run/o/r/5"]);
   assert.match(view.querySelector("a.row").textContent, /release #4.*release 1\.0.*ann, 3h ago.*waiting.*main/);
+  assert.match(view.querySelectorAll("a.row")[1].textContent, /^#4release/, "the workflow is not named twice");
   assert.equal(view.querySelector("[aria-current=page]").textContent, "All");
   const waiting = await page("/runs/o/r?state=waiting", given);
   assert.equal(waiting.view.querySelector("[aria-current=page]").textContent, "Waiting");

@@ -693,6 +693,9 @@
       trail(),
     ]));
     if (!head.isConnected) $("view").before(head);
+    // With large text not all fit.
+    const on = head.querySelector("nav [aria-current]");
+    if (on) inView(on);
   }
 
   function fail(error) {
@@ -701,9 +704,12 @@
       $("masthead").hidden = true;
       forgetVisit();
       const [, kind, owner, repo, number] = location.pathname.split("/");
+      const sought = kind === "search" && new URLSearchParams(location.search).get("q")?.trim();
+      const what = UNDER[kind] && repo ? `see ${owner}/${repo}${/^\d+$/.test(number) && kind !== "run" ? ` #${number}` : ""}`
+        : kind === "user" ? `see ${owner}` : kind === "notifications" ? "see your notifications" : sought && `search for ${sought}`;
       show(el("div", { class: "center" },
         el("h1", {}, "detente"),
-        el("p", { class: "muted" }, UNDER[kind] && repo ? `Sign in to see ${owner}/${repo}${/^\d+$/.test(number) && kind !== "run" ? ` #${number}` : ""}.` : "Review pull requests on your phone."),
+        el("p", { class: "muted" }, what ? `Sign in to ${what}.` : "Review pull requests on your phone."),
         el("p", {}, el("a", { class: "button primary", href: signIn() }, "Sign in with GitHub")),
         error.wider && el("p", {}, el("a", { class: "button", href: signInPath(true) }, "Sign in with OAuth")),
         error.wider && el("p", { class: "small muted" }, WIDER),
@@ -6615,6 +6621,9 @@
     pull_request_target: "for a pull request", merge_group: "for the merge queue", repository_dispatch: "started by an app" };
   const startedBy = (event) => STARTED[event] || `on ${String(event).replaceAll("_", " ")}`;
 
+  /** Which run of which workflow `run` is, but for the name of the workflow when that is all its title says. */
+  const runNumber = (run) => `${run.title && run.title !== run.workflow ? `${run.workflow} ` : ""}#${run.number}`;
+
   /** A repository's workflow runs, the latest first (DWEB-64). */
   async function runsPage(owner, repo) {
     const at = `${owner}/${repo}`;
@@ -6632,7 +6641,7 @@
       return { rows: runs, more };
     };
     const rows = await paged(read, (run) => el("a", { class: "row", href: `/run/${at}/${run.id}` },
-      el("span", { class: "muted small" }, `${run.workflow} #${run.number}`),
+      el("span", { class: "muted small" }, runNumber(run)),
       el("b", {}, titled(run.title || run.workflow)),
       el("span", { class: "facts small" }, by(run.actor, run.startedAt, Date.now()), stands(run),
         !underWay(run.state) && run.state !== "ACTION_REQUIRED" && el("span", { class: "muted" }, took(run.startedAt, run.updatedAt)),
@@ -6839,7 +6848,7 @@
       el("header", { class: "pad" },
         live(page, () => el("h1", {}, titled(found.run.title || found.run.workflow, true))),
         live(page, () => el("div", { class: "facts small" }, standing(),
-          el("span", {}, `${found.run.workflow} #${found.run.number}`, found.run.attempt > 1 && `, attempt ${found.run.attempt}`),
+          el("span", {}, runNumber(found.run), found.run.attempt > 1 && `, attempt ${found.run.attempt}`),
           by(found.run.actor, found.run.startedAt, Date.now(), true),
           el("span", { class: "muted" }, startedBy(found.run.event)),
           found.run.state === "IN_PROGRESS" ? el("span", { class: "muted" }, `for ${took(found.run.startedAt)}`)
