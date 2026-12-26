@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Threeway</title>
+    <meta name="description" content="A merge conflict a day. Keep what both sides meant." />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='6' cy='8' r='5' fill='%230078bf'/%3E%3Ccircle cx='10' cy='8' r='5' fill='%23ff48b0'/%3E%3Cpath fill='%230b2284' d='M8 3.42a5 5 0 0 1 0 9.16a5 5 0 0 1 0-9.16'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <svg id="graph" aria-hidden="true">
+      <path class="ours" />
+      <path class="theirs" />
+      <circle class="base" r="9" />
+    </svg>
+    <header>
+      <h1 aria-label="Threeway"><span aria-hidden="true">Threeway</span><span aria-hidden="true">Threeway</span></h1>
+      <nav aria-label="Puzzles">
+        <button id="earlier" aria-label="The day before">&lt;</button>
+        <button id="which"></button>
+        <button id="later" aria-label="The day after">&gt;</button>
+      </nav>
+    </header>
+    <main id="game" hidden>
+      <p id="brief"></p>
+      <article class="side ours">
+        <h2 id="ours-says"></h2>
+        <details open>
+          <summary>What ours changed</summary>
+          <pre id="ours-diff"></pre>
+        </details>
+      </article>
+      <section id="work" aria-label="The merge">
+        <div class="bar">
+          <h2 id="title"></h2>
+          <button id="reset" class="plain">Start over</button>
+        </div>
+        <div id="scroll">
+          <div id="editor">
+            <pre id="paint" aria-hidden="true"></pre>
+            <textarea
+              id="text"
+              aria-label="The file to merge"
+              spellcheck="false"
+              autocapitalize="off"
+              autocomplete="off"
+              autocorrect="off"
+              wrap="off"
+            ></textarea>
+            <div id="ways"></div>
+          </div>
+        </div>
+      </section>
+      <article class="side theirs">
+        <h2 id="theirs-says"></h2>
+        <details open>
+          <summary>What theirs changed</summary>
+          <pre id="theirs-diff"></pre>
+        </details>
+      </article>
+      <section id="end" aria-live="polite">
+        <button id="commit">Commit the merge</button>
+        <p id="verdict"></p>
+        <ol id="results"></ol>
+        <p id="after">
+          <button id="share" class="plain" hidden>Copy the result</button>
+          <button id="answer" class="plain" hidden>Show an answer</button>
+        </p>
+        <details id="solution" hidden>
+          <summary>One way to merge it</summary>
+          <pre></pre>
+        </details>
+      </section>
+    </main>
+    <dialog id="all" aria-label="All puzzles">
+      <form method="dialog"><button class="plain">Close</button></form>
+      <p id="streak"></p>
+      <ol id="list" reversed></ol>
+    </dialog>
+    <p id="trouble" hidden>The puzzles did not load. Reload the page to try again.</p>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

@@ -135,7 +135,10 @@ pub fn app(
                 ))
             }),
         )
-        .merge(flip::router());
+        .merge(flip::router())
+        .merge(pages("threeway", files("static/threeway")))
+        .merge(pages("tidepool", files("static/tidepool")))
+        .merge(pages("strata", strata::service::without_sign_in()));
     if state.mapour_state.is_some() {
         router = router.nest("/mapour", mapour::service::router(state.clone()));
     }
@@ -186,6 +189,19 @@ pub fn app(
         .with_state(state)
 }
 
+fn files(dir: &str) -> Router {
+    Router::new().fallback_service(ServeDir::new(dir))
+}
+
+/// A site that is only files, at `/<name>/`: they name one another relative to there (SIDE-1).
+fn pages(name: &str, files: Router) -> Router<AppState> {
+    let at = format!("/{name}/");
+    let there = Redirect::permanent(&at);
+    Router::new()
+        .route(&format!("/{name}"), get(|| async { there }))
+        .nest_service(&at, CompressionLayer::new().layer(files))
+}
+
 /// `app`, with detente answering on its own host, where none of the others are (DWEB-2).
 pub fn with_detente(app: Router, state: detente::State) -> Router {
     let host = state.config.host();
@@ -213,4 +229,20 @@ pub fn with_nod(app: Router, state: &nod::State) -> Router {
         nod::service::own_site(state).layer(axum_middleware::from_fn(middleware::trace_middleware));
     let app = detente::service::by_host(app, format!("www.{host}"), www);
     detente::service::by_host(app, host, site)
+}
+
+/// `app`, with strata on its own host and `/strata/` leading there (STRATA-2). The sites with a
+/// host of their own go around it, as `/strata` is a page of theirs or none there.
+pub fn with_strata(app: Router, state: strata::State) -> Router {
+    let host = state.config.host();
+    // Temporary, as the page is at `/strata/` again when signing in is turned off.
+    let there = Redirect::temporary(&format!("{}/", state.config.origin));
+    let there = get(|| async { there });
+    let others = Router::new()
+        .route("/strata", there.clone())
+        .route("/strata/", there)
+        .fallback_service(app);
+    let site = strata::service::router(state)
+        .layer(axum_middleware::from_fn(middleware::trace_middleware));
+    detente::service::by_host(others, host, site)
 }

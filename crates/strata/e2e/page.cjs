@@ -1,0 +1,216 @@
+// Signs in to the real server in a browser and draws a repository, with GitHub a fake that git
+// answers for (STRATA-13). Run by bin/strata-e2e.sh, from the workspace:
+//   SERVE=path/to/the/serve/example OUT=folder [CHROME=path] node --test page.cjs
+const { after, afterEach, before, beforeEach, test } = require("node:test");
+const assert = require("node:assert/strict");
+const { spawn } = require("node:child_process");
+const { mkdtempSync, rmSync } = require("node:fs");
+const { createServer } = require("node:net");
+const path = require("node:path");
+const { chromium, devices } = require("playwright-core");
+const { github, repository } = require("./github.cjs");
+
+const { SERVE, OUT, CHROME } = process.env;
+
+/** A port nothing listens on. */
+const freePort = () =>
+  new Promise((found) => {
+    const server = createServer().listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      server.close(() => found(port));
+    });
+  });
+
+const lines = (count, of) => Array.from({ length: count }, (_, i) => `${of} ${i}\n`).join("");
+
+let browser;
+let folder;
+let project;
+let hub;
+let site;
+let origin;
+let context;
+let page;
+let wrong;
+
+before(async () => {
+  browser = await chromium.launch({ executablePath: CHROME || undefined });
+  folder = mkdtempSync(path.join(OUT, "repos-"));
+  project = repository(folder, "ann/quarry");
+  for (let year = 0; year < 5; year++) {
+    for (let month = 0; month < 12; month++)
+      project.commit({ [`part${month}.rs`]: lines(20 + 10 * year, `y${year} m${month}`) }, `year ${year} month ${month}`);
+    project.tag(`v${year}.0`);
+  }
+  project.push();
+  repository(folder, "ann/nothing-private");
+});
+after(async () => {
+  await browser?.close();
+  if (folder) rmSync(folder, { recursive: true });
+});
+
+beforeEach(async () => {
+  hub = await github(folder);
+  hub.repos = ["ann/quarry", "ann/nothing-private"];
+  const port = await freePort();
+  origin = `http://localhost:${port}`;
+  site = spawn(SERVE, [`127.0.0.1:${port}`], {
+    env: {
+      STRATA_ORIGIN: origin, STRATA_GITHUB_CLIENT_ID: "app", STRATA_GITHUB_CLIENT_SECRET: "secret",
+      STRATA_SESSION_KEY: "0123456789abcdef0123456789abcdef", STRATA_GITHUB_APP_SLUG: "strata-app",
+      STRATA_GITHUB_URL: hub.url, STRATA_GITHUB_API: hub.url,
+    },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  await new Promise((up, failed) => {
+    site.stdout.once("data", up);
+    site.once("error", failed);
+    site.once("exit", (code) => failed(new Error(`the server stopped: ${code}`)));
+  });
+  wrong = [];
+  await open({ viewport: { width: 1280, height: 800 } });
+});
+
+afterEach(async (t) => {
+  if (!t.passed) await page?.screenshot({ path: path.join(OUT, `failed ${t.name}.png`) }).catch(() => {});
+  await context?.close();
+  site?.kill();
+  hub?.close();
+});
+
+/** A browser of its own, at a size. */
+async function open(size) {
+  await context?.close();
+  context = await browser.newContext(size);
+  context.setDefaultTimeout(20_000);
+  page = await context.newPage();
+  page.on("pageerror", (error) => wrong.push(error.message));
+  page.on("console", (said) => {
+    if (/Content.Security.Policy/i.test(said.text())) wrong.push(said.text());
+  });
+}
+
+const shot = async (name) => {
+  // All of it, where there is something drawn.
+  if (await page.locator("#at").isVisible()) await page.locator("#at").fill(await commits());
+  await page.screenshot({ path: path.join(OUT, `${name}.png`) });
+};
+const drawn = async (name) => {
+  await page.locator("#sheet").waitFor();
+  assert.equal(await page.locator("#name").innerText(), name);
+};
+/** How many there are to go through. */
+const commits = () => page.locator("#at").getAttribute("max");
+const packs = () => hub.asked.filter((asked) => asked === "POST /ann/quarry.git/git-upload-pack").length;
+
+async function signIn() {
+  await page.goto(origin);
+  await page.getByRole("link", { name: "Sign in with GitHub" }).click();
+  await page.waitForURL(`${origin}/`);
+}
+
+test("an example is drawn for anyone, with the way to sign in", async () => {
+  await page.goto(origin);
+  await drawn("cached");
+  assert.deepEqual(await page.locator("#repo optgroup").evaluateAll((all) => all.map((g) => g.label)), ["Examples"]);
+  await shot("signed-out");
+  await page.locator("#repo").selectOption("migrant");
+  await page.waitForURL(`${origin}/?repo=migrant`);
+  await drawn("migrant");
+  assert.deepEqual(hub.asked, []);
+  assert.deepEqual(wrong, []);
+});
+
+test("a visitor's own repo is read in the browser, and once while it stays the same", async () => {
+  await signIn();
+  await drawn("quarry");
+  assert.equal(await commits(), "60");
+  assert.deepEqual(
+    await page.locator("#repo optgroup").first().locator("option").allInnerTexts(),
+    ["ann/quarry", "ann/nothing-private (private)"],
+  );
+  assert.match(await page.locator("#account").innerText(), /Signed in as ann\./);
+  await shot("signed-in");
+  // Its refs and its pack.
+  assert.equal(packs(), 2);
+  await page.reload();
+  await drawn("quarry");
+  assert.equal(packs(), 3, "only its refs were asked for again");
+
+  project.commit({ "more.rs": lines(30, "more") }, "add more");
+  project.push();
+  await context.route("**/api/pack/**", async (route) => {
+    await page.getByText("Asking GitHub for it").waitFor();
+    await shot("asking");
+    await route.continue();
+  });
+  await page.reload();
+  await drawn("quarry");
+  assert.equal(await commits(), "61");
+  assert.equal(packs(), 5);
+  assert.deepEqual(wrong, []);
+});
+
+test("what cannot be drawn says why, with the choice of another", async () => {
+  await signIn();
+  await drawn("quarry");
+  await page.locator("#repo").selectOption("ann/nothing-private");
+  await page.getByText("This repo has no commits.").waitFor();
+  await shot("trouble");
+  await page.locator("#repo").selectOption("ann/quarry");
+  await drawn("quarry");
+
+  await page.goto(`${origin}/?repo=ann/unknown`);
+  await page.getByText("There is no such repo, or your sign in does not reach it.").waitFor();
+  assert.ok(await page.locator("#repo").isVisible());
+  // Its own message is all that went wrong.
+  assert.deepEqual(wrong, []);
+});
+
+test("signing out leaves nothing of a repo in the browser", async () => {
+  await signIn();
+  await drawn("quarry");
+  assert.equal(await page.evaluate(() => caches.keys().then((keys) => keys.length)), 1);
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await page.getByRole("link", { name: "Sign in with GitHub" }).waitFor();
+  await drawn("cached");
+  assert.equal(await page.evaluate(() => caches.keys().then((keys) => keys.length)), 0);
+  assert.ok(hub.asked.includes("DELETE /applications/app/token"));
+
+  await page.goto(`${origin}/?repo=ann/quarry`);
+  await page.getByText("Sign in to draw ann/quarry.").waitFor();
+  await page.getByRole("link", { name: "Sign in with GitHub" }).click();
+  await page.waitForURL(/\?repo=ann(\/|%2F)quarry$/);
+});
+
+test("a session that ended at GitHub shows the examples and the way to sign in", async () => {
+  await signIn();
+  await drawn("quarry");
+  hub.signedIn = false;
+  await page.goto(origin);
+  await drawn("cached");
+  await page.getByRole("link", { name: "Sign in with GitHub" }).waitFor();
+});
+
+test("it fits a phone", async () => {
+  await open(devices["iPhone 14"]);
+  await page.goto(origin);
+  await drawn("cached");
+  await shot("phone-signed-out");
+  // The choice of a repo and all of the rock are on the first screen.
+  const fits = () =>
+    page.evaluate(() => {
+      const time = document.querySelector(".time").getBoundingClientRect();
+      return document.documentElement.scrollWidth <= innerWidth && time.bottom <= innerHeight;
+    });
+  assert.ok(await fits());
+  await signIn();
+  await drawn("quarry");
+  await shot("phone-signed-in");
+  assert.ok(await fits());
+  const above = await page.evaluate(
+    () => document.querySelector("#source").getBoundingClientRect().bottom <= document.querySelector("#rock").getBoundingClientRect().top,
+  );
+  assert.ok(above, "the choice of a repo is over the rock");
+});

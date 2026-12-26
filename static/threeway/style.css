@@ -1,0 +1,570 @@
+@font-face {
+  font-family: "Bricolage";
+  src: url("bricolage.woff2") format("woff2");
+  font-weight: 200 800;
+  font-stretch: 75% 100%;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Martian Mono";
+  src: url("martian-mono.woff2") format("woff2");
+  font-weight: 100 800;
+  font-stretch: 75% 112.5%;
+  font-display: swap;
+}
+
+/* Two inks on paper. Where both print, the third color is the merge. */
+:root {
+  --paper: #f3f5f6;
+  --blue: #0078bf;
+  --pink: #ff48b0;
+  --both: #0b2284;
+  --blue-tint: #d5e7f3;
+  --pink-tint: #fbd9ec;
+  --blue-dark: #00527f;
+  --pink-dark: #a80d63;
+  color: var(--both);
+  background: var(--paper);
+  font: 400 1.0625rem/1.45 "Bricolage", "Avenir Next", "Segoe UI", sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body {
+  position: relative;
+  min-height: 100vh;
+  margin: 0;
+  overflow-x: hidden;
+}
+
+#graph {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+#graph path {
+  fill: none;
+  stroke-width: 12;
+  mix-blend-mode: multiply;
+  transition: d 0.7s cubic-bezier(0.6, 0, 0.2, 1);
+}
+
+#graph .ours {
+  stroke: var(--blue);
+}
+
+#graph .theirs {
+  stroke: var(--pink);
+}
+
+#graph .base {
+  fill: var(--paper);
+  stroke: var(--both);
+  stroke-width: 5;
+}
+
+header,
+main {
+  position: relative;
+}
+
+header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 1.4rem 1rem 0;
+}
+
+/* Printed twice, once in each ink. Out of register until it is merged. */
+h1 {
+  position: relative;
+  margin: 0;
+  font-size: clamp(3.4rem, 10vw, 7.5rem);
+  font-weight: 800;
+  line-height: 0.95;
+  letter-spacing: -0.045em;
+}
+
+h1 span {
+  display: block;
+  color: var(--blue);
+  mix-blend-mode: multiply;
+  transform: translate(-0.055em, -0.02em);
+  transition: transform 0.7s cubic-bezier(0.6, 0, 0.2, 1);
+}
+
+h1 span + span {
+  position: absolute;
+  inset: 0;
+  color: var(--pink);
+  transform: translate(0.055em, 0.03em);
+}
+
+.merged h1 span {
+  transform: none;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+:focus-visible {
+  outline: 3px solid var(--both);
+  outline-offset: 2px;
+}
+
+nav {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin-top: 0.5rem;
+}
+
+nav button {
+  min-width: 2.5rem;
+  min-height: 2.5rem;
+  padding: 0 0.7rem;
+  border: 0;
+  background: none;
+  font-weight: 600;
+}
+
+nav button:hover,
+.plain:hover {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+  text-decoration-thickness: 2px;
+}
+
+nav button:disabled {
+  opacity: 0.25;
+  cursor: default;
+  text-decoration: none;
+}
+
+main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 40rem) minmax(0, 1fr);
+  gap: 1.5rem 3.2rem;
+  max-width: 92rem;
+  margin: 0 auto;
+  padding: 2.2rem 3.2rem 5rem;
+}
+
+#brief {
+  grid-column: 2;
+  margin: 0 0 1rem;
+  text-align: center;
+  text-wrap: balance;
+}
+
+h2 {
+  margin: 0;
+  font-size: 1.45rem;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.015em;
+}
+
+.side {
+  align-self: start;
+  padding: 1.1rem 1.2rem 1.2rem;
+}
+
+.side.ours {
+  grid-row: 2;
+  grid-column: 1;
+  background: var(--blue-tint);
+  color: var(--blue-dark);
+}
+
+.side.theirs {
+  grid-row: 2;
+  grid-column: 3;
+  background: var(--pink-tint);
+  color: var(--pink-dark);
+}
+
+summary {
+  margin-top: 0.8rem;
+  cursor: pointer;
+}
+
+pre,
+textarea {
+  margin: 0;
+  font-family: "Martian Mono", ui-monospace, Menlo, Consolas, monospace;
+  font-stretch: 75%;
+  font-weight: 350;
+  tab-size: 2;
+}
+
+.side pre,
+#solution pre {
+  margin-top: 0.5rem;
+  font-size: 0.72rem;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.side pre span {
+  display: block;
+  padding-left: 3.4ch;
+  text-indent: -3.4ch;
+}
+
+.side pre span::before {
+  content: attr(data-sign);
+  display: inline-block;
+  width: 2ch;
+  text-indent: 0;
+}
+
+.side pre .add {
+  font-weight: 700;
+}
+
+.side pre .cut {
+  text-decoration: line-through;
+  opacity: 0.72;
+}
+
+.side pre .cut::before {
+  text-decoration: none;
+}
+
+#work {
+  grid-row: 2;
+  grid-column: 2;
+  align-self: start;
+  border: 3px solid var(--both);
+  background: #fff;
+}
+
+.bar {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.9rem 1rem 0.7rem;
+}
+
+.plain {
+  padding: 0.35rem 0;
+  border: 0;
+  background: none;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+#scroll {
+  overflow-x: auto;
+}
+
+#editor {
+  --line: 1.6rem;
+  position: relative;
+  width: max-content;
+  min-width: 100%;
+  padding-bottom: 0.8rem;
+}
+
+#paint,
+#text {
+  padding: 0 1rem;
+  font-size: 0.82rem;
+  line-height: var(--line);
+  white-space: pre;
+}
+
+#paint {
+  padding: 0;
+}
+
+#paint span {
+  display: block;
+  min-height: var(--line);
+  padding: 0 1rem;
+}
+
+#paint .ours {
+  background: var(--blue-tint);
+}
+
+#paint .theirs {
+  background: var(--pink-tint);
+}
+
+#paint .marker {
+  color: #6b78a8;
+}
+
+#text {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  outline: 0;
+  resize: none;
+  overflow: hidden;
+  background: none;
+  color: transparent;
+  caret-color: var(--both);
+}
+
+#text::selection {
+  background: #0b228433;
+}
+
+#work:focus-within {
+  outline: 3px solid var(--both);
+  outline-offset: 2px;
+}
+
+#ways div {
+  position: absolute;
+  left: 8.4rem;
+  display: flex;
+  gap: 0.35rem;
+  align-items: center;
+  height: var(--line);
+}
+
+#ways button {
+  height: 1.45rem;
+  padding: 0 0.6rem;
+  border: 0;
+  color: #fff;
+  font-size: 0.82rem;
+  font-weight: 600;
+  line-height: 1;
+}
+
+#ways .ours {
+  background: var(--blue-dark);
+}
+
+#ways .theirs {
+  background: var(--pink-dark);
+}
+
+#ways .both {
+  background: var(--both);
+}
+
+#end {
+  grid-row: 3;
+  grid-column: 2;
+  display: grid;
+  justify-items: center;
+}
+
+#commit {
+  margin-top: 1.6rem;
+  padding: 0.85rem 1.7rem 0.95rem;
+  border: 0;
+  border-radius: 99px;
+  background: var(--both);
+  color: #fff;
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+
+#commit:hover {
+  background: #08185e;
+}
+
+#commit:disabled {
+  opacity: 0.55;
+  cursor: progress;
+}
+
+.merged #commit {
+  display: none;
+}
+
+#verdict {
+  margin: 1.1rem 0 0;
+  font-size: 1.45rem;
+  font-weight: 700;
+  line-height: 1.2;
+  text-align: center;
+  text-wrap: balance;
+}
+
+.merged #verdict {
+  margin-top: 5.2rem;
+  font-size: 2.4rem;
+  letter-spacing: -0.02em;
+}
+
+#results {
+  width: 100%;
+  margin: 1rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+#results li {
+  display: grid;
+  grid-template-columns: 1.6rem 1fr;
+  padding: 0.4rem 0.9rem;
+}
+
+#results li::before {
+  content: "+";
+  font: 700 1rem/1.5 "Martian Mono", monospace;
+}
+
+#results li.fails {
+  background: #fff;
+  font-weight: 700;
+}
+
+#results li.fails::before {
+  content: "-";
+}
+
+#results small {
+  grid-column: 2;
+  font: 350 0.78rem/1.6 "Martian Mono", ui-monospace, monospace;
+  font-stretch: 75%;
+  overflow-wrap: anywhere;
+}
+
+#after {
+  display: flex;
+  gap: 1.6rem;
+  margin: 0.8rem 0 0;
+}
+
+#share {
+  padding: 0.6rem 1.2rem;
+  border: 3px solid var(--both);
+}
+
+#solution {
+  width: 100%;
+  margin-top: 0.6rem;
+}
+
+dialog {
+  width: min(30rem, calc(100vw - 2rem));
+  max-height: 80vh;
+  padding: 1.2rem 1.4rem 1.4rem;
+  border: 3px solid var(--both);
+  background: var(--paper);
+  color: inherit;
+}
+
+dialog::backdrop {
+  background: #0b228455;
+}
+
+dialog form {
+  float: right;
+}
+
+#streak {
+  margin: 0.35rem 0 1rem;
+  font-size: 1.2rem;
+  font-weight: 700;
+}
+
+#list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+#list button {
+  display: grid;
+  grid-template-columns: 2.2rem 1fr auto;
+  gap: 0.6rem;
+  width: 100%;
+  padding: 0.5rem 0;
+  border: 0;
+  background: none;
+  text-align: left;
+}
+
+#list button:hover b {
+  text-decoration: underline;
+}
+
+#trouble {
+  padding: 3rem 1.5rem;
+  text-align: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #graph path,
+  h1 span {
+    transition: none;
+  }
+}
+
+@media (max-width: 68rem) {
+  main {
+    display: flex;
+    flex-direction: column;
+    gap: 0.9rem;
+    max-width: 44rem;
+    padding: 1.8rem 1.8rem 4rem;
+  }
+
+  #brief {
+    margin-bottom: 0.2rem;
+  }
+
+  .side {
+    align-self: stretch;
+    padding: 0.8rem 0.9rem;
+  }
+
+  .side.theirs {
+    order: 0;
+  }
+
+  .side h2 {
+    font-size: 1.15rem;
+  }
+
+  summary {
+    margin-top: 0.3rem;
+  }
+
+  /* Both messages first, then the file. */
+  #work {
+    order: 1;
+    align-self: stretch;
+    margin-top: 0.5rem;
+  }
+
+  #end {
+    order: 2;
+  }
+
+  #graph path {
+    stroke-width: 8;
+  }
+
+  #paint,
+  #text {
+    font-size: 0.75rem;
+  }
+}

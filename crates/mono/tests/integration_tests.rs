@@ -456,6 +456,9 @@ async fn test_homepage_host() {
         "https://kominick.com/flip",
         "https://spotie.app",
         "https://outside.kominick.com",
+        "https://kominick.com/strata/",
+        "https://kominick.com/threeway/",
+        "https://kominick.com/tidepool/",
         "https://ip.kominick.com",
     ] {
         assert!(
@@ -681,6 +684,69 @@ async fn test_santa_run_app_serves() {
         response.assert_status(StatusCode::TEMPORARY_REDIRECT);
         assert_eq!(response.header("location"), "/santa-run/2026");
     }
+}
+
+/// SIDE-1, STRATA-1
+#[tokio::test]
+async fn test_sites_of_files_serve() {
+    let server = get_server().await;
+    for (name, title, file, kind) in [
+        ("threeway", "Threeway", "puzzles.json", "application/json"),
+        ("tidepool", "Tide pool", "tidepool.wasm", "application/wasm"),
+        ("strata", "strata", "strata.wasm", "application/wasm"),
+        ("strata", "strata", "data/cached.json", "application/json"),
+    ] {
+        let page = server.get(&format!("/{name}/")).await;
+        page.assert_status_ok();
+        let title = format!("<title>{title}</title>");
+        assert!(page.text().contains(&title), "{name}");
+        let response = server
+            .get(&format!("/{name}/{file}"))
+            .add_header(header::ACCEPT_ENCODING, "gzip")
+            .await;
+        response.assert_status_ok();
+        response.assert_header(header::CONTENT_TYPE, kind);
+        response.assert_header(header::CONTENT_ENCODING, "gzip");
+        response.assert_header(header::CACHE_CONTROL, "no-cache");
+
+        let response = server.get(&format!("/{name}")).await;
+        response.assert_status(StatusCode::PERMANENT_REDIRECT);
+        response.assert_header(header::LOCATION, format!("/{name}/"));
+        let response = server.get(&format!("/{name}/nothing.js")).await;
+        response.assert_status(StatusCode::NOT_FOUND);
+    }
+    // Nobody can sign in here, so the page does not offer it.
+    let me = server.get("/strata/api/me").await;
+    me.assert_json(&serde_json::Value::Null);
+}
+
+/// STRATA-2
+#[tokio::test]
+async fn test_strata_moves_to_its_host_with_a_sign_in() {
+    let config = strata::Config {
+        enabled: true,
+        origin: "https://strata.example".into(),
+        client_id: "id".into(),
+        client_secret: "secret".into(),
+        session_key: "k".repeat(32),
+        ..strata::Config::load()
+    };
+    let state = strata::service::init(config).ok().unwrap();
+    let others = axum::Router::new().fallback(|| async { "others" });
+    let server = TestServer::new(mono::with_strata(others, state));
+    for path in ["/strata", "/strata/"] {
+        let response = server.get(path).await;
+        response.assert_status(StatusCode::TEMPORARY_REDIRECT);
+        response.assert_header(header::LOCATION, "https://strata.example/");
+    }
+    for path in ["/", "/api/me", "/strata/data/index.json"] {
+        assert_eq!(server.get(path).await.text(), "others", "{path}");
+    }
+    let own = server
+        .get("/api/me")
+        .add_header(header::HOST, "strata.example")
+        .await;
+    own.assert_json(&serde_json::json!({ "wider": false }));
 }
 
 /// What a site logs is dropped in production unless `LOG_LEVEL` names it.

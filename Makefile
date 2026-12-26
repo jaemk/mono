@@ -18,8 +18,12 @@ fmt:
 # none is reachable, and test-js.sh finds node or runs it in docker.
 test: test-rust test-js
 
-test-rust:
+test-rust: crates/strata/web/node_modules/.package-lock.json
 	./bin/test-db.sh
+
+# strata's page, from npm
+crates/strata/web/node_modules/.package-lock.json: crates/strata/web/package-lock.json
+	./bin/strata-page.sh
 
 # komino, tick, and nod client tests (jsdom) with CI's coverage thresholds
 test-js:

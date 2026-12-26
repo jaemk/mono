@@ -2350,6 +2350,7 @@ dependencies = [
  "serde",
  "serde_json",
  "spot",
+ "strata",
  "tera",
  "tick",
  "time",
@@ -3636,6 +3637,26 @@ name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
+
+[[package]]
+name = "strata"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "axum-extra",
+ "axum-test",
+ "base64 0.23.1",
+ "common",
+ "http-body",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "time",
+ "tokio",
+ "tower",
+ "tower-http 0.7.1",
+ "tracing",
+]
 
 [[package]]
 name = "stringprep"

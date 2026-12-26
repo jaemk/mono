@@ -1,0 +1,642 @@
+[
+ {
+  "title": "Free shipping",
+  "level": 1,
+  "says": {
+   "ours": "Charge for shipping by weight",
+   "theirs": "Ship orders of $50 and up for free"
+  },
+  "file": "export function shipping(order) {\n<<<<<<< ours\n  return 5 + 2 * order.weight;\n=======\n  if (order.total >= 50) return 0;\n  return 5;\n>>>>>>> theirs\n}\n",
+  "ours": [
+   " export function shipping(order) {",
+   "-  return 5;",
+   "+  return 5 + 2 * order.weight;",
+   " }"
+  ],
+  "theirs": [
+   " export function shipping(order) {",
+   "+  if (order.total >= 50) return 0;",
+   "   return 5;",
+   " }"
+  ],
+  "merged": "export function shipping(order) {\n  if (order.total >= 50) return 0;\n  return 5 + 2 * order.weight;\n}\n",
+  "tests": "test(\"a light order costs a little to ship\", () => equal(shipping({ total: 10, weight: 1 }), 7));\ntest(\"a heavy one costs more\", () => equal(shipping({ total: 10, weight: 10 }), 25));\ntest(\"$50 ships for free\", () => equal(shipping({ total: 50, weight: 1 }), 0));\ntest(\"however heavy it is\", () => equal(shipping({ total: 80, weight: 40 }), 0));\n"
+ },
+ {
+  "title": "A file needs a name",
+  "level": 1,
+  "says": {
+   "ours": "Trim the spaces around file names",
+   "theirs": "Refuse empty file names"
+  },
+  "file": "export function rename(file, name) {\n<<<<<<< ours\n  file.name = name.trim();\n=======\n  if (name === \"\") throw new Error(\"A file needs a name\");\n  file.name = name;\n>>>>>>> theirs\n  return file;\n}\n",
+  "ours": [
+   " export function rename(file, name) {",
+   "-  file.name = name;",
+   "+  file.name = name.trim();",
+   "   return file;",
+   " }"
+  ],
+  "theirs": [
+   " export function rename(file, name) {",
+   "+  if (name === \"\") throw new Error(\"A file needs a name\");",
+   "   file.name = name;",
+   "   return file;",
+   " }"
+  ],
+  "merged": "export function rename(file, name) {\n  const trimmed = name.trim();\n  if (trimmed === \"\") throw new Error(\"A file needs a name\");\n  file.name = trimmed;\n  return file;\n}\n",
+  "tests": "test(\"renames a file\", () => equal(rename({ name: \"a\" }, \"b\"), { name: \"b\" }));\ntest(\"trims the new name\", () => equal(rename({ name: \"a\" }, \" b c \"), { name: \"b c\" }));\ntest(\"refuses no name at all\", () => throws(() => rename({ name: \"a\" }, \"\")));\ntest(\"refuses a name of only spaces\", () => throws(() => rename({ name: \"a\" }, \"   \")));\ntest(\"a refused name changes nothing\", () => {\n  const file = { name: \"a\" };\n  throws(() => rename(file, \"  \"));\n  equal(file, { name: \"a\" });\n});\n"
+ },
+ {
+  "title": "Whole cents",
+  "level": 2,
+  "says": {
+   "ours": "Keep prices in whole cents, so that sums come out exact",
+   "theirs": "Take $5 off orders of $50 and up"
+  },
+  "file": "export function total(items) {\n<<<<<<< ours\n  let cents = 0;\n  for (const item of items) cents += item.price;\n  return \"$\" + (cents / 100).toFixed(2);\n=======\n  let sum = 0;\n  for (const item of items) sum += item.price;\n  if (sum >= 50) sum -= 5;\n  return \"$\" + sum.toFixed(2);\n>>>>>>> theirs\n}\n",
+  "ours": [
+   " export function total(items) {",
+   "-  let sum = 0;",
+   "-  for (const item of items) sum += item.price;",
+   "-  return \"$\" + sum.toFixed(2);",
+   "+  let cents = 0;",
+   "+  for (const item of items) cents += item.price;",
+   "+  return \"$\" + (cents / 100).toFixed(2);",
+   " }"
+  ],
+  "theirs": [
+   " export function total(items) {",
+   "   let sum = 0;",
+   "   for (const item of items) sum += item.price;",
+   "+  if (sum >= 50) sum -= 5;",
+   "   return \"$\" + sum.toFixed(2);",
+   " }"
+  ],
+  "merged": "export function total(items) {\n  let cents = 0;\n  for (const item of items) cents += item.price;\n  if (cents >= 5000) cents -= 500;\n  return \"$\" + (cents / 100).toFixed(2);\n}\n",
+  "tests": "test(\"adds up a small order\", () => equal(total([{ price: 1999 }, { price: 1 }]), \"$20.00\"));\ntest(\"a dollar and a half is no big order\", () => equal(total([{ price: 150 }]), \"$1.50\"));\ntest(\"$50 becomes $45\", () => equal(total([{ price: 2500 }, { price: 2500 }]), \"$45.00\"));\ntest(\"$49.99 stays as it is\", () => equal(total([{ price: 4999 }]), \"$49.99\"));\ntest(\"nothing costs nothing\", () => equal(total([]), \"$0.00\"));\n"
+ },
+ {
+  "title": "Page one",
+  "level": 1,
+  "says": {
+   "ours": "Count pages from 1, like people do",
+   "theirs": "Let callers pick how many items go on a page"
+  },
+  "file": "<<<<<<< ours\nexport function page(items, number) {\n  const start = (number - 1) * 10;\n  return items.slice(start, start + 10);\n=======\nexport function page(items, number, size = 10) {\n  const start = number * size;\n  return items.slice(start, start + size);\n>>>>>>> theirs\n}\n",
+  "ours": [
+   " export function page(items, number) {",
+   "-  const start = number * 10;",
+   "+  const start = (number - 1) * 10;",
+   "   return items.slice(start, start + 10);",
+   " }"
+  ],
+  "theirs": [
+   "-export function page(items, number) {",
+   "-  const start = number * 10;",
+   "-  return items.slice(start, start + 10);",
+   "+export function page(items, number, size = 10) {",
+   "+  const start = number * size;",
+   "+  return items.slice(start, start + size);",
+   " }"
+  ],
+  "merged": "export function page(items, number, size = 10) {\n  const start = (number - 1) * size;\n  return items.slice(start, start + size);\n}\n",
+  "tests": "const items = Array.from({ length: 25 }, (_, i) => i);\ntest(\"page 1 is the first ten\", () => equal(page(items, 1), items.slice(0, 10)));\ntest(\"page 3 is what is left\", () => equal(page(items, 3), [20, 21, 22, 23, 24]));\ntest(\"pages can be smaller\", () => equal(page(items, 1, 2), [0, 1]));\ntest(\"and still follow each other\", () => equal(page(items, 4, 3), [9, 10, 11]));\n"
+ },
+ {
+  "title": "No conflict at all",
+  "level": 2,
+  "says": {
+   "ours": "Give format named options instead of a row of booleans",
+   "theirs": "Add alarms, which are bold and in capitals"
+  },
+  "file": "export function format(text, { bold = false, caps = false } = {}) {\n  if (caps) text = text.toUpperCase();\n  if (bold) text = \"**\" + text + \"**\";\n  return text;\n}\n\nexport function heading(text) {\n  return format(text, { bold: true });\n}\n\nexport function alarm(text) {\n  return format(text + \"!\", true, true);\n}\n",
+  "ours": [
+   "-export function format(text, bold, caps) {",
+   "+export function format(text, { bold = false, caps = false } = {}) {",
+   "   if (caps) text = text.toUpperCase();",
+   "   if (bold) text = \"**\" + text + \"**\";",
+   "   return text;",
+   " }",
+   " ",
+   " export function heading(text) {",
+   "-  return format(text, true, false);",
+   "+  return format(text, { bold: true });",
+   " }"
+  ],
+  "theirs": [
+   " export function format(text, bold, caps) {",
+   "   if (caps) text = text.toUpperCase();",
+   "   if (bold) text = \"**\" + text + \"**\";",
+   "   return text;",
+   " }",
+   " ",
+   " export function heading(text) {",
+   "   return format(text, true, false);",
+   " }",
+   "+",
+   "+export function alarm(text) {",
+   "+  return format(text + \"!\", true, true);",
+   "+}"
+  ],
+  "merged": "export function format(text, { bold = false, caps = false } = {}) {\n  if (caps) text = text.toUpperCase();\n  if (bold) text = \"**\" + text + \"**\";\n  return text;\n}\n\nexport function heading(text) {\n  return format(text, { bold: true });\n}\n\nexport function alarm(text) {\n  return format(text + \"!\", { bold: true, caps: true });\n}\n",
+  "tests": "test(\"plain text stays plain\", () => equal(format(\"hi\"), \"hi\"));\ntest(\"options go by name\", () => equal(format(\"hi\", { caps: true }), \"HI\"));\ntest(\"headings are bold\", () => equal(heading(\"News\"), \"**News**\"));\ntest(\"alarms are bold and loud\", () => equal(alarm(\"fire\"), \"**FIRE!**\"));\n"
+ },
+ {
+  "title": "Pinned posts",
+  "level": 1,
+  "says": {
+   "ours": "Show the newest posts first",
+   "theirs": "Keep pinned posts on top, and leave the caller's list alone"
+  },
+  "file": "export function arrange(posts) {\n<<<<<<< ours\n  return posts.sort((a, b) => b.day - a.day);\n=======\n  const pinned = (post) => (post.pinned ? 1 : 0);\n  return [...posts].sort((a, b) => pinned(b) - pinned(a) || a.day - b.day);\n>>>>>>> theirs\n}\n",
+  "ours": [
+   " export function arrange(posts) {",
+   "-  return posts.sort((a, b) => a.day - b.day);",
+   "+  return posts.sort((a, b) => b.day - a.day);",
+   " }"
+  ],
+  "theirs": [
+   " export function arrange(posts) {",
+   "-  return posts.sort((a, b) => a.day - b.day);",
+   "+  const pinned = (post) => (post.pinned ? 1 : 0);",
+   "+  return [...posts].sort((a, b) => pinned(b) - pinned(a) || a.day - b.day);",
+   " }"
+  ],
+  "merged": "export function arrange(posts) {\n  const pinned = (post) => (post.pinned ? 1 : 0);\n  return [...posts].sort((a, b) => pinned(b) - pinned(a) || b.day - a.day);\n}\n",
+  "tests": "const days = (posts) => arrange(posts).map((post) => post.day);\ntest(\"the newest comes first\", () => equal(days([{ day: 1 }, { day: 3 }, { day: 2 }]), [3, 2, 1]));\ntest(\"a pinned one goes above it\", () => {\n  equal(days([{ day: 1, pinned: true }, { day: 3 }, { day: 2 }]), [1, 3, 2]);\n});\ntest(\"pinned ones are newest first too\", () => {\n  equal(days([{ day: 1, pinned: true }, { day: 5 }, { day: 2, pinned: true }]), [2, 1, 5]);\n});\ntest(\"the list it was given stays in order\", () => {\n  const posts = [{ day: 1 }, { day: 2 }];\n  arrange(posts);\n  equal(posts, [{ day: 1 }, { day: 2 }]);\n});\n"
+ },
+ {
+  "title": "Every change",
+  "level": 3,
+  "says": {
+   "ours": "Make every change to the drawing undoable",
+   "theirs": "Add a way to clear the drawing"
+  },
+  "file": "let shapes = [];\nconst past = [];\n\nexport function draw(shape) {\n  past.push(shapes);\n  shapes = [...shapes, shape];\n  return shapes;\n}\n\n<<<<<<< ours\nexport function undo() {\n  shapes = past.pop() ?? shapes;\n=======\nexport function clear() {\n  shapes = [];\n>>>>>>> theirs\n  return shapes;\n}\n",
+  "ours": [
+   " let shapes = [];",
+   "+const past = [];",
+   " ",
+   " export function draw(shape) {",
+   "+  past.push(shapes);",
+   "   shapes = [...shapes, shape];",
+   "   return shapes;",
+   " }",
+   "+",
+   "+export function undo() {",
+   "+  shapes = past.pop() ?? shapes;",
+   "+  return shapes;",
+   "+}"
+  ],
+  "theirs": [
+   " let shapes = [];",
+   " ",
+   " export function draw(shape) {",
+   "   shapes = [...shapes, shape];",
+   "   return shapes;",
+   " }",
+   "+",
+   "+export function clear() {",
+   "+  shapes = [];",
+   "+  return shapes;",
+   "+}"
+  ],
+  "merged": "let shapes = [];\nconst past = [];\n\nexport function draw(shape) {\n  past.push(shapes);\n  shapes = [...shapes, shape];\n  return shapes;\n}\n\nexport function undo() {\n  shapes = past.pop() ?? shapes;\n  return shapes;\n}\n\nexport function clear() {\n  past.push(shapes);\n  shapes = [];\n  return shapes;\n}\n",
+  "tests": "test(\"draws shapes in order\", () => {\n  draw(\"dot\");\n  equal(draw(\"line\"), [\"dot\", \"line\"]);\n});\ntest(\"undoes a shape\", () => {\n  draw(\"dot\");\n  draw(\"line\");\n  equal(undo(), [\"dot\"]);\n});\ntest(\"undo with nothing to undo is fine\", () => equal(undo(), []));\ntest(\"clears the drawing\", () => {\n  draw(\"dot\");\n  equal(clear(), []);\n});\ntest(\"a cleared drawing comes back\", () => {\n  draw(\"dot\");\n  draw(\"line\");\n  clear();\n  equal(undo(), [\"dot\", \"line\"]);\n});\n"
+ },
+ {
+  "title": "Volume zero",
+  "level": 1,
+  "says": {
+   "ours": "Let people mute: a volume of 0 is not a missing volume",
+   "theirs": "Never go above 100"
+  },
+  "file": "export function play(song, volume) {\n<<<<<<< ours\n  const level = volume ?? 50;\n=======\n  const level = Math.min(volume || 50, 100);\n>>>>>>> theirs\n  return song + \" at \" + level;\n}\n",
+  "ours": [
+   " export function play(song, volume) {",
+   "-  const level = volume || 50;",
+   "+  const level = volume ?? 50;",
+   "   return song + \" at \" + level;",
+   " }"
+  ],
+  "theirs": [
+   " export function play(song, volume) {",
+   "-  const level = volume || 50;",
+   "+  const level = Math.min(volume || 50, 100);",
+   "   return song + \" at \" + level;",
+   " }"
+  ],
+  "merged": "export function play(song, volume) {\n  const level = Math.min(volume ?? 50, 100);\n  return song + \" at \" + level;\n}\n",
+  "tests": "test(\"plays at 50 when nothing is said\", () => equal(play(\"Clair de lune\"), \"Clair de lune at 50\"));\ntest(\"plays as loud as it is told\", () => equal(play(\"Hey\", 80), \"Hey at 80\"));\ntest(\"0 is silence\", () => equal(play(\"Hey\", 0), \"Hey at 0\"));\ntest(\"110 is 100\", () => equal(play(\"Hey\", 110), \"Hey at 100\"));\n"
+ },
+ {
+  "title": "One forecast",
+  "level": 2,
+  "says": {
+   "ours": "Load each city's forecast only once",
+   "theirs": "Support Fahrenheit"
+  },
+  "file": "<<<<<<< ours\nconst loaded = new Map();\n\nexport async function forecast(city, load) {\n  if (!loaded.has(city)) loaded.set(city, load(city));\n  return loaded.get(city);\n=======\nexport async function forecast(city, load, units = \"C\") {\n  const celsius = await load(city);\n  return units === \"F\" ? (celsius * 9) / 5 + 32 : celsius;\n>>>>>>> theirs\n}\n",
+  "ours": [
+   "+const loaded = new Map();",
+   "+",
+   " export async function forecast(city, load) {",
+   "-  return load(city);",
+   "+  if (!loaded.has(city)) loaded.set(city, load(city));",
+   "+  return loaded.get(city);",
+   " }"
+  ],
+  "theirs": [
+   "-export async function forecast(city, load) {",
+   "-  return load(city);",
+   "+export async function forecast(city, load, units = \"C\") {",
+   "+  const celsius = await load(city);",
+   "+  return units === \"F\" ? (celsius * 9) / 5 + 32 : celsius;",
+   " }"
+  ],
+  "merged": "const loaded = new Map();\n\nexport async function forecast(city, load, units = \"C\") {\n  if (!loaded.has(city)) loaded.set(city, load(city));\n  const celsius = await loaded.get(city);\n  return units === \"F\" ? (celsius * 9) / 5 + 32 : celsius;\n}\n",
+  "tests": "const at = (degrees) => async () => degrees;\ntest(\"is in Celsius by default\", async () => equal(await forecast(\"Oslo\", at(10)), 10));\ntest(\"can be in Fahrenheit\", async () => equal(await forecast(\"Oslo\", at(10), \"F\"), 50));\ntest(\"loads a city once\", async () => {\n  let loads = 0;\n  const load = async () => ++loads;\n  await forecast(\"Oslo\", load);\n  await forecast(\"Oslo\", load);\n  equal(loads, 1);\n});\ntest(\"the same forecast serves both units\", async () => {\n  let loads = 0;\n  const load = async () => (loads++, 10);\n  equal(await forecast(\"Oslo\", load, \"F\"), 50);\n  equal(await forecast(\"Oslo\", load), 10);\n  equal(loads, 1);\n});\ntest(\"two cities are two forecasts\", async () => {\n  await forecast(\"Oslo\", at(1));\n  equal(await forecast(\"Cairo\", at(30)), 30);\n});\n"
+ },
+ {
+  "title": "Missing readings",
+  "level": 2,
+  "says": {
+   "ours": "Skip readings the sensor missed (they are null)",
+   "theirs": "Say null, not NaN, when there is nothing to average"
+  },
+  "file": "export function average(readings) {\n<<<<<<< ours\n  const known = readings.filter((r) => r !== null);\n  const sum = known.reduce((a, b) => a + b, 0);\n  return sum / known.length;\n=======\n  if (readings.length === 0) return null;\n  const sum = readings.reduce((a, b) => a + b, 0);\n  return sum / readings.length;\n>>>>>>> theirs\n}\n",
+  "ours": [
+   " export function average(readings) {",
+   "-  const sum = readings.reduce((a, b) => a + b, 0);",
+   "-  return sum / readings.length;",
+   "+  const known = readings.filter((r) => r !== null);",
+   "+  const sum = known.reduce((a, b) => a + b, 0);",
+   "+  return sum / known.length;",
+   " }"
+  ],
+  "theirs": [
+   " export function average(readings) {",
+   "+  if (readings.length === 0) return null;",
+   "   const sum = readings.reduce((a, b) => a + b, 0);",
+   "   return sum / readings.length;",
+   " }"
+  ],
+  "merged": "export function average(readings) {\n  const known = readings.filter((r) => r !== null);\n  if (known.length === 0) return null;\n  const sum = known.reduce((a, b) => a + b, 0);\n  return sum / known.length;\n}\n",
+  "tests": "test(\"averages readings\", () => equal(average([1, 2, 6]), 3));\ntest(\"skips the missing ones\", () => equal(average([4, null, 6]), 5));\ntest(\"a reading of 0 is not missing\", () => equal(average([0, 4]), 2));\ntest(\"no readings have no average\", () => equal(average([]), null));\ntest(\"neither do only missing ones\", () => equal(average([null, null]), null));\n"
+ },
+ {
+  "title": "Locked",
+  "level": 1,
+  "says": {
+   "ours": "Let people edit documents they own",
+   "theirs": "Let only admins edit locked documents"
+  },
+  "file": "export function canEdit(user, doc) {\n<<<<<<< ours\n  const owner = doc.owner === user.id;\n  return owner || user.role === \"admin\" || user.role === \"editor\";\n=======\n  const admin = user.role === \"admin\";\n  return admin || (user.role === \"editor\" && !doc.locked);\n>>>>>>> theirs\n}\n",
+  "ours": [
+   " export function canEdit(user, doc) {",
+   "-  return user.role === \"admin\" || user.role === \"editor\";",
+   "+  const owner = doc.owner === user.id;",
+   "+  return owner || user.role === \"admin\" || user.role === \"editor\";",
+   " }"
+  ],
+  "theirs": [
+   " export function canEdit(user, doc) {",
+   "-  return user.role === \"admin\" || user.role === \"editor\";",
+   "+  const admin = user.role === \"admin\";",
+   "+  return admin || (user.role === \"editor\" && !doc.locked);",
+   " }"
+  ],
+  "merged": "export function canEdit(user, doc) {\n  const owner = doc.owner === user.id;\n  const admin = user.role === \"admin\";\n  return admin || ((owner || user.role === \"editor\") && !doc.locked);\n}\n",
+  "tests": "const admin = { id: 1, role: \"admin\" };\nconst editor = { id: 2, role: \"editor\" };\nconst guest = { id: 3, role: \"guest\" };\ntest(\"a guest cannot edit\", () => equal(canEdit(guest, { owner: 1 }), false));\ntest(\"unless it is theirs\", () => equal(canEdit(guest, { owner: 3 }), true));\ntest(\"editors cannot edit what is locked\", () => {\n  equal(canEdit(editor, { owner: 1, locked: true }), false);\n});\ntest(\"nor can its owner\", () => equal(canEdit(guest, { owner: 3, locked: true }), false));\ntest(\"admins can edit anything\", () => equal(canEdit(admin, { owner: 3, locked: true }), true));\n"
+ },
+ {
+  "title": "What people type",
+  "level": 3,
+  "says": {
+   "ours": "Escape what people type, so that it cannot be markup",
+   "theirs": "Make links clickable"
+  },
+  "file": "export function render(text) {\n<<<<<<< ours\n  const safe = text.replaceAll(\"&\", \"&amp;\").replaceAll(\"<\", \"&lt;\");\n  return \"<p>\" + safe + \"</p>\";\n=======\n  const linked = text.replace(/https:\\/\\/\\S+/g, '<a href=\"$&\">$&</a>');\n  return \"<p>\" + linked + \"</p>\";\n>>>>>>> theirs\n}\n",
+  "ours": [
+   " export function render(text) {",
+   "-  return \"<p>\" + text + \"</p>\";",
+   "+  const safe = text.replaceAll(\"&\", \"&amp;\").replaceAll(\"<\", \"&lt;\");",
+   "+  return \"<p>\" + safe + \"</p>\";",
+   " }"
+  ],
+  "theirs": [
+   " export function render(text) {",
+   "-  return \"<p>\" + text + \"</p>\";",
+   "+  const linked = text.replace(/https:\\/\\/\\S+/g, '<a href=\"$&\">$&</a>');",
+   "+  return \"<p>\" + linked + \"</p>\";",
+   " }"
+  ],
+  "merged": "export function render(text) {\n  const safe = text.replaceAll(\"&\", \"&amp;\").replaceAll(\"<\", \"&lt;\");\n  const linked = safe.replace(/https:\\/\\/\\S+/g, '<a href=\"$&\">$&</a>');\n  return \"<p>\" + linked + \"</p>\";\n}\n",
+  "tests": "test(\"text is a paragraph\", () => equal(render(\"hello\"), \"<p>hello</p>\"));\ntest(\"markup shows as typed\", () => equal(render(\"a <b> c\"), \"<p>a &lt;b> c</p>\"));\ntest(\"links can be clicked\", () => {\n  equal(render(\"see https://a.org\"), '<p>see <a href=\"https://a.org\">https://a.org</a></p>');\n});\ntest(\"links are escaped once\", () => {\n  const link = \"https://a.org/?x=1&amp;y=2\";\n  equal(render(\"https://a.org/?x=1&y=2\"), `<p><a href=\"${link}\">${link}</a></p>`);\n});\n"
+ },
+ {
+  "title": "Eight percent",
+  "level": 2,
+  "says": {
+   "ours": "Raise the sales tax from 7% to 8%",
+   "theirs": "Round to whole cents, and show the tax on the label"
+  },
+  "file": "<<<<<<< ours\nconst TAX = 0.08;\n\nexport function withTax(price) {\n  return price * (1 + TAX);\n=======\nconst cents = (amount) => Math.round(amount * 100) / 100;\n\nexport function withTax(price) {\n  return cents(price * 1.07);\n>>>>>>> theirs\n}\n\nexport function label(price) {\n  const tax = cents(price * 0.07);\n  return \"$\" + withTax(price) + \" ($\" + tax + \" of it tax)\";\n}\n",
+  "ours": [
+   "+const TAX = 0.08;",
+   "+",
+   " export function withTax(price) {",
+   "-  return price * 1.07;",
+   "+  return price * (1 + TAX);",
+   " }",
+   " ",
+   " export function label(price) {",
+   "   return \"$\" + withTax(price);",
+   " }"
+  ],
+  "theirs": [
+   "+const cents = (amount) => Math.round(amount * 100) / 100;",
+   "+",
+   " export function withTax(price) {",
+   "-  return price * 1.07;",
+   "+  return cents(price * 1.07);",
+   " }",
+   " ",
+   " export function label(price) {",
+   "-  return \"$\" + withTax(price);",
+   "+  const tax = cents(price * 0.07);",
+   "+  return \"$\" + withTax(price) + \" ($\" + tax + \" of it tax)\";",
+   " }"
+  ],
+  "merged": "const TAX = 0.08;\nconst cents = (amount) => Math.round(amount * 100) / 100;\n\nexport function withTax(price) {\n  return cents(price * (1 + TAX));\n}\n\nexport function label(price) {\n  const tax = cents(price * TAX);\n  return \"$\" + withTax(price) + \" ($\" + tax + \" of it tax)\";\n}\n",
+  "tests": "test(\"$100 becomes $108\", () => equal(withTax(100), 108));\ntest(\"odd prices round to cents\", () => equal(withTax(9.99), 10.79));\ntest(\"the label has the total\", () => equal(label(100).startsWith(\"$108 \"), true));\ntest(\"and the tax\", () => equal(label(100), \"$108 ($8 of it tax)\"));\n"
+ },
+ {
+  "title": "The last night",
+  "level": 3,
+  "says": {
+   "ours": "Count nights: a stay no longer includes the day it ends",
+   "theirs": "Check stays for overlaps, and let a stay be missing"
+  },
+  "file": "export function nights(stay) {\n<<<<<<< ours\n  return stay.to - stay.from;\n=======\n  if (!stay) return 0;\n  return stay.to - stay.from + 1;\n>>>>>>> theirs\n}\n\nexport function covers(stay, day) {\n  return day >= stay.from && day < stay.to;\n}\n\nexport function overlap(a, b) {\n  return a.from <= b.to && b.from <= a.to;\n}\n",
+  "ours": [
+   " export function nights(stay) {",
+   "-  return stay.to - stay.from + 1;",
+   "+  return stay.to - stay.from;",
+   " }",
+   " ",
+   " export function covers(stay, day) {",
+   "-  return day >= stay.from && day <= stay.to;",
+   "+  return day >= stay.from && day < stay.to;",
+   " }"
+  ],
+  "theirs": [
+   " export function nights(stay) {",
+   "+  if (!stay) return 0;",
+   "   return stay.to - stay.from + 1;",
+   " }",
+   " ",
+   " export function covers(stay, day) {",
+   "   return day >= stay.from && day <= stay.to;",
+   " }",
+   "+",
+   "+export function overlap(a, b) {",
+   "+  return a.from <= b.to && b.from <= a.to;",
+   "+}"
+  ],
+  "merged": "export function nights(stay) {\n  if (!stay) return 0;\n  return stay.to - stay.from;\n}\n\nexport function covers(stay, day) {\n  return day >= stay.from && day < stay.to;\n}\n\nexport function overlap(a, b) {\n  return a.from < b.to && b.from < a.to;\n}\n",
+  "tests": "test(\"the 3rd to the 5th is two nights\", () => equal(nights({ from: 3, to: 5 }), 2));\ntest(\"no stay is no nights\", () => equal(nights(undefined), 0));\ntest(\"the bed is free on the last day\", () => equal(covers({ from: 3, to: 5 }, 5), false));\ntest(\"two stays can overlap\", () => equal(overlap({ from: 1, to: 4 }, { from: 3, to: 6 }), true));\ntest(\"one can start the day another ends\", () => {\n  equal(overlap({ from: 1, to: 4 }, { from: 4, to: 6 }), false);\n  equal(overlap({ from: 4, to: 6 }, { from: 1, to: 4 }), false);\n});\n"
+ },
+ {
+  "title": "Third try",
+  "level": 2,
+  "says": {
+   "ours": "Try up to 3 times to load a price",
+   "theirs": "Show no price, instead of an error, when loading fails"
+  },
+  "file": "export async function price(load) {\n<<<<<<< ours\n  for (let tries = 1; ; tries++) {\n    try {\n      return await load();\n    } catch (error) {\n      if (tries === 3) throw error;\n    }\n=======\n  try {\n    return await load();\n  } catch {\n    return null;\n>>>>>>> theirs\n  }\n}\n",
+  "ours": [
+   " export async function price(load) {",
+   "-  return await load();",
+   "+  for (let tries = 1; ; tries++) {",
+   "+    try {",
+   "+      return await load();",
+   "+    } catch (error) {",
+   "+      if (tries === 3) throw error;",
+   "+    }",
+   "+  }",
+   " }"
+  ],
+  "theirs": [
+   " export async function price(load) {",
+   "-  return await load();",
+   "+  try {",
+   "+    return await load();",
+   "+  } catch {",
+   "+    return null;",
+   "+  }",
+   " }"
+  ],
+  "merged": "export async function price(load) {\n  for (let tries = 1; ; tries++) {\n    try {\n      return await load();\n    } catch {\n      if (tries === 3) return null;\n    }\n  }\n}\n",
+  "tests": "const failing = (times) => {\n  const load = async () => {\n    if (++load.calls <= times) throw new Error(\"offline\");\n    return 9;\n  };\n  load.calls = 0;\n  return load;\n};\ntest(\"loads a price\", async () => equal(await price(failing(0)), 9));\ntest(\"tries again after a failure\", async () => equal(await price(failing(1)), 9));\ntest(\"the third try counts\", async () => equal(await price(failing(2)), 9));\ntest(\"after that there is no price\", async () => equal(await price(failing(9)), null));\ntest(\"and no fourth try\", async () => {\n  const load = failing(9);\n  await price(load);\n  equal(load.calls, 3);\n});\n"
+ },
+ {
+  "title": "Next in line",
+  "level": 1,
+  "says": {
+   "ours": "Skip jobs that were cancelled",
+   "theirs": "Hand out several jobs at once"
+  },
+  "file": "<<<<<<< ours\nexport function next(jobs) {\n  return jobs.filter((job) => !job.cancelled).slice(0, 1);\n=======\nexport function next(jobs, count = 1) {\n  return jobs.slice(0, count);\n>>>>>>> theirs\n}\n",
+  "ours": [
+   " export function next(jobs) {",
+   "-  return jobs.slice(0, 1);",
+   "+  return jobs.filter((job) => !job.cancelled).slice(0, 1);",
+   " }"
+  ],
+  "theirs": [
+   "-export function next(jobs) {",
+   "-  return jobs.slice(0, 1);",
+   "+export function next(jobs, count = 1) {",
+   "+  return jobs.slice(0, count);",
+   " }"
+  ],
+  "merged": "export function next(jobs, count = 1) {\n  return jobs.filter((job) => !job.cancelled).slice(0, count);\n}\n",
+  "tests": "const jobs = [{ id: 1, cancelled: true }, { id: 2 }, { id: 3, cancelled: true }, { id: 4 }];\nconst ids = (list) => list.map((job) => job.id);\ntest(\"hands out one job\", () => equal(ids(next(jobs)), [2]));\ntest(\"or as many as asked\", () => equal(ids(next([{ id: 1 }, { id: 2 }, { id: 3 }], 2)), [1, 2]));\ntest(\"cancelled ones do not count\", () => equal(ids(next(jobs, 2)), [2, 4]));\ntest(\"fewer when there are not enough\", () => equal(ids(next(jobs, 9)), [2, 4]));\n"
+ },
+ {
+  "title": "The same person",
+  "level": 2,
+  "says": {
+   "ours": "Treat Ada@x.org and ada@x.org as one person",
+   "theirs": "Say who is already in, and let people leave"
+  },
+  "file": "const members = new Set();\n\nexport function join(email) {\n<<<<<<< ours\n  members.add(email.toLowerCase());\n=======\n  if (members.has(email)) return \"already in\";\n  members.add(email);\n>>>>>>> theirs\n  return \"welcome\";\n}\n\nexport function count() {\n  return members.size;\n}\n\nexport function leave(email) {\n  return members.delete(email);\n}\n",
+  "ours": [
+   " const members = new Set();",
+   " ",
+   " export function join(email) {",
+   "-  members.add(email);",
+   "+  members.add(email.toLowerCase());",
+   "   return \"welcome\";",
+   " }",
+   " ",
+   " export function count() {",
+   "   return members.size;",
+   " }"
+  ],
+  "theirs": [
+   " const members = new Set();",
+   " ",
+   " export function join(email) {",
+   "+  if (members.has(email)) return \"already in\";",
+   "   members.add(email);",
+   "   return \"welcome\";",
+   " }",
+   " ",
+   " export function count() {",
+   "   return members.size;",
+   " }",
+   "+",
+   "+export function leave(email) {",
+   "+  return members.delete(email);",
+   "+}"
+  ],
+  "merged": "const members = new Set();\n\nexport function join(email) {\n  const key = email.toLowerCase();\n  if (members.has(key)) return \"already in\";\n  members.add(key);\n  return \"welcome\";\n}\n\nexport function count() {\n  return members.size;\n}\n\nexport function leave(email) {\n  return members.delete(email.toLowerCase());\n}\n",
+  "tests": "test(\"people can join\", () => {\n  equal(join(\"ada@x.org\"), \"welcome\");\n  equal(join(\"lin@x.org\"), \"welcome\");\n  equal(count(), 2);\n});\ntest(\"but only once\", () => {\n  join(\"ada@x.org\");\n  equal(join(\"ada@x.org\"), \"already in\");\n});\ntest(\"whichever way they write it\", () => {\n  join(\"ada@x.org\");\n  equal(join(\"Ada@X.org\"), \"already in\");\n  equal(count(), 1);\n});\ntest(\"and leave the same way\", () => {\n  join(\"Ada@x.org\");\n  equal(leave(\"ADA@x.org\"), true);\n  equal(count(), 0);\n});\n"
+ },
+ {
+  "title": "Autocomplete",
+  "level": 2,
+  "says": {
+   "ours": "Suggest every match as a list, not only the first",
+   "theirs": "Ignore case, and suggest nothing until something is typed"
+  },
+  "file": "export function suggest(words, typed) {\n<<<<<<< ours\n  return words.filter((word) => word.startsWith(typed));\n=======\n  if (typed === \"\") return undefined;\n  const start = typed.toLowerCase();\n  return words.find((word) => word.toLowerCase().startsWith(start));\n>>>>>>> theirs\n}\n",
+  "ours": [
+   " export function suggest(words, typed) {",
+   "-  return words.find((word) => word.startsWith(typed));",
+   "+  return words.filter((word) => word.startsWith(typed));",
+   " }"
+  ],
+  "theirs": [
+   " export function suggest(words, typed) {",
+   "-  return words.find((word) => word.startsWith(typed));",
+   "+  if (typed === \"\") return undefined;",
+   "+  const start = typed.toLowerCase();",
+   "+  return words.find((word) => word.toLowerCase().startsWith(start));",
+   " }"
+  ],
+  "merged": "export function suggest(words, typed) {\n  if (typed === \"\") return [];\n  const start = typed.toLowerCase();\n  return words.filter((word) => word.toLowerCase().startsWith(start));\n}\n",
+  "tests": "const cities = [\"Lima\", \"Lisbon\", \"London\", \"Oslo\"];\ntest(\"lists every match\", () => equal(suggest(cities, \"Li\"), [\"Lima\", \"Lisbon\"]));\ntest(\"in any case\", () => equal(suggest(cities, \"lO\"), [\"London\"]));\ntest(\"no match is an empty list\", () => equal(suggest(cities, \"x\"), []));\ntest(\"nothing typed is one too\", () => equal(suggest(cities, \"\"), []));\n"
+ },
+ {
+  "title": "Strangers",
+  "level": 2,
+  "says": {
+   "ours": "Rename getUser to findUser, and greet people we do not know",
+   "theirs": "Give admins their title, and let only them delete"
+  },
+  "file": "const users = { 1: { name: \"Ada\", admin: true }, 2: { name: \"Lin\" } };\n\nfunction findUser(id) {\n  return users[id] ?? { name: \"stranger\" };\n}\n\nexport function greet(id) {\n<<<<<<< ours\n  return \"Hello \" + findUser(id).name;\n=======\n  const user = getUser(id);\n  return \"Hello \" + (user.admin ? \"chief \" : \"\") + user.name;\n}\n\nexport function canDelete(id) {\n  return getUser(id).admin === true;\n>>>>>>> theirs\n}\n",
+  "ours": [
+   " const users = { 1: { name: \"Ada\", admin: true }, 2: { name: \"Lin\" } };",
+   " ",
+   "-function getUser(id) {",
+   "-  return users[id];",
+   "+function findUser(id) {",
+   "+  return users[id] ?? { name: \"stranger\" };",
+   " }",
+   " ",
+   " export function greet(id) {",
+   "-  return \"Hello \" + getUser(id).name;",
+   "+  return \"Hello \" + findUser(id).name;",
+   " }"
+  ],
+  "theirs": [
+   " const users = { 1: { name: \"Ada\", admin: true }, 2: { name: \"Lin\" } };",
+   " ",
+   " function getUser(id) {",
+   "   return users[id];",
+   " }",
+   " ",
+   " export function greet(id) {",
+   "-  return \"Hello \" + getUser(id).name;",
+   "+  const user = getUser(id);",
+   "+  return \"Hello \" + (user.admin ? \"chief \" : \"\") + user.name;",
+   "+}",
+   "+",
+   "+export function canDelete(id) {",
+   "+  return getUser(id).admin === true;",
+   " }"
+  ],
+  "merged": "const users = { 1: { name: \"Ada\", admin: true }, 2: { name: \"Lin\" } };\n\nfunction findUser(id) {\n  return users[id] ?? { name: \"stranger\" };\n}\n\nexport function greet(id) {\n  const user = findUser(id);\n  return \"Hello \" + (user.admin ? \"chief \" : \"\") + user.name;\n}\n\nexport function canDelete(id) {\n  return findUser(id).admin === true;\n}\n",
+  "tests": "test(\"greets people by name\", () => equal(greet(2), \"Hello Lin\"));\ntest(\"and admins by title\", () => equal(greet(1), \"Hello chief Ada\"));\ntest(\"and people it does not know\", () => equal(greet(7), \"Hello stranger\"));\ntest(\"admins can delete\", () => equal(canDelete(1), true));\ntest(\"others cannot, strangers included\", () => {\n  equal(canDelete(2), false);\n  equal(canDelete(7), false);\n});\n"
+ },
+ {
+  "title": "Long films",
+  "level": 2,
+  "says": {
+   "ours": "Take lengths in seconds, which is what the player reports",
+   "theirs": "Show hours for anything of an hour or more"
+  },
+  "file": "<<<<<<< ours\nexport function length(seconds) {\n  return Math.round(seconds / 60) + \" min\";\n=======\nexport function length(minutes) {\n  if (minutes < 60) return minutes + \" min\";\n  return Math.floor(minutes / 60) + \" h \" + (minutes % 60) + \" min\";\n>>>>>>> theirs\n}\n",
+  "ours": [
+   "-export function length(minutes) {",
+   "-  return minutes + \" min\";",
+   "+export function length(seconds) {",
+   "+  return Math.round(seconds / 60) + \" min\";",
+   " }"
+  ],
+  "theirs": [
+   " export function length(minutes) {",
+   "-  return minutes + \" min\";",
+   "+  if (minutes < 60) return minutes + \" min\";",
+   "+  return Math.floor(minutes / 60) + \" h \" + (minutes % 60) + \" min\";",
+   " }"
+  ],
+  "merged": "export function length(seconds) {\n  const minutes = Math.round(seconds / 60);\n  if (minutes < 60) return minutes + \" min\";\n  return Math.floor(minutes / 60) + \" h \" + (minutes % 60) + \" min\";\n}\n",
+  "tests": "test(\"180 seconds is 3 minutes\", () => equal(length(180), \"3 min\"));\ntest(\"rounds to the nearest minute\", () => equal(length(200), \"3 min\"));\ntest(\"two hours and a bit\", () => equal(length(7500), \"2 h 5 min\"));\ntest(\"59 and a half minutes is an hour\", () => equal(length(3575), \"1 h 0 min\"));\n"
+ },
+ {
+  "title": "Just once",
+  "level": 3,
+  "says": {
+   "ours": "Return a function that stops listening",
+   "theirs": "Let a listener ask to be called only once"
+  },
+  "file": "let listeners = [];\n\n<<<<<<< ours\nexport function on(listener) {\n  listeners.push(listener);\n  return () => {\n    listeners = listeners.filter((each) => each !== listener);\n  };\n=======\nexport function on(listener, { once = false } = {}) {\n  listeners.push({ call: listener, once });\n>>>>>>> theirs\n}\n\nexport function emit(value) {\n  const called = listeners;\n  listeners = listeners.filter((each) => !each.once);\n  for (const each of called) each.call(value);\n}\n",
+  "ours": [
+   " let listeners = [];",
+   " ",
+   " export function on(listener) {",
+   "   listeners.push(listener);",
+   "+  return () => {",
+   "+    listeners = listeners.filter((each) => each !== listener);",
+   "+  };",
+   " }",
+   " ",
+   " export function emit(value) {",
+   "   for (const listener of listeners) listener(value);",
+   " }"
+  ],
+  "theirs": [
+   " let listeners = [];",
+   " ",
+   "-export function on(listener) {",
+   "-  listeners.push(listener);",
+   "+export function on(listener, { once = false } = {}) {",
+   "+  listeners.push({ call: listener, once });",
+   " }",
+   " ",
+   " export function emit(value) {",
+   "-  for (const listener of listeners) listener(value);",
+   "+  const called = listeners;",
+   "+  listeners = listeners.filter((each) => !each.once);",
+   "+  for (const each of called) each.call(value);",
+   " }"
+  ],
+  "merged": "let listeners = [];\n\nexport function on(listener, { once = false } = {}) {\n  const entry = { call: listener, once };\n  listeners.push(entry);\n  return () => {\n    listeners = listeners.filter((each) => each !== entry);\n  };\n}\n\nexport function emit(value) {\n  const called = listeners;\n  listeners = listeners.filter((each) => !each.once);\n  for (const each of called) each.call(value);\n}\n",
+  "tests": "const recorder = () => {\n  const heard = [];\n  return Object.assign((value) => heard.push(value), { heard });\n};\ntest(\"listeners hear everything\", () => {\n  const listener = recorder();\n  on(listener);\n  emit(1);\n  emit(2);\n  equal(listener.heard, [1, 2]);\n});\ntest(\"until they stop\", () => {\n  const listener = recorder();\n  const stop = on(listener);\n  emit(1);\n  stop();\n  emit(2);\n  equal(listener.heard, [1]);\n});\ntest(\"once is once\", () => {\n  const listener = recorder();\n  on(listener, { once: true });\n  emit(1);\n  emit(2);\n  equal(listener.heard, [1]);\n});\ntest(\"once can stop before it starts\", () => {\n  const listener = recorder();\n  const stop = on(listener, { once: true });\n  stop();\n  emit(1);\n  equal(listener.heard, []);\n});\n"
+ }
+]

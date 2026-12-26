@@ -75,11 +75,24 @@ async fn main() {
         komino_state,
         nod_state.clone(),
     );
+    // A site that cannot start is left out, as it is no reason to stop the others.
+    let strata_config = strata::Config::load();
+    let app = if strata_config.enabled {
+        match strata::service::init(strata_config) {
+            Ok(state) => mono::with_strata(app, state),
+            Err(e) => {
+                tracing::error!("strata has no sign in: {e}");
+                app
+            }
+        }
+    } else {
+        tracing::info!("strata sign in disabled (STRATA_ENABLED != true), skipping initialization");
+        app
+    };
     let app = match &nod_state {
         Some(state) => mono::with_nod(app, state),
         None => app,
     };
-    // A site that cannot start is left out, as it is no reason to stop the others.
     let detente_config = detente::Config::load();
     let app = if detente_config.enabled {
         match detente::service::init(detente_config) {
