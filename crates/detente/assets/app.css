@@ -603,6 +603,8 @@ main:has(.browse) { max-width: none; }
 .reading .side { display: inline-flex; }
 h1.crumbs { flex: 0 1 auto; min-width: 0; font-size: 17px; overflow-wrap: anywhere; }
 h1.crumbs a { text-decoration: none; }
+/* A long path is broken beside the button for the files, not under it. */
+.reading .crumbs { max-width: calc(100% - 52px); }
 .latest { display: flex; gap: 6px; align-items: center; min-height: 40px; white-space: nowrap; }
 .latest > * { flex: none; }
 .before { display: flex; flex-wrap: wrap; gap: 0 16px; align-items: center; }
