@@ -2514,6 +2514,44 @@ test("a commit is a tap away, says the whole of itself, and leads to those besid
   assert.deepEqual([tap(row, { ctrlKey: true }), tap(row, { button: 1 }), window.history.length], [true, true, before]);
 });
 
+test("the changes since a commit, or since what a force push replaced, are shown", async () => {
+  const [old, older] = ["d".repeat(40), "e".repeat(40)];
+  const push = (day, before, after) => ({ __typename: "HeadRefForcePushedEvent", createdAt: `2019-01-0${day}T00:00:00Z`, actor: { login: "ann" },
+    beforeCommit: { oid: before, abbreviatedOid: before.slice(0, 7) }, afterCommit: { oid: after, abbreviatedOid: after.slice(0, 7) } });
+  const range = (from, name) => ({ [`/api/pull/o/r/7/range?from=${from}&to=${THIRD}`]: { files: [file(name), file("kept.rs")], diverged: from === old } });
+  const base = "/api/pull/o/r/7/range?from=ba5e&to=";
+  const given = { ...committed({ viewerLatestReview: { commit: { oid: SECOND } }, comments: { nodes: [said("<p>why?</p>", { createdAt: "2019-01-02T00:00:00Z" })] },
+    timelineItems: { nodes: [push(1, older, old), push(3, old, THIRD)] } }), ...range(FIRST, "one.rs"), ...range(SECOND, "two.rs"), ...range(old, "three.rs"),
+  [`${base}${old}`]: { files: [file("kept.rs")] }, "/api/pull/o/r/7/files?page=1": [file("three.rs"), file("kept.rs")] };
+  const { view, window } = await page("/pr/o/r/7", given);
+  await settle(window);
+  const go = async (link) => {
+    link.click();
+    for (let i = 0; i < 4; i++) await settle(window);
+    const select = view.querySelector(".range select");
+    return [at(window), paths(view), select.selectedOptions[0].textContent, view.querySelector(".one").hidden];
+  };
+  const since = [...listOf(view).querySelectorAll(".two")].map((row) => row.querySelector(".then"));
+  assert.deepEqual(since.map((link) => link?.getAttribute("aria-label")), [undefined, `Changes since ${SECOND.slice(0, 7)}`, `Changes since ${FIRST.slice(0, 7)}`], "nothing came after the newest");
+  assert.deepEqual(await go(since[2]), [`/pr/o/r/7?since=${FIRST}`, ["one.rs", "kept.rs"], `Since ${FIRST.slice(0, 7)} ${COMMITS[2].message}`, true]);
+  assert.ok(view.querySelector(".file button.n"), "they end at the head: they take comments");
+  assert.deepEqual((await go(since[1])).slice(0, 3), ["/pr/o/r/7?since=review", ["two.rs", "kept.rs"], "Since your last review (1 new commit)"]);
+  // A force push up to the head shows what it changed; one before it is compared.
+  const [first, last] = [...card(view, "Conversation").querySelectorAll("a")].filter((a) => a.textContent === "Compare");
+  assert.equal(first.getAttribute("href"), `/compare/o/r/${older}...${old}`);
+  assert.deepEqual(await go(last), [`/pr/o/r/7?since=${old}`, ["three.rs"], "Since ddddddd ", true]);
+  assert.match(view.querySelector(".columns").textContent, /The branch was rebased since then: .* 1 file as it was then is left out\./);
+
+  // Its address opens it again, however short; that of the commit reviewed is since the review.
+  const opened = async (sha) => {
+    const again = await page(`/pr/o/r/7?since=${sha}`, { ...given, ...Object.fromEntries([FIRST, SECOND].map((c) => [`/api/pull/o/r/7/range?from=${c.slice(0, 7)}&to=${THIRD}`, given[`/api/pull/o/r/7/range?from=${c}&to=${THIRD}`]])) });
+    await settle(again.window);
+    return [paths(again.view), again.view.querySelector(".range select").value];
+  };
+  assert.deepEqual(await opened(FIRST.slice(0, 7)), [["one.rs", "kept.rs"], "other"]);
+  assert.deepEqual(await opened(SECOND.slice(0, 7)), [["two.rs", "kept.rs"], "since"]);
+});
+
 test("going back leaves a commit, and its address opens it again", async () => {
   const { view, window, scrolled } = await page("/pr/o/r/7", committed({ viewerLatestReview: { commit: { oid: FIRST } } }));
   await settle(window);
@@ -6752,7 +6790,7 @@ test("where nothing was said, a conversation is a line that counts what happened
   assert.deepEqual(shown(talk.querySelector(".body")), [
     // What one person did at once is one, and up to three of those in a row are shown.
     "ann added the labels bug, cli and removed triage", "bo added the label p1", "first", "IC_2", "second",
-    "ann removed the labels a, b", "ann asked bo, cy to review", "ann force-pushed 2 times aaaaaaa -> ccccccc",
+    "ann removed the labels a, b", "ann asked bo, cy to review", "ann force-pushed 2 times aaaaaaa -> ccccccc Compare",
     "ann merged this into main", "2 hidden comments, 2 commits, 2 events"]);
   const lull = talk.querySelector("details");
   assert.equal(lull.open, false);

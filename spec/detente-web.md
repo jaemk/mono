@@ -180,7 +180,7 @@ changes are only read: no threads, viewed marks, or line comments. Those since a
 of the newest commit take comments (DWEB-86), but have no viewed marks. Those since a review leave out what the base brought
 in (DWEB-132). What was done to the files before another range was shown (comments, marks, a batch of
 suggestions) is there when all changes are shown again. The address names what is shown
-(`?since=review`, `?commit=SHA`), so it survives a reload, and going back shows what was there before.
+(`?since=review`, `?commit=SHA`, `?since=SHA`), so it survives a reload, and going back shows what was there before.
 
 ### DWEB-25
 A review comment on the head's lines holding a ` ```suggestion ` block offers "Commit
@@ -1072,3 +1072,8 @@ An address at GitHub that is typed, pasted, or shared (DWEB-91) opens its page h
 search leads to the same search here, `/releases/latest` to the releases, and a workflow's runs to those of it. One
 that has no page here (a wiki, discussions, milestones, a gist) is said to have none, with the link to it: it is not
 searched for.
+
+### DWEB-144
+"Since" beside a commit in a pull request's list of them shows what came after it, up to the head, as the changes since
+a review are shown (DWEB-24, DWEB-86, DWEB-132). "Compare" on a force push in the conversation shows the same from the
+commit it replaced; one that is not the last push leads to the comparison of its two commits (DWEB-57).
