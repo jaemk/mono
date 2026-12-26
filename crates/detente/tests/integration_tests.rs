@@ -4427,6 +4427,11 @@ async fn the_first_page_says_what_the_site_is_until_signed_in() {
     }
     let about = server.get("/about").await.text();
     assert!(about.contains("What is stored") && about.contains("settings/apps/authorizations"));
+    for page in [&text, &about] {
+        assert!(
+            page.contains("no database") && page.contains("log") && page.contains("IP address")
+        );
+    }
     assert!(about.contains(&format!("href=\"{ORIGIN}/about\"")) && !about.contains("{{"));
 
     sign_in(&server).await;

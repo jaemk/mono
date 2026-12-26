@@ -384,7 +384,8 @@ open thread on outdated code is counted apart from the open ones the bar goes th
 ### DWEB-45
 Signed out, `/` says what the site is, what it keeps, and what it may do, with screenshots and
 a link to sign in; `/about` says what is stored, what the GitHub App's permissions are for, how
-to take its access away, and where to report a problem. Any other page signed out names what it is of,
+to take its access away, and where to report a problem. Both say that the server's log has the path of each request,
+which names the repository and what is opened of it, and the IP address it came from. Any other page signed out names what it is of,
 with the sign in that comes back to it and the same thing on GitHub. Both may be listed by search engines
 and carry Open Graph tags; every other page stays `noindex`. Signed in, `/` is the app.
 

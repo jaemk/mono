@@ -26,7 +26,7 @@
 <p>detente is a site for reviewing GitHub pull requests on a phone. It shows what GitHub's API gives for your account and sends what you write back to GitHub. <a href="https://jaemk.github.io/detente/">detente for the desktop</a> is the app it comes from.</p>
 <h2>What is stored</h2>
 <ul>
-<li>On the server: nothing. There is no database. Its log holds errors and sign ins that were refused, and never tokens.</li>
+<li>On the server: a log, and no database. For each request the log has its path, which names the repository and what you open of it (a pull request's number, say), your IP address, and whether it worked. It also has errors, with what GitHub said of them, and the logins of sign ins that were refused. It never has tokens.</li>
 <li>In your browser: a cookie holding your sign in (GitHub's token for you), encrypted with a key only the server has. It lasts 30 days from your last visit and 180 days at most.</li>
 <li>In your browser: comments you are writing or holding for a review, until they are sent or you sign out.</li>
 <li>In your browser: your login, and the pull requests and issues you opened last, until you sign out.</li>
