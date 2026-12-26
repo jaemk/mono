@@ -54,6 +54,7 @@
     copy: "M9 9h11v11H9zM5.5 15H4V4h11v1.5",
     pencil: "M4 20v-4L15.5 4.5l4 4L8 20zM13 7l4 4",
     close: "M6 6l12 12M18 6 6 18",
+    talk: "M4 5h16v11h-9l-4.5 4v-4H4z",
   };
   /** An icon, which says nothing: what it is on has a name. */
   function icon(name) {
@@ -1989,9 +1990,11 @@
       el("summary", {}, title), el("div", { class: "body" }, ...body));
   }
 
-  /** The card of the page whose title starts with `name`, opened. */
-  function unfolded(name) {
-    const found = [...$("view").querySelectorAll("details.card")].find((c) => c.querySelector("summary")?.textContent.startsWith(name));
+  /** The card of the page whose title starts with one of `names`. */
+  const cardOf = (...names) => [...$("view").querySelectorAll("details.card")].find((c) => !c.hidden && names.some((name) => c.querySelector("summary")?.textContent.startsWith(name)));
+  /** The same, opened. */
+  function unfolded(...names) {
+    const found = cardOf(...names);
     if (found) found.open = true;
     return found;
   }
@@ -2042,7 +2045,7 @@
       holder.replaceChildren(...present([
         since && pill("wait", since.commits ? `${plural(since.commits, "new commit")} since your review` : "Changed since your review", since.show),
         word && pill(color, some || `Checks ${word}`, go(() => unfolded("Checks"))),
-        decided && pill(STATES[pull.reviewDecision][0], decided, go(() => unfolded("Reviewers"))),
+        decided && pill(STATES[pull.reviewDecision][0], decided, go(() => unfolded("Details"))),
         (here || threads) > 0 && page.nextThread
           && pill("wait", here ? plural(here, "open thread") : `${plural(threads, "open thread")} in all changes`, () => page.nextThread()),
         merge && pill(...merge, go(() => $("view").querySelector("#merge"))),
@@ -2312,16 +2315,55 @@
     return holder;
   }
 
+  /** A row of the details: its name, what sets it at the end of its line, and what is set under both. */
+  const detail = (name, control, ...set) => el("div", { class: "detail" }, el("b", {}, name), control, ...set);
+
+  /**
+   * What is set on a pull request or an issue, and setting it: a fold whose line says what is, with
+   * a row for each. A part gives its `row`, what the line says of it by `set`, and by `offer`
+   * reads what can be picked once the fold opens.
+   */
+  function details(page, ...parts) {
+    const rows = present(parts);
+    if (!rows.length) return null;
+    const title = el("span", {});
+    const box = card(title, false, rows.map(({ row }) => row));
+    page.detailed = () => {
+      const said = present(rows.map(({ set }) => set && set()));
+      title.replaceChildren("Details", ...(said.length ? [" ", el("span", { class: "muted small within" }, said.flatMap((one, i) => (i ? [", ", one] : [one])))] : []));
+      box.hidden = rows.every(({ row }) => row.hidden);
+    };
+    box.addEventListener("toggle", () => { if (box.open) for (const { offer } of rows) if (offer) offer(); });
+    page.detailed();
+    page.parts.push(page.detailed);
+    return box;
+  }
+
+  /** Gives `use` what `url` answers, once: what goes wrong `status` says, and then it is asked for again the next time. */
+  function once(url, status, use) {
+    let asked = false;
+    return () => {
+      if (asked) return;
+      asked = true;
+      ask(url).then((found) => {
+        status.textContent = "";
+        use(found);
+      }).catch((error) => {
+        asked = false;
+        status.textContent = error.message;
+      });
+    };
+  }
+
   /** Who the pull request is assigned to, and changing that. */
   function assignees(pull, page) {
     let names = (pull.assignees?.nodes || []).map((a) => a.login);
     const faces = new Map((pull.assignees?.nodes || []).map((a) => [a.login, a]));
-    const can = page && may(pull, "TRIAGE");
+    const can = may(pull, "TRIAGE");
     if (!names.length && !can) return null;
     let all = [];
     const chips = el("div", { class: "labels" });
     const status = el("span", { class: "small", role: "status" });
-    const title = el("span", {});
     const options = el("datalist", { id: "assignees-offered" });
     const login = el("input", { type: "text", placeholder: "GitHub user", "aria-label": "User to assign", autocapitalize: "none", list: options.id });
     const save = (buttons, name, on) => act(buttons, status, async () => {
@@ -2334,23 +2376,24 @@
       const name = login.value.trim().replace(/^@/, "");
       return name ? save([add], name, true) : null;
     } } }, "Assign");
-    const self = page?.user && el("button", { type: "button", on: { click: () => save([self], page.user, true) } }, "Assign yourself");
+    const self = el("button", { type: "button", class: "plain", on: { click: () => save([self], page.user, true) } }, "Assign yourself");
     function draw() {
-      if (self) self.hidden = names.some((name) => name.toLowerCase() === page.user.toLowerCase());
-      title.replaceChildren(`Assignees (${names.length})`, ...(names.length ? [" ", el("span", { class: "muted small within" }, names.join(", "))] : []));
-      chips.replaceChildren(...names.map((name) => el("span", { class: "label" }, avatar(faces.get(name)), name,
-        can && el("button", { type: "button", "aria-label": `Unassign ${name}`, on: { click: function () { save([this], name, false); } } }, "x"))));
+      const mine = names.some((name) => name.toLowerCase() === page.user?.toLowerCase());
+      chips.replaceChildren(...names.map((name) => el("span", { class: can ? "label" : "label only" }, avatar(faces.get(name)), name,
+        can && el("button", { type: "button", "aria-label": `Unassign ${name}`, on: { click: function () { save([this], name, false); } } }, "x"))),
+      ...present([can && page.user && !mine && self]));
       options.replaceChildren(...all.filter((name) => !names.includes(name)).map((name) => el("option", { value: name })));
+      page.detailed?.();
     }
-    const box = card(title, false, chips, can && el("div", { class: "buttons" }, self, login, options, add, status));
-    box.addEventListener("toggle", () => {
-      if (box.open && can) people(page.api).then((found) => {
+    draw();
+    return {
+      row: detail("Assignees", can && el("div", { class: "buttons" }, login, options, add), status, chips),
+      set: () => names.length > 0 && (names.length > 1 ? plural(names.length, "assignee") : `assigned to ${names[0]}`),
+      offer: can && (() => people(page.api).then((found) => {
         all = found;
         draw();
-      });
-    });
-    draw();
-    return box;
+      })),
+    };
   }
 
   /** Each reviewer's review that counts: one approving or refusing stands though they said more since. */
@@ -2373,7 +2416,8 @@
       if (!remove) login.value = "";
       await page.changed();
     });
-    const requested = (login, user, face) => el("div", { class: "check" }, avatar(face), `${login} `, el("span", { class: "wait" }, "requested"),
+    const reviewer = (user, name, stands, ...acts) => el("div", { class: "check with" }, el("span", {}, avatar(user), `${name} `, stands), el("div", { class: "beside" }, ...acts));
+    const requested = (login, user, face) => reviewer(face, login, el("span", { class: "wait" }, "requested"),
       open() && user && el("button", { type: "button", class: "plain", "aria-label": `Take back the request to ${login}`,
         on: { click: function () { request([this], login, true); } } }, "Take back"));
     /** Whether it is being asked why a review is dismissed: what is written for it is not taken away. */
@@ -2392,7 +2436,6 @@
         draw();
       } } }, "Cancel"));
     };
-    const title = el("span", {});
     const list = el("div", {});
     const names = el("datalist", { id: "reviewers-offered" });
     const login = el("input", { type: "text", placeholder: "User or org/team", "aria-label": "Reviewer to request", autocapitalize: "none", list: names.id });
@@ -2401,13 +2444,12 @@
       if (!name) return null;
       return request([ask], name);
     } } }, "Request");
-    const adding = el("div", { class: "buttons" }, login, names, ask, status);
-    const box = card(title, false, list, adding);
-    const holder = el("div", {});
+    const adding = el("div", { class: "buttons" }, login, names, ask);
+    const row = detail("Reviewers", adding, status, list);
+    let many = 0;
     // Only who reviews is drawn anew when it changes: the box to ask one in may be being written in.
     const draw = () => {
       if (dismissing) return;
-      title.replaceChildren(...present(["Reviewers ", state(pull.reviewDecision)]));
       const asked = (pull.reviewRequests?.nodes || []).map((r) => r.requestedReviewer).filter(Boolean);
       const rows = reviewsOf(pull).map((review) => {
         // An app is asked as `NAME[bot]`; of those, GitHub takes only Copilot.
@@ -2416,7 +2458,7 @@
           && !asked.some((a) => a.login === review.author.login);
         const stands = open() && may(pull, "WRITE") && review.databaseId && ["APPROVED", "CHANGES_REQUESTED"].includes(review.state);
         const asks = el("div", {});
-        return el("div", { class: "check" }, avatar(review.author), `${who(review.author)} `, state(review.state),
+        return reviewer(review.author, who(review.author), state(review.state),
           stands && el("button", { type: "button", class: "plain", "aria-label": `Dismiss the review of ${who(review.author)}`,
             on: { click: () => {
               dismissing = true;
@@ -2431,18 +2473,20 @@
       for (const a of asked) {
         rows.push(requested(a.login || a.combinedSlug || a.name || "someone", Boolean(a.login || a.combinedSlug) && !["Bot", "Mannequin"].includes(a.__typename), a));
       }
+      many = rows.length;
       list.replaceChildren(...rows);
       adding.hidden = !open();
-      if (!rows.length && !open()) box.remove();
-      else if (!box.parentElement) holder.append(box);
+      row.hidden = !rows.length && !open();
     };
-    // Who can be asked is read when the card first opens, and offered as the name is typed.
-    const offer = () => people(page.api).then((all) => names.replaceChildren(
-      ...all.filter((name) => name !== who(pull.author)).map((name) => el("option", { value: name }))));
-    box.addEventListener("toggle", () => { if (box.open && open()) offer(); });
     draw();
     page.parts.push(draw);
-    return holder;
+    return {
+      row,
+      set: () => state(pull.reviewDecision) || (many > 0 && plural(many, "reviewer")),
+      // Offered as the name is typed.
+      offer: () => open() && people(page.api).then((found) => names.replaceChildren(
+        ...found.filter((name) => name !== who(pull.author)).map((name) => el("option", { value: name })))),
+    };
   }
 
   /** The pull request's labels, and changing them. */
@@ -2450,7 +2494,6 @@
     let names = (pull.labels?.nodes || []).map((l) => l.name);
     const chips = el("div", { class: "labels" });
     const status = el("span", { class: "small", role: "status" });
-    const title = el("span", {});
     const pick = el("select", { "aria-label": "Label to add" });
     const colors = new Map((pull.labels?.nodes || []).map((l) => [l.name, l.color]));
     let all = [];
@@ -2463,100 +2506,112 @@
     const can = may(pull, "TRIAGE");
     if (!names.length && !can) return null;
     function draw() {
-      title.replaceChildren(`Labels (${names.length})`, ...(names.length ? [" ", el("span", { class: "small within" }, names.map((name) => tagged({ name, color: colors.get(name) })))] : []));
       chips.replaceChildren(...names.map((name) => el("span", { class: can ? "label" : "label only" }, tagged({ name, color: colors.get(name) }),
         can && el("button", { type: "button", "aria-label": `Remove ${name}`, on: { click: () => save(name, false) } }, "x"))));
       // Rebuilt, as a phone's picker lists hidden options too.
       const left = all.filter((name) => !names.includes(name));
       pick.replaceChildren(el("option", { value: "" }, "Add a label"),
         ...left.map((name) => el("option", { value: name }, name)));
+      page.detailed?.();
     }
     pick.addEventListener("change", () => {
       const name = pick.value;
       pick.value = "";
       if (name) save(name, true);
     });
-    let loaded = false;
-    const box = card(title, false, chips, can && el("div", { class: "buttons" }, pick, status));
-    box.addEventListener("toggle", () => {
-      if (!box.open || loaded || !can) return;
-      loaded = true;
-      ask(`${page.api}/labels`).then((listed) => {
+    draw();
+    return {
+      row: detail("Labels", can && el("div", { class: "buttons" }, pick), status, chips),
+      set: () => names.length > 0 && (names.length > 1 ? plural(names.length, "label") : tagged({ name: names[0], color: colors.get(names[0]) })),
+      offer: can && once(`${page.api}/labels`, status, (listed) => {
         all = listed.map((l) => l.name);
         for (const l of listed) if (l.color) colors.set(l.name, l.color);
-        status.textContent = "";
         draw();
-      }).catch((error) => {
-        // Asked again when the card is next opened.
-        loaded = false;
-        status.textContent = error.message;
-      });
-    });
-    draw();
-    return box;
+      }),
+    };
+  }
+
+  /** How issues or pull requests beside the one shown are called and stand. */
+  const besides = (nodes, kind) => nodes.map((of) => el("div", { class: "check" }, chip(of), " ",
+    el("a", { href: `/${kind}/${of.repository.nameWithOwner}/${of.number}` }, numbered(of)), " ", titled(of.title)));
+  const numbered = ({ repository: { nameWithOwner: repo }, number }) => (repo.toLowerCase() === repoShown().toLowerCase() ? `#${number}` : `${repo}#${number}`);
+
+  /** The issues that merging the pull request closes. */
+  function closes(pull) {
+    const nodes = present(pull.linked?.nodes || []);
+    if (!nodes.length) return null;
+    return {
+      row: detail("Linked issues", null, el("div", {}, besides(nodes, "issue"))),
+      set: () => `closes ${nodes.length > 1 ? plural(nodes.length, "issue") : numbered(nodes[0])}`,
+    };
   }
 
   /** Issues or pull requests beside the one shown, by `title`, with how each stands. */
   function linked(title, found, kind, total) {
-    const nodes = (found?.nodes || []).filter(Boolean);
-    if (!nodes.length) return null;
-    return card(`${title} (${total ?? nodes.length})`, false, nodes.map((of) => {
-      const repo = of.repository.nameWithOwner;
-      return el("div", { class: "check" }, chip(of), " ",
-        el("a", { href: `/${kind}/${repo}/${of.number}` }, repo.toLowerCase() === repoShown().toLowerCase() ? `#${of.number}` : `${repo}#${of.number}`), " ", titled(of.title));
-    }));
+    const nodes = present(found?.nodes || []);
+    return nodes.length > 0 && card(`${title} (${total ?? nodes.length})`, false, besides(nodes, kind));
   }
 
-  /** The milestone it is in, whether its reader is told of what happens on it, and locking it. */
-  function more(pull, page) {
-    const status = el("span", { class: "small", role: "status" });
-    const title = el("span", {});
+  /** The milestone it is in. */
+  function milestone(pull, page) {
     const can = may(pull, "TRIAGE");
-    const writes = may(pull, "WRITE");
+    if (!pull.milestone && !can) return null;
+    const status = el("span", { class: "small", role: "status" });
     let all = [];
     const pick = el("select", { "aria-label": "Milestone", on: { change: () => act([pick], status, async () => {
       const done = await send(`${page.api}/act`, { action: "milestone", number: pick.value ? Number(pick.value) : null });
       pull.milestone = done.milestone;
     }).then(draw) } });
-    const tell = el("button", { type: "button", on: { click: () => act([tell], status, async () => {
-      Object.assign(pull, await send(`${page.api}/act`, { action: "subscribe", id: pull.id, on: pull.viewerSubscription !== "SUBSCRIBED" }));
-      draw();
-    }) } });
-    const lock = el("button", { type: "button", on: { click: () => {
-      const turn = () => act([lock], status, async () => {
-        Object.assign(pull, await send(`${page.api}/act`, { action: "lock", on: !pull.locked }));
-        draw();
-      });
-      if (pull.locked) turn();
-      else sure(row, "Lock the conversation? Only those with write access can comment.", "Lock", turn);
-    } } });
     function draw() {
-      const about = [pull.milestone?.title, pull.viewerSubscription === "SUBSCRIBED" && "subscribed", pull.locked && "locked"].filter(Boolean);
-      title.replaceChildren("Milestone and notifications", ...(about.length ? [" ", el("span", { class: "muted small" }, about.join(", "))] : []));
       const offered = [...(pull.milestone && !all.some((m) => m.number === pull.milestone.number) ? [pull.milestone] : []), ...all];
       pick.replaceChildren(el("option", { value: "" }, "No milestone"), ...offered.map((m) => el("option", { value: m.number }, m.title)));
       pick.value = pull.milestone?.number ?? "";
-      tell.textContent = pull.viewerSubscription === "SUBSCRIBED" ? "Unsubscribe" : "Subscribe";
-      lock.textContent = pull.locked ? "Unlock conversation" : "Lock conversation";
+      page.detailed?.();
     }
-    const row = el("div", { class: "buttons" }, can && pick, pull.viewerCanSubscribe && tell, writes && lock, status);
-    if (!pull.milestone && !can && !pull.viewerCanSubscribe) return null;
-    const box = card(title, false, !can && pull.milestone && el("p", { class: "small" }, `Milestone: ${pull.milestone.title}`), row);
-    let read = false;
-    box.addEventListener("toggle", () => {
-      if (!box.open || read || !can) return;
-      read = true;
-      ask(`${page.api}/milestones`).then((found) => {
+    draw();
+    return {
+      row: detail("Milestone", can ? el("div", { class: "buttons" }, pick) : el("span", {}, pull.milestone.title), status),
+      set: () => pull.milestone && `milestone ${pull.milestone.title}`,
+      offer: can && once(`${page.api}/milestones`, status, (found) => {
         all = found;
         draw();
-      }).catch((error) => {
-        // Asked again when the card is next opened.
-        read = false;
-        status.textContent = error.message;
-      });
-    });
+      }),
+    };
+  }
+
+  /** Whether its reader is told of what happens on it. */
+  function notified(pull, page) {
+    if (!pull.viewerCanSubscribe) return null;
+    const status = el("span", { class: "small", role: "status" });
+    const turn = el("button", { type: "button", on: { click: () => act([turn], status, async () => {
+      Object.assign(pull, await send(`${page.api}/act`, { action: "subscribe", id: pull.id, on: pull.viewerSubscription !== "SUBSCRIBED" }));
+      draw();
+    }) } });
+    const draw = () => { turn.textContent = pull.viewerSubscription === "SUBSCRIBED" ? "Unsubscribe" : "Subscribe"; };
     draw();
-    return box;
+    return { row: detail("Notifications", el("div", { class: "buttons" }, turn), status) };
+  }
+
+  /** Whether only those with write access may comment. */
+  function locking(pull, page) {
+    const can = may(pull, "WRITE");
+    if (!can && !pull.locked) return null;
+    const status = el("span", { class: "small", role: "status" });
+    const turn = () => act([lock], status, async () => {
+      Object.assign(pull, await send(`${page.api}/act`, { action: "lock", on: !pull.locked }));
+      draw();
+    });
+    const lock = el("button", { type: "button", on: { click: () => {
+      if (pull.locked) turn();
+      else sure(row, "Lock the conversation? Only those with write access can comment.", "Lock", turn);
+    } } });
+    const row = el("div", { class: "buttons" }, lock);
+    const draw = () => {
+      lock.textContent = pull.locked ? "Unlock" : "Lock";
+      page.detailed?.();
+    };
+    draw();
+    return { row: detail("Conversation", can ? row : el("span", { class: "muted" }, "locked"), status), set: () => pull.locked && "locked" };
   }
 
   /** What a pull request's branch rules wait for, of its review and checks. */
@@ -3205,7 +3260,8 @@
       box.replaceWith(conversation(pull, Date.now(), page, true));
       window.scrollTo(0, document.documentElement.scrollHeight - under);
     }) } }, `Load older comments (${left})`);
-    const box = card(`Conversation (${comments.length}${more ? ` of ${comments.length + left}` : ""})`, open,
+    // Without a word said it is only what happened.
+    const box = card(comments.length || more ? `Conversation (${comments.length}${more ? ` of ${comments.length + left}` : ""})` : "Activity", open,
       more && el("p", { class: "buttons" }, more, status),
       (older || before) && el("p", { class: "muted small" },
         outside(pull.url, `Older ${older ? "comments" : "events"} are on GitHub.`)),
@@ -3801,7 +3857,15 @@
     const takes = (row) => !page.read || allHunk(row) > 0;
     // Those on a removed line are of the base's lines, whose numbers are others here.
     if (page.read) threads = threads.filter((t) => t.subjectType === "FILE" || (t.diffSide !== "LEFT" && rowOf(t, rows) >= 0));
+    /** Puts the threads in the order they are read in: GitHub gives them as they were begun. */
+    const order = () => {
+      const at = new Map(threads.map((t) => [t, rowOf(t, rows)]));
+      threads.sort((a, b) => at.get(a) - at.get(b));
+    };
+    order();
     const image = picture && !file.patch;
+    /** Whether it can be shown whole. */
+    const viewable = file.status !== "removed" && !image;
     let open = !viewed && (Boolean(file.patch) || image) && lines <= LARGE;
     const found = grammar(file.path);
     const raw = (path, ref) => `${page.api}/raw?path=${encodeURIComponent(path)}&ref=${ref}`;
@@ -3957,6 +4021,7 @@
       const id = found.find((t) => t.comment === posted.id)?.id;
       const thread = { id, path: file.path, isResolved: false, comments: { totalCount: 1, nodes: [posted] }, ...at };
       threads.push(thread);
+      order();
       page.pull.reviewThreads?.nodes.push(thread);
       return boxOf(thread, Date.now());
     }
@@ -4151,29 +4216,14 @@
       // What follows the last hunk, of unknown length until it is read.
       const below = rows.reduce((most, r) => Math.max(most, r.now || 0), 0) + 1;
       if (below > 1 && !["added", "removed"].includes(file.status) && !rows.at(-1).cut) body.append(gap(below, null, ""));
-      const about = el("button", { type: "button", on: { click: () => commentOnFile() } }, "Comment on file");
-      const status = el("span", { class: "small", role: "status" });
-      const view = file.status !== "removed" && !image
-        && el("button", { type: "button", on: { click: () => act([view], status, viewFile) } }, "View file");
-      if (page.read) {
-        if (inAll || view) body.append(el("div", { class: "buttons pad" }, inAll && about, view, status));
-      } else {
+      if (tick) {
+        const status = el("span", { class: "small", role: "status" });
         marker.textContent = viewed ? "Mark not viewed" : "Mark viewed";
         marker.addEventListener("click", () => act([marker], status, async () => {
           await mark(!viewed, true);
           refresh();
         }));
-        // Several open threads are resolved together, then the page read again.
-        const waiting = threads.filter((t) => !t.isResolved && t.id);
-        const settle = waiting.length > 1 && el("button", { type: "button", on: { click: () => act([settle], status, async () => {
-          for (const thread of waiting) await send(`/api/thread/${thread.id}/resolve`, { resolved: true });
-          await page.reload();
-        }) } }, `Resolve all ${waiting.length} threads`);
-        // The file is changed on the branch the pull request is from.
-        const { pull } = page;
-        const change = view && file.patch && pull.viewerCanEditFiles && pull.state === "OPEN" && pull.headRef && pull.headRepository
-          && el("a", { class: "button", href: `/code/${pull.headRepository.nameWithOwner}?${new URLSearchParams({ ref: pull.headRefName, path: file.path, edit: "1" })}` }, "Edit");
-        body.append(el("div", { class: "buttons pad under" }, page.pull.id && marker, about, view, change, settle, status));
+        body.append(el("div", { class: "buttons pad" }, marker, status));
       }
       body.style.minHeight = "";
       body.classList.remove("pending");
@@ -4302,6 +4352,7 @@
     // The same at the file's head, to leave one without reading to its end.
     const tick = !page.read && page.pull.id && el("button", { type: "button", class: "tick", "aria-label": "Viewed", "aria-pressed": String(viewed), on: { click: () => {
       tick.disabled = true;
+      wrong.className = "bad";
       wrong.textContent = "";
       mark(!viewed, true).then(() => refresh(), (error) => { wrong.textContent = error.message; }).finally(() => { tick.disabled = false; });
     } } }, icon("done"));
@@ -4332,7 +4383,46 @@
     const button = el("button", { "aria-expanded": String(open), "aria-controls": body.id, on: { click: () => set(!open) } },
       el("span", { class: "path" }, file.from && [...filePath(file.from), " -> "], filePath(file.path)),
       el("span", { class: "facts small" }, unresolved, counts(file), isStale() && stale, wrong));
-    const element = el("section", { class: "file" }, el("div", { class: "head" }, button, tick), body);
+    // What else can be done to it is behind one button at its head, made as it is asked for.
+    const more = el("div", { class: "sheet", hidden: true });
+    const dots = (tick || inAll || viewable) && el("button", { type: "button", class: "dots", "aria-label": "More on this file", "aria-expanded": "false", on: { click: () => {
+      if (more.hidden) more.replaceChildren(...others());
+      more.hidden = !more.hidden;
+      dots.setAttribute("aria-expanded", String(!more.hidden));
+      if (!more.hidden) more.scrollIntoView?.({ block: "nearest" });
+    } } }, icon("ellipsis"));
+    const element = el("section", { class: "file" }, el("div", { class: "head" }, button, dots, tick, more), body);
+    function others() {
+      const does = (label, look, run) => el("button", { type: "button", on: { click: () => {
+        dots.click();
+        run();
+      } } }, icon(look), label);
+      const { pull } = page;
+      const waiting = threads.filter((t) => !t.isResolved && t.id);
+      const old = waiting.filter((t) => t.isOutdated).length;
+      // Several are resolved together, then the page is read again.
+      const settle = () => act([dots], wrong, async () => {
+        for (const thread of waiting) await send(`/api/thread/${thread.id}/resolve`, { resolved: true });
+        await page.reload();
+      });
+      return present([
+        (!page.read || inAll) && does("Comment on file", "talk", () => {
+          changes();
+          set(true);
+          element.scrollIntoView({ block: "start" });
+          commentOnFile();
+        }),
+        viewable && (whole ? does("View changes", "file", changes) : does("View file", "file", () => {
+          set(true);
+          act([dots], wrong, viewFile);
+        })),
+        // It is changed on the branch the pull request is from.
+        !page.read && viewable && file.patch && pull.viewerCanEditFiles && pull.state === "OPEN" && pull.headRef && pull.headRepository
+          && el("a", { href: `/code/${pull.headRepository.nameWithOwner}?${new URLSearchParams({ ref: pull.headRefName, path: file.path, edit: "1" })}` }, icon("pencil"), "Edit"),
+        !page.read && waiting.length > 1 && does(`Resolve all ${waiting.length} threads`, "done",
+          () => sure(more, `Resolve all ${waiting.length} threads of this file${old ? `, ${old} of them outdated` : ""}?`, "Resolve", settle)),
+      ]);
+    }
 
     /** Its rows are made once it is near the screen: until then it is about their height. */
     function later() {
@@ -4363,6 +4453,8 @@
       get stale() { return isStale(); },
       get isOpen() { return open; },
       mark,
+      /** Marks it at its head, which says when that failed. */
+      tick: () => tick.click(),
       /** Makes its rows if it is open: whether that was still to be done. */
       settle() {
         const waited = open && !made;
@@ -4518,11 +4610,22 @@
       goTo(to(), sections);
     };
     let last;
+    /** Where on the screen a thread is, or its file while the thread is not shown. */
+    const placeOf = ({ s, thread }) => {
+      const at = (s || own).box(thread)?.getBoundingClientRect();
+      return at?.height || !s ? at : s.element.getBoundingClientRect();
+    };
     const nextComment = (step = 1) => {
-      // From the one gone to last, also when it was resolved since.
+      // From the one gone to last while it is in sight, also when it was resolved since, else
+      // from the top of the screen.
       const all = threads();
       let n = all.findIndex((o) => o.thread === last);
-      if (n < 0 && step < 0) n = all.length;
+      const { top, bottom } = n < 0 ? { top: Infinity } : placeOf(all[n]);
+      if (bottom < 0 || top > window.innerHeight) {
+        const below = all.findIndex((o) => placeOf(o).top > 8);
+        n = below < 0 ? all.length : below;
+        if (step > 0) n -= 1;
+      }
       do n = (n + step + all.length) % all.length; while (all[n].thread.isResolved);
       const { s, thread } = all[n];
       last = thread;
@@ -4548,15 +4651,28 @@
       const count = el("b", {});
       const before = el("button", { type: "button", "aria-label": `Previous ${one}`, on: { click: back } }, icon("above"));
       const after = el("button", { type: "button", on: { click: on } }, el("span", {}, name, " ", count), icon("below"));
-      return { element: el("div", { class: "ways", role: "group", "aria-label": name }, before, after), says: (n, next, none) => {
+      const element = el("div", { class: "ways", role: "group", "aria-label": name }, before, after);
+      return { element, says: (n, next, none) => {
         count.textContent = n;
         after.setAttribute("aria-label", `Next ${next} (${n})`);
-        before.disabled = after.disabled = none;
+        element.hidden = none;
       } };
     };
     const comment = ways("Threads", "open thread", () => nextComment(-1), () => nextComment());
     const file = ways("Files", "file", lastFile, nextFile);
-    const reviewing = el("button", { on: { click: toReview } });
+    const { pull } = page;
+    const merging = () => pull.viewerDidAuthor && pull.state === "OPEN" && may(pull, "WRITE") && !page.pending.ready.length;
+    const toMerge = () => goTo($("view").querySelector("#merge"), sections);
+    const reviewing = el("button", { on: { click: () => (merging() ? toMerge() : toReview()) } });
+    // Without threads to go to, the file being read is marked from here, or gone to when none is yet.
+    const viewing = el("button", { type: "button", "aria-label": "Mark the file on the screen viewed", on: { click: () => {
+      const read = files().find(({ element }) => {
+        const { top, bottom } = element.getBoundingClientRect();
+        return bottom > 80 && top < window.innerHeight / 2;
+      });
+      if (read) read.tick();
+      else nextFile();
+    } } }, icon("done"), "Viewed");
     // The files, to see how far along the review is and to go to any of them.
     const status = el("span", { class: "small", role: "status" });
     const summary = el("summary", {});
@@ -4584,7 +4700,7 @@
     // More of the files being read makes this anew.
     wanted.value = index.querySelector("input")?.value || "";
     index.replaceChildren(el("details", { class: "card files", open: was }, summary,
-      el("div", { class: "body" }, el("div", { class: "buttons" }, !range && page.pull.id && markAll, fold, status), wanted, all)));
+      el("div", { class: "body" }, el("div", { class: "buttons" }, !range && pull.id && markAll, fold, status), wanted, all)));
     const drawIndex = () => {
       summary.textContent = `Files (${sections.length})${range ? "" : `, ${sections.length - files().length} viewed`}`;
       fold.textContent = sections.some((s) => s.isOpen) ? "Collapse all" : "Expand all";
@@ -4620,38 +4736,55 @@
     refresh = () => {
       drawIndex();
       page.glance?.();
-      const [comments, unviewed, pending] = [open().length, files().length, page.pending.ready.length];
+      page.hideable?.();
+      const [comments, unviewed] = [open().length, files().length];
       for (const s of sections) s.count();
       own?.count();
       comment.says(comments, "open thread", !comments);
       file.says(unviewed, "file not viewed", !sections.length);
-      reviewing.replaceChildren(pending ? el("span", {}, "Review ", el("b", {}, pending)) : "Review");
+      viewing.hidden = comments > 0 || !unviewed || Boolean(range) || !pull.id;
+      page.led();
+    };
+    /** Says what the bar's button leads to: on one's own pull request to merging it, unless comments wait to be sent. */
+    page.led = () => {
+      const pending = page.pending.ready.length;
+      const does = merging() ? "Merge" : judged(pull) ? "Review" : "Comment";
+      reviewing.replaceChildren(pending ? el("span", {}, `${does} `, el("b", {}, pending)) : does);
     };
     refresh();
     // The rest of the page, a tap away from anywhere in it.
     const said = el("span", { class: "small", role: "status" });
-    const to = (label, look, where) => el("button", { type: "button", on: { click: () => {
-      unfold(false);
-      goTo(where(), sections);
-    } } }, icon(look), label);
+    const places = [];
+    /** A button to `where`, there while `is` gives something. */
+    const to = (label, look, where, is = where) => {
+      const button = el("button", { type: "button", on: { click: () => {
+        unfold(false);
+        goTo(where(), sections);
+      } } }, icon(look), label);
+      places.push([button, is]);
+      return button;
+    };
     const share = el("button", { type: "button", on: { click: () => act([share], said, () => shareLink(location.href)) } }, icon("share"), "Share");
-    const stack = to("Stack", "stack", () => $("view").querySelector("#stack"));
     const sheet = el("div", { class: "sheet", hidden: true },
-      to("Top", "up", () => $("view")), to("Files", "file", () => {
+      to("Top", "up", () => $("view")), to("Conversation", "talk", () => unfolded("Conversation", "Activity"), () => cardOf("Conversation", "Activity")),
+      to("Checks", "done", () => unfolded("Checks"), () => cardOf("Checks")), to("Commits", "commit", () => unfolded("Commits"), () => cardOf("Commits")),
+      to("Files", "file", () => {
         index.querySelector("details").open = true;
         return index;
-      }), to("Commits", "commit", () => unfolded("Commits")), to("Checks", "done", () => unfolded("Checks")), stack, to("Merge", "pulls", () => $("view").querySelector("#merge")), share,
+      }, () => sections.length > 0), to("Stack", "stack", () => page.stack && $("view").querySelector("#stack")),
+      // The one of these that the bar has not.
+      to("Comment", "talk", () => review, merging), to("Merge", "pulls", () => $("view").querySelector("#merge"), () => !merging()), share,
       el("button", { type: "button", on: { click: () => page.reload() } }, icon("refresh"), "Refresh"),
       page.pull.url && outside(page.pull.url, icon("github"), "GitHub"),
       // Where there can be a desktop: the app's link to it is `detente://pr/OWNER/NAME/N`.
       page.pull.url && el("a", { class: "wide-only", href: `detente:/${location.pathname}` }, icon("side"), "Desktop app"), said);
     const more = el("button", { "aria-expanded": "false", "aria-label": "More places in the page", on: { click: () => unfold(sheet.hidden) } }, "More");
     const unfold = (on) => {
-      stack.hidden = !page.stack;
+      for (const [button, is] of places) button.hidden = !is();
       sheet.hidden = !on;
       more.setAttribute("aria-expanded", String(on));
     };
-    $("bar").replaceChildren(comment.element, file.element, reviewing, more, sheet);
+    $("bar").replaceChildren(comment.element, file.element, viewing, reviewing, more, sheet);
     $("bar").hidden = false;
 
     // With a keyboard: j and k go through the files, n and p the open threads, v marks the
@@ -4682,6 +4815,9 @@
 
   /** Stops the keys of the page shown before. */
   let unkey = () => {};
+
+  /** Whether its reader can approve the pull request or request changes: GitHub takes neither on one's own, or once it is merged. */
+  const judged = (pull) => !pull.viewerDidAuthor && pull.state !== "MERGED";
 
   /** The box to comment on the whole pull request, approve it, or request changes. */
   function reviewForm(page) {
@@ -4720,12 +4856,11 @@
         await page.changed();
       }
     };
-    const write = composer(pull.viewerDidAuthor ? "Comment" : "Comment, or say why", [
+    const write = composer("Comment", [
       ["Comment", async (body) => {
         if (waits()) return review("COMMENT")(body);
         return posted.append(said(await send(`${api}/comment`, { body }), Date.now(), { page }));
       }, waits],
-      // GitHub takes neither on one's own pull request.
       !pull.viewerDidAuthor && ["Approve", review("APPROVE"), true, "good"],
       !pull.viewerDidAuthor && ["Request changes", review("REQUEST_CHANGES"), false, "bad"],
     ].filter(Boolean), [], page.writing.of("review"));
@@ -4733,8 +4868,9 @@
     const [comment, ...verdicts] = write.buttons;
     /** Offers what there is to do: a merged pull request is commented on, and alone "Comment" waits for the text. */
     function turn() {
-      const open = verdicts.length > 0 && pull.state !== "MERGED";
+      const open = judged(pull);
       for (const button of verdicts) button.hidden = !open;
+      write.text.placeholder = open ? "Comment, or say why" : "Comment";
       write.lead(open ? verdicts[0] : comment);
       write.element.classList.toggle("quiet", !open && !waits());
     }
@@ -4742,12 +4878,12 @@
     count();
     Object.assign(page, { counted: count, waits });
     page.parts.push(turn);
+    const heading = el("h2", {});
     // It is of all of them, though one is shown.
-    const of = el("span", { class: "muted" });
-    const says = () => { of.textContent = commitsOf(pull) && ` of ${commitsOf(pull)}`; };
+    const says = () => heading.replaceChildren(...(judged(pull) ? ["Your review", el("span", { class: "muted" }, commitsOf(pull) && ` of ${commitsOf(pull)}`)] : ["Comment"]));
     says();
     page.parts.push(says);
-    return el("section", { id: "review" }, el("h2", {}, "Your review", of), page.left, el("div", { class: "pad" }, posted, waiting, write.element));
+    return el("section", { id: "review" }, heading, page.left, el("div", { class: "pad" }, posted, waiting, write.element));
   }
 
   /** Which reading of the page is the last asked for: one before it no longer shows. */
@@ -4893,6 +5029,7 @@
     const banner = el("div", { class: "banner", role: "status", hidden: true }, el("span", {}),
       el("button", { type: "button", on: { click: () => page.reload() } }, "Reload"));
     page.check = watch(page, banner);
+    page.parts.push(() => page.led?.());
     const talk = el("div", {}, el("p", { class: "pad muted" }, "Loading the conversation..."));
     const ranges = rangePicker(page, (range) => load(range));
     const was = again && readerAt();
@@ -4910,10 +5047,10 @@
         pull.viewerCanUpdate && editPull(page)),
       stackMap(page),
       live(page, () => pull.bodyHTML && description(page), () => pull.bodyHTML),
-      waitingRuns(pull, page), live(page, () => checks(pull, page), () => JSON.stringify([rollup(pull), pull.required])), reviewers(pull, page), assignees(pull, page), labels(pull, page),
-      linked("Linked issues", pull.linked, "issue"), more(pull, page), talk,
+      talk, waitingRuns(pull, page), live(page, () => checks(pull, page), () => JSON.stringify([rollup(pull), pull.required])),
+      details(page, reviewers(pull, page), assignees(pull, page), labels(pull, page), milestone(pull, page), closes(pull), notified(pull, page), locking(pull, page)),
       ranges.commits, ranges.element,
-      el("div", { class: "columns" }, index, el("div", {}, wrapToggle(list), page.suggestions.box, list, progress)),
+      el("div", { class: "columns" }, index, el("div", {}, wrapToggle(list, false, page), page.suggestions.box, list, progress)),
       ranges.steps, stackSteps(page), review, mergeBox(page), banner);
     readerAt = placed;
     ranges.open(!again && !location.hash);
@@ -5062,8 +5199,8 @@
     if (!found) aim();
   }
 
-  /** Whether long lines of code wrap or scroll sideways, kept for the next visit. */
-  function wrapToggle(list, plain = false) {
+  /** Whether long lines of code wrap or scroll sideways, kept for the next visit, and of the pull request of `page` what else is shown. */
+  function wrapToggle(list, plain = false, page = null) {
     const kept = () => {
       try { return window.localStorage.getItem("detente:wrap") !== "off"; } catch { return true; }
     };
@@ -5087,12 +5224,17 @@
     } } });
     beside.checked = split();
     const sides = el("label", { class: "wide-only" }, beside, " Side by side");
+    const hiding = el("label", {}, hide, " Hide resolved threads");
+    if (page) {
+      page.hideable = () => { hiding.hidden = !(page.pull.reviewThreads?.nodes || []).some((t) => t.isResolved); };
+      page.hideable();
+    }
     // Beside buttons there is no room for more than a word on a phone.
     const label = plain === "short" ? el("label", { title: "Wrap long lines" }, box, " Wrap") : el("label", {}, box, " Wrap long lines");
     if (plain) return el("div", { class: "wrap small muted" }, label, " ", plain === "diff" && sides);
     return el("div", { class: "wrap small muted" },
       el("label", {}, box, " Wrap long lines"), " ", sides, " ",
-      el("label", {}, hide, " Hide resolved threads"),
+      hiding,
       el("p", { class: "keys" }, "Keys: j and k files, n and p open threads, v viewed."));
   }
 
@@ -6369,7 +6511,7 @@
     const list = el("div", { class: "commits" });
     const commits = card(title, false, list);
     const one = el("section", { class: "one", "aria-label": "The commit shown", hidden: true });
-    const element = el("div", { class: "pad range" }, select, one);
+    const element = el("div", { class: "range" }, select, one);
     const steps = el("div", {});
 
     /** What the address with `search` shows: "" for all, "since" the review, or a commit's SHA or the start of it. */
@@ -6432,8 +6574,11 @@
         select.append(other);
       } else other.remove();
       select.value = !is ? shown : n < 0 ? "other" : listed[n].sha;
+      // One commit is all the changes.
+      select.hidden = !shown && !since && total() === 1;
       [...list.querySelectorAll("a.row")].forEach((row, i) => (i === n ? row.setAttribute("aria-current", "true") : row.removeAttribute("aria-current")));
       one.hidden = !is;
+      element.classList.toggle("pad", is || !select.hidden);
       if (!is) {
         steps.replaceChildren();
         return;
@@ -6583,6 +6728,7 @@
       draw();
     });
     drawTitle();
+    draw();
     readCommits();
     return { commits, element, steps, read,
       /** Shows what the address names, and goes to it when `there`. */
@@ -6682,11 +6828,11 @@
         live(page, () => el("div", { class: "facts small" }, chip(issue), issue.issueType && el("span", {}, issue.issueType.name), by(issue.author, issue.createdAt, Date.now(), true))),
         issue.viewerCanUpdate && editPull(page)),
       live(page, () => issue.bodyHTML && description(page), () => issue.bodyHTML),
-      assignees(issue, page), labels(issue, page),
+      details(page, assignees(issue, page), labels(issue, page), milestone(issue, page), notified(issue, page), locking(issue, page)),
       linked("Part of", issue.parent && { nodes: [issue.parent] }, "issue"),
       linked("Blocked by", issue.blockedBy, "issue", issue.blockedBy?.totalCount),
       linked("Sub-issues", issue.subIssues, "issue", issue.subIssues?.totalCount),
-      linked("Linked pull requests", issue.linked, "pr"), more(issue, page),
+      linked("Linked pull requests", issue.linked, "pr"),
       live(page, () => conversation(issue, Date.now(), page, true)),
       mute ? el("p", { class: "pad muted" }, "The conversation is locked: only those with write access can comment.") : el("div", { class: "pad" }, write.element), banner);
     redraw();
@@ -6988,10 +7134,12 @@
       : location.pathname === "/search" ? searchPage() : location.pathname === "/notifications" ? inboxPage(current) : home()), again && kept);
   }
 
-  // The menu over the bar goes when something else is touched.
-  const leaveMenu = () => $("bar").querySelector("button[aria-expanded=true]")?.click();
-  document.addEventListener("click", (event) => { if (!$("bar").contains(event.target)) leaveMenu(); });
-  document.addEventListener("keydown", (event) => { if (event.key === "Escape") leaveMenu(); });
+  // The menu over the bar, or at a file's head, goes when something else is touched.
+  const leaveMenus = (touched = null) => {
+    for (const open of document.querySelectorAll("#bar > [aria-expanded=true], .head > .dots[aria-expanded=true]")) if (!open.parentElement.contains(touched)) open.click();
+  };
+  document.addEventListener("click", ({ target }) => leaveMenus(target));
+  document.addEventListener("keydown", (event) => { if (event.key === "Escape") leaveMenus(); });
 
   // An error nothing caught is told to the server, a few at most and without what was being
   // read, so breakage on a phone shows somewhere (DWEB-51).
