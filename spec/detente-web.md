@@ -1051,3 +1051,9 @@ the order of their lines, and "Load the diff" reads it: the server takes the pat
 whole pull request (`/patch?path=`), which is one of the larger reads and 10 MiB at most (DWEB-38). Where GitHub does
 not write that diff out the page says that it is too large, beside the link to GitHub. The rows of a file opened by a
 tap are made a few hundred at a time, so that the page can be used while those of a long one are made.
+
+### DWEB-140
+A tap that leads more than a screen away within a pull request (the bar, its menu, the list of files, the chips, a
+line named in a comment, finding text) offers "Back to ci.go:14" above the bar: the line, the file, or the review that
+was being read, at the same height. Led on from there without reading, it stays the place one came from first. It goes
+once it is used, one is back there, or one has read on by two screens. The browser's history has nothing of it.

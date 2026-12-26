@@ -952,6 +952,12 @@ body:has(:is(.finding, .seeks):not([hidden])) #bar { visibility: hidden; }
 .ways button:last-child { border-radius: 0 8px 8px 0; }
 .ways .icon, #bar > button > .icon { width: 16px; height: 16px; color: var(--muted); }
 #bar > button:has(> .icon) { display: flex; gap: 4px; align-items: center; justify-content: center; }
+/* Over the page, above the bar, for as long as it is of use. */
+#bar > .back {
+  position: absolute; left: 12px; bottom: calc(100% + 8px); max-width: calc(100% - 24px); min-height: 40px; padding: 8px 14px 8px 10px;
+  background: var(--bg); border-radius: 20px; box-shadow: 0 3px 12px #0003;
+}
+#bar > .back > b { overflow: hidden; text-overflow: ellipsis; font-size: 15px; font-weight: 600; }
 /* How many under what they are, where both do not fit beside each other. */
 @media (max-width: 519px) {
   #bar { gap: 6px; padding-left: 8px; padding-right: 8px; }
