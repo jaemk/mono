@@ -30,7 +30,9 @@ test("an app is shown with where it is and what it could do, and allowing it goe
   const text = page.text();
   assert.match(text, /^Let Claude use nod\? Acting as James, it can: see what you and Alex ask for, buy, and want /);
   assert.match(text, /decide on what Alex asks for/);
-  assert.match(text, /It can't approve what you ask for, or change the rules\./);
+  assert.match(text, /change Alex's rules, and set no-buys/);
+  assert.match(text, /see what you marked as a gift/);
+  assert.match(text, /It can't approve what you ask for, change your own rules, or touch your account\./);
   assert.match(text, /Only allow this if you just added nod to it yourself\. You go back to claude\.ai\./);
 
   await page.submit("#connect-form");

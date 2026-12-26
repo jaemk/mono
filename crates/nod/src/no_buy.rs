@@ -309,6 +309,13 @@ pub async fn set(db: &DbPool, me: &Me, span: &Span) -> Result<Vec<i64>> {
         },
     )
     .await?;
+    let whose = match (members.contains(&me.id()), members.contains(&partner.id)) {
+        (true, true) => "both of you",
+        (true, false) => "you",
+        _ => "your partner",
+    };
+    let did = format!("An agent set a no-buy for {whose}");
+    notify::agent_did(&mut tx, me, "no_buy", did, &when).await?;
     tx.commit().await?;
     Ok(ids)
 }
@@ -399,6 +406,15 @@ pub async fn end(db: &DbPool, me: &Me, id: i64) -> Result<()> {
         )
         .await?;
     }
+    let whose = if n.member == me.id() {
+        "your"
+    } else {
+        "your partner's"
+    };
+    let did = if called_off { "called off" } else { "ended" };
+    let when = span_text(n.first_on, n.last_on, n.today(&tz));
+    let did = format!("An agent {did} {whose} no-buy for you");
+    notify::agent_did(&mut tx, me, "no_buy", did, &when).await?;
     tx.commit().await?;
     Ok(())
 }

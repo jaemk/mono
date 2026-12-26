@@ -657,6 +657,9 @@ test("nod tells agents how to connect, and lets none in without that", async () 
   await expectStatus(opened, 303, "nod mcp in a browser");
   await expectStatus(await c.get("/nod/mcp", { headers: { accept: "text/html, */*" } }), 405, "nod mcp from an app");
   await nodPage(c, "/nod/agents", "nod agents page");
+  // the tools need a token, but the guide says what they do
+  const client = await expectStatus(await c.get("/nod/static/app.js"), 200, "nod app.js");
+  assert.match(client, /Change your partner's rules, and set a no-buy/);
   // an app that sends people somewhere else can't register, be it another
   // project at Google's address
   for (const uri of ["https://example.com/callback", "https://oauth-redirect.googleusercontent.com/r/some-project"]) {
