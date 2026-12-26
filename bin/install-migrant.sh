@@ -8,5 +8,5 @@
 
 set -euo pipefail
 
-VERSION="${MIGRANT_VERSION:-1.0.0-rc.12}"
+VERSION="${MIGRANT_VERSION:-1.0.0-rc.13}"
 cargo install migrant --version "${VERSION}" --features postgres --locked --force "$@"
