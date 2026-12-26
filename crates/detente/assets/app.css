@@ -560,6 +560,8 @@ mark.w { border-radius: 2px; }
 .del mark.w { background: light-dark(#f7b3b0, #8a2a2e); }
 .add { background: var(--add); }
 .del { background: var(--del); }
+/* Not of the diff: shown from the file. */
+.ln.far { background: var(--panel); }
 .gap {
   display: block; width: 100%; padding: 0 16px; background: var(--panel); color: var(--muted);
   text-align: left; font: inherit; line-height: 2; user-select: none;
