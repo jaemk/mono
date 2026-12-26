@@ -98,7 +98,8 @@ cleanup() {
     echo ""
     echo "==> Cleaning up ephemeral test resources..."
     if [ -n "${EPHEMERAL_PG}" ]; then
-        docker rm -f "${EPHEMERAL_PG}" >/dev/null 2>&1 || true
+        # -v: the image keeps its data in an unnamed volume, which stays otherwise
+        docker rm -f -v "${EPHEMERAL_PG}" >/dev/null 2>&1 || true
     else
         for svc in "${SERVICES[@]}"; do
             pg_exec "$(db_var "${svc}" HOST)" "$(db_var "${svc}" PORT)" \
