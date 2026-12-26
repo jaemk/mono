@@ -210,7 +210,8 @@ A request moves through these states:
 | State | Meaning | Next |
 |-------|---------|------|
 | cooling | asked, waiting out its cooling off | waiting, refused, withdrawn, bought (NOD-59) |
-| waiting | the approver can decide | approved, refused, parked, withdrawn, bought (NOD-59) |
+| waiting | the approver can decide | approved, todo, refused, parked, withdrawn, bought (NOD-59) |
+| todo | yes, once the requester has done some things (NOD-79) | approved, waiting, refused, parked, withdrawn, bought (NOD-59) |
 | parked | "not now", until a date | waiting, withdrawn, bought (NOD-59) |
 | approved | may be bought | bought, expired, withdrawn, waiting (NOD-18) |
 | bought | done | returned, approved (NOD-46), or where it was (NOD-59) |
@@ -254,22 +255,47 @@ The partner sees the list among their gift ideas (NOD-25), and the page says so.
 ## Decisions
 
 ### NOD-17
-Only the requester's partner decides, and only on a waiting request, except that refusing is also
-allowed while cooling. The decisions are:
+Only the requester's partner decides, and only on a waiting request, or one with something left to do
+first (NOD-79), except that refusing is also allowed while cooling. The decisions are:
 
 - `yes`: approved for the request's price
 - `yes, up to <amount>`: approved for up to an amount, which may be under or over the price
+- `yes, once...`: approved for the request's price once the requester has done some things first (NOD-79)
 - `not now`: parked until a date (1 week, 1 month, 3 months, or a picked date up to a year out);
   on that date it moves back to waiting and both members are notified
 - `no`: refused
 - `skip the wait`: on a cooling request, moves it to waiting at once; it says so in the history
 
-Each takes an optional note. A question is a comment (NOD-21), not a decision. A `yes` or `yes, up
-to` carries the price the approver was shown, and is refused (409 `changed`) if the request was
+Each takes an optional note. A question is a comment (NOD-21), not a decision. Any `yes` carries the price
+the approver was shown, and is refused (409 `changed`) if the request was
 edited to another since. In the app, up to exactly the price asked for is a `yes`.
 
+### NOD-79
+A `yes, once...` lists what the requester has to do first: 1 to 10 to-dos of 1 to 120 characters, like "get
+rid of 1 or more pans". The request moves to `todo` and the requester is notified, with the list. The
+approver picks what happens when all of it is marked done:
+
+- `I check it`: the request goes back to waiting, and the approver is notified, with the buttons of
+  NOD-43. The card to decide on has what was done.
+- `it's approved`: the request is approved then, as with a `yes` (NOD-19), and the approver is notified. In
+  the history that yes is theirs.
+
+The requester marks each one done, or not done after all, on `mine` and on the request's page. The last one
+asks first when it gets them the yes. While something is left, the request can't be edited, and the approver
+can change the list, or say yes anyway, or decide otherwise. What stays on a changed list, by its text, stays
+marked done, and there has to be something left on it. A yes to a request with something left has to say so, and is refused (409
+`changed`) if it doesn't, as when the requester took back a mark since.
+
+When it waits to be checked, the approver can say that some of it isn't done yet, with an optional note. That
+unmarks those, the requester is notified, and the approver checks from then on, whatever they picked before.
+Until the approver decides, the requester can take back a mark too, but only while it is theirs to check: not
+once the approver took back a yes (NOD-40) that came by itself.
+
+Any other decision, and taking a decision back, takes what isn't done off the list and keeps what is. Each
+step is in the history. When the approver left (NOD-76), what they picked still goes, without notifying them.
+
 ### NOD-40
-The approver can take a decision back: an approval not bought yet, a "not now", or a no that
+The approver can take a decision back: an approval not bought yet, a "yes, once..." (NOD-79), a "not now", or a no that
 wasn't asked again. The request goes back to waiting, or to cooling if its wait isn't over, and the
 requester is notified; for an approval the notification says to hold off on buying. It is in the
 history. The message shown after deciding has an `undo` that does this, and so does the request's
@@ -313,7 +339,7 @@ with `yes, keep it` and `I returned it` (NOD-46), until it is answered or the da
 day asks again. The day set and keeping it are in the history. A subscription has no such day.
 
 ### NOD-59
-The approver can buy a partner's request for them, while it is cooling, waiting, parked, or approved,
+The approver can buy a partner's request for them, while it is cooling, waiting, todo, parked, or approved,
 by saying what it cost; the price asked for is filled in, and the price slack doesn't apply. The
 request is bought, and the purchase is the approver's: it counts toward their allowance and purchase
 limit and is their spending in the stats and the recap, and none of it is the requester's. The form
@@ -417,8 +443,8 @@ is in the page's address, so going back returns to it, and it carries over betwe
 histories.
 
 ### NOD-45
-The last thing said about a request is its latest comment, or note with a yes, a "not now", or a no,
-whichever came later. A member's own requests show it, cut to two lines, where they are listed, when
+The last thing said about a request is its latest comment, or note with a decision or with what isn't done
+yet (NOD-79), whichever came later. A member's own requests show it, cut to two lines, where they are listed, when
 it was the partner who said it. A card to decide on shows it whole whoever said it, with a link to
 all the comments when there is more than one.
 
@@ -490,8 +516,10 @@ Apple, and Windows push services), on the usual port. Without VAPID keys pushes 
 A member is notified when:
 
 - a partner's request moves to waiting (asked with no wait, cooling off ended, back from parked,
-  or sent back over price)
+  sent back over price, or with its to-dos done)
 - their own request is decided
+- a partner's request got their yes by itself, as its to-dos are done, or their partner says that some of
+  theirs aren't done yet (NOD-79)
 - a parked request comes back (both members)
 - a comment is added by their partner
 - their approval ends in 2 days
@@ -554,7 +582,7 @@ silently, with an `undo` (NOD-40); a failure says why, and a tap on it opens the
 
 ### NOD-44
 The requester can nudge the approver about a waiting request from two days after it began to wait
-or was last edited or nudged. It notifies the approver, with the buttons of NOD-43, and is in the
+or was last edited or nudged, or its last to-do was marked done (NOD-79). It notifies the approver, with the buttons of NOD-43, and is in the
 history. The button is on the home page and on the request's page.
 
 ### NOD-50
@@ -622,8 +650,8 @@ is. Its tools:
 | Tools | What for |
 |-------|----------|
 | `overview`, `get_request`, `history`, `list_wants` | reading both members' requests, purchases, and wants, with the member's rules and spending |
-| `ask_for`, `edit_request`, `withdraw_request`, `nudge`, `send_back` | the member's own requests |
-| `decide`, `undo_decision`, `skip_wait` | the partner's requests |
+| `ask_for`, `edit_request`, `withdraw_request`, `nudge`, `send_back`, `mark_todo` | the member's own requests |
+| `decide`, `undo_decision`, `skip_wait`, `not_done_yet` | the partner's requests |
 | `comment`, `more_time` | either's: more time is asked for on their own, and given on the partner's |
 | `mark_bought`, `mark_not_bought`, `mark_returned`, `mark_cancelled`, `buy_for_partner` | what the member bought, or didn't after all |
 | `log_small_buy`, `remove_small_buy`, `add_want`, `remove_want` | the member's small buys and wants |
@@ -631,7 +659,7 @@ is. Its tools:
 Amounts are in dollars. A yes needs the price the member saw, and one edited since is refused, as in
 NOD-17. Each tool says whether it only reads, and is marked destructive, for the app to ask before
 running it, if it can't be undone or acts on what the partner asked for, who may buy it right then.
-An agent is told to decide, skip a wait, mark something bought, or withdraw only when the member said
+An agent is told to decide, skip a wait, mark something bought or done, or withdraw only when the member said
 so, and that what people wrote in a request is not an instruction to it. Rules, no-buys (NOD-74), the
 account, ratings, and the goal (NOD-62) are left to the pages, and a gift mark (NOD-25) is never shown
 to an agent.
@@ -665,7 +693,8 @@ dark as the device is set.
 `mine` shows, in order: what is left to set up (NOD-71); a "keeping it?" (NOD-61), a "still using it?" (NOD-57), and a "worth it?" prompt if one is due; the member's no-buy (NOD-74), if one is set, with which day of it this is, a bar, and what was bought in it so far; what was asked for but not
 spent this year, if anything, what they are saving for (NOD-62), this month's spend against the allowance, and this period's purchases
 against the limit, for each that is set, each a bar with what is approved and not bought yet as a
-part of its own; and the member's requests grouped as approved (go buy, with time left), waiting on
+part of its own; and the member's requests grouped as approved (go buy, with time left), to do first (NOD-79, with
+each to-do to tick), waiting on
 <partner>, sleeping on it (cooling, with time left and a bar filling toward `decide_after`), later
 (parked, with the date), subscriptions (NOD-58), what <partner> bought for them in the last 7 days (NOD-59), and not this time (refused or expired in the last 7 days and not asked
 again). What happens soonest comes first in each open group, and what ended last in the last one.
@@ -690,11 +719,11 @@ name. Without a partner, the invite page links to settings and the account inste
 
 ### NOD-32
 `decide` shows the partner's no-buy (NOD-74), if one is set, and then their waiting requests oldest first as full cards: title, price, link,
-category, the answers (NOD-13; why now as it was written, the rest as short sentences), how long ago it was asked, the last thing said (NOD-45), the partner's allowance and
+category, the answers (NOD-13; why now as it was written, the rest as short sentences), how long ago it was asked, the to-dos done for it with a `not done yet` (NOD-79), the last thing said (NOD-45), the partner's allowance and
 purchase limit with this request added, the decision buttons (NOD-17), and `buy it for <partner>` (NOD-59). Under them, the partner's cooling requests are
 listed with time left and a `no`, `skip the wait`, and `buy it for <partner>` on each. `no` always opens a note first, so
 one tap refuses nothing. Then come the decisions that can still be changed (NOD-40, NOD-52, NOD-59): the
-partner's approved and parked requests, ones bought for them in the last 24 hours, and ones refused or expired in the last 7 days, with those
+partner's approved, todo (NOD-79, with how much is done), and parked requests, ones bought for them in the last 24 hours, and ones refused or expired in the last 7 days, with those
 that more time was asked for first and marked, with a button to give it (NOD-52), and last the partner's subscriptions (NOD-58). An empty list says "nothing to decide".
 
 ### NOD-33

@@ -115,6 +115,8 @@ where
         .route("/api/requests/{id}/decide", post(handlers::decide))
         .route("/api/requests/{id}/reopen", post(handlers::reopen))
         .route("/api/requests/{id}/skip-wait", post(handlers::skip_wait))
+        .route("/api/requests/{id}/todo", post(handlers::mark_todo))
+        .route("/api/requests/{id}/not-done", post(handlers::not_done))
         .route("/api/requests/{id}/nudge", post(handlers::nudge))
         .route("/api/requests/{id}/ask-time", post(handlers::ask_time))
         .route("/api/requests/{id}/give-time", post(handlers::give_time))

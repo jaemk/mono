@@ -130,7 +130,7 @@ pub async fn release(conn: &mut PgConnection, now: Timestamp) -> Result<u64> {
 pub const NOTE_JSON: &str = "jsonb_build_object(
     'id', n.id, 'kind', n.kind, 'request_id', n.request_id, 'title', n.title,
     'body', n.body, 'url', n.url, 'created', n.created,
-    'price_cents', CASE WHEN n.kind IN ('waiting', 'nudge', 'back') THEN (
+    'price_cents', CASE WHEN n.kind IN ('waiting', 'nudge', 'back', 'done') THEN (
         SELECT r.price_cents FROM requests r
         WHERE r.id = n.request_id AND r.state = 'waiting' AND r.requester_id <> n.member_id) END,
     'let_go_cents', CASE WHEN n.kind IN ('ready', 'back') THEN (

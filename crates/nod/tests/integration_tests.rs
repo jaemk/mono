@@ -1374,6 +1374,329 @@ async fn test_a_decision_can_be_taken_back() {
         .assert_status(StatusCode::CONFLICT);
 }
 
+/// `partner`'s yes to `req` once `todos` are done, which they check or not.
+async fn yes_once(partner: &TestServer, req: i64, todos: &[&str], check: bool) -> Value {
+    let body = json!({ "decision": "todo", "todos": todos, "check": check });
+    let resp = decide(partner, req, body).await;
+    resp.assert_status_ok();
+    resp.json()
+}
+
+/// Mark the `n`th to-do of `req` as done, or not after all.
+async fn mark(server: &TestServer, req: i64, n: usize, done: bool) -> TestResponse {
+    let todo = view(server, req).await["todos"][n]["id"].clone();
+    act(server, req, "todo", json!({ "todo": todo, "done": done })).await
+}
+
+/// What of `req` had to be done first, and whether it is.
+fn todos(req: &Value) -> Vec<(&str, bool)> {
+    let list = req["todos"].as_array().unwrap();
+    list.iter()
+        .map(|t| (t["what"].as_str().unwrap(), t["done"].as_bool().unwrap()))
+        .collect()
+}
+
+#[tokio::test]
+async fn test_a_yes_can_wait_for_things_to_be_done_and_checked() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let pan = id(&ask(&james, "pan", 2_000).await);
+    assert_eq!(view(&james, pan).await["todos"], Value::Null);
+    notes(&alex).await;
+    let v = yes_once(&alex, pan, &["sell a pan", " clean the stove.", ""], true).await;
+    assert_eq!(
+        (&v["state"], &v["todo_check"]),
+        (&json!("todo"), &json!(true))
+    );
+    assert_eq!(
+        todos(&v),
+        [("sell a pan", false), ("clean the stove.", false)]
+    );
+    let n = notes(&james).await;
+    assert_eq!(n[0]["title"], "Alex says yes to pan once these are done");
+    assert_eq!(
+        n[0]["body"],
+        "sell a pan; clean the stove. Then Alex checks."
+    );
+    assert_eq!(titles(&home(&james).await["mine"]), ["pan"]);
+    let h = home(&alex).await;
+    assert_eq!(titles(&h["decide"]), [""; 0]);
+    assert_eq!(titles(&h["decided"]), ["pan"]);
+    assert_eq!(h["decided"][0]["state"], "todo");
+
+    // it's for the one who asked to do, and what was agreed on stays
+    mark(&alex, pan, 0, true)
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    for (what, body) in [("edit", draft("pans", 3_000)), ("nudge", json!({}))] {
+        let resp = act(&james, pan, what, body).await;
+        resp.assert_status(StatusCode::CONFLICT);
+        let why = &resp.json::<Value>()["message"];
+        assert_eq!(
+            why,
+            "this request is waiting for something to be done first"
+        );
+    }
+    act(&james, pan, "bought", json!({}))
+        .await
+        .assert_status(StatusCode::CONFLICT);
+
+    // the last one done asks alex to look, with the buttons to answer
+    let v: Value = mark(&james, pan, 0, true).await.json();
+    assert_eq!(v["state"], "todo");
+    assert!(notes(&alex).await.is_empty());
+    let v: Value = mark(&james, pan, 1, true).await.json();
+    assert_eq!(v["state"], "waiting");
+    let n = notes(&alex).await;
+    assert_eq!(n[0]["title"], "James did what was asked for pan");
+    assert_eq!(n[0]["body"], "$20. Check it, then decide.");
+    assert_eq!(n[0]["decide"]["price"], "$20");
+    assert_eq!(titles(&home(&alex).await["decide"]), ["pan"]);
+
+    // taken back before alex answers, so the button's yes is out of date
+    let v: Value = mark(&james, pan, 1, false).await.json();
+    assert_eq!(v["state"], "todo");
+    let late = decide(
+        &alex,
+        pan,
+        json!({ "decision": "yes", "price_cents": 2_000 }),
+    )
+    .await;
+    late.assert_status(StatusCode::CONFLICT);
+    assert_eq!(code(&late), "changed");
+    mark(&james, pan, 1, true).await.assert_status_ok();
+
+    // alex looked, and it isn't
+    let not_done = async |ids: Value| {
+        let body = json!({ "todos": ids, "note": "still greasy" });
+        act(&alex, pan, "not-done", body).await
+    };
+    let v = view(&alex, pan).await;
+    let (sold, clean) = (&v["todos"][0]["id"], &v["todos"][1]["id"]);
+    not_done(json!([]))
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+    not_done(json!([clean, 999_999]))
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    let body = json!({ "todos": [sold] });
+    act(&james, pan, "not-done", body)
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    notes(&james).await;
+    let v: Value = not_done(json!([clean, clean])).await.json();
+    assert_eq!(v["state"], "todo");
+    assert_eq!(
+        todos(&v),
+        [("sell a pan", true), ("clean the stove.", false)]
+    );
+    assert_eq!(v["said"]["text"], "still greasy");
+    let n = notes(&james).await;
+    assert_eq!(n[0]["title"], "Alex says something isn't done yet for pan");
+    assert_eq!(n[0]["body"], "clean the stove. still greasy");
+    not_done(json!([sold]))
+        .await
+        .assert_status(StatusCode::CONFLICT);
+
+    // done, and checked
+    mark(&james, pan, 1, true).await.assert_status_ok();
+    let v: Value = decide(&alex, pan, json!({ "decision": "yes" }))
+        .await
+        .json();
+    assert_eq!(v["state"], "approved");
+    assert_eq!(
+        todos(&v),
+        [("sell a pan", true), ("clean the stove.", true)]
+    );
+    mark(&james, pan, 1, false)
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    let kinds: Vec<_> = v["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        ["asked", "todo", "done", "done", "undone", "done", "not_done", "done", "approved"]
+    );
+    let copy = everything(&james).await;
+    assert_eq!(copy["requests"][0]["todos"][0]["what"], "sell a pan");
+}
+
+#[tokio::test]
+async fn test_a_yes_can_come_by_itself_once_things_are_done() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let pan = id(&ask(&james, "pan", 2_000).await);
+    notes(&alex).await;
+    yes_once(&alex, pan, &["sell a pan"], false).await;
+    let n = notes(&james).await;
+    assert_eq!(n[0]["title"], "Alex says yes to pan once this is done");
+    assert_eq!(n[0]["body"], "sell a pan. Then it's approved.");
+    let v: Value = mark(&james, pan, 0, true).await.json();
+    assert_eq!(v["state"], "approved");
+    assert_eq!(v["approved_cents"], 2_000);
+    assert_eq!(approved_for(&state, pan).await, 14);
+    assert_eq!(v["decided_by"]["name"], "Alex");
+    let last = v["events"].as_array().unwrap().last().unwrap();
+    assert_eq!(
+        (&last["kind"], &last["by"]),
+        (&json!("approved"), &json!("Alex"))
+    );
+    assert_eq!(last["data"]["todos_done"], true);
+    let n = notes(&alex).await;
+    assert_eq!(n.len(), 1);
+    assert_eq!(
+        n[0]["title"],
+        "James did what was asked, so pan is approved"
+    );
+    assert_eq!(n[0]["body"], "$20. 14 days to buy it.");
+    assert!(n[0].get("decide").is_none());
+    // a phone that never heard back sends it again
+    mark(&james, pan, 0, true).await.assert_status_ok();
+    assert!(notes(&alex).await.is_empty());
+
+    // a yes that was taken back doesn't come again by marking it again
+    act(&alex, pan, "reopen", json!({}))
+        .await
+        .assert_status_ok();
+    mark(&james, pan, 0, false)
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    // and once alex found it wasn't done, alex checks
+    let done = view(&alex, pan).await["todos"][0]["id"].clone();
+    let v: Value = act(&alex, pan, "not-done", json!({ "todos": [done] }))
+        .await
+        .json();
+    assert_eq!(
+        (&v["state"], &v["todo_check"]),
+        (&json!("todo"), &json!(true))
+    );
+    let v: Value = mark(&james, pan, 0, true).await.json();
+    assert_eq!(v["state"], "waiting");
+
+    // a subscription is started, and what alex picked goes on without alex
+    let gym = ask_every(&james, "gym", 300, "month").await;
+    let mug = id(&ask(&james, "mug", 2_000).await);
+    yes_once(&alex, gym, &["run once"], false).await;
+    yes_once(&alex, mug, &["wash the others"], false).await;
+    notes(&alex).await;
+    mark(&james, gym, 0, true).await.assert_status_ok();
+    assert_eq!(
+        notes(&alex).await[0]["body"],
+        "$3 a month. 14 days to start it."
+    );
+    leave(&alex, "password2").await.assert_status_ok();
+    let v: Value = mark(&james, mug, 0, true).await.json();
+    assert_eq!(v["state"], "approved");
+    assert_eq!(v["decided_by"]["name"], "Alex");
+}
+
+#[tokio::test]
+async fn test_what_a_yes_waits_for_can_change() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let pan = id(&ask(&james, "pan", 2_000).await);
+    let many: Vec<String> = (0..11).map(|n| format!("thing {n}")).collect();
+    for bad in [
+        json!([]),
+        json!([" "]),
+        json!(many),
+        json!(["x".repeat(121)]),
+    ] {
+        decide(&alex, pan, json!({ "decision": "todo", "todos": bad }))
+            .await
+            .assert_status(StatusCode::BAD_REQUEST);
+    }
+    let stale = json!({ "decision": "todo", "todos": ["a"], "price_cents": 1_900 });
+    let resp = decide(&alex, pan, stale).await;
+    assert_eq!(code(&resp), "changed");
+    // alex checks unless they say otherwise
+    let v: Value = decide(
+        &alex,
+        pan,
+        json!({ "decision": "todo", "todos": ["a", "b"] }),
+    )
+    .await
+    .json();
+    assert_eq!(v["todo_check"], true);
+
+    // what stays on the list stays done
+    let b = v["todos"][1]["id"].clone();
+    mark(&james, pan, 0, true).await.assert_status_ok();
+    notes(&james).await;
+    let v = yes_once(&alex, pan, &["c", "a"], true).await;
+    assert_eq!(todos(&v), [("a", true), ("c", false)]);
+    let n = notes(&james).await;
+    assert_eq!(n[0]["title"], "Alex changed what to do before pan");
+    // one that went meanwhile can't be marked
+    let gone = act(&james, pan, "todo", json!({ "todo": b, "done": true })).await;
+    gone.assert_status(StatusCode::CONFLICT);
+    assert_eq!(
+        gone.json::<Value>()["message"],
+        "the list changed, look again"
+    );
+    // the same list again says nothing
+    let events = v["events"].as_array().unwrap().len();
+    let v = yes_once(&alex, pan, &["a", "c"], true).await;
+    assert_eq!(v["events"].as_array().unwrap().len(), events);
+    assert!(notes(&james).await.is_empty());
+    let body = json!({ "decision": "todo", "todos": ["a"] });
+    let resp = decide(&alex, pan, body).await;
+    resp.assert_status(StatusCode::BAD_REQUEST);
+    assert_eq!(todos(&view(&alex, pan).await).len(), 2);
+
+    // a yes anyway leaves what was done, and taking it back too
+    let body = json!({ "decision": "yes", "anyway": true });
+    let v: Value = decide(&alex, pan, body).await.json();
+    assert_eq!(v["state"], "approved");
+    assert_eq!(todos(&v), [("a", true)]);
+    let last = v["events"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["data"]["anyway"], true);
+    act(&alex, pan, "reopen", json!({}))
+        .await
+        .assert_status_ok();
+
+    // a new list for one that waits starts over
+    let v = yes_once(&alex, pan, &["a"], true).await;
+    assert_eq!(todos(&v), [("a", false)]);
+    notes(&james).await;
+    let v: Value = act(&alex, pan, "reopen", json!({})).await.json();
+    assert_eq!(
+        (&v["state"], &v["todos"]),
+        (&json!("waiting"), &Value::Null)
+    );
+    let n = notes(&james).await;
+    assert_eq!(n[0]["title"], "Alex took back the yes to pan");
+    assert_eq!(n[0]["body"], "There's nothing to do for it for now.");
+
+    // decided otherwise, bought by alex and not after all, or let go
+    for (body, then) in [
+        (json!({ "decision": "later", "days": 7 }), "parked"),
+        (json!({ "decision": "no" }), "refused"),
+    ] {
+        yes_once(&alex, pan, &["a"], true).await;
+        let v: Value = decide(&alex, pan, body).await.json();
+        assert_eq!((&v["state"], &v["todos"]), (&json!(then), &Value::Null));
+        act(&alex, pan, "reopen", json!({}))
+            .await
+            .assert_status_ok();
+    }
+    yes_once(&alex, pan, &["a"], true).await;
+    act(&alex, pan, "buy-for", json!({}))
+        .await
+        .assert_status_ok();
+    let v: Value = act(&alex, pan, "not-bought", json!({})).await.json();
+    assert_eq!(v["state"], "todo");
+    let v: Value = act(&james, pan, "withdraw", json!({})).await.json();
+    assert_eq!(v["state"], "withdrawn");
+    mark(&james, pan, 0, true)
+        .await
+        .assert_status(StatusCode::CONFLICT);
+}
+
 #[tokio::test]
 async fn test_rules_are_set_by_the_partner_and_listed() {
     let state = get_state().await;
@@ -6131,6 +6454,57 @@ async fn test_an_agent_decides_for_its_member() {
     assert_eq!(told[2]["body"], format!("\"hat\" for $30, {sure}"));
     assert_eq!(told[4]["body"], format!("\"hat\", {sure}"));
 
+    // a yes once something is done, and the member says who checks
+    let socks = id(&ask(&james, "socks", 3_000).await);
+    let mut once =
+        json!({ "id": socks, "decision": "todo", "price": 30, "todos": ["fold the old ones"] });
+    let why = claude.cant("decide", once.clone()).await;
+    assert_eq!(
+        why,
+        "say with check whether the member checks it once it's done"
+    );
+    once["check"] = json!(true);
+    let r = claude.does("decide", once).await;
+    assert_eq!(
+        (&r["state"], &r["todo_check"]),
+        (&json!("todo"), &json!(true))
+    );
+    let todo = r["todos"][0]["id"].clone();
+    assert_eq!(
+        r["todos"],
+        json!([{ "id": todo, "what": "fold the old ones", "done": false }])
+    );
+    let gemini = Agent::of(&state, "Gemini", &james).await;
+    let done = json!({ "id": socks, "todo": todo });
+    let r = gemini.does("mark_todo", done.clone()).await;
+    assert_eq!(r["state"], "waiting");
+    assert_eq!(
+        claude.cant("mark_todo", done).await,
+        "only the person who asked can do that"
+    );
+    let not = json!({ "id": socks, "todos": [todo], "note": "all of them" });
+    let r = claude.does("not_done_yet", not).await;
+    assert_eq!(
+        (&r["state"], &r["said"]["text"]),
+        (&json!("todo"), &json!("all of them"))
+    );
+    let anyway = json!({ "id": socks, "decision": "yes", "price": 30, "anyway": true });
+    let r = claude.does("decide", anyway).await;
+    assert_eq!(r["state"], "approved");
+    assert_eq!(r.get("todo_check"), None, "it has no to-dos now");
+    let told = notes(&alex).await;
+    assert_eq!(
+        titles(&json!(told)),
+        [
+            "James asked for socks",
+            "An agent said yes for you, once something is done",
+            "James did what was asked for socks",
+            "An agent said for you that something isn't done yet",
+            yes,
+        ]
+    );
+    assert_eq!(told[1]["body"], format!("\"socks\" for $30, {sure}"));
+
     // the wait holds for an agent too, until it's skipped
     let one = json!({ "id": bike });
     let yes = json!({ "id": bike, "decision": "yes", "price": 600 });
@@ -6731,6 +7105,9 @@ async fn test_another_household_is_out_of_reach() {
             ("edit", draft("mine now", 5_000)),
             ("withdraw", json!({})),
             ("decide", json!({ "decision": "yes" })),
+            ("decide", json!({ "decision": "todo", "todos": ["dance"] })),
+            ("todo", json!({ "todo": 1, "done": true })),
+            ("not-done", json!({ "todos": [1] })),
             ("reopen", json!({})),
             ("skip-wait", json!({})),
             ("nudge", json!({})),

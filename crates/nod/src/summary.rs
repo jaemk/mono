@@ -420,7 +420,7 @@ pub async fn home(db: &DbPool, me: &Me) -> Result<Value> {
     let mine = list(
         &mut conn,
         me,
-        "r.state IN ('cooling', 'waiting', 'parked', 'approved')",
+        "r.state IN ('cooling', 'waiting', 'todo', 'parked', 'approved')",
         "r.id",
         me.id(),
     )
@@ -537,7 +537,7 @@ pub async fn home(db: &DbPool, me: &Me) -> Result<Value> {
                 &mut conn,
                 me,
                 &format!(
-                    "(r.state IN ('approved', 'parked')
+                    "(r.state IN ('approved', 'todo', 'parked')
                      OR (r.state = 'bought' AND r.buyer_id IS NOT NULL
                          AND r.bought_at > now() - make_interval(hours => {UNBUY_HOURS}))
                      OR (r.state IN ('refused', 'expired')
