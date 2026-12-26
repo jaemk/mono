@@ -7299,6 +7299,11 @@ test("a mention is finished with a tap, and an issue has a bar", async () => {
   assert.equal(window.document.activeElement, box);
   button(bar, "Top").click();
   assert.equal(scrolled.at(-1), view);
+  // What went wrong with it is brought from behind the bar.
+  write(window, box, "me too");
+  button(view, "Comment").click();
+  await settle(window);
+  assert.deepEqual([scrolled.at(-1).textContent, scrolled.at(-1).className], ["no /api/pull/o/r/9/comment", "small bad"]);
   const quiet = await page("/issue/o/r/9", { "/api/issue/o/r/9": { ...issue, comments: { totalCount: 0, nodes: [] } } });
   assert.equal(button(quiet.bar, "Latest (0)").disabled, true);
   // Of many, the last are read: it counts them all.

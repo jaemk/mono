@@ -3847,6 +3847,8 @@
       if (error.kind === "not_installed") readOnly(true);
       // What could not be shown here is on GitHub.
       if (error.github) status.append(" ", outside(error.github, "Open on GitHub"));
+      // Under a button at the end of the screen it can be behind the bar.
+      status.scrollIntoView?.({ block: "nearest" });
     } finally {
       acts -= 1;
       busy?.classList.remove("busy");
