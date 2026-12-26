@@ -442,8 +442,9 @@ p[role=status]:empty { display: none; }
 .head > .dots { align-self: stretch; margin: 0; }
 .head > .dots:has(+ .tick) { margin-right: -10px; }
 .head > .sure { flex: 0 0 100%; margin: 0; padding: 4px 14px 12px; }
-.head > button { border: 0; border-radius: 0; background: none; font-size: 14px; }
-.head > button:first-child { display: flex; flex: 1; flex-wrap: wrap; gap: 0 8px; align-items: center; min-width: 0; text-align: left; }
+.head > button, .head > h3 > button { border: 0; border-radius: 0; background: none; font-size: 14px; }
+.head > h3 { display: flex; flex: 1; min-width: 0; margin: 0; font: inherit; }
+.head > h3 > button { display: flex; flex: 1; flex-wrap: wrap; gap: 0 8px; align-items: center; min-width: 0; text-align: left; }
 /* A circle to tick once the file is read. */
 .head > .tick { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 52px; padding: 0; cursor: pointer; }
 .tick .icon { width: 24px; height: 24px; padding: 4px; border: 2px solid var(--muted); border-radius: 50%; stroke-width: 3; color: transparent; }

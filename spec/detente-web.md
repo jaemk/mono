@@ -1081,3 +1081,7 @@ commit it replaced; one that is not the last push leads to the comparison of its
 ### DWEB-145
 A pull request shows without the marks of the files viewed, and without the runs that wait for a person, when those
 could not be read, and says which of them could not, with "Try again". Files marked in the meantime stay marked.
+
+### DWEB-146
+To a screen reader each file is a heading, and a line's number says what was done to it ("Comment on removed line 9");
+where a line takes no comment, its sign is read.
