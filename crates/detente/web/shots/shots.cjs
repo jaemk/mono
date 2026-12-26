@@ -85,6 +85,8 @@ fixture.pulls.requested.nodes[0].stackEntry = { position: 3, stack: { size: 5 } 
 // It and the two after it are each into the branch of the next.
 fixture.pulls.requested.nodes.slice(0, 3).forEach((pull, i) => Object.assign(pull, { state: "OPEN", headRefName: `part-${i}`, baseRefName: `part-${i + 1}` }));
 
+/** The commit of the base that the pull request's changes start at, now and when it was reviewed. */
+const STARTS = "d".repeat(40);
 /** The changes since the review: of lines the pull request changes, and of one the base does. */
 const SINCE = (() => {
   const [first] = fixture.files;
@@ -281,11 +283,12 @@ function answer(url) {
   if (at.startsWith("/api/repo/") && at.endsWith("/files")) return { files: FILES, more: false };
   if (at.endsWith("/files")) return at.includes(OWN) ? [DEEP, ...fixture.files] : at.includes(HELD) ? [...fixture.files, ...BARE, GUIDE, SET_IN, WRITTEN] : fixture.files;
   if (at.endsWith("/range")) {
-    if (url.searchParams.get("from") === fixture.pull.baseRefOid) return { files: [], diverged: true };
+    if (url.searchParams.get("from") === fixture.pull.baseRefOid) return { files: [], diverged: true, base: STARTS };
     if (url.searchParams.get("from")) return SINCE;
     const commit = COMMITS.find((c) => c.sha.startsWith(url.searchParams.get("to")));
     return { files: fixture.files.slice(1, 3), diverged: false, base: "d".repeat(40), commit: { ...commit, body: commit === COMMITS[2] ? BODY : "" } };
   }
+  if (at.endsWith("/base")) return { base: STARTS };
   if (at.endsWith("/history")) {
     const commits = [["a", "Merge pull request #15386 from cli/dependabot/codeql"], ["b", "Speed up `gh skill install` with GraphQL batching"], ["c", "Preserve published release lookup errors"]];
     return { rows: commits.map(([sha, message]) => ({ sha: sha.repeat(40), message, author: "BagToad", date: RUN.startedAt })), more: true };

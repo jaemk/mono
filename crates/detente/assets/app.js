@@ -114,18 +114,43 @@
     return rows;
   }
 
+  /** The line a hunk starts at before the change, by its header's number and count: without lines it is the next one. */
+  const startsAt = ([, line, count]) => Number(line) + (count === "0" ? 1 : 0);
+  /** Gives where a line of the file that `patch` changes is after that. */
+  function shifted(patch) {
+    const moves = [];
+    let at = 0;
+    for (const line of patch.split("\n")) {
+      const hunk = /^@@ -(\d+)(?:,(\d+))? /.exec(line);
+      if (hunk) at = startsAt(hunk);
+      else if (line[0] === "+") moves.push([at, 1]);
+      else if (line[0] === "-") moves.push([at++, -1]);
+      else if (line[0] === " ") at += 1;
+    }
+    return (number) => moves.reduce((to, [from, by]) => to + (from <= number ? by : 0), number);
+  }
+
   /**
-   * Which of the files that changed `since` a review changed by the pull request, whose changes `was` when it was
-   * reviewed and `now` are given: the others are the base's (DWEB-132).
+   * Which of the files that changed `since` a review changed by the pull request: the others are the base's
+   * (DWEB-132). Given are its changes when it was reviewed (`was`) and `now`, and the files the base changed
+   * between where those two start (`base`, null when that is not known). One whose changes say the same is left out only
+   * when they are where the base's own put them. With `more` files now than are listed, one that is not is not told of.
    */
-  function ownSince(since, was, now) {
-    const old = new Map(was.map((file) => [file.path, file]));
+  function ownSince(since, { was, base }, now, more = false) {
+    const [old, theirs] = [was, base || []].map((files) => new Map(files.map((file) => [file.path, file])));
     const says = (file) => file?.patch?.replace(/^@@.*$/gm, "@@");
+    const starts = (file) => [...file.patch.matchAll(/^@@ -(\d+)(?:,(\d+))? /gm)].map(startsAt);
+    // GitHub lists 300 of a range at most, so one that is not listed is not known then.
+    const known = ({ path }) => base && (theirs.has(path) ? theirs.get(path).patch : base.length < 300);
+    const stays = (before, after) => {
+      const to = shifted(theirs.get(after.path)?.patch || "");
+      const then = starts(before).map(to);
+      return starts(after).every((at, i) => at === then[i]);
+    };
     return since.filter(({ path }) => {
       const [before, after] = [old.get(path), now.get(path)];
-      // GitHub lists 300 of a range at most.
-      if (!before && !after) return was.length >= 300;
-      return !says(after) || says(before) !== says(after);
+      if (!before && !after) return more || was.length >= 300;
+      return !says(after) || says(before) !== says(after) || !known(after) || !stays(before, after);
     });
   }
 
@@ -6293,11 +6318,11 @@
     const opening = new Promise((done) => { opened = done; });
     let base = null;
     // Where the changes start, asked for once an image shows: the base branch may have moved on.
-    page.base = () => {
-      base = base || ask(`${api}/base?from=${pull.baseRefOid}&to=${pull.headRefOid}`)
-        .then((found) => found.base || pull.baseRefOid, () => pull.baseRefOid);
+    const start = () => {
+      base = base || ask(`${api}/base?from=${pull.baseRefOid}&to=${pull.headRefOid}`).then((found) => found.base);
       return base;
     };
+    page.base = () => start().catch(() => pull.baseRefOid);
     // What others see of the pull request after something was done to it: read again, but
     // for its commit, which the files shown are of.
     page.changed = () => {
@@ -6535,6 +6560,17 @@
       }
       return found;
     }
+    /**
+     * What `ownSince` tells the pull request's files by: its changes as they were at `commit`, and what the base
+     * changed between where those and the ones now start, which is nothing where that is the same commit (`still`).
+     */
+    async function reviewedAt(commit) {
+      const [was, now] = await Promise.all([ranges.read({ from: pull.baseRefOid, to: commit }), start()]);
+      if (was.base === now) return { was: was.files, base: [], still: true };
+      const moved = await ranges.read({ from: was.base, to: now }).catch(() => null);
+      // It has the base's changes alone when it starts where those begin.
+      return { was: was.files, base: moved?.base === was.base ? moved.files : null };
+    }
     /** Shows the files of `range`, or all: what fails is said in their place. */
     async function load(range) {
       early = range;
@@ -6564,7 +6600,7 @@
       progress.classList.add("filling");
       list.after(progress);
       if (range) {
-        const reviewed = range.from ? ranges.read({ from: pull.baseRefOid, to: range.from }).catch(() => null) : null;
+        const reviewed = range.from ? reviewedAt(range.from).catch(() => null) : null;
         const { files: changed, diverged, base, commit } = await ranges.read(range);
         if (!wanted()) return;
         // An address may have only the start of a commit's.
@@ -6574,7 +6610,8 @@
         const whole = ends ? await wholeOf(new Set(changed.map((f) => f.path))).catch(() => null) : null;
         const before = whole && await reviewed;
         if (!wanted()) return;
-        const files = before ? ownSince(changed, before.files, whole) : changed;
+        // Where the base did not come in, all that changed is the pull request's.
+        const files = before && (diverged || !before.still) ? ownSince(changed, before, whole, pull.changedFiles > 3000) : changed;
         const others = changed.filter((f) => !files.includes(f));
         // After a rebase the comparison has the files of the pull request that are as they were reviewed too.
         const same = diverged ? others.filter((f) => whole.has(f.path)).length : 0;
@@ -6582,7 +6619,7 @@
         const told = [
           diverged && (!before ? "The branch was rebased since then: these changes include the base's."
             : files.length ? "The branch was rebased since then: each file shows all of its changes, the base's too." : "The branch was rebased since then."),
-          range.from && !diverged && !before && "Changes of the base can be among these.",
+          range.from && !diverged && !before?.base && "Changes of the base can be among these.",
           leftOut(same, range.from === pull.viewerLatestReview?.commit?.oid ? `as you reviewed ${same === 1 ? "it" : "them"}` : `as ${same === 1 ? "it was" : "they were"} then`),
           leftOut(others.length - same, "that only the base changed"),
         ].filter(Boolean);

@@ -1012,7 +1012,9 @@ last review was of. It does not on the reader's own.
 
 ### DWEB-132
 The changes since a review leave out the files that only the base branch changed, and say how many: those whose
-changes by the pull request are the same, but for the numbers of the lines, as they were at the commit reviewed. When the branch was rebased
+changes by the pull request are the same as they were at the commit reviewed, and at the same lines or where the base's
+own changes moved them. A change that was moved to another place is shown, as is one of which that is not known, and
+where the base did not come in since the review nothing is left out. When the branch was rebased
 since (the two commits diverged) the page says so, and that each file shows all of its changes; those left out are
 then told apart, the ones as they were reviewed and the ones that only the base changed. Where the changes
 at the commit reviewed can not be read, all is shown, and the page says that the base's changes are among it.

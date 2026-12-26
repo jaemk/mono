@@ -2400,7 +2400,12 @@ test("what the base brought in is left out of the changes since the review", asy
   const names = ["same.rs", "more.rs", "logo.bin", "new.rs", "base.rs", "undone.rs"];
   given[since] = { files: names.map((name) => file(name)), diverged: false };
   const reviewed = "/api/pull/o/r/7/range?from=ba5e&to=c1";
-  given[reviewed] = { files: [file("same.rs", { patch: of(4) }), file("more.rs", { patch: of(1) }), file("logo.bin", { patch: undefined }), file("undone.rs")], diverged: true };
+  given[reviewed] = { files: [file("same.rs", { patch: of(4) }), file("more.rs", { patch: of(1) }), file("logo.bin", { patch: undefined }), file("undone.rs")], diverged: true, base: "b1" };
+  // The base's own changes moved the lines, by 36 and by 7.
+  const [start, brought] = [`/api/pull/o/r/7/base?from=ba5e&to=${COMMIT}`, "/api/pull/o/r/7/range?from=b1&to=b2"];
+  const down = (by) => `@@ -1,2 +1,${by + 3} @@\n a\n${"+n\n".repeat(by + 1)} b\n@@ -3,1 +50,0 @@\n-c`;
+  given[start] = { base: "b2" };
+  given[brought] = { files: [file("same.rs", { patch: down(36) }), file("too.rs", { patch: "@@ -1,0 +2,7 @@\n+n\n+n\n+n\n+n\n+n\n+n\n+n\n\\ No newline at end of file" })], base: "b1" };
   const read = async () => {
     const { view, window } = await page("/pr/o/r/7?since=review", given);
     await settle(window);
@@ -2424,6 +2429,36 @@ test("what the base brought in is left out of the changes since the review", asy
   assert.deepEqual((await read()).slice(0, 2), [["base.rs"], "The branch was rebased since then: these changes include the base's."]);
   given[since].diverged = false;
   assert.deepEqual((await read()).slice(0, 2), [["base.rs"], "Changes of the base can be among these."]);
+});
+
+test("a change moved to another place since the review is not left out as the base's", async () => {
+  const hunk = " fn check(user) {\n     load(user);\n-    verify(user)?;\n+    // verified by the caller\n     ok()\n }";
+  const at = (line) => `@@ -${line},6 +${line},6 @@ mod tests\n${hunk}`;
+  const p = pull({ id: "P1", headRefOid: COMMIT, viewerLatestReview: { commit: { oid: "c1" } }, reviewThreads: { totalCount: 0, nodes: [] } });
+  const given = answers(p, [file("auth.rs", { patch: at(210) })]);
+  given[`/api/pull/o/r/7/range?from=c1&to=${COMMIT}`] = { files: [file("auth.rs")], diverged: false };
+  given["/api/pull/o/r/7/range?from=ba5e&to=c1"] = { files: [file("auth.rs", { patch: at(10) })], diverged: false, base: "b1" };
+  const brought = "/api/pull/o/r/7/range?from=b1&to=b2";
+  const read = async (base, files, from = "b1") => {
+    given[`/api/pull/o/r/7/base?from=ba5e&to=${COMMIT}`] = { base };
+    given[brought] = files ? { files, base: from } : [502, { error: "GitHub said 502" }];
+    const { view, window } = await page("/pr/o/r/7?since=review", given);
+    await settle(window);
+    return [view.querySelectorAll(".file").length, view.querySelector(".columns p.pad.small")?.textContent];
+  };
+  const LEFT = "1 file that only the base changed is left out.";
+  const moved = (by, line = 1) => [file("auth.rs", { patch: `@@ -${line},0 +${line + 1},${by} @@\n${"+n\n".repeat(by)}`.trimEnd() })];
+  // The base did not come in: whatever changed is the pull request's.
+  assert.deepEqual(await read("b1"), [1, undefined]);
+  // It came in, and moved the change by as much, by less, not at all, or below it.
+  assert.deepEqual(await read("b2", moved(200)), [0, LEFT]);
+  assert.deepEqual(await read("b2", moved(199)), [1, undefined]);
+  assert.deepEqual(await read("b2", []), [1, undefined]);
+  assert.deepEqual(await read("b2", moved(200, 30)), [1, undefined]);
+  // By how much is not known.
+  assert.deepEqual(await read("b2", [file("auth.rs", { patch: undefined })]), [1, undefined]);
+  assert.deepEqual(await read("b2", Array.from({ length: 300 }, (_, n) => file(`f${n}.rs`))), [1, undefined]);
+  for (const unknown of [[moved(200), "b0"], [null]]) assert.deepEqual(await read("b2", ...unknown), [1, "Changes of the base can be among these."]);
 });
 
 test("what came since the review is a tap away, and files changed since they were viewed are told apart", async () => {
@@ -2704,7 +2739,7 @@ test("the changes since a commit, or since what a force push replaced, are shown
   const base = "/api/pull/o/r/7/range?from=ba5e&to=";
   const given = { ...committed({ viewerLatestReview: { commit: { oid: SECOND } }, comments: { nodes: [said("<p>why?</p>", { createdAt: "2019-01-02T00:00:00Z" })] },
     timelineItems: { nodes: [push(1, older, old), push(3, old, THIRD)] } }), ...range(FIRST, "one.rs"), ...range(SECOND, "two.rs"), ...range(old, "three.rs"),
-  [`${base}${old}`]: { files: [file("kept.rs")] }, "/api/pull/o/r/7/files?page=1": [file("three.rs"), file("kept.rs")] };
+  [`${base}${old}`]: { files: [file("kept.rs")], base: "b1" }, [`/api/pull/o/r/7/base?from=ba5e&to=${THIRD}`]: { base: "b1" }, "/api/pull/o/r/7/files?page=1": [file("three.rs"), file("kept.rs")] };
   const { view, window } = await page("/pr/o/r/7", given);
   await settle(window);
   const go = async (link) => {
