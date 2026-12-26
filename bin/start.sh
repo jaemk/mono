@@ -42,4 +42,11 @@ if [ "${NOD_ENABLED:-false}" = "true" ]; then
     popd
 fi
 
+# threeway migrations only run once the site is enabled and its db exists. The other
+# sites start without it.
+if [ "${THREEWAY_ENABLED:-false}" = "true" ]; then
+    (builtin cd migrations/threeway && migrant setup && migrant list && migrant apply) \
+        || echo "threeway migrations failed"
+fi
+
 exec "$@"

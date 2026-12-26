@@ -15,6 +15,10 @@
       <circle class="base" r="9" />
     </svg>
     <header>
+      <p id="account" hidden>
+        <a id="sign-in" href="login">Sign in with GitHub</a>
+        <button id="player" class="plain" hidden></button>
+      </p>
       <h1 aria-label="Threeway"><span aria-hidden="true">Threeway</span><span aria-hidden="true">Threeway</span></h1>
       <nav aria-label="Puzzles">
         <button id="earlier" aria-label="The day before">&lt;</button>
@@ -76,6 +80,18 @@
     <dialog id="all" aria-label="All puzzles">
       <form method="dialog"><button class="plain">Close</button></form>
       <p id="streak"></p>
+      <p id="longest"></p>
+      <ul id="key"></ul>
+      <div id="calendar"></div>
+      <p id="guest" hidden>
+        Your days are only in this browser. <a href="login">Sign in with GitHub</a> to have them
+        everywhere.
+      </p>
+      <div id="signed-in" hidden>
+        <p id="saved"></p>
+        <button id="sign-out" class="plain">Sign out</button>
+        <button id="delete" class="plain">Delete my account</button>
+      </div>
       <ol id="list" reversed></ol>
     </dialog>
     <p id="trouble" hidden>The puzzles did not load. Reload the page to try again.</p>

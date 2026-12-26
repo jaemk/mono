@@ -481,9 +481,124 @@ dialog form {
 }
 
 #streak {
-  margin: 0.35rem 0 1rem;
+  margin: 0.35rem 0 0;
   font-size: 1.2rem;
   font-weight: 700;
+}
+
+#longest {
+  margin: 0;
+}
+
+#key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 1.1rem;
+  margin: 0.8rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+#key li {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+#key li::before {
+  content: "";
+  width: 0.95rem;
+  height: 0.95rem;
+}
+
+#calendar {
+  margin: 1.2rem 0;
+}
+
+#calendar section + section {
+  margin-top: 1rem;
+}
+
+#calendar h2 {
+  margin-bottom: 0.4rem;
+  font-size: 1rem;
+}
+
+#calendar div {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 4px;
+}
+
+#calendar button {
+  min-height: 2.4rem;
+  padding: 0;
+  border: 0;
+  font-weight: 600;
+}
+
+#calendar button:hover,
+#calendar [aria-current] {
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+  text-decoration-thickness: 2px;
+}
+
+/* A day takes both inks once it is merged, and stays in two halves until then. */
+#calendar .merged,
+#key .merged::before {
+  background: var(--both);
+  color: #fff;
+}
+
+#calendar .late,
+#key .late::before {
+  background: none;
+  box-shadow: inset 0 0 0 3px var(--both);
+}
+
+#calendar .shown,
+#key .shown::before {
+  background: #c9cfdf;
+}
+
+#calendar .conflict,
+#key .conflict::before {
+  background: linear-gradient(90deg, #9fcbe6 50%, #ffa9d8 50%);
+}
+
+#calendar .open,
+#key .open::before {
+  background: #fff;
+}
+
+#guest,
+#signed-in {
+  margin: 0 0 1.2rem;
+}
+
+#saved {
+  margin: 0;
+}
+
+#signed-in button + button {
+  margin-left: 1.2rem;
+}
+
+a {
+  color: inherit;
+  text-underline-offset: 0.2em;
+}
+
+#account {
+  align-self: flex-end;
+  margin: -0.6rem 0 0.4rem;
+}
+
+#account a {
+  display: inline-block;
+  padding: 0.35rem 0;
+  font-weight: 600;
 }
 
 #list {

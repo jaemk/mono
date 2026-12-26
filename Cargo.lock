@@ -2352,6 +2352,7 @@ dependencies = [
  "spot",
  "strata",
  "tera",
+ "threeway",
  "tick",
  "time",
  "tokio",
@@ -3762,6 +3763,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
 dependencies = [
  "cfg-if",
+]
+
+[[package]]
+name = "threeway"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "axum-extra",
+ "axum-test",
+ "base64 0.23.1",
+ "common",
+ "jiff",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "tokio",
+ "tower-http 0.7.1",
+ "tracing",
 ]
 
 [[package]]

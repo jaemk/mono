@@ -1,53 +1,129 @@
-import { dayOf, numberOn, pattern, pick, shareText, solved, streak, tries } from "./game.js";
+import {
+  STANDINGS,
+  dayOf,
+  longest,
+  months,
+  numberOn,
+  pattern,
+  shareText,
+  solved,
+  standing,
+  streak,
+  tries,
+} from "./game.js";
 import { WAYS, conflicts, settle, sides } from "./merge.js";
+import { playsOf } from "./plays.js";
 
 const $ = (id) => document.getElementById(id);
 const LEVELS = ["", "easy", "medium", "hard"];
 const TIME_LIMIT = 2000;
 /** After this many tries that fail, an answer is offered. */
 const PATIENCE = 3;
-const STORE = "threeway";
-const today = numberOn(new Date());
-const dates = new Intl.DateTimeFormat("en-GB", {
-  day: "numeric",
-  month: "long",
-  timeZone: "UTC",
-});
+/** How long typing pauses before what was typed is sent. */
+const PAUSE = 2000;
+const format = (options) => new Intl.DateTimeFormat("en-GB", { ...options, timeZone: "UTC" });
+const dates = format({ day: "numeric", month: "long" });
+const monthNames = format({ month: "long", year: "numeric" });
 
-let puzzles = [];
-let number = today;
+/** The puzzles so far, without what is in them, and those that were opened. */
+let days = [];
+const opened = new Map();
+/** The last day there is a puzzle for, which is today unless they ran out. */
+let today = 1;
+/** The day on the page, and the one asked for last, which may still be loading. */
+let number = 1;
+let wanted = 1;
 let puzzle = null;
-let plays = {};
+let login = null;
+let plays = null;
+let pause = null;
 
-try {
-  plays = JSON.parse(localStorage.getItem(STORE)) ?? {};
-} catch {
-  // Private windows can refuse storage. The game works without it.
-}
-
-function save(change) {
-  plays[number] = { tries: [], ...plays[number], ...change };
+/** The browser's storage, or null where even naming it is refused. */
+function ownStorage() {
   try {
-    localStorage.setItem(STORE, JSON.stringify(plays));
+    return localStorage;
   } catch {
-    // As above.
+    return null;
   }
 }
 
-function open(which) {
-  number = Math.min(today, Math.max(1, which));
-  puzzle = pick(puzzles, number);
-  const play = plays[number];
+class Refused extends Error {
+  constructor(what, status) {
+    super(`${what}: ${status}`);
+    this.status = status;
+  }
+}
+
+async function api(what, method = "GET", body = undefined) {
+  const response = await fetch(`api/${what}`, {
+    method,
+    ...(body && {
+      body: JSON.stringify(body),
+      headers: { "content-type": "application/json" },
+      // The last of it is sent as the page closes, when it is small enough for that.
+      keepalive: JSON.stringify(body).length < 60_000,
+    }),
+  });
+  if (!response.ok) throw new Refused(what, response.status);
+  return response.status === 204 ? null : response.json();
+}
+
+function save(change) {
+  plays.save(number, change);
+  clearTimeout(pause);
+  pause = setTimeout(send, "tries" in change || "done" in change ? 0 : PAUSE);
+}
+
+async function send() {
+  clearTimeout(pause);
+  try {
+    await plays.send();
+  } catch (error) {
+    // What was not sent stays in the browser until the next time.
+    console.warn(error);
+    if (error.status === 401) {
+      // The session ended. Signing in again picks up what is waiting here.
+      $("player").hidden = true;
+      $("sign-in").hidden = false;
+    }
+  }
+}
+
+async function open(which) {
+  const opening = Math.min(today, Math.max(1, Math.trunc(which)));
+  wanted = opening;
+  if (!opened.has(opening)) opened.set(opening, await api(`puzzles/${opening}`));
+  // Another day was asked for while this one came in.
+  if (wanted === opening) show(opening);
+}
+
+/** Opens a day when a button asks for it, and says so when it can't be. */
+async function turnTo(which) {
+  try {
+    await open(which);
+  } catch (error) {
+    console.error(error);
+    $("verdict").textContent = "That puzzle did not load. Try again.";
+  }
+}
+
+function show(which) {
+  number = which;
+  puzzle = opened.get(number);
+  const play = plays.all[number];
   const clean = conflicts(puzzle.file).length === 0;
+  const late = number === today && numberOn(new Date()) > today;
 
   $("which").textContent = `Number ${number}, ${dates.format(dayOf(number))}`;
   $("earlier").disabled = number === 1;
   $("later").disabled = number === today;
-  $("brief").textContent = clean
-    ? "Git merged these two commits without a conflict, but the result is broken. Edit the file so " +
-      "it does what both commits were meant to do. Hidden tests check both."
-    : "Two commits changed the same lines, and git couldn't merge them. Edit the file so it does " +
-      "what both commits were meant to do. Hidden tests check both.";
+  $("brief").textContent =
+    (late ? "There's no new puzzle today. This is the last one. " : "") +
+    (clean
+      ? "Git merged these two commits without a conflict, but the result is broken. Edit the file " +
+        "so it does what both commits were meant to do. Hidden tests check both."
+      : "Two commits changed the same lines, and git couldn't merge them. Edit the file so it does " +
+        "what both commits were meant to do. Hidden tests check both.");
   $("title").textContent = `${puzzle.title} (${LEVELS[puzzle.level]})`;
   for (const side of ["ours", "theirs"]) {
     $(`${side}-says`).textContent = puzzle.says[side];
@@ -61,11 +137,13 @@ function open(which) {
   paint();
   finish();
   history.replaceState(null, "", number === today ? location.pathname : `?n=${number}`);
+  for (const link of document.querySelectorAll('a[href^="login"]'))
+    link.setAttribute("href", number === today ? "login" : `login?n=${number}`);
 }
 
 /** Shows how things stand: still open, merged, or given up on. */
 function finish() {
-  const play = plays[number];
+  const play = plays.all[number];
   const won = solved(play);
   document.body.classList.toggle("merged", won);
   // Once it is merged there is nothing left to commit, so nothing to start over for.
@@ -174,9 +252,14 @@ async function commit() {
   }
   const failed = results.filter((r) => !r.ok).length;
   const done = failed === 0;
-  const before = plays[number]?.tries ?? [];
-  if (!plays[number]?.done)
-    save({ text: code, tries: [...before, pattern(results)], done, ...(done && { on: today }) });
+  const before = plays.all[number]?.tries ?? [];
+  if (!plays.all[number]?.done)
+    save({
+      text: code,
+      tries: [...before, pattern(results)],
+      done,
+      ...(done && { on: numberOn(new Date()) }),
+    });
   $("results").replaceChildren(
     ...results.map((result) => {
       const item = element("li");
@@ -260,36 +343,94 @@ function drawGraph() {
 }
 
 function listAll() {
-  const length = streak(plays, today);
+  const all = plays.all;
+  const length = streak(all, today);
+  const most = longest(all, today);
   $("streak").textContent =
     length > 1 ? `${length} days in a row` : length === 1 ? "Merged today" : "All puzzles so far";
-  if (length === 1 && !solved(plays[today])) $("streak").textContent = "Merged yesterday";
+  if (length === 1 && standing(all, today) !== "merged") $("streak").textContent = "Merged yesterday";
+  $("longest").textContent = `The most in a row is ${most}.`;
+  $("longest").hidden = most <= Math.max(1, length);
+
+  const numbers = Array.from({ length: today }, (_, i) => today - i);
+  const standings = new Map(numbers.map((n) => [n, standing(all, n)]));
+  $("key").replaceChildren(
+    ...Object.entries(STANDINGS).flatMap(([name, words]) => {
+      const count = numbers.filter((n) => standings.get(n) === name).length;
+      if (!count) return [];
+      const item = element("li", `${count} ${words}`);
+      item.className = name;
+      return item;
+    }),
+  );
+  const toDay = (n, button) => {
+    button.addEventListener("click", () => {
+      $("all").close();
+      turnTo(n);
+    });
+    return button;
+  };
+  $("calendar").replaceChildren(
+    ...months(today).map(({ month, blank, numbers }) => {
+      const box = element("section");
+      const weeks = element("div");
+      for (const n of numbers) {
+        const button = toDay(n, element("button", String(dayOf(n).getUTCDate())));
+        button.className = standings.get(n);
+        button.title = `${days[n - 1].title}, ${STANDINGS[standings.get(n)]}`;
+        button.setAttribute("aria-label", `${dates.format(dayOf(n))}: ${button.title}`);
+        if (n === number) button.setAttribute("aria-current", "true");
+        weeks.append(button);
+      }
+      weeks.firstChild.style.gridColumnStart = blank + 1;
+      box.append(element("h2", monthNames.format(month)), weeks);
+      return box;
+    }),
+  );
   $("list").replaceChildren(
-    ...Array.from({ length: today }, (_, i) => today - i).map((n) => {
-      const button = element("button");
-      const play = plays[n];
-      const state = solved(play)
-        ? tries(play.tries.length)
-        : play?.gaveUp
-          ? "answer shown"
-          : play?.tries?.length
-            ? "in conflict"
-            : "";
+    ...numbers.map((n) => {
+      const button = toDay(n, element("button"));
+      const state = solved(all[n]) ? tries(all[n].tries.length) : STANDINGS[standings.get(n)];
       button.append(
         element("span", String(n)),
-        element("b", pick(puzzles, n).title),
+        element("b", days[n - 1].title),
         element("span", state),
       );
-      button.addEventListener("click", () => {
-        $("all").close();
-        open(n);
-      });
       const item = element("li");
       item.append(button);
       return item;
     }),
   );
   $("all").showModal();
+}
+
+/** Shows who is signed in, or offers it where the server can. */
+function showAccount(offered) {
+  $("account").hidden = !offered;
+  $("sign-in").hidden = Boolean(login);
+  $("player").hidden = !login;
+  $("player").textContent = login ?? "";
+  $("guest").hidden = !offered || Boolean(login);
+  $("signed-in").hidden = !login;
+  $("saved").textContent = `Your days are saved to ${login}'s account.`;
+}
+
+/** Ends the session, or with it the account, and forgets the days in this browser. */
+async function leave(method, what) {
+  try {
+    if (what === "logout") await plays.send();
+    await api(what, method);
+  } catch (error) {
+    // Signed out already is what was asked for.
+    if (error.status !== 401) {
+      console.error(error);
+      $("saved").textContent = "That did not work. Try again.";
+      return;
+    }
+  }
+  clearTimeout(pause);
+  plays.forget();
+  location.reload();
 }
 
 function element(name, text) {
@@ -303,7 +444,7 @@ function bind() {
   $("text").addEventListener("keydown", (event) => {
     if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
       event.preventDefault();
-      if (!$("commit").disabled && !solved(plays[number])) commit();
+      if (!$("commit").disabled && !solved(plays.all[number])) commit();
     } else if (event.key === "Enter" && !event.isComposing) {
       // Keep the indent of the line above.
       const box = event.target;
@@ -314,9 +455,18 @@ function bind() {
   });
   $("commit").addEventListener("click", commit);
   $("reset").addEventListener("click", () => replaceText(puzzle.file));
-  $("earlier").addEventListener("click", () => open(number - 1));
-  $("later").addEventListener("click", () => open(number + 1));
+  $("earlier").addEventListener("click", () => turnTo(number - 1));
+  $("later").addEventListener("click", () => turnTo(number + 1));
   $("which").addEventListener("click", listAll);
+  $("player").addEventListener("click", listAll);
+  $("sign-out").addEventListener("click", () => leave("POST", "logout"));
+  $("delete").addEventListener("click", () => {
+    if (confirm("Delete your account and every day in it? This can't be undone."))
+      leave("DELETE", "me");
+  });
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") send();
+  });
   $("answer").addEventListener("click", () => {
     save({ done: true, gaveUp: true });
     $("solution").open = true;
@@ -324,7 +474,7 @@ function bind() {
   });
   $("share").addEventListener("click", async () => {
     const url = `${location.origin}${location.pathname}?n=${number}`;
-    const text = shareText(number, plays[number], url);
+    const text = shareText(number, plays.all[number], url);
     try {
       await navigator.clipboard.writeText(text);
       $("share").textContent = "Copied";
@@ -340,15 +490,23 @@ function bind() {
 }
 
 try {
-  const response = await fetch("puzzles.json");
-  if (!response.ok) throw new Error(`puzzles.json: ${response.status}`);
-  puzzles = await response.json();
+  const [me, found] = await Promise.all([api("me"), api("days")]);
+  days = found;
+  today = Math.min(numberOn(new Date()), days.length);
+  login = me.login;
+  plays = playsOf(login, {
+    storage: ownStorage(),
+    ask: (method, some) => api("plays", method, some),
+  });
+  // Without them it goes on with what is in the browser.
+  await plays.load().catch((error) => console.warn(error));
+  showAccount(me.offered);
   // On a phone the messages say enough to start, and the file is what counts.
   if (matchMedia("(max-width: 68rem)").matches)
     for (const details of document.querySelectorAll(".side details")) details.open = false;
   $("game").hidden = false;
   bind();
-  open(Number(new URLSearchParams(location.search).get("n")) || today);
+  await open(Number(new URLSearchParams(location.search).get("n")) || today);
 } catch (error) {
   console.error(error);
   $("trouble").hidden = false;

@@ -4,8 +4,9 @@
 - `cd` is aliased in this shell — always use `builtin cd` instead
 
 ## Project
-- Rust workspace with eleven crates: `crates/common`, `crates/spot`, `crates/mono`, `crates/paste`, `crates/mapour`, `crates/komino`, `crates/tick`, `crates/santa-run`, `crates/nod`, `crates/detente`, `crates/strata`
+- Rust workspace with twelve crates: `crates/common`, `crates/spot`, `crates/mono`, `crates/paste`, `crates/mapour`, `crates/komino`, `crates/tick`, `crates/santa-run`, `crates/nod`, `crates/detente`, `crates/strata`, `crates/threeway`
 - `static/threeway` and `static/tidepool` are copies of pages built and tested in their own repositories; change them there, then run `bin/side-projects.sh`
+- threeway's puzzles are in its database. Never commit one here whose day has not started: this repository is public, and a puzzle has its answer in it. They are written, checked, and added from threeway's own repository (`node refill.mjs`)
 - strata's page is the `@jaemk/strata` npm package, built in its own repository. `crates/strata/web/package.json` names the version, `make test-rust` installs it, and `bin/strata-page.sh TARBALL` tries an unpublished build
 - Feature specs live in `spec/`; see `spec/README.md` for status
 - Main binary is `mono` in `crates/mono`
@@ -40,13 +41,16 @@ run it after changing one.
 
 `bin/detente-e2e.sh` drives detente's server and pages in a browser against a fake GitHub
 (`crates/detente/web/e2e`), without a database. It needs a chromium (`CHROME` names one).
-`bin/strata-e2e.sh` does the same for strata (`crates/strata/e2e`), with git answering for GitHub.
+`bin/strata-e2e.sh` does the same for strata (`crates/strata/e2e`), with git answering for GitHub, and
+`bin/threeway-e2e.sh` for threeway (`crates/threeway/e2e`), on a throwaway database.
 
 ## CI
 `.github/workflows/ci.yml` runs on every PR and push to main: fmt and clippy, `cargo audit
 --deny warnings` (ignores in `.cargo/audit.toml`), the full `bin/test-db.sh` suite against
 postgres plus a RustFS S3 store (so S3-backed tests run), the client tests
-with coverage thresholds, `bin/detente-e2e.sh`, `bin/strata-e2e.sh`, and a Docker image build.
+with coverage thresholds, `bin/detente-e2e.sh`, `bin/strata-e2e.sh`, `bin/threeway-e2e.sh`, and a
+Docker image build. `.github/workflows/threeway-stock.yml` runs once a day, and fails when fewer than
+14 days of threeway's puzzles are left.
 Fly deploys every push to main (the app's GitHub integration), so merging a PR is the release.
 
 After a deploy, `make acceptance` (or the manual `acceptance` workflow) runs

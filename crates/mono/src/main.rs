@@ -68,14 +68,26 @@ async fn main() {
         None
     };
 
+    // A site that cannot start is left out, as it is no reason to stop the others.
+    let threeway_config = threeway::Config::load();
+    let threeway_state = if threeway_config.enabled {
+        threeway::service::init(threeway_config)
+            .await
+            .inspect_err(|e| tracing::error!("threeway has no puzzles: {e}"))
+            .ok()
+    } else {
+        tracing::info!("threeway disabled (THREEWAY_ENABLED != true), skipping initialization");
+        None
+    };
+
     let app = app(
         spot_state,
         paste_state,
         mapour_state,
         komino_state,
         nod_state.clone(),
+        threeway_state,
     );
-    // A site that cannot start is left out, as it is no reason to stop the others.
     let strata_config = strata::Config::load();
     let app = if strata_config.enabled {
         match strata::service::init(strata_config) {
