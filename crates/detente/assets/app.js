@@ -6039,12 +6039,15 @@
         const before = whole && await reviewed;
         if (!wanted()) return;
         const files = before ? ownSince(changed, before.files, whole) : changed;
-        const others = changed.length - files.length;
+        const others = changed.filter((f) => !files.includes(f));
+        // After a rebase the comparison has the files of the pull request that are as they were reviewed too.
+        const same = diverged ? others.filter((f) => whole.has(f.path)).length : 0;
+        const leftOut = (n, what) => n > 0 && `${plural(n, "file")} ${what} ${n === 1 ? "is" : "are"} left out.`;
         const told = [
           diverged && (!before ? "The branch was rebased since then: these changes include the base's."
             : files.length ? "The branch was rebased since then: each file shows all of its changes, the base's too." : "The branch was rebased since then."),
           range.from && !diverged && !before && "Changes of the base can be among these.",
-          others > 0 && `${plural(others, "file")} that only the base changed ${others === 1 ? "is" : "are"} left out.`,
+          leftOut(same, `as you reviewed ${same === 1 ? "it" : "them"}`), leftOut(others.length - same, "that only the base changed"),
         ].filter(Boolean);
         if (told.length) list.append(el("p", { class: `pad small ${diverged || !before ? "wait" : "muted"}` }, told.join(" ")));
         const own = range.from ? ownThreads(page, now) : null;
@@ -6055,7 +6058,7 @@
           progress.replaceChildren("No comments can be written here, as the pull request's files could not be read. ",
             el("button", { type: "button", on: { click: () => load(range) } }, "Try again"), " ", outside(`${pull.url}/files`, "Open on GitHub"));
         } else if (changed.length >= 300) progress.textContent = "GitHub lists 300 files of a range at most.";
-        else if (!files.length) progress.textContent = others ? "Nothing else changed." : "No files changed.";
+        else if (!files.length) progress.textContent = others.length ? "Nothing else changed." : "No files changed.";
         else progress.remove();
         return;
       }

@@ -1892,7 +1892,11 @@ test("what the base brought in is left out of the changes since the review", asy
   };
   assert.deepEqual(await read(), [["more.rs", "logo.bin", "new.rs", "undone.rs"], "2 files that only the base changed are left out.", undefined]);
   given[since].diverged = true;
-  assert.equal((await read())[1], "The branch was rebased since then: each file shows all of its changes, the base's too. 2 files that only the base changed are left out.");
+  assert.equal((await read())[1], "The branch was rebased since then: each file shows all of its changes, the base's too. 1 file as you reviewed it is left out. 1 file that only the base changed is left out.");
+  given["/api/pull/o/r/7/files?page=1"].push(file("too.rs", { patch: of(9) }));
+  given[reviewed].files.push(file("too.rs", { patch: of(2) }));
+  given[since].files = [file("same.rs"), file("too.rs")];
+  assert.deepEqual(await read(), [[], "The branch was rebased since then. 2 files as you reviewed them are left out.", "Nothing else changed."]);
   given[since].files = [file("base.rs")];
   assert.deepEqual(await read(), [[], "The branch was rebased since then. 1 file that only the base changed is left out.", "Nothing else changed."]);
   // Where GitHub lists no more of what was reviewed, one that is not among it can have been.

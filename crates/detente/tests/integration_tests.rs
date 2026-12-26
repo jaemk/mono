@@ -668,17 +668,19 @@ async fn files(
 ) -> Json<Value> {
     (fake.lock().unwrap().asked).push(("files".into(), json!([path, query])));
     if query["page"] == "3" {
+        // One that is gone is where it was last, at the base.
         let file = |path: &str, status: &str| {
+            let at = if status == "removed" { "b" } else { "c" }.repeat(40);
             json!({
                 "filename": path, "status": status, "additions": 1, "deletions": 0, "patch": "@@ -1 +1 @@",
-                "contents_url": format!("https://api.github.com/repos/o/r/contents/x?ref={}", "c".repeat(40)),
+                "contents_url": format!("https://api.github.com/repos/o/r/contents/x?ref={at}"),
             })
         };
         return Json(json!([
-            file("Cargo.lock", "modified"),
+            file("a/gone.rs", "removed"),
             file("src/api.rs", "modified"),
             file("src/\"b\".rs", "added"),
-            file("src/gone.rs", "removed"),
+            file("Cargo.lock", "modified"),
         ]));
     }
     Json(json!([{
@@ -3852,10 +3854,10 @@ async fn files_a_tool_wrote_are_told_by_name_and_by_github() {
     };
     let told = |api: bool| {
         [
-            (json!("Cargo.lock"), json!(true)),
+            (json!("a/gone.rs"), json!(false)),
             (json!("src/api.rs"), json!(api)),
             (json!("src/\"b\".rs"), json!(false)),
-            (json!("src/gone.rs"), json!(false)),
+            (json!("Cargo.lock"), json!(true)),
         ]
     };
     assert_eq!(read().await, told(true));
