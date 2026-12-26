@@ -2372,6 +2372,39 @@ test("the newest commit's changes take comments until a newer one is pushed", as
   assert.equal(lost.sent.length, 0);
 });
 
+test("threads that wait for the reader are gone to first", async () => {
+  const by = (...logins) => ({ comments: { totalCount: logins.length, nodes: logins.map((login) => said(`<p>by ${login}</p>`, { author: { login } })) } });
+  const nodes = [thread({ id: "T1", line: 1, ...by("bo") }), thread({ id: "T2", line: 2, ...by("Me", "bo") }), thread({ id: "T3", line: 3, ...by("bo", "me") }),
+    thread({ id: "T4", line: 21, ...by("me", "ann") }), thread({ id: "T5", line: 21, isResolved: true, ...by("me", "bo") })];
+  const given = { ...answers(pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 5, nodes } }), [file("a.rs")]), "/api/who": { login: "me" } };
+  given["/api/thread/T2/reply"] = said("<p>done</p>", { author: { login: "me" } });
+  const { view, bar, window, scrolled } = await page("/pr/o/r/7", given);
+  const boxes = [...view.querySelectorAll("details.thread")];
+  const glance = (of = view) => [...of.querySelectorAll(".glance button")].map((b) => b.textContent).find((t) => /thread/.test(t));
+  const next = () => [...bar.querySelectorAll("button")].find((b) => /^Next .*thread/.test(b.getAttribute("aria-label")));
+  assert.equal(glance(), "4 open threads, 2 for you");
+  assert.deepEqual([next().textContent, next().getAttribute("aria-label")], ["For you 2", "Next thread that waits for you (2)"]);
+  next().click();
+  assert.deepEqual([scrolled.at(-1), next().textContent], [boxes[1], "For you 1"]);
+  next().click();
+  // Each was gone to: now it goes through all.
+  assert.deepEqual([scrolled.at(-1), next().textContent], [boxes[3], "Threads 4"]);
+  next().click();
+  assert.equal(scrolled.at(-1), boxes[0]);
+  // One replied to waits no more.
+  boxes[1].querySelector(".compose textarea").value = "done";
+  button(boxes[1], "Reply").click();
+  await settle(window);
+  assert.equal(glance(), "4 open threads, 1 for you");
+
+  // On the reader's own pull request all that others said last do, and back it goes through all.
+  given["/api/pull/o/r/7"] = pull({ id: "P1", viewerDidAuthor: true, reviewThreads: { totalCount: 2, nodes: [nodes[0], nodes[3]] } });
+  const own = await page("/pr/o/r/7", given);
+  assert.equal(glance(own.view), "2 open threads for you");
+  button(own.bar, "Previous open thread").click();
+  assert.equal(button(own.bar, "For you 1")?.textContent, "For you 1");
+});
+
 test("the reader's outdated threads are over the changes since their review", async () => {
   const by = (login, html, extra = {}) => said(html, { author: { login }, ...extra });
   const old = (id, comments, extra = {}) => thread({ id, line: null, isOutdated: true, hunk: { nodes: [{ diffHunk: "@@ -1,2 +1,2 @@\n a\n+b" }] },

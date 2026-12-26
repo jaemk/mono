@@ -2242,6 +2242,16 @@
   };
 
   /**
+   * Whether `thread` waits for the reader (DWEB-130): they took part in it, or the pull request is theirs,
+   * and what was said last is another's.
+   */
+  function forReader(page, thread) {
+    const me = page.user?.toLowerCase();
+    const by = thread.comments.nodes.filter((c) => !c.deleted).map((c) => c.author?.login?.toLowerCase());
+    return Boolean(me) && !thread.isResolved && by.length > 0 && by.at(-1) !== me && (page.pull.viewerDidAuthor || by.includes(me));
+  }
+
+  /**
    * How an open pull request stands, under its title: its checks, review, open threads, and
    * whether it can be merged, each leading to where that is shown (DWEB-72).
    */
@@ -2263,9 +2273,11 @@
       const some = bad ? `${plural(bad, "check")} failed`
         : went === "CANCELLED" && `${plural(all.filter((name) => name === went).length, "check")} cancelled`;
       const decided = { APPROVED: "Approved", CHANGES_REQUESTED: "Changes requested", REVIEW_REQUIRED: "Review required" }[pull.reviewDecision];
-      const threads = (pull.reviewThreads?.nodes || []).filter((t) => !t.isResolved && !t.isOutdated).length;
+      const threads = (pull.reviewThreads?.nodes || []).filter((t) => !t.isResolved && !t.isOutdated);
       // With other changes shown it is of the threads there, as the bar's button is, or leads to the rest.
       const here = page.range ? page.threads() : threads;
+      const waiting = here.filter((t) => forReader(page, t)).length;
+      const theirs = !waiting ? "" : waiting === here.length ? " for you" : `, ${waiting} for you`;
       const stacked = stackedMerge(page);
       // That it is a draft its chip says, and GitHub does not say it here.
       const merge = pull.isInMergeQueue ? ["wait", "In the merge queue"]
@@ -2281,8 +2293,8 @@
         since && pill("wait", since.commits ? `${plural(since.commits, "new commit")} since your review` : "Changed since your review", since.show),
         word && pill(color, some || `Checks ${word}`, go(() => unfolded("Checks"))),
         decided && pill(STATES[pull.reviewDecision][0], decided, go(() => unfolded("Details"))),
-        (here || threads) > 0 && page.nextThread
-          && pill("wait", here ? plural(here, "open thread") : `${plural(threads, "open thread")} in all changes`, () => page.nextThread()),
+        (here.length || threads.length) > 0 && page.nextThread
+          && pill("wait", here.length ? plural(here.length, "open thread") + theirs : `${plural(threads.length, "open thread")} in all changes`, () => page.nextThread()),
         merge && pill(...merge, go(() => $("view").querySelector("#merge"))),
       ]));
     };
@@ -4187,6 +4199,7 @@
       comments.append(said(made, Date.now(), { page, thread, deleted, quote, suggest }));
       thread.comments.totalCount += 1;
       update();
+      refresh();
     };
     reply = composer("Reply", [["Reply", answer]], [resolve], page?.writing?.of(`reply ${thread.id}`), { suggest });
     reply.text.addEventListener("input", update);
@@ -5247,16 +5260,22 @@
       stay(s);
     };
     let last;
+    // Those that wait for the reader are gone to first, each once.
+    page.gone = page.gone || new Set();
+    const first = () => open().filter(({ thread }) => forReader(page, thread) && !page.gone.has(thread));
     const nextComment = (step = 1) => {
+      const waiting = step > 0 ? first() : [];
       // From the one gone to last also when it was resolved since.
-      const all = threads();
+      const all = waiting.length ? waiting : threads();
       const placeOf = ({ s, thread }) => (s ? s.placeOf(s.box(thread)) : own.box(thread).getBoundingClientRect());
       let n = stepFrom(all, all.findIndex((o) => o.thread === last), step, placeOf);
       do n = (n + step + all.length) % all.length; while (all[n].thread.isResolved);
       const { s, thread } = all[n];
       last = thread;
+      page.gone.add(thread);
       if (!s) goTo(own.box(thread), sections);
       else go(s, () => belowName(s, s.box(thread)));
+      count();
     };
     const nextFile = () => {
       // The first below the one at the top of the screen, else around to the first.
@@ -5285,17 +5304,24 @@
     const toReview = () => goTo(review, sections);
     /** Two buttons in one, going back and on through what `name` says, with how many there are. */
     const ways = (name, one, back, on) => {
-      const count = el("b", {});
+      const [label, count] = [el("span", {}), el("b", {})];
       const before = el("button", { type: "button", "aria-label": `Previous ${one}`, on: { click: back } }, icon("above"));
-      const after = el("button", { type: "button", on: { click: on } }, el("span", {}, name, " ", count), icon("below"));
+      const after = el("button", { type: "button", on: { click: on } }, el("span", {}, label, " ", count), icon("below"));
       const element = el("div", { class: "ways", role: "group", "aria-label": name }, before, after);
-      return { element, says: (n, next, none) => {
+      return { element, says: (n, next, none, called = name) => {
+        label.textContent = called;
         count.textContent = n;
         after.setAttribute("aria-label", `Next ${next} (${n})`);
         element.hidden = none;
       } };
     };
     const comment = ways("Threads", "open thread", () => nextComment(-1), () => nextComment());
+    /** Says how many threads the next step goes through: those that wait for the reader, or all. */
+    const count = () => {
+      const [waiting, all] = [first().length, open().length];
+      if (waiting) comment.says(waiting, "thread that waits for you", false, "For you");
+      else comment.says(all, "open thread", !all);
+    };
     const file = ways("Files", "file", lastFile, nextFile);
     const { pull } = page;
     const merging = () => pull.viewerDidAuthor && pull.state === "OPEN" && may(pull, "WRITE") && !page.pending.ready.length;
@@ -5350,10 +5376,10 @@
       // The changes shown can have none of them.
       else if (range) {
         await page.all();
-        if (page.threads()) page.nextThread();
+        if (page.threads().length) page.nextThread();
       }
     };
-    page.threads = () => open().length;
+    page.threads = () => open().map(({ thread }) => thread);
     page.range = range;
     /** Goes to `line` of `path`, and gives whether the changes show it. */
     page.toLine = (path, line) => {
@@ -5370,7 +5396,7 @@
       const [comments, unviewed] = [open().length, written(files()).length];
       for (const s of sections) s.count();
       own?.count();
-      comment.says(comments, "open thread", !comments);
+      count();
       file.says(unviewed, "file not viewed", !sections.length);
       viewing.hidden = comments > 0 || !unviewed || Boolean(range) || !pull.id;
       page.led();
