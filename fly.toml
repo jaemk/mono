@@ -43,6 +43,8 @@ primary_region = "ewr"
   NOD_DB_PORT = "5432"
   NOD_REAL_HOSTNAME = "https://kominick.com"
   NOD_ORIGIN = "https://needanod.com"
+  # anyone can start a household; "false" closes sign up
+  NOD_SIGNUP_OPEN = "true"
   # served once bin/detente-setup.sh sets DETENTE_ENABLED=true with the secrets
   DETENTE_ORIGIN = "https://detente.kominick.com"
   AWS_ENDPOINT_URL_S3 = "https://t3.storage.dev"
@@ -97,7 +99,6 @@ primary_region = "ewr"
 #        | openssl asn1parse -inform DER | grep 'OCTET STRING' | cut -d: -f4)
 #  - NOD_DB_PASS
 #  - NOD_DATABASE_URL
-#  - NOD_SIGNUP_CODE (phrase needed to create a household; unset = nobody can)
 #  - NOD_VAPID_PRIVATE_KEY, NOD_VAPID_PUBLIC_KEY (web push key pair, base64url;
 #      npx web-push generate-vapid-keys; both unset = notifications off)
 #  - DETENTE_ENABLED, DETENTE_GITHUB_CLIENT_ID, DETENTE_GITHUB_CLIENT_SECRET,

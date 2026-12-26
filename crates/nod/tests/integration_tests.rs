@@ -3,8 +3,6 @@ use axum_test::{TestResponse, TestServer};
 use nod::{service, Config, State};
 use serde_json::{json, Value};
 
-const CODE: &str = "test-signup-code";
-
 fn set_workspace_root() {
     let workspace_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -17,7 +15,7 @@ fn set_workspace_root() {
 fn config() -> Config {
     Config {
         enabled: true,
-        signup_code: CODE.to_string(),
+        signup_open: true,
         real_hostname: "https://nod.test".to_string(),
         own_origin: String::new(),
         sweep: false,
@@ -48,15 +46,20 @@ async fn post(server: &TestServer, path: &str, body: Value) -> TestResponse {
     server.post(path).json(&body).await
 }
 
-async fn create_household(server: &TestServer, username: &str, name: &str) {
-    post(
-        server,
-        "/api/household",
-        json!({ "code": CODE, "username": username, "password": "password1",
-                "name": name, "tz": "America/New_York" }),
-    )
-    .await
-    .assert_status_ok();
+fn new_household(username: &str, name: &str) -> Value {
+    json!({ "username": username, "password": "password1", "name": name,
+            "tz": "America/New_York" })
+}
+
+/// Create a household, returning its first member's recovery code.
+async fn create_household(server: &TestServer, username: &str, name: &str) -> String {
+    let resp = post(server, "/api/household", new_household(username, name)).await;
+    resp.assert_status_ok();
+    resp.assert_header("cache-control", "no-store");
+    resp.json::<Value>()["recovery_code"]
+        .as_str()
+        .unwrap()
+        .to_string()
 }
 
 fn token_of(url: &str) -> String {
@@ -155,6 +158,8 @@ async fn test_pages_are_served_uncached_and_unindexed() {
     let server = client(&state);
     for page in [
         "/",
+        "/start",
+        "/recover",
         "/ask",
         "/goal",
         "/no-buy",
@@ -182,27 +187,27 @@ async fn test_pages_are_served_uncached_and_unindexed() {
 }
 
 #[tokio::test]
-async fn test_a_household_needs_the_signup_code() {
+async fn test_anyone_creates_a_household_while_that_is_open() {
     let state = get_state_with(Config {
-        signup_code: String::new(),
+        signup_open: false,
         ..config()
     })
     .await;
-    let server = client(&state);
-    let body = json!({ "code": "", "username": "james", "password": "password1",
-                       "name": "James", "tz": "UTC" });
-    let resp = post(&server, "/api/household", body).await;
+    let resp = post(
+        &client(&state),
+        "/api/household",
+        new_household("james", "James"),
+    )
+    .await;
     resp.assert_status(StatusCode::FORBIDDEN);
-    assert_eq!(resp.json::<Value>()["message"], "sign up is closed");
+    assert_eq!(
+        resp.json::<Value>()["message"],
+        "nod isn't taking new households right now"
+    );
 
     let state = get_state().await;
     let server = client(&state);
-    let mut body = json!({ "code": "nope", "username": "james", "password": "password1",
-                           "name": "James", "tz": "America/New_York" });
-    post(&server, "/api/household", body.clone())
-        .await
-        .assert_status(StatusCode::FORBIDDEN);
-    body["code"] = json!(CODE);
+    let mut body = new_household("james", "James");
     body["tz"] = json!("Mars/Base");
     post(&server, "/api/household", body.clone())
         .await
@@ -221,6 +226,229 @@ async fn test_a_household_needs_the_signup_code() {
     let resp = post(&other, "/api/household", body).await;
     resp.assert_status(StatusCode::CONFLICT);
     assert_eq!(code(&resp), "taken");
+}
+
+#[tokio::test]
+async fn test_new_households_are_limited() {
+    let state = get_state().await;
+    let create = async |addr: &str, username: &str| {
+        client(&state)
+            .post("/api/household")
+            .add_header("fly-client-ip", addr)
+            .json(&new_household(username, "Sam"))
+            .await
+    };
+    let burst = nod::accounts::SIGNUP_BURST as usize;
+    for i in 0..burst {
+        create("1.2.3.4", &format!("sam{i}"))
+            .await
+            .assert_status_ok();
+        // a name that is taken, or that can't be one, doesn't count
+        create("1.2.3.4", "sam0")
+            .await
+            .assert_status(StatusCode::CONFLICT);
+        create("1.2.3.4", "no")
+            .await
+            .assert_status(StatusCode::BAD_REQUEST);
+    }
+    let resp = create("1.2.3.4", "sam-more").await;
+    resp.assert_status(StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(code(&resp), "slow_down");
+    // somewhere else is another matter, until there are too many in a day
+    create("5.6.7.8", "ada").await.assert_status_ok();
+    exec(
+        &state,
+        "INSERT INTO households (tz) SELECT 'UTC' FROM generate_series(1, $1)",
+        nod::accounts::MAX_NEW_HOUSEHOLDS - burst as i64 - 1,
+    )
+    .await;
+    let resp = create("5.6.7.8", "bea").await;
+    resp.assert_status(StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        resp.json::<Value>()["message"],
+        "a lot of people are starting with nod today, try again tomorrow"
+    );
+    exec(
+        &state,
+        "UPDATE households SET created = now() - make_interval(hours => $1::int)",
+        25,
+    )
+    .await;
+    create("5.6.7.8", "bea").await.assert_status_ok();
+}
+
+#[tokio::test]
+async fn test_a_household_nobody_joins_or_uses_is_deleted() {
+    let state = get_state().await;
+    let (james, _alex) = household(&state).await;
+    for name in ["gone", "using", "inviting", "newer"] {
+        let server = client(&state);
+        create_household(&server, name, name).await;
+        if name == "inviting" {
+            post(&server, "/api/invite", json!({}))
+                .await
+                .assert_status_ok();
+        }
+    }
+    let left = async || {
+        nod::sweep::cleanup(&state.db).await.unwrap();
+        let names: Vec<String> =
+            sqlx::query_scalar("SELECT username FROM members ORDER BY username")
+                .fetch_all(&state.db)
+                .await
+                .unwrap();
+        names
+    };
+    let all = ["alex", "gone", "inviting", "james", "newer", "using"];
+    assert_eq!(left().await, all);
+    // a month on, one of them has been used, and one has only just begun
+    let month = i64::from(nod::accounts::UNJOINED_DAYS) + 1;
+    for sql in [
+        "UPDATE households SET created = created - make_interval(days => $1::int)
+         WHERE id NOT IN (SELECT household_id FROM members WHERE username = 'newer')",
+        "UPDATE members SET last_seen = last_seen - make_interval(days => $1::int)",
+        "UPDATE sessions SET last_used = last_used - make_interval(days => $1::int)
+         WHERE member_id NOT IN (SELECT id FROM members WHERE username = 'using')",
+    ] {
+        exec(&state, sql, month).await;
+    }
+    assert_eq!(
+        left().await,
+        ["alex", "inviting", "james", "newer", "using"]
+    );
+    // two of them stay however long they're away
+    james.get("/api/me").await.assert_status_ok();
+    // and the name is free again
+    create_household(&client(&state), "gone", "Gone").await;
+}
+
+#[tokio::test]
+async fn test_a_recovery_code_sets_a_new_password_once() {
+    let state = get_state().await;
+    let sam = client(&state);
+    let first = create_household(&sam, "sam", "Sam").await;
+    let recover = async |username: &str, given: &str, password: &str| {
+        let server = client(&state);
+        let body = json!({ "username": username, "code": given, "password": password });
+        let resp = post(&server, "/api/recover", body).await;
+        (server, resp)
+    };
+    // a wrong name and a wrong code look alike
+    let (_, unknown) = recover("nobody", &first, "password2").await;
+    let (_, wrong) = recover("sam", "00000-00000-00000-00000-00000", "password2").await;
+    for resp in [&unknown, &wrong] {
+        resp.assert_status(StatusCode::UNAUTHORIZED);
+        assert_eq!(code(resp), "wrong_login");
+    }
+    assert_eq!(unknown.json::<Value>(), wrong.json::<Value>());
+    let (_, short) = recover("sam", &first, "short").await;
+    short.assert_status(StatusCode::BAD_REQUEST);
+
+    // typed as people do
+    let typed = first.to_uppercase().replace('-', " ");
+    let (phone, resp) = recover(" Sam ", &typed, "password2").await;
+    resp.assert_status_ok();
+    resp.assert_header("cache-control", "no-store");
+    let second = resp.json::<Value>()["recovery_code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(second, first);
+    phone.get("/api/me").await.assert_status_ok();
+    sam.get("/api/me")
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    let login = json!({ "username": "sam", "password": "password2" });
+    post(&client(&state), "/api/login", login)
+        .await
+        .assert_status_ok();
+    let (_, used) = recover("sam", &first, "password3").await;
+    used.assert_status(StatusCode::UNAUTHORIZED);
+
+    // a new password replaces the code of whoever has one
+    let change = json!({ "current": "password2", "new": "password3" });
+    let resp = post(&phone, "/api/account/password", change).await;
+    resp.assert_status_ok();
+    resp.assert_header("cache-control", "no-store");
+    let third = resp.json::<Value>()["recovery_code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (_, old) = recover("sam", &second, "password4").await;
+    old.assert_status(StatusCode::UNAUTHORIZED);
+    let (_, resp) = recover("sam", &third, "password4").await;
+    resp.assert_status_ok();
+}
+
+#[tokio::test]
+async fn test_a_member_makes_a_recovery_code_with_their_password() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let has = async |server: &TestServer| {
+        server.get("/api/account").await.json::<Value>()["recovery"].clone()
+    };
+    // the one who joined has a partner to ask, and none until they make one
+    assert_eq!(has(&james).await, true);
+    assert_eq!(has(&alex).await, false);
+    let resp = post(
+        &alex,
+        "/api/account/password",
+        json!({ "current": "password2", "new": "password3" }),
+    )
+    .await;
+    resp.assert_status_ok();
+    assert_eq!(resp.json::<Value>(), json!({ "ok": true }));
+
+    let make = async |server: &TestServer, password: &str| {
+        let body = json!({ "password": password });
+        post(server, "/api/account/recovery", body).await
+    };
+    make(&client(&state), "password3")
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    let resp = make(&alex, "password2").await;
+    resp.assert_status(StatusCode::UNAUTHORIZED);
+    assert_eq!(code(&resp), "wrong_password");
+    assert_eq!(has(&alex).await, false);
+    let resp = make(&alex, "password3").await;
+    resp.assert_status_ok();
+    resp.assert_header("cache-control", "no-store");
+    let made = resp.json::<Value>()["recovery_code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(has(&alex).await, true);
+
+    // only its hash is kept
+    let stored: String =
+        sqlx::query_scalar("SELECT recovery_hash FROM members WHERE username = 'alex'")
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+    assert_eq!(stored, common::auth::recovery_hash(&made));
+
+    // a partner's reset link replaces it too
+    let url = post(&james, "/api/reset", json!({})).await.json::<Value>()["url"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let browser = client(&state);
+    let resp = post(
+        &browser,
+        "/api/reset/use",
+        json!({ "token": token_of(&url), "password": "password4" }),
+    )
+    .await;
+    resp.assert_status_ok();
+    let given = resp.json::<Value>()["recovery_code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_ne!(given, made);
+    let recover = json!({ "username": "alex", "code": made, "password": "password5" });
+    post(&client(&state), "/api/recover", recover)
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]

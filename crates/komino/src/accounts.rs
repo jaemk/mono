@@ -9,7 +9,9 @@ use common::db::DbPool;
 use serde_json::{json, Value};
 use sqlx::Row;
 
-pub use common::auth::{token_hash, Client, Limiter, AUTH_BURST, MAX_AGENT_CHARS};
+pub use common::auth::{
+    recovery_hash, token_hash, Client, Limiter, AUTH_BURST, MAX_AGENT_CHARS, RECOVERY_CHARS,
+};
 
 pub const MIN_USERNAME_CHARS: usize = 3;
 pub const MAX_USERNAME_CHARS: usize = 24;
@@ -30,11 +32,6 @@ const LOCK_KEPT_HOURS: i32 = 24;
 
 /// A session's last use is written at most this often.
 const LAST_USED_SECS: f64 = 3_600.0;
-
-/// Characters in a recovery code, 5 bits each (ACCT-18).
-pub const RECOVERY_CHARS: usize = 25;
-/// Lower case, without `i`, `l`, `o`, and `u`, which read as other things.
-const RECOVERY_ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
 
 /// Rooms the account page lists (ACCT-17).
 pub const ROOMS_SHOWN: i64 = 50;
@@ -139,42 +136,9 @@ pub fn check_limit(limiter: &Limiter, addr: Option<&str>) -> Result<()> {
     }
 }
 
-/// A new recovery code: [`RECOVERY_CHARS`] random characters in groups of
-/// five (ACCT-18).
-pub fn new_recovery_code() -> Result<String> {
-    let bytes =
-        common::crypto::rand_bytes(RECOVERY_CHARS).map_err(|_| internal("recovery code"))?;
-    // 256 is a multiple of 32, so the low five bits are uniform
-    let chars: Vec<char> = bytes
-        .iter()
-        .map(|b| RECOVERY_ALPHABET[usize::from(b & 31)] as char)
-        .collect();
-    Ok(chars
-        .chunks(5)
-        .map(|c| c.iter().collect::<String>())
-        .collect::<Vec<_>>()
-        .join("-"))
-}
-
-/// A recovery code as typed: case, spaces, and dashes don't matter, and the
-/// letters it leaves out read as the digits they look like.
-pub fn normalize_recovery_code(raw: &str) -> String {
-    raw.chars()
-        .filter(|c| !c.is_whitespace() && *c != '-')
-        .map(|c| match c.to_ascii_lowercase() {
-            'i' | 'l' => '1',
-            'o' => '0',
-            c => c,
-        })
-        .collect()
-}
-
-/// What the players table stores for a recovery code. The code is random
-/// enough that a plain hash keeps it safe.
-pub fn recovery_hash(code: &str) -> String {
-    hex::encode(common::crypto::sha256(
-        normalize_recovery_code(code).as_bytes(),
-    ))
+/// A new recovery code (ACCT-18).
+fn new_recovery_code() -> Result<String> {
+    common::auth::new_recovery_code().map_err(|_| internal("recovery code"))
 }
 
 /// Start a session for `player`, returning the cookie token. Only the
@@ -756,22 +720,6 @@ mod tests {
         assert!(validate_password("12345678").is_ok());
         assert!(validate_password(&"x".repeat(256)).is_ok());
         assert!(validate_password(&"x".repeat(257)).is_err());
-    }
-
-    #[test]
-    fn recovery_codes_are_grouped_and_forgiving() {
-        let code = new_recovery_code().unwrap();
-        assert_eq!(code.len(), RECOVERY_CHARS + 4);
-        assert_eq!(code.split('-').count(), 5);
-        assert!(code
-            .chars()
-            .all(|c| c == '-' || RECOVERY_ALPHABET.contains(&(c as u8))));
-        assert_ne!(code, new_recovery_code().unwrap());
-        // typed back with other spacing and case, it is the same code
-        let typed = code.to_uppercase().replace('-', " ");
-        assert_eq!(recovery_hash(&typed), recovery_hash(&code));
-        assert_eq!(normalize_recovery_code("Il-O0 x"), "1100x");
-        assert_ne!(recovery_hash(&code), recovery_hash("00000-00000"));
     }
 
     #[test]

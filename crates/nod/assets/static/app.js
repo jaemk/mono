@@ -69,7 +69,7 @@
   // the window's title on each page; the rest have just the app's name
   const TITLES = { decide: "to decide", ask: "ask", request: "request", settings: "settings", account: "account",
     history: "history", stats: "stats", gifts: "gift ideas", goal: "saving for", no_buy: "no-buy", wants: "things you want", more: "more",
-    connect: "connect an app", agents: "connect an agent" };
+    connect: "connect an app", agents: "connect an agent", start: "start a household", recover: "set a new password" };
   // the pages `more` leads to (NOD-64)
   const UNDER_MORE = ["wants", "history", "stats", "gifts", "goal", "no_buy", "settings", "account", "agents"];
   // how far out a no-buy may begin, in days (NOD-74)
@@ -280,7 +280,7 @@
     const params = new URLSearchParams(search || "");
     const pages = { "/": "mine", "/decide": "decide", "/ask": "ask", "/settings": "settings", "/account": "account",
       "/history": "history", "/stats": "stats", "/gifts": "gifts", "/goal": "goal", "/no-buy": "no_buy", "/wants": "wants", "/more": "more",
-      "/connect": "connect", "/agents": "agents" };
+      "/connect": "connect", "/agents": "agents", "/start": "start", "/recover": "recover" };
     if (pages[rest]) return { name: pages[rest], params };
     let m = /^\/r\/(\d+)$/.exec(rest);
     if (m) return { name: "request", id: Number(m[1]), params };
@@ -302,6 +302,8 @@
     const API = BASE + "/api";
     // what the shell calls the app
     const NAME = doc.title;
+    // for whoever comes to it new
+    const ABOUT = `${NAME} is for two people who check with each other before buying something for themselves.`;
     const routeNow = () => parseRoute(win.location.pathname, win.location.search, BASE);
 
     let me = null;
@@ -591,10 +593,10 @@
     /** Whether the page can be left: nothing in it is unsaved, or they say to
      *  leave it anyway (NOD-60). */
     function leaving() {
-      const form = $("view").querySelector("form[data-unsaved]");
-      if (!form) return true;
-      if (win.confirm && !win.confirm("Leave without saving your changes?")) return false;
-      form.removeAttribute("data-unsaved");
+      const kept = $("view").querySelector("[data-unsaved]");
+      if (!kept) return true;
+      if (win.confirm && !win.confirm(`Leave without saving your ${kept.dataset.unsaved || "changes"}?`)) return false;
+      kept.removeAttribute("data-unsaved");
       return true;
     }
 
@@ -682,6 +684,8 @@
         }
         chrome(!!me);
         if (!me) return guidePage();
+        // the ways in are behind someone who is in
+        if (route.name === "start" || route.name === "recover") return await go(HOME, true);
         setTab(route.name);
         if (!pushSynced) {
           pushSynced = true;
@@ -697,7 +701,7 @@
           me = null;
           pushSynced = false;
           quietSeq = 0;
-          return signInPage();
+          return wayIn(route.name);
         }
         if (quiet) return undefined;
         return show(el("p", { class: "empty" }, e.message), el("p", { class: "center" },
@@ -706,7 +710,8 @@
     }
 
     // -----------------------------------------------------------------------
-    // Signing in, households, invites, resets (NOD-6, NOD-7, NOD-8, NOD-38)
+    // Signing in, households, invites, new passwords (NOD-6, NOD-7, NOD-8,
+    // NOD-38, NOD-75)
     // -----------------------------------------------------------------------
 
     function deviceTz() {
@@ -771,37 +776,94 @@
       });
     }
 
-    function signInPage() {
+    /** What someone who isn't signed in gets at the page `name`. */
+    function wayIn(name) {
       chrome(false);
       // the next one to sign in may be someone else
       typed.clear();
+      if (name === "start") return startPage();
+      if (name === "recover") return recoverPage();
       // sent here by an app, which is asked about next
-      const connecting = routeNow().name === "connect";
-      const signIn = el("form", { class: "form", id: "signin-form" },
-        connecting ? null : el("p", {}, "nod is for two people who check with each other before buying something for themselves."),
+      return signInPage(name === "connect");
+    }
+
+    function submitButton(text) {
+      return el("div", { class: "form-actions" }, el("button", { class: "btn yes", type: "submit" }, text));
+    }
+
+    function signInPage(connecting) {
+      const form = el("form", { class: "form", id: "signin-form" },
+        connecting ? null : el("p", {}, ABOUT),
         accountFields("old"),
-        el("div", { class: "form-actions" }, el("button", { class: "btn yes", type: "submit" }, "sign in")),
+        submitButton("sign in"),
         el("details", { class: "forgot" }, el("summary", {}, "forgot your password?"),
-          el("p", {}, "Your partner can make you a link that sets a new one. In their nod, it's under more, then account.")));
-      const create = el("form", { class: "form", id: "household-form", hidden: true },
-        el("p", {}, "Start a household, then invite your partner. Each of you asks the other before buying."),
-        field("Sign-up code", input({ name: "code", required: true })),
-        accountFields("new"),
-        el("div", { class: "form-actions" }, el("button", { class: "btn yes", type: "submit" }, "start a household")));
-      const wrap = door(connecting ? "Sign in to connect an app." : "Ask before you buy.", signIn, create);
-      knock(wrap, signIn, () => api("POST", "/login", values(signIn, ["username", "password"])), () => {
+          el("p", {}, "Your partner can make you a link that sets a new one. In their nod, it's under more, then account. If you have a recovery code, that sets one too."),
+          el("p", {}, nav(BASE + "/recover", "use your recovery code", { class: "btn small" }))));
+      const wrap = door(connecting ? "Sign in to connect an app." : "Ask before you buy.", form);
+      knock(wrap, form, () => api("POST", "/login", values(form, ["username", "password"])), () => {
         me = null;
         pushSynced = false;
         return render();
       });
-      knock(wrap, create, () => api("POST", "/household", { ...values(create, ["code", "name", "username", "password"]), tz: deviceTz() }), signedInAgain);
-      const toggle = el("button", { class: "link-btn", type: "button", id: "household-toggle" }, "start a household");
-      toggle.addEventListener("click", () => {
-        create.hidden = !create.hidden;
-        signIn.hidden = !create.hidden;
-        toggle.textContent = create.hidden ? "start a household" : "sign in instead";
-      });
-      show(wrap, connecting ? null : el("p", { class: "center" }, toggle));
+      show(wrap, connecting ? null : el("div", { class: "other-way" }, el("p", {}, `New to ${NAME}?`), nav(BASE + "/start", "start a household", { class: "btn" })));
+    }
+
+    function startPage() {
+      const form = el("form", { class: "form", id: "household-form" },
+        el("p", {}, ABOUT + " You start a household, then invite your partner to it."),
+        accountFields("new"), submitButton("start a household"));
+      const wrap = door("Ask before you buy.", form);
+      let made;
+      knock(wrap, form, async () => {
+        made = await api("POST", "/household", { ...values(form, ["name", "username", "password"]), tz: deviceTz() });
+      }, () => codePage(made.recovery_code, signedInAgain));
+      show(wrap, el("div", { class: "other-way" }, el("p", {}, "Already in one?"), nav(HOME, "sign in", { class: "btn" })));
+    }
+
+    function recoverPage() {
+      const form = el("form", { class: "form", id: "recover-form" },
+        el("p", {}, "It sets a new password, signs out every other device, and disconnects any agents."),
+        field("Username", input({ name: "username", maxlength: "24", autocomplete: "username", autocapitalize: "none", required: true })),
+        field("Recovery code", input({ name: "code", maxlength: "60", autocapitalize: "none", spellcheck: "false", required: true }), "five groups of five letters and digits"),
+        field("New password", input({ name: "password", type: "password", minlength: "8", autocomplete: "new-password", required: true }), PASSWORD_HINT),
+        submitButton("set password"));
+      const wrap = door("Use your recovery code.", form);
+      let made;
+      knock(wrap, form, async () => {
+        made = await api("POST", "/recover", values(form, ["username", "code", "password"]));
+      }, () => passwordSet(made, signedInAgain));
+      show(wrap, el("div", { class: "other-way" }, el("p", {}, "No code? Your partner can make you a link that sets a new password."), nav(HOME, "sign in", { class: "btn" })));
+    }
+
+    /** Go on with `then` after a password was set, once the recovery code that
+     *  came with it, if one did, is saved. */
+    async function passwordSet(answer, then) {
+      if (answer.recovery_code) await codePage(answer.recovery_code, then, true);
+      else await then();
+      say("Password set.");
+    }
+
+    /** A new recovery code, which is shown this once (NOD-75), with a button
+     *  that goes on with `then`. `replaced` says that the one they had is
+     *  done with. */
+    function codePage(code, then, replaced) {
+      // absent from a server a deploy hasn't reached yet
+      if (!code) return then();
+      const out = el("p", { class: "recovery-code", id: "recovery-code", "data-unsaved": "code" }, code);
+      const copy = el("button", { class: "btn", type: "button" }, "copy");
+      copy.addEventListener("click", () => copyText(code, () => {
+        doc.getSelection().selectAllChildren(out);
+        say("Copy the code by hand.");
+      }));
+      const done = el("button", { class: "btn yes", type: "button", id: "code-saved" }, "I saved it");
+      done.addEventListener("click", () => act(then, done));
+      // it's a page of its own, at the address of the form before it
+      shownAt = null;
+      place = 0;
+      return show(door("Save your recovery code.",
+        el("p", {}, "If you forget your password, this sets a new one. Keep it where you keep passwords, as nod can't show it again."),
+        replaced ? el("p", {}, "The one you had doesn't work anymore.") : null,
+        out, el("div", { class: "form-actions" }, copy, done)));
     }
 
     /** Who is signed in here, or null, for a page that is for anyone. */
@@ -883,10 +945,10 @@
         el("div", { class: "form-actions" }, el("button", { class: "btn yes", type: "submit" }, "set password")));
       const wrap = door(`New password for ${info.name}`,
         el("p", {}, `${info.from} made this link for ${info.username}. It signs out every other device and disconnects any agents.`), form);
-      knock(wrap, form, () => api("POST", "/reset/use", { token, password: form.elements.password.value }), async () => {
-        await signedInAgain();
-        say("Password set.");
-      });
+      let made;
+      knock(wrap, form, async () => {
+        made = await api("POST", "/reset/use", { token, password: form.elements.password.value });
+      }, () => passwordSet(made, signedInAgain));
       return show(wrap);
     }
 
@@ -942,6 +1004,16 @@
       return show(wrap, el("p", { class: "center" }, out));
     }
 
+    /** Copy `text`, or go on with `byHand` where the browser won't. */
+    async function copyText(text, byHand) {
+      try {
+        await win.navigator.clipboard.writeText(text);
+        say("Copied.");
+      } catch (e) {
+        byHand();
+      }
+    }
+
     /** Show a link to pass on, with a share or copy button. `text` goes with
      *  it when shared, for the sender to edit; `copy` is for one to paste
      *  rather than send. */
@@ -958,13 +1030,10 @@
           }
           return;
         }
-        try {
-          await win.navigator.clipboard.writeText(url);
-          say("Copied.");
-        } catch (e) {
+        await copyText(url, () => {
           box.select();
           say("Copy the link from the box.");
-        }
+        });
       }));
       return el("div", { class: "link-box" }, el("div", { class: "row" }, box, share), el("p", { class: "hint" }, note));
     }
@@ -987,7 +1056,8 @@
       return show(el("h1", { class: "lede" }, "Invite your partner."),
         el("p", {}, "Ask them to be your second opinion. Once they join, you check with them before buying something for yourself, they check with you, and each of you sets when the other asks."),
         el("p", {}, make), out, setup,
-        el("nav", { class: "links" }, nav(BASE + "/settings", "settings"), nav(BASE + "/account", "account")));
+        el("nav", { class: "links" }, nav(BASE + "/settings", "settings"), nav(BASE + "/account", "account")),
+        el("p", { class: "hint" }, "If nobody joins, nod deletes your household after 30 days without you."));
     }
 
     // -----------------------------------------------------------------------
@@ -2845,6 +2915,32 @@
         me ? null : el("nav", { class: "links" }, nav(HOME, "sign in to nod"))));
     }
 
+    /** Make a recovery code, given the password; `has` says there is one it
+     *  would replace (NOD-75). */
+    function recoveryGroup(has) {
+      const password = input({ name: "password", type: "password", autocomplete: "current-password", required: true });
+      const form = el("form", { class: "form", id: "recovery-form", hidden: true }, field("Your password", password),
+        el("div", { class: "form-actions" }, el("button", { class: "btn", type: "submit" }, "make a code")));
+      const open = el("button", { class: "btn small", type: "button", id: "recovery-btn" }, has ? "make a new one" : "make a recovery code");
+      const button = el("p", {}, open);
+      open.addEventListener("click", () => {
+        button.hidden = true;
+        form.hidden = false;
+        password.focus();
+      });
+      form.addEventListener("submit", (e) => {
+        e.preventDefault();
+        act(async () => {
+          const v = await api("POST", "/account/recovery", { password: password.value });
+          codePage(v.recovery_code, () => render(), has);
+        }, form.querySelector("button"));
+      });
+      return el("section", { class: "group", id: "recovery" }, el("h2", {}, "Recovery code"),
+        el("p", {}, has ? "You have one. It sets a new password if you forget yours. Making another replaces it."
+          : `It sets a new password if you forget yours${me.partner ? `, without needing ${partnerName()}` : ""}.`),
+        button, form);
+    }
+
     async function accountPage() {
       const a = await load("/account");
       if (!a) return undefined;
@@ -2868,11 +2964,12 @@
       pw.addEventListener("submit", (e) => {
         e.preventDefault();
         act(async () => {
-          await api("POST", "/account/password", values(pw, ["current", "new"]));
+          const v = await api("POST", "/account/password", values(pw, ["current", "new"]));
           // the new session has no push subscription until it's sent again
           pushSynced = false;
+          if (v.recovery_code) codePage(v.recovery_code, () => render(), true);
+          else await render();
           say(`Password changed. Other devices are signed out${agents.length ? ", and agents disconnected" : ""}.`);
-          await render();
         }, pw.querySelector("button"));
       });
       const devices = el("div", { class: "panel", id: "devices" }, a.devices.map((d) => {
@@ -2905,6 +3002,8 @@
       return show(backToMore(),
         el("section", { class: "group first" }, el("h2", {}, "Name", el("small", {}, `signed in as ${a.member.username}`)), nameForm),
         el("section", { class: "group" }, el("h2", {}, "Password"), pw),
+        // absent from a server a deploy hasn't reached yet
+        a.recovery === undefined ? null : recoveryGroup(a.recovery),
         reset ? el("section", { class: "group" }, el("h2", {}, `${a.partner.name} forgot their password?`), el("p", {}, reset), resetOut) : null,
         el("section", { class: "group" }, el("h2", {}, "Devices"), devices, el("p", {}, others)),
         a.agent_url ? agentsGroup(agents, a.agent_url) : null,

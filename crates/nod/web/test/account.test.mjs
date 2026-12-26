@@ -9,7 +9,7 @@ test("without a session the page offers sign in and hides the tabs", async (t) =
   t.after(page.stop);
   assert.ok(page.$("signin-form"));
   assert.equal(page.$("tabs").hidden, true);
-  assert.equal(page.$("household-form").hidden, true);
+  assert.equal(page.$("household-form"), null);
 });
 
 test("signing in posts the username and password, then shows home", async (t) => {
@@ -64,39 +64,127 @@ test("a locked account shows the server's message", async (t) => {
   assert.equal(page.toast(), "too many wrong passwords, try again in a few minutes");
 });
 
-test("starting a household sends the code and this device's time zone", async (t) => {
-  const page = await boot({ me: null, routes: { "POST /nod/api/household": () => {
-    page.route("GET /nod/api/me", [200, ALONE]);
-    return [200, { ok: true }];
-  } } });
-  t.after(page.stop);
-  await page.click(page.$("household-toggle"));
-  assert.equal(page.$("household-form").hidden, false);
-  assert.equal(page.$("signin-form").hidden, true);
-  assert.equal(page.$("household-toggle").textContent, "sign in instead");
+const CODE = "abcde-fghjk-mnpqr-stvwx-yz012";
+const WRONG_CODE = [401, { code: "wrong_login", message: "wrong username or recovery code" }];
+
+/** Fill the form that starts a household, and send it. */
+async function startHousehold(page) {
   const f = page.$("household-form");
-  f.elements.code.value = "letmein";
   f.elements.name.value = "James";
   f.elements.username.value = "james";
   f.elements.password.value = "correct horse";
   await page.submit("#household-form");
-  const body = page.last("POST /nod/api/household").body;
-  assert.equal(body.code, "letmein");
-  assert.equal(body.name, "James");
-  assert.equal(typeof body.tz, "string");
-  assert.ok(body.tz.length > 0);
+}
+
+test("anyone can start a household, which sends this device's time zone", async (t) => {
+  const page = await boot({ me: null, routes: { "POST /nod/api/household": () => {
+    page.route("GET /nod/api/me", [200, ALONE]);
+    return [200, { ok: true, recovery_code: CODE }];
+  } } });
+  t.after(page.stop);
+  await page.click("start a household");
+  assert.equal(page.path(), "/nod/start");
+  assert.equal(page.$("signin-form"), null);
+  assert.match(page.text("#household-form"), /^nod is for two people who check with each other before buying something for themselves. You start a household, then invite your partner to it./);
+  await startHousehold(page);
+  const { tz, ...body } = page.last("POST /nod/api/household").body;
+  assert.deepEqual(body, { name: "James", username: "james", password: "correct horse" });
+  assert.ok(tz.length > 0);
+  // the code is shown until they say it's saved
+  assert.match(page.text(), /^Save your recovery code. If you forget your password, this sets a new one./);
+  assert.doesNotMatch(page.text(), /The one you had/);
+  assert.equal(page.text("#recovery-code"), CODE);
+  await page.app.refresh();
+  assert.ok(page.$("recovery-code"));
+  await page.click("copy");
+  assert.deepEqual(page.clipboard, [CODE]);
+  assert.equal(page.toast(), "Copied.");
   // with nobody to ask yet, the page is the invite
+  await page.click("I saved it");
+  assert.equal(page.path(), "/nod");
   assert.ok(page.$("invite-btn"));
   assert.equal(page.$("tabs").hidden, true);
+  assert.match(page.text(), /If nobody joins, nod deletes your household after 30 days without you./);
 });
 
-test("the toggle goes back to sign in", async (t) => {
-  const page = await boot({ me: null });
+test("a taken username keeps the form as it was", async (t) => {
+  const page = await boot({ path: "/nod/start", me: null, routes: { "POST /nod/api/household": [409, { code: "taken", message: "that username is taken" }] } });
   t.after(page.stop);
-  await page.click(page.$("household-toggle"));
-  await page.click(page.$("household-toggle"));
-  assert.equal(page.$("signin-form").hidden, false);
-  assert.equal(page.$("household-toggle").textContent, "start a household");
+  await startHousehold(page);
+  assert.equal(page.toast(), "that username is taken");
+  assert.equal(page.$("household-form").elements.name.value, "James");
+  await page.click("sign in");
+  assert.equal(page.path(), "/nod");
+  assert.ok(page.$("signin-form"));
+});
+
+test("a server that gives no recovery code goes straight on", async (t) => {
+  const page = await boot({ path: "/nod/start", me: null, routes: { "POST /nod/api/household": () => {
+    page.route("GET /nod/api/me", [200, ALONE]);
+    return [200, { ok: true }];
+  } } });
+  t.after(page.stop);
+  await startHousehold(page);
+  assert.ok(page.$("invite-btn"));
+});
+
+test("the ways in lead home for someone who is in", async (t) => {
+  for (const path of ["/nod/start", "/nod/recover"]) {
+    const page = await boot({ path });
+    t.after(page.stop);
+    assert.equal(page.path(), "/nod");
+    assert.match(page.text(), /Nothing open/);
+  }
+  const alone = await boot({ path: "/nod/start", me: ALONE });
+  t.after(alone.stop);
+  assert.equal(alone.path(), "/nod");
+  assert.ok(alone.$("invite-btn"));
+});
+
+test("leaving a code that isn't saved asks first", async (t) => {
+  const page = await boot({ path: "/nod/start", me: null, confirmAnswer: false,
+    routes: { "POST /nod/api/household": [200, { ok: true, recovery_code: CODE }] } });
+  t.after(page.stop);
+  await startHousehold(page);
+  await page.click(page.q(".brand"));
+  assert.deepEqual(page.confirms, ["Leave without saving your code?"]);
+  assert.ok(page.$("recovery-code"));
+});
+
+test("a code that can't be copied is picked out to copy by hand", async (t) => {
+  const page = await boot({ path: "/nod/start", me: null, clipboardFails: true, routes: { "POST /nod/api/household": [200, { ok: true, recovery_code: CODE }] } });
+  t.after(page.stop);
+  await startHousehold(page);
+  await page.click("copy");
+  assert.equal(page.toast(), "Copy the code by hand.");
+  assert.equal(String(page.doc.getSelection()), CODE);
+});
+
+test("a recovery code sets a new password and comes with another", async (t) => {
+  const page = await boot({ me: null, routes: { "POST /nod/api/recover": WRONG_CODE } });
+  t.after(page.stop);
+  await page.click("use your recovery code");
+  assert.equal(page.path(), "/nod/recover");
+  const f = page.$("recover-form");
+  f.elements.username.value = "james";
+  f.elements.code.value = CODE;
+  f.elements.password.value = "new horse battery";
+  await page.submit("#recover-form");
+  assert.equal(page.toast(), "wrong username or recovery code");
+  assert.equal(page.$("recover-form").elements.code.value, CODE);
+
+  page.route("POST /nod/api/recover", () => {
+    page.route("GET /nod/api/me", [200, JAMES]);
+    return [200, { ok: true, recovery_code: "zzzzz-fghjk-mnpqr-stvwx-yz012" }];
+  });
+  await page.submit("#recover-form");
+  assert.deepEqual(page.last("POST /nod/api/recover").body, { username: "james", code: CODE, password: "new horse battery" });
+  assert.equal(page.toast(), "Password set.");
+  assert.equal(page.text("#recovery-code"), "zzzzz-fghjk-mnpqr-stvwx-yz012");
+  assert.match(page.text(), /The one you had doesn't work anymore./);
+  await page.click("I saved it");
+  assert.equal(page.path(), "/nod");
+  assert.match(page.text(), /Nothing open/);
 });
 
 test("an invite makes a link to share or copy", async (t) => {
@@ -276,6 +364,27 @@ test("a reset link sets a new password and signs in", async (t) => {
   assert.equal(page.toast(), "Password set.");
 });
 
+test("a reset link gives whoever had a recovery code a new one", async (t) => {
+  const page = await boot({
+    path: "/nod/reset/tok",
+    me: null,
+    routes: {
+      "GET /nod/api/reset/tok": [200, { name: "James", username: "james", from: "Alex" }],
+      "POST /nod/api/reset/use": () => {
+        page.route("GET /nod/api/me", [200, JAMES]);
+        return [200, { ok: true, recovery_code: CODE }];
+      },
+    },
+  });
+  t.after(page.stop);
+  page.$("reset-form").elements.password.value = "new horse battery";
+  await page.submit("#reset-form");
+  assert.equal(page.text("#recovery-code"), CODE);
+  await page.click("I saved it");
+  assert.equal(page.path(), "/nod");
+  assert.match(page.text(), /Nothing open/);
+});
+
 test("a reset link that has ended says so", async (t) => {
   const page = await boot({ path: "/nod/reset/old", me: null, routes: { "GET /nod/api/reset/old": ENDED } });
   t.after(page.stop);
@@ -299,7 +408,7 @@ test("the way in says what nod is, and what to do about a forgotten password", a
   const page = await boot({ me: null });
   t.after(page.stop);
   assert.match(page.text("#signin-form"), /^nod is for two people who check with each other before buying something for themselves./);
-  assert.equal(page.text(".forgot p"), "Your partner can make you a link that sets a new one. In their nod, it's under more, then account.");
+  assert.match(page.text(".forgot"), /Your partner can make you a link that sets a new one. In their nod, it's under more, then account. If you have a recovery code, that sets one too. use your recovery code$/);
 });
 
 function account(extra = {}) {
@@ -339,6 +448,41 @@ test("the account page changes the password", async (t) => {
   await page.submit("#password-form");
   assert.deepEqual(page.last("POST /nod/api/account/password").body, { current: "old one!", new: "new one!!" });
   assert.equal(page.toast(), "Password changed. Other devices are signed out.");
+  assert.ok(page.$("password-form"));
+
+  // whoever has a recovery code gets a new one with it
+  page.route("POST /nod/api/account/password", [200, { ok: true, recovery_code: CODE }]);
+  await page.submit("#password-form");
+  assert.equal(page.text("#recovery-code"), CODE);
+  assert.match(page.text(), /The one you had doesn't work anymore./);
+  await page.click("I saved it");
+  assert.ok(page.$("password-form"));
+});
+
+test("a recovery code is made on the account page, given the password", async (t) => {
+  const page = await boot({ path: "/nod/account", routes: {
+    "GET /nod/api/account": [200, account({ recovery: false })],
+    "POST /nod/api/account/recovery": [401, { code: "wrong_password", message: "that isn't your current password" }],
+  } });
+  t.after(page.stop);
+  assert.match(page.text("#recovery"), /It sets a new password if you forget yours, without needing Alex./);
+  assert.equal(page.$("recovery-form").hidden, true);
+  await page.click("make a recovery code");
+  assert.equal(page.$("recovery-form").hidden, false);
+  page.$("recovery-form").elements.password.value = "nope";
+  await page.submit("#recovery-form");
+  assert.equal(page.toast(), "that isn't your current password");
+  assert.ok(page.$("recovery-form"));
+
+  page.route("POST /nod/api/account/recovery", [200, { recovery_code: CODE }]);
+  page.route("GET /nod/api/account", [200, account({ recovery: true })]);
+  page.$("recovery-form").elements.password.value = "correct horse";
+  await page.submit("#recovery-form");
+  assert.deepEqual(page.last("POST /nod/api/account/recovery").body, { password: "correct horse" });
+  assert.equal(page.text("#recovery-code"), CODE);
+  assert.doesNotMatch(page.text(), /The one you had/);
+  await page.click("I saved it");
+  assert.match(page.text("#recovery"), /You have one. It sets a new password if you forget yours. Making another replaces it./);
 });
 
 test("devices are listed and signed out one at a time or all at once", async (t) => {

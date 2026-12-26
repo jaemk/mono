@@ -75,6 +75,8 @@ pub struct Resources {
     pub config: Config,
     /// Password checks per client address.
     pub limiter: common::auth::Limiter,
+    /// Households created per client address (NOD-72).
+    pub signups: common::auth::Limiter,
     /// Requests per member, and those of their agents apart (NOD-72).
     pub pace: common::auth::Limiter,
     /// Woken when notifications were written, so they are pushed soon.
