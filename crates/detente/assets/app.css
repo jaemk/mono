@@ -373,6 +373,7 @@ p[role=status]:empty { display: none; }
 /* Its place until it is read. */
 .log:empty { height: 50vh; }
 .log > .plain { display: block; padding: 12px 0; user-select: none; }
+.log > .at { background: light-dark(#fff3c4, #261f0a); }
 .said-by { flex: 0 0 100%; min-width: 0; }
 .logged { margin-top: 8px; }
 .logged .wrap { margin-left: auto; padding: 0; }
@@ -696,6 +697,13 @@ h1.crumbs a { text-decoration: none; }
 .file-tools .wrap { padding: 0; }
 .file-tools .acts { display: flex; gap: 8px; align-items: center; margin: 0 0 0 auto; }
 .file-tools .acts > button { min-height: 44px; padding: 4px 12px; }
+.look, .file-tools .acts > .look { display: inline-flex; align-items: center; justify-content: center; width: 44px; padding: 0; }
+.look > .icon { width: 20px; height: 20px; }
+@media (max-width: 350px) {
+  .file-tools { column-gap: 8px; }
+  .file-tools .acts { gap: 6px; }
+  .file-tools .acts > :is(button, .button) { padding: 4px 7px; }
+}
 .either { display: inline-flex; }
 .either button { min-height: 40px; padding: 4px 12px; font-size: 14px; }
 .either button:first-child { border-radius: 8px 0 0 8px; }

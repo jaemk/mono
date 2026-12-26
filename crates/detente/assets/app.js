@@ -2591,13 +2591,13 @@
     const first = failed === null ? -1 : lines.findIndex((line, at) => at >= step && (at === failed || WRONG.test(line)));
     const from = Math.max(0, (first < 0 ? lines.length : first) - BEFORE);
     const named = new Set(titles);
-    let error = null;
+    /** What each line is drawn as. */
+    const rows = [];
     const drawn = (start, end) => lines.slice(start, end).flatMap((line, i) => {
       const said = line.includes("://") ? leading(line, true) : [line];
       const kind = WRONG.test(line) ? "bad" : WARNS.test(line) ? "wait" : null;
-      const shown = kind ? el("span", { class: kind }, said) : named.has(start + i) ? el("b", {}, said) : null;
-      if (start + i === first) error = shown;
-      return [i > 0 && "\n", ...(shown ? [shown] : said)];
+      rows[start + i] = kind ? el("span", { class: kind }, said) : el(named.has(start + i) ? "b" : "span", {}, said);
+      return [i > 0 && "\n", rows[start + i]];
     });
     // Those before it are asked for where they are missed: at its top.
     const earlier = from > 0 && el("button", { type: "button", class: "plain", on: { click: () => {
@@ -2610,6 +2610,7 @@
     const to = (line) => { log.scrollTop += line.getBoundingClientRect().top - log.getBoundingClientRect().top - log.clientHeight / 5; };
     let shown = 0;
     const errors = [...log.querySelectorAll(".bad")];
+    const error = rows[first];
     const next = first >= 0 && errors.length > 1 && el("button", { type: "button", on: { click: () => {
       shown = (shown + 1) % errors.length;
       to(errors[shown]);
@@ -2625,7 +2626,11 @@
     // Its lines wrap as the code's do, and are elsewhere once that is turned.
     const wraps = wrapToggle(log, "short");
     wraps.addEventListener("change", aim);
-    return { element: el("div", { class: "logged" }, el("div", { class: "buttons" }, next, next && count, wraps), log), aim };
+    const find = finderIn(log, lines, (i) => {
+      if (!rows[i]) earlier.click();
+      return rows[i];
+    }, "the log");
+    return { element: el("div", { class: "logged" }, el("div", { class: "buttons" }, next, next && count, findButton(find), wraps), log), aim };
   }
 
   /**
@@ -5546,7 +5551,7 @@
     if (!marks || !line) return;
     const parts = [];
     let all = "";
-    for (const walk = document.createTreeWalker(line.querySelector(".c"), 4); walk.nextNode();) {
+    for (const walk = document.createTreeWalker(line.querySelector(".c") || line, 4); walk.nextNode();) {
       parts.push([walk.currentNode, all.length]);
       all += walk.currentNode.data.toLowerCase();
     }
@@ -5564,11 +5569,22 @@
     marks.set("found", new window.Highlight(...found));
   }
 
+  /** A `finder` in the `lines` of the one text that `element` shows, each of which `lineOf` gives by its index. */
+  function finderIn(element, lines, lineOf, where, closed) {
+    const all = [{ element, lineOf, settle: () => false, placeOf: (i) => lineOf(i).getBoundingClientRect(),
+      having: (text) => lines.flatMap((line, i) => (line.toLowerCase().includes(text) ? [i] : [])) }];
+    return finder(() => all, (go) => go(), where, closed);
+  }
+
+  /** The button that opens `find`, a `finder`. */
+  const findButton = (find) => el("button", { type: "button", class: "look", "aria-label": `Find in ${find.where}`, title: `Find in ${find.where}`, on: { click: find.open } }, icon("search"));
+
   /**
-   * Finds text in the changes shown, of the files `sections` gives: a row in the bar's place that goes
-   * through the lines with it, by `jump`, also those of files that are closed or not drawn yet (DWEB-110).
+   * Finds text in the changes shown, or in `where` else, of the files `sections` gives: a row in the bar's place that goes
+   * through the lines with it, by `jump`, also those of files that are closed or not drawn yet (DWEB-110). `closed` is
+   * called as it is put away.
    */
-  function finder(sections, jump) {
+  function finder(sections, jump, where = "the changes", closed = () => {}) {
     let last = null;
     const wanted = () => input.value.toLowerCase();
     const all = () => (wanted() ? sections().flatMap((s) => s.having(wanted()).map((i) => ({ s, i }))) : []);
@@ -5577,7 +5593,7 @@
       for (const button of [back, on]) button.disabled = !found.length;
     };
     const point = (line) => {
-      $("view").querySelector(".ln.at")?.classList.remove("at");
+      $("view").querySelector(".ln.at, .log > .at")?.classList.remove("at");
       line?.classList.add("at");
       markFound(line, wanted());
     };
@@ -5599,8 +5615,15 @@
     const close = () => {
       element.hidden = true;
       point(null);
+      closed();
     };
-    const input = el("input", { type: "search", placeholder: "Find in the changes", "aria-label": "Find in the changes", enterkeyhint: "search",
+    /** Takes the bar's place, which one has at a time. */
+    const shows = () => {
+      for (const other of $("view").querySelectorAll(".finding")) other.hidden = true;
+      if (!element.isConnected) $("view").append(element);
+      element.hidden = false;
+    };
+    const input = el("input", { type: "search", placeholder: `Find in ${where}`, "aria-label": `Find in ${where}`, enterkeyhint: "search",
       autocapitalize: "off", autocorrect: "off", spellcheck: "false", on: { input: () => {
         last = null;
         says(all());
@@ -5614,23 +5637,23 @@
     const does = (label, look, f) => el("button", { type: "button", "aria-label": label, title: label, on: { click: f } }, icon(look));
     const [back, on] = [does("Previous line found", "above", () => go(-1)), does("Next line found", "below", () => go(1))];
     const element = el("div", { class: "finding", role: "search", hidden: true }, input, said, back, on, does("Stop finding", "close", close));
-    return { element,
+    return { element, where,
       open() {
-        element.hidden = false;
+        shows();
         says(all());
         input.focus();
         input.select();
       },
       /** Goes on from `line` to the next that has `text`. */
       from(line, text) {
-        element.hidden = false;
+        shows();
         input.value = text;
         last = all().find(({ s, i }) => s.element.contains(line) && s.lineOf(i) === line);
         go(1);
       } };
   }
 
-  /** The finder of the pull request shown. */
+  /** The finder of the pull request or the file shown. */
   let finding = null;
 
   /** The word selected in a line of code, and that line. */
@@ -5659,7 +5682,7 @@
           window.getSelection().removeAllRanges();
           element.hidden = true;
           finding.from(line, word);
-        } } }, "In the changes"),
+        } } }, `In ${finding.where}`),
         el("a", { class: "button", href: finds(repoShown(), word) }, "In the code")]));
       element.hidden = false;
     });
@@ -7361,6 +7384,11 @@
     // Beside its history: to rename and delete the file that shows, or to make one in the directory (DWEB-136).
     const ways = el("span", { class: "may" });
     const way = (look, label, f) => el("button", { type: "button", on: { click: f } }, icon(look), label);
+    /** Nothing is found in what was shown any more. */
+    const leaveFinding = () => {
+      finding?.element.remove();
+      finding = null;
+    };
     // Whether markup and drawings are shown as their text.
     let plain = blamed;
     async function file(path, of) {
@@ -7376,6 +7404,10 @@
       const change = el("button", { type: "button", hidden: true }, "Edit");
       const draw = async () => {
         const preview = pictured && !(plain && typeof of.text === "string");
+        const made = !preview && lines(path, of.text);
+        const rows = made ? [...made.querySelectorAll(".ln")] : [];
+        leaveFinding();
+        if (made) finding = finderIn(made, of.text.split("\n").slice(0, rows.length), (i) => rows[i], "the file", markLines);
         const pick = (name, is) => el("button", { type: "button", "aria-pressed": String(plain === is), on: { click: () => {
           plain = is;
           draw();
@@ -7383,7 +7415,7 @@
         tools.replaceChildren(...present([
           pictured && typeof of.text === "string" && el("div", { class: "either", role: "group", "aria-label": "Show as" }, pick("Preview", false), pick("Code", true)),
           !preview && wrapToggle(wrapped, "short"),
-          el("span", { class: "acts" }, said, change,
+          el("span", { class: "acts" }, said, change, made && findButton(finding),
             !preview && el("button", { type: "button", "aria-pressed": String(blamed), on: { click: () => {
               blamed = !blamed;
               draw();
@@ -7395,17 +7427,16 @@
               });
             } } }, "Copy"),
             el("a", { class: "button", href: raw(path), target: "_blank", rel: "noopener" }, "Raw"))]));
-        if (!preview) {
-          const made = lines(path, of.text);
+        if (made) {
           wrapped.replaceChildren(made);
           if (blamed) act([], said, () => blame(path, made)).then(() => { if (location.hash) markLines()?.scrollIntoView({ block: "center" }); });
         }
         holder.replaceChildren(wrapped);
         if (IMAGE.test(path) && preview) holder.replaceChildren(el("div", { class: "images" }, el("figure", {}, el("img", { src: raw(path), alt: path }))));
         else if (preview) {
-          const made = await rendered(path).catch((error) => el("p", { class: "bad", role: "alert" }, error.message));
+          const read = await rendered(path).catch((error) => el("p", { class: "bad", role: "alert" }, error.message));
           // Its text was asked for meanwhile.
-          if (!plain) holder.replaceChildren(el("div", { class: "pad readme" }, made));
+          if (!plain) holder.replaceChildren(el("div", { class: "pad readme" }, read));
         }
       };
       await draw();
@@ -7751,6 +7782,7 @@
       document.title = `${path || repo} - ${at}`;
       if (!roomy()) box.classList.remove("turned");
       body.classList.add("stale");
+      leaveFinding();
       readmeHere = null;
       const parts = path ? path.split("/") : [];
       const last = el("div", { class: "latest small muted" });
