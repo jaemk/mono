@@ -4454,6 +4454,8 @@
       /** The text under `name`, kept with the `code` of the lines it is about, if given. */
       of: (name, code) => ({
         get: () => all[name]?.text ?? all[name] ?? "",
+        /** Whether anything is kept, an emptied text too. */
+        has: () => name in all,
         /** Keeps `text`: nothing is kept of an empty one, unless it was `emptied`. */
         set: (text, emptied) => set(name, text, code, emptied),
         /** The lines' code when it was written, undefined when that was not kept. */
@@ -7630,8 +7632,8 @@
         const [kept, saying, into] = [store.of("text", of.sha), store.of("message"), store.of("to")];
         const drop = () => [kept, saying, into].forEach((one) => one.set(""));
         // What a commit without an answer did to the file is not to be done again.
-        if (!kept.get() || kept.get() === of.text.replaceAll("\r\n", "\n")) drop();
-        const stale = () => kept.get() && kept.code !== of.sha;
+        if (!kept.has() || kept.get() === of.text.replaceAll("\r\n", "\n")) drop();
+        const stale = () => kept.has() && kept.code !== of.sha;
         const back = () => {
           waiting();
           return draw().then(markLines);
@@ -7642,7 +7644,7 @@
         };
         /** Says over the file that there is an edit of it, to go on with or to drop. */
         const waiting = () => {
-          const has = Boolean(kept.get());
+          const has = kept.has();
           change.hidden = has;
           const go = el("button", { type: "button", on: { click: () => act([go], said, () => edit()) } }, stale() ? "Show it" : "Go on");
           unsent.replaceChildren(...present([has && unsentRow(`You have an edit that is not committed.${stale() ? " The file was changed since." : ""}`, go, () => {
@@ -7673,7 +7675,7 @@
         if (wanted) history.replaceState(history.state, "", to(path) + location.hash);
         if (shown !== path) return;
         if (wanted) await act([change], said, () => edit());
-        else if (kept.get() && location.hash) markLines()?.scrollIntoView({ block: "center" });
+        else if (kept.has() && location.hash) markLines()?.scrollIntoView({ block: "center" });
       }).catch(() => {});
       const last = committed.get(path);
       return [last && told("Committed", last), unsent, tools, holder];
@@ -7729,7 +7731,7 @@
       const form = committing({ ...where, saying: unkept(), into: unkept(), drop, usual: () => `Delete ${nameOf(path)}`, verb: "Delete",
         change: () => ({ path, was: of.sha }), done: (commit, still) => moveOn(commit, still, { gone: path }) }, cancel);
       form.classList.add("deletes");
-      if (kept.get()) form.prepend(el("p", { class: "small wait" }, "Your edit of it is deleted too."));
+      if (kept.has()) form.prepend(el("p", { class: "small wait" }, "Your edit of it is deleted too."));
       body.querySelector(".deletes")?.remove();
       body.prepend(form);
       form.focus({ preventScroll: true });
@@ -7859,8 +7861,8 @@
       const naming = !of.sha && field();
       const said = el("span", { class: "small muted", role: "status" });
       const box = el("textarea", { class: "source", "aria-label": `Text of ${of.sha ? path : "the file"}`, autocapitalize: "off", autocorrect: "off", autocomplete: "off", spellcheck: "false" });
-      box.value = kept.get() || text;
-      box.addEventListener("input", () => kept.set(box.value === text ? "" : box.value));
+      box.value = kept.has() ? kept.get() : text;
+      box.addEventListener("input", () => (box.value === text ? kept.set("") : kept.set(box.value, true)));
       const wrapped = el("div", {}, box, indents(box));
       const leaves = () => {
         drop();

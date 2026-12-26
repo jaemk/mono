@@ -786,8 +786,8 @@ refused is deleted.
 A line break keeps the line's indent, Tab indents as the file does (all lines chosen, when there are more), and
 Shift with Tab takes that back. After Escape, Tab leaves the box, which a screen reader says.
 
-What is written is kept in the browser until it is committed or discarded, with the commit's message and the
-new branch it is to go to. The file opened again shows as it
+What is written, also when that is nothing any more, is kept in the browser until it is committed or discarded,
+with the commit's message and the new branch it is to go to. The file opened again shows as it
 is, with a line over it that says so, to go on with it or discard it. When the file is another by then, that
 line leads to what the edit would change of it now, to be copied, not committed; when the edit is what the
 file says by then it is dropped. The file's

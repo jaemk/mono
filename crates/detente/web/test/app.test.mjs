@@ -8571,6 +8571,28 @@ test("each of the files changed is shown as of its own commit", async () => {
   assert.equal(sent.at(-1).body.was, "e".repeat(40));
 });
 
+test("a file whose text was emptied is kept as that", async () => {
+  const given = mine("a\nb\n");
+  const { view, window } = await page("/code/o/r?path=src/lib.rs&edit=1", given);
+  await settle(window);
+  write(window, view.querySelector("textarea"), "a");
+  write(window, view.querySelector("textarea"), "");
+  const kept = { ...window.localStorage };
+  const again = await page("/code/o/r?path=src/lib.rs", given, (w) => { for (const [key, text] of Object.entries(kept)) w.localStorage.setItem(key, text); });
+  await settle(again.window);
+  assert.match(again.view.querySelector(".unsent").textContent, /You have an edit that is not committed\./);
+  button(again.view, "Go on").click();
+  await settle(again.window);
+  const box = again.view.querySelector("textarea");
+  assert.equal(box.value, "");
+  button(again.view, "Review").click();
+  assert.equal(again.view.querySelectorAll(".ln.del").length, 2);
+  button(again.view, "Back to the text").click();
+  // As it was, nothing is kept of it.
+  write(again.window, box, "a\nb\n");
+  assert.deepEqual(drafts(again.window), []);
+});
+
 test("a change is kept until it is committed or discarded, and can go to a branch of its own", async () => {
   const given = mine("a\r\nb\r\n");
   const { view, window } = await page("/code/o/r?path=src/lib.rs&edit=1", given);
