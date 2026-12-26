@@ -290,12 +290,32 @@ async fn about(AxumState(state): AxumState<State>) -> Response {
     open_page(&state, include_str!("../assets/about.html"), "max-age=3600")
 }
 
-/// A repository's pull requests on GitHub, as when only the host of their link is changed.
-async fn github_repo_path(Path(repo): Path<Repo>) -> Response {
-    match repo.named().ok() {
-        true => Redirect::to(&format!("/pr/{}/{}", repo.owner, repo.repo)).into_response(),
-        false => StatusCode::NOT_FOUND.into_response(),
+/// The filter in the address of a list on GitHub.
+#[derive(Deserialize)]
+struct Filter {
+    #[serde(default)]
+    q: String,
+}
+
+/// Where the list of a repository at GitHub is here: the one under `list`, or with a filter the search that
+/// finds the same (DWEB-143).
+fn listed_at(repo: &Repo, list: &str, q: &str) -> Response {
+    if !repo.named().ok() {
+        return StatusCode::NOT_FOUND.into_response();
     }
+    let (owner, name) = (&repo.owner, &repo.repo);
+    if q.trim().is_empty() {
+        return Redirect::to(&format!("/{list}/{owner}/{name}")).into_response();
+    }
+    let issues = list == "issues" && !q.split_whitespace().any(|word| word == "is:pr");
+    let of = if issues { "&issues=true" } else { "" };
+    let sought = segment(&format!("repo:{owner}/{name} {}", q.trim()));
+    Redirect::to(&format!("/search?q={sought}{of}")).into_response()
+}
+
+/// A repository's pull requests on GitHub, as when only the host of their link is changed.
+async fn github_repo_path(Path(repo): Path<Repo>, Query(filter): Query<Filter>) -> Response {
+    listed_at(&repo, "pr", &filter.q)
 }
 
 /// A pull request's GitHub path, as when only the host of its link is changed (DWEB-21).
@@ -330,12 +350,14 @@ async fn github_path_within(
     }
 }
 
-/// A commit's GitHub path, as when only the host of its link is changed (DWEB-57).
-async fn github_commit_path(Path((owner, repo, sha)): Path<(String, String, String)>) -> Response {
+/// A commit's GitHub path, as when only the host of its link is changed, or that of the last commit
+/// of a branch or tag (DWEB-57).
+async fn github_commit_path(Path((owner, repo, at)): Path<(String, String, String)>) -> Response {
     let named = Repo { owner, repo }.named();
-    match named.ok() && sha_ok(&sha) {
+    match named.ok() && ref_path(&at).is_some() {
         true => {
-            Redirect::to(&format!("/commit/{}/{}/{sha}", named.owner, named.repo)).into_response()
+            let (owner, repo, at) = (&named.owner, &named.repo, segment(&at));
+            Redirect::to(&format!("/commit/{owner}/{repo}/{at}")).into_response()
         }
         false => StatusCode::NOT_FOUND.into_response(),
     }
@@ -346,9 +368,10 @@ async fn github_compare_path(
     Path((owner, repo, range)): Path<(String, String, String)>,
 ) -> Response {
     let named = Repo { owner, repo }.named();
-    let ends = range.split_once("...");
-    let ends = ends.and_then(|(from, to)| Some((end_path(from)?, end_path(to)?)));
-    match ends {
+    // As at GitHub, one ref alone is compared with the default branch.
+    let ends = range.split_once("...").or_else(|| range.split_once(".."));
+    let (from, to) = ends.unwrap_or(("HEAD", &range));
+    match end_path(from).zip(end_path(to)) {
         Some((from, to)) if named.ok() => {
             let (owner, repo) = (&named.owner, &named.repo);
             Redirect::to(&format!("/compare/{owner}/{repo}/{from}...{to}")).into_response()
@@ -402,11 +425,8 @@ async fn github_file_path(Path((owner, repo, rest)): Path<(String, String, Strin
 }
 
 /// A repository's issues on GitHub (DWEB-68).
-async fn github_issues_path(Path(repo): Path<Repo>) -> Response {
-    match repo.named().ok() {
-        true => Redirect::to(&format!("/issues/{}/{}", repo.owner, repo.repo)).into_response(),
-        false => StatusCode::NOT_FOUND.into_response(),
-    }
+async fn github_issues_path(Path(repo): Path<Repo>, Query(filter): Query<Filter>) -> Response {
+    listed_at(&repo, "issues", &filter.q)
 }
 
 /// A new issue's GitHub path, with what the link says it starts as.
@@ -1022,17 +1042,32 @@ async fn repos(AxumState(state): AxumState<State>, signed_in: SignedIn) -> Respo
 async fn pulls(AxumState(state): AxumState<State>, signed_in: SignedIn) -> Response {
     let SignedIn { session, jar } = signed_in;
     let login = &session.login;
-    let open = "is:pr is:open archived:false sort:updated-desc";
-    let variables = json!({
-        "requested": format!("{open} review-requested:{login}"),
-        "mine": format!("{open} author:{login}"),
-        "reviewed": format!("{open} reviewed-by:{login} -author:{login} -review-requested:{login}"),
-        "mentioned": format!("{open} mentions:{login} -author:{login}"),
-        "assigned": format!("{open} assignee:{login}"),
-        "issues": format!("is:issue is:open archived:false sort:updated-desc involves:{login}"),
-    });
-    let query = format!("{}{}{}", github::PULLS, github::ROW, github::ISSUE_ROW);
-    let read = github::graphql(&state, &session.token, &query, variables).await;
+    let others = format!("reviewed-by:{login} -author:{login} -review-requested:{login}");
+    let lists = [
+        ("requested", 50, "pr", format!("review-requested:{login}")),
+        ("mine", 30, "pr", format!("author:{login}")),
+        ("reviewed", 30, "pr", others),
+        (
+            "mentioned",
+            20,
+            "pr",
+            format!("mentions:{login} -author:{login}"),
+        ),
+        ("assigned", 20, "pr", format!("assignee:{login}")),
+        ("issues", 20, "issue", format!("involves:{login}")),
+    ];
+    let query = format!("{}{}{}", github::SEARCH, github::ROW, github::ISSUE_ROW);
+    // GitHub does the searches of one query one after the other.
+    let each = github::together(lists.map(|(list, first, kind, whose)| {
+        let (state, token, query) = (&state, &session.token, &query);
+        let found = format!("is:{kind} is:open archived:false sort:updated-desc {whose}");
+        async move {
+            let variables = json!({ "found": found, "first": first });
+            let mut read = github::graphql(state, token, query, variables).await?;
+            Ok((list.to_owned(), read["found"].take()))
+        }
+    }));
+    let read: Result<serde_json::Map<_, _>, _> = each.await.into_iter().collect();
     answer(&state, jar, read)
 }
 
@@ -1051,9 +1086,20 @@ fn cursor_ok(cursor: &str) -> bool {
     !cursor.is_empty() && cursor.len() <= 200 && cursor.chars().all(plain)
 }
 
+/// Why `q` is not searched for, if it is not: GitHub takes no more than 256 characters.
+fn unsought(q: &str) -> Option<&'static str> {
+    match q.chars().count() {
+        _ if q.trim().is_empty() => Some("Search for something."),
+        257.. => Some("A search can have 256 characters at most."),
+        _ => None,
+    }
+}
+
 /// How many results of a search are read at once. GitHub gives up on an answer after 10 seconds, which 50
-/// pull requests of many repositories take: fewer of those are, and fewer still once it gave up.
+/// pull requests of many repositories take: fewer of those are, and fewer still once it gave up. Those of one
+/// repository are waited for half as long when they are half as many.
 const FOUND: u32 = 50;
+const FOUND_IN_ONE: u32 = 25;
 const FOUND_ANYWHERE: u32 = 20;
 const FOUND_AGAIN: u32 = 10;
 
@@ -1063,8 +1109,8 @@ async fn search(
     Query(Search { q, issues, after }): Query<Search>,
     SignedIn { session, jar }: SignedIn,
 ) -> Response {
-    if q.trim().is_empty() || q.chars().count() > 256 {
-        return bad(jar, "Search for something.");
+    if let Some(why) = unsought(&q) {
+        return bad(jar, why);
     }
     if after.as_deref().is_some_and(|after| !cursor_ok(after)) {
         return bad(jar, "Not a place in the results.");
@@ -1084,9 +1130,10 @@ async fn search(
         let variables = json!({ "found": found, "first": first, "after": after });
         github::graphql(&state, &session.token, &query, variables).await
     };
-    let first = match of_one || issues {
-        true => FOUND,
-        false => FOUND_ANYWHERE,
+    let first = match (issues, of_one) {
+        (true, _) => FOUND,
+        (false, true) => FOUND_IN_ONE,
+        (false, false) => FOUND_ANYWHERE,
     };
     let mut found = read(first).await;
     if matches!(found, Err(github::Error::GaveUp(_))) {
@@ -1684,7 +1731,7 @@ async fn latest(
     answer(&state, jar, found)
 }
 
-/// A repository's default branch, branches, and tags, to choose what its code is shown at
+/// What a repository is, and its default branch, branches, and tags, to choose what its code is shown at
 /// (DWEB-58).
 async fn refs(
     AxumState(state): AxumState<State>,
@@ -1696,13 +1743,16 @@ async fn refs(
         return refused(&state, jar, github::Error::NotFound);
     }
     let variables = json!({ "owner": named.owner, "name": named.repo });
-    let read = github::graphql(&state, &session.token, github::REFS, variables).await;
-    let found = read.map(|r| {
-        let r = &r["repository"];
+    let query = format!("{}{}", github::REFS, github::REPOSITORY_ROW);
+    let read = github::graphql(&state, &session.token, &query, variables).await;
+    let found = read.map(|mut read| {
+        let about = read["about"].take();
+        let r = &read["repository"];
         let names = |of: &[Value]| of.iter().map(|n| n["name"].clone()).collect::<Vec<_>>();
         let (branches, others) = github::branches(r);
         let tags = r["tags"]["nodes"].as_array().cloned().unwrap_or_default();
         json!({
+            "about": about,
             "default": r["defaultBranchRef"]["name"], "branches": names(&branches), "tags": names(&tags),
             "more": others || r["tags"]["totalCount"].as_u64() > Some(50),
             "canWrite": r["isArchived"] != true

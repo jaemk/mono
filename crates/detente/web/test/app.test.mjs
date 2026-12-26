@@ -119,6 +119,12 @@ test("signed out, every page offers to sign in and come back", async () => {
   const code = await page("/code/o/r", { "/api/repo/o/r/files": [401, { error: "signed out", wider: true }], "/api/repo/o/r/tree": [401, { error: "signed out", wider: true }] });
   assert.match(code.view.textContent, /Sign in to see o\/r\./);
   assert.deepEqual(links(code.view)[1], ["Sign in with OAuth", "/login?with=oauth&next=%2Fcode%2Fo%2Fr"]);
+  const out = [401, { error: "signed out" }];
+  for (const [path, asks, says] of [["/notifications", "/api/notifications?page=1", "see your notifications"], ["/user/cli", "/api/user/cli", "see cli"],
+    ["/search?q=is%3Aopen+fix", "/api/search?q=is%3Aopen+fix", "search for is:open fix"]]) {
+    const { view: made } = await page(path, { "/api/me": out, "/api/who": out, [asks]: out });
+    assert.equal(made.querySelector("p.muted")?.textContent, `Sign in to ${says}.`);
+  }
   const first = await page("/", { "/api/me": [401, { error: "signed out" }], "/api/pulls": [401, { error: "signed out" }] });
   assert.match(first.view.textContent, /Review pull requests on your phone\./);
   assert.deepEqual(links(first.view), [["Sign in with GitHub", "/login?next=%2F"], ["About and privacy", "/about"]]);
@@ -182,6 +188,28 @@ test("the worker keeping the shell is registered, and a lost network is said in 
   const away = await page("/", {}, lost(true));
   assert.equal(away.view.querySelector("[role=alert]").textContent, "The site could not be reached.");
   assert.deepEqual(registered, ["/sw.js", "/sw.js"]);
+});
+
+test("a page that was not reached is read once the network is back", async () => {
+  const given = { "/api/issue/o/r/8": { id: "I1", number: 8, title: "Broken", url: "https://github.com/o/r/issues/8", state: "OPEN", createdAt: when, author: { login: "ann" }, comments: { totalCount: 0, nodes: [] } } };
+  let works;
+  const { view, window, asked } = await page("/issue/o/r/8", given, (w) => {
+    works = w.fetch;
+    w.fetch = async () => { throw new TypeError("Failed to fetch"); };
+  });
+  assert.ok(button(view, "Try again"));
+  const online = async () => {
+    window.dispatchEvent(new window.Event("online"));
+    await settle(window);
+  };
+  await online();
+  assert.ok(button(view, "Try again"), "it was not");
+  window.fetch = works;
+  await online();
+  assert.equal(view.querySelector("h1").textContent, "Broken #8");
+  const reads = asked.length;
+  await online();
+  assert.equal(asked.length, reads, "one that is shown is left alone");
 });
 
 test("a write that gets no answer may have gone through, and says so", async () => {
@@ -509,6 +537,20 @@ test("an issue's, a commit's, and a run's address without its last part is the l
     assert.equal(window.location.pathname, list);
     assert.ok(asked.some((one) => of.test(one)), list);
     assert.ok(!asked.includes("GET /api/pulls"), "not the first page");
+  }
+});
+
+test("an address without a page says so, and a branch is a commit's and a comparison's", async () => {
+  for (const path of ["/run/o/r/abc", "/pr/o/r/abc", "/issue/o/r/7/x", "/commit/o/r/a/b"]) {
+    const { view, asked } = await page(path, {});
+    assert.equal(view.querySelector("[role=alert]").textContent, `There is no page here for ${path}`);
+    assert.equal(view.querySelector("a.button").getAttribute("href"), "/");
+    assert.deepEqual(asked, ["GET /api/me"]);
+  }
+  for (const [path, asks] of [["/commit/o/r/feat%2Fx", { to: "feat/x" }], ["/compare/o/r/v1.0..v2", { from: "v1.0", to: "v2" }],
+    ["/compare/o/r/v1.0...v2", { from: "v1.0", to: "v2" }], ["/compare/o/r/feat/x", { from: "HEAD", to: "feat/x" }]]) {
+    const { asked } = await page(path, {});
+    assert.ok(asked.includes(`GET /api/repo/o/r/changes?${new URLSearchParams(asks)}`), path);
   }
 });
 
@@ -1039,7 +1081,8 @@ test("the first page lists what waits for review, and opens any other", async ()
   const at = {
     "github.com/o/r/pull/12": "/pr/o/r/12", "http://www.github.com/o/r.git": "/pr/o/r", "https://github.com/o/r/": "/pr/o/r",
     "https://github.com/o/r/issues/5#issuecomment-1": "/issue/o/r/5#issuecomment-1", "https://github.com/o/r/pull/12/files#r34": "/pr/o/r/12#discussion_r34", "https://github.com/o/r/issues": "/issues/o/r", "https://github.com/o/r/issues?q=is%3Aopen+label%3Abug": "/search?q=repo%3Ao%2Fr+is%3Aopen+label%3Abug&issues=true", "https://github.com/o/r/issues?page=2": "/issues/o/r",
-    "https://github.com/o/r/commit/abc1234": "/commit/o/r/abc1234",
+    "https://github.com/o/r/commit/abc1234": "/commit/o/r/abc1234", "https://github.com/o/r/commit/HEAD": "/commit/o/r/HEAD",
+    "https://github.com/o/r/compare/feat/x": "/compare/o/r/feat/x",
     "https://github.com/o/r/compare/v1...ann:x/y?expand=1": "/compare/o/r/v1...ann:x/y",
     "https://github.com/o/r/blob/main/src/a%20b.rs#L12-L14": "/code/o/r?ref=main&path=src%2Fa+b.rs#L12-L14", "https://github.com/o/r/blob/main/a.rs#L3C1-L4C2": "/code/o/r?ref=main&path=a.rs#L3-L4", "https://github.com/o/r/tree/v1": "/code/o/r?ref=v1",
     "https://github.com/o/r/tree/%zz": "/code/o/r?ref=%25zz",
@@ -1053,7 +1096,7 @@ test("the first page lists what waits for review, and opens any other", async ()
   assert.deepEqual(Object.keys(at).map(made.named), Object.values(at));
   for (const other of ["github.com", "https://github.com/settings", "https://github.com/pulls", "https://github.com/search?q=x&type=code", "https://github.com/o/r/search?q=x",
     "https://github.com/orgs/o/repositories", "https://github.com/pulls/review-requested", "https://github.com/issues/assigned",
-    ...["milestones", "labels/bug", "discussions", "discussions/4", "wiki", "security", "commit/HEAD", "compare/x"].map((rest) => `https://github.com/o/r/${rest}`), "ann", "@ann fix", "fix a/b", "repo:o/r is:open"]) assert.equal(made.named(other), null, other);
+    ...["milestones", "labels/bug", "discussions", "discussions/4", "wiki", "security", "commit/abc1234/checks", "commit/abc1234.patch"].map((rest) => `https://github.com/o/r/${rest}`), "ann", "@ann fix", "fix a/b", "repo:o/r is:open"]) assert.equal(made.named(other), null, other);
   // A draft says so, and what a title has in backticks is code.
   const [, draft] = view.querySelectorAll("a.row");
   assert.equal(draft.querySelector(".chip.draft").textContent, "draft");
@@ -1219,6 +1262,44 @@ test("a repository's pull requests and issues are listed, open or closed, and fi
   assert.match(no.view.textContent, /No open issues match\./);
 });
 
+test("more of a repository's pull requests are read once the first are nearly read", async () => {
+  const pageOf = (n, after) => ({ issueCount: 9, nodes: [row(n)], pageInfo: { hasNextPage: true, endCursor: after } });
+  const q = "repo:o/r is:open sort:updated-desc";
+  const further = (after) => `/api/search?${new URLSearchParams({ q, after })}`;
+  const seen = [];
+  const watched = (w) => {
+    let told;
+    w.IntersectionObserver = class {
+      constructor(f) { told = f; }
+      observe(target) { seen.push(() => told([{ target, isIntersecting: true }])); }
+      unobserve() {}
+    };
+  };
+  const { view, window, asked } = await page("/pr/o/r", { ...listed("o/r", pageOf(1, "a")), [further("a")]: { found: pageOf(2, "b") } }, watched);
+  assert.equal(asked.includes(`GET ${further("a")}`), false);
+  assert.equal(seen.length, 1);
+  seen.pop()();
+  await settle(window);
+  assert.deepEqual([...view.querySelectorAll("a.row")].map((a) => a.getAttribute("href")), ["/pr/o/r/1", "/pr/o/r/2"]);
+  assert.equal(seen.length, 0, "the rest is asked for");
+  assert.ok(button(view, "Load more (7 left)"));
+  // Issues are read fast.
+  await page("/issues/o/r", listed("o/r", pageOf(1, "a"), { issues: true }), watched);
+  assert.equal(seen.length, 0);
+});
+
+test("the lists of a repository that is not there say so", async () => {
+  const missing = "Not found, or your sign in does not reach it.";
+  for (const [path, issues, there] of [["/pr/o/r", false, "pulls"], ["/issues/o/r", true, "issues"]]) {
+    const { view } = await page(path, { ...listed("o/r", none, { issues }), "/api/repo/o/r/labels": [404, { error: missing, kind: "not_found" }] });
+    assert.equal(view.querySelector("[role=alert]").textContent, missing);
+    assert.ok(view.querySelector(`a[href="https://github.com/o/r/${there}"]`));
+  }
+  // One whose labels could not be read may be there.
+  const { view } = await page("/pr/o/r", { ...listed("o/r", none), "/api/repo/o/r/labels": [502, { error: "GitHub did not answer", kind: "unavailable" }] });
+  assert.match(view.textContent, /No open pull requests\./);
+});
+
 test("pull requests into each other's branches are listed together, joined", async () => {
   const from = (number, headRefName, baseRefName, extra = {}) => row(number, { state: "OPEN", headRefName, baseRefName, isCrossRepository: false,
     repository: { nameWithOwner: "o/r", defaultBranchRef: { name: "main" } }, ...extra });
@@ -1363,6 +1444,13 @@ test("the top of a page leads home, around its repository, and to GitHub, before
     assert.deepEqual([where, now], ["o/r", tab], path);
   }
   assert.equal((await at("/issues/o/r")).search, "/search?q=repo%3Ao%2Fr+&issues=true");
+  // The tab one is under is brought into view.
+  const { top: wide } = await page("/runs/o/r", {}, (w) => {
+    Object.defineProperty(w.HTMLElement.prototype, "offsetLeft", { get() { return this.parentElement ? [...this.parentElement.children].indexOf(this) * 100 : 0; } });
+    Object.defineProperty(w.HTMLElement.prototype, "offsetWidth", { value: 100 });
+    Object.defineProperty(w.Element.prototype, "clientWidth", { value: 300 });
+  });
+  assert.ok(wide.querySelector("nav").scrollLeft > 0);
   for (const path of ["/", "/search?q=x"]) {
     const { where, tabs, search } = await at(path);
     assert.deepEqual([where, tabs, search], [undefined, [], "/search"], path);
@@ -1776,6 +1864,81 @@ test("a list opened again is as long as it was, at the row the reader was at", a
   assert.deepEqual([anew.view.querySelectorAll("a.row").length, top], [3, 0]);
   hides(anew.window);
   assert.equal(anew.window.sessionStorage.getItem("places"), "[]");
+});
+
+test("an issue, a file, and a commit gone back to are where they were left", async () => {
+  let top = 0;
+  let near;
+  /** The page at `path`, its elements that are `what` each 100 high, or as `high` says, from 200 on. */
+  const open = (path, given, what, type, kept, high = () => 100) => {
+    top = 0;
+    return page(path, given, (w) => {
+      if (kept) w.sessionStorage.setItem("places", kept);
+      w.performance.getEntriesByType = () => [{ type }];
+      w.Element.prototype.getBoundingClientRect = function () {
+        const all = [...w.document.querySelectorAll(what)];
+        if (!all.includes(this)) return { top: 0, bottom: 0, height: 0 };
+        const at = all.slice(0, all.indexOf(this)).reduce((sum, e) => sum + high(e), 200);
+        return { top: at - top, bottom: at + high(this) - top, height: high(this) };
+      };
+      Object.defineProperty(w, "scrollY", { get: () => top });
+      w.scrollBy = (_, by) => { top += by; };
+      w.IntersectionObserver = class {
+        constructor(f) { near = f; }
+        observe() {}
+        unobserve() {}
+      };
+    });
+  };
+  const leaves = ({ window }, to) => {
+    top = to;
+    hides(window);
+    return window.sessionStorage.getItem("places");
+  };
+  const comment = (n) => said(`<p>${n}</p>`, { id: `C${n}`, url: `https://github.com/o/r/issues/8#issuecomment-${n}` });
+  const issue = (...of) => ({ "/api/issue/o/r/8": { id: "I1", number: 8, title: "Broken", url: "https://github.com/o/r/issues/8", state: "OPEN", createdAt: when,
+    bodyHTML: "", author: { login: "ann" }, comments: { totalCount: of.length, nodes: of.map(comment) } } });
+  let kept = leaves(await open("/issue/o/r/8", issue(1, 2, 3, 4), ".said", "navigate"), 200 + 130);
+  await open("/issue/o/r/8", issue(2, 3, 4, 5), ".said", "back_forward", kept);
+  assert.equal(top, 200 + 30, "the second comment is where it was, though it is the first now");
+  await open("/issue/o/r/8", issue(1, 2, 3, 4), ".said", "navigate", kept);
+  assert.equal(top, 0, "opened by a link it starts at its top");
+  // With nothing of it there any more it is as far down as it was.
+  await open("/issue/o/r/8", issue(6, 7), ".said", "reload", kept);
+  assert.equal(top, 330);
+
+  kept = leaves(await open("/code/o/r?path=a.rs", code(), ".ln", "navigate"), 200 + 230);
+  const { view, window } = await open("/code/o/r?path=a.rs", code(), ".ln", "reload", kept);
+  assert.equal(top, 430);
+  // What is gone to from there is another place.
+  top = 50;
+  view.querySelector("h1 a").click();
+  await settle(window);
+  assert.equal(top, 50);
+
+  // The readme of a directory comes after its entries, and is waited for, but by one who reads on.
+  kept = leaves(await open("/code/o/r", code(), ".readme [id]", "navigate"), 250);
+  for (const [reads, then] of [[0, 250], [20, 20]]) {
+    const rendered = later();
+    const opened = open("/code/o/r", { ...code(), "/api/repo/o/r/rendered?path=README.md": rendered }, ".readme [id]", "reload", kept);
+    await settle(window);
+    await settle(window);
+    top = reads;
+    rendered.give({ html: README });
+    await opened;
+    assert.equal(top, then);
+  }
+
+  // The rows of a commit's files are made as they are near, and are higher than was thought.
+  const one = { title: "Do it", files: [1, 2, 3].map((n) => file(`${n}.rs`)), commits: [], base: "ba5e", head: COMMIT, diverged: false };
+  const given = { "/api/repo/o/r/changes?to=abc1234": one };
+  const high = (body) => (body.querySelector(".ln") ? 1000 : 300);
+  const first = await open("/commit/o/r/abc1234", given, "section.file > [id]", "navigate", null, high);
+  near([...first.view.querySelectorAll("section.file")].map((target) => ({ target, isIntersecting: true })));
+  assert.equal(first.view.querySelectorAll(".ln").length, 18);
+  kept = leaves(first, 200 + 1000 + 700);
+  await open("/commit/o/r/abc1234", given, "section.file > [id]", "back_forward", kept, high);
+  assert.equal(top, 1900);
 });
 
 test("a pull request read again shows the lines, or the review, the reader was at", async () => {
@@ -5623,6 +5786,17 @@ test("an issue is read, commented on, edited, labeled, assigned, closed, and reo
   assert.deepEqual(sent.at(-1), { url: "/api/pull/o/r/8/comment", body: { body: "me too" } });
   assert.match(view.textContent, /Conversation \(2\).*same here.*me too/s);
 
+  // What was being written when it is opened again is named, and leads to its box.
+  const line = (of) => [...of.querySelectorAll("header p")].find((p) => p.textContent.startsWith("You were writing"));
+  assert.equal(line(view).hidden, true);
+  const again = await page("/issue/o/r/8", given, (w) => w.localStorage.setItem("writing:issue/o/r/8", '{"comment":"and then"}'));
+  assert.equal(line(again.view).textContent, "You were writing a comment");
+  button(line(again.view), "a comment").click();
+  assert.equal(again.window.document.activeElement.value, "and then");
+  // Locked, there is no box to lead to.
+  const shut = await page("/issue/o/r/8", { ...given, "/api/issue/o/r/8": issue({ locked: true }) }, (w) => w.localStorage.setItem("writing:issue/o/r/8", '{"comment":"and then"}'));
+  assert.equal(line(shut.view).hidden, true);
+
   // One edited or deleted stays so when the conversation is shown again.
   given["/api/comment/IC_1/edit"] = { bodyHTML: "<p>and here</p>" };
   given["/api/comment/IC_2/delete"] = { deleted: true };
@@ -5766,6 +5940,18 @@ test("rows updated since they were opened have a dot, but not for what the reade
   assert.deepEqual(updated(), [Date.parse(wrote), 5]);
 });
 
+test("a row says when it was updated, or opened in a list sorted by that", async () => {
+  const opened = new Date(Date.now() - 50 * 3600e3).toISOString();
+  const issue = { ...row(9), __typename: "Issue", state: "OPEN", createdAt: opened, comments: { totalCount: 0 } };
+  const facts = async (path, answer) => [...(await page(path, answer)).view.querySelectorAll("a.row .facts")].map((of) => of.textContent);
+  for (const [q, says] of [["x", "ann, updated 3h ago"], ["x sort:updated-asc", "ann, updated 3h ago"], ["x sort:created-asc", "ann, opened 2d ago"]]) {
+    const [pulls, issues] = [new URLSearchParams({ q }), new URLSearchParams({ q, issues: "true" })];
+    assert.ok((await facts(`/search?${pulls}`, { [`/api/search?${pulls}`]: { found: { issueCount: 1, nodes: [row(1, { createdAt: opened })] } } }))[0].startsWith(says), q);
+    // One without comments says nothing of them.
+    assert.deepEqual(await facts(`/search?${issues}`, { [`/api/search?${issues}`]: { found: { issueCount: 1, nodes: [issue] } } }), [says]);
+  }
+});
+
 test("pull requests and issues are searched for", async () => {
   const issue = { __typename: "Issue", number: 9, title: "Broken", url: "https://github.com/o/r/issues/9", state: "OPEN",
     updatedAt: when, repository: { nameWithOwner: "o/r" }, author: { login: "bo" }, comments: { totalCount: 1 } };
@@ -5774,7 +5960,7 @@ test("pull requests and issues are searched for", async () => {
   assert.equal(window.document.title, "repo:o/r is:open - search");
   const link = view.querySelector("a.row");
   assert.deepEqual([link.getAttribute("href"), link.target], ["/issue/o/r/9", ""]);
-  assert.match(link.textContent, /o\/r #9Brokenbo, 3h ago1 comment/);
+  assert.match(link.textContent, /o\/r #9Brokenbo, updated 3h ago1 comment/);
   const form = view.querySelector("form[role=search]");
   assert.equal(form.querySelector("input").value, "repo:o/r is:open");
   // The other kind, what is open or closed, and the order are a tap away.
@@ -6103,8 +6289,8 @@ test("notifications are opened, done with, and marked read", async () => {
   const notes = () => [...view.querySelectorAll(".note")];
   assert.deepEqual(notes().map((n) => n.querySelector("a").getAttribute("href")), ["/pr/o/r/7#issuecomment-1", "/pr/o/r/7#issuecomment-2", "https://github.com/o/r/discussions"]);
   assert.match(notes()[0].textContent, /o\/r #7Note 1ann, 3h agowants your review/);
-  assert.match(notes()[1].textContent, /mergedwatching/);
-  assert.match(notes()[2].textContent, /some new one/);
+  assert.match(notes()[1].textContent, /mergedwatching$/);
+  assert.match(notes()[2].textContent, /some new onediscussion$/, "what is no pull request says what it is");
   assert.deepEqual(notes().map((n) => Boolean(n.querySelector(".news"))), [true, false, true]);
   assert.equal(notes()[2].querySelector("a").target, "_blank");
 
@@ -6762,11 +6948,59 @@ test("a word selected in code is offered to be found", async () => {
   for (let n = 0; n < 100 && !picked.hidden; n++) await new Promise((r) => window.setTimeout(r, 20));
   assert.equal(picked.hidden, true);
 
-  // A file has no changes to look in.
+  // A file has no changes to look in, but its own lines.
   const alone = await page("/code/o/r?path=a.rs", code());
   await settle(alone.window);
   select(alone.window, alone.view.querySelector(".ln"), 0, 2);
-  assert.equal(alone.window.document.querySelector(".seeks").textContent, "Find fnIn the code");
+  assert.equal(alone.window.document.querySelector(".seeks").textContent, "Find fnIn the fileIn the code");
+  button(alone.window.document.querySelector(".seeks"), "In the file").click();
+  assert.equal(alone.view.querySelector(".finding input").value, "fn");
+});
+
+test("text is found in a file, and in a log", async () => {
+  const look = (window, view, text) => {
+    const box = view.querySelector(".finding:not([hidden]) input");
+    box.value = text;
+    box.dispatchEvent(new window.Event("input"));
+    return view.querySelector(".finding:not([hidden]) [role=status]").textContent;
+  };
+  const text = "one\nTwo\nthree two\n";
+  const given = { ...code(), "/api/repo/o/r/tree?path=a.rs": { file: { path: "a.rs", size: 20, text, sha: COMMIT } } };
+  const { view, window, scrolled } = await page("/code/o/r?path=a.rs#L1", given);
+  await settle(window);
+  button(view, "Find in the file").click();
+  assert.equal(window.document.activeElement.placeholder, "Find in the file");
+  assert.equal(look(window, view, "two"), "2 lines");
+  button(view, "Next line found").click();
+  assert.deepEqual([scrolled.at(-1).id, view.querySelector(".finding [role=status]").textContent], ["L2", "1 of 2"]);
+  // Put away, the line that was chosen is marked again.
+  button(view, "Stop finding").click();
+  assert.deepEqual([...view.querySelectorAll(".ln.at")].map((line) => line.id), ["L1"]);
+  // It goes with the file, and what GitHub draws has none.
+  button(view, "Find in the file").click();
+  nodeOf(view, "README.md").click();
+  await settle(window);
+  assert.equal(view.querySelector(".finding"), null);
+  button(view, "Preview").click();
+  await settle(window);
+  assert.equal(view.querySelector(".look"), null);
+
+  // Of a log also the lines that are not shown yet.
+  const lines = ["needle", ...Array.from({ length: 90 }, (_, n) => `line ${n}`), "Needle at https://x.example/", "error: broken"];
+  const run = { "/api/repo/o/r/run/9": { run: aRun({ state: "FAILURE" }), jobs: [JOBS[1]], gates: [], canWrite: false }, "/api/repo/o/r/job/12/log": { lines, titles: [], failed: 92 } };
+  const ran = await page("/run/o/r/9", run);
+  await settle(ran.window);
+  const log = ran.view.querySelector(".log");
+  assert.ok(button(log, "32 earlier lines"));
+  button(ran.view, "Find in the log").click();
+  assert.equal(look(ran.window, ran.view, "NEEDLE"), "2 lines");
+  const next = () => {
+    button(ran.view, "Next line found").click();
+    return [...log.querySelectorAll(".at")].map((line) => line.textContent);
+  };
+  assert.deepEqual(next(), ["needle"]);
+  assert.equal(log.textContent, lines.join("\n"));
+  assert.deepEqual(next(), ["Needle at https://x.example/"]);
 });
 
 test("a comment is hidden for everyone, and one hidden is a line until asked for", async () => {
@@ -7179,8 +7413,16 @@ test("a mention is finished with a tap, and an issue has a bar", async () => {
   assert.equal(window.document.activeElement, box);
   button(bar, "Top").click();
   assert.equal(scrolled.at(-1), view);
+  // What went wrong with it is brought from behind the bar.
+  write(window, box, "me too");
+  button(view, "Comment").click();
+  await settle(window);
+  assert.deepEqual([scrolled.at(-1).textContent, scrolled.at(-1).className], ["no /api/pull/o/r/9/comment", "small bad"]);
   const quiet = await page("/issue/o/r/9", { "/api/issue/o/r/9": { ...issue, comments: { totalCount: 0, nodes: [] } } });
   assert.equal(button(quiet.bar, "Latest (0)").disabled, true);
+  // Of many, the last are read: it counts them all.
+  const long = await page("/issue/o/r/9", { "/api/issue/o/r/9": { ...issue, comments: { totalCount: 113, nodes: [said("<p>x</p>"), said("<p>y</p>", { deleted: true })] } } });
+  assert.ok(button(long.bar, "Latest (112)"));
 });
 
 test("a block of code in what was written is copied by its button", async () => {
@@ -7444,6 +7686,7 @@ test("a repository's workflow runs are listed by state", async () => {
   const { view } = await page("/runs/o/r", given);
   assert.deepEqual([...view.querySelectorAll("a.row")].map((a) => a.getAttribute("href")), ["/run/o/r/9", "/run/o/r/5"]);
   assert.match(view.querySelector("a.row").textContent, /release #4.*release 1\.0.*ann, 3h ago.*waiting.*main/);
+  assert.match(view.querySelectorAll("a.row")[1].textContent, /^#4release/, "the workflow is not named twice");
   assert.equal(view.querySelector("[aria-current=page]").textContent, "All");
   const waiting = await page("/runs/o/r?state=waiting", given);
   assert.equal(waiting.view.querySelector("[aria-current=page]").textContent, "Waiting");
@@ -7823,6 +8066,29 @@ const code = (ref = "") => {
     ...Object.fromEntries([read("a.rs", TEXT), read("src/lib.rs", TEXT), read("README.md", "# Hi\n"), read("img/a b.png", null), read("img/logo.svg", "<svg/>")]),
   };
 };
+test("a repository's page says what it is", async () => {
+  const told = (about) => ({ ...code(), "/api/repo/o/r/refs": { ...code()["/api/repo/o/r/refs"], about } });
+  const says = (view) => [...view.querySelectorAll(".about :is(.about-repo, .facts > *)")].map((n) => n.textContent);
+  const about = { nameWithOwner: "o/r", description: "A tool", isPrivate: true, isFork: true, isArchived: true, pushedAt: when, stargazerCount: 2100,
+    primaryLanguage: { name: "Go", color: "#00add8" }, parent: { nameWithOwner: "ann/r" } };
+  const { view, window, asked } = await page("/code/o/r", told(about));
+  await settle(window);
+  assert.deepEqual(says(view), ["A tool", "Go", "2.1k stars", "private", "fork of ann/r", "archived"]);
+  assert.equal(view.querySelector(".about .facts a").getAttribute("href"), "/code/ann/r");
+  assert.equal(asked.filter((a) => a.endsWith("/refs")).length, 1);
+  // A file is not the repository, and going up from it shows it.
+  nodeOf(view, "a.rs").click();
+  await settle(window);
+  assert.deepEqual(says(view), []);
+  view.querySelector("h1 a").click();
+  await settle(window);
+  assert.equal(says(view)[0], "A tool");
+  // Without an answer the files are there all the same.
+  const quiet = await page("/code/o/r", { ...code(), "/api/repo/o/r/refs": [502, { error: "no" }] });
+  await settle(quiet.window);
+  assert.deepEqual([says(quiet.view), Boolean(nodeOf(quiet.view, "a.rs"))], [[], true]);
+});
+
 const nodesOf = (view) => [...view.querySelectorAll(".tree .node")].filter((n) => !n.closest("[hidden]"));
 const treeOf = (view) => nodesOf(view).map((n) => `${"  ".repeat(Number(n.getAttribute("aria-level")) - 1)}${n.textContent}${{ true: " v", false: " >" }[n.getAttribute("aria-expanded")] || ""}`);
 const nodeOf = (view, name) => nodesOf(view).find((n) => n.textContent === name);
@@ -8967,7 +9233,10 @@ test("what cannot be shown of a repository says why, beside its tree", async () 
   const given = { ...code(), "/api/repo/o/r/tree?path=.gitignore": { file: { path: ".gitignore", size: 9000, text: null } } };
   const { view, window } = await page("/code/o/r?path=gone.rs", given);
   const says = () => view.querySelector(".what").textContent;
-  assert.match(says(), /There is no gone\.rs here\./);
+  // It is said under the heading, over the tree.
+  const wrong = () => view.querySelector(".about [role=alert]").textContent;
+  assert.equal(wrong(), "There is no gone.rs here.");
+  assert.equal(says(), "");
   assert.equal(nodesOf(view).length, 6);
   const go = async (name) => {
     nodeOf(view, name).click();
@@ -8980,11 +9249,12 @@ test("what cannot be shown of a repository says why, beside its tree", async () 
   // One that fails is asked for again.
   given["/api/repo/o/r/tree?path=a.rs"] = [502, { error: "down" }];
   await go("a.rs");
-  assert.match(says(), /down/);
+  assert.equal(wrong(), "down");
   given["/api/repo/o/r/tree?path=a.rs"] = code()["/api/repo/o/r/tree?path=a.rs"];
   button(view, "Try again").click();
   await settle(window);
   assert.equal(view.querySelectorAll(".ln").length, 3);
+  assert.equal(view.querySelector(".about [role=alert]"), null);
   given["/api/repo/o/r/tree?path=README.md"] = [401, { error: "signed out" }];
   await go("README.md");
   assert.match(view.querySelector("a.button").getAttribute("href"), /^\/login\?next=/);
@@ -9077,7 +9347,7 @@ test("a file shows as soon as it is read, and the tree once all files are listed
   // What is not a file waits for it.
   one.view.querySelector("h1 a").click();
   await settle(one.window);
-  assert.match(one.view.querySelector(".what").textContent, /GitHub is away/);
+  assert.match(one.view.querySelector(".about").textContent, /GitHub is away/);
   one.window.history.back();
   await settle(one.window);
   await settle(one.window);

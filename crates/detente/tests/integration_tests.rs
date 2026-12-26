@@ -351,7 +351,7 @@ async fn graphql(
             } } }),
         } })
     } else if query.contains("refs/heads/") {
-        json!({ "repository": {
+        json!({ "about": { "description": "A tool" }, "repository": {
             "defaultBranchRef": { "name": "main" },
             "viewerPermission": if body["variables"]["name"] == "read" { "READ" } else { "WRITE" },
             "isArchived": body["variables"]["name"] == "old",
@@ -736,14 +736,19 @@ async fn compared(
 async fn commit(
     AxumState(fake): AxumState<GitHub>,
     Path(path): Path<(String, String, String)>,
-) -> Json<Value> {
+) -> axum::response::Response {
     (fake.lock().unwrap().asked).push(("commit".into(), json!(path.2)));
+    if path.2 == "0000000" {
+        let none = json!({ "message": "No commit found for SHA: 0000000" });
+        return (StatusCode::UNPROCESSABLE_ENTITY, Json(none)).into_response();
+    }
     Json(json!({
         "sha": "c".repeat(40), "parents": [{ "sha": "b".repeat(40) }], "author": { "login": "ann" },
         "html_url": "https://github.com/o/r/commit/c",
         "commit": { "message": "fix it\n\nand why\n", "author": { "name": "Ann", "date": "2026-12-20" } },
         "files": [],
     }))
+    .into_response()
 }
 
 /// The header by which a list's page says there are pages up to `last`, as GitHub has it.
@@ -1622,14 +1627,44 @@ async fn a_commit_a_comparison_and_code_are_read_without_a_pull_request() {
     assert_eq!(moved.header("location"), "/compare/o/r/main...feat/x");
     let moved = server.get("/o/r/compare/v1@2...ann:feat/x").await;
     assert_eq!(moved.header("location"), "/compare/o/r/v1%402...ann:feat/x");
-    server
-        .get("/o/r/compare/main")
-        .await
-        .assert_status_not_found();
-    server
-        .get("/o/r/commit/xyz")
-        .await
-        .assert_status_not_found();
+    // A list with a filter is the search for the same.
+    for (path, to) in [
+        ("/o/r/pulls", "/pr/o/r"),
+        ("/o/r/issues?page=2", "/issues/o/r"),
+        (
+            "/o/r/pulls?q=is%3Aopen+label%3A%22a+b%22",
+            "/search?q=repo%3Ao%2Fr%20is%3Aopen%20label%3A%22a%20b%22",
+        ),
+        (
+            "/o/r/issues?q=is%3Aopen",
+            "/search?q=repo%3Ao%2Fr%20is%3Aopen&issues=true",
+        ),
+        (
+            "/o/r/issues?q=is%3Apr+x",
+            "/search?q=repo%3Ao%2Fr%20is%3Apr%20x",
+        ),
+    ] {
+        assert_eq!(server.get(path).await.header("location"), to);
+    }
+    let odd = server.get("/o/r%20x/pulls?q=x").await;
+    odd.assert_status_not_found();
+    // Two dots, one ref, and the last commit of a branch lead there too, as at GitHub.
+    for (path, to) in [
+        ("/o/r/compare/v1..feat/x", "/compare/o/r/v1...feat/x"),
+        ("/o/r/compare/feat/x", "/compare/o/r/HEAD...feat/x"),
+        ("/o/r/commit/feat%2Fx", "/commit/o/r/feat%2Fx"),
+    ] {
+        assert_eq!(server.get(path).await.header("location"), to);
+    }
+    for odd in [
+        "/o/r/compare/a%20b",
+        "/o/r/compare/a...b...c",
+        "/o/r/commit/a..b",
+    ] {
+        server.get(odd).await.assert_status_not_found();
+    }
+    let none = server.get("/api/repo/o/r/changes?to=0000000").await;
+    none.assert_status_not_found();
     for page in [
         "/commit/o/r/abc1234",
         "/compare/o/r/main...feat/x",
@@ -1899,10 +1934,7 @@ async fn an_expired_token_is_refreshed_once_for_requests_sent_together() {
         2,
         "the sign in and one refresh"
     );
-    assert_eq!(
-        asked(&github, "graphql"),
-        ["Bearer second", "Bearer second"]
-    );
+    assert_eq!(asked(&github, "graphql"), ["Bearer second"; 12]);
     assert_ne!(a.cookie("detente").value(), old.value());
 }
 
@@ -1975,13 +2007,34 @@ async fn a_token_github_no_longer_takes_signs_out() {
 async fn pull_requests_are_read_as_the_user() {
     let (server, github) = site(ORIGIN).await;
     sign_in(&server).await;
-    server.get("/api/pulls").await.assert_status_ok();
-    assert_eq!(asked(&github, "graphql"), ["Bearer first"]);
-    let searched = &asked(&github, "variables")[0];
-    let ends = |list: &str, with: &str| searched[list].as_str().unwrap().ends_with(with);
-    assert!(ends("requested", "review-requested:Ann"));
+    // DWEB-10, DWEB-101: a search for each list.
+    let lists = server.get("/api/pulls").await.json::<Value>();
+    let names: Vec<&String> = lists.as_object().unwrap().keys().collect();
+    let wanted = [
+        "assigned",
+        "issues",
+        "mentioned",
+        "mine",
+        "requested",
+        "reviewed",
+    ];
+    assert_eq!(names, wanted);
+    assert_eq!(
+        lists["mine"],
+        json!({ "issueCount": 0, "nodes": [] }),
+        "{lists}"
+    );
+    assert_eq!(asked(&github, "graphql"), ["Bearer first"; 6]);
+    let searched = asked(&github, "variables");
+    let open = "is:open archived:false sort:updated-desc";
+    let asks = |kind: &str, whose: &str, first: u32| {
+        let wanted = json!({ "found": format!("is:{kind} {open} {whose}"), "first": first });
+        assert!(searched.contains(&wanted), "{wanted} in {searched:?}");
+    };
+    asks("pr", "review-requested:Ann", 50);
+    asks("pr", "author:Ann", 30);
     // DWEB-76
-    assert!(ends("issues", "involves:Ann"));
+    asks("issue", "involves:Ann", 20);
 
     let pull = server.get("/api/pull/o/r/7").await;
     pull.assert_json(&json!({ "title": "Seven" }));
@@ -2504,7 +2557,7 @@ async fn a_repositorys_files_are_listed_at_once_and_read_at_a_ref() {
 
     let refs = server.get("/api/repo/o/r/refs").await;
     refs.assert_json(&json!({
-        "default": "main", "branches": ["main", "fix/it", "then"], "tags": ["v1"], "more": true,
+        "about": { "description": "A tool" }, "default": "main", "branches": ["main", "fix/it", "then"], "tags": ["v1"], "more": true,
         "canWrite": true,
     }));
     for repo in ["read", "old"] {
@@ -4019,7 +4072,7 @@ async fn a_search_github_gives_up_on_is_asked_once_more_for_less() {
     let failed = server.get("/api/search?q=repo:o/r").await;
     failed.assert_status(StatusCode::BAD_GATEWAY);
     assert!(failed.text().contains("GitHub's search took too long."));
-    assert_eq!(rows(), [20, 10, 50, 10], "and not again");
+    assert_eq!(rows(), [20, 10, 25, 10], "and not again");
     // Another refusal is not for the length of the answer.
     github.lock().unwrap().refuse = Some(StatusCode::INTERNAL_SERVER_ERROR);
     server.get("/api/search?q=x").await;
@@ -4060,7 +4113,7 @@ async fn searches_go_to_github_and_the_site_can_be_added_to_a_home_screen() {
         [
             json!(["is:pr archived:false label:bug", 20]),
             json!(["is:issue archived:false x", 50]),
-            json!(["is:pr repo:o/r is:open", 50])
+            json!(["is:pr repo:o/r is:open", 25])
         ]
     );
     // The results after a place an earlier answer gave.
@@ -4081,10 +4134,12 @@ async fn searches_go_to_github_and_the_site_can_be_added_to_a_home_screen() {
         .await
         .assert_status_bad_request();
     let long = "a".repeat(257);
-    server
-        .get(&format!("/api/search?q={long}"))
-        .await
-        .assert_status_bad_request();
+    for list in ["search", "repositories"] {
+        let refused = server.get(&format!("/api/{list}?q={long}")).await;
+        refused.assert_status_bad_request();
+        let said = refused.json::<Value>()["error"].clone();
+        assert_eq!(said, "A search can have 256 characters at most.");
+    }
     server.get("/search").await.assert_status_ok();
 
     let manifest = server.get("/manifest.webmanifest").await;

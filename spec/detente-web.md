@@ -69,6 +69,7 @@ ones they reviewed. Its one box opens what names a pull request or a repository 
 the repositories link, and signing out are at the foot. Every page has Refresh, as a home screen
 app has no reload, and a list is read again when the page shows after 5 minutes hidden or is gone back to
 (DWEB-102).
+A row of a list says when what it is of was updated (`updated 3h ago`), or opened where the list is sorted by that.
 Times are relative (`3h ago`, `2w ago`, `5mo ago`, `2y ago`) with the date as their title, a state is a
 colored chip (open, draft, merged, closed), and what a title has between backticks is code.
 
@@ -109,7 +110,8 @@ theirs when they are near the screen.
 ### DWEB-15
 Where GitHub has more than is shown (files past 3000, older comments, more threads), the page
 says so with a link to it there. Lists (the first page's, a repository's, a search's) read the
-rest 50 at a time with "Load more" (20 of pull requests that are not of one repository, DWEB-35), as far as
+rest 50 at a time with "Load more" (20 of pull requests that are not of one repository, DWEB-35, and 25 of those that
+are, which take GitHub long: the second 25 are read as the end of the first comes near), as far as
 GitHub's search gives them (1000), with a link to it for
 the others. Of more than 100 checks, the rest are linked.
 
@@ -461,7 +463,9 @@ is being read.
 `/commit/OWNER/NAME/SHA` shows a commit's changes and `/compare/OWNER/NAME/A...B` those from
 one ref to another, without a pull request: files as a range's are, read only, with the
 commit's message or the comparison's commits (the last 250). An end of a comparison may be a
-fork's, as `OWNER:REF`. GitHub's own paths for both lead there. A commit links to its parents and to
+fork's, as `OWNER:REF`. As at GitHub, a branch or a tag in place of a commit is its last one, two dots are a
+comparison too, and one ref alone is compared with the default branch. GitHub's own paths for both lead there. A
+commit links to its parents and to
 the repository's pull requests it is of, with the state of its checks (`/commit/SHA`), and its SHA can be
 copied, all in the line of facts under its title.
 
@@ -486,8 +490,11 @@ shows what was there, as far down as it was left.
   at the bottom of the screen has these. Markdown and other
   markup is shown as GitHub renders it, with links and images of the repository leading here, or
   as its text. Images are shown. A file can be copied, and opened as it is ("Raw").
+- Under the name of the repository its description, language, and stars, and whether it is private, a fork (and of what),
+  or archived, as in a list of repositories (DWEB-96).
 - The last commit that changed what is shown, linked.
-- Files over 512 KB or not text, and submodules, get a link to GitHub.
+- Files over 512 KB or not text, and submodules, get a link to GitHub. A path that is not there, or could not be read,
+  is said under the heading, over the tree.
 - From 800px wide the tree is beside what it shows, and can be put away. Narrower, a file takes
   its place, and a button shows it again.
 
@@ -634,6 +641,8 @@ A repository's list of pull requests or issues is cut down with a tap to those w
 review, theirs, assigned to them, or with a label. Each adds its qualifier to the filter or takes it
 out, so they go together and with what is typed. They can be sorted by when they were updated or opened,
 or by their comments, which adds a `sort:` qualifier; one typed holds too. The rows of every list show the first 5 labels.
+GitHub's search finds nothing in a repository that is not there, or that the sign in does not reach: the list says
+that it is not found, not that it is empty.
 
 ### DWEB-76
 Tapping the search box of the first page offers the repositories opened lately, then the others the
@@ -697,7 +706,7 @@ box to comment in, and sharing it.
 ### DWEB-83
 `/notifications` lists the user's notifications on GitHub: those not read, those of them they take part
 in, or all but those done with, 50 at a time. Each says why GitHub sent it, what asks something of the reader standing out,
-and how its pull request or issue stands. A tap opens it, at the comment it is for, and marks it read;
+how its pull request or issue stands, and what it is of when that is something else than a pull request. A tap opens it, at the comment it is for, and marks it read;
 the circle beside it marks it done, which takes it off the list. "Clean up" at the top marks all read (asked first), but
 for those that came since the list was read; of those they take part in, the ones listed are, and the
 question says how many. It is also done with all that are read, all of what is merged or closed, or all releases,
@@ -827,7 +836,7 @@ it.
 
 ### DWEB-98
 An address there is no page for says so, with a button to the same path on GitHub, or to the first page
-when it is one of the site's own paths. A run's, an issue's, or a commit's address without its last part
+when it is one of the site's own paths; the page says it where the worker has it. A run's, an issue's, or a commit's address without its last part
 leads to the list of them, from the page too, as the site is not asked when the worker has the page.
 
 ### DWEB-99
@@ -854,9 +863,9 @@ what to do instead, "Add to review", which then is the first button of a line's 
 review's box drops the one begun and its comments, asked about first, with how many of them the page shows.
 
 ### DWEB-101
-Requests to GitHub for one answer are made at once where none needs what another says: the pages of a list
-after its first, the runs in each state, a run with its jobs, what is below a pull request and on top of
-it, and the files that suggestions change.
+Requests to GitHub for one answer are made at once where none needs what another says: the lists of the first page,
+the pages of a list after its first, the runs in each state, a run with its jobs, what is below a pull request and
+on top of it, and the files that suggestions change.
 
 ### DWEB-102
 A list read again, as it is when it is gone back to, stays as it is on the screen until the new one is
@@ -866,7 +875,7 @@ where it was. When it can not be read what is shown stays.
 
 So does any page when Refresh can not read it: a line over it says why, with "Try again" and "Later", and
 the page goes on as before. Refresh leaves what is shown until the new one is there; an error page has
-nothing to keep.
+nothing to keep. One that says that the site could not be reached is read again once the browser has a network.
 
 ### DWEB-103
 A question asked in place of buttons has the focus, so that a screen reader says it, and the button
@@ -1014,8 +1023,8 @@ own files are those of the head.
 
 ### DWEB-135
 While one word is selected in a line of code, the bar's place says "Find" with that word, and offers to look for it
-"In the changes" of a pull request (DWEB-110), from that line on to the next that has it, and "In the code" of the
-repository (DWEB-85).
+"In the changes" of a pull request (DWEB-110), or "In the file" that is shown (DWEB-148), from that line on to the next
+that has it, and "In the code" of the repository (DWEB-85).
 
 ### DWEB-136
 One who may write to the repository has "Rename" and "Delete" beside a file's history, and "New file" beside a
@@ -1037,9 +1046,11 @@ Where the reader was on the last 20 pages is kept for the tab, by address, as th
 drops a hidden tab, and going back can read the page anew. A pull request opened again without a comment or a
 line in its address shows the same line of the same file at the same height (as DWEB-104 does), also when it was
 left before its files were there. A list that is reloaded or gone back to has as many pages as were shown, with
-the first row that was on the screen, or the next one still in it, where it was. Opened by a link it starts at its top.
+the first row that was on the screen, or the next one still in it, where it was. Any other page (an issue, a file, a
+commit, a run) is then as far down as it was, by the comment, the line, or the file that was on the screen. Opened by
+a link they start at their top.
 
-What was being written on a pull request when it was opened is named under its title ("You were writing on
+What was being written on a pull request or an issue when it was opened is named under its title ("You were writing on
 a.go, line 270"), each a tap that goes to its box, until it is sent or removed.
 
 ### DWEB-138
@@ -1071,8 +1082,8 @@ A changed file says beside its counts, in its head and in the list of the files,
 One of which no lines changed has no counts, and says where its diff would be that it is empty or binary.
 
 ### DWEB-143
-An address at GitHub that is typed, pasted, or shared (DWEB-91) opens its page here. A list with a filter (`?q=`) or a
-search leads to the same search here, `/releases/latest` to the releases, and a workflow's runs to those of it. One
+An address at GitHub that is typed, pasted, or shared (DWEB-91) opens its page here. A list with a filter (`?q=`), also
+where only the host of its address was changed, or a search leads to the same search here, `/releases/latest` to the releases, and a workflow's runs to those of it. One
 that has no page here (a wiki, discussions, milestones, a gist) is said to have none, with the link to it: it is not
 searched for.
 
@@ -1092,3 +1103,7 @@ where a line takes no comment, its sign is read.
 ### DWEB-147
 A check that failed because others did is listed after them, though the base branch asks for it, and so is a job in its
 run: one that began when another of the same run had failed, as a job that waits for all the others does.
+
+### DWEB-148
+The magnifying glass over a file's lines, and over a log, finds text in it as in the changes (DWEB-110), also in the
+earlier lines of a log that are not shown yet: an app on the home screen has no other way to.
