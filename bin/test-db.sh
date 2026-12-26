@@ -130,9 +130,12 @@ ensure_postgres() {
     local image="${TEST_PG_IMAGE:-postgres:16}"
     local name="mono_testpg_${TEST_ID}"
     echo "==> No postgres reachable at ${host}:${port}; starting ephemeral '${image}'..."
+    # nothing here outlives the run, so don't wait for the disk: cleaning the
+    # tables between tests took longer than nod's statement timeout on a busy one
     docker run -d --name "${name}" \
         -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_USER=postgres \
-        -p 127.0.0.1::5432 "${image}" >/dev/null
+        -p 127.0.0.1::5432 "${image}" \
+        -c fsync=off -c synchronous_commit=off -c full_page_writes=off >/dev/null
     EPHEMERAL_PG="${name}"
 
     # a random host port, so a local postgres on 5432 never collides
