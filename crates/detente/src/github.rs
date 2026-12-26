@@ -305,6 +305,8 @@ async fn refusal(answer: Response) -> Error {
             let body = body_of(answer).await.unwrap_or_default();
             let how = format!("GitHub said {status}");
             let error = match reason(&body) {
+                // It says so of a name that is no commit, branch, or tag, with a 422.
+                Some(said) if said.starts_with("No commit found for SHA") => Error::NotFound,
                 Some(said) => refused(&said, &how),
                 None => Error::Failed(how),
             };
@@ -807,20 +809,11 @@ pub fn latest_checks(rollup: &mut Value) {
     }
 }
 
-pub const PULLS: &str = r#"
-query($requested: String!, $mine: String!, $reviewed: String!, $mentioned: String!, $assigned: String!, $issues: String!) {
-  issues: search(type: ISSUE, query: $issues, first: 20) { issueCount pageInfo { hasNextPage endCursor } nodes { __typename ...issueRow } }
-  mentioned: search(type: ISSUE, query: $mentioned, first: 20) { issueCount pageInfo { hasNextPage endCursor } nodes { ...row } }
-  assigned: search(type: ISSUE, query: $assigned, first: 20) { issueCount pageInfo { hasNextPage endCursor } nodes { ...row } }
-  requested: search(type: ISSUE, query: $requested, first: 50) { issueCount pageInfo { hasNextPage endCursor } nodes { ...row } }
-  mine: search(type: ISSUE, query: $mine, first: 30) { issueCount pageInfo { hasNextPage endCursor } nodes { ...row } }
-  reviewed: search(type: ISSUE, query: $reviewed, first: 30) { issueCount pageInfo { hasNextPage endCursor } nodes { ...row } }
-}"#;
-
 /// A repository's branches and tags, the latest tags first (DWEB-58). GitHub sorts branches by
 /// name alone and gives 100 at once, so both ends are asked for ([`branches`]).
 pub const REFS: &str = r#"
 query($owner: String!, $name: String!) {
+  about: repository(owner: $owner, name: $name) { ...repositoryRow parent { nameWithOwner } }
   repository(owner: $owner, name: $name) {
     defaultBranchRef { name } viewerPermission isArchived
     branches: refs(refPrefix: "refs/heads/", first: 100) { totalCount nodes { name } }
@@ -955,7 +948,7 @@ fragment repositoryRow on Repository {
 
 pub const ISSUE_ROW: &str = r#"
 fragment issueRow on Issue {
-  number title url state updatedAt
+  number title url state createdAt updatedAt
   repository { nameWithOwner }
   author { login avatarUrl }
   comments { totalCount }
@@ -965,7 +958,7 @@ fragment issueRow on Issue {
 /// What a list shows of each pull request, added to the queries listing them.
 pub const ROW: &str = r#"
 fragment row on PullRequest {
-  number title state isDraft updatedAt additions deletions changedFiles reviewDecision
+  number title state isDraft createdAt updatedAt additions deletions changedFiles reviewDecision
   baseRefName headRefName isCrossRepository
   repository { nameWithOwner defaultBranchRef { name } }
   author { login avatarUrl }
