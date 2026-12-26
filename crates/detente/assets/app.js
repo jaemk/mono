@@ -481,12 +481,42 @@
     }
     return answer;
   }
+  /** What is being sent, and what is asked before it is. */
+  const sends = new Set();
+  function underway(what) {
+    const sent = what.finally(() => sends.delete(sent));
+    sends.add(sent);
+    return sent;
+  }
+  /**
+   * Waits until what is being sent is answered, and its box emptied: boxes made before that have the text again,
+   * to be sent twice.
+   */
+  async function answered() {
+    while (sends.size) {
+      await Promise.allSettled(sends);
+      await new Promise((next) => { window.setTimeout(next); });
+    }
+  }
   /** Reads the page again, as the site has it now. What is shown stays until then, but for an error. */
-  const refreshed = ({ said } = {}) => (outdated ? location.reload() : start({ said, again: !$("view").querySelector(":scope > .skeleton, :scope > .center") }));
+  async function refreshed({ said } = {}) {
+    if (sends.size) {
+      const asked = visits;
+      const waits = el("div", { class: "banner unread", role: "status" }, "Refreshing once what you sent is answered.");
+      const late = window.setTimeout(() => $("view").append(waits), 1000);
+      await answered();
+      window.clearTimeout(late);
+      waits.remove();
+      // What was sent had the page read again itself, or another is shown.
+      if (asked !== visits) return;
+    }
+    if (outdated) location.reload();
+    else await start({ said, again: !$("view").querySelector(":scope > .skeleton, :scope > .center") });
+  }
   const ask = (path) => reach(path, { headers: { accept: "application/json" } }).then((answer) => result(answer));
   /** What is said of a write that got no answer: tried again, it may be done twice. */
   const LOST = "No answer came from the site. This may have gone through: look before you try again.";
-  const send = (path, body, lost = path === "/api/preview" ? UNREACHED : LOST) => reach(path, {
+  const send = (path, body, lost = path === "/api/preview" ? UNREACHED : LOST) => underway(reach(path, {
     method: "POST",
     headers: { accept: "application/json", "content-type": "application/json" },
     body: JSON.stringify(body),
@@ -495,7 +525,7 @@
     if (answer.ok && !/^\/api\/(viewed|preview)$/.test(path)) caughtUp(Date.parse(answer.headers?.get("date")) || Date.now());
     if (answer.ok && /^\/api\/(pull|repo)\//.test(path)) writable();
     return result(answer, lost);
-  });
+  }));
 
   async function result(answer, lost = UNREACHED) {
     const body = await answer.json().catch((error) => {
@@ -3962,8 +3992,10 @@
     // What is being written is kept until it is sent, so a reload does not lose it.
     if (kept) {
       text.value = kept.get();
-      text.addEventListener("input", () => kept.set(text.value));
+      text.addEventListener("input", () => { if (!theirs) kept.set(text.value); });
     }
+    /** Whether what is kept was written in another tab since. */
+    let theirs = false;
     // It is as high as its text, by the styles where the browser can.
     if (!window.CSS?.supports?.("field-sizing", "content")) {
       for (const when of ["input", "focus"]) {
@@ -3976,10 +4008,13 @@
     /** Empties the box, as when what was in it is sent. */
     const clear = () => {
       shown(false);
+      const now = kept?.get();
+      theirs = Boolean(now) && now !== text.value;
       text.value = "";
       text.dispatchEvent(new window.Event("input"));
       // An edit is kept though its box was emptied.
-      kept?.clear?.();
+      if (!theirs) kept?.clear?.();
+      theirs = false;
     };
     const status = el("span", { class: "small", role: "status" });
     /** Runs `f`, which takes what is written: until that is done it can not be changed, and all buttons here wait. */
@@ -6461,7 +6496,7 @@
     const newest = {
       over: () => Boolean(page.moved || (page.tip && page.tip !== pull.headRefOid)),
       async check() {
-        if (!newest.over() && (await ask(`${api}/head`)).headRefOid !== pull.headRefOid) {
+        if (!newest.over() && (await underway(ask(`${api}/head`))).headRefOid !== pull.headRefOid) {
           page.moved = true;
           page.check();
         }
@@ -6506,6 +6541,8 @@
       if (wanted()) progress.classList.remove("filling");
     }
     async function read(range, wanted) {
+      if (sends.size) await answered();
+      if (!wanted()) return;
       stays();
       sections = [];
       list.replaceChildren();

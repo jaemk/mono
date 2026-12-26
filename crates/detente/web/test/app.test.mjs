@@ -3385,6 +3385,84 @@ test("what was done to the files stays when another range was shown between", as
   assert.ok(button(view.querySelectorAll(".file details.thread")[1], "Committed"));
 });
 
+test("a page read again while something is sent waits for its answer", async () => {
+  const [T1, c2] = [thread({ id: "T1" }), "c2".padEnd(40, "0")];
+  const given = answers(pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 1, nodes: [T1] } }), [file("a.rs")]);
+  given["/api/pull/o/r/7/commits"] = [{ sha: c2, message: "second" }];
+  given[`/api/pull/o/r/7/range?to=${c2}`] = { files: [file("c.rs")] };
+  given["/api/pull/o/r/7/threads"] = [{ id: "T9", comment: "PRRC_9" }];
+  const { view, window, top, asked, sent } = await page("/pr/o/r/7", given);
+  const read = () => asked.filter((a) => a === "GET /api/pull/o/r/7").length;
+  /** Has the site answer what is sent to `path` once the function given back is called. */
+  const holds = (path) => {
+    let answer;
+    given[path] = new Promise((done) => { answer = done; });
+    return async (body) => {
+      answer(body);
+      await settle(window);
+      await settle(window);
+    };
+  };
+  const refresh = async () => {
+    top.querySelector("[aria-label=Refresh]").click();
+    await settle(window);
+  };
+  const reply = () => view.querySelector(".file details.thread textarea");
+  const replied = holds("/api/thread/T1/reply");
+  write(window, reply(), "done");
+  button(view.querySelector(".file details.thread"), "Reply").click();
+  await refresh();
+  await refresh();
+  assert.equal(read(), 1);
+  await replied(said("<p>done</p>", { id: "PRRC_7" }));
+  assert.deepEqual([read(), reply().value, window.localStorage.getItem("writing:o/r/7")], [2, "", null], "read once, with nothing to send again");
+
+  // A review has the page read again itself, which says that it was sent.
+  const reviewed = holds("/api/pull/o/r/7/review");
+  const number = () => [...view.querySelectorAll(".file button.n")].find((b) => b.textContent === "3");
+  number().click();
+  write(window, view.querySelector(".file .thread:not(details) textarea"), "pending");
+  button(view.querySelector(".file"), "Add to review").click();
+  await settle(window);
+  button(view.querySelector("#review"), "Approve").click();
+  await refresh();
+  await reviewed({ state: "APPROVED" });
+  assert.deepEqual([read(), window.localStorage.getItem("pending:o/r/7")], [3, "[]"]);
+  assert.match(view.querySelector("#review").textContent, /You approved this\./);
+
+  // So does the box on a line, while other changes are chosen.
+  const posted = holds("/api/pull/o/r/7/line");
+  number().click();
+  write(window, view.querySelector(".file .thread:not(details) textarea"), "about line 3");
+  button(view.querySelector(".file"), "Comment").click();
+  await settle(window);
+  const select = view.querySelector(".range select");
+  select.value = c2;
+  select.dispatchEvent(new window.Event("change"));
+  await settle(window);
+  assert.ok(view.querySelector(".file textarea"));
+  await posted(said("<p>about line 3</p>", { id: "PRRC_9" }));
+  assert.match(view.querySelector(".file").textContent, /^c\.rs/);
+  assert.equal(window.localStorage.getItem("writing:o/r/7"), null);
+
+  // One that fails stays, and what another tab wrote meanwhile does too.
+  const failed = holds("/api/pull/o/r/7/comment");
+  const box = view.querySelector("#review textarea");
+  write(window, box, "first");
+  button(view.querySelector("#review"), "Comment").click();
+  await settle(window);
+  window.localStorage.setItem("writing:o/r/7", JSON.stringify({ review: "written in another tab" }));
+  window.dispatchEvent(new window.StorageEvent("storage", { key: "writing:o/r/7" }));
+  const waits = refresh();
+  await new Promise((done) => { setTimeout(done, 1050); });
+  await waits;
+  assert.match(view.querySelector(".unread").textContent, /^Refreshing once what you sent is answered\.$/);
+  await failed(said("<p>first</p>", { id: "IC_9" }));
+  assert.equal(view.querySelector(".unread"), null);
+  assert.equal(view.querySelector("#review textarea").value, "written in another tab");
+  assert.equal(sent.at(-1).body.body, "first");
+});
+
 test("what is being written stays when another box is opened, and when its lines or file are gone", async () => {
   const given = answers(pull({ headRefOid: COMMIT, changedFiles: 1, reviewThreads: { totalCount: 0, nodes: [] } }), [file("a.rs")]);
   const type = (window, box, text) => {

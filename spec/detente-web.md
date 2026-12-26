@@ -889,7 +889,9 @@ was pressed is gone, or hidden with the tree.
 A pull request read again on the page, by the banner, Refresh, "Resolve all", or a review sent with line
 comments, shows the same line of the same file as before at the same height, or the review when that was in
 sight. Where the line is gone it is the file, and where the file is, the start of the files. A reader who
-moves on while it is read stays there.
+moves on while it is read stays there. While something is being sent, reading the page again or choosing
+other changes waits for the answer, and says so after a second, so that what was sent is not in a box again.
+A box emptied as its text was sent leaves what another tab wrote in its place since.
 
 ### DWEB-105
 What is set on a pull request or an issue is in one fold, "Details", whose line says only what is set: the
