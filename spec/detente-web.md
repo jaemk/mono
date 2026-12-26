@@ -140,7 +140,8 @@ Tapping a line picks it and shows a Comment button at its end, and Edit where th
 (DWEB-92); tapping another line on the same
 side of the same hunk picks the lines between them, and tapping the one picked line lets it go.
 Comment opens a box to comment on what is picked, on the side it is on (a line's number opens
-it at once). The new
+it at once), and a tap on a line of that hunk then adds it to the lines commented on: the box moves under the last of
+them, and is still written in where it was. The new
 thread shows under the line, and is asked for by its comment (`/threads`), so it can be replied
 to and resolved at once; when it is not found, replying needs the page reloaded.
 
@@ -905,6 +906,7 @@ change" where one can be made (DWEB-25), Preview (DWEB-54), and Cancel, which as
 written or changed. It is one row at 360px, and
 only shows once a box that waits for an answer is written in. What sends the text is under the box, and
 Ctrl or Cmd with Enter presses the button that leads there, but for Approve: in the review box it comments.
+The box is as high as its text, up to a little less than half the screen.
 
 ### DWEB-109
 Code set in by 4 spaces a level is drawn on a phone as if by 2, as a tab is, or by the chosen tab width

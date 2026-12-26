@@ -5096,15 +5096,23 @@ test("a tap on a line picks it to comment on, alone or with the lines to another
   assert.deepEqual([picked(), a.querySelector(".pick")], [[], null]);
   const box = a.querySelector(".thread textarea");
   assert.equal(box.placeholder, "Comment on lines 1-3");
+  assert.equal(window.document.activeElement, box, "it is written in at once");
   // With the box open, a tap on its side of its hunk moves its lines; elsewhere it picks.
   tap(1);
   assert.equal(box.placeholder, "Comment on lines 1-3");
   button(a.querySelector(".thread"), "Cancel").click();
-  tap(1);
-  a.querySelector(".pick button").click();
-  assert.equal(a.querySelector(".thread textarea").placeholder, "Comment on line 2");
   tap(0);
-  assert.equal(a.querySelector(".thread textarea").placeholder, "Comment on lines 1-2");
+  a.querySelector(".pick button").click();
+  const next = a.querySelector(".thread textarea");
+  assert.equal(next.placeholder, "Comment on line 1");
+  // One being written in goes on where it was, under its last line.
+  write(window, next, "why so?");
+  next.setSelectionRange(3, 6);
+  next.blur();
+  tap(1);
+  assert.equal(next.closest(".thread").previousSibling, line(1));
+  assert.deepEqual([next.placeholder, next.value], ["Comment on lines 1-2", "why so?"]);
+  assert.deepEqual([window.document.activeElement, next.selectionStart, next.selectionEnd], [next, 3, 6]);
   tap(5);
   assert.deepEqual(picked(), [5]);
   // Selecting text is not a tap, nor is a range's files a place to comment.
@@ -6848,6 +6856,23 @@ test("an edit that was not saved is offered again, and one put back to what it w
   await settle(fourth.window);
   assert.equal(fourth.sent.at(-1).body.body, "");
   assert.equal(fourth.store(), null);
+});
+
+test("a box is as high as its text, by the script where the styles can not do it", async () => {
+  const opened = async (can) => {
+    const { view, window } = await page("/pr/o/r/7", answers(pull(), [file("a.rs")]), (w) => {
+      w.CSS.supports = (name) => can && name === "field-sizing";
+      Object.defineProperty(w.HTMLTextAreaElement.prototype, "scrollHeight", { get() { return 20 * this.value.split("\n").length; } });
+    });
+    const box = view.querySelector("#review textarea");
+    write(window, box, "one\ntwo\nthree\nfour");
+    return [box.style.height, () => write(window, box, "one"), box];
+  };
+  const [height, less, box] = await opened(false);
+  assert.equal(height, "82px");
+  less();
+  assert.equal(box.style.height, "22px");
+  assert.equal((await opened(true))[0], "");
 });
 
 test("what is written is marked up by a tap, and a suggestion made in any box on the head's lines", async () => {

@@ -3803,6 +3803,15 @@
       text.value = kept.get();
       text.addEventListener("input", () => kept.set(text.value));
     }
+    // It is as high as its text, by the styles where the browser can.
+    if (!window.CSS?.supports?.("field-sizing", "content")) {
+      for (const when of ["input", "focus"]) {
+        text.addEventListener(when, () => {
+          text.style.height = "auto";
+          text.style.height = `${text.scrollHeight + 2}px`;
+        });
+      }
+    }
     /** Empties the box, as when what was in it is sent. */
     const clear = () => {
       shown(false);
@@ -5064,8 +5073,14 @@
         draft.from = Math.min(draft.from, i);
         draft.to = Math.max(draft.to, i);
         draft.kept().set(text);
+        const [start, end] = [draft.box.selectionStart, draft.box.selectionEnd];
         lineAt.get(draft.to).after(draft.holder);
         draft.label();
+        // Moved, it is no longer what is written in.
+        if (!quiet) {
+          draft.box.focus();
+          draft.box.setSelectionRange(start, end);
+        }
         return draft;
       }
       for (const other of drafts) {
@@ -5114,7 +5129,7 @@
         kept.set(text);
       };
       const holder = el("div", { class: "thread" }, write.element);
-      d.holder = holder;
+      Object.assign(d, { holder, box: write.text });
       drafts.add(d);
       after.after(holder);
       if (!quiet) write.text.focus();

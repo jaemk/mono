@@ -894,6 +894,8 @@ textarea {
   border: 1px solid var(--line); border-radius: 8px; background: var(--bg);
 }
 .compose { padding: 8px 0; }
+/* As high as its text, while the keyboard leaves room for it. */
+.compose > textarea { field-sizing: content; max-height: 45vh; }
 /* Over a file, or a directory: what the reader wrote there is not committed. */
 .pad.unsent { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; justify-content: space-between; padding: 8px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
 .unsent > .buttons { margin: 0; }
