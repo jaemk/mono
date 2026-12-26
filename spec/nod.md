@@ -36,7 +36,8 @@ Someone without a session cookie who opens the first page gets a public page tha
   now, and no each show what happens next
 - how a request goes, with the amounts, waits, and days a new household starts with (NOD-10, NOD-11)
 - that each sets the other's rules, and what else nod does
-- what nod keeps, who can read it, and what deleting an account leaves (`#keeps`)
+- what nod keeps and who can read it (`#keeps`), in a few plain words, with the technical details and what
+  deleting an account leaves folded under them
 - links to start a household (NOD-6), to sign in, and to the guide to agents (NOD-70), and what to do with an
   invite link instead
 

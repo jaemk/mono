@@ -20,7 +20,10 @@ test("it leads to pages of the app, and to files that are there", () => {
     .map((n) => (n.getAttribute("href") || n.content).replace(/^(\/|\{)nod\}?\//, ""));
   assert.ok(files.includes("static/card.png") && files.includes("static/about.css"));
   for (const file of files) assert.ok(existsSync(new URL(file, assets)), file);
-  assert.ok(doc.getElementById("keeps"), "the account page leads there");
+  const keeps = doc.getElementById("keeps");
+  assert.ok(keeps, "the account page leads there");
+  // the technical part is there for whoever opens it
+  assert.equal(keeps.querySelector("details:not([open]) > summary").textContent, "The technical details");
 });
 
 test("each answer to the request to try has a name and an outcome", () => {
