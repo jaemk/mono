@@ -1155,7 +1155,7 @@ test("what waits for a review does not say so of each, and a file says only what
   const files = [file("src/long_name.rs", { deletions: 0 }), file("b.rs", { additions: 0 }), file("c.rs", { additions: 0, deletions: 0 })];
   const read = await page("/pr/o/r/7", answers(pull(), files));
   const heads = [...read.view.querySelectorAll(".file > .head > button:first-child")];
-  assert.deepEqual(heads.map((h) => h.textContent.replace("viewed", "")), ["src/long_name.rs+3", "b.rs-2", "c.rs+0"]);
+  assert.deepEqual(heads.map((h) => h.textContent.replace("viewed", "")), ["src/long_name.rs+3", "b.rs-2", "c.rs"]);
   // It breaks where a word in it ends.
   assert.equal(heads[0].querySelector(".path").innerHTML, '<span class="muted">src/<wbr></span>long_<wbr>name.<wbr>rs');
 });
@@ -1407,7 +1407,7 @@ test("files show in one scroll with their threads, viewed ones closed", async ()
   const closed = (f) => f.querySelector(".diff").hidden;
   assert.deepEqual([closed(a), closed(b), closed(logo)], [false, true, true]);
   logo.querySelector("button").click();
-  assert.match(logo.querySelector(".diff").textContent, /binary or too large/);
+  assert.match(logo.querySelector(".diff").textContent, /The file is empty or binary\. Open on GitHub/);
   a.querySelector("button").click();
   assert.equal(closed(a), true);
   assert.match(view.textContent, /2 more review threads are on GitHub/);
@@ -5316,6 +5316,18 @@ test("a link to a line that hidden whitespace leaves out shows it as it changed"
   assert.deepEqual([marked(), scrolled.at(-1), b()], [[], before, before]);
 });
 
+test("a changed file says that it is new, deleted, or renamed", async () => {
+  const none = { patch: undefined, additions: 0, deletions: 0 };
+  const files = [file("a.rs"), file("new.rs", { status: "added", deletions: 0 }), file("gone.rs", { status: "removed", additions: 0 }), file(".gitkeep", { ...none, status: "removed" }),
+    file("now.rs", { ...none, status: "renamed", from: "was.rs" }), file("logo.png", none)];
+  const wanted = ["+3 -2", "new+3", "deleted-2", "deleted", "renamed", ""];
+  const facts = (view) => ["section.file .head .facts", ".files .to .facts"].map((at) => [...view.querySelectorAll(at)].map((f) => f.textContent));
+  const { view } = await page("/pr/o/r/7", answers(pull({ id: "P1", reviewThreads: { totalCount: 0, nodes: [] } }), files));
+  assert.deepEqual(facts(view), [wanted, wanted]);
+  const one = { title: "fix", author: "ann", date: when, head: COMMIT, base: "b".repeat(40), url: "https://github.com/o/r/commit/c", commits: [], files };
+  assert.deepEqual(facts((await page("/commit/o/r/abc1234", { "/api/repo/o/r/changes?to=abc1234": one })).view), [wanted, wanted]);
+});
+
 test("a commit's files open what the diff leaves out, and more of a diff is told", async () => {
   const one = { title: "fix", author: "ann", date: when, head: COMMIT, base: "b".repeat(40), url: "https://github.com/o/r/commit/c", commits: [],
     files: [file("a.rs"), file("big.bin", { patch: undefined }), file("old.bin", { patch: undefined, status: "removed" }), file("same.rs", { patch: undefined, status: "renamed", from: "was.rs", additions: 0, deletions: 0 })] };
@@ -5342,6 +5354,7 @@ test("a commit's files open what the diff leaves out, and more of a diff is told
   assert.equal(a.querySelector(".diff").hidden, false);
 
   for (const f of [big, old, same]) f.querySelector("button").click();
+  assert.equal(big.querySelector(".note").textContent, "GitHub gives no diff: too many lines changed. Open on GitHub");
   assert.equal(big.querySelector(".note a").href, `https://github.com/o/r/blob/${COMMIT}/big.bin`);
   assert.equal(old.querySelector(".note a").href, "https://github.com/o/r");
   assert.deepEqual([same.querySelector(".note").textContent, same.querySelector(".note a")], ["Renamed without changes.", null]);

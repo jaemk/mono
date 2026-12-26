@@ -1062,3 +1062,7 @@ once it is used, one is back there, or one has read on by two screens. The brows
 The review's box says how many comments go with it, and how many do not: those written on an older commit (DWEB-26),
 and those not finished, replies included. Under that is a row for each, with its file, its lines, and how it starts or
 why it stays, which leads to it. From the sixth on they are folded.
+
+### DWEB-142
+A changed file says beside its counts, in its head and in the list of the files, that it is new, deleted, or renamed.
+One of which no lines changed has no counts, and says where its diff would be that it is empty or binary.
