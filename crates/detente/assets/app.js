@@ -755,15 +755,15 @@
   /**
    * Asks `question` in place of the buttons of `row`, with `yes` and a way back, and runs `run`
    * when it is `yes`. In the page, as a dialog may be suppressed. It has the focus, so that it is
-   * read out, and gives it back to the button pressed.
+   * read out, and gives it back to the button pressed. `what` it is about shows over it.
    */
-  function sure(row, question, yes, run) {
+  function sure(row, question, yes, run, what = null) {
     const from = pressed;
     const back = () => {
       asked.replaceWith(row);
       from?.focus({ preventScroll: true });
     };
-    const asked = el("div", { class: "buttons sure", role: "group", tabindex: "-1", "aria-label": question }, el("span", {}, parted(question)),
+    const asked = el("div", { class: "buttons sure", role: "group", tabindex: "-1", "aria-label": question }, what, el("span", {}, parted(question)),
       el("button", { type: "button", class: "primary", on: { click: () => {
         back();
         run();
@@ -2084,24 +2084,53 @@
     CONFUSED: "\u{1F615}", HEART: "\u{2764}\u{FE0F}", ROCKET: "\u{1F680}", EYES: "\u{1F440}",
   };
 
-  /** The text of the first suggestion in a comment's markdown, or null: "" removes the lines. */
+  const COMMENTED = /-->/;
+  /**
+   * What starts lines that are HTML and not Markdown, and what ends them. Browsers end some later than
+   * GitHub's Markdown does, and what they do not draw could stand after it.
+   */
+  const HTML = [
+    [/^<(?:pre|script|style|textarea|iframe|noembed|noframes|noscript|select|svg|template|title|xmp)(?=[\s/>]|$)(?!.*<\/)/i,
+      /<\/(?:pre|script|style|textarea|iframe|noembed|noframes|noscript|select|svg|template|title|xmp)/i],
+    [/^<\?(?!.*\?>)/, /\?>/], [/^<![a-z](?!.*>)/i, />/], [/^<!\[CDATA\[(?!.*\]\]>)/, /\]\]>/],
+    // Those of a block, or a tag alone on its line, up to an empty line.
+    [new RegExp("^</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|"
+      + "fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6r]|head|header|html|legend|li|link|main|menu|menuitem|nav|ol|optgroup|"
+      + "option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|tr|track|ul)(?=[\\s/>]|$)|^</?[a-z][\\w-]*(?:\\s[^<>]*)?/?>\\s*$", "i"), /^\s*$/],
+  ];
+
+  /**
+   * The text of the suggestion in a comment's markdown, "" when it removes the lines, or null: where there is more
+   * than one, and where it does not show, as one in an HTML comment.
+   */
   function suggestionOf(body) {
     // Read as Markdown is: a block ends at a fence as long as its own, so one of four
     // backticks can hold one of three.
-    let block = null;
+    let [block, until, count, text] = [null, null, 0, null];
     for (const line of (body || "").replace(/\r\n/g, "\n").split("\n")) {
       const fence = /^( {0,3})(`{3,}|~{3,})(.*)$/.exec(line);
-      if (!block) {
-        // Backticks after the fence make it code in a line of text.
-        if (fence && !(fence[2][0] === "`" && fence[3].includes("`"))) {
-          block = { indent: fence[1].length, fence: fence[2], ours: /^\s*suggestion\b/.test(fence[3]), lines: [] };
-        }
-      } else if (fence && fence[2].startsWith(block.fence) && !fence[3].trim()) {
-        if (block.ours) return block.lines.map((l) => `${l}\n`).join("");
-        block = null;
-      } else block.lines.push(line.replace(new RegExp(`^ {0,${block.indent}}`), ""));
+      if (block) {
+        if (fence && fence[2].startsWith(block.fence) && !fence[3].trim()) {
+          if (block.ours) text = block.lines.map((l) => `${l}\n`).join("");
+          block = null;
+        } else block.lines.push(line.replace(new RegExp(`^ {0,${block.indent}}`), ""));
+        continue;
+      }
+      // One that is hidden, or in a list, is another too.
+      if (/^(?:\s|[-*+]\s|\d{1,9}[.)]\s)*(?:`{3,}|~{3,})\s*suggestion\b/.test(line)) count += 1;
+      // Backticks after the fence make it code in a line of text.
+      if (!until && fence && !(fence[2][0] === "`" && fence[3].includes("`"))) {
+        block = { indent: fence[1].length, fence: fence[2], ours: /^\s*suggestion\b/.test(fence[3]), lines: [] };
+        continue;
+      }
+      const bare = line.replace(/^(?:[\s>]|[-*+]\s|\d{1,9}[.)]\s)+/, "");
+      const raw = until || HTML.find(([from]) => from.test(bare))?.[1];
+      const read = raw ? line : line.replace(/`[^`]+`/g, "");
+      // A comment goes on over an empty line, also one begun in what that ends.
+      if (read.lastIndexOf("<!--") > read.lastIndexOf("-->")) until = COMMENTED;
+      else until = until?.test(line) ? null : raw || null;
     }
-    return null;
+    return count === 1 ? text : null;
   }
 
   /** `code` as a block of `kind`, in a fence longer than any it holds. */
@@ -2143,15 +2172,30 @@
       }
       draw();
     };
-    const all = el("button", { type: "button", class: "primary", on: { click: () => act([all], status, () => commit([...waiting.values()])) } });
-    const box = el("div", { class: "batch", hidden: true }, label, all, status);
+    const spot = ({ start, end }) => (start === end ? `line ${start}` : `lines ${start}-${end}`);
+    /** Asks in place of `row` whether to commit `some`, whose lines it shows as they will be, and where unless it is at them. */
+    const ask = (row, some, run, there = false) => {
+      const [one, more] = some;
+      const puts = some.map((s) => [!there && el("div", { class: "small" }, `${s.path}, ${spot(s)}${s.text ? "" : ", removed"}`),
+        s.text && el("pre", { class: "put" }, s.text)]);
+      sure(row, more ? `Commit these ${some.length} suggestions?` : one.text ? `Put this in place of ${spot(one)}?` : `Remove ${spot(one)}?`,
+        "Commit", run, el("div", { class: "puts" }, puts));
+    };
+    const all = el("button", { type: "button", class: "primary", on: { click: () => {
+      const some = [...waiting.values()];
+      ask(row, some, () => act([all], status, () => commit(some)));
+    } } });
+    const row = el("div", { class: "buttons" }, label, all);
+    const box = el("div", { class: "batch", hidden: true }, row, status);
     const draw = () => {
+      // What was asked was of those there were.
+      box.replaceChildren(row, status);
       box.hidden = !waiting.size;
       label.textContent = `${plural(waiting.size, "suggestion")} to commit`;
       all.textContent = "Commit as one";
     };
     return {
-      box, commit,
+      box, commit, ask,
       has: (s) => waiting.has(s.id),
       toggle(s) {
         if (!waiting.delete(s.id)) waiting.set(s.id, s);
@@ -2337,7 +2381,8 @@
         batched();
       } } });
       batched();
-      const apply = el("button", { type: "button", on: { click: () => act([apply, later], status, () => batch.commit([suggestion])) } }, "Commit suggestion");
+      const apply = el("button", { type: "button", on: { click: () =>
+        batch.ask(acts, [suggestion], () => act([apply, later], status, () => batch.commit([suggestion])), true) } }, "Commit suggestion");
       const both = el("span", { class: "buttons" }, apply, later);
       batch.shown(suggestion);
       acts.append(both);

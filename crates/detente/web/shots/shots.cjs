@@ -97,6 +97,7 @@ const SINCE = (() => {
 
 // One held up: by a check its base asks for, a review, and the base's own commits.
 const HELD = 15240;
+const SUGGESTED = "```suggestion\n\t// Named so that the account is told of when no token is found for it, however long the line is.\n\tif err := opts.Check(account); err != nil {\n\t\treturn err\n\t}\n```";
 const [checked] = fixture.pull.commits.nodes;
 const held = () => {
   const { contexts } = checked.commit.statusCheckRollup;
@@ -105,13 +106,14 @@ const held = () => {
   const [first, ...threads] = fixture.pull.reviewThreads.nodes;
   // One waits for the reader, who asked in it.
   const [asked] = first.comments.nodes;
+  const suggests = { ...first, comments: { totalCount: 1, nodes: [{ ...asked, id: "PRRC_s", body: SUGGESTED }] } };
   const open = threads.findIndex((t) => !t.isResolved);
   if (open >= 0) threads[open] = { ...threads[open], comments: { totalCount: 2, nodes: [{ ...asked, author: { login: "me" } }, asked] } };
   const rollup = (more) => ({ totalCount: COMMITS.length, nodes: [{ commit: { statusCheckRollup: { state: "FAILURE", contexts: { totalCount: nodes.length, nodes: more } } } }] });
   return { ...fixture.pull, number: HELD, mergeStateStatus: "BLOCKED", reviewDecision: "REVIEW_REQUIRED", viewerCanUpdate: true, viewerCanEnableAutoMerge: true, viewerCanUpdateBranch: true,
     commits: rollup(nodes), required: rollup([{ databaseId: 77, isRequired: true }]), repository: { ...RULES, viewerDefaultMergeMethod: "SQUASH" },
     reviews: { totalCount: 1, nodes: [{ id: "PRR_9", state: "PENDING", bodyHTML: "", createdAt: fixture.pull.createdAt, author: { login: "bo" } }] },
-    reviewThreads: { totalCount: threads.length + 2, nodes: [first, { ...first, id: "PRRT_was", isOutdated: true, line: null }, ...threads] },
+    reviewThreads: { totalCount: threads.length + 2, nodes: [suggests, { ...first, id: "PRRT_was", isOutdated: true, line: null }, ...threads] },
     labels: { nodes: [{ name: "enhancement", color: "a2eeef" }, { name: "gh-skill", color: "5319e7" }] },
     latestReviews: { nodes: [{ databaseId: 8, state: "COMMENTED", author: { __typename: "Bot", login: "copilot-pull-request-reviewer" } }] }, latestOpinionatedReviews: null };
 };
@@ -632,6 +634,15 @@ function answer(url) {
   await shot("file-menu");
   await page.locator(".head > .sheet button", { hasText: "Resolve all" }).click();
   await shot("file-asked");
+  await page.getByRole("button", { name: "Commit suggestion" }).first().click();
+  await page.locator(".thread .sure").evaluate((e) => e.scrollIntoView({ block: "center" }));
+  await shot("suggestion-asked");
+  await page.locator(".thread .sure").getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Add to batch" }).first().click();
+  await page.getByRole("button", { name: "Commit as one" }).click();
+  await shot("batch-asked");
+  await page.locator(".batch").getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Remove from batch" }).first().click();
   await page.locator(".mark").first().evaluate((e) => e.scrollIntoView({ block: "center" }));
   await shot("file-end");
   await to("#merge");

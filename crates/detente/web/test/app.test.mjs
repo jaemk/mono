@@ -3378,6 +3378,7 @@ test("what was done to the files stays when another range was shown between", as
   assert.match(view.querySelector(".batch").textContent, /1 suggestion to commit/);
   assert.ok(button(threads[1], "Remove from batch"));
   await press(view.querySelector(".batch"), "Commit as one");
+  await press(view.querySelector(".batch"), "Commit");
   assert.ok(button(threads[1], "Committed"));
   await pick(c2);
   await pick("");
@@ -3695,12 +3696,18 @@ test("comments are reacted to, edited, deleted, and their suggestions committed"
 
   const apply = button(box, "Commit suggestion");
   apply.click();
+  // It is committed once its lines were shown.
+  const asks = box.querySelector(".sure");
+  assert.match(asks.textContent, /^fixed\nPut this in place of lines 1-2\?CommitCancel$/);
+  assert.equal(sent.at(-1).url, "/api/comment/PRRC_1/react");
+  button(asks, "Commit").click();
   await settle(window);
   assert.deepEqual(sent.at(-1).body, { commit: COMMIT, items: [{ path: "a.rs", start: 1, end: 2, text: "fixed\n" }] });
   assert.match(box.textContent, /The branch has new commits/);
   assert.equal(apply.disabled, false);
   given["/api/pull/o/r/7/suggestions"] = { commit: "d".repeat(40) };
   apply.click();
+  button(box, "Commit").click();
   await settle(window);
   assert.deepEqual([button(box, "Commit suggestion"), button(box, "Committed").disabled], [undefined, true]);
 
@@ -4594,6 +4601,7 @@ test("a commit made here is not told of as another's", async () => {
   look(COMMIT);
   const before = held.head;
   button(view, "Commit suggestion").click();
+  button(view, "Commit").click();
   before();
   await settle(window);
   // Made, before the page is told that it is.
@@ -9742,10 +9750,36 @@ test("a suggestion holding code blocks is read and written whole", async () => {
   assert.equal(of("  ```suggestion\n    x\n  ```"), "  x\n");
   assert.equal(of("```suggestion\n```"), "", "the lines are taken out");
   assert.equal(of("```rust\nx\n```\n```suggestion\ny\n```"), "y\n");
+  assert.equal(of("> ```suggestion\n> x\n> ```\n\n```suggestion\ny\n```"), "y\n", "one that is quoted is another's");
   // Shown as text, not suggested.
   for (const text of ["````md\n```suggestion\nx\n```\n````", "> ```suggestion\n> x\n> ```", "write ```suggestion x``` there", "```suggestion\nx", "", null]) {
     assert.equal(of(text), null, text);
   }
+});
+
+test("a suggestion that does not show, or is one of several, is not offered", async () => {
+  const { made } = await page("/", { "/api/me": [401, {}], "/api/pulls": [401, {}] });
+  const of = made.suggestionOf;
+  const y = "```suggestion\ny\n```";
+  for (const text of [
+    `Looks good.\n<!--\n${y}\n-->`, `Looks good.\n\n<!-- a --> <!-- b\n\n${y}\n\n-->`, `- <!--\n  ${y.replaceAll("\n", "\n  ")}\n  -->`,
+    `<div>\n${y}\n</div>`, `<br>\n${y}`, `<div> \`<!--\` \n\n${y}\n\n-->`, `<div>\n<!--\n\n${y}\n\n-->`, `<script>\n\n${y}\n\n</script>`, `<?\n>\n${y}\n?>`,
+    // A comment never ended goes on to the end.
+    `<!--\n${y}`,
+  ]) {
+    assert.equal(of(text), null, text);
+    // Beside one that shows neither is, as which of them is meant can not be told.
+    assert.equal(of(`\`\`\`suggestion\nx\n\`\`\`\n${text}`), null, text);
+  }
+  assert.equal(of(`${y}\n\n- \`\`\`suggestion\n  x\n  \`\`\``), null);
+  for (const text of [
+    `<!-- a note -->\n${y}`, `<!--\na note\n-->\n${y}`, `write \`<!--\` here:\n${y}`, `<details>\n\n${y}\n\n</details>`, `<pre>x</pre>\n${y}`,
+    `use <b>this</b>\n${y}`, `see <https://a.b/c>\n${y}`, `a list:\n1. one\n2. two\n\n${y}\n<!-- done`,
+  ]) assert.equal(of(text), "y\n", text);
+  // However it is written it is read at once.
+  const from = Date.now();
+  for (const part of ["<!--", "`", "<a ", "- ", "> ", "<!-- --> "]) of(part.repeat(65536 / part.length));
+  assert.ok(Date.now() - from < 1000);
 });
 
 test("several suggestions are one commit, and later ones move with the lines committed", async () => {
@@ -9764,9 +9798,14 @@ test("several suggestions are one commit, and later ones move with the lines com
   button(boxes[1], "Add to batch").click();
   button(boxes[2], "Add to batch").click();
   assert.match(strip.textContent, /3 suggestions to commit/);
+  button(strip, "Commit as one").click();
+  assert.match(strip.textContent, /a\.rs, lines 1-2one\nmore\na\.rs, line 3a\nb\nc\na\.rs, line 21, removedCommit these 3 suggestions\?/);
+  // What is asked is of those that were shown.
   button(boxes[2], "Remove from batch").click();
+  assert.equal(strip.querySelector(".sure"), null);
   assert.match(strip.textContent, /2 suggestions to commit/);
   button(strip, "Commit as one").click();
+  button(strip, "Commit").click();
   await settle(window);
   assert.deepEqual(sent.at(-1).body, { commit: COMMIT, items: [
     { path: "a.rs", start: 1, end: 2, text: "one\nmore\n" }, { path: "a.rs", start: 3, end: 3, text: "a\nb\nc\n" }] });
@@ -9775,11 +9814,14 @@ test("several suggestions are one commit, and later ones move with the lines com
   // Two lines were added above it, and the branch is at the commit made.
   given["/api/pull/o/r/7/suggestions"] = { commit: second };
   button(boxes[2], "Commit suggestion").click();
+  assert.match(boxes[2].querySelector(".sure").textContent, /^Remove line 21\?/);
+  button(boxes[2], "Commit").click();
   await settle(window);
   assert.deepEqual(sent.at(-1).body, { commit: first, items: [{ path: "a.rs", start: 23, end: 23, text: "" }] });
   // Another for the same lines is not sent.
   const before = sent.length;
   button(boxes[3], "Commit suggestion").click();
+  button(boxes[3], "Commit").click();
   await settle(window);
   assert.equal(sent.length, before);
   assert.match(boxes[3].textContent, /Another suggestion for these lines was committed/);
