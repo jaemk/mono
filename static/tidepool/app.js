@@ -248,7 +248,7 @@ function paint(at, passed, part, live) {
   const tide = show.opening ? 0 : sim.sea(show.time);
   const sea = Math.max(0, tide) * real;
   const swell = sim.swell(show.time);
-  const flood = smooth(0, 220, sea);
+  const flood = smooth(0, 120, sea);
   const lights = light(show.time);
   if (real < 1) {
     lights.lamp *= real;
@@ -413,7 +413,7 @@ function hint(time) {
   const mouse = matchMedia("(hover: hover)").matches;
   const meet = `${mouse ? "Click" : "Tap"} an animal to see what it's doing.`;
   if (sim.sun(time) > -4) return meet;
-  return `${meet} It's dark in Boston, so a lamp follows your ${mouse ? "pointer" : "finger"}.`;
+  return `${meet} It's dark at the pond, so a lamp follows your ${mouse ? "pointer" : "finger"}.`;
 }
 
 function refreshLog() {
@@ -678,7 +678,7 @@ function drawTide() {
     low = Math.min(low, sea);
     high = Math.max(high, sea);
   }
-  const y = (sea) => ((high + 250 - sea) / (high - low + 400)) * 100;
+  const y = (sea) => ((high + 60 - sea) / (high - low + 100)) * 100;
   const line = points.map(([minute, sea]) => `${minute},${y(sea).toFixed(2)}`).join("L");
   svg.setAttribute("viewBox", `0 0 ${minutes} 100`);
   svg.querySelector(".line").setAttribute("d", `M${line}`);

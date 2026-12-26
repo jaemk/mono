@@ -67,11 +67,12 @@ const PERIWINKLE = [
   ["#4d5140", "#7f8464", "#2b2e24"],
   ["#6b5f55", "#a39584", "#3b342e"],
 ];
+// Oyster drills.
 const WHELK = [
-  ["#c9c0ab", "#efe8d7", "#8b8270"],
-  ["#b98f4a", "#e0bd76", "#75572a"],
-  ["#6e4a34", "#d8c7a8", "#40291c"],
-  ["#a7a08f", "#d9d3c2", "#6a6455"],
+  ["#8f8877", "#c4bda9", "#565042"],
+  ["#a08a62", "#cdb88c", "#5f4e33"],
+  ["#7a6c60", "#b0a090", "#453a32"],
+  ["#99968a", "#cfccbf", "#5e5b50"],
 ];
 
 /** A snail shell 100 long, mouth to the right, tip to the left. */
@@ -82,11 +83,11 @@ function snail(kind, variant) {
     // Whorls, from the last and largest to the tip.
     const whorls = whelk
       ? [
-          [16, 0, 33],
-          [-9, -3, 25],
-          [-26, -4, 17],
-          [-38, -3, 10],
-          [-46, -2, 5.5],
+          [18, 0, 29],
+          [-6, -2, 23.5],
+          [-23, -3, 17],
+          [-36, -3, 11],
+          [-46, -2, 6.5],
         ]
       : [
           [11, 3, 38],
@@ -107,13 +108,29 @@ function snail(kind, variant) {
       // Bands around the whorl.
       c.save();
       c.clip();
-      c.globalAlpha = whelk && variant === 2 ? 0.75 : 0.3;
-      c.strokeStyle = whelk && variant === 2 ? light : dark;
-      c.lineWidth = r * (whelk ? 0.13 : 0.06);
+      c.globalAlpha = 0.3;
+      c.strokeStyle = dark;
+      c.lineWidth = r * 0.06;
       for (let band = -2; band <= 2; band++) {
         c.beginPath();
         c.ellipse(x - r * 1.5, y, r * (1.5 + band * 0.32), r * 1.5, 0, -1.2, 1.2);
         c.stroke();
+      }
+      if (whelk) {
+        // The ribs of a drill, along the shell, each lit on one side.
+        for (let rib = -3; rib <= 3; rib++)
+          for (const [color, off] of [
+            [dark, 0.06],
+            [light, -0.03],
+          ]) {
+            c.globalAlpha = 0.42;
+            c.strokeStyle = color;
+            c.lineWidth = r * 0.1;
+            c.beginPath();
+            c.moveTo(x - r, y + r * (rib * 0.2 + off));
+            c.quadraticCurveTo(x, y + r * (rib * 0.32 + off), x + r * 1.2, y + r * (rib * 0.24 + off));
+            c.stroke();
+          }
       }
       c.restore();
     }
@@ -121,9 +138,9 @@ function snail(kind, variant) {
     c.strokeStyle = whelk ? "#efe6d2" : "#b3a894";
     c.lineWidth = 3;
     c.beginPath();
-    c.ellipse(20, 3, whelk ? 31 : 29, whelk ? 25 : 32, 0.1, -0.9, 0.9);
+    c.ellipse(20, whelk ? 1 : 3, 29, whelk ? 22 : 32, 0.1, -0.9, 0.9);
     c.stroke();
-    speckle(c, variant + 40, 14, 34, "rgba(255,255,255,0.13)", 2);
+    if (!whelk) speckle(c, variant + 40, 14, 34, "rgba(255,255,255,0.13)", 2);
   });
 }
 
@@ -478,39 +495,37 @@ const draw = {
 
   urchin(c, a, scene) {
     const r = a.size / 2;
-    const count = 76;
+    // Fewer and thicker spines than a green urchin has.
+    const count = 62;
     const push = surge(scene, a.x, a.y) * 0.05;
     for (const layer of [0, 1]) {
-      c.strokeStyle = layer ? "#93a06b" : "#4c5a3a";
-      c.lineWidth = r * (layer ? 0.036 : 0.05);
+      c.strokeStyle = layer ? "#86546f" : "#3d2236";
+      c.lineCap = "round";
+      c.lineWidth = r * (layer ? 0.045 : 0.062);
       c.beginPath();
       for (let i = layer; i < count; i += 2) {
         const turn = (i / count) * TAU + 0.05 * sin(scene.time * 0.5 + i * 1.7 + a.id);
         const long = r * (layer ? 0.86 : 1) * (0.86 + 0.18 * dice(a.id, i));
-        const from = r * (layer ? 0.16 : 0.45);
+        const from = r * (layer ? 0.24 : 0.45);
         c.moveTo(cos(turn) * from, sin(turn) * from);
         c.lineTo(cos(turn + push) * long, sin(turn + push) * long);
       }
       c.stroke();
       if (!layer) {
         const shade = c.createRadialGradient(-r * 0.15, -r * 0.2, 0, 0, 0, r * 0.62);
-        shade.addColorStop(0, "#8e8f6a");
-        shade.addColorStop(1, "#39422c");
+        shade.addColorStop(0, "#76475f");
+        shade.addColorStop(1, "#28141f");
         c.fillStyle = shade;
         c.beginPath();
-        c.arc(0, 0, r * 0.6, 0, TAU);
+        c.arc(0, 0, r * 0.54, 0, TAU);
         c.fill();
       }
     }
-    // Green urchins carry bits of shell around.
-    for (let i = 0; i < 4; i++) {
-      const turn = dice(a.id, 200 + i) * TAU;
-      const out = r * (0.2 + 0.45 * dice(a.id, 210 + i));
-      c.fillStyle = ["#d8d2c4", "#6f6a88", "#c7a9a2", "#a7a58f"][i];
-      c.beginPath();
-      c.ellipse(cos(turn) * out, sin(turn) * out, r * 0.15, r * 0.09, turn * 3, 0, TAU);
-      c.fill();
-    }
+    // The bare top.
+    c.fillStyle = "#4a2a3d";
+    c.beginPath();
+    c.arc(0, 0, r * 0.1, 0, TAU);
+    c.fill();
   },
 
   star(c, a, scene) {
@@ -914,44 +929,81 @@ const draw = {
   fish(c, a, scene) {
     c.rotate(a.heading);
     const long = a.size;
+    // A mummichog: stout, blunt at both ends, and barred if it is a male.
+    const male = dice(a.id, 6) < 0.5;
+    const [back, flank, belly] = male
+      ? ["#3f4426", "#5f6636", "#b39a45"]
+      : ["#59563c", "#7d7855", "#aaa27c"];
     const points = 18;
-    const swim = a.moving ? 1 : 0.16;
-    const hiding = a.doing === "hide" ? 0.5 : 0.18;
+    const swim = a.moving ? 1 : 0.2;
     const spine = [];
     for (let i = 0; i <= points; i++) {
       const t = i / points;
-      const wave = sin(t * 7 - scene.time * (a.moving ? 14 : 1.1) + a.id) * long * 0.045 * t * swim;
-      const rest = sin(t * 3.4 + dice(a.id, 6) * TAU) * long * hiding * t * 0.45 * (1 - swim * 0.6);
-      spine.push([long * (0.5 - t), wave + rest]);
+      const wave = sin(t * 4.5 - scene.time * (a.moving ? 15 : 1.6) + a.id) * long * 0.06 * t * t * swim;
+      spine.push([long * (0.5 - t * 0.84), wave]);
     }
-    const width = (t) => long * 0.052 * (t < 0.12 ? 0.62 + t * 3.2 : 1 - (t - 0.12) * 0.72);
+    // Half as wide as this at each point, from the snout to the root of the tail.
+    const width = (t) => long * 0.112 * Math.sqrt(Math.min(1, 0.16 + t * 4.2)) * (1 - 0.66 * max(0, t - 0.25) ** 0.9);
     const ribbon = (k, color) => {
       c.fillStyle = color;
       c.beginPath();
       spine.forEach(([x, y], i) => c.lineTo(x, y - width(i / points) * k));
+      const [[nx, ny], [ex, ey]] = [spine[0], spine[points]];
+      c.quadraticCurveTo(ex - long * 0.05 * k, ey, ex, ey + width(1) * k);
       [...spine].reverse().forEach(([x, y], i) => c.lineTo(x, y + width(1 - i / points) * k));
-      c.closePath();
+      c.quadraticCurveTo(nx + long * 0.055 * k, ny, nx, ny - width(0) * k);
       c.fill();
     };
-    ribbon(1.35, "rgba(150,132,84,0.5)");
-    ribbon(1, "#6f5b36");
-    ribbon(0.5, "#8c7648");
-    // A row of dark spots, each in a pale ring.
-    for (let i = 3; i < points; i += 1.35) {
-      const [x, y] = spine[Math.floor(i)];
-      c.fillStyle = "#d9c793";
+    // The fins, which let light through.
+    c.fillStyle = belly;
+    c.globalAlpha = 0.55;
+    const [tx, ty] = spine[points];
+    const flick = (ty - spine[points - 3][1]) * 1.4;
+    c.beginPath();
+    c.moveTo(tx + long * 0.02, ty - width(1) * 0.8);
+    c.quadraticCurveTo(tx - long * 0.1, ty - long * 0.085 + flick, tx - long * 0.155, ty + flick);
+    c.quadraticCurveTo(tx - long * 0.1, ty + long * 0.085 + flick, tx + long * 0.02, ty + width(1) * 0.8);
+    c.fill();
+    for (const side of [1, -1]) {
+      const fan = 0.2 * sin(scene.time * (a.moving ? 9 : 3) + a.id + side);
       c.beginPath();
-      c.arc(x, y, long * 0.0155, 0, TAU);
-      c.fill();
-      c.fillStyle = "#1d1710";
-      c.beginPath();
-      c.arc(x, y, long * 0.0105, 0, TAU);
+      c.ellipse(long * 0.17, side * long * 0.125, long * 0.075, long * 0.035, side * (2.45 + fan), 0, TAU);
       c.fill();
     }
-    c.fillStyle = "#17120c";
-    for (const side of [1, -1]) {
+    c.globalAlpha = 1;
+    ribbon(1, belly);
+    ribbon(0.86, flank);
+    if (male) {
+      // Silver bars down the sides.
+      c.strokeStyle = "rgba(214,218,190,0.6)";
+      c.lineWidth = long * 0.011;
       c.beginPath();
-      c.arc(long * 0.455, spine[1][1] + side * long * 0.022, long * 0.009, 0, TAU);
+      for (let i = 6; i < points; i++) {
+        const [x, y] = spine[i];
+        const wide = width(i / points);
+        for (const side of [1, -1]) {
+          c.moveTo(x, y + side * wide * 0.42);
+          c.lineTo(x - long * 0.006, y + side * wide * 0.92);
+        }
+      }
+      c.stroke();
+    }
+    ribbon(0.45, back);
+    // The fin on its back, seen from above.
+    c.strokeStyle = flank;
+    c.lineWidth = long * 0.014;
+    c.lineCap = "round";
+    c.beginPath();
+    for (const [x, y] of spine.slice(10, 15)) c.lineTo(x, y);
+    c.stroke();
+    for (const side of [1, -1]) {
+      c.fillStyle = "#c9b45c";
+      c.beginPath();
+      c.arc(long * 0.42, spine[2][1] + side * long * 0.072, long * 0.021, 0, TAU);
+      c.fill();
+      c.fillStyle = "#14110b";
+      c.beginPath();
+      c.arc(long * 0.422, spine[2][1] + side * long * 0.075, long * 0.013, 0, TAU);
       c.fill();
     }
   },

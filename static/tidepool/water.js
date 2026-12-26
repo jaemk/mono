@@ -41,8 +41,8 @@ float rough(vec2 p) {
   return sum;
 }`;
 
-// Roxbury puddingstone: pebbles of many rocks in a gray cement. It is what
-// much of the shore of Boston Harbor is made of.
+// Granite boulders with cobbles around them, which the glacier left along this
+// coast and people piled up beside the breachway.
 const ROCK = `#version 300 es
 precision highp float;
 in vec2 at;
@@ -70,30 +70,42 @@ vec3 pebbles(vec2 p, float share) {
     }
   return found;
 }
-vec3 stone(float n) {
-  if (n < 0.24) return vec3(0.52, 0.47, 0.45);
-  if (n < 0.42) return vec3(0.60, 0.44, 0.40);
-  if (n < 0.56) return vec3(0.42, 0.44, 0.45);
-  if (n < 0.68) return vec3(0.66, 0.60, 0.51);
-  if (n < 0.80) return vec3(0.45, 0.48, 0.43);
-  if (n < 0.92) return vec3(0.38, 0.33, 0.35);
-  return vec3(0.76, 0.73, 0.69);
+// Feldspar, quartz, and flakes of black mica. n is what sets one stone apart
+// from the next: pink or gray, light or dark, and now and then with bands.
+vec3 granite(vec2 p, float n) {
+  vec3 feldspar = mix(vec3(0.60, 0.58, 0.55), vec3(0.68, 0.50, 0.43), smoothstep(0.35, 0.75, n));
+  float grain = noise(p * 0.55 + n * 70.0);
+  vec3 made = mix(feldspar * 0.86, feldspar * 1.12, smoothstep(0.35, 0.65, grain));
+  made = mix(made, vec3(0.50, 0.50, 0.51), 0.7 * smoothstep(0.62, 0.74, noise(p * 0.42 + n * 31.0 + 9.0)));
+  made = mix(made, vec3(0.80, 0.77, 0.72), 0.6 * smoothstep(0.70, 0.80, noise(p * 0.36 + n * 53.0 + 21.0)));
+  float mica = 0.70 - 0.12 * smoothstep(0.7, 1.0, dice(vec2(n * 91.0, 3.0)));
+  // Turned, and of two sizes, so that no grid shows.
+  vec2 q = mat2(0.80, 0.60, -0.60, 0.80) * p;
+  float flakes = 0.62 * noise(q * 0.5 + n * 17.0 + 40.0) + 0.38 * noise(p * 0.83 + n * 29.0);
+  made = mix(made, vec3(0.15, 0.145, 0.15), 0.8 * smoothstep(mica - 0.03, mica + 0.08, flakes));
+  if (fract(n * 13.7) > 0.8) made *= 0.82 + 0.3 * noise(vec2(p.x + p.y * 0.4, p.y * 9.0) * 0.03 + n);
+  return made * (0.84 + 0.3 * fract(n * 7.3));
 }
 void main() {
   vec2 p = at * vec2(${WIDTH}.0, ${HEIGHT}.0);
   float z = texture(heights, at).r;
-  vec3 base = vec3(0.37, 0.36, 0.35) * (0.7 + 0.6 * rough(p * 0.06 + seed));
-  base = mix(base, vec3(0.43, 0.38, 0.33), 0.5 * smoothstep(0.4, 0.7, rough(p * 0.012 + seed)));
-  float bump = 0.32 + 0.14 * rough(p * 0.25);
-  // Large pebbles last, on top.
+  // The boulders, worn smooth, with a stain here and a crack there.
+  vec3 base = granite(p, 0.25 + 0.5 * fract(seed * 0.27)) * (0.72 + 0.5 * rough(p * 0.02 + seed));
+  base = mix(base, base * vec3(1.05, 0.90, 0.72), smoothstep(0.45, 0.7, rough(p * 0.009 + seed + 5.0)));
+  float bump = 0.40 + 0.10 * rough(p * 0.12) + 0.03 * noise(p * 0.7);
+  float crack = abs(noise(p * vec2(0.0032, 0.0058) + seed + 11.0) + 0.05 * noise(p * 0.045) - 0.52);
+  float split = smoothstep(0.0045, 0.0, crack) * smoothstep(0.40, 0.60, noise(p * 0.006 + seed + 3.0));
+  base *= 1.0 - 0.6 * split;
+  bump -= 0.12 * split;
+  // Cobbles lie in the hollows. Large ones last, on top.
+  float hollow = smoothstep(-20.0, -85.0, z + 60.0 * (rough(p * 0.011 + seed + 30.0) - 0.5));
   for (int i = 0; i < 3; i++) {
-    float scale = i == 0 ? 0.085 : i == 1 ? 0.034 : 0.0135;
-    vec3 pebble = pebbles(p * scale + float(i) * 17.0, i == 2 ? 0.55 : 0.75);
-    float edge = smoothstep(0.0, 0.07, pebble.x);
-    vec3 its = stone(pebble.y) * (0.78 + 0.4 * rough(p * 0.12 + pebble.y * 90.0));
-    its *= 0.92 + 0.16 * noise(p * vec2(0.5, 0.08) + pebble.y * 50.0);
-    base = mix(base * (1.0 - 0.35 * smoothstep(-0.16, 0.0, pebble.x)), its, edge);
-    bump = mix(bump, 0.35 + 0.5 * pebble.z, edge);
+    float scale = i == 0 ? 0.070 : i == 1 ? 0.030 : 0.0125;
+    vec3 cobble = pebbles(p * scale + float(i) * 17.0, i == 2 ? 0.55 : 0.8);
+    float edge = smoothstep(0.0, 0.07, cobble.x) * step(0.5, hollow);
+    vec3 its = granite(p, cobble.y) * (0.8 + 0.3 * rough(p * 0.07 + cobble.y * 90.0));
+    base = mix(base * (1.0 - 0.4 * smoothstep(-0.2, 0.0, cobble.x) * hollow), its, edge);
+    bump = mix(bump, 0.35 + 0.5 * cobble.z, edge);
   }
   // Coralline algae, pink, where it never dries.
   float crust = smoothstep(0.50, 0.62, rough(p * 0.021 + 40.0 + seed));
@@ -239,8 +251,8 @@ void main() {
   vec3 seen = base * light;
   seen = mix(seen, alive.rgb / max(alive.a, 0.001) * onlife, alive.a);
 
-  // Water takes the red first, and the harbor is not clear.
-  // At high tide it would hide everything, so what is far down counts for less.
+  // Water takes the red first, and the pond is not quite clear.
+  // What is far down counts for less, or high tide would hide it.
   float far = 220.0 * (1.0 - exp(-max(depth, 0.0) / 220.0));
   seen *= exp(-far * vec3(0.0031, 0.0009, 0.0011));
   vec3 murk = vec3(0.055, 0.155, 0.150) * (sunlight * 0.5 + skylight * 1.3) + warm * vec3(0.03, 0.05, 0.04);
@@ -257,7 +269,7 @@ void main() {
   // The edge of the water, and foam when the sea comes in.
   float line = smoothstep(5.0, 1.0, abs(depth - 2.5));
   seen += (skylight * 0.16 + sunlight * 0.10) * line;
-  float wash = step(1.0, level) * smoothstep(420.0, 20.0, level) * (0.35 + swell);
+  float wash = step(1.0, level) * smoothstep(140.0, 10.0, level) * (0.35 + swell);
   float foam = smoothstep(0.60, 0.72, rough(p * 0.02 + vec2(time * 0.10, -time * 0.06) + lean * 0.15));
   foam *= smoothstep(70.0, 0.0, depth) * under * smoothstep(0.35, 0.6, noise(p * 0.22 + time * 0.3));
   seen = mix(seen, (sunlight + skylight) * 0.72 + warm * 0.4, clamp(foam * wash, 0.0, 0.85));
