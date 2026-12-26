@@ -7442,6 +7442,138 @@ test("a change is kept until it is committed or discarded, and can go to a branc
   assert.equal(moved.view.querySelector("textarea").value, "new\na\nb\n");
 });
 
+test("a file is renamed, with what was changed of it or without", async () => {
+  const at = "d".repeat(40);
+  const given = { ...mine("a\nb\n"), [`/api/repo/o/r/tree?ref=${at}&path=src%2Fx%2Flib.rs`]: { file: { path: "src/x/lib.rs", size: 4, text: "a\nb\n", sha: "e".repeat(40) } } };
+  const { view, window, sent } = await page("/code/o/r?path=src/lib.rs", given);
+  await settle(window);
+  assert.deepEqual([...view.querySelectorAll(".before nav > a, .before nav button")].map((b) => b.textContent), ["History", "Rename", "Delete"]);
+  button(view, "Rename").click();
+  const [name, message] = view.querySelectorAll(".edit input[type=text]");
+  assert.deepEqual([name.value, message.value, view.querySelector(".file-tools").childElementCount], ["src/lib.rs", "Rename lib.rs to lib.rs", 0]);
+  const said = async (path) => {
+    write(window, name, path);
+    button(view, "Commit").click();
+    await settle(window);
+    return view.querySelector(".edit [role=status]").textContent;
+  };
+  assert.equal(await said("src/lib.rs"), "Give it another name first.");
+  assert.equal(await said("a.rs/lib.rs"), "a.rs is a file, not a directory.");
+  assert.equal(sent.length, 0);
+  write(window, name, "src/main.rs");
+  assert.equal(message.value, "Rename lib.rs to main.rs");
+  write(window, message, "Move it");
+  write(window, name, "src/x/lib.rs");
+  assert.equal(message.value, "Move it", "what was written stays");
+  write(window, message, "");
+  button(view, "Cancel").click();
+  await settle(window);
+  assert.deepEqual([view.querySelector(".edit"), drafts(window)], [null, []]);
+  // Beside what is being changed of it, that goes with it.
+  button(view, "Edit").click();
+  await settle(window);
+  write(window, view.querySelector("textarea.source"), "a\nc\n");
+  button(view, "Rename").click();
+  write(window, view.querySelector(".edit input"), "src/x/lib.rs");
+  assert.deepEqual([...view.querySelectorAll(".diff.whole > *")].map((r) => r.textContent), ["1a", "2-b", "2+c"]);
+  assert.ok(button(view, "Back to the text"));
+  button(view, "Commit").click();
+  await settle(window);
+  await settle(window);
+  assert.deepEqual(sent.at(-1), { url: "/api/repo/o/r/edit", body: { branch: "main", path: "src/x/lib.rs", from: "src/lib.rs", was: BLOB, message: "Rename lib.rs to src/x/lib.rs", text: "a\nc\n" } });
+  // It is where it is now, in the list too.
+  assert.equal(window.location.search, "?path=src%2Fx%2Flib.rs");
+  assert.match(view.textContent, /Committed as ddddddd to main\./);
+  assert.deepEqual([chosen(view), nodeOf(view, "lib.rs").title], [["src/x/lib.rs"], "src/x/lib.rs"]);
+  assert.deepEqual(drafts(window), []);
+});
+
+test("a file is deleted once that is committed, and its directory shows", async () => {
+  const given = mine();
+  for (const name of ["x9", "x10"]) given[`/api/repo/o/r/tree?path=src%2Fdeep%2Fer%2F${name}.rs`] = { file: { path: `src/deep/er/${name}.rs`, size: 5000, text: null, sha: BLOB } };
+  const { view, window, sent } = await page("/code/o/r?path=src/deep/er/x9.rs", given);
+  await settle(window);
+  // One that is not shown here can go too, but not be renamed.
+  assert.deepEqual([button(view, "Rename"), sent.length], [undefined, 0]);
+  button(view, "Delete").click();
+  button(view, "Delete").click();
+  const forms = view.querySelectorAll(".deletes");
+  assert.deepEqual([forms.length, forms[0].querySelector("input").value], [1, "Delete x9.rs"]);
+  button(forms[0], "Cancel").click();
+  assert.equal(view.querySelector(".deletes"), null);
+  button(view, "Delete").click();
+  const form = view.querySelector(".deletes");
+  write(window, form.querySelector("input"), "Drop it");
+  button(form, "Delete").click();
+  await settle(window);
+  await settle(window);
+  assert.deepEqual(sent, [{ url: "/api/repo/o/r/edit", body: { branch: "main", path: "src/deep/er/x9.rs", was: BLOB, message: "Drop it" } }]);
+  assert.equal(window.location.search, "?path=src%2Fdeep%2Fer");
+  assert.match(view.querySelector(".about").textContent, /Deleted x9\.rs, committed as ddddddd to main\./);
+  assert.deepEqual([...view.querySelectorAll(".listing .entry")].map((e) => e.textContent), ["x10.rs1 B"]);
+  // With the last one of a directory that goes as well.
+  nodeOf(view, "x10.rs").click();
+  await settle(window);
+  button(view, "Delete").click();
+  button(view.querySelector(".deletes"), "Delete").click();
+  await settle(window);
+  await settle(window);
+  assert.deepEqual([window.location.search, nodeOf(view, "deep/er")], ["?path=src", undefined]);
+
+  // To a branch of its own, as a change goes.
+  const apart = await page("/code/o/r?path=src/lib.rs", given);
+  await settle(apart.window);
+  button(apart.view, "Delete").click();
+  const fresh = apart.view.querySelectorAll(".deletes input[type=radio]")[1];
+  fresh.checked = true;
+  fresh.dispatchEvent(new apart.window.Event("change"));
+  button(apart.view.querySelector(".deletes"), "Delete").click();
+  await settle(apart.window);
+  assert.deepEqual([apart.sent.at(-1).body.to, apart.left.length], ["ann-patch-2", 1]);
+});
+
+test("a new file is named and written in the directory shown", async () => {
+  const at = "d".repeat(40);
+  const given = { ...mine(), [`/api/repo/o/r/tree?ref=${at}&path=src%2Fnew.rs`]: { file: { path: "src/new.rs", size: 5, text: "one\n", sha: BLOB } } };
+  const made = await page("/code/o/r?path=src", given);
+  await settle(made.window);
+  const { view, window, sent } = made;
+  button(view, "New file").click();
+  const [name, box] = [view.querySelector("input[aria-label='Name of the file']"), view.querySelector("textarea.source")];
+  assert.doesNotMatch(view.querySelector(".about").textContent, /null|false/);
+  assert.deepEqual([name.value, window.document.activeElement, view.querySelector(".browse").classList.contains("reading")], ["src/", name, true]);
+  button(view, "Review").click();
+  assert.match(view.querySelector(".file-tools").textContent, /Name the file first\./);
+  write(window, name, "src/new.rs");
+  write(window, box, "one\n");
+  // It is kept until it is there, and then goes on.
+  const kept = { ...window.localStorage };
+  const again = await page("/code/o/r?path=src", given, (w) => { for (const [key, text] of Object.entries(kept)) w.localStorage.setItem(key, text); });
+  await settle(again.window);
+  button(again.view, "New file").click();
+  assert.deepEqual([...again.view.querySelectorAll("input[aria-label='Name of the file'], textarea.source")].map((i) => i.value), ["src/new.rs", "one\n"]);
+  button(again.view, "Cancel").click();
+  button(again.view, "Discard").click();
+  await settle(again.window);
+  assert.deepEqual([drafts(again.window), again.view.querySelectorAll(".listing .entry").length], [[], 2]);
+
+  button(view, "Review").click();
+  assert.deepEqual([...view.querySelectorAll(".diff.whole > *")].map((r) => r.textContent), ["1+one"]);
+  assert.doesNotMatch(view.textContent, /line break/);
+  assert.equal(view.querySelector("input[aria-label='Commit message']").value, "Create new.rs");
+  button(view, "Commit").click();
+  await settle(window);
+  await settle(window);
+  assert.deepEqual(sent, [{ url: "/api/repo/o/r/edit", body: { branch: "main", path: "src/new.rs", message: "Create new.rs", text: "one\n" } }]);
+  assert.deepEqual([window.location.search, chosen(view), drafts(window)], ["?path=src%2Fnew.rs", ["src/new.rs"], []]);
+  assert.match(view.textContent, /Committed as ddddddd to main\./);
+
+  // Nothing of this for one who may only read, or at a commit.
+  const reader = await page("/code/o/r?path=src", code());
+  await settle(reader.window);
+  assert.equal(button(reader.view, "New file"), undefined);
+});
+
 test("the indent of a file is kept and changed with the keyboard while it is written", async () => {
   /** The box with `text`, and what presses a key in it: `Enter` as the browser does it, before the page is told. */
   const writes = async (text) => {

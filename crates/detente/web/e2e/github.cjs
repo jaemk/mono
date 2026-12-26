@@ -58,11 +58,12 @@ async function github(login = "ann") {
       outdated.isResolved = true;
       return { resolveReviewThread: { thread: { isResolved: true } } };
     }
-    if (query.includes("$file: ")) {
-      const [, path] = /^refs\/heads\/trunk:(.+)/.exec(variables.file) || [];
-      return { repository: { ref: { target: { oid: "c".repeat(40) } }, object: files[path] ? { oid: blob(files[path]) } : null } };
+    if (query.includes("file(path: $from)")) {
+      const at = (path) => (files[path] ? { oid: blob(files[path]), mode: 0o100644 } : null);
+      return { repository: { ref: { target: { oid: "c".repeat(40), from: at(variables.from), to: at(variables.to) } } } };
     }
     if (query.includes("createCommitOnBranch")) {
+      for (const { path } of variables.gone || []) delete files[path];
       for (const { path, contents } of variables.files) files[path] = Buffer.from(contents, "base64").toString();
       return { createCommitOnBranch: { commit: { oid: "d".repeat(40) } } };
     }

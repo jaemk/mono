@@ -332,11 +332,19 @@ async fn graphql(
                 ] },
             } }),
         }
-    } else if query.contains("$file") {
-        assert_eq!(body["variables"]["file"], "refs/heads/main:src/a b.rs");
-        json!({ "repository": match body["variables"]["name"].as_str() {
-            Some("gone") => json!({ "ref": null, "object": null }),
-            _ => json!({ "ref": { "target": { "oid": "c".repeat(40) } }, "object": { "oid": "b".repeat(40) } }),
+    } else if query.contains("file(path: $from)") {
+        let variables = &body["variables"];
+        assert_eq!(variables["branch"], "refs/heads/main");
+        let at = |path: &Value| match path.as_str().unwrap() {
+            "src/a b.rs" => json!({ "oid": "b".repeat(40), "mode": 0o100644 }),
+            "run.sh" => json!({ "oid": "b".repeat(40), "mode": 0o100755 }),
+            _ => Value::Null,
+        };
+        json!({ "repository": match variables["name"].as_str() {
+            Some("gone") => json!({ "ref": null }),
+            _ => json!({ "ref": { "target": {
+                "oid": "c".repeat(40), "from": at(&variables["from"]), "to": at(&variables["to"]),
+            } } }),
         } })
     } else if query.contains("refs/heads/") {
         json!({ "repository": {
@@ -2653,7 +2661,7 @@ async fn a_changed_file_is_committed_while_it_is_what_was_read() {
     let commit = |branch: &str| {
         json!(["createCommitOnBranch", {
             "repo": "o/r", "branch": branch, "head": "c".repeat(40), "headline": "Fix it",
-            "files": [{ "path": "src/a b.rs", "contents": "YQ0KQg0K" }],
+            "files": [{ "path": "src/a b.rs", "contents": "YQ0KQg0K" }], "gone": [],
         }])
     };
     assert_eq!(asked(&github, "mutation"), [commit("main")]);
@@ -2684,6 +2692,10 @@ async fn a_changed_file_is_committed_while_it_is_what_was_read() {
         json!({ "message": " " }),
         json!({ "message": "two\nlines" }),
         json!({ "text": "x".repeat(512 * 1024 + 1) }),
+        json!({ "was": null, "text": null }),
+        json!({ "was": null, "from": "src/a.rs" }),
+        json!({ "text": null, "from": "src/a.rs" }),
+        json!({ "from": "../x" }),
     ] {
         write(&server, to, edit(wrong))
             .await
@@ -2718,6 +2730,63 @@ async fn a_changed_file_is_committed_while_it_is_what_was_read() {
         .get("/o/r/edit/a..b/x")
         .await
         .assert_status_not_found();
+}
+
+/// DWEB-136
+#[tokio::test]
+async fn a_file_is_made_renamed_and_deleted() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let to = "/api/repo/o/r/edit";
+    let was = "b".repeat(40);
+    let change = |path: &str, more: Value| {
+        let mut sent = json!({ "branch": "main", "path": path, "message": "Do it" });
+        for (name, value) in more.as_object().unwrap() {
+            sent[name] = value.clone();
+        }
+        sent
+    };
+    let (new, old) = ("docs/x.md", "src/a b.rs");
+    let written = json!([{ "path": new, "contents": "aGk=" }]);
+    let gone = json!([{ "path": old }]);
+    for (sent, files, gone) in [
+        (change(new, json!({ "text": "hi" })), &written, &json!([])),
+        (
+            change(new, json!({ "text": "hi", "was": was, "from": old })),
+            &written,
+            &gone,
+        ),
+        (change(old, json!({ "was": was })), &json!([]), &gone),
+    ] {
+        let done = write(&server, to, sent).await;
+        done.assert_json(&json!({ "commit": "d".repeat(40) }));
+        let made = &asked(&github, "mutation").pop().unwrap()[1];
+        assert_eq!((&made["files"], &made["gone"]), (files, gone));
+    }
+
+    // Nothing is written over, and a file that changed meanwhile stays.
+    for (sent, why) in [
+        (change(old, json!({ "text": "hi" })), "already"),
+        (
+            change("run.sh", json!({ "text": "hi", "was": was, "from": old })),
+            "already",
+        ),
+        (
+            change(old, json!({ "was": "a".repeat(40) })),
+            "changed since",
+        ),
+        (change(new, json!({ "was": was })), "changed since"),
+    ] {
+        let refused = write(&server, to, sent).await;
+        refused.assert_status_conflict();
+        assert!(refused.text().contains(why), "{}", refused.text());
+    }
+    // A new file is no program: one that is keeps its name.
+    let program = change(new, json!({ "text": "hi", "was": was, "from": "run.sh" }));
+    let refused = write(&server, to, program).await;
+    refused.assert_status_bad_request();
+    assert!(refused.text().contains("on GitHub"));
+    assert_eq!(asked(&github, "mutation").len(), 3);
 }
 
 /// DWEB-25, DWEB-26, DWEB-27

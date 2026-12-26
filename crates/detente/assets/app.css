@@ -595,8 +595,12 @@ h1.crumbs a { text-decoration: none; }
 .latest > * { flex: none; }
 .before { display: flex; flex-wrap: wrap; gap: 0 16px; align-items: center; }
 .before .latest { flex: 1 1 240px; min-width: 0; }
-.before nav { display: flex; gap: 16px; font-size: 14px; }
-.before nav a { display: inline-flex; gap: 6px; align-items: center; min-height: 44px; color: inherit; text-decoration: none; }
+.before nav { display: flex; flex-wrap: wrap; gap: 0 16px; font-size: 14px; }
+.before .may { display: contents; }
+.before nav :is(a, button) { display: inline-flex; gap: 6px; align-items: center; min-height: 44px; color: inherit; text-decoration: none; }
+.before nav button { padding: 0; border: 0; background: none; font: inherit; }
+.before nav button:has(> .word) { margin: 0 -12px; padding: 0 12px; }
+@media (max-width: 350px) { .before nav { gap: 0 10px; } }
 .before nav .icon { color: var(--muted); }
 .body > .facts { margin-bottom: 14px; }
 .release-name { display: inline-flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
@@ -672,6 +676,8 @@ h1.crumbs a { text-decoration: none; }
 .text .markdown-alert-title { display: flex; align-items: center; gap: 6px; font-weight: 600; }
 .text svg.octicon { fill: currentColor; }
 .file-tools { display: flex; flex-wrap: wrap; gap: 4px 16px; align-items: center; min-height: 52px; padding: 4px 16px; border-bottom: 1px solid var(--line); }
+.file-tools:empty { display: none; }
+.deletes { padding-bottom: 12px; border-bottom: 1px solid var(--line); }
 .file-tools .wrap { padding: 0; }
 .file-tools .acts { display: flex; gap: 8px; align-items: center; margin: 0 0 0 auto; }
 .file-tools .acts > button { min-height: 44px; padding: 4px 12px; }
@@ -697,7 +703,7 @@ h1.crumbs a { text-decoration: none; }
   border: 1px solid var(--line); border-radius: 12px; background: var(--bg); box-shadow: 0 4px 16px #0003; font-size: 14px;
 }
 .marked b { margin-right: auto; }
-@media (max-width: 480px) { .marked .word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } }
+@media (max-width: 480px) { .marked .word, .before .word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); } }
 .marked button { min-height: 44px; padding: 4px 10px; }
 .marked button[aria-label] { display: inline-flex; align-items: center; justify-content: center; width: 40px; padding: 0; }
 @media (max-width: 340px) { .marked button { padding: 4px 6px; } .marked button[aria-label] { width: 36px; } }
