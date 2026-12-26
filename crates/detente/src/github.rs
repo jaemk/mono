@@ -839,12 +839,13 @@ mutation($id: ID!, $title: String!, $body: String!, $template: String!) {
   }
 }"#;
 
-/// The branches a pull request can be opened from, as in [`REFS`], those one is open from, and
-/// what its description starts with (DWEB-80).
+/// The branches a pull request can be opened from, as in [`REFS`], those one is open from or was
+/// merged from lately (each branch's own takes GitHub seconds), and what its description starts
+/// with (DWEB-80).
 pub const BRANCHES: &str = r#"
 fragment branch on Ref {
   name
-  target { ... on Commit { committedDate messageHeadline author { name user { login avatarUrl } } } }
+  target { oid ... on Commit { committedDate messageHeadline author { name user { login avatarUrl } } } }
 }
 query($owner: String!, $name: String!) {
   repository(owner: $owner, name: $name) {
@@ -854,6 +855,9 @@ query($owner: String!, $name: String!) {
     last: refs(refPrefix: "refs/heads/", last: 100) { nodes { ...branch } }
     pullRequests(first: 100, states: OPEN, orderBy: { field: CREATED_AT, direction: DESC }) {
       nodes { number headRefName isCrossRepository }
+    }
+    merged: pullRequests(first: 100, states: MERGED, orderBy: { field: UPDATED_AT, direction: DESC }) {
+      nodes { number headRefName headRefOid isCrossRepository }
     }
   }
 }"#;
@@ -1152,6 +1156,24 @@ pub fn behind(layers: usize) -> String {
     )
 }
 
+/// How far each of the branches in the variables `b0`, `b1`, and so on is from the default one, as
+/// `c0` and so on, and the last pull requests from it, as `p0` and so on (DWEB-124).
+pub fn pushed(branches: usize) -> String {
+    let (mut given, mut ahead, mut pulls) = (String::new(), String::new(), String::new());
+    for n in 0..branches {
+        given += &format!(", $b{n}: String!");
+        ahead += &format!(" c{n}: compare(headRef: $b{n}) {{ aheadBy headTarget {{ oid }} }}");
+        pulls += &format!(
+            "    p{n}: pullRequests(headRefName: $b{n}, last: 5) {{ nodes {{ state headRefOid isCrossRepository }} }}\n"
+        );
+    }
+    format!(
+        "query($owner: String!, $name: String!{given}) {{\n  \
+         repository(owner: $owner, name: $name) {{\n    \
+         defaultBranchRef {{ name{ahead} }}\n{pulls}  }}\n}}"
+    )
+}
+
 /// An issue with its comments and what happened to it (DWEB-42).
 pub const ISSUE: &str = r#"
 query($owner: String!, $name: String!, $number: Int!) {
@@ -1159,6 +1181,7 @@ query($owner: String!, $name: String!, $number: Int!) {
     issue(number: $number) {
       id number title url state stateReason createdAt updatedAt body bodyHTML viewerCanUpdate
       locked viewerSubscription viewerCanSubscribe
+      duplicateOf { number repository { nameWithOwner } }
       milestone { number title }
       parent { number title state stateReason repository { nameWithOwner } }
       subIssues(first: 50) {
@@ -1243,6 +1266,12 @@ query($owner: String!, $name: String!, $number: Int!, $before: String!) {
 }
 fragment page on IssueCommentConnection {
   totalCount pageInfo { hasPreviousPage startCursor } nodes { ...said }
+}"#;
+
+/// An issue's id, which is what GitHub's mutations take.
+pub const ISSUE_ID: &str = r#"
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { issue(number: $number) { id } }
 }"#;
 
 /// What an issue is now, to tell of what is new on it while it is shown (DWEB-31).
@@ -1471,6 +1500,14 @@ mutation($id: ID!) {
 pub const TO_DRAFT: &str = r#"
 mutation($id: ID!) {
   convertPullRequestToDraft(input: { pullRequestId: $id }) { pullRequest { isDraft } }
+}"#;
+
+/// Closes an issue as a duplicate of another.
+pub const DUPLICATE: &str = r#"
+mutation($id: ID!, $of: ID!) {
+  closeIssue(input: { issueId: $id, stateReason: DUPLICATE, duplicateIssueId: $of }) {
+    issue { state stateReason duplicateOf { number repository { nameWithOwner } } }
+  }
 }"#;
 
 pub const DELETE_REF: &str = r#"

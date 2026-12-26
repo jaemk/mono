@@ -195,6 +195,8 @@ async fn graphql(
         json!({ "n0": { "it": it } })
     } else if query.contains("fragment layer on") || query.contains("behindBy") {
         json!({ "repository": stacks(query, &body["variables"]) })
+    } else if query.contains("aheadBy") {
+        json!({ "repository": pushes(&body["variables"]) })
     } else if query.contains("reviews(states: PENDING") {
         let begun: &[Value] = &[json!({ "id": "PRR_5" })];
         json!({ "repository": { "pullRequest": {
@@ -243,6 +245,9 @@ async fn graphql(
         }
     } else if query.contains("issue(number") {
         match body["variables"]["number"] == 8 {
+            true if query.contains("$number) { id }") => {
+                json!({ "repository": { "issue": { "id": "I_8" } } })
+            }
             true => json!({ "repository": { "issue": { "title": "Eight" } } }),
             false => json!({ "repository": { "issue": null } }),
         }
@@ -287,11 +292,18 @@ async fn graphql(
     } else if query.contains("pullRequestTemplates") {
         let branch = |name: &str, date: &str, user: Value| {
             let author = json!({ "name": "Ann", "user": user });
-            let commit =
-                json!({ "committedDate": date, "messageHeadline": "add it", "author": author });
+            let commit = json!({
+                "oid": format!("tip of {name}"), "committedDate": date,
+                "messageHeadline": "add it", "author": author,
+            });
             json!({ "name": name, "target": commit })
         };
         let pull = |number: u32, head: &str, fork: bool| json!({ "number": number, "headRefName": head, "isCrossRepository": fork });
+        let merged = |number: u32, head: &str, oid: &str| {
+            let mut pull = pull(number, head, false);
+            pull["headRefOid"] = json!(oid);
+            pull
+        };
         match body["variables"]["name"] == "none" {
             true => json!({ "repository": null }),
             false => json!({ "repository": {
@@ -301,8 +313,10 @@ async fn graphql(
                     { "filename": "empty.md", "body": " " },
                     { "filename": "PULL_REQUEST_TEMPLATE.md", "body": "## Why" },
                 ],
-                "branches": { "totalCount": 3, "nodes": [
+                "branches": { "totalCount": 5, "nodes": [
                     branch("a", "2026-12-01T00:00:00Z", Value::Null),
+                    branch("done", "2026-11-30T00:00:00Z", Value::Null),
+                    branch("done/since", "2026-11-29T00:00:00Z", Value::Null),
                     branch("feat/x", "2026-12-20T00:00:00Z", json!({ "login": "ann", "avatarUrl": "https://x/a" })),
                 ] },
                 "last": { "nodes": [
@@ -310,6 +324,9 @@ async fn graphql(
                     branch("main", "2026-12-10T00:00:00Z", json!({ "login": "bo" })),
                 ] },
                 "pullRequests": { "nodes": [pull(9, "feat/x", true), pull(8, "a", false)] },
+                "merged": { "nodes": [
+                    merged(7, "done", "tip of done"), merged(6, "done/since", "before"), merged(5, "a", "tip of a"),
+                ] },
             } }),
         }
     } else if query.contains("$file") {
@@ -421,6 +438,30 @@ fn chained((number, base, position): (u32, &str, u64)) -> Value {
     })
 }
 
+/// The branches pushed to: `main`, one with a pull request open, one that is gone, one with nothing
+/// on it, and `since`, where all but a commit was merged, and a fork's is open.
+fn pushes(variables: &Value) -> Value {
+    let given = ["b0", "b1", "b2", "b3", "b4", "b5"].map(|n| &variables[n]);
+    let none = &Value::Null;
+    let names = ["main", "open", "gone", "empty", "since"].map(|name| json!(name));
+    assert_eq!(given[..5], names.iter().collect::<Vec<_>>());
+    assert_eq!(given[5], none);
+    let ahead = |by: u32| json!({ "aheadBy": by, "headTarget": { "oid": "tip" } });
+    let pull = |state: &str, oid: &str, fork: bool| json!({ "state": state, "headRefOid": oid, "isCrossRepository": fork });
+    let from = |pulls: Vec<Value>| json!({ "nodes": pulls });
+    let last = match variables["name"] == "merged" {
+        true => "tip",
+        false => "before",
+    };
+    json!({
+        "defaultBranchRef": {
+            "name": "main", "c0": ahead(1), "c1": ahead(2), "c2": null, "c3": ahead(0), "c4": ahead(3),
+        },
+        "p0": from(vec![]), "p1": from(vec![pull("OPEN", "before", false)]), "p2": from(vec![]), "p3": from(vec![]),
+        "p4": from(vec![pull("MERGED", last, false), pull("OPEN", "tip", true)]),
+    })
+}
+
 /// What is asked of stacks: one by a pull request, what is beside one, or how far behind each is.
 fn stacks(query: &str, variables: &Value) -> Value {
     if query.contains("behindBy") {
@@ -483,7 +524,8 @@ async fn stacking(
     (StatusCode::from_u16(status).unwrap(), Json(answer)).into_response()
 }
 
-const MUTATIONS: [&str; 29] = [
+const MUTATIONS: [&str; 30] = [
+    "closeIssue",
     "createIssue",
     "updatePullRequestBranch",
     "unminimizeComment",
@@ -546,6 +588,7 @@ fn mutation(fake: &mut Fake, query: &str, variables: &Value) -> axum::response::
             json!({ "pullRequestReview": { "state": variables["event"] } })
         }
         "createIssue" => json!({ "issue": { "number": 14 } }),
+        "closeIssue" => json!({ "issue": { "state": "CLOSED", "stateReason": "DUPLICATE" } }),
         "createCommitOnBranch" => json!({ "commit": { "oid": "d".repeat(40) } }),
         "resolveReviewThread" => json!({ "thread": { "isResolved": true } }),
         "minimizeComment" => {
@@ -696,7 +739,6 @@ async fn rest(
         "merge" => json!({ "merged": true, "sha": "x" }),
         "requested_reviewers" => json!({ "requested_reviewers": [{ "login": "cy", "id": 1 }] }),
         "labels" if method == "PUT" => json!([label("bug")]),
-        "milestones" => json!([{ "number": 2, "title": "1.0", "id": 9 }]),
         "issues" => json!({ "number": 12, "title": body["title"] }),
         "7" if method == "GET" => json!({ "number": 7, "body": "- [ ] one" }),
         "pulls" if body["head"] == "main" => {
@@ -706,14 +748,44 @@ async fn rest(
         }
         "pulls" => json!({ "number": 24, "title": body["title"] }),
         "refs" => json!({ "node_id": "REF_1", "ref": body["ref"] }),
-        "labels" if path.contains("/many/") => {
+        "activity" => {
+            let asked = uri.query().unwrap();
+            assert!(asked.starts_with("actor=Ann&time_period=day"), "{asked}");
+            let did = |kind: &str, on: &str, at: u32| json!({ "activity_type": kind, "ref": format!("refs/heads/{on}"), "timestamp": format!("2026-12-25T{at:02}:00:00Z") });
+            match path.contains("/none/") {
+                true => json!([
+                    did("pr_merge", "main", 9),
+                    did("branch_deletion", "gone", 8)
+                ]),
+                false => json!([
+                    did("push", "main", 20),
+                    did("branch_deletion", "off", 19),
+                    did("force_push", "open", 18),
+                    did("push", "gone", 17),
+                    did("push", "empty", 16),
+                    did("push", "open", 15),
+                    did("push", "since", 14),
+                    did("branch_creation", "late", 13),
+                ]),
+            }
+        }
+        of @ ("labels" | "assignees" | "milestones" | "workflows") if path.contains("/many/") => {
             let page = uri.query().unwrap().rsplit('=').next().unwrap().to_owned();
             // The first asked for is the last answered.
-            let wait = 30 - page.parse::<u64>().unwrap();
-            tokio::time::sleep(Duration::from_millis(wait)).await;
-            return (last_page(&uri, 22), Json(json!([label(&page)]))).into_response();
+            let number = page.parse::<u64>().unwrap();
+            tokio::time::sleep(Duration::from_millis(30 - number)).await;
+            let answer = match of {
+                "labels" => json!([label(&page)]),
+                "assignees" => json!([{ "login": page }]),
+                "milestones" => json!([{ "number": number, "title": page }]),
+                _ => {
+                    json!({ "workflows": [{ "id": number, "name": format!("{page:0>2}"), "state": "active" }] })
+                }
+            };
+            return (last_page(&uri, 22), Json(answer)).into_response();
         }
         "labels" => json!([label("bug"), label("docs")]),
+        "milestones" => json!([{ "number": 2, "title": "1.0", "id": 9 }]),
         "assignees" if method == "GET" => {
             json!([{ "login": "ann", "id": 1 }, { "login": "cy", "id": 2 }])
         }
@@ -1085,6 +1157,7 @@ async fn routes_with(config: Config) -> (Router, GitHub) {
         )
         .route("/repos/{owner}/{repo}/labels", get(rest))
         .route("/repos/{owner}/{repo}/milestones", get(rest))
+        .route("/repos/{owner}/{repo}/activity", get(rest))
         .route("/repos/{owner}/{repo}/issues", post(rest))
         .route("/repos/{owner}/{repo}/pulls", post(rest))
         .route("/repos/{owner}/{repo}/git/refs", post(rest))
@@ -2968,15 +3041,23 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
     labels.assert_json(&bugs);
     // DWEB-75: and without one of its pull requests.
     server.get("/api/repo/o/r/labels").await.assert_json(&bugs);
-    // All of them, in their order, of the twenty hundreds that are read.
-    let many = server
-        .get("/api/repo/o/many/labels")
-        .await
-        .json::<Vec<Value>>();
-    let names: Vec<u32> = (many.iter())
-        .map(|l| l["name"].as_str().unwrap().parse().unwrap())
-        .collect();
-    assert_eq!(names, (1..=20).collect::<Vec<u32>>());
+    // All of them, in their order, of the twenty hundreds that are read; so for all there is to
+    // choose from.
+    for (path, rows, name) in [
+        ("/api/repo/o/many/labels", "", "/name"),
+        ("/api/pull/o/many/7/labels", "", "/name"),
+        ("/api/pull/o/many/7/people", "", ""),
+        ("/api/pull/o/many/7/milestones", "", "/title"),
+        ("/api/repo/o/many/workflows", "/workflows", "/name"),
+    ] {
+        let many = server.get(path).await.json::<Value>();
+        let rows = many.pointer(rows).unwrap().as_array().unwrap().iter();
+        let names: Vec<u32> = rows
+            .map(|row| row.pointer(name).unwrap().as_str().unwrap())
+            .map(|name| name.parse().unwrap())
+            .collect();
+        assert_eq!(names, (1..=20).collect::<Vec<u32>>(), "{path}");
+    }
     let odd = server.get("/api/repo/o/%2E%2E/labels").await;
     odd.assert_status_not_found();
     let log = server.get("/api/pull/o/r/7/log/11").await;
@@ -3215,6 +3296,28 @@ async fn templates_are_read_tasks_ticked_and_the_base_changed() {
     );
 }
 
+/// DWEB-124
+#[tokio::test]
+async fn a_branch_pushed_to_without_a_pull_request_is_told() {
+    let (server, github) = site(ORIGIN).await;
+    let pushed = "/api/repo/o/r/pushed";
+    server.get(pushed).await.assert_status_unauthorized();
+    sign_in(&server).await;
+    server
+        .get(pushed)
+        .await
+        .assert_json(&json!({ "name": "since", "at": "2026-12-25T14:00:00Z" }));
+    let merged = server.get("/api/repo/o/merged/pushed").await;
+    merged.assert_json(&Value::Null);
+    // Nothing more is asked for where nothing was pushed.
+    let before = asked(&github, "variables").len();
+    let none = server.get("/api/repo/o/none/pushed").await;
+    none.assert_json(&Value::Null);
+    assert_eq!(asked(&github, "variables").len(), before);
+    let wrong = server.get("/api/repo/o/r%20x/pushed").await;
+    wrong.assert_status_not_found();
+}
+
 /// DWEB-80
 #[tokio::test]
 async fn a_pull_request_is_opened_from_a_branch() {
@@ -3225,8 +3328,14 @@ async fn a_pull_request_is_opened_from_a_branch() {
     // The latest first, and a fork's branch of the same name is not this one.
     let row = |name: &str, date: &str, author: &str, pull: Value| {
         let date = format!("2026-12-{date}T00:00:00Z");
-        json!({ "name": name, "date": date, "message": "add it", "author": author, "pull": pull })
+        json!({ "name": name, "date": date, "message": "add it", "author": author, "pull": pull, "merged": null })
     };
+    // One merged whole is told from one with commits since, and from one with another open.
+    let mut merged = row("done", "", "Ann", Value::Null);
+    merged["date"] = json!("2026-11-30T00:00:00Z");
+    merged["merged"] = json!(7);
+    let mut since = row("done/since", "", "Ann", Value::Null);
+    since["date"] = json!("2026-11-29T00:00:00Z");
     let mut first = row("feat/x", "20", "ann", Value::Null);
     first["avatarUrl"] = json!("https://x/a");
     server.get(branches).await.assert_json(&json!({
@@ -3239,6 +3348,8 @@ async fn a_pull_request_is_opened_from_a_branch() {
             first,
             row("main", "10", "bo", Value::Null),
             row("a", "01", "Ann", json!(8)),
+            merged,
+            since,
         ],
     }));
     for path in ["/api/repo/o/none/branches", "/api/repo/o/r%20x/branches"] {
@@ -3859,6 +3970,7 @@ async fn issues_are_read_edited_and_closed() {
         .assert_status_not_found();
 
     let act = |body: Value| write(&server, "/api/pull/o/r/8/act", body);
+    let named = |owner: &str, number: u32| json!({ "owner": owner, "repo": "r", "number": number });
     act(json!({ "action": "edit", "title": "New", "body": "text", "issue": true }))
         .await
         .assert_json(&json!({ "title": "New", "body": "text", "bodyHTML": "<p>made</p>" }));
@@ -3874,9 +3986,22 @@ async fn issues_are_read_edited_and_closed() {
         json!({ "action": "state", "open": false, "issue": true, "reason": "bored" }),
         json!({ "action": "state", "open": true, "issue": true, "reason": "completed" }),
         json!({ "action": "state", "open": false, "reason": "completed" }),
+        json!({ "action": "duplicate", "id": "I 9", "of": named("o", 8) }),
+        json!({ "action": "duplicate", "id": "I_9", "of": named("..", 8) }),
     ] {
         act(refused).await.assert_status_bad_request();
     }
+    // Closed as a duplicate of another issue, which is one there is.
+    act(json!({ "action": "duplicate", "id": "I_9", "of": named("o", 8) }))
+        .await
+        .assert_json(&json!({ "state": "CLOSED", "stateReason": "DUPLICATE" }));
+    let none = act(json!({ "action": "duplicate", "id": "I_9", "of": named("o", 7) })).await;
+    none.assert_status_bad_request();
+    none.assert_json(&json!({ "error": "There is no issue o/r#7." }));
+    assert_eq!(
+        asked(&github, "mutation"),
+        [json!(["closeIssue", { "id": "I_9", "of": "I_8" }])]
+    );
     assert_eq!(
         asked(&github, "rest"),
         [

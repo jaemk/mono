@@ -2452,22 +2452,9 @@ async fn hide(
 }
 
 /// The open milestones of the repository, to put an issue or a pull request in (DWEB-65).
-async fn milestones(
-    AxumState(state): AxumState<State>,
-    Path(named): Path<Named>,
-    SignedIn { session, jar }: SignedIn,
-) -> Response {
-    if !named.ok() {
-        return refused(&state, jar, github::Error::NotFound);
-    }
-    let path = format!("{}/milestones?state=open&per_page=100", named.repo_path());
-    let read = github::get(&state, &session.token, &path).await;
-    let listed = read.map(|found| {
-        let all = found.as_array().into_iter().flatten();
-        let named = all.map(|m| json!({ "number": m["number"], "title": m["title"] }));
-        Value::Array(named.collect())
-    });
-    answer(&state, jar, listed)
+async fn milestones(state: AxumState<State>, Path(named): Path<Named>, by: SignedIn) -> Response {
+    let row = |m: &Value| json!({ "number": m["number"], "title": m["title"] });
+    every(state, named, by, "milestones", row).await
 }
 
 #[derive(Deserialize)]
@@ -2753,52 +2740,43 @@ async fn head(
 
 /// The labels of a pull request's repository (DWEB-30).
 async fn labels(state: AxumState<State>, Path(named): Path<Named>, by: SignedIn) -> Response {
-    labels_of(state, named, by).await
+    every(state, named, by, "labels", label).await
 }
 
 /// The labels a repository's lists can be filtered by (DWEB-75).
 async fn repo_labels(state: AxumState<State>, Path(repo): Path<Repo>, by: SignedIn) -> Response {
-    labels_of(state, repo.named(), by).await
+    every(state, repo.named(), by, "labels", label).await
 }
 
-/// How many of a repository's labels are read, in hundreds.
-const LABEL_PAGES: u32 = 20;
+fn label(of: &Value) -> Value {
+    json!({ "name": of["name"], "color": of["color"] })
+}
 
-async fn labels_of(
+/// How many are read of what a repository has to choose from (labels, users, milestones,
+/// workflows), in hundreds.
+const CHOICES: u32 = 20;
+
+/// All that is `listed` of a repository (its `labels`, say), each as `row` makes it.
+async fn every(
     AxumState(state): AxumState<State>,
     named: Named,
     SignedIn { session, jar }: SignedIn,
+    listed: &str,
+    row: fn(&Value) -> Value,
 ) -> Response {
     if !named.ok() {
         return refused(&state, jar, github::Error::NotFound);
     }
-    let path = format!("{}/labels", named.repo_path());
-    let names = |page: Value| -> Vec<Value> {
-        let all = page.as_array().into_iter().flatten();
-        all.map(|l| json!({ "name": l["name"], "color": l["color"] }))
-            .collect()
-    };
-    let read = github::get_all(&state, &session.token, &path, LABEL_PAGES, names).await;
+    let path = format!("{}/{listed}", named.repo_path());
+    let rows = |page: Value| page.as_array().into_iter().flatten().map(row).collect();
+    let read = github::get_all(&state, &session.token, &path, CHOICES, rows).await;
     answer(&state, jar, read)
 }
 
 /// The users who can be asked to review: those the repository's issues can be assigned to
 /// (DWEB-30).
-async fn people(
-    AxumState(state): AxumState<State>,
-    Path(named): Path<Named>,
-    SignedIn { session, jar }: SignedIn,
-) -> Response {
-    if !named.ok() {
-        return refused(&state, jar, github::Error::NotFound);
-    }
-    let path = format!("{}/assignees?per_page=100", named.repo_path());
-    let read = github::get(&state, &session.token, &path).await;
-    let logins = |found: Value| {
-        let all = found.as_array().cloned().unwrap_or_default();
-        Value::Array(all.into_iter().map(|mut u| u["login"].take()).collect())
-    };
-    answer(&state, jar, read.map(logins))
+async fn people(state: AxumState<State>, Path(named): Path<Named>, by: SignedIn) -> Response {
+    every(state, named, by, "assignees", |user| user["login"].clone()).await
 }
 
 #[derive(Deserialize)]
@@ -2933,6 +2911,11 @@ enum Act {
         issue: bool,
         /// Why an issue is closed, one of `CLOSED_AS`.
         reason: Option<String>,
+    },
+    /// Closes the issue `id` as a duplicate of another (DWEB-42).
+    Duplicate {
+        id: String,
+        of: Named,
     },
     Assignee {
         login: String,
@@ -3231,6 +3214,23 @@ async fn act(
             let kind = if issue { "issues" } else { "pulls" };
             let done = github::patch(&state, token, &format!("{repo}/{kind}/{n}"), sent).await;
             done.map(|d| json!({ "state": d["state"], "stateReason": d["state_reason"] }))
+        }
+        Act::Duplicate { id, of } => {
+            if !id_ok(&id) || !of.ok() {
+                return bad(jar, "Not an issue.");
+            }
+            let found = github::graphql(&state, token, github::ISSUE_ID, of.variables()).await;
+            let found = match found {
+                Ok(found) => found,
+                Err(e) => return refused(&state, jar, e),
+            };
+            let first = &found["repository"]["issue"]["id"];
+            if first.is_null() {
+                let said = format!("There is no issue {}/{}#{}.", of.owner, of.repo, of.number);
+                return bad(jar, &said);
+            }
+            let done = mutate(github::DUPLICATE, json!({ "id": id, "of": first })).await;
+            done.map(|mut d| d["closeIssue"]["issue"].take())
         }
         Act::Assignee { login, on } => {
             if !login_ok(&login) {

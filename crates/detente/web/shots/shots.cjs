@@ -142,6 +142,21 @@ const ISSUE = {
   timelineItems: { nodes: [{ __typename: "AssignedEvent", createdAt, actor: author, assignee: { login: "bo" } }, { __typename: "MilestonedEvent", createdAt, actor: author, milestoneTitle: "2.90" }] },
 };
 
+/** An issue where more happened and was hidden than said. */
+const LONG = (() => {
+  const day = (n) => new Date(Date.now() - (60 - n) * 24 * 3600e3).toISOString();
+  const said = (n, login, body, why) => ({ id: `IC_l${n}`, url: `https://github.com/cli/cli/issues/44930#issuecomment-${n}`, createdAt: day(n), author: { login }, bodyHTML: `<p>${body}</p>`, body,
+    isMinimized: Boolean(why), minimizedReason: why, viewerCanMinimize: true, reactionGroups: [] });
+  const event = (n, kind, login, more) => ({ __typename: `${kind}Event`, createdAt: day(n), actor: { login }, ...more });
+  const label = (n, kind, name) => event(n, kind, "cliAutomation", { label: { name } });
+  const mention = (n) => event(n, "CrossReferenced", "BagToad", { source: { __typename: "PullRequest", number: 15300 + n, title: "Read the tree once", repository: { nameWithOwner: "cli/cli" } } });
+  return { ...ISSUE, id: "I2", number: 44930, title: "Tracking issue for installing skills", blockedBy: null,
+    state: "CLOSED", stateReason: "DUPLICATE", duplicateOf: { number: 44929, repository: { nameWithOwner: "cli/cli" } },
+    comments: { totalCount: 6, nodes: [said(2, "BagToad", "This tracks what is left."), said(4, "github-actions", "Nothing happened here for 30 days.", "OUTDATED"), said(6, "babakks", "The tree is read once now."),
+      ...[20, 21, 22].map((n) => said(n, "a-triage-bot-of-a-long-name", "Nothing happened here for 30 days.", "OUTDATED")), said(40, "williammartin", "What is left is the lock file.")] },
+    timelineItems: { nodes: [label(1, "Labeled", "enhancement"), label(1, "Labeled", "gh-skill"), label(1, "Unlabeled", "needs-triage"), event(3, "Assigned", "BagToad", { assignee: { login: "babakks" } }), ...[10, 11, 12, 13, 14, 41, 42].map(mention)] } };
+})();
+
 const FILES = [".github/CONTRIBUTING.md", ".github/workflows/release.yml", ".gitignore", ".golangci.yml", "LICENSE", "Makefile", "README.md",
   "cmd/gen-docs/main.go", "cmd/gh/main.go", "docs/README.md", "docs/images/install.png", "docs/install_linux.md", "go.mod", "go.sum",
   "internal/browser/browser.go", "internal/config/config.go", "internal/config/config_test.go", "internal/greet.go", "pkg/cmd/skill/install.go",
@@ -171,6 +186,9 @@ let wide = false;
 let signedOut = false;
 /** What the server puts in the signed out page where an OAuth app is set. */
 const WIDER = '<p><a class="button" href="/login?with=oauth">Sign in with OAuth</a></p><p class="small muted">With OAuth it acts in every repository your account can, without installing the app, and shows your notifications.</p>';
+/** The runs of a pull request that wait for a person. */
+let waiting = [RUN];
+const UNAPPROVED = ["Code Scanning", "Unit and Integration Tests", "Lint", "PR Triaging"].map((workflow, i) => ({ ...RUN, id: 20 + i, workflow, state: "ACTION_REQUIRED" }));
 /** What the app was not given where it is installed. */
 let missing = [];
 
@@ -192,7 +210,7 @@ const ACCOUNT = { __typename: "User", login: "BagToad", name: "Kynan Ware", bio:
 function answer(url) {
   const at = url.pathname;
   if (at.endsWith("/runs")) {
-    return { runs: url.searchParams.get("head") ? [RUN] : [RUN, { ...ENDED, state: "IN_PROGRESS" }, ENDED, { ...ENDED, id: 6, state: "FAILURE", branch: "dependabot/go_modules/github.com/google/go-containerregistry-0.21.0" }], more: true };
+    return { runs: url.searchParams.get("head") ? waiting : [RUN, { ...ENDED, state: "IN_PROGRESS" }, ENDED, { ...ENDED, id: 6, state: "FAILURE", branch: "dependabot/go_modules/github.com/google/go-containerregistry-0.21.0" }], more: true };
   }
   if (at.endsWith("/workflows")) return { workflows: ["ci", "Code Scanning", "Deployment", "PR Automation: close stale pull requests"].map((name, id) => ({ id: id + 1, name })) };
   if (at.endsWith("/run/9")) return { run: RUN, jobs: JOBS, gates: GATES, artifacts: [], canWrite: true };
@@ -260,11 +278,13 @@ function answer(url) {
       links: [{ name: "Ask a question on how to use GitHub CLI", about: "For general-purpose questions and answers, see the Discussions section.", url: "https://github.com/cli/cli/discussions" }] };
   }
   if (at.endsWith("/branches")) {
-    const branches = [["bagtoad/speed-up-skill-add", "Speed up `gh skill install` with GraphQL batching"], ["babakks/expiring-tokens", "Refresh tokens that expire while a long command is running"],
-      ["trunk", "Merge pull request #15386"], ["dependabot/go_modules/github.com/google/go-containerregistry-0.21.0", "Bump go-containerregistry", 15380]];
+    const branches = [["bagtoad/speed-up-skill-add", "Speed up `gh skill install` with GraphQL batching"], ["bagtoad/skill-search", "Search the skills of an organization", null, 15370], ["babakks/expiring-tokens", "Refresh tokens that expire while a long command is running"],
+      ["trunk", "Merge pull request #15386"], ["dependabot/go_modules/github.com/google/go-containerregistry-0.21.0", "Bump go-containerregistry", 15380],
+      ...Array.from({ length: 12 }, (_, i) => [`wm/attempt-${i + 1}`, "Try another way"])];
     const templates = [["Bug fix", "bug_fix.md", "## Cause"], ["New command", "new_command.md", "## Usage"], ["Template", "pull_request_template.md", "## Description\n\n## Testing"]].map(([name, filename, body]) => ({ name, filename, body }));
-    return { base: "trunk", template: templates[2].body, templates, more: true, branches: branches.map(([name, message, pull = null]) => ({ name, message, pull, author: "BagToad", date: RUN.startedAt })) };
+    return { base: "trunk", template: templates[2].body, templates, more: true, branches: branches.map(([name, message, pull = null, merged = null]) => ({ name, message, pull, merged, author: "BagToad", date: RUN.startedAt })) };
   }
+  if (at.endsWith("/pushed")) return { name: "bagtoad/speed-up-skill-add-with-batches", at: RUN.startedAt };
   if (at === "/api/repos") return ["cli/cli", "cli/go-gh"].map((name) => ({ name, private: name !== "cli/cli", pushedAt: RUN.startedAt }));
   if (at.endsWith("/milestones")) return [{ number: 1, title: "2.90" }];
   if (at === "/api/search") {
@@ -273,7 +293,7 @@ function answer(url) {
     return { found: url.searchParams.get("issues") ? { issueCount: 1, nodes: [issue] }
       : { ...fixture.pulls.requested, nodes: fixture.pulls.requested.nodes.map((p, i) => ({ ...p, ...(i % 2 === 0 && { labels }) })) } };
   }
-  if (at.startsWith("/api/issue/")) return ISSUE;
+  if (at.startsWith("/api/issue/")) return at.endsWith("/44930") ? LONG : ISSUE;
   if (at.endsWith("/tree")) return url.searchParams.get("path") ? { file: { ...fixture.blob.file, sha: "b".repeat(40) } } : fixture.tree;
   return null;
 }
@@ -369,10 +389,22 @@ function answer(url) {
   await shot("search-again");
   await open("/issue/cli/cli/12", "textarea");
   await shot("issue");
+  await page.locator(".ending select").selectOption("not_planned");
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await shot("issue-end");
+  await page.locator(".ending select").selectOption("duplicate");
+  await shot("issue-duplicate");
   await page.locator("#bar button", { hasText: "Comment" }).click();
   await page.keyboard.type("Thanks @b");
   await page.locator(".mentions button").first().waitFor();
   await shot("mention");
+  await open("/issue/cli/cli/44930", "textarea");
+  await shot("issue-closed");
+  await page.locator("details.card > summary", { hasText: "Conversation" }).evaluate((e) => e.scrollIntoView());
+  await shot("conversation");
+  await page.locator(".lull > summary").click();
+  await page.locator(".lull").evaluate((e) => e.scrollIntoView());
+  await shot("conversation-lull");
   await open("/about", "main");
   await shot("about");
   await open("/landing", "main");
@@ -498,7 +530,7 @@ function answer(url) {
   await shot("folds");
   await page.locator("details.card > summary", { hasText: "Checks" }).click();
   await page.locator("details.quiet > summary", { hasText: "cancelled" }).click();
-  await page.locator("details.card:has(.quiet)").evaluate((e) => e.scrollIntoView());
+  await page.locator("details.card > summary", { hasText: "Checks" }).evaluate((e) => e.scrollIntoView());
   await shot("held-checks");
   await page.locator(".file").first().evaluate((e) => e.scrollIntoView());
   await page.locator(".head > .dots").first().click();
@@ -535,6 +567,16 @@ function answer(url) {
   await page.locator("#bar > button", { hasText: "Merge" }).click();
   await page.locator("#bar > button", { hasText: "More" }).click();
   await shot("own-end");
+  waiting = [RUN, ...UNAPPROVED];
+  await open(`/pr/cli/cli/${HELD}`, ".install");
+  await page.locator(".install summary").click();
+  await page.locator(".install").evaluate((e) => e.scrollIntoView({ block: "center" }));
+  await shot("approval");
+  fixture.pull.repository.viewerPermission = "READ";
+  await open(`/pr/cli/cli/${number}`, ".waits");
+  await page.locator(".waits").evaluate((e) => e.scrollIntoView({ block: "center" }));
+  await shot("approval-reader");
+  fixture.pull.repository.viewerPermission = "WRITE";
   await open("/commit/cli/cli/ccccccc", ".ln");
   await shot("commit");
   await open("/code/cli/cli?find=NewClient", ".piece");
@@ -573,6 +615,9 @@ function answer(url) {
   await shot("releases");
   await open("/pr/cli/cli/new", "a.row");
   await shot("new-pull-from");
+  await page.locator("details.card > summary", { hasText: "Merged" }).click();
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  await shot("new-pull-merged");
   await open("/pr/cli/cli/new?head=bagtoad/speed-up-skill-add&base=trunk", "textarea");
   await shot("new-pull");
   await open("/issue/cli/cli/new", ".quick");
