@@ -629,10 +629,12 @@ h1.crumbs a { text-decoration: none; }
 .before { display: flex; flex-wrap: wrap; gap: 0 16px; align-items: center; }
 .before .latest { flex: 1 1 240px; min-width: 0; }
 .before nav { display: flex; flex-wrap: wrap; gap: 0 16px; font-size: 14px; }
-.before .may { display: contents; }
+.may { display: contents; }
 .before nav :is(a, button) { display: inline-flex; gap: 6px; align-items: center; min-height: 44px; color: inherit; text-decoration: none; }
 .before nav button { padding: 0; border: 0; background: none; font: inherit; }
-.before nav button:has(> .word) { margin: 0 -12px; padding: 0 12px; }
+.before nav :is(a, button):has(> .word) { margin: 0 -12px; padding: 0 12px; }
+/* A file's history alone is beside what changed it last. */
+.reading .before:not(:has(button)) { flex-wrap: nowrap; }
 @media (max-width: 350px) { .before nav { gap: 0 10px; } }
 .before nav .icon { color: var(--muted); }
 .body > .facts { margin-bottom: 14px; }
@@ -715,6 +717,14 @@ h1.crumbs a { text-decoration: none; }
 .file-tools .wrap { padding: 0; }
 .file-tools .acts { display: flex; gap: 8px; align-items: center; margin: 0 0 0 auto; }
 .file-tools .acts > button { min-height: 44px; padding: 4px 12px; }
+/* What is seldom done with a file, in a row of its own once it is asked for. */
+.rare { display: flex; flex: 0 0 100%; flex-wrap: wrap; gap: 4px 8px; align-items: center; justify-content: flex-end; }
+.rare .wrap { margin-right: auto; }
+.rare :is(button, .button) { min-height: 44px; padding: 4px 10px; font-size: 0.85em; }
+.rare .may .icon { display: none; }
+.file-tools > [role=status] { flex: 0 0 100%; padding-bottom: 4px; }
+.file-tools > [role=status]:empty { display: none; }
+.look[aria-expanded=true] { color: var(--accent); }
 .look, .file-tools .acts > .look { display: inline-flex; align-items: center; justify-content: center; width: 44px; padding: 0; }
 .look > .icon { width: 20px; height: 20px; }
 @media (max-width: 350px) {
@@ -726,7 +736,7 @@ h1.crumbs a { text-decoration: none; }
 .either button { min-height: 40px; padding: 4px 12px; font-size: 14px; }
 .either button:first-child { border-radius: 8px 0 0 8px; }
 .either button:last-child { margin-left: -1px; border-radius: 0 8px 8px 0; }
-.either [aria-pressed=true], .file-tools .acts > [aria-pressed=true] { background: var(--fill); border-color: var(--fill); color: #fff; }
+.either [aria-pressed=true], .file-tools :is(.acts, .rare) > [aria-pressed=true] { background: var(--fill); border-color: var(--fill); color: #fff; }
 .whole { padding: 6px 0; }
 /* Who last changed the lines under it. */
 .whole .by { display: flex; max-width: 100vw; border-top: 1px solid var(--line); background: var(--panel); }

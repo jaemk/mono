@@ -541,6 +541,9 @@ shows what was there, as far down as it was left.
   at the bottom of the screen has these. Markdown and other
   markup is shown as GitHub renders it, with links and images of the repository leading here, or
   as its text. Images are shown. A file can be copied, and opened as it is ("Raw").
+- In a window narrower than 600px, one row over a file has Preview and Code, or whether its lines wrap, "Edit", the
+  search in it, "Blame", and a button that shows the rest under it: "Copy", "Raw", "Rename", and "Delete", and for a file
+  shown in two ways also the wrapping and "Blame". Its history is beside the last commit that changed it, up to 480px as an icon.
 - Under the name of the repository its description, language, and stars, and whether it is private, a fork (and of what),
   or archived, as in a list of repositories (DWEB-96).
 - The last commit that changed what is shown, linked.
@@ -1087,7 +1090,8 @@ While one word is selected in a line of code, the bar's place says "Find" with t
 that has it, and "In the code" of the repository (DWEB-85).
 
 ### DWEB-136
-One who may write to the repository has "Rename" and "Delete" beside a file's history, and "New file" beside a
+One who may write to the repository has "Rename" and "Delete" beside a file's history (in a narrow window with what else
+is seldom done with it, DWEB-58, and beside the history while it is edited), and "New file" beside a
 directory's (an icon alone at the top of the repository on a phone). They commit as a changed file does
 (DWEB-92): with a message, "Rename a.rs to b.rs" at first, to the branch or to a new one. A new file is named
 over its text, by its whole path, and is kept in the browser until it is committed or discarded: until then its

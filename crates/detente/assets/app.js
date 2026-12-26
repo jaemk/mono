@@ -7838,6 +7838,12 @@
     let offer = null;
     // Beside its history: to rename and delete the file that shows, or to make one in the directory (DWEB-136).
     const ways = el("span", { class: "may" });
+    const besideHistory = () => head.querySelector(".before nav")?.append(ways);
+    // In a phone's width these, and what else is seldom done with a file, are behind a button over its text.
+    const phone = window.matchMedia?.("(max-width: 599px)");
+    const narrow = () => Boolean(phone?.matches) && !roomy();
+    /** Puts what is over the file that shows where there is room for it. */
+    let seat = () => {};
     const way = (look, label, f) => el("button", { type: "button", on: { click: f } }, icon(look), label);
     /** Nothing is found in what was shown any more. */
     const leaveFinding = () => {
@@ -7846,7 +7852,7 @@
     };
     // Whether markup and drawings are shown as their text.
     let plain = blamed;
-    async function file(path, of) {
+    async function file(path, of, is) {
       const pictured = MARKUP.test(path) || IMAGE.test(path);
       if (typeof of.text !== "string" && !IMAGE.test(path)) {
         return el("p", { class: "pad muted" }, outside(onGitHub(), "This file is large or not text: view it on GitHub."));
@@ -7857,6 +7863,11 @@
       const tools = el("div", { class: "file-tools" });
       const unsent = el("div", {});
       const change = el("button", { type: "button", hidden: true }, "Edit");
+      const rare = el("div", { class: "rare", hidden: true });
+      const others = el("button", { type: "button", class: "look", "aria-label": "More for this file", "aria-expanded": "false", on: { click: () => {
+        rare.hidden = !rare.hidden;
+        others.setAttribute("aria-expanded", String(!rare.hidden));
+      } } }, icon("ellipsis"));
       const draw = async () => {
         const preview = pictured && !(plain && typeof of.text === "string");
         const made = !preview && lines(path, of.text);
@@ -7867,21 +7878,32 @@
           plain = is;
           draw();
         } } }, name);
-        tools.replaceChildren(...present([
-          pictured && typeof of.text === "string" && el("div", { class: "either", role: "group", "aria-label": "Show as" }, pick("Preview", false), pick("Code", true)),
-          !preview && wrapToggle(wrapped, "short"),
-          el("span", { class: "acts" }, said, change, made && findButton(finding),
-            !preview && el("button", { type: "button", "aria-pressed": String(blamed), on: { click: () => {
-              blamed = !blamed;
-              draw();
-            } } }, "Blame"),
-            typeof of.text === "string" && el("button", { type: "button", on: { click: function () {
-              act([this], said, async () => {
-                await window.navigator.clipboard.writeText(of.text);
-                return "Copied.";
-              });
-            } } }, "Copy"),
-            el("a", { class: "button", href: raw(path), target: "_blank", rel: "noopener" }, "Raw"))]));
+        const either = pictured && typeof of.text === "string" && el("div", { class: "either", role: "group", "aria-label": "Show as" }, pick("Preview", false), pick("Code", true));
+        const wrap = !preview && wrapToggle(wrapped, "short");
+        const search = made && findButton(finding);
+        const who = !preview && el("button", { type: "button", "aria-pressed": String(blamed), on: { click: () => {
+          blamed = !blamed;
+          draw();
+        } } }, "Blame");
+        const copy = typeof of.text === "string" && el("button", { type: "button", on: { click: () => act([copy], said, async () => {
+          await window.navigator.clipboard.writeText(of.text);
+          return "Copied.";
+        }) } }, "Copy");
+        const link = el("a", { class: "button", href: raw(path), target: "_blank", rel: "noopener" }, "Raw");
+        const arrange = () => {
+          if (!narrow()) {
+            tools.replaceChildren(...present([either, wrap, el("span", { class: "acts" }, said, change, search, who, copy, link)]));
+            if (rare.contains(ways)) besideHistory();
+            return;
+          }
+          // What it is shown as takes the place of these, and a picture has none of them.
+          const alone = !either && !wrap;
+          rare.replaceChildren(...present([either && [wrap, who], copy, !alone && link, is() && ways]));
+          tools.replaceChildren(...present([either || wrap, el("span", { class: "acts" }, change, search, !either && who, alone && link, others), rare, said]));
+        };
+        arrange();
+        // While it is edited, its place has what that needs.
+        if (is()) seat = () => { if (tools.contains(change)) arrange(); };
         if (made) {
           wrapped.replaceChildren(made);
           if (blamed) act([], said, () => blame(path, made)).then(() => { if (location.hash) markLines()?.scrollIntoView({ block: "center" }); });
@@ -7911,6 +7933,7 @@
           return draw().then(markLines);
         };
         const edit = (renames = false) => {
+          if (rare.contains(ways)) besideHistory();
           (stale() ? outdated : editing)({ path, of, branch, user, known, kept, saying, into, drop, tools, holder, back, renames });
           unsent.replaceChildren();
         };
@@ -8261,7 +8284,7 @@
         const revealed = reveal(path);
         if (dir) await revealed;
         const made = module ? el("p", { class: "pad muted" }, outside(onGitHub(), "This is another repository, kept as a submodule: view it on GitHub."))
-          : dir ? await directory(path, is) : await file(path, of);
+          : dir ? await directory(path, is) : await file(path, of, is);
         if (!is()) return;
         if (of) facts.textContent = [typeof of.text === "string" && plural(of.text.split("\n").length - (of.text.endsWith("\n") ? 1 : 0), "line"), sized(of.size)].filter(Boolean).join(", ");
         const hidden = hides((of?.text || "").split("\n"));
@@ -8287,9 +8310,10 @@
         parts.flatMap((part, i) => [el("span", { class: "muted" }, " / "), i === parts.length - 1 ? el("span", {}, bared(part)) : el("a", { href: to(parts.slice(0, i + 1).join("/")) }, bared(part))]));
       head.replaceChildren(...present([el("div", { class: "line" }, beside, heading,
         ref && el("span", { class: "at-ref small muted" }, icon("branch"), " ", bared(shortRef(ref))), facts), said, !path && about, el("div", { class: "before" }, last, el("nav", { "aria-label": "Before this" },
-        el("a", { href: `/commits/${at}${String(query(path)) && `?${query(path)}`}` }, icon("past"), "History"),
+        // Beside the last commit of a file its picture says it on a phone.
+        el("a", { href: `/commits/${at}${String(query(path)) && `?${query(path)}`}` }, icon("past"), el("span", { class: box.classList.contains("reading") && "word" }, "History")),
         !path && el("a", { href: `/branches/${at}` }, icon("branch"), "Branches"),
-        !path && el("a", { href: `/releases/${at}` }, icon("release"), "Releases"), ways))]));
+        !path && el("a", { href: `/releases/${at}` }, icon("release"), "Releases"), !body.contains(ways) && ways))]));
       // What was pressed is gone, or hidden with the tree in a narrow window.
       const hidden = !roomy() && box.classList.contains("reading") && side.contains(document.activeElement);
       if (hidden || (from && document.activeElement === document.body)) heading.focus({ preventScroll: true });
@@ -8383,13 +8407,16 @@
       box.classList.remove("turned");
       wanted.focus();
     };
+    const turned = () => seat();
     window.addEventListener("popstate", back);
     document.addEventListener("keydown", keyed);
+    phone?.addEventListener?.("change", turned);
     const gone = unkey;
     unkey = () => {
       gone();
       window.removeEventListener("popstate", back);
       document.removeEventListener("keydown", keyed);
+      phone?.removeEventListener?.("change", turned);
       history.scrollRestoration = "auto";
     };
     await open(named());

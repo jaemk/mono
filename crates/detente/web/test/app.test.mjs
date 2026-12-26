@@ -9130,6 +9130,67 @@ test("a file is renamed, with what was changed of it or without", async () => {
   assert.deepEqual(drafts(window), []);
 });
 
+test("on a phone what is seldom done with a file is behind a button over its text", async () => {
+  const turns = [];
+  const phone = { matches: true, addEventListener: (_, f) => turns.push(f), removeEventListener: (_, f) => turns.splice(turns.indexOf(f), 1) };
+  const slim = (w) => { w.matchMedia = (query) => (query === "(max-width: 599px)" ? phone : { matches: false }); };
+  const { view, window } = await page("/code/o/r?path=src/lib.rs", { ...mine("a\nb\n"), "/api/repo/o/r/rendered?path=README.md": { html: README } }, slim);
+  await settle(window);
+  const words = (at) => [...view.querySelectorAll(`${at} :is(a, button, label)`)].filter((b) => !b.hidden).map((b) => b.getAttribute("aria-label") || b.textContent.trim());
+  const more = () => button(view, "More for this file");
+  const rare = () => view.querySelector(".rare");
+  assert.deepEqual([words(".before nav"), words(".file-tools > :not(.rare)"), words(".rare")],
+    [["History"], ["Wrap", "Edit", "Find in the file", "Blame", "More for this file"], ["Copy", "Raw", "Rename", "Delete"]]);
+  assert.deepEqual([rare().hidden, more().getAttribute("aria-expanded")], [true, "false"]);
+  more().click();
+  assert.deepEqual([rare().hidden, more().getAttribute("aria-expanded")], [false, "true"]);
+  // What was asked for stays as the file is drawn again, and what it says has a row of its own.
+  Object.defineProperty(window.navigator, "clipboard", { value: { writeText: async () => {} } });
+  button(rare(), "Copy").click();
+  await settle(window);
+  assert.equal(view.querySelector(".file-tools > [role=status]").textContent, "Copied.");
+  // It is renamed while it is edited too.
+  button(view, "Edit").click();
+  await settle(window);
+  assert.deepEqual([rare(), words(".before nav")], [null, ["History", "Rename", "Delete"]]);
+  button(view, "Rename").click();
+  assert.ok(view.querySelector("input[aria-label='Name of the file']"));
+  phone.matches = false;
+  for (const f of [...turns]) f();
+  assert.ok(view.querySelector("input[aria-label='Name of the file']"), "the form stays when the phone is turned");
+  phone.matches = true;
+  button(view, "Cancel").click();
+  await settle(window);
+  assert.deepEqual([rare().hidden, words(".before nav")], [false, ["History"]]);
+
+  // Turned, there is room for all of it.
+  phone.matches = false;
+  for (const f of [...turns]) f();
+  assert.deepEqual([words(".before nav"), words(".file-tools"), rare()],
+    [["History", "Rename", "Delete"], ["Wrap", "Edit", "Find in the file", "Blame", "Copy", "Raw"], null]);
+  phone.matches = true;
+  for (const f of [...turns]) f();
+  assert.deepEqual(words(".rare"), ["Copy", "Raw", "Rename", "Delete"]);
+
+  // One shown in two ways has these where another has whether its lines wrap.
+  nodeOf(view, "README.md").click();
+  await settle(window);
+  assert.deepEqual([words(".file-tools > :not(.rare)"), words(".rare").slice(0, 2)], [["Preview", "Code", "More for this file"], ["Copy", "Raw"]]);
+  assert.equal(rare().hidden, true);
+  button(view, "Code").click();
+  await settle(window);
+  assert.deepEqual(words(".rare").slice(0, 4), ["Wrap", "Blame", "Copy", "Raw"]);
+  // A picture is opened as it is with one press.
+  nodeOf(view, "img").click();
+  nodeOf(view, "a b.png").click();
+  await settle(window);
+  assert.deepEqual(words(".file-tools > :not(.rare)"), ["Raw", "More for this file"]);
+  // A directory has all of it beside its history.
+  view.querySelector("h1 a:last-of-type").click();
+  await settle(window);
+  assert.deepEqual(words(".before nav"), ["History", "New file"]);
+});
+
 test("renaming is taken back with the way back to the text, and asks what becomes of an outdated edit", async () => {
   const { view, window, sent } = await page("/code/o/r?path=src/lib.rs", mine("a\nb\n"));
   await settle(window);
