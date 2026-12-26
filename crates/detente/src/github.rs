@@ -1100,7 +1100,7 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
         pageInfo { hasNextPage endCursor }
         nodes {
           id isResolved isOutdated path line startLine diffSide subjectType
-          hunk: comments(first: 1) { nodes { diffHunk } }
+          hunk: comments(first: 1) { nodes { diffHunk pullRequestReview { id } } }
           comments(first: 50) { totalCount nodes { ...said } }
         }
       }

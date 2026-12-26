@@ -2778,7 +2778,39 @@
     return [...latest, ...stands.values()];
   }
 
+  /**
+   * How many review threads there are that `began` says to be meant, and how many of them are open, as
+   * a button to the first of those; not shown where there are none (DWEB-138).
+   */
+  function tally(page, began) {
+    const all = () => (page.pull.reviewThreads?.nodes || []).filter((t) => t.comments.totalCount > 0 && began(t));
+    const element = el("button", { type: "button", class: "plain", on: { click: () => {
+      const threads = all();
+      const open = threads.filter((t) => !t.isResolved);
+      page.toThread(open.find((t) => !t.isOutdated) || open[0] || threads[0]);
+    } } });
+    const says = () => {
+      const threads = all();
+      const open = threads.filter((t) => !t.isResolved).length;
+      element.hidden = !threads.length;
+      element.textContent = !threads.length ? "" : plural(threads.length, "comment") + (open ? `, ${open} open` : "");
+    };
+    says();
+    page.tallies.push({ element, says });
+    return element;
+  }
+
   function reviewers(pull, page) {
+    /** How `review` stands, which leads to what its author wrote with it, or else with their last. */
+    const standing = (review) => {
+      const wrote = (pull.reviews?.nodes || []).filter((r) => r.bodyHTML && r.url && r.author && r.author.login === review.author?.login);
+      const { url } = wrote.find((r) => r.url.endsWith(`-${review.databaseId}`)) || wrote.at(-1) || {};
+      return url ? el("button", { type: "button", class: "plain", on: { click: leads(page, () => {
+        const said = document.getElementById(url.split("#")[1]);
+        if (said) unfolds(said);
+        return said;
+      }) } }, state(review.state)) : state(review.state);
+    };
     const open = () => pull.state === "OPEN" && may(pull, "TRIAGE");
     const status = el("span", { class: "small", role: "status" });
     /** Asks `name` to review, or with `remove` takes the request back. */
@@ -2829,7 +2861,8 @@
           && !asked.some((a) => a.login === review.author.login);
         const stands = open() && may(pull, "WRITE") && review.databaseId && ["APPROVED", "CHANGES_REQUESTED"].includes(review.state);
         const asks = el("div", {});
-        return reviewer(review.author, who(review.author), state(review.state),
+        return reviewer(review.author, who(review.author),
+          [standing(review), review.author && tally(page, (t) => t.comments.nodes[0]?.author?.login === review.author.login)],
           stands && el("button", { type: "button", class: "plain", "aria-label": `Dismiss the review of ${who(review.author)}`,
             on: { click: () => {
               dismissing = true;
@@ -2851,6 +2884,7 @@
     };
     draw();
     page.parts.push(draw);
+    page.reviewed = draw;
     return {
       row,
       set: () => state(pull.reviewDecision) || (many > 0 && plural(many, "reviewer")),
@@ -3664,7 +3698,7 @@
   }
 
   function conversation(pull, now, page, open = false) {
-    // A review without text says nothing its threads or state do not.
+    // A review without text says nothing its threads or state do not: those are counted by who reviews.
     const reviews = (pull.reviews?.nodes || []).filter((r) => r.bodyHTML || r.state !== "COMMENTED");
     const comments = [...pull.comments.nodes.filter((c) => !c.deleted), ...reviews]
       .map((comment) => ({ when: comment.createdAt || comment.submittedAt, comment }));
@@ -3682,7 +3716,11 @@
       });
     const inOrder = [...comments, ...events].sort((a, b) => Date.parse(a.when) - Date.parse(b.when));
     const all = lulls(together(inOrder, now), page, ({ when, same, comment }) => {
-      if (comment) return said(comment, now, { page });
+      if (comment) {
+        const element = said(comment, now, { page });
+        if (comment.state && comment.id) element.append(tally(page, (t) => t.hunk?.nodes?.[0]?.pullRequestReview?.id === comment.id));
+        return element;
+      }
       const [, ...what] = happened(same[0], pull, same);
       return el("div", { class: "event small" }, ...what, " ", el("span", { class: "muted", title: new Date(when).toLocaleString() }, ago(when, now)));
     });
@@ -5640,6 +5678,8 @@
       drawIndex();
       page.glance?.();
       page.hideable?.();
+      page.tallies = page.tallies.filter(({ element }) => element.isConnected);
+      for (const { says } of page.tallies) says();
       const [comments, unviewed] = [open().length, written(files()).length];
       for (const s of sections) s.count();
       own?.count();
@@ -5918,7 +5958,7 @@
     // As high as the screen, so what is over the files is gone to before they are here.
     const progress = el("p", { class: "pad muted filling", role: "status" }, "Loading files...");
     const page = { api, pull, user, pending: pendingStore(known, () => page.pull.headRefOid, user), writing: writingStore(known, user), said: again?.said,
-      reload: (said) => refreshed({ said }), parts: [], stacked: [], left: el("div", {}) };
+      reload: (said) => refreshed({ said }), parts: [], stacked: [], tallies: [], left: el("div", {}) };
     page.suggestions = suggestionsOf(page);
     let sections = [];
     let shown = 0;
@@ -5986,11 +6026,13 @@
       const off = to.getBoundingClientRect().top - top;
       if (off) window.scrollBy(0, off);
     };
-    /** Goes to what `find` gives of the changes shown, or else of all of them, once they are here. */
-    const goFind = async (find) => {
+    /** Goes to what `find` gives of the changes shown, or else of all of them, once they are here, or does `without`. */
+    const goFind = async (find, without = () => goTo(page.left, sections)) => {
       await opening;
       if (page.range && !find()) await page.all();
-      goTo(find() || page.left, sections);
+      const to = find();
+      if (to) goTo(to, sections);
+      else without();
     };
     /** Goes to `line` of `side` of the file at `path`, where something is written on it, or to that file. */
     page.toComment = (path, side, line) => goFind(() => {
@@ -6001,13 +6043,14 @@
       const row = s.line(line, side);
       return row ? belowName(s, row) : page.range ? null : s.element;
     });
+    /** Goes to `thread`, opened, or says that it is not here: its file can be one that is no longer changed. */
     page.toThread = (thread) => goFind(() => {
       const s = sections.find((s) => s.threads.includes(thread));
       if (!s) return null;
       s.open();
       s.box(thread).open = true;
       return belowName(s, s.box(thread));
-    });
+    }, () => missed(thread.comments.nodes[0]?.url || pull.url));
     const banner = el("div", { class: "banner", role: "status", hidden: true }, el("span", {}),
       el("button", { type: "button", on: { click: () => page.reload() } }, "Reload"));
     page.check = watch(page, banner);
@@ -6069,6 +6112,7 @@
     Object.assign(pull, talked);
     page.counted();
     page.unfinished();
+    page.reviewed();
     const missing = pull.reviewThreads.totalCount - pull.reviewThreads.nodes.length;
     talk.replaceChildren(...present([conversation(pull, now, page),
       missing > 0 && el("p", { class: "pad muted small" }, outside(`${pull.url}/files`, `${missing} more review threads are on GitHub.`))]));
