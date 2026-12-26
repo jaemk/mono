@@ -834,6 +834,13 @@ button.good.primary.busy::after { border-color: var(--bg) transparent var(--bg) 
 #merge > .pad { overflow-wrap: anywhere; }
 #review .compose { padding: 0; }
 #review .sure { margin-bottom: 12px; }
+.drafts { margin: 0; padding: 0; list-style: none; }
+.drafts:last-of-type { margin-bottom: 8px; }
+.drafts button {
+  display: block; width: 100%; min-height: 40px; padding: 8px 0; border: 0; border-radius: 0; background: none;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; text-align: left;
+}
+.drafts > li + li { border-top: 1px solid var(--line); }
 #merge { margin-top: 20px; border-top: 1px solid var(--line); }
 #merge p { margin: 0 0 8px; }
 #merge p[role=status] { margin: 8px 0 0; }

@@ -1656,6 +1656,49 @@ test("what was being written is said when its pull request is opened again", asy
   assert.equal(one.scrolled.at(-1).textContent, "3+<script>");
 });
 
+test("the review box lists what is sent with it and what is not, each leading to its place", async () => {
+  const waiting = thread({ id: "T1", path: "a.rs", line: 1 });
+  const given = { ...answers(pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 1, nodes: [waiting] } }), [file("src/a.rs"), file("a.rs")]), "/api/who": { login: "me" } };
+  const old = "b".repeat(40);
+  const { view, window, scrolled } = await page("/pr/o/r/7", given, (w) => {
+    w.localStorage.setItem("me/pending:o/r/7", JSON.stringify([
+      { id: "1", path: "src/a.rs", side: "RIGHT", line: 3, start_line: 2, body: "why\nthis?", text: "TWO\n<script>", commit: COMMIT },
+      { id: "2", path: "src/a.rs", side: "RIGHT", line: 3, body: "gone by", text: "was", commit: old },
+    ]));
+    w.localStorage.setItem("me/writing:o/r/7", JSON.stringify({ "reply T1": "as it", review: "looks good", "edit C1": "typo" }));
+  });
+  const review = view.querySelector("#review");
+  const rows = () => [...review.querySelectorAll(".pad > .drafts button")].map((row) => row.textContent);
+  assert.match(review.textContent, /1 pending comment will be sent with it\. 1 comment written on an older commit will not be sent\. 1 comment you have not finished will not be sent\./);
+  assert.deepEqual(rows(), ["a.rs, line 1 reply not finished", "a.rs, lines 2-3 why\nthis?", "a.rs, line 3 older commit gone by"]);
+  const [first, second] = view.querySelectorAll("section.file");
+  button(review, "a.rs, lines 2-3 why\nthis?").click();
+  await settle(window);
+  assert.ok(first.contains(scrolled.at(-1)) && scrolled.at(-1).matches(".ln"));
+  assert.equal(scrolled.at(-1).textContent, "3+<script>");
+  button(review, "a.rs, line 1 reply not finished").click();
+  await settle(window);
+  assert.ok(second.contains(scrolled.at(-1)) && scrolled.at(-1).matches(".thread"));
+
+  // One begun now is there too, until it is finished, and many are folded.
+  const rest = review.querySelector("details");
+  assert.equal(rest.hidden, true);
+  button(second, "Comment on line 3").click();
+  write(window, boxIn(second).querySelector("textarea"), "and");
+  assert.deepEqual([rows().length, rows()[1]], [4, "a.rs, line 3 not finished"]);
+  button(boxIn(second), "Add to review").click();
+  await settle(window);
+  assert.deepEqual([rows().length, rows()[3]], [4, "a.rs, line 3 and"]);
+  for (const text of ["more", "still more"]) {
+    button(first, "Comment on line 2").click();
+    write(window, boxIn(first).querySelector("textarea"), text);
+    button(boxIn(first), "Add to review").click();
+    await settle(window);
+  }
+  assert.deepEqual([rows().length, rest.hidden, rest.querySelector("summary").textContent, rest.querySelector("button").textContent],
+    [5, false, "1 more", "a.rs, line 2 still more"]);
+});
+
 test("a list opened again is as long as it was, at the row the reader was at", async () => {
   const history = (n) => `/api/repo/o/r/history?page=${n}`;
   const commits = (n) => ({ rows: [1, 2, 3].map((i) => ({ sha: `${n}${i}`.repeat(20), message: `Do ${n}${i}`, author: "ann", date: when })), more: true });
@@ -3150,7 +3193,7 @@ test("what is being written stays when another box is opened, and when its lines
   for (const b of [...next.view.querySelectorAll("#review .thread.pending")]) button(b, "Remove").click();
   assert.deepEqual(left("#review"), []);
   assert.equal(next.window.localStorage.getItem("pending:o/r/7"), "[]");
-  assert.equal(next.view.querySelector("#review .wait").hidden, true);
+  assert.equal(next.view.querySelector("#review .wait > span").textContent, "4 comments you have not finished will not be sent.");
   // One is moved to a comment on the file, and the next after it.
   for (const b of [...next.view.querySelectorAll(".file .thread.pending")]) button(b, "Comment on file").click();
   assert.equal(boxes(next.view)[0].value, "lost\n\nbeside");
@@ -3301,7 +3344,7 @@ test("what is written is kept, pending comments are edited, and old ones are not
     "Written on line 9 of an older commit: its line changed, so it is not sent",
     "Pending on line 3, sent with your review", "Pending on line 3, sent with your review",
   ]);
-  assert.match(review.textContent, /2 pending comments will be sent with it\. 1 comment written on an older commit will not: see it in the files\./);
+  assert.match(review.textContent, /2 pending comments will be sent with it\. 1 comment written on an older commit will not be sent\./);
   assert.ok(button(bar, "Review 2"));
 
   // A pending comment is edited in place.
