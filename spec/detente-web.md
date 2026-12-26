@@ -50,7 +50,8 @@ cookie is cleared.
 
 ### DWEB-9
 `POST /logout` revokes the token and clears the cookie. It needs the site's own `Origin`. The page
-asks first when comments not sent yet are kept in the browser, as they go with the sign in.
+asks first when comments not sent yet are kept in the browser, as they go with the sign in. Without an
+answer it says that they may still be signed in; to sign out again does no harm.
 
 ## Reading
 
@@ -220,7 +221,8 @@ user may change can be closed (asked first) and opened again, its title and desc
 edited under the header (in place of both, and Cancel asks first when something was changed), and users assigned or unassigned, with the repository's assignable
 users offered. An edit is refused when the description was edited since the page read it, and what was
 written stays. An edit of the title, the description, or a comment that was not saved is kept like other
-text (DWEB-17) while it differs from what is there, and offered when it is edited again. The way to merge
+text (DWEB-17) while it differs from what is there, also when it was emptied, and offered when it is edited
+again. It goes with a comment that is deleted. The way to merge
 is at first the one the user merged with last in the repository, and whether the branch goes too as it was
 left the last time; it is not asked where the repository deletes it. Auto-merge is offered for what GitHub takes it for: not one that can be merged already. A merged or closed one's branch, when in the same repository, can be deleted.
 One behind its base can be brought up to date (`update-branch`, of the commit the page read), also
@@ -248,7 +250,8 @@ Reviewers can be requested by login, with the users the repository's issues can 
 offered as it is typed, and so can a team of the repository's owner, as `owner/team`; one who reviewed can be asked again (of apps, only Copilot), and a request to a user or a team taken
 back. One who approved or requested changes is shown so though they commented since. Labels are added from the repository's or removed, one
 label at a time, so labels the page did not read stay. The picker lists only labels not on the
-pull request, of the repository's first 2000.
+pull request, of the repository's first 2000. As many of its users, milestones, and workflows are there to
+choose from.
 
 ### DWEB-31
 While a pull request or an issue is shown, it is checked every minute, and when the page is shown again,
@@ -335,7 +338,10 @@ that is left and show it on going back. What needs a sign in is taken away then 
 `/issue/OWNER/NAME/N` shows an issue: its type, description, assignees, labels, comments, and what
 happened to it (labels, assignees, milestones, renames, mentions, and by what and as what it was
 closed). It can be commented on, and by one who may change it: edited, labeled, assigned, closed as
-completed, as not planned, or as a duplicate, and reopened. A locked one has no box to comment in for
+completed, as not planned, or as a duplicate, and reopened. The box to comment in is one line until it is
+used, with its button then; under it one button closes the issue, for the reason picked at its side.
+Closing it as a duplicate, the first issue can be named (`#12`, `owner/name#12`, or an address), and what
+it is a duplicate of is by its state from then on. A locked one has no box to comment in for
 those who may not write to the repository. GitHub's own path (`/OWNER/NAME/issues/N`) leads to it, as do
 issues in a search. The number of a pull request is shown as that, and the other way around.
 
@@ -433,7 +439,7 @@ also lists the open pull requests mentioning the user and those assigned to them
 
 ### DWEB-55
 In the Checks card a GitHub Actions check leads to its run (DWEB-64), and one with write access can cancel a workflow run that is under way, and
-approve one waiting for leave to run (a first-time contributor's), once for each run.
+approve one waiting for approval, once for each run (all that wait at once: DWEB-121).
 
 ### DWEB-56
 A review that approved or requested changes can be dismissed, with a reason asked for beside it, by one with
@@ -448,7 +454,7 @@ one ref to another, without a pull request: files as a range's are, read only, w
 commit's message or the comparison's commits (the last 250). An end of a comparison may be a
 fork's, as `OWNER:REF`. GitHub's own paths for both lead there. A commit links to its parents and to
 the repository's pull requests it is of, with the state of its checks (`/commit/SHA`), and its SHA can be
-copied.
+copied, all in the line of facts under its title.
 
 ### DWEB-58
 `/code/OWNER/NAME?ref=REF&path=PATH` is a repository's files, at the default branch without a
@@ -517,7 +523,7 @@ comment, approve, and mark files viewed in a browser through the server.
 still to finish) with their steps and the end of each log (DWEB-120), and what it waits for. One who may approves or rejects each environment it waits
 to deploy to, with a comment, once they said they are sure; for others it says who may. With write
 access it can be cancelled (asked about first), started again whole, by its failed jobs, or by one
-job, and let start when a first-time contributor's. While it goes on it is read again every 10
+job, and approved to start when it waits for that. While it goes on it is read again every 10
 seconds, and a few times after something was done to it: only the jobs that changed are shown anew, and a
 log being read stays where it was. It says what started it and how long it, its
 jobs, and their steps took, and once it ended lists its artifacts, which GitHub's page of each
@@ -534,8 +540,8 @@ there. The details (DWEB-105) put it in one of the open milestones or take it ou
 not, and lock the conversation (asked about first) or unlock it. They list the issues a pull
 request closes; cards list for an issue its pull requests, the issue it is part of, its sub-issues, and the
 issues it is blocked by. The description takes reactions as a comment does. A
-comment can be hidden for everyone, with one of GitHub's reasons, and unhidden; a hidden one is a
-line saying why until it is asked for. A merged pull request can be reverted, which opens a pull
+comment can be hidden for everyone, with one of GitHub's reasons, and unhidden; a hidden one is the
+line of who wrote it and why it is hidden, until it is asked for. A merged pull request can be reverted, which opens a pull
 request and links to it, and a branch that was deleted is restored at the last commit. Where the
 base branch has a merge queue, a pull request is added to it or taken out, in place of merging.
 `/issue/OWNER/NAME/new`, linked from the repository's page and where GitHub's own path leads, opens
@@ -643,15 +649,16 @@ repository without releases has its tags there. The top of a repository's code l
 paths of all these lead to the pages.
 
 ### DWEB-80
-"New" over a repository's pull requests (`/pr/OWNER/NAME/new`) asks from which branch, the one
-committed to last first, those with an open pull request apart; one not listed, or a fork's as
+"New" over a repository's pull requests (`/pr/OWNER/NAME/new`) asks from which branch, the ten
+committed to last first; the older ones, those with an open pull request, and those merged already (DWEB-122) are
+closed cards; one not listed, or a fork's as
 `OWNER:BRANCH`, is typed. With `?head=&base=` it is written: into the default branch unless another
 is chosen, its title the first commit's, its description a lone commit's message and the
 repository's template. Where there are other templates (a folder of them), it can start from any of them
 or from none (`/branches` gives them, named by their files), or from the one the address names
 (`template`, a file's name), under what was written already. It is kept in the browser until it is
 opened, as a draft or not, into the branch that shows as chosen: gone back to from the page of another
-one, that is the one its changes are of again. It says when the branch has one open already, when it goes
+one, that is the one its changes are of again. It says when the branch has one open already, or was merged, when it goes
 on top of another's, and when there is nothing to merge. Comparing two branches has "Open a pull request", and
 the path git prints for a pushed branch (`/OWNER/NAME/pull/new/BRANCH`) leads here. GitHub's refusal is
 shown as it says it.
@@ -724,7 +731,7 @@ lines marked where the changes show them. A file that is not on the page is link
 
 ### DWEB-89
 `/branches/OWNER/NAME` lists a repository's branches (those of DWEB-58), the default one first and then the
-one committed to last, found by a part of the name. Each leads to its code, and to its open pull request or else to its
+one committed to last, found by a part of the name. Each leads to its code, and to its open pull request, the one it was merged in (DWEB-122), or else its
 comparison with the default branch, from which one is opened. The top of a repository's code leads there.
 
 ### DWEB-90
@@ -897,3 +904,28 @@ without being asked for; the other jobs are a line each, and one that failed sho
 The steps that passed, were skipped, or are still to come are one closed line that counts them ("12 steps
 passed, 3 skipped"), unless they are all there is. A run without jobs says that none ran, and when it failed
 that the workflow file may have a mistake, with a link to GitHub, which says what it is.
+
+### DWEB-121
+The workflows of an open pull request's head that wait for approval to run, as GitHub asks for a new
+contributor's, are one box that says how many, their names folded, with one button that approves them all.
+When GitHub refuses one, the next press goes on from it. One without write access is told in a line that they
+wait for a maintainer's approval.
+
+### DWEB-122
+A branch is one merged already when one of the repository's last 100 merged pull requests is from it and its
+last commit is still the one merged: with a commit since, it is as any other. They are told by the pull
+request's head, as a squash or a rebase leaves none of the branch's commits in its base.
+
+### DWEB-123
+In a conversation, the labels, assignees, and review requests one person changed at once, and their pushes, are
+one line ("added the labels a, b and removed c"). Where nothing was said for more than three lines, or several
+comments in a row are hidden, all of that is one closed line that counts it ("2 hidden comments, 3 commits,
+12 events"). It stays as the reader left it while the page is shown, and opens for a link to a comment in it.
+That it was merged, closed, or opened again is never folded.
+
+### DWEB-124
+Over a repository's open pull requests, when they are not cut down, is the branch the reader pushed to last,
+with a button to open a pull request from it: one pushed to in the last day, with commits that the default
+branch has not, and no pull request open from it or at its last commit. Of the branches pushed to the last
+five are looked at. The list does not wait for it, and there is no word of it when there is none or GitHub
+does not say.

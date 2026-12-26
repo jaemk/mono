@@ -676,7 +676,7 @@
     FAILURE: ["bad", "failed"], ERROR: ["bad", "failed"], TIMED_OUT: ["bad", "timed out"],
     CANCELLED: ["muted", "cancelled"], ACTION_REQUIRED: ["bad", "needs action"],
     STARTUP_FAILURE: ["bad", "failed to start"], STALE: ["muted", "stale"],
-    PENDING: ["wait", "running"], IN_PROGRESS: ["wait", "running"], QUEUED: ["wait", "queued"], WAITING: ["wait", "waiting"], EXPECTED: ["wait", "waiting"],
+    APPROVAL: ["wait", "waits for approval"], PENDING: ["wait", "running"], IN_PROGRESS: ["wait", "running"], QUEUED: ["wait", "queued"], WAITING: ["wait", "waiting"], EXPECTED: ["wait", "waiting"],
     APPROVED: ["good", "approved"], CHANGES_REQUESTED: ["bad", "changes requested"],
     REVIEW_REQUIRED: ["wait", "review required"], COMMENTED: ["muted", "commented"],
     DISMISSED: ["muted", "dismissed"],
@@ -841,6 +841,15 @@
       return `/${kind === "commits" ? kind : "code"}/${at}?${query}${lines ? `#L${lines[1]}${lines[2] ? `-L${lines[2]}` : ""}` : ""}`;
     }
     return `/pr/${at}`;
+  }
+  /** The issue `text` names, as `#12`, `owner/name#12`, or by its address on GitHub or here. */
+  function issueNamed(text) {
+    const said = text.trim();
+    const [, own] = /^#?(\d+)$/.exec(said) || [];
+    const path = own ? `/issue/${repoShown()}/${own}` : said.startsWith(`${location.origin}/`) ? said.slice(location.origin.length) : named(said);
+    const [, owner, repo, number] = /^\/(?:issue|pr)\/([^/]+)\/([^/]+)\/(\d+)/.exec(path) || [];
+    if (!number) throw new Error("Name the issue as #12, owner/name#12, or by its address.");
+    return { owner, repo, number: Number(number) };
   }
   /** `part` of a URL as text, or as it is when it is not encoded right. */
   function decoded(part) {
@@ -1040,6 +1049,11 @@
     const parts = partsOf(words);
     // Of two orders GitHub takes the first.
     const q = [`repo:${at}`, `is:${closed ? "closed" : "open"}`, !parts.some((p) => p.startsWith("sort:")) && "sort:updated-desc", words].filter(Boolean).join(" ");
+    // The list does not wait for it, and shows as well without.
+    const pushed = el("div", {});
+    if (!issues && !closed && !words) ask(`/api/repo/${at}/pushed`).then((branch) => {
+      if (branch) pushed.append(pushedTo(at, branch));
+    }, () => {});
     const [found, user] = await Promise.all([ask(`/api/search?${new URLSearchParams(issues ? { q, issues: "true" } : { q })}`), login()]);
     opened = lastSeen(user);
     const kind = issues ? "Issues" : "Pull requests";
@@ -1081,11 +1095,16 @@
       el("header", { class: "pad heading" }, el("h1", {}, kind),
         el("a", { class: "button primary", href: `/${issues ? "issue" : "pr"}/${at}/new`, "aria-label": issues ? undefined : "New pull request" }, issues ? "New issue" : "New")),
       el("form", { class: "open", role: "search", on: { submit: go } }, input, el("button", {}, "Filter")),
-      which,
+      which, pushed,
       el("div", { class: "listed" }, await section(closed ? "Closed" : "Open", found.found, `No ${closed ? "closed" : "open"} ${kind.toLowerCase()}${words ? " match" : ""}.`, { q, issues, within: true })));
     const on = which.querySelector("[aria-current=true]");
     if (on) inView(on);
   }
+
+  /** Offers a pull request from `branch` of `at`, which the reader pushed to (DWEB-124). */
+  const pushedTo = (at, { name, at: when }) => el("p", { class: "row pushed" },
+    el("span", {}, el("b", {}, name), el("span", { class: "small muted" }, `You pushed ${ago(when, Date.now())}`)),
+    el("a", { class: "button", href: `/pr/${at}/new?${new URLSearchParams({ head: name })}`, "aria-label": `Open a pull request from ${name}` }, "Open PR"));
 
   /** Where `q` is searched for: among pull requests, issues where `kind` is true, or "repos". */
   const searchPath = (q, kind = false) => `/search?${new URLSearchParams({ q, ...(kind === "repos" ? { repos: "true" } : kind && { issues: "true" }) })}`;
@@ -1403,7 +1422,7 @@
     };
     const out = el("button", { type: "button", class: "plain", on: { click: () => (unsent() ? sure(out, "Comments you have not sent are deleted.", "Sign out", leave) : leave()) } }, "Sign out");
     const leave = () => act([out], leaving, async () => {
-      const answer = await reach("/logout", { method: "POST" });
+      const answer = await reach("/logout", { method: "POST" }, "No answer came from the site. You may still be signed in: try again.");
       // Still signed in, so what is kept stays too.
       if (!answer.ok) throw new Error("Could not sign out. Try again.");
       // What the browser kept for them goes with the sign in, and so does what it learned of
@@ -1859,20 +1878,22 @@
     if (!comment.id) return element;
     const of = `/api/comment/${comment.id}`;
     // One hidden on GitHub is a line saying why, until it is asked for.
-    const shows = el("button", { type: "button", class: "plain small", on: { click: () => {
-      body.hidden = !body.hidden;
-      says();
-    } } });
-    const says = () => { shows.textContent = `Hidden as ${folded(comment.minimizedReason)}. ${body.hidden ? "Show" : "Fold"}`; };
+    const why = el("span", {});
+    const shows = el("button", { type: "button", class: "plain shows", on: { click: () => folds(!element.classList.contains("folded")) } });
+    const folds = (on) => {
+      element.classList.toggle("folded", on);
+      shows.textContent = on ? "Show" : "Fold";
+      shows.setAttribute("aria-expanded", String(!on));
+    };
     let hiding = () => {};
     const fold = () => {
       hiding();
-      body.hidden = Boolean(comment.isMinimized);
-      if (!comment.isMinimized) shows.remove();
-      else {
-        says();
-        body.before(shows);
-      }
+      folds(Boolean(comment.isMinimized));
+      why.textContent = `hidden as ${folded(comment.minimizedReason)}`;
+      if (comment.isMinimized) {
+        about.firstChild.append(why);
+        more.before(shows);
+      } else for (const part of [why, shows]) part.remove();
     };
     const { shown: reacted, pick } = reactions(comment, status, () => shut());
     // What is done less often is behind one button beside who said it.
@@ -1916,6 +1937,7 @@
         shut();
         sure(acts, "Delete this comment?", "Delete", () => act([remove], status, async () => {
           await send(`${of}/delete`, {});
+          editing(page, comment.id, "").clear();
           comment.deleted = true;
           element.remove();
           deleted?.();
@@ -2134,14 +2156,35 @@
    */
   function waitingRuns(pull, page) {
     const holder = el("div", {});
+    const at = (run) => `/run/${repoShown()}/${run.id}`;
+    /** Those that wait for approval to run: one box, and one button for all of them. */
+    const approval = (runs) => {
+      const many = `${runs.length} workflows wait for`;
+      const only = runs.length === 1 && [el("a", { href: at(runs[0]) }, runs[0].workflow), " waits for"];
+      if (!may(pull, "WRITE")) return el("p", { class: "pad small muted" }, only || many, " a maintainer's approval.");
+      const left = [...runs];
+      const status = el("p", { class: "small", role: "status" });
+      const press = el("button", { type: "button", class: "primary", on: { click: () => act([press], status, async () => {
+        // One after the other: when one is refused, those before it are not asked for again.
+        for (; left.length; left.shift()) await send(`${page.api}/act`, { action: "approve_run", run: left[0].id });
+        box.replaceWith(el("p", { class: "pad small", role: "status" }, "Approved."));
+        page.changed();
+      }) } }, runs.length === 1 ? "Approve and run" : "Approve and run all");
+      const box = el("section", { class: "install", "aria-label": "Waiting for approval" },
+        only ? el("p", {}, only, " approval to run.") : el("details", { class: "quiet" }, el("summary", {}, `${many} approval`),
+          runs.map((run) => el("div", { class: "check" }, el("a", { href: at(run) }, run.workflow)))),
+        el("p", { class: "small muted" }, "Look at what changed in the workflows first."),
+        el("div", { class: "buttons" }, press), status);
+      return box;
+    };
     let of = null;
     const draw = () => {
       if (pull.state !== "OPEN" || !pull.headRefOid || of === pull.headRefOid + rollup(pull)?.state) return;
       of = pull.headRefOid + rollup(pull)?.state;
       ask(`/api/repo/${repoShown()}/runs?head=${pull.headRefOid}`).then(({ runs }) => {
-        holder.replaceChildren(...runs.map((run) => el("p", { class: "pad waits" },
-          el("b", {}, run.workflow), ` ${run.state === "WAITING" ? "waits to deploy" : "waits for leave to run"}. `,
-          el("a", { class: "button", href: `/run/${repoShown()}/${run.id}` }, "Review"))));
+        const [unapproved, deploys] = [true, false].map((is) => runs.filter((run) => (run.state === "ACTION_REQUIRED") === is));
+        holder.replaceChildren(...present([unapproved.length > 0 && approval(unapproved), ...deploys.map((run) => el("p", { class: "pad waits" },
+          el("b", {}, run.workflow), " waits to deploy. ", el("a", { class: "button", href: at(run) }, "Review")))]));
       }).catch(() => {});
     };
     draw();
@@ -2287,7 +2330,7 @@
       const described = editing(page, "description", pull.body || "");
       const title = el("input", { type: "text", "aria-label": "Title", value: named.get(), on: { input: () => named.set(title.value) } });
       const close = () => {
-        named.set("");
+        named.clear();
         write.clear();
         holder.replaceChildren(open);
         for (const part of edited) part.hidden = false;
@@ -3181,17 +3224,22 @@
     return check;
   }
 
+  /** A link to `of`, an issue or a pull request, by its number: with its repository when that is another. */
+  function numberOf(of) {
+    const repo = of.repository.nameWithOwner;
+    return el("a", { href: `/${of.__typename === "PullRequest" ? "pr" : "issue"}/${repo}/${of.number}` }, repo.toLowerCase() === repoShown().toLowerCase() ? `#${of.number}` : `${repo}#${of.number}`);
+  }
+
+  /** Events that are said in one line when one person did them at once, by the words they share. */
+  const TOGETHER = { LabeledEvent: "label", UnlabeledEvent: "label", ReviewRequestedEvent: "ask", AssignedEvent: "assign", UnassignedEvent: "unassign", HeadRefForcePushedEvent: "push" };
+
   /**
    * What happened to a pull request besides what was said (a commit, a force push, a label):
-   * `[when, ...what]`, or null for what is not shown.
+   * `[when, ...what]`, or null for what is not shown. `same` are the events it is said with.
    */
-  function happened(item, pull) {
+  function happened(item, pull, same = [item]) {
     const actor = who(item.actor);
     const commit = (c) => (c ? el("a", { href: `/commit/${c.repository?.nameWithOwner || repoShown()}/${c.oid}` }, el("code", {}, c.abbreviatedOid)) : "a commit");
-    const numberOf = (of) => {
-      const repo = of.repository.nameWithOwner;
-      return el("a", { href: `/${of.__typename === "PullRequest" ? "pr" : "issue"}/${repo}/${of.number}` }, repo.toLowerCase() === repoShown().toLowerCase() ? `#${of.number}` : `${repo}#${of.number}`);
-    };
     const at = item.createdAt;
     switch (item.__typename) {
       case "PullRequestCommit": {
@@ -3200,14 +3248,18 @@
         return [c.committedDate, el("a", { href: at }, el("code", {}, c.abbreviatedOid)), " ", titled(c.messageHeadline), ` by ${c.author?.user?.login || c.author?.name || "ghost"}`];
       }
       case "HeadRefForcePushedEvent":
-        return [at, `${actor} force-pushed `, commit(item.beforeCommit), " -> ", commit(item.afterCommit)];
+        return [at, `${actor} force-pushed ${same.length > 1 ? `${same.length} times ` : ""}`, commit(item.beforeCommit), " -> ", commit(same.at(-1).afterCommit)];
       case "ReviewRequestedEvent": {
         // A team the reader may not see has no name here.
-        const asked = item.requestedReviewer?.login || item.requestedReviewer?.name;
-        return [at, asked ? `${actor} asked ${asked} to review` : `${actor} asked for a review`];
+        const asked = same.map((one) => one.requestedReviewer?.login || one.requestedReviewer?.name).filter(Boolean);
+        return [at, asked.length ? `${actor} asked ${asked.join(", ")} to review` : `${actor} asked for a review`];
       }
-      case "LabeledEvent": return [at, `${actor} added the label ${item.label.name}`];
-      case "UnlabeledEvent": return [at, `${actor} removed the label ${item.label.name}`];
+      case "LabeledEvent": case "UnlabeledEvent": {
+        const labels = (kind) => same.filter((one) => one.__typename === kind).map((one) => one.label.name);
+        const [added, removed] = [labels("LabeledEvent"), labels("UnlabeledEvent")];
+        const named = (names) => `the label${names.length > 1 ? "s" : ""} ${names.join(", ")}`;
+        return [at, `${actor} ${[added.length && `added ${named(added)}`, removed.length && `removed ${added.length ? removed.join(", ") : named(removed)}`].filter(Boolean).join(" and ")}`];
+      }
       case "MergedEvent": return [at, `${actor} merged this into ${item.mergeRefName}`];
       case "ClosedEvent": {
         const { closer } = item;
@@ -3216,7 +3268,7 @@
         return [at, `${actor} closed this${as}`, ...(by ? [" by ", by] : [])];
       }
       case "AssignedEvent": case "UnassignedEvent": {
-        const whom = who(item.assignee);
+        const whom = same.map((one) => who(one.assignee)).join(", ");
         const added = item.__typename === "AssignedEvent";
         return [at, whom === actor ? `${actor} ${added ? "self-assigned this" : "removed their assignment"}` : `${actor} ${added ? "assigned" : "unassigned"} ${whom}`];
       }
@@ -3240,9 +3292,7 @@
       case "CrossReferencedEvent": {
         const from = item.source;
         if (!from?.number) return null;
-        const repo = from.repository.nameWithOwner;
-        const kind = from.__typename === "PullRequest" ? "pr" : "issue";
-        return [at, `${actor} mentioned this in `, el("a", { href: `/${kind}/${repo}/${from.number}` }, `${repo}#${from.number}`), " ", titled(from.title)];
+        return [at, `${actor} mentioned this in `, numberOf(from), " ", titled(from.title)];
       }
       case "RenamedTitleEvent":
         return [at, `${actor} changed the title from `, el("q", {}, titled(item.previousTitle)), " to ", el("q", {}, titled(item.currentTitle))];
@@ -3250,11 +3300,60 @@
     }
   }
 
+  /** `entries` of a conversation, with what one person did at once, as the ages say it, as one of them. */
+  function together(entries, now) {
+    const made = [];
+    for (const entry of entries) {
+      const last = made.at(-1);
+      const [a, b] = [last?.same?.[0], entry.same?.[0]];
+      if (a && b && TOGETHER[a.__typename] && TOGETHER[a.__typename] === TOGETHER[b.__typename] && who(a.actor) === who(b.actor) && ago(last.when, now) === ago(entry.when, now)) {
+        Object.assign(last, { when: entry.when, same: [...last.same, b] });
+      } else made.push(entry);
+    }
+    return made;
+  }
+
+  /** What is not folded away with the rest of what happened: how it ended. */
+  const ENDS = ["MergedEvent", "ClosedEvent", "ReopenedEvent"];
+  /**
+   * What `make` makes of the `entries` of a conversation. Where nothing was said for more than three
+   * of them, or several comments in a row are hidden, those are one line that counts them (DWEB-123).
+   */
+  function lulls(entries, page, make) {
+    page.lulls = page.lulls || new Set();
+    const all = [];
+    let quiet = [];
+    const end = () => {
+      const made = quiet.map(make);
+      const items = quiet.flatMap((entry) => entry.same || []);
+      const hidden = quiet.length - quiet.filter((entry) => entry.same).length;
+      if (quiet.length <= 3 && hidden < 2) all.push(...made);
+      else {
+        const commits = items.filter((item) => item.__typename === "PullRequestCommit").length;
+        const { when } = quiet[0];
+        // It stays as the reader left it when the conversation is drawn again.
+        const fold = el("details", { class: "quiet lull", open: page.lulls.has(when), on: { toggle: () => page.lulls[fold.open ? "add" : "delete"](when) } }, el("summary", { class: "small muted" }, [[hidden, "hidden comment"], [commits, "commit"], [items.length - commits, "event"]]
+          .filter(([count]) => count).map(([count, what]) => plural(count, what)).join(", ")), made);
+        all.push(fold);
+      }
+      quiet = [];
+    };
+    for (const entry of entries) {
+      if (entry.comment ? entry.comment.isMinimized : !ENDS.includes(entry.same[0].__typename)) quiet.push(entry);
+      else {
+        end();
+        all.push(make(entry));
+      }
+    }
+    end();
+    return all;
+  }
+
   function conversation(pull, now, page, open = false) {
     // A review without text says nothing its threads or state do not.
     const reviews = (pull.reviews?.nodes || []).filter((r) => r.bodyHTML || r.state !== "COMMENTED");
     const comments = [...pull.comments.nodes.filter((c) => !c.deleted), ...reviews]
-      .map((comment) => [Date.parse(comment.createdAt || comment.submittedAt), () => said(comment, now, { page })]);
+      .map((comment) => ({ when: comment.createdAt || comment.submittedAt, comment }));
     const merged = Date.parse(pull.timelineItems?.nodes.find((item) => item.__typename === "MergedEvent")?.createdAt);
     const left = pull.comments.totalCount - pull.comments.nodes.length;
     const place = pull.comments.pageInfo?.hasPreviousPage && pull.comments.pageInfo.startCursor;
@@ -3263,10 +3362,16 @@
     const events = (pull.timelineItems?.nodes || [])
       // A merge closes too, at the same moment: the merge says it.
       .filter((item) => !(item.__typename === "ClosedEvent" && Math.abs(Date.parse(item.createdAt) - merged) < 5000))
-      .map((item) => happened(item, pull)).filter((event) => event && !(Date.parse(event[0]) < since))
-      .map(([when, ...what]) => [Date.parse(when), () => el("div", { class: "event small" }, ...what, " ",
-        el("span", { class: "muted", title: new Date(when).toLocaleString() }, ago(when, now)))]);
-    const all = [...comments, ...events].sort((a, b) => a[0] - b[0]).map(([, make]) => make());
+      .flatMap((item) => {
+        const [when] = happened(item, pull) || [];
+        return !when || Date.parse(when) < since ? [] : [{ when, same: [item] }];
+      });
+    const inOrder = [...comments, ...events].sort((a, b) => Date.parse(a.when) - Date.parse(b.when));
+    const all = lulls(together(inOrder, now), page, ({ when, same, comment }) => {
+      if (comment) return said(comment, now, { page });
+      const [, ...what] = happened(same[0], pull, same);
+      return el("div", { class: "event small" }, ...what, " ", el("span", { class: "muted", title: new Date(when).toLocaleString() }, ago(when, now)));
+    });
     const older = (left > 0 && !place) || pull.reviews?.totalCount > pull.reviews?.nodes.length;
     const before = pull.timelineItems?.pageInfo?.hasPreviousPage;
     if (!all.length) return null;
@@ -3349,8 +3454,9 @@
     const clear = () => {
       shown(false);
       text.value = "";
-      kept?.set("");
       text.dispatchEvent(new window.Event("input"));
+      // An edit is kept though its box was emptied.
+      kept?.clear?.();
     };
     const status = el("span", { class: "small", role: "status" });
     /** Runs `f`, which takes what is written: until that is done it can not be changed, and all buttons here wait. */
@@ -3676,8 +3782,8 @@
     };
     read();
     rereads.set(key, read);
-    const set = (name, text, code) => {
-      if (text) all[name] = code === undefined ? text : { text, code };
+    const set = (name, text, code, emptied) => {
+      if (text || emptied) all[name] = code === undefined ? text : { text, code };
       else delete all[name];
       try {
         if (Object.keys(all).length) window.localStorage.setItem(key, JSON.stringify(all));
@@ -3689,7 +3795,8 @@
       /** The text under `name`, kept with the `code` of the lines it is about, if given. */
       of: (name, code) => ({
         get: () => all[name]?.text ?? all[name] ?? "",
-        set: (text) => set(name, text, code),
+        /** Keeps `text`: nothing is kept of an empty one, unless it was `emptied`. */
+        set: (text, emptied) => set(name, text, code, emptied),
         /** The lines' code when it was written, undefined when that was not kept. */
         get code() { return all[name]?.code; },
       }),
@@ -3702,7 +3809,9 @@
     const from = page?.writing?.of(`edit ${name}`).code ?? text;
     const kept = page?.writing?.of(`edit ${name}`, from);
     const plain = (of) => of.replace(/\r\n/g, "\n");
-    return { from, get: () => kept?.get() || text, set: (now) => kept?.set(plain(now) === plain(text) ? "" : now) };
+    const same = (now) => plain(now) === plain(text);
+    // One kept without the text it was begun from is of an earlier version, which kept no empty one.
+    return { from, get: () => kept?.get() || (kept?.code === undefined ? text : ""), set: (now) => kept?.set(same(now) ? "" : now, !same(now)), clear: () => kept?.set("") };
   }
 
   function draftBox(d, page, suggest) {
@@ -4680,15 +4789,20 @@
   let readerAt = () => null;
   /** Leaves the address of the page alone, so reading it again does not go to the comment again. */
   const aimed = () => window.history.replaceState(window.history.state, "", location.pathname + location.search);
+  /** Opens all that `element` is folded in. */
+  function unfolds(element) {
+    for (let up = element.parentElement; up; up = up.parentElement) if (up.tagName === "DETAILS") up.open = true;
+  }
   /** Shows the comment the address names, which `go` scrolls to, and gives whether it is on the page. */
   function reveal(go) {
     const element = document.getElementById(commentIn(location.hash).slice(1));
     if (!element) return false;
-    for (let up = element.parentElement; up; up = up.parentElement) if (up.tagName === "DETAILS") up.open = true;
+    unfolds(element);
     $("view").querySelector(".aimed")?.classList.remove("aimed");
     $("view").querySelector(".missed")?.remove();
     element.classList.add("aimed");
-    // It is what was asked for: a long one is shown whole.
+    // It is what was asked for: a hidden one is shown, and a long one whole.
+    if (element.classList.contains("folded")) element.querySelector(".shows").click();
     element.querySelector(".clamp + button")?.click();
     aimed();
     go(element);
@@ -5513,27 +5627,24 @@
       s.open();
       goTo(s.element, sections);
     }, counts(s.file));
+    const copied = el("span", { class: "small muted", role: "status" });
+    const copy = el("button", { type: "button", class: "plain", on: { click: () => act([copy], copied, async () => {
+      await window.navigator.clipboard.writeText(found.head);
+      return "Copied.";
+    }) } }, "Copy SHA");
     const facts = el("div", { class: "facts small" },
       found.author && by({ login: found.author, avatarUrl: found.avatarUrl }, found.date, now, Boolean(found.avatarUrl)),
       range.from ? el("span", {}, plural(found.total ?? found.commits.length, "commit")) : el("code", {}, String(found.head).slice(0, 7)),
+      !range.from && copy, copied,
       el("span", {}, plural(found.files.length, "file")),
+      // A commit's place: what it was made on, the pull request it came by, and its checks.
+      !range.from && (found.parents || []).map((sha, i) => el("a", { href: `/commit/${owner}/${repo}/${sha}`, title: sha.slice(0, 7) },
+        found.parents.length > 1 ? `Parent ${i + 1}` : "Parent")),
       el("a", { href: `/code/${owner}/${repo}?ref=${found.head}` }, "Browse code"));
-    // A commit's place: what it was made on, the pull request it came by, and its checks.
-    const place = !range.from && el("div", { class: "buttons leads" },
-      (found.parents || []).map((sha, i) => el("a", { class: "button", href: `/commit/${owner}/${repo}/${sha}` },
-        found.parents.length > 1 ? `Parent ${i + 1}` : "Parent", " ", el("code", {}, sha.slice(0, 7)))),
-      el("button", { type: "button", on: { click: function () {
-        act([this], copied, async () => {
-          await window.navigator.clipboard.writeText(found.head);
-          return "Copied.";
-        });
-      } } }, "Copy SHA"));
-    const copied = el("span", { class: "small muted", role: "status" });
-    if (place) {
-      place.append(copied);
+    if (!range.from) {
       ask(`${api}/commit/${found.head}`).then(({ checks, pulls }) => {
-        if (checks) facts.append(el("span", {}, "Checks: ", state(checks)));
-        place.prepend(...pulls.map((pull) => el("a", { class: "button", href: `/pr/${owner}/${repo}/${pull.number}`, title: pull.title }, icon("pulls"), ` #${pull.number}`)));
+        facts.append(...present([pulls.map((pull) => el("a", { href: `/pr/${owner}/${repo}/${pull.number}`, title: pull.title }, `#${pull.number}`)),
+          checks && el("span", {}, "Checks: ", state(checks))]));
       }, () => {});
     }
     // One of branches can be made a pull request, or is one (DWEB-80).
@@ -5549,7 +5660,7 @@
     }
     show(
       el("header", { class: "pad" },
-        el("h1", {}, titled(found.title, !range.from)), facts, place),
+        el("h1", {}, titled(found.title, !range.from)), facts),
       found.body && card("Message", true, el("pre", { class: "message" }, leading(found.body))),
       found.diverged && el("p", { class: "pad small wait" }, "The two have diverged: these are the changes since their common commit."),
       found.commits.length > 0 && card(`Commits (${found.total ?? found.commits.length})`, false, found.commits.map((c) => commitRow(c, `/commit/${owner}/${repo}/${c.sha}`)),
@@ -5571,6 +5682,8 @@
 
   /** Whether a run or job in `state` has not ended. */
   const underWay = (state) => ["QUEUED", "IN_PROGRESS", "WAITING", "REQUESTED", "PENDING"].includes(state);
+  /** How `run` stands: to GitHub one that waits for approval to run needs action, as a check that failed does. */
+  const stands = (run) => state(run.state === "ACTION_REQUIRED" ? "APPROVAL" : run.state);
   /** Whether one in `state` went wrong by itself: one cancelled was stopped, most often for another. */
   const broke = (state) => state !== "CANCELLED" && STATES[state]?.[0] === "bad";
   /** What started a run, by the name GitHub has for it. */
@@ -5597,7 +5710,7 @@
     const rows = await paged(read, (run) => el("a", { class: "row", href: `/run/${at}/${run.id}` },
       el("span", { class: "muted small" }, `${run.workflow} #${run.number}`),
       el("b", {}, titled(run.title || run.workflow)),
-      el("span", { class: "facts small" }, by(run.actor, run.startedAt, Date.now()), state(run.state),
+      el("span", { class: "facts small" }, by(run.actor, run.startedAt, Date.now()), stands(run),
         !underWay(run.state) && run.state !== "ACTION_REQUIRED" && el("span", { class: "muted" }, took(run.startedAt, run.updatedAt)),
         el("span", { class: "muted" }, run.branch && parted(run.branch)))), "No runs.");
     document.title = `Actions - ${at}`;
@@ -5659,12 +5772,13 @@
       sure(row, question, label, () => run([...row.querySelectorAll("button")], sent(), said));
     } } }, label);
 
-    /** What the run waits for: leave to start, or to deploy to each environment. */
+    /** What the run waits for: approval to start, or to deploy to each environment. */
     const waits = () => {
       if (found.run.state === "ACTION_REQUIRED") {
-        return el("section", { class: "install", "aria-label": "Waiting for approval" },
-          el("p", {}, `${who(found.run.actor)} is new to this repository: look at what changed in the workflows before it runs.`),
-          found.canWrite && el("div", { class: "buttons" }, does("Approve and run", { action: "approve" }, "Approved.", "primary")));
+        return found.canWrite ? el("section", { class: "install", "aria-label": "Waiting for approval" },
+          el("p", {}, "Look at what changed in the workflows before it runs."),
+          el("div", { class: "buttons" }, does("Approve and run", { action: "approve" }, "Approved.", "primary")))
+          : el("p", { class: "pad small muted" }, "A maintainer has to approve it.");
       }
       if (!found.gates.length) return null;
       return el("section", { class: "install", "aria-label": "Waiting for approval" },
@@ -5688,7 +5802,7 @@
     /** How the run stands, and how many of its jobs say so. */
     const standing = () => {
       const { run: { state: is }, jobs: all } = found;
-      const how = state(is);
+      const how = stands(found.run);
       const failed = all.filter((job) => broke(job.state)).length;
       const of = (n, what = "") => `: ${n} of ${all.length} jobs${what}`;
       const count = all.length < 2 ? "" : failed ? of(failed, broke(is) ? "" : " failed")
@@ -6690,8 +6804,8 @@
     const code = (name) => `/code/${at}${name === base ? "" : `?${new URLSearchParams({ ref: name })}`}`;
     const row = (b) => el("div", { class: "two" },
       el("a", { class: "row", href: code(b.name) }, el("b", {}, parted(b.name), b.name === base && el("span", { class: "muted small" }, " default")),
-        el("span", { class: "facts small" }, by(b.author && { login: b.author, avatarUrl: b.avatarUrl }, b.date, now), el("span", { class: "muted" }, titled(b.message || "")))),
-      b.name !== base && (b.pull ? el("a", { class: "then", href: `/pr/${at}/${b.pull}` }, `#${b.pull}`)
+        el("span", { class: "facts small" }, b.merged && chip({ state: "MERGED" }), by(b.author && { login: b.author, avatarUrl: b.avatarUrl }, b.date, now), el("span", { class: "muted" }, titled(b.message || "")))),
+      b.name !== base && (b.pull || b.merged ? el("a", { class: "then", href: `/pr/${at}/${b.pull || b.merged}` }, `#${b.pull || b.merged}`)
         : el("a", { class: "then", href: `/compare/${at}/${encodeURIComponent(base)}...${encodeURIComponent(b.name)}`, "aria-label": `Compare ${b.name}` }, "Compare")));
     // The default one is where the others are from.
     const ordered = [...branches.filter((b) => b.name === base), ...branches.filter((b) => b.name !== base)];
@@ -6718,7 +6832,7 @@
   async function releasesPage(owner, repo) {
     const at = `${owner}/${repo}`;
     const tag = new URLSearchParams(location.search).get("tag");
-    const compare = (from, to, label) => el("a", { class: "button", href: `/compare/${at}/${encodeURIComponent(from)}...${encodeURIComponent(to)}` }, label);
+    const compare = (from, to, label) => el("a", { href: `/compare/${at}/${encodeURIComponent(from)}...${encodeURIComponent(to)}` }, label);
     // The one listed before is compared with the next one out, which is older.
     let newer = null;
     let latest = null;
@@ -6727,17 +6841,18 @@
       const out = !isDraft;
       const is = !tag && out && !isPrerelease && !latest;
       if (is) latest = release;
-      const links = el("div", { class: "buttons leads" }, out && el("a", { class: "button", href: `/code/${at}?${new URLSearchParams({ ref: release.tag })}` }, "Browse code"));
-      if (is) links.append(compare(release.tag, "HEAD", "Not released yet"));
+      const facts = el("div", { class: "facts small muted" }, el("span", {}, icon("release"), " ", release.tag),
+        by(author && { login: author, avatarUrl: release.avatarUrl }, date, Date.now()),
+        out && el("a", { href: `/code/${at}?${new URLSearchParams({ ref: release.tag })}` }, "Browse code"),
+        is && compare(release.tag, "HEAD", "Not released yet"));
       if (out) {
-        newer?.links.append(compare(release.tag, newer.tag, `Since ${release.tag}`));
-        newer = { tag: release.tag, links };
+        newer?.facts.append(compare(release.tag, newer.tag, `Since ${release.tag}`));
+        newer = { tag: release.tag, facts };
       }
       const made = card(el("span", { class: "release-name" }, el("b", {}, titled(name || release.tag)),
         is && el("span", { class: "chip small open" }, "latest"), isDraft && el("span", { class: "chip small draft" }, "draft"),
         isPrerelease && el("span", { class: "chip small draft" }, "pre-release")), Boolean(tag) || is,
-      el("div", { class: "facts small muted" }, el("span", {}, icon("release"), " ", release.tag), by(author && { login: author, avatarUrl: release.avatarUrl }, date, Date.now())),
-      links, bodyHTML && clamped(text(bodyHTML)),
+      facts, bodyHTML && clamped(text(bodyHTML)),
       assets.length > 0 && card(`Assets (${assets.length})`, assets.length <= 3, assets.map((a) => el("a", { class: "row", href: a.url, rel: "noopener" },
         el("b", {}, a.name), el("span", { class: "facts small muted" }, el("span", {}, sized(a.size)), el("span", {}, plural(a.downloads, "download")))))));
       return made;
@@ -7045,40 +7160,54 @@
     };
     // Once it is locked only those who may write to the repository may say something.
     const mute = issue.locked && !may(issue, "WRITE");
-    /** Closes the issue as `reason`, or opens it again, saying first what is written. */
-    const turn = (label, open, reason, whole) => el("button", { type: "button", "aria-label": whole, title: whole, on: { click: function () {
-      act([...write.buttons, ...turns.children], write.status, async () => {
+    const write = composer("Comment", [["Comment", async (body) => {
+      await comment(body);
+      redraw();
+    }]], [], page.writing.of("comment"));
+    write.element.classList.add("quiet");
+    page.quote = write.quote;
+    const status = el("p", { class: "small", role: "status" });
+    /** Closes the issue for the reason picked, or opens it again, saying first what is written. */
+    const turn = () => {
+      const open = issue.state !== "OPEN";
+      write.text.readOnly = true;
+      return act([turns, why, first, ...write.buttons], status, async () => {
+        const of = !open && why.value === "duplicate" && first.value.trim() && issueNamed(first.value);
         const body = write.text.value.trim();
         if (body) {
           await comment(body);
           write.clear();
           redraw();
         }
-        const done = await send(`${page.api}/act`, { action: "state", open, issue: true, reason });
+        const done = await send(`${page.api}/act`, of ? { action: "duplicate", id: issue.id, of }
+          : { action: "state", open, issue: true, reason: open ? undefined : why.value });
         issue.state = done.state.toUpperCase();
         issue.stateReason = done.stateReason?.toUpperCase();
+        issue.duplicateOf = done.duplicateOf;
         redraw();
         page.check();
-      });
-    } } }, label);
-    const turns = el("span", { class: "turns" });
-    const write = composer("Comment", [["Comment", async (body) => {
-      await comment(body);
-      redraw();
-    }]], [turns], page.writing.of("comment"));
-    page.quote = write.quote;
-    const offer = () => {
-      const said = write.text.value.trim() ? "Comment and close" : "Close";
-      turns.replaceChildren(...present(!issue.viewerCanUpdate ? [] : issue.state === "OPEN"
-        ? [turn(said, false, "completed"), turn("As not planned", false, "not_planned", `${said} as not planned`), turn("As duplicate", false, "duplicate", `${said} as a duplicate`)]
-        : [turn(write.text.value.trim() ? "Comment and reopen" : "Reopen", true)]));
+      }).finally(() => { write.text.readOnly = false; });
     };
-    let written = null;
-    write.text.addEventListener("input", () => {
-      // Made anew only when that changes what they do.
-      if (written !== Boolean(write.text.value.trim())) offer();
-      written = Boolean(write.text.value.trim());
-    });
+    const why = el("select", { "aria-label": "Why it is closed", on: { change: () => {
+      offer();
+      if (first.hidden) return;
+      // With the button that it pushes down.
+      first.focus({ preventScroll: true });
+      first.scrollIntoView({ block: "center" });
+    } } },
+      [["completed", "As completed"], ["not_planned", "As not planned"], ["duplicate", "As a duplicate"]].map(([value, label]) => el("option", { value }, label)));
+    const picks = el("span", { class: "way" }, why, icon("below"));
+    const turns = el("button", { type: "button", on: { click: turn } });
+    const first = el("input", { type: "text", placeholder: "Of which one? #12 or a link", "aria-label": "The issue it is a duplicate of", autocapitalize: "off", autocorrect: "off", spellcheck: "false",
+      on: { keydown: (event) => { if (event.key === "Enter") turns.click(); } } });
+    const offer = () => {
+      const [open, says] = [issue.state === "OPEN", write.text.value.trim()];
+      picks.hidden = !open;
+      first.hidden = !open || why.value !== "duplicate";
+      const as = { not_planned: " as not planned", duplicate: " as duplicate" }[why.value];
+      turns.textContent = open ? `${says ? "Comment and close" : "Close"}${as || (says ? "" : " issue")}` : says ? "Comment and reopen" : "Reopen issue";
+    };
+    write.text.addEventListener("input", offer);
     page.parts.push(offer);
     const banner = el("div", { class: "banner", role: "status", hidden: true }, el("span", {}),
       el("button", { type: "button", on: { click: refreshed } }, "Reload"));
@@ -7086,7 +7215,7 @@
     show(
       el("header", { class: "pad" },
         live(page, () => el("h1", {}, titled(issue.title, true), " ", el("span", { class: "muted" }, `#${issue.number}`))),
-        live(page, () => el("div", { class: "facts small" }, chip(issue), issue.issueType && el("span", {}, issue.issueType.name), by(issue.author, issue.createdAt, Date.now(), true))),
+        live(page, () => el("div", { class: "facts small" }, chip(issue), issue.stateReason === "DUPLICATE" && issue.duplicateOf && el("span", {}, "of ", numberOf(issue.duplicateOf)), issue.issueType && el("span", {}, issue.issueType.name), by(issue.author, issue.createdAt, Date.now(), true))),
         issue.viewerCanUpdate && editPull(page)),
       live(page, () => issue.bodyHTML && description(page), () => issue.bodyHTML),
       details(page, assignees(issue, page), labels(issue, page), milestone(issue, page), notified(issue, page), locking(issue, page)),
@@ -7095,21 +7224,27 @@
       linked("Sub-issues", issue.subIssues, "issue", issue.subIssues?.totalCount),
       linked("Linked pull requests", issue.linked, "pr"),
       live(page, () => conversation(issue, Date.now(), page, true)),
-      mute ? el("p", { class: "pad muted" }, "The conversation is locked: only those with write access can comment.") : el("div", { class: "pad" }, write.element), banner);
+      el("div", { class: "pad ending" }, mute ? el("p", { class: "muted" }, "The conversation is locked: only those with write access can comment.")
+        : [write.element, issue.viewerCanUpdate && [first, el("div", { class: "lead" }, picks, turns)]], status), banner);
     redraw();
     // Its end and the box to write in are far down a long one.
-    const latest = el("button", { type: "button", on: { click: () => [...$("view").querySelectorAll(".said")].at(-1)?.scrollIntoView({ block: "start" }) } });
+    const last = () => [...$("view").querySelectorAll(".said:not(.folded)")].at(-1);
+    const latest = el("button", { type: "button", on: { click: () => {
+      unfolds(last());
+      last().scrollIntoView({ block: "start" });
+    } } });
     page.parts.push(() => {
       latest.textContent = `Latest (${issue.comments.nodes.filter((c) => !c.deleted).length})`;
       latest.setAttribute("aria-label", "Latest comment");
-      latest.disabled = !$("view").querySelector(".said");
+      latest.disabled = !last();
     });
     page.parts.at(-1)();
-    const share = el("button", { type: "button", on: { click: () => act([share], write.status, () => shareLink(location.href)) } }, "Share");
+    const share = el("button", { type: "button", on: { click: () => act([share], status, () => shareLink(location.href)) } }, "Share");
     $("bar").replaceChildren(el("button", { type: "button", on: { click: () => $("view").scrollIntoView() } }, "Top"), latest,
       ...present([!mute && el("button", { type: "button", on: { click: () => {
-        write.element.scrollIntoView({ block: "center" });
+        // It is as high as it will be once it is used.
         write.text.focus({ preventScroll: true });
+        write.element.scrollIntoView({ block: "center" });
       } } }, "Comment"), share]));
     $("bar").hidden = false;
     if (wasReadOnly()) readOnly();
@@ -7265,7 +7400,7 @@
     });
     if (!changed) return pick(`There is no ${head} to put into ${base}.`);
     masthead(`https://github.com/${at}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}?expand=1`);
-    const pullOf = (name) => found.branches.find((b) => b.name === name)?.pull;
+    const pullOf = (name, how = "pull") => found.branches.find((b) => b.name === name)?.[how];
     const pullLink = (number) => el("a", { href: `/pr/${at}/${number}` }, `#${number}`);
     const names = [...new Set([base, found.base, ...found.branches.map((b) => b.name)])].filter((name) => name && name !== head);
     const into = el("select", { "aria-label": "Into", on: { change: () => {
@@ -7307,6 +7442,7 @@
     const starts = others ? [...found.templates, { name: "No template", body: "" }] : [];
     show(top,
       pullOf(head) && el("p", { class: "pad small wait" }, pullLink(pullOf(head)), " is open from this branch already."),
+      pullOf(head, "merged") && el("p", { class: "pad small wait" }, "All of this branch was merged in ", pullLink(pullOf(head, "merged")), "."),
       pullOf(base) && el("p", { class: "pad small" }, "This goes on top of ", pullLink(pullOf(base)), "."),
       el("a", { class: "row", href: `/compare/${at}/${encodeURIComponent(base)}...${encodeURIComponent(head)}` },
         el("b", {}, `${plural(total, "commit")}, ${plural(changed.files.length, "file")}`),
@@ -7316,14 +7452,18 @@
     if (wasReadOnly()) readOnly();
   }
 
+  /** How many branches are shown to open a pull request from. */
+  const LATEST = 10;
   /** The branches of `at` to open a pull request from, each leading to where `to` says. */
   function pickBranch(at, { base, branches, more }, to, said) {
     const now = Date.now();
-    const row = (b, href) => el("a", { class: "row", href }, el("b", {}, b.name),
-      el("span", { class: "facts small" }, by(b.author && { login: b.author, avatarUrl: b.avatarUrl }, b.date, now), b.pull && el("span", {}, `#${b.pull}`), el("span", { class: "muted" }, titled(b.message || ""))));
+    const row = (b, href) => el("a", { class: "row", href }, el("b", {}, parted(b.name)),
+      el("span", { class: "facts small" }, by(b.author && { login: b.author, avatarUrl: b.avatarUrl }, b.date, now), (b.pull || b.merged) && el("span", {}, `#${b.pull || b.merged}`), el("span", { class: "muted" }, titled(b.message || ""))));
     const others = branches.filter((b) => b.name !== base);
-    const fresh = others.filter((b) => !b.pull);
-    const open = others.filter((b) => b.pull);
+    // Most is opened from what was committed to last: the rest, and those merged already, are folds.
+    const fresh = others.filter((b) => !b.pull && !b.merged);
+    const older = fresh.splice(LATEST);
+    const fold = (title, some, href) => some.length > 0 && card(`${title} (${some.length})`, false, some.map((b) => row(b, href(b))));
     const input = el("input", { type: "text", placeholder: "Another, e.g. owner:branch", "aria-label": "Another branch", autocapitalize: "off", autocorrect: "off", spellcheck: "false" });
     const go = (event) => {
       event.preventDefault();
@@ -7335,7 +7475,9 @@
       el("form", { class: "open", on: { submit: go } }, input, el("button", {}, "Next")),
       fresh.length ? fresh.map((b) => row(b, to(b.name))) : el("p", { class: "pad muted" }, "No branch is without a pull request."),
       more && el("p", { class: "pad small muted" }, "Not all branches are listed: type the name of another."),
-      open.length > 0 && card(`With a pull request (${open.length})`, false, open.map((b) => row(b, `/pr/${at}/${b.pull}`))));
+      fold("Older", older, (b) => to(b.name)),
+      fold("With a pull request", others.filter((b) => b.pull), (b) => `/pr/${at}/${b.pull}`),
+      fold("Merged", others.filter((b) => b.merged), (b) => to(b.name)));
   }
 
   /** Reads the page of the address, or it `again`: then what is shown of it stays until the new one is there, and `kept` is given why it can not be. A pull request also shows what was `said` of a review. */
