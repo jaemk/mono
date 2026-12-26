@@ -2192,6 +2192,11 @@
       } } }, "Share");
       menu.append(share);
     }
+    if (comment.url && comment.body) {
+      const issue = el("a", { class: "button" }, "New issue");
+      more.addEventListener("click", () => { issue.href = issueFrom(comment); });
+      menu.append(issue);
+    }
     if (comment.url) menu.append(el("a", { class: "button", href: comment.url, target: "_blank", rel: "noopener noreferrer" }, "Open on GitHub"));
     const suggested = suggestionOf(comment.body);
     if (suggested !== null && thread && page && (!page.read || page.whole) && thread.diffSide === "RIGHT" && !thread.isOutdated
@@ -2223,6 +2228,25 @@
     return element;
   }
 
+
+  /**
+   * Where an issue is begun from `comment`: named by its first line, it quotes the comment, as much of it as an
+   * address should hold, and links to it (DWEB-133).
+   */
+  function issueFrom(comment) {
+    const body = comment.body.trim().replace(/\r\n/g, "\n");
+    const first = body.split("\n").find((line) => /[^\s>#*`~-]/.test(line) && !/^\s*(>|```)/.test(line)) || "";
+    const plain = first.replace(/^[\s#*+-]+/, "").replace(/\*\*|__/g, "").replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").trim();
+    const title = plain.length > 100 ? `${plain.slice(0, 100).replace(/\s+\S*$/, "")}...` : plain;
+    const at = (n) => {
+      const cut = n < body.length ? `${body.slice(0, n)}...` : body;
+      const quoted = cut.split("\n").map((line) => `> ${line}`.trimEnd()).join("\n");
+      return `/issue/${repoShown()}/new?${new URLSearchParams({ title, body: `${quoted}\n\nFrom ${comment.url}` })}`;
+    };
+    let n = body.length;
+    while (at(n).length > 6000) n = Math.floor(n * 0.8);
+    return at(n);
+  }
 
   /** A long description, cut to about 12 lines until "Show all" (text and blocks counted). */
   function clamped(body) {
@@ -7706,8 +7730,7 @@
       const more = labels ? { ...(from.get() && { labels: from.get().split("\n") }), ...(self.checked && { assignees: [user] }) } : given() && { template: given().name };
       const { number } = await send(`/api/repo/${at}/issue`, { title: title.value, body, ...more });
       heading.set("");
-      from.set("");
-      used.set("");
+      for (const one of [from, used, taken]) one.set("");
       location.assign(`/issue/${at}/${number}`);
     }, true]], [], kept.of("body"));
     write.text.rows = 10;
@@ -7744,9 +7767,13 @@
       labeled.hidden = !names.length;
       pick.replaceChildren(el("option", { value: "" }, "Add a label"), ...all.filter((l) => !names.includes(l.name)).map(({ name }) => el("option", { value: name }, name)));
     };
-    // A link can say what it starts as; what was written before stays.
+    // A link can say what it starts as; what was written before stays, over it. It is added once.
     if (!title.value) title.value = asked.get("title") || "";
-    if (!write.text.value) write.text.value = asked.get("body") || "";
+    const [begun, taken] = [asked.get("body"), kept.of("start")];
+    if (begun && (!write.text.value || taken.get() !== begun)) {
+      write.text.value = [write.text.value.trim(), begun].filter(Boolean).join("\n\n");
+      taken.set(begun);
+    }
     if (!from.get() && asked.get("labels")) from.set(asked.get("labels").split(",").map((name) => name.trim()).filter(Boolean).join("\n"));
     says();
     const into = filler(write);

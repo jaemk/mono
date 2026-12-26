@@ -3068,8 +3068,8 @@ test("comments are reacted to, edited, deleted, and their suggestions committed"
   assert.deepEqual([more.hidden, dots.getAttribute("aria-expanded")], [false, "true"]);
   dots.click();
   assert.equal(more.hidden, true);
-  assert.deepEqual([...more.querySelectorAll("button, a, select")].map((b) => b.textContent.slice(0, 5)), ["React", "Quote", "Edit", "Delet", "Share", "Open "]);
-  const link = more.querySelector("a");
+  assert.deepEqual([...more.querySelectorAll("button, a, select")].map((b) => b.textContent.slice(0, 5)), ["React", "Quote", "Edit", "Delet", "Share", "New i", "Open "]);
+  const [, link] = more.querySelectorAll("a");
   assert.deepEqual([link.getAttribute("href"), link.target], ["https://github.com/o/r/pull/7#discussion_r1", "_blank"]);
   assert.equal(view.querySelector("details.card .said .menu a"), null, "no link without its address");
 
@@ -5334,6 +5334,39 @@ https://github.com/o/r/blob/main/a.rs#L3`;
     ["#12", "/pr/o/r/12"], ["x/y#3", "/pr/x/y/3"], [other, `/commit/o/r/${other}`],
     ["https://github.com/o/r/blob/main/a.rs#L3", "/code/o/r?ref=main&path=a.rs#L3"]]);
   assert.equal(view.querySelector("pre.message").textContent, body);
+});
+
+test("an issue is begun from a comment, which it quotes and links to", async () => {
+  const url = "https://github.com/o/r/issues/7#issuecomment-1";
+  const from = async (body) => {
+    const comment = said("<p>x</p>", { id: "IC_1", url, body });
+    const { view } = await page("/issue/o/r/7", { "/api/issue/o/r/7": { number: 7, title: "It", url: "https://github.com/o/r/issues/7", state: "OPEN", createdAt: when, author: { login: "ann" }, repository: {}, comments: { totalCount: 1, nodes: [comment] } } });
+    const element = view.querySelector("#issuecomment-1");
+    button(element, "More actions").click();
+    const href = [...element.querySelectorAll(".menu a")].find((a) => a.textContent === "New issue").getAttribute("href");
+    const at = new URL(href, "https://detente.example");
+    return { href, at: at.pathname, title: at.searchParams.get("title"), body: at.searchParams.get("body") };
+  };
+  const made = await from("> They said\r\n\r\n### **Also** [the `cache`](https://x.example) grows\r\nwithout end");
+  assert.deepEqual([made.at, made.title], ["/issue/o/r/new", "Also the `cache` grows"]);
+  assert.equal(made.body, `> > They said\n>\n> ### **Also** [the \`cache\`](https://x.example) grows\n> without end\n\nFrom ${url}`);
+  // A long one is cut, as an address is not to be of any length.
+  const long = await from(`${"word ".repeat(40)}\n${"\u00e9".repeat(5000)}`);
+  assert.deepEqual([long.href.length <= 6000, long.title.length <= 103, /word\.\.\.$/.test(long.title)], [true, true, true]);
+  assert.match(long.body, new RegExp(`\u00e9\\.\\.\\.\\n\\nFrom ${url}$`));
+
+  // What was being written of another issue stays over it, and it is added once.
+  const given = { "/api/who": { login: "ann" } };
+  let kept = { "ann/writing:issue/o/r/new": JSON.stringify({ title: "Mine", body: "begun" }) };
+  const open = async () => {
+    const { view, window } = await page(made.href, given, (w) => { for (const [name, text] of Object.entries(kept)) w.localStorage.setItem(name, text); });
+    const box = view.querySelector("textarea");
+    box.dispatchEvent(new window.Event("input"));
+    kept = { ...window.localStorage };
+    return [view.querySelector("input").value, box.value];
+  };
+  assert.deepEqual(await open(), ["Mine", `begun\n\n${made.body}`]);
+  assert.deepEqual(await open(), ["Mine", `begun\n\n${made.body}`]);
 });
 
 test("a commit and a comparison show their files without a pull request", async () => {
