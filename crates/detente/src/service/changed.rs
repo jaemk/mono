@@ -19,8 +19,10 @@ pub(super) async fn changed(state: &State, token: &str, named: &Named, files: &V
     });
     let left = left.filter_map(|(i, f)| Some((i, f["filename"].as_str()?)));
     let left: Vec<(usize, &str)> = left.collect();
-    // GitHub says at which commit in the address of each alone.
-    let at = files.first().and_then(|f| f["contents_url"].as_str());
+    // GitHub says at which commit in the address of each alone: of one that is gone, at the base's.
+    let at = left
+        .first()
+        .and_then(|(i, _)| files[*i]["contents_url"].as_str());
     let Some(at) = at.and_then(|url| Some(url.rsplit_once("?ref=")?.1)) else {
         return shown.into();
     };
