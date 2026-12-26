@@ -931,6 +931,17 @@
   /** A title, with what it has between backticks as code, and what it names as links where `linking`. */
   const titled = (text, linking = false) => text.split(/(`[^`]+`)/).filter(Boolean)
     .flatMap((part) => (/^`[^`]+`$/.test(part) ? el("code", {}, part.slice(1, -1)) : linking ? leading(part) : part));
+  /** Address `name` without what ends the sentence, or shuts the brackets it is in. */
+  function addressIn(name) {
+    let unopened = name.split(")").length - name.split("(").length;
+    let end = name.length;
+    for (;;) {
+      while (".,;:!?*".includes(name[end - 1])) end -= 1;
+      if (unopened <= 0 || name[end - 1] !== ")") return name.slice(0, end);
+      unopened -= 1;
+      end -= 1;
+    }
+  }
   /**
    * Plain `text` with its addresses as links and, unless `only` those, what it names of the
    * repository shown: `#12`, `owner/name#12`, and commits by their whole SHA (DWEB-95).
@@ -942,9 +953,9 @@
     let from = 0;
     for (const { 0: name, index } of text.matchAll(found)) {
       const address = name.startsWith("http");
-      // What ends the sentence, or shuts the brackets it is in, is not of the address.
-      let said = address ? name.replace(/[.,;:!?*]+$/, "") : name;
-      while (address && said.endsWith(")") && said.split(")").length > said.split("(").length) said = said.slice(0, -1).replace(/[.,;:!?*]+$/, "");
+      // None that anybody goes to is this long.
+      if (name.length > 2000) continue;
+      const said = address ? addressIn(name) : name;
       const at = repoShown();
       const path = address ? here(said) : /^[0-9a-f]{40}$/.test(said) ? `/commit/${at}/${said}` : named(said.startsWith("#") ? `${at}${said}` : said);
       parts.push(text.slice(from, index), path ? el("a", { href: path }, said) : outside(said, said));

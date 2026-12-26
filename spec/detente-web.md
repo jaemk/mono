@@ -818,7 +818,8 @@ a flag is not cut at its dashes, and the line that folds a `<details>` is as tal
 ### DWEB-95
 A commit's message, and the title of the page of a commit, pull request, issue, or run, link what they
 name, as GitHub does: addresses, `#12` and `owner/name#12`, and other commits by their whole SHA. Those
-with a page here open it. Addresses are links in a job's log and in what a check notes, too.
+with a page here open it. Addresses are links in a job's log and in what a check notes, too. One of more than
+2,000 characters stays text.
 
 ### DWEB-96
 `/user/LOGIN` is the page of a person or an organization: their name, picture, and what they say of

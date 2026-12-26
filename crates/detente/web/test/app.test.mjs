@@ -6283,7 +6283,8 @@ test("what a commit's message names is linked", async () => {
   const body = `See https://example.com/a_(b), (https://github.com/o/r/issues/4#issuecomment-9).
 Closes #12, x/y#3; not a#1, #0, &#39;, or v1.2#rc.
 This reverts commit ${other}.
-https://github.com/o/r/blob/main/a.rs#L3`;
+https://github.com/o/r/blob/main/a.rs#L3
+(http://a.b${").".repeat(900)} http://a.b/${")".repeat(100_000)} http://a.b/${".".repeat(100_000)}/`;
   const one = { title: "revert `#9` (#12)", body, author: "ann", date: when, head: COMMIT, base: other, url: "https://github.com/o/r/commit/c", commits: [], files: [], parents: [other] };
   const { view } = await page("/commit/o/r/abc1234", { "/api/repo/o/r/changes?to=abc1234": one, [`/api/repo/o/r/commit/${COMMIT}`]: { checks: null, pulls: [] } });
   const links = (of) => [...view.querySelector(of).querySelectorAll("a")].map((a) => [a.textContent, a.getAttribute("href")]);
@@ -6292,7 +6293,9 @@ https://github.com/o/r/blob/main/a.rs#L3`;
     ["https://example.com/a_(b)", "https://example.com/a_(b)"],
     ["https://github.com/o/r/issues/4#issuecomment-9", "/issue/o/r/4#issuecomment-9"],
     ["#12", "/pr/o/r/12"], ["x/y#3", "/pr/x/y/3"], [other, `/commit/o/r/${other}`],
-    ["https://github.com/o/r/blob/main/a.rs#L3", "/code/o/r?ref=main&path=a.rs#L3"]]);
+    ["https://github.com/o/r/blob/main/a.rs#L3", "/code/o/r?ref=main&path=a.rs#L3"],
+    // One as long as the others is no address, and takes no time.
+    ["http://a.b", "http://a.b"]]);
   assert.equal(view.querySelector("pre.message").textContent, body);
 });
 
