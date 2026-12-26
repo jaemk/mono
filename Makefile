@@ -6,9 +6,9 @@ export
 .PHONY: fmt test test-rust test-js acceptance lint run push \
 	db-setup db-setup-spot db-setup-spot-create db-setup-paste db-setup-paste-create \
 	db-setup-mapour db-setup-mapour-create db-setup-komino db-setup-komino-create \
-	db-setup-nod db-setup-nod-create \
+	db-setup-nod db-setup-nod-create db-setup-threeway db-setup-threeway-create \
 	db-migrate db-migrate-spot db-migrate-paste db-migrate-mapour db-migrate-komino \
-	db-migrate-nod \
+	db-migrate-nod db-migrate-threeway \
 	migrant db-shell f
 
 fmt:
@@ -101,8 +101,19 @@ db-setup-nod-create:
 
 db-setup-nod: db-setup-nod-create db-migrate-nod
 
-db-setup: db-setup-spot db-setup-paste db-setup-mapour db-setup-komino db-setup-nod
-db-migrate: db-migrate-spot db-migrate-paste db-migrate-mapour db-migrate-komino db-migrate-nod
+db-migrate-threeway: migrant
+	cd migrations/threeway && \
+		migrant setup && \
+		migrant apply
+
+db-setup-threeway-create:
+	DB_NAME=threeway DB_USER=threeway DB_PASS=threeway DB_HOST=localhost DB_PORT=5432 ./bin/setup-dev-db.sh
+
+db-setup-threeway: db-setup-threeway-create db-migrate-threeway
+
+db-setup: db-setup-spot db-setup-paste db-setup-mapour db-setup-komino db-setup-nod db-setup-threeway
+db-migrate: db-migrate-spot db-migrate-paste db-migrate-mapour db-migrate-komino db-migrate-nod \
+	db-migrate-threeway
 
 db-shell:
 	LOG_LEVEL=info fly pg connect -a kom-db

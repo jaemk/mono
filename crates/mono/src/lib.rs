@@ -109,6 +109,8 @@ pub fn app(
     mapour_state: Option<mapour::State>,
     komino_state: Option<komino::State>,
     nod_state: Option<nod::State>,
+    // None when threeway has no database (THREEWAY_ENABLED != true)
+    threeway_state: Option<threeway::State>,
 ) -> Router {
     let state = AppState {
         spot_state,
@@ -136,7 +138,7 @@ pub fn app(
             }),
         )
         .merge(flip::router())
-        .merge(pages("threeway", files("static/threeway")))
+        .merge(pages("threeway", threeway::service::router(threeway_state)))
         .merge(pages("tidepool", files("static/tidepool")))
         .merge(pages("strata", strata::service::without_sign_in()));
     if state.mapour_state.is_some() {
@@ -193,7 +195,7 @@ fn files(dir: &str) -> Router {
     Router::new().fallback_service(ServeDir::new(dir))
 }
 
-/// A site that is only files, at `/<name>/`: they name one another relative to there (SIDE-1).
+/// A site at `/<name>/`, whose files name one another relative to there (SIDE-1).
 fn pages(name: &str, files: Router) -> Router<AppState> {
     let at = format!("/{name}/");
     let there = Redirect::permanent(&at);

@@ -1,0 +1,25 @@
+name: threeway stock
+
+# Fails when threeway runs low on puzzles, which GitHub mails about (WAY-5). More are made and
+# added in threeway's own repository: node refill.mjs
+on:
+  schedule:
+    - cron: "17 13 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  stock:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: at least 14 days of puzzles are left
+        run: |
+          stock="$(curl -sS -f --retry 5 --retry-all-errors --max-time 20 https://kominick.com/threeway/api/stock)"
+          left="$(jq -e .left <<<"$stock")"
+          echo "$left days of puzzles are left after today"
+          if [ "$left" -lt 14 ]; then
+            echo "::error::threeway has $left days of puzzles left. Run node refill.mjs in its repository."
+            exit 1
+          fi

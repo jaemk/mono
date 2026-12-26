@@ -81,6 +81,10 @@ jobs:
       NOD_DB_PORT: "5432"
       NOD_DB_USER: nod
       NOD_DB_PASS: nod
+      THREEWAY_DB_HOST: localhost
+      THREEWAY_DB_PORT: "5432"
+      THREEWAY_DB_USER: threeway
+      THREEWAY_DB_PASS: threeway
       SPOT_ENC_KEY: "01234567890123456789012345678901"
       PASTE_ENCRYPTION_KEY: "01234567890123456789012345678901"
       PASTE_SIGNING_KEY: "01234567890123456789012345678901"
@@ -118,6 +122,10 @@ jobs:
         with:
           node-version: 24
       - run: make test-rust
+      # here for the database; the runner's preinstalled chrome is the browser
+      - run: ./bin/threeway-e2e.sh
+        env:
+          CHROME: /usr/bin/google-chrome
 
   web:
     runs-on: ubuntu-latest

@@ -455,7 +455,7 @@ test("santa-run serves the 2026 page", async () => {
 test("threeway and tidepool serve their pages and files", async () => {
   const c = new Client();
   for (const [name, title, file, kind] of [
-    ["threeway", "Threeway", "puzzles.json", "application/json"],
+    ["threeway", "Threeway", "app.js", "text/javascript"],
     ["tidepool", "Tide pool", "tidepool.wasm", "application/wasm"],
   ]) {
     expectRedirect(await c.get(`/${name}`), `/${name}/`, `/${name}`);
@@ -464,6 +464,40 @@ test("threeway and tidepool serve their pages and files", async () => {
     const resp = await c.get(`/${name}/${file}`);
     await expectStatus(resp, 200, file);
     assert.equal(resp.headers.get("content-type"), kind);
+  }
+});
+
+test("threeway has a puzzle for today, and keeps the later ones to itself", async (t) => {
+  const c = new Client();
+  await expectStatus(await c.get("/threeway/puzzles.json"), 404, "every puzzle in one file");
+  await expectStatus(await c.get("/static/threeway/puzzles.json"), 404, "every puzzle in one file");
+  const stock = await c.get("/threeway/api/stock");
+  if (stock.status === 404 && !HOSTS) {
+    await stock.text();
+    return t.skip("THREEWAY_ENABLED is not set");
+  }
+  const { last, left } = JSON.parse(await expectStatus(stock, 200, "stock"));
+  const today = Math.floor((Date.now() - Date.UTC(2026, 11, 14)) / 86_400_000) + 1;
+  assert.ok(last >= today, `the last puzzle is ${last}, and today is day ${today}`);
+  assert.equal(left, last - today);
+
+  const days = await c.json("GET", "/threeway/api/days");
+  assert.ok(days.length === today || days.length === Math.min(last, today + 1), `${days.length} days`);
+  const puzzle = await c.json("GET", `/threeway/api/puzzles/${today}`);
+  assert.equal(puzzle.title, days[today - 1].title);
+  // A day that has not started anywhere is like one without a puzzle.
+  for (const later of [today + 2, last + 1000]) {
+    await expectStatus(await c.get(`/threeway/api/puzzles/${later}`), 404, `puzzle ${later}`);
+  }
+  const none = { json: [], headers: { "x-threeway-token": "wrong" } };
+  await expectStatus(await c.req("PUT", "/threeway/api/puzzles", none), 401, "a wrong token");
+
+  const me = await c.json("GET", "/threeway/api/me");
+  assert.equal(me.login, null);
+  await expectStatus(await c.get("/threeway/api/plays"), 401, "plays without a session");
+  if (me.offered) {
+    const github = /^https:\/\/github\.com\/login\/oauth\/authorize\?/;
+    expectRedirect(await c.get("/threeway/login"), github, "/threeway/login");
   }
 });
 

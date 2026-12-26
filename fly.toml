@@ -8,7 +8,7 @@ primary_region = "ewr"
   PORT = "3000"
   LOG_JSON = "true"
   # warnings and errors from everything, more from the crates that say what they do
-  LOG_LEVEL = "warn,mono=info,komino=info,nod=info"
+  LOG_LEVEL = "warn,mono=info,komino=info,nod=info,threeway=info"
   UGH_START_DATE = "2021-10-07T00:00:00-04:00"
   UGH_TZ = "America/New_York"
   SPOT_DB_USER = "spot"
@@ -50,6 +50,8 @@ primary_region = "ewr"
   # the examples are at kominick.com/strata/ until bin/strata-setup.sh sets
   # STRATA_ENABLED=true with the secrets
   STRATA_ORIGIN = "https://strata.kominick.com"
+  # has puzzles once bin/threeway-setup.sh sets THREEWAY_ENABLED=true with the secrets
+  THREEWAY_URL = "https://kominick.com/threeway"
   AWS_ENDPOINT_URL_S3 = "https://t3.storage.dev"
   AWS_ENDPOINT_URL_IAM = "https://iam.storage.dev"
   AWS_REGION = "auto"
@@ -112,6 +114,9 @@ primary_region = "ewr"
 #      STRATA_GITHUB_APP_SLUG, STRATA_SESSION_KEY, STRATA_ALLOWED_USERS (optional)
 #      (all set by bin/strata-setup.sh), and STRATA_OAUTH_CLIENT_ID,
 #      STRATA_OAUTH_CLIENT_SECRET (optional; bin/strata-setup.sh wider)
+#  - THREEWAY_ENABLED, THREEWAY_DATABASE_URL, THREEWAY_WRITE_TOKEN (set by
+#      bin/threeway-setup.sh db), THREEWAY_GITHUB_CLIENT_ID,
+#      THREEWAY_GITHUB_CLIENT_SECRET (bin/threeway-setup.sh sign-in)
 #  - AWS_ACCESS_KEY_ID
 #  - AWS_SECRET_ACCESS_KEY
 

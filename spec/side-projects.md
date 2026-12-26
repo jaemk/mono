@@ -1,13 +1,12 @@
-# Threeway and Tidepool
+# Tidepool
 
-Two pages without a server of their own. Threeway is a daily puzzle of merging two sides of a
-conflict so that a program prints what it should. Tidepool is a simulated tide pool in Boston
-Harbor that runs with the real tide, the same for everyone who looks. Each is built and tested in
-its own project, and `bin/side-projects.sh` copies it to `static/<name>`.
+A simulated tide pool in Boston Harbor that runs with the real tide, the same for everyone who looks.
+It is a page without a server of its own, built and tested in its own project. `bin/side-projects.sh`
+copies it to `static/tidepool`.
 
 ### SIDE-1
-`/threeway/` and `/tidepool/` serve the pages, compressed. The same paths without the last slash
-redirect (308) there, as the pages name their files relative to it.
+`/tidepool/` serves the page, compressed. The same path without the last slash redirects (308) there,
+as the page names its files relative to it.
 
 ### SIDE-2
-The server keeps nothing of either. Threeway's results are in the browser's `localStorage`.
+The server keeps nothing of it. (Threeway was here too, see [threeway.md](threeway.md).)

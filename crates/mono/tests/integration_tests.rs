@@ -36,12 +36,17 @@ async fn get_server() -> TestServer {
         .await
         .expect("failed to initialize nod state");
 
+    let threeway_state = threeway::service::init(threeway::Config::load())
+        .await
+        .expect("failed to initialize threeway state");
+
     TestServer::new(app(
         spot_state,
         paste_state,
         Some(mapour_state),
         Some(komino_state),
         Some(nod_state),
+        Some(threeway_state),
     ))
 }
 
@@ -686,12 +691,12 @@ async fn test_santa_run_app_serves() {
     }
 }
 
-/// SIDE-1, STRATA-1
+/// SIDE-1, STRATA-1, WAY-2
 #[tokio::test]
 async fn test_sites_of_files_serve() {
     let server = get_server().await;
     for (name, title, file, kind) in [
-        ("threeway", "Threeway", "puzzles.json", "application/json"),
+        ("threeway", "Threeway", "app.js", "text/javascript"),
         ("tidepool", "Tide pool", "tidepool.wasm", "application/wasm"),
         ("strata", "strata", "strata.wasm", "application/wasm"),
         ("strata", "strata", "data/cached.json", "application/json"),
@@ -718,6 +723,12 @@ async fn test_sites_of_files_serve() {
     // Nobody can sign in here, so the page does not offer it.
     let me = server.get("/strata/api/me").await;
     me.assert_json(&serde_json::Value::Null);
+    let first = server.get("/threeway/api/puzzles/1").await;
+    assert_eq!(first.json::<serde_json::Value>()["title"], "Free shipping");
+    // Every puzzle was one file once, also under /static.
+    for path in ["/threeway/puzzles.json", "/static/threeway/puzzles.json"] {
+        server.get(path).await.assert_status(StatusCode::NOT_FOUND);
+    }
 }
 
 /// STRATA-2
@@ -793,7 +804,7 @@ async fn test_mapour_disabled() {
     let paste_state = paste::service::init(paste::Config::load())
         .await
         .expect("failed to initialize paste state");
-    let server = TestServer::new(app(spot_state, paste_state, None, None, None));
+    let server = TestServer::new(app(spot_state, paste_state, None, None, None, None));
 
     server
         .get("/mapour")
