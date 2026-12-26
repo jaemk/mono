@@ -2013,16 +2013,17 @@ impl Draft {
     }
 }
 
-/// Submits the review `id`, begun on GitHub, as `review`, with its comments added. When that fails
-/// those added are taken back, as the page keeps them to be sent again (DWEB-100).
+/// Submits the review `id`, begun on GitHub, as `review`, with its comments added. When GitHub does
+/// not take it those added are taken back, as the page keeps them to be sent again (DWEB-100).
 async fn finish(
     state: &State,
     token: &str,
     id: &Value,
     review: &Review,
 ) -> Result<Value, github::Error> {
+    use github::Error::{Failed, GaveUp};
     let mut added = Vec::new();
-    let submitted = async {
+    let adding = async {
         for on in &review.comments {
             let mut variables = json!({
                 "review": id, "body": on.body, "path": on.path, "line": on.line, "side": on.side,
@@ -2037,29 +2038,43 @@ async fn finish(
             if made.is_null() {
                 let (line, path) = (on.line, &on.path);
                 let said = format!("GitHub did not take the comment on line {line} of {path}.");
-                return Err(github::Error::Failed(said));
+                return Err(Failed(said));
             }
             added.push(made.clone());
         }
+        Ok(())
+    };
+    let mut done = adding.await;
+    if done.is_ok() {
         let mut variables = json!({ "review": id, "event": review.event });
         if !review.body.trim().is_empty() {
             variables["body"] = review.body.clone().into();
         }
-        github::mutate(state, token, github::SUBMIT_REVIEW, variables).await
-    };
-    let submitted = submitted.await;
-    if submitted.is_err() {
-        for id in added {
-            let _ = github::mutate(
-                state,
-                token,
-                github::DELETE_REVIEW_COMMENT,
-                json!({ "id": id }),
-            )
-            .await;
+        match github::mutate(state, token, github::SUBMIT_REVIEW, variables).await {
+            Ok(mut d) => return Ok(d["submitPullRequestReview"]["pullRequestReview"].take()),
+            Err(e) => done = Err(e),
+        }
+        // One whose answer did not come may have been taken all the same.
+        if let Err(Failed(_) | GaveUp(_)) = done {
+            let of = json!({ "id": id });
+            let read = github::graphql(state, token, github::REVIEW_STATE, of).await;
+            let now = read.map_or(Value::Null, |mut d| d["node"].take());
+            match now["state"].as_str() {
+                Some("PENDING") => {}
+                Some(_) => return Ok(now),
+                None => {
+                    let said = "It is not known whether GitHub took the review. Look there \
+                                before you send it again.";
+                    return Err(Failed(said.into()));
+                }
+            }
         }
     }
-    submitted.map(|mut d| d["submitPullRequestReview"]["pullRequestReview"].take())
+    for id in added {
+        let of = json!({ "id": id });
+        let _ = github::mutate(state, token, github::DELETE_REVIEW_COMMENT, of).await;
+    }
+    done.map(|()| Value::Null)
 }
 
 /// Approving or requesting changes, of the commit that was read (DWEB-19).
@@ -2431,12 +2446,32 @@ async fn suggestions(
     answer(&state, jar, done.map(commit))
 }
 
+/// Whether GitHub's text `now` is what the page read, or that is not said.
+fn still(was: &Option<String>, now: &Value) -> bool {
+    let plain = |text: &str| text.replace("\r\n", "\n");
+    let now = now.as_str().unwrap_or_default();
+    was.as_deref().is_none_or(|was| plain(was) == plain(now))
+}
+
+/// Refuses a change of what someone else changed since the page read it.
+fn edited_since(jar: CookieJar) -> Response {
+    let said = "It was edited since this page was read. Refresh to see it.";
+    (StatusCode::CONFLICT, jar, Json(json!({ "error": said }))).into_response()
+}
+
+#[derive(Deserialize)]
+struct Edited {
+    body: String,
+    /// What it said when the edit was begun: nothing is changed unless it still does.
+    was: Option<String>,
+}
+
 /// Editing a comment, a review comment, or a review's text (DWEB-27).
 async fn edit(
     AxumState(state): AxumState<State>,
     Path(id): Path<String>,
     Writer(SignedIn { session, jar }): Writer,
-    Json(text): Json<Text>,
+    Json(Edited { body, was }): Json<Edited>,
 ) -> Response {
     let (mutation, field, kind) = match id.split('_').next() {
         Some("IC") => (
@@ -2459,10 +2494,19 @@ async fn edit(
     if !id_ok(&id) {
         return refused(&state, jar, github::Error::NotFound);
     }
-    if !text_ok(&text.body) {
+    if !text_ok(&body) {
         return bad(jar, "Write something first.");
     }
-    let variables = json!({ "id": id, "body": text.body });
+    if was.is_some() {
+        let read = json!({ "id": id });
+        match github::graphql(&state, &session.token, github::SAYS, read).await {
+            // Of one that is gone GitHub says so to the edit.
+            Ok(now) if now["node"].is_null() || still(&was, &now["node"]["body"]) => {}
+            Ok(_) => return edited_since(jar),
+            Err(e) => return refused(&state, jar, e),
+        }
+    }
+    let variables = json!({ "id": id, "body": body });
     let done = github::mutate(&state, &session.token, mutation, variables).await;
     answer(&state, jar, done.map(|mut d| d[field][kind].take()))
 }
@@ -2981,6 +3025,8 @@ enum Act {
         base: Option<String>,
         /// The description the change was made to: nothing is changed unless it is still that.
         was: Option<String>,
+        /// The title it was made to, in the same way.
+        title_was: Option<String>,
     },
     State {
         open: bool,
@@ -3063,7 +3109,6 @@ enum Act {
     /// Makes the branch of a merged or closed pull request again, at its last commit.
     RestoreBranch {
         branch: String,
-        commit: String,
     },
     /// Puts it in the merge queue, or takes it out.
     Queue {
@@ -3241,6 +3286,7 @@ async fn act(
             issue,
             base,
             was,
+            title_was,
         } => {
             let title = title.as_deref().map(str::trim);
             if title.is_some_and(|title| !title_ok(title)) {
@@ -3259,14 +3305,10 @@ async fn act(
             if let Some(base) = base {
                 sent["base"] = base.into();
             }
-            if let Some(was) = was {
+            if was.is_some() || title_was.is_some() {
                 match github::get(&state, token, &format!("{repo}/issues/{n}")).await {
-                    Ok(now) if now["body"].as_str().unwrap_or_default() == was => {}
-                    Ok(_) => {
-                        let said = "It was edited since this page was read. Refresh to see it.";
-                        let said = Json(json!({ "error": said }));
-                        return (StatusCode::CONFLICT, jar, said).into_response();
-                    }
+                    Ok(now) if still(&was, &now["body"]) && still(&title_was, &now["title"]) => {}
+                    Ok(_) => return edited_since(jar),
                     Err(e) => return refused(&state, jar, e),
                 }
             }
@@ -3401,12 +3443,18 @@ async fn act(
             let done = mutate(github::REVERT, json!({ "id": id })).await;
             done.map(|mut d| d["revertPullRequest"]["revertPullRequest"].take())
         }
-        Act::RestoreBranch { branch, commit } => {
+        Act::RestoreBranch { branch } => {
             // GitHub's own rules for a name are checked by it; this keeps to one ref.
-            if ref_path(&branch).is_none() || !commit_ok(&commit) {
+            if ref_path(&branch).is_none() {
                 return bad(jar, "Not a branch.");
             }
-            let sent = json!({ "ref": format!("refs/heads/{branch}"), "sha": commit });
+            // The last commit is asked for: more may have been pushed since the page was read.
+            let pull = match github::get(&state, token, &format!("{repo}/pulls/{n}")).await {
+                Ok(pull) => pull,
+                Err(e) => return refused(&state, jar, e),
+            };
+            let last = &pull["head"]["sha"];
+            let sent = json!({ "ref": format!("refs/heads/{branch}"), "sha": last });
             let done = github::post(&state, token, &format!("{repo}/git/refs"), sent).await;
             done.map(|d| json!({ "id": d["node_id"] }))
         }

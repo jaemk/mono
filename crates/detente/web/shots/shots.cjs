@@ -85,6 +85,8 @@ fixture.pulls.requested.nodes[0].stackEntry = { position: 3, stack: { size: 5 } 
 // It and the two after it are each into the branch of the next.
 fixture.pulls.requested.nodes.slice(0, 3).forEach((pull, i) => Object.assign(pull, { state: "OPEN", headRefName: `part-${i}`, baseRefName: `part-${i + 1}` }));
 
+/** The commit of the base that the pull request's changes start at, now and when it was reviewed. */
+const STARTS = "d".repeat(40);
 /** The changes since the review: of lines the pull request changes, and of one the base does. */
 const SINCE = (() => {
   const [first] = fixture.files;
@@ -97,6 +99,7 @@ const SINCE = (() => {
 
 // One held up: by a check its base asks for, a review, and the base's own commits.
 const HELD = 15240;
+const SUGGESTED = "```suggestion\n\t// Named so that the account is told of when no token is found for it, however long the line is.\n\tif err := opts.Check(account); err != nil {\n\t\treturn err\n\t}\n```";
 const [checked] = fixture.pull.commits.nodes;
 const held = () => {
   const { contexts } = checked.commit.statusCheckRollup;
@@ -105,13 +108,14 @@ const held = () => {
   const [first, ...threads] = fixture.pull.reviewThreads.nodes;
   // One waits for the reader, who asked in it.
   const [asked] = first.comments.nodes;
+  const suggests = { ...first, comments: { totalCount: 1, nodes: [{ ...asked, id: "PRRC_s", body: SUGGESTED }] } };
   const open = threads.findIndex((t) => !t.isResolved);
   if (open >= 0) threads[open] = { ...threads[open], comments: { totalCount: 2, nodes: [{ ...asked, author: { login: "me" } }, asked] } };
   const rollup = (more) => ({ totalCount: COMMITS.length, nodes: [{ commit: { statusCheckRollup: { state: "FAILURE", contexts: { totalCount: nodes.length, nodes: more } } } }] });
   return { ...fixture.pull, number: HELD, mergeStateStatus: "BLOCKED", reviewDecision: "REVIEW_REQUIRED", viewerCanUpdate: true, viewerCanEnableAutoMerge: true, viewerCanUpdateBranch: true,
     commits: rollup(nodes), required: rollup([{ databaseId: 77, isRequired: true }]), repository: { ...RULES, viewerDefaultMergeMethod: "SQUASH" },
     reviews: { totalCount: 1, nodes: [{ id: "PRR_9", state: "PENDING", bodyHTML: "", createdAt: fixture.pull.createdAt, author: { login: "bo" } }] },
-    reviewThreads: { totalCount: threads.length + 2, nodes: [first, { ...first, id: "PRRT_was", isOutdated: true, line: null }, ...threads] },
+    reviewThreads: { totalCount: threads.length + 2, nodes: [suggests, { ...first, id: "PRRT_was", isOutdated: true, line: null }, ...threads] },
     labels: { nodes: [{ name: "enhancement", color: "a2eeef" }, { name: "gh-skill", color: "5319e7" }] },
     latestReviews: { nodes: [{ databaseId: 8, state: "COMMENTED", author: { __typename: "Bot", login: "copilot-pull-request-reviewer" } }] }, latestOpinionatedReviews: null };
 };
@@ -279,11 +283,12 @@ function answer(url) {
   if (at.startsWith("/api/repo/") && at.endsWith("/files")) return { files: FILES, more: false };
   if (at.endsWith("/files")) return at.includes(OWN) ? [DEEP, ...fixture.files] : at.includes(HELD) ? [...fixture.files, ...BARE, GUIDE, SET_IN, WRITTEN] : fixture.files;
   if (at.endsWith("/range")) {
-    if (url.searchParams.get("from") === fixture.pull.baseRefOid) return { files: [], diverged: true };
+    if (url.searchParams.get("from") === fixture.pull.baseRefOid) return { files: [], diverged: true, base: STARTS };
     if (url.searchParams.get("from")) return SINCE;
     const commit = COMMITS.find((c) => c.sha.startsWith(url.searchParams.get("to")));
     return { files: fixture.files.slice(1, 3), diverged: false, base: "d".repeat(40), commit: { ...commit, body: commit === COMMITS[2] ? BODY : "" } };
   }
+  if (at.endsWith("/base")) return { base: STARTS };
   if (at.endsWith("/history")) {
     const commits = [["a", "Merge pull request #15386 from cli/dependabot/codeql"], ["b", "Speed up `gh skill install` with GraphQL batching"], ["c", "Preserve published release lookup errors"]];
     return { rows: commits.map(([sha, message]) => ({ sha: sha.repeat(40), message, author: "BagToad", date: RUN.startedAt })), more: true };
@@ -632,6 +637,15 @@ function answer(url) {
   await shot("file-menu");
   await page.locator(".head > .sheet button", { hasText: "Resolve all" }).click();
   await shot("file-asked");
+  await page.getByRole("button", { name: "Commit suggestion" }).first().click();
+  await page.locator(".thread .sure").evaluate((e) => e.scrollIntoView({ block: "center" }));
+  await shot("suggestion-asked");
+  await page.locator(".thread .sure").getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Add to batch" }).first().click();
+  await page.getByRole("button", { name: "Commit as one" }).click();
+  await shot("batch-asked");
+  await page.locator(".batch").getByRole("button", { name: "Cancel" }).click();
+  await page.getByRole("button", { name: "Remove from batch" }).first().click();
   await page.locator(".mark").first().evaluate((e) => e.scrollIntoView({ block: "center" }));
   await shot("file-end");
   await to("#merge");

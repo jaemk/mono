@@ -114,18 +114,43 @@
     return rows;
   }
 
+  /** The line a hunk starts at before the change, by its header's number and count: without lines it is the next one. */
+  const startsAt = ([, line, count]) => Number(line) + (count === "0" ? 1 : 0);
+  /** Gives where a line of the file that `patch` changes is after that. */
+  function shifted(patch) {
+    const moves = [];
+    let at = 0;
+    for (const line of patch.split("\n")) {
+      const hunk = /^@@ -(\d+)(?:,(\d+))? /.exec(line);
+      if (hunk) at = startsAt(hunk);
+      else if (line[0] === "+") moves.push([at, 1]);
+      else if (line[0] === "-") moves.push([at++, -1]);
+      else if (line[0] === " ") at += 1;
+    }
+    return (number) => moves.reduce((to, [from, by]) => to + (from <= number ? by : 0), number);
+  }
+
   /**
-   * Which of the files that changed `since` a review changed by the pull request, whose changes `was` when it was
-   * reviewed and `now` are given: the others are the base's (DWEB-132).
+   * Which of the files that changed `since` a review changed by the pull request: the others are the base's
+   * (DWEB-132). Given are its changes when it was reviewed (`was`) and `now`, and the files the base changed
+   * between where those two start (`base`, null when that is not known). One whose changes say the same is left out only
+   * when they are where the base's own put them. With `more` files now than are listed, one that is not is not told of.
    */
-  function ownSince(since, was, now) {
-    const old = new Map(was.map((file) => [file.path, file]));
+  function ownSince(since, { was, base }, now, more = false) {
+    const [old, theirs] = [was, base || []].map((files) => new Map(files.map((file) => [file.path, file])));
     const says = (file) => file?.patch?.replace(/^@@.*$/gm, "@@");
+    const starts = (file) => [...file.patch.matchAll(/^@@ -(\d+)(?:,(\d+))? /gm)].map(startsAt);
+    // GitHub lists 300 of a range at most, so one that is not listed is not known then.
+    const known = ({ path }) => base && (theirs.has(path) ? theirs.get(path).patch : base.length < 300);
+    const stays = (before, after) => {
+      const to = shifted(theirs.get(after.path)?.patch || "");
+      const then = starts(before).map(to);
+      return starts(after).every((at, i) => at === then[i]);
+    };
     return since.filter(({ path }) => {
       const [before, after] = [old.get(path), now.get(path)];
-      // GitHub lists 300 of a range at most.
-      if (!before && !after) return was.length >= 300;
-      return !says(after) || says(before) !== says(after);
+      if (!before && !after) return more || was.length >= 300;
+      return !says(after) || says(before) !== says(after) || !known(after) || !stays(before, after);
     });
   }
 
@@ -430,6 +455,9 @@
     return rows.findIndex((row) => row[side] === thread.line);
   }
 
+  /** Whether `thread` starts on a line of the other side than it ends on: its first number is not one of the last's. */
+  const mixed = (thread) => Boolean(thread.startDiffSide) && thread.startDiffSide !== thread.diffSide;
+
   /** The head's lines among a patch's `rows`, by number: the text of each and the `hunk` it is in. */
   function headLinesOf(rows) {
     const found = new Map();
@@ -481,12 +509,42 @@
     }
     return answer;
   }
+  /** What is being sent, and what is asked before it is. */
+  const sends = new Set();
+  function underway(what) {
+    const sent = what.finally(() => sends.delete(sent));
+    sends.add(sent);
+    return sent;
+  }
+  /**
+   * Waits until what is being sent is answered, and its box emptied: boxes made before that have the text again,
+   * to be sent twice.
+   */
+  async function answered() {
+    while (sends.size) {
+      await Promise.allSettled(sends);
+      await new Promise((next) => { window.setTimeout(next); });
+    }
+  }
   /** Reads the page again, as the site has it now. What is shown stays until then, but for an error. */
-  const refreshed = ({ said } = {}) => (outdated ? location.reload() : start({ said, again: !$("view").querySelector(":scope > .skeleton, :scope > .center") }));
+  async function refreshed({ said } = {}) {
+    if (sends.size) {
+      const asked = visits;
+      const waits = el("div", { class: "banner unread", role: "status" }, "Refreshing once what you sent is answered.");
+      const late = window.setTimeout(() => $("view").append(waits), 1000);
+      await answered();
+      window.clearTimeout(late);
+      waits.remove();
+      // What was sent had the page read again itself, or another is shown.
+      if (asked !== visits) return;
+    }
+    if (outdated) location.reload();
+    else await start({ said, again: !$("view").querySelector(":scope > .skeleton, :scope > .center") });
+  }
   const ask = (path) => reach(path, { headers: { accept: "application/json" } }).then((answer) => result(answer));
   /** What is said of a write that got no answer: tried again, it may be done twice. */
   const LOST = "No answer came from the site. This may have gone through: look before you try again.";
-  const send = (path, body, lost = path === "/api/preview" ? UNREACHED : LOST) => reach(path, {
+  const send = (path, body, lost = path === "/api/preview" ? UNREACHED : LOST) => underway(reach(path, {
     method: "POST",
     headers: { accept: "application/json", "content-type": "application/json" },
     body: JSON.stringify(body),
@@ -495,7 +553,7 @@
     if (answer.ok && !/^\/api\/(viewed|preview)$/.test(path)) caughtUp(Date.parse(answer.headers?.get("date")) || Date.now());
     if (answer.ok && /^\/api\/(pull|repo)\//.test(path)) writable();
     return result(answer, lost);
-  });
+  }));
 
   async function result(answer, lost = UNREACHED) {
     const body = await answer.json().catch((error) => {
@@ -755,15 +813,15 @@
   /**
    * Asks `question` in place of the buttons of `row`, with `yes` and a way back, and runs `run`
    * when it is `yes`. In the page, as a dialog may be suppressed. It has the focus, so that it is
-   * read out, and gives it back to the button pressed.
+   * read out, and gives it back to the button pressed. `what` it is about shows over it.
    */
-  function sure(row, question, yes, run) {
+  function sure(row, question, yes, run, what = null) {
     const from = pressed;
     const back = () => {
       asked.replaceWith(row);
       from?.focus({ preventScroll: true });
     };
-    const asked = el("div", { class: "buttons sure", role: "group", tabindex: "-1", "aria-label": question }, el("span", {}, parted(question)),
+    const asked = el("div", { class: "buttons sure", role: "group", tabindex: "-1", "aria-label": question }, what, el("span", {}, parted(question)),
       el("button", { type: "button", class: "primary", on: { click: () => {
         back();
         run();
@@ -2084,24 +2142,53 @@
     CONFUSED: "\u{1F615}", HEART: "\u{2764}\u{FE0F}", ROCKET: "\u{1F680}", EYES: "\u{1F440}",
   };
 
-  /** The text of the first suggestion in a comment's markdown, or null: "" removes the lines. */
+  const COMMENTED = /-->/;
+  /**
+   * What starts lines that are HTML and not Markdown, and what ends them. Browsers end some later than
+   * GitHub's Markdown does, and what they do not draw could stand after it.
+   */
+  const HTML = [
+    [/^<(?:pre|script|style|textarea|iframe|noembed|noframes|noscript|select|svg|template|title|xmp)(?=[\s/>]|$)(?!.*<\/)/i,
+      /<\/(?:pre|script|style|textarea|iframe|noembed|noframes|noscript|select|svg|template|title|xmp)/i],
+    [/^<\?(?!.*\?>)/, /\?>/], [/^<![a-z](?!.*>)/i, />/], [/^<!\[CDATA\[(?!.*\]\]>)/, /\]\]>/],
+    // Those of a block, or a tag alone on its line, up to an empty line.
+    [new RegExp("^</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|"
+      + "fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6r]|head|header|html|legend|li|link|main|menu|menuitem|nav|ol|optgroup|"
+      + "option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|tr|track|ul)(?=[\\s/>]|$)|^</?[a-z][\\w-]*(?:\\s[^<>]*)?/?>\\s*$", "i"), /^\s*$/],
+  ];
+
+  /**
+   * The text of the suggestion in a comment's markdown, "" when it removes the lines, or null: where there is more
+   * than one, and where it does not show, as one in an HTML comment.
+   */
   function suggestionOf(body) {
     // Read as Markdown is: a block ends at a fence as long as its own, so one of four
     // backticks can hold one of three.
-    let block = null;
+    let [block, until, count, text] = [null, null, 0, null];
     for (const line of (body || "").replace(/\r\n/g, "\n").split("\n")) {
       const fence = /^( {0,3})(`{3,}|~{3,})(.*)$/.exec(line);
-      if (!block) {
-        // Backticks after the fence make it code in a line of text.
-        if (fence && !(fence[2][0] === "`" && fence[3].includes("`"))) {
-          block = { indent: fence[1].length, fence: fence[2], ours: /^\s*suggestion\b/.test(fence[3]), lines: [] };
-        }
-      } else if (fence && fence[2].startsWith(block.fence) && !fence[3].trim()) {
-        if (block.ours) return block.lines.map((l) => `${l}\n`).join("");
-        block = null;
-      } else block.lines.push(line.replace(new RegExp(`^ {0,${block.indent}}`), ""));
+      if (block) {
+        if (fence && fence[2].startsWith(block.fence) && !fence[3].trim()) {
+          if (block.ours) text = block.lines.map((l) => `${l}\n`).join("");
+          block = null;
+        } else block.lines.push(line.replace(new RegExp(`^ {0,${block.indent}}`), ""));
+        continue;
+      }
+      // One that is hidden, or in a list, is another too.
+      if (/^(?:\s|[-*+]\s|\d{1,9}[.)]\s)*(?:`{3,}|~{3,})\s*suggestion\b/.test(line)) count += 1;
+      // Backticks after the fence make it code in a line of text.
+      if (!until && fence && !(fence[2][0] === "`" && fence[3].includes("`"))) {
+        block = { indent: fence[1].length, fence: fence[2], ours: /^\s*suggestion\b/.test(fence[3]), lines: [] };
+        continue;
+      }
+      const bare = line.replace(/^(?:[\s>]|[-*+]\s|\d{1,9}[.)]\s)+/, "");
+      const raw = until || HTML.find(([from]) => from.test(bare))?.[1];
+      const read = raw ? line : line.replace(/`[^`]+`/g, "");
+      // A comment goes on over an empty line, also one begun in what that ends.
+      if (read.lastIndexOf("<!--") > read.lastIndexOf("-->")) until = COMMENTED;
+      else until = until?.test(line) ? null : raw || null;
     }
-    return null;
+    return count === 1 ? text : null;
   }
 
   /** `code` as a block of `kind`, in a fence longer than any it holds. */
@@ -2143,24 +2230,46 @@
       }
       draw();
     };
-    const all = el("button", { type: "button", class: "primary", on: { click: () => act([all], status, () => commit([...waiting.values()])) } });
-    const box = el("div", { class: "batch", hidden: true }, label, all, status);
+    const spot = ({ start, end }) => (start === end ? `line ${start}` : `lines ${start}-${end}`);
+    /** Asks in place of `row` whether to commit `some`, whose lines it shows as they will be, and where unless it is at them. */
+    const ask = (row, some, run, there = false) => {
+      const [one, more] = some;
+      const puts = some.map((s) => [!there && el("div", { class: "small" }, `${s.path}, ${spot(s)}${s.text ? "" : ", removed"}`),
+        s.text && el("pre", { class: "put" }, s.text)]);
+      sure(row, more ? `Commit these ${some.length} suggestions?` : one.text ? `Put this in place of ${spot(one)}?` : `Remove ${spot(one)}?`,
+        "Commit", run, el("div", { class: "puts" }, puts));
+    };
+    const all = el("button", { type: "button", class: "primary", on: { click: () => {
+      const some = [...waiting.values()];
+      ask(row, some, () => act([all], status, () => commit(some)));
+    } } });
+    const row = el("div", { class: "buttons" }, label, all);
+    const box = el("div", { class: "batch", hidden: true }, row, status);
     const draw = () => {
+      // What was asked was of those there were.
+      box.replaceChildren(row, status);
       box.hidden = !waiting.size;
       label.textContent = `${plural(waiting.size, "suggestion")} to commit`;
       all.textContent = "Commit as one";
     };
     return {
-      box, commit,
+      box, commit, ask,
       has: (s) => waiting.has(s.id),
       toggle(s) {
         if (!waiting.delete(s.id)) waiting.set(s.id, s);
         draw();
       },
-      /** Takes `s` for the one its comment had when the files were made before. */
+      /** Takes `s` for the one its comment had when the files were made before, or before it was edited. */
       shown(s) {
-        if (waiting.has(s.id)) waiting.set(s.id, s);
+        if (waiting.has(s.id)) {
+          waiting.set(s.id, s);
+          draw();
+        }
         if (committed.some((c) => c.id === s.id)) s.done();
+      },
+      /** Leaves out the one of comment `id`, which has none any more. */
+      drop(id) {
+        if (waiting.delete(id)) draw();
       },
     };
   }
@@ -2261,14 +2370,16 @@
           box.clear();
           box.element.replaceWith(body);
         };
+        const kept = editing(page, comment.id, comment.body || "");
         const box = composer("Edit", [["Save", async (written) => {
-          const done = await send(`${of}/edit`, { body: written });
-          comment.body = written;
+          const done = await send(`${of}/edit`, { body: written, was: kept.from }).catch(unedited);
+          comment.body = done.body ?? written;
           comment.bodyHTML = done.bodyHTML;
           const made = shown(done.bodyHTML);
           box.element.replaceWith(made);
           body = made;
-        }]], [], editing(page, comment.id, comment.body || ""), { cancel, suggest, was: comment.body || "" });
+          suggesting();
+        }]], [], kept, { cancel, suggest, was: comment.body || "" });
         body.replaceWith(box.element);
         box.text.focus();
         shut();
@@ -2281,6 +2392,7 @@
         sure(acts, "Delete this comment?", "Delete", () => act([remove], status, async () => {
           await send(`${of}/delete`, {});
           editing(page, comment.id, "").clear();
+          page?.suggestions?.drop(comment.id);
           comment.deleted = true;
           element.remove();
           deleted?.();
@@ -2318,10 +2430,20 @@
       menu.append(issue);
     }
     if (comment.url) menu.append(el("a", { class: "button", href: comment.url, target: "_blank", rel: "noopener noreferrer" }, "Open on GitHub"));
-    const suggested = suggestionOf(comment.body);
-    if (suggested !== null && thread && page && (!page.read || page.whole) && thread.diffSide === "RIGHT" && !thread.isOutdated
-      && thread.line && page.pull.state === "OPEN") {
+    const both = el("span", { class: "buttons" });
+    /** Offers to commit what the comment suggests, which an edit of it changes. */
+    const suggesting = () => {
+      if (!thread || !page || (page.read && !page.whole) || thread.diffSide !== "RIGHT" || mixed(thread) || thread.isOutdated || !thread.line
+        || page.pull.state !== "OPEN") return;
       const batch = page.suggestions;
+      const suggested = suggestionOf(comment.body);
+      // What was asked was of the lines there were.
+      element.querySelector(":scope > .sure")?.replaceWith(acts);
+      if (suggested === null) {
+        both.replaceChildren();
+        batch.drop(comment.id);
+        return;
+      }
       const suggestion = {
         id: comment.id, path: thread.path, start: thread.startLine || thread.line, end: thread.line, text: suggested,
         done: () => {
@@ -2337,13 +2459,14 @@
         batched();
       } } });
       batched();
-      const apply = el("button", { type: "button", on: { click: () => act([apply, later], status, () => batch.commit([suggestion])) } }, "Commit suggestion");
-      const both = el("span", { class: "buttons" }, apply, later);
+      const apply = el("button", { type: "button", on: { click: () =>
+        batch.ask(acts, [suggestion], () => act([apply, later], status, () => batch.commit([suggestion])), true) } }, "Commit suggestion");
+      both.replaceChildren(apply, later);
       batch.shown(suggestion);
-      acts.append(both);
-    }
-    acts.append(status);
+    };
+    acts.append(both, status);
     element.append(acts);
+    suggesting();
     fold();
     return element;
   }
@@ -2754,10 +2877,11 @@
       const write = composer("Description", [["Save", async (body) => {
         const base = into && into.value !== pull.baseRefName ? into.value : undefined;
         title.readOnly = true;
-        // What someone else wrote meanwhile is not written over.
-        const done = await send(`${page.api}/act`, { action: "edit", title: title.value, body, was: described.from, issue: page.issue, base }).catch((error) => {
+        // What someone else wrote meanwhile is not written over: a title not changed here is not sent.
+        const retitled = title.value !== pull.title && { title: title.value, title_was: named.from };
+        const done = await send(`${page.api}/act`, { action: "edit", ...retitled, body, was: described.from, issue: page.issue, base }).catch((error) => {
           title.readOnly = false;
-          throw error.status === 409 ? new Error("The description was edited meanwhile, so nothing was saved. Copy what you wrote, cancel, and refresh.") : error;
+          return unedited(error);
         });
         close();
         if (base) return page.reload();
@@ -3285,7 +3409,7 @@
     /** Makes the branch again where it was, once it is gone. */
     const restore = () => !pull.headRef && !pull.isCrossRepository && writer && el("button", { type: "button", on: { click: function () {
       acting(this, async () => {
-        pull.headRef = await send(`${page.api}/act`, { action: "restore_branch", branch: pull.headRefName, commit: pull.headRefOid });
+        pull.headRef = await send(`${page.api}/act`, { action: "restore_branch", branch: pull.headRefName });
         draw();
         return "Branch restored.";
       });
@@ -3898,8 +4022,10 @@
     // What is being written is kept until it is sent, so a reload does not lose it.
     if (kept) {
       text.value = kept.get();
-      text.addEventListener("input", () => kept.set(text.value));
+      text.addEventListener("input", () => { if (!theirs) kept.set(text.value); });
     }
+    /** Whether what is kept was written in another tab since. */
+    let theirs = false;
     // It is as high as its text, by the styles where the browser can.
     if (!window.CSS?.supports?.("field-sizing", "content")) {
       for (const when of ["input", "focus"]) {
@@ -3912,10 +4038,13 @@
     /** Empties the box, as when what was in it is sent. */
     const clear = () => {
       shown(false);
+      const now = kept?.get();
+      theirs = Boolean(now) && now !== text.value;
       text.value = "";
       text.dispatchEvent(new window.Event("input"));
       // An edit is kept though its box was emptied.
-      kept?.clear?.();
+      if (!theirs) kept?.clear?.();
+      theirs = false;
     };
     const status = el("span", { class: "small", role: "status" });
     /** Runs `f`, which takes what is written: until that is done it can not be changed, and all buttons here wait. */
@@ -4201,8 +4330,8 @@
 
   /**
    * Line comments kept in the browser until they are sent with a review. Each is of the
-   * `commit` it was written on, with the `text` of its line: one of another commit is `stale`
-   * unless its line is still there with that text, and is not sent.
+   * `commit` it was written on, with the `text` of its lines: one of another commit is `stale`
+   * unless its lines are still there with that text, and is not sent.
    */
   function pendingStore(path, head, user = "") {
     const key = own(user, `pending:${path}`);
@@ -4325,12 +4454,19 @@
       /** The text under `name`, kept with the `code` of the lines it is about, if given. */
       of: (name, code) => ({
         get: () => all[name]?.text ?? all[name] ?? "",
+        /** Whether anything is kept, an emptied text too. */
+        has: () => name in all,
         /** Keeps `text`: nothing is kept of an empty one, unless it was `emptied`. */
         set: (text, emptied) => set(name, text, code, emptied),
         /** The lines' code when it was written, undefined when that was not kept. */
         get code() { return all[name]?.code; },
       }),
     };
+  }
+
+  /** Throws the `error` of an edit that was not saved, saying what to do where someone else edited the same. */
+  function unedited(error) {
+    throw error.status === 409 ? new Error("It was edited meanwhile, so nothing was saved. Copy what you wrote, cancel, and refresh.") : error;
   }
 
   /** What is written in place of `text`, kept on `page` as the edit of `name` while it says something else. */
@@ -4378,7 +4514,7 @@
     const stale = page.pending.stale(d);
     const box = el("div", { class: "thread pending" },
       el("div", { class: `small ${stale ? "wait" : "muted"}` }, stale
-        ? `Written on ${at} of an older commit: its line changed, so it is not sent`
+        ? `Written on ${at} of an older commit: its ${d.start_line ? "lines" : "line"} changed, so it is not sent`
         : `Pending on ${at}, sent with your review`),
       said, el("div", { class: "buttons" }, edit, remove));
     // Edited, removed, or sent in another tab, it is here too.
@@ -4509,12 +4645,15 @@
         await answer(body);
         reply.clear();
       }
-      const done = await send(`/api/thread/${thread.id}/resolve`, { resolved: !thread.isResolved });
+      await box.resolve(!thread.isResolved);
+    }));
+    box.resolve = async (resolved) => {
+      const done = await send(`/api/thread/${thread.id}/resolve`, { resolved });
       thread.isResolved = done.isResolved;
       box.open = !thread.isResolved;
       update();
       refresh();
-    }));
+    };
     box.append(reply.element);
     return box;
   }
@@ -4815,17 +4954,21 @@
       const i = page.read && side === "LEFT" ? -1 : rowAt(side, line);
       return i >= 0 && takes(rows[i]) ? i : -1;
     };
-    /** What rows `from` to `to` say in the head. */
-    const inHead = (from, to) => rows.slice(from, to + 1).filter((r) => r.kind !== "-").map((r) => r.text).join("\n");
+    /** What the lines of `side` in rows `from` to `to` say. */
+    const saying = (side, from, to) => rows.slice(from, to + 1).filter((r) => r.kind !== (side === "LEFT" ? "+" : "-")).map((r) => r.text).join("\n");
+    const inHead = (from, to) => saying("RIGHT", from, to);
     /** Gives the head's lines `start` to `line`, for a suggestion to replace, where they are shown. */
     const replaced = (side, start, line) => {
       const [from, to] = [rowAt("RIGHT", start || line), rowAt("RIGHT", line)];
       return side !== "LEFT" && from >= 0 && to >= 0 && (() => inHead(from, to));
     };
-    // A comment written on another commit is of this one when its line still says the same.
+    // A comment written on another commit is of this one when all its lines are still together and say the same.
     if (page.pending) {
-      const moved = page.pending.of(file.path).filter((d) => page.pending.stale(d)
-        && rows[spot(d.side, d.line)]?.text === d.text);
+      const stands = (d) => {
+        const [from, to] = [spot(d.side, d.start_line || d.line), spot(d.side, d.line)];
+        return from >= 0 && to >= 0 && hunk(from) === hunk(to) && saying(d.side, from, to) === d.text;
+      };
+      const moved = page.pending.of(file.path).filter((d) => page.pending.stale(d) && stands(d));
       for (const d of moved) d.commit = page.pull.headRefOid;
       if (moved.length) page.pending.keep();
     }
@@ -4849,7 +4992,7 @@
           if (list.includes(thread)) list.splice(list.indexOf(thread), 1);
         }
         refresh();
-      }, { suggest: replaced(thread.diffSide, thread.startLine, thread.line) });
+      }, { suggest: !mixed(thread) && replaced(thread.diffSide, thread.startLine, thread.line) });
       boxes.set(thread, box);
       return box;
     }
@@ -4993,7 +5136,13 @@
     function unlisted(there) {
       const status = el("span", { class: "small", role: "status" });
       const load = el("button", { type: "button", on: { click: () => act([load], status, async () => {
-        file.patch = (await ask(`${page.api}/patch?${new URLSearchParams({ path: file.path })}`)).patch;
+        const { patch, head: at } = await ask(`${page.api}/patch?${new URLSearchParams({ path: file.path })}`);
+        // What is said on its lines goes to the commit the page is of, where they can be others.
+        if (at !== page.pull.headRefOid) {
+          load.replaceWith(el("button", { type: "button", on: { click: () => page.reload() } }, "Reload"));
+          return "New commits were pushed. Reload to see its changes.";
+        }
+        file.patch = patch;
         const anew = fileSection(file, threads, viewed, now, page);
         anew.grow();
         page.renew(anew);
@@ -5228,7 +5377,7 @@
         refresh();
       }], ["Add to review", async (body) => {
         await page.newest?.check();
-        const made = page.pending.add({ path: file.path, side, body, text: rows[d.to].text, ...lines() });
+        const made = page.pending.add({ path: file.path, side, body, text: saying(side, d.from, d.to), ...lines() });
         holder.replaceWith(draftBox(made, page, replaced(made.side, made.start_line, made.line)));
       }]], [], kept, { cancel, suggest: side === "RIGHT" && (() => inHead(d.from, d.to)) });
       // With a review under way, a comment most likely joins it.
@@ -5312,9 +5461,9 @@
       } } }, icon(look), label);
       const waiting = threads.filter((t) => !t.isResolved && t.id);
       const old = waiting.filter((t) => t.isOutdated).length;
-      // Several are resolved together, then the page is read again.
+      // Several are resolved together, then the page is read again. Those before one that fails are shown resolved.
       const settle = () => act([dots], wrong, async () => {
-        for (const thread of waiting) await send(`/api/thread/${thread.id}/resolve`, { resolved: true });
+        for (const thread of waiting) await (boxes.get(thread) || boxOf(thread, now)).resolve(true);
         await page.reload();
       });
       return present([
@@ -6180,11 +6329,11 @@
     const opening = new Promise((done) => { opened = done; });
     let base = null;
     // Where the changes start, asked for once an image shows: the base branch may have moved on.
-    page.base = () => {
-      base = base || ask(`${api}/base?from=${pull.baseRefOid}&to=${pull.headRefOid}`)
-        .then((found) => found.base || pull.baseRefOid, () => pull.baseRefOid);
+    const start = () => {
+      base = base || ask(`${api}/base?from=${pull.baseRefOid}&to=${pull.headRefOid}`).then((found) => found.base);
       return base;
     };
+    page.base = () => start().catch(() => pull.baseRefOid);
     // What others see of the pull request after something was done to it: read again, but
     // for its commit, which the files shown are of.
     page.changed = () => {
@@ -6397,7 +6546,7 @@
     const newest = {
       over: () => Boolean(page.moved || (page.tip && page.tip !== pull.headRefOid)),
       async check() {
-        if (!newest.over() && (await ask(`${api}/head`)).headRefOid !== pull.headRefOid) {
+        if (!newest.over() && (await underway(ask(`${api}/head`))).headRefOid !== pull.headRefOid) {
           page.moved = true;
           page.check();
         }
@@ -6422,6 +6571,17 @@
       }
       return found;
     }
+    /**
+     * What `ownSince` tells the pull request's files by: its changes as they were at `commit`, and what the base
+     * changed between where those and the ones now start, which is nothing where that is the same commit (`still`).
+     */
+    async function reviewedAt(commit) {
+      const [was, now] = await Promise.all([ranges.read({ from: pull.baseRefOid, to: commit }), start()]);
+      if (was.base === now) return { was: was.files, base: [], still: true };
+      const moved = await ranges.read({ from: was.base, to: now }).catch(() => null);
+      // It has the base's changes alone when it starts where those begin.
+      return { was: was.files, base: moved?.base === was.base ? moved.files : null };
+    }
     /** Shows the files of `range`, or all: what fails is said in their place. */
     async function load(range) {
       early = range;
@@ -6442,6 +6602,8 @@
       if (wanted()) progress.classList.remove("filling");
     }
     async function read(range, wanted) {
+      if (sends.size) await answered();
+      if (!wanted()) return;
       stays();
       sections = [];
       list.replaceChildren();
@@ -6449,7 +6611,7 @@
       progress.classList.add("filling");
       list.after(progress);
       if (range) {
-        const reviewed = range.from ? ranges.read({ from: pull.baseRefOid, to: range.from }).catch(() => null) : null;
+        const reviewed = range.from ? reviewedAt(range.from).catch(() => null) : null;
         const { files: changed, diverged, base, commit } = await ranges.read(range);
         if (!wanted()) return;
         // An address may have only the start of a commit's.
@@ -6459,7 +6621,8 @@
         const whole = ends ? await wholeOf(new Set(changed.map((f) => f.path))).catch(() => null) : null;
         const before = whole && await reviewed;
         if (!wanted()) return;
-        const files = before ? ownSince(changed, before.files, whole) : changed;
+        // Where the base did not come in, all that changed is the pull request's.
+        const files = before && (diverged || !before.still) ? ownSince(changed, before, whole, pull.changedFiles > 3000) : changed;
         const others = changed.filter((f) => !files.includes(f));
         // After a rebase the comparison has the files of the pull request that are as they were reviewed too.
         const same = diverged ? others.filter((f) => whole.has(f.path)).length : 0;
@@ -6467,7 +6630,7 @@
         const told = [
           diverged && (!before ? "The branch was rebased since then: these changes include the base's."
             : files.length ? "The branch was rebased since then: each file shows all of its changes, the base's too." : "The branch was rebased since then."),
-          range.from && !diverged && !before && "Changes of the base can be among these.",
+          range.from && !diverged && !before?.base && "Changes of the base can be among these.",
           leftOut(same, range.from === pull.viewerLatestReview?.commit?.oid ? `as you reviewed ${same === 1 ? "it" : "them"}` : `as ${same === 1 ? "it was" : "they were"} then`),
           leftOut(others.length - same, "that only the base changed"),
         ].filter(Boolean);
@@ -7469,8 +7632,8 @@
         const [kept, saying, into] = [store.of("text", of.sha), store.of("message"), store.of("to")];
         const drop = () => [kept, saying, into].forEach((one) => one.set(""));
         // What a commit without an answer did to the file is not to be done again.
-        if (!kept.get() || kept.get() === of.text.replaceAll("\r\n", "\n")) drop();
-        const stale = () => kept.get() && kept.code !== of.sha;
+        if (!kept.has() || kept.get() === of.text.replaceAll("\r\n", "\n")) drop();
+        const stale = () => kept.has() && kept.code !== of.sha;
         const back = () => {
           waiting();
           return draw().then(markLines);
@@ -7481,7 +7644,7 @@
         };
         /** Says over the file that there is an edit of it, to go on with or to drop. */
         const waiting = () => {
-          const has = Boolean(kept.get());
+          const has = kept.has();
           change.hidden = has;
           const go = el("button", { type: "button", on: { click: () => act([go], said, () => edit()) } }, stale() ? "Show it" : "Go on");
           unsent.replaceChildren(...present([has && unsentRow(`You have an edit that is not committed.${stale() ? " The file was changed since." : ""}`, go, () => {
@@ -7512,7 +7675,7 @@
         if (wanted) history.replaceState(history.state, "", to(path) + location.hash);
         if (shown !== path) return;
         if (wanted) await act([change], said, () => edit());
-        else if (kept.get() && location.hash) markLines()?.scrollIntoView({ block: "center" });
+        else if (kept.has() && location.hash) markLines()?.scrollIntoView({ block: "center" });
       }).catch(() => {});
       const last = committed.get(path);
       return [last && told("Committed", last), unsent, tools, holder];
@@ -7568,7 +7731,7 @@
       const form = committing({ ...where, saying: unkept(), into: unkept(), drop, usual: () => `Delete ${nameOf(path)}`, verb: "Delete",
         change: () => ({ path, was: of.sha }), done: (commit, still) => moveOn(commit, still, { gone: path }) }, cancel);
       form.classList.add("deletes");
-      if (kept.get()) form.prepend(el("p", { class: "small wait" }, "Your edit of it is deleted too."));
+      if (kept.has()) form.prepend(el("p", { class: "small wait" }, "Your edit of it is deleted too."));
       body.querySelector(".deletes")?.remove();
       body.prepend(form);
       form.focus({ preventScroll: true });
@@ -7698,8 +7861,8 @@
       const naming = !of.sha && field();
       const said = el("span", { class: "small muted", role: "status" });
       const box = el("textarea", { class: "source", "aria-label": `Text of ${of.sha ? path : "the file"}`, autocapitalize: "off", autocorrect: "off", autocomplete: "off", spellcheck: "false" });
-      box.value = kept.get() || text;
-      box.addEventListener("input", () => kept.set(box.value === text ? "" : box.value));
+      box.value = kept.has() ? kept.get() : text;
+      box.addEventListener("input", () => (box.value === text ? kept.set("") : kept.set(box.value, true)));
       const wrapped = el("div", {}, box, indents(box));
       const leaves = () => {
         drop();

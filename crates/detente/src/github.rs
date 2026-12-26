@@ -1102,7 +1102,7 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
       reviewThreads(first: 100, after: $after) {
         pageInfo { hasNextPage endCursor }
         nodes {
-          id isResolved isOutdated path line startLine diffSide subjectType
+          id isResolved isOutdated path line startLine diffSide startDiffSide subjectType
           hunk: comments(first: 1) { nodes { diffHunk pullRequestReview { id } } }
           comments(first: 50) { totalCount nodes { ...said } }
         }
@@ -1366,6 +1366,9 @@ mutation($review: ID!, $event: PullRequestReviewEvent!, $body: String) {
   }
 }"#;
 
+pub const REVIEW_STATE: &str = r#"
+query($id: ID!) { node(id: $id) { ... on PullRequestReview { state } } }"#;
+
 /// Drops a review not submitted, with its comments.
 pub const DISCARD_REVIEW: &str = r#"
 mutation($id: ID!) {
@@ -1396,22 +1399,26 @@ mutation($repo: String!, $branch: String!, $headline: String!, $head: GitObjectI
   }) { commit { oid } }
 }"#;
 
+/// What a comment or a review says.
+pub const SAYS: &str = r#"
+query($id: ID!) { node(id: $id) { ... on Comment { body } } }"#;
+
 pub const EDIT_ISSUE_COMMENT: &str = r#"
 mutation($id: ID!, $body: String!) {
-  updateIssueComment(input: { id: $id, body: $body }) { issueComment { bodyHTML } }
+  updateIssueComment(input: { id: $id, body: $body }) { issueComment { body bodyHTML } }
 }"#;
 
 pub const EDIT_REVIEW_COMMENT: &str = r#"
 mutation($id: ID!, $body: String!) {
   updatePullRequestReviewComment(input: { pullRequestReviewCommentId: $id, body: $body }) {
-    pullRequestReviewComment { bodyHTML }
+    pullRequestReviewComment { body bodyHTML }
   }
 }"#;
 
 pub const EDIT_REVIEW: &str = r#"
 mutation($id: ID!, $body: String!) {
   updatePullRequestReview(input: { pullRequestReviewId: $id, body: $body }) {
-    pullRequestReview { bodyHTML }
+    pullRequestReview { body bodyHTML }
   }
 }"#;
 

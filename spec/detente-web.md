@@ -187,9 +187,13 @@ suggestions) is there when all changes are shown again. The address names what i
 ### DWEB-25
 A review comment on the head's lines holding a ` ```suggestion ` block offers "Commit
 suggestion", which commits the block's text in place of the comment's lines to the head branch,
-only when the branch is still at the commit the page read or made. "Add to batch" keeps it to
+only when the branch is still at the commit the page read or made. The lines as they will be are shown
+and asked about first. A comment with more than one such block, or with one where it does not show (in an
+HTML comment, or other HTML), offers none, nor does one on lines that start with a removed one (`startDiffSide`),
+whose number is of the base. "Add to batch" keeps it to
 be committed with others as one commit. A suggestion below lines already committed from the page
-is moved by the lines those added or removed, and one for the same lines is refused. A box to write
+is moved by the lines those added or removed, and one for the same lines is refused. A comment edited on
+the page offers what it suggests then, also in the batch. A box to write
 in about the head's lines (a new comment, a reply, one being edited) has "Suggest a change", which
 puts those lines in such a block, to be changed there. A block is read as Markdown is, so one holding
 code blocks of its own is in a longer fence.
@@ -201,13 +205,14 @@ shown under its line, until the review is sent with it (as a plain comment when 
 approval or request for changes); it can be edited or removed before then. An edit that was not saved
 is kept, shown open whenever the file is drawn, and sent as it stands; the review is not sent while one is
 empty. Each is kept with
-the commit it was written on and its line's text: after new commits, one whose line still says
-the same goes with the review, and one whose line changed is shown at the top of its file as
+the commit it was written on and the text of all its lines: after new commits, one whose lines still say
+the same, in one hunk, goes with the review, and one where any of them changed is shown at the top of its file as
 written on an older commit, and is not sent.
 
 ### DWEB-27
 Comments show their reactions, which the user can add or take back, and the user's own comments
-can be edited or deleted (a review's text only edited). Adding a reaction, Edit, Delete, and
+can be edited or deleted (a review's text only edited). An edit is sent with the text it was begun from, and refused
+when the comment says something else by then; what was written stays. Adding a reaction, Edit, Delete, and
 "Open on GitHub" are behind one "..." button. In a box to write in, the usual action is filled
 (Comment; "Add to review" on a line once a review is under way) and Cancel is plain text.
 Comments' Markdown is styled as GitHub's: inline code, quotes, rules, task lists, tables,
@@ -224,8 +229,8 @@ review's heading how many are reviewed. Auto-merge names no number, as it takes 
 until then too. One the
 user may change can be closed (asked first) and opened again, its title and description
 edited under the header (in place of both, and Cancel asks first when something was changed), and users assigned or unassigned, with the repository's assignable
-users offered. An edit is refused when the description was edited since the page read it, and what was
-written stays. An edit of the title, the description, or a comment that was not saved is kept like other
+users offered. An edit is refused when the description was edited since the page read it, or the title when that
+is changed too, and what was written stays; a title that was not changed here is not sent. An edit of the title, the description, or a comment that was not saved is kept like other
 text (DWEB-17) while it differs from what is there, also when it was emptied, and offered when it is edited
 again. It goes with a comment that is deleted. The way to merge
 is at first the one the user merged with last in the repository, and whether the branch goes too as it was
@@ -439,7 +444,8 @@ the clipboard), reading it again, GitHub, and on a wide screen the desktop app
 (`detente://pr/...`). With a keyboard, `j` and `k` go to the next and the previous file as the bar does
 (DWEB-14), `n` and `p` through the open threads, `v` marks the file on the screen as viewed or not, and `/`
 finds (DWEB-110). The file gone to last is the one on the screen until the page is scrolled. Resolved
-threads can be hidden, and a file's open threads resolved together, asked about first. A page is a skeleton
+threads can be hidden, and a file's open threads resolved together, asked about first; when that fails on
+the way, the ones it resolved show it. A page is a skeleton
 until it is read; the page is not announced whole on every change, a file's header names the
 body it opens, and the keys stay on a comment once it is posted.
 
@@ -558,8 +564,8 @@ request closes; cards list for an issue its pull requests, the issue it is part 
 issues it is blocked by. The description takes reactions as a comment does. A
 comment can be hidden for everyone, with one of GitHub's reasons, and unhidden; a hidden one is the
 line of who wrote it and why it is hidden, until it is asked for. A merged pull request can be reverted, which opens a pull
-request and links to it, and a branch that was deleted is restored at the last commit. Where the
-base branch has a merge queue, a pull request is added to it or taken out, in place of merging.
+request and links to it, and a branch that was deleted is restored at the last commit, which the site
+asks GitHub for: the page may have been read before it was pushed. Where the base branch has a merge queue, a pull request is added to it or taken out, in place of merging.
 `/issue/OWNER/NAME/new`, linked from the repository's page and where GitHub's own path leads, opens
 an issue; what is written is kept until then.
 
@@ -780,8 +786,8 @@ refused is deleted.
 A line break keeps the line's indent, Tab indents as the file does (all lines chosen, when there are more), and
 Shift with Tab takes that back. After Escape, Tab leaves the box, which a screen reader says.
 
-What is written is kept in the browser until it is committed or discarded, with the commit's message and the
-new branch it is to go to. The file opened again shows as it
+What is written, also when that is nothing any more, is kept in the browser until it is committed or discarded,
+with the commit's message and the new branch it is to go to. The file opened again shows as it
 is, with a line over it that says so, to go on with it or discard it. When the file is another by then, that
 line leads to what the edit would change of it now, to be copied, not committed; when the edit is what the
 file says by then it is dropped. The file's
@@ -857,7 +863,9 @@ until what it does is done, and the others it goes with wait.
 GitHub takes no second review, and no comment on a line or a file, beside one that was begun there and not
 submitted. The review's box says when there is one, and what is sent from it submits that one: its verdict
 and text, with the comments pending here added. With nothing written, Comment sends it as it is. When
-something in it is refused, the comments that were added are taken back, and stay pending here. It is not
+something in it is refused, the comments that were added are taken back, and stay pending here. When GitHub
+gives no answer to the submit it is asked whether it took the review, which then counts as sent. When it
+does not say that either, nothing is taken back, and the error says to look there first. It is not
 submitted when the branch has commits the page did not read. A comment sent by itself is refused with
 what to do instead, "Add to review", which then is the first button of a line's box. "Discard it" in the
 review's box drops the one begun and its comments, asked about first, with how many of them the page shows.
@@ -886,7 +894,9 @@ was pressed is gone, or hidden with the tree.
 A pull request read again on the page, by the banner, Refresh, "Resolve all", or a review sent with line
 comments, shows the same line of the same file as before at the same height, or the review when that was in
 sight. Where the line is gone it is the file, and where the file is, the start of the files. A reader who
-moves on while it is read stays there.
+moves on while it is read stays there. While something is being sent, reading the page again or choosing
+other changes waits for the answer, and says so after a second, so that what was sent is not in a box again.
+A box emptied as its text was sent leaves what another tab wrote in its place since.
 
 ### DWEB-105
 What is set on a pull request or an issue is in one fold, "Details", whose line says only what is set: the
@@ -1006,7 +1016,9 @@ last review was of. It does not on the reader's own.
 
 ### DWEB-132
 The changes since a review leave out the files that only the base branch changed, and say how many: those whose
-changes by the pull request are the same, but for the numbers of the lines, as they were at the commit reviewed. When the branch was rebased
+changes by the pull request are the same as they were at the commit reviewed, and at the same lines or where the base's
+own changes moved them. A change that was moved to another place is shown, as is one of which that is not known, and
+where the base did not come in since the review nothing is left out. When the branch was rebased
 since (the two commits diverged) the page says so, and that each file shows all of its changes; those left out are
 then told apart, the ones as they were reviewed and the ones that only the base changed. Where the changes
 at the commit reviewed can not be read, all is shown, and the page says that the base's changes are among it.
@@ -1062,7 +1074,9 @@ which the page then says.
 ### DWEB-139
 GitHub lists a file with more than about 3000 changed lines without its patch. The page says so, with its threads in
 the order of their lines, and "Load the diff" reads it: the server takes the patch of that one file from the diff of the
-whole pull request (`/patch?path=`), which is one of the larger reads and 10 MiB at most (DWEB-38). Where GitHub does
+whole pull request (`/patch?path=`), which is one of the larger reads and 10 MiB at most (DWEB-38). GitHub gives that of
+the last commit alone, so it comes with that commit: when it is not the page's, the page says so in place of the diff
+and offers to reload. Where GitHub does
 not write that diff out the page says that it is too large, beside the link to GitHub. The rows of a file opened by a
 tap are made a few hundred at a time, so that the page can be used while those of a long one are made.
 

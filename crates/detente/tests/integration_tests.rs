@@ -44,6 +44,8 @@ struct Fake {
     settled: bool,
     /// Whether the user has a review that is not submitted.
     begun: bool,
+    /// The state of a review whose submit it gives no answer to, "" when it does not say that either.
+    lost: Option<&'static str>,
     /// Whether it takes a while, with how many it is asked at once then, and the most there were.
     slow: bool,
     under_way: (usize, usize),
@@ -190,7 +192,14 @@ async fn graphql(
         let answer = json!({ "data": { "repository": of }, "errors": errors });
         return Json(answer).into_response();
     }
-    let data = if query.contains("name: $name) { id } }") {
+    let data = if query.contains("node(id: $id) { ... on Comment { body } }") {
+        json!({ "node": { "body": "one\r\ntwo" } })
+    } else if query.contains("... on PullRequestReview { state }") {
+        match fake.lost {
+            Some("") => return StatusCode::BAD_GATEWAY.into_response(),
+            state => json!({ "node": { "state": state } }),
+        }
+    } else if query.contains("name: $name) { id } }") {
         json!({ "repository": { "id": "R_1" } })
     } else if query.contains("isGenerated") {
         fake.asked.push(("generated".into(), json!(query)));
@@ -266,8 +275,9 @@ async fn graphql(
                 } } })
             }
             true if query.contains("reviewThreads(first: 100, after: $after)") => {
-                // DWEB-138
+                // DWEB-138, DWEB-25
                 assert!(query.contains("pullRequestReview { id }"));
+                assert!(query.contains(" startDiffSide "));
                 let thread = json!({ "hunk": { "nodes": [{ "diffHunk": "@@\n1\n2\n3\n4\n5" }] } });
                 let after = body["variables"]["after"].as_str();
                 // The last of them is refused.
@@ -604,6 +614,9 @@ fn mutation(fake: &mut Fake, query: &str, variables: &Value) -> axum::response::
             let id = format!("PRRC_{}", variables["line"]);
             json!({ "thread": { "comments": { "nodes": [{ "id": id }] } } })
         }
+        "submitPullRequestReview" if fake.lost.is_some() => {
+            return StatusCode::BAD_GATEWAY.into_response();
+        }
         "submitPullRequestReview" => {
             json!({ "pullRequestReview": { "state": variables["event"] } })
         }
@@ -625,7 +638,8 @@ fn mutation(fake: &mut Fake, query: &str, variables: &Value) -> axum::response::
         "unresolveReviewThread" => json!({ "thread": { "isResolved": false } }),
         "updateIssueComment" => json!({ "issueComment": { "bodyHTML": "<p>edited</p>" } }),
         "updatePullRequestReviewComment" => {
-            json!({ "pullRequestReviewComment": { "bodyHTML": "<p>edited</p>" } })
+            assert!(query.contains("{ body bodyHTML }"));
+            json!({ "pullRequestReviewComment": { "body": variables["body"], "bodyHTML": "<p>edited</p>" } })
         }
         "enablePullRequestAutoMerge" => {
             json!({ "pullRequest": { "autoMergeRequest": { "mergeMethod": variables["method"] } } })
@@ -781,7 +795,7 @@ async fn rest(
         "requested_reviewers" => json!({ "requested_reviewers": [{ "login": "cy", "id": 1 }] }),
         "labels" if method == "PUT" => json!([label("bug")]),
         "issues" => json!({ "number": 12, "title": body["title"] }),
-        "7" if method == "GET" => json!({ "number": 7, "body": "- [ ] one" }),
+        "7" if method == "GET" => json!({ "number": 7, "title": "Seven", "body": "- [ ] one" }),
         "pulls" if body["head"] == "main" => {
             let wrong = json!([{ "message": "No commits between main and main" }]);
             let said = json!({ "message": "Validation Failed", "errors": wrong });
@@ -2314,6 +2328,35 @@ async fn a_review_begun_on_github_is_submitted_with_what_is_added() {
     );
 }
 
+/// DWEB-100
+#[tokio::test]
+async fn a_review_whose_submit_got_no_answer_is_looked_at_first() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    github.lock().unwrap().begun = true;
+    let one = json!({ "body": "one", "path": "a.rs", "line": 3, "side": "LEFT" });
+    let sent = json!({ "event": "APPROVE", "commit": "a1".repeat(20), "comments": [one] });
+    let review = async |state: &'static str| {
+        github.lock().unwrap().lost = Some(state);
+        let done = write(&server, "/api/pull/o/r/7/review", sent.clone()).await;
+        let last = asked(&github, "mutation").pop().unwrap();
+        (done, last[0] == "deletePullRequestReviewComment")
+    };
+    // It was taken, so its comments are not taken back.
+    let (done, deleted) = review("APPROVED").await;
+    done.assert_json(&json!({ "state": "APPROVED" }));
+    assert!(!deleted);
+    // It was not.
+    let (done, deleted) = review("PENDING").await;
+    done.assert_status(StatusCode::BAD_GATEWAY);
+    assert!(deleted);
+    // GitHub does not say.
+    let (done, deleted) = review("").await;
+    done.assert_status(StatusCode::BAD_GATEWAY);
+    done.assert_text_contains("It is not known whether GitHub took the review.");
+    assert!(!deleted);
+}
+
 /// DWEB-17, DWEB-20
 #[tokio::test]
 async fn threads_are_replied_to_and_resolved_and_files_marked_viewed() {
@@ -2955,13 +2998,16 @@ async fn suggestions_ranges_reviews_and_comments_are_changed_as_the_user() {
         .await
         .assert_status_bad_request();
 
-    let edited = write(
-        &server,
-        "/api/comment/PRRC_1/edit",
-        json!({ "body": "new" }),
-    )
-    .await;
-    edited.assert_json(&json!({ "bodyHTML": "<p>edited</p>" }));
+    // Only what still says what the edit was begun from is edited.
+    let edit = |was: &str| {
+        let body = json!({ "body": "new", "was": was });
+        write(&server, "/api/comment/PRRC_1/edit", body)
+    };
+    let edited = edit("one\ntwo").await;
+    edited.assert_json(&json!({ "body": "new", "bodyHTML": "<p>edited</p>" }));
+    let late = edit("one").await;
+    assert_eq!(late.status_code(), StatusCode::CONFLICT);
+    assert!(late.text().contains("It was edited since"));
     write(&server, "/api/comment/IC_1/delete", json!({}))
         .await
         .assert_json(&json!({ "deleted": true }));
@@ -3307,8 +3353,9 @@ async fn milestones_locks_reverts_queues_and_new_issues_go_to_github() {
             json!({ "action": "lock", "on": false }),
             json!({ "locked": false }),
         ),
+        // At the commit it is at now, whatever the page was read at.
         (
-            json!({ "action": "restore_branch", "branch": "feat/x", "commit": commit }),
+            json!({ "action": "restore_branch", "branch": "feat/x", "commit": "a".repeat(40) }),
             json!({ "id": "REF_1" }),
         ),
         (
@@ -3331,8 +3378,7 @@ async fn milestones_locks_reverts_queues_and_new_issues_go_to_github() {
         act(body).await.assert_json(&said);
     }
     for body in [
-        json!({ "action": "restore_branch", "branch": "a..b", "commit": commit }),
-        json!({ "action": "restore_branch", "branch": "x", "commit": "main" }),
+        json!({ "action": "restore_branch", "branch": "a..b" }),
         json!({ "action": "subscribe", "id": "a b", "on": true }),
         json!({ "action": "revert", "id": "" }),
         json!({ "action": "queue", "id": "P1", "on": true, "commit": "main" }),
@@ -3443,6 +3489,13 @@ async fn templates_are_read_tasks_ticked_and_the_base_changed() {
     let late = edit("- [x] two", json!({ "was": "- [ ] two" })).await;
     assert_eq!(late.status_code(), StatusCode::CONFLICT);
     assert!(late.text().contains("It was edited since"));
+    // So is a new title.
+    let titled = |title_was: &str| {
+        let more = json!({ "title": "8", "was": "- [ ] one", "title_was": title_was });
+        edit("", more)
+    };
+    titled("Seven").await.assert_status_ok();
+    assert_eq!(titled("Six").await.status_code(), StatusCode::CONFLICT);
     edit("", json!({ "title": "It", "base": "lower" }))
         .await
         .assert_status_ok();
@@ -3459,6 +3512,9 @@ async fn templates_are_read_tasks_ticked_and_the_base_changed() {
             json!(["POST", "/repos/o/r/issues", { "title": "x", "body": "", "labels": ["bug"] }]),
             json!(["GET", path, null]),
             json!(["PATCH", "/repos/o/r/pulls/7", { "body": "- [x] one" }]),
+            json!(["GET", path, null]),
+            json!(["GET", path, null]),
+            json!(["PATCH", "/repos/o/r/pulls/7", { "title": "8", "body": "" }]),
             json!(["GET", path, null]),
             json!(["PATCH", "/repos/o/r/pulls/7", { "title": "It", "body": "", "base": "lower" }]),
         ]
@@ -3960,7 +4016,8 @@ async fn the_patch_of_one_file_is_taken_from_the_whole_diff() {
     sign_in(&server).await;
     let read = |of: &'static str| server.get(&format!("/api/pull/o/r/{of}"));
     let found = read("7/patch?path=my%20big.rs").await;
-    found.assert_json(&json!({ "patch": "@@ -1 +1 @@\n-x\n+\"y\"" }));
+    let head = "c".repeat(40);
+    found.assert_json(&json!({ "patch": "@@ -1 +1 @@\n-x\n+\"y\"", "head": head }));
     let none = read("7/patch?path=logo.png").await;
     none.assert_status(StatusCode::BAD_GATEWAY);
     assert_eq!(none.json::<Value>()["error"], "GitHub gives no diff of it");
