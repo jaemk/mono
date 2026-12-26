@@ -311,7 +311,8 @@ reads (files, logs, searches, ranges) a minute; more are answered 429 with `Retr
 The menu at a file's head (DWEB-107) has "Comment on file", which starts a thread on the file as a whole
 (`subject_type: file`), and "View file", which shows the head's file (5000 lines at most, its
 added lines marked) in place of the diff until "View changes" or until the file or a thread in it is
-gone to. The files of a range, a commit, or a comparison have "View file" too.
+gone to. The files of a range, a commit, or a comparison have "View file" too. While it is read the page can be
+gone on with: a file closed or gone to meanwhile stays so, and the page stays at another file scrolled to.
 
 ### DWEB-40
 The conversation tells what happened between what was said: commits, force pushes, review
@@ -733,7 +734,8 @@ in all changes, and shows those.
 ### DWEB-88
 An address that names a changed file as GitHub does (`#diff-` and the SHA-256 of its path, with `R5` or
 `R5-R8` for lines of the new file and `L` for those of the old one) opens the file and goes to it, the
-lines marked where the changes show them. A file that is not on the page is linked to on GitHub.
+lines marked where the changes show them. Lines that "Hide whitespace" leaves out (DWEB-129) are shown as they
+changed. A file that is not on the page is linked to on GitHub.
 
 ### DWEB-89
 `/branches/OWNER/NAME` lists a repository's branches (those of DWEB-58), the default one first and then the
@@ -996,7 +998,7 @@ stays, over the quote.
 
 ### DWEB-134
 "Preview" in the menu of a changed file of markup (Markdown and what else GitHub draws) shows it as it reads at
-the head, in place of its diff, with "View changes" over and under it. Its links and images to the repository's
+the head, in place of its diff as "View file" does (DWEB-39), with "View changes" over and under it. Its links and images to the repository's
 own files are those of the head.
 
 ### DWEB-135

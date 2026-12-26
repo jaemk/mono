@@ -4906,6 +4906,43 @@ test("a link to a changed file goes to it, and to the lines it names", async () 
   assert.ok(old.view.querySelector(".missed"), "a browser that can not name it says so");
 });
 
+test("a link to a line that hidden whitespace leaves out shows it as it changed", async () => {
+  const p = pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 0, nodes: [] } });
+  const spaced = "@@ -1,2 +1,2 @@ fn a\n-a\n+A\n b\n@@ -10,4 +10,4 @@ fn b\n j\n-k\n-l\n+ k\n+ l\n m\n@@ -20,2 +20,2 @@ fn c\n-t\n+T\n u";
+  const given = answers(p, [file("a.rs", { patch: spaced }), file("b.rs", { patch: spaced })]);
+  const name = `diff-${createHash("sha256").update("b.rs").digest("hex")}`;
+  const { view, bar, window, scrolled } = await page(`/pr/o/r/7#${name}R11-R12`, given, (w) => {
+    Object.defineProperty(w, "crypto", { value: webcrypto });
+    w.localStorage.setItem("detente:spaces", "off");
+  });
+  await settle(window);
+  await settle(window);
+  const b = () => view.querySelectorAll(".file")[1];
+  const marked = () => [...view.querySelectorAll(".ln.at")].map((l) => l.textContent);
+  assert.deepEqual(marked(), ["11+ k", "12+ l"]);
+  assert.equal(scrolled.at(-1), b().querySelector(".ln.at"));
+  const parts = (f) => [...f.querySelectorAll(".gap")].map((gap) => /fn \w/.exec(gap.textContent)?.[0]).filter(Boolean);
+  assert.deepEqual([...view.querySelectorAll(".file")].map(parts), [["fn a", "fn c"], ["fn a", "fn b", "fn c"]], "the other file is as it was");
+  // The file shown anew is the one that is gone through.
+  button(bar, "Next file not viewed (2)").click();
+  assert.ok([...view.querySelectorAll(".file")].includes(scrolled.at(-1)));
+
+  const go = async (lines) => {
+    window.location.hash = `#${name}${lines}`;
+    window.dispatchEvent(new window.Event("hashchange"));
+    await settle(window);
+    await settle(window);
+  };
+  await go("L20");
+  assert.deepEqual(marked(), ["20-t"]);
+  await go("L10");
+  assert.deepEqual([marked(), scrolled.at(-1)], [["10j"], b().querySelector(".ln.at")], "what is beside such a line is left out too");
+  // What the changes do not have is not found by showing more.
+  const before = b();
+  await go("R15");
+  assert.deepEqual([marked(), scrolled.at(-1), b()], [[], before, before]);
+});
+
 test("a commit's files open what the diff leaves out, and more of a diff is told", async () => {
   const one = { title: "fix", author: "ann", date: when, head: COMMIT, base: "b".repeat(40), url: "https://github.com/o/r/commit/c", commits: [],
     files: [file("a.rs"), file("big.bin", { patch: undefined }), file("old.bin", { patch: undefined, status: "removed" }), file("same.rs", { patch: undefined, status: "renamed", from: "was.rs", additions: 0, deletions: 0 })] };
@@ -5428,6 +5465,49 @@ test("a changed file of markup is shown as it reads, and its changes a tap away"
   await settle(window);
   assert.match(a.querySelector(".head").textContent, /GitHub said 500/);
   assert.equal(a.querySelector(".diff").hidden, false);
+});
+
+test("a file that comes late to be shown whole leaves the reader where they went on to", async () => {
+  const at = `/api/repo/o/r/rendered?path=a.md&ref=${COMMIT}`;
+  const given = answers(pull({ id: "P1", headRefOid: COMMIT }), [file("a.md"), file("b.rs")]);
+  given["/api/viewed"] = { viewed: true };
+  /** Asks for the preview, does `meanwhile`, and then lets it come. */
+  const late = async (meanwhile) => {
+    let come;
+    given[at] = new Promise((done) => { come = done; });
+    const made = await page("/pr/o/r/7", given);
+    const [a, b] = made.view.querySelectorAll(".file");
+    button(a, "More on this file").click();
+    button(a, "Preview").click();
+    await settle(made.window);
+    await meanwhile({ ...made, a, b });
+    const { length } = made.scrolled;
+    come({ html: "<h2>How</h2>" });
+    await settle(made.window);
+    return { ...made, a, b, read: a.querySelector(".readme"), diff: a.querySelector(".diff"), went: made.scrolled.slice(length) };
+  };
+  const head = (a) => a.querySelector(".head button");
+  const stayed = await late(() => {});
+  assert.deepEqual([Boolean(stayed.read), stayed.diff.hidden, stayed.went], [true, true, [stayed.a]]);
+
+  const closed = await late(({ a }) => head(a).click());
+  assert.deepEqual([closed.read, closed.diff.hidden, head(closed.a).getAttribute("aria-expanded"), closed.went], [null, true, "false", []]);
+  const viewed = await late(async ({ a, window }) => {
+    button(a, "Viewed").click();
+    await settle(window);
+  });
+  assert.deepEqual([viewed.read, viewed.diff.hidden, head(viewed.a).getAttribute("aria-expanded"), viewed.went], [null, true, "false", []]);
+  // Gone to a line of its changes: those stay.
+  const commented = await late(({ a }) => {
+    button(a, "More on this file").click();
+    button(a, "Comment on file").click();
+  });
+  assert.deepEqual([commented.read, commented.diff.hidden, commented.went], [null, false, []]);
+  // Read on to the next file: it is there to go back to.
+  const on = await late(({ a }) => {
+    for (const e of [a, a.querySelector(".head")]) e.getBoundingClientRect = () => ({ top: -900, bottom: -20, height: 880 });
+  });
+  assert.deepEqual([Boolean(on.read), on.went], [true, []]);
 });
 
 test("an issue is begun from a comment, which it quotes and links to", async () => {
