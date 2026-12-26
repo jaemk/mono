@@ -175,9 +175,8 @@ host redirect there, and the first page's box also opens `owner/repo`.
 A menu above the files, where there is more than one commit, shows all changes, the changes since the user's last review (when the
 head has moved since), or one commit's (the commits listed newest first). A commit's
 changes are only read: no threads, viewed marks, or line comments. Those since a review and those
-of the newest commit take comments (DWEB-86), but have no viewed marks. When the branch was
-rebased since the review (the two commits diverged), the page says the changes include the
-base's. What was done to the files before another range was shown (comments, marks, a batch of
+of the newest commit take comments (DWEB-86), but have no viewed marks. Those since a review leave out what the base brought
+in (DWEB-132). What was done to the files before another range was shown (comments, marks, a batch of
 suggestions) is there when all changes are shown again. The address names what is shown
 (`?since=review`, `?commit=SHA`), so it survives a reload, and going back shows what was there before.
 
@@ -977,3 +976,9 @@ through all.
 ### DWEB-131
 An open pull request in a list says "pushed since your review" when its head is not the commit that the reader's
 last review was of. It does not on the reader's own.
+
+### DWEB-132
+The changes since a review leave out the files that only the base branch changed, and say how many: those whose
+changes by the pull request are the same, but for the numbers of the lines, as they were at the commit reviewed. When the branch was rebased
+since (the two commits diverged) the page says so, and that each file shows all of its changes. Where the changes
+at the commit reviewed can not be read, all is shown, and the page says that the base's changes are among it.
