@@ -64,8 +64,8 @@ async fn repositories(
     Query(Search { q, after, .. }): Query<Search>,
     SignedIn { session, jar }: SignedIn,
 ) -> Response {
-    if q.trim().is_empty() || q.chars().count() > 256 {
-        return bad(jar, "Search for something.");
+    if let Some(why) = unsought(&q) {
+        return bad(jar, why);
     }
     if after.as_deref().is_some_and(|after| !cursor_ok(after)) {
         return bad(jar, "Not a place in the results.");
