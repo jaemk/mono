@@ -159,7 +159,7 @@ html { scroll-padding-bottom: calc(80px + env(safe-area-inset-bottom)); }
   border-radius: 50%; background: var(--paper); box-shadow: 0 0 0 3px var(--eye), inset 0 1px 2px rgba(0,0,0,.25);
 }
 .tag.approved, .tag.bought, .card.approved, .card.bought { --eye: var(--nod); }
-.tag.cooling, .card.cooling { --eye: var(--dusk); }
+.tag.cooling, .card.cooling, .tag.todo, .card.todo { --eye: var(--dusk); }
 .tag.parked, .tag.withdrawn, .tag.expired, .tag.returned,
 .card.parked, .card.withdrawn, .card.expired, .card.returned { --eye: var(--muted); }
 .tag.refused, .card.refused { --eye: var(--plum); }
@@ -281,7 +281,12 @@ html { scroll-padding-bottom: calc(80px + env(safe-area-inset-bottom)); }
 .before { margin: -6px 0 0; font-size: 15px; overflow-wrap: anywhere; }
 .before a { color: var(--dusk); }
 #ask-month .money { margin: -4px 0 0; padding: 0; border: 0; }
-.choices { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 18px; }
+.choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 18px; }
+.choices > .btn { padding-inline: 8px; }
+@media (max-width: 350px) {
+  .choices > .btn { padding-inline: 4px; font-size: 14px; }
+  .drawer .row > .btn { padding-inline: 8px; }
+}
 .choices .three { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
 .choices .three .btn { padding: 9px 6px; }
 .choices .actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; }
@@ -301,6 +306,30 @@ html { scroll-padding-bottom: calc(80px + env(safe-area-inset-bottom)); }
 .drawer .money { margin: 0; padding: 0; border: 0; }
 .check { display: flex; gap: 10px; align-items: center; min-height: 44px; font-size: 15px; cursor: pointer; }
 .check input { width: 20px; height: 20px; flex: none; accent-color: var(--ink); }
+/* what has to be done before a yes counts (NOD-79): boxes to tick, or what is
+   left and what is done */
+.to-do { margin-top: 16px; padding: 12px 14px; background: var(--paper); border-radius: 0 10px 10px 10px; }
+.to-do p { margin: 0; font-size: 15px; font-weight: 600; }
+.card .to-do .sub { margin-top: 4px; font-weight: inherit; }
+.todos { list-style: none; margin: 0; padding: 0; overflow-wrap: anywhere; }
+.todos li:not(:has(input)) { position: relative; padding: 6px 0 6px 30px; font-size: 15px; }
+.todos li:not(:has(input))::before {
+  content: ""; position: absolute; left: 0; top: 8px; width: 20px; height: 20px; box-sizing: border-box;
+  border: 2px solid var(--muted); border-radius: 5px;
+}
+.todos li.done::after {
+  content: ""; position: absolute; left: 7px; top: 10px; width: 6px; height: 12px; box-sizing: border-box;
+  border: solid var(--stock); border-width: 0 2.5px 2.5px 0; transform: rotate(40deg);
+}
+.todos li.done:not(:has(input))::before { background: var(--nod); border-color: var(--nod); }
+.todos .check { min-width: 0; }
+.todos .check input { accent-color: var(--nod); }
+.todos .check :checked + span { color: var(--muted); }
+.tag .todos { grid-column: 1 / -1; position: relative; z-index: 1; margin-top: 4px; }
+.rows { display: grid; gap: 8px; }
+.drawer .seg span { padding-inline: 10px; }
+.drawer > .link-btn { justify-self: start; margin: -4px 0; }
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .drawer .btn.dusk.small { flex: 1; padding: 4px 6px; }
 .grow { flex: 1; min-width: 120px; }
 .note, .drawer input[type="date"], .link-out {

@@ -6,6 +6,7 @@ use crate::goals::{self, Goal};
 use crate::no_buy;
 use crate::requests::{self, Decision, Draft, SmallBuy, Worth};
 use crate::rules::{self, Rules};
+use crate::todos;
 use crate::wants::{self, Want};
 use crate::{push, returns, subs, summary, Site, State};
 use axum::{
@@ -728,6 +729,32 @@ pub async fn skip_wait(
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
     requests::skip_wait(&state.db, &me, id).await?;
+    state.kick();
+    request_response(&state, &me, jar, id).await
+}
+
+/// Mark something to do first as done, or not after all (NOD-79).
+pub async fn mark_todo(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Path(id): Path<i64>,
+    Json(req): Json<todos::Mark>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    todos::mark(&state.db, &me, id, &req).await?;
+    state.kick();
+    request_response(&state, &me, jar, id).await
+}
+
+/// Say that some of what was marked done isn't (NOD-79).
+pub async fn not_done(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Path(id): Path<i64>,
+    Json(req): Json<todos::NotDone>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    todos::not_done(&state.db, &me, id, &req).await?;
     state.kick();
     request_response(&state, &me, jar, id).await
 }

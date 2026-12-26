@@ -1,7 +1,7 @@
 //! Requests and their life: asking, editing, deciding, buying, asking
 //! again, comments, "worth it?", gift marks, and small buys (NOD-13 to
 //! NOD-21, NOD-24, NOD-25). What a subscription does once bought is in
-//! `subs.rs`.
+//! `subs.rs`, and what has to be done before a yes counts in `todos.rs`.
 
 use crate::accounts::{self, Me};
 use crate::error::{ApiError, Result};
@@ -11,6 +11,7 @@ use crate::notify::{self, Note};
 use crate::returns;
 use crate::rules;
 use crate::subs::{self, cost, per, year_cents, Every};
+use crate::todos;
 use crate::wants;
 use axum::http::StatusCode;
 use common::db::DbPool;
@@ -173,7 +174,7 @@ macro_rules! decided_by {
         FROM request_events d JOIN members dm ON dm.id = d.member_id
         WHERE d.request_id = ",
             $r,
-            ".id AND d.kind IN ('approved', 'refused') ORDER BY d.id DESC LIMIT 1)"
+            ".id AND d.kind IN ('approved', 'refused', 'todo') ORDER BY d.id DESC LIMIT 1)"
         )
     };
 }
@@ -194,7 +195,8 @@ pub(crate) use decided_by;
 /// day to return it, and `return_due` whether keeping it is being asked about
 /// (NOD-61). `waits_for_no_buy` is true when it waits for the requester's
 /// no-buy to be over, rather than for its own cooling off (NOD-74).
-/// `decided_by` is who said yes or no last.
+/// `decided_by` is who said yes or no last. `todos` is what had to be done
+/// first, or null, and `todo_check` whether the approver checks it (NOD-79).
 pub const REQUEST_JSON: &str = concat!(
     "(jsonb_build_object(
     'id', r.id, 'requester_id', r.requester_id,
@@ -215,7 +217,7 @@ pub const REQUEST_JSON: &str = concat!(
             'text', coalesce(e.data->>'text', e.data->>'note'))
         FROM request_events e JOIN members m ON m.id = e.member_id
         WHERE e.request_id = r.id AND (e.kind = 'comment'
-            OR (e.kind IN ('approved', 'parked', 'refused') AND e.data->>'note' IS NOT NULL))
+            OR (e.kind IN ('approved', 'parked', 'refused', 'todo', 'not_done') AND e.data->>'note' IS NOT NULL))
         ORDER BY e.id DESC LIMIT 1),
     'comments', (SELECT count(*) FROM request_events e WHERE e.request_id = r.id AND e.kind = 'comment'),
     'rated', CASE WHEN r.ended_at IS NULL THEN (
@@ -234,7 +236,7 @@ pub const REQUEST_JSON: &str = concat!(
     'nudge_after', CASE WHEN r.requester_id = $1 AND r.state = 'waiting' THEN (
         SELECT max(e.at) + interval '2 days' FROM request_events e
         WHERE e.request_id = r.id AND e.kind IN
-            ('asked', 'edited', 'ready', 'back', 'skipped', 'reopened', 'sent_back', 'nudged')) END)
+            ('asked', 'edited', 'ready', 'back', 'skipped', 'reopened', 'sent_back', 'nudged', 'done')) END)
     || CASE WHEN r.every IS NULL THEN '{}'::jsonb ELSE jsonb_build_object(
     'renews_on', r.renews_on, 'renew_cents', r.renew_cents, 'cancelled_at', r.cancelled_at,
     'check_due', r.check_due,
@@ -250,6 +252,9 @@ pub const REQUEST_JSON: &str = concat!(
     'return_by', r.return_by, 'return_due', r.return_due,
     'waits_for_no_buy', CASE WHEN r.state = 'cooling' AND r.own_decide_after IS NOT NULL THEN true END,
     'buyer', (SELECT name FROM members WHERE id = r.buyer_id),
+    'todos', (SELECT jsonb_agg(jsonb_build_object('id', t.id, 'what', t.what,
+        'done', t.done_at IS NOT NULL) ORDER BY t.id) FROM todos t WHERE t.request_id = r.id),
+    'todo_check', r.todo_check,
     'decided_by', ",
     decided_by!("r"),
     ",
@@ -272,7 +277,7 @@ pub const UNBUY_HOURS: i32 = 24;
 /// A locked request row, as an action needs it.
 pub struct Req {
     pub id: i64,
-    requester_id: i64,
+    pub requester_id: i64,
     /// Who paid, when it was the requester's partner (NOD-59).
     buyer_id: Option<i64>,
     pub title: String,
@@ -293,6 +298,8 @@ pub struct Req {
     asked_at: Timestamp,
     worth_rating: Option<i32>,
     has_next: bool,
+    /// Whether the approver checks that its to-dos are done (NOD-79).
+    pub todo_check: bool,
 }
 
 impl Req {
@@ -310,8 +317,17 @@ impl Req {
         }
     }
 
-    fn is(&self, states: &[&str]) -> bool {
+    pub fn is(&self, states: &[&str]) -> bool {
         states.contains(&self.state.as_str())
+    }
+
+    /// What the requester does with it once it's approved.
+    pub fn verb(&self) -> &'static str {
+        if self.every.is_some() {
+            "start"
+        } else {
+            "buy"
+        }
     }
 }
 
@@ -350,6 +366,7 @@ pub async fn lock(conn: &mut PgConnection, me: &Me, id: i64) -> Result<Req> {
         asked_at: row.get::<jiff_sqlx::Timestamp, _>("asked_at").to_jiff(),
         worth_rating: row.get("worth_rating"),
         has_next: row.get("has_next"),
+        todo_check: row.get("todo_check"),
     })
 }
 
@@ -357,6 +374,7 @@ fn state_words(state: &str) -> &'static str {
     match state {
         "cooling" => "still sleeping on it",
         "waiting" => "waiting for a decision",
+        "todo" => "waiting for something to be done first",
         "parked" => "parked for later",
         "approved" => "approved",
         "bought" => "bought",
@@ -380,7 +398,7 @@ pub fn own_only(r: &Req, me: &Me) -> Result<()> {
     Ok(())
 }
 
-fn partner_only(r: &Req, me: &Me) -> Result<()> {
+pub fn partner_only(r: &Req, me: &Me) -> Result<()> {
     if r.requester_id == me.id() {
         return Err(ApiError::forbidden(
             "only your partner can decide on your requests",
@@ -428,6 +446,8 @@ fn agent_note(
         "approved" => "An agent said yes for you",
         "parked" => "An agent said not now for you",
         "refused" => "An agent said no for you",
+        "todo" => "An agent said yes for you, once something is done",
+        "not_done" => "An agent said for you that something isn't done yet",
         "reopened" => "An agent took back your answer",
         "skipped" => "An agent skipped a wait for you",
         "give_time" => "An agent gave your partner more time",
@@ -480,17 +500,8 @@ pub async fn event(
             return Err(full("too much has happened to this one to change it again"));
         }
     }
-    sqlx::query(
-        "INSERT INTO request_events (request_id, member_id, kind, data, agent)
-         VALUES ($1, $2, $3, $4, $5)",
-    )
-    .bind(request)
-    .bind(by.map(Me::id))
-    .bind(kind)
-    .bind(&data)
-    .bind(by.and_then(|me| me.agent.as_deref()))
-    .execute(&mut *conn)
-    .await?;
+    let agent = by.and_then(|me| me.agent.as_deref());
+    event_as(conn, request, by.map(Me::id), agent, kind, &data).await?;
     let row =
         sqlx::query("UPDATE requests SET updated = now() WHERE id = $1 RETURNING title, every")
             .bind(request)
@@ -503,6 +514,30 @@ pub async fn event(
     {
         notify::add(conn, note).await?;
     }
+    Ok(())
+}
+
+/// The row [`event`] adds, for one that comes of something else: it is always
+/// recorded, and told to nobody.
+pub async fn event_as(
+    conn: &mut PgConnection,
+    request: i64,
+    member: Option<i64>,
+    agent: Option<&str>,
+    kind: &str,
+    data: &Value,
+) -> Result<()> {
+    sqlx::query(
+        "INSERT INTO request_events (request_id, member_id, kind, data, agent)
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(request)
+    .bind(member)
+    .bind(kind)
+    .bind(data)
+    .bind(agent)
+    .execute(&mut *conn)
+    .await?;
     Ok(())
 }
 
@@ -536,7 +571,7 @@ async fn insert(
     prior: Option<i64>,
 ) -> Result<i64> {
     let (open, today): (i64, i64) = sqlx::query_as(
-        "SELECT count(*) FILTER (WHERE state IN ('cooling', 'waiting', 'parked', 'approved')),
+        "SELECT count(*) FILTER (WHERE state IN ('cooling', 'waiting', 'todo', 'parked', 'approved')),
              count(*) FILTER (WHERE asked_at > now() - interval '1 day')
          FROM requests WHERE requester_id = $1",
     )
@@ -774,7 +809,7 @@ pub async fn withdraw(db: &DbPool, me: &Me, id: i64) -> Result<()> {
     let mut tx = db.begin().await?;
     let r = lock(&mut tx, me, id).await?;
     own_only(&r, me)?;
-    if !r.is(&["cooling", "waiting", "parked", "approved"]) {
+    if !r.is(&["cooling", "waiting", "todo", "parked", "approved"]) {
         return Err(not_now(&r));
     }
     sqlx::query("UPDATE requests SET state = 'withdrawn', ended_at = now() WHERE id = $1")
@@ -789,7 +824,7 @@ pub async fn withdraw(db: &DbPool, me: &Me, id: i64) -> Result<()> {
 /// A decision on a partner's request (NOD-17).
 #[derive(Debug, Deserialize)]
 pub struct Decision {
-    /// `yes`, `up_to`, `later`, or `no`.
+    /// `yes`, `up_to`, `todo`, `later`, or `no`.
     pub decision: String,
     /// For `up_to`: the most that is approved.
     #[serde(default)]
@@ -802,14 +837,47 @@ pub struct Decision {
     pub until: Option<String>,
     #[serde(default)]
     pub note: Option<String>,
-    /// For `yes` and `up_to`: the price the approver was looking at. Saying
-    /// yes to a price edited since is refused (`409 changed`).
+    /// For `yes`, `up_to`, and `todo`: the price the approver was looking at.
+    /// Saying yes to a price edited since is refused (`409 changed`).
     #[serde(default)]
     pub price_cents: Option<i64>,
     /// With `price_cents`: how often the approver saw it's paid, `month` or
     /// `year`, and once without it (NOD-54).
     #[serde(default)]
     pub every: Option<String>,
+    /// For `todo`: what the requester has to do first (NOD-79).
+    #[serde(default)]
+    pub todos: Vec<String>,
+    /// For `todo`: whether the approver checks it, rather than it getting
+    /// their yes once all is marked done. They do without it.
+    #[serde(default)]
+    pub check: Option<bool>,
+    /// For `yes` and `up_to`: it is one even though some of what they asked
+    /// for isn't done, which is refused otherwise (`409 changed`).
+    #[serde(default)]
+    pub anyway: bool,
+}
+
+impl Decision {
+    /// Refuse a yes to a price other than the one `r` has now (NOD-17).
+    fn check_seen(&self, r: &Req) -> Result<()> {
+        let every = Every::asked(self.every.as_deref())?;
+        if self
+            .price_cents
+            .is_some_and(|p| p != r.price_cents || every != r.every)
+        {
+            return Err(changed(format!(
+                "the price is {} now, look again",
+                per(r.price_cents, r.every)
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// `409 changed`: what the approver decided on isn't what it is now.
+fn changed(message: impl Into<String>) -> ApiError {
+    ApiError::new(StatusCode::CONFLICT, "changed", message)
 }
 
 /// When a "not now" ends: `days` from now, or the start of `until` in the
@@ -853,6 +921,46 @@ pub fn day_text(at: jiff::Timestamp, tz: &jiff::tz::TimeZone) -> String {
         .to_string()
 }
 
+/// Approve `r` for `amount`, for as long as the requester's rule says or
+/// their no-buy makes it (NOD-19, NOD-74). Returns the days of the rule, and
+/// how long that is for people: `14 days`, or `Until Jan 16`.
+pub async fn approve(
+    conn: &mut PgConnection,
+    me: &Me,
+    r: &Req,
+    amount: i64,
+) -> Result<(i32, String)> {
+    let days = rules::load(conn, r.requester_id).await?.approval_days;
+    sqlx::query(
+        "UPDATE requests SET state = 'approved', approved_cents = $2, time_asked = false,
+             approval_ends = now() + make_interval(days => $3), own_approval_ends = NULL,
+             ending_notified = make_interval(days => $3) <= make_interval(hours => $4)
+         WHERE id = $1",
+    )
+    .bind(r.id)
+    .bind(amount)
+    .bind(days)
+    // one this short would be "ending soon" as soon as it is given
+    .bind(crate::sweep::ENDING_NOTICE_HOURS)
+    .execute(&mut *conn)
+    .await?;
+    let tz = me.time_zone();
+    let time = match no_buy::stretch(conn, r.requester_id, &tz, Some(r.id)).await? {
+        Some(ends) => format!("Until {}", day_text(ends, &tz)),
+        None => days_text(days),
+    };
+    Ok((days, time))
+}
+
+/// A notification's body with the note that came with it.
+pub fn with_note(body: String, note: Option<&str>) -> String {
+    match note {
+        Some(note) if body.is_empty() => note.to_string(),
+        Some(note) => format!("{body} {note}"),
+        None => body,
+    }
+}
+
 pub async fn decide(db: &DbPool, me: &Me, id: i64, d: &Decision) -> Result<()> {
     let note = optional(d.note.as_deref(), "note", MAX_NOTE_CHARS, true)?;
     let mut tx = db.begin().await?;
@@ -860,21 +968,12 @@ pub async fn decide(db: &DbPool, me: &Me, id: i64, d: &Decision) -> Result<()> {
     partner_only(&r, me)?;
     let (kind, title, body) = match d.decision.as_str() {
         "yes" | "up_to" => {
-            if !r.is(&["waiting"]) {
+            if !r.is(&["waiting", "todo"]) {
                 return Err(not_now(&r));
             }
-            let shown = Every::asked(d.every.as_deref())?;
-            if d.price_cents
-                .is_some_and(|p| p != r.price_cents || shown != r.every)
-            {
-                return Err(ApiError::new(
-                    StatusCode::CONFLICT,
-                    "changed",
-                    format!(
-                        "the price is {} now, look again",
-                        per(r.price_cents, r.every)
-                    ),
-                ));
+            d.check_seen(&r)?;
+            if r.is(&["todo"]) && !d.anyway {
+                return Err(changed("not all of it is done, look again"));
             }
             let amount = if d.decision == "up_to" {
                 check_price(
@@ -885,50 +984,65 @@ pub async fn decide(db: &DbPool, me: &Me, id: i64, d: &Decision) -> Result<()> {
             } else {
                 r.price_cents
             };
-            let rules = rules::load(&mut tx, r.requester_id).await?;
-            sqlx::query(
-                "UPDATE requests SET state = 'approved', approved_cents = $2, time_asked = false,
-                     approval_ends = now() + make_interval(days => $3), own_approval_ends = NULL,
-                     ending_notified = make_interval(days => $3) <= make_interval(hours => $4)
-                 WHERE id = $1",
-            )
-            .bind(id)
-            .bind(amount)
-            .bind(rules.approval_days)
-            // one this short would be "ending soon" as soon as it is given
-            .bind(crate::sweep::ENDING_NOTICE_HOURS)
-            .execute(&mut *tx)
-            .await?;
-            event(
-                &mut tx,
-                id,
-                Some(me),
-                "approved",
-                json!({ "amount_cents": amount, "up_to": d.decision == "up_to",
-                        "days": rules.approval_days, "note": note }),
-            )
-            .await?;
+            let (days, time) = approve(&mut tx, me, &r, amount).await?;
+            let mut data = json!({ "amount_cents": amount, "up_to": d.decision == "up_to",
+                                   "days": days, "note": note });
+            if r.is(&["todo"]) {
+                data["anyway"] = json!(true);
+            }
+            event(&mut tx, id, Some(me), "approved", data).await?;
             let yes = if d.decision == "up_to" {
                 format!("yes, up to {},", per(amount, r.every))
             } else {
                 "yes".to_string()
             };
-            let tz = me.time_zone();
-            let time = match no_buy::stretch(&mut tx, r.requester_id, &tz, Some(id)).await? {
-                Some(ends) => format!("Until {}", day_text(ends, &tz)),
-                None => days_text(rules.approval_days),
-            };
             (
                 "approved",
                 format!("{} said {yes} to {}", me.member.name, r.title),
-                format!(
-                    "{time} to {} it.",
-                    if r.every.is_some() { "start" } else { "buy" }
-                ),
+                format!("{time} to {} it.", r.verb()),
+            )
+        }
+        "todo" => {
+            if !r.is(&["waiting", "todo"]) {
+                return Err(not_now(&r));
+            }
+            d.check_seen(&r)?;
+            let check = d.check.unwrap_or(true);
+            let Some(list) = todos::set(&mut tx, &r, &d.todos, check).await? else {
+                return Ok(());
+            };
+            let changed = r.is(&["todo"]);
+            event(
+                &mut tx,
+                id,
+                Some(me),
+                "todo",
+                json!({ "items": list, "check": check, "amount_cents": r.price_cents,
+                        "changed": changed, "note": note }),
+            )
+            .await?;
+            let these = if list.len() == 1 {
+                "this is done"
+            } else {
+                "these are done"
+            };
+            let then = if check {
+                format!("Then {} checks.", me.member.name)
+            } else {
+                "Then it's approved.".to_string()
+            };
+            (
+                "todo",
+                if changed {
+                    format!("{} changed what to do before {}", me.member.name, r.title)
+                } else {
+                    format!("{} says yes to {} once {these}", me.member.name, r.title)
+                },
+                format!("{} {then}", todos::sentence(&list)),
             )
         }
         "later" => {
-            if !r.is(&["waiting"]) {
+            if !r.is(&["waiting", "todo"]) {
                 return Err(not_now(&r));
             }
             let tz = me.time_zone();
@@ -953,7 +1067,7 @@ pub async fn decide(db: &DbPool, me: &Me, id: i64, d: &Decision) -> Result<()> {
             )
         }
         "no" => {
-            if !r.is(&["waiting", "cooling"]) {
+            if !r.is(&["waiting", "cooling", "todo"]) {
                 return Err(not_now(&r));
             }
             sqlx::query("UPDATE requests SET state = 'refused', ended_at = now() WHERE id = $1")
@@ -969,15 +1083,14 @@ pub async fn decide(db: &DbPool, me: &Me, id: i64, d: &Decision) -> Result<()> {
         }
         _ => {
             return Err(ApiError::invalid(
-                "decision must be yes, up_to, later, or no",
+                "decision must be yes, up_to, todo, later, or no",
             ))
         }
     };
-    let body = match &note {
-        Some(n) if body.is_empty() => n.clone(),
-        Some(n) => format!("{body} {n}"),
-        None => body,
-    };
+    if kind != "todo" {
+        todos::settle(&mut tx, id).await?;
+    }
+    let body = with_note(body, note.as_deref());
     notify::add(
         &mut tx,
         Note {
@@ -993,14 +1106,15 @@ pub async fn decide(db: &DbPool, me: &Me, id: i64, d: &Decision) -> Result<()> {
     Ok(())
 }
 
-/// Take back a decision (NOD-40): an approval not bought yet, a "not now",
-/// or a no that wasn't asked again goes back to be decided, or to the rest
-/// of its cooling off if it was refused during it. The requester is told.
+/// Take back a decision (NOD-40): an approval not bought yet, or one with
+/// something left to do for it (NOD-79), a "not now", or a no that wasn't
+/// asked again goes back to be decided, or to the rest of its cooling off if
+/// it was refused during it. The requester is told.
 pub async fn reopen(db: &DbPool, me: &Me, id: i64) -> Result<()> {
     let mut tx = db.begin().await?;
     let r = lock(&mut tx, me, id).await?;
     partner_only(&r, me)?;
-    if !r.is(&["approved", "parked", "refused"]) {
+    if !r.is(&["approved", "todo", "parked", "refused"]) {
         return Err(not_now(&r));
     }
     if r.has_next {
@@ -1016,6 +1130,7 @@ pub async fn reopen(db: &DbPool, me: &Me, id: i64) -> Result<()> {
     .bind(id)
     .execute(&mut *tx)
     .await?;
+    todos::settle(&mut tx, id).await?;
     event(
         &mut tx,
         id,
@@ -1024,16 +1139,14 @@ pub async fn reopen(db: &DbPool, me: &Me, id: i64) -> Result<()> {
         json!({ "from": r.state }),
     )
     .await?;
-    let (title, body) = if r.state == "approved" {
-        (
-            format!("{} took back the yes to {}", me.member.name, r.title),
-            "Hold off on buying it for now.",
-        )
-    } else {
-        (
+    let took_back = || format!("{} took back the yes to {}", me.member.name, r.title);
+    let (title, body) = match r.state.as_str() {
+        "approved" => (took_back(), "Hold off on buying it for now."),
+        "todo" => (took_back(), "There's nothing to do for it for now."),
+        _ => (
             format!("{} is thinking again about {}", me.member.name, r.title),
             "",
-        )
+        ),
     };
     notify::add(
         &mut tx,
@@ -1187,7 +1300,7 @@ pub async fn buy_for(db: &DbPool, me: &Me, id: i64, actual_cents: Option<i64>) -
             "only your partner can buy your request for you",
         ));
     }
-    if !r.is(&["cooling", "waiting", "parked", "approved"]) {
+    if !r.is(&["cooling", "waiting", "todo", "parked", "approved"]) {
         return Err(not_now(&r));
     }
     if r.every.is_some() {
@@ -1246,6 +1359,8 @@ pub async fn not_bought(db: &DbPool, me: &Me, id: i64) -> Result<()> {
     }
     let done = sqlx::query(
         "UPDATE requests SET state = CASE WHEN approved_cents IS NOT NULL THEN 'approved'
+                 WHEN EXISTS (SELECT 1 FROM todos t
+                     WHERE t.request_id = requests.id AND t.done_at IS NULL) THEN 'todo'
                  WHEN parked_until > now() THEN 'parked'
                  WHEN decide_after > now() THEN 'cooling' ELSE 'waiting' END,
              bought_at = NULL, actual_cents = NULL, buyer_id = NULL, ended_at = NULL,

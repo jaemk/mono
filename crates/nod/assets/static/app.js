@@ -41,6 +41,8 @@
   const WORTH_DAYS = 30;
   // how long "bought" can be taken back (NOD-46)
   const UNBUY_MS = 24 * 3600000;
+  // how much can be asked for before a yes counts (NOD-79)
+  const MAX_TODOS = 10;
   // how long typing in the history's search pauses before it's looked for,
   // and how many more rows "show older" adds (NOD-63)
   const FIND_MS = 250;
@@ -1089,7 +1091,8 @@
       }, make));
       const to = (path, text) => nav(BASE + path, text);
       if (left) {
-        const open = d.mine.map((r) => tag(r, r.state === "approved" ? `${untilText(r.approval_ends)} left to ${r.every ? "start" : "buy"}` : "nobody to decide on it"));
+        const open = d.mine.map((r) => tag(r, r.state === "approved" ? `${untilText(r.approval_ends)} left to ${r.every ? "start" : "buy"}`
+          : r.state === "todo" && !r.todo_check ? `approved ${onceText(r)}` : "nobody to decide on it"));
         return show(el("h1", { class: "lede" }, `${left} left nod.`),
           el("p", {}, "What you asked for and bought is still here. To ask for more, invite someone to be your second opinion. Whoever joins sees what you asked for."),
           el("p", {}, make), out, setup, group("Still open", null, open), subsGroup("Subscriptions", d.subs),
@@ -1206,15 +1209,77 @@
       return r.state === "bought" && r.cancelled_at ? "withdrawn" : r.state;
     }
 
-    /** A request in a list. The whole tag opens it; with `actions`, buttons
-     *  on the tag, its title is the link and covers the rest (app.css). */
-    function tag(r, meta, extra, actions) {
+    /** A request in a list. The whole tag opens it; with something to press
+     *  on the tag, its `actions` or a `list` to tick, its title is the link
+     *  and covers the rest (app.css). */
+    function tag(r, meta, extra, actions, list) {
       const cls = "tag " + look(r);
       const href = `${BASE}/r/${r.id}`;
-      const inner = [el("span", { class: "title" }, actions ? nav(href, r.title, { class: "cover" }) : r.title), el("span", { class: "meta" }, meta),
-        price(currentCents(r), "price", r.every), r.mine ? saidLine(r) : null, extra, actions ? el("span", { class: "actions" }, actions) : null];
+      const pressed = Boolean(actions || list);
+      const inner = [el("span", { class: "title" }, pressed ? nav(href, r.title, { class: "cover" }) : r.title), el("span", { class: "meta" }, meta),
+        price(currentCents(r), "price", r.every), r.mine ? saidLine(r) : null, extra, list, actions ? el("span", { class: "actions" }, actions) : null];
       return el("div", { class: "tag-wrap", "data-id": String(r.id) },
-        actions ? el("div", { class: cls }, inner) : el("a", { class: cls, href, "data-nav": true }, inner));
+        pressed ? el("div", { class: cls }, inner) : el("a", { class: cls, href, "data-nav": true }, inner));
+    }
+
+    /** Whether all that a yes to `r` waited for is marked done, and its
+     *  approver is to check it (NOD-79). */
+    function checking(r) {
+      return r.state === "waiting" && Boolean(r.todo_check && r.todos) && r.todos.every((t) => t.done);
+    }
+
+    /** What a "yes, once..." waits for: "once it's done, 1 of 2 so far". */
+    function onceText(r) {
+      const n = r.todos.length;
+      return `once it's done${n > 1 ? `, ${r.todos.filter((t) => t.done).length} of ${n} so far` : ""}`;
+    }
+
+    /** Mark one of my to-dos as its `box` was just ticked. The one that gets
+     *  me the yes asks first, as it can't be unticked after. */
+    async function markTodo(r, todo, box, after) {
+      const done = box.checked;
+      const last = done && r.todos.every((t) => t.done || t === todo);
+      if (last && !r.todo_check && win.confirm && !win.confirm(`Is all of it done? This approves ${r.title}.`)) {
+        box.checked = false;
+        return undefined;
+      }
+      let sent = false;
+      await act(async () => {
+        const v = await api("POST", `/requests/${r.id}/todo`, { todo: todo.id, done });
+        sent = true;
+        clearNotes(`${BASE}/r/${r.id}`);
+        say(v.state === "approved" ? `Approved. You have until ${dateText(v.approval_ends)} to ${r.every ? "start" : "buy"} it.`
+          : v.state === "waiting" ? `Done, and waiting for ${partnerName()} to check.`
+            : done ? `Done. ${v.todos.filter((t) => !t.done).length} to go.` : "Not done yet, then.");
+        await after();
+      }, box);
+      if (!sent) box.checked = !done;
+      return undefined;
+    }
+
+    /** What has to be done before a yes to `r` counts, or was: to tick while
+     *  it's mine to do, and to read otherwise (NOD-79). */
+    function todoList(r, after) {
+      const mine = r.mine && (r.state === "todo" || checking(r));
+      return el("ul", { class: "todos" }, r.todos.map((t) => {
+        if (!mine) return el("li", { class: t.done ? "done" : null }, t.what, el("span", { class: "unseen" }, t.done ? ", done" : ", not done yet"));
+        const box = el("input", { type: "checkbox", checked: t.done });
+        box.addEventListener("change", () => markTodo(r, t, box, after));
+        return el("li", {}, el("label", { class: "check" }, box, el("span", {}, t.what)));
+      }));
+    }
+
+    /** The to-dos of `r` on its card, with what comes of them; null without
+     *  any, or once it's over, when its history has them. */
+    function todosPart(r, after) {
+      // absent from a server a deploy hasn't reached yet
+      if (!r.todos || !["todo", "waiting", "approved"].includes(r.state)) return null;
+      const who = r.mine ? "you" : r.requester;
+      return el("div", { class: "to-do" },
+        el("p", {}, r.state === "todo" ? `First, ${who} ${r.mine ? "have" : "has"} to:` : `${r.mine ? "You" : who} did what was asked:`),
+        todoList(r, after),
+        r.state === "todo" ? el("p", { class: "sub" }, !r.todo_check ? "It's approved once that's done."
+          : `${r.mine ? `${partnerName()} checks` : "You check"} once that's done.`) : null);
     }
 
     function coolingBar(r) {
@@ -1484,8 +1549,10 @@
           say(`Nudged ${p}.`);
           await render();
         }, nudge));
-        return tag(r, "asked " + ago(now() - Date.parse(r.asked_at)), null, nudge);
+        return tag(r, checking(r) ? "done, to be checked" : "asked " + ago(now() - Date.parse(r.asked_at)), null, nudge);
       });
+      const toDo = by("todo", "asked_at").map((r) => tag(r, [el("span", { class: "go" }, "yes"), `, once this is done${r.todo_check ? ` and ${p} checked it` : ""}`],
+        null, null, todoList(r, () => render())));
       const cooling = by("cooling", "decide_after").map((r) => tag(r, [el("span", { class: "sleep" }, untilText(r.decide_after)),
         r.waits_for_no_buy ? " until your no-buy is over" : ` until ${p} can say yes`], coolingBar(r)));
       const parked = by("parked", "parked_until").map((r) => tag(r, "back " + dateText(r.parked_until)));
@@ -1493,7 +1560,7 @@
       const ended = (d.ended || []).map((r) => tag(r, r.state === "refused" ? stateText(r)
         : endedMeta(r) + (r.time_asked ? ", more time asked for" : "")));
       const boughtFor = (d.bought_for || []).map((r) => tag(r, dateText(r.bought_at)));
-      const open = approved.length + waiting.length + cooling.length + parked.length;
+      const open = approved.length + toDo.length + waiting.length + cooling.length + parked.length;
       const subs = d.subs || [];
       return show(
         setup,
@@ -1506,6 +1573,7 @@
           d.kept_year_cents ? el("p", { class: "unspent" }, el("b", {}, dollars(d.kept_year_cents)), " asked for but not spent this year.") : null,
           goalLine(d.goal), allowanceLine(d.allowance), buysLine(d.buys)) : null,
         holding ? group("Approved", "good until after your no-buy", approved) : group("Go buy it", "approved", approved),
+        group("To do first", null, toDo),
         group(`Waiting on ${p}`, null, waiting),
         group("Sleeping on it", null, cooling),
         group("Later", "not now", parked),
@@ -1713,6 +1781,84 @@
       }, button);
     }
 
+    /** The price of `r` as it's shown, sent with a yes: the server refuses one
+     *  to a price edited since. */
+    function shown(r) {
+      return { price_cents: r.price_cents, every: r.every || undefined };
+    }
+
+    /** What to say once `r` is approved, by the api's `v`. */
+    function approvedText(r, v, upTo = "") {
+      return `Approved${upTo}. ${r.requester} has until ${dateText(v.approval_ends)} to ${r.every ? "start" : "buy"} it.`;
+    }
+
+    /** What the requester has to do before my yes counts, to write, or to
+     *  change once it's set (NOD-79). `send` gets the decision. */
+    function onceDrawer(r, send) {
+      const p = r.requester;
+      const changing = r.state === "todo";
+      const having = (done) => (changing ? r.todos.filter((t) => t.done === done).map((t) => t.what) : []);
+      const done = having(true);
+      const rows = el("div", { class: "rows" });
+      const more = el("button", { class: "link-btn", type: "button" }, "add another");
+      const addRow = (value) => {
+        const box = lines({ class: "note", maxlength: "120", value, enterkeyhint: "next", "aria-label": `What ${p} has to do first`,
+          placeholder: rows.children.length ? null : "e.g. get rid of a pan" });
+        // enter goes on to the next one
+        box.addEventListener("keydown", (e) => {
+          if (e.key !== "Enter" || e.isComposing) return;
+          e.preventDefault();
+          if (box.nextElementSibling) box.nextElementSibling.focus();
+          else if (box.value.trim() && !more.hidden) more.click();
+        });
+        rows.append(box);
+        more.hidden = done.length + rows.children.length >= MAX_TODOS;
+        return box;
+      };
+      const left = having(false);
+      (left.length ? left : [""]).forEach(addRow);
+      more.addEventListener("click", () => addRow("").focus());
+      const name = `check-${r.id}`;
+      const then = seg("Once that's done", name, [["check", "I check it"], ["go", "it's approved"]], changing && !r.todo_check ? "go" : "check");
+      const note = lines({ class: "note", maxlength: "500", placeholder: `note for ${p} (optional)`, "aria-label": "Note" });
+      const save = el("button", { class: "btn yes", type: "button", "data-act": "once-send" }, changing ? "save" : "yes, once that's done");
+      save.addEventListener("click", () => {
+        const list = [...rows.children].map((b) => b.value.replace(/\s+/g, " ").trim()).filter(Boolean);
+        if (!list.length) return wrong(changing ? "Leave something to do, or say yes anyway." : `Say what ${p} has to do first.`, rows.firstChild);
+        return send({ decision: "todo", todos: [...done, ...list], check: picked(then, name) === "check", note: note.value, ...shown(r) }, save);
+      });
+      onEnter(note, save);
+      return el("div", { class: "drawer", hidden: true, "data-drawer": "once" },
+        el("p", { class: "tell" }, `First, ${p} has to:`), rows, more,
+        changing ? el("p", { class: "tell" }, "Clear one to take it off the list.") : null, then, note, el("div", { class: "row" }, save));
+    }
+
+    /** Sends some of what was marked done back to be done (NOD-79). */
+    function notDoneDrawer(r, wrap, after) {
+      const p = r.requester;
+      const only = r.todos.length === 1;
+      const boxes = r.todos.map((t) => el("input", { type: "checkbox", value: String(t.id), checked: only }));
+      const note = lines({ class: "note", maxlength: "500", placeholder: `note for ${p} (optional)`, "aria-label": "Note" });
+      const send = el("button", { class: "btn", type: "button", "data-act": "not_done-send" }, `tell ${p}`);
+      send.addEventListener("click", () => {
+        const todos = boxes.filter((b) => b.checked).map((b) => Number(b.value));
+        if (!todos.length) return wrong("Tick what isn't done yet.", boxes[0]);
+        return act(async () => {
+          await api("POST", `/requests/${r.id}/not-done`, { todos, note: note.value });
+          wrap.setAttribute("inert", "");
+          clearNotes(`${BASE}/r/${r.id}`);
+          await animate(wrap, "leaving");
+          say(`Told ${p} it isn't done yet. It comes back once it is.`);
+          await after();
+        }, send);
+      });
+      onEnter(note, send);
+      return el("div", { class: "drawer", hidden: true, "data-drawer": "not_done" },
+        el("p", { class: "tell" }, only ? `It goes back to ${p}, and to you once it's done.` : "Which isn't done yet?"),
+        only ? null : boxes.map((b, i) => el("label", { class: "check" }, b, el("span", {}, r.todos[i].what))),
+        note, el("div", { class: "row" }, send));
+    }
+
     /** `buy it for X` on a partner's request and its drawer, null for a
      *  subscription (NOD-59). I pay, so the drawer says what it makes of
      *  `mine`, my own `allowance` and `buys`. */
@@ -1762,17 +1908,13 @@
       const toggle = (name) => {
         for (const [k, d] of Object.entries(drawers)) d.hidden = k !== name || !d.hidden;
         // only where typing is the point, so the keyboard covers no buttons
-        if ((name === "up_to" || name === "ask") && !drawers[name].hidden) drawers[name].querySelector("input, textarea").focus();
+        if (["up_to", "once", "ask"].includes(name) && !drawers[name].hidden) drawers[name].querySelector("input, textarea").focus();
       };
       const decide = decider(r, wrap, after);
-      // the price on the card; the server refuses a yes to one edited since
-      const seen = { price_cents: r.price_cents, every: r.every || undefined };
-      const todo = r.every ? "start" : "buy";
       const note = (placeholder) => lines({ class: "note", maxlength: "500", placeholder, "aria-label": "Note" });
 
-      const yes = el("button", { class: "btn yes", "data-act": "yes" }, "yes");
-      yes.addEventListener("click", () => decide({ decision: "yes", ...seen }, yes, "nodding",
-        (v) => `Approved. ${p} has until ${dateText(v.approval_ends)} to ${todo} it.`));
+      const yes = el("button", { class: "btn yes wide", "data-act": "yes" }, "yes");
+      yes.addEventListener("click", () => decide({ decision: "yes", ...shown(r) }, yes, "nodding", (v) => approvedText(r, v)));
       const upTo = el("button", { class: "btn", "data-act": "up_to" }, "yes, up to...");
       upTo.addEventListener("click", () => toggle("up_to"));
       const later = el("button", { class: "btn quiet", "data-act": "later" }, "not now");
@@ -1790,13 +1932,21 @@
         if (cents === null) return wrong("Type an amount, like 150 or 149.99.", amount);
         // up to the price asked for is a yes, here with a note
         const plain = cents === r.price_cents;
-        return decide({ ...(plain ? { decision: "yes" } : { decision: "up_to", amount_cents: cents }), note: upToNote.value, ...seen }, approve, "nodding",
-          (v) => `Approved${plain ? "" : ` up to ${perText(cents, r.every)}`}. ${p} has until ${dateText(v.approval_ends)} to ${todo} it.`);
+        return decide({ ...(plain ? { decision: "yes" } : { decision: "up_to", amount_cents: cents }), note: upToNote.value, ...shown(r) }, approve, "nodding",
+          (v) => approvedText(r, v, plain ? "" : ` up to ${perText(cents, r.every)}`));
       });
       onEnter(amount, approve);
       onEnter(upToNote, approve);
       drawers.up_to = el("div", { class: "drawer", hidden: true, "data-drawer": "up_to" },
         el("div", { class: "row" }, el("span", { class: "price-in grow" }, amount), approve), upToNote);
+
+      // once what was asked is marked done, what's left is whether it is
+      // (NOD-79)
+      const back = checking(r);
+      const once = el("button", { class: "btn", "data-act": back ? "not_done" : "once" }, back ? "not done yet" : "yes, once...");
+      once.addEventListener("click", () => toggle(back ? "not_done" : "once"));
+      if (back) drawers.not_done = notDoneDrawer(r, wrap, after);
+      else drawers.once = onceDrawer(r, (body, b) => decide(body, b, "nodding", () => `Yes, once that's done. ${p} sees what to do.`));
 
       const laterNote = note(`note for ${p} (optional)`);
       const parks = PARK.map(([days, label]) => {
@@ -1830,7 +1980,7 @@
       onEnter(question, sendQ);
       drawers.ask = el("div", { class: "drawer", hidden: true, "data-drawer": "ask" }, question, el("div", { class: "row" }, sendQ));
 
-      choices.append(yes, upTo, drawers.up_to, el("div", { class: "three" }, later, no, ask), drawers.later, drawers.no, drawers.ask);
+      choices.append(yes, upTo, once, drawers.up_to, drawers.once || drawers.not_done, el("div", { class: "three" }, later, no, ask), drawers.later, drawers.no, drawers.ask);
       const buy = buyForControls(r, wrap, after, mine);
       if (buy) {
         drawers.buy_for = buy.drawer;
@@ -1870,7 +2020,7 @@
         bigPrice(r.price_cents, r.every),
         el("h3", {}, nav(`${BASE}/r/${r.id}`, r.title)),
         sub(r), insteadOf(r), priorLink(r), giftLine(r, () => render()),
-        shopLink(r), answers(r), lastWord(r), withThis(r.requester, allowance, buys, r.price_cents, r),
+        shopLink(r), todosPart(r), answers(r), lastWord(r), withThis(r.requester, allowance, buys, r.price_cents, r),
         decisionControls(r, wrap, () => render(), mine)));
       return wrap;
     }
@@ -1897,7 +2047,8 @@
           await render();
         }, give));
         return tag(r, [r.state === "approved" ? [el("span", { class: "go" }, "yes"), `, ${untilText(r.approval_ends)} left to ${r.every ? "start" : "buy"}`]
-          : r.state === "parked" ? `not now, back ${dateText(r.parked_until)}` : endedMeta(r),
+          : r.state === "todo" ? [el("span", { class: "go" }, "yes"), `, ${onceText(r)}`]
+            : r.state === "parked" ? `not now, back ${dateText(r.parked_until)}` : endedMeta(r),
           r.time_asked ? [", ", el("span", { class: "sleep" }, "wants more time")] : null], null, give);
       });
       return show(
@@ -1951,6 +2102,8 @@
           return `${r.title} is already coming back ${dateText(r.parked_until)}.`;
         case "approved":
           return `${p} already said yes to ${r.title}.`;
+        case "todo":
+          return `${p} already said yes to ${r.title}, once you've done what was asked.`;
         case "bought":
           if (r.every) return r.cancelled_at ? `You had ${r.title} until ${dateText(r.cancelled_at)}.` : `You already have ${r.title}, ${perText(r.renew_cents, r.every)}.`;
           if (r.buyer_id) return `${giver} bought you ${r.title} ${dateText(r.bought_at)}${r.worth_rating ? `, and you rated it ${r.worth_rating} of 5` : ""}.`;
@@ -2207,7 +2360,9 @@
         case "cooling":
           return `${r.waits_for_no_buy ? "no-buy" : "sleeping on it"}, ${untilText(r.decide_after)} left`;
         case "waiting":
-          return `waiting on ${p}`;
+          return `waiting on ${p}${checking(r) ? " to check" : ""}`;
+        case "todo":
+          return `yes, ${onceText(r)}`;
         case "parked":
           return `not now, back ${dateText(r.parked_until)}`;
         case "approved":
@@ -2239,6 +2394,7 @@
       const who = e.by_id === me.member.id ? "You" : e.by;
       const d = e.data || {};
       const withNote = (text) => [text, d.note || null];
+      const toDos = ({ items, note }) => [items.join("\n"), note].filter(Boolean).join("\n\n");
       switch (e.kind) {
         case "asked":
           return [`${who} asked${d.again_from ? " again" : ""} for ${perText(d.price_cents, d.every)}, ${d.no_buy_until ? `on a no-buy until ${dayText(d.no_buy_until)}` : d.wait_hours ? waitText(d.wait_hours) + " wait" : "no wait"}`];
@@ -2254,13 +2410,23 @@
           return [`${who} changed ${parts.join(", ") || "it"}`, was.join("\n") || null];
         }
         case "approved":
-          return withNote(`${who} said yes${d.up_to ? `, up to ${perText(d.amount_cents, r.every)}` : ""}`);
+          // the yes of whoever wrote the list, which came by itself (NOD-79)
+          if (d.todos_done) return [`${who === "You" ? "Your" : `${who}'s`} yes counts, now that it's done`];
+          return withNote(`${who} said yes${d.up_to ? `, up to ${perText(d.amount_cents, r.every)}` : ""}${d.anyway ? ", done or not" : ""}`);
+        case "todo":
+          return [`${who} ${d.changed ? "changed what to do first" : "said yes, once this is done"}${d.check ? "" : ", without checking"}`, toDos(d)];
+        case "done":
+          return [`${who} marked this done`, d.what];
+        case "undone":
+          return [`${who} marked this not done after all`, d.what];
+        case "not_done":
+          return [`${who} said this isn't done yet`, toDos(d)];
         case "parked":
           return withNote(`${who} said not now, until ${dateText(d.until)}`);
         case "refused":
           return withNote(`${who} said no`);
         case "reopened":
-          return [d.from === "approved" ? `${who} took back the yes` : d.from === "refused" ? `${who} took back the no` : `${who} brought it back early`];
+          return [d.from === "approved" || d.from === "todo" ? `${who} took back the yes` : d.from === "refused" ? `${who} took back the no` : `${who} brought it back early`];
         case "nudged":
           return [`${who} sent a nudge`];
         case "skipped":
@@ -2385,6 +2551,8 @@
           }));
           out.append(edit, withdraw);
           if (canNudge(r)) extras.append(button(`nudge ${partnerName()}`, "small", (b) => post("nudge", {}, b, `Nudged ${partnerName()}.`)));
+        } else if (r.state === "todo") {
+          out.append(withdraw);
         } else if (r.state === "parked") {
           out.append(again, withdraw);
         } else if (r.state === "approved") {
@@ -2451,12 +2619,20 @@
         out.append(...coolingControls(r, wrap, reload, mine));
       } else if (r.state === "bought" && boughtByMe(r)) {
         boughtActions();
-      } else if (["approved", "parked", "refused"].includes(r.state) && !r.next_id) {
+      } else if (["approved", "todo", "parked", "refused"].includes(r.state) && !r.next_id) {
+        if (r.state === "todo") {
+          const change = onceDrawer(r, (body, b) => post("decide", body, b, "Saved."));
+          const anyway = button("yes anyway", "yes", (b) => decider(r, wrap, reload)({ decision: "yes", anyway: true, ...shown(r) }, b, "nodding", (v) => approvedText(r, v)));
+          out.append(anyway, button("edit the list", "", () => {
+            change.hidden = !change.hidden;
+          }), change);
+        }
         if (r.state !== "refused") buy = buyForControls(r, wrap, reload, mine, true);
-        const label = { approved: "take back your yes", parked: "decide now", refused: "take back your no" }[r.state];
+        const label = { approved: "take back your yes", todo: "take back your yes", parked: "decide now", refused: "take back your no" }[r.state];
+        // what taking it back does to the one who asked
+        const told = { approved: "is told to hold off on buying it", todo: "is told there's nothing to do for it for now" }[r.state];
         extras.append(button(label, "small", (b) => {
-          if (r.state === "approved" && win.confirm
-            && !win.confirm(`Take back your yes? ${r.requester} is told to hold off on buying it.`)) return undefined;
+          if (told && win.confirm && !win.confirm(`Take back your yes? ${r.requester} ${told}.`)) return undefined;
           return reopen(r.id, b);
         }));
       }
@@ -2554,7 +2730,7 @@
       clearNotes(`${BASE}/r/${r.id}`);
       setCount(r.to_decide);
       const reload = () => render();
-      const open = r.state === "cooling" || r.state === "waiting";
+      const open = ["cooling", "waiting", "todo"].includes(r.state);
       const wrap = el("div", { class: "card-wrap" });
       const chain = [
         r.prior_id ? nav(`${BASE}/r/${r.prior_id}`, "the earlier ask") : null,
@@ -2591,6 +2767,7 @@
           ? el("p", { class: "sub" }, `${r.mine ? "You" : r.requester} asked for more time to buy it.`) : null,
         open || r.state === "approved" ? giftLine(r, reload) : null,
         shopLink(r),
+        todosPart(r, reload),
         answers(r),
         chain.length ? el("p", { class: "sub chain" }, chain.flatMap((a, i) => (i ? [", ", a] : [a]))) : null,
         open ? withThis(r.mine ? "" : r.requester, r.allowance, r.buys, r.price_cents, r) : null,
@@ -2942,13 +3119,14 @@
         part("What to say to it", el("ul", { class: "says" }, [
           "What's waiting in nod?",
           "Find a desk lamp under $60 and ask for it in nod. The old one flickers.",
-          "Say yes to the headphones.",
+          "Say yes to the headphones, once the old ones are sold.",
           "I bought the lamp, for $52.",
         ].map((t) => el("li", {}, el("q", {}, t))))),
         part("What it can do", list("ul", [
           "See what you and your partner ask for, buy, and want, with your rules and spending.",
           "Ask for things, change or withdraw what you asked for, and comment.",
-          "Decide on what your partner asks for, or skip its wait.",
+          "Decide on what your partner asks for, with things to do first if you like, or skip its wait.",
+          "Mark what you had to do first as done.",
           "Mark things bought, not bought, or returned, log small buys, and keep your list of things you want.",
         ]), el("p", {}, "It can't approve what you ask for, or change the rules, a no-buy, your account, your ratings, or what you're saving for. It isn't shown what is marked as a gift. It doesn't buy anything: it only tells nod what you did.")),
         part("Keeping an eye on it", list("ul", [
