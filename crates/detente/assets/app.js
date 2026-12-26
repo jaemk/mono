@@ -3926,6 +3926,62 @@
     };
   }
 
+  /**
+   * Makes `box`, which has a file's text, keep the indent of a line on the next one, and indent with Tab as the
+   * file does (with Shift, the other way). Escape gives Tab back, to leave the box, as the note given says
+   * (DWEB-92).
+   */
+  function indents(box) {
+    const tabs = box.value.match(/^\t/gm) || [];
+    const spaces = box.value.match(/^ {2,}(?=\S)/gm) || [];
+    const unit = tabs.length > spaces.length ? "\t" : spaces.reduce((least, indent) => (least && least.length <= indent.length ? least : indent), "") || "  ";
+    const note = el("span", { id: "indents", hidden: true }, "Tab indents. To leave the text, press Escape, then Tab.");
+    box.setAttribute("aria-describedby", note.id);
+    /** Puts `text` in place of what is between `from` and `to`, as if typed, so that it can be undone. */
+    const put = (text, from, to) => {
+      box.setSelectionRange(from, to);
+      if (document.execCommand?.(text ? "insertText" : "delete", false, text)) return;
+      box.setRangeText(text, from, to, "end");
+      box.dispatchEvent(new window.Event("input"));
+    };
+    /** Where the line that `at` is in starts. */
+    const startOf = (at) => (at ? box.value.lastIndexOf("\n", at - 1) + 1 : 0);
+    let leaving = false;
+    box.addEventListener("keydown", (event) => {
+      if (event.key === "Shift") return;
+      const leave = leaving;
+      leaving = event.key === "Escape";
+      if (event.key !== "Tab" || leave || event.ctrlKey || event.altKey || event.metaKey) return;
+      event.preventDefault();
+      const { selectionStart: from, selectionEnd: to, value } = box;
+      const several = value.slice(from, to).includes("\n");
+      if (!event.shiftKey && !several) {
+        put(unit, from, to);
+        return;
+      }
+      const start = startOf(from);
+      // A line that only its start is chosen of is not one of them.
+      const end = `${value}\n`.indexOf("\n", several && value[to - 1] === "\n" ? to - 1 : to);
+      const was = value.slice(start, end);
+      const now = event.shiftKey ? was.replace(new RegExp(`^(\t| {1,${unit === "\t" ? 4 : unit.length}})`, "gm"), "") : was.replace(/^(?=.)/gm, unit);
+      if (now === was) return;
+      put(now, start, end);
+      if (several) box.setSelectionRange(start, start + now.length);
+      else box.setSelectionRange(Math.max(from + now.length - was.length, start), Math.max(to + now.length - was.length, start));
+    });
+    box.addEventListener("blur", () => { leaving = false; });
+    box.addEventListener("input", ({ inputType }) => {
+      if (inputType !== "insertLineBreak") return;
+      const at = box.selectionStart;
+      const from = startOf(at - 1);
+      const line = box.value.slice(from, at - 1);
+      const [indent] = /^[ \t]*/.exec(line);
+      // A line with nothing else in it does not keep it.
+      if (indent) put(indent === line ? `\n${indent}` : indent, indent === line ? from : at, at);
+    });
+    return note;
+  }
+
   /** What is being written in a pull request's boxes, kept in the browser by `name`. */
   function writingStore(path, user = "") {
     const key = own(user, `writing:${path}`);
@@ -6571,6 +6627,7 @@
       const holder = el("div", {});
       const said = el("span", { class: "small muted", role: "status" });
       const tools = el("div", { class: "file-tools" });
+      const unsent = el("div", {});
       const change = el("button", { type: "button", hidden: true }, "Edit");
       const draw = async () => {
         const preview = pictured && !(plain && typeof of.text === "string");
@@ -6611,33 +6668,92 @@
         const branch = branchOf(known);
         if (!branch) return;
         const user = await login();
-        const kept = writingStore(`edit/${at}/${branch}/${path}`, user).of("text", of.sha);
+        const store = writingStore(`edit/${at}/${branch}/${path}`, user);
+        // The text, and what the commit of it says and the new branch it goes to.
+        const [kept, saying, into] = [store.of("text", of.sha), store.of("message"), store.of("to")];
+        const drop = () => [kept, saying, into].forEach((one) => one.set(""));
         // What a commit without an answer did to the file is not to be done again.
-        if (kept.get() === of.text.replaceAll("\r\n", "\n")) kept.set("");
-        const edit = () => editing({ path, of, branch, user, known, kept, tools, holder, back: () => draw().then(markLines) });
+        if (!kept.get() || kept.get() === of.text.replaceAll("\r\n", "\n")) drop();
+        const stale = () => kept.get() && kept.code !== of.sha;
+        const back = () => {
+          waiting();
+          return draw().then(markLines);
+        };
+        const edit = () => {
+          (stale() ? outdated : editing)({ path, of, branch, user, known, kept, saying, into, drop, tools, holder, back });
+          unsent.replaceChildren();
+        };
+        /** Says over the file that there is an edit of it, to go on with or to drop. */
+        const waiting = () => {
+          const has = Boolean(kept.get());
+          change.hidden = has;
+          const go = el("button", { type: "button", on: { click: () => act([go], said, edit) } }, stale() ? "Show it" : "Go on");
+          const row = el("div", { class: "buttons" }, go, el("button", { type: "button", class: "plain", on: { click: () => sure(row, "Discard it?", "Discard", () => {
+            drop();
+            waiting();
+          }) } }, "Discard"));
+          unsent.replaceChildren(...present([has && el("div", { class: "pad waits unsent" },
+            el("span", {}, "You have an edit that is not committed.", stale() && " The file was changed since."), row)]));
+        };
+        waiting();
         change.addEventListener("click", () => act([change], said, edit));
-        change.hidden = false;
         if (shown === path) toEdit = edit;
         pencil.hidden = !toEdit;
-        // What was being written is gone on with, and an address can ask for it.
+        // An address can ask to change it.
         const wanted = new URLSearchParams(location.search).get("edit") === "1";
         if (wanted) history.replaceState(history.state, "", to(path) + location.hash);
-        if (shown === path && (wanted || kept.get())) await act([change], said, edit);
+        if (shown !== path) return;
+        if (wanted) await act([change], said, edit);
+        else if (kept.get() && location.hash) markLines()?.scrollIntoView({ block: "center" });
       }).catch(() => {});
       const last = committed.get(path);
       const done = last && el("p", { class: "pad small", role: "status" }, "Committed as ",
         el("a", { href: `/commit/${at}/${last.sha}` }, el("code", {}, last.sha.slice(0, 7))), ` to ${last.branch}.`);
-      return [done, tools, holder];
+      return [done, unsent, tools, holder];
     }
     /** The branch that shows, where the reader may commit to the repository. */
     const branchOf = (known) => (!known.canWrite ? null : !ref ? known.default
       : known.branches.includes(ref) || (known.more && !known.tags.includes(ref)) ? ref : null);
 
+    const linesOf = (all) => (all.endsWith("\n") ? all.slice(0, -1) : all).split("\n");
+    /** What makes `now` of `was`, the text of the file at `path`, drawn as a diff. */
+    function changes(path, was, now) {
+      const rows = lineChanges(linesOf(was), linesOf(now));
+      const [grammarOf, differ, within] = [grammar(path), wordsIn(rows), { was: {}, now: {} }];
+      const drawn = el("div", { class: "diff whole" }, rows.map((row, i) => {
+        if (row.kind === "@") {
+          [within.was, within.now] = [{}, {}];
+          return el("div", { class: "gap" }, plural(row.skipped, "unchanged line"));
+        }
+        const cell = code(row.text, grammarOf, row.kind === "-" ? within.was : within.now, differ.get(i));
+        if (row.kind === " ") within.was = { open: within.now.open };
+        return el("div", { class: { "+": "ln add", "-": "ln del", " ": "ln" }[row.kind] }, el("span", { class: "n" }, String(row.now || row.was)),
+          el("span", { class: "s", "aria-hidden": "true" }, row.kind.trim()), cell);
+      }));
+      drawn.style.setProperty("--digits", String(String(Math.max(linesOf(was).length, linesOf(now).length)).length));
+      byFours(drawn, linesOf(now));
+      return drawn;
+    }
+
+    /** Shows how the edit kept of a file differs from what the file is by now: it can be copied, not committed. */
+    function outdated({ path, of, kept, tools, holder, back }) {
+      marked.hidden = true;
+      const said = el("span", { class: "small muted", role: "status" });
+      const drawn = changes(path, of.text.replaceAll("\r\n", "\n"), kept.get());
+      const copy = el("button", { type: "button", on: { click: () => act([copy], said, async () => {
+        await window.navigator.clipboard.writeText(kept.get());
+        return "Copied.";
+      }) } }, "Copy");
+      tools.replaceChildren(wrapToggle(drawn, "short"), el("span", { class: "acts" }, said, el("button", { type: "button", class: "plain", on: { click: back } }, "Back to the file"), copy));
+      holder.replaceChildren(el("div", { class: "pad small" }, "The file was changed since you wrote this, so it can not be committed. This is what it would change now:"), drawn);
+      tools.scrollIntoView({ block: "nearest" });
+    }
+
     /**
      * Puts the file's text in a box to change, in place of `tools` and what is in `holder`, then shows
      * what that changes with the ways to commit it (DWEB-92).
      */
-    function editing({ path, of, branch, user, known, kept, tools, holder, back }) {
+    function editing({ path, of, branch, user, known, kept, saying, into, drop, tools, holder, back }) {
       // A text box has one kind of line ending: the file's is put back.
       const parts = (end) => of.text.split(end).length;
       const crlf = parts("\r\n") > 1;
@@ -6645,24 +6761,28 @@
       if (text.includes("\r") || (crlf && parts("\r\n") !== parts("\n"))) {
         throw Object.assign(new Error("Its line endings are of more than one kind, which can not be kept here."), { github: `https://github.com/${at}/edit/${branch}/${path}` });
       }
-      const stale = kept.get() && kept.code !== of.sha;
       const said = el("span", { class: "small muted", role: "status" });
       const box = el("textarea", { class: "source", "aria-label": `Text of ${path}`, autocapitalize: "off", autocorrect: "off", autocomplete: "off", spellcheck: "false" });
       box.value = kept.get() || text;
-      if (!stale) box.addEventListener("input", () => kept.set(box.value === text ? "" : box.value));
-      const wrapped = el("div", {}, box);
+      box.addEventListener("input", () => kept.set(box.value === text ? "" : box.value));
+      const wrapped = el("div", {}, box, indents(box));
       const leaves = () => {
-        kept.set("");
+        drop();
         back();
       };
       const bar = (...made) => tools.replaceChildren(...present(made));
-      const message = el("input", { type: "text", "aria-label": "Commit message", placeholder: "Commit message", maxlength: 256 });
-      message.value = `Update ${path.split("/").at(-1)}`;
-      const name = el("input", { type: "text", "aria-label": "New branch", placeholder: "New branch", hidden: true, autocapitalize: "off", autocorrect: "off", spellcheck: "false" });
+      const usual = `Update ${path.split("/").at(-1)}`;
+      const message = el("input", { type: "text", "aria-label": "Commit message", placeholder: "Commit message", maxlength: 256, on: { input: () => saying.set(message.value === usual ? "" : message.value) } });
+      message.value = saying.get() || usual;
       let n = 1;
       while (known.branches.includes(`${user}-patch-${n}`)) n += 1;
-      name.value = `${user}-patch-${n}`;
-      const where = (is, ...label) => el("label", {}, el("input", { type: "radio", name: "where", checked: !is, on: { change: () => { name.hidden = !is; } } }), el("span", {}, label));
+      const free = `${user}-patch-${n}`;
+      const name = el("input", { type: "text", "aria-label": "New branch", placeholder: "New branch", hidden: !into.get(), autocapitalize: "off", autocorrect: "off", spellcheck: "false", on: { input: () => into.set(name.value || free) } });
+      name.value = into.get() || free;
+      const where = (is, ...label) => el("label", {}, el("input", { type: "radio", name: "where", checked: is === Boolean(into.get()), on: { change: () => {
+        name.hidden = !is;
+        into.set(is ? name.value || free : "");
+      } } }), el("span", {}, label));
       const place = el("div", { class: "commit-to", role: "group", "aria-label": "Where to commit" },
         where(false, "To ", el("b", {}, branch)), where(true, "To a new branch, for a pull request"));
       const write = () => {
@@ -6671,30 +6791,15 @@
           el("button", { type: "button", class: "plain", on: { click: function () {
             if (box.value === text) leaves();
             else sure(this.parentElement, "Discard what you changed?", "Discard", leaves);
-          } } }, stale ? "Discard" : "Cancel"),
-          !stale && el("button", { type: "button", class: "primary", on: { click: review } }, "Review")));
-        holder.replaceChildren(...present([
-          stale && el("p", { class: "pad small wait" }, "The file was changed since you wrote this, so it can not be committed. Copy what you need of it, then discard it to start from the file as it is."), wrapped]));
+          } } }, "Cancel"),
+          el("button", { type: "button", class: "primary", on: { click: review } }, "Review")));
+        holder.replaceChildren(wrapped);
       };
-      const linesOf = (all) => (all.endsWith("\n") ? all.slice(0, -1) : all).split("\n");
       const review = () => {
         const now = box.value;
         said.textContent = now === text ? "Nothing is changed." : "";
         if (now === text) return;
-        const rows = lineChanges(linesOf(text), linesOf(now));
-        const [grammarOf, differ, within] = [grammar(path), wordsIn(rows), { was: {}, now: {} }];
-        const drawn = el("div", { class: "diff whole" }, rows.map((row, i) => {
-          if (row.kind === "@") {
-            [within.was, within.now] = [{}, {}];
-            return el("div", { class: "gap" }, plural(row.skipped, "unchanged line"));
-          }
-          const cell = code(row.text, grammarOf, row.kind === "-" ? within.was : within.now, differ.get(i));
-          if (row.kind === " ") within.was = { open: within.now.open };
-          return el("div", { class: { "+": "ln add", "-": "ln del", " ": "ln" }[row.kind] }, el("span", { class: "n" }, String(row.now || row.was)),
-            el("span", { class: "s", "aria-hidden": "true" }, row.kind.trim()), cell);
-        }));
-        drawn.style.setProperty("--digits", String(String(Math.max(linesOf(text).length, linesOf(now).length)).length));
-        byFours(drawn, linesOf(now));
+        const drawn = changes(path, text, now);
         const status = el("span", { class: "small muted", role: "status" });
         const commit = el("button", { type: "button", class: "primary", on: { click: () => act([commit, again], status, async () => {
           if (!message.value.trim()) throw new Error("Say what the change is first.");
@@ -6702,7 +6807,7 @@
           if (!name.hidden && !fresh) throw new Error("Name the branch first.");
           const { commit: sha } = await send(`${api}/edit`, { branch, path, was: of.sha, message: message.value,
             text: crlf ? now.replaceAll("\n", "\r\n") : now, ...(fresh && { to: fresh }) });
-          kept.set("");
+          drop();
           if (fresh) {
             location.assign(`/pr/${at}/new?${new URLSearchParams({ head: fresh, base: branch })}`);
             return;
@@ -6724,7 +6829,7 @@
       const [, line] = /^#L(\d+)/.exec(location.hash) || [];
       write();
       tools.scrollIntoView({ block: "nearest" });
-      if (line && !stale) {
+      if (line) {
         const before = box.value.split("\n").slice(0, Number(line) - 1).join("\n").length + (Number(line) > 1 ? 1 : 0);
         box.focus({ preventScroll: true });
         box.setSelectionRange(before, before);
