@@ -48,6 +48,9 @@ A request is cooling (waiting out its cooling off, before it can be approved), w
 partner can decide), parked (not now, until a date), approved (may be bought until approval_ends), \
 or ended: bought, returned, refused, withdrawn, or expired. Only the partner decides on a request.
 
+A no-buy is days in which someone means to buy nothing: what they ask for in it cools off until it \
+is over. When the member is on one, say so before asking for something or logging a small buy.
+
 Start with `overview`: it has the rules, what is open, and what waits for a decision. Amounts are \
 US dollars. Before asking for something, check its price and link on the shop's page, and use the \
 member's own reason for wanting it now: ask them if they haven't said. Decide on a request, skip \
@@ -337,7 +340,7 @@ const TOOLS: [Tool; 23] = [
     Tool {
         name: "overview",
         title: "See what's open",
-        about: "The member's rules, their open requests, their partner's requests waiting for a decision (to_decide) or still cooling off, what was decided lately, subscriptions, and this month's spending against any allowance or purchase limit.",
+        about: "The member's rules, their open requests, their partner's requests waiting for a decision (to_decide) or still cooling off, what was decided lately, subscriptions, any no-buy, and this month's spending against any allowance or purchase limit.",
         does: Does::Reads,
         takes: || (json!({}), &[]),
     },
@@ -959,7 +962,7 @@ async fn decide(state: &State, me: &Me, a: DecideArgs) -> Result<i64> {
 
 /// The fields of a request worth an agent's reading. A gift mark isn't one:
 /// the requester would hear of it from a comment (NOD-25).
-const SHOWN: [&str; 32] = [
+const SHOWN: [&str; 33] = [
     "id",
     "requester",
     "mine",
@@ -975,6 +978,7 @@ const SHOWN: [&str; 32] = [
     "state",
     "asked_at",
     "decide_after",
+    "waits_for_no_buy",
     "approved_cents",
     "approval_ends",
     "parked_until",
@@ -1071,6 +1075,16 @@ fn limit_out(buys: &Value) -> Value {
             "approved_not_bought": buys["open"] })
 }
 
+/// Days in which someone means to buy nothing, and what they bought in them
+/// (NOD-74).
+fn no_buy_out(n: &Value) -> Value {
+    if n.is_null() {
+        return Value::Null;
+    }
+    json!({ "first_day": n["first_on"], "last_day": n["last_on"], "running": n["day"] != json!(0),
+            "bought": n["buys"], "spent_cents": n["spent_cents"] })
+}
+
 async fn overview(state: &State, me: &Me) -> Result<Value> {
     let home = summary::home(&state.db, me).await?;
     let mut conn = state.db.acquire().await?;
@@ -1085,8 +1099,10 @@ async fn overview(state: &State, me: &Me) -> Result<Value> {
         "rules": mine,
         "allowance": home["allowance"],
         "purchase_limit": limit_out(&home["buys"]),
+        "no_buy": no_buy_out(&home["no_buy"]),
         "partner_allowance": home["partner_allowance"],
         "partner_purchase_limit": limit_out(&home["partner_buys"]),
+        "partner_no_buy": no_buy_out(&home["partner_no_buy"]),
     }));
     out["requests"] = of("mine");
     out["ended_lately"] = of("ended");

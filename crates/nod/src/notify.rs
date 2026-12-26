@@ -31,11 +31,13 @@ pub struct Note<'a> {
 
 impl Note<'_> {
     /// Where a tap takes the member: the request, the stats for a recap, the
-    /// account page for an app connected there, or the rules page.
+    /// page of no-buys for one, the account page for an app connected there,
+    /// or the rules page.
     fn url(&self) -> String {
         match (self.request, self.kind) {
             (Some(id), _) => format!("/nod/r/{id}"),
             (None, "recap") => "/nod/stats".to_string(),
+            (None, "no_buy") => "/nod/no-buy".to_string(),
             (None, "agent") => "/nod/account".to_string(),
             (None, _) => "/nod/settings".to_string(),
         }

@@ -6,6 +6,7 @@
 use crate::accounts::Me;
 use crate::error::{ApiError, Result};
 use crate::money::{check_price, days_text, dollars};
+use crate::no_buy::{self, Hold};
 use crate::notify::{self, Note};
 use crate::returns;
 use crate::rules;
@@ -13,6 +14,8 @@ use crate::subs::{self, cost, per, year_cents, Every};
 use crate::wants;
 use axum::http::StatusCode;
 use common::db::DbPool;
+use jiff::Timestamp;
+use jiff_sqlx::ToSqlx;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::{PgConnection, Row};
@@ -174,7 +177,8 @@ impl Draft {
 /// requester's partner, once they bought it for them (NOD-59). `prior` is how
 /// the request it was asked again from ended (NOD-16). `return_by` is the last
 /// day to return it, and `return_due` whether keeping it is being asked about
-/// (NOD-61).
+/// (NOD-61). `waits_for_no_buy` is true when it waits for the requester's
+/// no-buy to be over, rather than for its own cooling off (NOD-74).
 pub const REQUEST_JSON: &str = "(jsonb_build_object(
     'id', r.id, 'requester_id', r.requester_id,
     'requester', (SELECT name FROM members WHERE id = r.requester_id),
@@ -227,6 +231,7 @@ pub const REQUEST_JSON: &str = "(jsonb_build_object(
         WHERE p.request_id = r.id AND NOT p.voided ORDER BY p.at DESC, p.id DESC LIMIT 1)) END
     || jsonb_build_object('buyer_id', r.buyer_id,
     'return_by', r.return_by, 'return_due', r.return_due,
+    'waits_for_no_buy', CASE WHEN r.state = 'cooling' AND r.own_decide_after IS NOT NULL THEN true END,
     'buyer', (SELECT name FROM members WHERE id = r.buyer_id),
     'prior', (SELECT jsonb_build_object('state', p.state, 'ended_at', p.ended_at)
         FROM requests p WHERE p.id = r.prior_id),
@@ -262,6 +267,7 @@ pub struct Req {
     checked: String,
     pub state: String,
     pub approved_cents: Option<i64>,
+    asked_at: Timestamp,
     worth_rating: Option<i32>,
     has_next: bool,
 }
@@ -318,6 +324,7 @@ pub async fn lock(conn: &mut PgConnection, me: &Me, id: i64) -> Result<Req> {
         checked: row.get("checked_used"),
         state: row.get("state"),
         approved_cents: row.get("approved_cents"),
+        asked_at: row.get::<jiff_sqlx::Timestamp, _>("asked_at").to_jiff(),
         worth_rating: row.get("worth_rating"),
         has_next: row.get("has_next"),
     })
@@ -494,16 +501,17 @@ pub fn waiting_note(
     }
 }
 
-/// Insert a request from `me` with `wait_hours` of cooling off, returning
-/// its id and whether it starts waiting. A gift mark on `prior` carries over
-/// (NOD-25).
+/// Insert a request from `me` with `wait_hours` of cooling off, or until the
+/// no-buy that holds it is over (NOD-74), returning its id. A gift mark on
+/// `prior` carries over (NOD-25).
 async fn insert(
     conn: &mut PgConnection,
     me: &Me,
     d: &Clean,
     wait_hours: i32,
+    hold: Option<Hold>,
     prior: Option<i64>,
-) -> Result<(i64, bool)> {
+) -> Result<i64> {
     let (open, today): (i64, i64) = sqlx::query_as(
         "SELECT count(*) FILTER (WHERE state IN ('cooling', 'waiting', 'parked', 'approved')),
              count(*) FILTER (WHERE asked_at > now() - interval '1 day')
@@ -524,12 +532,14 @@ async fn insert(
     }
     let row = sqlx::query(
         "INSERT INTO requests (household_id, requester_id, title, price_cents, category, link,
-             why, replaces, use_freq, checked_used, state, decide_after, prior_id, every, gift)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
-             CASE WHEN $11 > 0 THEN 'cooling' ELSE 'waiting' END,
-             now() + make_interval(hours => $11), $12, $13,
-             coalesce((SELECT p.gift FROM requests p WHERE p.id = $12), false))
-         RETURNING id, state",
+             why, replaces, use_freq, checked_used, state, decide_after, own_decide_after,
+             prior_id, every, gift)
+         SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+             CASE WHEN greatest(w.own, $14) > now() THEN 'cooling' ELSE 'waiting' END,
+             greatest(w.own, $14), CASE WHEN $14 > w.own THEN w.own END, $12, $13,
+             coalesce((SELECT p.gift FROM requests p WHERE p.id = $12), false)
+         FROM (SELECT now() + make_interval(hours => $11) AS own) w
+         RETURNING id, state, own_decide_after IS NOT NULL AS held",
     )
     .bind(me.household())
     .bind(me.id())
@@ -544,6 +554,7 @@ async fn insert(
     .bind(wait_hours)
     .bind(prior)
     .bind(d.every.map(Every::as_str))
+    .bind(hold.as_ref().map(|h| h.until.to_sqlx()))
     .fetch_one(&mut *conn)
     .await
     .map_err(|e| match e {
@@ -553,23 +564,23 @@ async fn insert(
         e => e.into(),
     })?;
     let id: i64 = row.get("id");
-    let waiting = row.get::<String, _>("state") == "waiting";
+    let held = row.get("held");
     event(
         conn,
         id,
         Some(me),
         "asked",
         json!({ "price_cents": d.price_cents, "every": d.every, "wait_hours": wait_hours,
-                "again_from": prior }),
+                "no_buy_until": hold.filter(|_| held).map(|h| h.last_on), "again_from": prior }),
     )
     .await?;
-    if waiting {
+    if row.get::<String, _>("state") == "waiting" {
         let partner = me.partner()?;
         let price = cost(d.price_cents, d.every);
         let note = waiting_note(partner.id, &me.member.name, id, &d.title, price);
         notify::add(conn, note).await?;
     }
-    Ok((id, waiting))
+    Ok(id)
 }
 
 /// Minutes in which the very same ask is the same one, sent again by a phone
@@ -622,7 +633,9 @@ pub async fn create(db: &DbPool, me: &Me, draft: &Draft, want: Option<i64>) -> R
     if d.year_cents() <= rules.ask_over_cents {
         return Err(too_small(rules.ask_over_cents));
     }
-    let (id, _) = insert(&mut tx, me, &d, rules.wait_hours(d.year_cents()), None).await?;
+    let hold = no_buy::hold(&mut tx, me).await?;
+    let wait = rules.wait_hours(d.year_cents());
+    let id = insert(&mut tx, me, &d, wait, hold, None).await?;
     if let Some(want) = want {
         // already got as a gift, which the partner sees on the request too
         // (NOD-25)
@@ -663,12 +676,13 @@ fn diff(old: &Clean, new: &Clean) -> Vec<Value> {
 
 /// Edit a request still cooling or waiting (NOD-15). A new price, or how
 /// often it's paid (NOD-54), sets the wait again from when it was asked,
-/// under the current rules. Any other edit leaves the wait and state alone,
-/// so rules changed since (NOD-12) or a wait already skipped don't put it
-/// back to sleep.
+/// under the current rules, or until the no-buy it was asked in is over
+/// (NOD-74). Any other edit leaves the wait and state alone, so rules changed
+/// since (NOD-12) or a wait already skipped don't put it back to sleep.
 pub async fn edit(db: &DbPool, me: &Me, id: i64, draft: &Draft) -> Result<()> {
     let d = draft.clean()?;
     let mut tx = db.begin().await?;
+    let hold = no_buy::hold(&mut tx, me).await?;
     let r = lock(&mut tx, me, id).await?;
     own_only(&r, me)?;
     if !r.is(&["cooling", "waiting"]) {
@@ -688,14 +702,19 @@ pub async fn edit(db: &DbPool, me: &Me, id: i64, draft: &Draft) -> Result<()> {
         }
         Some(rules.wait_hours(d.year_cents()))
     };
+    let hold = hold.filter(|h| r.asked_at >= h.from);
     let state: String = sqlx::query_scalar(
         "UPDATE requests SET title = $2, price_cents = $3, category = $4, link = $5, why = $6,
              replaces = $7, use_freq = $8, checked_used = $9, every = $11,
              decide_after = CASE WHEN $10::int IS NULL THEN decide_after
-                 ELSE asked_at + make_interval(hours => $10::int) END,
+                 ELSE greatest(w.own, $12) END,
+             own_decide_after = CASE WHEN $10::int IS NULL THEN own_decide_after
+                 WHEN $12 > w.own THEN w.own END,
              state = CASE WHEN $10::int IS NULL THEN state
-                 WHEN asked_at + make_interval(hours => $10::int) > now() THEN 'cooling'
+                 WHEN greatest(w.own, $12) > now() THEN 'cooling'
                  ELSE 'waiting' END
+         FROM (SELECT asked_at + make_interval(hours => $10::int) AS own
+               FROM requests WHERE id = $1) w
          WHERE id = $1 RETURNING state",
     )
     .bind(id)
@@ -709,6 +728,7 @@ pub async fn edit(db: &DbPool, me: &Me, id: i64, draft: &Draft) -> Result<()> {
     .bind(&d.checked)
     .bind(wait)
     .bind(d.every.map(Every::as_str))
+    .bind(hold.map(|h| h.until.to_sqlx()))
     .fetch_one(&mut *tx)
     .await?;
     event(
@@ -848,7 +868,7 @@ pub async fn decide(db: &DbPool, me: &Me, id: i64, d: &Decision) -> Result<()> {
             let rules = rules::load(&mut tx, r.requester_id).await?;
             sqlx::query(
                 "UPDATE requests SET state = 'approved', approved_cents = $2, time_asked = false,
-                     approval_ends = now() + make_interval(days => $3),
+                     approval_ends = now() + make_interval(days => $3), own_approval_ends = NULL,
                      ending_notified = make_interval(days => $3) <= make_interval(hours => $4)
                  WHERE id = $1",
             )
@@ -873,12 +893,16 @@ pub async fn decide(db: &DbPool, me: &Me, id: i64, d: &Decision) -> Result<()> {
             } else {
                 "yes".to_string()
             };
+            let tz = me.time_zone();
+            let time = match no_buy::stretch(&mut tx, r.requester_id, &tz, Some(id)).await? {
+                Some(ends) => format!("Until {}", day_text(ends, &tz)),
+                None => days_text(rules.approval_days),
+            };
             (
                 "approved",
                 format!("{} said {yes} to {}", me.member.name, r.title),
                 format!(
-                    "{} to {} it.",
-                    days_text(rules.approval_days),
+                    "{time} to {} it.",
                     if r.every.is_some() { "start" } else { "buy" }
                 ),
             )
@@ -965,8 +989,8 @@ pub async fn reopen(db: &DbPool, me: &Me, id: i64) -> Result<()> {
     sqlx::query(
         "UPDATE requests SET
              state = CASE WHEN decide_after > now() THEN 'cooling' ELSE 'waiting' END,
-             approved_cents = NULL, approval_ends = NULL, ending_notified = false,
-             time_asked = false, parked_until = NULL, ended_at = NULL
+             approved_cents = NULL, approval_ends = NULL, own_approval_ends = NULL,
+             ending_notified = false, time_asked = false, parked_until = NULL, ended_at = NULL
          WHERE id = $1",
     )
     .bind(id)
@@ -1014,10 +1038,13 @@ pub async fn skip_wait(db: &DbPool, me: &Me, id: i64) -> Result<()> {
     if !r.is(&["cooling"]) {
         return Err(not_now(&r));
     }
-    sqlx::query("UPDATE requests SET state = 'waiting', decide_after = now() WHERE id = $1")
-        .bind(id)
-        .execute(&mut *tx)
-        .await?;
+    sqlx::query(
+        "UPDATE requests SET state = 'waiting', decide_after = now(), own_decide_after = NULL
+         WHERE id = $1",
+    )
+    .bind(id)
+    .execute(&mut *tx)
+    .await?;
     event(&mut tx, id, Some(me), "skipped", json!({})).await?;
     notify::add(
         &mut tx,
@@ -1310,7 +1337,9 @@ pub async fn give_time(db: &DbPool, me: &Me, id: i64) -> Result<()> {
     // an approval given under a longer rule keeps what it has
     sqlx::query(
         "UPDATE requests SET state = 'approved', ended_at = NULL, time_asked = false,
-             approval_ends = greatest(approval_ends, now() + make_interval(days => $2)),
+             approval_ends = greatest(coalesce(own_approval_ends, approval_ends),
+                                      now() + make_interval(days => $2)),
+             own_approval_ends = NULL,
              ending_notified = make_interval(days => $2) <= make_interval(hours => $3)
          WHERE id = $1",
     )
@@ -1320,6 +1349,11 @@ pub async fn give_time(db: &DbPool, me: &Me, id: i64) -> Result<()> {
     .execute(&mut *tx)
     .await?;
     event(&mut tx, id, Some(me), "give_time", json!({ "days": days })).await?;
+    let tz = me.time_zone();
+    let body = match no_buy::stretch(&mut tx, r.requester_id, &tz, Some(id)).await? {
+        Some(ends) => format!("Until {}.", day_text(ends, &tz)),
+        None => format!("{} from now.", days_text(days)),
+    };
     notify::add(
         &mut tx,
         Note {
@@ -1327,7 +1361,7 @@ pub async fn give_time(db: &DbPool, me: &Me, id: i64) -> Result<()> {
             kind: "give_time",
             request: Some(id),
             title: format!("{} gave you more time to buy {}", me.member.name, r.title),
-            body: format!("{} from now.", days_text(days)),
+            body,
         },
     )
     .await?;
@@ -1437,7 +1471,8 @@ pub async fn send_back(db: &DbPool, me: &Me, id: i64, price_cents: i64) -> Resul
     }
     sqlx::query(
         "UPDATE requests SET state = 'waiting', price_cents = $2, approved_cents = NULL,
-             approval_ends = NULL, ending_notified = false, time_asked = false
+             approval_ends = NULL, own_approval_ends = NULL, ending_notified = false,
+             time_asked = false
          WHERE id = $1",
     )
     .bind(id)
@@ -1469,6 +1504,7 @@ pub async fn again(db: &DbPool, me: &Me, id: i64, draft: Option<&Draft>) -> Resu
     me.partner()?;
     let draft = draft.map(Draft::clean).transpose()?;
     let mut tx = db.begin().await?;
+    let hold = no_buy::hold(&mut tx, me).await?;
     let r = lock(&mut tx, me, id).await?;
     own_only(&r, me)?;
     if !r.active && !r.is(&["refused", "withdrawn", "expired", "parked"]) {
@@ -1496,14 +1532,8 @@ pub async fn again(db: &DbPool, me: &Me, id: i64, draft: Option<&Draft>) -> Resu
         )
         .await?;
     }
-    let (new, _) = insert(
-        &mut tx,
-        me,
-        &d,
-        rules.wait_hours(d.year_cents()),
-        Some(r.id),
-    )
-    .await?;
+    let wait = rules.wait_hours(d.year_cents());
+    let new = insert(&mut tx, me, &d, wait, hold, Some(r.id)).await?;
     tx.commit().await?;
     Ok(new)
 }
@@ -1688,8 +1718,8 @@ pub async fn remove_small(db: &DbPool, me: &Me, id: i64) -> Result<()> {
 }
 
 /// A request with its history, for its page (NOD-34), with the requester's
-/// allowance (NOD-22) and purchase limit (NOD-39), and how many requests `me` has to decide on, for the
-/// tab's count.
+/// allowance (NOD-22), purchase limit (NOD-39), and no-buy (NOD-74), and how
+/// many requests `me` has to decide on, for the tab's count.
 pub async fn view(db: &DbPool, me: &Me, id: i64) -> Result<Value> {
     let sql = format!(
         "SELECT {REQUEST_JSON} || jsonb_build_object('events', (
@@ -1711,6 +1741,7 @@ pub async fn view(db: &DbPool, me: &Me, id: i64) -> Result<Value> {
     let requester = v["requester_id"].as_i64().unwrap_or_else(|| me.id());
     v["allowance"] = crate::summary::allowance(&mut conn, requester, me).await?;
     v["buys"] = crate::summary::buys(&mut conn, requester, me).await?;
+    v["no_buy"] = no_buy::load(&mut conn, me, requester).await?;
     // what buying it for them would count toward (NOD-59)
     if requester != me.id() {
         v["my_allowance"] = crate::summary::allowance(&mut conn, me.id(), me).await?;

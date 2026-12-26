@@ -2,6 +2,7 @@ use crate::accounts::{self, Me, NewMember};
 use crate::agents::{self, Asked};
 use crate::error::{ApiError, Result};
 use crate::goals::{self, Goal};
+use crate::no_buy;
 use crate::requests::{self, Decision, Draft, SmallBuy, Worth};
 use crate::rules::{self, Rules};
 use crate::wants::{self, Want};
@@ -466,6 +467,7 @@ pub async fn get_rules(AxumState(state): AxumState<State>, jar: CookieJar) -> Re
         "rated": summary::rated(&mut conn, me.id()).await?,
         "earlier": summary::earlier(&mut conn, me.id()).await?,
         "often": summary::often(&mut conn, me.id()).await?,
+        "no_buy": no_buy::load(&mut conn, &me, me.id()).await?,
     });
     Ok((jar, Json(body)).into_response())
 }
@@ -924,6 +926,40 @@ pub async fn remove_goal(
     let (me, jar) = signed_in(&state, jar).await?;
     goals::remove(&state.db, &me).await?;
     goal_response(&state, &me, jar).await
+}
+
+/// The page of no-buys (NOD-74).
+pub async fn no_buy(AxumState(state): AxumState<State>, jar: CookieJar) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    let body = no_buy::page(&state.db, &me).await?;
+    Ok((jar, Json(body)).into_response())
+}
+
+pub async fn set_no_buy(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Json(req): Json<no_buy::Span>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    let set = no_buy::set(&state.db, &me, &req).await?;
+    state.kick();
+    let mut body = no_buy::page(&state.db, &me).await?;
+    // for taking them back
+    body["set"] = json!(set);
+    Ok((jar, Json(body)).into_response())
+}
+
+pub async fn end_no_buy(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Path(id): Path<i64>,
+    Json(_): Json<Empty>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    no_buy::end(&state.db, &me, id).await?;
+    state.kick();
+    let body = no_buy::page(&state.db, &me).await?;
+    Ok((jar, Json(body)).into_response())
 }
 
 /// What the member wants, for its page (NOD-65).
