@@ -3335,7 +3335,8 @@
     const draw = () => {
       const { stack } = page;
       const at = pull.stackEntry;
-      if (!stack && !(at && stack === undefined)) {
+      const alone = stack && !at && stack.layers.length < 2 && !stack.branches.length;
+      if (alone || (!stack && !(at && stack === undefined))) {
         holder.replaceChildren(...(at ? [el("p", { class: "pad small" }, `${at.position} of ${at.stack.size} in a stack, which could not be read. `, outside(pull.url, "Open on GitHub"))] : []));
         return;
       }
@@ -3717,14 +3718,20 @@
       const anew = page.moved && el("button", { type: "button", on: { click: () => page.reload() } }, "Reload");
       const ways = anew ? [anew] : pull.isDraft ? [draft, conflicts] : [conflicts, held && must && update, can && held && !must && !auto && !queued && toggleAuto,
         can && (queue || (!merge.disabled && merge)), can && auto && !queued && toggleAuto];
-      const lead = ways.filter(Boolean).slice(0, 2);
+      // The branch it is into was merged already, and will not be again.
+      const landed = page.stack?.landed;
+      const elsewhere = landed && !anew && pull.viewerCanUpdate && el("button", { type: "button", on: { click: () => acting(elsewhere, async () => {
+        await send(`${page.api}/act`, { action: "edit", base: landed.base });
+        await page.reload();
+      }) } }, "Change base to ", parted(landed.base));
+      const lead = [elsewhere, ...ways].filter(Boolean).slice(0, 2);
       if (!lead.length && can) lead.push(merge);
       if (![queued && queue, auto && toggleAuto].includes(lead[0])) lead[0]?.classList.add("primary");
       // The way to merge is picked at the side of the first that takes one.
       const taking = methods.length > 1 && !queues && lead.find((of) => !of.disabled && (of === merge || (of === toggleAuto && !auto && !queue)));
       const leading = (of) => el("div", { class: "lead" }, of === taking
         && el("span", { class: `way${of === lead[0] ? " primary" : ""}` }, how, icon("below")), of);
-      const others = [can && !queued && toggleAuto, update, rebased, draft, toggle(false)].filter((of) => of && !lead.includes(of));
+      const others = [can && !queued && toggleAuto, update, rebased, draft, landed && conflicts, toggle(false)].filter((of) => of && !lead.includes(of));
       const went = outcome(rollup(pull));
       const missing = wanted(pull.reviewDecision, went);
       const blocked = missing.length ? `Merging is blocked: ${missing.join(", ")}.` : "Merging is blocked by the branch's rules.";
@@ -3737,8 +3744,10 @@
           UNKNOWN: ["muted", "GitHub is working out whether it can be merged."] }[pull.mergeStateStatus];
       const offers = el("div", {}, lead.map(leading), status, folded(...others));
       body.replaceChildren(...present([
+        landed && stands("wait", el("a", { href: `/pr/${repoShown()}/${landed.number}` }, `#${landed.number}`), " merged ", parted(pull.baseRefName), " into ", parted(landed.base),
+          ". Merged here, this goes into ", parted(pull.baseRefName), ", not into ", parted(landed.base), "."),
         queued ? stands("wait", `In the merge queue${pull.mergeQueueEntry ? `, number ${pull.mergeQueueEntry.position}` : ""}.`)
-          : said && stands(said[0], said[1], update && (!must || pull.isDraft) && ` The branch is behind ${pull.baseRefName}.`,
+          : said && !(landed && said[0] === "good" && !update && !auto) && stands(said[0], said[1], update && (!must || pull.isDraft) && ` The branch is behind ${pull.baseRefName}.`,
             auto && ` Auto-merge is on (${(MERGE[auto.mergeMethod] || auto.mergeMethod).toLowerCase()}).`),
         stacked && !queued && stackSaid(stacked),
         offers]));
@@ -6238,7 +6247,7 @@
       to("Files", "file", () => {
         index.querySelector("details").open = true;
         return index;
-      }, () => sections.length > 0), finds, to("Stack", "stack", () => page.stack && $("view").querySelector("#stack")),
+      }, () => sections.length > 0), finds, to("Stack", "stack", () => page.stack && $("view").querySelector("#stack > *")),
       // The one of these that the bar has not.
       to("Comment", "talk", () => review, merging), to("Merge", "pulls", () => $("view").querySelector("#merge"), () => !merging()), share,
       el("button", { type: "button", on: { click: () => page.reload() } }, icon("refresh"), "Refresh"),

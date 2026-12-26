@@ -4722,6 +4722,41 @@ test("what is opened into a branch is said before that is deleted, and where it 
   assert.equal(closed.merge.querySelector(".sure span").textContent, "Delete the branch fix?");
 });
 
+test("one into a branch that was merged already is said to go no further, and can be opened into the base", async () => {
+  const alone = { number: null, base: "old-one", offered: null, branches: [], layers: [layer(7, { stack: null, base: "old-one", branch: "fix" })], landed: { number: 6, base: "main" } };
+  const of = (extra) => stacked(alone, { stackEntry: null, baseRefName: "old-one", viewerCanUpdate: true, ...extra });
+  const { merge, view, window, sent, given, p, bar } = await of();
+  const said = "#6 merged old-one into main. Merged here, this goes into old-one, not into main.";
+  assert.deepEqual([...merge.querySelectorAll(".stands")].map((one) => one.textContent), [said], "that it is ready is not said then");
+  assert.equal(merge.querySelector(".stands a").getAttribute("href"), "/pr/o/r/6");
+  const leads = (box) => [...box.querySelectorAll(".lead > button")].map((b) => [b.textContent, b.className]);
+  assert.deepEqual(leads(merge), [["Change base to main", "primary"], ["Merge", ""]]);
+  // It is chained to nothing, so there is no stack to show or go to.
+  assert.equal(view.querySelector("#stack").textContent, "");
+  button(bar, "More").click();
+  assert.equal(button(bar, "Stack").hidden, true);
+
+  given["/api/pull/o/r/7/act"] = { title: "Fix" };
+  given["/api/pull/o/r/7"] = { ...p, baseRefName: "main" };
+  given["/api/pull/o/r/7/stack"] = [200, null];
+  button(merge, "Change base to main").click();
+  await settle(window);
+  await settle(window);
+  assert.deepEqual(sent, [{ url: "/api/pull/o/r/7/act", body: { action: "edit", base: "main" } }]);
+  assert.deepEqual([...view.querySelectorAll("#merge .stands")].map((one) => one.textContent), ["Ready to merge."]);
+  assert.deepEqual(leads(view.querySelector("#merge")), [["Merge", "primary"]]);
+
+  // What else is in the way is said as well, and what no longer leads is with the others.
+  const draft = await of({ isDraft: true, mergeStateStatus: "DIRTY" });
+  assert.deepEqual([...draft.merge.querySelectorAll(".stands")].map((one) => one.textContent), [said, "Drafts can not be merged. The branch has conflicts."]);
+  assert.deepEqual(leads(draft.merge).map(([text]) => text), ["Change base to main", "Ready for review"]);
+  assert.match(draft.merge.querySelector(".rest").textContent, /Resolve the conflicts on GitHub/);
+  // One who can not change it is told all the same.
+  const reader = await of({ viewerCanUpdate: false });
+  assert.deepEqual(leads(reader.merge), [["Merge", "primary"]]);
+  assert.equal(reader.merge.querySelector(".stands").textContent, said);
+});
+
 test("a merge whose end was not heard of is looked up, and a stack's is followed again when the page is read", async () => {
   // The connection dropped: the pull request says whether it was merged.
   for (const [state, said] of [["MERGED", /^MergeMerged into main\.The branch fix is deleted\./], ["OPEN", /Ready to merge\..*No answer came from the site\./]]) {

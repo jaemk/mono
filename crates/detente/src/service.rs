@@ -3126,9 +3126,9 @@ enum Act {
         tidy: bool,
     },
     Edit {
-        /// Left out, it stays as it is.
+        /// Left out, it stays as it is, and so does the description.
         title: Option<String>,
-        body: String,
+        body: Option<String>,
         /// Whether it is an issue, not a pull request, that is edited.
         #[serde(default)]
         issue: bool,
@@ -3398,13 +3398,17 @@ async fn act(
             if title.is_some_and(|title| !title_ok(title)) {
                 return bad(jar, "A title is one line.");
             }
-            if body.chars().count() > LONGEST {
+            let long = |body: &String| body.chars().count() > LONGEST;
+            if body.as_ref().is_some_and(long) {
                 return bad(jar, "The description is too long.");
             }
             if (base.as_deref()).is_some_and(|base| issue || ref_path(base).is_none()) {
                 return bad(jar, "That is not a branch.");
             }
-            let mut sent = json!({ "body": body });
+            let mut sent = json!({});
+            if let Some(body) = body {
+                sent["body"] = body.into();
+            }
             if let Some(title) = title {
                 sent["title"] = title.into();
             }

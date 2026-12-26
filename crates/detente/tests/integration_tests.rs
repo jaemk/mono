@@ -441,8 +441,9 @@ fn rerun(query: &str) -> Value {
 /// Pull requests with the branch each is into: 21 is merged, below 22 and 20 in stack 5, with 23
 /// on its top; 30 is on 31; 41 and 42 are on 40; 50 is alone; 60 is on 22, within the stack;
 /// 70 is from the default branch; 80 and 81 are on one another, with 82 on 80; and 90 and 92 are
-/// merged, with 91 left on the first one's branch and the other's gone.
-const CHAINED: [(u32, &str, u64); 18] = [
+/// merged, with 91 left on the first one's branch and the other's gone. 94 and 95 are into branches
+/// that were merged too, but one was pushed to since, and one is merged again and again.
+const CHAINED: [(u32, &str, u64); 20] = [
     (21, "main", 1),
     (22, "b21", 2),
     (20, "b22", 3),
@@ -461,6 +462,8 @@ const CHAINED: [(u32, &str, u64); 18] = [
     (90, "main", 0),
     (91, "b90", 0),
     (92, "main", 0),
+    (94, "since", 0),
+    (95, "dev", 0),
 ];
 
 fn chained((number, base, position): (u32, &str, u64)) -> Value {
@@ -559,7 +562,19 @@ fn stacks(query: &str, variables: &Value) -> Value {
             pull["state"] == "OPEN" && pull[at] == branch
         });
         let nodes: Vec<Value> = std::iter::once(fork).chain(of).collect();
-        return json!({ "pullRequests": { "nodes": nodes } });
+        let mut read = json!({ "pullRequests": { "nodes": nodes } });
+        if query.contains("landed:") {
+            assert_eq!(variables["at"], format!("refs/heads/{branch}"));
+            let merged = |number: u32, at: &str, fork: bool| json!({ "number": number, "baseRefName": "main", "headRefOid": at, "isCrossRepository": fork });
+            read["ref"] = json!({ "target": { "oid": "tip" } });
+            read["landed"]["nodes"] = match branch {
+                "b90" => json!([merged(9, "tip", true), merged(90, "tip", false)]),
+                "since" => json!([merged(93, "before", false)]),
+                "dev" => json!([merged(61, "before", false), merged(62, "tip", false)]),
+                _ => json!([]),
+            };
+        }
+        return read;
     }
     let of = CHAINED.iter().find(|(n, ..)| variables["number"] == *n);
     let mut pull = of.map_or(Value::Null, |of| chained(*of));
@@ -3285,6 +3300,10 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
     act(json!({ "action": "edit", "title": " New ", "body": "text" }))
         .await
         .assert_json(&json!({ "title": "New", "body": "text", "bodyHTML": "<p>made</p>" }));
+    // The base alone, with the title and the description left as they are.
+    act(json!({ "action": "edit", "base": "main" }))
+        .await
+        .assert_status_ok();
     for title in ["", "two\nlines"] {
         act(json!({ "action": "edit", "title": title, "body": "" }))
             .await
@@ -3363,11 +3382,12 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
         ]
     );
 
-    let later: Vec<Value> = sent.split_off(sent.len() - 6);
+    let later: Vec<Value> = sent.split_off(sent.len() - 7);
     assert_eq!(
         later,
         [
             json!(["PATCH", "/repos/o/r/pulls/7", { "title": "New", "body": "text" }]),
+            json!(["PATCH", "/repos/o/r/pulls/7", { "base": "main" }]),
             json!(["PATCH", "/repos/o/r/pulls/7", { "state": "closed" }]),
             json!(["POST", "/repos/o/r/issues/7/assignees", { "assignees": ["bo"] }]),
             json!(["DELETE", "/repos/o/r/issues/7/assignees", { "assignees": ["ann"] }]),
@@ -3926,7 +3946,12 @@ async fn a_stack_is_read_from_the_bottom_up() {
         [&merged["offered"], &merged["base"]],
         [&Value::Null, &json!("main")]
     );
-    for alone in [50, 70, 92] {
+    // One into the branch of a merged one is said to be, unless that branch goes on.
+    let left = read(91).await;
+    assert_eq!(numbers(&left, "layers"), [91]);
+    assert_eq!(left["landed"], json!({ "number": 90, "base": "main" }));
+    assert_eq!(read(41).await["landed"], Value::Null);
+    for alone in [50, 70, 92, 94, 95] {
         assert_eq!(read(alone).await, Value::Null, "{alone}");
     }
     server.get(&path(99)).await.assert_status_not_found();

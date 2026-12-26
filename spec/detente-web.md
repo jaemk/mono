@@ -265,7 +265,16 @@ each into what the merged one went into, the stack's base when it is in one; onl
 stays when one of them can not be moved, or there are more than a hundred, which is said with what was moved
 until then, and when the pull request was closed without being merged and others are opened into its branch,
 which are named. The page says what will move where the stack it read has it ("Delete the branch after
-merging, and open #6 into main"), and what did after. When a merge is not answered, as the connection dropped, the pull request is read to see
+merging, and open #6 into main"), and what did after.
+
+One into a branch that was merged already goes no further when it is merged. The merge box says so ("#5 merged
+orders-1 into main. Merged here, this goes into orders-1, not into main.") in place of that it is ready, and
+"Change base to main" is the main button then, before the merge: one press, which changes nothing but the
+base. It is read with the stack (DWEB-69), and only said where a single merged pull request of the repository
+is from that branch, no open one is, the branch is still at the commit that one had, and it is not the default
+one: a `develop` that is merged again and again is not such a branch.
+
+When a merge is not answered, as the connection dropped, the pull request is read to see
 whether it was merged. While GitHub works out whether it can be merged the box says so, and it is asked
 again a few times.
 

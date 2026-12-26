@@ -1188,11 +1188,16 @@ query($owner: String!, $name: String!, $number: Int!) {
   }
 }"#;
 
-/// The open pull requests from a branch, and those into one.
+/// The open pull requests from a branch, those that merged it, and where it is; and the open ones
+/// into one.
 pub const BELOW: &str = r#"
-query($owner: String!, $name: String!, $branch: String!) {
+query($owner: String!, $name: String!, $branch: String!, $at: String!) {
   repository(owner: $owner, name: $name) {
     pullRequests(headRefName: $branch, states: OPEN, first: 10) { nodes { ...layer } }
+    landed: pullRequests(headRefName: $branch, states: MERGED, first: 10) {
+      nodes { number baseRefName headRefOid isCrossRepository }
+    }
+    ref(qualifiedName: $at) { target { oid } }
   }
 }"#;
 pub const ABOVE: &str = r#"
