@@ -1367,16 +1367,20 @@
       await section("Found", found.found, issues ? "No issues found." : "No pull requests found.", { q, issues }));
   }
 
-  /** A repository in a list, which leads to its code. */
-  function repositoryRow(repo) {
-    const { nameWithOwner: at, primaryLanguage: language, stargazerCount: stars } = repo;
-    return el("a", { class: "row", href: `/code/${at}` }, el("b", {}, at),
-      repo.description && el("span", { class: "small about-repo" }, repo.description),
+  /** What a repository is, with `more`: in a list, or on its own page, where what it is a fork of is named. */
+  function repositoryFacts(repo, ...more) {
+    const { primaryLanguage: language, stargazerCount: stars, parent } = repo;
+    return [repo.description && el("span", { class: "small about-repo" }, repo.description),
       el("span", { class: "facts small muted" }, language && tagged({ name: language.name, color: language.color?.slice(1) }),
         stars > 0 && el("span", { title: plural(stars, "star") }, `${stars < 1000 ? stars : `${(stars / 1000).toFixed(stars < 10000 ? 1 : 0)}k`} ${stars === 1 ? "star" : "stars"}`),
-        repo.isPrivate && el("span", {}, "private"), repo.isFork && el("span", {}, "fork"), repo.isArchived && el("span", { class: "wait" }, "archived"),
-        repo.pushedAt && el("span", {}, `pushed ${ago(repo.pushedAt, Date.now())}`)));
+        repo.isPrivate && el("span", {}, "private"),
+        repo.isFork && el("span", {}, "fork", parent && [" of ", el("a", { href: `/code/${parent.nameWithOwner}` }, parent.nameWithOwner)]),
+        repo.isArchived && el("span", { class: "wait" }, "archived"), more)];
   }
+
+  /** A repository in a list, which leads to its code. */
+  const repositoryRow = (repo) => el("a", { class: "row", href: `/code/${repo.nameWithOwner}` }, el("b", {}, repo.nameWithOwner),
+    repositoryFacts(repo, repo.pushedAt && el("span", {}, `pushed ${ago(repo.pushedAt, Date.now())}`)));
 
   /** The repositories `found`, with the rest by "Load more": `read` gives those after a place in the list. */
   function repositoryList(found, read, none) {
@@ -7285,6 +7289,11 @@
 
     const picker = refPicker(ref, () => once(`${api}/refs`), (name) => to(shown, name));
 
+    // What the repository is, asked for along with its files so that they are not moved by it.
+    const about = el("div", {});
+    const tell = () => once(`${api}/refs`).then((known) => { if (known.about) about.replaceChildren(...present(repositoryFacts(known.about))); }, () => {});
+    if (!named()) tell();
+
     // What is chosen in the tree.
     const head = el("header", { class: "about" });
     const body = el("div", { class: "what" });
@@ -7789,6 +7798,7 @@
       // Something else is gone to than where the page was left.
       if (push || top !== null) bound = null;
       shown = path;
+      if (!path && !about.firstChild) tell();
       masthead();
       document.title = `${path || repo} - ${at}`;
       if (!roomy()) box.classList.remove("turned");
@@ -7839,7 +7849,7 @@
       const heading = el("h1", { class: "crumbs", tabindex: "-1" }, parts.length ? el("a", { href: to("") }, repo) : repo,
         parts.flatMap((part, i) => [el("span", { class: "muted" }, " / "), i === parts.length - 1 ? part : el("a", { href: to(parts.slice(0, i + 1).join("/")) }, part)]));
       head.replaceChildren(...present([el("div", { class: "line" }, beside, heading,
-        ref && el("span", { class: "at-ref small muted" }, icon("branch"), " ", shortRef(ref)), facts), said, el("div", { class: "before" }, last, el("nav", { "aria-label": "Before this" },
+        ref && el("span", { class: "at-ref small muted" }, icon("branch"), " ", shortRef(ref)), facts), said, !path && about, el("div", { class: "before" }, last, el("nav", { "aria-label": "Before this" },
         el("a", { href: `/commits/${at}${String(query(path)) && `?${query(path)}`}` }, icon("past"), "History"),
         !path && el("a", { href: `/branches/${at}` }, icon("branch"), "Branches"),
         !path && el("a", { href: `/releases/${at}` }, icon("release"), "Releases"), ways))]));

@@ -299,7 +299,8 @@ function answer(url) {
   }
   if (at.endsWith("/people")) return ["babakks", "BagToad", "williammartin"];
   if (at.endsWith("/labels")) return [["bug", "d73a4a"], ["enhancement", "a2eeef"], ["gh-skill", "5319e7"]].map(([name, color]) => ({ name, color }));
-  if (at.endsWith("/refs")) return { default: "trunk", branches: ["babakks/expiring-tokens", "bagtoad/speed-up-skill-add", "trunk"], tags: ["v2.90.0", "v2.89.1", "v2.89.0"], more: true, canWrite: true };
+  if (at.endsWith("/refs")) return { about: { nameWithOwner: "cli/cli", description: "GitHub's official command line tool", isPrivate: true, isFork: true, isArchived: true, stargazerCount: 41200,
+    primaryLanguage: { name: "Go", color: "#00add8" }, parent: { nameWithOwner: "a-rather-long-owner/command-line-tool" } }, default: "trunk", branches: ["babakks/expiring-tokens", "bagtoad/speed-up-skill-add", "trunk"], tags: ["v2.90.0", "v2.89.1", "v2.89.0"], more: true, canWrite: true };
   if (at.endsWith("/latest")) return { sha: "c".repeat(40), message: "Speed up `gh skill install` with GraphQL batching", author: "BagToad", date: RUN.startedAt };
   if (at.endsWith("/rendered")) return { html: README };
   if (at.endsWith("/viewed")) return { viewed: [fixture.files[1].path], changed: [fixture.files[0].path] };

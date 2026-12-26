@@ -813,6 +813,7 @@ pub fn latest_checks(rollup: &mut Value) {
 /// name alone and gives 100 at once, so both ends are asked for ([`branches`]).
 pub const REFS: &str = r#"
 query($owner: String!, $name: String!) {
+  about: repository(owner: $owner, name: $name) { ...repositoryRow parent { nameWithOwner } }
   repository(owner: $owner, name: $name) {
     defaultBranchRef { name } viewerPermission isArchived
     branches: refs(refPrefix: "refs/heads/", first: 100) { totalCount nodes { name } }
