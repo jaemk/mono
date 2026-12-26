@@ -36,7 +36,7 @@ async fn find(
     if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
         return refusal;
     }
-    let sought = segment(&format!("{} repo:{}/{}", q.trim(), named.owner, named.repo));
+    let sought = encoded(&format!("{} repo:{}/{}", q.trim(), named.owner, named.repo));
     let path = format!("/search/code?per_page={FILES}&page={page}&q={sought}");
     let read = github::get_matched(&state, &session.token, &path).await;
     answer(&state, jar, read.map(|found| found_in(&found, page)))

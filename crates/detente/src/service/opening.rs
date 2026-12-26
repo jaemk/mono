@@ -15,7 +15,7 @@ async fn github_new_path(Path((owner, repo, branch)): Path<(String, String, Stri
     let named = Repo { owner, repo }.named();
     match named.ok() && end_path(&branch).is_some() {
         true => {
-            let (owner, repo, head) = (&named.owner, &named.repo, segment(&branch));
+            let (owner, repo, head) = (&named.owner, &named.repo, encoded(&branch));
             Redirect::to(&format!("/pr/{owner}/{repo}/new?head={head}")).into_response()
         }
         false => StatusCode::NOT_FOUND.into_response(),
@@ -106,7 +106,7 @@ async fn pushed(
     if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
         return refusal;
     }
-    let (at, by) = (named.repo_path(), segment(&session.login));
+    let (at, by) = (named.repo_path(), encoded(&session.login));
     let path = format!("{at}/activity?actor={by}&time_period=day&per_page=50");
     let done = match github::get(&state, &session.token, &path).await {
         Ok(done) => done,

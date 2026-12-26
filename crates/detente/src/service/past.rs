@@ -46,7 +46,7 @@ pub(super) fn ref_and_path(rest: &str) -> Option<String> {
     let at = ref_path(at)?;
     Some(match path.trim_matches('/') {
         "" => format!("?ref={at}"),
-        path => format!("?ref={at}&path={}", segment(path)),
+        path => format!("?ref={at}&path={}", encoded(path)),
     })
 }
 
@@ -74,7 +74,7 @@ async fn github_releases_path(Path(repo): Path<Repo>) -> Response {
 }
 
 async fn github_release_path(Path((owner, repo, tag)): Rest) -> Response {
-    let query = ref_path(&tag).map(|_| format!("?tag={}", segment(&tag)));
+    let query = ref_path(&tag).map(|_| format!("?tag={}", encoded(&tag)));
     moved("releases", Repo { owner, repo }, query)
 }
 
@@ -123,7 +123,7 @@ async fn history(
     }
     let path = match of.path.trim_matches('/') {
         "" => String::new(),
-        path => format!("&path={}", segment(path)),
+        path => format!("&path={}", encoded(path)),
     };
     let page = of.page.max(1);
     let path = format!(
@@ -239,7 +239,9 @@ async fn releases(
 ) -> Response {
     let named = repo.named();
     let which = match (&of.tag, of.id) {
-        (Some(tag), _) => ref_path(tag).map(|_| format!("/tags/{}", segment(tag))),
+        (Some(tag), _) => {
+            (ref_path(tag).and_then(|_| segment(tag))).map(|tag| format!("/tags/{tag}"))
+        }
         (None, Some(id)) => Some(format!("/{id}")),
         (None, None) => Some(format!("?per_page={RELEASES}&page={}", of.page.max(1))),
     };

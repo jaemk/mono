@@ -157,9 +157,14 @@ async fn runs(
         Some(None) => return refused(&state, jar, github::Error::NotFound),
         branch => branch.flatten(),
     };
-    if !named.ok() || !paged || head.is_some_and(|head| !commit_ok(head)) {
+    let workflow = match which.workflow.filter(|named| !named.is_empty()) {
+        Some(named) => segment(&named).map(|named| format!("/workflows/{named}")),
+        None => Some(String::new()),
+    };
+    let known = named.ok() && paged && head.is_none_or(commit_ok);
+    let Some(workflow) = workflow.filter(|_| known) else {
         return refused(&state, jar, github::Error::NotFound);
-    }
+    };
     if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
         return refusal;
     }
@@ -170,10 +175,6 @@ async fn runs(
     if which.page > 1 {
         of += &format!("&page={}", which.page);
     }
-    let workflow = which.workflow.filter(|named| !named.is_empty());
-    let workflow = workflow.map_or(String::new(), |named| {
-        format!("/workflows/{}", segment(&named))
-    });
     let runs = format!("{}/actions{workflow}/runs", named.repo_path());
     let paths: Vec<String> = (statuses.iter())
         .map(|status| format!("{runs}?per_page={LISTED}{status}{of}"))

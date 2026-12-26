@@ -3174,6 +3174,11 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
     act(json!({ "action": "label", "name": " ", "on": true }))
         .await
         .assert_status_bad_request();
+    // Their paths are of all the labels, and of the issue.
+    for name in [".", ".."] {
+        let refused = act(json!({ "action": "label", "name": name, "on": false })).await;
+        refused.assert_status_bad_request();
+    }
     // The id of a branch grows with its name.
     let long = format!("REF_{}", "k".repeat(400));
     act(json!({ "action": "delete_branch", "id": long }))
@@ -3914,6 +3919,7 @@ async fn workflow_runs_are_listed_read_and_approved_as_the_user() {
         ("/api/repo/o/r/runs?branch=a..b", 404),
         ("/api/repo/o/r/runs?page=0", 404),
         ("/api/repo/o/r/runs?page=21", 404),
+        ("/api/repo/o/r/runs?workflow=..", 404),
         ("/api/repo/o/../workflows", 404),
         ("/api/repo/o/../run/9", 404),
     ] {

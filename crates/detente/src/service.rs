@@ -314,7 +314,7 @@ fn listed_at(repo: &Repo, list: &str, q: &str) -> Response {
     }
     let issues = list == "issues" && !q.split_whitespace().any(|word| word == "is:pr");
     let of = if issues { "&issues=true" } else { "" };
-    let sought = segment(&format!("repo:{owner}/{name} {}", q.trim()));
+    let sought = encoded(&format!("repo:{owner}/{name} {}", q.trim()));
     Redirect::to(&format!("/search?q={sought}{of}")).into_response()
 }
 
@@ -359,12 +359,12 @@ async fn github_path_within(
 /// of a branch or tag (DWEB-57).
 async fn github_commit_path(Path((owner, repo, at)): Path<(String, String, String)>) -> Response {
     let named = Repo { owner, repo }.named();
-    match named.ok() && ref_path(&at).is_some() {
-        true => {
-            let (owner, repo, at) = (&named.owner, &named.repo, segment(&at));
+    match ref_path(&at).and_then(|_| segment(&at)) {
+        Some(at) if named.ok() => {
+            let (owner, repo) = (&named.owner, &named.repo);
             Redirect::to(&format!("/commit/{owner}/{repo}/{at}")).into_response()
         }
-        false => StatusCode::NOT_FOUND.into_response(),
+        _ => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
@@ -420,7 +420,7 @@ async fn github_file_path(Path((owner, repo, rest)): Path<(String, String, Strin
         (true, Some(at), path) => {
             let path = match path {
                 "" => String::new(),
-                path => format!("&path={}", segment(path)),
+                path => format!("&path={}", encoded(path)),
             };
             let (owner, repo) = (&named.owner, &named.repo);
             Redirect::to(&format!("/code/{owner}/{repo}?ref={at}{path}")).into_response()
@@ -687,7 +687,7 @@ async fn login(
 /// Where `signing_in` is started again, the same way and to the same page.
 fn again(signing_in: &SigningIn) -> String {
     let way = if signing_in.wide { "oauth" } else { "app" };
-    format!("/login?with={way}&next={}", segment(&signing_in.next))
+    format!("/login?with={way}&next={}", encoded(&signing_in.next))
 }
 
 #[derive(Deserialize)]
@@ -1765,7 +1765,7 @@ async fn latest(
     };
     let of = match path.trim_matches('/') {
         "" => String::new(),
-        path => format!("&path={}", segment(path)),
+        path => format!("&path={}", encoded(path)),
     };
     let path = format!("{}/commits?per_page=1{of}{at}", named.repo_path());
     let read = github::get(&state, &session.token, &path).await;
@@ -2357,28 +2357,28 @@ struct Suggestion {
     text: String,
 }
 
-/// `part` encoded as one segment of a url's path.
-fn segment(part: &str) -> String {
-    part.bytes()
+/// `text` encoded as a value of a url's query.
+fn encoded(text: &str) -> String {
+    text.bytes()
         .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'~' => (b as char).to_string(),
-            // A segment of dots alone would name another path.
-            b'.' if part.bytes().any(|b| b != b'.') => ".".into(),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'~' | b'.' => {
+                (b as char).to_string()
+            }
             _ => format!("%{b:02X}"),
         })
         .collect()
 }
 
+/// `part` encoded as one segment of a url's path, or none when it would name another path: `.` and
+/// `..` do, also when they are encoded.
+fn segment(part: &str) -> Option<String> {
+    (!["", ".", ".."].contains(&part)).then(|| encoded(part))
+}
+
 /// `path` encoded for a url, or none when a part of it would go elsewhere.
 fn url_path(path: &str) -> Option<String> {
-    let parts: Vec<&str> = path.split('/').collect();
-    if parts
-        .iter()
-        .any(|p| p.is_empty() || *p == "." || *p == "..")
-    {
-        return None;
-    }
-    Some(parts.into_iter().map(segment).collect::<Vec<_>>().join("/"))
+    let parts: Option<Vec<String>> = path.split('/').map(segment).collect();
+    parts.map(|parts| parts.join("/"))
 }
 
 /// `content` with its lines `start` to `end` (from 1) put in place of by `text`'s, keeping
@@ -3344,7 +3344,10 @@ async fn act(
             let done = match on {
                 true => github::post(&state, token, &path, json!({ "labels": [name] })).await,
                 false => {
-                    let named = segment(&name);
+                    // As another path, all of the labels would go.
+                    let Some(named) = segment(&name) else {
+                        return bad(jar, "This label can only be taken off at GitHub.");
+                    };
                     github::delete(&state, token, &format!("{path}/{named}")).await
                 }
             };
@@ -3816,10 +3819,17 @@ mod tests {
 
     #[test]
     fn label_names_are_one_segment_of_a_path() {
-        assert_eq!(segment("good first issue"), "good%20first%20issue");
-        assert_eq!(segment("a/b?c#d"), "a%2Fb%3Fc%23d");
-        assert_eq!(segment("v1.2"), "v1.2");
-        assert_eq!(segment(".."), "%2E%2E");
+        for (name, part) in [
+            ("good first issue", Some("good%20first%20issue")),
+            ("a/b?c#d", Some("a%2Fb%3Fc%23d")),
+            ("v1.2", Some("v1.2")),
+            ("...", Some("...")),
+            (".", None),
+            ("..", None),
+            ("", None),
+        ] {
+            assert_eq!(segment(name).as_deref(), part, "{name}");
+        }
     }
 
     #[test]
