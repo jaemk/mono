@@ -416,6 +416,7 @@ fn rerun(query: &str) -> Value {
         "statusContextCountsByState": [],
     });
     if query.contains("conclusion detailsUrl") {
+        assert!(query.contains("startedAt completedAt"));
         contexts["totalCount"] = 2.into();
         contexts["nodes"] = json!([check(1, "CANCELLED"), check(2, "SUCCESS")]);
     }

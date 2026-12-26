@@ -1088,3 +1088,7 @@ could not be read, and says which of them could not, with "Try again". Files mar
 ### DWEB-146
 To a screen reader each file is a heading, and a line's number says what was done to it ("Comment on removed line 9");
 where a line takes no comment, its sign is read.
+
+### DWEB-147
+A check that failed because others did is listed after them, though the base branch asks for it, and so is a job in its
+run: one that began when another of the same run had failed, as a job that waits for all the others does.

@@ -7619,14 +7619,14 @@ test("the first job that failed is opened on its failed step and its log, the re
   const step = (name, state) => ({ name, state, startedAt: "2026-12-20T01:00:00Z", completedAt: state === "PENDING" ? null : "2026-12-20T01:00:42Z" });
   const [build, lint] = JOBS;
   const steps = [step("Checkout", "SUCCESS"), step("Install", "SUCCESS"), step("Test", "FAILURE"), step("Upload", "SKIPPED")];
-  const jobs = [build, { ...lint, id: 31, name: "stopped", state: "CANCELLED", steps: [step("Test", "CANCELLED")] }, { ...lint, steps }, { ...lint, id: 32, name: "lint too", steps }];
+  const jobs = [build, { ...lint, id: 31, name: "stopped", state: "CANCELLED", steps: [step("Test", "CANCELLED")] }, { ...lint, id: 33, name: "gate", startedAt: "2026-12-20T03:04:10Z", completedAt: "2026-12-20T03:05:12Z", steps: [] }, { ...lint, steps }, { ...lint, id: 32, name: "lint too", steps }];
   const given = { "/api/repo/o/r/run/9": { run: aRun({ state: "FAILURE" }), jobs, gates: [], canWrite: false },
     "/api/repo/o/r/job/12/log": { lines: [...Array.from({ length: 80 }, (_, n) => `line ${n}`), "error: unused"] }, "/api/repo/o/r/job/32/log": { lines: ["error: here too"] } };
   const { view, window, asked } = await page("/run/o/r/9", given);
   await settle(window);
-  assert.equal(view.querySelector(".facts .chip").textContent, "failed: 2 of 4 jobs");
+  assert.equal(view.querySelector(".facts .chip").textContent, "failed: 3 of 5 jobs");
   assert.deepEqual([...view.querySelectorAll("details.card")].map((job) => [job.querySelector("summary").textContent.trim().split(" ").slice(0, -2).join(" "), job.open]),
-    [["lint failed", true], ["lint too failed", false], ["stopped cancelled", false], ["build passed", false]]);
+    [["lint failed", true], ["lint too failed", false], ["gate failed", false], ["stopped cancelled", false], ["build passed", false]]);
   // What passed is one line, after what went wrong and what the log says of it.
   const first = card(view, "lint");
   const rest = first.querySelector("details.quiet");
@@ -9433,6 +9433,20 @@ test("checks the base asks for are marked, labels have their color, and Copilot 
   view.querySelector("[aria-label='Ask Copilot to review again']").click();
   await settle(window);
   assert.deepEqual(sent.at(-1).body, { action: "reviewers", reviewers: ["copilot-pull-request-reviewer[bot]"] });
+});
+
+test("a check that failed for those before it in its run comes after them, though it is asked for", async () => {
+  const at = (minute) => `2026-12-20T01:${minute}:00Z`;
+  const run = (databaseId, name, of, from, to) => ({ __typename: "CheckRun", databaseId, name, status: "COMPLETED", conclusion: "FAILURE",
+    startedAt: at(from), completedAt: at(to), checkSuite: of && { workflowRun: { databaseId: of } } });
+  const rolled = (nodes) => ({ nodes: [{ commit: { statusCheckRollup: { state: "FAILURE", contexts: { totalCount: nodes.length, nodes } } } }] });
+  const p = pull({
+    commits: rolled([run(1, "gate", 5, 20, 21), run(2, "linux", 5, 10, 15), run(3, "other run", 6, 30, 31), run(4, "macos", 5, 12, 20), run(5, "of an app", null, 40, 41)]),
+    required: rolled([{ databaseId: 1, isRequired: true }, { databaseId: 3, isRequired: true }]),
+  });
+  const { view } = await page("/pr/o/r/7", answers(p, [file("a.rs")]));
+  assert.deepEqual([...card(view, "Checks").querySelectorAll(".check")].map((c) => c.firstChild.textContent),
+    ["other run failed required", "linux failed", "macos failed", "of an app failed", "gate failed required"]);
 });
 
 test("GitHub's own reviewer has the name GitHub shows", async () => {
