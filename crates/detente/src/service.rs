@@ -14,6 +14,7 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine,
 };
+use common::auth::{Limiter, CLIENT_IP_HEADER};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -71,6 +72,10 @@ pub fn init(config: Config) -> Result<State, String> {
             .map(|key| common::crypto::Key::parse(&format!("detente:{key}")))
             .collect(),
         reports: std::sync::Mutex::new((std::time::Instant::now(), 0)),
+        // As many as 3 pages send, and then one every 6 seconds.
+        reporting: Limiter::new(9.0, 6.0),
+        // Those behind one address sign in together at times: 15 of them, and then one every 4 seconds.
+        signing_in: Limiter::new(30.0, 2.0),
         config,
         http,
         refreshed: Default::default(),
@@ -550,6 +555,10 @@ async fn report(
     if !own_origin(&state, &headers) {
         return StatusCode::FORBIDDEN;
     }
+    // One address does not use up everyone's.
+    if !state.reporting.allow(address(&headers)) {
+        return StatusCode::TOO_MANY_REQUESTS;
+    }
     let now = std::time::Instant::now();
     {
         let mut reports = state.reports.lock().unwrap_or_else(|e| e.into_inner());
@@ -595,6 +604,21 @@ fn own_path(next: Option<String>) -> String {
     kept.unwrap_or("/").to_owned()
 }
 
+/// The address a request is from, as the proxy says it, which a client can not.
+fn address(headers: &HeaderMap) -> Option<&str> {
+    headers.get(CLIENT_IP_HEADER)?.to_str().ok()
+}
+
+/// The refusal of a step of `signing_in` when the address it is from took too many (DWEB-4).
+fn crowded(state: &State, headers: &HeaderMap, signing_in: &SigningIn) -> Option<Response> {
+    if state.signing_in.allow(address(headers)) {
+        return None;
+    }
+    let said = "Too many sign ins from where you are. Try again in a minute.";
+    let page = page_error(StatusCode::TOO_MANY_REQUESTS, said, &again(signing_in));
+    Some(([(header::RETRY_AFTER, "60")], page).into_response())
+}
+
 #[derive(Deserialize)]
 struct Login {
     next: Option<String>,
@@ -606,6 +630,7 @@ struct Login {
 async fn login(
     AxumState(state): AxumState<State>,
     Query(query): Query<Login>,
+    headers: HeaderMap,
     jar: CookieJar,
 ) -> Response {
     let random = || common::crypto::rand_bytes(32).map(|b| URL_SAFE_NO_PAD.encode(b));
@@ -643,6 +668,9 @@ async fn login(
         since: session::now(),
         wide,
     };
+    if let Some(refusal) = crowded(&state, &headers, &signing_in) {
+        return refusal;
+    }
     match session::put_signing_in(&state, jar, &signing_in) {
         Ok(jar) => (jar, Redirect::to(url.as_str())).into_response(),
         Err(e) => {
@@ -671,6 +699,7 @@ struct Callback {
 async fn callback(
     AxumState(state): AxumState<State>,
     Query(query): Query<Callback>,
+    headers: HeaderMap,
     jar: CookieJar,
 ) -> Response {
     let (signing_in, jar) = session::take_signing_in(&state, jar);
@@ -689,6 +718,10 @@ async fn callback(
             return (jar, page_error(StatusCode::BAD_REQUEST, said, &to)).into_response();
         }
     };
+    // Its cookie stays, so this page loaded again goes on with it.
+    if let Some(refusal) = crowded(&state, &headers, &signing_in) {
+        return refusal;
+    }
     let signed_in = async {
         let wide = signing_in.wide;
         let grant = github::exchange(&state, wide, &code, &signing_in.verifier).await?;

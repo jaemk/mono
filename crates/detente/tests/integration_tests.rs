@@ -4828,6 +4828,48 @@ async fn errors_in_the_page_are_reported_a_few_at_a_time() {
         .assert_status_unprocessable_entity();
 }
 
+/// DWEB-4, DWEB-51
+#[tokio::test]
+async fn one_address_takes_so_many_steps_of_a_sign_in_and_sends_so_many_reports() {
+    let (server, github) = site(ORIGIN).await;
+    let from = |path: &str, address: &'static str| {
+        // What a client says of its address is not believed.
+        let get = server.get(path).add_header("x-forwarded-for", "9.9.9.9");
+        get.add_header("fly-client-ip", address)
+    };
+    for _ in 0..30 {
+        let sent = from("/login", "1.2.3.4").await;
+        sent.assert_status(StatusCode::SEE_OTHER);
+    }
+    let sent = login(&server, "/pr/o/r/7").await;
+    let back = format!("/callback?code=good&state={}", sent["state"]);
+    for path in ["/login?with=app&next=/pr/o/r/7", &back] {
+        let refused = from(path, "1.2.3.4").await;
+        refused.assert_status(StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(refused.header("retry-after"), "60");
+        refused.assert_text_contains("Too many sign ins from where you are.");
+        refused.assert_text_contains("/login?with=app&amp;next=%2Fpr%2Fo%2Fr%2F7");
+    }
+    assert!(asked(&github, "token").is_empty());
+    // The same page goes on once it may.
+    let done = from(&back, "1.2.3.5").await;
+    assert_eq!(location(&done), "/pr/o/r/7");
+
+    let report = |address: &'static str| {
+        let post = server.post("/api/report").add_header("origin", ORIGIN);
+        let post = post.add_header("fly-client-ip", address);
+        post.json(&json!({ "message": "x is undefined" }))
+    };
+    for _ in 0..9 {
+        let sent = report("1.2.3.4").await;
+        sent.assert_status(StatusCode::NO_CONTENT);
+    }
+    let refused = report("1.2.3.4").await;
+    refused.assert_status(StatusCode::TOO_MANY_REQUESTS);
+    let other = report("1.2.3.5").await;
+    other.assert_status(StatusCode::NO_CONTENT);
+}
+
 /// DWEB-52
 #[tokio::test]
 async fn the_repositories_reached_are_listed_and_installing_is_asked_about_once() {

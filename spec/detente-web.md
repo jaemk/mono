@@ -29,7 +29,9 @@ for ten minutes and used once. `/callback` refuses an answer whose state is not 
 After signing in the user is at `next`, when it is a path of the site; of one too long for the
 cookie (2500 bytes) that is its page without the query. One that failed says why, and
 trying again is the same sign in to the same page. While still signed in, one that was cancelled or
-is over (the browser's back button leads to it) goes on to the page instead of failing.
+is over (the browser's back button leads to it) goes on to the page instead of failing. An address (as the proxy says
+it in `fly-client-ip`, an IPv6 one by its /64) may take 30 of these steps at once and one more every 2 seconds; more
+are answered 429 with a page that says so, and the sign in goes on when it is loaded again.
 
 ### DWEB-5
 There is no database. The session (login, tokens, and when it began) is in an encrypted
@@ -434,7 +436,8 @@ may hold several keys separated by commas: the first seals cookies and each open
 ### DWEB-51
 An error in the page that nothing caught is posted to `/api/report` (three a page at most):
 its message with paths cut out, the kind of page, and the place in the script. The server
-logs them, 30 a minute at most, cut short and on one line.
+logs them, 30 a minute at most, of which one address sends 9 at once and one more every 6 seconds, cut short and on
+one line.
 
 ### DWEB-52
 The first page lists the pull requests and issues opened lately in this browser (the last 30,

@@ -25,6 +25,10 @@ pub struct Resources {
     pub whole: tokio::sync::Semaphore,
     /// How many reports of errors in the page were logged in the minute under way (DWEB-51).
     pub reports: std::sync::Mutex<(std::time::Instant, u32)>,
+    /// The reports each address may still send (DWEB-51).
+    pub reporting: common::auth::Limiter,
+    /// The steps of a sign in each address may still take (DWEB-4).
+    pub signing_in: common::auth::Limiter,
     /// Sign ins since the server started (DWEB-56).
     pub counts: Counts,
 }
