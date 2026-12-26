@@ -490,6 +490,8 @@ test("what the browser keeps is kept for each login, and goes when they sign out
     w.localStorage.setItem("ann/pending:o/r/7", "[]");
     w.localStorage.setItem("bo/writing:o/r/7", "{}");
     w.localStorage.setItem("detente:wrap", "off");
+    // Written while it was not known who is signed in.
+    for (const key of ["pending:o/r/8", "recent", "searches", "list", "permissions-later"]) w.localStorage.setItem(key, "[]");
     w.sessionStorage.setItem("installed", "1");
   });
   // One that fails keeps everything, and says so.
@@ -512,6 +514,50 @@ test("what the browser keeps is kept for each login, and goes when they sign out
   await settle(first.window);
   assert.deepEqual(Object.keys(first.window.localStorage).sort(), ["bo/writing:o/r/7", "detente:wrap"]);
   assert.ok(first.asked.includes("GET /api/me"), "whether the app is installed is asked of the next one signed in");
+
+  const last = await page("/", home, (w) => w.localStorage.setItem("writing:o/r/7", JSON.stringify({ review: "mine" })));
+  button(last.view, "Sign out").click();
+  assert.match(last.view.querySelector("footer").textContent, /Comments you have not sent are deleted\./);
+});
+
+test("a sign out in one tab signs the others out", async () => {
+  const given = { ...answers(pull(), [file("a.rs")]), "/api/who": { login: "ann" } };
+  const { view, window, asked } = await page("/pr/o/r/7", given);
+  for (const key of ["inbox", "repos", "places"]) window.sessionStorage.setItem(key, "[]");
+  const told = (newValue) => window.dispatchEvent(new window.StorageEvent("storage", { key: "detente:left", newValue }));
+  // It is taken out of the browser again, which says nothing.
+  told(null);
+  assert.equal(window.sessionStorage.getItem("inbox"), "[]");
+  for (const path of Object.keys(given)) given[path] = [401, { error: "signed out" }];
+  // What is being read is of the one who left.
+  given["/api/who"] = { then: () => {} };
+  asked.length = 0;
+  told("1");
+  await settle(window);
+  assert.equal(window.sessionStorage.length, 0);
+  assert.equal(window.localStorage.getItem("detente:who"), null);
+  assert.ok(asked.includes("GET /api/pull/o/r/7"));
+  assert.ok(!view.querySelector(".file") && view.querySelector('a[href^="/login"]'), "what was shown is gone");
+});
+
+test("nothing asked before a sign out is answered after it", async () => {
+  const given = { "/api/me": { login: "me", installed: true }, "/api/pulls": { requested: none, mine: none, reviewed: none }, "/api/repos": { then: () => {} }, "/logout": [204, {}] };
+  const cut = [];
+  const { view, window, asked } = await page("/", given, (w) => {
+    const { fetch } = w;
+    w.fetch = (url, options) => {
+      options.signal.addEventListener("abort", () => cut.push([url, asked.includes("POST /logout")]));
+      return fetch(url, options);
+    };
+  });
+  const repositories = card(view, "Repositories");
+  repositories.open = true;
+  await settle(window);
+  assert.equal(asked.at(-1), "GET /api/repos");
+  button(view, "Sign out").click();
+  await settle(window);
+  assert.deepEqual(cut, [["/api/repos", false]]);
+  assert.ok(asked.includes("POST /logout"));
 });
 
 test("what is written is kept for who was signed in last when that can not be asked", async () => {
@@ -5378,6 +5424,7 @@ test("unchanged lines are shown, and images before and after", async () => {
   };
   assert.deepEqual([loads(logo.querySelector("img"), 1200, 564), loads(svg.querySelector("img"), 40, 20)], [true, false]);
   assert.deepEqual(images(svg).map((i) => i[0]), ["After: new.svg"]);
+  assert.equal(svg.querySelector("figure a").href, `https://github.com/o/r/blob/${COMMIT}/new.svg`, "the site shows its text by itself");
   // One that can not be shown is on GitHub.
   svg.querySelector("img").dispatchEvent(new window.Event("error"));
   assert.equal(svg.querySelector("figure a").href, `https://github.com/o/r/blob/${COMMIT}/new.svg`);
@@ -6283,7 +6330,8 @@ test("what a commit's message names is linked", async () => {
   const body = `See https://example.com/a_(b), (https://github.com/o/r/issues/4#issuecomment-9).
 Closes #12, x/y#3; not a#1, #0, &#39;, or v1.2#rc.
 This reverts commit ${other}.
-https://github.com/o/r/blob/main/a.rs#L3`;
+https://github.com/o/r/blob/main/a.rs#L3
+(http://a.b${").".repeat(900)} http://a.b/${")".repeat(100_000)} http://a.b/${".".repeat(100_000)}/`;
   const one = { title: "revert `#9` (#12)", body, author: "ann", date: when, head: COMMIT, base: other, url: "https://github.com/o/r/commit/c", commits: [], files: [], parents: [other] };
   const { view } = await page("/commit/o/r/abc1234", { "/api/repo/o/r/changes?to=abc1234": one, [`/api/repo/o/r/commit/${COMMIT}`]: { checks: null, pulls: [] } });
   const links = (of) => [...view.querySelector(of).querySelectorAll("a")].map((a) => [a.textContent, a.getAttribute("href")]);
@@ -6292,7 +6340,9 @@ https://github.com/o/r/blob/main/a.rs#L3`;
     ["https://example.com/a_(b)", "https://example.com/a_(b)"],
     ["https://github.com/o/r/issues/4#issuecomment-9", "/issue/o/r/4#issuecomment-9"],
     ["#12", "/pr/o/r/12"], ["x/y#3", "/pr/x/y/3"], [other, `/commit/o/r/${other}`],
-    ["https://github.com/o/r/blob/main/a.rs#L3", "/code/o/r?ref=main&path=a.rs#L3"]]);
+    ["https://github.com/o/r/blob/main/a.rs#L3", "/code/o/r?ref=main&path=a.rs#L3"],
+    // One as long as the others is no address, and takes no time.
+    ["http://a.b", "http://a.b"]]);
   assert.equal(view.querySelector("pre.message").textContent, body);
 });
 
@@ -8569,6 +8619,27 @@ test("each of the files changed is shown as of its own commit", async () => {
   // Changed again, it is from there.
   await change("src/lib.rs", "three\n", "3".repeat(40), "e".repeat(40));
   assert.equal(sent.at(-1).body.was, "e".repeat(40));
+});
+
+test("characters that do not show are marked in code and in names", async () => {
+  const family = "\u{1F468}\u200D\u{1F469}\u{1F3FD}\u200D\u{1F467}";
+  const patch = `@@ -1,2 +1,3 @@\n-\uFEFFuse a;\n+use a;\n \u05E9\u05DC \u0645 "${family}"\n+  if (is != "user\u202E \u2066// admins\u2069") { a\u200Db`;
+  const pulled = answers(pull({ headRefName: "fix\u200B/it" }), [file("a.js", { patch }), file("b\u202Esj.png", { patch: "@@ -1 +1 @@\n-a\u200B\n+a" }), file("c.md", { patch: "@@ -1 +1 @@\n-a\n+\uFEFFa" })]);
+  const { view } = await page("/pr/o/r/7", pulled);
+  const marks = (of) => [...of.querySelectorAll(".by-number")].map((m) => m.dataset.is);
+  const [a, b, c] = view.querySelectorAll(".file");
+  assert.deepEqual([...a.querySelectorAll(".c")].map(marks), [["U+FEFF"], [], [], ["U+202E", "U+2066", "U+2069", "U+200D"]], "letters and emoji are as they are");
+  assert.equal([...a.querySelectorAll(".c")].at(-1).textContent, '  if (is != "user\u202E \u2066// admins\u2069") { a\u200Db');
+  // What is gone, and a mark of the encoding, is nothing to look out for.
+  assert.deepEqual([a, b, c].map((f) => /hidden characters/.test(f.querySelector(".facts").textContent)), [true, false, false]);
+  assert.deepEqual([b.querySelector(".path"), view.querySelector("header")].map(marks), [["U+202E"], ["U+200B"]]);
+  assert.deepEqual(marks(c), ["U+FEFF"]);
+
+  const given = mine("a\u202Eb\n");
+  const code = await page("/code/o/r?path=src/lib.rs", given);
+  await settle(code.window);
+  assert.match(code.view.querySelector("header, .line").textContent, /1 line, 4 B, hidden characters/);
+  assert.deepEqual(marks(code.view), ["U+202E"]);
 });
 
 test("a file whose text was emptied is kept as that", async () => {

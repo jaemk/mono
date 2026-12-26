@@ -414,7 +414,7 @@ async fn graphql(
 fn rerun(query: &str) -> Value {
     assert!(query.contains("checkRunCountsByState { state count }"));
     let check = |run: u32, went: &str| {
-        let of = json!({ "databaseId": run, "event": "push", "workflow": { "name": "ci" } });
+        let of = json!({ "databaseId": run, "event": "push", "workflow": { "id": "W1" } });
         json!({
             "__typename": "CheckRun", "name": "test", "status": "COMPLETED", "conclusion": went,
             "checkSuite": { "workflowRun": of },
@@ -427,6 +427,7 @@ fn rerun(query: &str) -> Value {
     });
     if query.contains("conclusion detailsUrl") {
         assert!(query.contains("startedAt completedAt"));
+        assert!(query.contains("workflowRun { databaseId event workflow { id } }"));
         contexts["totalCount"] = 2.into();
         contexts["nodes"] = json!([check(1, "CANCELLED"), check(2, "SUCCESS")]);
     }
@@ -1049,6 +1050,12 @@ async fn contents(
             json!({ "content": "", "encoding": "none", "size": 2_000_000, "path": "huge.rs" }),
         )
         .into_response();
+    }
+    // A mebibyte of lines.
+    if uri.path().ends_with("long.rs") {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let lines = STANDARD.encode("a\n".repeat(512 * 1024));
+        return Json(json!({ "content": lines })).into_response();
     }
     // GitHub wraps its base64 in lines.
     Json(json!({
@@ -1785,6 +1792,11 @@ async fn large_files_are_refused_and_the_larger_reads_are_counted() {
             .await
             .assert_status(StatusCode::TOO_MANY_REQUESTS);
     }
+    let one = json!({ "path": "a.rs", "start": 1, "end": 1, "text": "x" });
+    let commit = json!({ "commit": commit, "items": [one] });
+    write(&server, "/api/pull/o/r/7/suggestions", commit)
+        .await
+        .assert_status(StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(asked(&github, "variables").len(), 117, "none sent on");
     // Other reads go on.
     server.get("/api/pulls").await.assert_status_ok();
@@ -1846,7 +1858,8 @@ async fn what_does_not_wait_for_another_answer_is_asked_for_at_once() {
     let (server, github) = site(ORIGIN).await;
     sign_in(&server).await;
     let one = |path: &str| json!({ "path": path, "start": 2, "end": 2, "text": "x" });
-    let applied = json!({ "commit": "c".repeat(40), "items": [one("a.rs"), one("b.rs")] });
+    let six = ["a", "b", "c", "d", "e", "f"].map(one);
+    let applied = json!({ "commit": "c".repeat(40), "items": six });
     for (path, body, most) in [
         // The run, its jobs, and what the reader may do.
         ("/api/repo/o/r/run/5", None, 3),
@@ -1857,7 +1870,8 @@ async fn what_does_not_wait_for_another_answer_is_asked_for_at_once() {
         // The pages after the first.
         ("/api/pull/o/r/7/commits", None, 2),
         ("/api/repo/o/many/labels", None, 19),
-        ("/api/pull/o/r/7/suggestions", Some(applied), 2),
+        // Not all of the files that suggestions change.
+        ("/api/pull/o/r/7/suggestions", Some(applied), 4),
     ] {
         {
             let mut fake = github.lock().unwrap();
@@ -2013,7 +2027,11 @@ async fn a_token_github_no_longer_takes_signs_out() {
     let pulls = server.get("/api/pulls").await;
     pulls.assert_status_unauthorized();
     pulls.assert_json(&json!({ "error": "signed out", "kind": "signed_out", "wider": false }));
-    server.get("/api/me").await.assert_status_unauthorized();
+    // DWEB-46: the files the browser holds go with it.
+    assert_eq!(pulls.header("clear-site-data"), "\"cache\"");
+    let me = server.get("/api/me").await;
+    me.assert_status_unauthorized();
+    assert_eq!(me.maybe_header("clear-site-data"), None, "nothing is over");
 }
 
 /// DWEB-8
@@ -2124,6 +2142,32 @@ async fn signing_out_ends_the_token_and_only_from_the_site() {
         [json!({ "access_token": "first" })]
     );
     server.get("/api/me").await.assert_status_unauthorized();
+}
+
+/// DWEB-9
+#[tokio::test]
+async fn signing_out_with_an_expired_token_ends_the_one_that_follows_it() {
+    let (server, github) = site(ORIGIN).await;
+    github.lock().unwrap().expires_in = 1;
+    let sent = login(&server, "/").await;
+    let back = callback(&server, "good", &sent["state"]).await;
+    let old = back.cookie("detente");
+    // The one that a request sent just before it got, too.
+    let read = async { server.get("/api/pulls").add_cookie(old.clone()).await };
+    let out = server.post("/logout").add_cookie(old.clone());
+    let out = async { out.add_header("origin", ORIGIN).await };
+    let (read, out) = tokio::join!(read, out);
+    read.assert_status_ok();
+    out.assert_status(StatusCode::NO_CONTENT);
+    assert_eq!(
+        asked(&github, "token").len(),
+        2,
+        "the sign in and one refresh"
+    );
+    assert_eq!(
+        asked(&github, "revoke"),
+        [json!({ "access_token": "second" })]
+    );
 }
 
 /// A change sent by the site's own page.
@@ -2966,6 +3010,13 @@ async fn suggestions_ranges_reviews_and_comments_are_changed_as_the_user() {
             .assert_status_bad_request();
     }
     assert_eq!(asked(&github, "mutation").len(), 2);
+    // Files of 11 MiB together are too much to hold for one commit (DWEB-38).
+    let long: Vec<Value> = (1..=11)
+        .map(|n| item(&format!("{n}/long.rs"), 1, 1, "b"))
+        .collect();
+    let refused = write(&server, to, batch(&long)).await;
+    refused.assert_status_bad_request();
+    refused.assert_text_contains("too large for one commit");
 
     let range = json!({
         "body": "both", "path": "a.rs", "line": 4, "start_line": 2, "side": "RIGHT", "commit": commit,
@@ -3123,6 +3174,11 @@ async fn pull_requests_are_merged_labeled_and_watched_as_the_user() {
     act(json!({ "action": "label", "name": " ", "on": true }))
         .await
         .assert_status_bad_request();
+    // Their paths are of all the labels, and of the issue.
+    for name in [".", ".."] {
+        let refused = act(json!({ "action": "label", "name": name, "on": false })).await;
+        refused.assert_status_bad_request();
+    }
     // The id of a branch grows with its name.
     let long = format!("REF_{}", "k".repeat(400));
     act(json!({ "action": "delete_branch", "id": long }))
@@ -3863,6 +3919,7 @@ async fn workflow_runs_are_listed_read_and_approved_as_the_user() {
         ("/api/repo/o/r/runs?branch=a..b", 404),
         ("/api/repo/o/r/runs?page=0", 404),
         ("/api/repo/o/r/runs?page=21", 404),
+        ("/api/repo/o/r/runs?workflow=..", 404),
         ("/api/repo/o/../workflows", 404),
         ("/api/repo/o/../run/9", 404),
     ] {
@@ -4035,22 +4092,33 @@ async fn files_are_read_at_a_commit_and_images_sandboxed() {
     let (server, github) = site(ORIGIN).await;
     sign_in(&server).await;
     let commit = "c".repeat(40);
-    let svg = server
-        .get(&format!(
-            "/api/pull/o/r/7/raw?path=img/a%20b.svg&ref={commit}"
-        ))
-        .await;
+    let drawing = format!("/api/pull/o/r/7/raw?path=img/a%20b.svg&ref={commit}");
+    let svg = server.get(&drawing).await;
     svg.assert_status_ok();
     assert_eq!(svg.header("content-type"), "image/svg+xml");
     assert_eq!(
         svg.header("content-security-policy"),
-        "sandbox; default-src 'none'"
+        "sandbox; default-src 'none'; frame-ancestors 'none'"
     );
     assert_eq!(svg.header("x-content-type-options"), "nosniff");
+    let plain = "text/plain; charset=utf-8";
     let text = server
         .get(&format!("/api/pull/o/r/7/raw?path=src/a.rs&ref={commit}"))
         .await;
-    assert_eq!(text.header("content-type"), "text/plain; charset=utf-8");
+    assert_eq!(text.header("content-type"), plain);
+    // An svg is a picture only within a page, others by themselves too.
+    let branch = "/api/repo/o/r/raw?path=a.SVG&ref=main";
+    let photo = "/api/repo/o/r/raw?path=a.png&ref=main";
+    for (path, shown, kind) in [
+        (drawing.as_str(), "image", "image/svg+xml"),
+        (&drawing, "document", plain),
+        (branch, "document", plain),
+        (photo, "document", "image/png"),
+    ] {
+        let sent = server.get(path).add_header("sec-fetch-dest", shown).await;
+        assert_eq!(sent.header("content-type"), kind, "{path} {shown}");
+        assert_eq!(sent.header("vary"), "sec-fetch-dest");
+    }
     let read = format!("/repos/o/r/contents/img/a%20b.svg?ref={commit}");
     assert_eq!(asked(&github, "contents")[0], json!(read));
     for query in ["path=../x&ref=", "path=a.rs&ref=main"] {
@@ -4359,6 +4427,11 @@ async fn the_first_page_says_what_the_site_is_until_signed_in() {
     }
     let about = server.get("/about").await.text();
     assert!(about.contains("What is stored") && about.contains("settings/apps/authorizations"));
+    for page in [&text, &about] {
+        assert!(
+            page.contains("no database") && page.contains("log") && page.contains("IP address")
+        );
+    }
     assert!(about.contains(&format!("href=\"{ORIGIN}/about\"")) && !about.contains("{{"));
 
     sign_in(&server).await;
@@ -4764,6 +4837,48 @@ async fn errors_in_the_page_are_reported_a_few_at_a_time() {
     bare.json(&json!({ "page": "pr" }))
         .await
         .assert_status_unprocessable_entity();
+}
+
+/// DWEB-4, DWEB-51
+#[tokio::test]
+async fn one_address_takes_so_many_steps_of_a_sign_in_and_sends_so_many_reports() {
+    let (server, github) = site(ORIGIN).await;
+    let from = |path: &str, address: &'static str| {
+        // What a client says of its address is not believed.
+        let get = server.get(path).add_header("x-forwarded-for", "9.9.9.9");
+        get.add_header("fly-client-ip", address)
+    };
+    for _ in 0..30 {
+        let sent = from("/login", "1.2.3.4").await;
+        sent.assert_status(StatusCode::SEE_OTHER);
+    }
+    let sent = login(&server, "/pr/o/r/7").await;
+    let back = format!("/callback?code=good&state={}", sent["state"]);
+    for path in ["/login?with=app&next=/pr/o/r/7", &back] {
+        let refused = from(path, "1.2.3.4").await;
+        refused.assert_status(StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(refused.header("retry-after"), "60");
+        refused.assert_text_contains("Too many sign ins from where you are.");
+        refused.assert_text_contains("/login?with=app&amp;next=%2Fpr%2Fo%2Fr%2F7");
+    }
+    assert!(asked(&github, "token").is_empty());
+    // The same page goes on once it may.
+    let done = from(&back, "1.2.3.5").await;
+    assert_eq!(location(&done), "/pr/o/r/7");
+
+    let report = |address: &'static str| {
+        let post = server.post("/api/report").add_header("origin", ORIGIN);
+        let post = post.add_header("fly-client-ip", address);
+        post.json(&json!({ "message": "x is undefined" }))
+    };
+    for _ in 0..9 {
+        let sent = report("1.2.3.4").await;
+        sent.assert_status(StatusCode::NO_CONTENT);
+    }
+    let refused = report("1.2.3.4").await;
+    refused.assert_status(StatusCode::TOO_MANY_REQUESTS);
+    let other = report("1.2.3.5").await;
+    other.assert_status(StatusCode::NO_CONTENT);
 }
 
 /// DWEB-52

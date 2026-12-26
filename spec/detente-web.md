@@ -29,7 +29,9 @@ for ten minutes and used once. `/callback` refuses an answer whose state is not 
 After signing in the user is at `next`, when it is a path of the site; of one too long for the
 cookie (2500 bytes) that is its page without the query. One that failed says why, and
 trying again is the same sign in to the same page. While still signed in, one that was cancelled or
-is over (the browser's back button leads to it) goes on to the page instead of failing.
+is over (the browser's back button leads to it) goes on to the page instead of failing. An address (as the proxy says
+it in `fly-client-ip`, an IPv6 one by its /64) may take 30 of these steps at once and one more every 2 seconds; more
+are answered 429 with a page that says so, and the sign in goes on when it is loaded again.
 
 ### DWEB-5
 There is no database. The session (login, tokens, and when it began) is in an encrypted
@@ -49,8 +51,10 @@ before it had the new cookie. One login's refresh does not hold up another's. Wh
 cookie is cleared.
 
 ### DWEB-9
-`POST /logout` revokes the token and clears the cookie. It needs the site's own `Origin`. The page
-asks first when comments not sent yet are kept in the browser, as they go with the sign in. Without an
+`POST /logout` revokes the token and clears the cookie. A token that has expired is refreshed first and the new one
+revoked, as its refresh token would go on working. It needs the site's own `Origin`. The page
+asks first when comments not sent yet are kept in the browser, as they go with the sign in. It waits for what is being
+sent and drops what is being read, whose answer could sign in again. Without an
 answer it says that they may still be signed in; to sign out again does no harm.
 
 ## Reading
@@ -60,7 +64,8 @@ GitHub is asked as the signed in user, so what is shown is what both they and th
 read. The api answers 404 for what GitHub does not find and 502 with GitHub's message for its
 other errors, an answer cut short and an organization's single sign on or list of allowed addresses
 among them. A repository that was renamed or moved is read and
-written where it now is.
+written where it now is. A name that would make the address asked for another one (`.` and `..`, of a file, a ref, a
+workflow, or a label taken off) is refused.
 
 ### DWEB-10
 The first page lists the open pull requests waiting for the user's review, their own, and the
@@ -273,7 +278,8 @@ the checks, reviewers, and merge box are shown again when one changes, the card 
 opened and what was said under a check, while it is shown, the field being written in, and a question of
 the merge box or of dismissing a review: what is around that is drawn once it is answered.
 Of a workflow run more than once for the same commit by the same event only the last run's checks are
-shown and counted, though GitHub counts the cancelled ones of the run before as failed.
+shown and counted, though GitHub counts the cancelled ones of the run before as failed. Two workflows of one name are
+two.
 
 ### DWEB-32
 The "N unchanged lines" row before a hunk, one line high with the hunk's heading, shows those
@@ -292,7 +298,8 @@ as one, unless the two share less than a third of their words.
 
 ### DWEB-34
 An image file shows its base and head versions side by side, or on a phone one over the other where they are wide,
-served by the site from GitHub in a sandbox. A tap opens one by itself, at its own size. One with a diff (an svg)
+served by the site from GitHub in a sandbox. A tap opens one by itself, at its own size, and an svg on GitHub: by itself
+the site sends one as text, as it can look like a page of the site. One with a diff (an svg)
 shows the diff, with "Show image" for the pictures. The base version is of the commit the changes start at (`/base`,
 the merge base), not of what the base branch has since. A range's files and those of a commit or comparison (DWEB-57) show theirs too.
 One that fails to load is a link to GitHub.
@@ -316,9 +323,11 @@ there offers the notifications and searching when held.
 ### DWEB-38
 The server reads no more than it shows: a file over 10 MiB is answered 413, as is an answer of
 GitHub's over 16 MiB, and only the last 256 KiB of a job's log is asked for and kept. A file is
-passed on as it arrives, not kept whole. Two repositories' trees are read at once, other readers
-waiting, and one over 24 MiB is as one GitHub cuts short. Each login may make 120 of the larger
-reads (files, logs, searches, ranges) a minute; more are answered 429 with `Retry-After`.
+passed on as it arrives, not kept whole. What is held whole until its answer is made (a repository's tree, a file as
+GitHub renders it, a pull request's diff, the files that suggestions change) is held for two readers at once, others
+waiting. A tree over 24 MiB is as one GitHub cuts short, and suggestions whose files are more than 10 MiB together
+are refused. Each login may make 120 of the larger reads (files, logs, searches, ranges, and commits of suggestions) a
+minute; more are answered 429 with `Retry-After`.
 
 ### DWEB-39
 The menu at a file's head (DWEB-107) has "Comment on file", which starts a thread on the file as a whole
@@ -375,14 +384,18 @@ open thread on outdated code is counted apart from the open ones the bar goes th
 ### DWEB-45
 Signed out, `/` says what the site is, what it keeps, and what it may do, with screenshots and
 a link to sign in; `/about` says what is stored, what the GitHub App's permissions are for, how
-to take its access away, and where to report a problem. Any other page signed out names what it is of,
+to take its access away, and where to report a problem. Both say that the server's log has the path of each request,
+which names the repository and what is opened of it, and the IP address it came from. Any other page signed out names what it is of,
 with the sign in that comes back to it and the same thing on GitHub. Both may be listed by search engines
 and carry Open Graph tags; every other page stays `noindex`. Signed in, `/` is the app.
 
 ### DWEB-46
 What the browser keeps (comments being written, comments pending for a review) is kept under
-the login signed in (`/api/who`), and removed when they sign out, with the files it holds: one
-read at a commit is `max-age` a day. Signing out asks first when comments not sent or changes to files not
+the login signed in (`/api/who`), and removed when they sign out, as is what was kept before it was known who
+they are, with the files it holds: one
+read at a commit is `max-age` a day. Those go too when the session ends otherwise (a 401 to a request that had one).
+The other tabs drop what they show and what they learned in the visit. Settings of the display and what is kept for
+other logins stay. Signing out asks first when comments not sent or changes to files not
 committed would go, and names which.
 
 ### DWEB-47
@@ -425,7 +438,8 @@ may hold several keys separated by commas: the first seals cookies and each open
 ### DWEB-51
 An error in the page that nothing caught is posted to `/api/report` (three a page at most):
 its message with paths cut out, the kind of page, and the place in the script. The server
-logs them, 30 a minute at most, cut short and on one line.
+logs them, 30 a minute at most, of which one address sends 9 at once and one more every 6 seconds, cut short and on
+one line.
 
 ### DWEB-52
 The first page lists the pull requests and issues opened lately in this browser (the last 30,
@@ -818,7 +832,8 @@ a flag is not cut at its dashes, and the line that folds a `<details>` is as tal
 ### DWEB-95
 A commit's message, and the title of the page of a commit, pull request, issue, or run, link what they
 name, as GitHub does: addresses, `#12` and `owner/name#12`, and other commits by their whole SHA. Those
-with a page here open it. Addresses are links in a job's log and in what a check notes, too.
+with a page here open it. Addresses are links in a job's log and in what a check notes, too. One of more than
+2,000 characters stays text.
 
 ### DWEB-96
 `/user/LOGIN` is the page of a person or an organization: their name, picture, and what they say of
@@ -873,7 +888,7 @@ review's box drops the one begun and its comments, asked about first, with how m
 ### DWEB-101
 Requests to GitHub for one answer are made at once where none needs what another says: the lists of the first page,
 the pages of a list after its first, the runs in each state, a run with its jobs, what is below a pull request and
-on top of it, and the files that suggestions change.
+on top of it, and the files that suggestions change, four at a time.
 
 ### DWEB-102
 A list read again, as it is when it is gone back to, stays as it is on the screen until the new one is
@@ -1121,3 +1136,9 @@ run: one that began when another of the same run had failed, as a job that waits
 ### DWEB-148
 The magnifying glass over a file's lines, and over a log, finds text in it as in the changes (DWEB-110), also in the
 earlier lines of a log that are not shown yet: an app on the home screen has no other way to.
+
+### DWEB-149
+A character of code, or of the name of a file or a branch, that does not show or that turns the text around it (U+061C,
+U+200B to U+200F, U+202A to U+202E, U+2060 to U+2069, U+FEFF) is marked by its number and turns nothing, but for the
+one that joins two emoji. It is copied with the code. A file that has any, other than a mark of its encoding, says
+"hidden characters" in its head: a changed one when they are in the lines it has now.

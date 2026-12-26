@@ -576,6 +576,10 @@ mark.w { border-radius: 2px; }
 .del mark.w { background: light-dark(#f7b3b0, #8a2a2e); }
 .add { background: var(--add); }
 .del { background: var(--del); }
+/* A character that does not show, in a box of its own, so that it turns nothing around it. */
+.by-number { display: inline-block; text-indent: 0; border-radius: 3px; background: var(--wait); line-height: 1.2; }
+.by-number, mark.w .by-number { color: var(--bg); }
+.by-number::before { content: attr(data-is); padding: 0 3px; font: 600 0.8em ui-monospace, monospace; }
 /* Not of the diff: shown from the file. */
 .ln.far { background: var(--panel); }
 .gap {

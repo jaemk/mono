@@ -488,14 +488,18 @@
     const off = () => window.navigator.onLine === false;
     const unsent = off();
     const patience = new window.AbortController();
+    unanswered.add(patience);
     const late = window.setTimeout(() => patience.abort(), options.method === "POST" ? 120000 : 60000);
     return window.fetch(path, { ...options, signal: patience.signal }).then(versioned, () => {
       throw new Error(unsent || (off() && lost === UNREACHED) ? "You are offline." : lost);
     }).finally(() => {
       window.clearTimeout(late);
+      unanswered.delete(patience);
       asks(-1);
     });
   };
+  /** What ends each request that is not answered yet. */
+  const unanswered = new Set();
   /** The version of this script, as the document names it (DWEB-41). */
   const version = new URLSearchParams(document.querySelector('script[src^="/app.js"]')?.getAttribute("src").split("?")[1]).get("v");
   /** Whether the site has a newer version than this page. */
@@ -890,8 +894,16 @@
   const counts = (of) => el("span", { class: "counts" },
     (of.additions > 0 || !of.deletions) && el("span", { class: "good" }, `+${of.additions}`),
     of.deletions > 0 && [of.additions > 0 && " ", el("span", { class: "bad" }, `-${of.deletions}`)]);
+  /** A character that does not show, or turns the text around it, other than what joins two emoji. */
+  const UNSHOWN = /([\u061C\u200B\u200C\u200E\u200F\u202A-\u202E\u2060-\u2069\uFEFF]|\u200D(?<!\p{Extended_Pictographic}[\uFE0F\u{1F3FB}-\u{1F3FF}]?\u200D)|\u200D(?!\p{Extended_Pictographic}))/u;
+  /** `text`, of code or a name, with its hidden characters marked by their number, and turning nothing (DWEB-149). */
+  const bared = (text) => (UNSHOWN.test(text) ? text.split(UNSHOWN).filter(Boolean) : [text]).map((part) => (UNSHOWN.test(part)
+    ? el("span", { class: "by-number", "data-is": `U+${part.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}` }, part) : part));
+  /** Says of a file with `lines` whether they have any: a mark of its encoding at a line's start is none. */
+  const hides = (lines) => lines.some((line) => UNSHOWN.test(line.replace(/^\uFEFF/, "")))
+    && el("span", { class: "wait", title: "They can make code read otherwise than it runs, and are marked by their number." }, "hidden characters");
   /** `name`, a branch's or a path's, or a sentence with one, which a line ends after a part of rather than within. */
-  const parted = (name) => name.split(/(?<=[/_.-])(?!\.*$)/).flatMap((word, i) => (i ? [el("wbr", {}), word] : [word]));
+  const parted = (name) => name.split(/(?<=[/_.-])(?!\.*$)/).flatMap((word, i) => (i ? [el("wbr", {}), ...bared(word)] : bared(word)));
   /** A file's path, its name told from its directories, which breaks where a word in it ends. */
   function filePath(path) {
     const name = path.lastIndexOf("/") + 1;
@@ -931,6 +943,17 @@
   /** A title, with what it has between backticks as code, and what it names as links where `linking`. */
   const titled = (text, linking = false) => text.split(/(`[^`]+`)/).filter(Boolean)
     .flatMap((part) => (/^`[^`]+`$/.test(part) ? el("code", {}, part.slice(1, -1)) : linking ? leading(part) : part));
+  /** Address `name` without what ends the sentence, or shuts the brackets it is in. */
+  function addressIn(name) {
+    let unopened = name.split(")").length - name.split("(").length;
+    let end = name.length;
+    for (;;) {
+      while (".,;:!?*".includes(name[end - 1])) end -= 1;
+      if (unopened <= 0 || name[end - 1] !== ")") return name.slice(0, end);
+      unopened -= 1;
+      end -= 1;
+    }
+  }
   /**
    * Plain `text` with its addresses as links and, unless `only` those, what it names of the
    * repository shown: `#12`, `owner/name#12`, and commits by their whole SHA (DWEB-95).
@@ -942,9 +965,9 @@
     let from = 0;
     for (const { 0: name, index } of text.matchAll(found)) {
       const address = name.startsWith("http");
-      // What ends the sentence, or shuts the brackets it is in, is not of the address.
-      let said = address ? name.replace(/[.,;:!?*]+$/, "") : name;
-      while (address && said.endsWith(")") && said.split(")").length > said.split("(").length) said = said.slice(0, -1).replace(/[.,;:!?*]+$/, "");
+      // None that anybody goes to is this long.
+      if (name.length > 2000) continue;
+      const said = address ? addressIn(name) : name;
       const at = repoShown();
       const path = address ? here(said) : /^[0-9a-f]{40}$/.test(said) ? `/commit/${at}/${said}` : named(said.startsWith("#") ? `${at}${said}` : said);
       parts.push(text.slice(from, index), path ? el("a", { href: path }, said) : outside(said, said));
@@ -1651,11 +1674,14 @@
     };
     const said = el("p", { class: "pad small wait", role: "status" });
     const leaving = el("span", { role: "status" });
+    /** What the browser keeps for them under `key`, also from when it was not known who they are, or null. */
+    const theirs = (key) => (key.startsWith(`${me.login}/`) ? key.slice(me.login.length + 1)
+      : /^(?:(?:pending|writing):|(?:recent|searches|list|permissions-later)$)/.test(key) ? key : null);
     /** What is kept that was not sent yet, here or by another tab: it goes with the sign in. */
     const unsent = () => {
       try {
-        const kept = Object.entries(window.localStorage).filter(([key, kept]) => key.startsWith(`${me.login}/`) && !/^(?:\[\]|\{\}|null)$/.test(kept))
-          .map(([key]) => key.slice(me.login.length + 1)).filter((key) => /^(?:pending|writing):/.test(key));
+        const kept = Object.entries(window.localStorage).filter(([, kept]) => !/^(?:\[\]|\{\}|null)$/.test(kept))
+          .map(([key]) => theirs(key)).filter((key) => /^(?:pending|writing):/.test(key));
         // One of a file has its repository, branch, and path after this.
         const files = kept.filter((key) => /^writing:edit\/[^/]+\/[^/]+\//.test(key)).length;
         return [kept.length > files && "comments you have not sent", files > 0 && "changes to files you have not committed"].filter(Boolean).join(" and ");
@@ -1667,6 +1693,9 @@
       else leave();
     } } }, "Sign out");
     const leave = () => act([out], leaving, async () => {
+      // An answer that comes after it can sign in again: what is sent is waited for, what is read is not.
+      await answered();
+      for (const patience of unanswered) patience.abort();
       const answer = await reach("/logout", { method: "POST" }, "No answer came from the site. You may still be signed in: try again.");
       // Still signed in, so what is kept stays too.
       if (!answer.ok) throw new Error("Could not sign out. Try again.");
@@ -1674,8 +1703,11 @@
       // their installations.
       try {
         for (const key of Object.keys(window.localStorage)) {
-          if (key.startsWith(`${me.login}/`)) window.localStorage.removeItem(key);
+          if (theirs(key) !== null) window.localStorage.removeItem(key);
         }
+        // Tells the other tabs, and leaves nothing of it.
+        window.localStorage.setItem(LEFT, "1");
+        window.localStorage.removeItem(LEFT);
       } catch { /* nothing was kept */ }
       forgetVisit();
       whoIs = null;
@@ -4324,7 +4356,16 @@
    * write over what the other keeps: the readers by name, of the page shown last.
    */
   const rereads = new Map();
-  window.addEventListener("storage", ({ key }) => {
+  /** What is put in the browser as one tab signs out: the others drop what they show and what they learned. */
+  const LEFT = "detente:left";
+  window.addEventListener("storage", ({ key, newValue }) => {
+    if (key === LEFT && newValue) {
+      forgetVisit();
+      whoIs = null;
+      for (const patience of unanswered) patience.abort();
+      start();
+      return;
+    }
     for (const [name, read] of rereads) if (key === null || key === name) read();
   });
 
@@ -4602,7 +4643,7 @@
     const hunk = thread.isOutdated && thread.hunk?.nodes?.[0]?.diffHunk;
     const lines = hunk && hunk.split("\n").filter((l) => !l.startsWith("@@")).slice(-4);
     const code = lines && el("div", { class: "diff was" }, lines.map((l) => el("div", { class: { "+": "ln add", "-": "ln del" }[l[0]] || "ln" },
-      el("span", { class: "s" }, l[0] === " " ? "" : l[0]), el("span", { class: "c" }, l.slice(1) || " "))));
+      el("span", { class: "s" }, l[0] === " " ? "" : l[0]), el("span", { class: "c" }, bared(l.slice(1) || " ")))));
     // One resolved, or on code that is gone, is a line until it is opened.
     const box = el("details", { class: "thread", open: !thread.isResolved && !thread.isOutdated }, summary, code, comments,
       more > 0 && el("p", { class: "muted small" }, found[0]?.url ? outside(found[0].url, `${more} more on GitHub`) : `${more} more on GitHub`));
@@ -4699,6 +4740,11 @@
       const held = /^[\t ]*/.exec(first.textContent)[0];
       first.before(el("span", { class: "indent" }, held));
       first.textContent = first.textContent.slice(held.length);
+    }
+    if (UNSHOWN.test(text)) {
+      const texts = [];
+      for (const walk = document.createTreeWalker(cell, 4); walk.nextNode();) texts.push(walk.currentNode);
+      for (const node of texts) node.replaceWith(...bared(node.data));
     }
     return cell;
   }
@@ -5194,7 +5240,8 @@
           img.addEventListener("load", () => figure.classList.toggle("wide", img.naturalWidth > Math.max(300, img.naturalHeight)));
           Promise.resolve(ref).then((ref) => {
             img.addEventListener("error", () => link.replaceWith(outside(onHub(path, ref), "View it on GitHub")));
-            link.href = raw(path, ref);
+            // The site shows an svg by itself as its text.
+            link.href = /\.svg$/i.test(path) ? onHub(path, ref) : raw(path, ref);
             img.src = raw(path, ref);
           });
           return figure;
@@ -5444,7 +5491,7 @@
     body.id = `file-${made_files}`;
     const button = el("button", { "aria-expanded": String(open), "aria-controls": body.id, on: { click: () => (open || made ? set(!open) : grow()) } },
       el("span", { class: "path" }, file.from && [...filePath(file.from), " -> "], filePath(file.path)),
-      el("span", { class: "facts small" }, unresolved, changesOf(file), isStale() && stale, wrong));
+      el("span", { class: "facts small" }, unresolved, changesOf(file), isStale() && stale, hides(rows.filter((row) => "+ ".includes(row.kind)).map((row) => row.text)), wrong));
     // What else can be done to it is behind one button at its head, made as it is asked for.
     const more = el("div", { class: "sheet", hidden: true });
     const dots = (tick || inAll || viewable) && el("button", { type: "button", class: "dots", "aria-label": "More on this file", "aria-expanded": "false", on: { click: () => {
@@ -7331,7 +7378,7 @@
     const row = (entry, depth, name = entry.name) => {
       const link = el("a", { class: `node ${entry.dir ? "dir" : fileKind(entry.path)}`, href: to(entry.path), title: entry.path, role: "treeitem", tabindex: "-1",
         "aria-level": depth + 1, "aria-expanded": entry.dir && "false", "aria-selected": "false" },
-      el("span", { class: "twist" }, entry.dir && icon("twist")), icon(entry.dir ? "folder" : "file"), el("span", { class: "name" }, name));
+      el("span", { class: "twist" }, entry.dir && icon("twist")), icon(entry.dir ? "folder" : "file"), el("span", { class: "name" }, typeof name === "string" ? bared(name) : name));
       link.style.setProperty("--depth", String(depth));
       return link;
     };
@@ -7992,6 +8039,8 @@
           : dir ? await directory(path, is) : await file(path, of);
         if (!is()) return;
         if (of) facts.textContent = [typeof of.text === "string" && plural(of.text.split("\n").length - (of.text.endsWith("\n") ? 1 : 0), "line"), sized(of.size)].filter(Boolean).join(", ");
+        const hidden = hides((of?.text || "").split("\n"));
+        if (hidden) facts.append(", ", hidden);
         box.classList.toggle("reading", !dir);
         body.replaceChildren(...present([made, marked]));
         offer?.();
@@ -8010,9 +8059,9 @@
       }
       body.classList.remove("stale");
       const heading = el("h1", { class: "crumbs", tabindex: "-1" }, parts.length ? el("a", { href: to("") }, repo) : repo,
-        parts.flatMap((part, i) => [el("span", { class: "muted" }, " / "), i === parts.length - 1 ? part : el("a", { href: to(parts.slice(0, i + 1).join("/")) }, part)]));
+        parts.flatMap((part, i) => [el("span", { class: "muted" }, " / "), i === parts.length - 1 ? el("span", {}, bared(part)) : el("a", { href: to(parts.slice(0, i + 1).join("/")) }, bared(part))]));
       head.replaceChildren(...present([el("div", { class: "line" }, beside, heading,
-        ref && el("span", { class: "at-ref small muted" }, icon("branch"), " ", shortRef(ref)), facts), said, !path && about, el("div", { class: "before" }, last, el("nav", { "aria-label": "Before this" },
+        ref && el("span", { class: "at-ref small muted" }, icon("branch"), " ", bared(shortRef(ref))), facts), said, !path && about, el("div", { class: "before" }, last, el("nav", { "aria-label": "Before this" },
         el("a", { href: `/commits/${at}${String(query(path)) && `?${query(path)}`}` }, icon("past"), "History"),
         !path && el("a", { href: `/branches/${at}` }, icon("branch"), "Branches"),
         !path && el("a", { href: `/releases/${at}` }, icon("release"), "Releases"), ways))]));

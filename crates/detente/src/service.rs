@@ -14,6 +14,7 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
     Engine,
 };
+use common::auth::{Limiter, CLIENT_IP_HEADER};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
@@ -71,6 +72,10 @@ pub fn init(config: Config) -> Result<State, String> {
             .map(|key| common::crypto::Key::parse(&format!("detente:{key}")))
             .collect(),
         reports: std::sync::Mutex::new((std::time::Instant::now(), 0)),
+        // As many as 3 pages send, and then one every 6 seconds.
+        reporting: Limiter::new(9.0, 6.0),
+        // Those behind one address sign in together at times: 15 of them, and then one every 4 seconds.
+        signing_in: Limiter::new(30.0, 2.0),
         config,
         http,
         refreshed: Default::default(),
@@ -309,7 +314,7 @@ fn listed_at(repo: &Repo, list: &str, q: &str) -> Response {
     }
     let issues = list == "issues" && !q.split_whitespace().any(|word| word == "is:pr");
     let of = if issues { "&issues=true" } else { "" };
-    let sought = segment(&format!("repo:{owner}/{name} {}", q.trim()));
+    let sought = encoded(&format!("repo:{owner}/{name} {}", q.trim()));
     Redirect::to(&format!("/search?q={sought}{of}")).into_response()
 }
 
@@ -354,12 +359,12 @@ async fn github_path_within(
 /// of a branch or tag (DWEB-57).
 async fn github_commit_path(Path((owner, repo, at)): Path<(String, String, String)>) -> Response {
     let named = Repo { owner, repo }.named();
-    match named.ok() && ref_path(&at).is_some() {
-        true => {
-            let (owner, repo, at) = (&named.owner, &named.repo, segment(&at));
+    match ref_path(&at).and_then(|_| segment(&at)) {
+        Some(at) if named.ok() => {
+            let (owner, repo) = (&named.owner, &named.repo);
             Redirect::to(&format!("/commit/{owner}/{repo}/{at}")).into_response()
         }
-        false => StatusCode::NOT_FOUND.into_response(),
+        _ => StatusCode::NOT_FOUND.into_response(),
     }
 }
 
@@ -415,7 +420,7 @@ async fn github_file_path(Path((owner, repo, rest)): Path<(String, String, Strin
         (true, Some(at), path) => {
             let path = match path {
                 "" => String::new(),
-                path => format!("&path={}", segment(path)),
+                path => format!("&path={}", encoded(path)),
             };
             let (owner, repo) = (&named.owner, &named.repo);
             Redirect::to(&format!("/code/{owner}/{repo}?ref={at}{path}")).into_response()
@@ -550,6 +555,10 @@ async fn report(
     if !own_origin(&state, &headers) {
         return StatusCode::FORBIDDEN;
     }
+    // One address does not use up everyone's.
+    if !state.reporting.allow(address(&headers)) {
+        return StatusCode::TOO_MANY_REQUESTS;
+    }
     let now = std::time::Instant::now();
     {
         let mut reports = state.reports.lock().unwrap_or_else(|e| e.into_inner());
@@ -595,6 +604,21 @@ fn own_path(next: Option<String>) -> String {
     kept.unwrap_or("/").to_owned()
 }
 
+/// The address a request is from, as the proxy says it, which a client can not.
+fn address(headers: &HeaderMap) -> Option<&str> {
+    headers.get(CLIENT_IP_HEADER)?.to_str().ok()
+}
+
+/// The refusal of a step of `signing_in` when the address it is from took too many (DWEB-4).
+fn crowded(state: &State, headers: &HeaderMap, signing_in: &SigningIn) -> Option<Response> {
+    if state.signing_in.allow(address(headers)) {
+        return None;
+    }
+    let said = "Too many sign ins from where you are. Try again in a minute.";
+    let page = page_error(StatusCode::TOO_MANY_REQUESTS, said, &again(signing_in));
+    Some(([(header::RETRY_AFTER, "60")], page).into_response())
+}
+
 #[derive(Deserialize)]
 struct Login {
     next: Option<String>,
@@ -606,6 +630,7 @@ struct Login {
 async fn login(
     AxumState(state): AxumState<State>,
     Query(query): Query<Login>,
+    headers: HeaderMap,
     jar: CookieJar,
 ) -> Response {
     let random = || common::crypto::rand_bytes(32).map(|b| URL_SAFE_NO_PAD.encode(b));
@@ -643,6 +668,9 @@ async fn login(
         since: session::now(),
         wide,
     };
+    if let Some(refusal) = crowded(&state, &headers, &signing_in) {
+        return refusal;
+    }
     match session::put_signing_in(&state, jar, &signing_in) {
         Ok(jar) => (jar, Redirect::to(url.as_str())).into_response(),
         Err(e) => {
@@ -659,7 +687,7 @@ async fn login(
 /// Where `signing_in` is started again, the same way and to the same page.
 fn again(signing_in: &SigningIn) -> String {
     let way = if signing_in.wide { "oauth" } else { "app" };
-    format!("/login?with={way}&next={}", segment(&signing_in.next))
+    format!("/login?with={way}&next={}", encoded(&signing_in.next))
 }
 
 #[derive(Deserialize)]
@@ -671,6 +699,7 @@ struct Callback {
 async fn callback(
     AxumState(state): AxumState<State>,
     Query(query): Query<Callback>,
+    headers: HeaderMap,
     jar: CookieJar,
 ) -> Response {
     let (signing_in, jar) = session::take_signing_in(&state, jar);
@@ -689,6 +718,10 @@ async fn callback(
             return (jar, page_error(StatusCode::BAD_REQUEST, said, &to)).into_response();
         }
     };
+    // Its cookie stays, so this page loaded again goes on with it.
+    if let Some(refusal) = crowded(&state, &headers, &signing_in) {
+        return refusal;
+    }
     let signed_in = async {
         let wide = signing_in.wide;
         let grant = github::exchange(&state, wide, &code, &signing_in.verifier).await?;
@@ -800,14 +833,21 @@ async fn logout(
         return StatusCode::FORBIDDEN.into_response();
     }
     if let Some(session) = session::session(&state, &jar) {
-        if let Err(e) = github::revoke(&state, session.wide, &session.token).await {
+        // A token that has expired can not be ended, and its refresh token would go on: what that gives
+        // is ended, also when a request got it that is not answered yet.
+        let ended = async {
+            let session = session::fresh(&state, session).await?;
+            github::revoke(&state, session.wide, &session.token).await
+        };
+        if let Err(e) = ended.await {
             tracing::warn!("detente sign out: {e:?}");
         }
     }
-    // Files read at a commit are held by the browser for a day (`raw_of`): not past this.
-    let forget = [(HeaderName::from_static("clear-site-data"), "\"cache\"")];
-    (session::end(&state, jar), forget, StatusCode::NO_CONTENT).into_response()
+    (session::end(&state, jar), [FORGET], StatusCode::NO_CONTENT).into_response()
 }
+
+/// Files read at a commit are held by the browser for a day (`raw_of`): not past the sign in.
+const FORGET: (HeaderName, &str) = (HeaderName::from_static("clear-site-data"), "\"cache\"");
 
 // ---------------------------------------------------------------------------
 // Reading
@@ -857,8 +897,10 @@ fn refused(state: &State, jar: CookieJar, error: github::Error) -> Response {
         github::Error::SignedOut => {
             let wider = state.config.wider();
             let said = json!({ "error": "signed out", "kind": "signed_out", "wider": wider });
+            // One who was not signed in has no files to forget, and would load the site again.
+            let forget = session::had(state, &jar).then_some([FORGET]);
             let jar = session::end(state, jar);
-            return (StatusCode::UNAUTHORIZED, jar, Json(said)).into_response();
+            return (StatusCode::UNAUTHORIZED, forget, jar, Json(said)).into_response();
         }
         github::Error::NotFound => (
             StatusCode::NOT_FOUND,
@@ -1699,8 +1741,11 @@ async fn rendered(
     if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
         return refusal;
     }
-    let read = github::get_html(&state, &session.token, &path).await;
-    answer(&state, jar, read.map(|html| json!({ "html": html })))
+    let (html, _held) = match github::get_html(&state, &session.token, &path).await {
+        Ok(read) => read,
+        Err(e) => return refused(&state, jar, e),
+    };
+    answer(&state, jar, Ok(json!({ "html": html })))
 }
 
 /// The last commit that changed a file or directory (DWEB-58).
@@ -1720,7 +1765,7 @@ async fn latest(
     };
     let of = match path.trim_matches('/') {
         "" => String::new(),
-        path => format!("&path={}", segment(path)),
+        path => format!("&path={}", encoded(path)),
     };
     let path = format!("{}/commits?per_page=1{of}{at}", named.repo_path());
     let read = github::get(&state, &session.token, &path).await;
@@ -2300,6 +2345,8 @@ struct Suggestions {
 
 /// The most suggestions made one commit.
 const SUGGESTIONS: usize = 50;
+/// How many of the files they change are read at once.
+const FILES_AT_ONCE: usize = 4;
 
 /// The text put in place of the lines `start` to `end` of a file: nothing removes them.
 #[derive(Deserialize)]
@@ -2310,28 +2357,28 @@ struct Suggestion {
     text: String,
 }
 
-/// `part` encoded as one segment of a url's path.
-fn segment(part: &str) -> String {
-    part.bytes()
+/// `text` encoded as a value of a url's query.
+fn encoded(text: &str) -> String {
+    text.bytes()
         .map(|b| match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'~' => (b as char).to_string(),
-            // A segment of dots alone would name another path.
-            b'.' if part.bytes().any(|b| b != b'.') => ".".into(),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'~' | b'.' => {
+                (b as char).to_string()
+            }
             _ => format!("%{b:02X}"),
         })
         .collect()
 }
 
+/// `part` encoded as one segment of a url's path, or none when it would name another path: `.` and
+/// `..` do, also when they are encoded.
+fn segment(part: &str) -> Option<String> {
+    (!["", ".", ".."].contains(&part)).then(|| encoded(part))
+}
+
 /// `path` encoded for a url, or none when a part of it would go elsewhere.
 fn url_path(path: &str) -> Option<String> {
-    let parts: Vec<&str> = path.split('/').collect();
-    if parts
-        .iter()
-        .any(|p| p.is_empty() || *p == "." || *p == "..")
-    {
-        return None;
-    }
-    Some(parts.into_iter().map(segment).collect::<Vec<_>>().join("/"))
+    let parts: Option<Vec<String>> = path.split('/').map(segment).collect();
+    parts.map(|parts| parts.join("/"))
 }
 
 /// `content` with its lines `start` to `end` (from 1) put in place of by `text`'s, keeping
@@ -2386,6 +2433,9 @@ async fn suggestions(
     if items.len() > SUGGESTIONS {
         return bad(jar, "Too many suggestions for one commit.");
     }
+    if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
+        return refusal;
+    }
     let token = &session.token;
     let path = format!("{}/pulls/{}", named.repo_path(), named.number);
     let pull = match github::get(&state, token, &path).await {
@@ -2411,28 +2461,38 @@ async fn suggestions(
         };
         paths.push(format!("/repos/{repo}/contents/{file}?ref={commit}"));
     }
-    let read = paths.iter().map(|at| github::get(&state, token, at));
-    let read = github::together(read).await;
+    // They are in memory until they are committed (DWEB-38).
+    let _held = state.whole.acquire().await;
     let mut additions = Vec::new();
-    for ((path, items), found) in files.iter_mut().zip(read) {
-        let found = match found {
-            Ok(found) => found,
-            Err(e) => return refused(&state, jar, e),
-        };
-        let packed: String = found["content"]
-            .as_str()
-            .unwrap_or_default()
-            .split_whitespace()
-            .collect();
-        let content = STANDARD.decode(packed).ok();
-        let content = content.and_then(|c| String::from_utf8(c).ok());
-        let Some(made) = content.and_then(|c| all_suggested(c, items)) else {
-            return bad(
-                jar,
-                "The suggestion's lines are not in the file, or two are of the same lines.",
-            );
-        };
-        additions.push(json!({ "path": path, "contents": STANDARD.encode(made) }));
+    let mut size = 0;
+    let mut files: Vec<_> = files.into_iter().zip(paths).collect();
+    for some in files.chunks_mut(FILES_AT_ONCE) {
+        let read = some.iter().map(|(_, at)| github::get(&state, token, at));
+        let read = github::together(read).await;
+        for (((path, items), _), found) in some.iter_mut().zip(read) {
+            let found = match found {
+                Ok(found) => found,
+                Err(e) => return refused(&state, jar, e),
+            };
+            let packed: String = found["content"]
+                .as_str()
+                .unwrap_or_default()
+                .split_whitespace()
+                .collect();
+            let content = STANDARD.decode(packed).ok();
+            let content = content.and_then(|c| String::from_utf8(c).ok());
+            let Some(made) = content.and_then(|c| all_suggested(c, items)) else {
+                return bad(
+                    jar,
+                    "The suggestion's lines are not in the file, or two are of the same lines.",
+                );
+            };
+            size += made.len();
+            if size > github::RAW_LIMIT {
+                return bad(jar, "These files are too large for one commit: send fewer.");
+            }
+            additions.push(json!({ "path": path, "contents": STANDARD.encode(made) }));
+        }
     }
     let headline = match items.as_slice() {
         [one] => format!("Apply suggestion to {}", one.path),
@@ -2774,10 +2834,12 @@ fn kind_of(path: &str) -> &'static str {
         "avif" => "image/avif",
         "bmp" => "image/bmp",
         "ico" => "image/x-icon",
-        "svg" => "image/svg+xml",
-        _ => "text/plain; charset=utf-8",
+        "svg" => SVG,
+        _ => TEXT,
     }
 }
+const SVG: &str = "image/svg+xml";
+const TEXT: &str = "text/plain; charset=utf-8";
 
 /// A file of the pull request at a commit, for unchanged lines and images (DWEB-32, DWEB-34).
 /// It is sandboxed, as an svg opened alone could run scripts.
@@ -2785,12 +2847,13 @@ async fn raw(
     AxumState(state): AxumState<State>,
     Path(named): Path<Named>,
     Query(raw): Query<Raw>,
+    headers: HeaderMap,
     signed_in: SignedIn,
 ) -> Response {
     if !commit_ok(&raw.at) {
         return refused(&state, signed_in.jar, github::Error::NotFound);
     }
-    raw_of(state, named, raw, signed_in).await
+    raw_of(state, named, raw, &headers, signed_in).await
 }
 
 /// The same of a repository, for a commit shown without a pull request (DWEB-57), or at a branch
@@ -2799,13 +2862,26 @@ async fn repo_raw(
     AxumState(state): AxumState<State>,
     Path(repo): Path<Repo>,
     Query(raw): Query<Raw>,
+    headers: HeaderMap,
     signed_in: SignedIn,
 ) -> Response {
-    raw_of(state, repo.named(), raw, signed_in).await
+    raw_of(state, repo.named(), raw, &headers, signed_in).await
 }
 
-async fn raw_of(state: State, named: Named, raw: Raw, signed_in: SignedIn) -> Response {
+async fn raw_of(
+    state: State,
+    named: Named,
+    raw: Raw,
+    headers: &HeaderMap,
+    signed_in: SignedIn,
+) -> Response {
     let (Raw { path, at }, SignedIn { session, jar }) = (raw, signed_in);
+    // By itself an svg is a page at this site's address, with the text and links of who wrote it. A
+    // browser that does not say what it is for gets it as it is, or no picture would show there.
+    let kind = match (kind_of(&path), headers.get("sec-fetch-dest")) {
+        (SVG, Some(shown)) if shown != "image" => TEXT,
+        (kind, _) => kind,
+    };
     let Some(file) = url_path(&path) else {
         return refused(&state, jar, github::Error::NotFound);
     };
@@ -2825,12 +2901,13 @@ async fn raw_of(state: State, named: Named, raw: Raw, signed_in: SignedIn) -> Re
         Ok(file) => (
             jar,
             [
-                (header::CONTENT_TYPE, kind_of(&path)),
+                (header::CONTENT_TYPE, kind),
                 (
                     header::CONTENT_SECURITY_POLICY,
-                    "sandbox; default-src 'none'",
+                    "sandbox; default-src 'none'; frame-ancestors 'none'",
                 ),
                 (header::CACHE_CONTROL, cache),
+                (header::VARY, "sec-fetch-dest"),
             ],
             Body::new(file),
         )
@@ -3267,7 +3344,10 @@ async fn act(
             let done = match on {
                 true => github::post(&state, token, &path, json!({ "labels": [name] })).await,
                 false => {
-                    let named = segment(&name);
+                    // As another path, all of the labels would go.
+                    let Some(named) = segment(&name) else {
+                        return bad(jar, "This label can only be taken off at GitHub.");
+                    };
                     github::delete(&state, token, &format!("{path}/{named}")).await
                 }
             };
@@ -3484,7 +3564,7 @@ mod tests {
     #[test]
     fn the_checks_are_of_each_workflows_last_run() {
         let check = |name: &str, run: u32, event: &str, went: &str| {
-            let of = json!({ "databaseId": run, "event": event, "workflow": { "name": "ci" } });
+            let of = json!({ "databaseId": run, "event": event, "workflow": { "id": "W1" } });
             json!({
                 "__typename": "CheckRun", "name": name, "checkSuite": { "workflowRun": of },
                 "status": if went.is_empty() { "IN_PROGRESS" } else { "COMPLETED" },
@@ -3538,6 +3618,10 @@ mod tests {
             of(3, apart.to_vec()),
             (vec![1, 2, 2], "FAILURE".to_owned(), 3)
         );
+        // Nor is one of another workflow, whatever its name.
+        let mut other = check("test", 2, "push", "SUCCESS");
+        other["checkSuite"]["workflowRun"]["workflow"]["id"] = "W2".into();
+        assert_eq!(went(other), (vec![2, 1], "FAILURE".to_owned(), 2));
         // So it is where some of the checks are not known.
         let some = vec![replaced(), check("test", 2, "push", "SUCCESS")];
         assert_eq!(of(120, some), (vec![2], "FAILURE".to_owned(), 119));
@@ -3735,10 +3819,17 @@ mod tests {
 
     #[test]
     fn label_names_are_one_segment_of_a_path() {
-        assert_eq!(segment("good first issue"), "good%20first%20issue");
-        assert_eq!(segment("a/b?c#d"), "a%2Fb%3Fc%23d");
-        assert_eq!(segment("v1.2"), "v1.2");
-        assert_eq!(segment(".."), "%2E%2E");
+        for (name, part) in [
+            ("good first issue", Some("good%20first%20issue")),
+            ("a/b?c#d", Some("a%2Fb%3Fc%23d")),
+            ("v1.2", Some("v1.2")),
+            ("...", Some("...")),
+            (".", None),
+            ("..", None),
+            ("", None),
+        ] {
+            assert_eq!(segment(name).as_deref(), part, "{name}");
+        }
     }
 
     #[test]

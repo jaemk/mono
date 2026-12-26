@@ -573,19 +573,40 @@ pub async fn get_raw(state: &Resources, token: &str, path: &str) -> Result<reqwe
     }
 }
 
-/// The HTML GitHub makes of a file written in Markdown or another markup, which it has cleaned.
-pub async fn get_html(state: &Resources, token: &str, path: &str) -> Result<String, Error> {
-    let answer = get_as(state, token, path, "application/vnd.github.html", WAIT).await?;
-    let html = all_of(answer, RAW_LIMIT).await?;
-    Ok(String::from_utf8_lossy(&html).into_owned())
+/// A text that may be megabytes, and the leave to have it in memory (`Resources::whole`), which is to be
+/// kept until the answer is made of it (DWEB-38).
+pub type Held<'a> = (String, Option<tokio::sync::SemaphorePermit<'a>>);
+
+/// The text at `path` as `accept`, when it is no more than `RAW_LIMIT`.
+async fn get_held<'a>(
+    state: &'a Resources,
+    token: &str,
+    path: &str,
+    accept: &str,
+) -> Result<Held<'a>, Error> {
+    let answer = get_as(state, token, path, accept, WAIT).await?;
+    let leave = state.whole.acquire().await.ok();
+    let text = String::from_utf8(all_of(answer, RAW_LIMIT).await?);
+    let text = text.unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    Ok((text, leave))
 }
 
-/// The changes of the pull request at `path` as git writes them, when they are no more than `RAW_LIMIT`.
-pub async fn get_diff(state: &Resources, token: &str, path: &str) -> Result<String, Error> {
-    let answer = get_as(state, token, path, "application/vnd.github.diff", WAIT).await?;
-    let _held = state.whole.acquire().await;
-    let diff = all_of(answer, RAW_LIMIT).await?;
-    Ok(String::from_utf8_lossy(&diff).into_owned())
+/// The HTML GitHub makes of a file written in Markdown or another markup, which it has cleaned.
+pub async fn get_html<'a>(
+    state: &'a Resources,
+    token: &str,
+    path: &str,
+) -> Result<Held<'a>, Error> {
+    get_held(state, token, path, "application/vnd.github.html").await
+}
+
+/// The changes of the pull request at `path` as git writes them.
+pub async fn get_diff<'a>(
+    state: &'a Resources,
+    token: &str,
+    path: &str,
+) -> Result<Held<'a>, Error> {
+    get_held(state, token, path, "application/vnd.github.diff").await
 }
 
 /// The tree at `path` as GitHub writes it, when it is no more than `TREE_LIMIT`.
@@ -772,7 +793,8 @@ pub fn latest_checks(rollup: &mut Value) {
         let run = &check["checkSuite"]["workflowRun"];
         let of = (
             check["name"].as_str()?.to_owned(),
-            run["workflow"]["name"].as_str()?.to_owned(),
+            // Two workflows can have the same name.
+            run["workflow"]["id"].as_str()?.to_owned(),
             run["event"].as_str()?.to_owned(),
         );
         Some((of, run["databaseId"].as_u64()?))
@@ -1014,7 +1036,7 @@ query($owner: String!, $name: String!, $number: Int!) {
             __typename
             ... on CheckRun {
               name status conclusion detailsUrl databaseId startedAt completedAt
-              checkSuite { workflowRun { databaseId event workflow { name } } }
+              checkSuite { workflowRun { databaseId event workflow { id } } }
             }
             ... on StatusContext { context state targetUrl }
           }
