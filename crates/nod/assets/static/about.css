@@ -1,0 +1,108 @@
+/* the public page (NOD-77), on top of app.css: a tag hung from a rail to try
+   answering, then the steps strung on one string */
+.wrap { max-width: 1120px; margin-inline: auto; padding-inline: max(20px, env(safe-area-inset-left)) max(20px, env(safe-area-inset-right)); }
+.masthead { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-block: 16px; }
+.about h1, .about h2 { font-variation-settings: "CASL" 1; letter-spacing: -0.02em; text-wrap: balance; margin: 0; }
+.about h1 { font-size: clamp(42px, 11.4vw, 76px); font-weight: 900; line-height: .98; letter-spacing: -0.035em; }
+.about h2 { font-size: clamp(28px, 7vw, 36px); font-weight: 850; line-height: 1.08; }
+.about h3 { font-variation-settings: "CASL" 1; }
+.about .say { font-size: 18px; max-width: 34em; }
+.about a:not(.btn, .brand) { color: var(--dusk); }
+
+.hero { display: grid; gap: 40px; padding-top: 20px; }
+.pitch .say { margin: 20px 0 22px; }
+.pitch p { margin-bottom: 0; }
+.pitch .btn, .last .btn { min-height: 52px; padding-inline: 26px; font-size: 18px; }
+
+/* the rail goes from edge to edge, and the string of the tag over it */
+.try { position: relative; }
+.try::before { content: ""; position: absolute; top: 0; left: -100vw; width: 200vw; height: 3px; background: var(--ink); }
+.about main { overflow-x: clip; }
+.try .door { margin-top: 74px; }
+.try h2 { font-size: 17px; font-weight: 700; letter-spacing: 0; }
+.try .big { margin-top: 6px; font-variant-numeric: tabular-nums; }
+.try .card { transform-origin: 29px 43px; }
+
+.answer { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-top: 18px; }
+.answer .btn { position: relative; padding-inline: 6px; }
+.answer input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.answer .btn:has(:focus-visible) { outline: 3px solid var(--dusk); outline-offset: 2px; }
+/* the one picked stands out, and yes no more than the others once it isn't */
+.answer:has(:checked) .yes:not(:has(:checked)) { background: transparent; color: var(--nod); border-color: var(--nod); }
+.answer .quiet:has(:checked) { background: var(--muted); border-color: var(--muted); color: var(--stock); }
+.answer .no:has(:checked) { background: var(--plum); border-color: var(--plum); color: var(--stock); }
+
+/* every outcome has its room, so an answer moves nothing under it */
+.then { display: grid; margin-top: 14px; }
+.then p { grid-area: 1 / 1; margin: 0; visibility: hidden; font-weight: 600; }
+.card:not(:has(:checked)) .then p:first-child { visibility: visible; font-weight: inherit; color: var(--muted); }
+.card:has([value="yes"]:checked) [data-for="yes"] { visibility: visible; color: var(--nod); }
+.card:has([value="later"]:checked) [data-for="later"] { visibility: visible; }
+.card:has([value="no"]:checked) [data-for="no"] { visibility: visible; color: var(--plum); }
+.try .card:has([value="yes"]:checked) { --eye: var(--nod); animation: nods 700ms ease-in-out; }
+.try .card:has([value="later"]:checked) { --eye: var(--muted); }
+.try .card:has([value="no"]:checked) { --eye: var(--plum); animation: shakes 650ms ease-in-out; }
+@keyframes nods {
+  0%, 48%, 100% { transform: rotate(0); }
+  22% { transform: rotate(5deg); }
+  72% { transform: rotate(3.5deg); }
+}
+@keyframes shakes {
+  0%, 100% { transform: translateX(0); }
+  18%, 54% { transform: translateX(-8px); }
+  36%, 74% { transform: translateX(8px); }
+}
+
+.part { display: grid; gap: 22px; padding-top: clamp(72px, 12vw, 124px); }
+.part > * { min-width: 0; }
+
+/* one string through every eyelet, and a knot under the last */
+.strung { position: relative; list-style: none; margin: 0; padding: 26px 0 34px; display: grid; gap: 26px; }
+.strung::before { content: ""; position: absolute; left: 28px; top: 0; bottom: 6px; width: 2px; background: var(--muted); }
+.strung::after { content: ""; position: absolute; left: 24px; bottom: 0; width: 10px; height: 10px; border-radius: 50%; background: var(--muted); }
+.strung li {
+  --eye: var(--ink);
+  position: relative; background: var(--stock); padding: 18px 20px 18px 60px; border-radius: 0 12px 12px 0;
+  clip-path: polygon(24px 0, 100% 0, 100% 100%, 24px 100%, 0 calc(100% - 24px), 0 24px);
+}
+.strung li::before {
+  content: ""; position: absolute; left: 21px; top: 24px; width: 16px; height: 16px; border-radius: 50%;
+  background: var(--paper); box-shadow: 0 0 0 4px var(--eye), inset 0 1px 2px rgba(0,0,0,.25);
+}
+.strung .sleep { --eye: var(--dusk); }
+.strung .heard { --eye: var(--nod); }
+.strung h3 { margin: 0 0 4px; font-size: 21px; font-weight: 750; line-height: 1.2; }
+.strung p { margin: 0; max-width: 36em; }
+
+.rules { display: grid; gap: 14px; margin-top: 20px; }
+.rules .panel { margin: 0; padding: 14px 18px 4px; }
+.rules h3 { margin: 0; font-size: 17px; font-weight: 750; }
+.rules dl, .also { margin: 0; }
+.rules dd, .also dd { margin: 0; }
+.rules + .hint { margin-top: 12px; }
+
+.also { display: grid; gap: 24px 40px; }
+.also dt { font-size: 18px; font-weight: 750; font-variation-settings: "CASL" 1; margin-bottom: 2px; }
+.also dd { max-width: 30em; text-wrap: pretty; }
+
+.keeps { max-width: 40em; }
+.keeps p { margin-bottom: 16px; }
+.keeps b { font-weight: 750; }
+
+.last { padding-block: clamp(80px, 13vw, 140px) clamp(72px, 10vw, 120px); }
+.last .say { margin: 14px 0 22px; }
+
+@media (min-width: 620px) {
+  .rules, .also { grid-template-columns: 1fr 1fr; }
+}
+@media (min-width: 900px) {
+  .masthead { padding-block: 22px; }
+  .hero { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 72px; padding-top: 0; }
+  .pitch { padding-top: 72px; }
+  .part { grid-template-columns: 4fr 8fr; gap: 40px; }
+  .about .say { font-size: 19px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .try .card:has(:checked) { animation: none; }
+}

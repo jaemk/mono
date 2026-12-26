@@ -491,7 +491,10 @@ test("nod answers when enabled, and is not mounted otherwise", async () => {
   }
   const err = JSON.parse(await expectStatus(me, 401, "anonymous nod me"));
   assert.equal(err.code, "unauthorized");
-  const page = await nodPage(c, "/nod", "nod page");
+  // without a session the first page is the one that says what nod is
+  for (const path of ["/nod", "/nod/about"]) assert.match(await nodPage(c, path, "nod public page"), /<h1>Spend less by asking each other first\.<\/h1>/);
+  for (const file of ["about.css", "card.png"]) await expectStatus(await c.get(`/nod/static/${file}`), 200, `nod ${file}`);
+  const page = await nodPage(c, "/nod/sign-in", "nod page");
   assert.match(page, /<title>(nod|Need a Nod)<\/title>/);
   assert.match(page, /property="og:title"/, "an invite link says what nod is where it's sent");
   for (const id of ["view", "tabs", "toast"]) assert.ok(page.includes(`id="${id}"`), `nod page has #${id}`);
@@ -585,7 +588,15 @@ test("nod tells agents how to connect, and lets none in without that", async () 
 test("nod answers at the root of its own host", { skip: !HOSTS }, async () => {
   const own = NOD;
   const c = new Client(own);
-  const pageResp = await c.get("/");
+  // the public page may be listed; the app's pages may not
+  const publicResp = await c.get("/");
+  assert.equal(publicResp.headers.get("x-robots-tag"), "all");
+  assert.equal(publicResp.headers.get("x-frame-options"), "DENY");
+  const about = await expectStatus(publicResp, 200, "own nod public page");
+  assert.ok(about.includes(`<link rel="canonical" href="${own}">`));
+  assert.ok(about.includes(`content="${own}/static/card.png"`));
+  assert.doesNotMatch(about, /"\/nod|<script/);
+  const pageResp = await c.get("/sign-in");
   assert.equal(pageResp.headers.get("x-robots-tag"), "noindex");
   assert.equal(pageResp.headers.get("x-frame-options"), "DENY");
   const page = await expectStatus(pageResp, 200, "own nod page");

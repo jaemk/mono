@@ -40,7 +40,7 @@ test("signing in opens the first page", async (t) => {
   assert.equal(page.q(".guide .link-out").value, "https://needanod.com/mcp");
   assert.match(page.text(), /Check that the address ends in \/mcp\./);
   await page.click("sign in to nod");
-  assert.equal(page.path(), "/");
+  assert.equal(page.path(), "/sign-in");
   await page.submit("#signin-form");
   assert.equal(page.path(), "/");
   assert.equal(page.$("tabs").hidden, false);
@@ -53,7 +53,8 @@ test("someone new starts a household there, and reads its full name", async (t) 
   } } });
   t.after(page.stop);
   assert.match(page.text("#signin-form"), /^Need a Nod is for two people who check with each other/);
-  assert.match(page.text(), /New to Need a Nod\? start a household$/);
+  assert.match(page.text(), /New to Need a Nod\? See how it works start a household$/);
+  assert.equal(page.button("See how it works").getAttribute("href"), "/about");
   await page.click("start a household");
   assert.equal(page.path(), "/start");
   assert.equal(page.doc.title, "start a household - Need a Nod");

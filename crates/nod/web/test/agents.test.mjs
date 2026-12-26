@@ -279,7 +279,7 @@ test("the guide is there for someone not signed in", async (t) => {
   assert.throws(() => page.button("your account page"));
   await page.click("sign in to nod");
   assert.ok(page.$("signin-form"));
-  assert.equal(page.path(), "/nod");
+  assert.equal(page.path(), "/nod/sign-in");
 });
 
 test("the guide is there when nod can't tell who is reading", async (t) => {

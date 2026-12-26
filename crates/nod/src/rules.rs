@@ -483,6 +483,31 @@ mod tests {
         .is_ok());
     }
 
+    /// The public page says what a household starts with (NOD-77).
+    #[test]
+    fn public_page_has_the_default_rules() {
+        let file = concat!(env!("CARGO_MANIFEST_DIR"), "/assets/about.html");
+        let html = std::fs::read_to_string(file).unwrap();
+        let r = Rules::default();
+        let [day, days, week] = &r.tiers[..] else {
+            panic!("the page says how long each of three waits is");
+        };
+        assert_eq!(
+            [day.wait_hours, days.wait_hours, week.wait_hours],
+            [24, 72, 168]
+        );
+        for says in [
+            format!("For anything over {},", dollars(r.ask_over_cents)),
+            format!("From {} it waits a day", dollars(day.floor_cents)),
+            format!("From {} it's 3 days", dollars(days.floor_cents)),
+            format!("from {} a week", dollars(week.floor_cents)),
+            format!("A yes is good for {} days", r.approval_days),
+            format!("up to {}% more", r.slack_pct),
+        ] {
+            assert!(html.contains(&says), "the page doesn't say: {says}");
+        }
+    }
+
     #[test]
     fn slack_is_a_percent_over_the_approved_amount() {
         let r = Rules::default();

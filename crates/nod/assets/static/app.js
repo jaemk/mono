@@ -69,7 +69,9 @@
   // the window's title on each page; the rest have just the app's name
   const TITLES = { decide: "to decide", ask: "ask", request: "request", settings: "settings", account: "account",
     history: "history", stats: "stats", gifts: "gift ideas", goal: "saving for", no_buy: "no-buy", wants: "things you want", more: "more",
-    connect: "connect an app", agents: "connect an agent", start: "start a household", recover: "set a new password" };
+    connect: "connect an app", agents: "connect an agent", signin: "sign in", start: "start a household", recover: "set a new password" };
+  // the ways in, for someone who isn't in yet
+  const WAYS_IN = ["signin", "start", "recover"];
   // the pages `more` leads to (NOD-64)
   const UNDER_MORE = ["wants", "history", "stats", "gifts", "goal", "no_buy", "settings", "account", "agents"];
   // the pages for someone without a partner, and those with what is theirs once
@@ -284,7 +286,7 @@
     const params = new URLSearchParams(search || "");
     const pages = { "/": "mine", "/decide": "decide", "/ask": "ask", "/settings": "settings", "/account": "account",
       "/history": "history", "/stats": "stats", "/gifts": "gifts", "/goal": "goal", "/no-buy": "no_buy", "/wants": "wants", "/more": "more",
-      "/connect": "connect", "/agents": "agents", "/start": "start", "/recover": "recover" };
+      "/connect": "connect", "/agents": "agents", "/sign-in": "signin", "/start": "start", "/recover": "recover" };
     if (pages[rest]) return { name: pages[rest], params };
     let m = /^\/r\/(\d+)$/.exec(rest);
     if (m) return { name: "request", id: Number(m[1]), params };
@@ -639,6 +641,18 @@
     /** Show the bar, once there are two of them. */
     function chrome(signedIn) {
       $("tabs").hidden = !signedIn || !me.partner;
+      brand(signedIn);
+    }
+
+    /** The app's name leads to the first page here, or, for someone signed
+     *  out, to the public page, which the server has. */
+    function brand(signedIn) {
+      doc.querySelector(".brand").toggleAttribute("data-nav", signedIn);
+    }
+
+    /** A link to the public page (NOD-77), or to a `part` of it. */
+    function aboutLink(text, part) {
+      return el("a", { href: `${BASE}/about${part || ""}` }, text);
     }
 
     /** Mark the page in the bar, or `more` for one that is under it. */
@@ -696,7 +710,7 @@
         chrome(!!me);
         if (!me) return guidePage();
         // the ways in are behind someone who is in
-        if (route.name === "start" || route.name === "recover") return await go(HOME, true);
+        if (WAYS_IN.includes(route.name)) return await go(HOME, true);
         setTab(route.name);
         if (!pushSynced) {
           pushSynced = true;
@@ -815,19 +829,19 @@
         pushSynced = false;
         return render();
       });
-      show(wrap, connecting ? null : el("div", { class: "other-way" }, el("p", {}, `New to ${NAME}?`), nav(BASE + "/start", "start a household", { class: "btn" })));
+      show(wrap, connecting ? null : el("div", { class: "other-way" }, el("p", {}, `New to ${NAME}? `, aboutLink("See how it works")), nav(BASE + "/start", "start a household", { class: "btn" })));
     }
 
     function startPage() {
       const form = el("form", { class: "form", id: "household-form" },
-        el("p", {}, ABOUT + " You start a household, then invite your partner to it."),
+        el("p", {}, ABOUT + " You start a household, then invite your partner to it. ", aboutLink("See how it works")),
         accountFields("new"), submitButton("start a household"));
       const wrap = door("Ask before you buy.", form);
       let made;
       knock(wrap, form, async () => {
         made = await api("POST", "/household", { ...values(form, ["name", "username", "password"]), tz: deviceTz() });
       }, () => codePage(made.recovery_code, signedInAgain));
-      show(wrap, el("div", { class: "other-way" }, el("p", {}, "Already in one?"), nav(HOME, "sign in", { class: "btn" })));
+      show(wrap, el("div", { class: "other-way" }, el("p", {}, "Already in one?"), nav(BASE + "/sign-in", "sign in", { class: "btn" })));
     }
 
     function recoverPage() {
@@ -842,7 +856,7 @@
       knock(wrap, form, async () => {
         made = await api("POST", "/recover", values(form, ["username", "code", "password"]));
       }, () => passwordSet(made, signedInAgain));
-      show(wrap, el("div", { class: "other-way" }, el("p", {}, "No code? Your partner can make you a link that sets a new password."), nav(HOME, "sign in", { class: "btn" })));
+      show(wrap, el("div", { class: "other-way" }, el("p", {}, "No code? Your partner can make you a link that sets a new password."), nav(BASE + "/sign-in", "sign in", { class: "btn" })));
     }
 
     /** Go on with `then` after a password was set, once the recovery code that
@@ -859,6 +873,8 @@
     function codePage(code, then, replaced) {
       // absent from a server a deploy hasn't reached yet
       if (!code) return then();
+      // they are in by now, and leaving asks about the code
+      brand(true);
       const out = el("p", { class: "recovery-code", id: "recovery-code", "data-unsaved": "code" }, code);
       const copy = el("button", { class: "btn", type: "button" }, "copy");
       copy.addEventListener("click", () => copyText(code, () => {
@@ -898,7 +914,7 @@
         return say(`That link has ended. You're signed in as ${here.member.name}.`);
       }
       return show(el("h1", { class: "lede" }, "This link has ended."), about.map((text) => el("p", {}, text)),
-        el("p", {}, nav(HOME, "open nod", { class: "btn yes" })));
+        el("p", {}, nav(BASE + "/sign-in", "open nod", { class: "btn yes" })));
     }
 
     /** A link opened by someone it isn't for, who is signed in here. */
@@ -930,7 +946,8 @@
         el("div", { class: "form-actions" }, el("button", { class: "btn yes", type: "submit" }, "join")));
       const wrap = door(`${info.from} would like your nod.`,
         el("p", {}, `Before buying something for themselves, ${info.from} wants to check with you first. They'll ask here, and you say yes, not now, or no.`),
-        el("p", {}, `It goes both ways: ${info.from} can be your second opinion too, and each of you sets when the other asks.`),
+        el("p", {}, `It goes both ways: ${info.from} can be your second opinion too, and each of you sets when the other asks. `,
+          aboutLink("See how it works and what it keeps")),
         form);
       knock(wrap, form, () => api("POST", "/join", { token, ...values(form, ["name", "username", "password"]) }), signedInAgain);
       return show(wrap);
@@ -2947,7 +2964,7 @@
           [b("nod doesn't know the app."), " Remove nod from the app and add it again."],
           [b("It worked before."), " It was disconnected. Connect nod again in the app."],
         ])),
-        me ? null : el("nav", { class: "links" }, nav(HOME, "sign in to nod"))));
+        me ? null : el("nav", { class: "links" }, nav(BASE + "/sign-in", "sign in to nod"), aboutLink("what nod is"))));
     }
 
     /** The button `opener`, which asks for the password and then does `send`
@@ -2989,7 +3006,7 @@
       return el("section", { class: "group", id: "leave" }, el("h2", {}, "Delete your account"),
         el("p", {}, p ? `This deletes your account and everything you asked for, logged, or want. ${p} is told, keeps what they asked for with what you said on it, and can invite someone else.`
           : "You're the only one here, so this deletes your household and everything in it."),
-        el("p", {}, "It can't be undone."),
+        el("p", {}, "It can't be undone. ", aboutLink("What nod keeps", "#keeps")),
         withPassword("leave", "delete my account", el("button", { class: "btn no", type: "submit" }, "delete it for good"), async (password) => {
           await api("POST", "/account/leave", { password });
           // nothing of theirs stays on the device either

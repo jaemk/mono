@@ -158,6 +158,8 @@ async fn test_pages_are_served_uncached_and_unindexed() {
     let server = client(&state);
     for page in [
         "/",
+        "/about",
+        "/sign-in",
         "/start",
         "/recover",
         "/ask",
@@ -4629,7 +4631,7 @@ fn own(state: &State) -> TestServer {
 async fn test_own_host_serves_pages_at_its_root() {
     let state = get_state_with_own_host().await;
     let site = own(&state);
-    for page in ["/", "/ask", "/r/12", "/join/abc", "/agents"] {
+    for page in ["/sign-in", "/ask", "/r/12", "/join/abc", "/agents"] {
         let resp = site.get(page).await;
         resp.assert_status_ok();
         resp.assert_header("x-robots-tag", "noindex");
@@ -4659,6 +4661,45 @@ async fn test_own_host_serves_pages_at_its_root() {
 }
 
 #[tokio::test]
+async fn test_public_page_is_the_first_one_for_someone_signed_out() {
+    let public = "<h1>Spend less by asking each other first.</h1>";
+    let state = get_state_with_own_host().await;
+    let site = own(&state);
+    for page in ["/", "/about", "/?from=a-friend"] {
+        let resp = site.get(page).await;
+        resp.assert_status_ok();
+        resp.assert_header("x-robots-tag", "all");
+        resp.assert_header("x-frame-options", "DENY");
+        resp.assert_header("cache-control", "private, no-store");
+        let html = resp.text();
+        assert!(html.contains(public), "{page}");
+        assert!(html.contains("<link rel=\"canonical\" href=\"https://own.test\">"));
+        assert!(!html.contains("\"/nod"), "{page}");
+        assert!(!html.contains("noindex"), "{page}");
+        assert!(!html.contains("<script"), "{page}");
+    }
+    for (file, kind) in [("about.css", "text/css"), ("card.png", "image/png")] {
+        let resp = site.get(&format!("/static/{file}")).await;
+        resp.assert_status_ok();
+        resp.assert_header("content-type", kind);
+    }
+
+    create_household(&site, "james", "James").await;
+    let first = site.get("/").await;
+    first.assert_header("x-robots-tag", "noindex");
+    assert!(first.text().contains("id=\"view\""));
+    let again = site.get("/about").await;
+    assert!(again.text().contains(public), "still there to read");
+
+    // the same page on a host nod shares, which isn't its address
+    let shared = client(&get_state().await).get("/").await;
+    shared.assert_header("x-robots-tag", "noindex");
+    let html = shared.text();
+    assert!(html.contains(public));
+    assert!(html.contains("href=\"/nod/start\""));
+}
+
+#[tokio::test]
 async fn test_pages_move_to_the_own_host() {
     let state = get_state_with_own_host().await;
     let old = site(&state);
@@ -4673,6 +4714,8 @@ async fn test_pages_move_to_the_own_host() {
         ("/nod/join/abc", "/join/abc"),
         ("/nod/reset/abc", "/reset/abc"),
         ("/nod/agents", "/agents"),
+        ("/nod/about", "/about"),
+        ("/nod/sign-in", "/sign-in"),
     ] {
         let resp = old.get(page).await;
         resp.assert_status(StatusCode::PERMANENT_REDIRECT);

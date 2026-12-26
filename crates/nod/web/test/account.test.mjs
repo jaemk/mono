@@ -114,7 +114,8 @@ test("a taken username keeps the form as it was", async (t) => {
   assert.equal(page.toast(), "that username is taken");
   assert.equal(page.$("household-form").elements.name.value, "James");
   await page.click("sign in");
-  assert.equal(page.path(), "/nod");
+  assert.equal(page.path(), "/nod/sign-in");
+  assert.equal(page.doc.title, "sign in - nod");
   assert.ok(page.$("signin-form"));
 });
 
@@ -129,7 +130,7 @@ test("a server that gives no recovery code goes straight on", async (t) => {
 });
 
 test("the ways in lead home for someone who is in", async (t) => {
-  for (const path of ["/nod/start", "/nod/recover"]) {
+  for (const path of ["/nod/sign-in", "/nod/start", "/nod/recover"]) {
     const page = await boot({ path });
     t.after(page.stop);
     assert.equal(page.path(), "/nod");
@@ -139,6 +140,28 @@ test("the ways in lead home for someone who is in", async (t) => {
   t.after(alone.stop);
   assert.equal(alone.path(), "/nod");
   assert.ok(alone.$("invite-btn"));
+});
+
+test("what nod is can be read before signing in, starting, or joining", async (t) => {
+  const invite = { "GET /nod/api/invite/tok": [200, { from: "Alex" }] };
+  // each is the server's page, not one of the app's
+  const toAbout = (page) => page.qa('a[href^="/nod/about"]').filter((a) => !a.hasAttribute("data-nav")).map((a) => a.textContent);
+  for (const [path, link] of [["/nod", "See how it works"], ["/nod/sign-in", "See how it works"], ["/nod/start", "See how it works"],
+    ["/nod/join/tok", "See how it works and what it keeps"], ["/nod/agents", "what nod is"]]) {
+    const page = await boot({ path, me: null, routes: invite });
+    t.after(page.stop);
+    assert.deepEqual(toAbout(page), [link], path);
+    // and so does the app's name, as the server has a page for them there
+    assert.equal(page.q(".brand").hasAttribute("data-nav"), false, path);
+  }
+  const inside = await boot();
+  t.after(inside.stop);
+  assert.deepEqual(toAbout(inside), []);
+  assert.equal(inside.q(".brand").hasAttribute("data-nav"), true);
+  // an app that sent them here is answered first
+  const app = await boot({ path: "/nod/connect?client_id=x", me: null });
+  t.after(app.stop);
+  assert.deepEqual(toAbout(app), []);
 });
 
 test("leaving a code that isn't saved asks first", async (t) => {
@@ -292,7 +315,7 @@ test("an invite link that has ended says so and leads to nod", async (t) => {
   t.after(page.stop);
   assert.equal(page.text(), "This link has ended. An invite works once, for 7 days. If you joined with it, open nod and sign in. If you didn't, ask for a new one. open nod");
   await page.click("open nod");
-  assert.equal(page.path(), "/nod");
+  assert.equal(page.path(), "/nod/sign-in");
   assert.ok(page.$("signin-form"));
 });
 

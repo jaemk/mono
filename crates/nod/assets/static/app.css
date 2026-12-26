@@ -362,6 +362,7 @@ textarea.note, .reply textarea { display: block; resize: none; field-sizing: con
 /* the other way in, under the tag */
 .other-way { display: grid; justify-items: center; gap: 8px; margin-top: 26px; text-align: center; color: var(--muted); }
 .other-way p { margin: 0; text-wrap: balance; }
+.other-way p a { padding: 8px 0; }
 .other-way .btn { color: var(--ink); }
 /* a code to write down: a tap selects all of it, and it breaks between groups */
 .recovery-code {
