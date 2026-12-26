@@ -1155,11 +1155,12 @@
       page += 1;
     };
     const status = el("span", { class: "small", role: "status" });
-    const more = el("button", { type: "button", on: { click: () => act([more], status, async () => {
+    const further = () => act([more], status, async () => {
       await readOn();
       deep.set(search.q, page);
       draw();
-    }) } });
+    });
+    const more = el("button", { type: "button", on: { click: further } });
     const foot = el("p", { class: "pad muted small buttons" });
     const draw = () => {
       const left = Math.max(found.issueCount - pulls.length, 0);
@@ -1171,6 +1172,8 @@
     };
     while (after && page < deep.get(search?.q)) await readOn();
     draw();
+    // GitHub takes long for a repository's pull requests: few are read at first, and more once those are nearly read.
+    if (after && page === 1 && search && !search.issues && /(^|\s)repo:/.test(search.q)) near(foot, further);
     return [
       el("h2", {}, `${title} (${found.issueCount})`),
       pulls.length ? pulls : el("p", { class: "pad muted" }, none),

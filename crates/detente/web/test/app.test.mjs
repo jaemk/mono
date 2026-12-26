@@ -1247,6 +1247,32 @@ test("a repository's pull requests and issues are listed, open or closed, and fi
   assert.match(no.view.textContent, /No open issues match\./);
 });
 
+test("more of a repository's pull requests are read once the first are nearly read", async () => {
+  const pageOf = (n, after) => ({ issueCount: 9, nodes: [row(n)], pageInfo: { hasNextPage: true, endCursor: after } });
+  const q = "repo:o/r is:open sort:updated-desc";
+  const further = (after) => `/api/search?${new URLSearchParams({ q, after })}`;
+  const seen = [];
+  const watched = (w) => {
+    let told;
+    w.IntersectionObserver = class {
+      constructor(f) { told = f; }
+      observe(target) { seen.push(() => told([{ target, isIntersecting: true }])); }
+      unobserve() {}
+    };
+  };
+  const { view, window, asked } = await page("/pr/o/r", { ...listed("o/r", pageOf(1, "a")), [further("a")]: { found: pageOf(2, "b") } }, watched);
+  assert.equal(asked.includes(`GET ${further("a")}`), false);
+  assert.equal(seen.length, 1);
+  seen.pop()();
+  await settle(window);
+  assert.deepEqual([...view.querySelectorAll("a.row")].map((a) => a.getAttribute("href")), ["/pr/o/r/1", "/pr/o/r/2"]);
+  assert.equal(seen.length, 0, "the rest is asked for");
+  assert.ok(button(view, "Load more (7 left)"));
+  // Issues are read fast.
+  await page("/issues/o/r", listed("o/r", pageOf(1, "a"), { issues: true }), watched);
+  assert.equal(seen.length, 0);
+});
+
 test("the lists of a repository that is not there say so", async () => {
   const missing = "Not found, or your sign in does not reach it.";
   for (const [path, issues, there] of [["/pr/o/r", false, "pulls"], ["/issues/o/r", true, "issues"]]) {
