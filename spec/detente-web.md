@@ -983,3 +983,8 @@ The changes since a review leave out the files that only the base branch changed
 changes by the pull request are the same, but for the numbers of the lines, as they were at the commit reviewed. When the branch was rebased
 since (the two commits diverged) the page says so, and that each file shows all of its changes. Where the changes
 at the commit reviewed can not be read, all is shown, and the page says that the base's changes are among it.
+
+### DWEB-133
+"New issue" in a comment's menu begins one in its repository: the title is the comment's first line, and the
+description quotes it, cut when it is very long, and links to it. What was being written of a new issue there
+stays, over the quote.
