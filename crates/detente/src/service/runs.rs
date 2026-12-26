@@ -114,7 +114,8 @@ fn gate_of(node: &Value) -> Value {
 struct Which {
     state: Option<String>,
     head: Option<String>,
-    workflow: Option<u64>,
+    /// Its id, or the name of its file.
+    workflow: Option<String>,
     branch: Option<String>,
     #[serde(default = "first")]
     page: u32,
@@ -169,7 +170,10 @@ async fn runs(
     if which.page > 1 {
         of += &format!("&page={}", which.page);
     }
-    let workflow = (which.workflow).map_or(String::new(), |id| format!("/workflows/{id}"));
+    let workflow = which.workflow.filter(|named| !named.is_empty());
+    let workflow = workflow.map_or(String::new(), |named| {
+        format!("/workflows/{}", segment(&named))
+    });
     let runs = format!("{}/actions{workflow}/runs", named.repo_path());
     let paths: Vec<String> = (statuses.iter())
         .map(|status| format!("{runs}?per_page={LISTED}{status}{of}"))
@@ -217,7 +221,10 @@ async fn workflows(
     let rows = |page: Value| -> Vec<Value> {
         let all = page["workflows"].as_array().into_iter().flatten();
         (all.filter(|w| w["state"] == "active"))
-            .map(|w| json!({ "id": w["id"], "name": w["name"] }))
+            .map(|w| {
+                let file = w["path"].as_str().and_then(|path| path.rsplit('/').next());
+                json!({ "id": w["id"], "name": w["name"], "file": file })
+            })
             .collect()
     };
     let read = github::get_all(&state, &session.token, &path, CHOICES, rows).await;

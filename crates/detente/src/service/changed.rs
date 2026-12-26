@@ -89,9 +89,143 @@ fn named_so(path: &str) -> bool {
         || dirs.split('/').any(|dir| DIRS.contains(&dir))
 }
 
+#[derive(Deserialize)]
+pub(super) struct Of {
+    path: String,
+}
+
+/// The patch of one file of the pull request, taken from the changes of all of it: GitHub lists a
+/// file without its own when it is large (DWEB-139).
+pub(super) async fn patch(
+    AxumState(state): AxumState<State>,
+    Path(named): Path<Named>,
+    Query(Of { path }): Query<Of>,
+    SignedIn { session, jar }: SignedIn,
+) -> Response {
+    if !named.ok() {
+        return refused(&state, jar, github::Error::NotFound);
+    }
+    if let Err(refusal) = counted(&state, &session.login, std::time::Instant::now()) {
+        return refusal;
+    }
+    let pull = format!("{}/pulls/{}", named.repo_path(), named.number);
+    let read = github::get_diff(&state, &session.token, &pull).await;
+    let found = read.and_then(|diff| match patch_of(&diff, &path) {
+        Some(patch) => Ok(json!({ "patch": patch })),
+        None => Err(github::Error::Failed("GitHub gives no diff of it".into())),
+    });
+    answer(&state, jar, found)
+}
+
+/// The hunks in `diff` of the file at `path`, or that was there when it is gone, as GitHub lists
+/// those of a smaller one.
+fn patch_of<'a>(diff: &'a str, path: &str) -> Option<&'a str> {
+    // A line of a hunk begins with what it is, so only another file does so.
+    diff.split("\ndiff --git ").find_map(|file| {
+        let (head, _) = file.split_once("\n@@ ")?;
+        let side = |mark: &str| head.lines().find_map(|line| line.strip_prefix(mark));
+        let name = side("+++ ").filter(|name| *name != "/dev/null");
+        let name = unquoted(name.or_else(|| side("--- "))?);
+        // It is under `a/` or `b/`.
+        let hunks = file[head.len() + 1..].trim_end_matches('\n');
+        (name.split_once('/')?.1 == path).then_some(hunks)
+    })
+}
+
+/// A path as git writes it in a diff: a tab follows one with a space in it, and one with quotes,
+/// control characters, or letters past ASCII is in quotes, those escaped.
+fn unquoted(name: &str) -> String {
+    let name = name.strip_suffix('\t').unwrap_or(name);
+    let quoted = name.strip_prefix('"').and_then(|n| n.strip_suffix('"'));
+    let Some(quoted) = quoted else {
+        return name.to_owned();
+    };
+    let mut bytes = Vec::new();
+    let mut left = quoted.bytes();
+    while let Some(byte) = left.next() {
+        if byte != b'\\' {
+            bytes.push(byte);
+            continue;
+        }
+        bytes.push(match left.next().unwrap_or(byte) {
+            b'a' => 7,
+            b'b' => 8,
+            b't' => b'\t',
+            b'n' => b'\n',
+            b'v' => 11,
+            b'f' => 12,
+            b'r' => b'\r',
+            digit @ b'0'..=b'7' => {
+                let rest = left.by_ref().take(2);
+                rest.fold(digit & 7, |n, digit| (n << 3) | (digit & 7))
+            }
+            // A quote or a backslash.
+            other => other,
+        });
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::named_so;
+    use super::{named_so, patch_of};
+
+    /// What `git diff` writes, with `<tab>` for each tab.
+    const DIFF: &str = r#"diff --git a/src/a.rs b/src/a.rs
+index 1..2 100644
+--- a/src/a.rs
++++ b/src/a.rs
+@@ -1,2 +1,2 @@ fn a() {
+ one
+--- a/no.rs
++++ b/no.rs
+@@ -9 +9 @@
+-x
+\ No newline at end of file
++diff --git a/no.rs b/no.rs
+diff --git a/logo.png b/logo.png
+index 1..2 100644
+Binary files a/logo.png and b/logo.png differ
+diff --git a/old name.rs b/new b/name.rs
+similarity index 90%
+rename from old name.rs
+rename to new b/name.rs
+--- a/old name.rs<tab>
++++ b/new b/name.rs<tab>
+@@ -1 +1 @@
+-moved
++here
+diff --git "a/caf\303\251 \"q\"\t\\.rs" "b/caf\303\251 \"q\"\t\\.rs"
+new file mode 100644
+--- /dev/null
++++ "b/caf\303\251 \"q\"\t\\.rs"<tab>
+@@ -0,0 +1 @@
++new
+diff --git a/gone.rs b/gone.rs
+deleted file mode 100644
+--- a/gone.rs
++++ /dev/null
+@@ -1 +0,0 @@
+-last
+"#;
+
+    #[test]
+    fn a_file_s_hunks_are_found_by_its_name() {
+        let diff = DIFF.replace("<tab>", "\t");
+        let hunks = "@@ -1,2 +1,2 @@ fn a() {\n one\n--- a/no.rs\n+++ b/no.rs\n@@ -9 +9 @@\n-x\n\\ No newline at end of file\n+diff --git a/no.rs b/no.rs";
+        for (path, hunks) in [
+            ("src/a.rs", hunks),
+            ("new b/name.rs", "@@ -1 +1 @@\n-moved\n+here"),
+            ("caf\u{e9} \"q\"\t\\.rs", "@@ -0,0 +1 @@\n+new"),
+            ("gone.rs", "@@ -1 +0,0 @@\n-last"),
+        ] {
+            assert_eq!(patch_of(&diff, path), Some(hunks), "{path}");
+        }
+        // One renamed is by its new name, and one that is binary has none.
+        for none in ["old name.rs", "logo.png", "no.rs", "a.rs", "dev/null", ""] {
+            assert_eq!(patch_of(&diff, none), None, "{none}");
+        }
+    }
 
     #[test]
     fn lock_files_and_what_others_wrote_are_told_by_name() {

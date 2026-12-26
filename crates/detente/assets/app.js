@@ -542,6 +542,48 @@
   let stays = false;
   /** How many pages of each list are shown, by its name, once more than the first are: as many are read again. */
   const deep = new Map();
+
+  /**
+   * Where the reader was on the last pages of this tab, by address: a phone drops a hidden tab, and going
+   * back can read the page anew (DWEB-137).
+   */
+  const lastAt = {
+    all() {
+      try { return JSON.parse(window.sessionStorage.getItem("places")) || []; } catch { return []; }
+    },
+    of: (address) => lastAt.all().find(([of]) => of === address)?.[1] || null,
+    keep(address, place) {
+      const kept = lastAt.all();
+      const others = kept.filter(([of]) => of !== address);
+      if (!place && others.length === kept.length) return;
+      if (place) others.push([address, place]);
+      try { window.sessionStorage.setItem("places", JSON.stringify(others.slice(-20))); } catch { /* it starts at its top */ }
+    },
+  };
+  const address = () => location.pathname + location.search;
+  /** How the browser came to this document: "navigate", "reload", or "back_forward". */
+  const CAME = window.performance.getEntriesByType?.("navigation")[0]?.type;
+  /** Where the page being read is to be shown, until it is or the reader moved. */
+  let bound = null;
+  /** What a list shown has on the screen: its rows, or its cards where it is of those. */
+  const rowsShown = () => [...$("view").querySelectorAll("a.row, .row a, summary")].filter((row) => !row.closest("[hidden], details:not([open]) > .body"));
+  const rowName = (row) => row.getAttribute("href") || row.textContent;
+  /** How much of the list shown is read, and where its first rows on the screen are: the first may be gone by the time it is come back to. */
+  function listAt() {
+    if (window.scrollY < 1 && !deep.size) return null;
+    const placed = rowsShown().map((row) => [row, row.getBoundingClientRect()]).filter(([, at]) => at.bottom > 0).slice(0, 5);
+    return { pages: [...deep], rows: placed.map(([row, at]) => [rowName(row), Math.round(at.top)]) };
+  }
+  /** Puts the list shown to where `listAt` said. */
+  function backToRow({ rows }) {
+    const shown = new Map(rowsShown().reverse().map((row) => [rowName(row), row]));
+    const [name, top] = rows.find(([name]) => shown.has(name)) || [];
+    const off = name ? shown.get(name).getBoundingClientRect().top - top : 0;
+    if (off) window.scrollBy(0, off);
+  }
+  const leaving = () => lastAt.keep(address(), bound || (listed ? listAt() : readerAt()));
+  window.addEventListener("pagehide", leaving);
+
   /**
    * How the page stands: its cards open or closed, long texts shown whole, what is typed, and the focus.
    * Gives what puts the page made anew into the same state.
@@ -872,18 +914,33 @@
   const OWN = new Set(["about", "account", "apps", "codespaces", "collections", "contact", "copilot", "customer-stories", "dashboard", "enterprise",
     "events", "explore", "features", "issues", "join", "login", "logout", "marketplace", "mobile", "new", "organizations", "orgs", "pricing", "projects",
     "pulls", "search", "security", "sessions", "settings", "site", "sponsors", "stars", "team", "topics", "trending", "watching"]);
+  /** The address at GitHub, or of a gist, that `text` is, or null. */
+  function atGitHub(text) {
+    const [, address] = /^(?:https?:\/\/)?((?:(?:www|gist)\.)?github\.com(?:\/\S*)?)$/i.exec(text.trim()) || [];
+    return address ? `https://${address}` : null;
+  }
+  /** The search here for what `path` at GitHub finds: a search, or a list with a filter. Null when it is neither. */
+  function soughtAt(path) {
+    const [, repo, list, asks] = /^(?:([\w.-]+\/[\w.-]+)\/)?(pulls|issues|search)\/?\?([^#]*)/.exec(path) || [];
+    const { q, type = list } = Object.fromEntries(new URLSearchParams(asks));
+    // One of a repository is of its code, when it does not say of what.
+    const kind = { pulls: false, pullrequests: false, issues: true, repositories: "repos", search: repo ? undefined : "repos" }[type];
+    return q && kind !== undefined ? searchPath(repo ? `repo:${repo} ${q}` : q, kind && !/\bis:pr\b/.test(q) && kind) : null;
+  }
   /**
    * The page here of what `text` names: a GitHub URL of a pull request, an issue, a commit, a
-   * comparison, code, a workflow run, a repository, or an account, or `owner/name#12`, `owner/name`,
-   * or `@login`.
+   * comparison, code, a workflow run, a repository, an account, or a search, or `owner/name#12`,
+   * `owner/name`, or `@login`. Null when it names none, or what has no page here.
    */
   function named(text) {
     const url = /^(?:https?:\/\/)?(?:www\.)?github\.com(?:\/|$)(.*)$/i.exec(text.trim());
     if (url && /^notifications(?:[/?#]|$)/.test(url[1])) return "/notifications";
+    const search = url && soughtAt(url[1]);
+    if (search) return search;
     const [, login] = (url ? /^(?:orgs\/)?([A-Za-z\d][\w-]*)\/?(?:[?#].*)?$/.exec(url[1]) : /^@([A-Za-z\d][\w-]*)$/.exec(text.trim())) || [];
     if (login) return OWN.has(login.toLowerCase()) ? null : `/user/${login}`;
     const name = /^([\w.-]+)\/([\w.-]+)(?:(?:#|\/pull\/)(\d+)(?:[/?#].*)?|\/(.*)|[?#].*)?$/.exec(url ? url[1] : text.trim());
-    if (!name) return null;
+    if (!name || OWN.has(name[1].toLowerCase())) return null;
     const [, owner, repo, number, rest = ""] = name;
     const at = `${owner}/${repo.replace(/\.git$/, "")}`;
     // One of its commits is shown on its page (DWEB-93).
@@ -897,13 +954,16 @@
     if (pushed) return `/pr/${at}/new?${new URLSearchParams({ head: decoded(pushed[1]) })}`;
     const run = kind === "actions" && /^runs\/(\d+)/.exec(what);
     if (run) return `/run/${at}/${run[1]}`;
+    const workflow = kind === "actions" && /^workflows\/([^/]+)\/?$/.exec(what);
+    if (workflow) return `/runs/${at}?${new URLSearchParams({ workflow: decoded(workflow[1]) })}`;
     if (/^actions\/?(?:[?#].*)?$/.test(rest)) return `/runs/${at}`;
     if (/^issues\/?(?:[?#].*)?$/.test(rest)) return `/issues/${at}`;
     if (kind === "commit" && /^[0-9a-f]{7,40}$/.test(what)) return `/commit/${at}/${what}`;
     if (kind === "compare" && what.includes("...")) return `/compare/${at}/${what}`;
     const tag = kind === "releases" && /^tag\/(.+)/.exec(what);
     if (tag) return `/releases/${at}?${new URLSearchParams({ tag: decoded(tag[1]) })}`;
-    if (/^(releases|tags)\/?(?:[?#].*)?$/.test(rest)) return `/releases/${at}`;
+    // The latest is the first of them.
+    if (/^(releases(?:\/latest)?|tags)\/?(?:[?#].*)?$/.test(rest)) return `/releases/${at}`;
     if (/^branches\/?(?:[?#].*)?$/.test(rest)) return `/branches/${at}`;
     if (/^commits\/?(?:[?#].*)?$/.test(rest)) return `/commits/${at}`;
     if (["blob", "tree", "blame", "edit", "commits"].includes(kind)) {
@@ -913,8 +973,15 @@
       const query = new URLSearchParams({ ref, ...(path.length && { path: path.join("/") }), ...(kind === "blame" && { blame: "1" }), ...(kind === "edit" && { edit: "1" }) });
       return `/${kind === "commits" ? kind : "code"}/${at}?${query}${lines ? `#L${lines[1]}${lines[2] ? `-L${lines[2]}` : ""}` : ""}`;
     }
-    return `/pr/${at}`;
+    return /^(?:pulls\/?)?(?:[?#].*)?$/.test(rest) ? `/pr/${at}` : null;
   }
+  /** Goes to `path`, or else to the search for `wanted`: an address at GitHub without a page here `says` so (DWEB-143). */
+  function goFor(wanted, path, says, kind) {
+    const there = !path && atGitHub(wanted);
+    if (there) says.replaceChildren(...unpaged(there));
+    else location.assign(path || searchPath(wanted, kind));
+  }
+  const unpaged = (there) => ["That has no page here. ", outside(there, "Open on GitHub")];
   /** The issue `text` names, as `#12`, `owner/name#12`, or by its address on GitHub or here. */
   function issueNamed(text) {
     const said = text.trim();
@@ -1049,7 +1116,7 @@
 
   /**
    * A list of pull requests or issues under `title`. With `search` (GitHub's qualifiers that
-   * find the same list, and whether issues), the rest is read 50 at a time by "Load more".
+   * find the same list, and whether issues), the rest is read by "Load more".
    */
   async function section(title, found, none, search) {
     // Those of a stack are together, unless the reader chose another order.
@@ -1197,8 +1264,9 @@
     const go = (event) => {
       event.preventDefault();
       const wanted = input.value.trim();
-      if (wanted) location.assign((/github\.com\/|#\d+$|^@/.test(wanted) && named(wanted)) || searchPath(wanted, kind));
+      if (wanted) goFor(wanted, /github\.com\/|#\d+$|^@/.test(wanted) && named(wanted), said, kind);
     };
+    const said = el("p", { class: "pad small wait", role: "status" });
     const parts = partsOf(q);
     // Nothing is open and closed: the one tapped takes the other's place.
     const turn = (part) => searchPath([...parts.filter((p) => !/^(is|state):(open|closed)$/i.test(p)), ...(parts.includes(part) ? [] : [part])].join(" "), kind);
@@ -1208,7 +1276,7 @@
       el("a", { href: searchPath(q, is), "aria-current": is === kind ? "page" : undefined, on: { click: function () { this.href = searchPath(input.value.trim(), is); } } }, label)),
     q && !repos && [["Open", "is:open"], ["Closed", "is:closed"]].map(([label, part]) => el("a", { class: "quick", href: turn(part), "aria-current": parts.includes(part) ? "true" : undefined }, label)),
     q && sorter(parts, "Best match", (some) => location.assign(searchPath(some.join(" "), kind)), repos ? REPO_SORTS : SORTS));
-    return { input, element: el("div", {}, el("form", { class: "open", role: "search", on: { submit: go } }, input, el("button", {}, "Search")), which) };
+    return { input, said, element: el("div", {}, el("form", { class: "open", role: "search", on: { submit: go } }, input, el("button", {}, "Search")), said, which) };
   }
 
   /** What `user` searched for lately, the last first. */
@@ -1233,26 +1301,28 @@
   }
 
   /**
-   * Where the search asked for by `params` leads when it is no search: to what a link at GitHub is
-   * of, given as all there is to search for or by another app that shares it (DWEB-91).
+   * The link at GitHub that `params` ask for when it is no search: given as all there is to search for, or by
+   * another app that shares it (DWEB-91).
    */
   function shared(params) {
-    const link = (text, all) => (all ? /^\s*(https?:\/\/(?:www\.)?github\.com\/\S+)\s*$/i : /(https?:\/\/(?:www\.)?github\.com\/\S+)/i).exec(text || "")?.[1];
-    const found = link(params.get("q"), true) || link(params.get("url")) || link(params.get("text")) || link(params.get("title"));
-    return found && named(found);
+    const link = (text) => /https?:\/\/(?:(?:www|gist)\.)?github\.com\/\S+/i.exec(text || "")?.[0];
+    const q = (params.get("q") || "").trim();
+    return (link(q) === q && q) || link(params.get("url")) || link(params.get("text")) || link(params.get("title"));
   }
 
   async function searchPage() {
     const params = new URLSearchParams(location.search);
-    const leads = shared(params);
+    const link = shared(params);
+    const leads = link && named(link);
     if (leads) return location.replace(leads);
     const q = params.get("q") || params.get("text") || params.get("title") || "";
     const issues = params.get("repos") === "true" ? "repos" : params.get("issues") === "true";
     document.title = q ? `${q} - search` : "Search";
     const header = el("header", { class: "pad" },
       el("h1", {}, "Search"));
-    if (!q.trim()) {
+    if (link || !q.trim()) {
       const form = searchForm("", issues);
+      if (link) form.said.append(...unpaged(link));
       const user = await login();
       return show(header, form.element, places(form.input, user, true), searched(user));
     }
@@ -1485,8 +1555,9 @@
     const open = (event) => {
       event.preventDefault();
       const wanted = input.value.trim();
-      if (wanted) location.assign(named(wanted) || searchPath(wanted));
+      if (wanted) goFor(wanted, named(wanted), said);
     };
+    const said = el("p", { class: "pad small wait", role: "status" });
     const leaving = el("span", { role: "status" });
     /** What is kept that was not sent yet, here or by another tab: it goes with the sign in. */
     const unsent = () => {
@@ -1571,6 +1642,7 @@
         me.wider && el("p", { class: "small" }, el("a", { href: signInPath(true) }, "Or sign in with OAuth"), `. ${WIDER}`)),
       permissionsBox(me.login, notPutOff(me.login, me.missing)),
       el("form", { class: "open", role: "search", on: { submit: open } }, input, el("button", {}, "Go")),
+      said,
       places(input, me.login),
       lists.length > 1 && el("div", { class: "tabs", role: "tablist", "aria-label": "Lists", on: { keydown: turn } }, lists.map((l) => l.tab)),
       lists.map((l) => l.panel),
@@ -2357,6 +2429,12 @@
     return holder;
   }
 
+  /**
+   * Whether `job`, which failed, began when another of the `failed` jobs of its run had: one that waits for the
+   * others and fails for them, which says less than they do.
+   */
+  const failedFor = (job, failed) => failed.some((other) => other !== job && Date.parse(other.completedAt) <= Date.parse(job.startedAt));
+
   function checks(pull, page) {
     const found = rollup(pull);
     if (!found) return null;
@@ -2367,7 +2445,10 @@
     const all = present(found.contexts?.nodes || []).map((check) => {
       const stands = standOf(check);
       return { check, stands, place: placeOf(stands), needed: required.has(check.databaseId || check.context), run: check.checkSuite?.workflowRun?.databaseId };
-    }).sort((a, b) => a.place - b.place || b.needed - a.needed);
+    });
+    const bad = all.filter(({ place }) => place === order.bad);
+    const late = new Set(bad.filter((one) => one.run && failedFor(one.check, bad.filter(({ run }) => run === one.run).map(({ check }) => check))));
+    all.sort((a, b) => a.place - b.place || late.has(a) - late.has(b) || b.needed - a.needed);
     const going = new Set(all.filter(({ place }) => place === order.wait).map(({ run }) => run));
     // What is done to a run is offered once, at the first of its checks.
     const offered = new Set();
@@ -2420,6 +2501,13 @@
       el("details", { class: "quiet" }, el("summary", { class: "small muted" }, tally), ...quiet.map((r) => r.row)));
   }
 
+  /** Says `what` could not be read of a page that shows without it, which `again` asks for (DWEB-145). */
+  function lacking(what, again) {
+    const status = el("span", { role: "status" });
+    const retry = el("button", { type: "button", on: { click: () => act([retry], status, again) } }, "Try again");
+    return el("p", { class: "pad small" }, el("span", { class: "wait" }, what), " ", retry, " ", status);
+  }
+
   /**
    * The runs of a pull request's head that wait for a person, which its checks do not say: read
    * after the page shows, and nothing when there are none.
@@ -2449,13 +2537,17 @@
     };
     let of = null;
     const draw = () => {
-      if (pull.state !== "OPEN" || !pull.headRefOid || of === pull.headRefOid + rollup(pull)?.state) return;
+      if (pull.state !== "OPEN" || !pull.headRefOid || of === pull.headRefOid + rollup(pull)?.state) return null;
       of = pull.headRefOid + rollup(pull)?.state;
-      ask(`/api/repo/${repoShown()}/runs?head=${pull.headRefOid}`).then(({ runs }) => {
+      return ask(`/api/repo/${repoShown()}/runs?head=${pull.headRefOid}`).then(({ runs }) => {
         const [unapproved, deploys] = [true, false].map((is) => runs.filter((run) => (run.state === "ACTION_REQUIRED") === is));
         holder.replaceChildren(...present([unapproved.length > 0 && approval(unapproved), ...deploys.map((run) => el("p", { class: "pad waits" },
           el("b", {}, run.workflow), " waits to deploy. ", el("a", { class: "button", href: at(run) }, "Review")))]));
-      }).catch(() => {});
+      }).catch((error) => {
+        of = null;
+        // One who may not read them has none to approve.
+        if (![403, 404].includes(error.status)) holder.replaceChildren(lacking("Whether workflows wait for approval could not be read.", draw));
+      });
     };
     draw();
     page.parts.push(draw);
@@ -2736,7 +2828,39 @@
     return [...latest, ...stands.values()];
   }
 
+  /**
+   * How many review threads there are that `began` says to be meant, and how many of them are open, as
+   * a button to the first of those; not shown where there are none (DWEB-138).
+   */
+  function tally(page, began) {
+    const all = () => (page.pull.reviewThreads?.nodes || []).filter((t) => t.comments.totalCount > 0 && began(t));
+    const element = el("button", { type: "button", class: "plain", on: { click: () => {
+      const threads = all();
+      const open = threads.filter((t) => !t.isResolved);
+      page.toThread(open.find((t) => !t.isOutdated) || open[0] || threads[0]);
+    } } });
+    const says = () => {
+      const threads = all();
+      const open = threads.filter((t) => !t.isResolved).length;
+      element.hidden = !threads.length;
+      element.textContent = !threads.length ? "" : plural(threads.length, "comment") + (open ? `, ${open} open` : "");
+    };
+    says();
+    page.tallies.push({ element, says });
+    return element;
+  }
+
   function reviewers(pull, page) {
+    /** How `review` stands, which leads to what its author wrote with it, or else with their last. */
+    const standing = (review) => {
+      const wrote = (pull.reviews?.nodes || []).filter((r) => r.bodyHTML && r.url && r.author && r.author.login === review.author?.login);
+      const { url } = wrote.find((r) => r.url.endsWith(`-${review.databaseId}`)) || wrote.at(-1) || {};
+      return url ? el("button", { type: "button", class: "plain", on: { click: leads(page, () => {
+        const said = document.getElementById(url.split("#")[1]);
+        if (said) unfolds(said);
+        return said;
+      }) } }, state(review.state)) : state(review.state);
+    };
     const open = () => pull.state === "OPEN" && may(pull, "TRIAGE");
     const status = el("span", { class: "small", role: "status" });
     /** Asks `name` to review, or with `remove` takes the request back. */
@@ -2787,7 +2911,8 @@
           && !asked.some((a) => a.login === review.author.login);
         const stands = open() && may(pull, "WRITE") && review.databaseId && ["APPROVED", "CHANGES_REQUESTED"].includes(review.state);
         const asks = el("div", {});
-        return reviewer(review.author, who(review.author), state(review.state),
+        return reviewer(review.author, who(review.author),
+          [standing(review), review.author && tally(page, (t) => t.comments.nodes[0]?.author?.login === review.author.login)],
           stands && el("button", { type: "button", class: "plain", "aria-label": `Dismiss the review of ${who(review.author)}`,
             on: { click: () => {
               dismissing = true;
@@ -2809,6 +2934,7 @@
     };
     draw();
     page.parts.push(draw);
+    page.reviewed = draw;
     return {
       row,
       set: () => state(pull.reviewDecision) || (many > 0 && plural(many, "reviewer")),
@@ -3512,6 +3638,9 @@
   function happened(item, pull, same = [item]) {
     const actor = who(item.actor);
     const commit = (c) => (c ? el("a", { href: `/commit/${c.repository?.nameWithOwner || repoShown()}/${c.oid}` }, el("code", {}, c.abbreviatedOid)) : "a commit");
+    // Up to the head it is told apart what the base brought in; else it is a comparison as any (DWEB-144).
+    const pushedOver = (from, to) => from && to && [" ", el("a", { href: to.oid === pull.headRefOid
+      ? `/pr/${repoShown()}/${pull.number}?since=${from.oid}` : `/compare/${repoShown()}/${from.oid}...${to.oid}` }, "Compare")];
     const at = item.createdAt;
     switch (item.__typename) {
       case "PullRequestCommit": {
@@ -3520,7 +3649,7 @@
         return [c.committedDate, el("a", { href: at }, el("code", {}, c.abbreviatedOid)), " ", titled(c.messageHeadline), ` by ${c.author?.user?.login || c.author?.name || "ghost"}`];
       }
       case "HeadRefForcePushedEvent":
-        return [at, `${actor} force-pushed ${same.length > 1 ? `${same.length} times ` : ""}`, commit(item.beforeCommit), " -> ", commit(same.at(-1).afterCommit)];
+        return [at, `${actor} force-pushed ${same.length > 1 ? `${same.length} times ` : ""}`, commit(item.beforeCommit), " -> ", commit(same.at(-1).afterCommit), pushedOver(item.beforeCommit, same.at(-1).afterCommit)];
       case "ReviewRequestedEvent": {
         // A team the reader may not see has no name here.
         const asked = same.map(({ requestedReviewer: asked }) => (asked?.login ? who(asked) : asked?.name)).filter(Boolean);
@@ -3622,7 +3751,7 @@
   }
 
   function conversation(pull, now, page, open = false) {
-    // A review without text says nothing its threads or state do not.
+    // A review without text says nothing its threads or state do not: those are counted by who reviews.
     const reviews = (pull.reviews?.nodes || []).filter((r) => r.bodyHTML || r.state !== "COMMENTED");
     const comments = [...pull.comments.nodes.filter((c) => !c.deleted), ...reviews]
       .map((comment) => ({ when: comment.createdAt || comment.submittedAt, comment }));
@@ -3640,7 +3769,11 @@
       });
     const inOrder = [...comments, ...events].sort((a, b) => Date.parse(a.when) - Date.parse(b.when));
     const all = lulls(together(inOrder, now), page, ({ when, same, comment }) => {
-      if (comment) return said(comment, now, { page });
+      if (comment) {
+        const element = said(comment, now, { page });
+        if (comment.state && comment.id) element.append(tally(page, (t) => t.hunk?.nodes?.[0]?.pullRequestReview?.id === comment.id));
+        return element;
+      }
       const [, ...what] = happened(same[0], pull, same);
       return el("div", { class: "event small" }, ...what, " ", el("span", { class: "muted", title: new Date(when).toLocaleString() }, ago(when, now)));
     });
@@ -3722,6 +3855,15 @@
     if (kept) {
       text.value = kept.get();
       text.addEventListener("input", () => kept.set(text.value));
+    }
+    // It is as high as its text, by the styles where the browser can.
+    if (!window.CSS?.supports?.("field-sizing", "content")) {
+      for (const when of ["input", "focus"]) {
+        text.addEventListener(when, () => {
+          text.style.height = "auto";
+          text.style.height = `${text.scrollHeight + 2}px`;
+        });
+      }
     }
     /** Empties the box, as when what was in it is sent. */
     const clear = () => {
@@ -4116,17 +4258,26 @@
       try { all = JSON.parse(window.localStorage.getItem(key)) || {}; } catch { all = {}; }
     };
     read();
-    rereads.set(key, read);
+    const watchers = [];
+    const told = () => { for (const w of watchers) w(); };
+    rereads.set(key, () => {
+      read();
+      told();
+    });
     const set = (name, text, code, emptied) => {
+      const had = name in all;
       if (text || emptied) all[name] = code === undefined ? text : { text, code };
       else delete all[name];
       try {
         if (Object.keys(all).length) window.localStorage.setItem(key, JSON.stringify(all));
         else window.localStorage.removeItem(key);
       } catch { /* not kept */ }
+      if (had !== name in all) told();
     };
     return {
       names: () => Object.keys(all),
+      /** Calls `w` when something is begun to be written, or is no longer. */
+      watch: (w) => watchers.push(w),
       /** The text under `name`, kept with the `code` of the lines it is about, if given. */
       of: (name, code) => ({
         get: () => all[name]?.text ?? all[name] ?? "",
@@ -4205,13 +4356,42 @@
     return box;
   }
 
+  /** The file at `path`, or its lines from `start` to `line`, in words. */
+  const spotIn = (path, start, line) => (line ? `${path}, ${start && start < line ? `lines ${start}-${line}` : `line ${line}`}` : path);
+  const baseName = (path) => path.split("/").at(-1);
+
+  /** `what` is being written under `name`, the lines or the file it is `on`, and what goes there, if it has a box of its own. */
+  function writtenAt(page, name) {
+    const [path, side, start, line] = name.split("\n");
+    if (side) return { on: spotIn(baseName(path), Number(start), Number(line)), go: () => page.toComment(path, side, Number(line)) };
+    if (name === "review") return { what: "your review", go: leads(page, () => $("view").querySelector("#review")) };
+    const thread = page.pull.reviewThreads?.nodes.find((t) => name === `reply ${t.id}`);
+    return thread && { what: "a reply", on: spotIn(baseName(thread.path), thread.startLine, thread.line), go: () => page.toThread(thread) };
+  }
+
+  /** What was being written when the pull request was opened, until it is sent or removed: each leads to its box (DWEB-137). */
+  function unfinished(page) {
+    const holder = el("p", { class: "small muted" });
+    const were = page.writing.names();
+    const draw = () => {
+      const kept = page.writing.names();
+      const places = were.filter((name) => kept.includes(name)).map((name) => writtenAt(page, name)).filter(Boolean);
+      holder.hidden = !places.length;
+      holder.replaceChildren("You were writing ", ...places.flatMap(({ what, on, go }, i) =>
+        [i ? "; " : "", el("button", { type: "button", class: "plain", on: { click: go } }, [what, on && `on ${on}`].filter(Boolean).join(" "))]));
+    };
+    draw();
+    page.writing.watch(draw);
+    page.unfinished = draw;
+    return holder;
+  }
+
   /** What was written on files that are no longer among the `paths` changed, to be read or removed. */
   function leftOvers(page, paths) {
-    const at = (path, start, line) => (line ? `${path}, ${start < line ? `lines ${start}-${line}` : `line ${line}`}` : path);
     const pending = page.pending.all.filter((d) => !paths.has(d.path)).map((d) =>
-      leftOver(`Written on ${at(d.path, d.start_line || d.line, d.line)}, which is no longer changed: it is not sent`, draftEdit(page, d).get() || d.body, () => dropDraft(page, d)));
+      leftOver(`Written on ${spotIn(d.path, d.start_line, d.line)}, which is no longer changed: it is not sent`, draftEdit(page, d).get() || d.body, () => dropDraft(page, d)));
     const writing = page.writing.names().map((name) => [name, ...name.split("\n")]).filter(([, path, side]) => side && !paths.has(path))
-      .map(([name, path, , start, line]) => leftOver(`Being written on ${at(path, Number(start), Number(line))}, which is no longer changed`,
+      .map(([name, path, , start, line]) => leftOver(`Being written on ${spotIn(path, Number(start), Number(line))}, which is no longer changed`,
         page.writing.of(name).get(), () => page.writing.of(name).set("")));
     return [...pending, ...writing];
   }
@@ -4349,8 +4529,14 @@
   let made_files = 0;
   /** What is said of a file viewed before its last change. */
   const CHANGED = "changed since viewed";
-  /** Says of a file that a tool wrote it (DWEB-128). */
-  const generated = (file) => file.generated && el("span", { class: "muted" }, "generated");
+  /** Whether a changed file is there only now, or no more, or has another name (DWEB-142), and the color of that. */
+  const FILE_IS = { added: ["good", "new"], removed: ["bad", "deleted"], renamed: ["muted", "renamed"] };
+  /** What is said of a changed file: that, how many lines of it changed, and that a tool wrote it (DWEB-128). */
+  function changesOf(file) {
+    const [color, word] = FILE_IS[file.status] || [];
+    return [word && el("span", { class: color }, word), (file.additions > 0 || file.deletions > 0) && counts(file),
+      file.generated && el("span", { class: "muted" }, "generated")];
+  }
 
   /**
    * The outdated threads the reader started or commented in: what to check again after a review
@@ -4420,10 +4606,10 @@
     const takes = (row) => !page.read || allHunk(row) > 0;
     // Those on a removed line are of the base's lines, whose numbers are others here.
     if (page.read) threads = threads.filter((t) => t.subjectType === "FILE" || (t.diffSide !== "LEFT" && rowOf(t, rows) >= 0));
-    /** Puts the threads in the order they are read in: GitHub gives them as they were begun. */
+    /** Puts the threads in the order they are read in: GitHub gives them as they were begun. Without a diff it is that of their lines. */
     const order = () => {
       const at = new Map(threads.map((t) => [t, rowOf(t, rows)]));
-      threads.sort((a, b) => at.get(a) - at.get(b));
+      threads.sort((a, b) => at.get(a) - at.get(b) || a.line - b.line);
     };
     order();
     byFours(body, rows.map((row) => row.text));
@@ -4481,7 +4667,8 @@
           widest(b);
           const shown = [];
           for (let n = a; n <= b; n++) {
-            const line = el("div", { class: "ln" }, el("span", { class: "n" }, String(n)), el("span", { class: "s" }), code(all[n - 1] ?? "", found));
+            const line = el("div", { class: "ln far" }, el("span", { class: "n" }, String(n)), el("span", { class: "s" }), code(all[n - 1] ?? "", found));
+            tapped(line, () => refuse(line, "This line is too far from the changes shown to take comments."));
             both.set(line, ["", n]);
             if (beside) level(line);
             shown.push(line);
@@ -4528,26 +4715,34 @@
       refusal?.remove();
       refusal = null;
     };
-    /** Why the line tapped takes no comment, under it. */
+    /** `why` the line tapped takes no comment, under it. */
     let refusal = null;
-    function refuse(i) {
-      const again = refusal?.previousSibling === lineAt.get(i);
+    function refuse(line, why) {
+      const again = refusal?.previousSibling === line;
       unpick();
       if (again) return;
-      const why = page.newest?.over() ? "New commits were pushed, so this takes no comments. Reload to comment."
-        : !inAll ? "This file is not in the pull request's changes, so it takes no comments."
-        : rows[i].kind === "-" ? "Removed lines take comments only under All changes."
-          : "This line is not in the pull request's changes, so it takes no comments.";
       refusal = el("div", { class: "gap note", role: "status" }, why);
-      lineAt.get(i).after(refusal);
+      line.after(refusal);
     }
+    /** The same, of row `i`. */
+    const refuseRow = (i) => refuse(lineAt.get(i), page.newest?.over() ? "New commits were pushed, so this takes no comments. Reload to comment."
+      : !inAll ? "This file is not in the pull request's changes, so it takes no comments."
+      : rows[i].kind === "-" ? "Removed lines take comments only under All changes."
+        : "This line is not in the pull request's changes, so it takes no comments.");
+    /** Calls `does` when `line` is tapped; text being selected is not a tap. */
+    const tapped = (line, does) => {
+      if (page.read && !page.whole) return;
+      line.addEventListener("click", (event) => {
+        if (!event.target.closest("button, a") && !String(window.getSelection?.() || "")) does();
+      });
+    };
     /**
      * A tap on row `i`: it joins the comment box open on its side of its hunk; else it is
      * picked, with Comment and Edit at its end, or with the line picked before it (same side,
      * same hunk) the lines between them are. A tap on the one line picked lets it go.
      */
     function tap(i) {
-      if (!takes(rows[i]) || page.newest?.over()) return refuse(i);
+      if (!takes(rows[i]) || page.newest?.over()) return refuseRow(i);
       const side = sideOf(rows[i]);
       if (drafting(i)) return comment(i, lineAt.get(i));
       const alone = picked && picked.from === i && picked.to === i;
@@ -4749,9 +4944,35 @@
       for (const pair of body.querySelectorAll(".pair:empty")) pair.remove();
     }
 
-    function make() {
-      if (made) return;
-      made = true;
+    /** What is said of a file that GitHub lists without its diff, as it is large: reading it shows the file anew (DWEB-139). */
+    function unlisted(there) {
+      const status = el("span", { class: "small", role: "status" });
+      const load = el("button", { type: "button", on: { click: () => act([load], status, async () => {
+        file.patch = (await ask(`${page.api}/patch?${new URLSearchParams({ path: file.path })}`)).patch;
+        const anew = fileSection(file, threads, viewed, now, page);
+        anew.grow();
+        page.renew(anew);
+        // The keys stay at the file.
+        anew.element.querySelector("button").focus({ preventScroll: true });
+      }) } }, "Load the diff");
+      return ["GitHub lists this file without its changes: there are too many.", el("div", { class: "buttons" }, load, there, status)];
+    }
+
+    /** The rows, made as this is gone through, a few hundred at a time. */
+    const rest = making();
+    const make = () => { while (!rest.next().done); };
+    /** Opens the file with the first of them, and adds the others by and by: the page goes on while those of a long one are made. */
+    async function grow() {
+      let { done } = rest.next();
+      set(true, () => {});
+      while (!done) {
+        await new Promise((next) => { window.setTimeout(next); });
+        const was = element.getBoundingClientRect();
+        ({ done } = rest.next());
+        hold(element, was);
+      }
+    }
+    function* making() {
       const was = body.getBoundingClientRect();
       const under = new Map();
       const apart = [];
@@ -4773,11 +4994,16 @@
       const images = () => {
         const side = (label, path, ref) => {
           const img = el("img", { alt: `${label}: ${path}`, loading: "lazy" });
+          // A tap shows it at its own size.
+          const link = el("a", { target: "_blank", rel: "noopener", title: "Open the picture" }, img);
+          const figure = el("figure", {}, el("figcaption", { class: "small muted" }, label), link);
+          img.addEventListener("load", () => figure.classList.toggle("wide", img.naturalWidth > Math.max(300, img.naturalHeight)));
           Promise.resolve(ref).then((ref) => {
-            img.addEventListener("error", () => img.replaceWith(outside(onHub(path, ref), "View it on GitHub")));
+            img.addEventListener("error", () => link.replaceWith(outside(onHub(path, ref), "View it on GitHub")));
+            link.href = raw(path, ref);
             img.src = raw(path, ref);
           });
-          return el("figure", {}, el("figcaption", { class: "small muted" }, label), img);
+          return figure;
         };
         return el("div", { class: "images" },
           file.status !== "added" && side("Before", file.from || file.path, page.base()),
@@ -4797,9 +5023,10 @@
         } } }, "Show image");
         body.append(el("div", { class: "buttons pad" }, toggle));
       } else if (!file.patch) {
-        const why = file.status === "renamed" && !lines
-          ? "Renamed without changes." : ["GitHub gives no diff: the file is binary or too large. ", outside(file.status === "removed" ? page.pull.url : blob, "Open on GitHub")];
-        body.append(el("div", { class: "gap note" }, why));
+        const there = outside(file.status === "removed" ? page.pull.url : blob, "Open on GitHub");
+        const why = lines ? "GitHub gives no diff: too many lines changed. " : "The file is empty or binary. ";
+        body.append(el("div", { class: "gap note" },
+          file.status === "renamed" && !lines ? "Renamed without changes." : lines && !page.read ? unlisted(there) : [why, there]));
       } else if (!rows.length) body.append(el("div", { class: "gap note" }, "Only whitespace changed."));
       widest(rows.reduce((most, r) => Math.max(most, r.now || 0, r.was || 0), 1));
       // What a line of the old file and of the new one are in the middle of (a comment, a
@@ -4809,7 +5036,7 @@
       const differ = wordsIn(rows);
       // What is selected is of the side it was begun on: the other's lines are between its own.
       body.addEventListener("pointerdown", ({ target }) => { body.dataset.side = target.closest(".twin, .pair > .add") ? "new" : "old"; });
-      rows.forEach((row, i) => {
+      for (const [i, row] of rows.entries()) {
         if (row.kind === "@") {
           open.old = {};
           open.now = {};
@@ -4826,24 +5053,22 @@
           if (row.cut) cell.append(el("span", { class: "cut" }, " no newline at end"));
           const line = el("div", { class: kind }, !takes(row) ? el("span", { class: "n" }, String(number)) :
             el("button", {
-              class: "n", type: "button", "aria-label": `Comment on line ${number}`,
-              on: { click: () => (page.newest?.over() ? refuse(i) : comment(i, line)) },
+              class: "n", type: "button", "aria-label": `Comment on ${{ "+": "added ", "-": "removed " }[row.kind] || ""}line ${number}`,
+              on: { click: () => (page.newest?.over() ? refuseRow(i) : comment(i, line)) },
             }, String(number)),
-            el("span", { class: "s", "aria-hidden": "true" }, row.kind.trim()),
+            // The button says it.
+            el("span", { class: "s", "aria-hidden": takes(row) && "true" }, row.kind.trim()),
             cell);
-          // A tap anywhere on the line picks it; text being selected is not a tap.
-          if (!page.read || page.whole) {
-            line.addEventListener("click", (event) => {
-              if (!event.target.closest("button, a") && !String(window.getSelection?.() || "")) tap(i);
-            });
-          }
+          tapped(line, () => tap(i));
           if (row.kind === " ") open.old = { open: open.now.open };
           if (row.kind === " ") both.set(line, [row.was, row.now]);
           body.append(line);
           lineAt.set(i, line);
         }
         body.append(...(under.get(i) || []));
-      });
+        if (i % 300 === 299) yield;
+      }
+      made = true;
       arrange();
       // What follows the last hunk, of unknown length until it is read.
       const below = rows.reduce((most, r) => Math.max(most, r.now || 0), 0) + 1;
@@ -4919,8 +5144,14 @@
         draft.from = Math.min(draft.from, i);
         draft.to = Math.max(draft.to, i);
         draft.kept().set(text);
+        const [start, end] = [draft.box.selectionStart, draft.box.selectionEnd];
         lineAt.get(draft.to).after(draft.holder);
         draft.label();
+        // Moved, it is no longer what is written in.
+        if (!quiet) {
+          draft.box.focus();
+          draft.box.setSelectionRange(start, end);
+        }
         return draft;
       }
       for (const other of drafts) {
@@ -4969,7 +5200,7 @@
         kept.set(text);
       };
       const holder = el("div", { class: "thread" }, write.element);
-      d.holder = holder;
+      Object.assign(d, { holder, box: write.text });
       drafts.add(d);
       after.after(holder);
       if (!quiet) write.text.focus();
@@ -5017,9 +5248,9 @@
     const stale = el("span", { class: "wait" }, CHANGED);
     made_files += 1;
     body.id = `file-${made_files}`;
-    const button = el("button", { "aria-expanded": String(open), "aria-controls": body.id, on: { click: () => set(!open) } },
+    const button = el("button", { "aria-expanded": String(open), "aria-controls": body.id, on: { click: () => (open || made ? set(!open) : grow()) } },
       el("span", { class: "path" }, file.from && [...filePath(file.from), " -> "], filePath(file.path)),
-      el("span", { class: "facts small" }, unresolved, counts(file), generated(file), isStale() && stale, wrong));
+      el("span", { class: "facts small" }, unresolved, changesOf(file), isStale() && stale, wrong));
     // What else can be done to it is behind one button at its head, made as it is asked for.
     const more = el("div", { class: "sheet", hidden: true });
     const dots = (tick || inAll || viewable) && el("button", { type: "button", class: "dots", "aria-label": "More on this file", "aria-expanded": "false", on: { click: () => {
@@ -5028,7 +5259,7 @@
       dots.setAttribute("aria-expanded", String(!more.hidden));
       if (!more.hidden) more.scrollIntoView?.({ block: "nearest" });
     } } }, icon("ellipsis"));
-    const element = el("section", { class: "file" }, el("div", { class: "head" }, button, dots, tick, more), body);
+    const element = el("section", { class: "file" }, el("div", { class: "head" }, el("h3", {}, button), dots, tick, more), body);
     function others() {
       const does = (label, look, run) => el("button", { type: "button", on: { click: () => {
         dots.click();
@@ -5071,9 +5302,10 @@
       body.classList.add("pending");
       near(element, () => open && make());
     }
-    function set(to, soon = true) {
+    /** Opens the file, with its rows by `fill`, or closes it. */
+    function set(to, fill = make) {
       open = to;
-      if (open) (soon ? make : later)();
+      if (open) fill();
       body.hidden = !open || Boolean(whole);
       if (whole) whole.hidden = !open;
       button.setAttribute("aria-expanded", String(open));
@@ -5092,7 +5324,7 @@
       get viewed() { return viewed; },
       get stale() { return isStale(); },
       get isOpen() { return open; },
-      mark, turn, arrange,
+      mark, turn, arrange, grow,
       /** Makes its rows if it is open: whether that was still to be done. */
       settle() {
         const waited = open && !made;
@@ -5104,7 +5336,7 @@
         changes();
         set(true);
       },
-      unfold: () => set(true, false),
+      unfold: () => set(true, later),
       close: () => set(false),
       box: (t) => boxes.get(t),
       /** The row of line `n` of the new file, or of the old one, its file opened, if the changes show it. */
@@ -5190,7 +5422,7 @@
   /** Where the reader of the pull request shown is, to go back to when it is read again, or null. */
   let readerAt = () => null;
   /** Leaves the address of the page alone, so reading it again does not go to the comment again. */
-  const aimed = () => window.history.replaceState(window.history.state, "", location.pathname + location.search);
+  const aimed = () => window.history.replaceState(window.history.state, "", address());
   /** Opens all that `element` is folded in. */
   function unfolds(element) {
     for (let up = element.parentElement; up; up = up.parentElement) if (up.tagName === "DETAILS") up.open = true;
@@ -5250,9 +5482,7 @@
     const all = anew ? linesOf(anew) : [];
     if (all.length > lines.length) {
       lines = all;
-      sections[i].element.replaceWith(anew.element);
-      sections[i] = anew;
-      refresh();
+      page.renew(anew);
     }
     for (const old of $("view").querySelectorAll(".ln.at")) old.classList.remove("at");
     for (const line of lines) line.classList.add("at");
@@ -5298,9 +5528,9 @@
 
   /**
    * Finds text in the changes shown, of the files `sections` gives: a row in the bar's place that goes
-   * through the lines with it, also those of files that are closed or not drawn yet (DWEB-110).
+   * through the lines with it, by `jump`, also those of files that are closed or not drawn yet (DWEB-110).
    */
-  function finder(sections) {
+  function finder(sections, jump) {
     let last = null;
     const wanted = () => input.value.toLowerCase();
     const all = () => (wanted() ? sections().flatMap((s) => s.having(wanted()).map((i) => ({ s, i }))) : []);
@@ -5324,7 +5554,7 @@
       const line = last.s.lineOf(last.i);
       // With some of what is before it.
       line.style.scrollMarginTop = "30vh";
-      goTo(line, sections());
+      jump(() => goTo(line, sections()));
       point(line);
       return says(found, n);
     };
@@ -5422,8 +5652,10 @@
     /** Where the files are gone on from: the top of the screen, or the one gone to where the end of the page keeps it from there. */
     const from = () => (still() ? Math.max(0, gone.top) : 0);
     const go = (s, to) => {
-      s.open();
-      goTo(to(), sections);
+      page.jump(() => {
+        s.open();
+        goTo(to(), sections);
+      });
       stay(s);
     };
     let last;
@@ -5439,7 +5671,7 @@
       const { s, thread } = all[n];
       last = thread;
       goneTo.set(thread.id, lastIn(thread)?.id);
-      if (!s) goTo(own.box(thread), sections);
+      if (!s) page.go(own.box(thread));
       else go(s, () => belowName(s, s.box(thread)));
       count();
     };
@@ -5470,7 +5702,7 @@
       if (s) s.turn().then(() => stay(s));
       else nextFile();
     };
-    const toReview = () => goTo(review, sections);
+    const toReview = () => page.go(review);
     /** Two buttons in one, going back and on through what `name` says, with how many there are. */
     const ways = (name, one, back, on) => {
       const [label, count] = [el("span", {}), el("b", {})];
@@ -5494,7 +5726,7 @@
     const file = ways("Files", "file", lastFile, nextFile);
     const { pull } = page;
     const merging = () => pull.viewerDidAuthor && pull.state === "OPEN" && may(pull, "WRITE") && !page.pending.ready.length;
-    const toMerge = () => goTo($("view").querySelector("#merge"), sections);
+    const toMerge = () => page.go($("view").querySelector("#merge"));
     const reviewing = el("button", { on: { click: () => (merging() ? toMerge() : toReview()) } });
     // Without threads to go to, the file being read is marked from here, or gone to when none is yet.
     const viewing = el("button", { type: "button", "aria-label": "Mark the file on the screen viewed", on: { click: () => turn(files()) } }, icon("done"), "Viewed");
@@ -5534,12 +5766,12 @@
       const shown = sections.filter(({ file }) => words.every((word) => file.path.toLowerCase().includes(word)));
       all.replaceChildren(...shown.map((s) => {
         const waiting = s.threads.filter((t) => !t.isResolved && !t.isOutdated).length;
-        return toFile(s, () => go(s, () => s.element), waiting > 0 && el("span", { class: "wait" }, `${waiting} open`), counts(s.file), generated(s.file),
+        return toFile(s, () => go(s, () => s.element), waiting > 0 && el("span", { class: "wait" }, `${waiting} open`), changesOf(s.file),
           s.viewed && el("span", { class: "good" }, "viewed"), s.stale && el("span", { class: "wait" }, CHANGED));
       }));
       if (!shown.length && words.length) all.append(el("p", { class: "small muted" }, "No changed file is named so."));
     };
-    page.go = (to) => goTo(to, sections);
+    page.go = (to) => page.jump(() => goTo(to, sections));
     page.nextThread = async () => {
       if (open().length) nextComment();
       // The changes shown can have none of them.
@@ -5555,13 +5787,15 @@
       // The lines of an older commit are others.
       const s = (!range || range.to === page.pull.headRefOid) && sections.find((s) => s.file.path === path);
       const row = s?.element.isConnected && s.line(line);
-      if (row) goTo(belowName(s, row), sections);
+      if (row) page.go(belowName(s, row));
       return Boolean(row);
     };
     refresh = () => {
       drawIndex();
       page.glance?.();
       page.hideable?.();
+      page.tallies = page.tallies.filter(({ element }) => element.isConnected);
+      for (const { says } of page.tallies) says();
       const [comments, unviewed] = [open().length, written(files()).length];
       for (const s of sections) s.count();
       own?.count();
@@ -5584,7 +5818,7 @@
     const to = (label, look, where, is = where) => {
       const button = el("button", { type: "button", on: { click: () => {
         unfold(false);
-        goTo(where(), sections);
+        page.go(where());
       } } }, icon(look), label);
       places.push([button, is]);
       return button;
@@ -5614,7 +5848,7 @@
       sheet.hidden = !on;
       more.setAttribute("aria-expanded", String(on));
     };
-    $("bar").replaceChildren(comment.element, file.element, viewing, reviewing, more, sheet);
+    $("bar").replaceChildren(comment.element, file.element, viewing, reviewing, more, page.back, sheet);
     $("bar").hidden = false;
 
     // With a keyboard: j and k go through the files as the bar's buttons do, n and p the open
@@ -5703,15 +5937,31 @@
     } } }, "Discard it");
     const waiting = el("p", { class: "small wait" }, awaits, " ", discard);
     const waits = () => pending.ready.length > 0 || Boolean(begun());
+    // What waits, the first few in sight: each leads to its place, with what it says or why it is not sent (DWEB-141).
+    const [listed, others, more] = [el("ul", { class: "drafts" }), el("ul", { class: "drafts" }), el("summary", {})];
+    const rest = el("details", { class: "quiet" }, more, others);
+    const row = (on, go, not, says) => el("li", {}, el("button", { type: "button", on: { click: go } },
+      on, not && el("span", { class: "wait" }, ` ${not}`), says && el("span", { class: "muted" }, ` ${says}`)));
     const count = () => {
       const [ready, old] = [pending.ready.length, pending.all.length - pending.ready.length];
+      const begunHere = page.writing.names().map((name) => writtenAt(page, name)).filter((at) => at?.on);
       awaits.textContent = [
         ready ? `${plural(ready, "pending comment")} will be sent with it.` : "",
         begun() ? "The review you began on GitHub will be sent with it." : "",
-        old ? `${plural(old, "comment")} written on an older commit will not: see ${old === 1 ? "it" : "them"} in the files.` : "",
+        old ? `${plural(old, "comment")} written on an older commit will not be sent.` : "",
+        begunHere.length ? `${plural(begunHere.length, "comment")} you have not finished will not be sent.` : "",
       ].filter(Boolean).join(" ");
       waiting.hidden = !awaits.textContent;
       discard.hidden = !begun();
+      const rows = [
+        ...begunHere.map(({ what, on, go }) => row(on, go, what ? "reply not finished" : "not finished")),
+        ...pending.all.map((d) => row(spotIn(baseName(d.path), d.start_line, d.line), () => page.toComment(d.path, d.side, d.line),
+          pending.stale(d) && "older commit", draftEdit(page, d).get() || d.body)),
+      ];
+      listed.replaceChildren(...rows.slice(0, 5));
+      others.replaceChildren(...rows.slice(5));
+      rest.hidden = rows.length <= 5;
+      more.textContent = `${rows.length - 5} more`;
       turn();
     };
     const review = (event) => async (body) => {
@@ -5757,6 +6007,7 @@
       write.element.classList.toggle("quiet", !open && !waits());
     }
     pending.watch(count);
+    page.writing.watch(count);
     count();
     Object.assign(page, { counted: count, waits });
     page.parts.push(turn);
@@ -5765,7 +6016,7 @@
     const says = () => heading.replaceChildren(...(judged(pull) ? ["Your review", el("span", { class: "muted" }, commitsOf(pull) && ` of ${commitsOf(pull)}`)] : ["Comment"]));
     says();
     page.parts.push(says);
-    return el("section", { id: "review" }, heading, page.left, el("div", { class: "pad" }, posted, onward, waiting, write.element));
+    return el("section", { id: "review" }, heading, page.left, el("div", { class: "pad" }, posted, onward, waiting, listed, rest, write.element));
   }
 
   /** Which reading of the page is the last asked for: one before it no longer shows. */
@@ -5804,8 +6055,9 @@
    */
   async function pullPage(path, current, again = null) {
     const api = `/api/pull/${path}`;
-    // Marks are no reason to show nothing.
-    const marks = ask(`${api}/viewed?changed=true`).catch(() => ({ viewed: [], changed: [] }));
+    const readMarks = () => ask(`${api}/viewed?changed=true`);
+    // They are no reason to show nothing.
+    const marks = readMarks().catch(() => ({ viewed: [], changed: [], failed: true }));
     const asked = [];
     /** Asks for a page of the files, once: one that fails is said when it is its turn. */
     const askFiles = (n) => {
@@ -5837,10 +6089,11 @@
     remember(user, { path: `/pr/${known}`, repo: known.replace(/\/\d+$/, ""), number: pull.number, title: pull.title, updated: pull.updatedAt });
     const list = el("div", {});
     const index = el("div", {});
+    const unmarked = el("div", {});
     // As high as the screen, so what is over the files is gone to before they are here.
     const progress = el("p", { class: "pad muted filling", role: "status" }, "Loading files...");
     const page = { api, pull, user, pending: pendingStore(known, () => page.pull.headRefOid, user), writing: writingStore(known, user), said: again?.said,
-      reload: (said) => refreshed({ said }), parts: [], stacked: [], left: el("div", {}) };
+      reload: (said) => refreshed({ said }), parts: [], stacked: [], tallies: [], left: el("div", {}) };
     page.suggestions = suggestionsOf(page);
     let sections = [];
     let shown = 0;
@@ -5891,14 +6144,19 @@
     const review = reviewForm(page);
     /** Keeps the review from being pressed while the pull request is merged. */
     page.still = (on) => review.toggleAttribute("inert", on);
-    /** The line, file, or review the reader is at and how far down the screen it is, or null above the files. */
-    const placed = () => {
-      const topOf = (element) => element.getBoundingClientRect().top;
+    const topOf = (element) => element.getBoundingClientRect().top;
+    /** The line, file, or review the reader is at (`at`), and what finds it again, or null above the files. */
+    const whereabouts = () => {
       const half = window.innerHeight / 2;
       const s = topOf(review) > half && sections.find(({ element }) => element.getBoundingClientRect().bottom > 80);
       if (!sections.length || (s && topOf(s.element) > half)) return null;
       const line = s && s.lineBelow(80);
-      return { path: s && s.file.path, line, top: topOf(line ? s.line(...line) : s ? s.element : review) };
+      return { at: line ? s.line(...line) : s ? s.element : review, path: s && s.file.path, line };
+    };
+    /** The same, to be kept: how far down the screen it is, in place of itself. */
+    const placed = () => {
+      const { at, ...found } = whereabouts() || {};
+      return at ? { ...found, top: topOf(at) } : null;
     };
     /** Goes to where the reader was `placed`, or while there are no files yet to where they come. */
     const goBack = ({ path, line, top }) => {
@@ -5908,15 +6166,86 @@
       const off = to.getBoundingClientRect().top - top;
       if (off) window.scrollBy(0, off);
     };
+    /** Where the reader was before a button led them away, with how far down the screen that was after it. */
+    let left = null;
+    page.back = el("button", { type: "button", class: "back", hidden: true, on: { click: () => {
+      const { place } = left;
+      stays();
+      goBack(place);
+    } } });
+    /** Offers no way back any more. */
+    const stays = () => {
+      left = null;
+      page.back.hidden = true;
+      window.removeEventListener("scroll", readsOn);
+    };
+    /** Offers none to one who came back by themselves, or went on by two screens. */
+    function readsOn() {
+      const { top, bottom, height } = left.at.getBoundingClientRect();
+      const seen = bottom > 0 && top < window.innerHeight;
+      if (!left.at.isConnected || (height && (seen || Math.abs(top - left.top) > 2 * window.innerHeight))) stays();
+    }
+    /**
+     * Does `go`, which a button does to lead elsewhere in the page, and offers the way back when that is
+     * more than a screen away (DWEB-140): led on without reading there, it is to where they came from first.
+     */
+    page.jump = (go) => {
+      const { at, ...place } = whereabouts() || {};
+      const was = at && topOf(at);
+      const stopped = !left || Math.abs(topOf(left.at) - left.top) > window.innerHeight / 2;
+      go();
+      if (at && stopped && Math.abs(topOf(at) - was) > window.innerHeight) {
+        left = { place: { ...place, top: was }, at };
+        const name = place.path ? baseName(place.path) : "the review";
+        page.back.replaceChildren(icon("past"), el("b", {}, `Back to ${place.line ? `${name}:${place.line[0]}` : name}`));
+        page.back.hidden = false;
+        window.addEventListener("scroll", readsOn, { passive: true });
+      }
+      if (left) left.top = topOf(left.at);
+    };
+    /** Goes to what `find` gives of the changes shown, or else of all of them, once they are here, or does `without`. */
+    const goFind = async (find, without = () => page.go(page.left)) => {
+      await opening;
+      if (page.range && !find()) await page.all();
+      const to = find();
+      if (to) page.go(to);
+      else without();
+    };
+    /** Goes to `line` of `side` of the file at `path`, where something is written on it, or to that file. */
+    page.toComment = (path, side, line) => goFind(() => {
+      // Other commits have other lines, and what is removed shows only among all changes.
+      const s = (!page.range || (page.range.to === pull.headRefOid && side !== "LEFT")) && sections.find((s) => s.file.path === path);
+      if (!s) return null;
+      s.open();
+      const row = s.line(line, side);
+      return row ? belowName(s, row) : page.range ? null : s.element;
+    });
+    /** Goes to `thread`, opened, or says that it is not here: its file can be one that is no longer changed. */
+    page.toThread = (thread) => goFind(() => {
+      const s = sections.find((s) => s.threads.includes(thread));
+      if (!s) return null;
+      s.open();
+      s.box(thread).open = true;
+      return belowName(s, s.box(thread));
+    }, () => missed(thread.comments.nodes[0]?.url || pull.url));
+    /** Shows `anew` in place of the section of the same file, if that is still shown. */
+    page.renew = (anew) => {
+      const i = sections.findIndex((s) => s.file === anew.file);
+      if (i < 0) return;
+      sections[i].element.replaceWith(anew.element);
+      sections[i] = anew;
+      refresh();
+    };
     const banner = el("div", { class: "banner", role: "status", hidden: true }, el("span", {}),
       el("button", { type: "button", on: { click: () => page.reload() } }, "Reload"));
     page.check = watch(page, banner);
-    page.finder = finder(() => sections);
+    page.finder = finder(() => sections, page.jump);
     finding = page.finder;
     page.parts.push(() => page.led?.());
     const talk = el("div", {}, el("p", { class: "pad muted" }, "Loading the conversation..."));
     const ranges = rangePicker(page, (range) => load(range));
-    const was = again && readerAt();
+    const was = bound || (again && readerAt()) || null;
+    bound = was;
     show(
       el("header", { class: "pad" },
         live(page, () => el("h1", {}, titled(pull.title, true), " ", el("span", { class: "muted" }, `#${pull.number}`))),
@@ -5927,23 +6256,26 @@
             parted(pull.headRefName)), " -> ", parted(pull.baseRefName)),
           commitsOf(pull) && el("button", { type: "button", class: "plain", on: { click: leads(page, () => unfolded("Commits")) } }, commitsOf(pull)),
           el("button", { type: "button", class: "plain", on: { click: leads(page, () => unfolded("Files")) } }, plural(pull.changedFiles, "file")), counts(pull))),
-        glance(page),
+        glance(page), unfinished(page),
         pull.viewerCanUpdate && editPull(page)),
       stackMap(page),
       live(page, () => pull.bodyHTML && description(page), () => pull.bodyHTML),
       talk, waitingRuns(pull, page), live(page, () => checks(pull, page), () => JSON.stringify([rollup(pull), pull.required])),
       details(page, reviewers(pull, page), assignees(pull, page), labels(pull, page), milestone(pull, page), closes(pull), notified(pull, page), locking(pull, page)),
       ranges.commits, ranges.element,
-      el("div", { class: "columns" }, index, el("div", {}, wrapToggle(list, false, page, () => sections, () => load(early)), page.suggestions.box, list, progress)),
+      el("div", { class: "columns" }, index, el("div", {}, unmarked, wrapToggle(list, false, page, () => sections, () => load(early)), page.suggestions.box, list, progress)),
       ranges.steps, stackSteps(page), review, mergeBox(page), banner, page.finder.element);
     readerAt = placed;
-    ranges.open(!again && !location.hash);
+    ranges.open(!again && !was && !location.hash);
     if (was) {
       // Again once the files are here, but for a reader who moved on meanwhile.
-      let moved = false;
-      for (const by of ["touchmove", "wheel", "keydown"]) window.addEventListener(by, () => { moved = true; }, { once: true, passive: true });
+      for (const by of ["touchmove", "wheel", "keydown"]) window.addEventListener(by, () => { bound = null; }, { once: true, passive: true });
       goBack(was);
-      opening.then(() => { if (!moved && current()) goBack(was); });
+      opening.then(() => {
+        if (bound !== was || !current()) return;
+        goBack(was);
+        bound = null;
+      });
     }
     readStack(page, stacking);
     if (wasReadOnly()) readOnly();
@@ -5964,6 +6296,8 @@
     }
     Object.assign(pull, talked);
     page.counted();
+    page.unfinished();
+    page.reviewed();
     const missing = pull.reviewThreads.totalCount - pull.reviewThreads.nodes.length;
     talk.replaceChildren(...present([conversation(pull, now, page),
       missing > 0 && el("p", { class: "pad muted small" }, outside(`${pull.url}/files`, `${missing} more review threads are on GitHub.`))]));
@@ -5973,6 +6307,15 @@
     const viewed = new Set(marked.viewed);
     page.viewed = viewed;
     page.stale = new Set(marked.changed);
+    if (marked.failed) {
+      unmarked.append(lacking("Which files you viewed could not be read.", async () => {
+        const { viewed: before, changed } = await readMarks();
+        for (const path of before) viewed.add(path);
+        page.stale = new Set(changed);
+        unmarked.replaceChildren();
+        await load(early);
+      }));
+    }
     // The newest commit's changes take comments while it is the newest: asked as one is sent,
     // as what was pushed is otherwise known within a minute.
     const newest = {
@@ -6023,6 +6366,7 @@
       if (wanted()) progress.classList.remove("filling");
     }
     async function read(range, wanted) {
+      stays();
       sections = [];
       list.replaceChildren();
       progress.textContent = "Loading files...";
@@ -6048,7 +6392,8 @@
           diverged && (!before ? "The branch was rebased since then: these changes include the base's."
             : files.length ? "The branch was rebased since then: each file shows all of its changes, the base's too." : "The branch was rebased since then."),
           range.from && !diverged && !before && "Changes of the base can be among these.",
-          leftOut(same, `as you reviewed ${same === 1 ? "it" : "them"}`), leftOut(others.length - same, "that only the base changed"),
+          leftOut(same, range.from === pull.viewerLatestReview?.commit?.oid ? `as you reviewed ${same === 1 ? "it" : "them"}` : `as ${same === 1 ? "it was" : "they were"} then`),
+          leftOut(others.length - same, "that only the base changed"),
         ].filter(Boolean);
         if (told.length) list.append(el("p", { class: `pad small ${diverged || !before ? "wait" : "muted"}` }, told.join(" ")));
         const own = range.from ? ownThreads(page, now) : null;
@@ -6173,7 +6518,7 @@
     const go = (i) => toFile(sections[i], () => {
       sections[i].open();
       goTo(sections[i].element, sections);
-    }, counts(found.files[i]), generated(found.files[i]));
+    }, changesOf(found.files[i]));
     const copied = el("span", { class: "small muted", role: "status" });
     const copy = el("button", { type: "button", class: "plain", on: { click: () => act([copy], copied, async () => {
       await window.navigator.clipboard.writeText(found.head);
@@ -6281,7 +6626,8 @@
         el("nav", { class: "tabs", "aria-label": "Which runs" }, RUNS.map(([state, label]) =>
           el("a", { href: to({ state }), "aria-current": state === (kept.state || "") ? "page" : undefined }, label)), workflow, branch)),
       rows);
-    ask(`${api}/workflows`).then(({ workflows }) => fill(workflow, workflows.map(({ id, name }) => [id, name])), () => {});
+    // GitHub's address of its runs names a workflow by its file.
+    ask(`${api}/workflows`).then(({ workflows }) => fill(workflow, workflows.map(({ id, name, file }) => [file === kept.workflow ? file : id, name])), () => {});
     ask(`${api}/refs`).then(({ branches }) => fill(branch, [...new Set([...branches, ...(kept.branch ? [kept.branch] : [])])].map((name) => [name, name])), () => {});
   }
 
@@ -6295,6 +6641,8 @@
     const status = el("p", { class: "pad small", role: "status" });
     const comment = el("input", { type: "text", placeholder: "Comment (optional)", "aria-label": "Comment", maxlength: 1000 });
     const goes = () => underWay(found.run.state);
+    // As a run of a workflow file with a mistake does. One that waits for approval ends when its pull request is closed.
+    const atOnce = () => Date.parse(found.run.updatedAt) - Date.parse(found.run.startedAt) < 60e3;
     // Reads that follow what was done here, though the run ended: GitHub takes a moment.
     let follow = 0;
     const read = async () => {
@@ -6359,7 +6707,11 @@
 
     // What failed is why one looks: those jobs are first, then those still to finish.
     const order = (job) => (broke(job.state) ? 0 : underWay(job.state) ? 1 : job.state === "CANCELLED" ? 2 : 3);
-    const inOrder = () => [...found.jobs].sort((a, b) => order(a) - order(b));
+    const inOrder = () => {
+      const bad = found.jobs.filter((job) => broke(job.state));
+      const late = new Set(bad.filter((job) => failedFor(job, bad)));
+      return [...found.jobs].sort((a, b) => order(a) - order(b) || late.has(a) - late.has(b));
+    };
     /** How a step stands: one that waits for those before it is pending to GitHub. */
     const stateOf = (step) => (step.state === "PENDING" ? "QUEUED" : step.state);
     /** Whether there is nothing to look at in a step. */
@@ -6459,7 +6811,7 @@
           by(found.run.actor, found.run.startedAt, Date.now(), true),
           el("span", { class: "muted" }, startedBy(found.run.event)),
           found.run.state === "IN_PROGRESS" ? el("span", { class: "muted" }, `for ${took(found.run.startedAt)}`)
-            : !goes() && found.run.state !== "ACTION_REQUIRED" && el("span", { class: "muted" }, `took ${took(found.run.startedAt, found.run.updatedAt)}`),
+            : !goes() && found.jobs.length > 0 && el("span", { class: "muted" }, `took ${took(found.run.startedAt, found.run.updatedAt)}`),
           found.run.branch && el("a", { href: `/runs/${at}?${new URLSearchParams({ branch: found.run.branch })}`, title: "The runs of this branch" }, parted(found.run.branch)),
           el("a", { href: `/commit/${at}/${found.run.head}` }, el("code", {}, String(found.run.head).slice(0, 7))),
           found.run.pulls.map((number) => el("a", { href: `/pr/${at}/${number}` }, `#${number}`))))),
@@ -6467,7 +6819,7 @@
       live(page, buttons, () => JSON.stringify([found.run.state, found.canWrite, found.jobs.length])), status,
       jobs,
       live(page, () => !found.jobs.length && found.run.state !== "ACTION_REQUIRED" && el("p", { class: "pad muted" }, goes() ? "No job has started yet." : "No job ran.",
-        broke(found.run.state) && [" The workflow file may have a mistake. ", outside(found.run.url, "Open on GitHub")])),
+        broke(found.run.state) && [atOnce() ? " The workflow file may have a mistake. " : " It may have waited for an approval that did not come. ", outside(found.run.url, "Open on GitHub")])),
       live(page, () => found.artifacts?.length > 0 && card(`Artifacts (${found.artifacts.length})`, false, found.artifacts.map((artifact) =>
         el("div", { class: "check" }, artifact.expired ? artifact.name : outside(artifact.url, artifact.name), " ",
           el("span", { class: "muted small" }, artifact.expired ? "expired" : sized(artifact.size))))), () => JSON.stringify(found.artifacts)));
@@ -7172,7 +7524,7 @@
         const cell = code(row.text, grammarOf, row.kind === "-" ? within.was : within.now, differ.get(i));
         if (row.kind === " ") within.was = { open: within.now.open };
         return el("div", { class: { "+": "ln add", "-": "ln del", " ": "ln" }[row.kind] }, el("span", { class: "n" }, String(row.now || row.was)),
-          el("span", { class: "s", "aria-hidden": "true" }, row.kind.trim()), cell);
+          el("span", { class: "s" }, row.kind.trim()), cell);
       }));
       drawn.style.setProperty("--digits", String(String(Math.max(linesOf(was).length, linesOf(now).length)).length));
       byFours(drawn, linesOf(now));
@@ -7598,17 +7950,18 @@
       const is = !tag && out && !isPrerelease && !latest;
       if (is) latest = release;
       const facts = el("div", { class: "facts small muted" }, el("span", {}, icon("release"), " ", release.tag),
-        by(author && { login: author, avatarUrl: release.avatarUrl }, date, Date.now()),
-        out && el("a", { href: `/code/${at}?${new URLSearchParams({ ref: release.tag })}` }, "Browse code"),
-        is && compare(release.tag, "HEAD", "Not released yet"));
+        by(author && { login: author, avatarUrl: release.avatarUrl }, date, Date.now()));
+      const links = out && el("div", { class: "facts links small" },
+        el("a", { href: `/code/${at}?${new URLSearchParams({ ref: release.tag })}` }, "Browse code"),
+        is && compare(release.tag, "HEAD", "Unreleased"));
       if (out) {
-        newer?.facts.append(compare(release.tag, newer.tag, `Since ${release.tag}`));
-        newer = { tag: release.tag, facts };
+        newer?.links.append(compare(release.tag, newer.tag, `Since ${release.tag}`));
+        newer = { tag: release.tag, links };
       }
       const made = card(el("span", { class: "release-name" }, el("b", {}, titled(name || release.tag)),
         is && el("span", { class: "chip small open" }, "latest"), isDraft && el("span", { class: "chip small draft" }, "draft"),
         isPrerelease && el("span", { class: "chip small draft" }, "pre-release")), Boolean(tag) || is,
-      facts, bodyHTML && clamped(text(bodyHTML)),
+      facts, links, bodyHTML && clamped(text(bodyHTML)),
       assets.length > 0 && card(`Assets (${assets.length})`, assets.length <= 3, assets.map((a) => el("a", { class: "row", href: a.url, rel: "noopener" },
         el("b", {}, a.name), el("span", { class: "facts small muted" }, el("span", {}, sized(a.size)), el("span", {}, plural(a.downloads, "download")))))));
       return made;
@@ -7646,13 +7999,19 @@
     const element = el("div", { class: "range" }, select, one);
     const steps = el("div", {});
 
-    /** What the address with `search` shows: "" for all, "since" the review, or a commit's SHA or the start of it. */
+    /**
+     * What the address with `search` shows: "" for all, "since" the review, or a commit's SHA or the start of it,
+     * with ".." what came after that one.
+     */
     const valueOf = (search) => {
       const asked = new URLSearchParams(search);
-      if (asked.get("since")) return since ? "since" : "";
-      return /^[0-9a-f]{7,40}$/.exec(asked.get("commit") || "")?.[0] || "";
+      const [from, one] = ["since", "commit"].map((name) => /^[0-9a-f]{7,40}$/.exec(asked.get(name) || "")?.[0]);
+      if (asked.get("since") && since && (!from || reviewed.startsWith(from))) return "since";
+      return from ? `${from}..` : one || "";
     };
-    const to = (value) => location.pathname + (value === "since" ? "?since=review" : value && `?commit=${value}`);
+    /** The commit whose later changes are what `value` shows, if they are. */
+    const afterOf = (value) => (value.endsWith("..") ? value.slice(0, -2) : null);
+    const to = (value) => location.pathname + (value === "since" ? "?since=review" : afterOf(value) ? `?since=${afterOf(value)}` : value && `?commit=${value}`);
     let shown = "";
     /** The commits, newest first, once they are here, and how the checks of each went. */
     let listed = null;
@@ -7669,7 +8028,8 @@
       const after = since ? listed.findIndex((c) => c.sha === reviewed) : -1;
       list.replaceChildren(...present([listed.map((c, i) => {
         marks.set(c.sha, el("span", {}));
-        return commitRow(c, to(c.sha), i < after && el("span", { class: "wait" }, "since your review"), marks.get(c.sha));
+        return el("div", { class: "two" }, commitRow(c, to(c.sha), i < after && el("span", { class: "wait" }, "since your review"), marks.get(c.sha)),
+          i > 0 && el("a", { class: "then", href: to(c.sha === reviewed ? "since" : `${c.sha}..`), "aria-label": `Changes since ${c.sha.slice(0, 7)}` }, "Since"));
       }),
       !listed.length && el("p", { class: "muted" }, "No commits."),
       total() > listed.length && el("p", { class: "small muted" }, `GitHub gives ${listed.length} of them here. `, outside(`${pull.url}/commits`, `All ${total()} are on GitHub`))]));
@@ -7696,19 +8056,23 @@
 
     /** Shows what is picked, and of a commit what it says. */
     function draw() {
-      const is = shown !== "" && shown !== "since";
-      const n = is && listed ? listed.findIndex((c) => c.sha.startsWith(shown)) : -1;
+      const after = afterOf(shown);
+      const is = shown !== "" && shown !== "since" && !after;
+      const n = (is || after) && listed ? listed.findIndex((c) => c.sha.startsWith(after || shown)) : -1;
       const { files, commit } = whole.get(shown) || {};
-      const c = { sha: shown, message: "", ...listed?.[n], ...commit };
+      const c = { sha: after || shown, message: "", ...listed?.[n], ...commit };
       const short = c.sha.slice(0, 7);
-      if (is && n < 0) {
-        other.textContent = `${short} ${c.message}`;
+      if (after || (is && n < 0)) {
+        other.textContent = `${after ? "Since " : ""}${short} ${c.message}`;
         select.append(other);
-      } else other.remove();
-      select.value = !is ? shown : n < 0 ? "other" : listed[n].sha;
+        select.value = "other";
+      } else {
+        other.remove();
+        select.value = is ? listed[n].sha : shown;
+      }
       // One commit is all the changes.
       select.hidden = !shown && !since && total() === 1;
-      [...list.querySelectorAll("a.row")].forEach((row, i) => (i === n ? row.setAttribute("aria-current", "true") : row.removeAttribute("aria-current")));
+      [...list.querySelectorAll("a.row")].forEach((row, i) => (is && i === n ? row.setAttribute("aria-current", "true") : row.removeAttribute("aria-current")));
       one.hidden = !is;
       element.classList.toggle("pad", is || !select.hidden);
       if (!is) {
@@ -7785,7 +8149,8 @@
       shown = value;
       draw();
       if (value && value !== "since") readChecks();
-      return load(value === "" ? null : value === "since" ? { from: reviewed, to: head } : { to: value });
+      const from = value === "since" ? reviewed : afterOf(value);
+      return load(value === "" ? null : from ? { from, to: head } : { to: value });
     };
     /** Goes to the start of what is picked. */
     const start = () => element.scrollIntoView({ block: "start" });
@@ -7890,8 +8255,10 @@
     if (!listed) ask("/api/who").catch((error) => { if (error.signedOut) visit(() => Promise.reject(error)); });
   });
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "hidden") hiddenAt = Date.now();
-    else if (hiddenAt !== null) {
+    if (document.visibilityState === "hidden") {
+      hiddenAt = Date.now();
+      leaving();
+    } else if (hiddenAt !== null) {
       resumed(Date.now() - hiddenAt);
       hiddenAt = null;
     }
@@ -8252,15 +8619,6 @@
     unkey = () => {};
     unwatch = () => {};
     stays = again;
-    if (!again) {
-      deep.clear();
-      met.clear();
-      masthead();
-      // Where the page will be, until it is read.
-      show(el("div", { class: "skeleton pad", role: "status", "aria-label": "Loading" },
-        el("div", { class: "bone wide" }), el("div", { class: "bone" }), el("div", { class: "bone short" }),
-        el("div", { class: "bone" }), el("div", { class: "bone short" })));
-    }
     const pull = /^\/pr\/([^/]+\/[^/]+\/\d+)$/.exec(location.pathname);
     const repo = /^\/pr\/([^/]+)\/([^/]+)$/.exec(location.pathname);
     const issues = /^\/issues\/([^/]+)\/([^/]+)$/.exec(location.pathname);
@@ -8275,6 +8633,18 @@
     const run = /^\/run\/([^/]+)\/([^/]+)\/(\d+)$/.exec(location.pathname);
     const runs = /^\/runs\/([^/]+)\/([^/]+)$/.exec(location.pathname);
     listed = !pull && !issue && !commit && !compare && !browse && !run && !fresh && !opening && !account;
+    if (!again) {
+      deep.clear();
+      // A list that is opened, not come back to, starts at its top.
+      bound = !location.hash && (pull || (listed && ["back_forward", "reload"].includes(CAME))) ? lastAt.of(address()) : null;
+      for (const [name, pages] of bound?.pages || []) deep.set(name, pages);
+      met.clear();
+      masthead();
+      // Where the page will be, until it is read.
+      show(el("div", { class: "skeleton pad", role: "status", "aria-label": "Loading" },
+        el("div", { class: "bone wide" }), el("div", { class: "bone" }), el("div", { class: "bone short" }),
+        el("div", { class: "bone" }), el("div", { class: "bone short" })));
+    }
     // A pull request's cards are open by how it stands, and it keeps what is written in it.
     if (pull) stays = false;
     /** A number that is of the other kind is shown as that, as at GitHub. */
@@ -8284,7 +8654,7 @@
       window.history.replaceState(null, "", location.href.replace(`/${is}/`, `/${other}/`));
       return start();
     });
-    return visit((current) => (pull ? either("pr", "issue", pull[1], pullPage(pull[1], current, again && { said })) : repo ? listPage(repo[1], repo[2], false) : issues ? listPage(issues[1], issues[2], true) : issue ? either("issue", "pr", issue[1], issuePage(issue[1], current))
+    const reading = visit((current) => (pull ? either("pr", "issue", pull[1], pullPage(pull[1], current, again && { said })) : repo ? listPage(repo[1], repo[2], false) : issues ? listPage(issues[1], issues[2], true) : issue ? either("issue", "pr", issue[1], issuePage(issue[1], current))
       : fresh ? newIssuePage(fresh[1], fresh[2])
       : opening ? newPullPage(opening[1], opening[2])
       : commit ? changesPage(commit[1], commit[2], { to: commit[3] })
@@ -8294,6 +8664,12 @@
       : past ? { commits: commitsPage, releases: releasesPage, branches: branchesPage }[past[1]](past[2], past[3])
       : run ? runPage(run[1], run[2], run[3], current) : runs ? runsPage(runs[1], runs[2])
       : location.pathname === "/search" ? searchPage() : location.pathname === "/notifications" ? inboxPage(current, back) : home()), again && kept);
+    const to = listed && bound;
+    return reading.then(() => {
+      if (!to || bound !== to || $("view").querySelector(":scope > .skeleton, :scope > .center")) return;
+      backToRow(to);
+      bound = null;
+    });
   }
 
   // The menu over the bar, or at a file's head, goes when something else is touched.
@@ -8322,7 +8698,7 @@
   window.addEventListener("error", (event) => report(event.error || event.message));
   window.addEventListener("unhandledrejection", (event) => report(event.reason));
 
-  const started = start({ back: window.performance.getEntriesByType?.("navigation")[0]?.type === "back_forward" });
+  const started = start({ back: CAME === "back_forward" });
   // A worker keeps the shell, so the app opens when the network is slow or away.
   window.navigator.serviceWorker?.register("/sw.js").catch(() => {});
   return { started, parsePatch, lineChanges, rowOf, named, ago, grammar, highlight, code, resumed, wordChanges, suggestionOf, fenced, ticked };

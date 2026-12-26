@@ -286,6 +286,29 @@ test("a link shared to the app, or searched for, opens what it is of", async () 
   }
 });
 
+test("a link at GitHub without a page here is said to be so, with the link", async () => {
+  const wiki = "https://github.com/o/r/wiki";
+  const says = (view) => view.querySelector("p.wait[role=status]");
+  const given = { "/api/me": { login: "me" }, "/api/pulls": { requested: none, mine: none, reviewed: none } };
+  for (const at of ["/", "/search"]) {
+    const { view, window, left } = await page(at, given);
+    const form = view.querySelector("form[role=search]");
+    const enter = (text) => {
+      form.querySelector("input").value = text;
+      form.dispatchEvent(new window.Event("submit", { cancelable: true }));
+    };
+    assert.equal(says(view).textContent, "");
+    for (const [text, href] of [["github.com/o/r/wiki", wiki], ["https://gist.github.com/ann/1f", "https://gist.github.com/ann/1f"], ["https://github.com/pulls", "https://github.com/pulls"]]) {
+      enter(text);
+      assert.deepEqual([says(view).textContent, says(view).querySelector("a").href, left.length], ["That has no page here. Open on GitHub", href, 0], text);
+    }
+    enter("https://github.com/o/r/pull/7");
+    assert.equal(left.length, 1);
+  }
+  const { view, asked, left } = await page(`/search?${new URLSearchParams({ text: `See ${wiki}` })}`, given);
+  assert.deepEqual([says(view).querySelector("a").href, left.length, asked.some((a) => a.includes("/api/search"))], [wiki, 0, false]);
+});
+
 test("a page the browser kept is not read by who signed out since", async () => {
   const given = { ...answers(pull(), [file("a.rs")]), "/api/who": { login: "ann" } };
   const { view, window } = await page("/pr/o/r/7", given);
@@ -1010,22 +1033,27 @@ test("the first page lists what waits for review, and opens any other", async ()
   assert.equal(made.named(" o/r#12 "), "/pr/o/r/12");
   assert.equal(made.named("https://github.com/o/r/pull/new/feat/x"), "/pr/o/r/new?head=feat%2Fx");
   assert.equal(made.named("o/r.rs"), "/pr/o/r.rs");
-  assert.equal(made.named("https://github.com/o/r/pulls?q=is%3Aopen"), "/pr/o/r");
+  assert.equal(made.named("https://github.com/o/r/pulls?q=is%3Aopen"), "/search?q=repo%3Ao%2Fr+is%3Aopen");
   assert.equal(made.named("https://github.com/o/r"), "/pr/o/r");
   assert.equal(made.named("https://evil.example/o/r/pull/1"), null);
   const at = {
     "github.com/o/r/pull/12": "/pr/o/r/12", "http://www.github.com/o/r.git": "/pr/o/r", "https://github.com/o/r/": "/pr/o/r",
-    "https://github.com/o/r/issues/5#issuecomment-1": "/issue/o/r/5#issuecomment-1", "https://github.com/o/r/pull/12/files#r34": "/pr/o/r/12#discussion_r34", "https://github.com/o/r/issues": "/issues/o/r", "https://github.com/o/r/issues?q=x": "/issues/o/r",
-    "https://github.com/o/r/commit/abc1234": "/commit/o/r/abc1234", "https://github.com/o/r/commit/HEAD": "/pr/o/r",
-    "https://github.com/o/r/compare/v1...ann:x/y?expand=1": "/compare/o/r/v1...ann:x/y", "https://github.com/o/r/compare/x": "/pr/o/r",
+    "https://github.com/o/r/issues/5#issuecomment-1": "/issue/o/r/5#issuecomment-1", "https://github.com/o/r/pull/12/files#r34": "/pr/o/r/12#discussion_r34", "https://github.com/o/r/issues": "/issues/o/r", "https://github.com/o/r/issues?q=is%3Aopen+label%3Abug": "/search?q=repo%3Ao%2Fr+is%3Aopen+label%3Abug&issues=true", "https://github.com/o/r/issues?page=2": "/issues/o/r",
+    "https://github.com/o/r/commit/abc1234": "/commit/o/r/abc1234",
+    "https://github.com/o/r/compare/v1...ann:x/y?expand=1": "/compare/o/r/v1...ann:x/y",
     "https://github.com/o/r/blob/main/src/a%20b.rs#L12-L14": "/code/o/r?ref=main&path=src%2Fa+b.rs#L12-L14", "https://github.com/o/r/blob/main/a.rs#L3C1-L4C2": "/code/o/r?ref=main&path=a.rs#L3-L4", "https://github.com/o/r/tree/v1": "/code/o/r?ref=v1",
     "https://github.com/o/r/tree/%zz": "/code/o/r?ref=%25zz",
     "https://github.com/o/r/actions/runs/9/job/11?pr=7": "/run/o/r/9", "https://github.com/o/r/actions": "/runs/o/r",
     "https://github.com/ann": "/user/ann", "github.com/orgs/o/?tab=x": "/user/o", "@ann-b": "/user/ann-b",
-    "https://github.com/o/r/actions?query=x": "/runs/o/r", "https://github.com/o/r/actions/workflows/ci.yml": "/pr/o/r",
+    "https://github.com/o/r/actions?query=x": "/runs/o/r", "https://github.com/o/r/actions/workflows/ci.yml?query=x": "/runs/o/r?workflow=ci.yml",
+    "https://github.com/o/r/releases/latest": "/releases/o/r", "https://github.com/o/r/pulls": "/pr/o/r", "https://github.com/o/r/issues?q=is%3Apr+x": "/search?q=repo%3Ao%2Fr+is%3Apr+x",
+    "https://github.com/pulls?q=x": "/search?q=x", "github.com/issues?q=x": "/search?q=x&issues=true", "https://github.com/search?q=x&type=pullrequests": "/search?q=x", "https://github.com/search?type=issues&q=x": "/search?q=x&issues=true",
+    "https://github.com/search?q=x": "/search?q=x&repos=true",
   };
   assert.deepEqual(Object.keys(at).map(made.named), Object.values(at));
-  for (const other of ["github.com", "https://github.com/settings", "https://github.com/pulls?q=x", "ann", "@ann fix", "fix a/b", "repo:o/r is:open"]) assert.equal(made.named(other), null, other);
+  for (const other of ["github.com", "https://github.com/settings", "https://github.com/pulls", "https://github.com/search?q=x&type=code", "https://github.com/o/r/search?q=x",
+    "https://github.com/orgs/o/repositories", "https://github.com/pulls/review-requested", "https://github.com/issues/assigned",
+    ...["milestones", "labels/bug", "discussions", "discussions/4", "wiki", "security", "commit/HEAD", "compare/x"].map((rest) => `https://github.com/o/r/${rest}`), "ann", "@ann fix", "fix a/b", "repo:o/r is:open"]) assert.equal(made.named(other), null, other);
   // A draft says so, and what a title has in backticks is code.
   const [, draft] = view.querySelectorAll("a.row");
   assert.equal(draft.querySelector(".chip.draft").textContent, "draft");
@@ -1154,8 +1182,8 @@ test("what waits for a review does not say so of each, and a file says only what
 
   const files = [file("src/long_name.rs", { deletions: 0 }), file("b.rs", { additions: 0 }), file("c.rs", { additions: 0, deletions: 0 })];
   const read = await page("/pr/o/r/7", answers(pull(), files));
-  const heads = [...read.view.querySelectorAll(".file > .head > button:first-child")];
-  assert.deepEqual(heads.map((h) => h.textContent.replace("viewed", "")), ["src/long_name.rs+3", "b.rs-2", "c.rs+0"]);
+  const heads = [...read.view.querySelectorAll(".file > .head > h3 > button")];
+  assert.deepEqual(heads.map((h) => h.textContent.replace("viewed", "")), ["src/long_name.rs+3", "b.rs-2", "c.rs"]);
   // It breaks where a word in it ends.
   assert.equal(heads[0].querySelector(".path").innerHTML, '<span class="muted">src/<wbr></span>long_<wbr>name.<wbr>rs');
 });
@@ -1395,7 +1423,7 @@ test("files show in one scroll with their threads, viewed ones closed", async ()
     thread({ path: "b.rs", line: 2, isResolved: true }),
     thread({ path: "b.rs", line: null, isOutdated: true, comments: { totalCount: 3, nodes: [said("<p>old</p>")] } }),
   ];
-  const files = [file("a.rs"), file("b.rs", { from: "c.rs" }), file("logo.bin", { patch: undefined })];
+  const files = [file("a.rs"), file("b.rs", { from: "c.rs" }), file("logo.bin", { patch: undefined, additions: 0, deletions: 0 })];
   const { view, bar, scrolled } = await page("/pr/o/r/7",
     answers(pull({ reviewThreads: { totalCount: 5, nodes: threads } }), files, ["b.rs"]));
   const [a, b, logo] = view.querySelectorAll(".file");
@@ -1407,7 +1435,7 @@ test("files show in one scroll with their threads, viewed ones closed", async ()
   const closed = (f) => f.querySelector(".diff").hidden;
   assert.deepEqual([closed(a), closed(b), closed(logo)], [false, true, true]);
   logo.querySelector("button").click();
-  assert.match(logo.querySelector(".diff").textContent, /binary or too large/);
+  assert.match(logo.querySelector(".diff").textContent, /The file is empty or binary\. Open on GitHub/);
   a.querySelector("button").click();
   assert.equal(closed(a), true);
   assert.match(view.textContent, /2 more review threads are on GitHub/);
@@ -1426,6 +1454,43 @@ test("files show in one scroll with their threads, viewed ones closed", async ()
   assert.equal(scrolled.at(-1).closest(".file"), a);
   assert.deepEqual([back, comment, before, next].map((b) => b.getAttribute("aria-label")),
     ["Previous open thread", "Next open thread (1)", "Previous file", "Next file not viewed (2)"]);
+});
+
+test("a file GitHub lists without its changes has them read when asked for", async () => {
+  const count = 700;
+  const on = (id, line) => thread({ id, path: "big file.rs", line, comments: { totalCount: 1, nodes: [said(`<p>${id}</p>`)] } });
+  const p = pull({ id: "PR_1", reviewThreads: { totalCount: 3, nodes: [on("T650", 650), on("T2", 2), on("T40", 40)] } });
+  const given = answers(p, [file("big file.rs", { patch: null, additions: count, deletions: 0 })]);
+  const at = "/api/pull/o/r/7/patch?path=big+file.rs";
+  given[at] = [413, { error: "Too large to show here.", kind: "too_large" }];
+  const { view, window } = await page("/pr/o/r/7", given);
+  const big = () => view.querySelector(".file");
+  big().querySelector("button").click();
+  assert.match(big().textContent, /GitHub lists this file without its changes: there are too many\./);
+  const threads = () => [...big().querySelectorAll(".diff .thread .said")].map((s) => s.textContent.match(/T\d+/)[0]);
+  assert.deepEqual(threads(), ["T2", "T40", "T650"], "in the order of their lines");
+  write(window, big().querySelector(".thread textarea"), "so?");
+  // One too large as a whole stays a link to GitHub.
+  button(big(), "Load the diff").click();
+  await settle(window);
+  assert.match(big().querySelector(".note").textContent, /Too large to show here\./);
+  assert.equal(big().querySelector(".note a").href, `https://github.com/o/r/blob/undefined/big%20file.rs`);
+
+  given[at] = { patch: `@@ -0,0 +1,${count} @@\n${Array.from({ length: count }, (_, n) => `+line ${n + 1}`).join("\n")}` };
+  button(big(), "Load the diff").click();
+  const lines = () => big().querySelectorAll(".ln").length;
+  while (!lines()) await new Promise((next) => { window.setTimeout(next); });
+  assert.ok(lines() < count, "a long one is not made at once");
+  assert.equal(window.document.activeElement, big().querySelector("button"));
+  while (lines() < count) await new Promise((next) => { window.setTimeout(next); });
+  assert.deepEqual([threads(), big().querySelector(".thread textarea").value], [["T2", "T40", "T650"], "so?"]);
+  assert.equal(big().querySelector(".thread").previousSibling.textContent, "2+line 2");
+  // It is as any other from here: closed, opened, and commented on.
+  big().querySelector("button").click();
+  assert.equal(big().querySelector(".diff").hidden, true);
+  big().querySelector("button").click();
+  big().querySelectorAll(".ln .n")[4].click();
+  assert.equal(big().querySelector("div.thread textarea").getAttribute("aria-label"), "Comment on line 5");
 });
 
 test("the bar goes back and on through the threads and the files", async () => {
@@ -1479,34 +1544,252 @@ test("the bar goes back and on through the threads and the files", async () => {
   assert.equal(scrolled.at(-1), b);
 });
 
+/** Gives a pull request's page heights, scrolled to `at.top`: each file is 1000 high, its lines 20, and the review comes after them. */
+const laidOut = (at) => (w) => {
+  w.Element.prototype.getBoundingClientRect = function () {
+    const files = [...w.document.querySelectorAll("section.file")];
+    const own = this.closest("section.file");
+    const lines = own ? [...own.querySelectorAll(".ln")] : [];
+    const from = this.closest("#review") ? files.length * 1000 + 500 : own ? 500 + files.indexOf(own) * 1000 : 400;
+    const [start, height] = this.matches(".ln") ? [from + 40 + lines.indexOf(this) * 20, 20] : [from, own === this ? 1000 : 40];
+    return { top: start - at.top, bottom: start + height - at.top, height };
+  };
+  w.Element.prototype.scrollIntoView = function () { at.top += this.getBoundingClientRect().top; };
+  w.scrollBy = (_, by) => { at.top += by; };
+  w.IntersectionObserver = undefined;
+};
+/** How far down the screen line `n` of the file `path` is. */
+const lineTop = (view, path, n) => {
+  const own = [...view.querySelectorAll("section.file")].find((f) => f.querySelector(".path").textContent === path);
+  return Math.round([...own.querySelectorAll(".ln")][n].getBoundingClientRect().top);
+};
+/** Hides the page as a phone does when another app is shown. */
+const hides = (window) => {
+  Object.defineProperty(window.document, "visibilityState", { value: "hidden", configurable: true });
+  window.document.dispatchEvent(new window.Event("visibilitychange"));
+};
+
+test("a pull request opened again in the tab shows the line the reader was at", async () => {
+  const given = answers(pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 0, nodes: [] } }), [file("b.rs"), file("c.rs")]);
+  const at = { top: 0 };
+  let kept;
+  const open = async (path = "/pr/o/r/7") => {
+    at.top = 0;
+    const made = await page(path, given, (w) => {
+      laidOut(at)(w);
+      if (kept) w.sessionStorage.setItem("places", kept);
+    });
+    await settle(made.window);
+    return made;
+  };
+  const leaves = ({ window }, how = (w) => w.dispatchEvent(new w.PageTransitionEvent("pagehide", { persisted: false }))) => {
+    how(window);
+    kept = window.sessionStorage.getItem("places");
+  };
+  const first = await open();
+  assert.equal(at.top, 0, "one that was not read yet starts at its top");
+  // The second line of c.rs is the first under its name.
+  at.top = 1500 + 40 + 20 - 65;
+  leaves(first);
+  given["/api/pull/o/r/7/files?page=1"] = [file("a.rs"), file("b.rs"), file("c.rs")];
+  const second = await open();
+  assert.equal(lineTop(second.view, "c.rs", 1), 65, "a file came above it");
+  at.top -= 1000;
+  leaves(second, hides);
+  assert.equal(lineTop((await open()).view, "b.rs", 1), 65, "a hidden tab may be dropped without a word");
+  // What the address names is gone to instead.
+  await open("/pr/o/r/7#issuecomment-1");
+  assert.equal(at.top, 400, "that it is not there is said at the top");
+
+  // Left before it could be shown, it is as it was.
+  let files;
+  given["/api/pull/o/r/7/files?page=1"] = new Promise((then) => { files = then; });
+  at.top = 0;
+  const slow = await new Promise((then) => {
+    page("/pr/o/r/7", { ...given, "/api/pull/o/r/7": given["/api/pull/o/r/7"] }, (w) => {
+      laidOut(at)(w);
+      w.sessionStorage.setItem("places", kept);
+      w.setTimeout(() => then({ window: w }), 20);
+    });
+  });
+  leaves(slow, hides);
+  assert.equal(JSON.parse(kept)[0][1].path, "b.rs");
+  // A reader who moves on meanwhile is not taken back.
+  slow.window.dispatchEvent(new slow.window.Event("touchmove"));
+  at.top = 10;
+  files([file("b.rs"), file("c.rs")]);
+  await settle(slow.window);
+  await settle(slow.window);
+  assert.equal(at.top, 10);
+  // Above the files it starts at its top again, and of many pages the last are kept.
+  leaves(slow);
+  assert.equal(kept, "[]");
+  kept = JSON.stringify(Array.from({ length: 20 }, (_, n) => [`/pr/o/r/${n + 100}`, { path: "a.rs", line: [1], top: 65 }]));
+  const last = await open();
+  at.top = 1500 + 40 + 20 - 65;
+  leaves(last);
+  const places = JSON.parse(kept).map(([address]) => address);
+  assert.deepEqual([places.length, places[0], places.at(-1)], [20, "/pr/o/r/101", "/pr/o/r/7"]);
+});
+
+test("what was being written is said when its pull request is opened again", async () => {
+  const waiting = thread({ id: "T1", path: "a.rs", line: 1 });
+  const given = { ...answers(pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 1, nodes: [waiting] } }), [file("src/a.rs"), file("a.rs")]), "/api/who": { login: "me" } };
+  const line = (view) => [...view.querySelectorAll("header p")].find((p) => p.textContent.startsWith("You were writing"));
+  const none = await page("/pr/o/r/7", given);
+  assert.equal(line(none.view).hidden, true);
+  // What is begun now is in sight.
+  button(none.view, "Comment on added line 3").click();
+  write(none.window, boxIn(none.view).querySelector("textarea"), "why this?");
+  assert.equal(line(none.view).hidden, true);
+
+  const kept = JSON.stringify({ "src/a.rs\nRIGHT\n2\n3": { text: "why this?", code: "TWO\n<script>" }, "a.rs\nFILE": "all of it", "reply T1": "as it was", review: "looks good" });
+  const { view, window, scrolled } = await page("/pr/o/r/7", given, (w) => w.localStorage.setItem("me/writing:o/r/7", kept));
+  assert.equal(line(view).textContent, "You were writing on a.rs, lines 2-3; on a.rs; a reply on a.rs, line 1; your review");
+  const goes = async (label) => {
+    button(line(view), label).click();
+    await settle(window);
+    return scrolled.at(-1);
+  };
+  const [first, second] = view.querySelectorAll("section.file");
+  assert.equal((await goes("on a.rs, lines 2-3")).textContent, "3+<script>");
+  assert.equal(await goes("on a.rs"), second);
+  const box = await goes("a reply on a.rs, line 1");
+  assert.ok(box.matches(".thread") && second.contains(box));
+  assert.equal((await goes("your review")).id, "review");
+  // Each is dropped once it is no longer being written.
+  button(boxIn(first), "Cancel").click();
+  button(boxIn(first), "Discard").click();
+  given["POST /api/thread/T1/reply"] = said("<p>as it was</p>", { id: "C2" });
+  button(box, "Reply").click();
+  await settle(window);
+  assert.equal(line(view).textContent, "You were writing on a.rs; your review");
+  write(window, view.querySelector("#review textarea"), "");
+  assert.equal(line(view).textContent, "You were writing on a.rs");
+  // Also when another tab sent it.
+  window.localStorage.removeItem("me/writing:o/r/7");
+  window.dispatchEvent(new window.StorageEvent("storage", { key: "me/writing:o/r/7" }));
+  assert.equal(line(view).hidden, true);
+
+  // With other changes shown it leads to those that have it.
+  const asks = `/api/pull/o/r/7/range?to=${"a".repeat(40)}`;
+  given["/api/pull/o/r/7/commits"] = [{ sha: COMMIT, message: "Do it", author: "ann", date: when }, { sha: "a".repeat(40), message: "Begin", author: "ann", date: when }];
+  given[asks] = { files: [file("a.rs")], diverged: false, base: "b".repeat(40), commit: { sha: "a".repeat(40), message: "Begin", body: "" } };
+  const one = await page(`/pr/o/r/7?commit=${"a".repeat(40)}`, given, (w) => w.localStorage.setItem("me/writing:o/r/7", kept));
+  assert.equal(one.view.querySelectorAll("section.file").length, 1);
+  button(line(one.view), "on a.rs, lines 2-3").click();
+  await settle(one.window);
+  await settle(one.window);
+  assert.equal(one.window.location.search, "");
+  assert.equal(one.scrolled.at(-1).textContent, "3+<script>");
+});
+
+test("the review box lists what is sent with it and what is not, each leading to its place", async () => {
+  const waiting = thread({ id: "T1", path: "a.rs", line: 1 });
+  const given = { ...answers(pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 1, nodes: [waiting] } }), [file("src/a.rs"), file("a.rs")]), "/api/who": { login: "me" } };
+  const old = "b".repeat(40);
+  const { view, window, scrolled } = await page("/pr/o/r/7", given, (w) => {
+    w.localStorage.setItem("me/pending:o/r/7", JSON.stringify([
+      { id: "1", path: "src/a.rs", side: "RIGHT", line: 3, start_line: 2, body: "why\nthis?", text: "TWO\n<script>", commit: COMMIT },
+      { id: "2", path: "src/a.rs", side: "RIGHT", line: 3, body: "gone by", text: "was", commit: old },
+    ]));
+    w.localStorage.setItem("me/writing:o/r/7", JSON.stringify({ "reply T1": "as it", review: "looks good", "edit C1": "typo" }));
+  });
+  const review = view.querySelector("#review");
+  const rows = () => [...review.querySelectorAll(".pad > .drafts button")].map((row) => row.textContent);
+  assert.match(review.textContent, /1 pending comment will be sent with it\. 1 comment written on an older commit will not be sent\. 1 comment you have not finished will not be sent\./);
+  assert.deepEqual(rows(), ["a.rs, line 1 reply not finished", "a.rs, lines 2-3 why\nthis?", "a.rs, line 3 older commit gone by"]);
+  const [first, second] = view.querySelectorAll("section.file");
+  button(review, "a.rs, lines 2-3 why\nthis?").click();
+  await settle(window);
+  assert.ok(first.contains(scrolled.at(-1)) && scrolled.at(-1).matches(".ln"));
+  assert.equal(scrolled.at(-1).textContent, "3+<script>");
+  button(review, "a.rs, line 1 reply not finished").click();
+  await settle(window);
+  assert.ok(second.contains(scrolled.at(-1)) && scrolled.at(-1).matches(".thread"));
+
+  // One begun now is there too, until it is finished, and many are folded.
+  const rest = review.querySelector("details");
+  assert.equal(rest.hidden, true);
+  button(second, "Comment on added line 3").click();
+  write(window, boxIn(second).querySelector("textarea"), "and");
+  assert.deepEqual([rows().length, rows()[1]], [4, "a.rs, line 3 not finished"]);
+  button(boxIn(second), "Add to review").click();
+  await settle(window);
+  assert.deepEqual([rows().length, rows()[3]], [4, "a.rs, line 3 and"]);
+  for (const text of ["more", "still more"]) {
+    button(first, "Comment on added line 2").click();
+    write(window, boxIn(first).querySelector("textarea"), text);
+    button(boxIn(first), "Add to review").click();
+    await settle(window);
+  }
+  assert.deepEqual([rows().length, rest.hidden, rest.querySelector("summary").textContent, rest.querySelector("button").textContent],
+    [5, false, "1 more", "a.rs, line 2 still more"]);
+});
+
+test("a list opened again is as long as it was, at the row the reader was at", async () => {
+  const history = (n) => `/api/repo/o/r/history?page=${n}`;
+  const commits = (n) => ({ rows: [1, 2, 3].map((i) => ({ sha: `${n}${i}`.repeat(20), message: `Do ${n}${i}`, author: "ann", date: when })), more: true });
+  const given = Object.fromEntries([1, 2, 3].map((n) => [history(n), commits(n)]));
+  let top = 0;
+  const open = (type, kept) => page("/commits/o/r", given, (w) => {
+    if (kept) w.sessionStorage.setItem("places", kept);
+    w.performance.getEntriesByType = () => [{ type }];
+    // Each row is 100 high.
+    w.Element.prototype.getBoundingClientRect = function () {
+      const at = 200 + [...w.document.querySelectorAll("a.row")].indexOf(this) * 100;
+      return { top: at - top, bottom: at + 100 - top, height: 100 };
+    };
+    Object.defineProperty(w, "scrollY", { get: () => top });
+    w.scrollBy = (_, by) => { top += by; };
+  });
+  const first = await open("navigate");
+  button(first.view, "Load more").click();
+  await settle(first.window);
+  // "Do 22" is the first of which something shows.
+  top = 200 + 400 + 30;
+  hides(first.window);
+  const kept = first.window.sessionStorage.getItem("places");
+  top = 0;
+  const { view, asked } = await open("reload", kept);
+  assert.equal(view.querySelectorAll("a.row").length, 6);
+  assert.equal(top, 630);
+  assert.deepEqual(asked.filter((a) => a.includes("/history")), [1, 2].map((n) => `GET ${history(n)}`));
+  // What was gone to may be gone from it: the next one is where it was.
+  given[history(2)] = { ...commits(2), rows: commits(2).rows.filter((c) => !c.message.endsWith("22")) };
+  top = 0;
+  await open("back_forward", kept);
+  assert.equal(top, 200 + 400 - 70);
+  // One that can not be read keeps its place for the next try.
+  const working = given[history(1)];
+  given[history(1)] = [502, { error: "GitHub is away" }];
+  top = 0;
+  const away = await open("reload", kept);
+  given[history(1)] = working;
+  button(away.view, "Try again").click();
+  await settle(away.window);
+  await settle(away.window);
+  assert.equal(top, 200 + 400 - 70);
+  // Opened by a link it starts at its top.
+  top = 0;
+  const anew = await open("navigate", kept);
+  assert.deepEqual([anew.view.querySelectorAll("a.row").length, top], [3, 0]);
+  hides(anew.window);
+  assert.equal(anew.window.sessionStorage.getItem("places"), "[]");
+});
+
 test("a pull request read again shows the lines, or the review, the reader was at", async () => {
   const given = answers(pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 0, nodes: [] } }), [file("b.rs"), file("c.rs")]);
-  let top = 0;
-  const { view, window } = await page("/pr/o/r/7", given, (w) => {
-    // Each file is 1000 high, its lines 20, and the review comes after them.
-    w.Element.prototype.getBoundingClientRect = function () {
-      const files = [...w.document.querySelectorAll("section.file")];
-      const own = this.closest("section.file");
-      const lines = own ? [...own.querySelectorAll(".ln")] : [];
-      const from = this.closest("#review") ? files.length * 1000 + 500 : own ? 500 + files.indexOf(own) * 1000 : 400;
-      const [start, height] = this.matches(".ln") ? [from + 40 + lines.indexOf(this) * 20, 20] : [from, own === this ? 1000 : 40];
-      return { top: start - top, bottom: start + height - top, height };
-    };
-    w.scrollBy = (_, by) => { top += by; };
-    w.IntersectionObserver = undefined;
-  });
-  window.Element.prototype.scrollIntoView = function () { top += this.getBoundingClientRect().top; };
-  const line = (path, n) => {
-    const own = [...view.querySelectorAll("section.file")].find((f) => f.querySelector(".path").textContent === path);
-    return Math.round([...own.querySelectorAll(".ln")][n].getBoundingClientRect().top);
-  };
+  const at = { top: 0 };
+  const { view, window } = await page("/pr/o/r/7", given, laidOut(at));
+  const line = (path, n) => lineTop(view, path, n);
   const reload = async () => {
     button(view.querySelector(".banner"), "Reload").click();
     await settle(window);
     await settle(window);
   };
   // The second line of c.rs is the first under its name.
-  top = 1500 + 40 + 20 - 65;
+  at.top = 1500 + 40 + 20 - 65;
   assert.equal(line("c.rs", 1), 65);
   given["/api/pull/o/r/7/files?page=1"] = [file("a.rs"), file("b.rs"), file("c.rs")];
   await reload();
@@ -1514,34 +1797,86 @@ test("a pull request read again shows the lines, or the review, the reader was a
   // One gone from the changes leads to where they start, and above the files nothing is gone to.
   given["/api/pull/o/r/7/files?page=1"] = [file("a.rs"), file("b.rs")];
   await reload();
-  assert.equal(top, 400 - 65);
-  top = 10;
+  assert.equal(at.top, 400 - 65);
+  at.top = 10;
   await reload();
-  assert.equal(top, 10);
+  assert.equal(at.top, 10);
   // A reader who moves on while the files are read stays there.
-  top = 1600;
+  at.top = 1600;
   let files;
   given["/api/pull/o/r/7/files?page=1"] = new Promise((then) => { files = then; });
   button(view.querySelector(".banner"), "Reload").click();
   await settle(window);
   window.dispatchEvent(new window.Event("wheel"));
-  top = 30;
+  at.top = 30;
   files([file("a.rs"), file("b.rs")]);
   await settle(window);
-  assert.deepEqual([view.querySelectorAll("section.file").length, top], [2, 30]);
+  assert.deepEqual([view.querySelectorAll("section.file").length, at.top], [2, 30]);
   // Below them it is the review.
   given["/api/pull/o/r/7/files?page=1"] = [file("a.rs"), file("b.rs"), file("c.rs")];
-  top = 2500 - 200;
+  at.top = 2500 - 200;
   await reload();
   assert.equal(view.querySelector("#review").getBoundingClientRect().top, 200);
   // The button at the top of the page keeps it too, and says of a review sent what was done.
-  top = 1500 + 40 + 20 - 65;
+  at.top = 1500 + 40 + 20 - 65;
   assert.equal(line("b.rs", 1), 65);
   given["/api/pull/o/r/7/files?page=1"] = [file("b.rs"), file("c.rs")];
   window.document.querySelector("[aria-label=Refresh]").click();
   await settle(window);
   await settle(window);
   assert.equal(line("b.rs", 1), 65);
+});
+
+test("a tap that leads far away offers the way back to the line one came from", async () => {
+  const files = ["src/a.rs", "b.rs", "c.rs", "d.rs", "e.rs"].map((path) => file(path));
+  const at = { top: 0 };
+  const { view, bar, window } = await page("/pr/o/r/7", answers(pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 0, nodes: [] } }), files), laidOut(at));
+  const back = bar.querySelector(".back");
+  const offered = () => !back.hidden && back.textContent;
+  const scrollTo = (top) => {
+    at.top = top;
+    window.dispatchEvent(new window.Event("scroll"));
+  };
+  const goes = (path) => {
+    [...view.querySelectorAll(".files .to")].find((to) => to.textContent.includes(path)).click();
+    window.dispatchEvent(new window.Event("scroll"));
+  };
+  // From above the files there is nothing to come back to.
+  goes("a.rs");
+  assert.equal(offered(), false);
+
+  scrollTo(500 + 40 + 20 - 65);
+  goes("c.rs");
+  assert.equal(offered(), "Back to a.rs:2");
+  // Led on without reading there, it is still to where they came from, and reading a little keeps it.
+  goes("d.rs");
+  scrollTo(at.top + 300);
+  assert.equal(offered(), "Back to a.rs:2");
+  back.click();
+  assert.deepEqual([lineTop(view, "src/a.rs", 1), offered()], [65, false]);
+
+  // Having read on, it is to there; and it goes with who comes back or reads on far.
+  goes("c.rs");
+  scrollTo(2500 + 40 + 20 - 65);
+  goes("e.rs");
+  assert.equal(offered(), "Back to a.rs:2", "c.rs was left where it was gone to");
+  scrollTo(at.top + 500);
+  goes("b.rs");
+  assert.equal(offered(), "Back to e.rs");
+  scrollTo(4500);
+  assert.equal(offered(), false);
+  goes("a.rs");
+  assert.equal(offered(), "Back to e.rs:2");
+  scrollTo(at.top + 1600);
+  assert.equal(offered(), false);
+  // Not for what is near, and from the review it is to the review.
+  goes("c.rs");
+  assert.equal(offered(), false);
+  scrollTo(5500);
+  goes("a.rs");
+  assert.equal(offered(), "Back to the review");
+  back.click();
+  assert.equal(at.top, 5500);
 });
 
 test("files come a hundred at a time, and their rows as they come near", async () => {
@@ -2177,6 +2512,44 @@ test("a commit is a tap away, says the whole of itself, and leads to those besid
   const row = listOf(view).querySelector("a.row");
   const tap = (link, how) => link.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true, ...how }));
   assert.deepEqual([tap(row, { ctrlKey: true }), tap(row, { button: 1 }), window.history.length], [true, true, before]);
+});
+
+test("the changes since a commit, or since what a force push replaced, are shown", async () => {
+  const [old, older] = ["d".repeat(40), "e".repeat(40)];
+  const push = (day, before, after) => ({ __typename: "HeadRefForcePushedEvent", createdAt: `2019-01-0${day}T00:00:00Z`, actor: { login: "ann" },
+    beforeCommit: { oid: before, abbreviatedOid: before.slice(0, 7) }, afterCommit: { oid: after, abbreviatedOid: after.slice(0, 7) } });
+  const range = (from, name) => ({ [`/api/pull/o/r/7/range?from=${from}&to=${THIRD}`]: { files: [file(name), file("kept.rs")], diverged: from === old } });
+  const base = "/api/pull/o/r/7/range?from=ba5e&to=";
+  const given = { ...committed({ viewerLatestReview: { commit: { oid: SECOND } }, comments: { nodes: [said("<p>why?</p>", { createdAt: "2019-01-02T00:00:00Z" })] },
+    timelineItems: { nodes: [push(1, older, old), push(3, old, THIRD)] } }), ...range(FIRST, "one.rs"), ...range(SECOND, "two.rs"), ...range(old, "three.rs"),
+  [`${base}${old}`]: { files: [file("kept.rs")] }, "/api/pull/o/r/7/files?page=1": [file("three.rs"), file("kept.rs")] };
+  const { view, window } = await page("/pr/o/r/7", given);
+  await settle(window);
+  const go = async (link) => {
+    link.click();
+    for (let i = 0; i < 4; i++) await settle(window);
+    const select = view.querySelector(".range select");
+    return [at(window), paths(view), select.selectedOptions[0].textContent, view.querySelector(".one").hidden];
+  };
+  const since = [...listOf(view).querySelectorAll(".two")].map((row) => row.querySelector(".then"));
+  assert.deepEqual(since.map((link) => link?.getAttribute("aria-label")), [undefined, `Changes since ${SECOND.slice(0, 7)}`, `Changes since ${FIRST.slice(0, 7)}`], "nothing came after the newest");
+  assert.deepEqual(await go(since[2]), [`/pr/o/r/7?since=${FIRST}`, ["one.rs", "kept.rs"], `Since ${FIRST.slice(0, 7)} ${COMMITS[2].message}`, true]);
+  assert.ok(view.querySelector(".file button.n"), "they end at the head: they take comments");
+  assert.deepEqual((await go(since[1])).slice(0, 3), ["/pr/o/r/7?since=review", ["two.rs", "kept.rs"], "Since your last review (1 new commit)"]);
+  // A force push up to the head shows what it changed; one before it is compared.
+  const [first, last] = [...card(view, "Conversation").querySelectorAll("a")].filter((a) => a.textContent === "Compare");
+  assert.equal(first.getAttribute("href"), `/compare/o/r/${older}...${old}`);
+  assert.deepEqual(await go(last), [`/pr/o/r/7?since=${old}`, ["three.rs"], "Since ddddddd ", true]);
+  assert.match(view.querySelector(".columns").textContent, /The branch was rebased since then: .* 1 file as it was then is left out\./);
+
+  // Its address opens it again, however short; that of the commit reviewed is since the review.
+  const opened = async (sha) => {
+    const again = await page(`/pr/o/r/7?since=${sha}`, { ...given, ...Object.fromEntries([FIRST, SECOND].map((c) => [`/api/pull/o/r/7/range?from=${c.slice(0, 7)}&to=${THIRD}`, given[`/api/pull/o/r/7/range?from=${c}&to=${THIRD}`]])) });
+    await settle(again.window);
+    return [paths(again.view), again.view.querySelector(".range select").value];
+  };
+  assert.deepEqual(await opened(FIRST.slice(0, 7)), [["one.rs", "kept.rs"], "other"]);
+  assert.deepEqual(await opened(SECOND.slice(0, 7)), [["two.rs", "kept.rs"], "since"]);
 });
 
 test("going back leaves a commit, and its address opens it again", async () => {
@@ -2886,7 +3259,7 @@ test("what is being written stays when another box is opened, and when its lines
   for (const b of [...next.view.querySelectorAll("#review .thread.pending")]) button(b, "Remove").click();
   assert.deepEqual(left("#review"), []);
   assert.equal(next.window.localStorage.getItem("pending:o/r/7"), "[]");
-  assert.equal(next.view.querySelector("#review .wait").hidden, true);
+  assert.equal(next.view.querySelector("#review .wait > span").textContent, "4 comments you have not finished will not be sent.");
   // One is moved to a comment on the file, and the next after it.
   for (const b of [...next.view.querySelectorAll(".file .thread.pending")]) button(b, "Comment on file").click();
   assert.equal(boxes(next.view)[0].value, "lost\n\nbeside");
@@ -3037,7 +3410,7 @@ test("what is written is kept, pending comments are edited, and old ones are not
     "Written on line 9 of an older commit: its line changed, so it is not sent",
     "Pending on line 3, sent with your review", "Pending on line 3, sent with your review",
   ]);
-  assert.match(review.textContent, /2 pending comments will be sent with it\. 1 comment written on an older commit will not: see it in the files\./);
+  assert.match(review.textContent, /2 pending comments will be sent with it\. 1 comment written on an older commit will not be sent\./);
   assert.ok(button(bar, "Review 2"));
 
   // A pending comment is edited in place.
@@ -3347,6 +3720,47 @@ test("an approval stands though its author commented since, and what is left out
   await settle(window);
   const offers = (name) => [...detail(view, name).querySelectorAll("datalist option")].map((o) => o.value);
   assert.deepEqual([offers("Reviewers"), offers("Assignees")], [["bo"], ["ann", "bo"]]);
+});
+
+test("who reviews leads to their review and threads, and a review to its own", async () => {
+  const review = (state, login, databaseId) => ({ state, author: login && { login }, databaseId });
+  const wrote = (n, login, state, bodyHTML) => ({ id: `PRR_${n}`, url: `https://github.com/o/r/pull/7#pullrequestreview-${n}`, submittedAt: when, createdAt: when, state, bodyHTML, author: { login } });
+  const by = (id, login, of, extra = {}) => thread({ id, comments: { totalCount: 1, nodes: [said(`<p>${id}</p>`, { id: `PRRC_${id}`, url: `https://github.com/o/r/pull/7#discussion_r${id}`, author: { login } })] },
+    hunk: { nodes: [{ diffHunk: "@@ -1 +1 @@\n+x", pullRequestReview: { id: of } }] }, ...extra });
+  const p = pull({
+    latestReviews: { nodes: [review("CHANGES_REQUESTED", "bo", 4), review("COMMENTED", "cy", 6), review("APPROVED", "di", 8), review("APPROVED", null, 9)] },
+    reviews: { totalCount: 4, nodes: [wrote(4, "bo", "CHANGES_REQUESTED", "<p>Please squash</p>"), wrote(5, "bo", "COMMENTED", "<p>And this</p>"), wrote(6, "cy", "COMMENTED", ""), wrote(7, "di", "COMMENTED", "<p>Nice</p>")] },
+    reviewThreads: { totalCount: 5, nodes: [by("1", "bo", "PRR_4", { isResolved: true }), by("2", "bo", "PRR_4", { isOutdated: true, line: null }), by("3", "bo", "PRR_4"),
+      by("4", "bo", "PRR_5"), by("5", "cy", "PRR_6", { path: "gone.rs", isResolved: true })] },
+  });
+  const given = answers(p, [file("a.rs")]);
+  given["/api/thread/3/resolve"] = { isResolved: true };
+  const { view, window, scrolled } = await page("/pr/o/r/7", given);
+  await settle(window);
+  const rows = () => [...detail(view, "Reviewers").querySelectorAll(".check")].map((c) => [...c.querySelectorAll("button.plain:not(.beside > *)")].filter((b) => !b.hidden).map((b) => b.textContent));
+  assert.deepEqual(rows().slice(0, 4), [["changes requested", "4 comments, 3 open"], ["1 comment"], ["approved"], []]);
+  const talk = card(view, "Conversation");
+  const from = (n) => [...view.querySelector(`#pullrequestreview-${n}`).querySelectorAll(":scope > button.plain")].filter((b) => !b.hidden).map((b) => b.textContent);
+  assert.deepEqual([from(4), from(5), from(7)], [["3 comments, 2 open"], ["1 comment, 1 open"], []]);
+  // Who refused leads to what they wrote with it, not to what they said since, and who said it elsewhere to that.
+  talk.open = false;
+  button(detail(view, "Reviewers"), "changes requested").click();
+  assert.deepEqual([scrolled.at(-1).id, talk.open], ["pullrequestreview-4", true]);
+  button(detail(view, "Reviewers"), "approved").click();
+  assert.equal(scrolled.at(-1).id, "pullrequestreview-7");
+  // Its threads lead to the first that is open, on lines that are still there.
+  button(view.querySelector("#pullrequestreview-4"), "3 comments, 2 open").click();
+  await settle(window);
+  assert.equal(scrolled.at(-1).querySelector(".said").id, "discussion_r3");
+  // They count as they are resolved.
+  button(scrolled.at(-1), "Resolve").click();
+  await settle(window);
+  assert.deepEqual([from(4), rows()[0]], [["3 comments, 1 open"], ["changes requested", "4 comments, 2 open"]]);
+  // One on a file that is no longer changed is not here.
+  button(detail(view, "Reviewers"), "1 comment").click();
+  await settle(window);
+  assert.equal(view.querySelector(".missed").textContent, "The comment linked to is not shown here. Open on GitHub");
+  assert.equal(view.querySelector(".missed a").href, "https://github.com/o/r/pull/7#discussion_r5");
 });
 
 test("reviewers are requested and labels changed", async () => {
@@ -4605,6 +5019,14 @@ test("unchanged lines are shown, and images before and after", async () => {
     ["Before: old.png", `/api/pull/o/r/7/raw?path=old.png&ref=${"e".repeat(40)}`],
     ["After: logo.png", `/api/pull/o/r/7/raw?path=logo.png&ref=${COMMIT}`],
   ]);
+  // A tap opens one at its own size, and those a phone is too narrow for have a line each.
+  assert.deepEqual([...logo.querySelectorAll("figure a")].map((a) => [a.getAttribute("href"), a.target]), images(logo).map(([, src]) => [src, "_blank"]));
+  const loads = (img, naturalWidth, naturalHeight) => {
+    Object.defineProperties(img, { naturalWidth: { value: naturalWidth }, naturalHeight: { value: naturalHeight } });
+    img.dispatchEvent(new window.Event("load"));
+    return img.closest("figure").classList.contains("wide");
+  };
+  assert.deepEqual([loads(logo.querySelector("img"), 1200, 564), loads(svg.querySelector("img"), 40, 20)], [true, false]);
   assert.deepEqual(images(svg).map((i) => i[0]), ["After: new.svg"]);
   // One that can not be shown is on GitHub.
   svg.querySelector("img").dispatchEvent(new window.Event("error"));
@@ -4788,6 +5210,15 @@ test("long gaps open 20 lines at a time, and the files are listed to go to", asy
   await press(gaps()[1], "10 more lines");
   assert.equal(gaps().length, 1);
   assert.equal(lines().at(-1), "130line 130");
+  // Those are not the diff's, so they look otherwise, and one tapped says why it takes no comment.
+  const far = [...a.querySelectorAll(".ln.far")];
+  assert.deepEqual([far.length, a.querySelectorAll(".ln:not(.far)").length], [128, 4]);
+  const tap = () => far[0].querySelector(".c").dispatchEvent(new window.Event("click", { bubbles: true }));
+  tap();
+  assert.equal(far[0].nextElementSibling.textContent, "This line is too far from the changes shown to take comments.");
+  assert.equal(a.querySelector(".pick"), null);
+  tap();
+  assert.ok(far[0].nextElementSibling.matches(".ln"));
 
   // The files: how far along, which have open threads, and going to one.
   const index = view.querySelector("details.files");
@@ -4797,7 +5228,7 @@ test("long gaps open 20 lines at a time, and the files are listed to go to", asy
   rows[1].click();
   assert.equal(scrolled.at(-1), b);
   // Folding and unfolding all of them.
-  const open = () => [...view.querySelectorAll(".file > .head > button:first-child")].map((f) => f.getAttribute("aria-expanded"));
+  const open = () => [...view.querySelectorAll(".file > .head > h3 > button")].map((f) => f.getAttribute("aria-expanded"));
   assert.deepEqual(open(), ["true", "true", "false"]);
   button(index, "Collapse all").click();
   assert.deepEqual(open(), ["false", "false", "false"]);
@@ -4843,15 +5274,23 @@ test("a tap on a line picks it to comment on, alone or with the lines to another
   assert.deepEqual([picked(), a.querySelector(".pick")], [[], null]);
   const box = a.querySelector(".thread textarea");
   assert.equal(box.placeholder, "Comment on lines 1-3");
+  assert.equal(window.document.activeElement, box, "it is written in at once");
   // With the box open, a tap on its side of its hunk moves its lines; elsewhere it picks.
   tap(1);
   assert.equal(box.placeholder, "Comment on lines 1-3");
   button(a.querySelector(".thread"), "Cancel").click();
-  tap(1);
-  a.querySelector(".pick button").click();
-  assert.equal(a.querySelector(".thread textarea").placeholder, "Comment on line 2");
   tap(0);
-  assert.equal(a.querySelector(".thread textarea").placeholder, "Comment on lines 1-2");
+  a.querySelector(".pick button").click();
+  const next = a.querySelector(".thread textarea");
+  assert.equal(next.placeholder, "Comment on line 1");
+  // One being written in goes on where it was, under its last line.
+  write(window, next, "why so?");
+  next.setSelectionRange(3, 6);
+  next.blur();
+  tap(1);
+  assert.equal(next.closest(".thread").previousSibling, line(1));
+  assert.deepEqual([next.placeholder, next.value], ["Comment on lines 1-2", "why so?"]);
+  assert.deepEqual([window.document.activeElement, next.selectionStart, next.selectionEnd], [next, 3, 6]);
   tap(5);
   assert.deepEqual(picked(), [5]);
   // Selecting text is not a tap, nor is a range's files a place to comment.
@@ -4960,6 +5399,30 @@ test("a link to a line that hidden whitespace leaves out shows it as it changed"
   assert.deepEqual([marked(), scrolled.at(-1), b()], [[], before, before]);
 });
 
+test("a line is named by what was done to it, and each file is a heading", async () => {
+  const { view } = await page("/pr/o/r/7", answers(pull({ id: "P1" }), [file("a.rs"), file("b.rs")]));
+  assert.deepEqual([...view.querySelectorAll("section.file h3")].map((h) => h.querySelector(".path").textContent), ["a.rs", "b.rs"]);
+  const [a] = view.querySelectorAll("section.file");
+  assert.deepEqual([...a.querySelectorAll(".ln")].slice(0, 3).map((l) => [l.querySelector(".n").getAttribute("aria-label"), l.querySelector(".s").getAttribute("aria-hidden")]),
+    [["Comment on line 1", "true"], ["Comment on removed line 2", "true"], ["Comment on added line 2", "true"]]);
+  // Where a line takes no comment its sign is read.
+  const one = { title: "fix", author: "ann", date: when, head: COMMIT, base: "b".repeat(40), url: "https://github.com/o/r/commit/c", commits: [], files: [file("a.rs")] };
+  const read = await page("/commit/o/r/abc1234", { "/api/repo/o/r/changes?to=abc1234": one });
+  assert.deepEqual([...read.view.querySelectorAll(".ln .s")].slice(0, 3).map((s) => [s.textContent, s.getAttribute("aria-hidden")]), [["", null], ["-", null], ["+", null]]);
+});
+
+test("a changed file says that it is new, deleted, or renamed", async () => {
+  const none = { patch: undefined, additions: 0, deletions: 0 };
+  const files = [file("a.rs"), file("new.rs", { status: "added", deletions: 0 }), file("gone.rs", { status: "removed", additions: 0 }), file(".gitkeep", { ...none, status: "removed" }),
+    file("now.rs", { ...none, status: "renamed", from: "was.rs" }), file("logo.png", none)];
+  const wanted = ["+3 -2", "new+3", "deleted-2", "deleted", "renamed", ""];
+  const facts = (view) => ["section.file .head .facts", ".files .to .facts"].map((at) => [...view.querySelectorAll(at)].map((f) => f.textContent));
+  const { view } = await page("/pr/o/r/7", answers(pull({ id: "P1", reviewThreads: { totalCount: 0, nodes: [] } }), files));
+  assert.deepEqual(facts(view), [wanted, wanted]);
+  const one = { title: "fix", author: "ann", date: when, head: COMMIT, base: "b".repeat(40), url: "https://github.com/o/r/commit/c", commits: [], files };
+  assert.deepEqual(facts((await page("/commit/o/r/abc1234", { "/api/repo/o/r/changes?to=abc1234": one })).view), [wanted, wanted]);
+});
+
 test("a commit's files open what the diff leaves out, and more of a diff is told", async () => {
   const one = { title: "fix", author: "ann", date: when, head: COMMIT, base: "b".repeat(40), url: "https://github.com/o/r/commit/c", commits: [],
     files: [file("a.rs"), file("big.bin", { patch: undefined }), file("old.bin", { patch: undefined, status: "removed" }), file("same.rs", { patch: undefined, status: "renamed", from: "was.rs", additions: 0, deletions: 0 })] };
@@ -4986,6 +5449,7 @@ test("a commit's files open what the diff leaves out, and more of a diff is told
   assert.equal(a.querySelector(".diff").hidden, false);
 
   for (const f of [big, old, same]) f.querySelector("button").click();
+  assert.equal(big.querySelector(".note").textContent, "GitHub gives no diff: too many lines changed. Open on GitHub");
   assert.equal(big.querySelector(".note a").href, `https://github.com/o/r/blob/${COMMIT}/big.bin`);
   assert.equal(old.querySelector(".note a").href, "https://github.com/o/r");
   assert.deepEqual([same.querySelector(".note").textContent, same.querySelector(".note a")], ["Renamed without changes.", null]);
@@ -6355,7 +6819,7 @@ test("where nothing was said, a conversation is a line that counts what happened
   assert.deepEqual(shown(talk.querySelector(".body")), [
     // What one person did at once is one, and up to three of those in a row are shown.
     "ann added the labels bug, cli and removed triage", "bo added the label p1", "first", "IC_2", "second",
-    "ann removed the labels a, b", "ann asked bo, cy to review", "ann force-pushed 2 times aaaaaaa -> ccccccc",
+    "ann removed the labels a, b", "ann asked bo, cy to review", "ann force-pushed 2 times aaaaaaa -> ccccccc Compare",
     "ann merged this into main", "2 hidden comments, 2 commits, 2 events"]);
   const lull = talk.querySelector("details");
   assert.equal(lull.open, false);
@@ -6595,6 +7059,23 @@ test("an edit that was not saved is offered again, and one put back to what it w
   await settle(fourth.window);
   assert.equal(fourth.sent.at(-1).body.body, "");
   assert.equal(fourth.store(), null);
+});
+
+test("a box is as high as its text, by the script where the styles can not do it", async () => {
+  const opened = async (can) => {
+    const { view, window } = await page("/pr/o/r/7", answers(pull(), [file("a.rs")]), (w) => {
+      w.CSS.supports = (name) => can && name === "field-sizing";
+      Object.defineProperty(w.HTMLTextAreaElement.prototype, "scrollHeight", { get() { return 20 * this.value.split("\n").length; } });
+    });
+    const box = view.querySelector("#review textarea");
+    write(window, box, "one\ntwo\nthree\nfour");
+    return [box.style.height, () => write(window, box, "one"), box];
+  };
+  const [height, less, box] = await opened(false);
+  assert.equal(height, "82px");
+  less();
+  assert.equal(box.style.height, "22px");
+  assert.equal((await opened(true))[0], "");
 });
 
 test("what is written is marked up by a tap, and a suggestion made in any box on the head's lines", async () => {
@@ -7001,6 +7482,13 @@ test("the runs of a workflow and a branch are listed, and older ones asked for",
   assert.deepEqual([...some.view.querySelectorAll("nav.tabs a")].map((a) => a.getAttribute("href")).slice(0, 2),
     ["/runs/o/r?workflow=2&branch=gone", "/runs/o/r?state=waiting&workflow=2&branch=gone"]);
 
+  // GitHub's address names a workflow by its file.
+  const file = await page("/runs/o/r?workflow=b.yml", { ...given, "/api/repo/o/r/runs?workflow=b.yml": { runs: [], more: false },
+    "/api/repo/o/r/workflows": { workflows: [{ id: 1, name: "CI", file: "a.yml" }, { id: 2, name: "release", file: "b.yml" }] } });
+  await settle(file.window);
+  assert.deepEqual([...file.view.querySelector("select.quick").options].map((o) => [o.value, o.textContent, o.selected]),
+    [["", "Every workflow", false], ["1", "CI", false], ["b.yml", "release", true]]);
+
   // With nothing to choose from, there is no list.
   const few = await page("/runs/o/r", { ...given, "/api/repo/o/r/workflows": { workflows: [{ id: 1, name: "CI" }] }, "/api/repo/o/r/refs": [502, { error: "no" }] });
   await settle(few.window);
@@ -7131,14 +7619,14 @@ test("the first job that failed is opened on its failed step and its log, the re
   const step = (name, state) => ({ name, state, startedAt: "2026-12-20T01:00:00Z", completedAt: state === "PENDING" ? null : "2026-12-20T01:00:42Z" });
   const [build, lint] = JOBS;
   const steps = [step("Checkout", "SUCCESS"), step("Install", "SUCCESS"), step("Test", "FAILURE"), step("Upload", "SKIPPED")];
-  const jobs = [build, { ...lint, id: 31, name: "stopped", state: "CANCELLED", steps: [step("Test", "CANCELLED")] }, { ...lint, steps }, { ...lint, id: 32, name: "lint too", steps }];
+  const jobs = [build, { ...lint, id: 31, name: "stopped", state: "CANCELLED", steps: [step("Test", "CANCELLED")] }, { ...lint, id: 33, name: "gate", startedAt: "2026-12-20T03:04:10Z", completedAt: "2026-12-20T03:05:12Z", steps: [] }, { ...lint, steps }, { ...lint, id: 32, name: "lint too", steps }];
   const given = { "/api/repo/o/r/run/9": { run: aRun({ state: "FAILURE" }), jobs, gates: [], canWrite: false },
     "/api/repo/o/r/job/12/log": { lines: [...Array.from({ length: 80 }, (_, n) => `line ${n}`), "error: unused"] }, "/api/repo/o/r/job/32/log": { lines: ["error: here too"] } };
   const { view, window, asked } = await page("/run/o/r/9", given);
   await settle(window);
-  assert.equal(view.querySelector(".facts .chip").textContent, "failed: 2 of 4 jobs");
+  assert.equal(view.querySelector(".facts .chip").textContent, "failed: 3 of 5 jobs");
   assert.deepEqual([...view.querySelectorAll("details.card")].map((job) => [job.querySelector("summary").textContent.trim().split(" ").slice(0, -2).join(" "), job.open]),
-    [["lint failed", true], ["lint too failed", false], ["stopped cancelled", false], ["build passed", false]]);
+    [["lint failed", true], ["lint too failed", false], ["gate failed", false], ["stopped cancelled", false], ["build passed", false]]);
   // What passed is one line, after what went wrong and what the log says of it.
   const first = card(view, "lint");
   const rest = first.querySelector("details.quiet");
@@ -7164,8 +7652,8 @@ test("the first job that failed is opened on its failed step and its log, the re
 });
 
 test("a run says how far it is, and that no job ran", async () => {
-  const run = async (state, jobs, canWrite = false) => {
-    const { view } = await page("/run/o/r/9", { "/api/repo/o/r/run/9": { run: aRun({ state }), jobs, gates: [], canWrite } });
+  const run = async (state, jobs, canWrite = false, extra = {}) => {
+    const { view } = await page("/run/o/r/9", { "/api/repo/o/r/run/9": { run: aRun({ state, ...extra }), jobs, gates: [], canWrite } });
     return view;
   };
   const going = { id: 21, name: "test", state: "IN_PROGRESS", startedAt: when, completedAt: null,
@@ -7179,6 +7667,10 @@ test("a run says how far it is, and that no job ran", async () => {
 
   const broken = await run("FAILURE", [], true);
   assert.match(broken.textContent, /No job ran\. The workflow file may have a mistake\. Open on GitHub/);
+  const waited = await run("FAILURE", [], true, { updatedAt: new Date(Date.parse(when) + 8 * 60e3).toISOString() });
+  assert.match(waited.textContent, /No job ran\. It may have waited for an approval that did not come\. Open on GitHub/);
+  assert.doesNotMatch(waited.querySelector(".facts").textContent, /took/, "nothing took the time");
+  assert.match((await run("FAILURE", [JOBS[1]])).querySelector(".facts").textContent, /took 0s/);
   assert.equal([...broken.querySelectorAll("a")].at(-1).href, "https://github.com/o/r/actions/runs/9");
   assert.deepEqual([button(broken, "Re-run failed jobs"), Boolean(button(broken, "Re-run all jobs"))], [undefined, true]);
   assert.match((await run("SKIPPED", [])).textContent, /No job ran\.$/);
@@ -7241,6 +7733,42 @@ test("a pull request says which of its runs wait for a person, and its checks le
   const closed = await page("/pr/o/r/7", { ...given, "/api/pull/o/r/7": pull({ commits, headRefOid: COMMIT, state: "MERGED" }) });
   await settle(closed.window);
   assert.equal(closed.view.querySelector(".waits"), null);
+});
+
+test("what a pull request shows without says that it could not be read, and is asked for again", async () => {
+  const runs = `/api/repo/o/r/runs?head=${COMMIT}`;
+  const viewed = "/api/pull/o/r/7/viewed?changed=true";
+  const failed = [502, { error: "GitHub answered 502." }];
+  const given = { ...answers(pull({ id: "P1", headRefOid: COMMIT }), [file("a.rs"), file("b.rs"), file("c.rs")]), "/api/viewed": { viewed: true } };
+  const read = given[viewed];
+  Object.assign(given, { [runs]: failed, [viewed]: failed });
+  const { view, window, bar } = await page("/pr/o/r/7", given);
+  await settle(window);
+  const says = () => [...view.querySelectorAll("p:has(> .wait)")].map((p) => p.textContent).filter((text) => /could not be read/.test(text));
+  const again = async (what) => {
+    button([...view.querySelectorAll("p:has(> .wait)")].find((p) => p.textContent.includes(what)), "Try again").click();
+    for (let i = 0; i < 4; i++) await settle(window);
+  };
+  assert.deepEqual(says(), ["Whether workflows wait for approval could not be read. Try again ", "Which files you viewed could not be read. Try again "]);
+  assert.equal(view.querySelectorAll("section.file").length, 3, "the page shows without");
+  await again("Which files");
+  assert.match(says()[1], /GitHub answered 502\./);
+  // What was marked meanwhile stays so.
+  view.querySelector("section.file .tick").click();
+  await settle(window);
+  given[viewed] = { ...read, viewed: ["b.rs"], changed: ["c.rs"] };
+  await again("Which files");
+  assert.deepEqual([...view.querySelectorAll("section.file .tick")].map((mark) => mark.getAttribute("aria-pressed")), ["true", "true", "false"]);
+  assert.match(view.querySelectorAll("section.file")[2].textContent, /changed since viewed/);
+  assert.ok(bar.querySelector("[aria-label='Next file not viewed (1)']"));
+  assert.equal(says().length, 1);
+  given[runs] = { runs: [aRun()] };
+  await again("Whether workflows");
+  assert.deepEqual([says(), /release waits to deploy/.test(view.textContent)], [[], true]);
+  // One who may not read the runs has none to approve.
+  const reader = await page("/pr/o/r/7", { ...given, [viewed]: read, [runs]: [403, { error: "no" }] });
+  await settle(reader.window);
+  assert.doesNotMatch(reader.view.textContent, /could not be read/);
 });
 
 test("workflows that wait for approval are one box, and one tap approves them all", async () => {
@@ -8210,10 +8738,10 @@ test("releases are listed with what is in them, and compared with the ones befor
   assert.equal(window.document.title, "Releases - o/r");
   const cards = [...view.querySelectorAll("#view > details.card, .release-name")].map((c) => c.closest("details"));
   assert.deepEqual(cards.map((c) => [c.querySelector("summary").textContent, c.open]), [["v3draft", false], ["v3-rcpre-release", false], ["Two xlatest", true], ["a/v1", false]]);
-  const links = (c) => [...c.querySelector(".facts").querySelectorAll("a:not(.who)")].map((a) => [a.textContent, a.getAttribute("href")]);
+  const links = (c) => [...c.querySelectorAll(".facts.links a")].map((a) => [a.textContent, a.getAttribute("href")]);
   assert.deepEqual(links(cards[0]), []);
   assert.deepEqual(links(cards[1]), [["Browse code", "/code/o/r?ref=v3-rc"], ["Since v2", "/compare/o/r/v2...v3-rc"]]);
-  assert.deepEqual(links(cards[2]), [["Browse code", "/code/o/r?ref=v2"], ["Not released yet", "/compare/o/r/v2...HEAD"], ["Since a/v1", "/compare/o/r/a%2Fv1...v2"]]);
+  assert.deepEqual(links(cards[2]), [["Browse code", "/code/o/r?ref=v2"], ["Unreleased", "/compare/o/r/v2...HEAD"], ["Since a/v1", "/compare/o/r/a%2Fv1...v2"]]);
   const file = cards[2].querySelector("a.row");
   assert.deepEqual([file.textContent, file.href], ["a.zip2 KB1 download", assets[0].url]);
   const one = await page("/releases/o/r?tag=a/v1", { "/api/repo/o/r/releases?tag=a%2Fv1": { rows: [rows[3]], more: false } });
@@ -8905,6 +9433,20 @@ test("checks the base asks for are marked, labels have their color, and Copilot 
   view.querySelector("[aria-label='Ask Copilot to review again']").click();
   await settle(window);
   assert.deepEqual(sent.at(-1).body, { action: "reviewers", reviewers: ["copilot-pull-request-reviewer[bot]"] });
+});
+
+test("a check that failed for those before it in its run comes after them, though it is asked for", async () => {
+  const at = (minute) => `2026-12-20T01:${minute}:00Z`;
+  const run = (databaseId, name, of, from, to) => ({ __typename: "CheckRun", databaseId, name, status: "COMPLETED", conclusion: "FAILURE",
+    startedAt: at(from), completedAt: at(to), checkSuite: of && { workflowRun: { databaseId: of } } });
+  const rolled = (nodes) => ({ nodes: [{ commit: { statusCheckRollup: { state: "FAILURE", contexts: { totalCount: nodes.length, nodes } } } }] });
+  const p = pull({
+    commits: rolled([run(1, "gate", 5, 20, 21), run(2, "linux", 5, 10, 15), run(3, "other run", 6, 30, 31), run(4, "macos", 5, 12, 20), run(5, "of an app", null, 40, 41)]),
+    required: rolled([{ databaseId: 1, isRequired: true }, { databaseId: 3, isRequired: true }]),
+  });
+  const { view } = await page("/pr/o/r/7", answers(p, [file("a.rs")]));
+  assert.deepEqual([...card(view, "Checks").querySelectorAll(".check")].map((c) => c.firstChild.textContent),
+    ["other run failed required", "linux failed", "macos failed", "of an app failed", "gate failed required"]);
 });
 
 test("GitHub's own reviewer has the name GitHub shows", async () => {
