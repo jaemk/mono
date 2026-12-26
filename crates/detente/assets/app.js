@@ -5360,6 +5360,11 @@
     document.body.append(element);
   }
 
+  const lastIn = (thread) => thread.comments.nodes.findLast((c) => !c.deleted);
+  /** The threads gone to from the bar, each by its id with the id of its last comment then: one with a newer waits again. */
+  const goneTo = new Map();
+  const wasGoneTo = (thread) => goneTo.has(thread.id) && goneTo.get(thread.id) === lastIn(thread)?.id;
+
   /** The buttons going to the open comments and the files, either way, and to the review. */
   function bar(sections, review, page, index, range = null, own = null) {
     // An outdated thread is on code that is gone: it is told apart, and not gone to, but for
@@ -5385,8 +5390,7 @@
     };
     let last;
     // Those that wait for the reader are gone to first, each once.
-    page.gone = page.gone || new Set();
-    const first = () => open().filter(({ thread }) => forReader(page, thread) && !page.gone.has(thread));
+    const first = () => open().filter(({ thread }) => forReader(page, thread) && !wasGoneTo(thread));
     const nextComment = (step = 1) => {
       const waiting = step > 0 ? first() : [];
       // From the one gone to last also when it was resolved since.
@@ -5396,7 +5400,7 @@
       do n = (n + step + all.length) % all.length; while (all[n].thread.isResolved);
       const { s, thread } = all[n];
       last = thread;
-      page.gone.add(thread);
+      goneTo.set(thread.id, lastIn(thread)?.id);
       if (!s) goTo(own.box(thread), sections);
       else go(s, () => belowName(s, s.box(thread)));
       count();
@@ -5416,9 +5420,12 @@
       const above = all.findLast((s) => topOf(s) < top - 8) || all.at(-1);
       go(above, () => above.element);
     };
-    /** Marks the one of `all` that is read viewed, or no longer, or goes to the first while none is. */
+    /**
+     * Marks the one of `all` that is read viewed, or no longer, or goes to the first while none is. One a
+     * tool wrote is read when it was gone to or is open.
+     */
     const turn = (all) => {
-      const s = all.includes(still()) ? gone.s : all.find(({ element }) => {
+      const s = all.includes(still()) ? gone.s : all.filter((s) => s.isOpen || written([s]).length).find(({ element }) => {
         const { top, bottom } = element.getBoundingClientRect();
         return bottom > 80 && top < window.innerHeight / 2;
       });
@@ -5600,21 +5607,34 @@
   let unkey = () => {};
 
   /**
+   * The pull requests the reader was done with in this tab of late, `name` now among them, by name: GitHub's
+   * search lists each as waiting for a while after.
+   */
+  function doneOfLate(name) {
+    let done = {};
+    try { done = JSON.parse(window.sessionStorage.getItem("reviewed")) || {}; } catch { /* none was kept */ }
+    done = Object.fromEntries([...Object.entries(done).filter(([, at]) => Date.now() - at < 10 * 60_000), [name, Date.now()]]);
+    try { window.sessionStorage.setItem("reviewed", JSON.stringify(done)); } catch { /* the one shown is known */ }
+    return done;
+  }
+
+  /**
    * Offers in `holder`, once it is known, the next of the pull requests that wait for the reader's review,
    * when they are done with the one shown (DWEB-127).
    */
   async function goOn(page, holder) {
+    const nameOf = (repo, number) => `${repo}#${number}`.toLowerCase();
+    const done = doneOfLate(nameOf(repoShown(), page.pull.number));
     const { found } = await ask(`/api/search?${new URLSearchParams({ q: `${WAITING}${page.user}` })}`).catch(() => ({}));
     const all = (found?.nodes || []).filter((p) => p?.number);
-    const near = (p) => p.repository.nameWithOwner.toLowerCase() === repoShown().toLowerCase();
-    // GitHub's search may still have this one.
-    const left = all.filter((p) => p.number !== page.pull.number || !near(p));
+    const left = all.filter((p) => !(nameOf(p.repository.nameWithOwner, p.number) in done));
     if (!left.length) return;
     const next = left.find((p) => !p.isDraft) || left[0];
     const count = found.issueCount - (all.length - left.length);
     const at = next.repository.nameWithOwner;
+    const near = at.toLowerCase() === repoShown().toLowerCase();
     holder.replaceChildren(el("a", { class: "button next", href: `/pr/${at}/${next.number}` },
-      el("span", {}, `Next: ${near(next) ? "" : at}#${next.number} `, titled(next.title), count > 1 && el("span", { class: "muted" }, ` (${count} left)`))));
+      el("span", {}, `Next: ${near ? "" : at}#${next.number} `, titled(next.title), count > 1 && el("span", { class: "muted" }, ` (${count} left)`))));
   }
 
   /** Whether its reader can approve the pull request or request changes: GitHub takes neither on one's own, or once it is merged. */

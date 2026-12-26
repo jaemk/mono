@@ -1694,6 +1694,38 @@ test("files a tool wrote start closed, and the steps through the files skip them
   assert.ok(isOpen(only.view.querySelector(".file")));
 });
 
+test("the bar's Viewed passes over a closed file that a tool wrote", async () => {
+  const quiet = { id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 0, nodes: [] } };
+  const read = async () => {
+    const made = await page("/pr/o/r/7", { ...answers(pull(quiet), [file("a.rs"), file("Cargo.lock", { generated: true }), file("b.rs")]), "/api/viewed": { viewed: true } });
+    const files = [...made.view.querySelectorAll(".file")];
+    const at = (...tops) => files.forEach((f, i) => { f.getBoundingClientRect = () => ({ top: tops[i], bottom: tops[i + 1] ?? 9000, height: 600 }); });
+    const marked = async (press) => {
+      press();
+      await settle(made.window);
+      return made.sent.at(-1)?.body.path;
+    };
+    return { ...made, files, at, marked, viewing: () => button(made.bar, "Viewed").click() };
+  };
+  // Its line is over the one being read.
+  const { at, marked, viewing } = await read();
+  at(-900, 50, 100);
+  assert.equal(await marked(viewing), "b.rs");
+  const keys = await read();
+  keys.at(-900, 50, 100);
+  assert.equal(await keys.marked(() => keys.window.document.dispatchEvent(new keys.window.KeyboardEvent("keydown", { key: "v" }))), "b.rs");
+
+  const open = await read();
+  open.files[1].querySelector(".head button").click();
+  open.at(-900, 50, 100);
+  assert.equal(await open.marked(open.viewing), "Cargo.lock", "opened, it is what is read");
+  const gone = await read();
+  gone.at(-900, 50, 100);
+  [...gone.view.querySelectorAll(".files .to")][1].click();
+  gone.files[1].querySelector(".head button").click();
+  assert.equal(await gone.marked(gone.viewing), "Cargo.lock", "and so is one gone to");
+});
+
 test("lines are commented on, and the pull request reviewed", async () => {
   const given = answers(pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 0, nodes: [] } }), [file("a.rs")]);
   given["/api/pull/o/r/7/line"] = said("<p>here</p>");
@@ -1778,6 +1810,17 @@ test("a review sent or a merge made leads to the next pull request that waits fo
   await settle(window);
   assert.match(merge.textContent, /^MergeMerged into main\./);
   assert.equal(merge.querySelector(".next").textContent, "Next: #9 Change 9");
+
+  // Nor is one reviewed just before gone back to; one of a while ago can wait again.
+  given["/api/pull/o/r/7/act"] = undefined;
+  given[waiting] = of(4, row(8), row(9), row(10), row(7));
+  const tab = await page("/pr/o/r/7", given, (w) => {
+    w.sessionStorage.setItem("reviewed", JSON.stringify({ "o/r#8": Date.now() - 60_000, "o/r#9": Date.now() - 3600_000, "o/other#10": Date.now() }));
+  });
+  button(tab.view.querySelector("#review"), "Approve").click();
+  await settle(tab.window);
+  assert.equal(tab.view.querySelector("#review .next").textContent, "Next: #9 Change 9 (2 left)");
+  assert.deepEqual(Object.keys(JSON.parse(tab.window.sessionStorage.getItem("reviewed"))), ["o/r#8", "o/other#10", "o/r#7"]);
 });
 
 test("the files show all changes, those since your last review, or one commit's", async () => {
@@ -2442,6 +2485,32 @@ test("threads that wait for the reader are gone to first", async () => {
   assert.equal(glance(own.view), "2 open threads for you");
   button(own.bar, "Previous open thread").click();
   assert.equal(button(own.bar, "For you 1")?.textContent, "For you 1");
+});
+
+test("a thread gone to waits again for another comment, not because the page is read again", async () => {
+  const by = (login, id) => said(`<p>by ${login}</p>`, { id, author: { login } });
+  const of = (...second) => pull({ id: "P1", headRefOid: COMMIT, reviewThreads: { totalCount: 2, nodes: [
+    thread({ id: "T1", line: 1, comments: { totalCount: 2, nodes: [by("me", "C1"), by("bo", "C2")] } }),
+    thread({ id: "T2", line: 2, comments: { totalCount: 2 + second.length, nodes: [by("me", "C3"), by("bo", "C4"), ...second] } }),
+  ] } });
+  const given = { ...answers(of(), [file("a.rs")]), "/api/who": { login: "me" } };
+  const { view, bar, top, window, scrolled } = await page("/pr/o/r/7", given);
+  const next = () => bar.querySelector(".ways button:last-child");
+  const again = async (now) => {
+    for (const [url, answer] of Object.entries(answers(now, [file("a.rs")]))) if (url.startsWith("/api/pull/o/r/7")) given[url] = answer;
+    button(top, "Refresh").click();
+    await settle(window);
+  };
+  next().click();
+  assert.equal(next().textContent, "For you 1");
+  await again(of());
+  assert.equal(next().textContent, "For you 1");
+  next().click();
+  assert.deepEqual([scrolled.at(-1), next().textContent], [view.querySelectorAll("details.thread")[1], "Threads 2"]);
+  await again(of(by("bo", "C5")));
+  assert.equal(next().textContent, "For you 1");
+  next().click();
+  assert.equal(scrolled.at(-1), view.querySelectorAll("details.thread")[1]);
 });
 
 test("the reader's outdated threads are over the changes since their review", async () => {
@@ -3666,7 +3735,7 @@ test("a merge whose end was not heard of is looked up, and a stack's is followed
     await settle(next.window);
     await settle(next.window);
     assert.match(next.merge.textContent, /^MergeMerged into main\.Merged 2 pull requests\. The branch fix is deleted\./);
-    assert.deepEqual([next.sent.at(-1).body, next.window.sessionStorage.length], [{ action: "delete_branch", id: "R1" }, 0]);
+    assert.deepEqual([next.sent.at(-1).body, next.window.sessionStorage.getItem("merging:/api/pull/o/r/7")], [{ action: "delete_branch", id: "R1" }, null]);
   }
   // One GitHub no longer knows of is not asked about again.
   const waits = [];
