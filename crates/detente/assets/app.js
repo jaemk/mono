@@ -3618,6 +3618,9 @@
   function happened(item, pull, same = [item]) {
     const actor = who(item.actor);
     const commit = (c) => (c ? el("a", { href: `/commit/${c.repository?.nameWithOwner || repoShown()}/${c.oid}` }, el("code", {}, c.abbreviatedOid)) : "a commit");
+    // Up to the head it is told apart what the base brought in; else it is a comparison as any (DWEB-144).
+    const pushedOver = (from, to) => from && to && [" ", el("a", { href: to.oid === pull.headRefOid
+      ? `/pr/${repoShown()}/${pull.number}?since=${from.oid}` : `/compare/${repoShown()}/${from.oid}...${to.oid}` }, "Compare")];
     const at = item.createdAt;
     switch (item.__typename) {
       case "PullRequestCommit": {
@@ -3626,7 +3629,7 @@
         return [c.committedDate, el("a", { href: at }, el("code", {}, c.abbreviatedOid)), " ", titled(c.messageHeadline), ` by ${c.author?.user?.login || c.author?.name || "ghost"}`];
       }
       case "HeadRefForcePushedEvent":
-        return [at, `${actor} force-pushed ${same.length > 1 ? `${same.length} times ` : ""}`, commit(item.beforeCommit), " -> ", commit(same.at(-1).afterCommit)];
+        return [at, `${actor} force-pushed ${same.length > 1 ? `${same.length} times ` : ""}`, commit(item.beforeCommit), " -> ", commit(same.at(-1).afterCommit), pushedOver(item.beforeCommit, same.at(-1).afterCommit)];
       case "ReviewRequestedEvent": {
         // A team the reader may not see has no name here.
         const asked = same.map(({ requestedReviewer: asked }) => (asked?.login ? who(asked) : asked?.name)).filter(Boolean);
@@ -6348,7 +6351,8 @@
           diverged && (!before ? "The branch was rebased since then: these changes include the base's."
             : files.length ? "The branch was rebased since then: each file shows all of its changes, the base's too." : "The branch was rebased since then."),
           range.from && !diverged && !before && "Changes of the base can be among these.",
-          leftOut(same, `as you reviewed ${same === 1 ? "it" : "them"}`), leftOut(others.length - same, "that only the base changed"),
+          leftOut(same, range.from === pull.viewerLatestReview?.commit?.oid ? `as you reviewed ${same === 1 ? "it" : "them"}` : `as ${same === 1 ? "it was" : "they were"} then`),
+          leftOut(others.length - same, "that only the base changed"),
         ].filter(Boolean);
         if (told.length) list.append(el("p", { class: `pad small ${diverged || !before ? "wait" : "muted"}` }, told.join(" ")));
         const own = range.from ? ownThreads(page, now) : null;
@@ -7947,13 +7951,19 @@
     const element = el("div", { class: "range" }, select, one);
     const steps = el("div", {});
 
-    /** What the address with `search` shows: "" for all, "since" the review, or a commit's SHA or the start of it. */
+    /**
+     * What the address with `search` shows: "" for all, "since" the review, or a commit's SHA or the start of it,
+     * with ".." what came after that one.
+     */
     const valueOf = (search) => {
       const asked = new URLSearchParams(search);
-      if (asked.get("since")) return since ? "since" : "";
-      return /^[0-9a-f]{7,40}$/.exec(asked.get("commit") || "")?.[0] || "";
+      const [from, one] = ["since", "commit"].map((name) => /^[0-9a-f]{7,40}$/.exec(asked.get(name) || "")?.[0]);
+      if (asked.get("since") && since && (!from || reviewed.startsWith(from))) return "since";
+      return from ? `${from}..` : one || "";
     };
-    const to = (value) => location.pathname + (value === "since" ? "?since=review" : value && `?commit=${value}`);
+    /** The commit whose later changes are what `value` shows, if they are. */
+    const afterOf = (value) => (value.endsWith("..") ? value.slice(0, -2) : null);
+    const to = (value) => location.pathname + (value === "since" ? "?since=review" : afterOf(value) ? `?since=${afterOf(value)}` : value && `?commit=${value}`);
     let shown = "";
     /** The commits, newest first, once they are here, and how the checks of each went. */
     let listed = null;
@@ -7970,7 +7980,8 @@
       const after = since ? listed.findIndex((c) => c.sha === reviewed) : -1;
       list.replaceChildren(...present([listed.map((c, i) => {
         marks.set(c.sha, el("span", {}));
-        return commitRow(c, to(c.sha), i < after && el("span", { class: "wait" }, "since your review"), marks.get(c.sha));
+        return el("div", { class: "two" }, commitRow(c, to(c.sha), i < after && el("span", { class: "wait" }, "since your review"), marks.get(c.sha)),
+          i > 0 && el("a", { class: "then", href: to(c.sha === reviewed ? "since" : `${c.sha}..`), "aria-label": `Changes since ${c.sha.slice(0, 7)}` }, "Since"));
       }),
       !listed.length && el("p", { class: "muted" }, "No commits."),
       total() > listed.length && el("p", { class: "small muted" }, `GitHub gives ${listed.length} of them here. `, outside(`${pull.url}/commits`, `All ${total()} are on GitHub`))]));
@@ -7997,19 +8008,23 @@
 
     /** Shows what is picked, and of a commit what it says. */
     function draw() {
-      const is = shown !== "" && shown !== "since";
-      const n = is && listed ? listed.findIndex((c) => c.sha.startsWith(shown)) : -1;
+      const after = afterOf(shown);
+      const is = shown !== "" && shown !== "since" && !after;
+      const n = (is || after) && listed ? listed.findIndex((c) => c.sha.startsWith(after || shown)) : -1;
       const { files, commit } = whole.get(shown) || {};
-      const c = { sha: shown, message: "", ...listed?.[n], ...commit };
+      const c = { sha: after || shown, message: "", ...listed?.[n], ...commit };
       const short = c.sha.slice(0, 7);
-      if (is && n < 0) {
-        other.textContent = `${short} ${c.message}`;
+      if (after || (is && n < 0)) {
+        other.textContent = `${after ? "Since " : ""}${short} ${c.message}`;
         select.append(other);
-      } else other.remove();
-      select.value = !is ? shown : n < 0 ? "other" : listed[n].sha;
+        select.value = "other";
+      } else {
+        other.remove();
+        select.value = is ? listed[n].sha : shown;
+      }
       // One commit is all the changes.
       select.hidden = !shown && !since && total() === 1;
-      [...list.querySelectorAll("a.row")].forEach((row, i) => (i === n ? row.setAttribute("aria-current", "true") : row.removeAttribute("aria-current")));
+      [...list.querySelectorAll("a.row")].forEach((row, i) => (is && i === n ? row.setAttribute("aria-current", "true") : row.removeAttribute("aria-current")));
       one.hidden = !is;
       element.classList.toggle("pad", is || !select.hidden);
       if (!is) {
@@ -8086,7 +8101,8 @@
       shown = value;
       draw();
       if (value && value !== "since") readChecks();
-      return load(value === "" ? null : value === "since" ? { from: reviewed, to: head } : { to: value });
+      const from = value === "since" ? reviewed : afterOf(value);
+      return load(value === "" ? null : from ? { from, to: head } : { to: value });
     };
     /** Goes to the start of what is picked. */
     const start = () => element.scrollIntoView({ block: "start" });
