@@ -4088,6 +4088,7 @@
     if (kept) {
       text.value = kept.get();
       text.addEventListener("input", () => { if (!theirs) kept.set(text.value); });
+      kept.follow?.((was) => { if (text.value === was) clear(); });
     }
     /** Whether what is kept was written in another tab since. */
     let theirs = false;
@@ -4507,11 +4508,14 @@
       try { all = JSON.parse(window.localStorage.getItem(key)) || {}; } catch { all = {}; }
     };
     read();
-    const watchers = [];
+    const textOf = (of) => of?.text ?? of ?? "";
+    const [watchers, others] = [[], []];
     const told = () => { for (const w of watchers) w(); };
     rereads.set(key, () => {
+      const before = all;
       read();
       told();
+      for (const f of others) f(before);
     });
     const set = (name, text, code, emptied) => {
       const had = name in all;
@@ -4523,21 +4527,29 @@
       } catch { /* not kept */ }
       if (had !== name in all) told();
     };
-    return {
+    const store = {
       names: () => Object.keys(all),
       /** Calls `w` when something is begun to be written, or is no longer. */
       watch: (w) => watchers.push(w),
+      /** Calls `f` with the text there was under what `name` gives once another tab sent or dropped it. */
+      follow: (name, f) => others.push((before) => {
+        const was = textOf(before[name()]);
+        if (was && !textOf(all[name()])) f(was);
+      }),
       /** The text under `name`, kept with the `code` of the lines it is about, if given. */
       of: (name, code) => ({
-        get: () => all[name]?.text ?? all[name] ?? "",
+        name,
+        get: () => textOf(all[name]),
         /** Whether anything is kept, an emptied text too. */
         has: () => name in all,
         /** Keeps `text`: nothing is kept of an empty one, unless it was `emptied`. */
         set: (text, emptied) => set(name, text, code, emptied),
+        follow: (f) => store.follow(() => name, f),
         /** The lines' code when it was written, undefined when that was not kept. */
         get code() { return all[name]?.code; },
       }),
     };
+    return store;
   }
 
   /** Throws the `error` of an edit that was not saved, saying what to do where someone else edited the same. */
@@ -5442,7 +5454,7 @@
       };
       // Kept under the lines it is on, which change as the range grows.
       d.kept = () => page.writing.of([file.path, side, at(rows[d.from]), at(rows[d.to])].join("\n"), codeOf(d.from, d.to));
-      const kept = { get: () => d.kept().get(), set: (text) => d.kept().set(text) };
+      const kept = { get: () => d.kept().get(), set: (text) => d.kept().set(text), follow: (f) => page.writing.follow(() => d.kept().name, f) };
       const cancel = () => {
         kept.set("");
         holder.remove();
@@ -8759,6 +8771,7 @@
     const heading = kept.of("title");
     title.value = heading.get();
     title.addEventListener("input", () => heading.set(title.value));
+    heading.follow((was) => { if (title.value === was) title.value = ""; });
     const write = composer("Description", [["Open issue", async (body) => {
       if (!title.value.trim()) throw new Error("Give it a title first.");
       // GitHub takes labels from those who may set them, and adds the template's for the others.
@@ -8771,6 +8784,7 @@
     write.text.rows = 10;
     // The labels of the template it was started from, which go with it.
     const from = kept.of("labels");
+    from.follow(() => says());
     const used = kept.of("template");
     let all = [];
     let starts = [];

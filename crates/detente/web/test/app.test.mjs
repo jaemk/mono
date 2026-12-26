@@ -3580,6 +3580,47 @@ test("a page read again while something is sent waits for its answer", async () 
   assert.equal(sent.at(-1).body.body, "first");
 });
 
+test("a box empties once another tab sent or dropped just what it says", async () => {
+  const given = { ...answers(pull({ headRefOid: COMMIT, reviewThreads: { totalCount: 1, nodes: [thread({ id: "T1" })] } }), [file("a.rs")]), "/api/who": { login: "ann" } };
+  /** Has another tab keep `now` under `key`, or nothing. */
+  const elsewhere = (window, key, now) => {
+    if (now) window.localStorage.setItem(key, JSON.stringify(now));
+    else window.localStorage.removeItem(key);
+    window.dispatchEvent(new window.StorageEvent("storage", { key }));
+  };
+  const { view, window } = await page("/pr/o/r/7", given);
+  const key = "ann/writing:o/r/7";
+  const number = (n) => [...view.querySelectorAll(".file button.n")].find((b) => b.textContent === n).click();
+  const review = view.querySelector("#review textarea");
+  const reply = view.querySelector(".file details.thread textarea");
+  // The box is of more lines by the time it goes.
+  number("1");
+  const line = view.querySelector(".file div.thread textarea");
+  for (const box of [review, reply, line]) write(window, box, "done");
+  number("3");
+  const kept = JSON.parse(window.localStorage.getItem(key));
+  assert.deepEqual(Object.keys(kept).sort(), ["a.rs\nRIGHT\n1\n3", "reply T1", "review"]);
+  delete kept["reply T1"];
+  elsewhere(window, key, kept);
+  assert.deepEqual([review, reply, line].map((box) => box.value), ["done", "", "done"]);
+  elsewhere(window, key, null);
+  assert.deepEqual([review, reply, line].map((box) => box.value), ["", "", ""]);
+  // What says something else than was sent there stays.
+  write(window, review, "not yet");
+  elsewhere(window, key, { review: "not yet done" });
+  elsewhere(window, key, null);
+  assert.equal(review.value, "not yet");
+
+  // An issue opened in one tab is not opened from the other again.
+  const fresh = await page("/issue/o/r/new?labels=bug", given);
+  const [title, body] = [fresh.view.querySelector("input"), fresh.view.querySelector("textarea")];
+  write(fresh.window, title, "It breaks");
+  write(fresh.window, body, "how");
+  assert.match(fresh.view.querySelector(".labels").textContent, /bug/);
+  elsewhere(fresh.window, "ann/writing:issue/o/r/new", null);
+  assert.deepEqual([title.value, body.value, fresh.view.querySelector(".labels").hidden], ["", "", true]);
+});
+
 test("what is being written stays when another box is opened, and when its lines or file are gone", async () => {
   const given = answers(pull({ headRefOid: COMMIT, changedFiles: 1, reviewThreads: { totalCount: 0, nodes: [] } }), [file("a.rs")]);
   const type = (window, box, text) => {
