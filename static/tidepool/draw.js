@@ -809,6 +809,115 @@ const draw = {
     }
   },
 
+  horseshoe(c, a, scene) {
+    // The middle is that of the shell, and the tail comes after it.
+    c.rotate(a.heading);
+    const s = a.size;
+    const [shell, light, dark] = pick(
+      [
+        ["#6b5a35", "#a08d5a", "#352b18"],
+        ["#5c5236", "#8f845c", "#2d281a"],
+        ["#75573a", "#ab8759", "#3a2919"],
+      ],
+      a.id,
+      13,
+    );
+    c.lineCap = "round";
+    c.lineJoin = "round";
+    const sway = 0.1 * sin(scene.time * 0.5 + a.id) * (a.moving ? 1 : 0.4);
+    c.strokeStyle = dark;
+    c.lineWidth = s * 0.022;
+    c.beginPath();
+    c.moveTo(-s * 0.2, 0);
+    c.quadraticCurveTo(-s * 0.4, s * sway * 0.25, -s * 0.6, s * sway);
+    c.stroke();
+    c.lineWidth = s * 0.01;
+    c.beginPath();
+    c.moveTo(-s * 0.55, s * sway * 0.8);
+    c.lineTo(-s * 0.7, s * sway * 1.35);
+    c.stroke();
+
+    const shade = (x, r) => {
+      const made = c.createRadialGradient(x + s * 0.02, -s * 0.05, s * 0.01, x, 0, r);
+      made.addColorStop(0, light);
+      made.addColorStop(0.55, shell);
+      made.addColorStop(1, dark);
+      return made;
+    };
+    // The back half: six movable spines on each side, and a notch for the tail.
+    c.strokeStyle = shell;
+    c.lineWidth = s * 0.012;
+    c.beginPath();
+    for (const side of [1, -1])
+      for (let i = 0; i < 6; i++) {
+        const [x, y] = [s * (0.0 - i * 0.033), side * s * (0.165 - i * 0.018)];
+        c.moveTo(x, y);
+        c.lineTo(x - s * 0.045, y + side * s * 0.022);
+      }
+    c.stroke();
+    c.fillStyle = shade(-s * 0.08, s * 0.22);
+    c.beginPath();
+    c.moveTo(s * 0.05, -s * 0.16);
+    c.lineTo(-s * 0.01, -s * 0.175);
+    c.quadraticCurveTo(-s * 0.14, -s * 0.12, -s * 0.22, -s * 0.055);
+    c.lineTo(-s * 0.185, 0);
+    c.lineTo(-s * 0.22, s * 0.055);
+    c.quadraticCurveTo(-s * 0.14, s * 0.12, -s * 0.01, s * 0.175);
+    c.lineTo(s * 0.05, s * 0.16);
+    c.closePath();
+    c.fill();
+    c.strokeStyle = dark;
+    c.lineWidth = s * 0.006;
+    c.stroke();
+    // The front, which gave it its name.
+    c.fillStyle = shade(s * 0.1, s * 0.29);
+    c.beginPath();
+    c.moveTo(s * 0.28, 0);
+    c.bezierCurveTo(s * 0.28, s * 0.15, s * 0.17, s * 0.25, s * 0.03, s * 0.25);
+    c.quadraticCurveTo(-s * 0.05, s * 0.245, -s * 0.11, s * 0.205);
+    c.quadraticCurveTo(-s * 0.03, s * 0.19, s * 0.02, s * 0.125);
+    c.quadraticCurveTo(s * 0.035, 0, s * 0.02, -s * 0.125);
+    c.quadraticCurveTo(-s * 0.03, -s * 0.19, -s * 0.11, -s * 0.205);
+    c.quadraticCurveTo(-s * 0.05, -s * 0.245, s * 0.03, -s * 0.25);
+    c.bezierCurveTo(s * 0.17, -s * 0.25, s * 0.28, -s * 0.15, s * 0.28, 0);
+    c.closePath();
+    c.fill();
+    c.stroke();
+    c.save();
+    c.clip();
+    speckle(c, a.id + 800, 30, s * 0.27, "rgba(28,22,10,0.22)", s * 0.007);
+    c.restore();
+    // Three ridges, with the eyes on the outer ones.
+    c.strokeStyle = "rgba(24,18,8,0.5)";
+    c.lineWidth = s * 0.008;
+    c.beginPath();
+    c.moveTo(s * 0.2, 0);
+    c.lineTo(-s * 0.16, 0);
+    for (const side of [1, -1]) {
+      c.moveTo(s * 0.17, side * s * 0.075);
+      c.quadraticCurveTo(s * 0.12, side * s * 0.135, s * 0.02, side * s * 0.12);
+      c.moveTo(-s * 0.01, side * s * 0.075);
+      c.lineTo(-s * 0.14, side * s * 0.04);
+    }
+    c.stroke();
+    for (const side of [1, -1]) {
+      c.fillStyle = "#15110a";
+      c.beginPath();
+      c.ellipse(s * 0.1, side * s * 0.128, s * 0.017, s * 0.009, side * -0.3, 0, TAU);
+      c.fill();
+    }
+    // Old shells carry barnacles and slipper shells.
+    for (let i = 0; i < 4; i++) {
+      if (dice(a.id, 820 + i) < 0.4) continue;
+      const turn = (dice(a.id, 830 + i) - 0.5) * 2.6;
+      const out = s * (0.1 + 0.1 * dice(a.id, 840 + i));
+      c.save();
+      c.translate(s * 0.05 + cos(turn) * out, sin(turn) * out);
+      stamp(c, barnacle(i, false), (s * 0.022) / 90);
+      c.restore();
+    }
+  },
+
   hermit(c, a, scene) {
     c.rotate(a.heading);
     const s = a.size;
@@ -1465,6 +1574,7 @@ const ORDER = [
   "hermit",
   "shrimp",
   "fish",
+  "horseshoe",
   "shorecrab",
   "crab",
   "weed",
@@ -1490,6 +1600,8 @@ export function drawAnimals(c, animals, scene) {
     }
 }
 
+/** What part of its size an animal reaches from its middle, where that is not half. */
+const REACH = { hermit: 0.9, weed: 0.2, horseshoe: 0.27 };
+
 /** How far from its middle an animal can be tapped. */
-export const reachOf = (animal) =>
-  max(9, animal.size * (animal.kind === "hermit" ? 0.9 : animal.kind === "weed" ? 0.2 : 0.5));
+export const reachOf = (animal) => max(9, animal.size * (REACH[animal.kind] ?? 0.5));

@@ -27,6 +27,7 @@ export const KINDS = [
   "lumpfish",
   "shorecrab",
   "sandpiper",
+  "horseshoe",
 ];
 
 /** In the order of `Doing` in src/animal.rs. */
