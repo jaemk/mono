@@ -492,6 +492,7 @@ function listEvents() {
 
 /** What Next goes through, the liveliest first. */
 const TOUR = [
+  "horseshoe",
   "sandpiper",
   "crab",
   "shorecrab",
