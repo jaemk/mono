@@ -528,6 +528,491 @@ async fn test_a_member_makes_a_recovery_code_with_their_password() {
         .assert_status(StatusCode::UNAUTHORIZED);
 }
 
+/// A stand-in for Resend, with what it was asked to send.
+#[derive(Clone)]
+struct MailService {
+    origin: String,
+    sent: std::sync::Arc<std::sync::Mutex<Vec<(axum::http::HeaderMap, Value)>>>,
+    status: std::sync::Arc<std::sync::atomic::AtomicU16>,
+}
+
+impl MailService {
+    async fn start() -> Self {
+        use axum::{http::HeaderMap, routing::post, Json};
+        let service = MailService {
+            origin: String::new(),
+            sent: Default::default(),
+            status: std::sync::Arc::new(std::sync::atomic::AtomicU16::new(200)),
+        };
+        let s = service.clone();
+        let app = axum::Router::new().route(
+            "/emails",
+            post(move |headers: HeaderMap, Json(body): Json<Value>| {
+                let s = s.clone();
+                async move {
+                    s.sent.lock().unwrap().push((headers, body));
+                    StatusCode::from_u16(s.status.load(std::sync::atomic::Ordering::SeqCst))
+                        .unwrap()
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        MailService {
+            origin: format!("http://{addr}"),
+            ..service
+        }
+    }
+
+    /// Nod sending its email here.
+    async fn nod(&self) -> State {
+        get_state_with(Config {
+            resend_api_key: "re_test".to_string(),
+            email_from: "nod <nod@mail.test>".to_string(),
+            resend_url: self.origin.clone(),
+            ..config()
+        })
+        .await
+    }
+
+    fn answer(&self, status: u16) {
+        self.status
+            .store(status, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn sent(&self) -> Vec<Value> {
+        let sent = self.sent.lock().unwrap();
+        sent.iter().map(|(_, body)| body.clone()).collect()
+    }
+
+    /// The `n`th email, once it is there, and no more after it.
+    async fn nth(&self, n: usize) -> Value {
+        for _ in 0..100 {
+            if self.sent().len() >= n {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let sent = self.sent();
+        assert_eq!(sent.len(), n, "{sent:?}");
+        sent[n - 1].clone()
+    }
+
+    /// That there are still only `n` a while later.
+    async fn still(&self, n: usize) {
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        let sent = self.sent();
+        assert_eq!(sent.len(), n, "{sent:?}");
+    }
+}
+
+/// The code in an email.
+fn code_in(email: &Value) -> String {
+    let first = email["text"].as_str().unwrap().lines().next().unwrap();
+    first.strip_prefix("Your code is ").unwrap().to_string()
+}
+
+async fn ask_email(server: &TestServer, address: &str, password: &str) -> TestResponse {
+    let body = json!({ "address": address, "password": password });
+    post(server, "/api/account/email", body).await
+}
+
+async fn confirm_email(server: &TestServer, code: &str) -> TestResponse {
+    post(
+        server,
+        "/api/account/email/confirm",
+        json!({ "code": code }),
+    )
+    .await
+}
+
+/// Give a member an address without the emails for it.
+async fn give_email(state: &State, username: &str, address: &str) {
+    sqlx::query("UPDATE members SET email = $2 WHERE username = $1")
+        .bind(username)
+        .bind(address)
+        .execute(&state.db)
+        .await
+        .unwrap();
+}
+
+async fn email_of(server: &TestServer) -> Value {
+    server.get("/api/account").await.json::<Value>()["email"].clone()
+}
+
+async fn forgot(state: &State, who: &str) -> TestResponse {
+    post(&client(state), "/api/recover/email", json!({ "who": who })).await
+}
+
+/// Set a password with an emailed code, on a browser of its own.
+async fn recover_with(state: &State, who: &str, code: &str, password: &str) -> TestResponse {
+    let body = json!({ "username": who, "code": code, "password": password });
+    post(&client(state), "/api/recover", body).await
+}
+
+/// Let the minute between two codes to set a password go by.
+async fn minute_later(state: &State) {
+    run_sql(
+        state,
+        "UPDATE emails_sent SET at = at - make_interval(secs => 61)",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn test_email_is_off_without_a_key() {
+    let state = get_state_with(Config {
+        resend_api_key: String::new(),
+        ..config()
+    })
+    .await;
+    let (james, _alex) = household(&state).await;
+    let ways = client(&state).get("/api/recover").await;
+    ways.assert_status_ok();
+    assert_eq!(ways.json::<Value>(), json!({ "email": false }));
+    assert_eq!(email_of(&james).await, Value::Null);
+    let asked = ask_email(&james, "james@mail.test", "password1").await;
+    for resp in [asked, forgot(&state, "james").await] {
+        resp.assert_status(StatusCode::NOT_FOUND);
+        assert_eq!(code(&resp), "email_off");
+    }
+    // one from before it was turned off can still be taken off
+    give_email(&state, "james", "james@mail.test").await;
+    assert_eq!(
+        email_of(&james).await,
+        json!({ "address": "james@mail.test", "pending": null, "on": false })
+    );
+    let body = json!({ "password": "password1" });
+    post(&james, "/api/account/email/remove", body)
+        .await
+        .assert_status_ok();
+    assert_eq!(email_of(&james).await, Value::Null);
+}
+
+#[tokio::test]
+async fn test_an_address_is_theirs_once_its_code_is_typed_in() {
+    let mail = MailService::start().await;
+    let state = mail.nod().await;
+    let (james, alex) = household(&state).await;
+    let none = json!({ "address": null, "pending": null, "on": true });
+    assert_eq!(email_of(&james).await, none);
+
+    // it takes a session, the password, and an address
+    ask_email(&client(&state), "james@mail.test", "password1")
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    let resp = ask_email(&james, "james@mail.test", "password2").await;
+    resp.assert_status(StatusCode::UNAUTHORIZED);
+    assert_eq!(code(&resp), "wrong_password");
+    ask_email(&james, "james", "password1")
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+    mail.still(0).await;
+
+    ask_email(&james, " James@mail.test ", "password1")
+        .await
+        .assert_status_ok();
+    let sent = mail.nth(1).await;
+    assert_eq!(sent["from"], "nod <nod@mail.test>");
+    assert_eq!(sent["to"], json!(["James@mail.test"]));
+    assert!(!sent.to_string().contains("Alex"));
+    {
+        let hits = mail.sent.lock().unwrap();
+        assert_eq!(hits[0].0["authorization"], "Bearer re_test");
+        assert!(hits[0].0.contains_key("user-agent"));
+    }
+    assert_eq!(
+        email_of(&james).await,
+        json!({ "address": null, "pending": "James@mail.test", "on": true })
+    );
+    let given = code_in(&sent);
+    let kept: String = sqlx::query_scalar("SELECT code_hash FROM email_codes")
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(kept, common::auth::recovery_hash(&given));
+
+    // a wrong code, someone else with the right one, and then as people type
+    for (server, typed) in [(&james, "0000-0000"), (&alex, given.as_str())] {
+        let resp = confirm_email(server, typed).await;
+        resp.assert_status(StatusCode::BAD_REQUEST);
+        assert_eq!(
+            resp.json::<Value>()["message"],
+            "that code is wrong or has ended"
+        );
+    }
+    let typed = given.to_uppercase().replace('-', " ");
+    confirm_email(&james, &typed).await.assert_status_ok();
+    let theirs = json!({ "address": "James@mail.test", "pending": null, "on": true });
+    assert_eq!(email_of(&james).await, theirs);
+    confirm_email(&james, &given)
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+    let note = notes(&james).await.pop().unwrap();
+    assert_eq!(note["title"], "Your nod account has a new email address");
+    assert_eq!(note["url"], "/nod/account");
+
+    // theirs alone to see, but in what they download
+    assert_eq!(email_of(&alex).await, none);
+    assert!(!home(&alex).await.to_string().contains("mail.test"));
+    assert!(!everything(&alex).await.to_string().contains("mail.test"));
+    assert_eq!(everything(&james).await["you"]["email"], "James@mail.test");
+
+    // another in its place, which the first is told of
+    ask_email(&james, "new@mail.test", "password1")
+        .await
+        .assert_status_ok();
+    assert_eq!(email_of(&james).await["address"], "James@mail.test");
+    let given = code_in(&mail.nth(2).await);
+    confirm_email(&james, &given).await.assert_status_ok();
+    let told = mail.nth(3).await;
+    assert_eq!(told["to"], json!(["James@mail.test"]));
+    assert_eq!(told["subject"], "Your address was taken off nod");
+
+    // and taking it off takes the password
+    let remove = async |password: &str| {
+        let body = json!({ "password": password });
+        post(&james, "/api/account/email/remove", body).await
+    };
+    remove("password2")
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    assert_eq!(email_of(&james).await["address"], "new@mail.test");
+    remove("password1").await.assert_status_ok();
+    assert_eq!(email_of(&james).await, none);
+    assert_eq!(mail.nth(4).await["to"], json!(["new@mail.test"]));
+}
+
+#[tokio::test]
+async fn test_an_emailed_code_sets_a_new_password_once() {
+    let mail = MailService::start().await;
+    let state = mail.nod().await;
+    let (james, alex) = household(&state).await;
+    give_email(&state, "james", "James@mail.test").await;
+    let ways = client(&state).get("/api/recover").await.json::<Value>();
+    assert_eq!(ways, json!({ "email": true }));
+
+    // someone without an address, and nobody, look the same and get nothing
+    let mut answers = Vec::new();
+    for who in ["alex", "nobody", "nobody@mail.test"] {
+        let resp = forgot(&state, who).await;
+        resp.assert_status_ok();
+        answers.push(resp.json::<Value>());
+    }
+    mail.still(0).await;
+    let resp = forgot(&state, " James ").await;
+    resp.assert_status_ok();
+    answers.push(resp.json());
+    assert_eq!(answers, vec![json!({ "ok": true, "minutes": 15 }); 4]);
+    let sent = mail.nth(1).await;
+    assert_eq!(sent["to"], json!(["James@mail.test"]));
+    let text = sent["text"].as_str().unwrap();
+    assert!(text.contains("for james at https://nod.test/nod/recover"));
+    let first = code_in(&sent);
+
+    // a wrong code and nobody look the same too
+    let wrong = recover_with(&state, "james", "0000-0000", "password3").await;
+    let nobody = recover_with(&state, "nobody", &first, "password3").await;
+    for resp in [&wrong, &nobody] {
+        resp.assert_status(StatusCode::UNAUTHORIZED);
+        assert_eq!(code(resp), "wrong_login");
+    }
+    assert_eq!(wrong.json::<Value>(), nobody.json::<Value>());
+    // a password that can't be one doesn't use it up
+    recover_with(&state, "james", &first, "short")
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+
+    let resp = recover_with(&state, "james", &first, "password3").await;
+    resp.assert_status_ok();
+    resp.assert_header("cache-control", "no-store");
+    assert!(resp.json::<Value>()["recovery_code"].is_string());
+    james
+        .get("/api/me")
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    alex.get("/api/me").await.assert_status_ok();
+    let told = mail.nth(2).await;
+    assert_eq!(told["subject"], "Your nod password was changed");
+    assert_eq!(told["to"], json!(["James@mail.test"]));
+    recover_with(&state, "james", &first, "password4")
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+
+    // by the address, typed in any case, which two may share
+    minute_later(&state).await;
+    give_email(&state, "alex", "james@mail.test").await;
+    let who = "JAMES@mail.test";
+    forgot(&state, who).await.assert_status_ok();
+    mail.nth(4).await;
+    let both = mail.sent().split_off(2);
+    let for_alex = both
+        .iter()
+        .find(|m| m["text"].as_str().unwrap().contains("for alex at"))
+        .unwrap();
+    recover_with(&state, who, &code_in(for_alex), "password5")
+        .await
+        .assert_status_ok();
+    let login = json!({ "username": "alex", "password": "password5" });
+    post(&client(&state), "/api/login", login)
+        .await
+        .assert_status_ok();
+}
+
+#[tokio::test]
+async fn test_an_emailed_code_ends() {
+    let mail = MailService::start().await;
+    let state = mail.nod().await;
+    let (james, _alex) = household(&state).await;
+    give_email(&state, "james", "james@mail.test").await;
+    let mut n = 0;
+    let mut fresh = async || {
+        minute_later(&state).await;
+        forgot(&state, "james").await.assert_status_ok();
+        n += 1;
+        code_in(&mail.nth(n).await)
+    };
+    let refused = async |given: &str| {
+        recover_with(&state, "james", given, "password9")
+            .await
+            .assert_status(StatusCode::UNAUTHORIZED);
+    };
+
+    // after so many wrong guesses
+    let guessed = fresh().await;
+    for _ in 0..nod::email::MAX_TRIES {
+        refused("0000-0000").await;
+    }
+    refused(&guessed).await;
+
+    // when another replaces it
+    let replaced = fresh().await;
+    let late = fresh().await;
+    refused(&replaced).await;
+
+    // in time, and then it's cleaned up
+    run_sql(&state, "UPDATE email_codes SET expires = now()").await;
+    refused(&late).await;
+    nod::sweep::cleanup(&state.db).await.unwrap();
+    let left = "SELECT count(*) FROM email_codes WHERE member_id > $1";
+    assert_eq!(count(&state, left, 0).await, 0);
+
+    // with the password it would have replaced
+    let old = fresh().await;
+    let change = json!({ "current": "password1", "new": "password2" });
+    post(&james, "/api/account/password", change)
+        .await
+        .assert_status_ok();
+    assert_eq!(
+        mail.nth(5).await["subject"],
+        "Your nod password was changed"
+    );
+    refused(&old).await;
+
+    // and with the member, whose address goes too
+    ask_email(&james, "other@mail.test", "password2")
+        .await
+        .assert_status_ok();
+    assert_eq!(count(&state, left, 0).await, 1);
+    leave(&james, "password2").await.assert_status_ok();
+    assert_eq!(count(&state, left, 0).await, 0);
+    let kept = "SELECT count(*) FROM members WHERE email IS NOT NULL AND id > $1";
+    assert_eq!(count(&state, kept, 0).await, 0);
+}
+
+#[tokio::test]
+async fn test_emails_are_limited() {
+    let mail = MailService::start().await;
+    let state = mail.nod().await;
+    let (james, alex) = household(&state).await;
+    let slow = |resp: TestResponse| {
+        resp.assert_status(StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(code(&resp), "slow_down");
+    };
+
+    // so many to confirm an address for each member
+    let most = nod::email::MEMBER_A_DAY as usize;
+    for _ in 0..most {
+        ask_email(&james, "a@mail.test", "password1")
+            .await
+            .assert_status_ok();
+    }
+    slow(ask_email(&james, "a@mail.test", "password1").await);
+    // and for everyone together
+    exec(
+        &state,
+        "INSERT INTO emails_sent (member_id, kind)
+         SELECT 0, 'confirm' FROM generate_series(1, $1)",
+        nod::email::MAX_CONFIRMS_A_DAY - most as i64,
+    )
+    .await;
+    slow(ask_email(&alex, "b@mail.test", "password2").await);
+    mail.still(most).await;
+
+    // which leaves room to set a password, once a minute
+    give_email(&state, "alex", "b@mail.test").await;
+    forgot(&state, "alex").await.assert_status_ok();
+    let first = code_in(&mail.nth(most + 1).await);
+    forgot(&state, "alex").await.assert_status_ok();
+    mail.still(most + 1).await;
+    // until it is all used, and the code that was sent still works
+    minute_later(&state).await;
+    exec(
+        &state,
+        "INSERT INTO emails_sent (member_id, kind)
+         SELECT 0, 'notice' FROM generate_series(1, $1)",
+        nod::email::MAX_A_DAY,
+    )
+    .await;
+    forgot(&state, "alex").await.assert_status_ok();
+    mail.still(most + 1).await;
+    recover_with(&state, "alex", &first, "password3")
+        .await
+        .assert_status_ok();
+
+    // a day later there is room again
+    run_sql(
+        &state,
+        "UPDATE emails_sent SET at = at - make_interval(days => 1)",
+    )
+    .await;
+    nod::sweep::cleanup(&state.db).await.unwrap();
+    ask_email(&james, "a@mail.test", "password1")
+        .await
+        .assert_status_ok();
+
+    // one address asks for only so many codes
+    let ask_from = async |addr: &str| {
+        client(&state)
+            .post("/api/recover/email")
+            .add_header("fly-client-ip", addr)
+            .json(&json!({ "who": "nobody" }))
+            .await
+    };
+    for _ in 0..nod::email::ASK_BURST as usize {
+        ask_from("1.2.3.4").await.assert_status_ok();
+    }
+    slow(ask_from("1.2.3.4").await);
+    ask_from("5.6.7.8").await.assert_status_ok();
+}
+
+#[tokio::test]
+async fn test_an_email_that_isnt_sent_leaves_no_code() {
+    let mail = MailService::start().await;
+    let state = mail.nod().await;
+    let (james, _alex) = household(&state).await;
+    mail.answer(422);
+    let resp = ask_email(&james, "james@mail.test", "password1").await;
+    resp.assert_status(StatusCode::BAD_GATEWAY);
+    assert_eq!(code(&resp), "not_sent");
+    assert_eq!(email_of(&james).await["pending"], Value::Null);
+    // someone who forgot their password is answered as ever
+    give_email(&state, "james", "james@mail.test").await;
+    forgot(&state, "james").await.assert_status_ok();
+    mail.nth(2).await;
+}
+
 #[tokio::test]
 async fn test_someone_new_is_told_where_to_begin() {
     let state = get_state().await;

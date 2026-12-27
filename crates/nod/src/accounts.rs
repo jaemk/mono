@@ -2,6 +2,7 @@
 //! (NOD-5 to NOD-9, NOD-38). Password storage, lockout, and rate limits
 //! follow komino's accounts (ACCT-3 to ACCT-6, ACCT-9, ACCT-22, ACCT-23).
 
+use crate::email::{self, Kind};
 use crate::error::{ApiError, Result};
 use crate::notify::{self, Note};
 use crate::rules::{self, Rules};
@@ -296,6 +297,7 @@ fn taken_or(e: sqlx::Error) -> ApiError {
 /// A session begun, and the recovery code to show once if there is a new one
 /// (NOD-75).
 pub struct SignedIn {
+    pub member: i64,
     pub token: String,
     pub recovery_code: Option<String>,
 }
@@ -432,6 +434,7 @@ pub async fn create_household(
     let token = new_session(&mut tx, id, client).await?;
     tx.commit().await?;
     Ok(SignedIn {
+        member: id,
         token,
         recovery_code: Some(code),
     })
@@ -711,7 +714,7 @@ pub async fn leave(
     // first, as what they do at the same time waits for this row
     sqlx::query(
         "UPDATE members SET left_at = now(), username = NULL, password_hash = '',
-             recovery_hash = NULL
+             recovery_hash = NULL, email = NULL
          WHERE id = $1",
     )
     .bind(me.id())
@@ -731,6 +734,7 @@ pub async fn leave(
         "DELETE FROM sessions WHERE member_id = $1",
         "DELETE FROM login_locks WHERE member_id = $1",
         "DELETE FROM links WHERE member_id = $1 OR made_by = $1",
+        "DELETE FROM email_codes WHERE member_id = $1",
         "DELETE FROM agent_codes WHERE member_id = $1",
         "DELETE FROM agents WHERE member_id = $1",
         "DELETE FROM notifications WHERE member_id = $1",
@@ -784,11 +788,12 @@ pub async fn reset_info(db: &DbPool, token: &str) -> Result<Value> {
     Ok(json!({ "name": name, "username": username, "from": link.from }))
 }
 
-/// What ends with a member's old password: their sessions, agents, and the
-/// links that they made or that would set theirs. Whoever knew it or had one
-/// of their devices keeps no way back in (NOD-9).
+/// What ends with a member's old password: their sessions, agents, emailed
+/// codes, and the links that they made or that would set theirs. Whoever knew
+/// it or had one of their devices keeps no way back in (NOD-9).
 async fn end_access(conn: &mut PgConnection, member: i64) -> Result<()> {
     for sql in [
+        "DELETE FROM email_codes WHERE member_id = $1",
         "DELETE FROM sessions WHERE member_id = $1",
         "DELETE FROM links WHERE member_id = $1 OR made_by = $1",
         "DELETE FROM agent_codes WHERE member_id = $1",
@@ -819,6 +824,7 @@ async fn replace_password(
         .execute(&mut *conn)
         .await?;
     Ok(SignedIn {
+        member,
         recovery_code: renew_recovery(conn, member).await?,
         token: new_session(conn, member, client).await?,
     })
@@ -859,6 +865,48 @@ pub async fn use_reset(
         body: "If you didn't make one, change your password too.".to_string(),
     };
     notify::add(&mut tx, note).await?;
+    tx.commit().await?;
+    Ok(signed)
+}
+
+/// Set a new password with a code that was emailed to whoever `who` names, by
+/// username or address (NOD-82).
+pub async fn recover_by_email(
+    db: &DbPool,
+    who: &str,
+    code: &str,
+    password: &str,
+    client: &Client,
+) -> Result<SignedIn> {
+    let wrong = || {
+        ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            "wrong_login",
+            "that code is wrong or has ended",
+        )
+    };
+    validate_password(password)?;
+    let mut member = None;
+    // two may share an address, and each has a code of their own
+    for id in email::named(db, who).await? {
+        if email::try_code(db, id, Kind::Reset, code).await? {
+            member = Some(id);
+            break;
+        }
+    }
+    let member = member.ok_or_else(wrong)?;
+    let hash = hash_password(password).await?;
+    let mut tx = db.begin().await?;
+    let here: Option<i64> =
+        sqlx::query_scalar("SELECT id FROM members WHERE id = $1 AND left_at IS NULL FOR UPDATE")
+            .bind(member)
+            .fetch_optional(&mut *tx)
+            .await?;
+    here.ok_or_else(wrong)?;
+    // it must still be their code, so it works once
+    let used = email::use_code(&mut tx, member, Kind::Reset, code).await?;
+    used.ok_or_else(wrong)?;
+    let signed = replace_password(&mut tx, member, &hash, client).await?;
     tx.commit().await?;
     Ok(signed)
 }
@@ -1171,6 +1219,7 @@ pub async fn change_password(
         .await?;
     end_access(&mut tx, me.id()).await?;
     let signed = SignedIn {
+        member: me.id(),
         recovery_code: renew_recovery(&mut tx, me.id()).await?,
         token: new_session(&mut tx, me.id(), client).await?,
     };

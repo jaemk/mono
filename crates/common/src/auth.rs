@@ -106,14 +106,34 @@ const RECOVERY_ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
 /// A new recovery code, which sets a new password for whoever kept it:
 /// [`RECOVERY_CHARS`] random characters in groups of five.
 pub fn new_recovery_code() -> crate::Result<String> {
-    let bytes = crate::crypto::rand_bytes(RECOVERY_CHARS)?;
+    random_code(RECOVERY_CHARS, 5)
+}
+
+/// Characters in an emailed code: few enough to type from a phone, for one
+/// that lasts minutes and takes only a few guesses.
+pub const EMAIL_CODE_CHARS: usize = 8;
+
+/// A new code to email: [`EMAIL_CODE_CHARS`] random characters in two groups,
+/// from the same alphabet as a recovery code and hashed the same.
+pub fn new_email_code() -> crate::Result<String> {
+    random_code(EMAIL_CODE_CHARS, 4)
+}
+
+/// Whether a code as typed is as long as an emailed one, which no recovery
+/// code is.
+pub fn is_email_code(raw: &str) -> bool {
+    normalize_recovery_code(raw).chars().count() == EMAIL_CODE_CHARS
+}
+
+fn random_code(chars: usize, group: usize) -> crate::Result<String> {
+    let bytes = crate::crypto::rand_bytes(chars)?;
     // 256 is a multiple of 32, so the low five bits are uniform
     let chars: Vec<char> = bytes
         .iter()
         .map(|b| RECOVERY_ALPHABET[usize::from(b & 31)] as char)
         .collect();
     Ok(chars
-        .chunks(5)
+        .chunks(group)
         .map(|c| c.iter().collect::<String>())
         .collect::<Vec<_>>()
         .join("-"))
@@ -368,6 +388,18 @@ mod tests {
         assert_eq!(recovery_hash(&typed), recovery_hash(&code));
         assert_eq!(normalize_recovery_code("Il-O0 x"), "1100x");
         assert_ne!(recovery_hash(&code), recovery_hash("00000-00000"));
+    }
+
+    #[test]
+    fn emailed_codes_are_short_and_told_apart() {
+        let code = new_email_code().unwrap();
+        assert_eq!(code.len(), EMAIL_CODE_CHARS + 1);
+        assert_eq!(code.find('-'), Some(4));
+        assert_ne!(code, new_email_code().unwrap());
+        assert!(is_email_code(&code));
+        assert!(is_email_code(&code.to_uppercase().replace('-', " ")));
+        assert!(!is_email_code(&new_recovery_code().unwrap()));
+        assert!(!is_email_code(""));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 use crate::accounts::{self, Me, NewMember, SignedIn};
 use crate::agents::{self, Asked};
+use crate::email;
 use crate::error::{ApiError, Result};
 use crate::export;
 use crate::goals::{self, Goal};
@@ -403,6 +404,7 @@ pub async fn use_reset(
 ) -> Result<Response> {
     let client = limit(&state, &headers)?;
     let signed = accounts::use_reset(&state.db, &req.token, &req.password, &client).await?;
+    email::tell_password(&state, signed.member);
     state.kick();
     let jar = sign_in(&state, jar, &signed.token).await?;
     Ok((jar, no_store(), signed_in_json(&signed)).into_response())
@@ -415,7 +417,33 @@ pub struct RecoverRequest {
     pub password: String,
 }
 
-/// Set a new password with a recovery code, and sign in (NOD-75).
+/// Whether a code to set a password can be emailed, for the page that asks for
+/// one (NOD-82).
+pub async fn ways_to_recover(AxumState(state): AxumState<State>) -> Json<Value> {
+    Json(json!({ "email": state.mailer.is_some() }))
+}
+
+#[derive(Deserialize)]
+pub struct EmailResetRequest {
+    /// A username or an email address.
+    pub who: String,
+}
+
+/// Email a code to set a new password. The answer is the same whoever is
+/// asked for (NOD-82).
+pub async fn email_reset(
+    AxumState(state): AxumState<State>,
+    headers: HeaderMap,
+    Json(req): Json<EmailResetRequest>,
+) -> Result<Response> {
+    accounts::check_limit(&state.codes, client_addr(&headers))?;
+    email::send_reset(&state, req.who)?;
+    let body = json!({ "ok": true, "minutes": email::CODE_MINUTES });
+    Ok(Json(body).into_response())
+}
+
+/// Set a new password with a recovery code or an emailed one, and sign in
+/// (NOD-75, NOD-82).
 pub async fn recover(
     AxumState(state): AxumState<State>,
     headers: HeaderMap,
@@ -423,8 +451,13 @@ pub async fn recover(
     Json(req): Json<RecoverRequest>,
 ) -> Result<Response> {
     let client = limit(&state, &headers)?;
-    let signed =
-        accounts::recover(&state.db, &req.username, &req.code, &req.password, &client).await?;
+    let (db, who, code, password) = (&state.db, &req.username, &req.code, &req.password);
+    let signed = if common::auth::is_email_code(code) {
+        accounts::recover_by_email(db, who, code, password, &client).await?
+    } else {
+        accounts::recover(db, who, code, password, &client).await?
+    };
+    email::tell_password(&state, signed.member);
     let jar = sign_in(&state, jar, &signed.token).await?;
     Ok((jar, no_store(), signed_in_json(&signed)).into_response())
 }
@@ -446,6 +479,55 @@ pub async fn new_recovery(
     let session = session_token(&jar).unwrap_or_default();
     let code = accounts::new_recovery(&state.db, &me, &session, &req.password, &client).await?;
     Ok((jar, no_store(), Json(json!({ "recovery_code": code }))).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct EmailRequest {
+    pub address: String,
+    pub password: String,
+}
+
+/// Send a code to an address, to show that it's theirs (NOD-81).
+pub async fn ask_email(
+    AxumState(state): AxumState<State>,
+    headers: HeaderMap,
+    jar: CookieJar,
+    Json(req): Json<EmailRequest>,
+) -> Result<Response> {
+    let client = limit(&state, &headers)?;
+    let (me, jar) = signed_in(&state, jar).await?;
+    let session = session_token(&jar).unwrap_or_default();
+    email::ask(&state, &me, &session, &req.address, &req.password, &client).await?;
+    Ok((jar, ok()).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct EmailCodeRequest {
+    pub code: String,
+}
+
+pub async fn confirm_email(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Json(req): Json<EmailCodeRequest>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    email::confirm(&state, &me, &req.code).await?;
+    state.kick();
+    Ok((jar, ok()).into_response())
+}
+
+pub async fn remove_email(
+    AxumState(state): AxumState<State>,
+    headers: HeaderMap,
+    jar: CookieJar,
+    Json(req): Json<RecoveryRequest>,
+) -> Result<Response> {
+    let client = limit(&state, &headers)?;
+    let (me, jar) = signed_in(&state, jar).await?;
+    let session = session_token(&jar).unwrap_or_default();
+    email::remove(&state, &me, &session, &req.password, &client).await?;
+    Ok((jar, ok()).into_response())
 }
 
 #[derive(Deserialize)]
@@ -473,6 +555,7 @@ pub async fn account(AxumState(state): AxumState<State>, jar: CookieJar) -> Resu
     let token = session_token(&jar).unwrap_or_default();
     let mut body = me.to_json();
     body["recovery"] = json!(accounts::has_recovery(&state.db, &me).await?);
+    body["email"] = email::status(&state, &me).await?;
     body["devices"] = accounts::devices(&state.db, &me, &token).await?;
     body["agents"] = agents::list(&state.db, &me).await?;
     body["agent_url"] = json!(state.site.mcp_url());
@@ -607,6 +690,7 @@ pub async fn change_password(
     let client = limit(&state, &headers)?;
     let (me, jar) = signed_in(&state, jar).await?;
     let signed = accounts::change_password(&state.db, &me, &req.current, &req.new, &client).await?;
+    email::tell_password(&state, signed.member);
     let jar = jar.add(session_cookie(&state.site, &signed.token));
     Ok((jar, no_store(), signed_in_json(&signed)).into_response())
 }

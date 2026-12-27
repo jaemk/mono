@@ -388,10 +388,11 @@ async fn recap(db: &DbPool, member: i64, first: Date, tz: TimeZone) -> Result<bo
     Ok(said)
 }
 
-/// The hourly cleanup: expired sessions and links, quiet lock counts, old
+/// The hourly cleanup: expired sessions, links, and codes, quiet lock counts, old
 /// notifications, and what has been off a list of wants for a while.
 pub async fn cleanup(db: &DbPool) -> Result<u64> {
     Ok(crate::accounts::sweep(db).await?
+        + crate::email::sweep(db).await?
         + notify::sweep(db).await?
         + crate::wants::sweep(db).await?
         + crate::agents::sweep(db).await?)
