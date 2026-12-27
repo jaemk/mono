@@ -704,7 +704,12 @@ async fn test_sites_of_files_serve() {
     let server = get_server().await;
     for (name, title, file, kind) in [
         ("threeway", "Threeway", "app.js", "text/javascript"),
-        ("tidepool", "Tide pool", "tidepool.wasm", "application/wasm"),
+        (
+            "tidepool",
+            "Quonnie tide pool",
+            "tidepool.wasm",
+            "application/wasm",
+        ),
         ("strata", "strata", "strata.wasm", "application/wasm"),
         ("strata", "strata", "data/cached.json", "application/json"),
     ] {
