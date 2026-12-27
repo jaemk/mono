@@ -1,4 +1,4 @@
-import { conditions, inShort, nextAsk } from "./conditions.js";
+import { conditions, inShort, nextAsk, rain, windFrom } from "./conditions.js";
 import { drawAnimals, reachOf } from "./draw.js";
 import { HEIGHT, WIDTH, load } from "./sim.js";
 import { createWater } from "./water.js";
@@ -254,6 +254,10 @@ function minuteOf(time) {
 
 function paint(at, passed, part, live) {
   const seconds = calm.matches ? 0 : ((at - loaded) / 1000) % 3600;
+  const rains = show.opening ? 0 : rain(readings, show.time) * smooth(0, 1, settled);
+  // The top of the screen is south, so east is left.
+  const from = (windFrom(readings, show.time) * Math.PI) / 180;
+  const way = [Math.sin(from), -Math.cos(from)];
   if (!show.opening) settled = Math.min(1, settled + passed / 1.8);
   const real = smooth(0, 1, settled);
   const tide = show.opening ? 0 : sim.sea(show.time);
@@ -273,6 +277,9 @@ function paint(at, passed, part, live) {
   const scene = {
     time: seconds,
     surge: 0.07 + flood * (0.45 + 0.55 * swell),
+    level: sea,
+    waves: flood * swell,
+    way,
     lamp: lights.lamp,
     inView: (x, y, r) =>
       x > left - r && y > top - r && x < left + span[0] + r && y < top + span[1] + r,
@@ -311,7 +318,12 @@ function paint(at, passed, part, live) {
     level: sea,
     wetline,
     swell,
-    calm: 0.16 + flood * (0.5 + 0.7 * swell),
+    waves: flood * swell,
+    way,
+    rain: rains,
+    // Drops in the air that do not move would only be in the way.
+    falling: calm.matches ? 0 : rains,
+    calm: 0.16 + 0.2 * swell * (1 - flood) + flood * (0.5 + 0.5 * swell),
     sun: lights.sun,
     sunlight: lights.sunlight,
     skylight: lights.skylight,

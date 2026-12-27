@@ -1233,6 +1233,18 @@ const draw = {
     // Bladder wrack: flat olive fronds that fork, with floats in pairs.
     const flat = a.doing === "shut";
     const push = flat ? 0 : surge(scene, a.x, a.y);
+    // The floats lift it when there is water over it, so from above it is narrower, and its tips
+    // go back and forth with the waves. A storm bends it over, the way they run.
+    const deep = flat ? 0 : Math.min(1, max(0, (scene.level - a.ground - 30) / 350));
+    const [wx, wy] = scene.way;
+    const phase = scene.time * 0.95 - (a.x * wx + a.y * wy) * 0.006;
+    const rush = scene.waves * (0.35 + 0.75 * sin(phase) + 0.2 * sin(phase * 2 + a.id));
+    const sweep = flat ? 0 : a.size * 0.4 * (0.35 * push + rush) * (0.6 + 0.4 * deep);
+    /** Where a place on a frond goes, by how far up it is, from 0 to 1. */
+    const swept = (x, y, up) => {
+      const [narrow, by] = [1 - 0.24 * deep * up, sweep * up * up];
+      return [x * narrow + wx * by, y * narrow + wy * by];
+    };
     const fronds = 5 + (a.id % 3);
     c.lineCap = "round";
     c.lineJoin = "round";
@@ -1250,19 +1262,25 @@ const draw = {
     const tips = [];
     const floats = [];
     const branch = (x, y, turn, long, wide, depth, seed) => {
-      const sway = push * (0.24 + 0.16 * (3 - depth)) + 0.05 * sin(scene.time * 0.4 + seed);
+      const sway = push * (0.24 + 0.16 * (3 - depth)) + 0.05 * sin(scene.time * 0.4 + seed) + 0.09 * scene.waves * sin(scene.time * 2.6 + seed);
       const to = turn + (flat ? 0 : sway);
       const [ex, ey] = [x + cos(to) * long, y + sin(to) * long];
       const bend = turn + (dice(seed, 1) - 0.5) * 0.7;
       const [mx, my] = [x + cos(bend) * long * 0.55, y + sin(bend) * long * 0.55];
-      parts.push([x, y, mx, my, ex, ey, wide]);
+      const up = (2 - depth) / 3;
+      const middle = swept(mx, my, up + 1 / 6);
+      parts.push([...swept(x, y, up), ...middle, ...swept(ex, ey, up + 1 / 3), wide]);
       if (depth === 0) {
-        tips.push([ex, ey, wide, to]);
+        tips.push([...swept(ex, ey, 1), wide, to]);
         return;
       }
       if (depth === 1 && dice(seed, 2) > 0.4)
         for (const side of [1, -1])
-          floats.push([mx - sin(to) * side * wide * 0.5, my + cos(to) * side * wide * 0.5, wide * 0.42]);
+          floats.push([
+            middle[0] - sin(to) * side * wide * 0.5,
+            middle[1] + cos(to) * side * wide * 0.5,
+            wide * 0.42,
+          ]);
       for (const side of [1, -1])
         branch(
           ex,
@@ -1584,8 +1602,9 @@ const ORDER = [
 
 /**
  * Draws the animals of `sim.animals` on a cleared canvas whose units are
- * millimeters. `scene` has the time in seconds, how strong the surge and the
- * lamp are, what is `inView`, and the `openness` of an anemone.
+ * millimeters. `scene` has the time in seconds, how strong the surge, the waves,
+ * and the lamp are, the way the waves run, the level of the sea, what is
+ * `inView`, and the `openness` of an anemone.
  */
 export function drawAnimals(c, animals, scene) {
   const layers = new Map(ORDER.map((kind) => [kind, []]));

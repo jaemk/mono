@@ -131,6 +131,9 @@ uniform sampler2D rock, heights, film, animals;
 uniform vec2 corner;    // of the view, in millimeters
 uniform vec2 span;      // of the view, in millimeters
 uniform float time, level, wetline, swell, calm;
+uniform vec2 way;       // that the waves run
+uniform float waves;    // how high they are, from 0 to 1
+uniform float rain, falling; // how hard it rains on the pool, and in the air over it
 uniform float zoomed;   // 1 when more than the rock is in view
 uniform vec3 sun, sunlight, skylight; // where it is, and its color and the sky's
 uniform vec4 lamp;      // place in millimeters, reach, strength
@@ -155,6 +158,58 @@ vec2 slope(vec2 p) {
     sum += way * cos(bent + t * (0.75 + 0.33 * float(i))) * (0.55 - 0.07 * float(i));
   }
   return sum * calm;
+}
+// Waves that the wind drives over the pool: their slope, and how near a crest is.
+vec3 driven(vec2 p) {
+  vec3 sum = vec3(0.0);
+  for (int i = 0; i < 3; i++) {
+    float turn = (float(i) - 1.0) * 0.42;
+    vec2 along = mat2(cos(turn), sin(turn), -sin(turn), cos(turn)) * way;
+    float k = 0.016 * pow(1.7, float(i));
+    float phase = dot(p, along) * k - time * (1.5 + 0.7 * float(i))
+      + 2.6 * noise(p * 0.0055 + float(i) * 13.0 - way * time * 0.08);
+    float share = 0.62 - 0.17 * float(i);
+    // Steeper in front than behind.
+    sum += vec3(-along * cos(phase + 0.45 * sin(phase)), sin(phase)) * share;
+  }
+  return sum * waves;
+}
+// Rings where drops fall: their slope, and the splash in the middle.
+vec3 rings(vec2 p) {
+  vec3 sum = vec3(0.0);
+  for (int i = 0; i < 4; i++) {
+    float n = float(i);
+    float size = 44.0 + 15.0 * n;
+    mat2 turned = mat2(cos(n), sin(n), -sin(n), cos(n));
+    vec2 q = turned * p / size + n * 31.7;
+    vec2 cell = floor(q);
+    float t = time * (1.15 + 0.17 * n) + dice(cell + n * 7.0);
+    float count = floor(t), f = t - count;
+    if (dice(cell + count * 1.37) > rain) continue;
+    vec2 d = q - cell - 0.5 - 0.44 * (dice2(cell + count * 0.71 + 3.0) - 0.5);
+    float r = length(d);
+    float off = (r - 0.27 * f) * size;
+    float ring = cos(off * 1.1) * exp(-off * off * 0.09) * (1.0 - f);
+    sum.xy += (d / max(r, 0.01)) * turned * ring;
+    sum.z += smoothstep(2.6, 0.8, r * size) * smoothstep(0.16, 0.0, f);
+  }
+  return sum;
+}
+// Drops in the air, blown aside by the wind.
+float streaks() {
+  vec2 q = vec2(at.x * span.x / span.y, at.y);
+  vec2 down = normalize(vec2(way.x * swell * 0.8, -1.0));
+  float sum = 0.0;
+  for (int i = 0; i < 2; i++) {
+    float n = float(i);
+    vec2 s = vec2(dot(q, vec2(-down.y, down.x)) * (75.0 - 25.0 * n), -dot(q, down) * (5.0 - n));
+    float column = floor(s.x);
+    s.y += time * (7.0 + n) + 40.0 * dice(vec2(column, n));
+    if (dice(vec2(column + 50.0 * n, floor(s.y))) > falling * 0.5) continue;
+    float y = fract(s.y);
+    sum += smoothstep(0.10, 0.0, abs(fract(s.x) - 0.5)) * smoothstep(0.0, 0.08, y) * smoothstep(0.5, 0.1, y);
+  }
+  return sum;
 }
 // Light bent by the surface and gathered on the bottom.
 float caustic(vec2 p) {
@@ -191,10 +246,12 @@ void main() {
   float z = ground(p);
   // The waterline goes up and down when there are waves.
   float lap = (6.0 * sin(time * 0.8 + p.x * 0.006) + 16.0 * (noise(p * 0.012 + time * 0.2) - 0.5));
-  float top = level + lap * (0.12 + 0.9 * swell * step(1.0, level));
+  float top = level + lap * (0.12 + 1.3 * swell * step(1.0, level));
   float depth = top - z - 14.0 * (stone(p).a - 0.45);
   float under = smoothstep(0.0, 4.0, depth);
-  vec2 lean = slope(p) * under;
+  vec3 drive = waves > 0.0 ? driven(p) : vec3(0.0);
+  vec3 drops = rain > 0.0 ? rings(p) : vec3(0.0);
+  vec2 lean = (slope(p) + drive.xy * 1.5 + drops.xy * 0.9) * under;
   vec2 bent = p + lean * min(depth, 260.0) * 0.045;
 
   // The bottom, or dry rock.
@@ -217,6 +274,7 @@ void main() {
 
   // Still dark where the sea was not long ago.
   float dry = smoothstep(wetline - 4.0, wetline + 26.0, z + 24.0 * (fuzz - 0.5));
+  dry *= 1.0 - 0.9 * min(1.0, rain * 4.0);
   base *= mix(mix(0.6, 1.22, dry), 1.0, under);
 
   float shade = 0.0;
@@ -253,16 +311,22 @@ void main() {
 
   // Water takes the red first, and the pond is not quite clear.
   // What is far down counts for less, or high tide would hide it.
-  float far = 220.0 * (1.0 - exp(-max(depth, 0.0) / 220.0));
+  float most = 220.0 + 0.16 * min(level, 900.0);
+  float far = most * (1.0 - exp(-max(depth, 0.0) / most));
   seen *= exp(-far * vec3(0.0031, 0.0009, 0.0011));
   vec3 murk = vec3(0.055, 0.155, 0.150) * (sunlight * 0.5 + skylight * 1.3) + warm * vec3(0.03, 0.05, 0.04);
-  seen = mix(seen, murk, (1.0 - exp(-far / 1050.0)) * under);
+  // Waves stir up the sand.
+  murk += vec3(0.050, 0.040, 0.012) * waves * (sunlight * 0.4 + skylight);
+  seen = mix(seen, murk, (1.0 - exp(-far * (1.0 + 0.35 * waves) / 1050.0)) * under);
 
   // The sky in the surface, and the sun or the moon in its small waves.
   vec2 fine = lean + 0.35 * calm * (vec2(noise(p * 0.05 + time * 0.5), noise(p * 0.05 - time * 0.4 + 9.0)) - 0.5);
   vec3 face = normalize(vec3(-fine * 0.16, 1.0));
   float glance = pow(1.0 - face.z, 1.5) * 5.0 + 0.025;
   seen += skylight * glance * under * 0.5;
+  // The side of a wave that faces the wind has more of the sky in it.
+  seen += skylight * (dot(drive.xy, way) * 0.075 + dot(drops.xy, vec2(0.6, -0.8)) * 0.16) * under;
+  seen = max(seen, 0.0) + (skylight + sunlight * 0.3) * drops.z * mix(0.35, 0.55, under);
   vec3 half_way = normalize(normalize(sun) + vec3(0.0, 0.0, 1.0));
   seen += sunlight * pow(max(0.0, dot(face, half_way)), 420.0) * 0.55 * under;
 
@@ -274,9 +338,17 @@ void main() {
   foam *= smoothstep(70.0, 0.0, depth) * under * smoothstep(0.35, 0.6, noise(p * 0.22 + time * 0.3));
   seen = mix(seen, (sunlight + skylight) * 0.72 + warm * 0.4, clamp(foam * wash, 0.0, 0.85));
 
+  // Whitecaps, torn into streaks along the wind.
+  vec2 torn = vec2(dot(p, way) * 0.035 - time * 0.6, dot(p, vec2(-way.y, way.x)) * 0.085);
+  float cap = smoothstep(0.38, 1.0, drive.z) * smoothstep(0.47, 0.60, rough(torn)) * smoothstep(0.5, 1.0, waves);
+  cap *= smoothstep(0.36, 0.58, rough(p * 0.11 + way * time * 0.3));
+  seen = mix(seen, (sunlight + skylight) * 0.8 + warm * 0.4, clamp(cap * under * 0.75, 0.0, 0.7));
+
   // Past the edge of the rock, which shows when zoomed out.
   vec2 past = max(-p, p - vec2(${WIDTH}.0, ${HEIGHT}.0));
   seen = mix(seen, vec3(0.006, 0.030, 0.028), smoothstep(-22.0, 0.0, max(past.x, past.y)) * zoomed);
+
+  if (falling > 0.0) seen += (skylight + 0.04) * 0.17 * streaks();
 
   seen = seen / (1.0 + 0.22 * seen);
   color = vec4(pow(seen, vec3(1.0 / 1.45)), 1.0);

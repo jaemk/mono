@@ -19,6 +19,42 @@ export function nextAsk(now, random = Math.random()) {
   return times.find((time) => time > now + 30);
 }
 
+/** How hard it rains by what the airport says, from 0 to 1. */
+export function rainOf(sky = "") {
+  const falls = (part) => {
+    if (/vicinity|snow/i.test(part) || !/rain|drizzle|shower|thunderstorm/i.test(part)) return 0;
+    if (/heavy/i.test(part)) return 1;
+    if (/drizzle/i.test(part)) return 0.15;
+    return /light/i.test(part) ? 0.35 : 0.65;
+  };
+  return Math.max(...sky.split(" and ").map(falls));
+}
+
+/** What is only drawn changes within the first ten minutes of an hour, not all at once. */
+function turning(rows, time, name) {
+  const i = rows.findLastIndex((r) => r.from <= time && r[name] !== undefined);
+  if (i < 0) return null;
+  const before = rows.slice(0, i).findLast((r) => r[name] !== undefined) ?? rows[i];
+  return { from: before[name], to: rows[i][name], part: Math.min(1, (time - rows[i].from) / 600) };
+}
+
+/** How hard it rains at a time, from 0 to 1. */
+export function rain(rows, time) {
+  const sky = turning(rows, time, "sky");
+  if (!sky) return 0;
+  const [from, to] = [rainOf(sky.from), rainOf(sky.to)];
+  return from + (to - from) * sky.part;
+}
+
+/** Where the wind comes from, in degrees: southwest, as most often there, when nobody says. */
+export function windFrom(rows, time) {
+  const wind = turning(rows, time, "windFrom");
+  if (!wind) return 225;
+  // The short way around.
+  const turn = ((wind.to - wind.from + 540) % 360) - 180;
+  return (wind.from + turn * wind.part + 360) % 360;
+}
+
 const fahrenheit = (tenths) => Math.round(tenths * 0.18 + 32);
 const miles = (tenths) => Math.round(tenths / 16.09344);
 
