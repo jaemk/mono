@@ -1,0 +1,136 @@
+//! The basin the pool stands in, among granite boulders: heights in
+//! millimeters, 0 at the rim that holds the water when the tide is out.
+
+use crate::math::{Rng, TAU, V2, lerp, noise, rough, smooth};
+
+/// Cells of 10 mm.
+pub const COLUMNS: usize = 120;
+pub const ROWS: usize = 80;
+pub const CELL: f32 = 10.0;
+pub const WIDTH: f32 = COLUMNS as f32 * CELL;
+pub const HEIGHT: f32 = ROWS as f32 * CELL;
+
+const SAND: f32 = -165.0;
+
+#[derive(Clone)]
+pub struct Rock {
+    pub heights: Vec<f32>,
+    /// Sheltered spots at the foot of something, where animals hide.
+    pub nooks: Vec<V2>,
+}
+
+impl Rock {
+    pub fn new(seed: u64) -> Self {
+        let mut rng = Rng(seed);
+        let boulders: Vec<(V2, f32, f32)> = (0..5)
+            .map(|i| {
+                let around = TAU * (i as f32 + rng.range(0.1, 0.9)) / 5.0;
+                let out = rng.range(90.0, 300.0);
+                let at = V2::polar(around, out);
+                let at = V2::new(WIDTH / 2.0 + at.x * 1.25, HEIGHT / 2.0 + at.y * 0.75);
+                (at, rng.range(55.0, 115.0), rng.range(80.0, 210.0))
+            })
+            .collect();
+
+        let mut heights = Vec::with_capacity(COLUMNS * ROWS);
+        for row in 0..ROWS {
+            for column in 0..COLUMNS {
+                let p = V2::new((column as f32 + 0.5) * CELL, (row as f32 + 0.5) * CELL);
+                heights.push(height(seed, &boulders, p));
+            }
+        }
+        let mut rock = Self {
+            heights,
+            nooks: Vec::new(),
+        };
+        rock.find_nooks(&mut rng);
+        rock
+    }
+
+    fn find_nooks(&mut self, rng: &mut Rng) {
+        while self.nooks.len() < 8 {
+            let mut best = (f32::MIN, V2::default());
+            for _ in 0..80 {
+                let p = V2::new(
+                    rng.range(80.0, WIDTH - 80.0),
+                    rng.range(80.0, HEIGHT - 80.0),
+                );
+                let z = self.at(p);
+                if !(-170.0..-35.0).contains(&z) {
+                    continue;
+                }
+                // Walls around it are good, so is being away from the others.
+                let walls = (0..8).fold(0.0, |sum, i| {
+                    sum + (self.at(p + V2::polar(i as f32 * TAU / 8.0, 45.0)) - z).max(0.0)
+                });
+                let alone = self
+                    .nooks
+                    .iter()
+                    .fold(400.0, |d: f32, nook| d.min(nook.dist(p)));
+                let score = walls / 8.0 + alone * 0.25;
+                if score > best.0 {
+                    best = (score, p);
+                }
+            }
+            self.nooks.push(best.1);
+        }
+    }
+
+    pub fn cell(p: V2) -> usize {
+        let column = ((p.x / CELL) as usize).min(COLUMNS - 1);
+        let row = ((p.y / CELL) as usize).min(ROWS - 1);
+        row * COLUMNS + column
+    }
+
+    pub fn at(&self, p: V2) -> f32 {
+        self.heights[Self::cell(p)]
+    }
+
+    pub fn is_sand(&self, p: V2) -> bool {
+        self.at(p) < SAND + 6.0
+    }
+}
+
+fn height(seed: u64, boulders: &[(V2, f32, f32)], p: V2) -> f32 {
+    let bent = V2::new(
+        p.x + 260.0 * (rough(seed ^ 11, p.x / 300.0, p.y / 300.0) - 0.5),
+        p.y + 260.0 * (rough(seed ^ 12, p.x / 300.0, p.y / 300.0) - 0.5),
+    );
+    let out = V2::new(
+        (bent.x - WIDTH / 2.0) / (WIDTH / 2.0),
+        (bent.y - HEIGHT / 2.0) / (HEIGHT / 2.0),
+    )
+    .len();
+    let mut z = lerp(-185.0, 105.0, smooth(0.42, 1.12, out));
+    z += 70.0 * (rough(seed ^ 13, p.x / 130.0, p.y / 130.0) - 0.5);
+    for &(at, radius, tall) in boulders {
+        let wobble = 0.75 + 0.5 * noise(seed ^ 14, p.x / 45.0, p.y / 45.0);
+        z += tall * smooth(1.0, 0.45, p.dist(at) / (radius * wobble));
+    }
+    // Cobbles between the boulders.
+    z += 26.0 * (noise(seed ^ 16, p.x / 38.0, p.y / 38.0) - 0.5);
+    if z < SAND {
+        z = SAND + 5.0 * (noise(seed ^ 15, p.x / 40.0, p.y / 25.0) - 0.5);
+    }
+    z.min(125.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_seed_makes_a_pool() {
+        for seed in 0..40 {
+            let rock = Rock::new(seed);
+            let share = |test: fn(f32) -> bool| {
+                rock.heights.iter().filter(|z| test(**z)).count() as f32 / rock.heights.len() as f32
+            };
+            let water = share(|z| z < 0.0);
+            assert!((0.45..0.9).contains(&water), "seed {seed}: {water} water");
+            assert!(share(|z| z < -80.0) > 0.2, "seed {seed} is shallow");
+            assert_eq!(rock.nooks.len(), 8);
+            assert!(rock.nooks.iter().all(|nook| rock.at(*nook) < -30.0));
+        }
+    }
+}

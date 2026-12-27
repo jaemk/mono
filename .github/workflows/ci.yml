@@ -179,6 +179,25 @@ jobs:
         env:
           CHROME: /usr/bin/google-chrome
 
+  tidepool:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      # TIDEPOOL_RUST in the Makefile
+      - uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          components: clippy
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: make test-tidepool
+      - run: cargo clippy -p tidepool-sim --lib --target wasm32-unknown-unknown -- -D warnings
+      - name: the page has the wasm of this source
+        run: make tidepool-wasm && git diff --exit-code --stat -- static/tidepool
+
   docker:
     runs-on: ubuntu-latest
     steps:

@@ -13,6 +13,7 @@ members = [
     "crates/strata",
     "crates/threeway",
     "crates/tidepool",
+    "crates/tidepool-sim",
 ]
 resolver = "2"
 
@@ -76,3 +77,16 @@ detente = { path = "crates/detente" }
 strata = { path = "crates/strata" }
 threeway = { path = "crates/threeway" }
 tidepool = { path = "crates/tidepool" }
+tidepool-sim = { path = "crates/tidepool-sim" }
+
+# Its tests live through months, a minute at a time.
+[profile.dev.package.tidepool-sim]
+opt-level = 3
+
+# static/tidepool/tidepool.wasm (make tidepool-wasm)
+[profile.wasm]
+inherits = "release"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

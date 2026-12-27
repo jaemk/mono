@@ -1,0 +1,125 @@
+use crate::animal::{Kind, Who};
+use crate::math::V2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum What {
+    Began,
+    Came,
+    Left,
+    Ate,
+    /// Moved into the shell that the other one grew.
+    Moved,
+    Molted,
+    Chased,
+    /// Chased, and the loser dropped a claw.
+    Clawed,
+    GullTook,
+    GullLooked,
+    Split,
+    Nibbled,
+    Starved,
+    /// Eggs, in the sand.
+    Laid,
+    /// A limpet that a crab could not pry loose.
+    HeldOn,
+    /// Rough water took this many mussels.
+    Swept(u8),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Event {
+    pub minute: u32,
+    pub what: What,
+    pub who: Option<Who>,
+    pub other: Option<Who>,
+    pub at: V2,
+}
+
+impl Event {
+    /// 0 for daily life, 1 for news, 2 for what the day will be remembered for.
+    pub fn weight(&self) -> u8 {
+        let small = |who: Option<Who>| {
+            who.is_none_or(|w| matches!(w.kind, Kind::Barnacle | Kind::Mussel | Kind::Shrimp))
+        };
+        match self.what {
+            What::Ate if small(self.other) => 0,
+            What::Came | What::Left if small(self.who) => 0,
+            What::Came if self.who.is_some_and(|w| w.kind == Kind::Periwinkle) => 0,
+            What::Came | What::Left if self.who.is_some_and(|w| w.kind == Kind::Slug) => 2,
+            What::Came if self.who.is_some_and(|w| w.kind.is_visitor()) => 2,
+            What::Left if self.who.is_some_and(|w| w.kind == Kind::Sandpiper) => 0,
+            What::Came | What::Left | What::Ate | What::Chased => 1,
+            What::GullLooked | What::Swept(_) | What::Starved | What::HeldOn => 1,
+            What::Began | What::Moved | What::Molted | What::Clawed => 2,
+            What::GullTook | What::Split | What::Nibbled | What::Laid => 2,
+        }
+    }
+
+    pub fn about(&self, id: u32) -> bool {
+        self.who.is_some_and(|w| w.id == id) || self.other.is_some_and(|w| w.id == id)
+    }
+
+    pub fn text(&self) -> String {
+        let who = self.who.map(Who::full).unwrap_or_default();
+        let other = self.other.map(Who::full).unwrap_or_default();
+        let kind = self.who.map(|w| w.kind);
+        let text = match self.what {
+            What::Began => "The new moon tide washed the pool clean, and life started over.".into(),
+            What::Came if kind.is_some_and(Kind::settles) => format!("{who} settled here."),
+            What::Came if kind == Some(Kind::Sandpiper) => {
+                format!("{who} landed beside the pool.")
+            }
+            What::Came if kind == Some(Kind::Horseshoe) => {
+                let male = self.other.and_then(Who::name).unwrap_or("a male");
+                format!("{who} came in with the tide, and {male} was holding on to her.")
+            }
+            What::Laid => format!("{who} laid eggs in the sand."),
+            What::Left if kind == Some(Kind::Sandpiper) => format!("{who} flew off."),
+            What::Came => format!("{who} came in with the tide."),
+            What::Left => format!("{who} left with the tide."),
+            What::Ate => match kind {
+                Some(Kind::Whelk) => format!("{who} drilled into {other} and ate it."),
+                Some(Kind::Star | Kind::Crab | Kind::ShoreCrab)
+                    if self.other.is_some_and(|w| w.kind == Kind::Limpet) =>
+                {
+                    format!("{who} pulled {other} off the rock and ate it.")
+                }
+                Some(Kind::Star) => format!("{who} pried open {other} and ate it."),
+                Some(Kind::Sandpiper) => format!("{who} swallowed {other} whole."),
+                Some(Kind::Crab | Kind::ShoreCrab) => {
+                    format!("{who} cracked open {other} and ate it.")
+                }
+                Some(Kind::Anemone) => format!("{who} caught and ate {other}."),
+                _ => format!("{who} ate {other}."),
+            },
+            What::Moved => match self.other.and_then(Who::name) {
+                Some(name) => {
+                    format!("{who} moved into a bigger shell that used to belong to {name}.")
+                }
+                None => format!("{who} moved into a bigger shell."),
+            },
+            What::Molted => {
+                format!("{who} shed its shell. The new one will be soft for two days.")
+            }
+            What::Chased => format!("{who} chased {other} away."),
+            What::Clawed => format!("{who} fought {other}, who lost a claw and ran."),
+            What::GullTook => format!("A gull flew off with {other}."),
+            What::GullLooked => "A gull came by but didn't catch anything.".into(),
+            What::Split => {
+                format!("{who} left a piece of its foot behind, and it grew into {other}.")
+            }
+            What::Nibbled => format!("{who} nibbled the arms of {other}."),
+            What::HeldOn => {
+                format!("{who} tried to pry {other} off the rock, but it held on.")
+            }
+            What::Starved => format!("{who} starved."),
+            What::Swept(1) => "Rough water tore a mussel off the rock.".into(),
+            What::Swept(n) => format!("Rough water tore {n} mussels off the rock."),
+        };
+        let mut letters = text.chars();
+        letters
+            .next()
+            .map(|first| first.to_uppercase().chain(letters).collect())
+            .unwrap_or_default()
+    }
+}
