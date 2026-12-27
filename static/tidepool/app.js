@@ -34,12 +34,19 @@ const OPENING = 4.5;
 /** The most pixels to draw, so that a large screen stays smooth. */
 const PIXELS = 2_600_000;
 const CLOSEST = 3.5;
+/** The same as in style.css: a phone upright, and on its side. */
+const narrow = matchMedia(
+  "(max-width: 40rem) and (orientation: portrait), (max-width: 40rem) and (min-height: 34.01rem)",
+);
+const low = matchMedia("(max-height: 34rem) and (orientation: landscape)");
 
 let sim;
 let water;
 let pool;
 /** All that has happened up to now, also while looking at an earlier time. */
 let events = [];
+/** How many there were before those that repeat were left out. */
+let heard = 0;
 let animals = [];
 /** What was measured, an hour at a time, and whether all there is of it is here. */
 let readings = [];
@@ -50,12 +57,17 @@ let behind = false;
 let stopped = false;
 let asking = 0;
 /** What is shown: the time, how fast it goes, and whether it is the present. */
-const show = { time: 0, speed: 1, live: true, minute: -1, opening: true, skip: false };
+const show = { time: 0, speed: 1, live: true, paused: false, minute: -1, opening: true, skip: false };
 /** The middle of what is on the screen, in millimeters. */
 const view = { x: WIDTH / 2, y: HEIGHT / 2, zoom: 1, goal: 0 };
 const lamp = { x: WIDTH / 2, y: HEIGHT / 2, toX: WIDTH / 2, toY: HEIGHT / 2 };
 const opened = new Map();
 let chosen = 0;
+/** Whether the view goes after the chosen animal, until it is moved by hand. */
+let follow = false;
+/** Whether it is on its way there, and seconds since that was last looked at. */
+let catching = false;
+let looked = 0;
 /** The ids that Next goes through, until the view is moved. */
 let tour = [];
 /** Whether an animal was ever chosen, which is what the hint is for. */
@@ -84,11 +96,12 @@ function keepInside() {
   view.zoom = clamp(view.zoom, farthest(), CLOSEST);
   const s = scale();
   const [w, h] = [innerWidth / s / 2, innerHeight / s / 2];
-  view.x = 2 * w >= WIDTH ? WIDTH / 2 : clamp(view.x, w, WIDTH - w);
-  // As far as it takes to see both edges between what covers the screen there.
+  // As far as it takes to see each edge between what covers the screen there.
+  const within = (at, lo, hi) => (lo >= hi ? (lo + hi) / 2 : clamp(at, lo, hi));
+  const [left, right] = sides();
+  view.x = within(view.x, w - left / s, WIDTH - w + (innerWidth - right) / s);
   const [top, bottom] = free();
-  const [lo, hi] = [h - top / s, HEIGHT - h + (innerHeight - bottom) / s];
-  view.y = lo >= hi ? (lo + hi) / 2 : clamp(view.y, lo, hi);
+  view.y = within(view.y, h - top / s, HEIGHT - h + (innerHeight - bottom) / s);
   for (const button of $("zoom").querySelectorAll("button")) {
     const closer = Number(button.dataset.zoom) > 1;
     button.disabled = closer ? view.zoom >= CLOSEST - 0.01 : view.zoom <= farthest() + 0.005;
@@ -100,15 +113,53 @@ function free() {
   // The title and the card are beside the pool on a wide screen, over and under it on a phone.
   const box = (node) => node.getBoundingClientRect();
   const foot = box(document.querySelector("footer")).top;
-  if (innerWidth >= 640) return [0, foot];
+  if (!narrow.matches) return [0, foot];
   return [box(document.querySelector("header")).bottom, chosen ? box($("card")).top : foot];
 }
 
-/** Puts a height of the pool in the middle of what can be seen. */
-function lookAt(y) {
+/** From where to where across the screen the pool is not covered while an animal is chosen. */
+function sides() {
+  if (narrow.matches || !chosen) return [0, innerWidth];
+  const card = $("card").getBoundingClientRect();
+  if (low.matches) return [document.querySelector("header").getBoundingClientRect().right, card.left];
+  return [card.right, innerWidth];
+}
+
+/** Puts a height of the pool, and a place across it, in the middle of what can be seen. */
+function lookAt(y, x = null) {
+  const [left, right] = sides();
+  if (x !== null) view.x = x + (innerWidth / 2 - (left + right) / 2) / scale();
   const [top, bottom] = free();
   view.y = y + (innerHeight / 2 - (top + bottom) / 2) / scale();
   keepInside();
+}
+
+/** Brings the chosen animal back when it went off the screen or under a box. */
+function keepInSight(passed) {
+  const animal = follow && chosen && !view.goal && animals.find((a) => a.id === chosen);
+  if (!animal) return void (catching = false);
+  const [left, right] = sides();
+  const [x, y] = toScreen(animal.x, animal.y);
+  if (!catching) {
+    looked += passed;
+    if (looked < 0.5) return;
+    looked = 0;
+    // Beside the zoom buttons there is a strip where it could be seen, but only just.
+    catching = isCovered(animal) || x < left + 24 || x > right - 24;
+    if (!catching) return;
+  }
+  const [top, bottom] = free();
+  const off = (at, lo, hi) => {
+    const edge = Math.min(80, (hi - lo) / 4);
+    return at - clamp(at, lo + edge, hi - edge);
+  };
+  const ease = calm.matches ? 1 : 1 - Math.exp(-passed * 4);
+  const before = [view.x, view.y];
+  view.x += (off(x, left, right) * ease) / scale();
+  view.y += (off(y, top, bottom) * ease) / scale();
+  keepInside();
+  // There, or as near as the edge of the pool lets it.
+  if (Math.hypot(view.x - before[0], view.y - before[1]) * scale() < 0.2) catching = false;
 }
 
 /** What the buttons and keys do: gets there within a moment. */
@@ -224,7 +275,7 @@ function frame(at) {
   } else {
     if (show.live) show.time = present;
     else {
-      show.time += passed * show.speed;
+      if (!show.paused) show.time += passed * show.speed;
       if (show.time >= present) goLive();
     }
     const goal = minuteOf(show.time);
@@ -242,6 +293,7 @@ function frame(at) {
   const live = show.speed === 1 && !show.opening;
   const part = show.opening ? 1 : clamp((show.time - pool.start) / 60 - (show.minute - 1), 0, 1);
   animals = sim.animals(part, live);
+  keepInSight(passed);
   paint(at, passed, part, live);
   showTime();
   showMark();
@@ -329,7 +381,7 @@ function paint(at, passed, part, live) {
     skylight: lights.skylight,
     lamp: [lamp.x, lamp.y, 185, lights.lamp * 1.5],
     gull,
-    zoomed: view.zoom < 1 ? 1 : 0,
+    zoomed: view.zoom < 1 || left < -1 || left + span[0] > WIDTH + 1 ? 1 : 0,
   });
 }
 
@@ -397,6 +449,8 @@ function showSky(time) {
 // ---- words
 
 let statusMinute = -1;
+/** Whether the slider of the time is being dragged. */
+let held = false;
 
 function showTime() {
   const minutes = (show.time - pool.start) / 60;
@@ -406,7 +460,7 @@ function showTime() {
   if ($("when").textContent !== label) $("when").textContent = label;
   if (show.minute === statusMinute || show.opening) return;
   statusMinute = show.minute;
-  if (document.activeElement !== $("time") || show.live) $("time").value = minutes;
+  if (!held) $("time").value = minutes;
   $("time").setAttribute("aria-valuetext", label);
   $("status").textContent = status(show.time);
   showConditions();
@@ -481,16 +535,31 @@ function refreshLog() {
   if (show.minute >= minuteOf(now())) {
     // What happens in the minute under way is not over yet.
     const past = sim.log().filter(happened);
-    if (past.length !== events.length) {
-      events = past.map((event) => ({ ...event, time: pool.start + event.minute * 60 }));
+    if (past.length !== heard) {
+      heard = past.length;
+      events = past
+        .filter((event, i) => !isRepeat(event, past.slice(Math.max(0, i - 8), i)))
+        .map((event) => ({ ...event, time: pool.start + event.minute * 60 }));
       listEvents();
     }
   }
   const news = events.findLast((event) => event.weight > 0 && happened(event));
-  $("news").textContent = news ? `${ago(news.time)}: ${news.text}` : "";
+  $("news").hidden = !news;
+  if (news) {
+    $("news").querySelector("time").textContent = ago(news.time);
+    $("news").querySelector("span").textContent = news.text;
+  }
+  latestNews = news;
   for (const item of document.querySelectorAll("#log li[data-minute]"))
     item.classList.toggle("ahead", Number(item.dataset.minute) >= show.minute);
 }
+
+/** The event under the title. */
+let latestNews;
+
+/** Whether the same was said a few minutes before: two crabs can chase each other for a while. */
+const isRepeat = (event, before) =>
+  before.some((e) => e.text === event.text && event.minute - e.minute <= 10);
 
 /** Whether an event is over at the time shown. */
 const happened = (event) => event.minute < show.minute;
@@ -606,8 +675,7 @@ function step(by) {
   [lamp.toX, lamp.toY] = [animal.x, animal.y];
   if (isCovered(animal)) {
     // The card came up over it, or it walked off.
-    view.x = animal.x;
-    lookAt(animal.y);
+    lookAt(animal.y, animal.x);
   }
 }
 
@@ -617,7 +685,10 @@ function showPlace() {
 }
 
 function choose(id) {
+  if (!id && $("card").contains(document.activeElement)) $("meet").focus();
   chosen = id;
+  follow = Boolean(id);
+  catching = false;
   tour = [];
   showPlace();
   $("card").hidden = !id;
@@ -631,12 +702,16 @@ function choose(id) {
   if (animal && toScreen(animal.x, animal.y + reachOf(animal))[1] > free()[1]) lookAt(animal.y);
 }
 
+/** Which story the card has. */
+let cardStory = "";
+
 function showCard() {
   const about = sim.about(chosen);
   if (!about) {
-    // Gone at this time. Its story is still in the log.
-    if (!events.some((e) => e.who === chosen || e.other === chosen)) return choose(0);
-    $("card-now").textContent = "Not in the pool at this time";
+    // Not there at this time. Its story is still in the log.
+    const its = events.filter((e) => e.who === chosen || e.other === chosen);
+    if (!its.length) return choose(0);
+    $("card-now").textContent = its.some(happened) ? "No longer in the pool" : "Not here yet";
     $("card-facts").textContent = "";
   } else {
     const kind = about.kind;
@@ -651,6 +726,10 @@ function showCard() {
   }
   const name = $("card").querySelector("h2").textContent;
   const story = events.filter((e) => (e.who === chosen || e.other === chosen) && happened(e));
+  // Only when there is something new, as a button that is replaced under a finger does nothing.
+  const told = `${chosen} ${name} ${story.length} ${story.at(-1)?.minute}`;
+  if (told === cardStory) return;
+  cardStory = told;
   $("card")
     .querySelector("ol")
     .replaceChildren(
@@ -690,23 +769,39 @@ function animalAt(px, py) {
 
 // ---- time
 
-function goTo(time, speed) {
+function goTo(time, speed, paused = false) {
   show.time = clamp(time, pool.start, now());
   show.live = false;
+  show.paused = paused;
   show.speed = speed;
   showReplay();
 }
 
 function goLive() {
   show.live = true;
+  show.paused = false;
   show.speed = 1;
   show.time = now();
+  // Puts the slider back too, when it was dragged past now.
+  statusMinute = -1;
+  showReplay();
+}
+
+/** What the slider does. It goes on from there as fast as before. */
+function seek(time) {
+  if (time >= now() - 60) goLive();
+  else goTo(time, show.live ? 60 : show.speed, show.paused);
+}
+
+function pause() {
+  show.paused = !show.paused;
   showReplay();
 }
 
 function showReplay() {
   $("replay").hidden = show.live;
   $("play").hidden = !show.live;
+  $("pause").textContent = show.paused ? "Resume" : "Pause";
   for (const button of $("replay").querySelectorAll("[data-speed]"))
     button.setAttribute("aria-pressed", String(Number(button.dataset.speed) === show.speed));
 }
@@ -714,27 +809,55 @@ function showReplay() {
 /** Goes back to just before something happened, and looks at it. */
 function watch(event) {
   goTo(event.time - 5 * 60, 60);
-  if (innerWidth < 640) toggleLog(false);
+  // There is no room for both.
+  if (narrow.matches || low.matches) toggleLog(false);
   choose(event.who || event.other);
   view.goal = 0;
-  view.zoom = Math.max(view.zoom, innerWidth < 640 ? 2 : 1.6);
-  view.x = event.x;
-  lookAt(event.y);
+  view.zoom = Math.max(view.zoom, narrow.matches ? 2 : 1.6);
+  lookAt(event.y, event.x);
   lamp.toX = event.x;
   lamp.toY = event.y;
 }
 
+/** Opens or closes a panel, and takes the focus along, so that the keyboard is not lost. */
+function toggle(panel, opener, open) {
+  const inside = panel.contains(document.activeElement);
+  panel.hidden = !open;
+  opener.setAttribute("aria-expanded", String(open));
+  if (open) panel.querySelector(".close").focus();
+  else if (inside) opener.focus();
+}
+
 function toggleConditions(open) {
   if (open) toggleLog(false);
-  $("conditions").hidden = !open;
-  $("weather").setAttribute("aria-expanded", String(open));
+  toggle($("conditions"), $("weather"), open);
   if (open) showConditions();
 }
 
 function toggleLog(open) {
   if (open) toggleConditions(false);
-  $("log").hidden = !open;
-  $("open-log").setAttribute("aria-expanded", String(open));
+  toggle($("log"), $("open-log"), open);
+}
+
+/** The event whose dot is at a place on the slider. */
+function dotAt(px) {
+  const box = $("tide").getBoundingClientRect();
+  const whole = (pool.end - pool.start) / 60;
+  const far = (event) => Math.abs(box.left + (event.minute / whole) * box.width - px);
+  const near = events.filter((event) => event.weight === 2 && far(event) <= 5);
+  return near.sort((a, b) => far(a) - far(b))[0];
+}
+
+/** Says what the pointer is at on the slider. */
+function peek(px) {
+  const box = $("tide").getBoundingClientRect();
+  const event = dotAt(px);
+  const time = event?.time ?? pool.start + ((px - box.left) / box.width) * (pool.end - pool.start);
+  const node = $("peek");
+  node.textContent = `${longDate(time)}, ${clockTime(time)}${event ? `. ${event.text}` : ""}`;
+  node.hidden = false;
+  const wide = node.offsetWidth;
+  node.style.left = `${clamp(px - box.left - wide / 2, 0, box.width - wide)}px`;
 }
 
 function drawTide() {
@@ -828,6 +951,7 @@ function takeIn({ rules, readings: rows }) {
   if (back.includes(true)) {
     // Something in the past was not known here, so what followed is worked out again.
     events = [];
+    heard = 0;
     show.minute = painted = -1;
   }
   statusMinute = -1;
@@ -869,7 +993,7 @@ function begin(time) {
   readings = [];
   inputs = "";
   ready = false;
-  Object.assign(show, { opening: true, skip: false, live: true, speed: 1, minute: -1, time: pool.start });
+  Object.assign(show, { opening: true, skip: false, live: true, paused: false, speed: 1, minute: -1, time: pool.start });
   $("story-text").textContent =
     `This pool began on ${longDate(pool.start)}. Here is its life up to now, sped up.`;
   $("story").hidden = $("skip").hidden = false;
@@ -877,9 +1001,11 @@ function begin(time) {
   $("status").textContent = $("hint").textContent = "";
   showStory(0);
   events = [];
+  heard = 0;
   statusMinute = painted = -1;
   settled = calm.matches ? 1 : 0;
   opened.clear();
+  cardStory = "";
   choose(0);
   water.setRock(sim.rock(), (pool.number % 50) * 3.7);
   drawTide();
@@ -911,9 +1037,12 @@ function bind() {
       if (others.length && (was[2] || others[0][1][2])) {
         const [ox, oy] = others[0][1];
         const [before, after] = [Math.hypot(was[0] - ox, was[1] - oy), Math.hypot(x - ox, y - oy)];
+        follow = false;
         if (before > 0) zoomAt((x + ox) / 2, (y + oy) / 2, after / before);
       } else if (was[2]) {
         tour = [];
+        // A tap is never quite still.
+        if (moved > 8) follow = false;
         view.x -= (x - was[0]) / scale();
         view.y -= (y - was[1]) / scale();
         keepInside();
@@ -939,6 +1068,7 @@ function bind() {
     "wheel",
     (event) => {
       event.preventDefault();
+      follow = false;
       zoomAt(event.clientX, event.clientY, Math.exp(-event.deltaY * 0.0015));
     },
     { passive: false },
@@ -947,6 +1077,10 @@ function bind() {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.key === "+" || event.key === "=") zoomBy(1.6);
     else if (event.key === "-") zoomBy(1 / 1.6);
+    else if (event.key === " " && !show.live && !event.target.closest("button")) {
+      event.preventDefault();
+      pause();
+    }
     else if (event.key === "Escape") {
       if (chosen) choose(0);
       else {
@@ -960,6 +1094,7 @@ function bind() {
     const way = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
     if (!way) return;
     event.preventDefault();
+    follow = false;
     view.x += (way[0] * 80) / scale();
     view.y += (way[1] * 80) / scale();
     keepInside();
@@ -970,16 +1105,51 @@ function bind() {
     button.addEventListener("click", () => step(Number(button.dataset.step)));
   $("meet").addEventListener("click", () => step(1));
   $("skip").addEventListener("click", () => (show.skip = true));
-  $("time").addEventListener("input", () => {
-    const time = pool.start + Number($("time").value) * 60;
-    if (time >= now() - 60) goLive();
-    else goTo(time, show.live ? 60 : show.speed);
+  const slider = $("time");
+  /** Where a mouse went down. */
+  let pressed = null;
+  slider.addEventListener("input", () => seek(pool.start + Number(slider.value) * 60));
+  slider.addEventListener("pointerdown", (event) => {
+    held = true;
+    pressed = event.pointerType === "mouse" ? event.clientX : null;
   });
+  for (const type of ["pointerup", "pointercancel"])
+    slider.addEventListener(type, () => {
+      held = false;
+      statusMinute = -1;
+    });
+  // A dot leads to what it stands for, not to near it.
+  slider.addEventListener("click", (event) => {
+    const dot = pressed !== null && Math.abs(event.clientX - pressed) < 4 && dotAt(event.clientX);
+    if (dot) watch(dot);
+  });
+  slider.addEventListener("pointermove", (event) => event.pointerType === "mouse" && peek(event.clientX));
+  slider.addEventListener("pointerleave", () => ($("peek").hidden = true));
+  // By the hour and the day. A minute, the slider's step, can hardly be seen.
+  slider.addEventListener("keydown", (event) => {
+    const HOUR = 3600;
+    const by = {
+      ArrowLeft: -HOUR,
+      ArrowDown: -HOUR,
+      ArrowRight: HOUR,
+      ArrowUp: HOUR,
+      PageDown: -24 * HOUR,
+      PageUp: 24 * HOUR,
+      Home: -Infinity,
+      End: Infinity,
+    }[event.key];
+    if (!by) return;
+    event.preventDefault();
+    seek(show.time + by);
+  });
+  $("news").addEventListener("click", () => latestNews && watch(latestNews));
+  $("pause").addEventListener("click", pause);
   $("play").addEventListener("click", () => goTo(now() - 86_400, 600));
   $("now").addEventListener("click", goLive);
   for (const button of $("replay").querySelectorAll("[data-speed]"))
     button.addEventListener("click", () => {
       show.speed = Number(button.dataset.speed);
+      show.paused = false;
       showReplay();
     });
   $("open-log").addEventListener("click", () => toggleLog($("log").hidden));
@@ -996,10 +1166,15 @@ function bind() {
     drawTide();
   });
   // The log and the card stand on the footer, which grows with the replay's buttons.
-  const footer = document.querySelector("footer");
-  new ResizeObserver(() =>
-    document.body.style.setProperty("--foot", `${footer.offsetHeight}px`),
-  ).observe(footer);
+  // The card also stays under the title, which is as tall as the news.
+  for (const [name, node] of [
+    ["--foot", document.querySelector("footer")],
+    ["--head", document.querySelector("header")],
+    ["--card", $("card")],
+  ])
+    new ResizeObserver(() =>
+      document.body.style.setProperty(name, `${node.offsetHeight}px`),
+    ).observe(node);
   canvas.addEventListener("webglcontextlost", () => location.reload());
 }
 

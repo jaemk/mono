@@ -194,6 +194,10 @@ jobs:
         with:
           node-version: 24
       - run: make test-tidepool
+      # the runner's preinstalled chrome is the browser
+      - run: ./bin/tidepool-e2e.sh
+        env:
+          CHROME: /usr/bin/google-chrome
       - run: cargo clippy -p tidepool-sim --lib --target wasm32-unknown-unknown -- -D warnings
       - name: the page has the wasm of this source
         run: make tidepool-wasm && git diff --exit-code --stat -- static/tidepool

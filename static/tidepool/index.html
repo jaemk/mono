@@ -3,7 +3,12 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <title>Tide pool</title>
+    <title>Quonnie tide pool</title>
+    <meta property="og:title" content="Quonnie tide pool" />
+    <meta
+      property="og:description"
+      content="A tide pool in Quonochontaug Pond, Rhode Island, that is the same for everyone who looks."
+    />
     <meta
       name="description"
       content="A tide pool in Quonochontaug Pond, Rhode Island, that is the same for everyone who looks."
@@ -38,7 +43,7 @@
         The latest readings did not load, so others may see the pool a little differently. Trying again.
       </p>
       <p id="hint"></p>
-      <p id="news"></p>
+      <button id="news" title="Watch it happen" hidden><time></time> <span></span></button>
       <div id="actions">
         <button id="open-log" aria-expanded="false" aria-controls="log">Read the log</button>
         <button id="meet" hidden>Meet the animals</button>
@@ -108,6 +113,7 @@
       <div id="clock">
         <output id="when"></output>
         <span id="replay" hidden>
+          <button id="pause">Pause</button>
           <button data-speed="1">Real time</button>
           <button data-speed="60">A minute a second</button>
           <button data-speed="600">10 minutes a second</button>
@@ -124,6 +130,7 @@
         <div id="later" aria-hidden="true"></div>
         <div id="marks" aria-hidden="true"></div>
         <div id="head" aria-hidden="true"></div>
+        <div id="peek" aria-hidden="true" hidden></div>
         <input id="time" type="range" step="1" min="0" aria-label="Time" />
       </div>
       <div id="dates" aria-hidden="true"></div>

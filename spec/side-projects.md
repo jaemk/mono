@@ -50,3 +50,12 @@ When the rules need a newer page, deploy that one first.
 
 ### SIDE-6
 The page shows the current conditions, each with its place and the time it was measured.
+
+### SIDE-7
+Every button of the page can be reached at any size of screen, a phone on its side too, also while an
+animal is chosen. The view goes after the chosen animal until it is moved by hand.
+
+### SIDE-8
+Any time of the pool so far can be shown, at three speeds or paused. The slider goes by the hour and
+the day with the keyboard. Each dot on it, each line of the log, and the news under the title lead to
+five minutes before what they are about.
