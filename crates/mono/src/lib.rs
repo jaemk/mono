@@ -111,6 +111,8 @@ pub fn app(
     nod_state: Option<nod::State>,
     // None when threeway has no database (THREEWAY_ENABLED != true)
     threeway_state: Option<threeway::State>,
+    // None when the tide pool has no readings (TIDEPOOL_ENABLED != true)
+    tidepool_state: Option<tidepool::State>,
 ) -> Router {
     let state = AppState {
         spot_state,
@@ -139,7 +141,7 @@ pub fn app(
         )
         .merge(flip::router())
         .merge(pages("threeway", threeway::service::router(threeway_state)))
-        .merge(pages("tidepool", files("static/tidepool")))
+        .merge(pages("tidepool", tidepool::service::router(tidepool_state)))
         .merge(pages("strata", strata::service::without_sign_in()));
     if state.mapour_state.is_some() {
         router = router.nest("/mapour", mapour::service::router(state.clone()));
@@ -189,10 +191,6 @@ pub fn app(
         ))
         .layer(axum_middleware::from_fn(middleware::trace_middleware))
         .with_state(state)
-}
-
-fn files(dir: &str) -> Router {
-    Router::new().fallback_service(ServeDir::new(dir))
 }
 
 /// A site at `/<name>/`, whose files name one another relative to there (SIDE-1).

@@ -31,6 +31,7 @@ COPY crates/nod/Cargo.toml crates/nod/Cargo.toml
 COPY crates/detente/Cargo.toml crates/detente/Cargo.toml
 COPY crates/strata/Cargo.toml crates/strata/Cargo.toml
 COPY crates/threeway/Cargo.toml crates/threeway/Cargo.toml
+COPY crates/tidepool/Cargo.toml crates/tidepool/Cargo.toml
 
 # Generate stub source files for every workspace member so cargo can
 # compile and cache all third-party dependencies without the real source.

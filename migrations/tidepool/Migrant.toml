@@ -1,0 +1,3 @@
+# needs migrant 1.0.0-rc.6 or later (bin/install-migrant.sh)
+database_url = "env:TIDEPOOL_DATABASE_URL"
+migration_location = "migrations"

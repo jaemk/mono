@@ -1,0 +1,39 @@
+use axum::{
+    http::{header, HeaderValue},
+    routing::get,
+    Router,
+};
+use std::{sync::Arc, time::Duration};
+use tower_http::{services::ServeDir, set_header::SetResponseHeaderLayer};
+
+use crate::{readings, Config, Resources, State};
+
+/// The page, copied from its own repository by `bin/side-projects.sh`.
+const PAGE: &str = "static/tidepool";
+
+const CONNECTIONS: u32 = 3;
+const STATEMENT: Duration = Duration::from_secs(5);
+const SOURCE: Duration = Duration::from_secs(15);
+
+pub async fn init(config: Config) -> common::Result<State> {
+    let db = common::db::init_pool_timed(&config.database_url, CONNECTIONS, STATEMENT).await?;
+    let http = reqwest::Client::builder()
+        .user_agent("tidepool-web")
+        .timeout(SOURCE)
+        .build()?;
+    Ok(Arc::new(Resources { config, db, http }))
+}
+
+/// The page's files, and its api when there is a `state`.
+pub fn router(state: Option<State>) -> Router {
+    let own = state.map_or_else(Router::new, |state| {
+        Router::new()
+            .route("/api/inputs", get(readings::inputs))
+            .layer(SetResponseHeaderLayer::if_not_present(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("no-store"),
+            ))
+            .with_state(state)
+    });
+    own.fallback_service(ServeDir::new(PAGE))
+}

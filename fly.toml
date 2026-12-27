@@ -8,7 +8,7 @@ primary_region = "ewr"
   PORT = "3000"
   LOG_JSON = "true"
   # warnings and errors from everything, more from the crates that say what they do
-  LOG_LEVEL = "warn,mono=info,komino=info,nod=info,threeway=info"
+  LOG_LEVEL = "warn,mono=info,komino=info,nod=info,threeway=info,tidepool=info"
   UGH_START_DATE = "2021-10-07T00:00:00-04:00"
   UGH_TZ = "America/New_York"
   SPOT_DB_USER = "spot"
@@ -62,7 +62,7 @@ primary_region = "ewr"
   auto_stop_machines = true
   auto_start_machines = true
   # in the primary region; background work (nod's sweep and reminders, komino's
-  # timers) only runs while a machine does
+  # timers, the tide pool's readings) only runs while a machine does
   min_machines_running = 1
   [http_service.concurrency]
     soft_limit = 100
@@ -117,6 +117,7 @@ primary_region = "ewr"
 #  - THREEWAY_ENABLED, THREEWAY_DATABASE_URL, THREEWAY_WRITE_TOKEN (set by
 #      bin/threeway-setup.sh db), THREEWAY_GITHUB_CLIENT_ID,
 #      THREEWAY_GITHUB_CLIENT_SECRET (bin/threeway-setup.sh sign-in)
+#  - TIDEPOOL_ENABLED, TIDEPOOL_DATABASE_URL (set by bin/tidepool-setup.sh)
 #  - AWS_ACCESS_KEY_ID
 #  - AWS_SECRET_ACCESS_KEY
 

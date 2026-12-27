@@ -49,4 +49,10 @@ if [ "${THREEWAY_ENABLED:-false}" = "true" ]; then
         || echo "threeway migrations failed"
 fi
 
+# the same for the tide pool's readings
+if [ "${TIDEPOOL_ENABLED:-false}" = "true" ]; then
+    (builtin cd migrations/tidepool && migrant setup && migrant list && migrant apply) \
+        || echo "tidepool migrations failed"
+fi
+
 exec "$@"

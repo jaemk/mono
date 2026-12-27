@@ -469,6 +469,25 @@ test("threeway and tidepool serve their pages and files", async () => {
   }
 });
 
+test("tidepool has a reading for this hour, and rules for its animals", async (t) => {
+  const c = new Client();
+  const hour = Math.floor(Date.now() / 3_600_000) * 3600;
+  const inputs = (from, to) => c.get(`/tidepool/api/inputs?from=${from}&to=${to}`);
+  const latest = await inputs(hour - 6 * 3600, hour + 3 * 3600);
+  if (latest.status === 404 && !HOSTS) {
+    await latest.text();
+    return t.skip("TIDEPOOL_ENABLED is not set");
+  }
+  assert.equal(latest.headers.get("cache-control"), "no-store");
+  const { readings, rules } = JSON.parse(await expectStatus(latest, 200, "inputs"));
+  // The first rules start two hours after the table is made, and the first reading on the next hour.
+  assert.ok(rules.length > 0, "no rules");
+  for (const set of rules) assert.ok(set.needs >= 1 && set.kinds.crab.room > 0, JSON.stringify(set));
+  if (rules[0].from <= hour) assert.ok(readings.length > 0, "nothing was measured for six hours");
+  for (const { from } of readings) assert.equal(from % 3600, 0);
+  await expectStatus(await inputs(0, hour), 400, "every reading at once");
+});
+
 test("threeway has a puzzle for today, and keeps the later ones to itself", async (t) => {
   const c = new Client();
   await expectStatus(await c.get("/threeway/puzzles.json"), 404, "every puzzle in one file");

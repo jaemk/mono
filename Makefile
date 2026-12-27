@@ -7,8 +7,9 @@ export
 	db-setup db-setup-spot db-setup-spot-create db-setup-paste db-setup-paste-create \
 	db-setup-mapour db-setup-mapour-create db-setup-komino db-setup-komino-create \
 	db-setup-nod db-setup-nod-create db-setup-threeway db-setup-threeway-create \
+	db-setup-tidepool db-setup-tidepool-create \
 	db-migrate db-migrate-spot db-migrate-paste db-migrate-mapour db-migrate-komino \
-	db-migrate-nod db-migrate-threeway \
+	db-migrate-nod db-migrate-threeway db-migrate-tidepool \
 	migrant db-shell f
 
 fmt:
@@ -111,9 +112,20 @@ db-setup-threeway-create:
 
 db-setup-threeway: db-setup-threeway-create db-migrate-threeway
 
-db-setup: db-setup-spot db-setup-paste db-setup-mapour db-setup-komino db-setup-nod db-setup-threeway
+db-migrate-tidepool: migrant
+	cd migrations/tidepool && \
+		migrant setup && \
+		migrant apply
+
+db-setup-tidepool-create:
+	DB_NAME=tidepool DB_USER=tidepool DB_PASS=tidepool DB_HOST=localhost DB_PORT=5432 ./bin/setup-dev-db.sh
+
+db-setup-tidepool: db-setup-tidepool-create db-migrate-tidepool
+
+db-setup: db-setup-spot db-setup-paste db-setup-mapour db-setup-komino db-setup-nod db-setup-threeway \
+	db-setup-tidepool
 db-migrate: db-migrate-spot db-migrate-paste db-migrate-mapour db-migrate-komino db-migrate-nod \
-	db-migrate-threeway
+	db-migrate-threeway db-migrate-tidepool
 
 db-shell:
 	LOG_LEVEL=info fly pg connect -a kom-db

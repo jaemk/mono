@@ -121,6 +121,18 @@ h1 {
   margin-top: 0.35rem;
 }
 
+#weather {
+  display: block;
+  min-height: 1.75rem;
+  margin-top: 0.15rem;
+  line-height: 1.25;
+}
+
+#behind {
+  margin-top: 0.3rem;
+  font-weight: 700;
+}
+
 #sky {
   margin-top: 0.5rem;
 }
@@ -303,7 +315,8 @@ h1 {
   margin-left: 1rem;
 }
 
-#log {
+#log,
+#conditions {
   z-index: 1;
   top: var(--margin);
   right: var(--margin);
@@ -316,6 +329,39 @@ h1 {
 
 #log > p {
   margin-bottom: 0.4rem;
+}
+
+#conditions {
+  bottom: auto;
+  max-height: calc(100dvh - var(--foot, 11rem) - 2 * var(--margin));
+}
+
+#conditions h2 {
+  font-size: 1.5rem;
+  line-height: 1.1;
+}
+
+#conditions dl {
+  display: grid;
+  grid-template-columns: 4rem 1fr;
+  margin: 0.7rem 0 0;
+}
+
+#conditions dd {
+  margin: 0;
+  font-weight: 700;
+}
+
+#conditions .source {
+  grid-column: 2;
+  margin-bottom: 0.5rem;
+  font-weight: 400;
+  font-style: italic;
+}
+
+#conditions p + p,
+#conditions dl ~ p {
+  margin-top: 0.5rem;
 }
 
 #log h3 {
@@ -572,6 +618,8 @@ footer {
   }
 
   #status,
+  #weather,
+  #behind,
   #hint,
   #news {
     grid-column: 1 / -1;
@@ -597,6 +645,7 @@ footer {
   }
 
   #log,
+  #conditions,
   #card {
     right: var(--margin);
     left: var(--margin);

@@ -19,6 +19,7 @@
     <header class="paper">
       <h1>Quonnie tide pool</h1>
       <p id="status"></p>
+      <button id="weather" aria-expanded="false" aria-controls="conditions" hidden></button>
       <div id="sky" hidden>
         <svg viewBox="0 0 300 64" role="img" aria-labelledby="sun">
           <rect class="air" width="300" height="64" />
@@ -33,6 +34,9 @@
         <div aria-hidden="true"><span>East</span><span>South</span><span>West</span></div>
         <p id="sun"></p>
       </div>
+      <p id="behind" role="status" hidden>
+        The latest readings did not load, so others may see the pool a little differently. Trying again.
+      </p>
       <p id="hint"></p>
       <p id="news"></p>
       <div id="actions">
@@ -57,11 +61,29 @@
       <button class="close" aria-label="Close the log">Close</button>
       <p>
         This pool is among the rocks of Quonnie Pond in Charlestown, Rhode Island, and everyone who
-        visits sees the same one. It follows the tide, sun, and moon there, and nobody can change
-        it. At each new moon the sea washes it clean and a new pool begins. Pick anything below to
+        visits sees the same one. It follows the tide, sun, moon, and weather there, and nobody can
+        change it. At each new moon the sea washes it clean and a new pool begins. Pick anything below to
         watch it happen.
       </p>
       <ol></ol>
+    </aside>
+
+    <aside id="conditions" class="paper" aria-label="Conditions" hidden>
+      <button class="close" aria-label="Close the conditions">Close</button>
+      <h2>Conditions</h2>
+      <p id="conditions-when"></p>
+      <dl></dl>
+      <p id="conditions-none" hidden></p>
+      <p>
+        The pool lives by these. Wind roughens the water, clouds dim the light that algae grow by, and
+        a storm can hold the sea over the rocks for days. In cold water crabs and fish are slow and
+        stay hidden, and how warm it gets decides when horseshoe crabs and lumpfish come.
+      </p>
+      <p>
+        They are measured every hour as near as anyone does, by the National Weather Service and NOAA.
+        Nobody measures in the pond itself, which is warmer than the sea in summer and colder in
+        winter.
+      </p>
     </aside>
 
     <section id="card" class="paper" aria-label="An animal" hidden>

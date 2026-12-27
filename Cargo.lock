@@ -2355,6 +2355,7 @@ dependencies = [
  "tera",
  "threeway",
  "tick",
+ "tidepool",
  "time",
  "tokio",
  "tower",
@@ -3794,6 +3795,24 @@ dependencies = [
  "axum-test",
  "tokio",
  "tower-http 0.7.1",
+]
+
+[[package]]
+name = "tidepool"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "axum-test",
+ "common",
+ "jiff",
+ "jiff-sqlx",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tower-http 0.7.1",
+ "tracing",
 ]
 
 [[package]]

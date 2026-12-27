@@ -40,6 +40,10 @@ async fn get_server() -> TestServer {
         .await
         .expect("failed to initialize threeway state");
 
+    let tidepool_state = tidepool::service::init(tidepool::Config::load())
+        .await
+        .expect("failed to initialize tidepool state");
+
     TestServer::new(app(
         spot_state,
         paste_state,
@@ -47,6 +51,7 @@ async fn get_server() -> TestServer {
         Some(komino_state),
         Some(nod_state),
         Some(threeway_state),
+        Some(tidepool_state),
     ))
 }
 
@@ -693,7 +698,7 @@ async fn test_santa_run_app_serves() {
     }
 }
 
-/// SIDE-1, STRATA-1, WAY-2
+/// SIDE-1, SIDE-4, STRATA-1, WAY-2
 #[tokio::test]
 async fn test_sites_of_files_serve() {
     let server = get_server().await;
@@ -727,6 +732,8 @@ async fn test_sites_of_files_serve() {
     me.assert_json(&serde_json::Value::Null);
     let first = server.get("/threeway/api/puzzles/1").await;
     assert_eq!(first.json::<serde_json::Value>()["title"], "Free shipping");
+    let inputs = server.get("/tidepool/api/inputs?from=0&to=3600").await;
+    inputs.assert_json(&serde_json::json!({ "rules": [], "readings": [] }));
     // Every puzzle was one file once, also under /static.
     for path in ["/threeway/puzzles.json", "/static/threeway/puzzles.json"] {
         server.get(path).await.assert_status(StatusCode::NOT_FOUND);
@@ -806,7 +813,7 @@ async fn test_mapour_disabled() {
     let paste_state = paste::service::init(paste::Config::load())
         .await
         .expect("failed to initialize paste state");
-    let server = TestServer::new(app(spot_state, paste_state, None, None, None, None));
+    let server = TestServer::new(app(spot_state, paste_state, None, None, None, None, None));
 
     server
         .get("/mapour")
