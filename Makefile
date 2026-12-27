@@ -38,12 +38,16 @@ test-tidepool:
 # Build the simulation for tidepool's page. CI builds it again and compares, so the compiler is a
 # fixed one: rustup toolchain install $(TIDEPOOL_RUST) -t wasm32-unknown-unknown
 # Panics name source files. The prefixes keep where they are on this machine out of it, until
-# cargo's trim-paths is stable.
+# cargo's trim-paths is stable. Those of the standard library depend on whether rust-src is
+# installed, so the last one makes them what they are without it.
 TIDEPOOL_RUST := 1.100.1
+tidepool-wasm: TIDEPOOL_SYSROOT := $(shell RUSTUP_TOOLCHAIN=$(TIDEPOOL_RUST) rustc --print sysroot 2>/dev/null)
+tidepool-wasm: TIDEPOOL_COMMIT := $(shell RUSTUP_TOOLCHAIN=$(TIDEPOOL_RUST) rustc -vV 2>/dev/null | awk '/^commit-hash/ { print $$2 }')
 tidepool-wasm: export RUSTUP_TOOLCHAIN := $(TIDEPOOL_RUST)
 tidepool-wasm: export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS := \
 	--remap-path-prefix=$(or $(CARGO_HOME),$(HOME)/.cargo)=/cargo \
-	--remap-path-prefix=$(shell RUSTUP_TOOLCHAIN=$(TIDEPOOL_RUST) rustc --print sysroot)=/rust \
+	--remap-path-prefix=$(TIDEPOOL_SYSROOT)=/rust \
+	--remap-path-prefix=$(TIDEPOOL_SYSROOT)/lib/rustlib/src/rust=/rustc/$(TIDEPOOL_COMMIT) \
 	--remap-path-prefix=$(CURDIR)=/mono
 tidepool-wasm:
 	cargo rustc -p tidepool-sim --profile wasm --lib --crate-type cdylib \
