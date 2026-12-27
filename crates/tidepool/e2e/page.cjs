@@ -81,21 +81,24 @@ async function visit([width, height], use) {
 /** The buttons that are shown, but cannot be pressed as they are off the screen or under a box. */
 const buried = (page, within) =>
   page.evaluate(
-    (within) =>
-      [...document.querySelectorAll(within)].flatMap((button) => {
+    async (within) => {
+      // The boxes make room for each other just before a frame is painted, so the second one has it.
+      for (let i = 0; i < 2; i++) await new Promise((ready) => requestAnimationFrame(ready));
+      return [...document.querySelectorAll(within)].flatMap((button) => {
         const box = button.getBoundingClientRect();
         if (!box.width || !box.height) return [];
         const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
         return button.contains(hit)
           ? []
           : [`${button.id || button.textContent} under ${hit?.id || hit?.className || hit?.tagName}`];
-      }),
+      });
+    },
     within,
   );
 
 const BUTTONS = "header button, #zoom button, #clock button, #card .tour button";
 
-for (const size of [[1280, 720], [1024, 768], [390, 844], [375, 600], [844, 390], [667, 375]])
+for (const size of [[1280, 720], [1024, 768], [390, 844], [375, 600], [360, 640], [844, 390], [667, 375]])
   test(`every button can be pressed at ${size.join("x")}`, () =>
     visit(size, async (page) => {
       assert.deepEqual(await buried(page, BUTTONS), []);
@@ -116,6 +119,8 @@ const marked = (page) =>
     const mark = document.getElementById("mark");
     const box = mark.getBoundingClientRect();
     if (mark.hidden || !box.width) return false;
+    const x = box.x + box.width / 2;
+    if (x < 24 || x > innerWidth - 24) return false;
     return document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)?.id === "pool";
   });
 

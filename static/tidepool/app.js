@@ -138,20 +138,21 @@ function lookAt(y, x = null) {
 function keepInSight(passed) {
   const animal = follow && chosen && !view.goal && animals.find((a) => a.id === chosen);
   if (!animal) return void (catching = false);
+  const [left, right] = sides();
+  const [x, y] = toScreen(animal.x, animal.y);
   if (!catching) {
     looked += passed;
     if (looked < 0.5) return;
     looked = 0;
-    catching = isCovered(animal);
+    // Beside the zoom buttons there is a strip where it could be seen, but only just.
+    catching = isCovered(animal) || x < left + 24 || x > right - 24;
     if (!catching) return;
   }
   const [top, bottom] = free();
-  const [left, right] = sides();
   const off = (at, lo, hi) => {
     const edge = Math.min(80, (hi - lo) / 4);
     return at - clamp(at, lo + edge, hi - edge);
   };
-  const [x, y] = toScreen(animal.x, animal.y);
   const ease = calm.matches ? 1 : 1 - Math.exp(-passed * 4);
   const before = [view.x, view.y];
   view.x += (off(x, left, right) * ease) / scale();
