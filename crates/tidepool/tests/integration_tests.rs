@@ -226,6 +226,24 @@ async fn without_a_database_there_are_no_readings() {
     response.assert_status_not_found();
 }
 
+/// A page can't be asked for more than there is, or it would stop.
+#[tokio::test]
+async fn the_page_can_follow_all_there_is() {
+    let version = tidepool_sim::rules::VERSION as i32;
+    assert!(tidepool::readings::NEEDS <= version);
+    let (_, state, _) = site().await;
+    let first: Vec<(i32, Value)> = sqlx::query_as("SELECT needs, rules FROM rules ORDER BY starts")
+        .fetch_all(&state.db)
+        .await
+        .unwrap();
+    assert!(first.iter().all(|(needs, _)| *needs <= version));
+    // What counts before the first rules is built into the page, and they go on from there.
+    let mut built: Value =
+        serde_json::from_str(&tidepool_sim::rules::Rules::default().json()).unwrap();
+    built.as_object_mut().unwrap().remove("needs");
+    assert_eq!(first[0].1, built);
+}
+
 /// The rules of the migration are for every kind, and each set counts from its own time.
 #[tokio::test]
 async fn rules_come_with_the_time_they_count_from() {

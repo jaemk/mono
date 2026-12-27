@@ -1,0 +1,126 @@
+# tidepool-sim
+
+A simulated tide pool in Quonochontaug ("Quonnie") Pond in Charlestown, Rhode Island, for the
+browser and the terminal.
+
+Everyone who looks sees the same animals doing the same things, without a server that keeps
+them: the pool is computed, minute by minute, from the new moon it began with, the clock, and what
+was measured around the pond each hour.
+
+```
+cargo run -rp tidepool-sim                      # who is in the pool now
+cargo run -rp tidepool-sim -- log               # what happened in it
+cargo run -rp tidepool-sim -- --at 2027-07-04T21:15 log
+cargo run -rp tidepool-sim -- --readings FILE   # by the readings in a file, see src/main.rs
+cargo run -rp tidepool-sim -- rules             # the numbers the animals go by
+```
+
+## What is real
+
+- The tide in the sea outside, from NOAA's harmonic constituents for Weekapaug Point (station
+  8458022). It is within 3 cm of NOAA's hourly predictions for December 2026.
+- The sun and the moon over the pond. The light, the lamp at night, and who is out follow them.
+- The weather, hour by hour, from Westerly airport. Wind drives waves over the pool the way it blows,
+  which sweep the rockweed along. It rains as hard as the airport says. Clouds dim the sun and the moon.
+- The temperature of the water, from the gauge at Montauk, the nearest that measures it. Cold makes
+  the animals slow, and decides which of them come and when horseshoe crabs lay their eggs.
+- How far the sea stands above or below the tide's prediction, also from Montauk.
+- The rock is granite, as boulders and cobbles on sand, and the animals are ones of southern New
+  England: barnacles, blue mussels, anemones, periwinkles, limpets, purple sea urchins, oyster
+  drills, sea stars, green crabs, Asian shore crabs, hermit crabs, shrimp, mummichogs, and herring
+  gulls. Sea slugs that eat anemones and purple sandpipers come from November to April, and young
+  lumpfish from May to October. Horseshoe crabs come in pairs to lay eggs in the sand, at high water
+  around the new and full moons from May to early July.
+
+## What is not
+
+- The tide in the pond is worked out from the one outside, as no gauge there has published data.
+  The pond fills through the breachway, which makes its tide smaller and later. How slowly it fills
+  is set so that the mean range is the 1.8 feet that Rhode Island's South Coast feasibility study
+  gives for it, and high water is then about an hour and a half after the sea's.
+- The pool itself is made up. Its rim is at about mean sea level, so the sea covers it half of the
+  time.
+- Montauk is 20 miles away in deeper water. The pond is colder than it in winter and warmer in summer.
+- How often the animals eat, grow, and come and go is made up, within reason. The list of them is
+  not a survey of the pond.
+
+## A pool
+
+A pool lasts from one new moon to the next. The first high water after a new moon washes it,
+and another one begins, with another rock and other animals. Pool 1 began on 8 December 2026.
+
+Hermit crabs move into the shells that dead snails leave. Crabs shed theirs, fight, and lose
+claws. Limpets graze around a spot of their own and clamp down when a crab comes by. Sea stars and
+oyster drills take hours over a mussel. Click an animal to read its story, or a line of the log to
+see it happen.
+
+The page opens with the pool's life so far, sped up. Zoom with the wheel, two fingers, the buttons,
+or + and -, out to the whole pool. The picture of the sky looks south, and so does the top of the
+screen: the light in the pool comes from where the sun is.
+
+## Readings and rules
+
+`crates/tidepool` gives the page two lists (`GET api/inputs?from=&to=`, in unix seconds):
+
+```
+{
+  "readings": [{ "from": 1798318800, "needs": 1, "water": 96, "wind": 112, "cloud": 100, "surge": -90, ... }],
+  "rules": [{ "from": 1798318800, "needs": 1, "general": { ... }, "kinds": { "weed": { ... }, ... } }]
+}
+```
+
+A reading counts from its time on. It is there before then and never changes, so that everyone
+works out the same pool. When something is missing in one, the last value holds, except for the
+height of the sea, which goes back to the prediction within a day. Without any readings, as on a plain
+file server, the pool has the weather and the water of an average year.
+
+Rules are the numbers the animals go by: how large they get, how many there is room for, how often
+they come and eat, and what the cold does to them. They also count from their time on, so a change
+leaves the past alone, and a pool can be worked out again years later. Before the first ones, the
+numbers in `src/rules.rs` count: leave those as they are, and add rules on the server.
+
+`needs` is the lowest `VERSION` (`src/rules.rs`) that can follow the rules or the reading. When a change to the
+simulation adds a kind, a number, or a habit:
+
+1. Raise `VERSION`, and make the new behavior depend on `Rules::needs`, so that times with older
+   rules come out as they did.
+2. Deploy the page.
+3. Add rules on the server that need the new version.
+
+When it lives by something new that is measured, raise `NEEDS` in
+`crates/tidepool/src/readings.rs`, and readings need the new version from then on. What is only shown needs nothing.
+
+A page that is too old for a row it gets, or finds a name in the rules that it does not know, reloads
+itself once an hour until there is a newer one. It goes on until the time that row starts, and then
+stops.
+
+## How it works
+
+- `src/world.rs` moves the world a minute at a time. A whole pool takes about a second.
+- `src/pose.rs` says where everything is between two minutes.
+- `src/pool.rs` keeps a copy of the world every 6 hours, to go back to.
+- `static/tidepool/water.js` draws the rock, the water, and the light in WebGL 2, and `static/tidepool/draw.js` the
+  animals on a canvas that it takes as a texture.
+
+The same moment has to come out the same everywhere, so nothing in there may depend on the
+platform: `sin` and the like come from the `libm` crate, and no order comes from a hash map.
+`tests/wasm.test.mjs` compares the page's build with the native one, bit by bit. A change to the
+simulation that does not depend on `Rules::needs` changes the pool of the current moon, also what
+already happened in it; two tests in `tests/pool.rs` notice. `SEED` in
+`src/pool.rs` makes other pools altogether.
+
+## Development
+
+```
+make test-tidepool            # the page, and that its wasm does the same as the native build
+cargo test -p tidepool-sim
+make tidepool-wasm            # after a change to the simulation: updates static/tidepool/tidepool.wasm
+```
+
+`static/tidepool` is the page, as static files. CI builds the wasm again and fails when it is not the
+one in there, so `make tidepool-wasm` uses a fixed compiler (`TIDEPOOL_RUST` in the `Makefile`).
+`python3 -m http.server -d static/tidepool` serves the page without readings, and `crates/tidepool` with
+them.
+
+The font is [Alegreya Sans](https://github.com/huertatipografica/Alegreya-Sans), under the SIL
+Open Font License (`static/tidepool/OFL.txt`).

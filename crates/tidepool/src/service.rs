@@ -8,7 +8,7 @@ use tower_http::{services::ServeDir, set_header::SetResponseHeaderLayer};
 
 use crate::{readings, Config, Resources, State};
 
-/// The page, copied from its own repository by `bin/side-projects.sh`.
+/// The page. Its simulation is built from `crates/tidepool-sim` by `make tidepool-wasm`.
 const PAGE: &str = "static/tidepool";
 
 const CONNECTIONS: u32 = 3;

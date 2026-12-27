@@ -1,0 +1,16 @@
+[package]
+name = "tidepool-sim"
+description = "A simulated tide pool that is the same for everyone who looks at it"
+license = "MIT"
+publish = false
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+
+[dependencies]
+# The platform's sin and cos differ in the last bit. These are the same everywhere.
+libm = { version = "0.2", default-features = false }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+clap = { version = "4", features = ["derive"] }
+jiff.workspace = true

@@ -3,7 +3,7 @@
 -include .env
 export
 
-.PHONY: fmt test test-rust test-js acceptance lint run push \
+.PHONY: fmt test test-rust test-js test-tidepool tidepool-wasm acceptance lint run push \
 	db-setup db-setup-spot db-setup-spot-create db-setup-paste db-setup-paste-create \
 	db-setup-mapour db-setup-mapour-create db-setup-komino db-setup-komino-create \
 	db-setup-nod db-setup-nod-create db-setup-threeway db-setup-threeway-create \
@@ -17,7 +17,7 @@ fmt:
 
 # Everything, with no manual setup: test-db.sh brings its own postgres when
 # none is reachable, and test-js.sh finds node or runs it in docker.
-test: test-rust test-js
+test: test-rust test-js test-tidepool
 
 test-rust: crates/strata/web/node_modules/.package-lock.json
 	./bin/test-db.sh
@@ -29,6 +29,26 @@ crates/strata/web/node_modules/.package-lock.json: crates/strata/web/package-loc
 # komino, tick, and nod client tests (jsdom) with CI's coverage thresholds
 test-js:
 	./bin/test-js.sh
+
+# tidepool's page, and that its wasm does the same as the native build. Needs node on PATH.
+test-tidepool:
+	cargo build -p tidepool-sim
+	node --test 'crates/tidepool-sim/tests/*.test.mjs'
+
+# Build the simulation for tidepool's page. CI builds it again and compares, so the compiler is a
+# fixed one: rustup toolchain install $(TIDEPOOL_RUST) -t wasm32-unknown-unknown
+# Panics name source files. The prefixes keep where they are on this machine out of it, until
+# cargo's trim-paths is stable.
+TIDEPOOL_RUST := 1.100.1
+tidepool-wasm: export RUSTUP_TOOLCHAIN := $(TIDEPOOL_RUST)
+tidepool-wasm: export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS := \
+	--remap-path-prefix=$(or $(CARGO_HOME),$(HOME)/.cargo)=/cargo \
+	--remap-path-prefix=$(shell RUSTUP_TOOLCHAIN=$(TIDEPOOL_RUST) rustc --print sysroot)=/rust \
+	--remap-path-prefix=$(CURDIR)=/mono
+tidepool-wasm:
+	cargo rustc -p tidepool-sim --profile wasm --lib --crate-type cdylib \
+		--target wasm32-unknown-unknown --locked
+	install -m 644 target/wasm32-unknown-unknown/wasm/tidepool_sim.wasm static/tidepool/tidepool.wasm
 
 # post-deploy checks against the live site (node 22+ on PATH, and chrome or
 # firefox for the browser checks); see acceptance/live.test.mjs for

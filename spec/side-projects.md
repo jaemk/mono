@@ -2,8 +2,8 @@
 
 A simulated tide pool in Quonochontaug Pond, Rhode Island, the same for everyone who looks. Its tide
 is worked out from NOAA's for the sea outside, and it has the weather and the water that were measured
-nearby. The page works all of it out by itself, and is built and tested in its own project.
-`bin/side-projects.sh` copies it to `static/tidepool`. `crates/tidepool` serves it and what it goes by,
+nearby. The page (`static/tidepool`) works all of it out by itself, with the simulation in
+`crates/tidepool-sim` as wasm. `crates/tidepool` serves it and what it goes by,
 which is in its own database (`TIDEPOOL_DATABASE_URL`, migrations in `migrations/tidepool`), used only
 when `TIDEPOOL_ENABLED=true`. Without it the page shows a pool in average weather.
 
