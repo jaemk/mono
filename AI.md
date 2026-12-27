@@ -46,12 +46,13 @@ run it after changing one.
 (`crates/detente/web/e2e`), without a database. It needs a chromium (`CHROME` names one).
 `bin/strata-e2e.sh` does the same for strata (`crates/strata/e2e`), with git answering for GitHub, and
 `bin/threeway-e2e.sh` for threeway (`crates/threeway/e2e`), on a throwaway database.
+`bin/tidepool-e2e.sh` uses tidepool's page in a browser (`crates/tidepool/e2e`), with made up readings and no server.
 
 ## CI
 `.github/workflows/ci.yml` runs on every PR and push to main: fmt and clippy, `cargo audit
 --deny warnings` (ignores in `.cargo/audit.toml`), the full `bin/test-db.sh` suite against
 postgres plus a RustFS S3 store (so S3-backed tests run), the client tests
-with coverage thresholds, `bin/detente-e2e.sh`, `bin/strata-e2e.sh`, `bin/threeway-e2e.sh`, and a
+with coverage thresholds, `bin/detente-e2e.sh`, `bin/strata-e2e.sh`, `bin/threeway-e2e.sh`, `bin/tidepool-e2e.sh`, and a
 Docker image build. `.github/workflows/threeway-stock.yml` runs once a day, and fails when fewer than
 14 days of threeway's puzzles are left.
 Fly deploys every push to main (the app's GitHub integration), so merging a PR is the release.

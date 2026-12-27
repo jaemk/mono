@@ -277,12 +277,22 @@ h1 {
   margin-top: 0.45rem;
 }
 
-#hint:empty,
-#news:empty {
+#hint:empty {
   display: none;
 }
 
+/* Like a line of the log, which it is. */
 #news {
+  display: block;
+  color: inherit;
+  font-weight: 400;
+}
+
+#news time {
+  color: var(--note);
+}
+
+#news span {
   font-style: italic;
 }
 
@@ -429,7 +439,8 @@ li.ahead {
   left: var(--margin);
   bottom: calc(var(--foot, 11rem) + var(--margin));
   width: min(25rem, calc(100vw - 2 * var(--margin)));
-  max-height: 38vh;
+  /* Under the title, however tall that is. */
+  max-height: min(38vh, 100dvh - var(--foot, 11rem) - var(--head, 23rem) - 3 * var(--margin));
   padding: 0.7rem 1rem 0.8rem;
   overflow-y: auto;
 }
@@ -494,6 +505,10 @@ footer {
 
 #clock button {
   min-height: 1.9rem;
+}
+
+#pause {
+  min-width: 3.7rem;
 }
 
 #replay [aria-pressed="true"] {
@@ -566,14 +581,44 @@ footer {
   background: var(--ink);
 }
 
+/* What the pointer is at. */
+#peek {
+  position: absolute;
+  z-index: 2;
+  bottom: 100%;
+  left: 0;
+  max-width: min(26rem, 100vw);
+  padding: 0.2rem 0.6rem 0.3rem;
+  background: var(--ink);
+  color: var(--deep);
+  line-height: 1.25;
+  pointer-events: none;
+}
+
+/* Wider by half a thumb on each side, so that the thumb's middle is where the pointer is.
+   No thumb is taller than the lowest timeline, or it would cover the buttons above. */
 #time {
   position: absolute;
-  inset: 0;
-  width: 100%;
+  top: 0;
+  left: -8px;
+  width: calc(100% + 16px);
   height: 100%;
   margin: 0;
+  appearance: none;
   opacity: 0;
   cursor: ew-resize;
+}
+
+#time::-webkit-slider-thumb {
+  width: 16px;
+  height: 2.4rem;
+  appearance: none;
+}
+
+#time::-moz-range-thumb {
+  width: 16px;
+  height: 2.4rem;
+  border: 0;
 }
 
 #tide:has(:focus-visible) {
@@ -620,7 +665,15 @@ footer {
   translate: -50% 0;
 }
 
-@media (max-width: 40rem) {
+/* On a laptop the title and the card do not both fit whole. */
+@media (min-width: 40.01rem) and (max-height: 54rem) {
+  body:has(#card:not([hidden])) :is(#sky, #hint, #news) {
+    display: none;
+  }
+}
+
+/* `narrow` in app.js. */
+@media (max-width: 40rem) and (orientation: portrait), (max-width: 40rem) and (min-height: 34.01rem) {
   :root {
     --margin: 0.6rem;
     font-size: 1rem;
@@ -649,6 +702,15 @@ footer {
   #news {
     grid-column: 1 / -1;
     margin-top: 0.1rem;
+  }
+
+  /* In the middle of what the title and the card leave free. */
+  #zoom {
+    top: calc((var(--head, 10rem) + 100dvh - var(--foot, 9rem) - var(--card, 0px)) / 2);
+  }
+
+  body:has(#card:not([hidden])) #north {
+    display: none;
   }
 
   #hint:not(:empty) + #news {
@@ -681,6 +743,10 @@ footer {
     max-height: 26vh;
   }
 
+  #peek {
+    display: none;
+  }
+
   #sky {
     grid-column: 1 / -1;
     display: grid;
@@ -704,7 +770,7 @@ footer {
 
   /* The time and the way back to now, then the speeds. */
   #when {
-    flex: 1 1 60%;
+    flex: 1 1 45%;
     min-width: 0;
   }
 
@@ -712,8 +778,13 @@ footer {
     display: contents;
   }
 
+  #pause,
   #now {
     order: 1;
+  }
+
+  #pause {
+    min-width: 0;
   }
 
   #replay [data-speed] {
@@ -722,5 +793,98 @@ footer {
 
   #play {
     order: 1;
+  }
+}
+
+/* A phone on its side: `low` in app.js. */
+@media (max-height: 34rem) and (orientation: landscape) {
+  :root {
+    --margin: 0.6rem;
+    --left: max(var(--margin), env(safe-area-inset-left));
+    --right: max(var(--margin), env(safe-area-inset-right));
+    font-size: 1rem;
+  }
+
+  header {
+    left: var(--left);
+    width: 17rem;
+    padding: 0.4rem 0.75rem 0.3rem;
+    line-height: 1.25;
+  }
+
+  h1 {
+    font-size: 1.3rem;
+  }
+
+  #status {
+    margin-top: 0.15rem;
+  }
+
+  #sky,
+  #hint,
+  #news {
+    display: none;
+  }
+
+  #actions {
+    margin: 0;
+  }
+
+  #actions button {
+    min-height: 2.25rem;
+  }
+
+  #zoom {
+    top: auto;
+    right: auto;
+    bottom: calc(var(--foot, 7rem) + var(--margin));
+    left: var(--left);
+    display: flex;
+    translate: none;
+  }
+
+  #zoom button + button,
+  #north {
+    border-top: 0;
+    border-left: 1.5px solid color-mix(in srgb, var(--ink) 30%, transparent);
+  }
+
+  #north {
+    height: 2.75rem;
+  }
+
+  #log,
+  #conditions,
+  #card {
+    right: var(--right);
+  }
+
+  #card {
+    left: auto;
+    width: 20rem;
+    max-height: calc(100dvh - var(--foot, 7rem) - 2 * var(--margin));
+  }
+
+  footer {
+    padding-top: 0.2rem;
+  }
+
+  #clock {
+    gap: 0 1.1rem;
+    padding: 0 calc(var(--right) - var(--margin)) 0 calc(var(--left) - var(--margin));
+  }
+
+  #when {
+    min-width: 11rem;
+    font-size: 1.05rem;
+  }
+
+  #clock button {
+    min-height: 2.25rem;
+  }
+
+  #tide {
+    height: 2.6rem;
+    margin-top: 0.1rem;
   }
 }

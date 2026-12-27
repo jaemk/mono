@@ -458,7 +458,7 @@ test("threeway and tidepool serve their pages and files", async () => {
   const c = new Client();
   for (const [name, title, file, kind] of [
     ["threeway", "Threeway", "app.js", "text/javascript"],
-    ["tidepool", "Tide pool", "tidepool.wasm", "application/wasm"],
+    ["tidepool", "Quonnie tide pool", "tidepool.wasm", "application/wasm"],
   ]) {
     expectRedirect(await c.get(`/${name}`), `/${name}/`, `/${name}`);
     const page = await expectStatus(await c.get(`/${name}/`), 200, name);
