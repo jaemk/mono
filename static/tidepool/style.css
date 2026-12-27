@@ -209,6 +209,19 @@ h1 {
   border-top: 1.5px solid color-mix(in srgb, var(--ink) 30%, transparent);
 }
 
+#north {
+  display: block;
+  width: 2.75rem;
+  border-top: 1.5px solid color-mix(in srgb, var(--ink) 30%, transparent);
+  fill: var(--ink);
+}
+
+#north text {
+  font-size: 15px;
+  font-weight: 700;
+  text-anchor: middle;
+}
+
 #zoom button:disabled {
   color: color-mix(in srgb, var(--ink) 35%, transparent);
   cursor: default;
@@ -350,6 +363,18 @@ h1 {
 #conditions dd {
   margin: 0;
   font-weight: 700;
+}
+
+#conditions .way {
+  width: 1.15em;
+  height: 1.15em;
+  margin-left: 0.4em;
+  vertical-align: -0.2em;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 #conditions .source {
