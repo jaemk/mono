@@ -4,6 +4,7 @@
 pub mod accounts;
 pub mod agents;
 pub mod config;
+pub mod email;
 pub mod error;
 pub mod export;
 pub mod goals;
@@ -87,6 +88,10 @@ pub struct Resources {
     pub renewals: common::auth::Limiter,
     /// Copies of their data per member (NOD-72).
     pub copies: common::auth::Limiter,
+    /// Emailed codes to set a password asked for per client address (NOD-83).
+    pub codes: common::auth::Limiter,
+    /// What sends email, or none where that is off (NOD-81).
+    pub mailer: Option<common::email::Mailer>,
     /// Woken when notifications were written, so they are pushed soon.
     pub pushes: Notify,
     pub push: push::Pusher,

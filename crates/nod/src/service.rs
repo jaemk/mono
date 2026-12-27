@@ -12,7 +12,7 @@ use tower_http::services::ServeDir;
 use tower_http::set_header::SetResponseHeaderLayer;
 use tracing::{debug, error, info};
 
-use crate::{accounts, agents, export, handlers, mcp, sweep, State};
+use crate::{accounts, agents, email, export, handlers, mcp, sweep, State};
 
 /// Pages of the app, all served the same shell (NOD-1), as is the first page
 /// to someone signed in.
@@ -75,8 +75,15 @@ where
         .route("/api/reset", post(handlers::make_reset))
         .route("/api/reset/{token}", get(handlers::reset_info))
         .route("/api/reset/use", post(handlers::use_reset))
-        .route("/api/recover", post(handlers::recover))
+        .route(
+            "/api/recover",
+            get(handlers::ways_to_recover).post(handlers::recover),
+        )
+        .route("/api/recover/email", post(handlers::email_reset))
         .route("/api/account", get(handlers::account))
+        .route("/api/account/email", post(handlers::ask_email))
+        .route("/api/account/email/confirm", post(handlers::confirm_email))
+        .route("/api/account/email/remove", post(handlers::remove_email))
         .route("/api/account/recovery", post(handlers::new_recovery))
         .route("/api/account/password", post(handlers::change_password))
         .route("/api/account/leave", post(handlers::leave))
@@ -327,6 +334,15 @@ const LONG_PACE_REFILL_SECS: f64 = 20.0;
 
 pub async fn init(config: crate::Config) -> anyhow::Result<State> {
     let push = crate::push::Pusher::new(&config)?;
+    let mailer = common::email::Mailer::new(
+        &config.resend_api_key,
+        &config.email_from,
+        &config.resend_url,
+    )
+    .map_err(|e| anyhow::anyhow!("nod mailer: {e}"))?;
+    if mailer.is_none() {
+        info!("nod email is off: no NOD_RESEND_API_KEY or NOD_EMAIL_FROM");
+    }
     let db =
         common::db::init_pool_timed(&config.database_url, POOL_SIZE, STATEMENT_TIMEOUT).await?;
     info!(" ** Established nod database connection pool **");
@@ -339,6 +355,8 @@ pub async fn init(config: crate::Config) -> anyhow::Result<State> {
         long_pace: common::auth::Limiter::new(LONG_PACE_BURST, LONG_PACE_REFILL_SECS),
         renewals: common::auth::Limiter::new(agents::RENEW_BURST, agents::RENEW_REFILL_SECS),
         copies: common::auth::Limiter::new(export::BURST, export::REFILL_SECS),
+        codes: common::auth::Limiter::new(email::ASK_BURST, email::ASK_REFILL_SECS),
+        mailer,
         pushes: Default::default(),
         push,
     });

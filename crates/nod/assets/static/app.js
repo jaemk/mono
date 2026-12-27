@@ -825,8 +825,8 @@
         accountFields("old"),
         submitButton("sign in"),
         el("details", { class: "forgot" }, el("summary", {}, "forgot your password?"),
-          el("p", {}, "Your partner can make you a link that sets a new one. In their nod, it's under more, then account. If you have a recovery code, that sets one too."),
-          el("p", {}, nav(BASE + "/recover", "use your recovery code", { class: "btn small" }))));
+          el("p", {}, "Your partner can make you a link that sets a new one. In their nod, it's under more, then account. If you saved a recovery code or added an email address, you can set one yourself."),
+          el("p", {}, nav(BASE + "/recover", "set a new password", { class: "btn small" }))));
       const wrap = door(connecting ? "Sign in to connect an app." : "Ask before you buy.", form);
       knock(wrap, form, () => api("POST", "/login", values(form, ["username", "password"])), () => {
         me = null;
@@ -848,19 +848,56 @@
       show(wrap, el("div", { class: "other-way" }, el("p", {}, "Already in one?"), nav(BASE + "/sign-in", "sign in", { class: "btn" })));
     }
 
-    function recoverPage() {
+    /** Set a new password with a recovery code, or one that is emailed where
+     *  the server can (NOD-75, NOD-82). */
+    async function recoverPage() {
+      const turn = seq;
+      // an error from a server a deploy hasn't reached yet
+      const ways = await api("GET", "/recover").catch(() => ({}));
+      if (turn !== seq) return undefined;
+      return ways.email ? emailCodePage() : useCodePage();
+    }
+
+    function emailCodePage() {
+      const who = input({ name: "who", maxlength: "254", autocomplete: "username", autocapitalize: "none", spellcheck: "false", required: true });
+      const form = el("form", { class: "form", id: "email-reset-form" },
+        el("p", {}, "If you added an email address to your account, nod can send a code there that sets a new password."),
+        field("Username or email", who), submitButton("email me a code"));
+      const wrap = door("Forgot your password?", form);
+      let sent;
+      knock(wrap, form, async () => {
+        sent = await api("POST", "/recover/email", { who: who.value });
+      }, () => useCodePage({ who: who.value.trim(), minutes: sent.minutes }));
+      const own = el("button", { class: "btn", type: "button" }, "use your recovery code");
+      own.addEventListener("click", () => useCodePage());
+      return show(wrap, el("div", { class: "other-way" }, el("p", {}, "Saved a recovery code? That works too."), own),
+        el("div", { class: "other-way" }, el("p", {}, "Or your partner can make you a link that sets a new password."), nav(BASE + "/sign-in", "sign in", { class: "btn" })));
+    }
+
+    /** The form for a code, which was just `sent` to them or is their own. */
+    function useCodePage(sent) {
+      const username = input({ name: "username", maxlength: sent ? "254" : "24", autocomplete: "username", autocapitalize: "none", required: true });
+      if (sent) username.value = sent.who;
+      const code = input({ name: "code", maxlength: "60", autocapitalize: "none", spellcheck: "false", autocomplete: sent ? "one-time-code" : null, required: true });
       const form = el("form", { class: "form", id: "recover-form" },
-        el("p", {}, "It sets a new password, signs out every other device, and disconnects any agents."),
-        field("Username", input({ name: "username", maxlength: "24", autocomplete: "username", autocapitalize: "none", required: true })),
-        field("Recovery code", input({ name: "code", maxlength: "60", autocapitalize: "none", spellcheck: "false", required: true }), "five groups of five letters and digits"),
+        el("p", {}, sent ? `If the account has an email address, a code is on its way there. It works once, for ${sent.minutes} minutes. If it doesn't come, look in spam. ` : null,
+          "It sets a new password, signs out every other device, and disconnects any agents."),
+        field(sent ? "Username or email" : "Username", username),
+        field(sent ? "Code" : "Recovery code", code, sent ? "two groups of four letters and digits" : "five groups of five letters and digits"),
         field("New password", input({ name: "password", type: "password", minlength: "8", autocomplete: "new-password", required: true }), PASSWORD_HINT),
         submitButton("set password"));
-      const wrap = door("Use your recovery code.", form);
+      const wrap = door(sent ? "Check your email." : "Use your recovery code.", form);
       let made;
       knock(wrap, form, async () => {
         made = await api("POST", "/recover", values(form, ["username", "code", "password"]));
       }, () => passwordSet(made, signedInAgain));
+      if (sent) {
+        // a page of its own, at the address of the form before it
+        shownAt = null;
+        place = 0;
+      }
       show(wrap, el("div", { class: "other-way" }, el("p", {}, "No code? Your partner can make you a link that sets a new password."), nav(BASE + "/sign-in", "sign in", { class: "btn" })));
+      if (sent) code.focus();
     }
 
     /** Go on with `then` after a password was set, once the recovery code that
@@ -3192,6 +3229,64 @@
         }));
     }
 
+    /** The email address that codes to set a password go to: `address`, and
+     *  one that is `pending` until the code sent there is typed in. `on` is
+     *  whether the server sends email (NOD-81). */
+    function emailGroup({ address, pending, on }) {
+      const form = (id, ...kids) => el("form", { class: "form", id }, kids);
+      const send = (f, fn) => f.addEventListener("submit", (e) => {
+        e.preventDefault();
+        act(fn, f.querySelector("[type=submit]"));
+      });
+      const button = (text) => el("div", { class: "form-actions" }, el("button", { class: "btn", type: "submit" }, text));
+      const parts = [];
+      if (pending && on) {
+        const code = input({ name: "code", maxlength: "20", autocapitalize: "none", spellcheck: "false", autocomplete: "one-time-code", required: true });
+        const confirm = form("email-confirm-form", el("p", {}, `nod sent a code to ${pending}. If it doesn't come, look in spam.`),
+          field("Code", code), button("confirm address"));
+        send(confirm, async () => {
+          await api("POST", "/account/email/confirm", { code: code.value });
+          await render();
+          say("Address confirmed.");
+        });
+        parts.push(confirm);
+      }
+      if (on) {
+        const to = input({ name: "address", type: "email", maxlength: "254", autocomplete: "email", required: true });
+        const password = input({ name: "password", type: "password", autocomplete: "current-password", required: true });
+        const add = form("email-form", field("Email address", to), field("Your password", password), button("send a code"));
+        send(add, async () => {
+          await api("POST", "/account/email", { address: to.value, password: password.value });
+          await render();
+          say("Code sent.");
+        });
+        if (address || pending) {
+          const open = el("button", { class: "btn small", type: "button", id: "email-btn" }, "use another address");
+          const opener = el("p", {}, open);
+          add.hidden = true;
+          open.addEventListener("click", () => {
+            opener.hidden = true;
+            add.hidden = false;
+            to.focus();
+          });
+          parts.push(opener);
+        }
+        parts.push(add);
+      }
+      if (address) {
+        parts.push(withPassword("email-remove", "remove it", el("button", { class: "btn no", type: "submit" }, "remove the address"), async (password) => {
+          await api("POST", "/account/email/remove", { password });
+          await render();
+          say("Address removed.");
+        }));
+      }
+      return el("section", { class: "group", id: "email" }, el("h2", {}, "Email"),
+        el("p", {}, address ? `If you forget your password, nod can send a code to ${address}.`
+          : "Optional. If you forget your password, nod can send a code here that sets a new one."),
+        el("p", { class: "hint" }, "It's used for that and to tell you when your password or address changes. Resend, an email service, delivers it."),
+        parts);
+    }
+
     /** What nod has about them, as files to keep (NOD-78). */
     function dataGroup() {
       const file = (ext, name, about) => el("div", { class: "setting" }, el("span", { class: "k" }, name, el("small", {}, about)),
@@ -3294,6 +3389,8 @@
         el("section", { class: "group" }, el("h2", {}, "Password"), pw),
         // absent from a server a deploy hasn't reached yet
         a.recovery === undefined ? null : recoveryGroup(a.recovery),
+        // null too where email is off
+        a.email ? emailGroup(a.email) : null,
         reset ? el("section", { class: "group" }, el("h2", {}, `${a.partner.name} forgot their password?`), reset, resetOut) : null,
         el("section", { class: "group" }, el("h2", {}, "Devices"), devices, el("p", {}, others)),
         a.agent_url ? agentsGroup(agents, a.agent_url) : null,

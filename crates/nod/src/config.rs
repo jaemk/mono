@@ -38,6 +38,14 @@ pub struct Config {
     /// of one.
     pub agent_redirects: Vec<String>,
 
+    /// The Resend api key that sends email, and who it is from, like
+    /// `nod <nod@mail.test>`. Either empty turns email off (NOD-81).
+    pub resend_api_key: String,
+    pub email_from: String,
+
+    /// Where Resend's api is; a stand-in for it in tests.
+    pub resend_url: String,
+
     /// Sweep in the background (NOD-37). Tests turn it off and sweep when
     /// they mean to, at the hour they mean.
     pub sweep: bool,
@@ -95,6 +103,9 @@ impl Config {
                 .collect(),
             push_allow_http: false,
             agent_redirects: list("NOD_AGENT_REDIRECTS", DEFAULT_AGENT_REDIRECTS),
+            resend_api_key: common::utils::env_or("NOD_RESEND_API_KEY", ""),
+            email_from: common::utils::env_or("NOD_EMAIL_FROM", ""),
+            resend_url: common::email::RESEND_URL.to_string(),
             sweep: true,
         }
     }

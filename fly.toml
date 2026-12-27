@@ -45,6 +45,8 @@ primary_region = "ewr"
   NOD_ORIGIN = "https://needanod.com"
   # anyone can start a household; "false" closes sign up
   NOD_SIGNUP_OPEN = "true"
+  # who emailed codes are from; nothing is sent until NOD_RESEND_API_KEY is set
+  NOD_EMAIL_FROM = "Need a Nod <nod@notifications.needanod.com>"
   # served once bin/detente-setup.sh sets DETENTE_ENABLED=true with the secrets
   DETENTE_ORIGIN = "https://detente.kominick.com"
   # the examples are at kominick.com/strata/ until bin/strata-setup.sh sets
@@ -106,6 +108,8 @@ primary_region = "ewr"
 #  - NOD_DATABASE_URL
 #  - NOD_VAPID_PRIVATE_KEY, NOD_VAPID_PUBLIC_KEY (web push key pair, base64url;
 #      npx web-push generate-vapid-keys; both unset = notifications off)
+#  - NOD_RESEND_API_KEY (a Resend key that may only send, for the domain of
+#      NOD_EMAIL_FROM; unset = email off)
 #  - DETENTE_ENABLED, DETENTE_GITHUB_CLIENT_ID, DETENTE_GITHUB_CLIENT_SECRET,
 #      DETENTE_GITHUB_APP_SLUG, DETENTE_SESSION_KEY, DETENTE_ALLOWED_USERS (optional)
 #      (all set by bin/detente-setup.sh), and DETENTE_OAUTH_CLIENT_ID,

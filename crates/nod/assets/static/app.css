@@ -50,7 +50,8 @@ a { color: inherit; }
 :focus-visible { outline: 3px solid var(--dusk); outline-offset: 2px; border-radius: 4px; }
 [hidden] { display: none !important; }
 .center { text-align: center; }
-.form + .center, p + .form { margin-top: 18px; }
+.form + .center, p + .form, #email .form + * { margin-top: 18px; }
+#email { overflow-wrap: anywhere; }
 .hint + .tags { margin-top: 14px; }
 .lede { font-size: 26px; font-weight: 800; line-height: 1.15; margin: 18px 0 12px; font-variation-settings: "CASL" 1; }
 /* no word left alone on a last line */

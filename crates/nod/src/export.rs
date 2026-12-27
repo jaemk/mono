@@ -201,10 +201,11 @@ async fn next_part(db: &DbPool, me: &Me, place: Place) -> Result<(String, Option
 /// and what they are saving for.
 async fn start(db: &DbPool, me: &Me) -> Result<String> {
     let mut conn = db.acquire().await?;
-    let joined: Value = sqlx::query_scalar("SELECT to_jsonb(created) FROM members WHERE id = $1")
-        .bind(me.id())
-        .fetch_one(&mut *conn)
-        .await?;
+    let (joined, email): (Value, Option<String>) =
+        sqlx::query_as("SELECT to_jsonb(created), email FROM members WHERE id = $1")
+            .bind(me.id())
+            .fetch_one(&mut *conn)
+            .await?;
     let goal: Option<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('title', title, 'price_cents', price_cents, 'started', started)
          FROM goals WHERE member_id = $1",
@@ -223,6 +224,7 @@ async fn start(db: &DbPool, me: &Me) -> Result<String> {
         "you": {
             "name": me.member.name,
             "username": me.member.username,
+            "email": email,
             "joined": joined,
             "time_zone": me.tz,
             "rules": rules::to_json(&rules::load(&mut conn, me.id()).await?),

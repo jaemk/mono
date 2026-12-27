@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod crypto;
 pub mod db;
+pub mod email;
 pub mod sql_time;
 pub mod test_utils;
 pub mod utils;

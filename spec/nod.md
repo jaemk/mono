@@ -22,7 +22,7 @@ Nod is mounted only when `NOD_ENABLED` is `true`. It has its own postgres databa
 Pages are one client shell, served to anyone, except the public page (NOD-77). The shell shows sign in
 when the api says there is no session, except on the guide to agents (NOD-70). Every api endpoint
 except sign in, creating a household (NOD-6), the invite and reset links (NOD-7, NOD-38), and recovery
-codes (NOD-75) needs a session (NOD-8) and answers 401 without one; agents have their own endpoints
+and emailed codes (NOD-75, NOD-82) needs a session (NOD-8) and answers 401 without one; agents have their own endpoints
 (NOD-68, NOD-69), where a session means nothing. Responses are `Cache-Control: private, no-store`
 unless they set their own, and files under `/nod/static/` are `no-cache` (kept, but checked each time,
 so the client is never older than the server). Every response has `X-Robots-Tag: noindex`, except the
@@ -103,18 +103,19 @@ komino account. There is no anonymous use.
 
 ### NOD-9
 A member can change their display name and password, see and sign out their devices (as komino
-ACCT-19), make a recovery code (NOD-75), and see and disconnect their agents (NOD-68). Changing the password
-signs out the other devices, disconnects the agents, and ends the invite and reset links that they made and
-the reset link for them, so whoever knew the old one has no way back in. What the old one was used for at the
-same moment, like signing in, making a link, or changing it to another, fails.
+ACCT-19), make a recovery code (NOD-75), add an email address (NOD-81), and see and disconnect their agents
+(NOD-68). Changing the password signs out the other devices, disconnects the agents, and ends the invite and
+reset links that they made, the reset link for them, and any code emailed to them, so whoever knew the old one
+has no way back in. What the old one was used for at the same moment, like signing in, making a link, or
+changing it to another, fails.
 
 ### NOD-76
 A member can leave by deleting their account, from the account page, which says what goes and what stays and
 takes their password. A wrong one counts toward the lockout (NOD-8). It can't be undone.
 
-Everything of theirs is deleted at once: their username, which is free again, password, sessions, devices,
-agents, notifications, rules, goal, wants, no-buys, and small buys, and what they asked for with its history
-and comments. A purchase their partner made for them (NOD-59) becomes a small buy of the partner's, who paid
+Everything of theirs is deleted at once: their username, which is free again, password, email address, sessions,
+devices, agents, notifications, rules, goal, wants, no-buys, and small buys, and what they asked for with its
+history and comments. A purchase their partner made for them (NOD-59) becomes a small buy of the partner's, who paid
 for it. Any link they made stops working.
 
 Their partner is told (NOD-27) and keeps what is theirs: what they asked for, with what the other said and
@@ -131,9 +132,9 @@ When there is no partner, or the partner left before, the household is deleted, 
 A member can download a copy of what nod has about them, from the account page, next to where the account is
 deleted (NOD-76). There are two files:
 
-- everything, as json: their name, username, and time zone, rules and what changed in them, what they are
-  saving for, wants, no-buys, small buys, devices, and agents, what they asked for with its history and
-  payments, and, of what their partner asked for, what they decided, said, and bought
+- everything, as json: their name, username, email address, and time zone, rules and what changed in
+  them, what they are saving for, wants, no-buys, small buys, devices, and agents, what they asked for with
+  its history and payments, and, of what their partner asked for, what they decided, said, and bought
 - what they paid, as a csv for a spreadsheet: the day, by the household's time zone, and the amount of each
   purchase, subscription payment, and small buy, the first ones first. It adds up to what the stats count as
   bought (NOD-36).
@@ -546,6 +547,7 @@ A member is notified when:
 - an app was connected to act for them (NOD-68), or acted for them on what their partner asked for
   (NOD-67)
 - their partner made a link to set their password, or set a new one with the link they made (NOD-38)
+- an email address was added to their account, or replaced the one they had (NOD-81)
 
 ### NOD-51
 Between 22:00 and 8:00, by the household's time zone, notifications that nobody just caused (a wait
@@ -562,7 +564,7 @@ hasn't shown (each subscription keeps its own place, starting after the newest n
 it subscribes), and marks them seen. If the fetch fails it shows one notification saying to open
 nod. It also tells open nod pages, which refresh. A tap opens the request (or the rules page for a
 rule change or a partner joining, the stats for a recap, the page of no-buys for one of those, the
-account page for an app that was connected or a reset link, or the first page for a partner who left) in an open nod window, or a new one. The
+account page for an app that was connected, a reset link, or an email address, or the first page for a partner who left) in an open nod window, or a new one. The
 push service never sees request contents. Each notification is pushed once to every device of its
 member subscribed when it is claimed. Pushes are of high urgency and share one topic, so one a push
 service hasn't delivered yet is replaced by the next, and a device that was off gets one push and
@@ -782,7 +784,7 @@ A sweep every 15 seconds moves cooling requests to waiting, parked requests back
 approved requests to expired when due, renews subscriptions, each payment missed while the server was
 down included (NOD-55), begins and ends no-buys (NOD-74), and sends the notifications those changes call for and the approval-ending,
 "worth it?", "still using it?", "keeping it?" (NOD-61), and recap (NOD-50) ones. About once an hour
-it also deletes expired sessions, invite and reset links, and lockouts, notifications more than 30
+it also deletes expired sessions, invite and reset links, emailed codes, and lockouts, notifications more than 30
 days old, seen or not, wants taken off their list (NOD-65) more than 30 days ago, agents' expired
 codes and tokens, agents left with none, apps that nobody has had connected for 90 days (NOD-68), and
 households that nobody joined or uses (NOD-6).
@@ -836,8 +838,8 @@ A member can make a password reset link for their partner (`/nod/reset/<token>`)
 expiring like an invite (NOD-7) but lasting 24 hours. A new one replaces the old. Making one takes the
 maker's password as an invite does, and the partner is notified (NOD-27), in case neither of them meant it.
 Using it sets a new password, clears any lockout, and ends what the old password gave access to (NOD-9), and
-whoever made it is notified. There is no email reset. The sign in page says where the partner makes the link, and leads
-to the page for a recovery code (NOD-75).
+whoever made it is notified. The sign in page says where the partner makes the link, and leads
+to the page for a recovery code (NOD-75) or an emailed one (NOD-82).
 Opened by someone signed in as another member, it says who it is for instead of the form; one that has
 ended does as an invite does (NOD-7).
 
@@ -852,3 +854,39 @@ answer.
 A code works once. Each time a member who has one sets a new password, in any way, it is replaced, so
 whoever had the old password and made a code with it can't come back. A new code is shown once, on a page
 that stays until they say it is saved, with a button to copy it, and the response with it is `no-store`.
+
+### NOD-81
+A member can add an email address on the account page, where codes to set a new password go (NOD-82). It is
+optional, and only the member sees it: not their partner, nor an agent. Adding one takes their password, as a wrong
+one counts toward the lockout (NOD-8), and sends a code to the address. Typing the code in on the account page
+makes the address theirs, in place of any they had. They are notified of it (NOD-27), in case it was someone else
+on a device of theirs. Removing the address takes the password too. An address taken off or replaced is told so
+by email. Members may have the same address.
+
+Email goes out through Resend, as `NOD_EMAIL_FROM`, with the key in `NOD_RESEND_API_KEY`. Without both, email is
+off: the pages don't offer it, and what sends a code answers 404 `email_off`. An address added before stays, and
+can be removed. An email to confirm an address has no name or other text that a member wrote, as whoever gets it may not be
+a member; one with a code to set a password says the username.
+Nothing else is sent: notifications stay with the device (NOD-26).
+
+### NOD-82
+`/nod/recover` emails a code to someone who gives their username or email address, and then takes the code with a
+new password, which does what a reset link does (NOD-38). The answer is the same whether or not there is such a
+member or they have an address, and doesn't wait for the email. Someone with a recovery code (NOD-75) goes on to the form for
+it from there, which is all the page is while email is off.
+
+A code is 8 characters in two groups, from the alphabet of a recovery code and typed as freely. It works once,
+for 15 minutes, and stops after 5 wrong guesses. Only its SHA-256 is stored. A new one replaces the old, and a new
+password or address, or leaving, ends it. A wrong code and an unknown member get the same answer.
+
+However a password is changed, the member is told at their address, if they have one.
+
+### NOD-83
+Emails are limited, so that nobody can use nod to flood an address or use up what it may send:
+
+- In 24 hours nod sends at most 90 in all, under the 100 of Resend's free plan, at most 45 of them to confirm an
+  address, and at most 6 of a kind to each member: to confirm, to set a password, or to tell of a change.
+- A code to set a password is sent at most once a minute to each member. Asking again sooner is answered the same and sends
+  nothing.
+- One address may ask for 5 codes to set a password at once and gets one more each 5 minutes, per machine. More is
+  refused with 429 `slow_down`.

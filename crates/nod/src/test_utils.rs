@@ -5,7 +5,8 @@ pub async fn clean_nod_db(pool: &common::db::DbPool) {
         match sqlx::query(
             "TRUNCATE households, members, sessions, login_locks, links, rules, rule_changes,
              requests, request_events, small_buys, goals, no_buys, wants, notifications, push_subs,
-             agent_clients, agents, agent_codes, agent_tokens
+             agent_clients, agents, agent_codes, agent_tokens,
+             email_codes, emails_sent
              RESTART IDENTITY CASCADE",
         )
         .execute(pool)
