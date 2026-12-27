@@ -80,6 +80,20 @@ async fn main() {
         None
     };
 
+    let tidepool_config = tidepool::Config::load();
+    let tidepool_state = if tidepool_config.enabled {
+        tidepool::service::init(tidepool_config)
+            .await
+            .inspect_err(|e| tracing::error!("the tide pool has no readings: {e}"))
+            .ok()
+    } else {
+        tracing::info!("tidepool disabled (TIDEPOOL_ENABLED != true), skipping initialization");
+        None
+    };
+    if let Some(state) = &tidepool_state {
+        tidepool::readings::init(state.clone());
+    }
+
     let app = app(
         spot_state,
         paste_state,
@@ -87,6 +101,7 @@ async fn main() {
         komino_state,
         nod_state.clone(),
         threeway_state,
+        tidepool_state,
     );
     let strata_config = strata::Config::load();
     let app = if strata_config.enabled {

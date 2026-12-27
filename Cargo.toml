@@ -12,6 +12,7 @@ members = [
     "crates/detente",
     "crates/strata",
     "crates/threeway",
+    "crates/tidepool",
 ]
 resolver = "2"
 
@@ -74,3 +75,4 @@ nod = { path = "crates/nod" }
 detente = { path = "crates/detente" }
 strata = { path = "crates/strata" }
 threeway = { path = "crates/threeway" }
+tidepool = { path = "crates/tidepool" }
