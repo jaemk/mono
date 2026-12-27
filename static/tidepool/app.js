@@ -89,7 +89,7 @@ function keepInside() {
   const [top, bottom] = free();
   const [lo, hi] = [h - top / s, HEIGHT - h + (innerHeight - bottom) / s];
   view.y = lo >= hi ? (lo + hi) / 2 : clamp(view.y, lo, hi);
-  for (const button of $("zoom").children) {
+  for (const button of $("zoom").querySelectorAll("button")) {
     const closer = Number(button.dataset.zoom) > 1;
     button.disabled = closer ? view.zoom >= CLOSEST - 0.01 : view.zoom <= farthest() + 0.005;
   }
@@ -446,6 +446,7 @@ function showConditions() {
     const [term, value, source] = ["dt", "dd", "dd"].map((tag) => document.createElement(tag));
     term.textContent = name;
     value.textContent = words;
+    if (name === "Wind" && words.includes(" from ")) term.append(arrow(windFrom(readings, show.time)));
     source.className = "source";
     source.textContent = `${place}, ${at < show.time - 43_200 ? `${shortDate(at)}, ` : ""}${clockTime(at)}`;
     return [term, value, source];
@@ -455,6 +456,16 @@ function showConditions() {
   $("conditions-none").textContent = readings.length
     ? `Measuring began on ${longDate(readings[0].from)} at ${clockTime(readings[0].from)}. The pool before that was made up, but for the tide, the sun, and the moon.`
     : "";
+}
+
+/** Points the way the wind blows over the pool. North is down, so one from the north points up. */
+function arrow(from) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 18 18");
+  svg.setAttribute("class", "way");
+  svg.setAttribute("aria-hidden", "true");
+  svg.innerHTML = `<path d="M9,16V2M4,7L9,2L14,7" transform="rotate(${Math.round(from)} 9 9)" />`;
+  return svg;
 }
 
 /** What to do here, until it has been done. */
