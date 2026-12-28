@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Turn on https://detente.kominick.com (spec/detente-web.md):
+# Turn on https://detente.sh (spec/detente-web.md):
 #   1. check the GitHub App's client id and secret with GitHub
 #   2. set the secrets on kom-mono, which restarts it with the site on
 #   3. add the certificate for the host, and show the DNS records it needs
@@ -13,8 +13,8 @@
 #
 # First deploy the code, and register a GitHub App at
 # https://github.com/settings/apps/new with:
-#   Homepage URL    https://detente.kominick.com
-#   Callback URL    https://detente.kominick.com/callback
+#   Homepage URL    https://detente.sh
+#   Callback URL    https://detente.sh/callback
 #   Expire user authorization tokens: on    Webhook active: off
 #   Repository permissions: read and write Pull requests, Contents, Issues,
 #     Actions, and Deployments; read-only Checks and Commit statuses (Metadata is added by GitHub)
@@ -40,7 +40,7 @@
 set -euo pipefail
 
 APP=kom-mono
-HOST=detente.kominick.com
+HOST=detente.sh
 MODE="${1:-all}"
 
 case "$MODE" in

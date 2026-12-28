@@ -456,12 +456,12 @@ async fn test_homepage_host() {
         .find(r#"href="https://jaemk.github.io/detente/" target="_blank" rel="noopener""#)
         .expect("detente's docs");
     let app = text
-        .find(r#"href="https://detente.kominick.com" aria-label="detente web app""#)
+        .find(r#"href="https://detente.sh" aria-label="detente web app""#)
         .expect("detente's web app");
     assert!(docs < app);
     for site in [
         "https://kominick.com/komino",
-        "https://detente.kominick.com",
+        "https://detente.sh",
         "https://needanod.com",
         "https://kominick.com/tick",
         "https://kominick.com/santa-run/2026",

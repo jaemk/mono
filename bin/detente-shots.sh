@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # bin/detente-shots.sh
 #
-# Draw detente.kominick.com's pages from a fixture (crates/detente/web/shots) and write the
+# Draw detente.sh's pages from a fixture (crates/detente/web/shots) and write the
 # screenshots to local/detente-shots/, to look at a change to them. Nothing reaches GitHub.
 # On a phone it fails when something does not fit it, is too small to tap, or is hard to read.
 #

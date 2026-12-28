@@ -24,6 +24,14 @@
 <p class="small links"><a href="/">Back to detente</a></p>
 <h1>About and privacy</h1>
 <p>detente is a site for reviewing GitHub pull requests on a phone. It shows what GitHub's API gives for your account and sends what you write back to GitHub. <a href="https://jaemk.github.io/detente/">detente for the desktop</a> is the app it comes from.</p>
+<h2>Why it exists</h2>
+<p>I wanted something better for reviewing on a phone than GitHub's site and the GitHub app. detente is built around the review:</p>
+<ul>
+<li>The description, checks, conversation, and every diff are on one page, sized for a phone.</li>
+<li>Buttons at the bottom go to the next open thread and the next file you have not viewed.</li>
+<li>A pull request opens where you left it, with the comments you were still writing.</li>
+<li>Reading a failed job's log, running it again, updating the branch, and merging are here too.</li>
+</ul>
 <h2>What is stored</h2>
 <ul>
 <li>On the server: a log, and no database. For each request the log has its path, which names the repository and what you open of it (a pull request's number, say), your IP address, and whether it worked. It also has errors, with what GitHub said of them, and the logins of sign ins that were refused. It never has tokens.</li>

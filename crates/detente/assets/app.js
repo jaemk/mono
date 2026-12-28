@@ -1793,6 +1793,7 @@
         el("span", {}, `Signed in as ${me.login} with ${me.wide ? "OAuth (all your repositories)" : "the GitHub App (where it is installed)"}`),
         me.wider && el("a", { href: signInPath(!me.wide) }, me.wide ? "Switch to the GitHub App" : "Switch to OAuth"),
         !me.wide && me.repositories && el("a", { href: me.repositories, rel: "noopener" }, "Choose the repositories shown"),
+        outside("https://jaemk.github.io/detente/guide/install.html", "Install the desktop app"),
         el("a", { href: "/about" }, "About"), " ",
         out, " ", leaving));
     if (me.wide) bell();

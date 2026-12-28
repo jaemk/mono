@@ -1,6 +1,6 @@
 # Detente for phones
 
-GitHub pull request review on a phone, at `https://detente.kominick.com`: the pull requests
+GitHub pull request review on a phone, at `https://detente.sh`: the pull requests
 waiting for the user, and each one's description, checks, conversation, and files in one scroll,
 with comments, replies, resolving threads, marking files viewed, and approving or requesting
 changes.
@@ -422,11 +422,12 @@ open thread on outdated code is counted apart from the open ones the bar goes th
 
 ### DWEB-45
 Signed out, `/` says what the site is, what it keeps, and what it may do, with screenshots and
-a link to sign in; `/about` says what is stored, what the GitHub App's permissions are for, how
+a link to sign in; `/about` says why the site exists, what is stored, what the GitHub App's permissions are for, how
 to take its access away, and where to report a problem. Both say that the server's log has the path of each request,
 which names the repository and what is opened of it, and the IP address it came from. Any other page signed out names what it is of,
 with the sign in that comes back to it and the same thing on GitHub. Both may be listed by search engines
-and carry Open Graph tags; every other page stays `noindex`. Signed in, `/` is the app.
+and carry Open Graph tags; every other page stays `noindex`. Signed in, `/` is the app. At its foot, and at that of
+`/` signed out, is a link to how to install the desktop app, in its docs.
 
 ### DWEB-46
 What the browser keeps (comments being written, comments pending for a review) is kept under
@@ -1194,3 +1195,11 @@ committing it is asked about.
 ### DWEB-150
 The files of a pull request are of the commit the page has (`at`, from `/files`). GitHub lists those of the newest:
 when that is another, they are not shown, and the page says that the branch changed, with "Try again".
+
+### DWEB-151
+The hosts in `DETENTE_MOVED_FROM` (commas between), where the site was before, and its host with `www.`, lead each
+address to the same one at `DETENTE_ORIGIN` (308). At those of before, a browser gets a page that goes on by itself,
+with what is after the `#`. When the browser keeps comments or changes there that were not sent, the page shows them
+instead, with a button that goes on and one that deletes them first, as a browser keeps them by host. `/sw.js` there is
+a worker that drops the app kept by the one before (DWEB-41), loads the open pages again, and removes itself. `/api/`
+there answers 410, saying where the site is now. The sign in does not move along.
