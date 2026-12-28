@@ -85,7 +85,8 @@ They get into another one by:
 
 - opening an invite (NOD-7) while signed in, and joining with the account they have
 - starting one from the account page, where sign ups are open, and inviting someone to it. It counts toward the
-  limits of NOD-72, and is deleted as in NOD-6 when nobody joins or uses it, which leaves the account.
+  limits of NOD-72, and is deleted as in NOD-6 when nobody joins it and the account goes unused, in any of its households, for as
+  long. That leaves the account.
 
 Either asks for the name to go by there, and takes their password, unless they signed in within the last 10
 minutes.
@@ -190,8 +191,8 @@ rules but can't change them. The rules are:
 | cooling off | see NOD-11 | how long a request waits before it can be approved |
 | allowance | off | a monthly amount, or off (NOD-22) |
 | purchase limit | off | how many purchases a week, month, or year may have, or off (NOD-39) |
-| price slack | 10% | how far over the approved amount the actual price may be (NOD-18) |
-| approval lasts | 14 days | how long an approval stays open to buy (NOD-19) |
+| price slack | 10% | how far over the approved amount the actual price may be (NOD-18), shown as "can go over by" |
+| approval lasts | 14 days | how long an approval stays open to buy (NOD-19), shown as "a yes lasts" |
 
 ### NOD-11
 Cooling off is a list of tiers, each a price floor and a wait: by default under $50 none, $50 and
@@ -323,7 +324,7 @@ first (NOD-79), except that refusing is also allowed while cooling. The decision
 
 - `yes`: approved for the request's price
 - `yes, up to <amount>`: approved for up to an amount, which may be under or over the price
-- `yes, once...`: approved for the request's price once the requester has done some things first (NOD-79)
+- `yes, after...`: approved for the request's price once the requester has done some things first (NOD-79)
 - `not now`: parked until a date (1 week, 1 month, 3 months, or a picked date up to a year out);
   on that date it moves back to waiting and both members are notified
 - `no`: refused
@@ -335,7 +336,7 @@ the approver was shown and the `version` of the request, which is another one af
 as another price. In the app, up to exactly the price asked for is a `yes`.
 
 ### NOD-79
-A `yes, once...` lists what the requester has to do first: 1 to 10 to-dos of 1 to 120 characters, like "get
+A `yes, after...` lists what the requester has to do first: 1 to 10 to-dos of 1 to 120 characters, like "get
 rid of 1 or more pans". The request moves to `todo` and the requester is notified, with the list. The
 approver picks what happens when all of it is marked done:
 
@@ -359,7 +360,7 @@ Any other decision, and taking a decision back, takes what isn't done off the li
 step is in the history. When the approver left (NOD-76), what they picked still goes, without notifying them.
 
 ### NOD-40
-The approver can take a decision back: an approval not bought yet, a "yes, once..." (NOD-79), a "not now", or a no that
+The approver can take a decision back: an approval not bought yet, a "yes, after..." (NOD-79), a "not now", or a no that
 wasn't asked again. The request goes back to waiting, or to cooling if its wait isn't over, and the
 requester is notified; for an approval the notification says to hold off on buying. It is in the
 history. The message shown after deciding has an `undo` that does this, and so does the request's
@@ -589,7 +590,7 @@ A member is notified when:
 - their approval ends in 2 days
 - a request of theirs is due for "worth it?"
 - their rules changed, or their categories (NOD-85)
-- a partner's request was edited after their "yes, once..." (NOD-15)
+- a partner's request was edited after their "yes, after..." (NOD-15)
 - their partner skipped the wait on their request
 - their partner joined the household, or left it (NOD-76)
 - their partner took back a decision on their request (NOD-40)
@@ -791,7 +792,7 @@ member.
 ### NOD-64
 `more` lists the other pages, each with a line on what it holds: things you want (NOD-65), history, stats (NOD-36), gift ideas,
 saving for something (NOD-62), no-buys (NOD-74), settings (NOD-35), and the account (NOD-9) with the member's display
-name. Without a partner, the invite page links to settings and the account instead, and after one left
+name. Each of them has its name at the top, under `back`. Without a partner, the invite page links to settings and the account instead, and after one left
 (NOD-76) to the other pages that are the member's own.
 
 ### NOD-32
@@ -834,8 +835,8 @@ NOD-12), both members' categories (NOD-85), notifications for this device, the h
 account (NOD-9).
 
 ### NOD-36
-Stats show, per month for the last 12 months: bought (subscription payments included), not spent (NOD-23), and small buys for each member; the
-share of requests approved, refused, and withdrawn; spend by category; and the average "worth it?"
+Stats show, per month for the last 12 months: bought (subscription payments included), not spent (NOD-23), and small buys for each member; how
+many requests were approved, refused, and withdrawn; spend by category; and the average "worth it?"
 rating by category. Once two months have spending, a column chart shows each month's, bought and
 small buys together, from the first with any (at least the last 6 months). Tapping a column says its
 amount.

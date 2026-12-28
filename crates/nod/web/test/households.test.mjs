@@ -314,7 +314,7 @@ test("the account page of one of several is of that one where it matters", async
     return [200, { ok: true }];
   } } });
   t.after(page.stop);
-  assert.match(page.text(), /Name in this household, signed in as james/);
+  assert.match(page.text(), /Signed in as james sign out Name in this household/);
   assert.match(page.text("#households"), /With Alex as James this one With Sam as Jim switch Each is separate/);
   assert.match(page.text("#agents"), /Claude with Alex, used an hour ago.* Gemini without a partner, used/);
   assert.deepEqual(page.qa("#data a").map((a) => a.getAttribute("href")), ["/nod/api/export.csv?member=1", "/nod/api/export.json?member=1"]);

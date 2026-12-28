@@ -23,7 +23,7 @@ test("a yes can wait for things to be done, which the approver checks", async ()
     "POST /nod/api/requests/20/reopen": [200, {}],
   } });
   const card = page.q('[data-id="20"]');
-  await page.click("yes, once...", card);
+  await page.click("yes, after...", card);
   const drawer = card.querySelector('[data-drawer="once"]');
   assert.equal(drawer.hidden, false);
   assert.match(page.text('[data-id="20"] [data-drawer="once"]'), /First, Alex has to:/);
@@ -54,7 +54,7 @@ test("or it's approved by itself, without checking", async () => {
     "GET /nod/api/requests/20": [200, theirs({ every: "month", price_cents: 300 })],
     "POST /nod/api/requests/20/decide": [200, hers()],
   } });
-  await page.click("yes, once...");
+  await page.click("yes, after...");
   const drawer = page.q('[data-drawer="once"]');
   await page.type(drawer.querySelector(".rows textarea"), PAN);
   drawer.querySelector('input[value="go"]').click();
@@ -66,7 +66,7 @@ test("or it's approved by itself, without checking", async () => {
 
 test("enter goes to the next thing to do, up to ten", async () => {
   const page = await boot({ path: "/nod/r/20", routes: { "GET /nod/api/requests/20": [200, theirs()] } });
-  await page.click("yes, once...");
+  await page.click("yes, after...");
   const rows = () => page.qa(".rows textarea");
   const enter = (box, extra = {}) => {
     const e = new page.w.KeyboardEvent("keydown", { key: "Enter", cancelable: true, bubbles: true, ...extra });
@@ -187,7 +187,7 @@ test("the approver checks what was done, and yes or not yet", async () => {
   } });
   assert.match(page.text(".card"), /Alex did what was asked: get rid of a pan, done clean the stove, done/);
   assert.equal(page.qa(".todos input").length, 0);
-  assert.throws(() => page.button("yes, once..."));
+  assert.throws(() => page.button("yes, after..."));
   await page.click("not done yet");
   const drawer = page.q('[data-drawer="not_done"]');
   await page.click("tell Alex");

@@ -191,6 +191,7 @@ async fn due(conn: &mut PgConnection, now: Timestamp, swept: &mut Swept) -> Resu
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE requests r SET state = 'waiting', parked_until = NULL
          WHERE r.id IN (SELECT id FROM requests WHERE state = 'parked' AND parked_until <= now()
+                            AND decide_after <= now()
                         ORDER BY parked_until LIMIT $1 FOR UPDATE)
          RETURNING r.id, r.title, r.price_cents, r.every, r.requester_id, {PEOPLE}"
     )))

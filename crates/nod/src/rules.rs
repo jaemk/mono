@@ -121,20 +121,18 @@ impl Rules {
         }
         if self.tiers.len() > MAX_TIERS {
             return Err(ApiError::invalid(format!(
-                "at most {MAX_TIERS} cooling off tiers"
+                "there can be at most {MAX_TIERS} waits"
             )));
         }
         for t in &self.tiers {
             if !(1..=MAX_CENTS).contains(&t.floor_cents) {
                 return Err(ApiError::invalid(format!(
-                    "a tier's price must be from $0.01 to {}",
+                    "a wait's price must be from $0.01 to {}",
                     dollars(MAX_CENTS)
                 )));
             }
             if !(0..=MAX_WAIT_HOURS).contains(&t.wait_hours) {
-                return Err(ApiError::invalid(
-                    "a tier's wait must be from 0 hours to 30 days",
-                ));
+                return Err(ApiError::invalid("a wait must be from 0 hours to 30 days"));
             }
         }
         self.tiers.retain(|t| t.wait_hours > 0);
@@ -144,7 +142,7 @@ impl Rules {
             .windows(2)
             .any(|w| w[0].floor_cents == w[1].floor_cents)
         {
-            return Err(ApiError::invalid("two tiers have the same price"));
+            return Err(ApiError::invalid("two waits have the same price"));
         }
         if let Some(a) = self.allowance_cents {
             if !(1..=MAX_CENTS).contains(&a) {
@@ -162,11 +160,13 @@ impl Rules {
             }
         }
         if !(0..=MAX_SLACK_PCT).contains(&self.slack_pct) {
-            return Err(ApiError::invalid("price slack must be from 0% to 100%"));
+            return Err(ApiError::invalid(
+                "how far a price can go over must be from 0% to 100%",
+            ));
         }
         if !(1..=MAX_APPROVAL_DAYS).contains(&self.approval_days) {
             return Err(ApiError::invalid(format!(
-                "an approval must last from 1 to {MAX_APPROVAL_DAYS} days"
+                "a yes must last from 1 to {MAX_APPROVAL_DAYS} days"
             )));
         }
         Ok(self)
@@ -234,12 +234,12 @@ impl Rules {
             limit(new.buy_limit),
         );
         line(
-            "price slack",
+            "can go over by",
             format!("{}%", self.slack_pct),
             format!("{}%", new.slack_pct),
         );
         line(
-            "approval lasts",
+            "a yes lasts",
             days_text(self.approval_days),
             days_text(new.approval_days),
         );
@@ -558,8 +558,8 @@ mod tests {
                 "cooling off 2 days from $50 (was 1 day from $50, 3 days from $200, 7 days from $1,000)",
                 "allowance $200 (was off)",
                 "purchase limit 3 a week (was off)",
-                "price slack 5% (was 10%)",
-                "approval lasts 7 days (was 14 days)",
+                "can go over by 5% (was 10%)",
+                "a yes lasts 7 days (was 14 days)",
             ]
         );
     }

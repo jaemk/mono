@@ -206,6 +206,16 @@ macro_rules! version {
 }
 pub(crate) use version;
 
+/// The SQL for when request `r` comes back from "not now": not before the
+/// no-buy it was changed in is over, if it was (NOD-74).
+macro_rules! parked_until {
+    () => {
+        "CASE WHEN r.state = 'parked' THEN greatest(r.parked_until, r.decide_after)
+            ELSE r.parked_until END"
+    };
+}
+pub(crate) use parked_until;
+
 /// A request's json for `$1`, the viewing member. The gift mark shows only
 /// to the requester's partner (NOD-25). `nudge_after` is when the requester
 /// may nudge: two days since it began to wait, or since the last nudge
@@ -238,7 +248,9 @@ pub const REQUEST_JSON: &str = concat!(
     'link', r.link, 'why', r.why, 'replaces', r.replaces, 'use', r.use_freq,
     'checked', r.checked_used, 'state', r.state, 'asked_at', r.asked_at,
     'decide_after', r.decide_after, 'approved_cents', r.approved_cents,
-    'approval_ends', r.approval_ends, 'parked_until', r.parked_until,
+    'approval_ends', r.approval_ends, 'parked_until', ",
+    parked_until!(),
+    ",
     'bought_at', r.bought_at, 'actual_cents', r.actual_cents, 'ended_at', r.ended_at,
     'worth_rating', r.worth_rating, 'worth_note', r.worth_note,
     'worth_dismissed', r.worth_dismissed, 'prior_id', r.prior_id,
@@ -782,7 +794,7 @@ fn diff(old: &Clean, new: &Clean) -> Vec<Value> {
 /// under the current rules, or until the no-buy it was asked in is over
 /// (NOD-74). Any other edit leaves the wait alone, so rules changed since
 /// (NOD-12) or a wait already skipped don't put it back to sleep. One parked
-/// stays so, for at least the new wait. A yes that waits for to-dos was to
+/// stays so, for at least the new wait or that no-buy. A yes that waits for to-dos was to
 /// what it was, so it goes back to be decided (NOD-79).
 pub async fn edit(db: &DbPool, me: &Me, id: i64, draft: &Draft) -> Result<()> {
     let mut tx = db.begin().await?;
@@ -816,7 +828,7 @@ pub async fn edit(db: &DbPool, me: &Me, id: i64, draft: &Draft) -> Result<()> {
              own_decide_after = CASE WHEN $10::int IS NULL THEN own_decide_after
                  WHEN $12 > w.own THEN w.own END,
              parked_until = CASE WHEN state = 'parked' AND $10::int IS NOT NULL
-                 THEN greatest(parked_until, w.own, $12) ELSE parked_until END,
+                 THEN greatest(parked_until, w.own) ELSE parked_until END,
              state = CASE WHEN state = 'parked' THEN state
                  WHEN $10::int IS NULL AND state <> 'todo' THEN state
                  WHEN CASE WHEN $10::int IS NULL THEN decide_after

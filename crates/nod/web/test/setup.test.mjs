@@ -125,7 +125,7 @@ test("a page left while its setup is looked up is not drawn", async (t) => {
     await flush();
     found(undefined);
     await flush();
-    assert.match(page.text(), /signed in as james/);
+    assert.match(page.text(), /Signed in as james/);
   }
 });
 

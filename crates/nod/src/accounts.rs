@@ -1443,7 +1443,8 @@ pub async fn end_other_sessions(db: &DbPool, me: &Me, token: &str) -> Result<u64
 /// The member behind a live session token, with their partner and time
 /// zone, and whether the session was just extended so its cookie should be
 /// sent again. Someone in several households is who they are as `member`, if
-/// one is asked for, or in the one this session shows (NOD-86).
+/// one is asked for, or in the one this session shows (NOD-86), or as they sign
+/// in if they aren't in that one anymore.
 pub async fn session_me(
     db: &DbPool,
     token: &str,
@@ -1461,7 +1462,9 @@ pub async fn session_me(
              WHERE token_hash = $1 AND ((SELECT stale FROM s) OR (SELECT idle FROM s))
          )
          SELECT {ME_COLUMNS}, s.stale
-         FROM s JOIN members m ON m.id = coalesce($5, s.acting_id, s.member_id)
+         FROM s JOIN members m ON m.id = coalesce($5,
+                 (SELECT o.id FROM members o WHERE o.id = s.acting_id
+                      AND o.account_id = s.member_id AND o.left_at IS NULL), s.member_id)
              AND coalesce(m.account_id, m.id) = s.member_id {ME_JOINS}"
     )))
     .bind(common::auth::token_hash(token))

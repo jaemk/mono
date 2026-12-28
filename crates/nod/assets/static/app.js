@@ -799,10 +799,10 @@
       }
     }
 
-    /** The way back from a page under `more`, which there is once there are
-     *  two of them. */
-    function backToMore() {
-      return nav(me.partner ? BASE + "/more" : HOME, "back", { class: "back" });
+    /** The top of a page under `more`: the way back, to where `more` is once
+     *  there are two of them, and which page it is. */
+    function pageTop(title) {
+      return [nav(me.partner ? BASE + "/more" : HOME, "back", { class: "back" }), el("h1", { class: "lede" }, title)];
     }
 
     function setCount(n) {
@@ -1174,10 +1174,7 @@
       if (turn !== seq) return undefined;
       if (here && info.account) return joinAsPage(token, info, here);
       if (here) {
-        return notForYou(here, here.partner && !info.own ? `You share nod with ${here.partner.name} already, and an invite is for someone who isn't in it yet.`
-          // absent from a server a deploy hasn't reached yet
-          : info.own === false ? `${info.from} invited you, and you have a household of your own here. To join theirs instead, delete your account, then open this link again.`
-            : "This invite is for your partner. Send them the link, or sign out in account to use it here.");
+        return notForYou(here, "This invite is for your partner. Send them the link, or sign out in account to use it here.");
       }
       const emailed = await mails();
       if (turn !== seq) return undefined;
@@ -1547,7 +1544,7 @@
       return r.state === "waiting" && Boolean(r.todo_check && r.todos) && r.todos.every((t) => t.done);
     }
 
-    /** What a "yes, once..." waits for: "once it's done, 1 of 2 so far". */
+    /** What a "yes, after..." waits for: "once it's done, 1 of 2 so far". */
     function onceText(r) {
       const n = r.todos.length;
       return `once it's done${n > 1 ? `, ${r.todos.filter((t) => t.done).length} of ${n} so far` : ""}`;
@@ -2258,7 +2255,7 @@
       later.addEventListener("click", () => toggle("later"));
       const no = el("button", { class: "btn no", "data-act": "no" }, "no");
       no.addEventListener("click", () => toggle("no"));
-      const ask = el("button", { class: "btn quiet", "data-act": "ask" }, "ask");
+      const ask = el("button", { class: "btn quiet", "data-act": "ask" }, "question");
       ask.addEventListener("click", () => toggle("ask"));
 
       const amount = input({ inputmode: "decimal", value: priceInput(r.price_cents), "aria-label": "Approve up to" });
@@ -2280,7 +2277,7 @@
       // once what was asked is marked done, what's left is whether it is
       // (NOD-79)
       const back = checking(r);
-      const once = el("button", { class: "btn", "data-act": back ? "not_done" : "once" }, back ? "not done yet" : "yes, once...");
+      const once = el("button", { class: "btn", "data-act": back ? "not_done" : "once" }, back ? "not done yet" : "yes, after...");
       once.addEventListener("click", () => toggle(back ? "not_done" : "once"));
       if (back) drawers.not_done = notDoneDrawer(r, wrap, after);
       else drawers.once = onceDrawer(r, (body, b) => decide(body, b, "nodding", () => `Yes, once that's done. ${p} sees what to do.`));
@@ -2814,6 +2811,7 @@
         if (!r.mine || r.next_id) return go(`${BASE}/r/${r.id}`, true);
         const cents = Number(route.params.get("cents")) || null;
         return show(nav(`${BASE}/r/${r.id}`, "back", { class: "back" }),
+          el("h1", { class: "lede" }, "Ask again"),
           going(r) ? el("p", { class: "resumed" }, `You keep ${r.title} at ${perText(r.renew_cents, r.every)} until this is approved and you start it.`) : null,
           askForm(rr, { r, again: true, cents }));
       }
@@ -3266,7 +3264,7 @@
         open && toward(r) ? el("p", { class: "sub toward" }, `Not buying it puts ${toward(r)}.`) : null,
         worth,
         requestActions(r, wrap, reload)));
-      const text = lines({ id: "comment", maxlength: "1000", placeholder: "comment", "aria-label": "Comment" });
+      const text = lines({ id: "comment", maxlength: "1000", placeholder: "add a comment", "aria-label": "Comment" });
       const send = el("button", { class: "btn small", type: "submit" }, "send");
       onEnter(text, send);
       // still there after deciding, or looking at another page
@@ -3321,7 +3319,7 @@
       const body = el("tbody", {});
       const addTier = (t) => {
         const floor = input({ class: "floor", inputmode: "decimal", value: priceInput(t.floor_cents), "aria-label": "From" });
-        const rm = el("button", { class: "link-btn", type: "button", "aria-label": "Remove tier" }, "remove");
+        const rm = el("button", { class: "link-btn", type: "button", "aria-label": "Remove this wait" }, "remove");
         const row = el("tr", {}, el("td", {}, "$ ", floor), el("td", {}, waitSelect(t.wait_hours)), el("td", {}, rm));
         rm.addEventListener("click", () => {
           row.remove();
@@ -3330,7 +3328,7 @@
         body.append(row);
       };
       rules.tiers.forEach(addTier);
-      const add = el("button", { class: "btn small quiet", type: "button" }, "add tier");
+      const add = el("button", { class: "btn small quiet", type: "button" }, "add a wait");
       add.addEventListener("click", () => {
         const floors = [...body.querySelectorAll(".floor")].map((i) => parseDollars(i.value) || 0);
         addTier({ floor_cents: floors.length ? Math.max(...floors) * 2 : 5000, wait_hours: 24 });
@@ -3342,22 +3340,22 @@
       const buys = input({ name: "buys", inputmode: "numeric", placeholder: "off", "aria-label": "Purchase limit", value: limit ? String(limit.count) : "" });
       const period = el("select", { name: "period", "aria-label": "Purchase limit period" },
         PERIODS.map((x) => el("option", { value: x, selected: x === (limit ? limit.period : "month") }, "a " + x)));
-      const slack = input({ name: "slack", inputmode: "numeric", value: String(rules.slack_pct), "aria-label": "Price slack" });
+      const slack = input({ name: "slack", inputmode: "numeric", value: String(rules.slack_pct), "aria-label": "Can go over by" });
       const days = APPROVAL_DAYS.includes(rules.approval_days) ? APPROVAL_DAYS : [...APPROVAL_DAYS, rules.approval_days].sort((a, b) => a - b);
-      const approval = el("select", { name: "approval", "aria-label": "Approval lasts" },
+      const approval = el("select", { name: "approval", "aria-label": "A yes lasts" },
         days.map((d) => el("option", { value: String(d), selected: d === rules.approval_days }, daysText(d))));
       const save = el("button", { class: "btn yes", type: "submit" }, "save");
       const f = el("form", { id: "rules-form" }, el("div", { class: "panel" },
-        el("div", { class: "setting" }, el("span", { class: "k" }, "Ask over", el("small", {}, "at or under this, no request needed")),
+        el("div", { class: "setting" }, el("span", { class: "k" }, "Ask over", el("small", {}, "what costs this or less needs no asking")),
           el("span", { class: "price-in" }, askOver)),
-        el("div", { class: "setting block" }, el("span", { class: "k" }, "Cooling off", el("small", {}, "how long a request waits before you can say yes; under the lowest tier, no wait")),
+        el("div", { class: "setting block" }, el("span", { class: "k" }, "Cooling off", el("small", {}, "how long a request waits before you can say yes; what costs less than the first amount doesn't wait")),
           el("table", { class: "tiers" }, el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "from"), el("th", { scope: "col" }, "waits"), el("td", {}))), body), add),
         el("div", { class: "setting" }, el("span", { class: "k" }, "Monthly allowance", el("small", {}, "blank for none")),
           el("span", { class: "price-in" }, allowance)),
         el("div", { class: "setting" }, el("span", { class: "k" }, "Purchase limit", el("small", {}, "blank for none; small buys count")),
           el("span", { class: "limit" }, buys, period)),
-        el("div", { class: "setting" }, el("span", { class: "k" }, "Price slack", el("small", {}, "how far over the approved amount is fine")), el("span", { class: "pct-in" }, slack)),
-        el("div", { class: "setting" }, el("span", { class: "k" }, "Approval lasts"), approval)),
+        el("div", { class: "setting" }, el("span", { class: "k" }, "Can go over by", el("small", {}, "for when it costs more than you said yes to")), el("span", { class: "pct-in" }, slack)),
+        el("div", { class: "setting" }, el("span", { class: "k" }, "A yes lasts", el("small", {}, "how long there is to buy it")), approval)),
         el("div", { class: "form-actions" }, save));
       f.addEventListener("input", () => unsaved(f));
       f.addEventListener("submit", (e) => {
@@ -3369,7 +3367,7 @@
         for (const row of body.querySelectorAll("tr")) {
           const from = row.querySelector(".floor");
           const floor = parseDollars(from.value);
-          if (floor === null) return wrong("Each tier needs an amount, like 50.", from);
+          if (floor === null) return wrong("Each wait needs an amount, like 50.", from);
           tiers.push({ floor_cents: floor, wait_hours: Number(row.querySelector("select").value) });
         }
         let allow = null;
@@ -3379,7 +3377,7 @@
         }
         const most = buys.value.trim();
         if (most && !/^0*[1-9]\d*$/.test(most)) return wrong("Type a purchase limit, like 3, or leave it blank.", buys);
-        if (!/^\d+$/.test(slack.value.trim())) return wrong("Type the price slack as a whole percent, like 10.", slack);
+        if (!/^\d+$/.test(slack.value.trim())) return wrong("Type how far it can go over as a whole percent, like 10.", slack);
         return act(async () => {
           const v = await api("POST", "/rules", { ask_over_cents: ask, tiers, allowance_cents: allow,
             buy_limit: most ? { count: Number(most), period: period.value } : null, slack_pct: Number(slack.value), approval_days: Number(approval.value) });
@@ -3397,8 +3395,8 @@
         row("Cooling off", rules.tiers.length ? rules.tiers.map((t) => el("div", {}, `${waitText(t.wait_hours)} from ${dollars(t.floor_cents)}`)) : "no wait"),
         row("Monthly allowance", rules.allowance_cents === null ? "none" : dollars(rules.allowance_cents)),
         row("Purchase limit", rules.buy_limit ? `${rules.buy_limit.count} a ${rules.buy_limit.period}` : "none"),
-        row("Price slack", rules.slack_pct + "%"),
-        row("Approval lasts", daysText(rules.approval_days)));
+        row("Can go over by", rules.slack_pct + "%"),
+        row("A yes lasts", daysText(rules.approval_days)));
     }
 
     /** Whose purchases are sorted into what, for either of us to change
@@ -3597,7 +3595,7 @@
         say(`Time zone set to ${here}.`);
         await render();
       }, useHere));
-      return show(backToMore(),
+      return show(pageTop("Settings"),
         rr ? [
           el("section", { class: "group first" }, el("h2", {}, `Rules for ${p}`, el("small", {}, "you set these")), rulesForm(rr.partner)),
           el("section", { class: "group" }, el("h2", {}, "My rules", el("small", {}, `${p} sets these`)),
@@ -3713,24 +3711,31 @@
         me ? null : el("nav", { class: "links" }, nav(BASE + "/sign-in", "sign in to nod"), aboutLink("what nod is"))));
     }
 
+    /** The button `opener`, whose id begins with `name`, and `form`, which
+     *  takes its place once it's pressed. */
+    function folded(name, opener, form) {
+      const open = el("button", { class: "btn small", type: "button", id: name + "-btn" }, opener);
+      const button = el("p", {}, open);
+      form.hidden = true;
+      open.addEventListener("click", () => {
+        button.hidden = true;
+        form.hidden = false;
+        form.querySelector("input").focus();
+      });
+      return [button, form];
+    }
+
     /** The button `opener`, which asks for the password and then does `send`
      *  with it from the button `sender`. Their ids begin with `name`. */
     function withPassword(name, opener, sender, send) {
       const password = input({ name: "password", type: "password", autocomplete: "current-password", required: true });
-      const form = el("form", { class: "form", id: name + "-form", hidden: true }, field("Your password", password),
+      const form = el("form", { class: "form", id: name + "-form" }, field("Your password", password),
         el("div", { class: "form-actions" }, sender));
-      const open = el("button", { class: "btn small", type: "button", id: name + "-btn" }, opener);
-      const button = el("p", {}, open);
-      open.addEventListener("click", () => {
-        button.hidden = true;
-        form.hidden = false;
-        password.focus();
-      });
       form.addEventListener("submit", (e) => {
         e.preventDefault();
         act(() => send(password.value), sender);
       });
-      return [button, form];
+      return folded(name, opener, form);
     }
 
     /** Make a recovery code, given the password; `has` says there is one it
@@ -3776,18 +3781,7 @@
           await render();
           say("Code sent.");
         });
-        if (address || pending) {
-          const open = el("button", { class: "btn small", type: "button", id: "email-btn" }, "use another address");
-          const opener = el("p", {}, open);
-          add.hidden = true;
-          open.addEventListener("click", () => {
-            opener.hidden = true;
-            add.hidden = false;
-            to.focus();
-          });
-          parts.push(opener);
-        }
-        parts.push(add);
+        parts.push(folded("email", address || pending ? "use another address" : "add an address", add));
       }
       if (address) {
         parts.push(withPassword("email-remove", "remove it", el("button", { class: "btn no", type: "submit" }, "remove the address"), async (password) => {
@@ -3822,14 +3816,7 @@
         const text = homeName(h);
         return el("div", { class: "setting" }, el("span", { class: "k" }, text[0].toUpperCase() + text.slice(1), el("small", {}, `as ${h.member.name}`)), go);
       });
-      const form = el("form", { class: "form", id: "another-form", hidden: true }, anotherFields(password), submitButton("start it"));
-      const open = el("button", { class: "btn small", type: "button", id: "another-btn" }, "start another household");
-      const opener = el("p", {}, open);
-      open.addEventListener("click", () => {
-        opener.hidden = true;
-        form.hidden = false;
-        form.elements.name.focus();
-      });
+      const form = el("form", { class: "form", id: "another-form" }, anotherFields(password), submitButton("start it"));
       form.addEventListener("submit", (e) => {
         e.preventDefault();
         act(async () => enter(await api("POST", "/household/another", { ...anotherValues(form), tz: deviceTz() })), form.querySelector("[type=submit]"));
@@ -3837,7 +3824,7 @@
       return el("section", { class: "group", id: "households" }, el("h2", {}, "Households"), el("div", { class: "panel" }, rows),
         el("p", {}, rows.length > 1 ? "Each is separate, and the people in one can't see that you're in another."
           : "You can share nod with someone else too, in a household of its own. Start one and invite them, or open their invite here. Each is separate, and the people in one can't see that you're in another."),
-        rows.length < most ? [opener, form] : el("p", { class: "hint" }, `You can be in ${most} at most.`));
+        rows.length < most ? folded("another", "start another household", form) : el("p", { class: "hint" }, `You can be in ${most} at most.`));
     }
 
     /** Whether my partner can make a link that sets my password (NOD-38), in
@@ -3934,7 +3921,7 @@
       const pw = el("form", { class: "form", id: "password-form" },
         field("Current password", input({ name: "current", type: "password", autocomplete: "current-password" })),
         field("New password", input({ name: "new", type: "password", minlength: "8", autocomplete: "new-password" }), PASSWORD_HINT),
-        el("div", { class: "form-actions" }, el("button", { class: "btn", type: "submit" }, "change password")));
+        el("div", { class: "form-actions" }, el("button", { class: "btn", type: "submit" }, "save new password")));
       pw.addEventListener("submit", (e) => {
         e.preventDefault();
         act(async () => {
@@ -3944,7 +3931,7 @@
           if (v.recovery_code) codePage(v.recovery_code, () => render(), true);
           else await render();
           say(`Password changed. Other devices are signed out${agents.length ? ", and agents disconnected" : ""}.`);
-        }, pw.querySelector("button"));
+        }, pw.querySelector("[type=submit]"));
       });
       const devices = el("div", { class: "panel", id: "devices" }, a.devices.map((d) => {
         const end = d.current ? el("span", { class: "hint" }, "this device") : el("button", { class: "btn small quiet", type: "button" }, "sign out");
@@ -3961,7 +3948,7 @@
         say(v.ended === 1 ? "Signed out 1 device." : `Signed out ${v.ended} devices.`);
         await render();
       }, others));
-      const signOut = el("button", { class: "btn no", type: "button", id: "sign-out" }, "sign out");
+      const signOut = el("button", { class: "btn small no", type: "button", id: "sign-out" }, "sign out");
       signOut.addEventListener("click", () => act(async () => {
         await endSession();
         setCount(0);
@@ -3983,11 +3970,12 @@
         button.addEventListener("click", () => act(() => makeReset(), button));
         reset = el("p", {}, button);
       }
-      return show(backToMore(),
-        el("section", { class: "group first" }, el("h2", {}, "Name", el("small", {}, `${homes.length > 1 ? "in this household, " : ""}signed in as ${a.member.username}`)), nameForm),
+      return show(pageTop("Account"),
+        el("div", { class: "panel" }, el("div", { class: "setting" }, el("span", { class: "k" }, `Signed in as ${a.member.username}`), signOut)),
+        el("section", { class: "group" }, el("h2", {}, "Name", homes.length > 1 ? el("small", {}, "in this household") : null), nameForm),
         // absent from a server a deploy hasn't reached yet
         a.households ? homesGroup(a.password, a.max_households) : null,
-        el("section", { class: "group" }, el("h2", {}, "Password"), pw),
+        el("section", { class: "group" }, el("h2", {}, "Password"), folded("password", "change password", pw)),
         // absent from a server a deploy hasn't reached yet
         a.recovery === undefined ? null : recoveryGroup(a.recovery),
         // null too where email is off
@@ -3996,7 +3984,6 @@
         reset ? el("section", { class: "group" }, el("h2", {}, `${a.partner.name} forgot their password?`), reset, resetOut) : null,
         el("section", { class: "group" }, el("h2", {}, "Devices"), devices, el("p", {}, others)),
         a.agent_url ? agentsGroup(agents, a.agent_url) : null,
-        el("p", { class: "center apart" }, signOut),
         dataGroup(),
         // absent from a server a deploy hasn't reached yet
         a.former === undefined ? null : homes.length > 1 ? leaveThisGroup() : leaveGroup());
@@ -4093,7 +4080,7 @@
         return find();
       });
       const any = d.requests.length || d.small_buys.length || (d.bought_for || []).length;
-      return show(backToMore(), me.partner ? switcher : null, any || q ? form : null, found);
+      return show(pageTop("History"), me.partner ? switcher : null, any || q ? form : null, found);
     }
 
     function historyLists(d, who, q, older) {
@@ -4119,7 +4106,7 @@
         more.requests ? older() : null,
         group(`Bought for ${who === "me" ? p : "you"}`, `counted as ${who === "me" ? "yours" : `${p}'s`}`, boughtFor),
         more.bought_for ? older() : null,
-        small.length ? el("section", { class: "group" }, el("h2", {}, "Small buys", el("small", {}, "under the ask-over amount")),
+        small.length ? el("section", { class: "group" }, el("h2", {}, "Small buys", el("small", {}, "no asking needed")),
           el("ul", { class: "smalls" }, small)) : null,
         more.small_buys ? older() : null,
         d.requests.length || boughtFor.length || small.length ? null
@@ -4161,8 +4148,7 @@
           await render();
         }, remove);
       });
-      return show(backToMore(),
-        el("h1", { class: "lede" }, "Saving for something"),
+      return show(pageTop("Saving for something"),
         el("p", {}, g ? `What you ask for and don't buy counts toward it, since ${dateText(g.started)}.`
           : "What you ask for and don't buy counts toward it, from the day you set it."),
         goalLine(g, true), f, remove ? el("p", { class: "center" }, remove) : null,
@@ -4253,8 +4239,7 @@
           el("span", { class: "amt" }, n.member_id === me.member.id ? "you" : p));
       });
       const set = [status(d.no_buy), status(d.partner_no_buy, p)].filter(Boolean);
-      return show(backToMore(),
-        el("h1", { class: "lede" }, "No-buy"),
+      return show(pageTop("No-buy"),
         el("p", {}, "Days in which one or both of you mean to buy nothing. What is asked for waits until they're over, and the other one can skip that wait for something needed."),
         el("p", { class: "hint" }, "Subscriptions renew as usual, and approvals last until at least a week after."),
         set.length ? el("section", { class: "group" }, set) : null,
@@ -4285,7 +4270,7 @@
         // whole dollars, as in the table under it
         const whole = (cents) => dollars(Math.round(cents / 100) * 100);
         figure.replaceChildren(el("span", {}, el("b", {}, whole(total(m))), ` spent in ${label(m.month)}`),
-          ...(m.bought_cents && m.small_cents ? [" ", el("span", { class: "part" }, `${whole(m.small_cents)} small`)] : []));
+          ...(m.bought_cents && m.small_cents ? [" ", el("span", { class: "part" }, `${whole(m.small_cents)} in small buys`)] : []));
       };
       pick(months[months.length - 1], columns[columns.length - 1]);
       return el("div", { class: "chart" }, figure,
@@ -4312,14 +4297,13 @@
         return t;
       }, { approved: 0, refused: 0, withdrawn: 0 });
       const total = decided.approved + decided.refused + decided.withdrawn;
-      const share = (n) => (total ? Math.round((n / total) * 100) + "%" : "-");
       return el("section", { class: "group" }, el("h2", {}, name),
-        el("p", { class: "sub" }, total ? `Of ${total} ended requests: ${share(decided.approved)} approved, ${share(decided.refused)} no, ${share(decided.withdrawn)} withdrawn.`
-          : "No ended requests in the last year."),
+        el("p", { class: "sub" }, total ? `In the last year: ${decided.approved} approved, ${decided.refused} turned down, ${decided.withdrawn} withdrawn.`
+          : "Nothing decided in the last year."),
         spentChart(name, s.months, label),
         quiet ? null : el("table", { class: "stats" },
           el("thead", {}, el("tr", {}, el("th", { scope: "col" }, "month"), el("th", { scope: "col" }, "bought"),
-            el("th", { scope: "col" }, "small"), el("th", { scope: "col" }, "not spent"))),
+            el("th", { scope: "col" }, "small buys"), el("th", { scope: "col" }, "not spent"))),
           el("tbody", {}, months.map((m) => el("tr", {}, el("th", { scope: "row" }, label(m.month)),
             el("td", {}, whole(m.bought_cents)), el("td", {}, whole(m.small_cents)), el("td", {}, whole(m.kept_cents)))))),
         s.categories.length ? el("table", { class: "stats" },
@@ -4331,7 +4315,7 @@
     async function statsPage() {
       const s = await load("/stats");
       if (!s) return undefined;
-      return show(backToMore(), statsFor("You", s.mine), s.partner ? statsFor(partnerName(), s.partner) : null);
+      return show(pageTop("Stats"), statsFor("You", s.mine), s.partner ? statsFor(partnerName(), s.partner) : null);
     }
 
     async function giftsPage() {
@@ -4341,8 +4325,7 @@
       const rows = g.requests.map((r) => tag(r, r.state === "parked" ? "not now" : endedMeta(r), null, giftButton(r, () => render())));
       // absent from a server a deploy hasn't reached yet
       const wants = (g.wants || []).map((w) => wantTag(w, [wantShop(w), giftButton(w, () => render(), "/wants/" + w.id)]));
-      return show(backToMore(),
-        el("h1", { class: "lede" }, `Gift ideas for ${p}`),
+      return show(pageTop(`Gift ideas for ${p}`),
         el("p", { class: "hint" }, `${p} never sees what you mark.`),
         group(`${p} wants`, "not asked for", wants),
         group("Asked for", "and didn't buy", rows),
@@ -4473,8 +4456,7 @@
         f.elements.title.focus();
       });
       slot.append(rows.length ? open : wantForm(null, added));
-      return show(backToMore(),
-        el("h1", { class: "lede" }, "Things you want"),
+      return show(pageTop("Things you want"),
         el("p", {}, `Nothing here is asked for until you ask. ${partnerName()} sees it with their gift ideas.`),
         slot, rows.length ? el("div", { class: "tags wants" }, rows) : null);
     }
