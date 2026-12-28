@@ -201,11 +201,34 @@ A request has a title (1-120 characters), price, how often it is paid (NOD-54), 
 2000 characters, shown as a button that names the shop's host and opens it in a new tab, never fetched by the server), and
 answers to: why now (required, 1-500 characters), what it replaces (optional, at most 200),
 how often it will be used (daily, weekly, monthly, rarely), and whether it could be used or
-borrowed (yes, no, didn't check). Categories are a fixed list: clothes, tech, hobby, home, books,
-media, food and drink, health, other. The ask form adds the `https://` to a web address typed
+borrowed (yes, no, didn't check). The category is one of the requester's own (NOD-85). It can be for a few
+things at once (NOD-84). The ask form adds the `https://` to a web address typed
 without it, takes the link out of text pasted with one in it, and refuses anything else as a link.
 The very same ask sent again within 5 minutes, while the first is still cooling or waiting, is the
 same request and not a second one.
+
+### NOD-84
+A request can be for 2 to 20 items, each with a title (1-120 characters) and optionally a price and a link,
+checked as the request's own are (NOD-13). They are decided on, waited for, and bought together: the request
+has one title, one price for all of it, which the rules go by, and one answer, and it counts as one purchase.
+The price need not be what the items come to, as with shipping, and where every item has a price and it isn't, the
+card says what they come to.
+
+On the form, `add another item` makes what is typed so far the first item. The total follows the prices, keeping
+what was added to them, and the title can be left out, which names it after the items: "Tent and Stove", "Tent and 2
+more". With all but one taken away it is a request for one thing again. The card to decide on and the request's
+page list the items, each with its price and a button to its shop. Where requests are listed, one says how many
+items it has, and an approved one whose links are only the items' has `see the shops`, which opens its page. The
+history of an edit has what the items were, without their links.
+
+### NOD-85
+Each member has a list of categories for what they ask for and log (NOD-20): 1 to 20 names of at most 30
+characters, no two alike but for case. It starts as clothes, tech, hobby, home, books, media, food and drink,
+health, and other. Either member can add to, rename in, and remove from their own list and their partner's, in
+settings (NOD-35). A member is notified (NOD-27) when their partner changes theirs. A renamed category
+takes along what was asked for and logged in it. What was in a removed one stays in it, in the stats too, and a
+request can keep it when it is edited or asked again. A change says only what to add, rename, and remove, so two
+made at the same time both count.
 
 ### NOD-14
 A request moves through these states:
@@ -214,7 +237,7 @@ A request moves through these states:
 |-------|---------|------|
 | cooling | asked, waiting out its cooling off | waiting, refused, withdrawn, bought (NOD-59) |
 | waiting | the approver can decide | approved, todo, refused, parked, withdrawn, bought (NOD-59) |
-| todo | yes, once the requester has done some things (NOD-79) | approved, waiting, refused, parked, withdrawn, bought (NOD-59) |
+| todo | yes, once the requester has done some things (NOD-79) | approved, waiting, cooling (NOD-15), refused, parked, withdrawn, bought (NOD-59) |
 | parked | "not now", until a date | waiting, withdrawn, bought (NOD-59) |
 | approved | may be bought | bought, expired, withdrawn, waiting (NOD-18) |
 | bought | done | returned, approved (NOD-46), or where it was (NOD-59) |
@@ -228,10 +251,13 @@ a request whose `decide_after` has passed moves from cooling to waiting within a
 wait starts in waiting.
 
 ### NOD-15
-While cooling or waiting, the requester can edit every field. A price edit sets `decide_after`
-from the original asked time and the new price's wait; any other edit leaves the wait and state as
-they are. Edits are listed in the request's history
-with the old and new values; of a link, why now, and what it replaces only the old one, as the card
+Until it is approved or refused (while cooling, waiting, todo, or parked) the requester can edit every
+field, from its page and from an `edit` on `mine`. A price edit sets `decide_after`
+from the original asked time and the new price's wait; any other edit leaves the wait as
+it is. A parked request stays parked, until the new wait is over if that is later. The yes of one in todo (NOD-79) was
+to what it was, so an edit takes it back: the approver is notified and decides again, and the form says so first. Saving
+without a change does nothing. Edits are listed in the request's history
+with the old and new values; of a link, why now, what it replaces, and the items (NOD-84) only the old one, as the card
 has the new. Withdrawing is allowed from any state before bought and can't be
 undone.
 
@@ -285,7 +311,7 @@ approver picks what happens when all of it is marked done:
   the history that yes is theirs.
 
 The requester marks each one done, or not done after all, on `mine` and on the request's page. The last one
-asks first when it gets them the yes. While something is left, the request can't be edited, and the approver
+asks first when it gets them the yes. While something is left, an edit of the request takes the yes back (NOD-15), and the approver
 can change the list, or say yes anyway, or decide otherwise. What stays on a changed list, by its text, stays
 marked done, and there has to be something left on it. A yes to a request with something left has to say so, and is refused (409
 `changed`) if it doesn't, as when the requester took back a mark since.
@@ -442,7 +468,7 @@ looked at meanwhile.
 ### NOD-63
 The history page lists a member's ended requests, what they bought for the other (NOD-59), and small
 buys, newest first, 100 of each, with `show older` under each that has more, up to 2,000. Typing in its
-search box narrows all three to titles with every word typed, in any order and ignoring case. What is looked for
+search box narrows all three to titles, those of a request's items (NOD-84) included, with every word typed, in any order and ignoring case. What is looked for
 is in the page's address, so going back returns to it, and it carries over between the two members'
 histories.
 
@@ -528,7 +554,8 @@ A member is notified when:
 - a comment is added by their partner
 - their approval ends in 2 days
 - a request of theirs is due for "worth it?"
-- their rules changed
+- their rules changed, or their categories (NOD-85)
+- a partner's request was edited after their "yes, once..." (NOD-15)
 - their partner skipped the wait on their request
 - their partner joined the household, or left it (NOD-76)
 - their partner took back a decision on their request (NOD-40)
@@ -562,8 +589,8 @@ Push messages carry no payload. The service worker, on a push, fetches `GET
 /nod/api/notifications` with the device's session cookie and shows each notification that device
 hasn't shown (each subscription keeps its own place, starting after the newest notification when
 it subscribes), and marks them seen. If the fetch fails it shows one notification saying to open
-nod. It also tells open nod pages, which refresh. A tap opens the request (or the rules page for a
-rule change or a partner joining, the stats for a recap, the page of no-buys for one of those, the
+nod. It also tells open nod pages, which refresh. A tap opens the request (or the settings for a
+change of rules or categories or a partner joining, the stats for a recap, the page of no-buys for one of those, the
 account page for an app that was connected, a reset link, or an email address, or the first page for a partner who left) in an open nod window, or a new one. The
 push service never sees request contents. Each notification is pushed once to every device of its
 member subscribed when it is claimed. Pushes are of high urgency and share one topic, so one a push
@@ -618,7 +645,7 @@ name, which both members see. When it decides on what the partner asked for, tak
 its wait, gives it more time, or marks it bought for them, the member is notified too, with what was
 approved or paid, in case that isn't what they wanted. The title of that says what was done in nod's
 own words, and under it are the request's title and the app's name, in quotes, as others chose those.
-The member is notified the same way when it changes their partner's rules (NOD-10), or sets, ends, or calls
+The member is notified the same way when it changes their partner's rules (NOD-10) or categories (NOD-85), or sets, ends, or calls
 off a no-buy (NOD-74), with what changed or the days.
 
 ### NOD-68
@@ -661,6 +688,7 @@ device's own notifications:
 |-------|----------|
 | `overview`, `get_request`, `history`, `list_wants`, `stats` | reading both members' requests, purchases, wants, and stats, with the member's rules and spending, what they are saving for, and what the home page asks them |
 | `get_rules`, `set_partner_rules`, `set_time_zone` | both members' rules, and changing the partner's |
+| `change_categories` | either member's categories (NOD-85), which `get_rules` has |
 | `no_buys`, `set_no_buy`, `end_no_buy` | no-buys (NOD-74) |
 | `ask_for`, `edit_request`, `withdraw_request`, `nudge`, `send_back`, `mark_todo` | the member's own requests |
 | `decide`, `undo_decision`, `skip_wait`, `not_done_yet` | the partner's requests |
@@ -715,7 +743,7 @@ each to-do to tick), waiting on
 again). What happens soonest comes first in each open group, and what ended last in the last one.
 Each group hides when empty. A request opens from anywhere on it but its buttons. An approved one says
 where it is sold and has a button that opens the shop, if it has a link, and one to say it was
-bought, which opens its page at what it cost. During a no-buy the approved group doesn't say to go buy.
+bought, which opens its page at what it cost. One waiting, cooling, or parked has an `edit` (NOD-15). During a no-buy the approved group doesn't say to go buy.
 
 ### NOD-71
 Someone who has never asked for anything sees "getting started" at the top of `mine` for the first 14
@@ -733,7 +761,7 @@ name. Without a partner, the invite page links to settings and the account inste
 (NOD-76) to the other pages that are the member's own.
 
 ### NOD-32
-`decide` shows the partner's no-buy (NOD-74), if one is set, and then their waiting requests oldest first as full cards: title, price, link,
+`decide` shows the partner's no-buy (NOD-74), if one is set, and then their waiting requests oldest first as full cards: title, price, link, items (NOD-84),
 category, the answers (NOD-13; why now as it was written, the rest as short sentences), how long ago it was asked, the to-dos done for it with a `not done yet` (NOD-79), the last thing said (NOD-45), the partner's allowance and
 purchase limit with this request added, the decision buttons (NOD-17), and `buy it for <partner>` (NOD-59). Under them, the partner's cooling requests are
 listed with time left and a `no`, `skip the wait`, and `buy it for <partner>` on each. `no` always opens a note first, so
@@ -768,7 +796,8 @@ allows for the viewing member.
 
 ### NOD-35
 Settings has: rules for <partner> (editable), my rules (read only, with the change list from
-NOD-12), notifications for this device, the household time zone, and the account (NOD-9).
+NOD-12), both members' categories (NOD-85), notifications for this device, the household time zone, and the
+account (NOD-9).
 
 ### NOD-36
 Stats show, per month for the last 12 months: bought (subscription payments included), not spent (NOD-23), and small buys for each member; the
@@ -804,7 +833,7 @@ No household can take nod away from the others.
   with 429 `slow_down`.
 - A member's agents may be given new tokens 60 times at once and once more each 5 minutes, per machine.
   More is refused with 429 `slow_down`.
-- A request's body is at most 64 KiB, and more is refused with 413.
+- A request's body is at most 128 KiB, and more is refused with 413.
 - No password is hashed for an invite or reset link that doesn't work.
 - A member has at most 200 open requests, asks for at most 100 things and logs at most 200 small buys
   in 24 hours, and has at most 500 wants on their list, with the 100 last taken off it kept to put

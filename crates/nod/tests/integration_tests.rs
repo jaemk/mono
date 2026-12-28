@@ -246,7 +246,7 @@ async fn test_only_so_much_is_read_of_a_request() {
     let state = get_state().await;
     let (james, alex) = household(&state).await;
     let hat = id(&ask(&james, "hat", 2_000).await);
-    let long = json!({ "text": "a".repeat(70_000) });
+    let long = json!({ "text": "a".repeat(140_000) });
     act(&alex, hat, "comment", long.clone())
         .await
         .assert_status(StatusCode::PAYLOAD_TOO_LARGE);
@@ -1801,6 +1801,182 @@ async fn test_yes_is_to_the_request_as_it_was_shown() {
     assert_eq!(v["state"], "approved");
 }
 
+/// A tent and a stove in one request, for `cents` in all.
+fn camping(cents: i64) -> Value {
+    let mut d = draft("Camping", cents);
+    d["items"] = json!([
+        { "title": " Tent ", "price_cents": 2_500, "link": "https://rei.test/tent" },
+        { "title": "Stove", "link": " " },
+    ]);
+    d
+}
+
+#[tokio::test]
+async fn test_a_request_can_be_for_a_few_things() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let asked: Value = post(&james, "/api/requests", camping(4_000)).await.json();
+    let trip = id(&asked);
+    let both = json!([
+        { "title": "Tent", "price_cents": 2_500, "link": "https://rei.test/tent" },
+        { "title": "Stove", "price_cents": null, "link": null },
+    ]);
+    assert_eq!(asked["items"], both);
+    // the price is what's decided on, whatever they come to
+    assert_eq!(asked["price_cents"], 4_000);
+    assert_eq!(home(&alex).await["decide"][0]["items"], both);
+    assert_eq!(notes(&alex).await[0]["title"], "James asked for Camping");
+    // sent twice, it's the same one, and with other things it isn't
+    let twice: Value = post(&james, "/api/requests", camping(4_000)).await.json();
+    assert_eq!(id(&twice), trip);
+    let mut other = camping(4_000);
+    other["items"][1]["title"] = json!("Lamp");
+    let other: Value = post(&james, "/api/requests", other).await.json();
+    assert_ne!(id(&other), trip);
+    let hat = ask(&james, "hat", 2_000).await;
+    assert_eq!(hat["items"], Value::Null);
+
+    for (items, why) in [
+        (
+            json!([{ "title": "Tent" }]),
+            "a request lists 2 to 20 items, or none when it's for one thing",
+        ),
+        (
+            json!([{ "title": "Tent" }, { "title": "" }]),
+            "each item must be 1-120 characters",
+        ),
+        (
+            json!([{ "title": "Tent" }, { "title": "Stove", "link": "javascript:alert(1)" }]),
+            "link must be a web address starting with https://",
+        ),
+    ] {
+        let mut bad = camping(4_000);
+        bad["items"] = items;
+        let resp = post(&james, "/api/requests", bad).await;
+        resp.assert_status(StatusCode::BAD_REQUEST);
+        assert_eq!(resp.json::<Value>()["message"], why);
+    }
+
+    // an edit that doesn't say keeps them, and the history has what they were
+    let v: Value = act(&james, trip, "edit", draft("Camping trip", 4_000))
+        .await
+        .json();
+    assert_eq!(v["items"], both);
+    assert_eq!(v["events"][1]["data"]["changes"][0]["field"], "title");
+    let seen = v["version"].clone();
+    let mut less = draft("Tent", 2_500);
+    less["items"] = json!([]);
+    let v: Value = act(&james, trip, "edit", less).await.json();
+    assert_eq!(v["items"], Value::Null);
+    let changes = v["events"][2]["data"]["changes"].as_array().unwrap();
+    assert_eq!(
+        changes.last().unwrap(),
+        &json!({ "field": "items", "from": [
+            { "title": "Tent", "price_cents": 2_500 }, { "title": "Stove", "price_cents": null }] })
+    );
+    assert_ne!(v["version"], seen);
+    act(&james, trip, "edit", camping(4_000))
+        .await
+        .assert_status_ok();
+
+    // asked again it's for the same things, unless it says otherwise
+    decide(&alex, trip, json!({ "decision": "no" }))
+        .await
+        .assert_status_ok();
+    let again: Value = act(&james, trip, "again", json!({})).await.json();
+    assert_eq!(again["items"], both);
+    // found by any of them
+    for (q, found) in [("stove", 1), ("stove%20camping", 1), ("stove%20hat", 0)] {
+        let v: Value = james.get(&format!("/api/history?q={q}")).await.json();
+        assert_eq!(v["requests"].as_array().unwrap().len(), found, "{q}");
+    }
+    let copy = everything(&james).await;
+    assert_eq!(copy["requests"][0]["items"][0]["title"], "Tent");
+}
+
+#[tokio::test]
+async fn test_a_yes_once_things_are_done_is_taken_back_by_an_edit() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let pan = id(&ask(&james, "pan", 2_000).await);
+    yes_once(&alex, pan, &["sell a pan", "clean the stove"], false).await;
+    mark(&james, pan, 0, true).await.assert_status_ok();
+    notes(&alex).await;
+
+    // the same again is no change
+    let v: Value = act(&james, pan, "edit", draft("pan", 2_000)).await.json();
+    assert_eq!(v["state"], "todo");
+    assert!(notes(&alex).await.is_empty());
+
+    let v: Value = act(&james, pan, "edit", draft("big pan", 2_000))
+        .await
+        .json();
+    assert_eq!(v["state"], "waiting");
+    let edited = v["events"].as_array().unwrap().last().unwrap();
+    assert_eq!(edited["data"]["was"], "todo");
+    assert_eq!(edited["data"]["state"], "waiting");
+    let n = notes(&alex).await;
+    assert_eq!(titles(&json!(n)), ["James changed big pan"]);
+    assert_eq!(
+        n[0]["body"],
+        "$20. Your yes was to what it was, so decide again."
+    );
+    assert_eq!(n[0]["decide"]["price"], "$20");
+    assert_eq!(titles(&home(&alex).await["decide"]), ["big pan"]);
+    // what was left is off the list, so doing it can't bring the yes back
+    assert_eq!(todos(&v), [("sell a pan", true)]);
+
+    // at a price that sleeps on it, it does before alex decides again
+    yes_once(&alex, pan, &["clean the stove"], false).await;
+    notes(&alex).await;
+    let v: Value = act(&james, pan, "edit", draft("big pan", 21_000))
+        .await
+        .json();
+    assert_eq!(v["state"], "cooling");
+    let n = notes(&alex).await;
+    assert_eq!(
+        n[0]["body"],
+        "$210. Your yes was to what it was. It waits before you decide."
+    );
+    assert_eq!(n[0]["decide"], Value::Null);
+}
+
+#[tokio::test]
+async fn test_a_parked_request_can_be_edited_and_stays_parked() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let hat = id(&ask(&james, "hat", 2_000).await);
+    let parked: Value = decide(&alex, hat, json!({ "decision": "later", "days": 7 }))
+        .await
+        .json();
+    notes(&alex).await;
+    let v: Value = act(&james, hat, "edit", draft("wool hat", 2_000))
+        .await
+        .json();
+    assert_eq!(v["state"], "parked");
+    assert_eq!(v["title"], "wool hat");
+    assert_eq!(v["parked_until"], parked["parked_until"]);
+    // a price with a longer wait than what's left keeps it parked for that
+    let mut rules: Value = alex.get("/api/rules").await.json::<Value>()["partner"].clone();
+    rules["tiers"] = json!([{ "floor_cents": 5_000, "wait_hours": 240 }]);
+    post(&alex, "/api/rules", rules).await.assert_status_ok();
+    let v: Value = act(&james, hat, "edit", draft("wool hat", 6_000))
+        .await
+        .json();
+    assert_eq!(v["state"], "parked");
+    assert_eq!(v["parked_until"], v["decide_after"]);
+    assert!(v["parked_until"].as_str() > parked["parked_until"].as_str());
+    assert!(notes(&alex).await.is_empty(), "alex put it off");
+
+    // nothing with an answer or an end can be edited
+    act(&james, hat, "withdraw", json!({}))
+        .await
+        .assert_status_ok();
+    act(&james, hat, "edit", draft("cap", 6_000))
+        .await
+        .assert_status(StatusCode::CONFLICT);
+}
+
 #[tokio::test]
 async fn test_a_short_approval_is_not_ending_at_once() {
     let state = get_state().await;
@@ -2238,19 +2414,16 @@ async fn test_a_yes_can_wait_for_things_to_be_done_and_checked() {
     assert_eq!(titles(&h["decided"]), ["pan"]);
     assert_eq!(h["decided"][0]["state"], "todo");
 
-    // it's for the one who asked to do, and what was agreed on stays
+    // it's for the one who asked to do
     mark(&alex, pan, 0, true)
         .await
         .assert_status(StatusCode::FORBIDDEN);
-    for (what, body) in [("edit", draft("pans", 3_000)), ("nudge", json!({}))] {
-        let resp = act(&james, pan, what, body).await;
-        resp.assert_status(StatusCode::CONFLICT);
-        let why = &resp.json::<Value>()["message"];
-        assert_eq!(
-            why,
-            "this request is waiting for something to be done first"
-        );
-    }
+    let resp = act(&james, pan, "nudge", json!({})).await;
+    resp.assert_status(StatusCode::CONFLICT);
+    assert_eq!(
+        resp.json::<Value>()["message"],
+        "this request is waiting for something to be done first"
+    );
     act(&james, pan, "bought", json!({}))
         .await
         .assert_status(StatusCode::CONFLICT);
@@ -2552,6 +2725,134 @@ async fn test_rules_are_set_by_the_partner_and_listed() {
     post(&james, "/api/requests", draft("gum", 2_000))
         .await
         .assert_status(StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn test_either_changes_what_each_ones_purchases_are_sorted_into() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let lists = async |server: &TestServer| {
+        let v: Value = server.get("/api/rules").await.json();
+        v["categories"].clone()
+    };
+    let before = lists(&james).await;
+    assert_eq!(before["mine"], json!(nod::categories::DEFAULTS));
+    assert_eq!(before["partner"], before["mine"]);
+
+    let lens = id(&ask(&james, "lens", 2_000).await);
+    let theirs = id(&ask(&alex, "phone", 2_000).await);
+    let gum = json!({ "title": "gum", "price_cents": 300, "category": "tech" });
+    post(&james, "/api/small-buys", gum)
+        .await
+        .assert_status_ok();
+    notes(&alex).await;
+    notes(&james).await;
+
+    // his own, which he isn't told about, and neither is alex
+    let body = json!({ "add": ["garden"], "remove": ["media"],
+                       "rename": [{ "from": "tech", "to": "Cameras" }] });
+    let v: Value = post(&james, "/api/categories", body).await.json();
+    let mine = json!([
+        "clothes",
+        "Cameras",
+        "hobby",
+        "home",
+        "books",
+        "food and drink",
+        "health",
+        "other",
+        "garden"
+    ]);
+    assert_eq!(v["categories"]["mine"], mine);
+    assert_eq!(v["categories"]["partner"], before["partner"]);
+    assert_eq!(lists(&alex).await["partner"], mine);
+    assert!(notes(&james).await.is_empty() && notes(&alex).await.is_empty());
+    // what he had in it went along, and alex's stayed
+    assert_eq!(view(&james, lens).await["category"], "Cameras");
+    assert_eq!(view(&james, theirs).await["category"], "tech");
+    let bought: Value = james.get("/api/history").await.json();
+    assert_eq!(bought["small_buys"][0]["category"], "Cameras");
+
+    // alex changes his, and he hears what changed
+    let body = json!({ "who": "partner", "add": ["bikes"], "remove": ["cameras"] });
+    post(&alex, "/api/categories", body)
+        .await
+        .assert_status_ok();
+    let n = notes(&james).await;
+    assert_eq!(titles(&json!(n)), ["Alex changed your categories"]);
+    assert_eq!(n[0]["body"], "added bikes; removed Cameras");
+    assert_eq!(n[0]["url"], "/nod/settings");
+    assert!(notes(&alex).await.is_empty());
+
+    // a request keeps the one it was in, and new ones pick from the list
+    let mut d = draft("wide lens", 2_000);
+    d["category"] = json!("Cameras");
+    let v: Value = act(&james, lens, "edit", d.clone()).await.json();
+    assert_eq!(v["category"], "Cameras");
+    for path in ["/api/requests", "/api/small-buys"] {
+        d["price_cents"] = json!(if path == "/api/requests" { 2_000 } else { 200 });
+        let resp = post(&james, path, d.clone()).await;
+        resp.assert_status(StatusCode::BAD_REQUEST);
+        let why = resp.json::<Value>()["message"].clone();
+        let why = why.as_str().unwrap();
+        assert!(
+            why.starts_with("category must be one of: clothes, hobby,"),
+            "{why}"
+        );
+    }
+    d["title"] = json!("rack");
+    d["price_cents"] = json!(2_000);
+    d["category"] = json!(" Bikes ");
+    let v: Value = post(&james, "/api/requests", d).await.json();
+    assert_eq!(v["category"], "bikes");
+
+    for (body, status) in [
+        (json!({ "who": "james", "add": ["a"] }), 400),
+        (json!({ "add": ["Hobby"] }), 400),
+        (json!({ "add": [""] }), 400),
+        (json!({ "remove": ["cameras"] }), 409),
+        (json!({ "rename": [{ "from": "tech", "to": "gear" }] }), 409),
+    ] {
+        let resp = post(&james, "/api/categories", body.clone()).await;
+        assert_eq!(resp.status_code().as_u16(), status, "{body}");
+    }
+    // nothing to change, and nobody told
+    post(&alex, "/api/categories", json!({ "who": "partner" }))
+        .await
+        .assert_status_ok();
+    assert!(notes(&james).await.is_empty());
+    let copy = everything(&james).await;
+    assert_eq!(copy["you"]["categories"], lists(&james).await["mine"]);
+
+    // someone on their own has a list, and nobody else's
+    let sam = client(&state);
+    create_household(&sam, "sam", "Sam").await;
+    assert_eq!(lists(&sam).await["partner"], Value::Null);
+    post(&sam, "/api/categories", json!({ "add": ["garden"] }))
+        .await
+        .assert_status_ok();
+    let resp = post(&sam, "/api/categories", json!({ "who": "partner" })).await;
+    assert!(resp.status_code().is_client_error());
+}
+
+#[tokio::test]
+async fn test_two_who_change_the_same_categories_both_count() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let (a, b) = tokio::join!(
+        post(&james, "/api/categories", json!({ "add": ["garden"] })),
+        post(
+            &alex,
+            "/api/categories",
+            json!({ "who": "partner", "add": ["bikes"], "remove": ["media"] })
+        ),
+    );
+    a.assert_status_ok();
+    b.assert_status_ok();
+    let v: Value = james.get("/api/rules").await.json();
+    let mine = v["categories"]["mine"].as_array().unwrap();
+    assert!(mine.contains(&json!("garden")) && mine.contains(&json!("bikes")));
+    assert!(!mine.contains(&json!("media")));
 }
 
 #[tokio::test]
@@ -5237,6 +5538,10 @@ async fn test_leaving_deletes_what_is_theirs_and_nothing_of_the_partners() {
     want(&alex, json!({ "title": "Kite" })).await;
     let trip = json!({ "title": "A trip", "price_cents": 120_000 });
     post(&alex, "/api/goal", trip).await.assert_status_ok();
+    let climbing = json!({ "who": "me", "add": ["climbing"] });
+    post(&alex, "/api/categories", climbing)
+        .await
+        .assert_status_ok();
     no_buy(&james, &[gone], 1, 5).await;
     let mut rules = james.get("/api/rules").await.json::<Value>()["partner"].clone();
     rules["ask_over_cents"] = json!(2_500);
@@ -5284,7 +5589,7 @@ async fn test_leaving_deletes_what_is_theirs_and_nothing_of_the_partners() {
         assert_eq!(count(&state, &sql, gone).await, 0, "{table}");
     }
     let sql = "SELECT count(*) FROM members WHERE id = $1 AND username IS NULL
-                   AND password_hash = '' AND recovery_hash IS NULL";
+                   AND password_hash = '' AND recovery_hash IS NULL AND categories IS NULL";
     assert_eq!(count(&state, sql, gone).await, 1, "all but the name");
 
     // james is told, once, and is on his own with what is his
@@ -7626,6 +7931,70 @@ async fn test_an_agent_keeps_and_rates_what_was_bought() {
             .await,
         "only the person who asked can do that"
     );
+}
+
+#[tokio::test]
+async fn test_an_agent_asks_for_a_few_things_and_changes_them() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let gemini = Agent::of(&state, "Gemini", &james).await;
+    let mut trip = json!({ "title": "Camping", "price": 40, "category": "hobby",
+        "why": "a trip in May", "use": "rarely", "checked": "no",
+        "items": [{ "title": "Tent", "price": 25.5, "link": "https://rei.test/tent" },
+                  { "title": "Stove" }] });
+    let r = gemini.does("ask_for", trip.clone()).await;
+    let both = json!([
+        { "title": "Tent", "price": 25.5, "link": "https://rei.test/tent" },
+        { "title": "Stove" },
+    ]);
+    assert_eq!(r["items"], both);
+    let trip_id = r["id"].clone();
+    trip["items"] = json!([{ "title": "Tent", "cost": 1 }, { "title": "Stove" }]);
+    let why = gemini.cant("ask_for", trip).await;
+    assert!(why.contains("cost"), "{why}");
+
+    // other things have another price, or the same one said again
+    let mut less = json!({ "id": trip_id, "title": "Tent", "items": [] });
+    let why = gemini.cant("edit_request", less.clone()).await;
+    assert_eq!(
+        why,
+        "give the price of all of it too, even if it's the same"
+    );
+    let named = json!({ "id": trip_id, "title": "Camping trip" });
+    let r = gemini.does("edit_request", named).await;
+    assert_eq!(r["items"], both);
+    less["price"] = json!(25.5);
+    let r = gemini.does("edit_request", less).await;
+    assert_eq!((&r["price"], r.get("items")), (&json!(25.5), None));
+
+    // and what it's sorted into, for either
+    let r = gemini.does("overview", json!({})).await;
+    assert_eq!(r["categories"], json!(nod::categories::DEFAULTS));
+    notes(&alex).await;
+    notes(&james).await;
+    let change = json!({ "who": "partner", "add": ["garden"],
+                         "rename": [{ "from": "tech", "to": "gear" }] });
+    let r = gemini.does("change_categories", change).await;
+    let theirs = r["categories"]["partner"].as_array().unwrap();
+    assert!(theirs.contains(&json!("garden")) && theirs.contains(&json!("gear")));
+    assert_eq!(
+        titles(&json!(notes(&alex).await)),
+        ["James changed your categories"]
+    );
+    let told = notes(&james).await;
+    assert_eq!(
+        titles(&json!(told)),
+        ["An agent changed your partner's categories for you"]
+    );
+    let body = told[0]["body"].as_str().unwrap();
+    assert!(body.contains("added garden; tech is now gear"), "{body}");
+    assert!(body.contains("through \"Gemini\""), "{body}");
+    let r = gemini.does("get_rules", json!({})).await;
+    assert_eq!(r["categories"]["partner"], json!(theirs));
+    let why = gemini
+        .cant("change_categories", json!({ "remove": ["garden"] }))
+        .await;
+    assert_eq!(why, "there's no category called garden, look again");
 }
 
 #[tokio::test]

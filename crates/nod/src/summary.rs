@@ -600,6 +600,11 @@ fn has_words(title: &str, n: u8) -> String {
     format!("NOT EXISTS (SELECT 1 FROM unnest(${n}::text[]) w WHERE strpos(lower({title}), w) = 0)")
 }
 
+/// What a request `q` is found by: its title, and those of its items
+/// (NOD-84).
+const TITLES: &str = "concat_ws(' ', q.title,
+    (SELECT string_agg(i->>'title', ' ') FROM jsonb_array_elements(q.items) i))";
+
 /// The ended requests whose `column` is `member`, newest first, one more
 /// than asked for if there are.
 async fn ended(
@@ -616,7 +621,7 @@ async fn ended(
              WHERE q.household_id = $2 AND q.{column} = $3 AND q.ended_at IS NOT NULL
                  AND q.state IN ('bought', 'returned', 'refused', 'withdrawn', 'expired') AND {}
              ORDER BY q.ended_at DESC, q.id DESC LIMIT $5)",
-        has_words("q.title", 4)
+        has_words(TITLES, 4)
     );
     Ok(sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .bind(me.id())
