@@ -148,7 +148,7 @@ async fn notes(server: &TestServer) -> Vec<Value> {
         .clone()
 }
 
-/// Sweep, with the quiet hours told it is `now`.
+/// Sweep, saying what was due as if it is `now`.
 async fn sweep_at(state: &State, now: &str) -> nod::sweep::Swept {
     nod::sweep::run(&state.db, now.parse().unwrap())
         .await
@@ -3949,8 +3949,22 @@ async fn test_a_late_recap_waits_for_the_day() {
     assert_eq!(at("2030-02-03T14:00:00Z").await.unwrap(), 1);
 }
 
+/// Set quiet hours in UTC from `from` to `to` minutes from now.
+async fn quiet_from_now(server: &TestServer, from: i64, to: i64) -> Value {
+    let time = |minutes: i64| {
+        let at = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(minutes);
+        at.strftime("%H:%M").to_string()
+    };
+    let body = json!({ "from": time(from), "to": time(to), "tz": "UTC" });
+    let resp = post(server, "/api/hearing/quiet", body.clone()).await;
+    resp.assert_status_ok();
+    let v: Value = resp.json();
+    assert_eq!(v["quiet"], body);
+    v
+}
+
 #[tokio::test]
-async fn test_what_ends_at_night_is_said_in_the_morning() {
+async fn test_what_ends_at_night_waits_only_for_quiet_hours() {
     let push = PushService::start().await;
     let state = get_state_with(push_config()).await;
     let (james, alex) = household(&state).await;
@@ -3961,23 +3975,26 @@ async fn test_what_ends_at_night_is_said_in_the_morning() {
     let mut asked = vec![];
     for title in ["keyboard", "mug", "hat"] {
         let r = id(&ask(&james, title, 18_000).await);
-        let sql = "UPDATE requests SET decide_after = now() - interval '1 minute' WHERE id = $1";
+        let sql = "UPDATE requests SET decide_after = now() - interval '61 seconds' WHERE id = $1";
         exec(&state, sql, r).await;
         asked.push(r);
     }
-    // half past two at night in New York: they can be decided on, quietly
+    // in New York, where the household is
+    let night = json!({ "from": "22:00", "to": "08:00" });
+    let v: Value = post(&alex, "/api/hearing/quiet", night).await.json();
+    assert_eq!(v["quiet"]["tz"], "America/New_York");
+    // half past two at night: they can be decided on, which only James, who
+    // set no quiet hours, hears of
     assert_eq!(sweep_at(&state, "2030-01-15T07:30:00Z").await.ready, 3);
     assert_eq!(home(&alex).await["decide"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        titles(&json!(notes(&james).await)),
+        ["Still want keyboard?", "Still want mug?", "Still want hat?"]
+    );
     assert!(notes(&alex).await.is_empty());
-    assert!(notes(&james).await.is_empty());
     assert_eq!(nod::push::run(&state).await.unwrap(), 0);
     assert!(push.hits().is_empty());
 
-    // what a person does still goes out at once, and moves the device past
-    // the ones held
-    ask(&james, "socks", 3_200).await;
-    push.wait_for(1).await;
-    assert_eq!(notes(&alex).await[0]["title"], "James asked for socks");
     // settled before morning, so there is nothing left to say about them
     decide(&alex, asked[1], json!({ "decision": "no" }))
         .await
@@ -3985,20 +4002,197 @@ async fn test_what_ends_at_night_is_said_in_the_morning() {
     act(&james, asked[2], "withdraw", json!({}))
         .await
         .assert_status_ok();
-    assert_eq!(notes(&james).await[0]["title"], "Alex said no to mug");
-
     assert_eq!(sweep_at(&state, "2030-01-15T12:59:59Z").await.total(), 0);
-    assert_eq!(sweep_at(&state, "2030-01-15T13:00:00Z").await.released, 2);
+    assert_eq!(sweep_at(&state, "2030-01-15T13:00:00Z").await.released, 1);
     assert_eq!(sweep_at(&state, "2030-01-15T13:00:15Z").await.total(), 0);
     nod::push::run(&state).await.unwrap();
-    push.wait_for(2).await;
+    push.wait_for(1).await;
     let n = notes(&alex).await;
     assert_eq!(n.len(), 1);
     assert_eq!(n[0]["title"], "James asked for keyboard");
     assert_eq!(n[0]["decide"]["price"], "$180");
-    let n = notes(&james).await;
-    assert_eq!(n.len(), 1);
-    assert_eq!(n[0]["title"], "Still want keyboard?");
+}
+
+#[tokio::test]
+async fn test_what_is_due_on_a_day_is_said_in_the_morning() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let midnight = "date_trunc('day', now(), 'America/New_York')";
+    // one that waited for a no-buy to end, and one put off to a date, both as
+    // a day began, and one that slept until some time
+    let r = id(&ask(&james, "keyboard", 18_000).await);
+    let sql = format!("UPDATE requests SET decide_after = {midnight} WHERE id = $1");
+    exec(&state, &sql, r).await;
+    let r = id(&ask(&james, "lens", 4_900).await);
+    decide(&alex, r, json!({ "decision": "later", "days": 7 }))
+        .await
+        .assert_status_ok();
+    let sql = format!(
+        "UPDATE requests SET parked_until = {midnight},
+             decide_after = {midnight} - interval '7 days' WHERE id = $1"
+    );
+    exec(&state, &sql, r).await;
+    let r = id(&ask(&james, "hat", 18_000).await);
+    let sql = format!(
+        "UPDATE requests SET decide_after = {midnight} - interval '23 seconds' WHERE id = $1"
+    );
+    exec(&state, &sql, r).await;
+    notes(&james).await;
+    notes(&alex).await;
+
+    let swept = sweep_at(&state, "2030-01-15T05:00:10Z").await;
+    assert_eq!((swept.ready, swept.back), (2, 1));
+    let said = notes(&alex).await;
+    assert_eq!(titles(&json!(said)), ["James asked for hat"]);
+    let said = notes(&james).await;
+    assert_eq!(titles(&json!(said)), ["Still want hat?"]);
+    assert_eq!(sweep_at(&state, "2030-01-15T12:59:59Z").await.total(), 0);
+    assert_eq!(sweep_at(&state, "2030-01-15T13:00:00Z").await.released, 4);
+    let said = notes(&alex).await;
+    assert_eq!(
+        titles(&json!(said)),
+        ["James asked for keyboard", "Back from later: lens"]
+    );
+    let said = notes(&james).await;
+    assert_eq!(
+        titles(&json!(said)),
+        ["Still want keyboard?", "Still want lens?"]
+    );
+    assert_eq!(said[1]["let_go"]["price"], "$49");
+}
+
+#[tokio::test]
+async fn test_quiet_hours_hold_everything_until_they_end() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let v: Value = alex.get("/api/hearing").await.json();
+    assert_eq!(v, json!({ "quiet": null, "muted": [] }));
+    for bad in [
+        json!({ "from": "22:00" }),
+        json!({ "to": "22:00" }),
+        json!({ "from": "22:00", "to": "22:00" }),
+        json!({ "from": "10 pm", "to": "07:00" }),
+        json!({ "from": "22:00", "to": "07:00", "tz": "Mars" }),
+    ] {
+        let resp = post(&alex, "/api/hearing/quiet", bad).await;
+        assert_eq!(code(&resp), "invalid");
+    }
+
+    quiet_from_now(&alex, -60, 60).await;
+    let mug = id(&ask(&alex, "mug", 2_000).await);
+    notes(&james).await;
+    decide(&james, mug, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    let socks = id(&ask(&james, "socks", 2_000).await);
+    let hat = id(&ask(&james, "hat", 2_000).await);
+    act(&james, hat, "comment", json!({ "text": "for the trip" }))
+        .await
+        .assert_status_ok();
+    // decided in them, so it isn't asked about after
+    decide(&alex, hat, json!({ "decision": "no" }))
+        .await
+        .assert_status_ok();
+    assert!(notes(&alex).await.is_empty());
+    // James has none, and hears at once
+    let said = notes(&james).await;
+    assert_eq!(titles(&json!(said)), ["Alex said no to hat"]);
+    // a minute before they end, and a minute after
+    let at = |minutes: i64| {
+        let at = jiff::Timestamp::now() + jiff::SignedDuration::from_mins(minutes);
+        at.to_string()
+    };
+    assert_eq!(sweep_at(&state, &at(58)).await.released, 0);
+    assert_eq!(sweep_at(&state, &at(61)).await.released, 3);
+    let said = notes(&alex).await;
+    assert_eq!(
+        titles(&json!(said)),
+        [
+            "James said yes to mug",
+            "James asked for socks",
+            "James on hat"
+        ]
+    );
+    assert_eq!(said[1]["decide"]["price"], "$20");
+
+    // a change goes for what is held too: to later, then to not quiet now
+    act(&james, socks, "comment", json!({ "text": "wool" }))
+        .await
+        .assert_status_ok();
+    quiet_from_now(&alex, -60, 120).await;
+    assert_eq!(sweep_at(&state, &at(61)).await.released, 0);
+    quiet_from_now(&alex, 120, 180).await;
+    assert_eq!(sweep_at(&state, &at(1)).await.released, 1);
+    assert_eq!(titles(&json!(notes(&alex).await)), ["James on socks"]);
+    // and off
+    quiet_from_now(&alex, -60, 60).await;
+    act(&james, socks, "comment", json!({ "text": "blue" }))
+        .await
+        .assert_status_ok();
+    assert!(notes(&alex).await.is_empty());
+    let v: Value = post(&alex, "/api/hearing/quiet", json!({})).await.json();
+    assert_eq!(v["quiet"], Value::Null);
+    assert_eq!(sweep_at(&state, &at(1)).await.released, 1);
+    assert_eq!(notes(&alex).await[0]["body"], "blue");
+}
+
+#[tokio::test]
+async fn test_what_is_turned_off_is_never_said() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let turn = |topic: &'static str, on: bool| {
+        let change = json!({ "topic": topic, "on": on });
+        post(&alex, "/api/hearing/topic", change)
+    };
+    assert_eq!(code(&turn("everything", false).await), "invalid");
+    turn("comments", false).await.assert_status_ok();
+    let v: Value = turn("comments", false).await.json();
+    assert_eq!(v["muted"], json!(["comments"]));
+    let socks = id(&ask(&james, "socks", 2_000).await);
+    let say = |text: &'static str| act(&james, socks, "comment", json!({ "text": text }));
+    say("wool").await.assert_status_ok();
+    assert_eq!(
+        titles(&json!(notes(&alex).await)),
+        ["James asked for socks"]
+    );
+    // it's still there to read, and what was missed isn't said later
+    assert_eq!(view(&alex, socks).await["comments"], 1);
+    let v: Value = turn("comments", true).await.json();
+    assert_eq!(v["muted"], json!([]));
+    assert!(notes(&alex).await.is_empty());
+    say("blue").await.assert_status_ok();
+    assert_eq!(notes(&alex).await[0]["body"], "blue");
+
+    // what Alex turned off still comes to James, and what is about the account
+    // comes to Alex too
+    for topic in [
+        "requests",
+        "answers",
+        "comments",
+        "purchases",
+        "reminders",
+        "recap",
+        "rules",
+    ] {
+        turn(topic, false).await.assert_status_ok();
+    }
+    act(&alex, socks, "comment", json!({ "text": "ok" }))
+        .await
+        .assert_status_ok();
+    assert_eq!(notes(&james).await[0]["body"], "ok");
+    decide(&alex, socks, json!({ "decision": "yes" }))
+        .await
+        .assert_status_ok();
+    act(&james, socks, "bought", json!({}))
+        .await
+        .assert_status_ok();
+    post(&james, "/api/reset", json!({}))
+        .await
+        .assert_status_ok();
+    assert_eq!(
+        titles(&json!(notes(&alex).await)),
+        ["James made a link to set your password"]
+    );
 }
 
 #[tokio::test]
@@ -5285,6 +5479,29 @@ async fn test_history_is_searched_and_goes_back_all_the_way() {
     let v = find(&alex, "q=boots").await;
     assert_eq!(v["requests"], json!([]));
 
+    // by how it ended
+    let boots = id(&ask(&james, "Red boots", 2_000).await);
+    decide(&alex, boots, json!({ "decision": "no" }))
+        .await
+        .assert_status_ok();
+    let all = |v: &Value| {
+        ["requests", "bought_for", "small_buys"]
+            .map(|k| titles(&v[k]))
+            .concat()
+    };
+    for (query, found) in [
+        ("outcome=refused", vec!["Red boots"]),
+        ("outcome=bought", vec!["Umbrella for rain"]),
+        ("outcome=returned", vec![]),
+        ("outcome=small_buys&q=rain", vec!["Rain check stub"]),
+        ("outcome=withdrawn&q=boots", vec!["Rain boots"]),
+        ("q=boots", vec!["Red boots", "Rain boots"]),
+    ] {
+        assert_eq!(all(&find(&james, query).await), found, "{query}");
+    }
+    let resp = james.get("/api/history?outcome=lost").await;
+    assert_eq!(code(&resp), "invalid");
+
     // more than are shown to start with
     let me = home(&james).await["member"]["id"].as_i64().unwrap();
     let many = "INSERT INTO small_buys (member_id, title, price_cents, category, at)
@@ -6430,6 +6647,18 @@ async fn test_leaving_one_household_keeps_the_account_and_the_others() {
         .await
         .assert_status_ok();
 
+    let night = json!({ "from": "22:00", "to": "07:00", "tz": "UTC" });
+    let v: Value = post(&james, "/api/hearing/quiet", night.clone())
+        .await
+        .json();
+    // the same in either household
+    let resp = get_as(&james, first, "/api/hearing").await;
+    assert_eq!((resp.json::<Value>(), &v["quiet"]), (v.clone(), &night));
+    let off = json!({ "topic": "recap", "on": false });
+    post_as(&james, first, "/api/hearing/topic", off)
+        .await
+        .assert_status_ok();
+
     // the household that the account began with goes
     let body = json!({ "password": "password1" });
     post_as(&james, first, "/api/account/leave", body)
@@ -6440,8 +6669,13 @@ async fn test_leaving_one_household_keeps_the_account_and_the_others() {
     assert_eq!(home(&alex).await["former"], "James");
     let left = "SELECT count(*) FROM members WHERE id = $1 AND left_at IS NOT NULL
                     AND username IS NULL AND account_id IS NULL AND email IS NULL
-                    AND password_hash = '' AND recovery_hash IS NULL";
+                    AND password_hash = '' AND recovery_hash IS NULL
+                    AND quiet_from IS NULL AND muted = '{}'";
     assert_eq!(count(&state, left, first).await, 1);
+    let v: Value = james.get("/api/hearing").await.json();
+    assert_eq!(v, json!({ "quiet": night, "muted": ["recap"] }));
+    let v = post(&james, "/api/hearing/quiet", json!({})).await;
+    v.assert_status_ok();
     // and they are still signed in, everywhere, with all that the account had
     for server in [&james, &phone] {
         let who = whoami(server).await;
@@ -6838,6 +7072,7 @@ async fn test_a_member_downloads_everything_about_them_and_no_secrets() {
     assert_eq!(v["you"]["name"], "James");
     assert_eq!(v["you"]["time_zone"], "America/New_York");
     assert_eq!(v["you"]["rules"]["allowance_cents"], 20_000);
+    assert_eq!(v["you"]["notifications"]["muted"], json!([]));
     assert!(v["you"]["joined"].is_string());
     assert_eq!(v["partner"]["name"], "Alex");
     assert_eq!(v["saving_for"]["title"], "A trip");
@@ -9108,6 +9343,60 @@ async fn test_an_agent_sets_the_partners_rules_and_no_buys() {
     assert_eq!(r["time_zone"], "Europe/Paris");
     let o = gemini.does("overview", json!({})).await;
     assert_eq!(o["time_zone"], "Europe/Paris");
+}
+
+#[tokio::test]
+async fn test_an_agent_sets_what_its_member_is_notified_of() {
+    let state = get_state().await;
+    let (_, alex) = household(&state).await;
+    let claude = Agent::of(&state, "Claude", &alex).await;
+    notes(&alex).await;
+    let v = claude.does("notification_settings", json!({})).await;
+    assert_eq!(v["quiet_hours"], "none");
+    assert_eq!(v["topics"].as_object().unwrap().len(), 7);
+    assert_eq!(v["topics"]["recap"], true);
+    // hours that take up the whole day still don't hide that it set them
+    let v = claude
+        .does("set_quiet_hours", json!({ "from": "00:00", "to": "23:59" }))
+        .await;
+    assert_eq!(
+        v["quiet_hours"],
+        json!({ "from": "00:00", "to": "23:59", "time_zone": "America/New_York" })
+    );
+    let told = notes(&alex).await;
+    assert_eq!(
+        titles(&json!(told)),
+        ["An agent changed your quiet hours for you"]
+    );
+    let body = told[0]["body"].as_str().unwrap();
+    assert!(
+        body.starts_with("Quiet hours from 12 am to 11:59 pm, through \"Claude\"."),
+        "{body}"
+    );
+    assert_eq!(told[0]["url"], "/nod/settings");
+    assert_eq!(
+        claude
+            .cant("set_quiet_hours", json!({ "from": "22:00" }))
+            .await,
+        "quiet hours need a start and an end"
+    );
+    let v = claude.does("set_quiet_hours", json!({})).await;
+    assert_eq!(v["quiet_hours"], "none");
+    sweep(&state).await;
+    notes(&alex).await;
+    let off = json!({ "topic": "recap", "on": false });
+    let v = claude.does("set_notification_topic", off).await;
+    assert_eq!(v["topics"]["recap"], false);
+    assert_eq!(v["topics"]["comments"], true);
+    let told = notes(&alex).await;
+    assert_eq!(
+        titles(&json!(told)),
+        ["An agent turned off some notifications for you"]
+    );
+    let v = claude
+        .does("history", json!({ "outcome": "small_buys" }))
+        .await;
+    assert_eq!(v["requests"], json!([]));
 }
 
 #[tokio::test]

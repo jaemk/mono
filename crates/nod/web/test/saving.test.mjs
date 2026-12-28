@@ -300,6 +300,45 @@ test("the last of two searches is what shows, and a failed one can be tried agai
   assert.match(p.text(), /Boots/);
 });
 
+test("history is narrowed to how it ended, along with what's typed", async (t) => {
+  const lamp = ended(3, "Desk lamp");
+  const p = await boot({ path: "/nod/history?outcome=nonsense", routes: {
+    "GET /nod/api/history?who=me": [200, { ...none, requests: [bought(), lamp] }],
+    "GET /nod/api/history?who=me&outcome=refused": [200, { ...none, requests: [lamp] }],
+    "GET /nod/api/history?who=me&q=boots&outcome=refused": [200, none],
+    "GET /nod/api/history?who=partner&outcome=refused": [200, none],
+    "GET /nod/api/history?who=me&outcome=returned": "offline",
+  } });
+  t.after(p.stop);
+  const pick = async (value) => {
+    const s = p.q("form.find select");
+    s.value = value;
+    s.dispatchEvent(new p.w.Event("change", { bubbles: true }));
+    await flush();
+  };
+  assert.equal(p.q("form.find select").value, "", "one that isn't known is everything");
+  assert.match(p.text(), /Mechanical keyboard/);
+  await pick("refused");
+  assert.equal(p.path(), "/nod/history?outcome=refused");
+  assert.doesNotMatch(p.text(), /Mechanical keyboard/);
+  assert.match(p.text(), /Desk lamp/);
+  // one that fails leaves the choice as what is shown
+  await pick("returned");
+  assert.match(p.toast(), /can't reach nod/);
+  assert.equal(p.q("form.find select").value, "refused");
+
+  await p.type('input[type="search"]', "boots");
+  await p.submit("form.find");
+  assert.equal(p.path(), "/nod/history?q=boots&outcome=refused");
+  assert.match(p.text(), /Nothing under "turned down" is called "boots"\./);
+  await p.type('input[type="search"]', "");
+  await p.submit("form.find");
+  await p.click("Alex's");
+  assert.equal(p.path(), "/nod/history?who=partner&outcome=refused");
+  assert.equal(p.q("form.find select").value, "refused", "it can still be changed with nothing found");
+  assert.match(p.text(), /Nothing turned down\./);
+});
+
 test("older history is a tap away", async (t) => {
   const more = { requests: true, bought_for: true, small_buys: true };
   const small = [{ id: 5, title: "Gum", price_cents: 300, category: "other", at: at(-D) }];

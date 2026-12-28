@@ -9,6 +9,8 @@ use crate::agents::{agent_me, SCOPE};
 use crate::categories::{self, Rename, MAX_CATEGORIES};
 use crate::error::{ApiError, Result};
 use crate::goals::{self, Goal};
+use crate::handlers::QuietRequest;
+use crate::hearing::{self, Hearing};
 use crate::items::{Item, MAX_ITEMS};
 use crate::requests::{self, Decision, Draft, SmallBuy, Worth, CHECKED, PARK_DAYS, USES};
 use crate::rules::{BuyLimit, Period, Tier, MAX_TIERS};
@@ -393,7 +395,7 @@ fn want_id_only() -> (Value, &'static [&'static str]) {
     )
 }
 
-const TOOLS: [Tool; 44] = [
+const TOOLS: [Tool; 47] = [
     Tool {
         name: "overview",
         title: "See what's open",
@@ -416,6 +418,7 @@ const TOOLS: [Tool; 44] = [
         takes: || {
             (
                 json!({ "who": who_arg(), "find": text_arg("Words that the title has"),
+                        "outcome": one_of(&summary::OUTCOMES, "Only the requests that ended so (refused is a no, expired an approval not used in time), or only small buys"),
                         "skip": { "type": "integer", "description": "How many of the newest of each kind to leave out, to see older ones: 30, then 60, and so on" } }),
                 &[],
             )
@@ -909,6 +912,44 @@ const TOOLS: [Tool; 44] = [
             )
         },
     },
+    Tool {
+        name: "notification_settings",
+        title: "See notification settings",
+        about: "The member's quiet hours, if they set any, and which topics nod notifies them of. These are for all of their devices and households.",
+        does: Does::Reads,
+        takes: || (json!({}), &[]),
+    },
+    Tool {
+        name: "set_quiet_hours",
+        title: "Set quiet hours",
+        about: "Set the hours of the day that the member gets no notifications in, or turn quiet hours off by leaving out both times, only as the member said to. What comes up in them is sent when they end.",
+        does: Does::Changes,
+        takes: || {
+            (
+                json!({
+                    "from": text_arg("When they start, like 22:00"),
+                    "to": text_arg("When they end, like 07:00, the next day if that's earlier than from"),
+                    "time_zone": text_arg("An IANA name, like America/New_York; the household's without it"),
+                }),
+                &[],
+            )
+        },
+    },
+    Tool {
+        name: "set_notification_topic",
+        title: "Turn notifications on or off",
+        about: "Turn the notifications about one topic on or off, only as the member said to: requests are the partner's to decide on, answers are to the member's own, purchases are what the partner bought or returned, reminders are about the member's own requests and purchases, recap is the monthly one, and rules has rules, categories, and no-buys. Those about the account and about agents always come.",
+        does: Does::Changes,
+        takes: || {
+            (
+                json!({
+                    "topic": one_of(&hearing::TOPICS.map(|(key, ..)| key), "What they are about"),
+                    "on": yes_or_no("Whether to notify the member of it"),
+                }),
+                &["topic", "on"],
+            )
+        },
+    },
 ];
 
 /// The tools as `tools/list` gives them.
@@ -961,6 +1002,7 @@ struct IdArgs {
 struct HistoryArgs {
     who: Option<String>,
     find: Option<String>,
+    outcome: Option<String>,
     skip: Option<i64>,
 }
 
@@ -1201,6 +1243,21 @@ struct ZoneArgs {
     time_zone: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QuietArgs {
+    from: Option<String>,
+    to: Option<String>,
+    time_zone: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TopicArgs {
+    topic: String,
+    on: bool,
+}
+
 /// A tool's arguments. An id may come as `12.0`, from an app that keeps every
 /// number as a float.
 fn args<T: DeserializeOwned>(mut v: Value) -> Result<T> {
@@ -1241,7 +1298,7 @@ async fn call(state: &State, me: &Me, name: &str, a: Value) -> Result<Value> {
             let member = me.whose(a.who.as_deref())?;
             let skip = a.skip.unwrap_or(0).clamp(0, summary::MAX_HISTORY_ROWS);
             let rows = skip + HISTORY_SHOWN as i64;
-            let find = summary::Find::new(a.find.as_deref(), Some(rows));
+            let find = summary::Find::new(a.find.as_deref(), Some(rows), a.outcome.as_deref())?;
             let h = summary::history(db, me, member, &find).await?;
             return Ok(history_out(state, &h, skip as usize));
         }
@@ -1335,6 +1392,27 @@ async fn call(state: &State, me: &Me, name: &str, a: Value) -> Result<Value> {
             let a: ZoneArgs = args(a)?;
             let tz = accounts::set_tz(db, me, &a.time_zone).await?;
             return Ok(json!({ "time_zone": tz }));
+        }
+        "notification_settings" => {
+            args::<NoArgs>(a)?;
+            return hearing_out(state, me).await;
+        }
+        "set_quiet_hours" => {
+            let a: QuietArgs = args(a)?;
+            let quiet = QuietRequest {
+                from: a.from,
+                to: a.to,
+                tz: a.time_zone,
+            };
+            hearing::set_quiet(db, me, quiet.read(me)?).await?;
+            state.kick();
+            return hearing_out(state, me).await;
+        }
+        "set_notification_topic" => {
+            let a: TopicArgs = args(a)?;
+            hearing::set_topic(db, me, &a.topic, a.on).await?;
+            state.kick();
+            return hearing_out(state, me).await;
         }
         "list_wants" => {
             let a: WhoArgs = args(a)?;
@@ -1825,6 +1903,22 @@ async fn no_buys(state: &State, me: &Me) -> Result<Value> {
     })))
 }
 
+/// Quiet hours, and each topic with whether it's on.
+async fn hearing_out(state: &State, me: &Me) -> Result<Value> {
+    let mut conn = state.db.acquire().await?;
+    let hearing = Hearing::of(&mut conn, me.id()).await?.to_json();
+    let off = hearing["muted"].as_array().cloned().unwrap_or_default();
+    let topics: Map<String, Value> = hearing::TOPICS
+        .iter()
+        .map(|(key, ..)| (key.to_string(), json!(!off.contains(&json!(key)))))
+        .collect();
+    let quiet = match &hearing["quiet"] {
+        Value::Null => json!("none"),
+        q => json!({ "from": q["from"], "to": q["to"], "time_zone": q["tz"] }),
+    };
+    Ok(json!({ "quiet_hours": quiet, "topics": topics }))
+}
+
 /// Rules under the names that `set_partner_rules` takes.
 fn rules_out(r: &rules::Rules) -> Value {
     let mut out = rules::to_json(r);
@@ -2014,8 +2108,11 @@ mod tests {
 
     /// What the pages can do through the api, and the tools that do the same
     /// (NOD-69).
-    const SAME: [(&str, &[&str]); 44] = [
+    const SAME: [(&str, &[&str]); 47] = [
         ("household/tz", &["set_time_zone"]),
+        ("hearing", &["notification_settings"]),
+        ("hearing/quiet", &["set_quiet_hours"]),
+        ("hearing/topic", &["set_notification_topic"]),
         ("rules", &["get_rules", "set_partner_rules"]),
         ("categories", &["change_categories"]),
         ("home", &["overview"]),
@@ -2060,7 +2157,7 @@ mod tests {
         ("wants/{id}/restore", &["restore_want"]),
         ("wants/{id}/gift", &["mark_gift"]),
     ];
-    /// What is left to the pages: accounts, signing in, and a device's
+    /// What is left to the pages: accounts, signing in, and showing a device its
     /// notifications.
     const PAGES_ONLY: [&str; 12] = [
         "me",
@@ -2157,7 +2254,8 @@ mod tests {
                 "get_rules",
                 "no_buys",
                 "gift_ideas",
-                "list_wants"
+                "list_wants",
+                "notification_settings"
             ]
         );
         assert_eq!(

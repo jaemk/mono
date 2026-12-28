@@ -4,19 +4,19 @@
 
 use crate::accounts::Me;
 use crate::error::Result;
+use crate::hearing::Hearing;
 use crate::money::days_text;
 use crate::requests::version;
 use crate::subs::{by_year, per, Every};
 use common::db::DbPool;
-use jiff::{tz::TimeZone, Timestamp, ToSpan};
+use jiff::{civil::Time, tz::TimeZone, Timestamp};
 use jiff_sqlx::ToSqlx;
 use serde_json::{json, Value};
 use sqlx::PgConnection;
 
-/// The hours, where the household is, that nothing goes out by itself
+/// The hour that what is due on a day, at no time of it, is said from
 /// (NOD-51).
-pub const QUIET_STARTS: i8 = 22;
-pub const QUIET_ENDS: i8 = 8;
+const DAY_STARTS: i8 = 8;
 /// Most notifications one fetch returns.
 pub const FETCH_LIMIT: i64 = 20;
 /// Notifications are kept this long, then swept.
@@ -48,13 +48,32 @@ impl Note<'_> {
     }
 }
 
+/// Notify a member of what was just done, unless they turned that off
+/// (NOD-88), once any quiet hours of theirs are over (NOD-51).
 pub async fn add(conn: &mut PgConnection, note: Note<'_>) -> Result<()> {
-    add_held(conn, note, None).await
+    let now = Timestamp::now();
+    add_from(conn, note, now, now).await
+}
+
+/// [`add`] a notification at `now` that is to be said at `from`, or as soon
+/// after as quiet hours let it.
+pub async fn add_from(
+    conn: &mut PgConnection,
+    note: Note<'_>,
+    now: Timestamp,
+    from: Timestamp,
+) -> Result<()> {
+    let hearing = Hearing::of(conn, note.member).await?;
+    if hearing.mutes(note.kind) {
+        return Ok(());
+    }
+    insert(conn, note, &hearing, now, from).await
 }
 
 /// Tell `me` that their agent, if it was one, did what isn't about a request,
-/// in case it misread them or was tricked into it (NOD-67). `did` is all
-/// nod's words, and the app chose its name, so that is in quotes.
+/// in case it misread them or was tricked into it (NOD-67), whatever they
+/// turned off. `did` is all nod's words, and the app chose its name, so that is
+/// in quotes.
 pub async fn agent_did(
     conn: &mut PgConnection,
     me: &Me,
@@ -74,16 +93,24 @@ pub async fn agent_did(
             "{what}, through \"{agent}\". If that isn't what you wanted, tap to change it."
         ),
     };
-    add(conn, note).await
+    let hearing = Hearing::of(conn, note.member).await?;
+    let now = Timestamp::now();
+    insert(conn, note, &hearing, now, now).await
 }
 
-/// [`add`] a notification that is shown and pushed only from `hold_until`
-/// (NOD-51).
-pub async fn add_held(
+/// Write a notification, held while it isn't to be shown or pushed yet.
+async fn insert(
     conn: &mut PgConnection,
     note: Note<'_>,
-    hold_until: Option<Timestamp>,
+    hearing: &Hearing,
+    now: Timestamp,
+    from: Timestamp,
 ) -> Result<()> {
+    let quiet_until = match &hearing.quiet {
+        Some(q) => q.over(from)?,
+        None => None,
+    };
+    let hold_until = quiet_until.or((from > now).then_some(from));
     sqlx::query(
         "INSERT INTO notifications (member_id, kind, request_id, title, body, url, hold_until)
          VALUES ($1, $2, $3, $4, $5, $6, $7)",
@@ -100,27 +127,31 @@ pub async fn add_held(
     Ok(())
 }
 
-/// When a notification that isn't from the partner may go out: `None` for
-/// now, or the [`QUIET_ENDS`] that ends the night `now` is in (NOD-51).
-pub fn quiet_until(now: Timestamp, tz: &TimeZone) -> Result<Option<Timestamp>> {
+/// When to say what is due on the day `now` is in, at no time of it: now, or
+/// from [`DAY_STARTS`] if it's earlier.
+pub fn by_day(now: Timestamp, tz: &TimeZone) -> Result<Timestamp> {
     let here = now.to_zoned_datetime(tz.clone());
-    let morning = if here.hour() < QUIET_ENDS {
-        here.date()
-    } else if here.hour() >= QUIET_STARTS {
-        here.date().checked_add(1.day())?
+    if here.hour() >= DAY_STARTS {
+        return Ok(now);
+    }
+    let starts = here.date().at(DAY_STARTS, 0, 0, 0);
+    Ok(starts.to_zoned_datetime(tz.clone())?.timestamp())
+}
+
+/// When to say what was due at `due`: now, or [`by_day`] if that was as a day
+/// began, so that it is of the day.
+pub fn once_due(now: Timestamp, due: Timestamp, tz: &TimeZone) -> Result<Timestamp> {
+    if due.to_zoned_datetime(tz.clone()).time() == Time::midnight() {
+        by_day(now, tz)
     } else {
-        return Ok(None);
-    };
-    let at = morning
-        .at(QUIET_ENDS, 0, 0, 0)
-        .to_zoned_datetime(tz.clone())?;
-    Ok(Some(at.timestamp()))
+        Ok(now)
+    }
 }
 
 /// Let the notifications held until `now` or before go out, each as the
 /// newest there is, so a device that has fetched later ones still gets it.
-/// One whose request has moved on overnight says nothing anymore, and is
-/// deleted. The count of those let out.
+/// One that asks for something that was settled meanwhile says nothing anymore,
+/// and is deleted. The count of those let out.
 pub async fn release(conn: &mut PgConnection, now: Timestamp) -> Result<u64> {
     sqlx::query(
         "DELETE FROM notifications n USING requests r
@@ -129,7 +160,9 @@ pub async fn release(conn: &mut PgConnection, now: Timestamp) -> Result<u64> {
              WHEN 'worth' THEN r.state = 'bought' AND r.worth_rating IS NULL AND NOT r.worth_dismissed
              WHEN 'still' THEN r.check_due AND r.cancelled_at IS NULL
              WHEN 'return' THEN r.state = 'bought' AND r.return_due
-             ELSE r.state = 'waiting' END",
+             WHEN 'ask_time' THEN r.state IN ('approved', 'expired') AND r.time_asked
+             ELSE n.kind NOT IN ('waiting', 'nudge', 'done', 'back', 'ready')
+                 OR r.state = 'waiting' END",
     )
     .bind(now.to_sqlx())
     .execute(&mut *conn)
@@ -263,24 +296,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_night_ends_at_eight_where_the_household_is() {
+    fn what_is_due_on_a_day_is_said_from_eight_where_the_household_is() {
         let tz = TimeZone::get("America/New_York").unwrap();
-        let until = |now: &str| {
-            quiet_until(now.parse().unwrap(), &tz)
-                .unwrap()
-                .map(|t| t.to_string())
-        };
-        // 9:59 pm, 10 pm, midnight, 7:59 am, and 8 am
-        assert_eq!(until("2027-01-16T02:59:59Z"), None);
-        let morning = Some("2027-01-16T13:00:00Z".to_string());
-        assert_eq!(until("2027-01-16T03:00:00Z"), morning);
-        assert_eq!(until("2027-01-16T05:00:00Z"), morning);
-        assert_eq!(until("2027-01-16T12:59:59Z"), morning);
-        assert_eq!(until("2027-01-16T13:00:00Z"), None);
-        // the night daylight time starts is an hour shorter
-        assert_eq!(
-            until("2027-03-14T03:00:00Z"),
-            Some("2027-03-14T12:00:00Z".to_string())
-        );
+        let at = |s: &str| s.parse::<Timestamp>().unwrap();
+        let said = |now: &str| by_day(at(now), &tz).unwrap();
+        // midnight, 7:59 am, 8 am, and 11 pm
+        let morning = at("2027-01-16T13:00:00Z");
+        assert_eq!(said("2027-01-16T05:00:00Z"), morning);
+        assert_eq!(said("2027-01-16T12:59:59Z"), morning);
+        assert_eq!(said("2027-01-16T13:00:00Z"), morning);
+        assert_eq!(said("2027-01-17T04:00:00Z"), at("2027-01-17T04:00:00Z"));
+        // due at a time, it's said then, at any hour
+        let now = at("2027-01-16T05:00:10Z");
+        let due = |s: &str| once_due(now, at(s), &tz).unwrap();
+        assert_eq!(due("2027-01-16T05:00:00Z"), morning);
+        assert_eq!(due("2027-01-16T05:00:05Z"), now);
+        assert_eq!(due("2027-01-16T00:00:00Z"), now);
     }
 }

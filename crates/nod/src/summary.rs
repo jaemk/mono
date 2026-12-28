@@ -3,7 +3,7 @@
 //! NOD-36).
 
 use crate::accounts::Me;
-use crate::error::Result;
+use crate::error::{ApiError, Result};
 use crate::goals;
 use crate::money::dollars;
 use crate::no_buy;
@@ -568,11 +568,32 @@ pub struct Find {
     words: Vec<String>,
     /// Rows of each kind.
     rows: i64,
+    /// One of [`OUTCOMES`], or all of them.
+    outcome: Option<&'static str>,
 }
 
+/// The kinds of history that can be looked at alone: the states a request
+/// ends in, and small buys.
+pub const OUTCOMES: [&str; 6] = [
+    "bought",
+    "refused",
+    "withdrawn",
+    "expired",
+    "returned",
+    SMALL_BUYS,
+];
+const SMALL_BUYS: &str = "small_buys";
+
 impl Find {
-    pub fn new(q: Option<&str>, rows: Option<i64>) -> Find {
-        Find {
+    pub fn new(q: Option<&str>, rows: Option<i64>, outcome: Option<&str>) -> Result<Find> {
+        let outcome = match outcome {
+            Some(o) => Some(OUTCOMES.into_iter().find(|k| *k == o).ok_or_else(|| {
+                ApiError::invalid(format!("outcome must be one of {}", OUTCOMES.join(", ")))
+            })?),
+            None => None,
+        };
+        Ok(Find {
+            outcome,
             words: q
                 .unwrap_or_default()
                 .split_whitespace()
@@ -582,7 +603,7 @@ impl Find {
             rows: rows
                 .unwrap_or(HISTORY_ROWS)
                 .clamp(HISTORY_ROWS, MAX_HISTORY_ROWS),
-        }
+        })
     }
 
     /// Cut a list fetched with one row too many: whether more can be asked
@@ -621,7 +642,8 @@ async fn ended(
          FROM requests r WHERE r.id IN (
              SELECT q.id FROM requests q
              WHERE q.household_id = $2 AND q.{column} = $3 AND q.ended_at IS NOT NULL
-                 AND q.state IN ('bought', 'returned', 'refused', 'withdrawn', 'expired') AND {}
+                 AND q.state IN ('bought', 'returned', 'refused', 'withdrawn', 'expired')
+                 AND ($6::text IS NULL OR q.state = $6) AND {}
              ORDER BY q.ended_at DESC, q.id DESC LIMIT $5)",
         has_words(TITLES, 4)
     );
@@ -631,6 +653,7 @@ async fn ended(
         .bind(member)
         .bind(&find.words)
         .bind(find.rows + 1)
+        .bind(find.outcome)
         .fetch_one(&mut *conn)
         .await?)
 }
@@ -646,13 +669,14 @@ pub async fn history(db: &DbPool, me: &Me, member: i64, find: &Find) -> Result<V
         "SELECT coalesce(jsonb_agg(jsonb_build_object(
              'id', s.id, 'title', s.title, 'price_cents', s.price_cents,
              'category', s.category, 'at', s.at) ORDER BY s.at DESC, s.id DESC), '[]')
-         FROM (SELECT * FROM small_buys b WHERE b.member_id = $1 AND {}
+         FROM (SELECT * FROM small_buys b WHERE b.member_id = $1 AND $4 AND {}
                ORDER BY b.at DESC, b.id DESC LIMIT $3) s",
         has_words("b.title", 2)
     )))
     .bind(member)
     .bind(&find.words)
     .bind(find.rows + 1)
+    .bind(find.outcome.is_none_or(|o| o == SMALL_BUYS))
     .fetch_one(&mut *conn)
     .await?;
     let more = json!({

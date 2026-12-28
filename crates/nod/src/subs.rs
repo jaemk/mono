@@ -559,7 +559,7 @@ pub async fn sweep(conn: &mut PgConnection, now: Timestamp, after: i64) -> Resul
             .bind(check.to_sqlx())
             .execute(&mut *conn)
             .await?;
-        notify::add_held(
+        notify::add_from(
             conn,
             Note {
                 member: row.get("requester_id"),
@@ -572,7 +572,8 @@ pub async fn sweep(conn: &mut PgConnection, now: Timestamp, after: i64) -> Resul
                     next.strftime("%b %-d")
                 ),
             },
-            notify::quiet_until(now, &tz)?,
+            now,
+            notify::by_day(now, &tz)?,
         )
         .await?;
         asked += 1;

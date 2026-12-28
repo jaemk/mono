@@ -552,16 +552,24 @@ a.setting::after { content: ""; flex: none; width: 8px; height: 8px; margin-righ
 .readonly .v { font-weight: 700; font-variant-numeric: tabular-nums; text-align: right; }
 .changes { font-size: 14px; color: var(--muted); margin: 8px 0 0; padding-left: 18px; }
 #tz { white-space: nowrap; }
-/* a list of categories, which opens to be changed (NOD-85) */
-#categories summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; list-style: none; cursor: pointer; }
-#categories summary::-webkit-details-marker { display: none; }
-#categories summary::after { content: ""; flex: none; width: 8px; height: 8px; margin-right: 3px; border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(45deg); }
-#categories [open] > summary::after { transform: rotate(-135deg); }
-#categories [open] summary small { display: none; }
+/* a setting that opens to be changed */
+.folds summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; list-style: none; cursor: pointer; }
+.folds summary::-webkit-details-marker { display: none; }
+.folds summary::after { content: ""; flex: none; width: 8px; height: 8px; margin-right: 3px; border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.folds [open] > summary::after { transform: rotate(-135deg); }
+.folds [open] summary small { display: none; }
+.folds .form-actions { margin-top: 12px; }
+/* what there are notifications of, and their quiet hours (NOD-51, NOD-88) */
+#topics summary + div { margin-top: 8px; }
+#topics .check { padding: 6px 0; }
+#topics .check input { width: 22px; height: 22px; }
+#quiet form { margin-top: 12px; }
+#quiet .pair { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+#quiet .field input { background: var(--paper); min-height: 44px; }
+/* a list of categories (NOD-85) */
 #categories .rows { grid-template-columns: minmax(0, 1fr); margin: 12px 0; }
 #categories .row { display: flex; gap: 8px; }
 #categories .row input { flex: 1; min-width: 0; border: 2px solid var(--line); border-radius: 8px; min-height: 44px; padding: 7px 10px; background: var(--paper); }
-#categories .form-actions { margin-top: 12px; }
 .panel + p, .panel + .form-actions, .panel + .link-box { margin-top: 12px; }
 
 /* the guide to connecting an agent (NOD-70) */
@@ -581,7 +589,7 @@ a.setting::after { content: ""; flex: none; width: 8px; height: 8px; margin-righ
 .guide .says q { display: block; quotes: none; background: var(--stock); border-radius: 0 10px 10px 10px; padding: 8px 12px; }
 
 /* history and stats */
-.find { margin: 14px 0 18px; }
+.find { margin: 14px 0 18px; grid-template-columns: minmax(0, 1fr) auto; }
 .older { margin: 12px 0 0; }
 .smalls { list-style: none; margin: 0; padding: 0; background: var(--stock); border-radius: 12px; }
 .smalls li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; padding: 10px 16px; border-bottom: 1px solid var(--line); }

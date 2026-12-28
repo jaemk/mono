@@ -5,6 +5,7 @@ use crate::email;
 use crate::error::{ApiError, Result};
 use crate::export;
 use crate::goals::{self, Goal};
+use crate::hearing::{self, Hearing, Quiet};
 use crate::households;
 use crate::items;
 use crate::no_buy;
@@ -1424,6 +1425,9 @@ pub struct HistoryQuery {
     pub q: Option<String>,
     #[serde(default)]
     pub rows: Option<i64>,
+    /// How it ended, or `small_buys`.
+    #[serde(default)]
+    pub outcome: Option<String>,
 }
 
 pub async fn history(
@@ -1433,7 +1437,7 @@ pub async fn history(
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
     let member = me.whose(q.who.as_deref())?;
-    let find = summary::Find::new(q.q.as_deref(), q.rows);
+    let find = summary::Find::new(q.q.as_deref(), q.rows, q.outcome.as_deref())?;
     let body = summary::history(&state.db, &me, member, &find).await?;
     Ok((jar, Json(body)).into_response())
 }
@@ -1608,6 +1612,68 @@ pub async fn notifications(AxumState(state): AxumState<State>, jar: Browser) -> 
         note["url"] = json!(url);
     }
     Ok((jar, Json(json!({ "notifications": body }))).into_response())
+}
+
+/// How the member wants to be notified, for the settings page.
+async fn hearing_response(state: &State, me: &Me, jar: CookieJar) -> Result<Response> {
+    let mut conn = state.db.acquire().await?;
+    let hearing = Hearing::of(&mut conn, me.id()).await?;
+    Ok((jar, Json(hearing.to_json())).into_response())
+}
+
+pub async fn hearing(AxumState(state): AxumState<State>, jar: Browser) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    hearing_response(&state, &me, jar).await
+}
+
+/// Quiet hours, or none without either time. The time zone is the
+/// household's unless it's given.
+#[derive(Deserialize)]
+pub struct QuietRequest {
+    #[serde(default)]
+    pub from: Option<String>,
+    #[serde(default)]
+    pub to: Option<String>,
+    #[serde(default)]
+    pub tz: Option<String>,
+}
+
+impl QuietRequest {
+    pub fn read(&self, me: &Me) -> Result<Option<Quiet>> {
+        match (&self.from, &self.to) {
+            (Some(from), Some(to)) => {
+                Quiet::new(from, to, self.tz.as_deref().unwrap_or(&me.tz)).map(Some)
+            }
+            (None, None) => Ok(None),
+            _ => Err(ApiError::invalid("quiet hours need a start and an end")),
+        }
+    }
+}
+
+pub async fn set_quiet_hours(
+    AxumState(state): AxumState<State>,
+    jar: Browser,
+    Json(req): Json<QuietRequest>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    hearing::set_quiet(&state.db, &me, req.read(&me)?).await?;
+    hearing_response(&state, &me, jar).await
+}
+
+#[derive(Deserialize)]
+pub struct TopicRequest {
+    pub topic: String,
+    pub on: bool,
+}
+
+pub async fn set_topic(
+    AxumState(state): AxumState<State>,
+    jar: Browser,
+    Json(req): Json<TopicRequest>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    hearing::set_topic(&state.db, &me, &req.topic, req.on).await?;
+    hearing_response(&state, &me, jar).await
 }
 
 pub async fn push_key(AxumState(state): AxumState<State>, jar: Browser) -> Result<Response> {
