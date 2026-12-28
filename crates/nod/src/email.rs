@@ -1,4 +1,5 @@
-//! A member's email address and the codes sent to it (NOD-81 to NOD-83).
+//! A member's email address and the codes sent to it (NOD-81 to NOD-83), and
+//! to that of someone signing up (NOD-87).
 //! Nothing a member wrote goes in an email to confirm an address, as it may
 //! not be theirs. A member here is the one that holds an account (NOD-86).
 
@@ -30,6 +31,13 @@ const RESET_GAP_SECS: i32 = 60;
 /// how fast it gets more after.
 pub const ASK_BURST: f64 = 5.0;
 pub const ASK_REFILL_SECS: f64 = 300.0;
+/// The same for codes to sign up, which are few enough for everyone that one
+/// client address may not have them all.
+pub const SIGNUP_BURST: f64 = 5.0;
+pub const SIGNUP_REFILL_SECS: f64 = 7_200.0;
+/// Advisory-lock id that codes to sign up are counted under, as there is no
+/// member to lock: "nod_sgnp" as big-endian bytes.
+const SIGNUP_LOCK_ID: i64 = 0x6e6f645f73676e70_u64 as i64;
 /// Members who may share an address and each be sent a code there.
 const SHARING: i64 = 4;
 
@@ -72,9 +80,33 @@ fn too_many() -> ApiError {
     )
 }
 
-/// Count an email of `kind` to `member` before it is sent, false when that
-/// would be too many (NOD-83).
-async fn count(conn: &mut PgConnection, member: i64, kind: Kind) -> Result<bool> {
+fn not_sent() -> ApiError {
+    ApiError::new(
+        StatusCode::BAD_GATEWAY,
+        "not_sent",
+        "the email couldn't be sent, check the address or try again later",
+    )
+}
+
+fn wrong_code() -> ApiError {
+    ApiError::invalid("that code is wrong or has ended")
+}
+
+/// Who an email is counted for.
+#[derive(Clone, Copy)]
+enum To<'a> {
+    Member(i64),
+    /// Someone signing up, by the hash of their address.
+    Address(&'a str),
+}
+
+/// Count an email of `kind` to `to` before it is sent, false when that would
+/// be too many (NOD-83).
+async fn count(conn: &mut PgConnection, to: To<'_>, kind: Kind) -> Result<bool> {
+    let (member, address) = match to {
+        To::Member(member) => (member, None),
+        To::Address(hash) => (0, Some(hash)),
+    };
     let most_of_kind = match kind {
         Kind::Confirm => MAX_CONFIRMS_A_DAY,
         _ => MAX_A_DAY,
@@ -85,12 +117,14 @@ async fn count(conn: &mut PgConnection, member: i64, kind: Kind) -> Result<bool>
         0
     };
     let counted = sqlx::query(
-        "INSERT INTO emails_sent (member_id, kind)
-         SELECT $1, $2 FROM (
+        "INSERT INTO emails_sent (member_id, kind, address_hash)
+         SELECT $1, $2, $7 FROM (
              SELECT count(*) AS all_sent,
                  count(*) FILTER (WHERE kind = $2) AS of_kind,
-                 count(*) FILTER (WHERE kind = $2 AND member_id = $1) AS theirs,
-                 max(at) FILTER (WHERE kind = $2 AND member_id = $1) AS last
+                 count(*) FILTER (WHERE kind = $2 AND member_id = $1
+                     AND address_hash IS NOT DISTINCT FROM $7) AS theirs,
+                 max(at) FILTER (WHERE kind = $2 AND member_id = $1
+                     AND address_hash IS NOT DISTINCT FROM $7) AS last
              FROM emails_sent WHERE at > now() - make_interval(days => 1)) s
          WHERE s.all_sent < $3 AND s.of_kind < $4 AND s.theirs < $5
              AND (s.last IS NULL OR s.last <= now() - make_interval(secs => $6))",
@@ -101,6 +135,7 @@ async fn count(conn: &mut PgConnection, member: i64, kind: Kind) -> Result<bool>
     .bind(most_of_kind)
     .bind(MEMBER_A_DAY)
     .bind(f64::from(gap))
+    .bind(address)
     .execute(&mut *conn)
     .await?
     .rows_affected();
@@ -116,7 +151,7 @@ async fn new_code(
     kind: Kind,
     address: &str,
 ) -> Result<Option<String>> {
-    if !count(conn, member, kind).await? {
+    if !count(conn, To::Member(member), kind).await? {
         return Ok(None);
     }
     let code = common::auth::new_email_code().map_err(|_| ApiError::internal("email code"))?;
@@ -192,6 +227,125 @@ pub async fn status(state: &State, me: &Me) -> Result<Value> {
     Ok(json!({ "address": address, "pending": pending, "on": on }))
 }
 
+fn check_address(raw: &str) -> Result<String> {
+    valid_address(raw).ok_or_else(|| ApiError::invalid("that doesn't look like an email address"))
+}
+
+/// The address that someone signs up with, or none where email is off, as it
+/// can't be shown to be theirs there (NOD-87).
+pub fn to_sign_up(state: &State, address: Option<&str>) -> Result<Option<String>> {
+    if state.mailer.is_none() {
+        return Ok(None);
+    }
+    match address.map(str::trim).filter(|a| !a.is_empty()) {
+        Some(address) => check_address(address).map(Some),
+        // a page from before nod asked for one doesn't send it
+        None => Err(ApiError::invalid(
+            "signing up takes an email address; reload the page if it has no place for one",
+        )),
+    }
+}
+
+/// What is kept of an address someone signs up with, typed in any case.
+fn address_hash(address: &str) -> String {
+    common::auth::token_hash(&address.to_lowercase())
+}
+
+/// Send a code to `address` that whoever signs up with it types in, in place
+/// of any sent there before (NOD-87).
+pub async fn ask_to_sign_up(state: &State, address: &str, client: &Client) -> Result<()> {
+    let mailer = mailer(state)?;
+    let addr = (!client.addr.is_empty()).then_some(client.addr.as_str());
+    if !state.signup_codes.allow(addr) {
+        return Err(ApiError::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "slow_down",
+            "too many codes were asked for from where you are, try again later",
+        ));
+    }
+    let hash = address_hash(address);
+    let mut tx = state.db.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(SIGNUP_LOCK_ID)
+        .execute(&mut *tx)
+        .await?;
+    if !count(&mut tx, To::Address(&hash), Kind::Confirm).await? {
+        tracing::warn!("nod sign up code left out: too many");
+        return Err(too_many());
+    }
+    let code = common::auth::new_email_code().map_err(|_| ApiError::internal("email code"))?;
+    sqlx::query(
+        "INSERT INTO signup_codes (address_hash, code_hash, expires)
+         VALUES ($1, $2, now() + make_interval(mins => $3))
+         ON CONFLICT (address_hash) DO UPDATE SET code_hash = excluded.code_hash,
+             tries = 0, expires = excluded.expires",
+    )
+    .bind(&hash)
+    .bind(common::auth::recovery_hash(&code))
+    .bind(CODE_MINUTES)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let text = format!(
+        "Your code is {code}\n\n\
+         Type it in where you're signing up for nod, within {CODE_MINUTES} minutes.\n\n\
+         If you aren't signing up, ignore this. No account is made without the code."
+    );
+    if let Err(e) = mailer
+        .send(address, "Your code to sign up for nod", &text)
+        .await
+    {
+        tracing::warn!("nod sign up code not sent: {e}");
+        use_signup_code(&mut *state.db.acquire().await?, address, &code).await?;
+        return Err(not_sent());
+    }
+    Ok(())
+}
+
+/// Refuse unless `code` is the live one sent to `address` to sign up with. It
+/// counts as a guess first, as in [`try_code`].
+pub async fn try_signup_code(db: &DbPool, address: &str, code: &str) -> Result<()> {
+    let stored: Option<String> = sqlx::query_scalar(
+        "UPDATE signup_codes SET tries = tries + 1
+         WHERE address_hash = $1 AND expires > now() AND tries < $2
+         RETURNING code_hash",
+    )
+    .bind(address_hash(address))
+    .bind(MAX_TRIES)
+    .fetch_optional(db)
+    .await?;
+    match stored.is_some_and(|s| s == common::auth::recovery_hash(code)) {
+        true => Ok(()),
+        false => Err(wrong_code()),
+    }
+}
+
+/// Use up a code that [`try_signup_code`] found right, false if it was used or
+/// replaced since.
+async fn use_signup_code(conn: &mut PgConnection, address: &str, code: &str) -> Result<bool> {
+    let used = sqlx::query("DELETE FROM signup_codes WHERE address_hash = $1 AND code_hash = $2")
+        .bind(address_hash(address))
+        .bind(common::auth::recovery_hash(code))
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+    Ok(used == 1)
+}
+
+/// Give the new member `id` the `address` that `code` was sent to, using the
+/// code up (NOD-87).
+pub async fn signed_up(conn: &mut PgConnection, id: i64, address: &str, code: &str) -> Result<()> {
+    if !use_signup_code(conn, address, code).await? {
+        return Err(wrong_code());
+    }
+    sqlx::query("UPDATE members SET email = $2 WHERE id = $1")
+        .bind(id)
+        .bind(address)
+        .execute(&mut *conn)
+        .await?;
+    Ok(())
+}
+
 /// Send a code to `address`, given the password: typing it in makes the
 /// address theirs (NOD-81). `session` is the one they ask from.
 pub async fn ask(
@@ -203,8 +357,7 @@ pub async fn ask(
     client: &Client,
 ) -> Result<()> {
     let mailer = mailer(state)?;
-    let address = valid_address(address)
-        .ok_or_else(|| ApiError::invalid("that doesn't look like an email address"))?;
+    let address = check_address(address)?;
     accounts::confirm_password(&state.db, me, Some(password), client).await?;
     let mut tx = state.db.begin().await?;
     accounts::take_turn(&mut tx, me).await?;
@@ -227,25 +380,20 @@ pub async fn ask(
             &code,
         )
         .await?;
-        return Err(ApiError::new(
-            StatusCode::BAD_GATEWAY,
-            "not_sent",
-            "the email couldn't be sent, check the address or try again later",
-        ));
+        return Err(not_sent());
     }
     Ok(())
 }
 
 /// Make the address that `code` was sent to the member's (NOD-81).
 pub async fn confirm(state: &State, me: &Me, code: &str) -> Result<()> {
-    let wrong = || ApiError::invalid("that code is wrong or has ended");
     if !try_code(&state.db, me.account, Kind::Confirm, code).await? {
-        return Err(wrong());
+        return Err(wrong_code());
     }
     let mut tx = state.db.begin().await?;
     accounts::take_turn(&mut tx, me).await?;
     let address = use_code(&mut tx, me.account, Kind::Confirm, code).await?;
-    let address = address.ok_or_else(wrong)?;
+    let address = address.ok_or_else(wrong_code)?;
     let old = set_address(&mut tx, me.account, Some(&address)).await?;
     let note = Note {
         member: me.id(),
@@ -416,7 +564,7 @@ async fn notice(state: &State, member: i64, address: &str, subject: &str, text: 
     let Some(mailer) = &state.mailer else { return };
     let counted = async {
         let mut conn = state.db.acquire().await?;
-        count(&mut conn, member, Kind::Notice).await
+        count(&mut conn, To::Member(member), Kind::Notice).await
     };
     if !matches!(counted.await, Ok(true)) {
         return;
@@ -432,6 +580,7 @@ pub async fn sweep(db: &DbPool) -> Result<u64> {
     let mut n = 0;
     for sql in [
         "DELETE FROM email_codes WHERE expires <= now()",
+        "DELETE FROM signup_codes WHERE expires <= now()",
         "DELETE FROM emails_sent WHERE at <= now() - make_interval(days => 1)",
     ] {
         n += sqlx::query(sql).execute(db).await?.rows_affected();

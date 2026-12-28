@@ -93,6 +93,8 @@ pub struct Resources {
     pub copies: common::auth::Limiter,
     /// Emailed codes to set a password asked for per client address (NOD-83).
     pub codes: common::auth::Limiter,
+    /// Emailed codes to sign up asked for per client address (NOD-83).
+    pub signup_codes: common::auth::Limiter,
     /// What sends email, or none where that is off (NOD-81).
     pub mailer: Option<common::email::Mailer>,
     /// Woken when notifications were written, so they are pushed soon.

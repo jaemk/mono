@@ -261,8 +261,24 @@ pub struct HouseholdRequest {
     pub password: String,
     pub name: String,
     pub tz: String,
+    pub email: Option<String>,
+    pub code: Option<String>,
 }
 
+/// The answer to someone signing up whose address was just sent a code: the
+/// same is asked again with the code in it (NOD-87).
+fn code_sent() -> Response {
+    let body = json!({ "ok": true, "code_sent": true, "minutes": email::CODE_MINUTES });
+    Json(body).into_response()
+}
+
+/// The code someone signs up with, none if they left it empty.
+fn given_code(code: &Option<String>) -> Option<&str> {
+    code.as_deref().map(str::trim).filter(|c| !c.is_empty())
+}
+
+/// Create a household and an account, once the code emailed for it is given
+/// (NOD-6, NOD-87).
 pub async fn create_household(
     AxumState(state): AxumState<State>,
     headers: HeaderMap,
@@ -275,18 +291,21 @@ pub async fn create_household(
         ));
     }
     let client = limit(&state, &headers)?;
-    let signed = accounts::create_household(
-        &state.db,
-        &state.signups,
-        &req.tz,
-        NewMember {
-            username: &req.username,
-            password: &req.password,
-            name: &req.name,
-        },
-        &client,
-    )
-    .await?;
+    let address = email::to_sign_up(&state, req.email.as_deref())?;
+    let code = given_code(&req.code);
+    let new = NewMember {
+        username: &req.username,
+        password: &req.password,
+        name: &req.name,
+        email: address.as_deref().zip(code),
+    };
+    if let (Some(address), None) = (&address, code) {
+        accounts::check_create(&state.db, &req.tz, &new).await?;
+        email::ask_to_sign_up(&state, address, &client).await?;
+        return Ok(code_sent());
+    }
+    let signed =
+        accounts::create_household(&state.db, &state.signups, &req.tz, new, &client).await?;
     let jar = sign_in(&state, jar, &signed.token).await?;
     Ok((jar, no_store(), signed_in_json(&signed)).into_response())
 }
@@ -494,8 +513,12 @@ pub struct JoinRequest {
     pub username: String,
     pub password: String,
     pub name: String,
+    pub email: Option<String>,
+    pub code: Option<String>,
 }
 
+/// Join a household with a new account, once the code emailed for it is given
+/// (NOD-7, NOD-87).
 pub async fn join(
     AxumState(state): AxumState<State>,
     headers: HeaderMap,
@@ -503,17 +526,20 @@ pub async fn join(
     Json(req): Json<JoinRequest>,
 ) -> Result<Response> {
     let client = limit(&state, &headers)?;
-    let token = accounts::join(
-        &state.db,
-        &req.token,
-        NewMember {
-            username: &req.username,
-            password: &req.password,
-            name: &req.name,
-        },
-        &client,
-    )
-    .await?;
+    let address = email::to_sign_up(&state, req.email.as_deref())?;
+    let code = given_code(&req.code);
+    let new = NewMember {
+        username: &req.username,
+        password: &req.password,
+        name: &req.name,
+        email: address.as_deref().zip(code),
+    };
+    if let (Some(address), None) = (&address, code) {
+        accounts::check_join(&state.db, &req.token, &new).await?;
+        email::ask_to_sign_up(&state, address, &client).await?;
+        return Ok(code_sent());
+    }
+    let token = accounts::join(&state.db, &req.token, new, &client).await?;
     state.kick();
     let jar = sign_in(&state, jar, &token).await?;
     Ok((jar, ok()).into_response())
@@ -568,8 +594,8 @@ pub struct RecoverRequest {
     pub password: String,
 }
 
-/// Whether a code to set a password can be emailed, for the page that asks for
-/// one (NOD-82).
+/// Whether codes can be emailed, for the pages that ask for one to set a
+/// password (NOD-82) or to sign up (NOD-87).
 pub async fn ways_to_recover(AxumState(state): AxumState<State>) -> Json<Value> {
     Json(json!({ "email": state.mailer.is_some() }))
 }

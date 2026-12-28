@@ -109,7 +109,7 @@ Leaving one (NOD-76) keeps the account and the others.
 
 ### NOD-6
 Anyone can create a household, at `/nod/start`, while `NOD_SIGNUP_OPEN` is `true`; otherwise it is refused
-with 403. The creator picks a username, password, and display name, becomes the first member, and is
+with 403. The creator picks a username, password, and display name, gives an email address (NOD-87), becomes the first member, and is
 given a recovery code (NOD-75). Requests can't be made until the second member joins; until then the app
 shows the invite page, the account page, and settings without the rules. A household that nobody has joined
 is deleted once it goes 30 days without being used and has no invite out, which frees its username. The
@@ -119,7 +119,7 @@ invite page says so. How many can be created is limited (NOD-72).
 The first member makes an invite link (`/nod/join/<token>`), a random 256-bit token of which only
 the SHA-256 is stored. Making one takes their password, unless they signed in within the last 10
 minutes, and a wrong one counts toward the lockout (NOD-8). It works once, lasts 7 days, and a new one
-replaces the old. The invitee picks a username, password, and display name and joins as the second member. A household with two
+replaces the old. The invitee picks a username, password, and display name, gives an email address (NOD-87), and joins as the second member. A household with two
 members makes no more invites. The join page reads as the first member
 asking for a second opinion on their own purchases, and says that it goes both ways. The invite
 page says when a link already out ends, since it can't be
@@ -919,15 +919,16 @@ whoever had the old password and made a code with it can't come back. A new code
 that stays until they say it is saved, with a button to copy it, and the response with it is `no-store`.
 
 ### NOD-81
-A member can add an email address on the account page, where codes to set a new password go (NOD-82). It is
-optional, and only the member sees it: not their partner, nor an agent. Adding one takes their password, as a wrong
+A member has an email address, where codes to set a new password go (NOD-82), from signing up (NOD-87), or can add or
+change it on the account page. Someone who has none, from before signing up took one or as they removed it, isn't made to
+add one. Only the member sees it: not their partner, nor an agent. Adding one takes their password, as a wrong
 one counts toward the lockout (NOD-8), and sends a code to the address. Typing the code in on the account page
 makes the address theirs, in place of any they had. They are notified of it (NOD-27), in case it was someone else
 on a device of theirs. Removing the address takes the password too. An address taken off or replaced is told so
 by email. Members may have the same address.
 
 Email goes out through Resend, as `NOD_EMAIL_FROM`, with the key in `NOD_RESEND_API_KEY`. Without both, email is
-off: the pages don't offer it, and what sends a code answers 404 `email_off`. An address added before stays, and
+off: the pages don't offer it, signing up doesn't take an address, and what sends a code answers 404 `email_off`. An address added before stays, and
 can be removed. An email to confirm an address has no name or other text that a member wrote, as whoever gets it may not be
 a member; one with a code to set a password says the username.
 Nothing else is sent: notifications stay with the device (NOD-26).
@@ -944,12 +945,20 @@ password or address, or leaving, ends it. A wrong code and an unknown member get
 
 However a password is changed, the member is told at their address, if they have one.
 
+### NOD-87
+Signing up, by starting a household (NOD-6) or joining one as someone new (NOD-7), takes an email address, and makes
+nothing until the code sent there is typed in. The first form sends the code, once everything on it is right and the
+username is free, and the next takes it. From there they can have another sent, or go back to the form as they left it.
+The code is like one to set a password (NOD-82): it works once, for 15 minutes, for 5 guesses, and a new one to
+the same address replaces it. Until then only hashes of the address and the code are stored. The address is then the
+account's (NOD-81), and nobody is told of it. Starting or joining with an account they have (NOD-86) takes none.
+
 ### NOD-83
 Emails are limited, so that nobody can use nod to flood an address or use up what it may send:
 
 - In 24 hours nod sends at most 90 in all, under the 100 of Resend's free plan, at most 45 of them to confirm an
-  address, and at most 6 of a kind to each member: to confirm, to set a password, or to tell of a change.
+  address, to sign up or for an account, and at most 6 of a kind to each member, or to each address that signs up: to confirm, to set a password, or to tell of a change.
 - A code to set a password is sent at most once a minute to each member. Asking again sooner is answered the same and sends
   nothing.
-- One address may ask for 5 codes to set a password at once and gets one more each 5 minutes, per machine. More is
-  refused with 429 `slow_down`.
+- One network address may ask for 5 codes to set a password at once and gets one more each 5 minutes, and for 5 to sign up
+  and one more each 2 hours, per machine. More is refused with 429 `slow_down`.

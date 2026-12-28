@@ -66,23 +66,43 @@ fn token_of(url: &str) -> String {
     url.rsplit('/').next().unwrap().to_string()
 }
 
-/// James creates a household and Alex joins it.
+/// Let `address` sign up with the code `0000-0000`, without the email for it.
+async fn may_sign_up(state: &State, address: &str) {
+    sqlx::query(
+        "INSERT INTO signup_codes (address_hash, code_hash, expires)
+         VALUES ($1, $2, now() + make_interval(mins => 5))",
+    )
+    .bind(common::auth::token_hash(address))
+    .bind(common::auth::recovery_hash("0000-0000"))
+    .execute(&state.db)
+    .await
+    .unwrap();
+}
+
+/// James creates a household and Alex joins it. Where email is on, they have
+/// no address, as accounts from before it was needed to sign up.
 async fn household(state: &State) -> (TestServer, TestServer) {
     let james = client(state);
-    create_household(&james, "james", "James").await;
+    let mut start = new_household("james", "James");
+    let mut join = json!({ "username": "alex", "password": "password2", "name": "Alex" });
+    if state.mailer.is_some() {
+        for (body, address) in [(&mut start, "j@sign.up"), (&mut join, "a@sign.up")] {
+            may_sign_up(state, address).await;
+            body["email"] = json!(address);
+            body["code"] = json!("0000-0000");
+        }
+    }
+    post(&james, "/api/household", start)
+        .await
+        .assert_status_ok();
     let url = post(&james, "/api/invite", json!({})).await.json::<Value>()["url"]
         .as_str()
         .unwrap()
         .to_string();
     let alex = client(state);
-    post(
-        &alex,
-        "/api/join",
-        json!({ "token": token_of(&url), "username": "alex", "password": "password2",
-                "name": "Alex" }),
-    )
-    .await
-    .assert_status_ok();
+    join["token"] = json!(token_of(&url));
+    post(&alex, "/api/join", join).await.assert_status_ok();
+    run_sql(state, "UPDATE members SET email = NULL").await;
     let joined = notes(&james).await;
     assert_eq!(joined.len(), 1);
     assert_eq!(joined[0]["title"], "Alex joined nod");
@@ -1011,6 +1031,243 @@ async fn test_an_email_that_isnt_sent_leaves_no_code() {
     give_email(&state, "james", "james@mail.test").await;
     forgot(&state, "james").await.assert_status_ok();
     mail.nth(2).await;
+}
+
+fn with(mut body: Value, more: Value) -> Value {
+    for (k, v) in more.as_object().unwrap() {
+        body[k] = v.clone();
+    }
+    body
+}
+
+async fn start(state: &State, body: Value) -> TestResponse {
+    post(&client(state), "/api/household", body).await
+}
+
+/// James starting a household from `address`.
+fn from(address: &str) -> Value {
+    with(new_household("james", "James"), json!({ "email": address }))
+}
+
+#[tokio::test]
+async fn test_signing_up_takes_an_address_and_its_code() {
+    let mail = MailService::start().await;
+    let state = mail.nod().await;
+    let members = "SELECT count(*) FROM members WHERE id > $1";
+    let sent = json!({ "ok": true, "code_sent": true, "minutes": 15 });
+
+    // without an address, or with something that isn't one
+    for body in [
+        new_household("james", "James"),
+        from(" "),
+        from("james"),
+        with(from("james"), json!({ "code": "0000-0000" })),
+    ] {
+        start(&state, body)
+            .await
+            .assert_status(StatusCode::BAD_REQUEST);
+    }
+    // what they can put right is said before a code is sent
+    for wrong in [
+        json!({ "username": "j" }),
+        json!({ "password": "short" }),
+        json!({ "name": "" }),
+        json!({ "tz": "Nowhere/Else" }),
+    ] {
+        start(&state, with(from("j@mail.test"), wrong))
+            .await
+            .assert_status(StatusCode::BAD_REQUEST);
+    }
+    mail.still(0).await;
+
+    // nothing is made until the code is typed in
+    let james = client(&state);
+    let resp = post(&james, "/api/household", from(" J@mail.test ")).await;
+    resp.assert_status_ok();
+    assert_eq!(resp.json::<Value>(), sent);
+    assert!(resp.maybe_cookie("nod_session").is_none());
+    assert_eq!(count(&state, members, 0).await, 0);
+    let email = mail.nth(1).await;
+    assert_eq!(email["to"], json!(["J@mail.test"]));
+    let text = email["text"].as_str().unwrap();
+    assert!(!text.to_lowercase().contains("james"), "{text}");
+    let given = code_in(&email);
+    let kept: (String, String) = sqlx::query_as("SELECT address_hash, code_hash FROM signup_codes")
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+    assert_eq!(kept.0, common::auth::token_hash("j@mail.test"));
+    assert_eq!(kept.1, common::auth::recovery_hash(&given));
+
+    // a wrong one, and the right one for another address
+    for (address, typed) in [("J@mail.test", "0000-0000"), ("k@mail.test", &given)] {
+        let resp = start(&state, with(from(address), json!({ "code": typed }))).await;
+        resp.assert_status(StatusCode::BAD_REQUEST);
+        assert_eq!(
+            resp.json::<Value>()["message"],
+            "that code is wrong or has ended"
+        );
+    }
+    assert_eq!(count(&state, members, 0).await, 0);
+    let typed = given.to_uppercase().replace('-', " ");
+    let resp = post(
+        &james,
+        "/api/household",
+        with(from("j@mail.test"), json!({ "code": typed })),
+    )
+    .await;
+    resp.assert_status_ok();
+    assert!(resp.json::<Value>()["recovery_code"].is_string());
+    let theirs = json!({ "address": "j@mail.test", "pending": null, "on": true });
+    assert_eq!(email_of(&james).await, theirs);
+
+    // it works once
+    let again = with(
+        from("j@mail.test"),
+        json!({ "username": "jim", "code": given }),
+    );
+    start(&state, again)
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+    // and a name that is taken sends none
+    let resp = start(&state, from("j@mail.test")).await;
+    resp.assert_status(StatusCode::CONFLICT);
+    assert_eq!(code(&resp), "taken");
+
+    // joining as someone new is the same
+    let url = post(&james, "/api/invite", json!({})).await.json::<Value>()["url"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let join = json!({ "token": token_of(&url), "username": "alex", "password": "password2",
+                       "name": "Alex" });
+    let alex = client(&state);
+    post(&alex, "/api/join", join.clone())
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+    let join = with(join, json!({ "email": "a@mail.test" }));
+    post(
+        &alex,
+        "/api/join",
+        with(join.clone(), json!({ "token": "gone" })),
+    )
+    .await
+    .assert_status(StatusCode::NOT_FOUND);
+    let resp = post(
+        &alex,
+        "/api/join",
+        with(join.clone(), json!({ "username": "james" })),
+    )
+    .await;
+    resp.assert_status(StatusCode::CONFLICT);
+    mail.still(1).await;
+    let resp = post(&alex, "/api/join", join.clone()).await;
+    assert_eq!(resp.json::<Value>(), sent);
+    let email = mail.nth(2).await;
+    assert!(!email.to_string().contains("James"));
+    post(
+        &alex,
+        "/api/join",
+        with(join.clone(), json!({ "code": "0000-0000" })),
+    )
+    .await
+    .assert_status(StatusCode::BAD_REQUEST);
+    post(
+        &alex,
+        "/api/join",
+        with(join, json!({ "code": code_in(&email) })),
+    )
+    .await
+    .assert_status_ok();
+    assert_eq!(email_of(&alex).await["address"], "a@mail.test");
+    assert!(!home(&james).await.to_string().contains("mail.test"));
+    // an account they have needs no more
+    let another = json!({ "name": "James", "tz": "America/New_York" });
+    post(&james, "/api/household/another", another)
+        .await
+        .assert_status_ok();
+}
+
+#[tokio::test]
+async fn test_a_code_to_sign_up_ends() {
+    let mail = MailService::start().await;
+    let state = mail.nod().await;
+    let mut n = 0;
+    let mut fresh = async || {
+        start(&state, from("j@mail.test")).await.assert_status_ok();
+        n += 1;
+        code_in(&mail.nth(n).await)
+    };
+    let refused = async |given: &str| {
+        let body = with(from("j@mail.test"), json!({ "code": given }));
+        start(&state, body)
+            .await
+            .assert_status(StatusCode::BAD_REQUEST);
+    };
+    // after so many wrong guesses
+    let guessed = fresh().await;
+    for _ in 0..nod::email::MAX_TRIES {
+        refused("0000-0000").await;
+    }
+    refused(&guessed).await;
+    // when another replaces it
+    let replaced = fresh().await;
+    let late = fresh().await;
+    refused(&replaced).await;
+    // in time, and then it's cleaned up
+    run_sql(&state, "UPDATE signup_codes SET expires = now()").await;
+    refused(&late).await;
+    nod::sweep::cleanup(&state.db).await.unwrap();
+    let left = "SELECT count(*) FROM signup_codes WHERE tries >= $1";
+    assert_eq!(count(&state, left, 0).await, 0);
+    // and when it isn't sent
+    mail.answer(422);
+    let resp = start(&state, from("j@mail.test")).await;
+    resp.assert_status(StatusCode::BAD_GATEWAY);
+    assert_eq!(code(&resp), "not_sent");
+    assert_eq!(count(&state, left, 0).await, 0);
+}
+
+#[tokio::test]
+async fn test_codes_to_sign_up_are_limited() {
+    let mail = MailService::start().await;
+    let state = mail.nod().await;
+    let slow = |resp: TestResponse| {
+        resp.assert_status(StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(code(&resp), "slow_down");
+    };
+    // so many to each address, in any case
+    for _ in 0..nod::email::MEMBER_A_DAY {
+        start(&state, from("j@mail.test")).await.assert_status_ok();
+    }
+    slow(start(&state, from("J@mail.test")).await);
+    start(&state, from("k@mail.test")).await.assert_status_ok();
+
+    // and to whoever asks from one place
+    let ask_from = async |addr: &str, address: &str| {
+        client(&state)
+            .post("/api/household")
+            .add_header("fly-client-ip", addr)
+            .json(&from(address))
+            .await
+    };
+    for i in 0..nod::email::SIGNUP_BURST as usize {
+        ask_from("1.2.3.4", &format!("m{i}@mail.test"))
+            .await
+            .assert_status_ok();
+    }
+    slow(ask_from("1.2.3.4", "n@mail.test").await);
+    ask_from("5.6.7.8", "n@mail.test").await.assert_status_ok();
+
+    // and to everyone, along with those who add one to an account
+    exec(
+        &state,
+        "INSERT INTO emails_sent (member_id, kind)
+         SELECT 7, 'confirm' FROM generate_series(1, $1)",
+        nod::email::MAX_CONFIRMS_A_DAY,
+    )
+    .await;
+    slow(ask_from("5.6.7.8", "o@mail.test").await);
 }
 
 #[tokio::test]

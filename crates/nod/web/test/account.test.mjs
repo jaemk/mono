@@ -107,6 +107,94 @@ test("anyone can start a household, which sends this device's time zone", async 
   assert.match(page.text(), /If nobody joins, nod deletes your household after 30 days without you./);
 });
 
+test("signing up takes the code sent to an address, where the server can", async (t) => {
+  const page = await boot({ path: "/nod/start", me: null, routes: {
+    "GET /nod/api/recover": [200, { email: true }],
+    "POST /nod/api/household": [200, { ok: true, code_sent: true, minutes: 15 }],
+  } });
+  t.after(page.stop);
+  page.$("household-form").elements.email.value = "me@mail.test ";
+  await startHousehold(page);
+  const { tz, ...first } = page.last("POST /nod/api/household").body;
+  const typed = { name: "James", email: "me@mail.test", username: "james", password: "correct horse" };
+  assert.deepEqual(first, typed);
+  assert.match(page.text(), /^Check your email. nod sent a code to me@mail.test. It works once, for 15 minutes./);
+  assert.equal(page.$("household-form"), null);
+  assert.equal(page.doc.activeElement, page.$("sign-up-code-form").elements.code);
+
+  // the form is as they left it, to put something right
+  await page.click("go back");
+  assert.equal(page.$("household-form").elements.name.value, "James");
+  page.$("household-form").elements.email.value = "you@mail.test";
+  await page.submit("#household-form");
+  assert.match(page.text(), /nod sent a code to you@mail.test./);
+
+  // another takes its place
+  const f = page.$("sign-up-code-form");
+  f.elements.code.value = "old";
+  await page.click("send another code");
+  assert.deepEqual(page.last("POST /nod/api/household").body, { ...typed, email: "you@mail.test", tz });
+  assert.equal(page.toast(), "Code sent. The one before it doesn't work anymore.");
+  assert.equal(f.elements.code.value, "");
+
+  page.route("POST /nod/api/household", [400, { code: "invalid", message: "that code is wrong or has ended" }]);
+  f.elements.code.value = "abcd-efgh";
+  await page.submit("#sign-up-code-form");
+  assert.equal(page.toast(), "that code is wrong or has ended");
+  assert.equal(page.$("sign-up-code-form").elements.code.value, "abcd-efgh");
+  await page.app.refresh();
+  assert.ok(page.$("sign-up-code-form"));
+
+  page.route("POST /nod/api/household", () => {
+    page.route("GET /nod/api/me", [200, ALONE]);
+    return [200, { ok: true, recovery_code: CODE }];
+  });
+  await page.submit("#sign-up-code-form");
+  assert.deepEqual(page.last("POST /nod/api/household").body, { ...typed, email: "you@mail.test", tz, code: "abcd-efgh" });
+  assert.equal(page.text("#recovery-code"), CODE);
+  await page.click("I saved it");
+  assert.ok(page.$("invite-btn"));
+});
+
+test("joining as someone new takes the code sent to an address", async (t) => {
+  const page = await boot({ path: "/nod/join/tok", me: null, routes: {
+    "GET /nod/api/invite/tok": [200, { from: "Alex" }],
+    "GET /nod/api/recover": [200, { email: true }],
+    "POST /nod/api/join": [200, { ok: true, code_sent: true, minutes: 15 }],
+  } });
+  t.after(page.stop);
+  const f = page.$("join-form");
+  for (const [k, v] of Object.entries({ name: "James", email: "me@mail.test", username: "james", password: "correct horse" })) f.elements[k].value = v;
+  await page.submit("#join-form");
+  await page.click("go back");
+  assert.match(page.text(), /^Alex would like your nod./);
+  await page.submit("#join-form");
+  page.$("sign-up-code-form").elements.code.value = "abcd-efgh";
+  page.route("POST /nod/api/join", () => {
+    page.route("GET /nod/api/me", [200, JAMES]);
+    return [200, { ok: true }];
+  });
+  await page.submit("#sign-up-code-form");
+  assert.deepEqual(page.last("POST /nod/api/join").body,
+    { token: "tok", name: "James", email: "me@mail.test", username: "james", password: "correct horse", code: "abcd-efgh" });
+  assert.equal(page.path(), "/nod");
+  assert.match(page.text(), /Nothing open/);
+});
+
+test("a server that doesn't take an address yet signs up without a code", async (t) => {
+  const page = await boot({ path: "/nod/start", me: null, routes: {
+    "GET /nod/api/recover": [200, { email: true }],
+    "POST /nod/api/household": () => {
+      page.route("GET /nod/api/me", [200, ALONE]);
+      return [200, { ok: true, recovery_code: CODE }];
+    },
+  } });
+  t.after(page.stop);
+  page.$("household-form").elements.email.value = "me@mail.test";
+  await startHousehold(page);
+  assert.equal(page.text("#recovery-code"), CODE);
+});
+
 test("a taken username keeps the form as it was", async (t) => {
   const page = await boot({ path: "/nod/start", me: null, routes: { "POST /nod/api/household": [409, { code: "taken", message: "that username is taken" }] } });
   t.after(page.stop);
@@ -495,7 +583,7 @@ test("the way in says what nod is, and what to do about a forgotten password", a
   const page = await boot({ me: null });
   t.after(page.stop);
   assert.match(page.text("#signin-form"), /^nod is for two people who check with each other before buying something for themselves./);
-  assert.match(page.text(".forgot"), /Your partner can make you a link that sets a new one. In their nod, it's under more, then account. If you saved a recovery code or added an email address, you can set one yourself. set a new password$/);
+  assert.match(page.text(".forgot"), /Your partner can make you a link that sets a new one. In their nod, it's under more, then account. If you saved a recovery code or your account has an email address, you can set one yourself. set a new password$/);
 });
 
 function account(extra = {}) {
@@ -582,6 +670,7 @@ test("an email address is added with the code sent to it", async (t) => {
   } });
   t.after(page.stop);
   assert.match(page.text("#email"), /^Email Optional. If you forget your password, nod can send a code here that sets a new one./);
+  assert.doesNotMatch(page.text(), /Resend/);
   assert.equal(page.$("email-btn"), null);
   assert.equal(page.$("email-remove-form"), null);
   const f = page.$("email-form");
