@@ -1426,6 +1426,12 @@ mutation($review: ID!, $event: PullRequestReviewEvent!, $body: String) {
   }
 }"#;
 
+/// The comments of a review not submitted, the last ones.
+pub const REVIEW_COMMENTS: &str = r#"
+query($id: ID!) { node(id: $id) { ... on PullRequestReview {
+  comments(last: 100) { nodes { id body path } }
+} } }"#;
+
 pub const REVIEW_STATE: &str = r#"
 query($id: ID!) { node(id: $id) { ... on PullRequestReview { state } } }"#;
 
@@ -1443,7 +1449,7 @@ mutation($id: ID!) { unresolveReviewThread(input: { threadId: $id }) { thread { 
 
 pub const MARK_VIEWED: &str = r#"
 mutation($id: ID!, $path: String!) {
-  markFileAsViewed(input: { pullRequestId: $id, path: $path }) { clientMutationId }
+  markFileAsViewed(input: { pullRequestId: $id, path: $path }) { pullRequest { headRefOid } }
 }"#;
 
 pub const UNMARK_VIEWED: &str = r#"
@@ -1538,11 +1544,17 @@ pub fn react(add: bool) -> String {
     )
 }
 
+/// The branch it is opened into.
+pub const INTO: &str = r#"
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) { baseRefName } }
+}"#;
+
 pub const HEAD: &str = r#"
 query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      headRefOid state isDraft reviewDecision mergeStateStatus isInMergeQueue
+      headRefOid state baseRefName isDraft reviewDecision mergeStateStatus isInMergeQueue
       comments(last: 10) { nodes { id viewerDidAuthor author { login } } }
       # One on a line, or a reply to it, is in a review of its own.
       reviews(last: 10) { nodes { id state viewerDidAuthor author { login } } }

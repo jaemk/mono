@@ -194,6 +194,19 @@ async fn graphql(
     }
     let data = if query.contains("node(id: $id) { ... on Comment { body } }") {
         json!({ "node": { "body": "one\r\ntwo" } })
+    } else if query.contains("comments(last: 100) { nodes { id body path } }") {
+        if fake.lost == Some("") {
+            return StatusCode::BAD_GATEWAY.into_response();
+        }
+        let of = |id: &str, body: &str| json!({ "id": id, "body": body, "path": "a.rs" });
+        let nodes = [
+            of("PRRC_3", "one"),
+            of("PRRC_L", "lost"),
+            of("PRRC_4", "two"),
+        ];
+        json!({ "node": { "comments": { "nodes": nodes } } })
+    } else if query.contains("(number: $number) { baseRefName }") {
+        json!({ "repository": { "pullRequest": { "baseRefName": "main" } } })
     } else if query.contains("... on PullRequestReview { state }") {
         match fake.lost {
             Some("") => return StatusCode::BAD_GATEWAY.into_response(),
@@ -680,6 +693,10 @@ fn mutation(fake: &mut Fake, query: &str, variables: &Value) -> axum::response::
         "addPullRequestReviewThreadReply" => json!({ "comment": { "bodyHTML": "<p>ok</p>" } }),
         // A line it does not have is not an error.
         "addPullRequestReviewThread" if variables["line"] == 999 => json!({ "thread": null }),
+        "addPullRequestReviewThread" if variables["body"] == "lost" => {
+            return StatusCode::BAD_GATEWAY.into_response();
+        }
+        "markFileAsViewed" => json!({ "pullRequest": { "headRefOid": "c".repeat(40) } }),
         "addPullRequestReviewThread" => {
             let id = format!("PRRC_{}", variables["line"]);
             json!({ "thread": { "comments": { "nodes": [{ "id": id }] } } })
@@ -2498,6 +2515,90 @@ async fn a_review_whose_submit_got_no_answer_is_looked_at_first() {
     assert!(!deleted);
 }
 
+/// DWEB-100
+#[tokio::test]
+async fn a_comment_of_a_review_that_got_no_answer_is_looked_for() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    github.lock().unwrap().begun = true;
+    let on = |body: &str| json!({ "body": body, "path": "a.rs", "line": 3, "side": "LEFT" });
+    let sent = json!({ "event": "APPROVE", "commit": "a1".repeat(20), "comments": [on("one"), on("lost")] });
+    let review = || write(&server, "/api/pull/o/r/7/review", sent.clone());
+    // GitHub has it: it goes with the one before it, to be sent again.
+    let done = review().await;
+    done.assert_status(StatusCode::BAD_GATEWAY);
+    let said = "GitHub did not take the review. Try again.";
+    done.assert_json(&json!({ "error": said, "kind": "failed" }));
+    let gone = |id: &str| json!(["deletePullRequestReviewComment", { "id": id }]);
+    let all = asked(&github, "mutation");
+    assert_eq!(all[2..], [gone("PRRC_3"), gone("PRRC_L")]);
+    // It does not say.
+    github.lock().unwrap().lost = Some("");
+    let done = review().await;
+    done.assert_status(StatusCode::BAD_GATEWAY);
+    done.assert_text_contains("may have some of its comments");
+    done.assert_text_contains("\"kind\":\"unsure\"");
+}
+
+/// DWEB-16
+#[tokio::test]
+async fn what_a_page_of_another_login_sends_is_refused() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let login = github.lock().unwrap().login.clone();
+    let send = async |login: &str| {
+        let sent = server
+            .post("/api/thread/T_1/reply")
+            .add_header("origin", ORIGIN);
+        let sent = sent.add_header("x-detente-login", login);
+        sent.json(&json!({ "body": "ok" })).await
+    };
+    let refused = send("another").await;
+    refused.assert_status(StatusCode::CONFLICT);
+    refused.assert_text_contains("this page is another's: reload it.");
+    assert!(asked(&github, "mutation").is_empty());
+    send(&login.to_uppercase()).await.assert_status_ok();
+}
+
+/// DWEB-28
+#[tokio::test]
+async fn a_merge_into_another_branch_than_was_shown_is_refused() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let merge = async |to: &str, into: &str| {
+        let sent = json!({ "action": "merge", "method": "SQUASH", "commit": "c".repeat(40), "into": into });
+        write(&server, &format!("/api/pull/o/r/20/{to}"), sent).await
+    };
+    for to in ["act", "stack"] {
+        let refused = merge(to, "dev").await;
+        refused.assert_status(StatusCode::CONFLICT);
+        refused.assert_text_contains("It is opened into main now, not into dev.");
+    }
+    assert!(asked(&github, "stack").is_empty());
+    for to in ["act", "stack"] {
+        merge(to, "main").await.assert_status_ok();
+    }
+}
+
+/// DWEB-20
+#[tokio::test]
+async fn a_file_that_changed_since_it_was_read_is_not_marked_viewed() {
+    let (server, github) = site(ORIGIN).await;
+    sign_in(&server).await;
+    let mark = async |commit: &str| {
+        let sent =
+            json!({ "pull": "P_1", "path": "a.rs", "viewed": true, "commit": commit.repeat(40) });
+        write(&server, "/api/viewed", sent).await
+    };
+    mark("c").await.assert_status_ok();
+    assert_eq!(asked(&github, "mutation").len(), 1);
+    let refused = mark("b").await;
+    refused.assert_status(StatusCode::CONFLICT);
+    refused.assert_text_contains("so this was not marked");
+    let last = asked(&github, "mutation").pop().unwrap();
+    assert_eq!(last[0], "unmarkFileAsViewed");
+}
+
 /// DWEB-17, DWEB-20
 #[tokio::test]
 async fn threads_are_replied_to_and_resolved_and_files_marked_viewed() {
@@ -4269,6 +4370,9 @@ async fn files_a_tool_wrote_are_told_by_name_and_by_github() {
         let files = server.get("/api/pull/o/r/7/files?page=3").await;
         files.assert_status_ok();
         let files = files.json::<Vec<Value>>();
+        // Each is of the commit the changes are of, but for one that is gone.
+        assert_eq!(files[0].get("at"), None);
+        assert_eq!(files[1]["at"], "c".repeat(40));
         let told = files
             .iter()
             .map(|f| (f["path"].clone(), f["generated"].clone()));

@@ -1976,8 +1976,11 @@ fn own_origin(state: &State, headers: &HeaderMap) -> bool {
 }
 
 /// The session of a request changing something on GitHub, which only the site's own pages may
-/// send (DWEB-16).
+/// send (DWEB-16), of who is signed in still.
 struct Writer(SignedIn);
+
+/// Names who was signed in when the page that sends a request was opened.
+const SENT_AS: &str = "x-detente-login";
 
 impl FromRequestParts<State> for Writer {
     type Rejection = Response;
@@ -1987,7 +1990,15 @@ impl FromRequestParts<State> for Writer {
             let said = json!({ "error": "Not sent from this site." });
             return Err((StatusCode::FORBIDDEN, Json(said)).into_response());
         }
-        SignedIn::from_request_parts(parts, state).await.map(Writer)
+        let signed = SignedIn::from_request_parts(parts, state).await?;
+        let now = &signed.session.login;
+        let was = parts.headers.get(SENT_AS).and_then(|as_| as_.to_str().ok());
+        if let Some(was) = was.filter(|was| !was.eq_ignore_ascii_case(now)) {
+            let said =
+                format!("You are signed in as {now} now, and this page is {was}'s: reload it.");
+            return Err(refused(state, signed.jar, github::Error::Held(said)));
+        }
+        Ok(Writer(signed))
     }
 }
 
@@ -2095,6 +2106,8 @@ async fn finish(
 ) -> Result<Value, github::Error> {
     use github::Error::{Failed, Unsure};
     let mut added = Vec::new();
+    // The one GitHub gave no answer to, which it may have.
+    let mut lost = None;
     let adding = async {
         for on in &review.comments {
             let mut variables = json!({
@@ -2104,7 +2117,11 @@ async fn finish(
                 variables["from"] = start.into();
                 variables["fromSide"] = on.side.clone().into();
             }
-            let done = github::mutate(state, token, github::ADD_COMMENT, variables).await?;
+            let done = github::mutate(state, token, github::ADD_COMMENT, variables).await;
+            if let Err(Unsure(_)) = done {
+                lost = Some(on);
+            }
+            let done = done?;
             let made = &done["addPullRequestReviewThread"]["thread"]["comments"]["nodes"][0]["id"];
             // GitHub makes none on a line it does not have, and does not say so.
             if made.is_null() {
@@ -2146,9 +2163,33 @@ async fn finish(
             }
         }
     }
+    let mut left = false;
+    if let Some(on) = lost {
+        let read = github::graphql(state, token, github::REVIEW_COMMENTS, json!({ "id": id }));
+        match read.await {
+            Ok(read) => {
+                let none = Vec::new();
+                let there = read["node"]["comments"]["nodes"]
+                    .as_array()
+                    .unwrap_or(&none);
+                let is = |c: &&Value| {
+                    c["body"] == on.body && c["path"] == on.path && !added.contains(&c["id"])
+                };
+                added.extend(there.iter().rev().find(is).map(|c| c["id"].clone()));
+                done = Err(Failed("GitHub did not take the review. Try again.".into()));
+            }
+            Err(_) => left = true,
+        }
+    }
     for id in added {
         let of = json!({ "id": id });
-        let _ = github::mutate(state, token, github::DELETE_REVIEW_COMMENT, of).await;
+        let gone = github::mutate(state, token, github::DELETE_REVIEW_COMMENT, of).await;
+        left |= gone.is_err();
+    }
+    if left {
+        let said = "GitHub did not take the review, and may have some of its comments in the one \
+                    you began there. Look there before you send it again.";
+        return Err(Unsure(said.into()));
     }
     done.map(|()| Value::Null)
 }
@@ -2344,6 +2385,8 @@ struct Viewed {
     pull: String,
     path: String,
     viewed: bool,
+    /// The commit whose changes were read.
+    commit: Option<String>,
 }
 
 /// Marking a file viewed, or not (DWEB-20).
@@ -2360,7 +2403,23 @@ async fn mark_viewed(
         false => github::UNMARK_VIEWED,
     };
     let variables = json!({ "id": marked.pull, "path": marked.path });
-    let done = github::mutate(&state, &session.token, mutation, variables).await;
+    let done = github::mutate(&state, &session.token, mutation, variables.clone()).await;
+    // GitHub marks the file of the newest commit, whichever was read.
+    if let (true, Ok(done), Some(read)) = (marked.viewed, &done, &marked.commit) {
+        let head = done["markFileAsViewed"]["pullRequest"]["headRefOid"].as_str();
+        if head.is_some_and(|head| head != read) {
+            let back = github::UNMARK_VIEWED;
+            let back = github::mutate(&state, &session.token, back, variables).await;
+            let said = match back {
+                Ok(_) => "New commits were pushed, so this was not marked. Reload to see them.",
+                Err(_) => {
+                    "New commits were pushed, and the file is marked viewed as they have it. \
+                     Reload to see them."
+                }
+            };
+            return refused(&state, jar, github::Error::Held(said.into()));
+        }
+    }
     answer(
         &state,
         jar,
@@ -3118,6 +3177,8 @@ enum Act {
     Merge {
         method: String,
         commit: String,
+        /// The branch the page showed it to be opened into.
+        into: Option<String>,
         /// The merge or squash commit's title and message, when not GitHub's own.
         title: Option<String>,
         message: Option<String>,
@@ -3301,6 +3362,7 @@ async fn act(
         Act::Merge {
             method,
             commit,
+            into,
             title,
             message,
             tidy,
@@ -3309,7 +3371,7 @@ async fn act(
                 Ok(sent) => sent,
                 Err(said) => return bad(jar, said),
             };
-            branch::merge(&state, token, &named, sent, tidy).await
+            branch::merge(&state, token, &named, into.as_deref(), sent, tidy).await
         }
         Act::AutoMerge { id, method } => {
             if !id_ok(&id) || method.as_deref().is_some_and(|m| !METHODS.contains(&m)) {

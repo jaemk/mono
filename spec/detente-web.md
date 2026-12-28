@@ -128,7 +128,10 @@ is refused with 400 before GitHub is asked when it is empty or over 65536 charac
 could not be sent stays in its box, with what went wrong under it. When no answer came to a write, in two
 minutes or as the network went, it may have gone through, and the page says to look before trying again; a
 read is given up after one minute. The same is said when it is GitHub that did not answer the site's write, or
-gave up on it (a 502 or a 504).
+gave up on it (a 502 or a 504), and of a 5xx answer that is not the site's own.
+
+A change names who is signed in as the page has it (`x-detente-login`). When another has signed in since, in
+another tab, it is refused with 409.
 
 That a text was sent is kept with it (DWEB-17) until an answer comes. A page opened before that, as when the last
 one was left, has the text in its box again, and under it that it may have gone through. Where what is read has it,
@@ -143,7 +146,7 @@ opens it again. A reply shows under the thread once GitHub has it. With a reply 
 resolves the thread sends it first ("Reply and resolve"). What is being written in the
 review box or a line's box is kept in the browser until it is sent or cancelled, so a reload
 opens it again. A box with something in it stays open when another is opened, and text whose lines
-or file the changes no longer have, or whose lines say something else since, is shown, on the
+or file the changes no longer have, or whose lines, any of them, say something else since, is shown, on the
 file or by the review, to copy, move, or remove. So is a reply or an edit whose thread or comment is gone,
 or was not read (on an issue over the box to write in), and a reply to a thread on a file that is no longer
 changed. A write refused as signed out offers "Sign in again" in
@@ -169,7 +172,9 @@ Both are of the commit the page was loaded with, so a newer push is not approved
 what was sent, also when the page is read again for the line comments sent with it.
 
 ### DWEB-20
-The end of an open file marks it viewed on GitHub, which closes it, or not viewed.
+The end of an open file marks it viewed on GitHub, which closes it, or not viewed. GitHub marks
+the file of the newest commit: when that is not the one the page has, the mark is taken back and the page says
+that there are new commits.
 
 ### DWEB-21
 A pull request's GitHub path on the site's host (`/<owner>/<repo>/pull/<number>`, with anything
@@ -237,7 +242,8 @@ headings, and the red and green of suggestions and diff blocks.
 
 ### DWEB-28
 Under the review, an open pull request can be merged (with the methods the repository allows,
-of the commit the page read), have auto-merge enabled or disabled, and be made a draft or ready
+of the commit the page read, into the branch it shows: when that is another by then, it is refused, and the page
+says so within a minute), have auto-merge enabled or disabled, and be made a draft or ready
 for review. A merge or squash offers the commit's title (a squash's filled as `Title (#N)`)
 and message to change, GitHub's own when left empty, and to delete the branch after. The button says
 how many commits it is of and what is done with them ("Merge 3 commits", "Squash 3 commits and merge",
@@ -916,7 +922,9 @@ until what it does is done, and the others it goes with wait.
 GitHub takes no second review, and no comment on a line or a file, beside one that was begun there and not
 submitted. The review's box says when there is one, and what is sent from it submits that one: its verdict
 and text, with the comments pending here added. With nothing written, Comment sends it as it is. When
-something in it is refused, the comments that were added are taken back, and stay pending here. When GitHub
+something in it is refused, the comments that were added are taken back, and stay pending here, also one whose adding
+got no answer: it is looked for in the review. When that can not be read, or one can not be taken back, the error
+says that some may be there. When GitHub
 gives no answer to the submit it is asked whether it took the review, which then counts as sent. When it
 does not say that either, nothing is taken back, and the error says to look there first. It is not
 submitted when the branch has commits the page did not read. A comment sent by itself is refused with
@@ -1180,4 +1188,9 @@ earlier lines of a log that are not shown yet: an app on the home screen has no 
 A character of code, or of the name of a file or a branch, that does not show or that turns the text around it (U+061C,
 U+200B to U+200F, U+202A to U+202E, U+2060 to U+2069, U+FEFF) is marked by its number and turns nothing, but for the
 one that joins two emoji. It is copied with the code. A file that has any, other than a mark of its encoding, says
-"hidden characters" in its head: a changed one when they are in the lines it has now.
+"hidden characters" in its head: a changed one when they are in the lines it has now. So does a suggestion where
+committing it is asked about.
+
+### DWEB-150
+The files of a pull request are of the commit the page has (`at`, from `/files`). GitHub lists those of the newest:
+when that is another, they are not shown, and the page says that the branch changed, with "Try again".

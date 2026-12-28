@@ -19,14 +19,10 @@ pub(super) async fn changed(state: &State, token: &str, named: &Named, files: &V
     });
     let left = left.filter_map(|(i, f)| Some((i, f["filename"].as_str()?)));
     let left: Vec<(usize, &str)> = left.collect();
-    // GitHub says at which commit in the address of each alone: of one that is gone, at the base's.
-    let at = left
-        .first()
-        .and_then(|(i, _)| files[*i]["contents_url"].as_str());
-    let Some(at) = at.and_then(|url| Some(url.rsplit_once("?ref=")?.1)) else {
+    let Some(at) = left.first().and_then(|(i, _)| at(&files[*i])) else {
         return shown.into();
     };
-    if !named.ok() || !sha_ok(at) {
+    if !named.ok() {
         return shown.into();
     }
     let asked = left.chunks(AT_ONCE).map(|some| async move {
@@ -52,12 +48,23 @@ pub(super) async fn changed(state: &State, token: &str, named: &Named, files: &V
     shown.into()
 }
 
+/// The commit the changes of `f` are of, which GitHub says in the address of it alone. That of one that
+/// is gone is the base's.
+fn at(f: &Value) -> Option<&str> {
+    let (_, at) = f["contents_url"].as_str()?.rsplit_once("?ref=")?;
+    (f["status"] != "removed" && sha_ok(at)).then_some(at)
+}
+
 fn shown(f: &Value) -> Value {
-    json!({
+    let mut shown = json!({
         "path": f["filename"], "from": f["previous_filename"], "status": f["status"],
         "additions": f["additions"], "deletions": f["deletions"], "patch": f["patch"],
         "generated": f["filename"].as_str().is_some_and(named_so),
-    })
+    });
+    if let Some(at) = at(f) {
+        shown["at"] = at.into();
+    }
+    shown
 }
 
 /// Whether `path` is a lock file, in a directory of what is built or others wrote, or minified: the

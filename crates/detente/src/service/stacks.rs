@@ -3,6 +3,7 @@
 
 use reqwest::Method;
 
+use super::branch::still_into;
 use super::*;
 
 /// How many pull requests are looked for below one and above it, a request to GitHub each, and
@@ -285,6 +286,8 @@ enum StackAct {
     Merge {
         method: String,
         commit: String,
+        /// The branch the page showed it to be opened into.
+        into: Option<String>,
         title: Option<String>,
         message: Option<String>,
         /// Past the rules an admin may pass.
@@ -335,6 +338,7 @@ async fn act(
         StackAct::Merge {
             method,
             commit,
+            into,
             title,
             message,
             bypass,
@@ -343,6 +347,10 @@ async fn act(
                 Ok(sent) => sent,
                 Err(said) => return bad(jar, said),
             };
+            let still = still_into(&state, &session.token, &named, into.as_deref()).await;
+            if let Err(error) = still {
+                return refused(&state, jar, error);
+            }
             // The queue is used where the branch has one.
             sent["merge_action"] = "default".into();
             sent["bypass_rules"] = bypass.into();

@@ -234,7 +234,8 @@ test("a write that gets no answer may have gone through, and says so", async () 
   assert.equal(await sends(async () => { online(false); return lost(); }), may, "the network went as it was sent");
   assert.equal(await sends(async () => ({ ok: true, status: 200, json: lost })), may, "the answer was cut off");
   const page502 = async () => { throw new SyntaxError("Unexpected token <"); };
-  assert.equal(await sends(async () => ({ ok: false, status: 502, json: page502 })), "the server said 502", "that is an answer");
+  assert.equal(await sends(async () => ({ ok: false, status: 502, json: page502 })), may, "what is before the site gave up on it");
+  assert.equal(await sends(async () => ({ ok: false, status: 413, json: page502 })), "the server said 413", "that is an answer");
   // Offline before that it was not sent.
   online(false);
   window.fetch = lost;
@@ -890,7 +891,7 @@ test("settings, keys, and the bar's other places", async () => {
   assert.deepEqual([scrolled.length, sent.length], before, "not while writing, with a modifier, or for other keys");
   key("v");
   await settle(window);
-  assert.deepEqual(sent.at(-1), { url: "/api/viewed", body: { pull: "P1", path: "a.rs", viewed: true } });
+  assert.deepEqual(sent.at(-1), { url: "/api/viewed", body: { pull: "P1", path: "a.rs", viewed: true, commit: COMMIT } });
 
   // More leads to the rest of the page, and shares its link.
   const more = button(bar, "More");
@@ -2280,7 +2281,7 @@ test("threads are replied to and resolved, and files marked viewed", async () =>
   const mark = a.querySelector(".mark");
   mark.click();
   await settle(window);
-  assert.deepEqual(sent.at(-1), { url: "/api/viewed", body: { pull: "P1", path: "a.rs", viewed: true } });
+  assert.deepEqual(sent.at(-1), { url: "/api/viewed", body: { pull: "P1", path: "a.rs", viewed: true, commit: COMMIT } });
   assert.deepEqual([a.querySelector(".diff").hidden, a.querySelector(".good").hidden], [true, false]);
   assert.equal(scrolled.at(-1), a);
   assert.equal(next.textContent, "Files 1");
@@ -3741,6 +3742,48 @@ test("what was sent as the page was left says so when it is opened again, or is 
   assert.equal(moved.view.querySelector(".file .thread.pending").firstChild.textContent, `Being written on line 3, which changed since. ${unknown}`);
 });
 
+test("changes of another commit than the page was read at are not shown", async () => {
+  const [old, now] = ["a".repeat(40), "b".repeat(40)];
+  const given = { ...answers(pull({ headRefOid: old }), [file("a.rs", { at: now })]), "/api/pull/o/r/7/head": { headRefOid: now, state: "OPEN" } };
+  const { window, view } = await page("/pr/o/r/7", given);
+  await settle(window);
+  assert.equal(view.querySelectorAll(".file").length, 0);
+  assert.match(view.textContent, /The branch changed while this was read\./);
+  assert.match(view.querySelector("div.banner[role=status]").textContent, /^New commits were pushed\. /);
+  // What was behind is read again.
+  given["/api/pull/o/r/7/files?page=1"] = [file("a.rs", { at: old })];
+  button(view.querySelector(".columns"), "Try again").click();
+  await settle(window);
+  assert.equal(view.querySelectorAll(".file").length, 1);
+});
+
+test("a pull request that is opened into another branch says so", async () => {
+  const given = { ...answers(pull({ headRefOid: "c0" }), [file("a.rs")]), "/api/pull/o/r/7/head": { headRefOid: "c0", state: "OPEN", baseRefName: "main" } };
+  const { window, view } = await page("/pr/o/r/7", given);
+  const seen = async () => {
+    window.document.dispatchEvent(new window.Event("visibilitychange"));
+    await settle(window);
+    return view.querySelector("div.banner[role=status]");
+  };
+  assert.equal((await seen()).hidden, true);
+  given["/api/pull/o/r/7/head"] = { headRefOid: "c0", state: "OPEN", baseRefName: "dev" };
+  const banner = await seen();
+  assert.equal(banner.hidden, false);
+  assert.match(banner.textContent, /^It is opened into dev now\. /);
+});
+
+test("text kept for lines is set apart when one between them says something else", async () => {
+  const patch = "@@ -1,3 +1,3 @@\n one\n-was\n+two\n three\n@@ -20,1 +20,1 @@\n-x\n+y";
+  const shows = async (code, end = 3) => {
+    const kept = (window) => window.localStorage.setItem("ann/writing:o/r/7", JSON.stringify({ [`a.rs\nRIGHT\n1\n${end}`]: { text: "why", code } }));
+    const { view } = await page("/pr/o/r/7", { ...answers(pull(), [file("a.rs", { patch })]), "/api/who": { login: "ann" } }, kept);
+    return view.querySelector(".file .thread.pending")?.firstChild.textContent;
+  };
+  assert.equal(await shows("one\ntwo\nthree"), undefined);
+  assert.equal(await shows("one\n2\nthree"), "Being written on lines 1-3, which changed since");
+  assert.equal(await shows(undefined, 20), "Being written on lines 1-20, which changed since", "they are of two hunks now");
+});
+
 test("a review sent as the page was left goes with its pending comments once it is there", async () => {
   const [key, pending] = ["ann/writing:o/r/7", "ann/pending:o/r/7"];
   const its = (nodes) => ({ totalCount: nodes.length, nodes });
@@ -3819,7 +3862,7 @@ test("what is being written stays when another box is opened, and when its lines
   number(view, "2").click();
   assert.deepEqual(boxes(view).map((b) => [b.value, b.placeholder]), [["first", "Comment on lines 1-2"], ["second", "Comment on line 20"]]);
   const written = JSON.parse(window.localStorage.getItem("writing:o/r/7"));
-  const open = { "a.rs\nRIGHT\n1\n2": { text: "first", code: "one\nTWO" }, "a.rs\nLEFT\n20\n20": { text: "second", code: "x\nx" } };
+  const open = { "a.rs\nRIGHT\n1\n2": { text: "first", code: "one\nTWO" }, "a.rs\nLEFT\n20\n20": { text: "second", code: "x" } };
   assert.deepEqual(written, open);
 
   // Both open again; what was on lines or in a file that is gone is shown to be kept or removed.
@@ -4566,7 +4609,7 @@ test("pull requests are merged, auto-merged, made drafts, and their branches del
   button(merge, "Merge").click();
   button(merge.querySelector(".sure"), "Merge").click();
   await settle(window);
-  assert.deepEqual(sent.at(-1).body, { action: "merge", method: "REBASE", commit: COMMIT });
+  assert.deepEqual(sent.at(-1).body, { action: "merge", method: "REBASE", commit: COMMIT, into: "main" });
   assert.match(merge.textContent, /^MergeMerged into main\./);
   // What was done shows where the pull request's state does.
   assert.equal(view.querySelector("header .chip").textContent, "merged");
@@ -4599,7 +4642,7 @@ test("pull requests are merged, auto-merged, made drafts, and their branches del
     button(at.querySelector(".sure"), "Merge").click();
     await settle(one.window);
     await settle(one.window);
-    assert.deepEqual(one.sent.map((s) => s.body), [{ action: "merge", method: "SQUASH", commit: COMMIT, title: "Fix <b>it</b> (#7)", message: "", tidy: true }]);
+    assert.deepEqual(one.sent.map((s) => s.body), [{ action: "merge", method: "SQUASH", commit: COMMIT, into: "main", title: "Fix <b>it</b> (#7)", message: "", tidy: true }]);
     assert.match(at.textContent, said);
     assert.equal(Boolean(button(at, "Delete branch")), Boolean(headRef));
   }
@@ -4705,7 +4748,7 @@ test("merging one in a stack says what goes with it, and follows it to its end",
   } });
   button(asked, "Merge").click();
   for (let i = 0; i < 8; i++) await settle(window);
-  assert.deepEqual(sent.at(-1), { url: "/api/pull/o/r/7/stack", body: { action: "merge", method: "SQUASH", commit: COMMIT } });
+  assert.deepEqual(sent.at(-1), { url: "/api/pull/o/r/7/stack", body: { action: "merge", method: "SQUASH", commit: COMMIT, into: "b6" } });
   assert.equal(polls, 3);
   assert.match(merge.textContent, /Merged into main\..*Merged 2 pull requests\./s);
   assert.equal(view.querySelector("header .chip").textContent, "merged");
@@ -5566,7 +5609,7 @@ test("a pull request is edited, assigned, closed, reopened, and merged with its 
   given["/api/pull/o/r/7/act"] = { merged: true, branch: { deleted: true } };
   button(asked, "Merge").click();
   await settle(window);
-  assert.deepEqual(sent.at(-1).body, { action: "merge", method: "SQUASH", commit: COMMIT, title: "New `title` (#7)", message: "Why it changed.", tidy: true });
+  assert.deepEqual(sent.at(-1).body, { action: "merge", method: "SQUASH", commit: COMMIT, into: "main", title: "New `title` (#7)", message: "Why it changed.", tidy: true });
   assert.match(merge.textContent, /Merged into main\.The branch fix is deleted\./);
   assert.equal(button(merge, "Reopen"), undefined, "a merged one is not reopened");
 
@@ -7227,7 +7270,7 @@ test("the bar has what can be used: marking the file read without threads, mergi
   at(-900, 60, 700);
   viewing.click();
   await settle(window);
-  assert.deepEqual(sent.at(-1).body, { pull: "P1", path: "b.rs", viewed: true });
+  assert.deepEqual(sent.at(-1).body, { pull: "P1", path: "b.rs", viewed: true, commit: COMMIT });
   assert.equal(button(files[1], "Viewed").getAttribute("aria-pressed"), "true");
   // One marked is not marked back: the next to read is.
   at(-900, 0, 50);
@@ -8967,6 +9010,17 @@ test("characters that do not show are marked in code and in names", async () => 
   await settle(code.window);
   assert.match(code.view.querySelector("header, .line").textContent, /1 line, 4 B, hidden characters/);
   assert.deepEqual(marks(code.view), ["U+202E"]);
+});
+
+test("a suggestion with characters that do not show says so where it is asked about", async () => {
+  const body = "```suggestion\nif (a\u202E) {\n```";
+  const p = pull({ id: "P1", headRefOid: COMMIT, viewerCanUpdate: true, headRepository: { nameWithOwner: "o/r", viewerPermission: "WRITE" }, reviewThreads: { totalCount: 1, nodes: [thread({ id: "T1", comments: { totalCount: 1, nodes: [said("<p>x</p>", { id: "C1", body })] } })] } });
+  const { view, window } = await page("/pr/o/r/7", answers(p, [file("a.rs")]));
+  await settle(window);
+  button(view.querySelector(".file .thread"), "Commit suggestion").click();
+  const puts = view.querySelector(".puts");
+  assert.deepEqual([...puts.querySelectorAll(".by-number")].map((m) => m.dataset.is), ["U+202E"]);
+  assert.match(puts.textContent, /hidden characters/);
 });
 
 test("a file whose text was emptied is kept as that", async () => {
