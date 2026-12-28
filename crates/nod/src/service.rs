@@ -361,6 +361,7 @@ pub async fn init(config: crate::Config) -> anyhow::Result<State> {
         renewals: common::auth::Limiter::new(agents::RENEW_BURST, agents::RENEW_REFILL_SECS),
         copies: common::auth::Limiter::new(export::BURST, export::REFILL_SECS),
         codes: common::auth::Limiter::new(email::ASK_BURST, email::ASK_REFILL_SECS),
+        signup_codes: common::auth::Limiter::new(email::SIGNUP_BURST, email::SIGNUP_REFILL_SECS),
         mailer,
         pushes: Default::default(),
         push,

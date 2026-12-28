@@ -353,6 +353,9 @@ pub struct NewMember<'a> {
     pub username: &'a str,
     pub password: &'a str,
     pub name: &'a str,
+    /// Their email address and the code sent to it, where email is on
+    /// (NOD-87).
+    pub email: Option<(&'a str, &'a str)>,
 }
 
 impl NewMember<'_> {
@@ -364,23 +367,59 @@ impl NewMember<'_> {
     }
 }
 
-struct CheckedMember {
+struct CheckedMember<'a> {
     username: String,
     hash: String,
     name: String,
+    email: Option<(&'a str, &'a str)>,
 }
 
-async fn check_new_member(m: &NewMember<'_>) -> Result<CheckedMember> {
+async fn check_new_member<'a>(m: &NewMember<'a>) -> Result<CheckedMember<'a>> {
     let (username, name) = m.validate()?;
     let hash = hash_password(m.password).await?;
     Ok(CheckedMember {
         username,
         hash,
         name,
+        email: m.email,
     })
 }
 
-async fn insert_member(conn: &mut PgConnection, household: i64, m: &CheckedMember) -> Result<i64> {
+/// Refuse a username that someone has, before anything slow is done or
+/// counted for whoever wants it.
+async fn check_free(db: &DbPool, username: &str) -> Result<()> {
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM members WHERE username = $1)")
+            .bind(username)
+            .fetch_one(db)
+            .await?;
+    if exists {
+        return Err(taken());
+    }
+    Ok(())
+}
+
+/// Refuse what [`create_household`] would, before a code is emailed for it
+/// (NOD-87).
+pub async fn check_create(db: &DbPool, tz: &str, m: &NewMember<'_>) -> Result<()> {
+    validate_tz(tz)?;
+    let (username, _) = m.validate()?;
+    check_free(db, &username).await?;
+    check_households_today(db).await
+}
+
+/// Refuse what [`join`] would, before a code is emailed for it (NOD-87).
+pub async fn check_join(db: &DbPool, token: &str, m: &NewMember<'_>) -> Result<()> {
+    let (username, _) = m.validate()?;
+    check_link(db, "invite", token).await?;
+    check_free(db, &username).await
+}
+
+async fn insert_member(
+    conn: &mut PgConnection,
+    household: i64,
+    m: &CheckedMember<'_>,
+) -> Result<i64> {
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO members (household_id, username, password_hash, name)
          VALUES ($1, $2, $3, $4) RETURNING id",
@@ -392,6 +431,9 @@ async fn insert_member(conn: &mut PgConnection, household: i64, m: &CheckedMembe
     .fetch_one(&mut *conn)
     .await
     .map_err(taken_or)?;
+    if let Some((address, code)) = m.email {
+        email::signed_up(conn, id, address, code).await?;
+    }
     rules::save(conn, id, &Rules::default()).await?;
     Ok(id)
 }
@@ -425,16 +467,13 @@ pub async fn insert_household(conn: &mut PgConnection, tz: &str) -> Result<i64> 
     )
 }
 
-/// Count a new household against its creator's address, in `signups`, and
-/// against everyone's in a day (NOD-72).
-pub async fn check_new_household(db: &DbPool, signups: &Limiter, client: &Client) -> Result<()> {
-    let refuse = |message: &str| {
-        Err(ApiError::new(
-            StatusCode::TOO_MANY_REQUESTS,
-            "slow_down",
-            message,
-        ))
-    };
+fn too_many_households(message: &str) -> ApiError {
+    ApiError::new(StatusCode::TOO_MANY_REQUESTS, "slow_down", message)
+}
+
+/// Refuse a new household once everyone together made so many in a day
+/// (NOD-72).
+async fn check_households_today(db: &DbPool) -> Result<()> {
     let today: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM households WHERE created > now() - make_interval(days => 1)",
     )
@@ -442,11 +481,22 @@ pub async fn check_new_household(db: &DbPool, signups: &Limiter, client: &Client
     .await?;
     if today >= MAX_NEW_HOUSEHOLDS {
         tracing::warn!("nod sign ups refused: {today} new households in a day");
-        return refuse("a lot of people are starting with nod today, try again tomorrow");
+        return Err(too_many_households(
+            "a lot of people are starting with nod today, try again tomorrow",
+        ));
     }
+    Ok(())
+}
+
+/// Count a new household against its creator's address, in `signups`, and
+/// against everyone's in a day (NOD-72).
+pub async fn check_new_household(db: &DbPool, signups: &Limiter, client: &Client) -> Result<()> {
+    check_households_today(db).await?;
     let addr = (!client.addr.is_empty()).then_some(client.addr.as_str());
     if !signups.allow(addr) {
-        return refuse("too many new households from where you are, try again later");
+        return Err(too_many_households(
+            "too many new households from where you are, try again later",
+        ));
     }
     Ok(())
 }
@@ -463,13 +513,9 @@ pub async fn create_household(
     let tz = validate_tz(tz)?;
     // what they can put right doesn't count against them
     let (username, _) = m.validate()?;
-    let exists: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM members WHERE username = $1)")
-            .bind(&username)
-            .fetch_one(db)
-            .await?;
-    if exists {
-        return Err(taken());
+    check_free(db, &username).await?;
+    if let Some((address, code)) = m.email {
+        email::try_signup_code(db, address, code).await?;
     }
     check_new_household(db, signups, client).await?;
     let m = check_new_member(&m).await?;
@@ -690,8 +736,12 @@ pub async fn invite_expires(db: &DbPool, me: &Me) -> Result<Value> {
 /// Join the household behind an invite as its second member, and sign in
 /// (NOD-7). The link is used up, and the first member is told (NOD-27).
 pub async fn join(db: &DbPool, token: &str, m: NewMember<'_>, client: &Client) -> Result<String> {
-    m.validate()?;
+    let (username, _) = m.validate()?;
     check_link(db, "invite", token).await?;
+    check_free(db, &username).await?;
+    if let Some((address, code)) = m.email {
+        email::try_signup_code(db, address, code).await?;
+    }
     let m = check_new_member(&m).await?;
     let mut tx = db.begin().await?;
     let household = hold_invite(&mut tx, token).await?;

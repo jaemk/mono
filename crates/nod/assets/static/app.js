@@ -35,6 +35,7 @@
   const UNCHARGED_MS = 31 * 24 * 3600000;
   const MAX_CENTS = 10000000;
   const PASSWORD_HINT = "at least 8 characters";
+  const CODE_HINT = "two groups of four letters and digits";
   // how an iPhone gets notifications (NOD-29)
   const HOME_SCREEN = "on an iPhone or iPad, press Share, then Add to Home Screen, and open nod from there";
   const REFRESH_MS = 60000;
@@ -894,9 +895,12 @@
       }
     }
 
-    function accountFields(kind) {
+    /** The fields to sign in, or for a "new" account, with an address where
+     *  `emailed`. */
+    function accountFields(kind, emailed) {
       return [
         kind === "new" ? field("Your name", input({ name: "name", maxlength: "40", autocomplete: "nickname", required: true }), "what your partner sees") : null,
+        emailed ? field("Email", input({ name: "email", type: "email", maxlength: "254", autocomplete: "email", required: true }), "nod sends a code there to check it. Your partner doesn't see it.") : null,
         field("Username", input({ name: "username", minlength: kind === "new" ? "3" : null, maxlength: "24", autocomplete: "username", autocapitalize: "none", required: true }),
           kind === "new" ? "to sign in with, no spaces" : null),
         field("Password", input({ name: "password", type: "password", minlength: "8",
@@ -950,6 +954,56 @@
       });
     }
 
+    /** Whether the server emails codes: to set a password (NOD-82), and to
+     *  sign up (NOD-87). */
+    async function mails() {
+      // an error from a server a deploy hasn't reached yet
+      return Boolean((await api("GET", "/recover").catch(() => ({}))).email);
+    }
+
+    /** Sign up with `form`, on the tag `wrap`: send it to `path` with what
+     *  `more` says, by way of the code emailed for it where there is one, then
+     *  `after` with the answer. `back` shows the form again. */
+    function signUp(wrap, form, path, more, after, back) {
+      let given, made;
+      knock(wrap, form, async () => {
+        given = { ...more(), ...values(form, ["name", "email", "username", "password"].filter((n) => form.elements[n])) };
+        made = await api("POST", path, given);
+      }, () => (made.code_sent ? signUpCodePage(path, given, made.minutes, after, back) : after(made)));
+    }
+
+    /** The code that was just sent to who is signing up. */
+    function signUpCodePage(path, given, minutes, after, back) {
+      const code = input({ name: "code", maxlength: "20", autocapitalize: "none", spellcheck: "false", autocomplete: "one-time-code", required: true });
+      const form = el("form", { class: "form", id: "sign-up-code-form" },
+        el("p", {}, "nod sent a code to ", el("b", {}, given.email), `. It works once, for ${minutes} minutes. If it doesn't come, look in spam.`),
+        field("Code", code, CODE_HINT), submitButton(path === "/join" ? "join" : "start a household"));
+      const wrap = door("Check your email.", form);
+      let made;
+      knock(wrap, form, async () => {
+        made = await api("POST", path, { ...given, code: code.value });
+      }, () => after(made));
+      const again = el("button", { class: "btn", type: "button" }, "send another code");
+      again.addEventListener("click", () => act(async () => {
+        await api("POST", path, given);
+        code.value = "";
+        code.focus();
+        say("Code sent. The one before it doesn't work anymore.");
+      }, again));
+      const change = el("button", { class: "btn", type: "button" }, "go back");
+      change.addEventListener("click", back);
+      ownPage();
+      show(wrap, el("div", { class: "other-way" }, el("p", {}, "No code, or the wrong address?"), again, " ", change));
+      code.focus();
+    }
+
+    /** What is shown next is a page of its own, at the address of the form
+     *  before it. */
+    function ownPage() {
+      shownAt = null;
+      place = 0;
+    }
+
     /** What someone who isn't signed in gets at the page `name`. */
     function wayIn(name) {
       chrome(false);
@@ -972,7 +1026,7 @@
         accountFields("old"),
         submitButton("sign in"),
         el("details", { class: "forgot" }, el("summary", {}, "forgot your password?"),
-          el("p", {}, "Your partner can make you a link that sets a new one. In their nod, it's under more, then account. If you saved a recovery code or added an email address, you can set one yourself."),
+          el("p", {}, "Your partner can make you a link that sets a new one. In their nod, it's under more, then account. If you saved a recovery code or your account has an email address, you can set one yourself."),
           el("p", {}, nav(BASE + "/recover", "set a new password", { class: "btn small" }))));
       const wrap = door(connecting ? "Sign in to connect an app." : "Ask before you buy.", form);
       knock(wrap, form, () => api("POST", "/login", values(form, ["username", "password"])), () => {
@@ -983,32 +1037,32 @@
       show(wrap, connecting ? null : el("div", { class: "other-way" }, el("p", {}, `New to ${NAME}? `, aboutLink("See how it works")), nav(BASE + "/start", "start a household", { class: "btn" })));
     }
 
-    function startPage() {
+    async function startPage() {
+      const turn = seq;
+      const emailed = await mails();
+      if (turn !== seq) return undefined;
       const form = el("form", { class: "form", id: "household-form" },
         el("p", {}, ABOUT + " You start a household, then invite your partner to it. ", aboutLink("See how it works")),
-        accountFields("new"), submitButton("start a household"));
+        accountFields("new", emailed), submitButton("start a household"));
       const wrap = door("Ask before you buy.", form);
-      let made;
-      knock(wrap, form, async () => {
-        made = await api("POST", "/household", { ...values(form, ["name", "username", "password"]), tz: deviceTz() });
-      }, () => codePage(made.recovery_code, signedInAgain));
-      show(wrap, el("div", { class: "other-way" }, el("p", {}, "Already in one?"), nav(BASE + "/sign-in", "sign in", { class: "btn" })));
+      const view = () => show(wrap, el("div", { class: "other-way" }, el("p", {}, "Already in one?"), nav(BASE + "/sign-in", "sign in", { class: "btn" })));
+      signUp(wrap, form, "/household", () => ({ tz: deviceTz() }), (made) => codePage(made.recovery_code, signedInAgain), view);
+      return view();
     }
 
     /** Set a new password with a recovery code, or one that is emailed where
      *  the server can (NOD-75, NOD-82). */
     async function recoverPage() {
       const turn = seq;
-      // an error from a server a deploy hasn't reached yet
-      const ways = await api("GET", "/recover").catch(() => ({}));
+      const emailed = await mails();
       if (turn !== seq) return undefined;
-      return ways.email ? emailCodePage() : useCodePage();
+      return emailed ? emailCodePage() : useCodePage();
     }
 
     function emailCodePage() {
       const who = input({ name: "who", maxlength: "254", autocomplete: "username", autocapitalize: "none", spellcheck: "false", required: true });
       const form = el("form", { class: "form", id: "email-reset-form" },
-        el("p", {}, "If you added an email address to your account, nod can send a code there that sets a new password."),
+        el("p", {}, "If your account has an email address, nod can send a code there that sets a new password."),
         field("Username or email", who), submitButton("email me a code"));
       const wrap = door("Forgot your password?", form);
       let sent;
@@ -1030,7 +1084,7 @@
         el("p", {}, sent ? `If the account has an email address, a code is on its way there. It works once, for ${sent.minutes} minutes. If it doesn't come, look in spam. ` : null,
           "It sets a new password, signs out every other device, and disconnects any agents."),
         field(sent ? "Username or email" : "Username", username),
-        field(sent ? "Code" : "Recovery code", code, sent ? "two groups of four letters and digits" : "five groups of five letters and digits"),
+        field(sent ? "Code" : "Recovery code", code, sent ? CODE_HINT : "five groups of five letters and digits"),
         field("New password", input({ name: "password", type: "password", minlength: "8", autocomplete: "new-password", required: true }), PASSWORD_HINT),
         submitButton("set password"));
       const wrap = door(sent ? "Check your email." : "Use your recovery code.", form);
@@ -1038,11 +1092,7 @@
       knock(wrap, form, async () => {
         made = await api("POST", "/recover", values(form, ["username", "code", "password"]));
       }, () => passwordSet(made, signedInAgain));
-      if (sent) {
-        // a page of its own, at the address of the form before it
-        shownAt = null;
-        place = 0;
-      }
+      if (sent) ownPage();
       show(wrap, el("div", { class: "other-way" }, el("p", {}, "No code? Your partner can make you a link that sets a new password."), nav(BASE + "/sign-in", "sign in", { class: "btn" })));
       if (sent) code.focus();
     }
@@ -1071,9 +1121,7 @@
       }));
       const done = el("button", { class: "btn yes", type: "button", id: "code-saved" }, "I saved it");
       done.addEventListener("click", () => act(then, done));
-      // it's a page of its own, at the address of the form before it
-      shownAt = null;
-      place = 0;
+      ownPage();
       return show(door("Save your recovery code.",
         el("p", {}, "If you forget your password, this sets a new one. Keep it where you keep passwords, as nod can't show it again."),
         replaced ? el("p", {}, "The one you had doesn't work anymore.") : null,
@@ -1131,12 +1179,14 @@
           : info.own === false ? `${info.from} invited you, and you have a household of your own here. To join theirs instead, delete your account, then open this link again.`
             : "This invite is for your partner. Send them the link, or sign out in account to use it here.");
       }
-      const form = el("form", { class: "form", id: "join-form" }, accountFields("new"),
-        el("div", { class: "form-actions" }, el("button", { class: "btn yes", type: "submit" }, "join")));
+      const emailed = await mails();
+      if (turn !== seq) return undefined;
+      const form = el("form", { class: "form", id: "join-form" }, accountFields("new", emailed), submitButton("join"));
       const wrap = invited(info, form);
-      knock(wrap, form, () => api("POST", "/join", { token, ...values(form, ["name", "username", "password"]) }), signedInAgain);
-      return show(wrap, el("div", { class: "other-way" }, el("p", {}, "Have an account already? Sign in, then open this link again to join with it."),
+      const view = () => show(wrap, el("div", { class: "other-way" }, el("p", {}, "Have an account already? Sign in, then open this link again to join with it."),
         nav(BASE + "/sign-in", "sign in", { class: "btn" })));
+      signUp(wrap, form, "/join", () => ({ token }), signedInAgain, view);
+      return view();
     }
 
     /** The tag of an invite, with `rest` of it. */
@@ -3749,7 +3799,7 @@
       return el("section", { class: "group", id: "email" }, el("h2", {}, "Email"),
         el("p", {}, address ? `If you forget your password, nod can send a code to ${address}.`
           : "Optional. If you forget your password, nod can send a code here that sets a new one."),
-        el("p", { class: "hint" }, "It's used for that and to tell you when your password or address changes. Resend, an email service, delivers it."),
+        el("p", { class: "hint" }, "It's used for that and to tell you when your password or address changes. Your partner doesn't see it."),
         parts);
     }
 
