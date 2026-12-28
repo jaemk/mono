@@ -37,9 +37,9 @@ const PAGES: [&str; 18] = [
     "/reset/{token}",
 ];
 
-/// The most that may be sent at once: many times the longest request, with
-/// every field as long as it can be (NOD-72).
-const MAX_BODY_BYTES: usize = 64 * 1024;
+/// The most that may be sent at once: over the longest request, with the most
+/// items and every field as long as it can be (NOD-72).
+const MAX_BODY_BYTES: usize = 128 * 1024;
 
 pub fn router<S>(_state: S) -> Router<S>
 where
@@ -110,6 +110,7 @@ where
             "/api/rules",
             get(handlers::get_rules).post(handlers::set_partner_rules),
         )
+        .route("/api/categories", post(handlers::change_categories))
         .route("/api/home", get(handlers::home))
         .route("/api/requests", post(handlers::create_request))
         .route("/api/requests/{id}", get(handlers::get_request))

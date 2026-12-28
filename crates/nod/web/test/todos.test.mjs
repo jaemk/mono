@@ -147,14 +147,33 @@ test("the last one asks first when it gets the yes", async () => {
   yes.stop();
 });
 
-test("a request with something to do first can be let go, and not edited", async () => {
+test("a request with something to do first can be edited, which takes the yes back", async () => {
+  const page = await boot({ path: "/nod/r/10", routes: {
+    "GET /nod/api/requests/10": [200, mine({ todos: list(false) })],
+    "POST /nod/api/requests/10/edit": [200, mine({ state: "waiting", todos: [] })],
+  } });
+  await page.click("edit");
+  assert.equal(page.text("#edit-tell"), "Alex said yes to it as it is, so a change asks Alex to decide again.");
+  await page.type('[name="price"]', "25");
+  await page.submit("#ask-form");
+  assert.equal(page.last("POST /nod/api/requests/10/edit").body.price_cents, 2500);
+  assert.equal(page.toast(), "Saved. Alex decides again.");
+  assert.equal(page.path(), "/nod/r/10");
+  // nothing changed, so the yes stands
+  page.route("POST /nod/api/requests/10/edit", [200, mine({ todos: list(false) })]);
+  await page.click("edit");
+  await page.submit("#ask-form");
+  assert.equal(page.toast(), "Saved.");
+  page.stop();
+});
+
+test("a request with something to do first can be let go", async () => {
   const page = await boot({ path: "/nod/r/10", routes: {
     "GET /nod/api/requests/10": [200, mine({ every: "month", todos: list(false) })],
     "POST /nod/api/requests/10/withdraw": [200, {}],
   } });
   assert.match(page.text(), /yes, once it's done \$20/);
   assert.match(page.text(), /Alex checks once that's done\./);
-  assert.throws(() => page.button("edit"));
   await page.click("withdraw");
   assert.equal(page.toast(), "Withdrawn.");
   page.stop();

@@ -19,9 +19,9 @@ test("mine groups open requests by what happens next", async (t) => {
   assert.equal(page.q(".said"), null);
   assert.equal(tag(1), "Merino socks 6 days left to buy at keychron.com $32 open the shopI bought it");
   assert.equal(tag(2), "Rain shell 2 h left to buy, up to $150 $150 I bought it");
-  assert.equal(tag(3), "Kindle Scribe asked 2 hours ago $399");
-  assert.equal(tag(4), "Keyboard 1 day until Alex can say yes $180");
-  assert.equal(tag(5), "Lens back Feb 1, 2027 $650");
+  assert.equal(tag(3), "Kindle Scribe asked 2 hours ago $399 edit");
+  assert.equal(tag(4), "Keyboard 1 day until Alex can say yes $180 edit");
+  assert.equal(tag(5), "Lens back Feb 1, 2027 $650 edit");
   // a cooling tag fills toward the end of its wait
   assert.equal(page.q('.tag-wrap[data-id="4"] .bar span').style.width, "50%");
   assert.equal(page.q('.tag-wrap[data-id="1"] a').getAttribute("href"), "/nod/r/1");
@@ -59,7 +59,8 @@ test("the bar goes everywhere and marks where they are", async (t) => {
 });
 
 test("a tag with buttons opens from its title, and its buttons do their own thing", async (t) => {
-  const page = await boot({ routes: { "GET /nod/api/home": [200, home({ mine: MINE })], "GET /nod/api/requests/1": [200, MINE[0]] } });
+  const no = req({ id: 6, title: "Drone", state: "refused", ended_at: at(-D) });
+  const page = await boot({ routes: { "GET /nod/api/home": [200, home({ mine: MINE, ended: [no] })], "GET /nod/api/requests/1": [200, MINE[0]] } });
   t.after(page.stop);
   const tag = page.q('.tag-wrap[data-id="1"] .tag');
   // no button is inside a link
@@ -73,7 +74,7 @@ test("a tag with buttons opens from its title, and its buttons do their own thin
   // one without a link to buy it at has no shop button
   assert.throws(() => page.button("open the shop", '.tag-wrap[data-id="2"]'));
   // and one without buttons is a link itself
-  assert.equal(page.q('.tag-wrap[data-id="5"] .tag').tagName, "A");
+  assert.equal(page.q('.tag-wrap[data-id="6"] .tag').tagName, "A");
   await page.click(tag.querySelector(".title a"));
   assert.equal(page.path(), "/nod/r/1");
   assert.equal(page.q('[data-drawer="bought"]').hidden, true);
@@ -241,7 +242,7 @@ test("what the partner said shows on my requests until I answer", async (t) => {
   ] })] } });
   t.after(page.stop);
   assert.equal(page.text('.tag-wrap[data-id="1"]'), "Socks 1 day left to buy at keychron.com $180 Alex: get the grey ones open the shopI bought it");
-  assert.equal(page.text('.tag-wrap[data-id="2"]'), "Lamp asked 2 hours ago $180");
+  assert.equal(page.text('.tag-wrap[data-id="2"]'), "Lamp asked 2 hours ago $180 edit");
 });
 
 test("what was bought is said from home, straight to what it cost", async (t) => {

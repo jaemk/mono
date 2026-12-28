@@ -9,8 +9,11 @@
 (function (root) {
   "use strict";
 
-  // NOD-13
+  // the ones everyone starts with (NOD-85), for a server a deploy hasn't
+  // reached yet
   const CATEGORIES = ["clothes", "tech", "hobby", "home", "books", "media", "food and drink", "health", "other"];
+  const MAX_CATEGORIES = 20;
+  // NOD-13
   const USES = ["daily", "weekly", "monthly", "rarely"];
   const CHECKED = ["yes", "no", "didn't check"];
   // "not now" choices in days (NOD-17)
@@ -62,9 +65,11 @@
   const DAY = 24 * HOUR;
   // a request's fields as the edit history names them (requests.rs diff)
   const FIELDS = { title: "the title", every: "how often it's paid", category: "the category", link: "the link", why: "why now",
-    replaces: "what it replaces", use: "how often you'd use it", checked: "the used or borrowed answer" };
+    replaces: "what it replaces", use: "how often you'd use it", checked: "the used or borrowed answer", items: "the items" };
   // the ones too long to say from what to what in a line
-  const LONG_FIELDS = ["link", "why", "replaces"];
+  const LONG_FIELDS = ["link", "why", "replaces", "items"];
+  // what is asked for can change until there is a yes or a no (NOD-15)
+  const EDITABLE = ["cooling", "waiting", "todo", "parked"];
   const GIFTABLE = ["refused", "withdrawn", "expired", "parked"];
   // "could it be used or borrowed?" as the approver reads it (NOD-13)
   const CHECKED_TEXT = { yes: "could be", no: "no", "didn't check": "didn't check" };
@@ -249,6 +254,15 @@
       const [few, many] = had.size < typed.size ? [had, typed] : [typed, had];
       return few.size > 0 && [...few].every((w) => many.has(w));
     }) || null;
+  }
+
+  /** What a request for a few things is called unless it's given a name
+   *  (NOD-84): "Tent and Stove", "Tent and 2 more". */
+  function itemsTitle(names) {
+    const rest = names.length === 2 ? names[1] : names.length - 1 + " more";
+    const all = `${names[0]} and ${rest}`;
+    // as many characters as the server counts
+    return [...all].length <= 120 ? all : [...names[0]].slice(0, 107).join("").trim() + ` and ${names.length - 1} more`;
   }
 
   /** The day `days` after `day`, both as "2027-01-14". */
@@ -1257,6 +1271,17 @@
       return r.state === "bought" && r.cancelled_at ? "withdrawn" : r.state;
     }
 
+    /** How many things `r` is for, after the rest of a line on it; nothing
+     *  for one (NOD-84). */
+    function howMany(r) {
+      return r.items ? `, ${r.items.length} items` : "";
+    }
+
+    /** Whether `r` has a link to where it, or some of it, is sold. */
+    function hasShop(r) {
+      return Boolean(r.link) || (r.items || []).some((i) => i.link);
+    }
+
     /** A request in a list. The whole tag opens it; with something to press
      *  on the tag, its `actions` or a `list` to tick, its title is the link
      *  and covers the rest (app.css). */
@@ -1264,7 +1289,7 @@
       const cls = "tag " + look(r);
       const href = `${BASE}/r/${r.id}`;
       const pressed = Boolean(actions || list);
-      const inner = [el("span", { class: "title" }, pressed ? nav(href, r.title, { class: "cover" }) : r.title), el("span", { class: "meta" }, meta),
+      const inner = [el("span", { class: "title" }, pressed ? nav(href, r.title, { class: "cover" }) : r.title), el("span", { class: "meta" }, meta, howMany(r)),
         price(currentCents(r), "price", r.every), r.mine ? saidLine(r) : null, extra, list, actions ? el("span", { class: "actions" }, actions) : null];
       return el("div", { class: "tag-wrap", "data-id": String(r.id) },
         pressed ? el("div", { class: cls }, inner) : el("a", { class: cls, href, "data-nav": true }, inner));
@@ -1587,9 +1612,12 @@
         return tag(r, [el("span", { class: "go" }, untilText(r.approval_ends) + " left"), r.every ? " to start" : " to buy",
           r.link ? ` at ${linkHost(r.link)}` : "",
           r.approved_cents !== r.price_cents ? `, up to ${dollars(r.approved_cents)}` : "", r.time_asked ? ", more time asked for" : ""], null, [
-          r.link ? el("a", { class: `btn small${holding ? "" : " yes"}`, href: r.link, target: "_blank", rel: "noopener noreferrer" }, "open the shop") : null,
+          r.link ? el("a", { class: `btn small${holding ? "" : " yes"}`, href: r.link, target: "_blank", rel: "noopener noreferrer" }, "open the shop")
+            : hasShop(r) ? nav(`${BASE}/r/${r.id}`, "see the shops", { class: `btn small${holding ? "" : " yes"}` }) : null,
           nav(`${BASE}/r/${r.id}?bought=1`, boughtLabel(r), { class: "btn small" })]);
       });
+      // to the form, before there is an answer (NOD-15)
+      const edit = (r) => nav(`${BASE}/r/${r.id}?edit=1`, "edit", { class: "btn small quiet", "aria-label": `edit ${r.title}` });
       const waiting = by("waiting", "asked_at").map((r) => {
         const nudge = canNudge(r) ? el("button", { class: "btn small", type: "button" }, `nudge ${p}`) : null;
         if (nudge) nudge.addEventListener("click", () => act(async () => {
@@ -1597,13 +1625,13 @@
           say(`Nudged ${p}.`);
           await render();
         }, nudge));
-        return tag(r, checking(r) ? "done, to be checked" : "asked " + ago(now() - Date.parse(r.asked_at)), null, nudge);
+        return tag(r, checking(r) ? "done, to be checked" : "asked " + ago(now() - Date.parse(r.asked_at)), null, [nudge, edit(r)]);
       });
       const toDo = by("todo", "asked_at").map((r) => tag(r, [el("span", { class: "go" }, "yes"), `, once this is done${r.todo_check ? ` and ${p} checked it` : ""}`],
         null, null, todoList(r, () => render())));
       const cooling = by("cooling", "decide_after").map((r) => tag(r, [el("span", { class: "sleep" }, untilText(r.decide_after)),
-        r.waits_for_no_buy ? " until your no-buy is over" : ` until ${p} can say yes`], coolingBar(r)));
-      const parked = by("parked", "parked_until").map((r) => tag(r, "back " + dateText(r.parked_until)));
+        r.waits_for_no_buy ? " until your no-buy is over" : ` until ${p} can say yes`], coolingBar(r), edit(r)));
+      const parked = by("parked", "parked_until").map((r) => tag(r, "back " + dateText(r.parked_until), null, edit(r)));
       // absent from a server a deploy hasn't reached yet
       const ended = (d.ended || []).map((r) => tag(r, r.state === "refused" ? stateText(r)
         : endedMeta(r) + (r.time_asked ? ", more time asked for" : "")));
@@ -1732,6 +1760,20 @@
       const buy = r.mine && r.state === "approved";
       return el("a", { class: `btn shop${buy ? " yes" : ""}`, href: r.link, target: "_blank", rel: "noopener noreferrer" },
         `${buy ? (r.every ? "start it" : "buy it") : "see it"} at ${linkHost(r.link)}`);
+    }
+
+    /** The things `r` is for, each with its price and its shop, and what they
+     *  come to when that isn't the price asked for; null for one thing
+     *  (NOD-84). */
+    function itemsPart(r) {
+      if (!r.items) return null;
+      const buy = r.mine && r.state === "approved";
+      const sum = r.items.every((i) => i.price_cents) ? r.items.reduce((t, i) => t + i.price_cents, 0) : r.price_cents;
+      return [el("ul", { class: "items" }, r.items.map((i) => el("li", {}, el("span", { class: "what" }, i.title),
+        i.price_cents ? el("span", { class: "amt" }, dollars(i.price_cents)) : null,
+        i.link ? el("a", { class: `btn small shop${buy ? " yes" : ""}`, href: i.link, target: "_blank", rel: "noopener noreferrer",
+          "aria-label": `${buy ? "buy" : "see"} ${i.title} at ${linkHost(i.link)}` }, `${buy ? "buy it" : "see it"} at ${linkHost(i.link)}`) : null))),
+      sum === r.price_cents ? null : el("p", { class: "sub" }, `The items come to ${dollars(sum)}.`)];
     }
 
     /** What says that an approved request of mine is done. */
@@ -2068,7 +2110,7 @@
         bigPrice(r.price_cents, r.every),
         el("h3", {}, nav(`${BASE}/r/${r.id}`, r.title)),
         sub(r), insteadOf(r), priorLink(r), giftLine(r, () => render()),
-        shopLink(r), todosPart(r), answers(r), lastWord(r), withThis(r.requester, allowance, buys, r.price_cents, r),
+        shopLink(r), itemsPart(r), todosPart(r), answers(r), lastWord(r), withThis(r.requester, allowance, buys, r.price_cents, r),
         decisionControls(r, wrap, () => render(), mine)));
       return wrap;
     }
@@ -2081,7 +2123,7 @@
       const sleeping = d.sleeping.map((r) => {
         const wrap = el("div", { class: "tag-wrap", "data-id": String(r.id) });
         wrap.append(el("div", { class: "tag cooling" }, el("span", { class: "title" }, nav(`${BASE}/r/${r.id}`, r.title, { class: "cover" })),
-          el("span", { class: "meta" }, el("span", { class: "sleep" }, untilText(r.decide_after)), r.waits_for_no_buy ? ` until ${p}'s no-buy is over` : " until you can say yes"),
+          el("span", { class: "meta" }, el("span", { class: "sleep" }, untilText(r.decide_after)), r.waits_for_no_buy ? ` until ${p}'s no-buy is over` : " until you can say yes", howMany(r)),
           price(r.price_cents, "price", r.every), giftLine(r, () => render()) || "", coolingBar(r), coolingControls(r, wrap, () => render(), d)));
         return wrap;
       });
@@ -2167,6 +2209,122 @@
       }
     }
 
+    /** The items to start a form from, as a request has them or as they were
+     *  typed and kept (NOD-42): each its title, price, and link as text. */
+    function readItems(items) {
+      if (Array.isArray(items)) return items.map((i) => ({ title: i.title, price: i.price_cents ? priceInput(i.price_cents) : "", link: i.link || "" }));
+      try {
+        return JSON.parse(items || "[]");
+      } catch (e) {
+        return [];
+      }
+    }
+
+    /** The things in the form when it's for more than one (NOD-84): their
+     *  rows (`box`), the button for another (`add`), and what they come to.
+     *  The first `add` makes what is typed in `title`, `total`, and `link` the
+     *  first of them, and taking all but one away puts it back there.
+     *  `changed` runs after each. */
+    function itemRows(title, total, link, start, most, changed) {
+      const box = el("div", { class: "item-rows", id: "items", role: "group", "aria-label": "Items" });
+      const add = el("button", { class: "btn small quiet", type: "button", id: "add-item" }, "add another item");
+      let rows = [];
+      const many = () => rows.length > 0;
+      const text = (i) => i.name.value.trim();
+      const cents = (i) => parseDollars(i.cost.value);
+      const filled = () => rows.filter((i) => [i.name, i.cost, i.link].some((box) => box.value.trim()));
+      const sum = () => rows.reduce((t, i) => t + (cents(i) || 0), 0);
+      // what the total has over the prices (tax, shipping, or less for a
+      // deal), which stays as they change; null while some have no price
+      let over = 0;
+      const compare = () => {
+        const all = parseDollars(total.value);
+        over = all === null ? 0 : filled().every((i) => cents(i) !== null) ? all - sum() : null;
+      };
+      const follow = () => {
+        const come = sum();
+        if (!come) return;
+        const all = over === null ? Math.max(parseDollars(total.value) || 0, come) : come + over;
+        total.value = priceInput(all > 0 ? all : come);
+      };
+      const row = (i) => {
+        const name = input({ class: "item-name", maxlength: "120", placeholder: "what it is", "aria-label": "Item", value: i.title });
+        const cost = input({ class: "item-cost", inputmode: "decimal", placeholder: "price", "aria-label": "Its price", value: i.price });
+        const url = input({ class: "item-link", inputmode: "url", maxlength: "2000", placeholder: "link, optional", "aria-label": "Its link", value: i.link });
+        const rm = el("button", { class: "link-btn", type: "button", "aria-label": "Remove this item" }, "remove");
+        const it = { name, cost, link: url, node: el("div", { class: "item field" }, name, rm, el("span", { class: "price-in" }, cost), url) };
+        name.addEventListener("input", changed);
+        cost.addEventListener("input", () => {
+          follow();
+          changed();
+        });
+        rm.addEventListener("click", () => {
+          rows = rows.filter((o) => o !== it);
+          it.node.remove();
+          follow();
+          if (rows.length === 1) one(rows[0]);
+          add.hidden = rows.length >= most;
+          changed();
+          (many() ? rows[rows.length - 1].name : title).focus();
+        });
+        rows.push(it);
+        box.append(it.node);
+      };
+      // back to what one is asked for in
+      const one = (i) => {
+        title.value = i.name.value || title.value;
+        link.value = i.link.value || link.value;
+        rows = [];
+        box.replaceChildren();
+      };
+      add.addEventListener("click", () => {
+        if (!many()) {
+          row({ title: title.value, price: total.value, link: link.value });
+          title.value = "";
+          link.value = "";
+        }
+        compare();
+        row({});
+        add.hidden = rows.length >= most;
+        changed();
+        rows[rows.length - 1].name.focus();
+      });
+      total.addEventListener("input", compare);
+      start.forEach(row);
+      compare();
+      // a few, or the only one with something in it
+      const asked = () => (filled().length > 1 ? filled() : []);
+      // what all of it is called unless they say, once each has a name
+      const name = () => {
+        const names = asked().map(text);
+        return names.length && names.every(Boolean) ? itemsTitle(names) : "";
+      };
+      return {
+        box,
+        add,
+        many,
+        name,
+        names: () => rows.map(text).filter(Boolean),
+        /** The title and link it's asked for with. */
+        whole: () => {
+          const only = many() && !asked().length ? filled()[0] || rows[0] : null;
+          return only ? { title: only.name.value, link: cleanLink(only.link.value || link.value) }
+            : { title: title.value.trim() ? title.value : name(), link: cleanLink(link.value) };
+        },
+        list: () => asked().map((i) => ({ title: text(i), price_cents: cents(i) || undefined, link: cleanLink(i.link.value) || undefined })),
+        /** What is wrong in the rows, and where; null if nothing is. */
+        missing: () => {
+          for (const i of many() && !filled().length ? rows.slice(0, 1) : filled()) {
+            if (!text(i)) return ["Say what this is, or remove it.", i.name];
+            if (i.cost.value.trim() && cents(i) === null) return ["Type a price, like 32 or 31.99, or leave it blank.", i.cost];
+            if (cleanLink(i.link.value) === null) return ["Paste a web address, or leave the link blank.", i.link];
+          }
+          return null;
+        },
+        kept: () => (filled().length ? JSON.stringify(rows.map((i) => ({ title: i.name.value, price: i.cost.value, link: i.link.value }))) : ""),
+      };
+    }
+
     /** The form for a new ask, starting from `start`'s fields if any; for
      *  editing request `r`; or, with `again`, for asking again from it
      *  (NOD-16), at `cents` if that's known. `rr` is the answer of `/rules`: my rules, and where I stand
@@ -2177,8 +2335,37 @@
       const editing = Boolean(r) && !again;
       const from = r ? { ...r, price: priceInput(atCents || currentCents(r) || r.price_cents), pays: Object.keys(PAYS).find((k) => PAYS[k] === (r.every || null)) } : start || {};
       const f = el("form", { class: "form", id: "ask-form", novalidate: true });
-      const title = input({ name: "title", maxlength: "120", placeholder: "e.g. mechanical keyboard", value: from.title });
+      // the most things in one, none from a server a deploy hasn't reached yet
+      const most = rr.max_items || 0;
+      const things = most ? readItems(from.items) : [];
+      const title = input({ name: "title", maxlength: "120",
+        // not a name of its own, so it goes along as they change
+        value: r && things.length && r.title === itemsTitle(things.map((i) => i.title)) ? "" : from.title });
       const priceBox = input({ name: "price", inputmode: "decimal", placeholder: "0", value: from.price });
+      const link = input({ name: "link", inputmode: "url", maxlength: "2000", placeholder: "optional", value: from.link });
+      const linkField = field("Link", link);
+      const items = itemRows(title, priceBox, link, things, most, () => {
+        arrange();
+        update();
+        if (r) unsaved(f);
+        else keep();
+      });
+      const titleField = field("What do you want?", title);
+      const priceField = field("Price", el("span", { class: "price-in" }, priceBox));
+      // one thing, or a few with what the rest is about under them (NOD-84)
+      const arrange = () => {
+        const many = items.many();
+        titleField.querySelector("span").textContent = many ? "A name for all of it" : "What do you want?";
+        title.setAttribute("placeholder", many ? items.name() || "optional" : "e.g. mechanical keyboard");
+        priceField.querySelector("span").textContent = many ? "Total" : "Price";
+        // one typed for all of it stays where it can be seen
+        linkField.hidden = many && !link.value.trim();
+        if (list) list.parentNode.hidden = many;
+        const above = many ? items.box : priceField;
+        if (most && above.nextSibling !== items.add) above.after(items.add);
+        offer();
+        look();
+      };
       // the one of the things I want it's for, if any (NOD-65)
       const want = r ? "" : from.want || "";
       const cancel = () => {
@@ -2189,7 +2376,7 @@
       };
       const wait = el("div", { class: "wait none", id: "wait", "aria-live": "polite" });
       const full = el("div", { class: "form", id: "full-form" },
-        field("Link", input({ name: "link", inputmode: "url", maxlength: "2000", placeholder: "optional", value: from.link })),
+        linkField,
         field("Why now?", el("textarea", { name: "why", maxlength: "500", placeholder: "what changed, or why it can't wait" })),
         field("What does it replace?", input({ name: "replaces", maxlength: "200", placeholder: "optional", value: from.replaces })),
         seg("How often will you use it?", "use", USES, from.use),
@@ -2218,7 +2405,7 @@
           { category, rated: isSmall ? null : (rr.rated || {})[category], asking: !isSmall })].filter(Boolean));
         if (editing && cents === r.price_cents && every() === (r.every || null)) {
           wait.className = "wait none";
-          wait.textContent = "At the same price, the wait doesn't change.";
+          wait.textContent = r.state === "parked" ? `It still comes back ${dateText(r.parked_until)}.` : "At the same price, the wait doesn't change.";
         } else if (cents === null) {
           wait.className = "wait none";
           wait.textContent = "Type a price to see how long it waits.";
@@ -2247,11 +2434,14 @@
       // the same thing asked for before, or bought already (NOD-48)
       const before = el("div", { id: "before", "aria-live": "polite" });
       const look = () => {
-        const had = r ? null : sameThing(rr.earlier || [], title.value);
+        const had = r ? null : [title.value, ...items.names()].map((t) => sameThing(rr.earlier || [], t)).find(Boolean);
         before.replaceChildren(...(had ? [el("p", { class: "before" }, beforeText(had), " ", nav(`${BASE}/r/${had.id}`, "look at it"))] : []));
       };
-      const categories = seg("Category", "category", CATEGORIES, from.category);
-      const keep = () => keepDraft({ ...values(f, ["title", "price", "link", "why", "replaces"]),
+      // absent from a server a deploy hasn't reached yet
+      const mine = rr.categories ? rr.categories.mine : CATEGORIES;
+      // the one it was in may be off the list by now (NOD-85)
+      const categories = seg("Category", "category", r && !mine.includes(r.category) ? [...mine, r.category] : mine, from.category);
+      const keep = () => keepDraft({ ...values(f, ["title", "price", "link", "why", "replaces"]), items: items.kept(),
         category: picked(f, "category"), use: picked(f, "use"), checked: picked(f, "checked"),
         // once is where it starts, so nothing to keep
         pays: every() ? picked(f, "pays") : "", want });
@@ -2275,17 +2465,15 @@
           return b;
         }));
       const offer = () => {
-        often.hidden = !usual.length || Boolean(title.value.trim());
+        often.hidden = !usual.length || items.many() || Boolean(title.value.trim());
       };
       title.addEventListener("input", look);
       title.addEventListener("input", offer);
-      look();
-      offer();
       // wanted, and not to be asked for yet (NOD-65); how it's typed so far
       // goes along
       const list = r || want ? null : el("button", { class: "link-btn", type: "button", id: "want-it" }, "add it to things you want");
       if (list) list.addEventListener("click", () => {
-        const body = wantBody(title, priceBox, f.elements.link, f.elements.why, every());
+        const body = wantBody(title, priceBox, link, f.elements.why, every());
         if (!body) return undefined;
         return act(async () => {
           await api("POST", "/wants", body);
@@ -2294,19 +2482,23 @@
           await go(BASE + "/wants", true);
         }, list);
       });
-      f.append(often, field("What do you want?", title), before, field("Price", el("span", { class: "price-in" }, priceBox)), pays, wait, month,
+      f.append(editing && r.state === "todo" ? el("p", { class: "wait none", id: "edit-tell" }, `${p} said yes to it as it is, so a change asks ${p} to decide again.`) : "",
+        often, items.box, titleField, before, priceField, pays, wait, month,
         list ? el("p", { class: "not-yet" }, "Not asking yet?", list) : "", categories, full, small);
       priceBox.addEventListener("input", update);
       categories.addEventListener("change", update);
       pays.addEventListener("change", update);
+      arrange();
       update();
       f.addEventListener("input", r ? () => unsaved(f) : keep);
       const draft = () => ({
-        title: title.value,
+        ...items.whole(),
+        // an empty list says it's for one thing now, where an edit without any
+        // would leave them as they were
+        ...((r && most) || items.list().length ? { items: items.list() } : {}),
         price_cents: parseDollars(priceBox.value),
         every: every() || undefined,
         category: picked(f, "category"),
-        link: cleanLink(f.elements.link.value),
         why: f.elements.why.value,
         replaces: f.elements.replaces.value,
         use: picked(f, "use"),
@@ -2316,6 +2508,8 @@
       const group = (name) => f.elements[name][0].closest("fieldset");
       // the first answer missing: what to say, and where it goes
       const missing = (d) => {
+        const problem = items.missing();
+        if (problem) return problem;
         if (!d.title.trim()) return ["Say what you want.", title];
         if (d.price_cents === null) return ["Type a price, like 32 or 31.99.", priceBox];
         if (!d.category) return ["Pick a category.", categories];
@@ -2326,7 +2520,7 @@
         // enter on a small price, with the questions hidden
         if (full.hidden) return logIt();
         const d = draft();
-        const problem = missing(d) || (d.link === null ? ["Paste a web address, or leave the link blank.", f.elements.link] : !d.why.trim() ? ["Say why now.", f.elements.why] : !d.use ? ["Say how often you'll use it.", group("use")]
+        const problem = missing(d) || (d.link === null ? ["Paste a web address, or leave the link blank.", link] : !d.why.trim() ? ["Say why now.", f.elements.why] : !d.use ? ["Say how often you'll use it.", group("use")]
           : !d.checked ? ["Say whether it could be used or borrowed.", group("checked")] : null);
         if (problem) return wrong(...problem);
         const send = f.querySelector("#ask-send");
@@ -2334,7 +2528,7 @@
           const v = again ? await api("POST", `/requests/${r.id}/again`, { draft: d })
             : await api("POST", editing ? `/requests/${r.id}/edit` : "/requests", d);
           if (!r) keepDraft(null);
-          say(editing ? "Saved." : v.state === "waiting" ? `Asked. ${p} can decide now.`
+          say(editing ? (r.state === "todo" && v.state !== "todo" ? `Saved. ${p} decides again.` : "Saved.") : v.state === "waiting" ? `Asked. ${p} can decide now.`
             : v.waits_for_no_buy ? "Asked. It waits until your no-buy is over." : "Asked. You'll sleep on it first.");
           await go(`${BASE}/r/${v.id}`, true);
         }, send);
@@ -2454,7 +2648,9 @@
             return `${name} from ${fieldText(c.field, c.from)} to ${fieldText(c.field, c.to)}`;
           });
           // the card has what a long one says now; here is what it said
-          const was = changes.filter((c) => LONG_FIELDS.includes(c.field) && c.from).map((c) => `${FIELDS[c.field]} was: ${c.from}`);
+          const was = changes.filter((c) => LONG_FIELDS.includes(c.field) && c.from && c.from.length).map((c) => (c.field === "items"
+            ? `the items were: ${c.from.map((i) => i.title + (i.price_cents ? `, ${dollars(i.price_cents)}` : "")).join("; ")}`
+            : `${FIELDS[c.field]} was: ${c.from}`));
           return [`${who} changed ${parts.join(", ") || "it"}`, was.join("\n") || null];
         }
         case "approved":
@@ -2542,6 +2738,15 @@
       }));
     }
 
+    /** Put the form to change my request `r` where its card is (NOD-15). */
+    async function editForm(r, wrap) {
+      const rr = await api("GET", "/rules");
+      // a form, not a card: without the card's shadow
+      wrap.className = "";
+      wrap.replaceChildren(askForm(rr, { r }));
+      if (win.scrollTo) win.scrollTo(0, 0);
+    }
+
     function requestActions(r, wrap, reload) {
       const out = el("div", { class: "choices" });
       const extras = el("div", { class: "actions" });
@@ -2589,20 +2794,11 @@
         if (now() - Date.parse(r.bought_at) < UNBUY_MS) extras.append(button("not bought after all", "small quiet", notBought));
       };
       if (r.mine) {
-        if (r.state === "cooling" || r.state === "waiting") {
-          const edit = button("edit", "quiet", () => act(async () => {
-            const rr = await api("GET", "/rules");
-            // a form, not a card: without the card's shadow
-            wrap.className = "";
-            wrap.replaceChildren(askForm(rr, { r }));
-            if (win.scrollTo) win.scrollTo(0, 0);
-          }));
-          out.append(edit, withdraw);
+        if (EDITABLE.includes(r.state)) {
+          out.append(button("edit", "", (b) => act(() => editForm(r, wrap), b)), withdraw);
           if (canNudge(r)) extras.append(button(`nudge ${partnerName()}`, "small", (b) => post("nudge", {}, b, `Nudged ${partnerName()}.`)));
-        } else if (r.state === "todo") {
-          out.append(withdraw);
-        } else if (r.state === "parked") {
-          out.append(again, withdraw);
+          // it comes back by itself, so this is for asking sooner
+          if (r.state === "parked") extras.append(nav(`${BASE}/ask?again=${r.id}`, "ask again", { class: "btn small" }));
         } else if (r.state === "approved") {
           const amount = input({ inputmode: "decimal", value: priceInput(r.approved_cents), "aria-label": "What it cost" });
           const problem = el("p", { class: "hint", hidden: true, id: "slack-problem" });
@@ -2646,7 +2842,7 @@
             first ? field("First payment, if it isn't today", first, "say, when a free trial ends") : null,
             back ? field("Last day to return it", back, "optional; nod asks 3 days before whether you're keeping it") : null);
           // the way to the shop comes first, and is the green one
-          const bought = button(boughtLabel(r), r.link ? "" : "yes", () => {
+          const bought = button(boughtLabel(r), hasShop(r) ? "" : "yes", () => {
             drawer.hidden = !drawer.hidden;
             if (!drawer.hidden) amount.focus();
           });
@@ -2815,6 +3011,7 @@
           ? el("p", { class: "sub" }, `${r.mine ? "You" : r.requester} asked for more time to buy it.`) : null,
         open || r.state === "approved" ? giftLine(r, reload) : null,
         shopLink(r),
+        itemsPart(r),
         todosPart(r, reload),
         answers(r),
         chain.length ? el("p", { class: "sub chain" }, chain.flatMap((a, i) => (i ? [", ", a] : [a]))) : null,
@@ -2853,6 +3050,12 @@
       show(nav(back, "back", { class: "back" }), wrap,
         el("section", { class: "group" }, el("h2", {}, "History"), historyList(r), reply));
       if (cost) cost.focus();
+      // and from its "edit", to the form
+      if (route.params.has("edit")) {
+        win.history.replaceState({ depth }, "", `${BASE}/r/${r.id}`);
+        shownAt = win.location.pathname;
+        if (r.mine && EDITABLE.includes(r.state)) await act(() => editForm(r, wrap));
+      }
       return undefined;
     }
 
@@ -2949,6 +3152,67 @@
         row("Purchase limit", rules.buy_limit ? `${rules.buy_limit.count} a ${rules.buy_limit.period}` : "none"),
         row("Price slack", rules.slack_pct + "%"),
         row("Approval lasts", daysText(rules.approval_days)));
+    }
+
+    /** Whose purchases are sorted into what, for either of us to change
+     *  (NOD-85). `lists` is mine and the partner's. */
+    function categoriesGroup(lists) {
+      const p = partnerName();
+      const one = (who, names) => {
+        const rows = el("div", { class: "rows" });
+        let kept = [];
+        const row = (was) => {
+          const name = input({ maxlength: "30", value: was, "aria-label": "Category" });
+          const rm = el("button", { class: "link-btn", type: "button", "aria-label": was ? `Remove ${was}` : "Remove" }, "remove");
+          const it = { was, name, node: el("div", { class: "row" }, name, rm) };
+          rm.addEventListener("click", () => {
+            kept = kept.filter((o) => o !== it);
+            it.node.remove();
+            add.hidden = false;
+            unsaved(f);
+            add.focus();
+          });
+          kept.push(it);
+          rows.append(it.node);
+          return name;
+        };
+        const add = el("button", { class: "btn small quiet", type: "button", hidden: names.length >= MAX_CATEGORIES }, "add category");
+        add.addEventListener("click", () => {
+          const name = row(null);
+          add.hidden = kept.length >= MAX_CATEGORIES;
+          unsaved(f);
+          name.focus();
+        });
+        names.forEach((was) => row(was));
+        const save = el("button", { class: "btn yes", type: "submit" }, "save");
+        const f = el("form", { novalidate: true }, rows, add,
+          el("p", { class: "hint" }, "A new name goes on what was bought before too. What was in a removed one stays in it."),
+          el("div", { class: "form-actions" }, save));
+        const box = el("details", { class: "setting block", "data-who": who },
+          el("summary", {}, el("span", { class: "k" }, who === "mine" ? "Mine" : `${p}'s`, el("small", {}, names.join(", ")))), f);
+        f.addEventListener("input", () => unsaved(f));
+        f.addEventListener("submit", (e) => {
+          e.preventDefault();
+          const blank = kept.find((i) => i.was && !i.name.value.trim());
+          if (blank) return wrong("Name it, or remove it.", blank.name);
+          const change = { who: who === "mine" ? "me" : "partner",
+            add: kept.filter((i) => !i.was && i.name.value.trim()).map((i) => i.name.value.trim()),
+            remove: names.filter((n) => !kept.some((i) => i.was === n)),
+            rename: kept.filter((i) => i.was && i.name.value.trim() !== i.was).map((i) => ({ from: i.was, to: i.name.value.trim() })) };
+          return act(async () => {
+            const v = await api("POST", "/categories", change);
+            const changed = change.add.length + change.remove.length + change.rename.length > 0;
+            say(!changed ? "Nothing changed." : who === "mine" ? "Saved." : `Saved. ${p} will be told.`);
+            // only this list, as rules above it may be half changed
+            const fresh = one(who, v.categories[who]);
+            box.replaceWith(fresh);
+            fresh.querySelector("summary").focus();
+          }, save);
+        });
+        return box;
+      };
+      return el("section", { class: "group", id: "categories" }, el("h2", {}, "Categories", el("small", {}, "either of you can change these")),
+        el("div", { class: "panel" }, one("mine", lists.mine), one("partner", lists.partner)));
     }
 
     // -----------------------------------------------------------------------
@@ -3092,6 +3356,8 @@
           el("section", { class: "group" }, el("h2", {}, "My rules", el("small", {}, `${p} sets these`)),
             readonlyRules(rr.mine),
             rr.changes.length ? el("ul", { class: "changes" }, rr.changes.map((c) => el("li", {}, `${dateText(c.at)}, ${c.by}: ${c.what}`))) : null),
+          // absent from a server a deploy hasn't reached yet
+          rr.categories ? categoriesGroup(rr.categories) : null,
         ] : el("section", { class: "group first" }, el("h2", {}, "Rules"),
           el("p", {}, "Once your partner joins, you set each other's rules here. ", nav(HOME, "Invite your partner"))),
         el("section", { class: "group" }, el("h2", {}, "This device"), el("div", { class: "panel" }, installRow(), pushRow(push))),
@@ -3177,13 +3443,13 @@
           "Mark what you had to do first as done.",
           "Mark things bought, not bought, or returned, say whether they were worth it, and look after your subscriptions.",
           "Log small buys, and keep your list of things you want and what you're saving for.",
-          "Change your partner's rules, and set a no-buy or end your partner's.",
+          "Change your partner's rules, or what either of you sorts purchases into, and set a no-buy or end your partner's.",
           "Look through your history and stats, and find and mark gift ideas.",
         ]), el("p", {}, "It can't approve what you ask for, change your own rules, or touch your account. It doesn't buy anything: it only tells nod what you did."),
         el("p", {}, "It's told to keep gifts and what you're saving for from your partner. Check what it writes before it comments for you.")),
         part("Keeping an eye on it", list("ul", [
           "What it does is done as you. Your partner hears of it as usual, and the request's history names the app.",
-          "You get a notification when an app is connected, and when one acts on what your partner asked for, changes their rules, or sets or ends a no-buy.",
+          "You get a notification when an app is connected, and when one acts on what your partner asked for, changes their rules or categories, or sets or ends a no-buy.",
           ["Let it check with you before it changes anything, as Gemini always does. In Claude, pick ", b("Allow always"), " only for what looks things up, and turn nod off for Research, which doesn't check with you."],
           "What it reads in nod, your partner's requests included, goes to the company behind the app.",
           "Only allow an app if you just added nod to it yourself.",
@@ -3963,7 +4229,7 @@
   }
 
   if (typeof module === "object" && module.exports) {
-    module.exports = { createNod, dollars, perText, yearCents, costText, parseDollars, daysText, priceInput, waitText, waitHours, left, ago, deviceName, linkHost, cleanLink, sharedAsk, sameThing, noBuySpans, parseRoute, keyBytes, sameKey };
+    module.exports = { createNod, dollars, perText, yearCents, costText, parseDollars, daysText, priceInput, waitText, waitHours, left, ago, deviceName, linkHost, cleanLink, sharedAsk, sameThing, itemsTitle, noBuySpans, parseRoute, keyBytes, sameKey };
   } else {
     createNod(root).start();
   }

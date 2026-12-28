@@ -328,6 +328,21 @@ html { scroll-padding-bottom: calc(80px + env(safe-area-inset-bottom)); }
 .todos .check :checked + span { color: var(--muted); }
 .tag .todos { grid-column: 1 / -1; position: relative; z-index: 1; margin-top: 4px; }
 .rows { display: grid; gap: 8px; }
+/* the things in a request for more than one (NOD-84), on its card and in the
+   form */
+.items { list-style: none; margin: 14px 0 0; padding: 0; border-top: 1px dashed var(--line); font-size: 15px; }
+.items li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; padding: 10px 0; border-bottom: 1px dashed var(--line); }
+.items .what { font-weight: 600; overflow-wrap: anywhere; }
+.items .amt { font-weight: 700; font-variant-numeric: tabular-nums; }
+.items .btn { grid-column: 1 / -1; margin-top: 6px; }
+.items + .sub { margin-top: 8px; }
+.item-rows { display: grid; gap: 10px; }
+.item-rows:empty { display: none; }
+.item { grid-template-columns: 118px minmax(0, 1fr) auto; gap: 8px; padding: 10px; background: var(--stock); border-radius: 10px; }
+.item input, .item .price-in input { background: var(--paper); font-size: 16px; min-height: 44px; }
+.item .item-name { grid-column: 1 / 3; }
+.item .item-link { grid-column: 2 / -1; }
+#add-item { justify-self: start; margin-top: -6px; }
 .drawer .seg span { padding-inline: 10px; }
 .drawer > .link-btn { justify-self: start; margin: -4px 0; }
 .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
@@ -509,6 +524,16 @@ a.setting::after { content: ""; flex: none; width: 8px; height: 8px; margin-righ
 .readonly .v { font-weight: 700; font-variant-numeric: tabular-nums; text-align: right; }
 .changes { font-size: 14px; color: var(--muted); margin: 8px 0 0; padding-left: 18px; }
 #tz { white-space: nowrap; }
+/* a list of categories, which opens to be changed (NOD-85) */
+#categories summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; list-style: none; cursor: pointer; }
+#categories summary::-webkit-details-marker { display: none; }
+#categories summary::after { content: ""; flex: none; width: 8px; height: 8px; margin-right: 3px; border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+#categories [open] > summary::after { transform: rotate(-135deg); }
+#categories [open] summary small { display: none; }
+#categories .rows { grid-template-columns: minmax(0, 1fr); margin: 12px 0; }
+#categories .row { display: flex; gap: 8px; }
+#categories .row input { flex: 1; min-width: 0; border: 2px solid var(--line); border-radius: 8px; min-height: 44px; padding: 7px 10px; background: var(--paper); }
+#categories .form-actions { margin-top: 12px; }
 .panel + p, .panel + .form-actions, .panel + .link-box { margin-top: 12px; }
 
 /* the guide to connecting an agent (NOD-70) */

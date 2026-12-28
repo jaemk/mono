@@ -4,7 +4,9 @@
 //! `subs.rs`, and what has to be done before a yes counts in `todos.rs`.
 
 use crate::accounts::{self, Me};
+use crate::categories;
 use crate::error::{ApiError, Result};
+use crate::items::{self, Item};
 use crate::money::{check_price, days_text, dollars};
 use crate::no_buy::{self, Hold};
 use crate::notify::{self, Note};
@@ -21,17 +23,6 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::{PgConnection, Row};
 
-pub const CATEGORIES: [&str; 9] = [
-    "clothes",
-    "tech",
-    "hobby",
-    "home",
-    "books",
-    "media",
-    "food and drink",
-    "health",
-    "other",
-];
 pub const USES: [&str; 4] = ["daily", "weekly", "monthly", "rarely"];
 pub const CHECKED: [&str; 3] = ["yes", "no", "didn't check"];
 
@@ -72,6 +63,10 @@ pub struct Draft {
     #[serde(rename = "use")]
     pub use_freq: String,
     pub checked: String,
+    /// The things it's for when there is more than one (NOD-84). Without it
+    /// an edit leaves them as they are; an empty list takes them off.
+    #[serde(default)]
+    pub items: Option<Vec<Item>>,
 }
 
 /// A [`Draft`] that passed its checks.
@@ -86,6 +81,7 @@ pub struct Clean {
     pub replaces: Option<String>,
     pub use_freq: String,
     pub checked: String,
+    pub items: Vec<Item>,
 }
 
 impl Clean {
@@ -145,12 +141,20 @@ pub fn check_link(raw: Option<&str>) -> Result<Option<String>> {
 }
 
 impl Draft {
-    pub fn clean(&self) -> Result<Clean> {
+    /// Its checks, but for whether the category is one of theirs, which
+    /// [`categories::pick`] knows.
+    fn clean(&self) -> Result<Clean> {
         Ok(Clean {
             title: text(&self.title, "title", 1, MAX_TITLE_CHARS, false)?,
             price_cents: check_price(self.price_cents, "price")?,
             every: Every::asked(self.every.as_deref())?,
-            category: one_of(&self.category, &CATEGORIES, "category")?,
+            category: text(
+                &self.category,
+                "category",
+                1,
+                categories::MAX_NAME_CHARS,
+                false,
+            )?,
             link: check_link(self.link.as_deref())?,
             why: text(&self.why, "why now", 1, MAX_WHY_CHARS, true)?,
             replaces: optional(
@@ -161,7 +165,19 @@ impl Draft {
             )?,
             use_freq: one_of(&self.use_freq, &USES, "use")?,
             checked: one_of(&self.checked, &CHECKED, "checked")?,
+            items: items::clean(self.items.as_deref().unwrap_or_default())?,
         })
+    }
+
+    /// [`Draft::clean`] for a change to `r`, whose category will do, and whose
+    /// items it keeps when it doesn't say.
+    async fn clean_from(&self, conn: &mut PgConnection, r: &Req) -> Result<Clean> {
+        let mut d = self.clean()?;
+        d.category = categories::pick(conn, r.requester_id, &d.category, Some(&r.category)).await?;
+        if self.items.is_none() {
+            d.items = r.items.clone();
+        }
+        Ok(d)
     }
 }
 
@@ -205,6 +221,7 @@ pub(crate) use version;
 /// day to return it, and `return_due` whether keeping it is being asked about
 /// (NOD-61). `waits_for_no_buy` is true when it waits for the requester's
 /// no-buy to be over, rather than for its own cooling off (NOD-74).
+/// `items` is what it's for when that's more than one thing, or null (NOD-84).
 /// `decided_by` is who said yes or no last. `todos` is what had to be done
 /// first, or null, and `todo_check` whether the approver checks it (NOD-79).
 /// `version` is another one after each edit, for a yes to say what it is to
@@ -263,7 +280,7 @@ pub const REQUEST_JSON: &str = concat!(
         FROM renewals p WHERE p.request_id = r.id AND NOT p.voided),
     'renewed', (SELECT jsonb_build_object('at', p.at, 'cents', p.cents) FROM renewals p
         WHERE p.request_id = r.id AND NOT p.voided ORDER BY p.at DESC, p.id DESC LIMIT 1)) END
-    || jsonb_build_object('buyer_id', r.buyer_id,
+    || jsonb_build_object('buyer_id', r.buyer_id, 'items', r.items,
     'return_by', r.return_by, 'return_due', r.return_due,
     'waits_for_no_buy', CASE WHEN r.state = 'cooling' AND r.own_decide_after IS NOT NULL THEN true END,
     'buyer', (SELECT name FROM members WHERE id = r.buyer_id),
@@ -308,6 +325,7 @@ pub struct Req {
     replaces: Option<String>,
     use_freq: String,
     checked: String,
+    items: Vec<Item>,
     pub state: String,
     pub approved_cents: Option<i64>,
     asked_at: Timestamp,
@@ -329,6 +347,7 @@ impl Req {
             replaces: self.replaces.clone(),
             use_freq: self.use_freq.clone(),
             checked: self.checked.clone(),
+            items: self.items.clone(),
         }
     }
 
@@ -376,6 +395,7 @@ pub async fn lock(conn: &mut PgConnection, me: &Me, id: i64) -> Result<Req> {
         replaces: row.get("replaces"),
         use_freq: row.get("use_freq"),
         checked: row.get("checked_used"),
+        items: items::from_stored(row.get("items"))?,
         state: row.get("state"),
         approved_cents: row.get("approved_cents"),
         asked_at: row.get::<jiff_sqlx::Timestamp, _>("asked_at").to_jiff(),
@@ -612,10 +632,10 @@ async fn insert(
     let row = sqlx::query(
         "INSERT INTO requests (household_id, requester_id, title, price_cents, category, link,
              why, replaces, use_freq, checked_used, state, decide_after, own_decide_after,
-             prior_id, every, gift)
+             prior_id, every, items, gift)
          SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
              CASE WHEN greatest(w.own, $14) > now() THEN 'cooling' ELSE 'waiting' END,
-             greatest(w.own, $14), CASE WHEN $14 > w.own THEN w.own END, $12, $13,
+             greatest(w.own, $14), CASE WHEN $14 > w.own THEN w.own END, $12, $13, $15,
              coalesce((SELECT p.gift FROM requests p WHERE p.id = $12), false)
          FROM (SELECT now() + make_interval(hours => $11) AS own) w
          RETURNING id, state, own_decide_after IS NOT NULL AS held",
@@ -634,6 +654,7 @@ async fn insert(
     .bind(prior)
     .bind(d.every.map(Every::as_str))
     .bind(hold.as_ref().map(|h| h.until.to_sqlx()))
+    .bind(items::stored(&d.items))
     .fetch_one(&mut *conn)
     .await
     .map_err(|e| match e {
@@ -675,7 +696,7 @@ async fn just_asked(conn: &mut PgConnection, me: &Me, d: &Clean) -> Result<Optio
              AND title = $3 AND price_cents = $4 AND category = $5
              AND link IS NOT DISTINCT FROM $6 AND why = $7
              AND replaces IS NOT DISTINCT FROM $8 AND use_freq = $9 AND checked_used = $10
-             AND every IS NOT DISTINCT FROM $11
+             AND every IS NOT DISTINCT FROM $11 AND items IS NOT DISTINCT FROM $12
          ORDER BY id DESC LIMIT 1",
     )
     .bind(me.id())
@@ -689,6 +710,7 @@ async fn just_asked(conn: &mut PgConnection, me: &Me, d: &Clean) -> Result<Optio
     .bind(&d.use_freq)
     .bind(&d.checked)
     .bind(d.every.map(Every::as_str))
+    .bind(items::stored(&d.items))
     .fetch_optional(&mut *conn)
     .await?)
 }
@@ -698,10 +720,11 @@ async fn just_asked(conn: &mut PgConnection, me: &Me, d: &Clean) -> Result<Optio
 /// request's id, or that of the same one asked moments ago.
 pub async fn create(db: &DbPool, me: &Me, draft: &Draft, want: Option<i64>) -> Result<i64> {
     me.partner()?;
-    let d = draft.clean()?;
+    let mut d = draft.clean()?;
     let mut tx = db.begin().await?;
     // one at a time, so a second try waits to see the first
     accounts::take_turn(&mut tx, me).await?;
+    d.category = categories::pick(&mut tx, me.id(), &d.category, None).await?;
     if let Some(id) = just_asked(&mut tx, me, &d).await? {
         return Ok(id);
     }
@@ -747,21 +770,27 @@ fn diff(old: &Clean, new: &Clean) -> Vec<Value> {
     field("replaces", json!(old.replaces), json!(new.replaces));
     field("use", json!(old.use_freq), json!(new.use_freq));
     field("checked", json!(old.checked), json!(new.checked));
+    if old.items != new.items {
+        // the request has what they are now
+        out.push(json!({ "field": "items", "from": items::were(&old.items) }));
+    }
     out
 }
 
-/// Edit a request still cooling or waiting (NOD-15). A new price, or how
+/// Edit a request that has no yes or no yet (NOD-15). A new price, or how
 /// often it's paid (NOD-54), sets the wait again from when it was asked,
 /// under the current rules, or until the no-buy it was asked in is over
-/// (NOD-74). Any other edit leaves the wait and state alone, so rules changed
-/// since (NOD-12) or a wait already skipped don't put it back to sleep.
+/// (NOD-74). Any other edit leaves the wait alone, so rules changed since
+/// (NOD-12) or a wait already skipped don't put it back to sleep. One parked
+/// stays so, for at least the new wait. A yes that waits for to-dos was to
+/// what it was, so it goes back to be decided (NOD-79).
 pub async fn edit(db: &DbPool, me: &Me, id: i64, draft: &Draft) -> Result<()> {
-    let d = draft.clean()?;
     let mut tx = db.begin().await?;
     let hold = no_buy::hold(&mut tx, me).await?;
     let r = lock(&mut tx, me, id).await?;
     own_only(&r, me)?;
-    if !r.is(&["cooling", "waiting"]) {
+    let d = draft.clean_from(&mut tx, &r).await?;
+    if !r.is(&["cooling", "waiting", "todo", "parked"]) {
         return Err(not_now(&r));
     }
     let changes = diff(&r.clean(), &d);
@@ -781,13 +810,17 @@ pub async fn edit(db: &DbPool, me: &Me, id: i64, draft: &Draft) -> Result<()> {
     let hold = hold.filter(|h| r.asked_at >= h.from);
     let state: String = sqlx::query_scalar(
         "UPDATE requests SET title = $2, price_cents = $3, category = $4, link = $5, why = $6,
-             replaces = $7, use_freq = $8, checked_used = $9, every = $11,
+             replaces = $7, use_freq = $8, checked_used = $9, every = $11, items = $13,
              decide_after = CASE WHEN $10::int IS NULL THEN decide_after
                  ELSE greatest(w.own, $12) END,
              own_decide_after = CASE WHEN $10::int IS NULL THEN own_decide_after
                  WHEN $12 > w.own THEN w.own END,
-             state = CASE WHEN $10::int IS NULL THEN state
-                 WHEN greatest(w.own, $12) > now() THEN 'cooling'
+             parked_until = CASE WHEN state = 'parked' AND $10::int IS NOT NULL
+                 THEN greatest(parked_until, w.own, $12) ELSE parked_until END,
+             state = CASE WHEN state = 'parked' THEN state
+                 WHEN $10::int IS NULL AND state <> 'todo' THEN state
+                 WHEN CASE WHEN $10::int IS NULL THEN decide_after
+                     ELSE greatest(w.own, $12) END > now() THEN 'cooling'
                  ELSE 'waiting' END
          FROM (SELECT asked_at + make_interval(hours => $10::int) AS own
                FROM requests WHERE id = $1) w
@@ -805,21 +838,43 @@ pub async fn edit(db: &DbPool, me: &Me, id: i64, draft: &Draft) -> Result<()> {
     .bind(wait)
     .bind(d.every.map(Every::as_str))
     .bind(hold.map(|h| h.until.to_sqlx()))
+    .bind(items::stored(&d.items))
     .fetch_one(&mut *tx)
     .await?;
+    if r.is(&["todo"]) {
+        todos::settle(&mut tx, id).await?;
+    }
     event(
         &mut tx,
         id,
         Some(me),
         "edited",
-        json!({ "changes": changes, "state": state }),
+        json!({ "changes": changes, "state": state, "was": r.state }),
     )
     .await?;
     // it waits all the same for whoever joins after a partner left (NOD-76)
-    if let (Some(partner), "cooling", "waiting") = (&me.partner, r.state.as_str(), state.as_str()) {
+    if let Some(partner) = &me.partner {
         let price = cost(d.price_cents, d.every);
-        let note = waiting_note(partner.id, &me.member.name, id, &d.title, price);
-        notify::add(&mut tx, note).await?;
+        let name = &me.member.name;
+        let note = match (r.state.as_str(), state.as_str()) {
+            ("cooling", "waiting") => Some(waiting_note(partner.id, name, id, &d.title, price)),
+            ("todo", now) => Some(Note {
+                member: partner.id,
+                // one to decide on has buttons to (NOD-43)
+                kind: if now == "waiting" { now } else { "edited" },
+                request: Some(id),
+                title: format!("{name} changed {}", d.title),
+                body: if now == "waiting" {
+                    format!("{price}. Your yes was to what it was, so decide again.")
+                } else {
+                    format!("{price}. Your yes was to what it was. It waits before you decide.")
+                },
+            }),
+            _ => None,
+        };
+        if let Some(note) = note {
+            notify::add(&mut tx, note).await?;
+        }
     }
     tx.commit().await?;
     Ok(())
@@ -1676,18 +1731,20 @@ pub async fn send_back(db: &DbPool, me: &Me, id: i64, price_cents: i64) -> Resul
 /// on until the new one is bought (NOD-55). Returns the new request's id.
 pub async fn again(db: &DbPool, me: &Me, id: i64, draft: Option<&Draft>) -> Result<i64> {
     me.partner()?;
-    let draft = draft.map(Draft::clean).transpose()?;
     let mut tx = db.begin().await?;
     let hold = no_buy::hold(&mut tx, me).await?;
     let r = lock(&mut tx, me, id).await?;
     own_only(&r, me)?;
+    let d = match draft {
+        Some(draft) => draft.clean_from(&mut tx, &r).await?,
+        None => r.clean(),
+    };
     if !r.active && !r.is(&["refused", "withdrawn", "expired", "parked"]) {
         return Err(not_now(&r));
     }
     if r.has_next {
         return Err(ApiError::conflict("that request was already asked again"));
     }
-    let d = draft.unwrap_or_else(|| r.clean());
     let rules = rules::load(&mut tx, me.id()).await?;
     if d.year_cents() <= rules.ask_over_cents {
         return Err(too_small(rules.ask_over_cents));
@@ -1840,8 +1897,8 @@ pub struct SmallBuy {
 pub async fn log_small(db: &DbPool, me: &Me, s: &SmallBuy, want: Option<i64>) -> Result<i64> {
     let title = text(&s.title, "title", 1, MAX_TITLE_CHARS, false)?;
     let price = check_price(s.price_cents, "price")?;
-    let category = one_of(&s.category, &CATEGORIES, "category")?;
     let mut tx = db.begin().await?;
+    let category = categories::pick(&mut tx, me.id(), &s.category, None).await?;
     let rules = rules::load(&mut tx, me.id()).await?;
     if price > rules.ask_over_cents {
         return Err(ApiError::new(
@@ -1945,6 +2002,14 @@ pub async fn to_decide(conn: &mut PgConnection, me: &Me) -> Result<i64> {
 mod tests {
     use super::*;
 
+    fn item() -> Item {
+        Item {
+            title: "keys".into(),
+            price_cents: None,
+            link: None,
+        }
+    }
+
     fn draft() -> Draft {
         Draft {
             title: " Mechanical keyboard ".into(),
@@ -1956,6 +2021,7 @@ mod tests {
             replaces: Some("  ".into()),
             use_freq: "daily".into(),
             checked: "didn't check".into(),
+            items: None,
         }
     }
 
@@ -1976,7 +2042,8 @@ mod tests {
             |d| d.title = "a\nb".into(),
             |d| d.price_cents = 0,
             |d| d.every = Some("week".into()),
-            |d| d.category = "cars".into(),
+            |d| d.category = " ".into(),
+            |d| d.items = Some(vec![item()]),
             |d| d.link = Some("javascript:alert(1)".into()),
             |d| d.link = Some("https://a b".into()),
             |d| d.link = Some(format!("https://{}", "a".repeat(MAX_LINK_CHARS))),

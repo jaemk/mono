@@ -3,12 +3,14 @@
 
 pub mod accounts;
 pub mod agents;
+pub mod categories;
 pub mod config;
 pub mod email;
 pub mod error;
 pub mod export;
 pub mod goals;
 pub mod handlers;
+pub mod items;
 pub mod mcp;
 pub mod money;
 pub mod no_buy;

@@ -130,6 +130,15 @@ impl Me {
         })
     }
 
+    /// The member `who` says: `me`, as it is without it, or `partner`.
+    pub fn whose(&self, who: Option<&str>) -> Result<i64> {
+        match who {
+            None | Some("me") => Ok(self.id()),
+            Some("partner") => Ok(self.partner()?.id),
+            Some(_) => Err(ApiError::invalid("who must be me or partner")),
+        }
+    }
+
     pub fn time_zone(&self) -> jiff::tz::TimeZone {
         jiff::tz::TimeZone::get(&self.tz).unwrap_or(jiff::tz::TimeZone::UTC)
     }
@@ -714,7 +723,7 @@ pub async fn leave(
     // first, as what they do at the same time waits for this row
     sqlx::query(
         "UPDATE members SET left_at = now(), username = NULL, password_hash = '',
-             recovery_hash = NULL, email = NULL
+             recovery_hash = NULL, email = NULL, categories = NULL
          WHERE id = $1",
     )
     .bind(me.id())

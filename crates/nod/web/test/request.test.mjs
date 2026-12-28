@@ -798,8 +798,8 @@ test("a request that has waited a while can be nudged", async (t) => {
     },
   } });
   t.after(page.stop);
-  assert.equal(page.text('.tag-wrap[data-id="10"]'), "Mechanical keyboard asked 2 hours ago $180 nudge Alex");
-  assert.equal(page.text('.tag-wrap[data-id="11"]'), "Socks asked 2 hours ago $180");
+  assert.equal(page.text('.tag-wrap[data-id="10"]'), "Mechanical keyboard asked 2 hours ago $180 nudge Alex edit");
+  assert.equal(page.text('.tag-wrap[data-id="11"]'), "Socks asked 2 hours ago $180 edit");
   await page.click("nudge Alex", '.tag-wrap[data-id="10"]');
   assert.equal(page.callsTo("POST /nod/api/requests/10/nudge").length, 1);
   assert.equal(page.toast(), "Nudged Alex.");

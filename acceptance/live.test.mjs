@@ -612,7 +612,7 @@ test("nod answers when enabled, and is not mounted otherwise", async () => {
   assert.equal(manifest.start_url, "/nod");
   for (const icon of manifest.icons) await expectStatus(await c.get(icon.src), 200, icon.src);
   const script = await expectStatus(await c.get("/nod/static/app.js"), 200, "nod app.js");
-  for (const word of ["/push/subscribe", "createNod", "not-bought", "I returned it", "sameThing", "Things you want", "Getting started", "no-buy-form", "household-form", "recovery-code", "To do first", "email-reset-form"]) assert.ok(script.includes(word), `nod app.js ${word}`);
+  for (const word of ["/push/subscribe", "createNod", "not-bought", "I returned it", "sameThing", "Things you want", "Getting started", "no-buy-form", "household-form", "recovery-code", "To do first", "email-reset-form", "add another item", "add category"]) assert.ok(script.includes(word), `nod app.js ${word}`);
   await c.json("GET", "/nod/api/push/key", {}, 401);
   await nodPage(c, "/nod/wants", "nod wants page");
   await nodPage(c, "/nod/ask?title=a%20lamp", "nod ask page");
@@ -654,6 +654,7 @@ test("nod takes new households, and recovery codes", async () => {
   for (const file of ["json", "csv"]) await c.json("GET", `/nod/api/export.${file}`, {}, 401);
   await c.json("POST", "/nod/api/requests/1/todo", { json: { todo: 1, done: true } }, 401);
   await c.json("POST", "/nod/api/requests/1/not-done", { json: { todos: [1] } }, 401);
+  await c.json("POST", "/nod/api/categories", { json: { who: "me", add: ["garden"] } }, 401);
 });
 
 test("nod tells agents how to connect, and lets none in without that", async () => {
@@ -686,7 +687,7 @@ test("nod tells agents how to connect, and lets none in without that", async () 
   await nodPage(c, "/nod/agents", "nod agents page");
   // the tools need a token, but the guide says what they do
   const client = await expectStatus(await c.get("/nod/static/app.js"), 200, "nod app.js");
-  assert.match(client, /Change your partner's rules, and set a no-buy/);
+  assert.match(client, /Change your partner's rules, or what either of you sorts purchases into/);
   // an app that sends people somewhere else can't register, be it another
   // project at Google's address
   for (const uri of ["https://example.com/callback", "https://oauth-redirect.googleusercontent.com/r/some-project"]) {

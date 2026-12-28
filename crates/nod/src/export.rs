@@ -4,6 +4,7 @@
 //! one and holds no connection while it is sent.
 
 use crate::accounts::Me;
+use crate::categories;
 use crate::error::{ApiError, Result};
 use crate::rules;
 use axum::body::Body;
@@ -47,7 +48,8 @@ const LISTS: [List; 9] = [
         name: "requests",
         sql: "SELECT r.id, json_strip_nulls(json_build_object(
                   'id', r.id, 'title', r.title, 'state', r.state, 'price_cents', r.price_cents,
-                  'every', r.every, 'category', r.category, 'link', r.link, 'why', r.why,
+                  'every', r.every, 'category', r.category, 'link', r.link, 'items', r.items,
+                  'why', r.why,
                   'replaces', r.replaces, 'use', r.use_freq, 'checked', r.checked_used,
                   'asked_again_from', r.prior_id, 'asked_at', r.asked_at,
                   'decide_after', r.decide_after, 'parked_until', r.parked_until,
@@ -228,6 +230,7 @@ async fn start(db: &DbPool, me: &Me) -> Result<String> {
             "joined": joined,
             "time_zone": me.tz,
             "rules": rules::to_json(&rules::load(&mut conn, me.id()).await?),
+            "categories": categories::load(&mut conn, me.id()).await?,
         },
         "partner": partner,
         "saving_for": goal,

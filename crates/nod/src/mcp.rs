@@ -6,11 +6,11 @@
 
 use crate::accounts::{check_pace, Me};
 use crate::agents::{agent_me, SCOPE};
+use crate::categories::{self, Rename, MAX_CATEGORIES};
 use crate::error::{ApiError, Result};
 use crate::goals::{self, Goal};
-use crate::requests::{
-    self, Decision, Draft, SmallBuy, Worth, CATEGORIES, CHECKED, PARK_DAYS, USES,
-};
+use crate::items::{Item, MAX_ITEMS};
+use crate::requests::{self, Decision, Draft, SmallBuy, Worth, CHECKED, PARK_DAYS, USES};
 use crate::rules::{BuyLimit, Period, Tier, MAX_TIERS};
 use crate::todos::{self, Mark, NotDone, MAX_TODOS, MAX_TODO_CHARS};
 use crate::wants::{self, Want};
@@ -337,12 +337,37 @@ fn yes_or_no(about: &str) -> Value {
     json!({ "type": "boolean", "description": about })
 }
 
+/// Not an `enum`, as each member has their own, and the list of tools is the
+/// same for everyone (NOD-85).
+fn category_arg() -> Value {
+    text_arg(
+        "What kind of thing it is: one of the member's categories, which overview and get_rules have",
+    )
+}
+
+fn names_arg(about: &str) -> Value {
+    json!({ "type": "array", "items": { "type": "string" }, "description": about })
+}
+
 fn asking_args() -> Value {
     json!({
+        "items": {
+            "type": "array",
+            "description": format!("For more than one thing in the same request: each of them, 2 to {MAX_ITEMS}, decided on and bought together. title is then a name for all of it, price the total, and link is left out. An empty list when it's for one thing after all"),
+            "items": {
+                "type": "object",
+                "properties": {
+                    "title": text_arg("What it is, at most 120 characters"),
+                    "price": dollars_arg("What it costs, if known"),
+                    "link": text_arg("The shop's page for it, starting with https://"),
+                },
+                "required": ["title"],
+            },
+        },
         "title": text_arg("What it is, in a few words, at most 120 characters"),
         "price": dollars_arg("What it costs with tax and shipping if known, or one payment of a subscription"),
         "every": every_arg("How often a subscription is paid; leave out for a single purchase"),
-        "category": one_of(&CATEGORIES, "What kind of thing it is"),
+        "category": category_arg(),
         "why": text_arg("Why now, in the member's own words, at most 500 characters"),
         "use": one_of(&USES, "How often they'd use it"),
         "checked": one_of(&CHECKED, "Whether they could buy it used or borrow it instead; \"didn't check\" unless they said"),
@@ -368,11 +393,11 @@ fn want_id_only() -> (Value, &'static [&'static str]) {
     )
 }
 
-const TOOLS: [Tool; 43] = [
+const TOOLS: [Tool; 44] = [
     Tool {
         name: "overview",
         title: "See what's open",
-        about: "The member's rules, their open requests, their partner's requests waiting for a decision (to_decide) or still cooling off, what was decided lately, subscriptions, any no-buy, and this month's spending against any allowance or purchase limit. Also what the member is asked: whether something bought a while ago was worth it (to_rate, for rate_purchase), and whether they keep what can't be returned for much longer (to_keep_or_return) or a subscription with check_due (keep_it answers either). saving_for is secret from the partner.",
+        about: "The member's rules and categories, their open requests, their partner's requests waiting for a decision (to_decide) or still cooling off, what was decided lately, subscriptions, any no-buy, and this month's spending against any allowance or purchase limit. Also what the member is asked: whether something bought a while ago was worth it (to_rate, for rate_purchase), and whether they keep what can't be returned for much longer (to_keep_or_return) or a subscription with check_due (keep_it answers either). saving_for is secret from the partner.",
         does: Does::Reads,
         takes: || (json!({}), &[]),
     },
@@ -406,7 +431,7 @@ const TOOLS: [Tool; 43] = [
     Tool {
         name: "get_rules",
         title: "See the rules",
-        about: "The rules the member asks under, set by their partner, with the latest changes to them, and the rules the partner asks under, set by the member. An allowance or purchase limit that isn't there is off.",
+        about: "The rules the member asks under, set by their partner, with the latest changes to them, and the rules the partner asks under, set by the member. An allowance or purchase limit that isn't there is off. Also the categories that each one's purchases are sorted into.",
         does: Does::Reads,
         takes: || (json!({}), &[]),
     },
@@ -446,7 +471,7 @@ const TOOLS: [Tool; 43] = [
     Tool {
         name: "edit_request",
         title: "Change a request",
-        about: "Change the member's own request while it is cooling or waiting. Only what is given changes. A new price sets its cooling off again.",
+        about: "Change the member's own request before it's approved or refused: while it is cooling, waiting, parked, or in todo. Only what is given changes. A new price sets its cooling off again, and any change to one in todo takes the partner's yes back, so that they decide again: tell the member so first.",
         does: Does::Changes,
         takes: || {
             let mut args = asking_args();
@@ -701,7 +726,7 @@ const TOOLS: [Tool; 43] = [
                 json!({
                     "title": text_arg("What it is"),
                     "price": dollars_arg("What it cost"),
-                    "category": one_of(&CATEGORIES, "What kind of thing it is"),
+                    "category": category_arg(),
                     "want_id": { "type": "integer", "description": "The id in list_wants it comes from, which takes it off that list" },
                 }),
                 &["title", "price", "category"],
@@ -820,6 +845,31 @@ const TOOLS: [Tool; 43] = [
         },
     },
     Tool {
+        name: "change_categories",
+        title: "Change the categories",
+        about: "Change what the purchases of the member, or of their partner, are sorted into, only as the member said to. What was asked for or bought in a renamed category moves to its new name, and what was in a removed one stays in it. The partner is told when theirs change. get_rules has both lists.",
+        does: Does::Changes,
+        takes: || {
+            (
+                json!({
+                    "who": who_arg(),
+                    "add": names_arg(&format!("New ones, each at most {} characters, for at most {MAX_CATEGORIES} in all", categories::MAX_NAME_CHARS)),
+                    "remove": names_arg("Ones to take off the list"),
+                    "rename": {
+                        "type": "array",
+                        "description": "Ones to give another name",
+                        "items": {
+                            "type": "object",
+                            "properties": { "from": text_arg("Its name now"), "to": text_arg("Its new name") },
+                            "required": ["from", "to"],
+                        },
+                    },
+                }),
+                &[],
+            )
+        },
+    },
+    Tool {
         name: "set_no_buy",
         title: "Set a no-buy",
         about: "Set days in which the member, their partner, or both mean to buy nothing, only as the member said to. The partner is told. The member can't end their own once it runs, unless within an hour of setting it.",
@@ -922,7 +972,38 @@ struct WhoArgs {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ItemArgs {
+    title: String,
+    price: Option<f64>,
+    link: Option<String>,
+}
+
+fn items_in(items: Vec<ItemArgs>) -> Result<Vec<Item>> {
+    items
+        .into_iter()
+        .map(|i| {
+            Ok(Item {
+                title: i.title,
+                price_cents: some_cents(i.price)?,
+                link: i.link,
+            })
+        })
+        .collect()
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CategoriesArgs {
+    who: Option<String>,
+    add: Option<Vec<String>>,
+    remove: Option<Vec<String>>,
+    rename: Option<Vec<Rename>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AskArgs {
+    items: Option<Vec<ItemArgs>>,
     title: String,
     price: f64,
     every: Option<String>,
@@ -941,6 +1022,7 @@ struct AskArgs {
 #[serde(deny_unknown_fields)]
 struct EditArgs {
     id: i64,
+    items: Option<Vec<ItemArgs>>,
     title: Option<String>,
     price: Option<f64>,
     every: Option<String>,
@@ -1137,15 +1219,6 @@ fn args<T: DeserializeOwned>(mut v: Value) -> Result<T> {
     serde_json::from_value(v).map_err(|e| ApiError::invalid(e.to_string()))
 }
 
-/// The member `who` says: `me` or `partner`.
-fn whose(me: &Me, who: Option<&str>) -> Result<i64> {
-    match who {
-        None | Some("me") => Ok(me.id()),
-        Some("partner") => Ok(me.partner()?.id),
-        Some(_) => Err(ApiError::invalid("who must be me or partner")),
-    }
-}
-
 async fn call(state: &State, me: &Me, name: &str, a: Value) -> Result<Value> {
     let db = &state.db;
     let id = match name {
@@ -1165,7 +1238,7 @@ async fn call(state: &State, me: &Me, name: &str, a: Value) -> Result<Value> {
         }
         "history" => {
             let a: HistoryArgs = args(a)?;
-            let member = whose(me, a.who.as_deref())?;
+            let member = me.whose(a.who.as_deref())?;
             let skip = a.skip.unwrap_or(0).clamp(0, summary::MAX_HISTORY_ROWS);
             let rows = skip + HISTORY_SHOWN as i64;
             let find = summary::Find::new(a.find.as_deref(), Some(rows));
@@ -1174,7 +1247,7 @@ async fn call(state: &State, me: &Me, name: &str, a: Value) -> Result<Value> {
         }
         "stats" => {
             let a: WhoArgs = args(a)?;
-            let theirs = whose(me, a.who.as_deref())? != me.id();
+            let theirs = me.whose(a.who.as_deref())? != me.id();
             let mut stats = summary::stats(db, me).await?;
             return Ok(plain(stats[if theirs { "partner" } else { "mine" }].take()));
         }
@@ -1190,6 +1263,18 @@ async fn call(state: &State, me: &Me, name: &str, a: Value) -> Result<Value> {
             out["changed"] = json!(changes);
             return Ok(out);
         }
+        "change_categories" => {
+            let a: CategoriesArgs = args(a)?;
+            let change = categories::Change {
+                add: a.add.unwrap_or_default(),
+                remove: a.remove.unwrap_or_default(),
+                rename: a.rename.unwrap_or_default(),
+            };
+            categories::change(db, me, me.whose(a.who.as_deref())?, &change).await?;
+            state.kick();
+            let mut conn = db.acquire().await?;
+            return Ok(json!({ "categories": plain(categories::both(&mut conn, me).await?) }));
+        }
         "no_buys" => {
             args::<NoArgs>(a)?;
             return no_buys(state, me).await;
@@ -1198,7 +1283,7 @@ async fn call(state: &State, me: &Me, name: &str, a: Value) -> Result<Value> {
             let a: NoBuyArgs = args(a)?;
             let members = match a.who.as_str() {
                 "both" => vec![me.id(), me.partner()?.id],
-                "me" | "partner" => vec![whose(me, Some(&a.who))?],
+                "me" | "partner" => vec![me.whose(Some(&a.who))?],
                 _ => return Err(ApiError::invalid("who must be me, partner, or both")),
             };
             let span = no_buy::Span {
@@ -1253,7 +1338,7 @@ async fn call(state: &State, me: &Me, name: &str, a: Value) -> Result<Value> {
         }
         "list_wants" => {
             let a: WhoArgs = args(a)?;
-            let member = whose(me, a.who.as_deref())?;
+            let member = me.whose(a.who.as_deref())?;
             let mut conn = db.acquire().await?;
             let mut list = wants::list(&mut conn, me, member).await?;
             for w in list.as_array_mut().into_iter().flatten() {
@@ -1437,6 +1522,8 @@ async fn ask_for(state: &State, me: &Me, a: AskArgs) -> Result<i64> {
         replaces: a.replaces,
         use_freq: a.use_freq,
         checked: a.checked,
+        // one asked again without them is for what it was for
+        items: a.items.map(items_in).transpose()?,
     };
     match (a.again_from, a.want_id) {
         (Some(_), Some(_)) => Err(ApiError::invalid("give want_id or again_from, not both")),
@@ -1447,6 +1534,11 @@ async fn ask_for(state: &State, me: &Me, a: AskArgs) -> Result<i64> {
 
 /// Edit what is given, and leave the rest as it is.
 async fn edit(state: &State, me: &Me, a: EditArgs) -> Result<i64> {
+    if a.items.is_some() && a.price.is_none() {
+        return Err(ApiError::invalid(
+            "give the price of all of it too, even if it's the same",
+        ));
+    }
     let r = requests::view(&state.db, me, a.id).await?;
     let was = |key: &str| r[key].as_str().map(String::from);
     let or_was = |new: Option<String>, key: &str| new.or_else(|| was(key));
@@ -1463,6 +1555,7 @@ async fn edit(state: &State, me: &Me, a: EditArgs) -> Result<i64> {
         replaces: or_was(a.replaces, "replaces"),
         use_freq: or_was(a.use_freq, "use").unwrap_or_default(),
         checked: or_was(a.checked, "checked").unwrap_or_default(),
+        items: a.items.map(items_in).transpose()?,
     };
     requests::edit(&state.db, me, a.id, &draft).await?;
     Ok(a.id)
@@ -1570,7 +1663,7 @@ async fn decide(state: &State, me: &Me, a: DecideArgs) -> Result<i64> {
 /// The fields of a request worth an agent's reading. A gift mark isn't one,
 /// as the requester could hear of it from a comment (NOD-25): only
 /// `gift_ideas` has those.
-const SHOWN: [&str; 42] = [
+const SHOWN: [&str; 43] = [
     "id",
     "version",
     "requester",
@@ -1580,6 +1673,7 @@ const SHOWN: [&str; 42] = [
     "every",
     "category",
     "link",
+    "items",
     "why",
     "replaces",
     "use",
@@ -1752,6 +1846,7 @@ async fn get_rules(state: &State, me: &Me) -> Result<Value> {
         "mine": rules_out(&mine),
         "changes_to_mine": rules::changes(&mut conn, me.id()).await?,
         "partner": partner,
+        "categories": categories::both(&mut conn, me).await?,
     })))
 }
 
@@ -1796,6 +1891,7 @@ async fn overview(state: &State, me: &Me) -> Result<Value> {
         "today": subs::today(me),
         "time_zone": me.tz,
         "rules": mine,
+        "categories": categories::load(&mut conn, me.id()).await?,
         "allowance": home["allowance"],
         "purchase_limit": limit_out(&home["buys"]),
         "no_buy": no_buy_out(&home["no_buy"]),
@@ -1918,9 +2014,10 @@ mod tests {
 
     /// What the pages can do through the api, and the tools that do the same
     /// (NOD-69).
-    const SAME: [(&str, &[&str]); 43] = [
+    const SAME: [(&str, &[&str]); 44] = [
         ("household/tz", &["set_time_zone"]),
         ("rules", &["get_rules", "set_partner_rules"]),
+        ("categories", &["change_categories"]),
         ("home", &["overview"]),
         ("requests", &["ask_for"]),
         ("requests/{id}", &["get_request"]),

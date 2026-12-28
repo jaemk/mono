@@ -1,9 +1,11 @@
 use crate::accounts::{self, Me, NewMember, SignedIn};
 use crate::agents::{self, Asked};
+use crate::categories;
 use crate::email;
 use crate::error::{ApiError, Result};
 use crate::export;
 use crate::goals::{self, Goal};
+use crate::items;
 use crate::no_buy;
 use crate::requests::{self, Decision, Draft, SmallBuy, Worth};
 use crate::rules::{self, Rules};
@@ -775,7 +777,32 @@ pub async fn get_rules(AxumState(state): AxumState<State>, jar: CookieJar) -> Re
         "earlier": summary::earlier(&mut conn, me.id()).await?,
         "often": summary::often(&mut conn, me.id()).await?,
         "no_buy": no_buy::load(&mut conn, &me, me.id()).await?,
+        "categories": categories::both(&mut conn, &me).await?,
+        "max_items": items::MAX_ITEMS,
     });
+    Ok((jar, Json(body)).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct CategoriesRequest {
+    #[serde(default)]
+    pub who: Option<String>,
+    #[serde(flatten)]
+    pub change: categories::Change,
+}
+
+/// Change the member's categories or their partner's (NOD-85).
+pub async fn change_categories(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Json(req): Json<CategoriesRequest>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    let member = me.whose(req.who.as_deref())?;
+    categories::change(&state.db, &me, member, &req.change).await?;
+    state.kick();
+    let mut conn = state.db.acquire().await?;
+    let body = json!({ "categories": categories::both(&mut conn, &me).await? });
     Ok((jar, Json(body)).into_response())
 }
 
@@ -1219,11 +1246,7 @@ pub async fn history(
     Query(q): Query<HistoryQuery>,
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
-    let member = match q.who.as_deref() {
-        None | Some("me") => me.id(),
-        Some("partner") => me.partner()?.id,
-        Some(_) => return Err(ApiError::invalid("who must be me or partner")),
-    };
+    let member = me.whose(q.who.as_deref())?;
     let find = summary::Find::new(q.q.as_deref(), q.rows);
     let body = summary::history(&state.db, &me, member, &find).await?;
     Ok((jar, Json(body)).into_response())
