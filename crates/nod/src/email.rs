@@ -1,6 +1,6 @@
 //! A member's email address and the codes sent to it (NOD-81 to NOD-83).
 //! Nothing a member wrote goes in an email to confirm an address, as it may
-//! not be theirs.
+//! not be theirs. A member here is the one that holds an account (NOD-86).
 
 use crate::accounts::{self, Me};
 use crate::error::{ApiError, Result};
@@ -182,7 +182,7 @@ pub async fn status(state: &State, me: &Me) -> Result<Value> {
              WHERE c.member_id = m.id AND c.kind = 'confirm' AND c.expires > now())
          FROM members m WHERE m.id = $1",
     )
-    .bind(me.id())
+    .bind(me.account)
     .fetch_one(&state.db)
     .await?;
     let on = state.mailer.is_some();
@@ -208,8 +208,8 @@ pub async fn ask(
     accounts::confirm_password(&state.db, me, Some(password), client).await?;
     let mut tx = state.db.begin().await?;
     accounts::take_turn(&mut tx, me).await?;
-    still_signed_in(&mut tx, session).await?;
-    let code = new_code(&mut tx, me.id(), Kind::Confirm, &address).await?;
+    accounts::still_signed_in(&mut tx, session).await?;
+    let code = new_code(&mut tx, me.account, Kind::Confirm, &address).await?;
     let code = code.ok_or_else(too_many)?;
     tx.commit().await?;
     let text = format!(
@@ -219,10 +219,10 @@ pub async fn ask(
          If you didn't ask for this, ignore it. Nothing more will be sent here."
     );
     if let Err(e) = mailer.send(&address, "Your code for nod", &text).await {
-        tracing::warn!("nod email to member {} not sent: {e}", me.id());
+        tracing::warn!("nod email to member {} not sent: {e}", me.account);
         use_code(
             &mut *state.db.acquire().await?,
-            me.id(),
+            me.account,
             Kind::Confirm,
             &code,
         )
@@ -236,26 +236,17 @@ pub async fn ask(
     Ok(())
 }
 
-/// A password changed since it was checked ended this session, and what the
-/// old one was used for must not outlive it (NOD-9).
-async fn still_signed_in(conn: &mut PgConnection, session: &str) -> Result<()> {
-    match accounts::just_signed_in(conn, session).await? {
-        Some(_) => Ok(()),
-        None => Err(ApiError::unauthorized("sign in first")),
-    }
-}
-
 /// Make the address that `code` was sent to the member's (NOD-81).
 pub async fn confirm(state: &State, me: &Me, code: &str) -> Result<()> {
     let wrong = || ApiError::invalid("that code is wrong or has ended");
-    if !try_code(&state.db, me.id(), Kind::Confirm, code).await? {
+    if !try_code(&state.db, me.account, Kind::Confirm, code).await? {
         return Err(wrong());
     }
     let mut tx = state.db.begin().await?;
     accounts::take_turn(&mut tx, me).await?;
-    let address = use_code(&mut tx, me.id(), Kind::Confirm, code).await?;
+    let address = use_code(&mut tx, me.account, Kind::Confirm, code).await?;
     let address = address.ok_or_else(wrong)?;
-    let old = set_address(&mut tx, me.id(), Some(&address)).await?;
+    let old = set_address(&mut tx, me.account, Some(&address)).await?;
     let note = Note {
         member: me.id(),
         kind: "email",
@@ -267,7 +258,7 @@ pub async fn confirm(state: &State, me: &Me, code: &str) -> Result<()> {
     tx.commit().await?;
     // the same one again is no news to it
     if let Some(old) = old.filter(|old| !old.eq_ignore_ascii_case(&address)) {
-        tell_moved(state, me.id(), old);
+        tell_moved(state, me.account, old);
     }
     Ok(())
 }
@@ -283,11 +274,11 @@ pub async fn remove(
     accounts::confirm_password(&state.db, me, Some(password), client).await?;
     let mut tx = state.db.begin().await?;
     accounts::take_turn(&mut tx, me).await?;
-    still_signed_in(&mut tx, session).await?;
-    let old = set_address(&mut tx, me.id(), None).await?;
+    accounts::still_signed_in(&mut tx, session).await?;
+    let old = set_address(&mut tx, me.account, None).await?;
     tx.commit().await?;
     if let Some(old) = old {
-        tell_moved(state, me.id(), old);
+        tell_moved(state, me.account, old);
     }
     Ok(())
 }

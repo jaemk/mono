@@ -72,7 +72,40 @@ Amounts are US dollars, stored as integer cents. A price is from $0.01 to $100,0
 A household is two members, each the other's approver, and one member until the second joins (NOD-6) or
 after one leaves (NOD-76). Each household has a time zone
 (IANA name, set from the browser when the household is created, changeable by either member),
-which sets month boundaries (NOD-22) and the dates shown.
+which sets month boundaries (NOD-22) and the dates shown. Someone can be in several households (NOD-86).
+
+### NOD-86
+Someone with an account can be in up to 5 households, signed in to all of them at once. In each they are a member
+of its own, with a display name, partner, rules, categories, requests, wants, goal, no-buys, and stats. The
+username, password, recovery code, email address, sessions, and devices are the account's. Nothing in one
+household shows, or counts toward anything, in another, and neither a partner nor their agent can see that there
+is another.
+
+They get into another one by:
+
+- opening an invite (NOD-7) while signed in, and joining with the account they have
+- starting one from the account page, where sign ups are open, and inviting someone to it. It counts toward the
+  limits of NOD-72, and is deleted as in NOD-6 when nobody joins or uses it, which leaves the account.
+
+Either asks for the name to go by there, and takes their password, unless they signed in within the last 10
+minutes.
+
+With more than one, the header says which is shown, by the partner's name, and opens a list of them, each with how
+many requests wait for a decision there. Switching is for that device, from then on, and a new sign in shows the
+one shown last. A tab stays in its household whatever another tab switches to: each request to the api names the
+member it is for in `X-Nod-Member`, or a download in `member`, and is answered 409 `household` if that isn't one
+of the account's. Going back to a page shows it in the household it was open in.
+
+A password reset link from a partner (NOD-38) would let them into the other households, so being added to one
+turns such links off, ends any there are, and gives a recovery code (NOD-75) to someone without one. A partner who
+tries to make one is told that the member turned these links off. In one household, a member turns them off or on
+themselves, on the account page. Turning them on takes their password, as above.
+
+Notifications of every household go to each of the account's devices, and say whose household they are from
+unless they name the partner already. A tap opens it in that household, and its buttons act there. An app acts in
+the household picked when it was connected (NOD-68), and the account page lists the apps of all of them.
+
+Leaving one (NOD-76) keeps the account and the others.
 
 ### NOD-6
 Anyone can create a household, at `/nod/start`, while `NOD_SIGNUP_OPEN` is `true`; otherwise it is refused
@@ -91,8 +124,7 @@ members makes no more invites. The join page reads as the first member
 asking for a second opinion on their own purchases, and says that it goes both ways. The invite
 page says when a link already out ends, since it can't be
 shown again, and moves on by itself once the partner has joined. Opened by someone signed in, the
-link says who they are signed in as instead of offering to sign up; someone else's, opened by a member
-without a partner, says that joining takes deleting their own account first (NOD-76). A link that has ended says so and
+link offers to join with the account they have (NOD-86), or to sign out and join as someone new; their own says that it is for their partner. A link that has ended says so and
 leads to nod, and goes straight there for someone signed in, as whoever joined may keep using it.
 
 ### NOD-8
@@ -102,7 +134,7 @@ ACCT-3 to ACCT-6, ACCT-8 to ACCT-10, ACCT-15, ACCT-22, and ACCT-23, with nod's o
 komino account. There is no anonymous use.
 
 ### NOD-9
-A member can change their display name and password, see and sign out their devices (as komino
+A member can change their display name in the household and their password, see and sign out their devices (as komino
 ACCT-19), make a recovery code (NOD-75), add an email address (NOD-81), and see and disconnect their agents
 (NOD-68). Changing the password signs out the other devices, disconnects the agents, and ends the invite and
 reset links that they made, the reset link for them, and any code emailed to them, so whoever knew the old one
@@ -111,7 +143,9 @@ changing it to another, fails.
 
 ### NOD-76
 A member can leave by deleting their account, from the account page, which says what goes and what stays and
-takes their password. A wrong one counts toward the lockout (NOD-8). It can't be undone.
+takes their password. A wrong one counts toward the lockout (NOD-8). It can't be undone. Someone in several
+households (NOD-86) leaves one at a time, the one shown, and what is below is of that household alone; the account,
+with its username, password, email address, sessions, and devices, goes with the last.
 
 Everything of theirs is deleted at once: their username, which is free again, password, email address, sessions,
 devices, agents, notifications, rules, goal, wants, no-buys, and small buys, and what they asked for with its
@@ -129,7 +163,7 @@ unused (NOD-6).
 When there is no partner, or the partner left before, the household is deleted, with everything in it.
 
 ### NOD-78
-A member can download a copy of what nod has about them, from the account page, next to where the account is
+A member can download a copy of what nod has about them in a household, from the account page, next to where the account is
 deleted (NOD-76). There are two files:
 
 - everything, as json: their name, username, email address, and time zone, rules and what changed in
@@ -665,7 +699,7 @@ logged with the reason. Of the apps that nobody has connected, the 1,000 registe
 `/nod/connect` asks the member, once signed in, whether to allow it. It shows the name the app gave,
 cut to 40 characters and in a box that sets it apart from nod's words, the host it sends them back
 to, who it would act as, and what it could and couldn't do, and says to allow only an app they just
-added nod to themselves. Allowing it takes their password, unless they signed in within the last 10
+added nod to themselves. Someone in several households picks the one it acts in (NOD-86). Allowing it takes their password, unless they signed in within the last 10
 minutes, and a wrong one counts toward the lockout (NOD-8). Once the app is connected the member is
 notified (NOD-27). Whoever is signed in can sign out there for someone else to answer. No other site
 can put a page of nod in a frame (NOD-80).
@@ -722,7 +756,7 @@ apps can connect, changes it too.
 
 ### NOD-30
 The app is built for phone screens first and stays one column at most 480px wide on larger ones.
-The header has the app name. A bar fixed to the bottom of every page has `mine`, `decide`, with a count
+The header has the app name, and which household this is for someone in several (NOD-86). A bar fixed to the bottom of every page has `mine`, `decide`, with a count
 of the partner's waiting requests, `ask`, and `more` (NOD-64), and marks the one that is open or that
 the open page is under. It is not shown until there are two of them, and is out of the way while the
 keyboard is open. `mine`, `decide`, and a request's page refresh
@@ -828,7 +862,7 @@ No household can take nod away from the others.
 - One address may create 5 households at once and gets one more each half hour, per machine, and 200 are
   created in 24 hours by everyone together. More is refused with 429 `slow_down`. A name that is taken or a
   field that is wrong doesn't count.
-- A member may make 240 requests at once and gets one more each second, per machine, and their agents
+- A member, here someone's account whatever households it is in (NOD-86), may make 240 requests at once and gets one more each second, per machine, and their agents
   together as many again. Over a day it is 3,000 and one more each 20 seconds. More than that is refused
   with 429 `slow_down`.
 - A member's agents may be given new tokens 60 times at once and once more each 5 minutes, per machine.
@@ -863,7 +897,7 @@ What nod's pages may do in a browser is limited, in case something in one is not
 ## Recovery
 
 ### NOD-38
-A member can make a password reset link for their partner (`/nod/reset/<token>`), stored and
+A member can make a password reset link for their partner (`/nod/reset/<token>`), unless the partner turned that off or is in another household too (NOD-86), stored and
 expiring like an invite (NOD-7) but lasting 24 hours. A new one replaces the old. Making one takes the
 maker's password as an invite does, and the partner is notified (NOD-27), in case neither of them meant it.
 Using it sets a new password, clears any lockout, and ends what the old password gave access to (NOD-9), and

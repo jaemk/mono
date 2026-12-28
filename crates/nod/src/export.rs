@@ -1,4 +1,4 @@
-//! A copy of what nod has about a member, for them to download (NOD-78):
+//! A copy of what nod has about a member of one household, for them to download (NOD-78):
 //! everything as json, or what they paid as a csv. Each is read and sent a
 //! few rows at a time, so a long history takes no more memory than a short
 //! one and holds no connection while it is sent.
@@ -24,7 +24,7 @@ pub const REFILL_SECS: f64 = 600.0;
 /// Count a copy against what `me` may download, as `429 slow_down` when
 /// that's too many.
 pub fn check(copies: &Limiter, me: &Me) -> Result<()> {
-    if copies.take(&me.id().to_string(), std::time::Instant::now()) {
+    if copies.take(&me.account.to_string(), std::time::Instant::now()) {
         return Ok(());
     }
     Err(ApiError::new(
@@ -131,7 +131,9 @@ const LISTS: [List; 9] = [
         name: "devices",
         sql: "SELECT id, json_build_object('browser', agent, 'signed_in', created,
                   'last_used', last_used)::text
-              FROM sessions WHERE member_id = $1 AND expires > now() AND id > $2
+              FROM sessions
+              WHERE member_id = (SELECT coalesce(account_id, id) FROM members WHERE id = $1)
+                  AND expires > now() AND id > $2
               ORDER BY id LIMIT $3",
         rows: 100,
     },
@@ -203,11 +205,14 @@ async fn next_part(db: &DbPool, me: &Me, place: Place) -> Result<(String, Option
 /// and what they are saving for.
 async fn start(db: &DbPool, me: &Me) -> Result<String> {
     let mut conn = db.acquire().await?;
-    let (joined, email): (Value, Option<String>) =
-        sqlx::query_as("SELECT to_jsonb(created), email FROM members WHERE id = $1")
-            .bind(me.id())
-            .fetch_one(&mut *conn)
-            .await?;
+    let (joined, email): (Value, Option<String>) = sqlx::query_as(
+        "SELECT to_jsonb(m.created), a.email FROM members m, members a
+             WHERE m.id = $1 AND a.id = $2",
+    )
+    .bind(me.id())
+    .bind(me.account)
+    .fetch_one(&mut *conn)
+    .await?;
     let goal: Option<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('title', title, 'price_cents', price_cents, 'started', started)
          FROM goals WHERE member_id = $1",
@@ -225,7 +230,7 @@ async fn start(db: &DbPool, me: &Me) -> Result<String> {
         "made": Timestamp::now(),
         "you": {
             "name": me.member.name,
-            "username": me.member.username,
+            "username": me.username,
             "email": email,
             "joined": joined,
             "time_zone": me.tz,

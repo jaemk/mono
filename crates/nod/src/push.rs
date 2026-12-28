@@ -172,7 +172,8 @@ impl Pusher {
 
 /// Subscribe this session's device (NOD-26). The device starts after the
 /// newest notification, so nothing old floods it; an endpoint or session
-/// already subscribed is moved over, keeping its place.
+/// already subscribed is moved over, keeping its place. It hears of every
+/// household its account is in (NOD-86).
 pub async fn subscribe(state: &State, me: &Me, session: i64, endpoint: &str) -> Result<()> {
     state.push.public_key()?;
     let url = state.push.check(endpoint)?;
@@ -181,7 +182,7 @@ pub async fn subscribe(state: &State, me: &Me, session: i64, endpoint: &str) -> 
         "SELECT max(last_note_id) FROM push_subs
          WHERE member_id = $1 AND (session_id = $2 OR endpoint = $3)",
     )
-    .bind(me.id())
+    .bind(me.account)
     .bind(session)
     .bind(url.as_str())
     .fetch_one(&mut *tx)
@@ -194,9 +195,10 @@ pub async fn subscribe(state: &State, me: &Me, session: i64, endpoint: &str) -> 
     sqlx::query(
         "INSERT INTO push_subs (member_id, session_id, endpoint, last_note_id)
          VALUES ($1, $2, $3, coalesce($4,
-             (SELECT coalesce(max(id), 0) FROM notifications WHERE member_id = $1)))",
+             (SELECT coalesce(max(id), 0) FROM notifications WHERE member_id IN (
+                 SELECT id FROM members WHERE id = $1 OR account_id = $1))))",
     )
-    .bind(me.id())
+    .bind(me.account)
     .bind(session)
     .bind(url.as_str())
     .bind(kept)
@@ -208,7 +210,7 @@ pub async fn subscribe(state: &State, me: &Me, session: i64, endpoint: &str) -> 
 
 pub async fn unsubscribe(state: &State, me: &Me, endpoint: &str) -> Result<()> {
     sqlx::query("DELETE FROM push_subs WHERE member_id = $1 AND endpoint = $2")
-        .bind(me.id())
+        .bind(me.account)
         .bind(endpoint)
         .execute(&state.db)
         .await?;
@@ -227,12 +229,13 @@ pub async fn take_for_session(state: &State, me: &Me, session: i64) -> Result<Va
             .await?;
     let Some((sub, after)) = sub else {
         tx.rollback().await?;
-        return crate::notify::take_unseen(&state.db, me.id()).await;
+        return crate::notify::take_unseen(&state.db, me.account).await;
     };
     let v: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "WITH picked AS (
              SELECT * FROM notifications
-             WHERE member_id = $1 AND id > $2 AND hold_until IS NULL
+             WHERE member_id IN (SELECT id FROM members WHERE id = $1 OR account_id = $1)
+                 AND id > $2 AND hold_until IS NULL
              ORDER BY id LIMIT $3
          ), marked AS (
              UPDATE notifications SET seen = true WHERE id IN (SELECT id FROM picked)
@@ -240,7 +243,7 @@ pub async fn take_for_session(state: &State, me: &Me, session: i64) -> Result<Va
          SELECT coalesce(jsonb_agg({} ORDER BY n.id), '[]') FROM picked n",
         crate::notify::NOTE_JSON
     )))
-    .bind(me.id())
+    .bind(me.account)
     .bind(after)
     .bind(crate::notify::FETCH_LIMIT)
     .fetch_one(&mut *tx)
@@ -328,8 +331,8 @@ async fn deliver(state: State, id: i64, endpoint: String) -> bool {
 }
 
 /// Claim the notifications not yet pushed, [`CLAIM_LIMIT`] at a time until
-/// there are none, and push each of their members' devices once for each
-/// claim. Returns the pushes sent.
+/// there are none, and push each device of their members' accounts once for
+/// each claim. Returns the pushes sent.
 pub async fn run(state: &State) -> anyhow::Result<usize> {
     if state.push.vapid.is_none() {
         return Ok(0);
@@ -346,7 +349,8 @@ pub async fn run(state: &State) -> anyhow::Result<usize> {
                  RETURNING member_id
              )
              SELECT c.n, s.id, s.endpoint FROM (SELECT count(*) AS n FROM claimed) c
-             LEFT JOIN push_subs s ON s.member_id IN (SELECT member_id FROM claimed)",
+             LEFT JOIN push_subs s ON s.member_id IN (
+                 SELECT coalesce(m.account_id, m.id) FROM claimed JOIN members m ON m.id = member_id)",
         )
         .bind(CLAIM_LIMIT)
         .fetch_all(&state.db)

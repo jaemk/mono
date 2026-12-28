@@ -58,8 +58,33 @@ a { color: inherit; }
 p { margin: 0 0 12px; text-wrap: pretty; }
 
 /* header */
-.top { padding: 18px 2px 14px; }
+.top { padding: 18px 2px 14px; display: flex; align-items: center; justify-content: space-between; gap: 14px; }
 .brand { font-size: 30px; font-weight: 850; letter-spacing: -0.02em; text-decoration: none; font-variation-settings: "CASL" 1; }
+
+/* which household this is, for someone in several, and the way to the others
+   (NOD-86) */
+#homes { position: relative; min-width: 0; }
+#homes summary {
+  display: flex; align-items: center; min-height: 44px; padding: 4px 14px; border: 2px solid var(--line); border-radius: 999px;
+  background: var(--stock); font-weight: 600; font-size: 15px; list-style: none; cursor: pointer;
+}
+#homes summary::-webkit-details-marker { display: none; }
+#homes summary > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#homes .count { flex: none; }
+#homes summary::after { content: ""; flex: none; width: 7px; height: 7px; margin: -4px 1px 0 10px; border: solid var(--muted); border-width: 0 2px 2px 0; transform: rotate(45deg); }
+#homes[open] summary::after { margin-top: 4px; transform: rotate(-135deg); }
+#homes .menu {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 2; width: max-content; min-width: 100%; max-width: min(300px, calc(100vw - 32px));
+  padding: 6px; border: 1px solid var(--line); border-radius: 14px; background: var(--stock); box-shadow: 0 8px 22px rgba(34,48,47,.18);
+}
+#homes .menu > * {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; min-height: 48px; padding: 6px 12px;
+  border: 0; border-radius: 10px; background: none; color: inherit; font: inherit; text-align: left; text-decoration: none; cursor: pointer;
+}
+#homes .menu .k { font-weight: 600; overflow-wrap: anywhere; }
+#homes .menu small { display: block; font-weight: 420; color: var(--muted); font-size: 13px; }
+#homes .menu [aria-current] { background: var(--nod-soft); }
+#homes .menu a { color: var(--muted); font-size: 15px; }
 
 /* the bar: the pages, where a thumb reaches (NOD-30) */
 html { scroll-padding-bottom: calc(80px + env(safe-area-inset-bottom)); }

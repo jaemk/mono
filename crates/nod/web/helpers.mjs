@@ -208,6 +208,7 @@ export async function boot({
   reducedMotion = true,
   push = null,
   storage = fakeStorage(),
+  session = fakeStorage(),
   navigator = {},
 } = {}) {
   const dom = new JSDOM(own ? ownHtml : html, { url: (own ? "https://needanod.com" : "https://kominick.com") + path });
@@ -226,7 +227,7 @@ export async function boot({
     const body = init.body ? JSON.parse(init.body) : undefined;
     calls.push({ key, body, headers: init.headers });
     const route = table[key];
-    const out = typeof route === "function" ? await route(body) : route || [404, { code: "not_found", message: "not found" }];
+    const out = typeof route === "function" ? await route(body, init.headers) : route || [404, { code: "not_found", message: "not found" }];
     if (out === "offline") throw new TypeError("failed to fetch");
     const [status, data] = out;
     return {
@@ -275,6 +276,7 @@ export async function boot({
       return confirmAnswer;
     },
     localStorage: storage,
+    sessionStorage: session,
     PushManager: push ? function PushManager() {} : undefined,
     Notification: push ? push.Notification : undefined,
     atob: (s) => globalThis.atob(s),
@@ -314,6 +316,8 @@ export async function boot({
     /** The other sites the page went to. */
     left,
     storage,
+    /** The tab's own storage. */
+    session,
     table,
     push,
     /** Change what the fake server answers. */

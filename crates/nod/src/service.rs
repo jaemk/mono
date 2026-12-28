@@ -64,6 +64,10 @@ where
         .route("/api/me", get(handlers::me))
         .route("/api/household", post(handlers::create_household))
         .route("/api/household/tz", post(handlers::set_tz))
+        .route("/api/household/another", post(handlers::start_another))
+        .route("/api/household/switch", post(handlers::switch_household))
+        .route("/api/join/as", post(handlers::join_as))
+        .route("/api/account/partner-links", post(handlers::partner_links))
         .route("/api/login", post(handlers::login))
         .route("/api/logout", post(handlers::logout))
         .route(

@@ -5,6 +5,7 @@ use crate::email;
 use crate::error::{ApiError, Result};
 use crate::export;
 use crate::goals::{self, Goal};
+use crate::households;
 use crate::items;
 use crate::no_buy;
 use crate::requests::{self, Decision, Draft, SmallBuy, Worth};
@@ -14,8 +15,8 @@ use crate::wants::{self, Want};
 use crate::{push, returns, subs, summary, Site, State};
 use axum::{
     body::Body,
-    extract::{Path, Query, Request, State as AxumState},
-    http::{header, HeaderMap, HeaderValue, StatusCode, Uri},
+    extract::{FromRequestParts, Path, Query, Request, State as AxumState},
+    http::{header, request::Parts, HeaderMap, HeaderValue, StatusCode, Uri},
     middleware::Next,
     response::{IntoResponse, Redirect, Response},
     Json,
@@ -47,13 +48,51 @@ fn session_token(jar: &CookieJar) -> Option<String> {
     jar.get(SESSION_COOKIE).map(|c| c.value().to_string())
 }
 
+/// Names the member that a page is of, for someone in several households: what
+/// is done there is done in that household, whichever another page or device
+/// went to since (NOD-86). A download, which can't have a header, has it as
+/// `member` in its address.
+const MEMBER_HEADER: &str = "x-nod-member";
+
+/// The cookies of a request, and the member that the page it came from is of.
+pub struct Browser {
+    cookies: CookieJar,
+    member: Option<i64>,
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for Browser {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &S,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        let named = parts
+            .headers
+            .get(MEMBER_HEADER)
+            .and_then(|v| v.to_str().ok())
+            .or_else(|| {
+                let query = parts.uri.query()?;
+                query.split('&').find_map(|q| q.strip_prefix("member="))
+            });
+        // one that can't be read is nobody's, rather than as if not named
+        let member = named.map(|m| m.parse().unwrap_or(0));
+        let cookies = CookieJar::from_request_parts(parts, state).await?;
+        Ok(Browser { cookies, member })
+    }
+}
+
 /// The signed in member, or `401`. A session near its end is extended and its
 /// cookie sent again.
-async fn signed_in(state: &State, jar: CookieJar) -> Result<(Me, CookieJar)> {
+async fn signed_in(state: &State, from: Browser) -> Result<(Me, CookieJar)> {
+    let Browser {
+        cookies: jar,
+        member,
+    } = from;
     let Some(token) = session_token(&jar) else {
         return Err(ApiError::unauthorized("sign in first"));
     };
-    let Some((me, extended)) = accounts::session_me(&state.db, &token).await? else {
+    let Some((me, extended)) = accounts::session_me(&state.db, &token, member).await? else {
         return Err(ApiError::unauthorized("sign in first"));
     };
     accounts::check_pace(state, &me)?;
@@ -207,11 +246,12 @@ pub async fn not_found(state: AxumState<State>) -> Response {
 // Accounts
 // ---------------------------------------------------------------------------
 
-pub async fn me(AxumState(state): AxumState<State>, jar: CookieJar) -> Result<Response> {
+pub async fn me(AxumState(state): AxumState<State>, jar: Browser) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
     let mut body = me.to_json();
     let mut conn = state.db.acquire().await?;
     body["to_decide"] = json!(requests::to_decide(&mut conn, &me).await?);
+    body["households"] = households::list(&mut conn, &me).await?;
     Ok((jar, Json(body)).into_response())
 }
 
@@ -280,6 +320,115 @@ pub async fn logout(
     Ok((jar.remove(expired_cookie(&state.site)), ok()).into_response())
 }
 
+/// The answer to being in one more household, with the recovery code that
+/// came with it, if one did, to be shown once (NOD-75).
+fn added_json(added: &households::Added) -> Json<Value> {
+    let mut body = json!({ "member": added.member });
+    if let Some(code) = &added.recovery_code {
+        body["recovery_code"] = json!(code);
+    }
+    Json(body)
+}
+
+#[derive(Deserialize)]
+pub struct AnotherRequest {
+    pub name: String,
+    pub tz: String,
+    #[serde(default)]
+    pub password: Option<String>,
+}
+
+/// Start another household with the account that is signed in (NOD-86).
+pub async fn start_another(
+    AxumState(state): AxumState<State>,
+    headers: HeaderMap,
+    jar: Browser,
+    Json(req): Json<AnotherRequest>,
+) -> Result<Response> {
+    if !state.config.signup_open {
+        return Err(ApiError::forbidden(
+            "nod isn't taking new households right now",
+        ));
+    }
+    let (me, jar) = signed_in(&state, jar).await?;
+    let session = session_token(&jar).unwrap_or_default();
+    confirm(&state, &headers, &me, &session, req.password.as_deref()).await?;
+    let client = common::auth::Client::new(client_addr(&headers), None);
+    let new = (req.name.as_str(), req.tz.as_str());
+    let added = households::start(&state.db, &state.signups, &me, &session, new, &client).await?;
+    Ok((jar, no_store(), added_json(&added)).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct JoinAsRequest {
+    pub token: String,
+    pub name: String,
+    #[serde(default)]
+    pub password: Option<String>,
+}
+
+/// Join a household with the account that is signed in (NOD-86).
+pub async fn join_as(
+    AxumState(state): AxumState<State>,
+    headers: HeaderMap,
+    jar: Browser,
+    Json(req): Json<JoinAsRequest>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    let session = session_token(&jar).unwrap_or_default();
+    confirm(&state, &headers, &me, &session, req.password.as_deref()).await?;
+    let added = households::join(&state.db, &me, &session, &req.token, &req.name).await?;
+    state.kick();
+    Ok((jar, no_store(), added_json(&added)).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct SwitchRequest {
+    pub member: i64,
+}
+
+/// Show another of the account's households on this device (NOD-86).
+pub async fn switch_household(
+    AxumState(state): AxumState<State>,
+    jar: CookieJar,
+    Json(req): Json<SwitchRequest>,
+) -> Result<Response> {
+    // from whichever is shown, as that may be one they left
+    let from = Browser {
+        cookies: jar,
+        member: None,
+    };
+    let (me, jar) = signed_in(&state, from).await?;
+    let session = session_token(&jar).unwrap_or_default();
+    let mut conn = state.db.acquire().await?;
+    households::switch(&mut conn, &me, &session, req.member).await?;
+    Ok((jar, ok()).into_response())
+}
+
+#[derive(Deserialize)]
+pub struct PartnerLinksRequest {
+    pub allow: bool,
+    #[serde(default)]
+    pub password: Option<String>,
+}
+
+/// Say whether the partner may make links that set the member's password
+/// (NOD-38). Allowing it takes the password, as it lets someone else in.
+pub async fn partner_links(
+    AxumState(state): AxumState<State>,
+    headers: HeaderMap,
+    jar: Browser,
+    Json(req): Json<PartnerLinksRequest>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    let session = session_token(&jar).unwrap_or_default();
+    if req.allow {
+        confirm(&state, &headers, &me, &session, req.password.as_deref()).await?;
+    }
+    households::allow_partner_resets(&state.db, &me, &session, req.allow).await?;
+    Ok((jar, ok()).into_response())
+}
+
 fn link_url(state: &State, kind: &str, token: &str) -> String {
     state.site.url(&format!("/{kind}/{token}"))
 }
@@ -301,7 +450,7 @@ pub struct LinkRequest {
 pub async fn make_invite(
     AxumState(state): AxumState<State>,
     headers: HeaderMap,
-    jar: CookieJar,
+    jar: Browser,
     Json(req): Json<LinkRequest>,
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
@@ -314,7 +463,7 @@ pub async fn make_invite(
 
 /// When the invite link already out ends, so the invite page can say that a
 /// new one replaces it, and whether making one takes the password.
-pub async fn invite_status(AxumState(state): AxumState<State>, jar: CookieJar) -> Result<Response> {
+pub async fn invite_status(AxumState(state): AxumState<State>, jar: Browser) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
     let session = session_token(&jar).unwrap_or_default();
     let expires = accounts::invite_expires(&state.db, &me).await?;
@@ -332,7 +481,7 @@ pub async fn invite_info(
     Path(token): Path<String>,
 ) -> Result<Json<Value>> {
     let me = match session_token(&jar) {
-        Some(session) => accounts::session_me(&state.db, &session).await?,
+        Some(session) => accounts::session_me(&state.db, &session, None).await?,
         None => None,
     };
     let me = me.as_ref().map(|(me, _)| me);
@@ -373,7 +522,7 @@ pub async fn join(
 pub async fn make_reset(
     AxumState(state): AxumState<State>,
     headers: HeaderMap,
-    jar: CookieJar,
+    jar: Browser,
     Json(req): Json<LinkRequest>,
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
@@ -473,7 +622,7 @@ pub struct RecoveryRequest {
 pub async fn new_recovery(
     AxumState(state): AxumState<State>,
     headers: HeaderMap,
-    jar: CookieJar,
+    jar: Browser,
     Json(req): Json<RecoveryRequest>,
 ) -> Result<Response> {
     let client = limit(&state, &headers)?;
@@ -493,7 +642,7 @@ pub struct EmailRequest {
 pub async fn ask_email(
     AxumState(state): AxumState<State>,
     headers: HeaderMap,
-    jar: CookieJar,
+    jar: Browser,
     Json(req): Json<EmailRequest>,
 ) -> Result<Response> {
     let client = limit(&state, &headers)?;
@@ -510,7 +659,7 @@ pub struct EmailCodeRequest {
 
 pub async fn confirm_email(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Json(req): Json<EmailCodeRequest>,
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
@@ -522,7 +671,7 @@ pub async fn confirm_email(
 pub async fn remove_email(
     AxumState(state): AxumState<State>,
     headers: HeaderMap,
-    jar: CookieJar,
+    jar: Browser,
     Json(req): Json<RecoveryRequest>,
 ) -> Result<Response> {
     let client = limit(&state, &headers)?;
@@ -537,22 +686,26 @@ pub struct LeaveRequest {
     pub password: String,
 }
 
-/// Delete the member's account (NOD-76).
+/// Delete the member's account (NOD-76), or, if it is in other households too,
+/// only leave this one (NOD-86).
 pub async fn leave(
     AxumState(state): AxumState<State>,
     headers: HeaderMap,
-    jar: CookieJar,
+    jar: Browser,
     Json(req): Json<LeaveRequest>,
 ) -> Result<Response> {
     let client = limit(&state, &headers)?;
     let (me, jar) = signed_in(&state, jar).await?;
     let session = session_token(&jar).unwrap_or_default();
-    accounts::leave(&state.db, &me, &session, &req.password, &client).await?;
+    let elsewhere = accounts::leave(&state.db, &me, &session, &req.password, &client).await?;
     state.kick();
+    if elsewhere {
+        return Ok((jar, ok()).into_response());
+    }
     Ok((jar.remove(expired_cookie(&state.site)), ok()).into_response())
 }
 
-pub async fn account(AxumState(state): AxumState<State>, jar: CookieJar) -> Result<Response> {
+pub async fn account(AxumState(state): AxumState<State>, jar: Browser) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
     let token = session_token(&jar).unwrap_or_default();
     let mut body = me.to_json();
@@ -561,8 +714,17 @@ pub async fn account(AxumState(state): AxumState<State>, jar: CookieJar) -> Resu
     body["devices"] = accounts::devices(&state.db, &me, &token).await?;
     body["agents"] = agents::list(&state.db, &me).await?;
     body["agent_url"] = json!(state.site.mcp_url());
-    // to make a link for their partner's password
+    // to make a link for their partner's password, and to be in one more
+    // household
     body["password"] = json!(needs_password(&state, &token).await?);
+    let mut conn = state.db.acquire().await?;
+    body["households"] = households::list(&mut conn, &me).await?;
+    body["max_households"] = json!(households::MAX_HOUSEHOLDS);
+    // whether each may make a link for the other's
+    body["resets"] = json!(households::partner_resets(&mut conn, me.id()).await?);
+    if let Some(p) = &me.partner {
+        body["partner_resets"] = json!(households::partner_resets(&mut conn, p.id).await?);
+    }
     Ok((jar, Json(body)).into_response())
 }
 
@@ -589,7 +751,7 @@ fn file(jar: CookieJar, me: &Me, of: &str, kind: &'static str, body: Body) -> Re
 /// Everything nod has about the member, as json (NOD-78).
 pub async fn export_everything(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
     export::check(&state.copies, &me)?;
@@ -598,10 +760,7 @@ pub async fn export_everything(
 }
 
 /// What the member paid, as a csv (NOD-78).
-pub async fn export_payments(
-    AxumState(state): AxumState<State>,
-    jar: CookieJar,
-) -> Result<Response> {
+pub async fn export_payments(AxumState(state): AxumState<State>, jar: Browser) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
     export::check(&state.copies, &me)?;
     let body = export::payments(state.db.clone(), me.clone());
@@ -633,7 +792,7 @@ async fn confirm(
 /// What the page that asks whether to connect an app shows (NOD-68).
 pub async fn connect_info(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Query(asked): Query<Asked>,
 ) -> Result<Response> {
     let (_, jar) = signed_in(&state, jar).await?;
@@ -655,7 +814,7 @@ pub struct ConnectAnswer {
 pub async fn connect(
     AxumState(state): AxumState<State>,
     headers: HeaderMap,
-    jar: CookieJar,
+    jar: Browser,
     Json(req): Json<ConnectAnswer>,
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
@@ -669,7 +828,7 @@ pub async fn connect(
 
 pub async fn disconnect_agent(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Json(req): Json<DeviceRequest>,
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
@@ -686,7 +845,7 @@ pub struct PasswordRequest {
 pub async fn change_password(
     AxumState(state): AxumState<State>,
     headers: HeaderMap,
-    jar: CookieJar,
+    jar: Browser,
     Json(req): Json<PasswordRequest>,
 ) -> Result<Response> {
     let client = limit(&state, &headers)?;
@@ -704,7 +863,7 @@ pub struct NameRequest {
 
 pub async fn rename(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Json(req): Json<NameRequest>,
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
@@ -719,7 +878,7 @@ pub struct TzRequest {
 
 pub async fn set_tz(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Json(req): Json<TzRequest>,
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
@@ -734,7 +893,7 @@ pub struct DeviceRequest {
 
 pub async fn sign_out_device(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Json(req): Json<DeviceRequest>,
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
@@ -745,7 +904,7 @@ pub async fn sign_out_device(
 
 pub async fn sign_out_others(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Json(_): Json<Empty>,
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
@@ -758,7 +917,7 @@ pub async fn sign_out_others(
 // Rules
 // ---------------------------------------------------------------------------
 
-pub async fn get_rules(AxumState(state): AxumState<State>, jar: CookieJar) -> Result<Response> {
+pub async fn get_rules(AxumState(state): AxumState<State>, jar: Browser) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
     let mut conn = state.db.acquire().await?;
     let mine = rules::load(&mut conn, me.id()).await?;
@@ -794,7 +953,7 @@ pub struct CategoriesRequest {
 /// Change the member's categories or their partner's (NOD-85).
 pub async fn change_categories(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Json(req): Json<CategoriesRequest>,
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
@@ -808,7 +967,7 @@ pub async fn change_categories(
 
 pub async fn set_partner_rules(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Json(req): Json<Rules>,
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
@@ -820,7 +979,7 @@ pub async fn set_partner_rules(
 // Requests
 // ---------------------------------------------------------------------------
 
-pub async fn home(AxumState(state): AxumState<State>, jar: CookieJar) -> Result<Response> {
+pub async fn home(AxumState(state): AxumState<State>, jar: Browser) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
     let body = summary::home(&state.db, &me).await?;
     Ok((jar, Json(body)).into_response())
@@ -842,7 +1001,7 @@ pub struct FromWant<T> {
 
 pub async fn create_request(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Json(req): Json<FromWant<Draft>>,
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
@@ -853,7 +1012,7 @@ pub async fn create_request(
 
 pub async fn get_request(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Path(id): Path<i64>,
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
@@ -862,7 +1021,7 @@ pub async fn get_request(
 
 pub async fn edit_request(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Path(id): Path<i64>,
     Json(req): Json<Draft>,
 ) -> Result<Response> {
@@ -874,7 +1033,7 @@ pub async fn edit_request(
 
 pub async fn withdraw(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Path(id): Path<i64>,
     Json(_): Json<Empty>,
 ) -> Result<Response> {
@@ -885,7 +1044,7 @@ pub async fn withdraw(
 
 pub async fn decide(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Path(id): Path<i64>,
     Json(req): Json<Decision>,
 ) -> Result<Response> {
@@ -897,7 +1056,7 @@ pub async fn decide(
 
 pub async fn skip_wait(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Path(id): Path<i64>,
     Json(_): Json<Empty>,
 ) -> Result<Response> {
@@ -910,7 +1069,7 @@ pub async fn skip_wait(
 /// Mark something to do first as done, or not after all (NOD-79).
 pub async fn mark_todo(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Path(id): Path<i64>,
     Json(req): Json<todos::Mark>,
 ) -> Result<Response> {
@@ -923,7 +1082,7 @@ pub async fn mark_todo(
 /// Say that some of what was marked done isn't (NOD-79).
 pub async fn not_done(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Path(id): Path<i64>,
     Json(req): Json<todos::NotDone>,
 ) -> Result<Response> {
@@ -948,7 +1107,7 @@ pub struct BoughtRequest {
 
 pub async fn bought(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Path(id): Path<i64>,
     Json(req): Json<BoughtRequest>,
 ) -> Result<Response> {
@@ -975,7 +1134,7 @@ pub struct ReturnByRequest {
 
 pub async fn return_by(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Path(id): Path<i64>,
     Json(req): Json<ReturnByRequest>,
 ) -> Result<Response> {
@@ -992,7 +1151,7 @@ pub struct BuyForRequest {
 
 pub async fn buy_for(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Path(id): Path<i64>,
     Json(req): Json<BuyForRequest>,
 ) -> Result<Response> {
@@ -1004,7 +1163,7 @@ pub async fn buy_for(
 
 pub async fn not_bought(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Path(id): Path<i64>,
     Json(_): Json<Empty>,
 ) -> Result<Response> {
@@ -1016,7 +1175,7 @@ pub async fn not_bought(
 
 pub async fn returned(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Path(id): Path<i64>,
     Json(_): Json<Empty>,
 ) -> Result<Response> {
@@ -1028,7 +1187,7 @@ pub async fn returned(
 
 pub async fn change_subscription(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Path(id): Path<i64>,
     Json(req): Json<subs::Change>,
 ) -> Result<Response> {
@@ -1040,7 +1199,7 @@ pub async fn change_subscription(
 
 pub async fn keep_subscription(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Path(id): Path<i64>,
     Json(_): Json<Empty>,
 ) -> Result<Response> {
@@ -1058,7 +1217,7 @@ pub struct CancelRequest {
 
 pub async fn cancel_subscription(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Path(id): Path<i64>,
     Json(req): Json<CancelRequest>,
 ) -> Result<Response> {
@@ -1070,7 +1229,7 @@ pub async fn cancel_subscription(
 
 pub async fn resume_subscription(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Path(id): Path<i64>,
     Json(_): Json<Empty>,
 ) -> Result<Response> {
@@ -1082,7 +1241,7 @@ pub async fn resume_subscription(
 
 pub async fn ask_time(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Path(id): Path<i64>,
     Json(_): Json<Empty>,
 ) -> Result<Response> {
@@ -1094,7 +1253,7 @@ pub async fn ask_time(
 
 pub async fn give_time(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Path(id): Path<i64>,
     Json(_): Json<Empty>,
 ) -> Result<Response> {
@@ -1106,7 +1265,7 @@ pub async fn give_time(
 
 pub async fn nudge(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Path(id): Path<i64>,
     Json(_): Json<Empty>,
 ) -> Result<Response> {
@@ -1123,7 +1282,7 @@ pub struct PriceRequest {
 
 pub async fn send_back(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Path(id): Path<i64>,
     Json(req): Json<PriceRequest>,
 ) -> Result<Response> {
@@ -1135,7 +1294,7 @@ pub async fn send_back(
 
 pub async fn reopen(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Path(id): Path<i64>,
     Json(_): Json<Empty>,
 ) -> Result<Response> {
@@ -1154,7 +1313,7 @@ pub struct AgainRequest {
 
 pub async fn again(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Path(id): Path<i64>,
     Json(req): Json<AgainRequest>,
 ) -> Result<Response> {
@@ -1171,7 +1330,7 @@ pub struct CommentRequest {
 
 pub async fn comment(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Path(id): Path<i64>,
     Json(req): Json<CommentRequest>,
 ) -> Result<Response> {
@@ -1183,7 +1342,7 @@ pub async fn comment(
 
 pub async fn worth(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Path(id): Path<i64>,
     Json(req): Json<Worth>,
 ) -> Result<Response> {
@@ -1199,7 +1358,7 @@ pub struct GiftRequest {
 
 pub async fn gift(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Path(id): Path<i64>,
     Json(req): Json<GiftRequest>,
 ) -> Result<Response> {
@@ -1210,7 +1369,7 @@ pub async fn gift(
 
 pub async fn log_small(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Json(req): Json<FromWant<SmallBuy>>,
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
@@ -1220,7 +1379,7 @@ pub async fn log_small(
 
 pub async fn remove_small(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Path(id): Path<i64>,
     Json(_): Json<Empty>,
 ) -> Result<Response> {
@@ -1242,7 +1401,7 @@ pub struct HistoryQuery {
 
 pub async fn history(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Query(q): Query<HistoryQuery>,
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
@@ -1259,14 +1418,14 @@ async fn goal_response(state: &State, me: &Me, jar: CookieJar) -> Result<Respons
     Ok((jar, Json(json!({ "goal": goal }))).into_response())
 }
 
-pub async fn goal(AxumState(state): AxumState<State>, jar: CookieJar) -> Result<Response> {
+pub async fn goal(AxumState(state): AxumState<State>, jar: Browser) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
     goal_response(&state, &me, jar).await
 }
 
 pub async fn set_goal(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Json(req): Json<Goal>,
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
@@ -1276,7 +1435,7 @@ pub async fn set_goal(
 
 pub async fn remove_goal(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Json(_): Json<Empty>,
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
@@ -1285,7 +1444,7 @@ pub async fn remove_goal(
 }
 
 /// The page of no-buys (NOD-74).
-pub async fn no_buy(AxumState(state): AxumState<State>, jar: CookieJar) -> Result<Response> {
+pub async fn no_buy(AxumState(state): AxumState<State>, jar: Browser) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
     let body = no_buy::page(&state.db, &me).await?;
     Ok((jar, Json(body)).into_response())
@@ -1293,7 +1452,7 @@ pub async fn no_buy(AxumState(state): AxumState<State>, jar: CookieJar) -> Resul
 
 pub async fn set_no_buy(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Json(req): Json<no_buy::Span>,
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
@@ -1307,7 +1466,7 @@ pub async fn set_no_buy(
 
 pub async fn end_no_buy(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Path(id): Path<i64>,
     Json(_): Json<Empty>,
 ) -> Result<Response> {
@@ -1325,14 +1484,14 @@ async fn wants_response(state: &State, me: &Me, jar: CookieJar) -> Result<Respon
     Ok((jar, Json(json!({ "wants": list }))).into_response())
 }
 
-pub async fn wants(AxumState(state): AxumState<State>, jar: CookieJar) -> Result<Response> {
+pub async fn wants(AxumState(state): AxumState<State>, jar: Browser) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
     wants_response(&state, &me, jar).await
 }
 
 pub async fn add_want(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Json(req): Json<Want>,
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
@@ -1342,7 +1501,7 @@ pub async fn add_want(
 
 pub async fn edit_want(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Path(id): Path<i64>,
     Json(req): Json<Want>,
 ) -> Result<Response> {
@@ -1353,7 +1512,7 @@ pub async fn edit_want(
 
 pub async fn remove_want(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Path(id): Path<i64>,
     Json(_): Json<Empty>,
 ) -> Result<Response> {
@@ -1364,7 +1523,7 @@ pub async fn remove_want(
 
 pub async fn restore_want(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Path(id): Path<i64>,
     Json(_): Json<Empty>,
 ) -> Result<Response> {
@@ -1375,7 +1534,7 @@ pub async fn restore_want(
 
 pub async fn gift_want(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Path(id): Path<i64>,
     Json(req): Json<GiftRequest>,
 ) -> Result<Response> {
@@ -1384,13 +1543,13 @@ pub async fn gift_want(
     Ok((jar, ok()).into_response())
 }
 
-pub async fn stats(AxumState(state): AxumState<State>, jar: CookieJar) -> Result<Response> {
+pub async fn stats(AxumState(state): AxumState<State>, jar: Browser) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
     let body = summary::stats(&state.db, &me).await?;
     Ok((jar, Json(body)).into_response())
 }
 
-pub async fn gifts(AxumState(state): AxumState<State>, jar: CookieJar) -> Result<Response> {
+pub async fn gifts(AxumState(state): AxumState<State>, jar: Browser) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
     let body = summary::gifts(&state.db, &me).await?;
     Ok((jar, Json(body)).into_response())
@@ -1401,7 +1560,7 @@ pub async fn gifts(AxumState(state): AxumState<State>, jar: CookieJar) -> Result
 // ---------------------------------------------------------------------------
 
 /// The signed in member and the id of this browser's session.
-async fn signed_in_session(state: &State, jar: CookieJar) -> Result<(Me, i64, CookieJar)> {
+async fn signed_in_session(state: &State, jar: Browser) -> Result<(Me, i64, CookieJar)> {
     let (me, jar) = signed_in(state, jar).await?;
     let token = session_token(&jar).unwrap_or_default();
     let id: Option<i64> = sqlx::query_scalar("SELECT id FROM sessions WHERE token_hash = $1")
@@ -1414,7 +1573,7 @@ async fn signed_in_session(state: &State, jar: CookieJar) -> Result<(Me, i64, Co
 
 /// What this device hasn't shown yet, marked seen as it is handed over
 /// (NOD-28).
-pub async fn notifications(AxumState(state): AxumState<State>, jar: CookieJar) -> Result<Response> {
+pub async fn notifications(AxumState(state): AxumState<State>, jar: Browser) -> Result<Response> {
     let (me, session, jar) = signed_in_session(&state, jar).await?;
     let mut body = push::take_for_session(&state, &me, session).await?;
     for note in body.as_array_mut().into_iter().flatten() {
@@ -1424,7 +1583,7 @@ pub async fn notifications(AxumState(state): AxumState<State>, jar: CookieJar) -
     Ok((jar, Json(json!({ "notifications": body }))).into_response())
 }
 
-pub async fn push_key(AxumState(state): AxumState<State>, jar: CookieJar) -> Result<Response> {
+pub async fn push_key(AxumState(state): AxumState<State>, jar: Browser) -> Result<Response> {
     let (_, jar) = signed_in(&state, jar).await?;
     let key = state.push.public_key()?;
     Ok((jar, Json(json!({ "key": key }))).into_response())
@@ -1437,7 +1596,7 @@ pub struct EndpointRequest {
 
 pub async fn push_subscribe(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Json(req): Json<EndpointRequest>,
 ) -> Result<Response> {
     let (me, session, jar) = signed_in_session(&state, jar).await?;
@@ -1447,7 +1606,7 @@ pub async fn push_subscribe(
 
 pub async fn push_unsubscribe(
     AxumState(state): AxumState<State>,
-    jar: CookieJar,
+    jar: Browser,
     Json(req): Json<EndpointRequest>,
 ) -> Result<Response> {
     let (me, jar) = signed_in(&state, jar).await?;
