@@ -534,7 +534,7 @@ test("ask sends a question as a comment and keeps the card", async (t) => {
     "POST /nod/api/requests/20/comment": [200, r],
   } });
   t.after(page.stop);
-  await page.click("ask", ".card .three");
+  await page.click("question", ".card .three");
   await page.click("send question");
   assert.equal(page.toast(), "Type a question first.");
   page.q('[data-drawer="ask"] .note').value = "Does it fit under the cabinet?";
@@ -557,7 +557,7 @@ test("a card can't be used while it's drawn again, which would close what was op
   const slowly = () => page.route("GET /nod/api/home", () => new Promise((res) => { answer = res; }));
 
   slowly();
-  await page.click("ask", ".card .three");
+  await page.click("question", ".card .three");
   page.q('[data-drawer="ask"] .note').value = "Which color?";
   await page.click("send question");
   assert.ok(page.q(".card").closest("[inert]"));
@@ -654,7 +654,7 @@ test("enter sends a drawer's answer", async (t) => {
     page.q(sel).dispatchEvent(new page.w.KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
     await flush();
   };
-  await page.click("ask", ".card .three");
+  await page.click("question", ".card .three");
   page.q('[data-drawer="ask"] .note').value = "Which color?";
   await key('[data-drawer="ask"] .note', "a");
   assert.equal(page.callsTo("POST /nod/api/requests/20/comment").length, 0);
@@ -687,9 +687,9 @@ test("the partner's cooling requests can be refused or let through", async (t) =
 
 test("a failed load offers to try again", async (t) => {
   let fail = true;
-  const page = await boot({ routes: { "GET /nod/api/home": () => (fail ? [500, { message: "database error" }] : [200, home()]) } });
+  const page = await boot({ routes: { "GET /nod/api/home": () => (fail ? [500, { message: "something went wrong in nod" }] : [200, home()]) } });
   t.after(page.stop);
-  assert.match(page.text(), /^database error try again$/);
+  assert.match(page.text(), /^something went wrong in nod try again$/);
   fail = false;
   await page.click("try again");
   assert.match(page.text(), /Nothing open/);

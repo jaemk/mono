@@ -12,7 +12,7 @@ test("settings edit the partner's rules and show mine read only", async (t) => {
   } });
   t.after(page.stop);
   assert.match(page.text(), /Rules for Alex you set these/);
-  assert.equal(page.text("#my-rules"), "Ask over $10 Cooling off 1 day from $50 3 days from $200 7 days from $1,000 Monthly allowance $200 Purchase limit none Price slack 10% Approval lasts 14 days");
+  assert.equal(page.text("#my-rules"), "Ask over $10 Cooling off 1 day from $50 3 days from $200 7 days from $1,000 Monthly allowance $200 Purchase limit none Can go over by 10% A yes lasts 14 days");
   assert.equal(page.text(".changes"), "Dec 1, Alex: allowance $250 -> $200");
   const f = page.$("rules-form");
   assert.equal(f.elements.ask_over.value, "10");
@@ -45,8 +45,8 @@ test("rules aren't left unsaved without asking", async (t) => {
   const mine = page.q('#tabs [data-tab="mine"]');
   for (const change of [
     () => page.type("[name=allowance]", "200"),
-    () => page.click("add tier"),
-    () => page.click(page.q("#rules-form [aria-label='Remove tier']")),
+    () => page.click("add a wait"),
+    () => page.click(page.q("#rules-form [aria-label='Remove this wait']")),
   ]) {
     page.confirms.length = 0;
     await change();
@@ -101,10 +101,10 @@ test("a purchase limit is set for a week, a month, or a year", async (t) => {
 test("tiers are added and removed", async (t) => {
   const page = await boot({ path: "/nod/settings", routes: { "POST /nod/api/rules": [200, { changes: [] }] } });
   t.after(page.stop);
-  await page.click("add tier");
+  await page.click("add a wait");
   assert.deepEqual(page.qa("#rules-form .floor").map((i) => i.value), ["50", "200", "1000", "2000"]);
-  for (const b of page.qa("#rules-form [aria-label='Remove tier']")) b.click();
-  await page.click("add tier");
+  for (const b of page.qa("#rules-form [aria-label='Remove this wait']")) b.click();
+  await page.click("add a wait");
   assert.deepEqual(page.qa("#rules-form .floor").map((i) => i.value), ["50"]);
   await page.submit("#rules-form");
   assert.deepEqual(page.last("POST /nod/api/rules").body.tiers, [{ floor_cents: 5000, wait_hours: 24 }]);
@@ -120,7 +120,7 @@ test("rules that aren't amounts are caught before saving", async (t) => {
     [() => {
       f.elements.ask_over.value = "10";
       page.q("#rules-form .floor").value = "";
-    }, "Each tier needs an amount, like 50."],
+    }, "Each wait needs an amount, like 50."],
     [() => {
       page.q("#rules-form .floor").value = "50";
       f.elements.allowance.value = "lots";
@@ -128,7 +128,7 @@ test("rules that aren't amounts are caught before saving", async (t) => {
     [() => {
       f.elements.allowance.value = "";
       f.elements.slack.value = "5.5";
-    }, "Type the price slack as a whole percent, like 10."],
+    }, "Type how far it can go over as a whole percent, like 10."],
   ];
   for (const [change, message] of tries) {
     change();
@@ -276,14 +276,14 @@ test("stats show each month and category for both of us", async (t) => {
   t.after(page.stop);
   const [mine, partner] = page.qa(".group");
   assert.equal(mine.querySelector("h2").textContent, "You");
-  assert.match(mine.textContent, /Of 4 ended requests: 25% approved, 50% no, 25% withdrawn./);
+  assert.match(mine.textContent, /In the last year: 1 approved, 2 turned down, 1 withdrawn./);
   const first = mine.querySelector("tbody tr");
   assert.deepEqual([...first.children].map((c) => c.textContent), ["Dec", "$175", "$9", "$400"]);
   assert.equal(mine.querySelectorAll("table")[0].querySelectorAll("tbody tr").length, 12);
   assert.deepEqual([...mine.querySelectorAll("table")[1].querySelectorAll("tbody tr")].map((r) => r.textContent),
     ["tech$1754.5 of 5", "food and drink$9-"]);
   assert.equal(partner.querySelector("h2").textContent, "Alex");
-  assert.match(partner.textContent, /No ended requests in the last year/);
+  assert.match(partner.textContent, /Nothing decided in the last year/);
   // twelve months of nothing aren't listed
   assert.equal(partner.querySelectorAll("table").length, 0);
 });
@@ -306,7 +306,7 @@ test("stats chart what was spent each month", async (t) => {
     ["25%", "5%", "100%"]);
   const figure = () => page.text(".chart-figure");
   const picked = () => columns.filter((c) => c.getAttribute("aria-pressed") === "true").map((c) => c.getAttribute("aria-label"));
-  assert.equal(figure(), "$200 spent in Dec $25 small");
+  assert.equal(figure(), "$200 spent in Dec $25 in small buys");
   assert.deepEqual(picked(), ["Dec: $200"]);
   await page.click(columns[1]);
   assert.equal(figure(), "$0 spent in Apr");

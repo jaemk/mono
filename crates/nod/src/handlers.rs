@@ -419,8 +419,9 @@ pub async fn switch_household(
     };
     let (me, jar) = signed_in(&state, from).await?;
     let session = session_token(&jar).unwrap_or_default();
-    let mut conn = state.db.acquire().await?;
-    households::switch(&mut conn, &me, &session, req.member).await?;
+    let mut tx = state.db.begin().await?;
+    households::switch(&mut tx, &me, &session, req.member).await?;
+    tx.commit().await?;
     Ok((jar, ok()).into_response())
 }
 

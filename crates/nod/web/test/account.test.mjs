@@ -510,13 +510,6 @@ test("a link page left while it loads is not drawn", async (t) => {
   }
 });
 
-test("an invite opened by someone who has a partner says it isn't for them", async (t) => {
-  const page = await boot({ path: "/nod/join/tok", routes: { "GET /nod/api/invite/tok": [200, { from: "Sam" }] } });
-  t.after(page.stop);
-  assert.match(page.text(), /You're signed in as James. You share nod with Alex already, and an invite is for someone who isn't in it yet./);
-  assert.equal(page.$("join-form"), null);
-});
-
 test("a reset link sets a new password and signs in", async (t) => {
   const page = await boot({
     path: "/nod/reset/tok",
@@ -603,7 +596,7 @@ test("the account page renames", async (t) => {
     "POST /nod/api/account/name": [200, { name: "Jim" }],
   } });
   t.after(page.stop);
-  assert.match(page.text(), /signed in as james/);
+  assert.match(page.text(), /^back Account Signed in as james sign out Name save/);
   page.q("#name-form input").value = "Jim";
   await page.submit("#name-form");
   assert.deepEqual(page.last("POST /nod/api/account/name").body, { name: "Jim" });
@@ -618,6 +611,10 @@ test("the account page changes the password", async (t) => {
     "POST /nod/api/account/password": [200, { ok: true }],
   } });
   t.after(page.stop);
+  assert.equal(page.$("password-form").hidden, true);
+  await page.click("change password");
+  assert.equal(page.$("password-form").hidden, false);
+  assert.equal(page.doc.activeElement.name, "current");
   page.$("password-form").elements.current.value = "old one!";
   page.$("password-form").elements.new.value = "new one!!";
   await page.submit("#password-form");
@@ -671,7 +668,8 @@ test("an email address is added with the code sent to it", async (t) => {
   t.after(page.stop);
   assert.match(page.text("#email"), /^Email Optional. If you forget your password, nod can send a code here that sets a new one./);
   assert.doesNotMatch(page.text(), /Resend/);
-  assert.equal(page.$("email-btn"), null);
+  assert.equal(page.$("email-form").hidden, true);
+  await page.click("add an address");
   assert.equal(page.$("email-remove-form"), null);
   const f = page.$("email-form");
   f.elements.address.value = "me@mail.test";

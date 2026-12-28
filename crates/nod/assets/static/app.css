@@ -54,8 +54,11 @@ a { color: inherit; }
 #email { overflow-wrap: anywhere; }
 .hint + .tags { margin-top: 14px; }
 .lede { font-size: 26px; font-weight: 800; line-height: 1.15; margin: 18px 0 12px; font-variation-settings: "CASL" 1; }
+.back + .lede { margin-top: 8px; }
 /* no word left alone on a last line */
 p { margin: 0 0 12px; text-wrap: pretty; }
+/* a link in a line of text is as tall to a thumb as a button beside it */
+p a:not(.btn) { padding-block: 10px; }
 
 /* header */
 .top { padding: 18px 2px 14px; display: flex; align-items: center; justify-content: space-between; gap: 14px; }
@@ -169,6 +172,7 @@ html { scroll-padding-bottom: calc(80px + env(safe-area-inset-bottom)); }
 .links.center { justify-content: center; }
 .empty { text-align: center; color: var(--muted); padding: 40px 0; font-size: 18px; font-variation-settings: "CASL" 1; }
 .hint { color: var(--muted); font-size: 14px; margin: 6px 0 0; }
+.group > .hint + p, .group > .hint + .form { margin-top: 12px; }
 
 /* the tag: a hang tag with an eyelet colored by state */
 .tags { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
@@ -308,12 +312,12 @@ html { scroll-padding-bottom: calc(80px + env(safe-area-inset-bottom)); }
 .before a { color: var(--dusk); }
 #ask-month .money { margin: -4px 0 0; padding: 0; border: 0; }
 .choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 18px; }
-.choices > .btn { padding-inline: 8px; }
+.choices > .btn { padding-inline: 6px; }
 @media (max-width: 350px) {
   .choices > .btn { padding-inline: 4px; font-size: 14px; }
   .drawer .row > .btn { padding-inline: 8px; }
 }
-.choices .three { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+.choices .three { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr .75fr 1.15fr; gap: 8px; }
 .choices .three .btn { padding: 9px 6px; }
 .choices .actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; }
 /* each line of small buttons fills the card */
@@ -536,7 +540,6 @@ a.setting::after { content: ""; flex: none; width: 8px; height: 8px; margin-righ
 .pct-in input { width: 100%; border: 2px solid var(--line); border-radius: 10px; min-height: 38px; padding: 7px 30px 7px 9px; background: var(--paper); text-align: right; font-weight: 750; font-variant-numeric: tabular-nums; }
 .pct-in::after { content: "%"; position: absolute; right: 12px; top: 50%; transform: translateY(-50%); color: var(--muted); }
 .name-form { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
-.apart { margin-top: 32px; }
 .limit { display: flex; gap: 6px; flex: none; }
 .limit input { width: 54px; }
 .setting .price-in input { min-height: 38px; background: var(--paper); text-align: right; padding: 7px 9px 7px 26px; }
@@ -587,7 +590,7 @@ a.setting::after { content: ""; flex: none; width: 8px; height: 8px; margin-righ
 .smalls .amt { grid-row: 1 / span 2; grid-column: 2; font-weight: 750; font-variant-numeric: tabular-nums; align-self: center; }
 .smalls .link-btn { grid-column: 1; justify-self: start; margin: 2px 0 0; padding: 0; font-size: 14px; }
 .chart { background: var(--stock); border-radius: 12px; padding: 12px 12px 8px; margin-top: 10px; }
-.chart-figure { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin: 0 0 10px; font-size: 15px; font-variant-numeric: tabular-nums; }
+.chart-figure { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 0 8px; margin: 0 0 10px; font-size: 15px; font-variant-numeric: tabular-nums; }
 .chart-figure .part { color: var(--muted); font-size: 14px; white-space: nowrap; }
 .chart-figure b { font-size: 22px; font-weight: 800; font-variation-settings: "CASL" .6; }
 .columns { display: flex; }

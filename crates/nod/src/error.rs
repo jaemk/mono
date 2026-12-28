@@ -49,32 +49,39 @@ impl ApiError {
 
     pub fn internal(what: &str) -> Self {
         tracing::error!("nod {what} error");
-        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "error", what.to_string())
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "error", FAILED)
     }
 }
 
+/// What postgres answers one of two transactions that wait for each other.
+const DEADLOCK: &str = "40P01";
+
+/// What someone reads when it's nod that failed; the log has what it was.
+const FAILED: &str = "something went wrong in nod";
+
 impl From<sqlx::Error> for ApiError {
     fn from(e: sqlx::Error) -> Self {
+        let code = e.as_database_error().and_then(|d| d.code());
+        if code.as_deref() == Some(DEADLOCK) {
+            tracing::warn!("nod db deadlock: {e:?}");
+            return Self::conflict("something else changed at the same time, try again");
+        }
         tracing::error!("nod db error: {e:?}");
-        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "error", "database error")
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "error", FAILED)
     }
 }
 
 impl From<serde_json::Error> for ApiError {
     fn from(e: serde_json::Error) -> Self {
         tracing::error!("nod json error: {e:?}");
-        Self::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "error",
-            "bad stored data",
-        )
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "error", FAILED)
     }
 }
 
 impl From<jiff::Error> for ApiError {
     fn from(e: jiff::Error) -> Self {
         tracing::error!("nod time error: {e:?}");
-        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "error", "time error")
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "error", FAILED)
     }
 }
 

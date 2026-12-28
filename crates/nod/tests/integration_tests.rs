@@ -5013,6 +5013,42 @@ async fn test_only_the_partner_ends_a_no_buy_early() {
 }
 
 #[tokio::test]
+async fn test_one_put_off_in_a_no_buy_comes_back_when_it_ends_early() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let n = no_buy(&james, &[me(&james).await], 0, 30).await["no_buy"].clone();
+    let socks = id(&ask(&james, "socks", 3_200).await);
+    act(&alex, socks, "skip-wait", json!({}))
+        .await
+        .assert_status_ok();
+    let put_off: Value = decide(&alex, socks, json!({ "decision": "later", "days": 7 }))
+        .await
+        .json();
+    // a new price holds it for the no-buy, which is over after that
+    let v: Value = act(&james, socks, "edit", draft("socks", 2_900))
+        .await
+        .json();
+    assert_eq!(v["state"], "parked");
+    assert_eq!(v["parked_until"], v["decide_after"]);
+    let earlier: Value = james.get("/api/rules").await.json();
+    assert_eq!(earlier["earlier"][0]["parked_until"], v["parked_until"]);
+    let sooner =
+        "UPDATE requests SET parked_until = parked_until - interval '8 days' WHERE id = $1";
+    let later = "UPDATE requests SET parked_until = parked_until + interval '8 days' WHERE id = $1";
+    exec(&state, sooner, socks).await;
+    assert_eq!(sweep(&state).await.back, 0);
+    exec(&state, later, socks).await;
+
+    end_no_buy(&james, id(&n)).await.assert_status_ok();
+    let v = view(&james, socks).await;
+    assert_eq!(v["state"], "parked");
+    assert_eq!(v["parked_until"], put_off["parked_until"]);
+    exec(&state, sooner, socks).await;
+    assert_eq!(sweep(&state).await.back, 1);
+    assert_eq!(view(&james, socks).await["state"], "waiting");
+}
+
+#[tokio::test]
 async fn test_a_no_buy_says_when_it_begins_and_how_it_went() {
     let state = get_state().await;
     let (james, alex) = household(&state).await;
@@ -6451,6 +6487,92 @@ async fn test_leaving_one_household_keeps_the_account_and_the_others() {
         .assert_status(StatusCode::UNAUTHORIZED);
     assert_eq!(notes(&sam).await.last().unwrap()["title"], "Jim left nod");
     create_household(&client(&state), "james", "Another").await;
+}
+
+#[tokio::test]
+async fn test_leaving_one_household_while_being_added_to_another_keeps_the_account() {
+    let state = get_state().await;
+    let (james, alex) = household(&state).await;
+    let body = json!({ "password": "password1" });
+    // what starting one does, up to where it has the account's row
+    let resp = while_waiting(
+        &state,
+        &[
+            "SELECT 1 FROM members WHERE username = 'james' FOR NO KEY UPDATE",
+            "INSERT INTO households (tz) VALUES ('UTC')",
+            "INSERT INTO members (household_id, account_id, password_hash, name)
+             SELECT (SELECT max(id) FROM households), id, '', 'Jim' FROM members
+             WHERE username = 'james'",
+        ],
+        post(&james, "/api/account/leave", body),
+    )
+    .await;
+    resp.assert_status_ok();
+    assert_apart(&state).await;
+    let who = whoami(&james).await;
+    assert_eq!(who["member"]["name"], "Jim");
+    assert_eq!(who["member"]["username"], "james");
+    assert_eq!(home(&alex).await["former"], "James");
+}
+
+#[tokio::test]
+async fn test_two_that_wait_for_each_other_are_told_to_try_again() {
+    let state = get_state().await;
+    let (james, _alex) = household(&state).await;
+    let mut tx = state.db.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM members WHERE username = 'alex' FOR UPDATE")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    // james has his own row and waits for alex's, to tell alex
+    let crossing = async {
+        until_one_waits(&state).await;
+        sqlx::query("SELECT 1 FROM members WHERE name = 'James' FOR UPDATE")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    };
+    // whoever waited first is who postgres ends
+    let (resp, ()) = tokio::join!(leave(&james, "password1"), crossing);
+    resp.assert_status(StatusCode::CONFLICT);
+    assert_eq!(
+        resp.json::<Value>()["message"],
+        "something else changed at the same time, try again"
+    );
+    leave(&james, "password1").await.assert_status_ok();
+}
+
+#[tokio::test]
+async fn test_switching_to_a_household_while_leaving_it_locks_nobody_out() {
+    let state = get_state().await;
+    let (james, _alex) = household(&state).await;
+    let first = me(&james).await;
+    let (_sam, second) = joins_sam(&state, &james, "Jim").await;
+    let switch = "/api/household/switch";
+    post(&james, switch, json!({ "member": first }))
+        .await
+        .assert_status_ok();
+    // what leaving the second one does on another device
+    let resp = while_waiting(
+        &state,
+        &[
+            "SELECT 1 FROM members WHERE name IN ('James', 'Jim') ORDER BY id FOR UPDATE",
+            "UPDATE members SET left_at = now(), account_id = NULL WHERE name = 'Jim'",
+        ],
+        post(&james, switch, json!({ "member": second })),
+    )
+    .await;
+    resp.assert_status(StatusCode::NOT_FOUND);
+    assert_eq!(whoami(&james).await["member"]["id"], first);
+
+    // nor does a session that still shows one they left, on any device
+    exec(&state, "UPDATE sessions SET acting_id = $1", second).await;
+    assert_eq!(whoami(&james).await["member"]["id"], first);
+    let phone = client(&state);
+    let login = json!({ "username": "james", "password": "password1" });
+    post(&phone, "/api/login", login).await.assert_status_ok();
+    assert_eq!(whoami(&phone).await["member"]["id"], first);
 }
 
 #[tokio::test]
@@ -7945,22 +8067,28 @@ async fn while_waiting(
         sqlx::query(*sql).execute(&mut *tx).await.unwrap();
     }
     let end = async {
-        for _ in 0..200 {
-            let waits: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
-                     WHERE datname = current_database() AND wait_event_type = 'Lock')",
-            )
-            .fetch_one(&state.db)
-            .await
-            .unwrap();
-            if waits {
-                return tx.commit().await.unwrap();
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
-        panic!("it didn't wait");
+        until_one_waits(state).await;
+        tx.commit().await.unwrap();
     };
     tokio::join!(asked, end).0
+}
+
+/// Return once something waits for a lock in the database.
+async fn until_one_waits(state: &State) {
+    for _ in 0..200 {
+        let waits: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                 WHERE datname = current_database() AND wait_event_type = 'Lock')",
+        )
+        .fetch_one(&state.db)
+        .await
+        .unwrap();
+        if waits {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("it didn't wait");
 }
 
 #[tokio::test]
@@ -8917,7 +9045,7 @@ async fn test_an_agent_sets_the_partners_rules_and_no_buys() {
         claude
             .cant("set_partner_rules", json!({ "slack_pct": 101 }))
             .await,
-        "price slack must be from 0% to 100%"
+        "how far a price can go over must be from 0% to 100%"
     );
 
     // two at once both count

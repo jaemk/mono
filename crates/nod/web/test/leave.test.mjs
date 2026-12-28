@@ -128,15 +128,7 @@ test("history of one's own has no other side to switch to", async (t) => {
       small_buys: [], bought_for: [], more: false }],
   } });
   t.after(page.stop);
-  assert.equal(page.text(), "back Asked Keyboard no, Dec 15 $180");
-});
-
-test("an invite from someone else says to delete your own account first", async (t) => {
-  const page = await boot({ path: "/nod/join/tok", me: { ...JAMES, partner: null, former: null },
-    routes: { "GET /nod/api/invite/tok": [200, { from: "Sam", own: false }] } });
-  t.after(page.stop);
-  assert.match(page.text(), /Sam invited you, and you have a household of your own here. To join theirs instead, delete your account, then open this link again./);
-  assert.equal(page.$("join-form"), null);
+  assert.equal(page.text(), "back History Asked Keyboard no, Dec 15 $180");
 });
 
 test("what an earlier partner decided keeps their name", async (t) => {

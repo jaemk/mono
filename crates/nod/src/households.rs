@@ -43,8 +43,9 @@ pub async fn list(conn: &mut PgConnection, me: &Me) -> Result<Value> {
 }
 
 /// Show the household where the account is `member`, on the device of
-/// `session`, from now on.
+/// `session`, from now on. In a transaction, so they can't leave it meanwhile.
 pub async fn switch(conn: &mut PgConnection, me: &Me, session: &str, member: i64) -> Result<()> {
+    accounts::take_turn(conn, me).await?;
     if !all(conn, me).await?.iter().any(|m| m.id() == member) {
         return Err(ApiError::not_found("household"));
     }
@@ -193,6 +194,12 @@ pub async fn partner_resets(conn: &mut PgConnection, member: i64) -> Result<bool
 /// its households, and see that they sign in as another if it was this one.
 /// Whether there is another.
 pub async fn stay_elsewhere(conn: &mut PgConnection, me: &Me) -> Result<bool> {
+    // first, as one being added holds this row, and a list that had to wait for
+    // it would be without that one
+    sqlx::query("SELECT 1 FROM members WHERE id = $1 FOR UPDATE")
+        .bind(me.account)
+        .execute(&mut *conn)
+        .await?;
     let members: Vec<i64> = sqlx::query_scalar(
         "SELECT id FROM members WHERE (id = $1 OR account_id = $1) AND left_at IS NULL
          ORDER BY id FOR UPDATE",
