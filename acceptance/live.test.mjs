@@ -660,6 +660,11 @@ test("nod takes new households, and recovery codes", async () => {
   await c.json("POST", "/nod/api/requests/1/todo", { json: { todo: 1, done: true } }, 401);
   await c.json("POST", "/nod/api/requests/1/not-done", { json: { todos: [1] } }, 401);
   await c.json("POST", "/nod/api/categories", { json: { who: "me", add: ["garden"] } }, 401);
+  // what someone is notified of, and when
+  await c.json("GET", "/nod/api/hearing", {}, 401);
+  await c.json("POST", "/nod/api/hearing/quiet", { json: { from: "22:00", to: "07:00", tz: "UTC" } }, 401);
+  await c.json("POST", "/nod/api/hearing/topic", { json: { topic: "recap", on: false } }, 401);
+  await c.json("GET", "/nod/api/history?who=me&outcome=bought", {}, 401);
   // several households are for someone signed in
   await c.json("POST", "/nod/api/household/another", { json: { name: "Acceptance", tz: "UTC" } }, 401);
   await c.json("POST", "/nod/api/household/switch", { json: { member: 1 } }, 401);
@@ -698,6 +703,7 @@ test("nod tells agents how to connect, and lets none in without that", async () 
   // the tools need a token, but the guide says what they do
   const client = await expectStatus(await c.get("/nod/static/app.js"), 200, "nod app.js");
   assert.match(client, /Change your partner's rules, or what either of you sorts purchases into/);
+  assert.match(client, /Set your quiet hours, and what you're notified of/);
   // an app that sends people somewhere else can't register, be it another
   // project at Google's address
   for (const uri of ["https://example.com/callback", "https://oauth-redirect.googleusercontent.com/r/some-project"]) {

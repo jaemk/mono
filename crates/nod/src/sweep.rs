@@ -19,9 +19,9 @@ use tracing::error;
 
 /// Hours before an approval ends that the requester is reminded (NOD-19).
 pub const ENDING_NOTICE_HOURS: i32 = 48;
-/// The hour that last month's recap goes out from, on the 1st, and the last
-/// day of the month it still does (NOD-50).
-const RECAP_HOUR: i8 = 9;
+/// The hours that last month's recap goes out in, on the 1st, and the last day
+/// of the month it still does (NOD-50).
+const RECAP_HOURS: std::ops::Range<i8> = 9..22;
 const RECAP_DAYS: i8 = 7;
 
 /// Most requests each step of a sweep takes on in one transaction (NOD-72).
@@ -43,7 +43,7 @@ pub struct Swept {
     pub keeping: u64,
     /// No-buys that began or were over (NOD-74).
     pub no_buys: u64,
-    /// Notifications held overnight that went out (NOD-51).
+    /// Notifications held until now that went out (NOD-51).
     pub released: u64,
 }
 
@@ -76,6 +76,12 @@ fn zone(row: &PgRow) -> TimeZone {
     TimeZone::get(&row.get::<String, _>("tz")).unwrap_or(TimeZone::UTC)
 }
 
+/// When to say that a returned row's request moved on, by when that was `due`.
+fn said_from(now: Timestamp, row: &PgRow) -> Result<Timestamp> {
+    let due = row.get::<jiff_sqlx::Timestamp, _>("due").to_jiff();
+    notify::once_due(now, due, &zone(row))
+}
+
 /// What a returned row's request costs, for people.
 fn price(row: &PgRow) -> String {
     let every = row.get::<Option<String>, _>("every");
@@ -83,9 +89,8 @@ fn price(row: &PgRow) -> String {
 }
 
 /// Make every change that is due by the database's clock, up to [`BATCH`] of
-/// each kind in a transaction, until none is left. `now` is the time the
-/// quiet hours go by (NOD-51): nobody did any of this just now, so at night it
-/// waits for morning to say so.
+/// each kind in a transaction, until none is left. `now` is the time that says
+/// when to notify of it (NOD-51).
 pub async fn run(db: &DbPool, now: Timestamp) -> Result<Swept> {
     let mut swept = Swept::default();
     let mut tx = db.begin().await?;
@@ -147,7 +152,8 @@ async fn due(conn: &mut PgConnection, now: Timestamp, swept: &mut Swept) -> Resu
         "UPDATE requests r SET state = 'waiting'
          WHERE r.id IN (SELECT id FROM requests WHERE state = 'cooling' AND decide_after <= now()
                         ORDER BY decide_after LIMIT $1 FOR UPDATE)
-         RETURNING r.id, r.title, r.price_cents, r.every, r.requester_id, {PEOPLE}"
+         RETURNING r.id, r.title, r.price_cents, r.every, r.requester_id, r.decide_after AS due,
+             {PEOPLE}"
     )))
     .bind(BATCH)
     .fetch_all(&mut *conn)
@@ -158,7 +164,7 @@ async fn due(conn: &mut PgConnection, now: Timestamp, swept: &mut Swept) -> Resu
         let price = price(row);
         requests::event(conn, id, None, "ready", json!({})).await?;
         if let Some(partner) = row.get::<Option<i64>, _>("partner_id") {
-            let hold = notify::quiet_until(now, &zone(row))?;
+            let from = said_from(now, row)?;
             let note = requests::waiting_note(
                 partner,
                 &row.get::<String, _>("requester"),
@@ -166,8 +172,8 @@ async fn due(conn: &mut PgConnection, now: Timestamp, swept: &mut Swept) -> Resu
                 &title,
                 format!("{price}, done sleeping on it."),
             );
-            notify::add_held(conn, note, hold).await?;
-            notify::add_held(
+            notify::add_from(conn, note, now, from).await?;
+            notify::add_from(
                 conn,
                 Note {
                     member: row.get("requester_id"),
@@ -179,7 +185,8 @@ async fn due(conn: &mut PgConnection, now: Timestamp, swept: &mut Swept) -> Resu
                         row.get::<String, _>("partner")
                     ),
                 },
-                hold,
+                now,
+                from,
             )
             .await?;
         }
@@ -190,10 +197,11 @@ async fn due(conn: &mut PgConnection, now: Timestamp, swept: &mut Swept) -> Resu
     // whether they still want it (NOD-47)
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE requests r SET state = 'waiting', parked_until = NULL
-         WHERE r.id IN (SELECT id FROM requests WHERE state = 'parked' AND parked_until <= now()
-                            AND decide_after <= now()
-                        ORDER BY parked_until LIMIT $1 FOR UPDATE)
-         RETURNING r.id, r.title, r.price_cents, r.every, r.requester_id, {PEOPLE}"
+         FROM (SELECT id, greatest(parked_until, decide_after) AS due FROM requests
+               WHERE state = 'parked' AND parked_until <= now() AND decide_after <= now()
+               ORDER BY parked_until LIMIT $1 FOR UPDATE) d
+         WHERE r.id = d.id
+         RETURNING r.id, r.title, r.price_cents, r.every, r.requester_id, d.due, {PEOPLE}"
     )))
     .bind(BATCH)
     .fetch_all(&mut *conn)
@@ -205,26 +213,27 @@ async fn due(conn: &mut PgConnection, now: Timestamp, swept: &mut Swept) -> Resu
         requests::event(conn, id, None, "back", json!({})).await?;
         if let Some(partner) = row.get::<Option<i64>, _>("partner_id") {
             let name: String = row.get("partner");
-            // one parked to a date comes back as that day starts
-            let hold = notify::quiet_until(now, &zone(row))?;
-            for (member, title, body) in [
+            let from = said_from(now, row)?;
+            for (member, kind, title, body) in [
                 (
                     row.get::<i64, _>("requester_id"),
+                    "ready",
                     format!("Still want {title}?"),
                     format!("{price}. It's back from later, and {name} can decide now."),
                 ),
-                (partner, format!("Back from later: {title}"), price),
+                (partner, "back", format!("Back from later: {title}"), price),
             ] {
-                notify::add_held(
+                notify::add_from(
                     conn,
                     Note {
                         member,
-                        kind: "back",
+                        kind,
                         request: Some(id),
                         title,
                         body,
                     },
-                    hold,
+                    now,
+                    from,
                 )
                 .await?;
             }
@@ -266,8 +275,8 @@ async fn due(conn: &mut PgConnection, now: Timestamp, swept: &mut Swept) -> Resu
             .get::<jiff_sqlx::Timestamp, _>("approval_ends")
             .to_jiff();
         let tz = zone(row);
-        let hold = notify::quiet_until(now, &tz)?;
-        notify::add_held(
+        let from = notify::once_due(now, ends, &tz)?;
+        notify::add_from(
             conn,
             Note {
                 member: row.get("requester_id"),
@@ -279,7 +288,8 @@ async fn due(conn: &mut PgConnection, now: Timestamp, swept: &mut Swept) -> Resu
                 ),
                 body: format!("Buy it by {}.", day_text(ends, &tz)),
             },
-            hold,
+            now,
+            from,
         )
         .await?;
     }
@@ -291,15 +301,14 @@ async fn due(conn: &mut PgConnection, now: Timestamp, swept: &mut Swept) -> Resu
          WHERE id IN (SELECT id FROM requests WHERE state = 'bought' AND NOT worth_notified
                           AND bought_at <= now() - make_interval(days => $1)
                       ORDER BY bought_at LIMIT $2 FOR UPDATE)
-         RETURNING id, title, requester_id,
-             (SELECT tz FROM households h WHERE h.id = household_id) AS tz",
+         RETURNING id, title, requester_id",
     )
     .bind(WORTH_DAYS)
     .bind(BATCH)
     .fetch_all(&mut *conn)
     .await?;
     for row in &rows {
-        notify::add_held(
+        notify::add_from(
             conn,
             Note {
                 member: row.get("requester_id"),
@@ -308,7 +317,8 @@ async fn due(conn: &mut PgConnection, now: Timestamp, swept: &mut Swept) -> Resu
                 title: format!("Worth it? {}", row.get::<String, _>("title")),
                 body: "Rate it from 1 to 5.".to_string(),
             },
-            notify::quiet_until(now, &zone(row))?,
+            now,
+            now,
         )
         .await?;
     }
@@ -317,7 +327,7 @@ async fn due(conn: &mut PgConnection, now: Timestamp, swept: &mut Swept) -> Resu
 }
 
 /// Send each member the recap of the month before `now`, once, from
-/// [`RECAP_HOUR`] on the 1st where the household is (NOD-50). One missed
+/// 9 am on the 1st where the household is (NOD-50). One missed
 /// while the server was down goes out within [`RECAP_DAYS`]. The count of
 /// those sent.
 pub async fn recaps(db: &DbPool, now: Timestamp) -> Result<u64> {
@@ -331,8 +341,8 @@ pub async fn recaps(db: &DbPool, now: Timestamp) -> Result<u64> {
     for row in members {
         let tz = zone(&row);
         let here = now.to_zoned_datetime(tz.clone());
-        // a late one waits for the day too (NOD-51)
-        if here.day() > RECAP_DAYS || !(RECAP_HOUR..notify::QUIET_STARTS).contains(&here.hour()) {
+        // a late one waits for the day too
+        if here.day() > RECAP_DAYS || !RECAP_HOURS.contains(&here.hour()) {
             continue;
         }
         let first = here.date().first_of_month();
@@ -341,7 +351,7 @@ pub async fn recaps(db: &DbPool, now: Timestamp) -> Result<u64> {
             continue;
         }
         let member = row.get("id");
-        match recap(db, member, first, tz).await {
+        match recap(db, member, now, first, tz).await {
             Ok(said) => sent += u64::from(said),
             // the others still get theirs, and this one is tried again
             Err(e) => error!("nod recap for member {member}: {e:?}"),
@@ -352,7 +362,13 @@ pub async fn recaps(db: &DbPool, now: Timestamp) -> Result<u64> {
 
 /// Send `member` the recap of the month that ended as `first` began, unless
 /// they were by now. Whether there was anything to say.
-async fn recap(db: &DbPool, member: i64, first: Date, tz: TimeZone) -> Result<bool> {
+async fn recap(
+    db: &DbPool,
+    member: i64,
+    now: Timestamp,
+    first: Date,
+    tz: TimeZone,
+) -> Result<bool> {
     let mut tx = db.begin().await?;
     let claimed = sqlx::query(
         "UPDATE members SET recapped = $2
@@ -373,7 +389,7 @@ async fn recap(db: &DbPool, member: i64, first: Date, tz: TimeZone) -> Result<bo
     let text = recap.text(&month.strftime("%B").to_string());
     let said = text.is_some();
     if let Some((title, body)) = text {
-        notify::add(
+        notify::add_from(
             &mut tx,
             Note {
                 member,
@@ -382,6 +398,8 @@ async fn recap(db: &DbPool, member: i64, first: Date, tz: TimeZone) -> Result<bo
                 title,
                 body,
             },
+            now,
+            now,
         )
         .await?;
     }

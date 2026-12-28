@@ -128,7 +128,9 @@ test("history of one's own has no other side to switch to", async (t) => {
       small_buys: [], bought_for: [], more: false }],
   } });
   t.after(page.stop);
-  assert.equal(page.text(), "back History Asked Keyboard no, Dec 15 $180");
+  assert.equal(page.qa('[aria-label="Whose history"]').length, 0);
+  assert.match(page.text(), /^back History /);
+  assert.match(page.text(), / Asked Keyboard no, Dec 15 \$180$/);
 });
 
 test("what an earlier partner decided keeps their name", async (t) => {

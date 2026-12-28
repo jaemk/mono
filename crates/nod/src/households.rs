@@ -229,6 +229,17 @@ pub async fn stay_elsewhere(conn: &mut PgConnection, me: &Me) -> Result<bool> {
 /// Have the account that signs in as member `from` sign in as `to`, another of
 /// its members. Both are locked.
 async fn move_account(conn: &mut PgConnection, from: i64, to: i64) -> Result<()> {
+    // how they're notified (NOD-51, NOD-88) goes with them, copied before the
+    // rest is taken off
+    sqlx::query(
+        "UPDATE members t SET quiet_from = f.quiet_from, quiet_to = f.quiet_to,
+             quiet_tz = f.quiet_tz, muted = f.muted
+         FROM members f WHERE t.id = $2 AND f.id = $1",
+    )
+    .bind(from)
+    .bind(to)
+    .execute(&mut *conn)
+    .await?;
     let row: (String, String, Option<String>, Option<String>, bool) = sqlx::query_as(
         "SELECT username, password_hash, recovery_hash, email, partner_resets
          FROM members WHERE id = $1",

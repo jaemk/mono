@@ -378,12 +378,13 @@ pub async fn end(db: &DbPool, me: &Me, id: i64) -> Result<()> {
     .bind(AFTER_DAYS as i32)
     .execute(&mut *tx)
     .await?;
-    // held for the morning (NOD-51), of one that is gone by then
+    // held until later (NOD-51), of one that is gone by then
     sqlx::query(
         "DELETE FROM notifications
-         WHERE member_id = $1 AND kind = 'no_buy' AND hold_until IS NOT NULL",
+         WHERE member_id = $1 AND kind = 'no_buy' AND title = $2 AND hold_until IS NOT NULL",
     )
     .bind(n.member)
+    .bind(BEGINS)
     .execute(&mut *tx)
     .await?;
     if let Some(partner) = &me.partner {
@@ -470,6 +471,9 @@ fn outcome(days: i32, buys: i64, cents: i64) -> String {
     }
 }
 
+/// What a member hears on the first day of theirs.
+const BEGINS: &str = "Your no-buy begins today";
+
 /// Say that the no-buys of the day begin, and how those over went, a batch of
 /// them with ids after `after`. The count of those, and the id the next batch
 /// begins after, if there may be one.
@@ -499,7 +503,7 @@ pub async fn sweep(
         let n = NoBuy::from_row(row);
         let tz = TimeZone::get(&row.get::<String, _>("tz")).unwrap_or(TimeZone::UTC);
         let today = n.today(&tz);
-        let hold = notify::quiet_until(now, &tz)?;
+        let from = notify::by_day(now, &tz)?;
         let mut notes = vec![];
         if n.last_on < today {
             sqlx::query("UPDATE no_buys SET ended = $2, begun = true WHERE id = $1")
@@ -533,7 +537,7 @@ pub async fn sweep(
             let when = span_text(n.first_on, n.last_on, today);
             notes.push((
                 n.member,
-                "Your no-buy begins today".to_string(),
+                BEGINS.to_string(),
                 format!("{when}. What you ask for waits until it's over."),
             ));
         } else {
@@ -547,7 +551,7 @@ pub async fn sweep(
                 title,
                 body,
             };
-            notify::add_held(conn, note, hold).await?;
+            notify::add_from(conn, note, now, from).await?;
         }
         changed += 1;
     }

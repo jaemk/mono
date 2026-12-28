@@ -51,6 +51,28 @@
   // and how many more rows "show older" adds (NOD-63)
   const FIND_MS = 250;
   const HISTORY_ROWS = 100;
+  // what history can be narrowed to, and what it says with none of it
+  const OUTCOMES = [
+    ["bought", "bought", "Nothing bought."],
+    ["refused", "turned down", "Nothing turned down."],
+    ["withdrawn", "withdrawn", "Nothing withdrawn."],
+    ["expired", "approval ended", "No approval ended before it was bought."],
+    ["returned", "returned", "Nothing returned."],
+    ["small_buys", "small buys", "No small buys."],
+  ];
+  // what notifications can be about, as the api calls it (NOD-88): its name
+  // here, what it covers, and how it's said when it's off
+  const TOPICS = [
+    ["requests", "Requests", "asked for, changed, or still waiting for you", "requests"],
+    ["answers", "Answers", "what's decided on what you ask for", "answers"],
+    ["comments", "Comments", "on requests of either of you", "comments"],
+    ["purchases", "Purchases", "bought or not, returns, and subscriptions", "purchases"],
+    ["reminders", "Reminders", "about what you asked for, bought, or subscribed to", "reminders"],
+    ["recap", "Monthly recap", "how last month went", "the monthly recap"],
+    ["rules", "Rules", "changes to your rules and categories, and no-buys", "rules"],
+  ];
+  // offered to someone who has no quiet hours yet (NOD-51)
+  const QUIET = { from: "22:00", to: "07:00" };
   // where a half-written ask is kept on this device (NOD-42)
   const DRAFT_KEY = "nod.draft";
   // whose getting started list is hidden here, and who has seen the rules
@@ -139,6 +161,18 @@
   /** Cents as a price field's text: "32", "1234.50". */
   function priceInput(cents) {
     return cents % 100 ? (cents / 100).toFixed(2) : String(cents / 100);
+  }
+
+  /** Words as a list: "a", "a and b", "a, b, and c". */
+  function listText(words) {
+    if (words.length < 3) return words.join(" and ");
+    return `${words.slice(0, -1).join(", ")}, and ${words[words.length - 1]}`;
+  }
+
+  /** A time like "22:00" for people: "10 pm", "7:30 am" (as hearing.rs). */
+  function clockText(time) {
+    const [h, m] = time.split(":").map(Number);
+    return `${h % 12 || 12}${m ? ":" + String(m).padStart(2, "0") : ""} ${h < 12 ? "am" : "pm"}`;
   }
 
   /** A wait in hours (as money.rs wait_text). */
@@ -3456,7 +3490,7 @@
         });
         return box;
       };
-      return el("section", { class: "group", id: "categories" }, el("h2", {}, "Categories", el("small", {}, "either of you can change these")),
+      return el("section", { class: "group folds", id: "categories" }, el("h2", {}, "Categories", el("small", {}, "either of you can change these")),
         el("div", { class: "panel" }, one("mine", lists.mine), one("partner", lists.partner)));
     }
 
@@ -3567,8 +3601,8 @@
         unsupported: "this browser can't get them",
         "home-screen": HOME_SCREEN,
         blocked: "blocked for this site in the browser's settings",
-        on: "requests, decisions, comments, and purchases; reminders wait from 10 pm to 8 am",
-        off: "requests, decisions, comments, and purchases; reminders wait from 10 pm to 8 am",
+        on: "on for this device",
+        off: "hear of requests, answers, comments, and purchases here",
       };
       const b = status === "on" || status === "off"
         ? el("button", { class: "btn small", type: "button", id: "push-btn" }, status === "on" ? "turn off" : "turn on") : null;
@@ -3576,11 +3610,75 @@
       return setting("Notifications", notes[status], b, { id: "push" });
     }
 
+    /** What I'm notified of and the hours it waits in, on every device and
+     *  in every household I'm in (NOD-51, NOD-88). */
+    function hearingGroup(hearing) {
+      const fold = (id, title, about, body) => el("details", { class: "setting block", id },
+        el("summary", {}, el("span", { class: "k" }, title, el("small", {}, about))), body);
+      const topicsAbout = (muted) => {
+        const off = TOPICS.filter(([key]) => muted.includes(key)).map((t) => t[3]);
+        return !off.length ? "everything" : off.length === TOPICS.length ? "only what's about your account" : "all but " + listText(off);
+      };
+      const topics = fold("topics", "What you get", topicsAbout(hearing.muted), el("div", {},
+        TOPICS.map(([key, name, about]) => {
+          const box = el("input", { type: "checkbox", checked: !hearing.muted.includes(key), "data-topic": key });
+          box.addEventListener("change", async () => {
+            const on = box.checked;
+            const v = await act(() => api("POST", "/hearing/topic", { topic: key, on }), box);
+            if (v) topics.querySelector("summary small").textContent = topicsAbout(v.muted);
+            else box.checked = !on;
+            box.focus();
+          });
+          return el("label", { class: "check" }, box, el("span", { class: "k" }, name, el("small", {}, about)));
+        }),
+        el("p", { class: "hint" }, "You always hear about your account, who joins or leaves, and what an agent does for you.")));
+      const quietFold = (quiet) => {
+        const from = input({ type: "time", name: "from", value: (quiet || QUIET).from });
+        const to = input({ type: "time", name: "to", value: (quiet || QUIET).to });
+        const save = el("button", { class: "btn yes", type: "submit" }, quiet ? "save" : "turn on");
+        const off = quiet ? el("button", { class: "btn", type: "button" }, "turn off") : null;
+        const here = deviceTz();
+        const f = el("form", { novalidate: true }, el("div", { class: "pair" }, field("From", from), field("Until", to)),
+          el("p", { class: "hint" }, "What comes up in these hours is sent when they end, what your partner does included."),
+          quiet && quiet.tz !== here
+            ? el("p", { class: "hint", id: "quiet-tz" }, `These are times in ${quiet.tz}. Save to have them in ${here}, where this device is.`) : null,
+          el("div", { class: "form-actions" }, off, save));
+        const box = fold("quiet", "Quiet hours", quiet ? `${clockText(quiet.from)} to ${clockText(quiet.to)}` : "off", f);
+        const set = (times, button) => act(async () => {
+          const v = await api("POST", "/hearing/quiet", times);
+          say(v.quiet ? `Quiet from ${clockText(v.quiet.from)} to ${clockText(v.quiet.to)}.` : "Quiet hours are off.");
+          // only this, as rules above it may be half changed
+          const fresh = quietFold(v.quiet);
+          box.replaceWith(fresh);
+          fresh.querySelector("summary").focus();
+        }, button);
+        if (off) off.addEventListener("click", () => set({}, off));
+        f.addEventListener("input", () => unsaved(f));
+        f.addEventListener("submit", (e) => {
+          e.preventDefault();
+          const blank = [from, to].find((i) => !i.value);
+          if (blank) return wrong("Pick a time.", blank);
+          if (from.value === to.value) return wrong("Pick an end that isn't the start.", to);
+          return set({ from: from.value, to: to.value, tz: here }, save);
+        });
+        return box;
+      };
+      return el("section", { class: "group folds", id: "hearing" }, el("h2", {}, "Notifications", el("small", {}, "on all your devices")),
+        el("div", { class: "panel" }, topics, quietFold(hearing.quiet)));
+    }
+
     async function settingsPage() {
       const turn = seq;
       // the rules wait for the partner; the rest of the page doesn't
       const rr = me.partner ? await load("/rules") : null;
       if (me.partner && !rr) return undefined;
+      let hearing = null;
+      try {
+        hearing = await load("/hearing");
+      } catch (e) {
+        // absent from a server a deploy hasn't reached yet
+        if (e.status !== 404) throw e;
+      }
       const push = await pushStatus();
       if (turn !== seq) return undefined;
       if (rr) keep(RULES_KEY);
@@ -3605,6 +3703,7 @@
           rr.categories ? categoriesGroup(rr.categories) : null,
         ] : el("section", { class: "group first" }, el("h2", {}, "Rules"),
           el("p", {}, "Once your partner joins, you set each other's rules here. ", nav(HOME, "Invite your partner"))),
+        hearing ? hearingGroup(hearing) : null,
         el("section", { class: "group" }, el("h2", {}, "This device"), el("div", { class: "panel" }, installRow(), pushRow(push))),
         el("section", { class: "group" }, el("h2", {}, "Household"), el("div", { class: "panel" },
           el("div", { class: "setting" }, el("span", { class: "k" }, "Time zone", el("small", {}, "sets months and dates for both of you")),
@@ -3692,12 +3791,13 @@
           "Log small buys, and keep your list of things you want and what you're saving for.",
           "Change your partner's rules, or what either of you sorts purchases into, and set a no-buy or end your partner's.",
           "Look through your history and stats, and find and mark gift ideas.",
+          "Set your quiet hours, and what you're notified of.",
         ]), el("p", {}, "It can't approve what you ask for, change your own rules, or touch your account. It doesn't buy anything: it only tells nod what you did."),
         el("p", {}, "It's told to keep gifts and what you're saving for from your partner. Check what it writes before it comments for you."),
         el("p", {}, "If you're in more than one household, it acts in the one you pick when you allow it, and sees nothing of the others.")),
         part("Keeping an eye on it", list("ul", [
           "What it does is done as you. Your partner hears of it as usual, and the request's history names the app.",
-          "You get a notification when an app is connected, and when one acts on what your partner asked for, changes their rules or categories, or sets or ends a no-buy.",
+          "You always get a notification when an app is connected, and when one acts on what your partner asked for, changes their rules or categories, sets or ends a no-buy, or changes what you're notified of.",
           ["Let it check with you before it changes anything, as Gemini always does. In Claude, pick ", b("Allow always"), " only for what looks things up, and turn nod off for Research, which doesn't check with you."],
           "What it reads in nod, your partner's requests included, goes to the company behind the app.",
           "Only allow an app if you just added nod to it yourself.",
@@ -4010,14 +4110,16 @@
       }
     }
 
-    /** What ended, found by its title, with older ones a tap away. What's
-     *  looked for and how far back are in the address, so coming back to it
-     *  finds the same (NOD-63). */
+    /** What ended, found by its title or how it ended, with older ones a tap
+     *  away. What's looked for and how far back are in the address, so coming
+     *  back to it finds the same (NOD-63). */
     async function historyPage(route) {
       const who = route.params.get("who") === "partner" ? "partner" : "me";
-      let q = (route.params.get("q") || "").trim();
-      let rows = parseInt(route.params.get("rows"), 10) || HISTORY_ROWS;
-      const query = (of) => new URLSearchParams(Object.entries({ who: of, q, rows: rows > HISTORY_ROWS ? String(rows) : "" }).filter(([, v]) => v)).toString();
+      const outcome = route.params.get("outcome");
+      let want = { q: (route.params.get("q") || "").trim(), rows: parseInt(route.params.get("rows"), 10) || HISTORY_ROWS,
+        outcome: OUTCOMES.some(([key]) => key === outcome) ? outcome : "" };
+      const query = (of) => new URLSearchParams(Object.entries({ who: of, q: want.q, outcome: want.outcome,
+        rows: want.rows > HISTORY_ROWS ? String(want.rows) : "" }).filter(([, v]) => v)).toString();
       const path = (of) => {
         const s = query(of === "partner" ? of : "");
         return BASE + "/history" + (s ? "?" + s : "");
@@ -4031,19 +4133,22 @@
       // only the results are drawn again, so the keyboard stays open
       const page = seq;
       let looking = 0;
-      const lookFor = (words, most, button) => act(async () => {
+      const lookFor = (change, button) => act(async () => {
         // left while it was being typed
         if (page !== seq) return;
         looking++;
         const mine = looking;
-        const was = [q, rows];
-        [q, rows] = [words, most];
+        const was = want;
+        want = { ...want, ...change };
         let more;
         try {
           more = await load(`/history?${query(who)}`);
         } catch (e) {
           // so it can be tried again
-          if (mine === looking) [q, rows] = was;
+          if (mine === looking) {
+            want = was;
+            kind.value = was.outcome;
+          }
           throw e;
         }
         if (!more || mine !== looking) return;
@@ -4055,23 +4160,26 @@
       }, button);
       const older = () => {
         const b = el("button", { class: "btn small quiet", type: "button" }, "show older");
-        b.addEventListener("click", () => lookFor(q, rows + HISTORY_ROWS, b));
+        b.addEventListener("click", () => lookFor({ rows: want.rows + HISTORY_ROWS }, b));
         return el("p", { class: "center older" }, b);
       };
-      const results = (h) => historyLists(h, who, q, older);
+      const results = (h) => historyLists(h, who, want, older);
       found.append(...results(d));
 
-      const box = input({ type: "search", value: q, maxlength: "120", placeholder: "find by name", "aria-label": "Find by name", enterkeyhint: "search" });
+      const kind = el("select", { "aria-label": "How it ended" },
+        [["", "everything"], ...OUTCOMES].map(([key, name]) => el("option", { value: key, selected: key === want.outcome }, name)));
+      kind.addEventListener("change", () => lookFor({ outcome: kind.value, rows: HISTORY_ROWS }));
+      const box = input({ type: "search", value: want.q, maxlength: "120", placeholder: "find by name", "aria-label": "Find by name", enterkeyhint: "search" });
       const find = () => {
         const words = box.value.trim();
-        return words === q ? undefined : lookFor(words, HISTORY_ROWS);
+        return words === want.q ? undefined : lookFor({ q: words, rows: HISTORY_ROWS });
       };
       let timer = null;
       box.addEventListener("input", () => {
         win.clearTimeout(timer);
         timer = win.setTimeout(find, FIND_MS);
       });
-      const form = el("form", { class: "field find", role: "search" }, box);
+      const form = el("form", { class: "field find", role: "search" }, box, kind);
       form.addEventListener("submit", (e) => {
         e.preventDefault();
         win.clearTimeout(timer);
@@ -4080,10 +4188,11 @@
         return find();
       });
       const any = d.requests.length || d.small_buys.length || (d.bought_for || []).length;
-      return show(pageTop("History"), me.partner ? switcher : null, any || q ? form : null, found);
+      return show(pageTop("History"), me.partner ? switcher : null, any || want.q || want.outcome ? form : null, found);
     }
 
-    function historyLists(d, who, q, older) {
+    function historyLists(d, who, { q, outcome }, older) {
+      const [, only, none] = OUTCOMES.find(([key]) => key === outcome) || [];
       const p = partnerName();
       // absent from a server a deploy hasn't reached yet
       const more = d.more || {};
@@ -4110,7 +4219,7 @@
           el("ul", { class: "smalls" }, small)) : null,
         more.small_buys ? older() : null,
         d.requests.length || boughtFor.length || small.length ? null
-          : el("p", { class: "empty", role: "status" }, q ? `Nothing called "${q}".` : "Nothing here yet."),
+          : el("p", { class: "empty", role: "status" }, q ? `Nothing${only ? ` under "${only}" is` : ""} called "${q}".` : none || "Nothing here yet."),
       ].filter(Boolean);
     }
 

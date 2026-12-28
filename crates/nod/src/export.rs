@@ -6,6 +6,7 @@
 use crate::accounts::Me;
 use crate::categories;
 use crate::error::{ApiError, Result};
+use crate::hearing::Hearing;
 use crate::rules;
 use axum::body::Body;
 use axum::http::StatusCode;
@@ -236,6 +237,7 @@ async fn start(db: &DbPool, me: &Me) -> Result<String> {
             "time_zone": me.tz,
             "rules": rules::to_json(&rules::load(&mut conn, me.id()).await?),
             "categories": categories::load(&mut conn, me.id()).await?,
+            "notifications": Hearing::of(&mut conn, me.id()).await?.to_json(),
         },
         "partner": partner,
         "saving_for": goal,

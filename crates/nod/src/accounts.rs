@@ -843,7 +843,8 @@ pub async fn leave(
     // first, as what they do at the same time waits for this row
     sqlx::query(
         "UPDATE members SET left_at = now(), username = NULL, password_hash = '',
-             recovery_hash = NULL, email = NULL, categories = NULL, account_id = NULL
+             recovery_hash = NULL, email = NULL, categories = NULL, account_id = NULL,
+             quiet_from = NULL, quiet_to = NULL, quiet_tz = NULL, muted = '{}'
          WHERE id = $1",
     )
     .bind(me.id())

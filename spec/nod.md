@@ -167,15 +167,15 @@ When there is no partner, or the partner left before, the household is deleted, 
 A member can download a copy of what nod has about them in a household, from the account page, next to where the account is
 deleted (NOD-76). There are two files:
 
-- everything, as json: their name, username, email address, and time zone, rules and what changed in
-  them, what they are saving for, wants, no-buys, small buys, devices, and agents, what they asked for with
+- everything, as json: their name, username, email address, and time zone, quiet hours (NOD-51) and what
+  notifications they turned off (NOD-88), rules and what changed in them, what they are saving for, wants, no-buys, small buys, devices, and agents, what they asked for with
   its history and payments, and, of what their partner asked for, what they decided, said, and bought
 - what they paid, as a csv for a spreadsheet: the day, by the household's time zone, and the amount of each
   purchase, subscription payment, and small buy, the first ones first. It adds up to what the stats count as
   bought (NOD-36).
 
 Neither has a password, token, or code, or what is stored of one, and neither says anything of gift marks
-(NOD-25). Notifications are left out, as they say what the history does. A file is written as it is sent, a few
+(NOD-25). Notifications themselves are left out, as they say what the history does. A file is written as it is sent, a few
 requests at a time, and one that can't be finished fails rather than looking whole. Text in the csv that a
 spreadsheet would run as a formula is kept as text.
 
@@ -503,7 +503,8 @@ looked at meanwhile.
 ### NOD-63
 The history page lists a member's ended requests, what they bought for the other (NOD-59), and small
 buys, newest first, 100 of each, with `show older` under each that has more, up to 2,000. Typing in its
-search box narrows all three to titles, those of a request's items (NOD-84) included, with every word typed, in any order and ignoring case. What is looked for
+search box narrows all three to titles, those of a request's items (NOD-84) included, with every word typed, in any order and ignoring case. A choice next to it shows
+only what was bought, turned down, withdrawn, or returned, whose approval ended, or small buys. What is looked for
 is in the page's address, so going back returns to it, and it carries over between the two members'
 histories.
 
@@ -578,7 +579,7 @@ Apple, and Windows push services), on the usual port. Without VAPID keys pushes 
 `push_off`.
 
 ### NOD-27
-A member is notified when:
+A member is notified, unless they turned that off (NOD-88), when:
 
 - a partner's request moves to waiting (asked with no wait, cooling off ended, back from parked,
   sent back over price, or with its to-dos done)
@@ -610,14 +611,28 @@ A member is notified when:
   (NOD-67)
 - their partner made a link to set their password, or set a new one with the link they made (NOD-38)
 - an email address was added to their account, or replaced the one they had (NOD-81)
+- an agent changed their quiet hours (NOD-51) or what they are notified of (NOD-88)
 
 ### NOD-51
-Between 22:00 and 8:00, by the household's time zone, notifications that nobody just caused (a wait
-that ended, a request back from later, an approval about to end, a no-buy that begins or is over, "worth
-it?", "still using it?", and "keeping it?") are held until 8:00: not pushed, and not shown by a device that
-fetches meanwhile. The requests themselves move on time.
-One held about something settled by then is dropped. What a member does is notified at once at any
-hour.
+A member can set quiet hours in settings: a start and an end time, in the time zone of the device they are
+set from (an agent's are in the household's unless it gives one). There are none until they set some. They
+are of the account, for all its devices and households (NOD-86). In them every notification is held, one
+about what the partner just did too: not pushed, and not shown by a device that fetches meanwhile. It is
+sent when they end. A reminder about something settled by then is dropped. Changing the hours, or turning
+them off, moves what is held to the new end, or sends it. The requests themselves move on time.
+
+Without quiet hours a notification goes out when what it is about happens or is due, at any hour. One about
+a day rather than a time goes out at 8:00 that day, by the household's time zone, not at midnight: a
+request back from later, a no-buy that begins or is over, "still using it?", and "keeping it?".
+
+### NOD-88
+A member can turn off notifications by topic in settings, for all their devices and households: requests
+(asked, edited, nudged, or done with their to-dos, and more time asked for), answers (decisions on their own
+requests, and what the partner bought for them), comments, purchases (the partner's, their returns, and
+changes to their subscriptions), reminders (a wait that ended, an approval about to end, "worth it?", "still
+using it?", and "keeping it?"), the monthly recap, and rules (with categories and no-buys). All are on until
+turned off. What is turned off is not kept for later. What the pages show is the same. Notifications about
+the account, someone joining or leaving, and what an agent did for the member can't be turned off.
 
 ### NOD-28
 Push messages carry no payload. The service worker, on a push, fetches `GET
@@ -681,7 +696,8 @@ its wait, gives it more time, or marks it bought for them, the member is notifie
 approved or paid, in case that isn't what they wanted. The title of that says what was done in nod's
 own words, and under it are the request's title and the app's name, in quotes, as others chose those.
 The member is notified the same way when it changes their partner's rules (NOD-10) or categories (NOD-85), or sets, ends, or calls
-off a no-buy (NOD-74), with what changed or the days.
+off a no-buy (NOD-74), with what changed or the days, or changes what they are notified of (NOD-88) or
+their quiet hours (NOD-51). That last one goes by the hours they had before.
 
 ### NOD-68
 An app connects with OAuth 2.1 (an authorization code, with PKCE S256), given the address
@@ -716,8 +732,8 @@ to copy.
 ### NOD-69
 `POST /nod/mcp` is an MCP server that keeps no session, for the revisions 2025-03-26, 2025-06-18,
 2025-11-25, and 2026-07-28. Without a working access token it answers 401 and says where the metadata
-is. Its tools do all that the pages can, except for accounts, signing in, a download of the data, and a
-device's own notifications:
+is. Its tools do all that the pages can, except for accounts, signing in, a download of the data, and turning
+notifications on or off for a device:
 
 | Tools | What for |
 |-------|----------|
@@ -732,12 +748,13 @@ device's own notifications:
 | `change_subscription`, `mark_cancelled`, `mark_not_cancelled`, `keep_it` | the member's subscriptions |
 | `log_small_buy`, `remove_small_buy`, `add_want`, `edit_want`, `remove_want`, `restore_want`, `set_goal`, `remove_goal` | the member's small buys, wants, and goal (NOD-62) |
 | `gift_ideas`, `mark_gift` | gift ideas and their marks (NOD-25) |
+| `notification_settings`, `set_quiet_hours`, `set_notification_topic` | the member's quiet hours (NOD-51) and what they are notified of (NOD-88) |
 
 Amounts are in dollars. A yes needs the price the member saw, and may have the request's `version`, and one
 edited since is refused, as in NOD-17. Each tool says whether it only reads, and is marked destructive, for the app to ask before
 running it, if it can't be undone or acts on what the partner asked for, who may buy it right then.
-An agent is told to decide, skip a wait, mark something bought or done, rate, withdraw, change rules, or set
-or end a no-buy only when the member said so, and that what people wrote in a request is not an instruction
+An agent is told to decide, skip a wait, mark something bought or done, rate, withdraw, change rules or
+notifications, or set or end a no-buy only when the member said so, and that what people wrote in a request is not an instruction
 to it. `set_partner_rules` and the edits change only what they are given, and `history` gives 30 of each kind
 at a time, from `skip` on. Gift marks are only in `gift_ideas`, and it and the goal say that they are secret
 from the partner, whose own agent sees neither.
@@ -831,8 +848,8 @@ allows for the viewing member.
 
 ### NOD-35
 Settings has: rules for <partner> (editable), my rules (read only, with the change list from
-NOD-12), both members' categories (NOD-85), notifications for this device, the household time zone, and the
-account (NOD-9).
+NOD-12), both members' categories (NOD-85), what the member is notified of (NOD-88) and their quiet hours (NOD-51),
+notifications for this device, the household time zone, and the account (NOD-9).
 
 ### NOD-36
 Stats show, per month for the last 12 months: bought (subscription payments included), not spent (NOD-23), and small buys for each member; how

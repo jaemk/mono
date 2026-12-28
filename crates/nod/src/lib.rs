@@ -10,6 +10,7 @@ pub mod error;
 pub mod export;
 pub mod goals;
 pub mod handlers;
+pub mod hearing;
 pub mod households;
 pub mod items;
 pub mod mcp;

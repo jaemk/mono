@@ -144,7 +144,7 @@ pub async fn sweep(
         if over {
             continue;
         }
-        notify::add_held(
+        notify::add_from(
             conn,
             Note {
                 member: row.get("payer"),
@@ -157,7 +157,8 @@ pub async fn sweep(
                     by.strftime("%b %-d")
                 ),
             },
-            notify::quiet_until(now, &tz)?,
+            now,
+            notify::by_day(now, &tz)?,
         )
         .await?;
         asked += 1;
