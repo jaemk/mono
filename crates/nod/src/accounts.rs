@@ -4,6 +4,7 @@
 
 use crate::email::{self, Kind};
 use crate::error::{ApiError, Result};
+use crate::households;
 use crate::notify::{self, Note};
 use crate::rules::{self, Rules};
 use crate::Resources;
@@ -59,14 +60,19 @@ pub struct Member {
     pub id: i64,
     pub household_id: i64,
     pub name: String,
-    pub username: String,
 }
 
 /// The signed in member, their partner once one has joined and until they
-/// leave, and the household's time zone.
+/// leave, and the household's time zone. Someone in several households is a
+/// member of each, and this is who they are in one of them (NOD-86).
 #[derive(Clone, Debug)]
 pub struct Me {
     pub member: Member,
+    /// The member who holds the account: the username, password, sessions,
+    /// and what else signing in takes. It is this one for someone in one
+    /// household.
+    pub account: i64,
+    pub username: String,
     pub partner: Option<Member>,
     /// The name of the last partner who left, while nobody is there in their
     /// place (NOD-76).
@@ -78,8 +84,10 @@ pub struct Me {
 }
 
 /// The columns [`Me::from_row`] reads, from [`ME_JOINS`].
-pub const ME_COLUMNS: &str = "m.id, m.household_id, m.name, m.username, h.tz,
-    p.id AS p_id, p.name AS p_name, p.username AS p_username,
+pub const ME_COLUMNS: &str = "m.id, m.household_id, m.name, h.tz,
+    coalesce(m.account_id, m.id) AS account,
+    coalesce(m.username, (SELECT a.username FROM members a WHERE a.id = m.account_id)) AS username,
+    p.id AS p_id, p.name AS p_name,
     CASE WHEN p.id IS NULL THEN (
         SELECT f.name FROM members f WHERE f.household_id = m.household_id
             AND f.left_at IS NOT NULL ORDER BY f.left_at DESC LIMIT 1) END AS former";
@@ -95,15 +103,15 @@ impl Me {
             id,
             household_id,
             name: row.get("p_name"),
-            username: row.get("p_username"),
         });
         Me {
             member: Member {
                 id: row.get("id"),
                 household_id,
                 name: row.get("name"),
-                username: row.get("username"),
             },
+            account: row.get("account"),
+            username: row.get("username"),
             partner,
             former: row.get("former"),
             tz: row.get("tz"),
@@ -146,7 +154,7 @@ impl Me {
     pub fn to_json(&self) -> Value {
         json!({
             "member": { "id": self.member.id, "name": self.member.name,
-                        "username": self.member.username },
+                        "username": self.username },
             "partner": self.partner.as_ref().map(|p| json!({ "id": p.id, "name": p.name })),
             "former": self.former,
             "tz": self.tz,
@@ -218,7 +226,7 @@ pub fn check_pace(limits: &Resources, me: &Me) -> Result<()> {
     } else {
         "member"
     };
-    let (who, now) = (format!("{who} {}", me.id()), std::time::Instant::now());
+    let (who, now) = (format!("{who} {}", me.account), std::time::Instant::now());
     if limits.pace.take(&who, now) && limits.long_pace.take(&who, now) {
         return Ok(());
     }
@@ -311,13 +319,16 @@ pub struct SignedIn {
     pub recovery_code: Option<String>,
 }
 
-/// Start a session for `member`, returning the cookie token. Past
-/// [`MAX_SESSIONS`], the one unused the longest ends.
+/// Start a session for the account `member`, returning the cookie token. It
+/// shows the household that their latest one does. Past [`MAX_SESSIONS`], the
+/// one unused the longest ends.
 async fn new_session(conn: &mut PgConnection, member: i64, client: &Client) -> Result<String> {
     let token = common::auth::new_token().map_err(|_| ApiError::internal("session"))?;
     sqlx::query(
-        "INSERT INTO sessions (token_hash, member_id, expires, agent)
-         VALUES ($1, $2, now() + make_interval(days => $3), $4)",
+        "INSERT INTO sessions (token_hash, member_id, expires, agent, acting_id)
+         VALUES ($1, $2, now() + make_interval(days => $3), $4,
+             (SELECT acting_id FROM sessions WHERE member_id = $2
+              ORDER BY last_used DESC, id DESC LIMIT 1))",
     )
     .bind(common::auth::token_hash(&token))
     .bind(member)
@@ -385,9 +396,38 @@ async fn insert_member(conn: &mut PgConnection, household: i64, m: &CheckedMembe
     Ok(id)
 }
 
+/// Make `account`, which is locked, a member of another household (NOD-86).
+pub async fn insert_again(
+    conn: &mut PgConnection,
+    household: i64,
+    account: i64,
+    name: &str,
+) -> Result<i64> {
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO members (household_id, account_id, password_hash, name)
+         VALUES ($1, $2, '', $3) RETURNING id",
+    )
+    .bind(household)
+    .bind(account)
+    .bind(name)
+    .fetch_one(&mut *conn)
+    .await?;
+    rules::save(conn, id, &Rules::default()).await?;
+    Ok(id)
+}
+
+pub async fn insert_household(conn: &mut PgConnection, tz: &str) -> Result<i64> {
+    Ok(
+        sqlx::query_scalar("INSERT INTO households (tz) VALUES ($1) RETURNING id")
+            .bind(tz)
+            .fetch_one(&mut *conn)
+            .await?,
+    )
+}
+
 /// Count a new household against its creator's address, in `signups`, and
 /// against everyone's in a day (NOD-72).
-async fn check_new_household(db: &DbPool, signups: &Limiter, client: &Client) -> Result<()> {
+pub async fn check_new_household(db: &DbPool, signups: &Limiter, client: &Client) -> Result<()> {
     let refuse = |message: &str| {
         Err(ApiError::new(
             StatusCode::TOO_MANY_REQUESTS,
@@ -434,10 +474,7 @@ pub async fn create_household(
     check_new_household(db, signups, client).await?;
     let m = check_new_member(&m).await?;
     let mut tx = db.begin().await?;
-    let household: i64 = sqlx::query_scalar("INSERT INTO households (tz) VALUES ($1) RETURNING id")
-        .bind(&tz)
-        .fetch_one(&mut *tx)
-        .await?;
+    let household = insert_household(&mut tx, &tz).await?;
     let id = insert_member(&mut tx, household, &m).await?;
     let code = set_recovery(&mut tx, id).await?;
     let token = new_session(&mut tx, id, client).await?;
@@ -462,6 +499,19 @@ async fn set_recovery(conn: &mut PgConnection, member: i64) -> Result<String> {
         .execute(&mut *conn)
         .await?;
     Ok(code)
+}
+
+/// Give `account` a recovery code if they have none (NOD-75).
+pub async fn first_recovery(conn: &mut PgConnection, account: i64) -> Result<Option<String>> {
+    let has: bool =
+        sqlx::query_scalar("SELECT recovery_hash IS NOT NULL FROM members WHERE id = $1")
+            .bind(account)
+            .fetch_one(&mut *conn)
+            .await?;
+    Ok(match has {
+        true => None,
+        false => Some(set_recovery(conn, account).await?),
+    })
 }
 
 /// Replace the recovery code of a member who has one, as their password is
@@ -493,9 +543,7 @@ async fn make_link(
     // a link doesn't outlive the account or the password it was made with, so
     // it isn't made once either is gone (NOD-9, NOD-76)
     take_turn(conn, me).await?;
-    if just_signed_in(conn, session).await?.is_none() {
-        return Err(ApiError::unauthorized("sign in first"));
-    }
+    still_signed_in(conn, session).await?;
     match member {
         Some(m) => sqlx::query("DELETE FROM links WHERE kind = $1 AND member_id = $2")
             .bind(kind)
@@ -536,8 +584,13 @@ pub async fn make_invite(db: &DbPool, me: &Me, session: &str) -> Result<String> 
 /// Make a reset link token for the partner's password, and tell them, in case
 /// it isn't their partner who made it or they didn't ask for it (NOD-38).
 pub async fn make_reset(db: &DbPool, me: &Me, session: &str) -> Result<String> {
-    let partner = me.partner()?.id;
+    let (partner, name) = (me.partner()?.id, &me.partner()?.name);
     let mut tx = db.begin().await?;
+    if !households::partner_resets(&mut tx, partner).await? {
+        return Err(ApiError::conflict(format!(
+            "{name} turned these links off; their recovery code or an emailed code sets a new password"
+        )));
+    }
     let token = make_link(&mut tx, "reset", me, session, Some(partner), RESET_HOURS).await?;
     let note = Note {
         member: partner,
@@ -564,14 +617,15 @@ struct Link {
 }
 
 /// The live link behind `token`, `404` without one. Whoever made it, and
-/// whoever a reset is for, is still here.
+/// whoever a reset is for, is still here, and takes resets from a partner.
 async fn live_link(conn: &mut PgConnection, kind: &str, token: &str, lock: bool) -> Result<Link> {
     let sql = format!(
         "SELECT l.household_id, l.member_id, l.made_by, m.name
          FROM links l JOIN members m ON m.id = l.made_by AND m.left_at IS NULL
          WHERE l.token_hash = $1 AND l.kind = $2 AND l.expires > now()
              AND NOT EXISTS (SELECT 1 FROM members t
-                 WHERE t.id = l.member_id AND t.left_at IS NOT NULL) {}",
+                 JOIN members a ON a.id = coalesce(t.account_id, t.id)
+                 WHERE t.id = l.member_id AND (t.left_at IS NOT NULL OR NOT a.partner_resets)) {}",
         if lock { "FOR UPDATE OF l" } else { "" }
     );
     let row = sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -606,13 +660,18 @@ fn dead_link(kind: &str) -> ApiError {
 }
 
 /// What the join page shows: who sent the invite, and whether `me`, whoever
-/// is signed in where it was opened, is who made it (NOD-7).
+/// is signed in where it was opened, is who made it (NOD-7) or can join with
+/// the account they have (NOD-86).
 pub async fn invite_info(db: &DbPool, token: &str, me: Option<&Me>) -> Result<Value> {
     let mut conn = db.acquire().await?;
     let link = live_link(&mut conn, "invite", token, false).await?;
+    let mine = match me {
+        Some(me) => households::all(&mut conn, me).await?,
+        None => Vec::new(),
+    };
     // a household makes invites only while there is one of them
-    let own = me.is_some_and(|me| me.household() == link.household);
-    Ok(json!({ "from": link.from, "own": own }))
+    let own = mine.iter().any(|me| me.household() == link.household);
+    Ok(json!({ "from": link.from, "own": own, "account": me.is_some() && !own }))
 }
 
 /// When the household's live invite link ends, or null without one (NOD-7).
@@ -632,44 +691,59 @@ pub async fn invite_expires(db: &DbPool, me: &Me) -> Result<Value> {
 /// (NOD-7). The link is used up, and the first member is told (NOD-27).
 pub async fn join(db: &DbPool, token: &str, m: NewMember<'_>, client: &Client) -> Result<String> {
     m.validate()?;
-    let household = check_link(db, "invite", token).await?.household;
+    check_link(db, "invite", token).await?;
     let m = check_new_member(&m).await?;
     let mut tx = db.begin().await?;
+    let household = hold_invite(&mut tx, token).await?;
+    let id = insert_member(&mut tx, household, &m).await?;
+    joined(&mut tx, household, id, &m.name).await?;
+    let token = new_session(&mut tx, id, client).await?;
+    tx.commit().await?;
+    Ok(token)
+}
+
+/// The household that the invite `token` is to, locked, with room for one
+/// more.
+pub async fn hold_invite(conn: &mut PgConnection, token: &str) -> Result<i64> {
+    let household = live_link(conn, "invite", token, false).await?.household;
     sqlx::query("SELECT id FROM households WHERE id = $1 FOR UPDATE")
         .bind(household)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
-    live_link(&mut tx, "invite", token, true).await?;
+    live_link(conn, "invite", token, true).await?;
     let members: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM members WHERE household_id = $1 AND left_at IS NULL",
     )
     .bind(household)
-    .fetch_one(&mut *tx)
+    .fetch_one(&mut *conn)
     .await?;
     if members >= 2 {
         return Err(ApiError::conflict("this household already has two members"));
     }
-    let id = insert_member(&mut tx, household, &m).await?;
+    Ok(household)
+}
+
+/// Use up the invite to `household` that member `id`, called `name`, just
+/// joined with, and tell the first member.
+pub async fn joined(conn: &mut PgConnection, household: i64, id: i64, name: &str) -> Result<()> {
     sqlx::query("DELETE FROM links WHERE kind = 'invite' AND household_id = $1")
         .bind(household)
-        .execute(&mut *tx)
+        .execute(&mut *conn)
         .await?;
-    if let Some(member) = other_member(&mut tx, household, id).await? {
+    if let Some(member) = other_member(conn, household, id).await? {
         notify::add(
-            &mut tx,
+            conn,
             Note {
                 member,
                 kind: "joined",
                 request: None,
-                title: format!("{} joined nod", m.name),
+                title: format!("{name} joined nod"),
                 body: "You can set when they ask you.".to_string(),
             },
         )
         .await?;
     }
-    let token = new_session(&mut tx, id, client).await?;
-    tx.commit().await?;
-    Ok(token)
+    Ok(())
 }
 
 /// Who else is in `household` with `member`, leaving out who left.
@@ -686,20 +760,17 @@ async fn other_member(conn: &mut PgConnection, household: i64, member: i64) -> R
 /// Delete the member's account and what is theirs, given their password
 /// (NOD-76). `token` is the session they ask from. Their partner keeps what
 /// they asked for themselves, and so the row of who left, by name only, as it
-/// says who decided on it. Without a partner the whole household goes.
+/// says who decided on it. Without a partner the whole household goes. Someone
+/// in other households leaves this one alone and keeps their account (NOD-86).
+/// Whether they did.
 pub async fn leave(
     db: &DbPool,
     me: &Me,
     token: &str,
     password: &str,
     client: &Client,
-) -> Result<()> {
-    if check_password(db, me.id(), password, client)
-        .await?
-        .is_none()
-    {
-        return Err(wrong_password());
-    }
+) -> Result<bool> {
+    confirm_password(db, me, Some(password), client).await?;
     let mut tx = db.begin().await?;
     // one at a time, so the second of two who leave at once is the last; what
     // is being asked for, which refers to the household, goes on
@@ -708,9 +779,8 @@ pub async fn leave(
         .execute(&mut *tx)
         .await?;
     // a password changed since the check ended this session
-    if just_signed_in(&mut tx, token).await?.is_none() {
-        return Err(ApiError::unauthorized("sign in first"));
-    }
+    still_signed_in(&mut tx, token).await?;
+    let elsewhere = households::stay_elsewhere(&mut tx, me).await?;
     let Some(partner) = other_member(&mut tx, me.household(), me.id()).await? else {
         sqlx::query("DELETE FROM households WHERE id = $1")
             .bind(me.household())
@@ -718,12 +788,12 @@ pub async fn leave(
             .await?;
         tx.commit().await?;
         tracing::info!("nod household deleted by its last member");
-        return Ok(());
+        return Ok(elsewhere);
     };
     // first, as what they do at the same time waits for this row
     sqlx::query(
         "UPDATE members SET left_at = now(), username = NULL, password_hash = '',
-             recovery_hash = NULL, email = NULL, categories = NULL
+             recovery_hash = NULL, email = NULL, categories = NULL, account_id = NULL
          WHERE id = $1",
     )
     .bind(me.id())
@@ -781,7 +851,7 @@ pub async fn leave(
     )
     .await?;
     tx.commit().await?;
-    Ok(())
+    Ok(elsewhere)
 }
 
 /// What the reset page shows: whose password it sets, and who made the
@@ -797,18 +867,22 @@ pub async fn reset_info(db: &DbPool, token: &str) -> Result<Value> {
     Ok(json!({ "name": name, "username": username, "from": link.from }))
 }
 
-/// What ends with a member's old password: their sessions, agents, emailed
-/// codes, and the links that they made or that would set theirs. Whoever knew
-/// it or had one of their devices keeps no way back in (NOD-9).
-async fn end_access(conn: &mut PgConnection, member: i64) -> Result<()> {
+/// What ends with an account's old password: its sessions, agents, emailed
+/// codes, and the links that were made with it or that would set it, in all of
+/// its households. Whoever knew it or had one of their devices keeps no way
+/// back in (NOD-9).
+async fn end_access(conn: &mut PgConnection, account: i64) -> Result<()> {
     for sql in [
         "DELETE FROM email_codes WHERE member_id = $1",
         "DELETE FROM sessions WHERE member_id = $1",
-        "DELETE FROM links WHERE member_id = $1 OR made_by = $1",
-        "DELETE FROM agent_codes WHERE member_id = $1",
-        "DELETE FROM agents WHERE member_id = $1",
+        "DELETE FROM links l USING members m
+         WHERE (m.id = $1 OR m.account_id = $1) AND m.id IN (l.member_id, l.made_by)",
+        "DELETE FROM agent_codes c USING members m
+         WHERE (m.id = $1 OR m.account_id = $1) AND c.member_id = m.id",
+        "DELETE FROM agents a USING members m
+         WHERE (m.id = $1 OR m.account_id = $1) AND a.member_id = m.id",
     ] {
-        sqlx::query(sql).bind(member).execute(&mut *conn).await?;
+        sqlx::query(sql).bind(account).execute(&mut *conn).await?;
     }
     Ok(())
 }
@@ -970,19 +1044,12 @@ pub async fn new_recovery(
     password: &str,
     client: &Client,
 ) -> Result<String> {
-    if check_password(db, me.id(), password, client)
-        .await?
-        .is_none()
-    {
-        return Err(wrong_password());
-    }
+    confirm_password(db, me, Some(password), client).await?;
     let mut tx = db.begin().await?;
-    let code = set_recovery(&mut tx, me.id()).await?;
+    let code = set_recovery(&mut tx, me.account).await?;
     // a password changed since the check ended this session, and a code made
     // with the old one must not outlive it
-    if just_signed_in(&mut tx, token).await?.is_none() {
-        return Err(ApiError::unauthorized("sign in first"));
-    }
+    still_signed_in(&mut tx, token).await?;
     tx.commit().await?;
     Ok(code)
 }
@@ -991,7 +1058,7 @@ pub async fn new_recovery(
 pub async fn has_recovery(db: &DbPool, me: &Me) -> Result<bool> {
     Ok(
         sqlx::query_scalar("SELECT recovery_hash IS NOT NULL FROM members WHERE id = $1")
-            .bind(me.id())
+            .bind(me.account)
             .fetch_one(db)
             .await?,
     )
@@ -1054,7 +1121,8 @@ async fn check_password(
             .bind(id)
             .fetch_optional(db)
             .await?;
-    let Some(hash) = hash else {
+    // none too when the account moved to another member meanwhile (NOD-86)
+    let Some(hash) = hash.filter(|h| !h.is_empty()) else {
         return Ok(None);
     };
     if !count_wrong(db, id, &client.addr).await? {
@@ -1122,6 +1190,15 @@ pub async fn just_signed_in(conn: &mut PgConnection, token: &str) -> Result<Opti
     .await?)
 }
 
+/// A password changed since it was checked ended this session, and what the
+/// old one was used for must not outlive it (NOD-9).
+pub async fn still_signed_in(conn: &mut PgConnection, token: &str) -> Result<()> {
+    match just_signed_in(conn, token).await? {
+        Some(_) => Ok(()),
+        None => Err(ApiError::unauthorized("sign in first")),
+    }
+}
+
 /// Check that whoever answers for the member knows their password, as a
 /// session may just be a phone left unlocked (NOD-68).
 pub async fn confirm_password(
@@ -1137,7 +1214,7 @@ pub async fn confirm_password(
             "enter your nod password to allow this",
         )
     })?;
-    if check_password(db, me.id(), password, client)
+    if check_password(db, me.account, password, client)
         .await?
         .is_none()
     {
@@ -1146,27 +1223,37 @@ pub async fn confirm_password(
     Ok(())
 }
 
-/// Hold off a change of the member's password, which ends their sessions and
-/// disconnects their agents, until the transaction `conn` is in ends.
+/// Hold off a change of the password that `member` signs in with, which ends
+/// their sessions and disconnects their agents, until the transaction `conn`
+/// is in ends.
 pub async fn hold_password(conn: &mut PgConnection, member: i64) -> Result<()> {
-    sqlx::query("SELECT 1 FROM members WHERE id = $1 FOR SHARE")
-        .bind(member)
-        .execute(&mut *conn)
-        .await?;
+    sqlx::query(
+        "SELECT 1 FROM members WHERE id = (
+             SELECT coalesce(account_id, id) FROM members WHERE id = $1) FOR SHARE",
+    )
+    .bind(member)
+    .execute(&mut *conn)
+    .await?;
     Ok(())
 }
 
-/// Take turns with whatever else `me` does until the transaction `conn` is in
-/// ends, or `401` if they just left (NOD-76).
+/// Take turns with whatever else `me` does, and with changes to their account,
+/// until the transaction `conn` is in ends, or `401` if they just left
+/// (NOD-76).
 pub async fn take_turn(conn: &mut PgConnection, me: &Me) -> Result<()> {
-    let here: Option<i32> = sqlx::query_scalar(
-        "SELECT 1 FROM members WHERE id = $1 AND left_at IS NULL FOR NO KEY UPDATE",
+    let here: Vec<i64> = sqlx::query_scalar(
+        "SELECT id FROM members WHERE id IN ($1, $2) AND left_at IS NULL
+             AND coalesce(account_id, id) = $2
+         ORDER BY id FOR NO KEY UPDATE",
     )
     .bind(me.id())
-    .fetch_optional(&mut *conn)
+    .bind(me.account)
+    .fetch_all(&mut *conn)
     .await?;
-    here.map(|_| ())
-        .ok_or_else(|| ApiError::unauthorized("sign in first"))
+    if here.contains(&me.id()) && here.contains(&me.account) {
+        return Ok(());
+    }
+    Err(ApiError::unauthorized("sign in first"))
 }
 
 /// Check a username and password and start a session. An unknown username
@@ -1213,25 +1300,27 @@ pub async fn change_password(
     client: &Client,
 ) -> Result<SignedIn> {
     validate_password(new)?;
-    let Some(was) = check_password(db, me.id(), current, client).await? else {
+    let Some(was) = check_password(db, me.account, current, client).await? else {
         return Err(wrong_password());
     };
     let hash = hash_password(new).await?;
     let mut tx = db.begin().await?;
-    if !still_theirs(&mut tx, me.id(), &was).await? {
+    if !still_theirs(&mut tx, me.account, &was).await? {
         return Err(wrong_password());
     }
     sqlx::query("UPDATE members SET password_hash = $2 WHERE id = $1")
-        .bind(me.id())
+        .bind(me.account)
         .bind(&hash)
         .execute(&mut *tx)
         .await?;
-    end_access(&mut tx, me.id()).await?;
+    end_access(&mut tx, me.account).await?;
     let signed = SignedIn {
-        member: me.id(),
-        recovery_code: renew_recovery(&mut tx, me.id()).await?,
-        token: new_session(&mut tx, me.id(), client).await?,
+        member: me.account,
+        recovery_code: renew_recovery(&mut tx, me.account).await?,
+        token: new_session(&mut tx, me.account, client).await?,
     };
+    // they go on in the household they are looking at
+    households::switch(&mut tx, me, &signed.token, me.id()).await?;
     tx.commit().await?;
     Ok(signed)
 }
@@ -1265,7 +1354,7 @@ pub async fn devices(db: &DbPool, me: &Me, token: &str) -> Result<Value> {
          ) ORDER BY s.token_hash = $2 DESC, s.last_used DESC), '[]')
          FROM sessions s WHERE s.member_id = $1 AND s.expires > now()",
     )
-    .bind(me.id())
+    .bind(me.account)
     .bind(common::auth::token_hash(token))
     .fetch_one(db)
     .await?;
@@ -1277,7 +1366,7 @@ pub async fn devices(db: &DbPool, me: &Me, token: &str) -> Result<Value> {
 pub async fn end_session(db: &DbPool, me: &Me, id: i64, token: &str) -> Result<()> {
     let ended =
         sqlx::query("DELETE FROM sessions WHERE member_id = $1 AND id = $2 AND token_hash <> $3")
-            .bind(me.id())
+            .bind(me.account)
             .bind(id)
             .bind(common::auth::token_hash(token))
             .execute(db)
@@ -1293,7 +1382,7 @@ pub async fn end_session(db: &DbPool, me: &Me, id: i64, token: &str) -> Result<(
 pub async fn end_other_sessions(db: &DbPool, me: &Me, token: &str) -> Result<u64> {
     Ok(
         sqlx::query("DELETE FROM sessions WHERE member_id = $1 AND token_hash <> $2")
-            .bind(me.id())
+            .bind(me.account)
             .bind(common::auth::token_hash(token))
             .execute(db)
             .await?
@@ -1303,11 +1392,16 @@ pub async fn end_other_sessions(db: &DbPool, me: &Me, token: &str) -> Result<u64
 
 /// The member behind a live session token, with their partner and time
 /// zone, and whether the session was just extended so its cookie should be
-/// sent again.
-pub async fn session_me(db: &DbPool, token: &str) -> Result<Option<(Me, bool)>> {
+/// sent again. Someone in several households is who they are as `member`, if
+/// one is asked for, or in the one this session shows (NOD-86).
+pub async fn session_me(
+    db: &DbPool,
+    token: &str,
+    member: Option<i64>,
+) -> Result<Option<(Me, bool)>> {
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "WITH s AS (
-             SELECT member_id, expires < now() + make_interval(days => $2) AS stale,
+             SELECT member_id, acting_id, expires < now() + make_interval(days => $2) AS stale,
                  last_used < now() - make_interval(secs => $4) AS idle
              FROM sessions WHERE token_hash = $1 AND expires > now()
          ), u AS (
@@ -1317,20 +1411,30 @@ pub async fn session_me(db: &DbPool, token: &str) -> Result<Option<(Me, bool)>> 
              WHERE token_hash = $1 AND ((SELECT stale FROM s) OR (SELECT idle FROM s))
          )
          SELECT {ME_COLUMNS}, s.stale
-         FROM s JOIN members m ON m.id = s.member_id {ME_JOINS}"
+         FROM s JOIN members m ON m.id = coalesce($5, s.acting_id, s.member_id)
+             AND coalesce(m.account_id, m.id) = s.member_id {ME_JOINS}"
     )))
     .bind(common::auth::token_hash(token))
     .bind(SESSION_REFRESH_DAYS as i32)
     .bind(SESSION_DAYS as i32)
     .bind(LAST_USED_SECS)
+    .bind(member)
     .fetch_optional(db)
     .await?;
+    if row.is_none() && member.is_some() && Box::pin(session_me(db, token, None)).await?.is_some() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "household",
+            "you aren't in that household anymore",
+        ));
+    }
     Ok(row.map(|row| (Me::from_row(&row), row.get("stale"))))
 }
 
 /// Delete households nobody has joined, once they go [`UNJOINED_DAYS`]
 /// without being used and have no invite out (NOD-6). One that somebody left
-/// still has their row, and stays (NOD-76).
+/// still has their row, and stays (NOD-76), as does one whose member signs in
+/// to others with the account they have there (NOD-86).
 async fn sweep_unjoined(db: &DbPool) -> Result<u64> {
     let n = sqlx::query(
         "DELETE FROM households h
@@ -1339,9 +1443,13 @@ async fn sweep_unjoined(db: &DbPool) -> Result<u64> {
              AND NOT EXISTS (
                  SELECT 1 FROM links l WHERE l.household_id = h.id AND l.expires > now())
              AND NOT EXISTS (
-                 SELECT 1 FROM members m LEFT JOIN sessions s ON s.member_id = m.id
+                 SELECT 1 FROM members m JOIN members a ON a.id = coalesce(m.account_id, m.id)
+                     LEFT JOIN sessions s ON s.member_id = a.id
                  WHERE m.household_id = h.id
-                     AND greatest(m.last_seen, s.last_used) > now() - make_interval(days => $1))",
+                     AND greatest(a.last_seen, s.last_used) > now() - make_interval(days => $1))
+             AND NOT EXISTS (
+                 SELECT 1 FROM members m JOIN members o ON o.account_id = m.id
+                 WHERE m.household_id = h.id)",
     )
     .bind(UNJOINED_DAYS)
     .execute(db)

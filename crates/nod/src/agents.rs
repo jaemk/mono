@@ -771,13 +771,20 @@ pub async fn agent_me(db: &DbPool, access: &str) -> Result<Option<Me>> {
 // The account page
 // ---------------------------------------------------------------------------
 
-/// The apps connected for `me`, the last used first.
+/// The apps connected for the account of `me`, the last used first. Each acts
+/// in one of its households, the one with `with`, which is their partner's
+/// name if they are in several (NOD-86).
 pub async fn list(db: &DbPool, me: &Me) -> Result<Value> {
     Ok(sqlx::query_scalar(
         "SELECT coalesce(jsonb_agg(jsonb_build_object('id', a.id, 'name', c.name,
-             'created', a.created, 'last_used', a.last_used) ORDER BY a.last_used DESC, a.id DESC), '[]')
-         FROM agents a JOIN agent_clients c ON c.id = a.client_id WHERE a.member_id = $1",
+             'created', a.created, 'last_used', a.last_used, 'here', a.member_id = $2,
+             'with', (SELECT p.name FROM members p WHERE p.household_id = m.household_id
+                 AND p.id <> m.id AND p.left_at IS NULL)
+         ) ORDER BY a.last_used DESC, a.id DESC), '[]')
+         FROM agents a JOIN agent_clients c ON c.id = a.client_id
+             JOIN members m ON m.id = a.member_id AND (m.id = $1 OR m.account_id = $1)",
     )
+    .bind(me.account)
     .bind(me.id())
     .fetch_one(db)
     .await?)
@@ -790,13 +797,15 @@ pub async fn disconnect(db: &DbPool, me: &Me, id: i64) -> Result<()> {
     let mut ended = 0;
     for sql in [
         "DELETE FROM agent_codes c USING agents a
-         WHERE a.id = $1 AND a.member_id = $2
+         WHERE a.id = $1 AND a.member_id IN (
+                 SELECT id FROM members WHERE id = $2 OR account_id = $2)
              AND c.member_id = a.member_id AND c.client_id = a.client_id",
-        "DELETE FROM agents WHERE id = $1 AND member_id = $2",
+        "DELETE FROM agents WHERE id = $1 AND member_id IN (
+             SELECT id FROM members WHERE id = $2 OR account_id = $2)",
     ] {
         ended = sqlx::query(sql)
             .bind(id)
-            .bind(me.id())
+            .bind(me.account)
             .execute(&mut *tx)
             .await?
             .rows_affected();

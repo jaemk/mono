@@ -35,8 +35,18 @@
     }
     await Promise.all(notifications.map((n) => {
       const [ask, actions] = offer(n);
-      return show(n.title, { body: n.body, tag: "nod-" + n.id, data: { url: n.url, ask }, actions });
+      // someone in several households is told which one it's from, which its
+      // page opens and its buttons act in (NOD-86)
+      const url = n.with !== undefined && n.with !== null ? `${n.url}?in=${n.member}` : n.url;
+      if (ask && n.member) ask.member = n.member;
+      return show(n.title, { body: inBody(n), tag: "nod-" + n.id, data: { url, ask }, actions });
     }));
+  }
+
+  /** What notification `n` says, with whose household it's from unless it
+   *  names them already. */
+  function inBody(n) {
+    return !n.with || n.title.includes(n.with) || n.body.includes(n.with) ? n.body : `${n.body} (with ${n.with})`.trim();
   }
 
   /** What a notification's buttons need to know, and the buttons. */
@@ -62,13 +72,15 @@
     for (const w of windows) w.postMessage({ type: "changed" });
   }
 
-  /** Post an action on a request: its json, or throws what to say. */
-  async function post(path, body) {
+  /** Post an action of `member` on a request: its json, or throws what to
+   *  say. */
+  async function send(path, body, member) {
     let res;
     let data = null;
     try {
       res = await self.fetch(API + path, { method: "POST", credentials: "same-origin",
-        headers: { Accept: "application/json", "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        headers: { Accept: "application/json", "Content-Type": "application/json", ...(member ? { "X-Nod-Member": String(member) } : {}) },
+        body: JSON.stringify(body) });
       data = await res.json();
     } catch (e) {
       if (!res) throw new Error("can't reach nod, check the connection");
@@ -81,6 +93,7 @@
    *  place. What was done can be undone from there. */
   async function press(action, { url, ask }) {
     const tag = "nod-did-" + ask.id;
+    const post = (path, body) => send(path, body, ask.member);
     try {
       if (action === "undo") {
         const r = await post(`/requests/${ask.id}/reopen`, {});

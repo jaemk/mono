@@ -56,6 +56,8 @@
   // they set (NOD-71)
   const SETUP_KEY = "nod.setup-hidden";
   const RULES_KEY = "nod.rules-seen";
+  // who this tab shows, for someone in several households (NOD-86)
+  const MEMBER_KEY = "nod.member";
   // the card animations, as in app.css
   const NOD_MS = 900;
   const LEAVE_MS = 350;
@@ -329,6 +331,10 @@
     const routeNow = () => parseRoute(win.location.pathname, win.location.search, BASE);
 
     let me = null;
+    // the households I'm in (NOD-86), and the member I am in the one this tab
+    // shows, whatever another tab or device went to
+    let homes = [];
+    let shownAs = shownBefore();
     // bumped on every render, so a slow load for a page already left is dropped
     let seq = 0;
     // the render that is a background refresh, if the latest one is
@@ -509,6 +515,43 @@
       }
     }
 
+    /** Who this tab showed before it was loaded again. */
+    function shownBefore() {
+      try {
+        return Number(win.sessionStorage.getItem(MEMBER_KEY)) || null;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function showAs(id) {
+      shownAs = id;
+      try {
+        if (id) win.sessionStorage.setItem(MEMBER_KEY, String(id));
+        else win.sessionStorage.removeItem(MEMBER_KEY);
+      } catch (e) {
+        // then a page loaded again shows the household gone to last
+      }
+    }
+
+    /** `m` is what the api says of who is signed in, or null. */
+    function meet(m) {
+      me = m;
+      // absent from a server a deploy hasn't reached yet
+      homes = (m && m.households) || [];
+      if (m) showAs(m.member.id);
+    }
+
+    /** What sets household `h` apart from my others: on its own, or after
+     *  "the one". */
+    function homeName(h) {
+      return h.partner ? `with ${h.partner.name}` : h.former ? `${h.former} left` : "just you";
+    }
+
+    function withWhom(h) {
+      return h.partner ? homeName(h) : h.former ? `that ${h.former} left` : "without a partner yet";
+    }
+
     function partnerName() {
       return me && me.partner ? me.partner.name : me && me.former ? "whoever joins" : "your partner";
     }
@@ -527,6 +570,7 @@
     /** Call the api; a failure throws an error with `status` and `code`. */
     async function api(method, path, body) {
       const init = { method, headers: { Accept: "application/json" }, credentials: "same-origin" };
+      if (shownAs) init.headers["X-Nod-Member"] = String(shownAs);
       if (method !== "GET") {
         // every post is json, even with nothing to say (handlers.rs Empty)
         init.headers["Content-Type"] = "application/json";
@@ -545,6 +589,11 @@
         data = null;
       }
       if (!res.ok) {
+        // left from somewhere else, so the page goes to one I'm in
+        if (data && data.code === "household") {
+          showAs(null);
+          me = null;
+        }
         throw failure(res.status, data && data.code, (data && data.message) || `something went wrong (${res.status})`);
       }
       return data;
@@ -586,6 +635,7 @@
           return undefined;
         }
         say(e.message);
+        if (e.code === "household") return void await go(HOME, true);
         if (["conflict", "changed", "password"].includes(e.code)) {
           me = null;
           await render();
@@ -601,6 +651,12 @@
     // Routing
     // -----------------------------------------------------------------------
 
+    /** What the browser keeps of the page shown: how deep it is, and whose it
+     *  is for someone in several households, to go back to it as them. */
+    function entry() {
+      return homes.length > 1 ? { depth, as: shownAs } : { depth };
+    }
+
     /** Open `path`. `replace` leaves no way back to a page that is done with
      *  (a used link, a sent form); nor does opening the page already open. */
     function go(path, replace) {
@@ -610,7 +666,7 @@
         places.set(depth, win.scrollY || 0);
         depth++;
       }
-      win.history[stay ? "replaceState" : "pushState"]({ depth }, "", path);
+      win.history[stay ? "replaceState" : "pushState"](entry(), "", path);
       shownAt = null;
       place = 0;
       return render();
@@ -635,17 +691,25 @@
     function onPop(e) {
       if (!leaving()) {
         // back to where they still are
-        win.history.pushState({ depth }, "", shownAt);
+        win.history.pushState(entry(), "", shownAt);
         return undefined;
       }
       places.set(depth, win.scrollY || 0);
       depth = (e.state && e.state.depth) || 0;
+      // a page is of the household it was open in
+      const as = e.state && e.state.as;
+      if (as && as !== shownAs) {
+        showAs(as);
+        me = null;
+      }
       place = places.get(depth) || 0;
       shownAt = null;
       return render();
     }
 
     function onClick(e) {
+      const menu = $("homes");
+      if (menu && menu.open && !menu.contains(e.target)) menu.open = false;
       const a = e.target.closest && e.target.closest("a[data-nav]");
       if (!a || e.defaultPrevented || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       e.preventDefault();
@@ -660,6 +724,58 @@
     function chrome(signedIn) {
       $("tabs").hidden = !signedIn || !me.partner;
       brand(signedIn);
+      homesMenu(signedIn);
+    }
+
+    /** Which household this is, next to the app's name, and the way to the
+     *  others with what waits for me there (NOD-86). For one there is
+     *  nothing to say. */
+    function homesMenu(signedIn) {
+      const before = $("homes");
+      const here = signedIn && homes.length > 1 && homes.find((h) => h.member.id === me.member.id);
+      if (!here) return before && before.remove();
+      const as = JSON.stringify([here.member.id, homes]);
+      // one that is the same stays, as it may be open
+      if (before && before.dataset.as === as) return undefined;
+      const count = (n) => (n ? el("span", { class: "count" }, String(n)) : null);
+      const names = new Set(homes.map((h) => h.member.name)).size > 1;
+      const rows = homes.map((h) => {
+        const b = el("button", { type: "button", "aria-current": h === here ? "true" : null },
+          el("span", { class: "k" }, homeName(h), names ? el("small", {}, `as ${h.member.name}`) : null), count(h.to_decide));
+        b.addEventListener("click", () => {
+          menu.open = false;
+          if (h !== here) switchTo(h.member.id, b);
+        });
+        return b;
+      });
+      const waiting = homes.reduce((t, h) => t + (h === here ? 0 : h.to_decide), 0);
+      const manage = nav(BASE + "/account", "add or leave one");
+      manage.addEventListener("click", () => {
+        menu.open = false;
+      });
+      const menu = el("details", { id: "homes", "data-as": as, open: before && before.open },
+        el("summary", { "aria-label": `household: ${homeName(here)}, switch${waiting ? `, ${waiting} to decide in others` : ""}` },
+          el("span", {}, homeName(here)), count(waiting)),
+        el("div", { class: "menu" }, rows, manage));
+      menu.addEventListener("keydown", (e) => {
+        if (e.key !== "Escape" || !menu.open) return;
+        menu.open = false;
+        menu.querySelector("summary").focus();
+      });
+      if (before) before.replaceWith(menu);
+      else doc.querySelector(".top").append(menu);
+      return undefined;
+    }
+
+    /** Go to my household where I'm `member`, on this device from now on. */
+    function switchTo(member, button) {
+      if (!leaving()) return undefined;
+      return act(async () => {
+        await api("POST", "/household/switch", { member });
+        showAs(member);
+        me = null;
+        await go(HOME);
+      }, button);
     }
 
     /** The app's name leads to the first page here, or, for someone signed
@@ -708,7 +824,16 @@
     }
 
     async function draw(quiet, mine) {
-      const route = routeNow();
+      let route = routeNow();
+      // a notification says which household it's from
+      if (route.params.has("in")) {
+        showAs(Number(route.params.get("in")) || null);
+        me = null;
+        route.params.delete("in");
+        const rest = route.params.toString();
+        win.history.replaceState(entry(), "", win.location.pathname + (rest ? "?" + rest : ""));
+        route = routeNow();
+      }
       // a refresh is of the page already named
       if (!quiet) doc.title = TITLES[route.name] ? `${TITLES[route.name]} - ${NAME}` : NAME;
       try {
@@ -717,14 +842,15 @@
         if (!me) {
           const m = await api("GET", "/me").catch((e) => {
             // the guide is for anyone (NOD-70)
-            if (route.name === "agents") return null;
+            if (route.name === "agents" && e.code !== "household") return null;
             throw e;
           });
           if (mine !== seq) return undefined;
-          me = m;
+          meet(m);
           // absent from a server a deploy hasn't reached yet
           if (m && m.to_decide !== undefined) setCount(m.to_decide);
         }
+        if (homes.length > 1 && (win.history.state || {}).as !== shownAs) win.history.replaceState(entry(), "");
         chrome(!!me);
         if (!me) return guidePage();
         // the ways in are behind someone who is in
@@ -744,6 +870,10 @@
           pushSynced = false;
           quietSeq = 0;
           return wayIn(route.name);
+        }
+        if (e.code === "household") {
+          say(e.message);
+          return go(HOME, true);
         }
         if (quiet) return undefined;
         return show(el("p", { class: "empty" }, e.message), el("p", { class: "center" },
@@ -782,6 +912,7 @@
 
     /** A new session: its page replaces the link that led to it. */
     function signedInAgain() {
+      showAs(null);
       me = null;
       pushSynced = false;
       return go(HOME, true);
@@ -791,6 +922,7 @@
       await api("POST", "/logout");
       // what they say isn't for whoever is next on this device
       clearNotes();
+      showAs(null);
       me = null;
       pushSynced = false;
     }
@@ -823,6 +955,7 @@
       chrome(false);
       // the next one to sign in may be someone else
       typed.clear();
+      showAs(null);
       if (name === "start") return startPage();
       if (name === "recover") return recoverPage();
       // sent here by an app, which is asked about next
@@ -951,8 +1084,8 @@
     async function whoIsHere() {
       if (me) return me;
       const turn = seq;
-      const m = await api("GET", "/me").catch(() => null);
-      if (turn === seq) me = m;
+      const m = await api("GET", "/me").catch((e) => (e.code === "household" ? api("GET", "/me") : null));
+      if (turn === seq) meet(m);
       return m;
     }
 
@@ -991,21 +1124,76 @@
       // the one who made the link is likely to try it
       const here = await whoIsHere();
       if (turn !== seq) return undefined;
+      if (here && info.account) return joinAsPage(token, info, here);
       if (here) {
-        return notForYou(here, here.partner ? `You share nod with ${here.partner.name} already, and an invite is for someone who isn't in it yet.`
+        return notForYou(here, here.partner && !info.own ? `You share nod with ${here.partner.name} already, and an invite is for someone who isn't in it yet.`
           // absent from a server a deploy hasn't reached yet
           : info.own === false ? `${info.from} invited you, and you have a household of your own here. To join theirs instead, delete your account, then open this link again.`
             : "This invite is for your partner. Send them the link, or sign out in account to use it here.");
       }
       const form = el("form", { class: "form", id: "join-form" }, accountFields("new"),
         el("div", { class: "form-actions" }, el("button", { class: "btn yes", type: "submit" }, "join")));
-      const wrap = door(`${info.from} would like your nod.`,
+      const wrap = invited(info, form);
+      knock(wrap, form, () => api("POST", "/join", { token, ...values(form, ["name", "username", "password"]) }), signedInAgain);
+      return show(wrap, el("div", { class: "other-way" }, el("p", {}, "Have an account already? Sign in, then open this link again to join with it."),
+        nav(BASE + "/sign-in", "sign in", { class: "btn" })));
+    }
+
+    /** The tag of an invite, with `rest` of it. */
+    function invited(info, ...rest) {
+      return door(`${info.from} would like your nod.`,
         el("p", {}, `Before buying something for themselves, ${info.from} wants to check with you first. They'll ask here, and you say yes, not now, or no.`),
         el("p", {}, `It goes both ways: ${info.from} can be your second opinion too, and each of you sets when the other asks. `,
           aboutLink("See how it works and what it keeps")),
-        form);
-      knock(wrap, form, () => api("POST", "/join", { token, ...values(form, ["name", "username", "password"]) }), signedInAgain);
-      return show(wrap);
+        rest);
+    }
+
+    /** What being in several households means, in one of which is
+     *  `partner`. */
+    function apartText(partner) {
+      return `Each household is separate, with its own requests, rules, and spending. ${partner} can't see that you're in another. You switch between them at the top of the page.`;
+    }
+
+    /** The name I go by in one more household, and my password where that
+     *  takes it. */
+    function anotherFields(password) {
+      return [field("Your name there", input({ name: "name", maxlength: "40", autocomplete: "nickname", value: me.member.name, required: true }), "what your partner there sees"),
+        password ? field("Your password", input({ name: "password", type: "password", autocomplete: "current-password", required: true })) : null];
+    }
+
+    /** What `form` of {@link anotherFields} says. */
+    function anotherValues(form) {
+      return values(form, ["name", "password"].filter((n) => form.elements[n]));
+    }
+
+    /** Go to a household I was just `added` to, once a recovery code that
+     *  came with it is saved: a partner's link can't set my password anymore,
+     *  as it would let them into the others. */
+    function enter(added) {
+      return codePage(added.recovery_code, () => {
+        showAs(added.member);
+        me = null;
+        return go(HOME, true);
+      });
+    }
+
+    /** An invite opened by `here`, who has an account to join with (NOD-86). */
+    async function joinAsPage(token, info, here) {
+      const turn = seq;
+      const { password } = await api("GET", "/invite");
+      if (turn !== seq) return undefined;
+      const form = el("form", { class: "form", id: "join-as-form" }, anotherFields(password), submitButton("join"));
+      const wrap = invited(info, el("p", {}, `You're signed in as ${here.member.username}, and join with that. ${apartText(info.from)}`), form);
+      let added;
+      knock(wrap, form, async () => {
+        added = await api("POST", "/join/as", { token, ...anotherValues(form) });
+      }, () => enter(added));
+      const out = el("button", { class: "link-btn", type: "button" }, `not ${here.member.name}? sign out`);
+      out.addEventListener("click", () => act(async () => {
+        await endSession();
+        await render();
+      }, out));
+      return show(wrap, el("p", { class: "center" }, out));
     }
 
     async function resetPage(token) {
@@ -1065,7 +1253,13 @@
         await answer(false);
         leaveFor(to);
       }, no));
-      const form = el("form", { class: "form", id: "connect-form" }, password ? field("Your nod password", password) : null,
+      const pick = homes.length > 1 ? seg("In your household", "home", homes.map((h) => [String(h.member.id), homeName(h)]), String(me.member.id)) : null;
+      if (pick) pick.addEventListener("change", () => act(async () => {
+        showAs(Number(picked(pick, "home")));
+        me = null;
+        await render();
+      }));
+      const form = el("form", { class: "form", id: "connect-form" }, pick, password ? field("Your nod password", password) : null,
         el("div", { class: "form-actions" }, no, el("button", { class: "btn yes", type: "submit" }, "allow")));
       // a long host breaks between its parts
       const host = String(app.host).split(/(?<=\.)/).flatMap((part, i) => (i ? [el("wbr"), part] : [part]));
@@ -1175,7 +1369,7 @@
     /** Whether `key` was kept on this device by whoever is signed in. */
     function kept(key) {
       try {
-        return win.localStorage.getItem(key) === String(me.member.id);
+        return (win.localStorage.getItem(key) || "").split(" ").includes(String(me.member.id));
       } catch (e) {
         return false;
       }
@@ -1183,7 +1377,9 @@
 
     function keep(key) {
       try {
-        win.localStorage.setItem(key, String(me.member.id));
+        const others = homes.map((h) => String(h.member.id)).filter((id) => id !== String(me.member.id));
+        const had = (win.localStorage.getItem(key) || "").split(" ").filter((id) => others.includes(id));
+        win.localStorage.setItem(key, [...had, me.member.id].join(" "));
       } catch (e) {
         // then it is asked again next time
       }
@@ -1577,6 +1773,7 @@
       const d = await load("/home");
       if (!d) return null;
       me = { member: d.member, partner: d.partner, former: d.former, tz: d.tz };
+      homes = homes.map((h) => (h.member.id === me.member.id ? { ...h, ...me, to_decide: d.decide.length } : h));
       chrome(true);
       setCount(d.decide.length);
       return d;
@@ -1842,7 +2039,7 @@
       try {
         const reg = pushSupported() ? await win.navigator.serviceWorker.getRegistration(HOME) : null;
         if (!reg || !reg.getNotifications) return;
-        for (const n of await reg.getNotifications()) if (!path || (n.data && n.data.url === path)) n.close();
+        for (const n of await reg.getNotifications()) if (!path || (n.data && n.data.url.split("?")[0] === path)) n.close();
       } catch (e) {
         // they can still be swiped away
       }
@@ -3040,7 +3237,7 @@
       // only, so a page drawn again stays as it is
       let cost = null;
       if (route.params.has("bought")) {
-        win.history.replaceState({ depth }, "", `${BASE}/r/${r.id}`);
+        win.history.replaceState(entry(), "", `${BASE}/r/${r.id}`);
         const drawer = wrap.querySelector('[data-drawer="bought"]');
         if (drawer) {
           drawer.hidden = false;
@@ -3052,7 +3249,7 @@
       if (cost) cost.focus();
       // and from its "edit", to the form
       if (route.params.has("edit")) {
-        win.history.replaceState({ depth }, "", `${BASE}/r/${r.id}`);
+        win.history.replaceState(entry(), "", `${BASE}/r/${r.id}`);
         shownAt = win.location.pathname;
         if (r.mine && EDITABLE.includes(r.state)) await act(() => editForm(r, wrap));
       }
@@ -3381,7 +3578,9 @@
           say(`Disconnected ${g.name}.`);
           await render();
         }, end));
-        return el("div", { class: "setting" }, el("span", { class: "k" }, g.name, el("small", {}, "used " + ago(now() - Date.parse(g.last_used)))), end);
+        // each acts in one household
+        const where = homes.length > 1 && g.here !== undefined ? (g.with ? `with ${g.with}, ` : "without a partner, ") : "";
+        return el("div", { class: "setting" }, el("span", { class: "k" }, g.name, el("small", {}, where + "used " + ago(now() - Date.parse(g.last_used)))), end);
       });
       return el("section", { class: "group", id: "agents" }, el("h2", {}, "Agents", el("small", {}, "apps that use nod for you")),
         rows.length ? el("div", { class: "panel" }, rows) : null,
@@ -3446,7 +3645,8 @@
           "Change your partner's rules, or what either of you sorts purchases into, and set a no-buy or end your partner's.",
           "Look through your history and stats, and find and mark gift ideas.",
         ]), el("p", {}, "It can't approve what you ask for, change your own rules, or touch your account. It doesn't buy anything: it only tells nod what you did."),
-        el("p", {}, "It's told to keep gifts and what you're saving for from your partner. Check what it writes before it comments for you.")),
+        el("p", {}, "It's told to keep gifts and what you're saving for from your partner. Check what it writes before it comments for you."),
+        el("p", {}, "If you're in more than one household, it acts in the one you pick when you allow it, and sees nothing of the others.")),
         part("Keeping an eye on it", list("ul", [
           "What it does is done as you. Your partner hears of it as usual, and the request's history names the app.",
           "You get a notification when an app is connected, and when one acts on what your partner asked for, changes their rules or categories, or sets or ends a no-buy.",
@@ -3556,10 +3756,86 @@
     /** What nod has about them, as files to keep (NOD-78). */
     function dataGroup() {
       const file = (ext, name, about) => el("div", { class: "setting" }, el("span", { class: "k" }, name, el("small", {}, about)),
-        el("a", { class: "btn small", href: `${API}/export.${ext}`, download: true, "aria-label": `download ${name.toLowerCase()}` }, "download"));
-      return el("section", { class: "group", id: "data" }, el("h2", {}, "Your data"), el("div", { class: "panel" },
+        el("a", { class: "btn small", href: `${API}/export.${ext}${homes.length > 1 ? `?member=${me.member.id}` : ""}`, download: true, "aria-label": `download ${name.toLowerCase()}` }, "download"));
+      return el("section", { class: "group", id: "data" }, el("h2", {}, "Your data", homes.length > 1 ? el("small", {}, "in this household") : null), el("div", { class: "panel" },
         file("csv", "What you paid", "each purchase, for a spreadsheet (csv)"),
         file("json", "Everything", "what you asked for and all that was said about it, small buys, wants, and rules (json)")));
+    }
+
+    /** The households I'm in, to switch to or add to (NOD-86). `password` is
+     *  whether that takes it, and `most` how many there can be. */
+    function homesGroup(password, most) {
+      const rows = homes.map((h) => {
+        const here = h.member.id === me.member.id;
+        const go = here ? el("span", { class: "hint" }, "this one") : el("button", { class: "btn small", type: "button", "aria-label": `switch to the one ${withWhom(h)}` }, "switch");
+        if (!here) go.addEventListener("click", () => switchTo(h.member.id, go));
+        const text = homeName(h);
+        return el("div", { class: "setting" }, el("span", { class: "k" }, text[0].toUpperCase() + text.slice(1), el("small", {}, `as ${h.member.name}`)), go);
+      });
+      const form = el("form", { class: "form", id: "another-form", hidden: true }, anotherFields(password), submitButton("start it"));
+      const open = el("button", { class: "btn small", type: "button", id: "another-btn" }, "start another household");
+      const opener = el("p", {}, open);
+      open.addEventListener("click", () => {
+        opener.hidden = true;
+        form.hidden = false;
+        form.elements.name.focus();
+      });
+      form.addEventListener("submit", (e) => {
+        e.preventDefault();
+        act(async () => enter(await api("POST", "/household/another", { ...anotherValues(form), tz: deviceTz() })), form.querySelector("[type=submit]"));
+      });
+      return el("section", { class: "group", id: "households" }, el("h2", {}, "Households"), el("div", { class: "panel" }, rows),
+        el("p", {}, rows.length > 1 ? "Each is separate, and the people in one can't see that you're in another."
+          : "You can share nod with someone else too, in a household of its own. Start one and invite them, or open their invite here. Each is separate, and the people in one can't see that you're in another."),
+        rows.length < most ? [opener, form] : el("p", { class: "hint" }, `You can be in ${most} at most.`));
+    }
+
+    /** Whether my partner can make a link that sets my password (NOD-38), in
+     *  one household; in several nobody can. */
+    function ownResetGroup(allowed, password) {
+      const p = me.partner && me.partner.name;
+      if (homes.length < 2 && !p) return null;
+      const send = async (allow, given) => {
+        await api("POST", "/account/partner-links", { allow, password: given });
+        await render();
+        say(allow ? `${p} can make you a link again.` : `${p} can't make you a link anymore.`);
+      };
+      let button = null;
+      if (homes.length < 2 && allowed) {
+        const b = el("button", { class: "btn small", type: "button", id: "links-btn" }, "turn these links off");
+        b.addEventListener("click", () => act(() => send(false), b));
+        button = el("p", {}, b);
+      } else if (homes.length < 2 && password) {
+        button = withPassword("links", "turn these links on", el("button", { class: "btn", type: "submit" }, "turn them on"), (given) => send(true, given));
+      } else if (homes.length < 2) {
+        const b = el("button", { class: "btn small", type: "button", id: "links-btn" }, "turn these links on");
+        b.addEventListener("click", () => act(() => send(true), b));
+        button = el("p", {}, b);
+      }
+      return el("section", { class: "group", id: "own-reset" }, el("h2", {}, "If you forget yours"),
+        el("p", {}, homes.length > 1 ? "You're in several households, so nobody else can make a link that sets your password: it would open all of them. Keep a recovery code."
+          : allowed ? `${p} can make a link that sets a new password for you, and you're told when they do.`
+            : `${p} can't make a link that sets a new password for you. Keep a recovery code.`), button);
+    }
+
+    /** Leave one of my households, given the password. The account stays
+     *  (NOD-86). */
+    function leaveThisGroup() {
+      const p = me.partner ? me.partner.name : null;
+      const here = withWhom(me);
+      return el("section", { class: "group", id: "leave" }, el("h2", {}, "Leave this household"),
+        el("p", {}, `This is the one ${here}. Leaving deletes everything you asked for, logged, or want in it. `,
+          p ? `${p} is told, keeps what they asked for with what you said on it, and can invite someone else. ` : "",
+          "Your account and what is in your other households stay. To delete your account, leave each of them."),
+        el("p", {}, "It can't be undone, so download what you want to keep first. ", aboutLink("What nod keeps", "#keeps")),
+        withPassword("leave", "leave this household", el("button", { class: "btn no", type: "submit" }, "leave it for good"), async (password) => {
+          await api("POST", "/account/leave", { password });
+          keepDraft(null);
+          showAs(null);
+          me = null;
+          await go(HOME, true);
+          say(`You left the household ${here}.`);
+        }));
     }
 
     /** Leave nod, given the password: what goes with the account, and what
@@ -3576,6 +3852,7 @@
           clearNotes();
           keepDraft(null);
           typed.clear();
+          showAs(null);
           me = null;
           pushSynced = false;
           setCount(0);
@@ -3587,6 +3864,10 @@
     async function accountPage() {
       const a = await load("/account");
       if (!a) return undefined;
+      if (a.households) {
+        homes = a.households;
+        homesMenu(true);
+      }
       // absent from a server a deploy hasn't reached yet
       const agents = a.agents || [];
       const name = input({ name: "name", maxlength: "40", value: a.member.name, "aria-label": "Name" });
@@ -3643,7 +3924,9 @@
       };
       const resetText = a.partner ? `make a reset link for ${a.partner.name}` : null;
       let reset = null;
-      if (a.partner && a.password) {
+      if (a.partner && a.partner_resets === false) {
+        reset = el("p", {}, `${a.partner.name} turned off links from you. Their recovery code sets a new password, or a code by email if they added an address.`);
+      } else if (a.partner && a.password) {
         reset = withPassword("reset", resetText, el("button", { class: "btn", type: "submit" }, "make the link"), makeReset);
       } else if (a.partner) {
         const button = el("button", { class: "btn small", type: "button", id: "reset-btn" }, resetText);
@@ -3651,19 +3934,22 @@
         reset = el("p", {}, button);
       }
       return show(backToMore(),
-        el("section", { class: "group first" }, el("h2", {}, "Name", el("small", {}, `signed in as ${a.member.username}`)), nameForm),
+        el("section", { class: "group first" }, el("h2", {}, "Name", el("small", {}, `${homes.length > 1 ? "in this household, " : ""}signed in as ${a.member.username}`)), nameForm),
+        // absent from a server a deploy hasn't reached yet
+        a.households ? homesGroup(a.password, a.max_households) : null,
         el("section", { class: "group" }, el("h2", {}, "Password"), pw),
         // absent from a server a deploy hasn't reached yet
         a.recovery === undefined ? null : recoveryGroup(a.recovery),
         // null too where email is off
         a.email ? emailGroup(a.email) : null,
+        a.resets === undefined ? null : ownResetGroup(a.resets, a.password),
         reset ? el("section", { class: "group" }, el("h2", {}, `${a.partner.name} forgot their password?`), reset, resetOut) : null,
         el("section", { class: "group" }, el("h2", {}, "Devices"), devices, el("p", {}, others)),
         a.agent_url ? agentsGroup(agents, a.agent_url) : null,
         el("p", { class: "center apart" }, signOut),
         dataGroup(),
         // absent from a server a deploy hasn't reached yet
-        a.former === undefined ? null : leaveGroup());
+        a.former === undefined ? null : homes.length > 1 ? leaveThisGroup() : leaveGroup());
     }
 
     // -----------------------------------------------------------------------
@@ -3724,7 +4010,7 @@
           throw e;
         }
         if (!more || mine !== looking) return;
-        win.history.replaceState({ depth }, "", path(who));
+        win.history.replaceState(entry(), "", path(who));
         shownAt = win.location.pathname + win.location.search;
         tabs[0].setAttribute("href", path("me"));
         tabs[1].setAttribute("href", path("partner"));
@@ -4172,7 +4458,16 @@
       const route = routeNow();
       if (!["mine", "decide", "request"].includes(route.name)) return undefined;
       if (!me.partner) return joined();
+      if (homes.length > 1) await countOthers();
       return untouched() ? render(true) : undefined;
+    }
+
+    /** What waits for me in my other households, as it is now. */
+    async function countOthers() {
+      const m = await load("/me").catch(() => null);
+      if (!m || !me || m.member.id !== me.member.id) return;
+      meet(m);
+      homesMenu(true);
     }
 
     /** Whether nobody is in the middle of something on the page. */
@@ -4192,7 +4487,7 @@
       try {
         const m = await load("/me");
         if (!m || !m.partner) return undefined;
-        me = m;
+        meet(m);
         say(`${m.partner.name} joined.`);
         return render();
       } catch (e) {

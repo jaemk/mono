@@ -612,7 +612,7 @@ test("nod answers when enabled, and is not mounted otherwise", async () => {
   assert.equal(manifest.start_url, "/nod");
   for (const icon of manifest.icons) await expectStatus(await c.get(icon.src), 200, icon.src);
   const script = await expectStatus(await c.get("/nod/static/app.js"), 200, "nod app.js");
-  for (const word of ["/push/subscribe", "createNod", "not-bought", "I returned it", "sameThing", "Things you want", "Getting started", "no-buy-form", "household-form", "recovery-code", "To do first", "email-reset-form", "add another item", "add category"]) assert.ok(script.includes(word), `nod app.js ${word}`);
+  for (const word of ["/push/subscribe", "createNod", "not-bought", "I returned it", "sameThing", "Things you want", "Getting started", "no-buy-form", "household-form", "recovery-code", "To do first", "email-reset-form", "add another item", "add category", "join-as-form", "another-form"]) assert.ok(script.includes(word), `nod app.js ${word}`);
   await c.json("GET", "/nod/api/push/key", {}, 401);
   await nodPage(c, "/nod/wants", "nod wants page");
   await nodPage(c, "/nod/ask?title=a%20lamp", "nod ask page");
@@ -655,6 +655,11 @@ test("nod takes new households, and recovery codes", async () => {
   await c.json("POST", "/nod/api/requests/1/todo", { json: { todo: 1, done: true } }, 401);
   await c.json("POST", "/nod/api/requests/1/not-done", { json: { todos: [1] } }, 401);
   await c.json("POST", "/nod/api/categories", { json: { who: "me", add: ["garden"] } }, 401);
+  // several households are for someone signed in
+  await c.json("POST", "/nod/api/household/another", { json: { name: "Acceptance", tz: "UTC" } }, 401);
+  await c.json("POST", "/nod/api/household/switch", { json: { member: 1 } }, 401);
+  await c.json("POST", "/nod/api/join/as", { json: { token: "acceptance", name: "Acceptance" } }, 401);
+  await c.json("POST", "/nod/api/account/partner-links", { json: { allow: true } }, 401);
 });
 
 test("nod tells agents how to connect, and lets none in without that", async () => {

@@ -21,7 +21,8 @@ function worker({ fetch = async () => ({ ok: true, json: async () => ({ notifica
     skipWaiting: () => calls.push("skipWaiting"),
     fetch: async (url, init) => {
       calls.push(`fetch ${url} ${init.credentials}`);
-      if (init.method === "POST") posts.push({ url, type: init.headers["Content-Type"], body: JSON.parse(init.body) });
+      const member = init.headers["X-Nod-Member"];
+      if (init.method === "POST") posts.push({ url, type: init.headers["Content-Type"], body: JSON.parse(init.body), ...(member ? { member } : {}) });
       return fetch(url);
     },
     // copied out of the worker's realm, so deepEqual compares plain objects
@@ -212,6 +213,29 @@ test("a button that fails says why, and a tap goes to the request", async () => 
     assert.equal(sw.shown[0].actions, undefined);
     assert.deepEqual(sw.shown[0].data, { url: "/nod/r/4" });
   }
+});
+
+test("someone in several households is told which one it's from, and answers in it (NOD-86)", async () => {
+  const decide = { price_cents: 4500, price: "$45", version: 71 };
+  const got = worker({ fetch: async () => ({ ok: true, json: async () => ({ notifications: [
+    { id: 9, request_id: 4, title: "Alex asked for a lamp", body: "$45", url: "/nod/r/4", decide, member: 1, with: "Alex" },
+    { id: 10, title: "No-buy starts", body: "Until Jan 4.", url: "/nod/no-buy", member: 7, with: "Sam" },
+    { id: 11, title: "Time to decide", body: "", url: "/nod/r/5", member: 7, with: "Sam" },
+    // nobody to name in one that a partner left
+    { id: 12, title: "Alex left nod", body: "", url: "/nod", member: 1, with: "" },
+    // and nothing to say for someone in one household
+    { id: 13, title: "Your month", body: "$45", url: "/nod/stats", member: 1, with: null },
+  ] }) }) });
+  await got.fire("push");
+  assert.deepEqual(got.shown.map((n) => [n.body, n.data.url]), [["$45", "/nod/r/4?in=1"], ["Until Jan 4. (with Sam)", "/nod/no-buy?in=7"],
+    ["(with Sam)", "/nod/r/5?in=7"], ["", "/nod?in=1"], ["$45", "/nod/stats"]]);
+
+  const lamp = async () => ({ ok: true, json: async () => ({ title: "Lamp", requester: "Alex" }) });
+  let sw = await press("yes", lamp, got.shown[0].data);
+  assert.deepEqual(sw.posts, [{ url: "/nod/api/requests/4/decide", type: "application/json", member: "1", body: { decision: "yes", price_cents: 4500, version: 71 } }]);
+  assert.equal(sw.shown[0].data.url, "/nod/r/4?in=1");
+  sw = await press("undo", lamp, sw.shown[0].data);
+  assert.equal(sw.posts[0].member, "1");
 });
 
 test("a push with nothing new shows nothing", async () => {

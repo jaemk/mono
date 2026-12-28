@@ -146,8 +146,9 @@ pub async fn release(conn: &mut PgConnection, now: Timestamp) -> Result<u64> {
     .rows_affected())
 }
 
-/// A notification's json, over a row `n` of `notifications`. `price_cents`
-/// is that of the request it asks the member to decide on, while it still
+/// A notification's json, over a row `n` of `notifications`. `member` is who
+/// it is for, and `with` their partner's name there, or nothing without one, if
+/// they are in other households too (NOD-86). `price_cents` is that of the request it asks the member to decide on, while it still
 /// waits for them under the title that the notification ends with (NOD-43),
 /// `version` which one of it that is, and `let_go_cents` that of their own request
 /// done cooling off or back from later, while they can still let it go
@@ -158,7 +159,12 @@ pub async fn release(conn: &mut PgConnection, now: Timestamp) -> Result<u64> {
 /// an answer (NOD-57), as `keeping` is for something to return soon (NOD-61).
 pub const NOTE_JSON: &str = concat!(
     "jsonb_build_object(
-    'id', n.id, 'kind', n.kind, 'request_id', n.request_id, 'title', n.title,
+    'id', n.id, 'member', n.member_id, 'with', (
+        SELECT coalesce(p.name, '') FROM members m LEFT JOIN members p
+            ON p.household_id = m.household_id AND p.id <> m.id AND p.left_at IS NULL
+        WHERE m.id = n.member_id AND (m.account_id IS NOT NULL
+            OR EXISTS (SELECT 1 FROM members o WHERE o.account_id = m.id))),
+    'kind', n.kind, 'request_id', n.request_id, 'title', n.title,
     'body', n.body, 'url', n.url, 'created', n.created,
     'price_cents', CASE WHEN n.kind IN ('waiting', 'nudge', 'back', 'done') THEN (
         SELECT r.price_cents FROM requests r
@@ -217,20 +223,22 @@ pub fn with_buttons(mut notes: Value) -> Value {
     notes
 }
 
-/// The member's unseen notifications, oldest first, marked seen as they are
-/// handed over (NOD-28).
-pub async fn take_unseen(db: &DbPool, member: i64) -> Result<Value> {
+/// The unseen notifications of an account, in all of its households, oldest
+/// first, marked seen as they are handed over (NOD-28).
+pub async fn take_unseen(db: &DbPool, account: i64) -> Result<Value> {
     let v: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         "WITH taken AS (
              UPDATE notifications SET seen = true
              WHERE id IN (SELECT id FROM notifications
-                          WHERE member_id = $1 AND NOT seen AND hold_until IS NULL
+                          WHERE member_id IN (
+                                  SELECT id FROM members WHERE id = $1 OR account_id = $1)
+                              AND NOT seen AND hold_until IS NULL
                           ORDER BY id LIMIT $2)
              RETURNING *
          )
          SELECT coalesce(jsonb_agg({NOTE_JSON} ORDER BY n.id), '[]') FROM taken n"
     )))
-    .bind(member)
+    .bind(account)
     .bind(FETCH_LIMIT)
     .fetch_one(db)
     .await?;
