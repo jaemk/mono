@@ -6332,9 +6332,9 @@ async fn test_a_device_hears_of_every_household() {
     assert_eq!(notes(&laptop).await.len(), 2);
     // nobody to name once a partner left, and still not the only household
     leave(&alex, "password2").await.assert_status_ok();
-    let n = notes(&james).await;
-    assert_eq!(n[0]["member"], first);
-    assert_eq!(n[0]["with"], "");
+    let left = notes(&james).await.pop().unwrap();
+    assert_eq!(left["member"], first);
+    assert_eq!(left["with"], "", "{left}");
 
     // it stays subscribed when the account moves to the other household
     let body = json!({ "password": "password1" });
