@@ -130,7 +130,7 @@ const hostTest = HOSTS ? test : test.skip;
 
 const SITES = [
   "https://kominick.com/komino",
-  "https://detente.kominick.com",
+  "https://detente.sh",
   "https://needanod.com",
   "https://kominick.com/tick",
   "https://kominick.com/santa-run/2026",
@@ -767,7 +767,7 @@ test("nod answers at the root of its own host", { skip: !HOSTS }, async () => {
 // ---------------------------------------------------------------------------
 
 test("detente answers on its host when enabled", { skip: !HOSTS }, async (t) => {
-  const c = new Client("https://detente.kominick.com");
+  const c = new Client("https://detente.sh");
   let me;
   try {
     me = await c.get("/api/me");
@@ -813,8 +813,21 @@ test("detente answers on its host when enabled", { skip: !HOSTS }, async (t) => 
   assert.equal(login.status, 303);
   const to = new URL(login.headers.get("location"));
   assert.equal(to.origin + to.pathname, "https://github.com/login/oauth/authorize");
-  assert.equal(to.searchParams.get("redirect_uri"), "https://detente.kominick.com/callback");
+  assert.equal(to.searchParams.get("redirect_uri"), "https://detente.sh/callback");
   assert.match(await expectStatus(await c.get("/status"), 200, "detente status"), /"signed_in":/);
+
+  // Its addresses of before lead here (DWEB-151): a browser by a page, which shows what it keeps there.
+  const page = "/pr/jaemk/mono/1?commit=abc1234";
+  for (const host of ["detente.kominick.com", "www.detente.sh"]) {
+    const was = await new Client(`https://${host}`).get(page);
+    assert.equal(was.headers.get("location"), `https://detente.sh${page}`, host);
+    await expectStatus(was, 308, host);
+  }
+  const before = new Client("https://detente.kominick.com");
+  const leading = await before.get(page, { headers: { accept: "text/html" } });
+  assert.match(await expectStatus(leading, 200, "detente's old host"), /href="https:\/\/detente\.sh\/pr\/jaemk\/mono\/1\?commit=abc1234"/);
+  assert.match(await expectStatus(await before.get("/sw.js"), 200, "its worker"), /unregister/);
+  await expectStatus(await before.get("/api/me"), 410, "its api");
 });
 
 // ---------------------------------------------------------------------------

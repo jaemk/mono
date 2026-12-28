@@ -3,6 +3,7 @@ use axum::{
     extract::{FromRequestParts, Path, Query, State as AxumState},
     http::{
         header, request::Parts, HeaderMap, HeaderName, HeaderValue, Method, Request, StatusCode,
+        Uri,
     },
     middleware::{from_fn_with_state, Next},
     response::{IntoResponse, Redirect, Response},
@@ -39,6 +40,7 @@ mod changed;
 mod editing;
 mod finding;
 mod inbox;
+mod moved;
 mod opening;
 mod past;
 mod runs;
@@ -87,10 +89,8 @@ pub fn init(config: Config) -> Result<State, String> {
 }
 
 pub fn router(state: State) -> Router {
-    let set = |name: HeaderName, value| {
-        SetResponseHeaderLayer::if_not_present(name, HeaderValue::from_static(value))
-    };
-    Router::new()
+    let version = HeaderValue::from_static(VERSION.as_str());
+    let site = Router::new()
         .route("/", get(first))
         .route("/about", get(about))
         .route(
@@ -219,16 +219,39 @@ pub fn router(state: State) -> Router {
             get(milestones),
         )
         .layer(from_fn_with_state(state.clone(), nothing_here))
-        .layer(tower_http::compression::CompressionLayer::new())
-        .layer(set(header::CACHE_CONTROL, "private, no-store"))
+        .layer(tower_http::compression::CompressionLayer::new());
+    guarded(site)
+        .layer(SetResponseHeaderLayer::if_not_present(
+            VERSION_HEADER,
+            version,
+        ))
+        .with_state(state)
+}
+
+/// `site`, saying what a browser may do with its answers (DWEB-3).
+fn guarded<S: Clone + Send + Sync + 'static>(site: Router<S>) -> Router<S> {
+    let set = |name: HeaderName, value| {
+        SetResponseHeaderLayer::if_not_present(name, HeaderValue::from_static(value))
+    };
+    site.layer(set(header::CACHE_CONTROL, "private, no-store"))
         .layer(set(header::CONTENT_SECURITY_POLICY, POLICY))
         .layer(set(header::REFERRER_POLICY, "no-referrer"))
         .layer(set(header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
         // The session cookie is only sent over https; this keeps the first request there too.
         .layer(set(header::STRICT_TRANSPORT_SECURITY, "max-age=31536000"))
         .layer(set(HeaderName::from_static("x-robots-tag"), "noindex"))
-        .layer(set(VERSION_HEADER, VERSION.as_str()))
-        .with_state(state)
+}
+
+/// `others`, with the site on its host, and that host with `www.` and those it was on before
+/// leading there (DWEB-2, DWEB-151). Each is made `with` what the others already have.
+pub fn on_hosts(others: Router, state: State, with: impl Fn(Router) -> Router) -> Router {
+    let (host, origin) = (state.config.host(), state.config.origin.clone());
+    let others = state.config.moved_from.iter().fold(others, |others, was| {
+        by_host(others, was.clone(), with(moved::router(&origin)))
+    });
+    let www = Router::new().fallback(move |uri: Uri| async move { moved::on(&origin, &uri) });
+    let others = by_host(others, format!("www.{host}"), with(www));
+    by_host(others, host, with(router(state)))
 }
 
 /// `others`, with requests to the site's host answered by the site alone (DWEB-2).
@@ -779,14 +802,16 @@ fn page_error(status: StatusCode, said: &str, again: &str) -> Response {
     page_said(status, said, (again, "Try again"))
 }
 
+/// `text` for a page's HTML, or an attribute of it.
+fn escaped(text: &str) -> String {
+    let text = text.replace('&', "&amp;").replace('<', "&lt;");
+    text.replace('"', "&quot;").replace("{{", "{&#123;")
+}
+
 /// A page saying `said`, with a button that leads to an address and is labeled.
 fn page_said(status: StatusCode, said: &str, (to, label): (&str, &str)) -> Response {
     let html = [(header::CONTENT_TYPE, "text/html; charset=utf-8")];
     // What was asked for can be in either.
-    let escaped = |text: &str| {
-        let text = text.replace('&', "&amp;").replace('<', "&lt;");
-        text.replace('"', "&quot;").replace("{{", "{&#123;")
-    };
     let page = include_str!("../assets/error.html")
         .replace("{{said}}", &escaped(said))
         .replace("{{label}}", label)

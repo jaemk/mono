@@ -204,10 +204,9 @@ fn pages(name: &str, files: Router) -> Router<AppState> {
 
 /// `app`, with detente answering on its own host, where none of the others are (DWEB-2).
 pub fn with_detente(app: Router, state: detente::State) -> Router {
-    let host = state.config.host();
-    let site = detente::service::router(state)
-        .layer(axum_middleware::from_fn(middleware::trace_middleware));
-    detente::service::by_host(app, host, site)
+    detente::service::on_hosts(app, state, |site| {
+        site.layer(axum_middleware::from_fn(middleware::trace_middleware))
+    })
 }
 
 /// `app`, with nod also answering on its own host, if it has one, where none of the others are.

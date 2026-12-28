@@ -33,13 +33,11 @@ let wrong;
 before(async () => { browser = await chromium.launch({ executablePath: process.env.CHROME || undefined }); });
 after(() => browser?.close());
 
-beforeEach(async () => {
-  hub = await github();
-  const port = await freePort();
-  origin = `http://localhost:${port}`;
+/** Starts the site on `port`, as the one at `origin`, which was at the hosts `before`. */
+async function serve(port, before = "") {
   site = spawn(process.env.SERVE, [`127.0.0.1:${port}`], {
     env: {
-      DETENTE_ORIGIN: origin, DETENTE_GITHUB_CLIENT_ID: "app", DETENTE_GITHUB_CLIENT_SECRET: "secret",
+      DETENTE_ORIGIN: origin, DETENTE_MOVED_FROM: before, DETENTE_GITHUB_CLIENT_ID: "app", DETENTE_GITHUB_CLIENT_SECRET: "secret",
       DETENTE_SESSION_KEY: "0123456789abcdef0123456789abcdef", DETENTE_GITHUB_APP_SLUG: "detente-app",
       DETENTE_GITHUB_URL: hub.url, DETENTE_GITHUB_API: hub.url,
     },
@@ -50,11 +48,18 @@ beforeEach(async () => {
     site.once("error", failed);
     site.once("exit", (code) => failed(new Error(`the server stopped: ${code}`)));
   });
+}
+
+beforeEach(async () => {
+  hub = await github();
+  const port = await freePort();
+  origin = `http://localhost:${port}`;
+  await serve(port);
   context = await browser.newContext(devices["iPhone 14"]);
   context.setDefaultTimeout(15_000);
   page = await context.newPage();
   // Pictures are of the real GitHub, which is not asked.
-  await page.route((url) => ![origin, hub.url].includes(url.origin), (route) => route.abort());
+  await page.route((url) => url.origin !== hub.url && !url.hostname.endsWith("localhost"), (route) => route.abort());
   wrong = [];
   page.on("pageerror", (error) => wrong.push(error.message));
   page.on("console", (said) => {
@@ -128,6 +133,42 @@ test("a list gone back to is read again where it was left", async () => {
   await page.evaluate(() => { window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })); });
   await page.waitForFunction((old) => !old.isConnected && document.querySelector("a.row"), row);
   assert.equal(await page.evaluate(() => window.scrollY), 90);
+  assert.deepEqual(wrong, []);
+});
+
+test("the site's address of before leads to the one it has now", async () => {
+  const where = `/pr/${hub.repo}/${hub.pull.number}`;
+  const { port } = new URL(origin);
+  const [before, now] = [`http://before.localhost:${port}`, origin];
+  site.kill();
+  await new Promise((gone) => { site.once("exit", gone); });
+  origin = before;
+  await serve(port);
+  await signIn(where);
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  // Its worker opens the kept app from now on.
+  await page.reload();
+  await page.waitForFunction(() => navigator.serviceWorker.controller);
+  const review = page.locator("#review");
+  await review.locator("textarea").fill("Not sent yet");
+
+  site.kill();
+  await new Promise((gone) => { site.once("exit", gone); });
+  origin = now;
+  await serve(port, "before.localhost");
+  await page.goto(before + where, { waitUntil: "commit" });
+  const kept = page.locator("#texts textarea");
+  await kept.waitFor();
+  assert.equal(await kept.inputValue(), "Not sent yet");
+  assert.equal(await page.evaluate(async () => (await navigator.serviceWorker.getRegistrations()).length + (await caches.keys()).length), 0);
+  // It is there until it is dropped.
+  await page.reload();
+  await button("Delete these and go").click();
+  await page.waitForURL(now + where);
+  await page.locator("a.button", { hasText: "Sign in" }).first().waitFor();
+
+  await page.goto(`${before}${where}?commit=abc1234#discussion_r1`, { waitUntil: "commit" });
+  await page.waitForURL(`${now}${where}?commit=abc1234#discussion_r1`);
   assert.deepEqual(wrong, []);
 });
 

@@ -1177,6 +1177,9 @@ test("the first page lists what waits for review, and opens any other", async ()
   assert.equal(top.textContent, "detente");
   const foot = view.querySelector("footer");
   assert.match(foot.textContent, /Signed in as me.*Choose the repositories shown.*Sign out/);
+  const desktop = [...foot.querySelectorAll("a")].find((a) => a.textContent === "Install the desktop app");
+  assert.equal(desktop.href, "https://jaemk.github.io/detente/guide/install.html");
+  assert.equal(desktop.target, "_blank");
   // Coming back to the list after a while reads it again; a short while does not.
   const before = asked.length;
   made.resumed(60e3);

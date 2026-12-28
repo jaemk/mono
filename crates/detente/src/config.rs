@@ -6,6 +6,8 @@ pub struct Config {
     pub enabled: bool,
     /// The site's origin, whose host is the one it answers on.
     pub origin: String,
+    /// Hosts the site was on before, whose pages lead to the same ones here (DWEB-151).
+    pub moved_from: Vec<String>,
     /// The GitHub App's client id and secret.
     pub client_id: String,
     pub client_secret: String,
@@ -26,22 +28,26 @@ pub struct Config {
     pub api_url: String,
 }
 
+/// What the variable `name` lists, with commas between, in lowercase.
+fn listed(name: &str) -> Vec<String> {
+    let all = env_or(name, "").to_ascii_lowercase();
+    let parts = all.split(',').map(|part| part.trim().to_owned());
+    parts.filter(|part| !part.is_empty()).collect()
+}
+
 impl Config {
     pub fn load() -> Self {
         Self {
             enabled: env_or("DETENTE_ENABLED", "false") == "true",
             origin: env_or("DETENTE_ORIGIN", "http://localhost:3000"),
+            moved_from: listed("DETENTE_MOVED_FROM"),
             client_id: env_or("DETENTE_GITHUB_CLIENT_ID", ""),
             client_secret: env_or("DETENTE_GITHUB_CLIENT_SECRET", ""),
             oauth_client_id: env_or("DETENTE_OAUTH_CLIENT_ID", ""),
             oauth_client_secret: env_or("DETENTE_OAUTH_CLIENT_SECRET", ""),
             app_slug: env_or("DETENTE_GITHUB_APP_SLUG", ""),
             session_key: env_or("DETENTE_SESSION_KEY", ""),
-            allowed_users: env_or("DETENTE_ALLOWED_USERS", "")
-                .split(',')
-                .map(|u| u.trim().to_ascii_lowercase())
-                .filter(|u| !u.is_empty())
-                .collect(),
+            allowed_users: listed("DETENTE_ALLOWED_USERS"),
             github_url: env_or("DETENTE_GITHUB_URL", "https://github.com"),
             api_url: env_or("DETENTE_GITHUB_API", "https://api.github.com"),
         }

@@ -1446,6 +1446,7 @@ fn config(origin: &str) -> Config {
     Config {
         enabled: true,
         origin: origin.into(),
+        moved_from: Vec::new(),
         client_id: "Iv1.test".into(),
         client_secret: "secret".into(),
         oauth_client_id: String::new(),
@@ -1528,6 +1529,60 @@ async fn the_site_is_on_its_own_host_and_nothing_else_is() {
     for host in ["kominick.com", "detente.example.evil.com"] {
         let page = server.get("/").add_header("host", host).await;
         assert_eq!(page.text(), "others", "{host}");
+    }
+}
+
+/// DWEB-151
+#[tokio::test]
+async fn a_host_of_before_leads_to_the_one_now() {
+    let others = Router::new().fallback(|| async { "others" });
+    let state = service::init(Config {
+        moved_from: vec!["before.example".into(), "first.example".into()],
+        ..config("https://detente.example")
+    });
+    let server = TestServer::new(service::on_hosts(others, state.ok().unwrap(), |site| site));
+    let at = |host: &'static str, path: &str| server.get(path).add_header("host", host);
+    let page = "/pr/o/r/7?commit=abc1234&q=%22%3Cb%3E";
+    for host in ["before.example", "First.Example:443", "www.detente.example"] {
+        let there = at(host, page).await;
+        there.assert_status(StatusCode::PERMANENT_REDIRECT);
+        assert_eq!(location(&there), format!("https://detente.example{page}"));
+    }
+
+    // A browser gets a page, as it may keep something there.
+    let html = "text/html,application/xhtml+xml,*/*;q=0.8";
+    let there = at("before.example", page).add_header("accept", html).await;
+    there.assert_status_ok();
+    let to = "https://detente.example/pr/o/r/7?commit=abc1234&amp;q=%22%3Cb%3E";
+    assert!(there.text().contains(&format!("href=\"{to}\"")));
+    assert!(!there.text().contains("{{"), "{}", there.text());
+    let policy = there.header("content-security-policy");
+    assert!(policy.to_str().unwrap().contains("script-src 'self';"));
+
+    // What that page and the app that is still open there ask for.
+    for (path, has) in [
+        ("/moved.js", "localStorage"),
+        ("/sw.js", "unregister"),
+        ("/app.css", ".landing"),
+        ("/icon.svg", "<svg"),
+    ] {
+        let file = at("before.example", path).await;
+        file.assert_status_ok();
+        assert!(file.text().contains(has), "{path}");
+    }
+    let refused = at("before.example", "/api/me").await;
+    refused.assert_status(StatusCode::GONE);
+    let said = "detente is at detente.example now: load this page again to go there.";
+    assert_eq!(refused.json::<Value>()["error"], said);
+    let sent = server
+        .post("/api/viewed")
+        .add_header("host", "before.example");
+    sent.await.assert_status(StatusCode::GONE);
+
+    let site = at("detente.example", "/search").await;
+    assert!(site.text().contains("/app.js"));
+    for host in ["kominick.example", "www.before.example"] {
+        assert_eq!(at(host, "/").await.text(), "others", "{host}");
     }
 }
 
@@ -4745,6 +4800,7 @@ async fn the_first_page_says_what_the_site_is_until_signed_in() {
     let landing = server.get("/").await;
     let text = landing.text();
     assert!(text.contains("href=\"/login\"") && text.contains("href=\"/about\""));
+    assert!(text.contains("/detente/guide/install.html\">Install the desktop app</a>"));
     assert!(
         !text.contains("with=oauth"),
         "no OAuth app is set (DWEB-48)"
@@ -4759,6 +4815,7 @@ async fn the_first_page_says_what_the_site_is_until_signed_in() {
     }
     let about = server.get("/about").await.text();
     assert!(about.contains("What is stored") && about.contains("settings/apps/authorizations"));
+    assert!(about.contains("Why it exists"));
     for page in [&text, &about] {
         assert!(
             page.contains("no database") && page.contains("log") && page.contains("IP address")

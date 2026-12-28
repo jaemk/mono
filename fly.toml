@@ -48,7 +48,9 @@ primary_region = "ewr"
   # who emailed codes are from; nothing is sent until NOD_RESEND_API_KEY is set
   NOD_EMAIL_FROM = "Need a Nod <nod@notifications.needanod.com>"
   # served once bin/detente-setup.sh sets DETENTE_ENABLED=true with the secrets
-  DETENTE_ORIGIN = "https://detente.kominick.com"
+  DETENTE_ORIGIN = "https://detente.sh"
+  # where it was before, whose pages lead to the same ones at DETENTE_ORIGIN
+  DETENTE_MOVED_FROM = "detente.kominick.com"
   # the examples are at kominick.com/strata/ until bin/strata-setup.sh sets
   # STRATA_ENABLED=true with the secrets
   STRATA_ORIGIN = "https://strata.kominick.com"

@@ -1,4 +1,4 @@
-// Draws the pages of detente.kominick.com on a phone (or a `small` one, or `wide`) from
+// Draws the pages of detente.sh on a phone (or a `small` one, or `wide`) from
 // fixture.json, a public pull request cut short, so a change to them can be looked at. On a
 // phone it says what does not fit (layout.cjs), and fails. Run by bin/detente-shots.sh:
 //   node shots.cjs OUT_DIR [light|dark] [phone|small|turned|wide]
