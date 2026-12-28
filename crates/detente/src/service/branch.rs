@@ -19,9 +19,11 @@ pub async fn merge(
     state: &State,
     token: &str,
     named: &Named,
+    into: Option<&str>,
     sent: Value,
     tidy: bool,
 ) -> Result<Value, github::Error> {
+    still_into(state, token, named, into).await?;
     let (state, token, named) = (state.clone(), token.to_owned(), named.clone());
     to_the_end(async move {
         let path = format!("{}/pulls/{}/merge", named.repo_path(), named.number);
@@ -34,6 +36,25 @@ pub async fn merge(
         Ok(merged)
     })
     .await
+}
+
+/// Refuses when `named` is opened into another branch than `into`, the one its page showed: GitHub
+/// checks only the commit that is merged.
+pub async fn still_into(
+    state: &State,
+    token: &str,
+    named: &Named,
+    into: Option<&str>,
+) -> Result<(), github::Error> {
+    let Some(into) = into else { return Ok(()) };
+    let read = github::graphql(state, token, github::INTO, named.variables()).await?;
+    match read["repository"]["pullRequest"]["baseRefName"].as_str() {
+        Some(now) if now == into => Ok(()),
+        Some(now) => Err(github::Error::Held(format!(
+            "It is opened into {now} now, not into {into}. Reload to see what it changes there."
+        ))),
+        None => Err(github::Error::NotFound),
+    }
 }
 
 /// Deletes the branch of `named`, merged or closed before.

@@ -550,9 +550,12 @@
   const LOST = "No answer came from the site. This may have gone through: look before you try again.";
   /** The error of an answer that did not come, as `said`, which is `unsure` where what was sent may have been done. */
   const silent = (said) => Object.assign(new Error(said), { unsure: said === LOST });
+  /** Who is signed in as this page has it, once that is known. */
+  let sentAs = "";
   const send = (path, body, lost = path === "/api/preview" ? UNREACHED : LOST) => underway(reach(path, {
     method: "POST",
-    headers: { accept: "application/json", "content-type": "application/json" },
+    // Another can have signed in since, in another tab.
+    headers: { accept: "application/json", "content-type": "application/json", ...(sentAs && { "x-detente-login": sentAs }) },
     body: JSON.stringify(body),
   }, lost).then((answer) => {
     // What the reader does to the page shown is no news to them (DWEB-62).
@@ -568,6 +571,8 @@
       return {};
     });
     if (answer.ok) return body;
+    // What is between the site and the browser gave up on it, and the site may go on.
+    if (lost === LOST && answer.status >= 500 && !body.error) throw silent(lost);
     // The site says what is wrong of what it understood.
     const said = outdated ? "detente was updated since this page was opened: refresh it" : `the server said ${answer.status}`;
     const error = new Error(body.error || said);
@@ -2277,7 +2282,7 @@
     const ask = (row, some, run, there = false) => {
       const [one, more] = some;
       const puts = some.map((s) => [!there && el("div", { class: "small" }, `${s.path}, ${spot(s)}${s.text ? "" : ", removed"}`),
-        s.text && el("pre", { class: "put" }, s.text)]);
+        s.text && el("pre", { class: "put" }, bared(s.text)), s.text && hides(s.text.split("\n"))]);
       sure(row, more ? `Commit these ${some.length} suggestions?` : one.text ? `Put this in place of ${spot(one)}?` : `Remove ${spot(one)}?`,
         "Commit", run, el("div", { class: "puts" }, puts));
     };
@@ -3619,11 +3624,11 @@
       const run = (method, said, tidy) => {
         const doing = queues ? "Adding to the merge queue..." : worded("Merging", several ? `${stacked.count} pull requests` : commits, "into", `${base}...`);
         const what = { doing, count: stacked?.count, tidy };
-        const commit = page.tip || pull.headRefOid;
+        const [commit, onto] = [page.tip || pull.headRefOid, pull.baseRefName];
         through(what, async () => {
-          if (stacked) return { how: await follow(await send(`${page.api}/stack`, { action: "merge", method, commit, ...said, ...(anyway ? { bypass: true } : {}) }), what) };
+          if (stacked) return { how: await follow(await send(`${page.api}/stack`, { action: "merge", method, commit, into: onto, ...said, ...(anyway ? { bypass: true } : {}) }), what) };
           // The branch goes with it there, so also when this page is left meanwhile.
-          return { how: "merged", ...await send(`${page.api}/act`, { action: "merge", method, commit, ...said, ...(tidy && { tidy }) }) };
+          return { how: "merged", ...await send(`${page.api}/act`, { action: "merge", method, commit, into: onto, ...said, ...(tidy && { tidy }) }) };
         });
         body.scrollIntoView?.({ block: "nearest" });
       };
@@ -3822,6 +3827,12 @@
       tell("New commits were pushed. ");
       for (const draw of page.parts) draw();
     };
+    /** Has the reader told that it is opened into another branch than the page shows. */
+    page.retargeted = (into) => {
+      if (over) return;
+      over = true;
+      tell(`It is opened into ${into} now. `);
+    };
     // The state told of, until the page shows it itself.
     let told = null;
     page.parts.push(() => {
@@ -3849,6 +3860,10 @@
         if (!acts && ![state, page.pull.state].includes(now.state)) {
           [over, told] = [true, now.state];
           tell(`It was ${now.state === "OPEN" ? "reopened" : now.state.toLowerCase()}. `);
+          return;
+        }
+        if (!acts && now.baseRefName && now.baseRefName !== page.pull.baseRefName) {
+          page.retargeted(now.baseRefName);
           return;
         }
         // Known once the conversation is here. What the reader said from elsewhere is no news.
@@ -4333,6 +4348,7 @@
   let whoIs = null;
   const account = () => {
     whoIs = whoIs || ask("/api/who").then((signedIn) => {
+      sentAs = signedIn.login || "";
       try { window.localStorage.setItem("detente:who", JSON.stringify(signedIn)); } catch { /* not kept */ }
       return signedIn;
     }, (error) => {
@@ -5535,9 +5551,10 @@
         const [from, to] = [spot(side, Number(start)), spot(side, Number(line))];
         const gone = from < 0 || to < 0;
         // Those numbers can be other lines now, after a push.
-        const other = !gone && code !== undefined && code !== codeOf(from, to);
+        // One kept before all its lines were has the first and the last.
+        const other = !gone && ((code !== undefined && ![codeOf(from, to), `${rows[from].text}\n${rows[to].text}`].includes(code)) || hunk(from) !== hunk(to));
         // What has no place in these changes is kept, and is under all of them.
-        if (page.read && (gone || other || hunk(from) !== hunk(to) || drafting(from))) continue;
+        if (page.read && (gone || other || drafting(from))) continue;
         if (gone || other || drafting(from)) {
           // Its lines are gone, or another's box is open on them: the text is not.
           const forget = () => page.writing.of(name).set("");
@@ -5560,8 +5577,8 @@
     }
 
     const lineAt = new Map();
-    /** What the first and last of rows `from` to `to` say, to tell whether they are still the same. */
-    const codeOf = (from, to) => `${rows[from].text}\n${rows[to].text}`;
+    /** What the lines of rows `from` to `to` on their side say, to tell whether they are still the same. */
+    const codeOf = (from, to) => rows.slice(from, to + 1).filter((row) => row.kind !== (sideOf(rows[from]) === "LEFT" ? "+" : "-")).map((row) => row.text).join("\n");
     /** The open boxes, each commenting on lines `from` to `to` of `side` (row indexes). */
     const drafts = new Set();
     /** The one open on row `i`'s side of its hunk, if any. */
@@ -5668,7 +5685,8 @@
     const marker = el("button", { type: "button", class: "mark" });
     /** Marks the file viewed on GitHub, or not, closing one that is. */
     async function mark(to, here = false) {
-      await send("/api/viewed", { pull: page.pull.id, path: file.path, viewed: to });
+      if (to && page.moved) throw new Error("New commits were pushed: reload to mark what they changed.");
+      await send("/api/viewed", { pull: page.pull.id, path: file.path, viewed: to, ...(to && { commit: page.tip || page.pull.headRefOid }) });
       viewed = to;
       page.viewed?.[viewed ? "add" : "delete"](file.path);
       page.stale?.delete(file.path);
@@ -6537,7 +6555,14 @@
       return asked[n];
     };
     /** A page of the files, asked for again after it failed. */
-    const filesOf = (n) => askFiles(n).catch((error) => {
+    const filesOf = (n) => askFiles(n).then((files) => {
+      // GitHub gives the changes of the newest commit, which may not be the one the page is of.
+      if (files.some(({ at }) => at && ![pull.headRefOid, page.tip].includes(at))) {
+        page.check();
+        throw new Error("The branch changed while this was read.");
+      }
+      return files;
+    }).catch((error) => {
       asked[n] = null;
       throw error;
     });
@@ -6601,6 +6626,7 @@
         // GitHub does not have the commit made here yet.
         else if (now.headRefOid === pull.headRefOid) unknown();
         else if (!page.committing) page.pushed();
+        if (now.baseRefName !== pull.baseRefName) page.retargeted(now.baseRefName);
       }
       for (const draw of page.parts) draw();
       if (pull.stackEntry) readStack(page);
