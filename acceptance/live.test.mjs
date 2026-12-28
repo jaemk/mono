@@ -623,8 +623,9 @@ test("nod answers when enabled, and is not mounted otherwise", async () => {
 
 test("nod takes new households, and recovery codes", async () => {
   const c = new Client();
-  // a username too short to be one, so nothing is created
-  const resp = await c.post("/nod/api/household", { json: { username: "x", password: "acceptance-run", name: "Acceptance", tz: "UTC" } });
+  // a username too short to be one, so nothing is created and no code is sent
+  const bad = { username: "x", password: "acceptance-run", name: "Acceptance", tz: "UTC" };
+  const resp = await c.post("/nod/api/household", { json: { ...bad, email: "nobody@example.com" } });
   if (resp.status === 404) {
     await resp.text();
     await expectStatus(await c.get("/nod"), 404, "disabled nod");
@@ -634,6 +635,10 @@ test("nod takes new households, and recovery codes", async () => {
   if (HOSTS || resp.status !== 403) {
     const err = JSON.parse(await expectStatus(resp, 400, "nod household with a bad username"));
     assert.match(err.message, /^username must be/);
+    // an address is asked for only where codes can be emailed
+    const { email } = await c.json("GET", "/nod/api/recover");
+    const none = await c.json("POST", "/nod/api/household", { json: bad }, 400);
+    assert.match(none.message, email ? /^signing up takes an email address/ : /^username must be/);
   } else {
     await resp.text();
   }
