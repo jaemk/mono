@@ -561,6 +561,33 @@ test("nothing asked before a sign out is answered after it", async () => {
   assert.ok(asked.includes("POST /logout"));
 });
 
+test("signing out does not wait for the browser to drop the files it holds", async () => {
+  const given = { "/api/me": { login: "me", installed: true }, "/api/pulls": { requested: none, mine: none, reviewed: none }, "/logout": [204, {}], "/forget": { then: () => {} } };
+  const { view, window, asked } = await page("/", given, (w) => {
+    const { fetch } = w;
+    w.fetch = async (url, options) => Object.assign(await fetch(url, options), { headers: new Headers(url === "/logout" ? { "x-detente-forget": "1" } : {}) });
+  });
+  given["/api/me"] = [401, { error: "signed out" }];
+  given["/api/pulls"] = [401, { error: "signed out" }];
+  button(view, "Sign out").click();
+  await settle(window);
+  assert.ok(asked.indexOf("POST /forget") > asked.indexOf("POST /logout"));
+  assert.ok(view.querySelector('a[href^="/login"]'), "signed out while that goes on");
+});
+
+test("the files the browser holds go when a sign in ends otherwise, once", async () => {
+  const given = { ...answers(pull(), [file("a.rs")]), "/api/who": { login: "ann" }, "/forget": [204, {}] };
+  const { window, asked } = await page("/pr/o/r/7", given);
+  assert.ok(!asked.includes("POST /forget"));
+  for (const path of Object.keys(given)) if (path !== "/forget") given[path] = [401, { error: "signed out" }];
+  button(window.document, "Refresh").click();
+  await settle(window);
+  assert.equal(asked.filter((of) => of === "POST /forget").length, 1);
+  // One who was not signed in has none.
+  const never = await page("/pr/o/r/7", given);
+  assert.ok(!never.asked.includes("POST /forget"));
+});
+
 test("what is written is kept for who was signed in last when that can not be asked", async () => {
   const given = { ...answers(pull(), [file("a.rs")]), "/api/who": { login: "ann" } };
   const first = await page("/pr/o/r/7", given);

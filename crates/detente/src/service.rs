@@ -171,6 +171,7 @@ pub fn router(state: State) -> Router {
         .route("/login", get(login))
         .route("/callback", get(callback))
         .route("/logout", post(logout))
+        .route("/forget", post(forget))
         .route("/api/me", get(me))
         .route("/api/pulls", get(pulls))
         .route("/api/pull/{owner}/{repo}/{number}", get(pull))
@@ -872,8 +873,19 @@ async fn logout(
     (session::end(&state, jar), [FORGET], StatusCode::NO_CONTENT).into_response()
 }
 
-/// Files read at a commit are held by the browser for a day (`raw_of`): not past the sign in.
-const FORGET: (HeaderName, &str) = (HeaderName::from_static("clear-site-data"), "\"cache\"");
+/// Files read at a commit are held by the browser for a day (`raw_of`): not past the sign in. This
+/// has the page ask for `/forget`, as a browser holds an answer that clears its cache until that is
+/// done, which takes many seconds when the cache has much of other sites.
+const FORGET: (HeaderName, &str) = (HeaderName::from_static("x-detente-forget"), "1");
+
+/// Has the browser drop the files of the site that it holds.
+async fn forget(AxumState(state): AxumState<State>, headers: HeaderMap) -> Response {
+    if !own_origin(&state, &headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let clear = HeaderName::from_static("clear-site-data");
+    ([(clear, "\"cache\"")], StatusCode::NO_CONTENT).into_response()
+}
 
 // ---------------------------------------------------------------------------
 // Reading

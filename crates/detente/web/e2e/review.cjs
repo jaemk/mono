@@ -479,8 +479,21 @@ test("what is not there says so, and signing out ends the token", async () => {
   assert.match(await alert.innerText(), /Not found/);
   await page.goto(origin);
   assert.equal(hub.tokens.size, 1);
+  // Browsers with much in their cache take long to clear it, which is not waited for.
+  let cleared;
+  const clearing = new Promise((asked) => {
+    page.route("**/forget", async (route) => {
+      asked();
+      await new Promise((go) => { cleared = go; });
+      await route.continue();
+    });
+  });
   await button("Sign out").click();
   await page.locator("a.button", { hasText: "Sign in" }).first().waitFor();
+  await clearing;
+  const forgot = page.waitForResponse((answer) => answer.url().endsWith("/forget"));
+  cleared();
+  assert.equal((await (await forgot).allHeaders())["clear-site-data"], '"cache"');
   assert.equal(hub.tokens.size, 0);
   assert.deepEqual(wrong, []);
 });

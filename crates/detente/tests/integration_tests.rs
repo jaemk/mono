@@ -2175,10 +2175,11 @@ async fn a_token_github_no_longer_takes_signs_out() {
     pulls.assert_status_unauthorized();
     pulls.assert_json(&json!({ "error": "signed out", "kind": "signed_out", "wider": false }));
     // DWEB-46: the files the browser holds go with it.
-    assert_eq!(pulls.header("clear-site-data"), "\"cache\"");
+    assert_eq!(pulls.header("x-detente-forget"), "1");
+    assert_eq!(pulls.maybe_header("clear-site-data"), None);
     let me = server.get("/api/me").await;
     me.assert_status_unauthorized();
-    assert_eq!(me.maybe_header("clear-site-data"), None, "nothing is over");
+    assert_eq!(me.maybe_header("x-detente-forget"), None, "nothing is over");
 }
 
 /// DWEB-8
@@ -2283,7 +2284,16 @@ async fn signing_out_ends_the_token_and_only_from_the_site() {
     server.get("/api/me").await.assert_status_ok();
     let out = server.post("/logout").add_header("origin", ORIGIN).await;
     out.assert_status(StatusCode::NO_CONTENT);
-    assert_eq!(out.header("clear-site-data"), "\"cache\"");
+    // DWEB-46: a browser would hold this answer until its cache is cleared, so that is asked for apart.
+    assert_eq!(out.header("x-detente-forget"), "1");
+    assert_eq!(out.maybe_header("clear-site-data"), None);
+    let forget = |origin| server.post("/forget").add_header("origin", origin);
+    forget("https://evil.example")
+        .await
+        .assert_status_forbidden();
+    let cleared = forget(ORIGIN).await;
+    cleared.assert_status(StatusCode::NO_CONTENT);
+    assert_eq!(cleared.header("clear-site-data"), "\"cache\"");
     assert_eq!(
         asked(&github, "revoke"),
         [json!({ "access_token": "first" })]
