@@ -498,6 +498,19 @@
       asks(-1);
     });
   };
+  /** Whether the browser was last told of someone signed in: an image's request can be the one that ended it. */
+  function wasSignedIn() {
+    try { return window.localStorage.getItem("detente:who") !== null; } catch { return false; }
+  }
+  /**
+   * Has the browser drop the files it holds of a sign in that is over. Nothing waits for it, as
+   * it takes a browser with much in its cache many seconds (DWEB-46).
+   */
+  function forgetFiles() {
+    if (forgetting) return;
+    forgetting = window.fetch("/forget", { method: "POST", keepalive: true }).catch(() => {}).finally(() => { forgetting = null; });
+  }
+  let forgetting = null;
   /** What ends each request that is not answered yet. */
   const unanswered = new Set();
   /** The version of this script, as the document names it (DWEB-41). */
@@ -511,6 +524,7 @@
       outdated = true;
       window.navigator.serviceWorker?.controller?.postMessage("renew");
     }
+    if (answer.headers?.get("x-detente-forget") || (answer.status === 401 && wasSignedIn())) forgetFiles();
     return answer;
   }
   /** What is being sent, and what is asked before it is. */

@@ -434,6 +434,9 @@ What the browser keeps (comments being written, comments pending for a review) i
 the login signed in (`/api/who`), and removed when they sign out, as is what was kept before it was known who
 they are, with the files it holds: one
 read at a commit is `max-age` a day. Those go too when the session ends otherwise (a 401 to a request that had one).
+The answer that ends it has `x-detente-forget`, upon which the page sends `POST /forget`, whose answer has the browser
+clear them (`Clear-Site-Data`). Nothing waits for that one: a browser holds it until its cache is cleared, which takes
+many seconds when that has much of other sites.
 The other tabs drop what they show and what they learned in the visit. Settings of the display and what is kept for
 other logins stay. Signing out asks first when comments not sent or changes to files not
 committed would go, and names which.
