@@ -16,6 +16,7 @@ use crate::purchases;
 use crate::returns;
 use crate::rules;
 use crate::subs::{self, cost, per, year_cents, Every};
+use crate::surprise;
 use crate::todos;
 use crate::wants;
 use axum::http::StatusCode;
@@ -52,6 +53,9 @@ pub const MAX_EVENTS: i64 = 1_000;
 /// The fields of a request, as asked or edited (NOD-13).
 #[derive(Debug, Deserialize)]
 pub struct Draft {
+    /// `hidden_title` for a gift, so that a server that doesn't know of them
+    /// yet refuses it rather than show it (NOD-94).
+    #[serde(alias = "hidden_title")]
     pub title: String,
     pub price_cents: i64,
     /// `month` or `year` for a subscription (NOD-54); once without it.
@@ -74,10 +78,14 @@ pub struct Draft {
     /// it an edit leaves the day as it is; a blank one takes it off.
     #[serde(default)]
     pub offer_ends: Option<String>,
+    /// The day from which the partner sees what it is, `YYYY-MM-DD`, for a
+    /// gift to them (NOD-94). One asked again stays one without it.
+    #[serde(default)]
+    pub hidden_until: Option<String>,
 }
 
 /// A [`Draft`] that passed its checks.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Clean {
     pub title: String,
     pub price_cents: i64,
@@ -90,12 +98,21 @@ pub struct Clean {
     pub checked: String,
     pub items: Vec<Item>,
     pub offer_ends: Option<Date>,
+    pub hidden_until: Option<Date>,
 }
 
 impl Clean {
     /// What the rules go by: a year of a subscription (NOD-54).
     fn year_cents(&self) -> i64 {
         year_cents(self.price_cents, self.every)
+    }
+
+    /// What a notification calls it to the requester's partner.
+    pub fn said(&self) -> &str {
+        match self.hidden_until {
+            Some(_) => surprise::TO_PARTNER,
+            None => &self.title,
+        }
     }
 }
 
@@ -150,9 +167,16 @@ pub fn check_link(raw: Option<&str>) -> Result<Option<String>> {
 
 impl Draft {
     /// Its checks, but for whether the category is one of theirs, which
-    /// [`categories::pick`] knows, and whether the offer's day is near enough,
-    /// for [`offers::check`].
-    fn clean(&self) -> Result<Clean> {
+    /// [`categories::pick`] knows, and whether its days are near enough, for
+    /// [`offers::check`] and [`surprise::day`]. What is asked to think it over
+    /// can be left blank for a `gift`.
+    fn clean(&self, gift: bool) -> Result<Clean> {
+        let picked = |raw: &str, options: &[&str], what: &str| {
+            if gift && raw.trim().is_empty() {
+                return Ok(String::new());
+            }
+            one_of(raw, options, what)
+        };
         Ok(Clean {
             title: text(&self.title, "title", 1, MAX_TITLE_CHARS, false)?,
             price_cents: check_price(self.price_cents, "price")?,
@@ -165,24 +189,39 @@ impl Draft {
                 false,
             )?,
             link: check_link(self.link.as_deref())?,
-            why: text(&self.why, "why now", 1, MAX_WHY_CHARS, true)?,
+            why: text(
+                &self.why,
+                "why now",
+                usize::from(!gift),
+                MAX_WHY_CHARS,
+                true,
+            )?,
             replaces: optional(
                 self.replaces.as_deref(),
                 "what it replaces",
                 MAX_REPLACES_CHARS,
                 false,
             )?,
-            use_freq: one_of(&self.use_freq, &USES, "use")?,
-            checked: one_of(&self.checked, &CHECKED, "checked")?,
+            use_freq: picked(&self.use_freq, &USES, "use")?,
+            checked: picked(&self.checked, &CHECKED, "checked")?,
             items: items::clean(self.items.as_deref().unwrap_or_default())?,
             offer_ends: offers::read(self.offer_ends.as_deref())?,
+            hidden_until: None,
         })
     }
 
     /// [`Draft::clean`] for a change to `me`'s request `r`, whose category will
-    /// do, and whose items and offer it keeps when it doesn't say.
+    /// do, and whose items and offer it keeps when it doesn't say. A gift the
+    /// partner doesn't know of stays one, until another day if it says so.
     async fn clean_from(&self, conn: &mut PgConnection, me: &Me, r: &Req) -> Result<Clean> {
-        let mut d = self.clean()?;
+        // one whose day came has no answers to what gifts aren't asked
+        let gift = r.hidden_until.is_some() || r.use_freq.is_empty();
+        let mut d = self.clean(gift)?;
+        d.hidden_until = surprise::day(me, self.hidden_until.as_deref())?;
+        if d.hidden_until.is_some() && r.hidden_until.is_none() {
+            return Err(ApiError::conflict("your partner has seen what it is"));
+        }
+        d.hidden_until = d.hidden_until.or(r.hidden_until);
         d.category = categories::pick(conn, r.requester_id, &d.category, Some(&r.category)).await?;
         if self.items.is_none() {
             d.items = r.items.clone();
@@ -191,6 +230,7 @@ impl Draft {
             d.offer_ends = r.offer_ends;
         }
         offers::check(d.offer_ends, r.offer_ends, subs::today(me))?;
+        surprise::check(me, &d, None)?;
         Ok(d)
     }
 }
@@ -248,7 +288,9 @@ pub(crate) use parked_until;
 /// `items` is what it's for when that's more than one thing, or null (NOD-84).
 /// `unasked` is true of what was bought without asking (NOD-91), and of a
 /// subscription they already had (NOD-92). `offer_ends` is the last day of the
-/// offer on it (NOD-93).
+/// offer on it (NOD-93). `hidden_until` is the day from which the requester's
+/// partner sees what a gift is (NOD-94): until then the row says only that it's
+/// one, and what it is is laid over that for the requester.
 /// `decided_by` is who said yes or no last. `todos` is what had to be done
 /// first, or null, and `todo_check` whether the approver checks it (NOD-79).
 /// `version` is another one after each edit, for a yes to say what it is to
@@ -281,7 +323,7 @@ pub const REQUEST_JSON: &str = concat!(
             OR (e.kind IN ('approved', 'parked', 'refused', 'todo', 'not_done') AND e.data->>'note' IS NOT NULL))
         ORDER BY e.id DESC LIMIT 1),
     'comments', (SELECT count(*) FROM request_events e WHERE e.request_id = r.id AND e.kind = 'comment'),
-    'rated', CASE WHEN r.ended_at IS NULL THEN (
+    'rated', CASE WHEN r.ended_at IS NULL AND r.hidden IS NULL THEN (
         SELECT CASE WHEN count(*) > 0 THEN
             jsonb_build_object('n', count(*), 'avg', round(avg(o.worth_rating), 1)::float8) END
         FROM requests o WHERE o.requester_id = r.requester_id AND o.category = r.category
@@ -327,7 +369,10 @@ pub const REQUEST_JSON: &str = concat!(
     'instead_of', (
         SELECT jsonb_build_object('cents', o.renew_cents, 'every', o.every) FROM requests o
         WHERE o.id = r.prior_id AND o.state = 'bought' AND o.every IS NOT NULL
-            AND o.cancelled_at IS NULL)))"
+            AND o.cancelled_at IS NULL))
+    || CASE WHEN r.hidden IS NULL THEN '{}'::jsonb
+        WHEN r.requester_id = $1 THEN r.hidden || jsonb_build_object('hidden_until', r.hidden_until)
+        ELSE jsonb_build_object('hidden_until', r.hidden_until) END)"
 );
 
 /// The states a request ends in (NOD-14).
@@ -342,7 +387,13 @@ pub struct Req {
     pub requester_id: i64,
     /// Who paid, when it was the requester's partner (NOD-59).
     buyer_id: Option<i64>,
+    /// What a notification calls it to the requester's partner, which for a
+    /// gift isn't what it is (NOD-94).
     pub title: String,
+    /// What it is, for whoever asked.
+    name: String,
+    /// The day from which the partner sees that.
+    pub hidden_until: Option<Date>,
     pub price_cents: i64,
     pub every: Option<Every>,
     /// A subscription still going (NOD-55).
@@ -371,7 +422,7 @@ pub struct Req {
 impl Req {
     fn clean(&self) -> Clean {
         Clean {
-            title: self.title.clone(),
+            title: self.name.clone(),
             price_cents: self.price_cents,
             every: self.every,
             category: self.category.clone(),
@@ -382,6 +433,15 @@ impl Req {
             checked: self.checked.clone(),
             items: self.items.clone(),
             offer_ends: self.offer_ends,
+            hidden_until: self.hidden_until,
+        }
+    }
+
+    /// What a notification calls it to the requester.
+    pub fn own_title(&self) -> &str {
+        match self.hidden_until {
+            Some(_) => surprise::TO_OWNER,
+            None => &self.title,
         }
     }
 
@@ -412,17 +472,16 @@ pub async fn lock(conn: &mut PgConnection, me: &Me, id: i64) -> Result<Req> {
     .fetch_optional(&mut *conn)
     .await?
     .ok_or_else(|| ApiError::not_found("request"))?;
-    Ok(Req {
-        id: row.get("id"),
-        requester_id: row.get("requester_id"),
-        buyer_id: row.get("buyer_id"),
+    let day = |column: &str| {
+        row.get::<Option<jiff_sqlx::Date>, _>(column)
+            .map(|d| d.to_jiff())
+    };
+    let shown = Clean {
         title: row.get("title"),
         price_cents: row.get("price_cents"),
         every: row
             .get::<Option<String>, _>("every")
             .map(|e| Every::stored(&e)),
-        active: row.get("active"),
-        prior: row.get::<Option<i64>, _>("prior_id").is_some(),
         category: row.get("category"),
         link: row.get("link"),
         why: row.get("why"),
@@ -430,9 +489,29 @@ pub async fn lock(conn: &mut PgConnection, me: &Me, id: i64) -> Result<Req> {
         use_freq: row.get("use_freq"),
         checked: row.get("checked_used"),
         items: items::from_stored(row.get("items"))?,
-        offer_ends: row
-            .get::<Option<jiff_sqlx::Date>, _>("offer_ends")
-            .map(|d| d.to_jiff()),
+        offer_ends: day("offer_ends"),
+        hidden_until: day("hidden_until"),
+    };
+    let d = surprise::whole(shown, row.get("hidden"))?;
+    Ok(Req {
+        id: row.get("id"),
+        requester_id: row.get("requester_id"),
+        buyer_id: row.get("buyer_id"),
+        title: d.said().to_string(),
+        name: d.title,
+        hidden_until: d.hidden_until,
+        price_cents: d.price_cents,
+        every: d.every,
+        active: row.get("active"),
+        prior: row.get::<Option<i64>, _>("prior_id").is_some(),
+        category: d.category,
+        link: d.link,
+        why: d.why,
+        replaces: d.replaces,
+        use_freq: d.use_freq,
+        checked: d.checked,
+        items: d.items,
+        offer_ends: d.offer_ends,
         state: row.get("state"),
         approved_cents: row.get("approved_cents"),
         asked_at: row.get::<jiff_sqlx::Timestamp, _>("asked_at").to_jiff(),
@@ -500,6 +579,19 @@ pub fn too_small(ask_over: i64) -> ApiError {
             dollars(ask_over)
         ),
     )
+}
+
+/// [`too_small`] for `d`, which if it's a gift says that what is logged can be
+/// seen (NOD-94).
+pub fn too_small_for(d: &Clean, ask_over: i64) -> ApiError {
+    let mut e = too_small(ask_over);
+    if d.hidden_until.is_some() {
+        e.message = format!(
+            "{} or under needs no request; log it as a small buy once you've given it, as your partner can see those",
+            dollars(ask_over)
+        );
+    }
+    e
 }
 
 /// What tells `me` that their agent acted on what their partner asked for, in
@@ -680,33 +772,44 @@ async fn insert(
         ));
     }
     room_today(conn, me).await?;
+    let (shown, hidden) = surprise::split(d);
+    let told = match d.hidden_until {
+        Some(until) => surprise::near(me, until)?,
+        None => false,
+    };
+    // whether a gift was worth it isn't for who gave it to say
     let row = sqlx::query(
         "INSERT INTO requests (household_id, requester_id, title, price_cents, category, link,
              why, replaces, use_freq, checked_used, state, decide_after, own_decide_after,
-             prior_id, every, items, offer_ends, gift)
+             prior_id, every, items, offer_ends, hidden, hidden_until, hidden_told,
+             worth_dismissed, worth_notified, gift)
          SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
              CASE WHEN greatest(w.own, $14) > now() THEN 'cooling' ELSE 'waiting' END,
              greatest(w.own, $14), CASE WHEN $14 > w.own THEN w.own END, $12, $13, $15, $16,
+             $17, $18, $19, $17 IS NOT NULL, $17 IS NOT NULL,
              coalesce((SELECT p.gift FROM requests p WHERE p.id = $12), false)
          FROM (SELECT now() + make_interval(hours => $11) AS own) w
          RETURNING id, state, own_decide_after IS NOT NULL AS held",
     )
     .bind(me.household())
     .bind(me.id())
-    .bind(&d.title)
+    .bind(&shown.title)
     .bind(d.price_cents)
-    .bind(&d.category)
-    .bind(&d.link)
-    .bind(&d.why)
-    .bind(&d.replaces)
-    .bind(&d.use_freq)
-    .bind(&d.checked)
+    .bind(&shown.category)
+    .bind(&shown.link)
+    .bind(&shown.why)
+    .bind(&shown.replaces)
+    .bind(&shown.use_freq)
+    .bind(&shown.checked)
     .bind(wait_hours)
     .bind(prior)
     .bind(d.every.map(Every::as_str))
     .bind(hold.as_ref().map(|h| h.until.to_sqlx()))
-    .bind(items::stored(&d.items))
+    .bind(items::stored(&shown.items))
     .bind(d.offer_ends.map(|d| d.to_sqlx()))
+    .bind(hidden)
+    .bind(d.hidden_until.map(|d| d.to_sqlx()))
+    .bind(told)
     .fetch_one(&mut *conn)
     .await
     .map_err(|e| match e {
@@ -723,14 +826,15 @@ async fn insert(
         Some(me),
         "asked",
         json!({ "price_cents": d.price_cents, "every": d.every, "wait_hours": wait_hours,
-                "no_buy_until": hold.filter(|_| held).map(|h| h.last_on), "again_from": prior }),
+                "no_buy_until": hold.filter(|_| held).map(|h| h.last_on), "again_from": prior,
+                "hidden_until": d.hidden_until }),
     )
     .await?;
     if row.get::<String, _>("state") == "waiting" {
         let partner = me.partner()?;
         let price = cost(d.price_cents, d.every);
         let body = offers::with_end(conn, id, &me.time_zone(), price).await?;
-        let note = waiting_note(partner.id, &me.member.name, id, &d.title, body);
+        let note = waiting_note(partner.id, &me.member.name, id, d.said(), body);
         notify::add(conn, note).await?;
     }
     Ok(id)
@@ -742,6 +846,7 @@ pub const SAME_ASK_MINUTES: i32 = 5;
 
 /// The open request `me` just made with exactly `d`'s answers, if any.
 async fn just_asked(conn: &mut PgConnection, me: &Me, d: &Clean) -> Result<Option<i64>> {
+    let (shown, hidden) = surprise::split(d);
     Ok(sqlx::query_scalar(
         "SELECT id FROM requests
          WHERE requester_id = $1 AND state IN ('cooling', 'waiting') AND prior_id IS NULL
@@ -751,21 +856,24 @@ async fn just_asked(conn: &mut PgConnection, me: &Me, d: &Clean) -> Result<Optio
              AND replaces IS NOT DISTINCT FROM $8 AND use_freq = $9 AND checked_used = $10
              AND every IS NOT DISTINCT FROM $11 AND items IS NOT DISTINCT FROM $12
              AND offer_ends IS NOT DISTINCT FROM $13
+             AND hidden IS NOT DISTINCT FROM $14 AND hidden_until IS NOT DISTINCT FROM $15
          ORDER BY id DESC LIMIT 1",
     )
     .bind(me.id())
     .bind(SAME_ASK_MINUTES)
-    .bind(&d.title)
+    .bind(&shown.title)
     .bind(d.price_cents)
-    .bind(&d.category)
-    .bind(&d.link)
-    .bind(&d.why)
-    .bind(&d.replaces)
-    .bind(&d.use_freq)
-    .bind(&d.checked)
+    .bind(&shown.category)
+    .bind(&shown.link)
+    .bind(&shown.why)
+    .bind(&shown.replaces)
+    .bind(&shown.use_freq)
+    .bind(&shown.checked)
     .bind(d.every.map(Every::as_str))
-    .bind(items::stored(&d.items))
+    .bind(items::stored(&shown.items))
     .bind(d.offer_ends.map(|d| d.to_sqlx()))
+    .bind(hidden)
+    .bind(d.hidden_until.map(|d| d.to_sqlx()))
     .fetch_optional(&mut *conn)
     .await?)
 }
@@ -775,7 +883,10 @@ async fn just_asked(conn: &mut PgConnection, me: &Me, d: &Clean) -> Result<Optio
 /// request's id, or that of the same one asked moments ago.
 pub async fn create(db: &DbPool, me: &Me, draft: &Draft, want: Option<i64>) -> Result<i64> {
     me.partner()?;
-    let mut d = draft.clean()?;
+    let hidden_until = surprise::day(me, draft.hidden_until.as_deref())?;
+    let mut d = draft.clean(hidden_until.is_some())?;
+    d.hidden_until = hidden_until;
+    surprise::check(me, &d, want)?;
     offers::check(d.offer_ends, None, subs::today(me))?;
     let mut tx = db.begin().await?;
     // one at a time, so a second try waits to see the first
@@ -786,7 +897,7 @@ pub async fn create(db: &DbPool, me: &Me, draft: &Draft, want: Option<i64>) -> R
     }
     let rules = rules::load(&mut tx, me.id()).await?;
     if d.year_cents() <= rules.ask_over_cents {
-        return Err(too_small(rules.ask_over_cents));
+        return Err(too_small_for(&d, rules.ask_over_cents));
     }
     let hold = no_buy::hold(&mut tx, me).await?;
     let wait = rules.wait_hours(d.year_cents());
@@ -805,7 +916,8 @@ pub async fn create(db: &DbPool, me: &Me, draft: &Draft, want: Option<i64>) -> R
     Ok(id)
 }
 
-/// The fields that differ between `old` and `new`, for the history.
+/// The fields that differ between `old` and `new`, for the history. Of a gift
+/// that the partner doesn't know of, it says only that something else did.
 fn diff(old: &Clean, new: &Clean) -> Vec<Value> {
     let mut out = vec![];
     let mut field = |name: &str, a: Value, b: Value| {
@@ -831,6 +943,13 @@ fn diff(old: &Clean, new: &Clean) -> Vec<Value> {
         // the request has what they are now
         out.push(json!({ "field": "items", "from": items::were(&old.items) }));
     }
+    if new.hidden_until.is_some() {
+        let all = out.len();
+        out.retain(|c| c["field"] == "price_cents" || c["field"] == "offer_ends");
+        if out.len() < all {
+            out.push(json!({ "field": "gift" }));
+        }
+    }
     out
 }
 
@@ -850,6 +969,11 @@ pub async fn edit(db: &DbPool, me: &Me, id: i64, draft: &Draft) -> Result<()> {
     if !r.is(&["cooling", "waiting", "todo", "parked"]) {
         return Err(not_now(&r));
     }
+    if d.hidden_until != r.hidden_until {
+        return Err(ApiError::invalid(
+            "the day your partner sees what it is can't be changed in an edit",
+        ));
+    }
     let changes = diff(&r.clean(), &d);
     if changes.is_empty() {
         return Ok(());
@@ -860,15 +984,16 @@ pub async fn edit(db: &DbPool, me: &Me, id: i64, draft: &Draft) -> Result<()> {
     } else {
         let rules = rules::load(&mut tx, me.id()).await?;
         if d.year_cents() <= rules.ask_over_cents {
-            return Err(too_small(rules.ask_over_cents));
+            return Err(too_small_for(&d, rules.ask_over_cents));
         }
         Some(rules.wait_hours(d.year_cents()))
     };
     let hold = hold.filter(|h| r.asked_at >= h.from);
+    let (shown, hidden) = surprise::split(&d);
     let state: String = sqlx::query_scalar(
         "UPDATE requests SET title = $2, price_cents = $3, category = $4, link = $5, why = $6,
              replaces = $7, use_freq = $8, checked_used = $9, every = $11, items = $13,
-             offer_ends = $14,
+             offer_ends = $14, hidden = $15,
              offer_told = offer_told AND offer_ends IS NOT DISTINCT FROM $14,
              decide_after = CASE WHEN $10::int IS NULL THEN decide_after
                  ELSE greatest(w.own, $12) END,
@@ -886,19 +1011,20 @@ pub async fn edit(db: &DbPool, me: &Me, id: i64, draft: &Draft) -> Result<()> {
          WHERE id = $1 RETURNING state",
     )
     .bind(id)
-    .bind(&d.title)
+    .bind(&shown.title)
     .bind(d.price_cents)
-    .bind(&d.category)
-    .bind(&d.link)
-    .bind(&d.why)
-    .bind(&d.replaces)
-    .bind(&d.use_freq)
-    .bind(&d.checked)
+    .bind(&shown.category)
+    .bind(&shown.link)
+    .bind(&shown.why)
+    .bind(&shown.replaces)
+    .bind(&shown.use_freq)
+    .bind(&shown.checked)
     .bind(wait)
     .bind(d.every.map(Every::as_str))
     .bind(hold.map(|h| h.until.to_sqlx()))
-    .bind(items::stored(&d.items))
+    .bind(items::stored(&shown.items))
     .bind(d.offer_ends.map(|d| d.to_sqlx()))
+    .bind(hidden)
     .fetch_one(&mut *tx)
     .await?;
     if r.is(&["todo"]) {
@@ -920,14 +1046,14 @@ pub async fn edit(db: &DbPool, me: &Me, id: i64, draft: &Draft) -> Result<()> {
         let note = match (r.state.as_str(), state.as_str()) {
             ("cooling", "waiting") => {
                 let body = offers::with_end(&mut tx, id, &tz, price).await?;
-                Some(waiting_note(partner.id, name, id, &d.title, body))
+                Some(waiting_note(partner.id, name, id, d.said(), body))
             }
             ("todo", now) => Some(Note {
                 member: partner.id,
                 // one to decide on has buttons to (NOD-43)
                 kind: if now == "waiting" { now } else { "edited" },
                 request: Some(id),
-                title: format!("{name} changed {}", d.title),
+                title: format!("{name} changed {}", d.said()),
                 body: if now == "waiting" {
                     let body = format!("{price}. Your yes was to what it was, so decide again.");
                     offers::with_end(&mut tx, id, &tz, body).await?
@@ -1157,7 +1283,7 @@ pub async fn decide(db: &DbPool, me: &Me, id: i64, d: &Decision) -> Result<()> {
             };
             (
                 "approved",
-                format!("{} said {yes} to {}", me.member.name, r.title),
+                format!("{} said {yes} to {}", me.member.name, r.own_title()),
                 format!("{time} to {} it.", r.verb()),
             )
         }
@@ -1193,9 +1319,17 @@ pub async fn decide(db: &DbPool, me: &Me, id: i64, d: &Decision) -> Result<()> {
             (
                 "todo",
                 if changed {
-                    format!("{} changed what to do before {}", me.member.name, r.title)
+                    format!(
+                        "{} changed what to do before {}",
+                        me.member.name,
+                        r.own_title()
+                    )
                 } else {
-                    format!("{} says yes to {} once {these}", me.member.name, r.title)
+                    format!(
+                        "{} says yes to {} once {these}",
+                        me.member.name,
+                        r.own_title()
+                    )
                 },
                 format!("{} {then}", todos::sentence(&list)),
             )
@@ -1221,7 +1355,7 @@ pub async fn decide(db: &DbPool, me: &Me, id: i64, d: &Decision) -> Result<()> {
             .await?;
             (
                 "parked",
-                format!("{} said not now to {}", me.member.name, r.title),
+                format!("{} said not now to {}", me.member.name, r.own_title()),
                 format!("It comes back {}.", day_text(until, &tz)),
             )
         }
@@ -1236,7 +1370,7 @@ pub async fn decide(db: &DbPool, me: &Me, id: i64, d: &Decision) -> Result<()> {
             event(&mut tx, id, Some(me), "refused", json!({ "note": note })).await?;
             (
                 "refused",
-                format!("{} said no to {}", me.member.name, r.title),
+                format!("{} said no to {}", me.member.name, r.own_title()),
                 String::new(),
             )
         }
@@ -1304,12 +1438,16 @@ pub async fn reopen(db: &DbPool, me: &Me, id: i64) -> Result<()> {
         json!({ "from": r.state }),
     )
     .await?;
-    let took_back = || format!("{} took back the yes to {}", me.member.name, r.title);
+    let took_back = || format!("{} took back the yes to {}", me.member.name, r.own_title());
     let (title, body) = match r.state.as_str() {
         "approved" => (took_back(), "Hold off on buying it for now."),
         "todo" => (took_back(), "There's nothing to do for it for now."),
         _ => (
-            format!("{} is thinking again about {}", me.member.name, r.title),
+            format!(
+                "{} is thinking again about {}",
+                me.member.name,
+                r.own_title()
+            ),
             "",
         ),
     };
@@ -1350,7 +1488,7 @@ pub async fn skip_wait(db: &DbPool, me: &Me, id: i64) -> Result<()> {
             member: r.requester_id,
             kind: "skipped",
             request: Some(id),
-            title: format!("{} skipped the wait on {}", me.member.name, r.title),
+            title: format!("{} skipped the wait on {}", me.member.name, r.own_title()),
             body: cost(r.price_cents, r.every),
         },
     )
@@ -1494,6 +1632,9 @@ pub async fn buy_for(
         return Err(ApiError::conflict(
             "a subscription can't be bought for someone; they start it themselves",
         ));
+    }
+    if r.hidden_until.is_some() {
+        return Err(ApiError::conflict("it's a gift for you, so they buy it"));
     }
     let actual = check_price(actual_cents.unwrap_or(r.price_cents), "actual price")?;
     let at = purchases::bought_at(me, &r, bought_on)?;
@@ -1695,7 +1836,11 @@ pub async fn give_time(db: &DbPool, me: &Me, id: i64) -> Result<()> {
             member: r.requester_id,
             kind: "give_time",
             request: Some(id),
-            title: format!("{} gave you more time to buy {}", me.member.name, r.title),
+            title: format!(
+                "{} gave you more time to buy {}",
+                me.member.name,
+                r.own_title()
+            ),
             body,
         },
     )
@@ -1836,7 +1981,8 @@ pub async fn send_back(db: &DbPool, me: &Me, id: i64, price_cents: i64) -> Resul
 
 /// Ask again from an ended or parked request (NOD-16): the new request
 /// takes `draft`'s fields, or copies the old one's without it, but for an
-/// offer that is over. It links to the old one and gets a fresh wait. A parked
+/// offer that is over. The partner sees what a gift is on the same day of both
+/// (NOD-94). It links to the old one and gets a fresh wait. A parked
 /// one is withdrawn, and a subscription goes on until the new one is bought
 /// (NOD-55). Returns the new request's id.
 pub async fn again(db: &DbPool, me: &Me, id: i64, draft: Option<&Draft>) -> Result<i64> {
@@ -1851,6 +1997,7 @@ pub async fn again(db: &DbPool, me: &Me, id: i64, draft: Option<&Draft>) -> Resu
     };
     let today = subs::today(me);
     d.offer_ends = d.offer_ends.filter(|day| *day >= today);
+    d.hidden_until = d.hidden_until.filter(|day| *day > today);
     if !r.active && !r.is(&["refused", "withdrawn", "expired", "parked"]) {
         return Err(not_now(&r));
     }
@@ -1859,7 +2006,7 @@ pub async fn again(db: &DbPool, me: &Me, id: i64, draft: Option<&Draft>) -> Resu
     }
     let rules = rules::load(&mut tx, me.id()).await?;
     if d.year_cents() <= rules.ask_over_cents {
-        return Err(too_small(rules.ask_over_cents));
+        return Err(too_small_for(&d, rules.ask_over_cents));
     }
     if r.state == "parked" {
         sqlx::query("UPDATE requests SET state = 'withdrawn', ended_at = now() WHERE id = $1")
@@ -1877,6 +2024,9 @@ pub async fn again(db: &DbPool, me: &Me, id: i64, draft: Option<&Draft>) -> Resu
     }
     let wait = rules.wait_hours(d.year_cents());
     let new = insert(&mut tx, me, &d, wait, hold, Some(r.id)).await?;
+    if let Some(until) = d.hidden_until {
+        surprise::move_to(&mut tx, me, new, until).await?;
+    }
     tx.commit().await?;
     Ok(new)
 }
@@ -1887,10 +2037,10 @@ pub async fn comment(db: &DbPool, me: &Me, id: i64, raw: &str) -> Result<()> {
     let mut tx = db.begin().await?;
     let r = lock(&mut tx, me, id).await?;
     event(&mut tx, id, Some(me), "comment", json!({ "text": body })).await?;
-    let to = if r.requester_id == me.id() {
-        me.partner.as_ref().map(|p| p.id)
+    let (to, title) = if r.requester_id == me.id() {
+        (me.partner.as_ref().map(|p| p.id), r.title.as_str())
     } else {
-        Some(r.requester_id)
+        (Some(r.requester_id), r.own_title())
     };
     if let Some(to) = to {
         let preview: String = body.chars().take(140).collect();
@@ -1900,7 +2050,7 @@ pub async fn comment(db: &DbPool, me: &Me, id: i64, raw: &str) -> Result<()> {
                 member: to,
                 kind: "comment",
                 request: Some(id),
-                title: format!("{} on {}", me.member.name, r.title),
+                title: format!("{} on {title}", me.member.name),
                 body: preview,
             },
         )
@@ -1930,6 +2080,11 @@ pub async fn worth(db: &DbPool, me: &Me, id: i64, w: &Worth) -> Result<()> {
     own_only(&r, me)?;
     if !r.is(&["bought"]) {
         return Err(not_now(&r));
+    }
+    if r.hidden_until.is_some() {
+        return Err(ApiError::conflict(
+            "it's a gift your partner can't see yet, so it isn't rated",
+        ));
     }
     if w.undo {
         sqlx::query(
@@ -1986,6 +2141,9 @@ pub async fn gift(db: &DbPool, me: &Me, id: i64, gift: bool) -> Result<()> {
     partner_only(&r, me)?;
     if gift && !r.is(&["refused", "withdrawn", "expired", "parked"]) {
         return Err(not_now(&r));
+    }
+    if gift && r.hidden_until.is_some() {
+        return Err(ApiError::conflict("it was to be a gift for you"));
     }
     sqlx::query("UPDATE requests SET gift = $2 WHERE id = $1")
         .bind(id)
@@ -2071,12 +2229,13 @@ mod tests {
             checked: "didn't check".into(),
             items: None,
             offer_ends: None,
+            hidden_until: None,
         }
     }
 
     #[test]
     fn a_draft_is_trimmed_and_blank_optionals_are_none() {
-        let c = draft().clean().unwrap();
+        let c = draft().clean(false).unwrap();
         assert_eq!(c.title, "Mechanical keyboard");
         assert_eq!(c.why, "Spacebar sticks.\nEvery few words.");
         assert_eq!(c.replaces, None);
@@ -2106,22 +2265,48 @@ mod tests {
         for (i, f) in bad.iter().enumerate() {
             let mut d = draft();
             f(&mut d);
-            assert_eq!(d.clean().unwrap_err().code, "invalid", "case {i}");
+            assert_eq!(d.clean(false).unwrap_err().code, "invalid", "case {i}");
         }
         let mut d = draft();
         d.link = Some("HTTP://example.com".into());
-        assert!(d.clean().is_ok());
+        assert!(d.clean(false).is_ok());
+    }
+
+    #[test]
+    fn a_gift_can_leave_out_what_is_asked_to_think_it_over() {
+        let mut d = draft();
+        d.why = " ".into();
+        d.use_freq = "".into();
+        d.checked = "".into();
+        assert_eq!(d.clean(false).unwrap_err().code, "invalid");
+        let c = d.clean(true).unwrap();
+        assert_eq!((c.why, c.use_freq, c.checked), Default::default());
+        // but not make it up
+        d.use_freq = "hourly".into();
+        assert_eq!(d.clean(true).unwrap_err().code, "invalid");
+    }
+
+    #[test]
+    fn a_gift_is_sent_under_a_name_that_older_servers_refuse() {
+        let sent = |name: &str| {
+            serde_json::from_value::<Draft>(json!({ name: "Shears", "price_cents": 6000,
+                "category": "home", "why": "", "use": "", "checked": "",
+                "hidden_until": "2027-02-14" }))
+        };
+        assert_eq!(sent("hidden_title").unwrap().title, "Shears");
+        assert_eq!(sent("title").unwrap().title, "Shears");
+        assert!(sent("name").is_err());
     }
 
     #[test]
     fn diffs_name_each_changed_field() {
-        let a = draft().clean().unwrap();
+        let a = draft().clean(false).unwrap();
         let mut d = draft();
         d.price_cents = 15_000;
         d.every = Some("month".into());
         d.replaces = Some("old one".into());
         d.offer_ends = Some("2027-01-02".into());
-        let changes = diff(&a, &d.clean().unwrap());
+        let changes = diff(&a, &d.clean(false).unwrap());
         assert_eq!(
             changes,
             vec![
@@ -2132,6 +2317,26 @@ mod tests {
             ]
         );
         assert!(diff(&a, &a).is_empty());
+
+        // of a gift, only what the partner decides by
+        let hidden = |d: &Draft| Clean {
+            hidden_until: "2027-02-14".parse().ok(),
+            ..d.clean(true).unwrap()
+        };
+        let was = hidden(&draft());
+        let mut d = draft();
+        d.title = "Garden shears".into();
+        d.link = None;
+        assert_eq!(diff(&was, &hidden(&d)), [json!({ "field": "gift" })]);
+        d.price_cents = 15_000;
+        assert_eq!(
+            diff(&was, &hidden(&d)),
+            [
+                json!({ "field": "price_cents", "from": 18000, "to": 15000 }),
+                json!({ "field": "gift" })
+            ]
+        );
+        assert!(diff(&was, &was).is_empty());
     }
 
     #[test]

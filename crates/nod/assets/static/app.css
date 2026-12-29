@@ -247,7 +247,12 @@ html { scroll-padding-bottom: calc(80px + env(safe-area-inset-bottom)); }
 .wants .want-form .seg input:checked + span { background: var(--ink); }
 .not-yet { display: flex; flex-wrap: wrap; align-items: center; margin: -8px 0; color: var(--muted); font-size: 15px; }
 .not-yet .link-btn { margin: 0; }
-.not-yet + .not-yet { margin-top: -20px; }
+.not-yet:not([hidden]) + .not-yet { margin-top: -20px; }
+/* a gift that whoever it's for doesn't know of yet (NOD-94) */
+.gift-fields { display: grid; gap: 8px; }
+.gift-fields .check { padding: 6px 0; }
+.gift-fields:has(.check) { margin-top: -12px; }
+.gift-fields:has(> .field[hidden]) { margin-bottom: -12px; }
 /* under the subscriptions, to one they already have (NOD-92) */
 .group .had { margin: 4px 0 -8px; }
 .group .had .link-btn { display: inline-flex; align-items: center; padding: 0; }

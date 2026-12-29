@@ -95,7 +95,7 @@
   // a request's fields as the edit history names them (requests.rs diff)
   const FIELDS = { title: "the title", every: "how often it's paid", category: "the category", link: "the link", why: "why now",
     replaces: "what it replaces", use: "how often you'd use it", checked: "the used or borrowed answer", items: "the items",
-    offer_ends: "the last day of the offer" };
+    offer_ends: "the last day of the offer", gift: "what it is" };
   // the ones too long to say from what to what in a line
   const LONG_FIELDS = ["link", "why", "replaces", "items"];
   // what is asked for can change until there is a yes or a no (NOD-15)
@@ -1641,6 +1641,20 @@
       return el("p", { class: "sub offer" }, soon ? el("b", {}, text) : text, late ? `, before the ${r.waits_for_no_buy ? "no-buy" : "wait"} is over` : "");
     }
 
+    /** On a gift whose partner doesn't know yet what it is: from when they do
+     *  (NOD-94). */
+    function giftUntil(r) {
+      // absent from a server a deploy hasn't reached yet
+      if (!r.hidden_until) return null;
+      return el("p", { class: "sub", "data-gift": true }, r.mine ? `${partnerName()} sees what it is on ${dayText(r.hidden_until)}.`
+        : `You'll see what it is on ${dayText(r.hidden_until)}.`);
+    }
+
+    /** What `r` is called within a sentence. */
+    function called(r) {
+      return r.hidden_until && !r.mine ? "a gift for you" : r.title;
+    }
+
     /** Whether `r` has a link to where it, or some of it, is sold. */
     function hasShop(r) {
       return Boolean(r.link) || (r.items || []).some((i) => i.link);
@@ -1653,7 +1667,8 @@
       const cls = "tag " + look(r);
       const href = `${BASE}/r/${r.id}`;
       const pressed = Boolean(actions || list);
-      const inner = [el("span", { class: "title" }, pressed ? nav(href, r.title, { class: "cover" }) : r.title), el("span", { class: "meta" }, meta, howMany(r), offerMeta(r)),
+      const inner = [el("span", { class: "title" }, pressed ? nav(href, r.title, { class: "cover" }) : r.title), el("span", { class: "meta" }, meta, howMany(r), offerMeta(r),
+          r.mine && r.hidden_until ? `, hidden until ${dayText(r.hidden_until)}` : null),
         price(currentCents(r), "price", r.every), r.mine ? saidLine(r) : null, extra, list, actions ? el("span", { class: "actions" }, actions) : null];
       return el("div", { class: "tag-wrap", "data-id": String(r.id) },
         pressed ? el("div", { class: cls }, inner) : el("a", { class: cls, href, "data-nav": true }, inner));
@@ -2062,8 +2077,9 @@
     /** The answers (NOD-13): why now as it was written, then the rest as
      *  short sentences with what was answered standing out. */
     function answers(r) {
-      // nothing was answered of what was never asked for (NOD-91)
-      if (r.unasked) return r.why ? el("div", { class: "answers" }, el("p", { class: "why" }, r.why)) : null;
+      // nothing was answered of what was never asked for (NOD-91), or of a
+      // gift (NOD-94)
+      if (r.unasked || !r.use) return r.why ? el("div", { class: "answers" }, el("p", { class: "why" }, r.why)) : null;
       const fact = (before, answer, after) => [before, el("b", {}, answer), after];
       return el("div", { class: "answers" }, el("p", { class: "why" }, r.why),
         el("p", { class: "facts" }, fact("Would be used ", r.use, ". "),
@@ -2254,7 +2270,7 @@
       const note = lines({ class: "note", maxlength: "500", placeholder: `note for ${r.requester} (optional)`, "aria-label": "Note" });
       const send = el("button", { class: "btn no", "data-act": "no-send" }, "say no");
       send.addEventListener("click", () => decide({ decision: "no", note: note.value }, send, "leaving",
-        () => (note.value.trim() ? `Said no. ${r.requester} will see your note.` : `Said no to ${r.title}.`)));
+        () => (note.value.trim() ? `Said no. ${r.requester} will see your note.` : `Said no to ${called(r)}.`)));
       onEnter(note, send);
       return el("div", { class: "drawer", hidden: true, "data-drawer": "no" }, note, el("div", { class: "row" }, send));
     }
@@ -2351,10 +2367,11 @@
     }
 
     /** `buy it for X` on a partner's request and its drawer, null for a
-     *  subscription (NOD-59). I pay, so the drawer says what it makes of
-     *  `mine`, my own `allowance` and `buys`. */
+     *  subscription (NOD-59) and for a gift to me (NOD-94). I pay, so the
+     *  drawer says what it makes of `mine`, my own `allowance` and
+     *  `buys`. */
     function buyForControls(r, wrap, after, mine, small) {
-      if (r.every) return null;
+      if (r.every || r.hidden_until) return null;
       const p = r.requester;
       const amount = input({ inputmode: "decimal", value: priceInput(r.price_cents) });
       const day = boughtDay(r);
@@ -2512,7 +2529,7 @@
       wrap.append(el("article", { class: "card" },
         bigPrice(r.price_cents, r.every),
         el("h2", { class: "name" }, nav(`${BASE}/r/${r.id}`, r.title)),
-        sub(r), offerLine(r), insteadOf(r), priorLink(r), giftLine(r, () => render()),
+        sub(r), giftUntil(r), offerLine(r), insteadOf(r), priorLink(r), giftLine(r, () => render()),
         shopLink(r), itemsPart(r), todosPart(r), answers(r), lastWord(r), withThis(r.requester, allowance, buys, r.price_cents, r),
         decisionControls(r, wrap, () => render(), mine)));
       return wrap;
@@ -2731,6 +2748,33 @@
       };
     }
 
+    /** What makes it a gift for my partner, who sees what it is only from a day
+     *  on (NOD-94): the box to tick, starting from what was typed in `start`,
+     *  or for `r`, which is one, the day alone, and on an edit neither. */
+    function giftFields(start, r, editing) {
+      const p = partnerName();
+      const box = el("input", { type: "checkbox", id: "is-gift", checked: Boolean(start.gift) });
+      const from = start.hidden_until;
+      const day = input({ type: "date", name: "hidden_until", min: dayValue(1), max: dayValue(365), value: from > dayValue(0) ? from : "" });
+      const dayField = field(`${p} sees what it is on`, day, `Pick a day after you've given it. Until then, ${p} sees the price and your comments, but not what it is.`);
+      const node = el("div", { class: "gift-fields" }, r ? null : el("label", { class: "check" }, box, `it's a gift for ${p}`), dayField);
+      const on = () => (r ? Boolean(r.hidden_until) : box.checked);
+      return {
+        box,
+        node,
+        on,
+        /** Show the day, unless it's a small buy, which can't be one. */
+        arrange: (small) => {
+          dayField.hidden = !on() || editing || small;
+        },
+        kept: () => ({ gift: on() ? "yes" : "", hidden_until: day.value }),
+        missing: () => (on() && !editing && !day.value ? [`Pick the day ${p} sees what it is.`, day] : null),
+        /** `d` as it's sent: under a name for the title that a server which
+         *  doesn't know of gifts refuses, rather than showing it. */
+        sent: ({ title, ...rest }) => (on() ? { hidden_title: title, hidden_until: editing ? undefined : day.value, ...rest } : { title, ...rest }),
+      };
+    }
+
     /** The form for a new ask, starting from `start`'s fields if any; for
      *  editing request `r`; or, with `again`, for asking again from it
      *  (NOD-16), at `cents` if that's known. `rr` is the answer of `/rules`: my rules, and where I stand
@@ -2750,6 +2794,11 @@
       const priceBox = input({ name: "price", inputmode: "decimal", placeholder: "0", value: from.price });
       const link = input({ name: "link", inputmode: "url", maxlength: "2000", placeholder: "optional", value: from.link });
       const linkField = field("Link", link);
+      // the one of the things I want it's for, if any (NOD-65)
+      const want = r ? "" : from.want || "";
+      const gift = giftFields(from, r, editing);
+      // what makes one think it over isn't asked of a gift, or of what was one
+      const brief = () => gift.on() || Boolean(r && !r.use && !r.unasked);
       const items = itemRows(title, priceBox, link, things, most, () => {
         arrange();
         update();
@@ -2766,15 +2815,14 @@
         priceField.querySelector("span").textContent = many ? "Total" : "Price";
         // one typed for all of it stays where it can be seen
         linkField.hidden = many && !link.value.trim();
-        if (list) list.parentNode.hidden = many;
+        // on that list it would be seen
+        if (list) list.parentNode.hidden = many || gift.on();
         if (had) had.parentNode.hidden = many;
         const above = many ? items.box : priceField;
         if (most && above.nextSibling !== items.add) above.after(items.add);
         offer();
         look();
       };
-      // the one of the things I want it's for, if any (NOD-65)
-      const want = r ? "" : from.want || "";
       const cancel = () => {
         const a = nav(r ? `${BASE}/r/${r.id}` : want ? BASE + "/wants" : HOME, "cancel", { class: "btn quiet" });
         // said to be given up, so it isn't asked about
@@ -2788,23 +2836,28 @@
       const ends = from.offer_ends && (editing || from.offer_ends >= today) ? from.offer_ends : "";
       const lastDay = input({ type: "date", name: "offer_ends", value: ends, min: ends && ends < today ? ends : today, max: dayValue(365) });
       const tooLate = (ms) => lastDay.value >= today && dayAt(ms) > lastDay.value;
+      const why = el("textarea", { name: "why", maxlength: "500" });
+      const whyField = field("Why now?", why);
+      const thought = [field("What does it replace?", input({ name: "replaces", maxlength: "200", placeholder: "optional", value: from.replaces })),
+        seg("How often will you use it?", "use", USES, from.use),
+        seg("Could it be used or borrowed?", "checked", CHECKED, from.checked)];
       const full = el("div", { class: "form", id: "full-form" },
         linkField,
-        field("Why now?", el("textarea", { name: "why", maxlength: "500", placeholder: "what changed, or why it can't wait" })),
+        whyField,
         field("Last day of the offer", lastDay, `optional, for a price that ends. ${p} sees it too.`),
-        field("What does it replace?", input({ name: "replaces", maxlength: "200", placeholder: "optional", value: from.replaces })),
-        seg("How often will you use it?", "use", USES, from.use),
-        seg("Could it be used or borrowed?", "checked", CHECKED, from.checked),
+        thought,
         el("div", { class: "form-actions" }, cancel(),
           el("button", { class: "btn yes", type: "submit", id: "ask-send" }, editing ? "save" : again ? "ask again" : `ask ${p}`)));
-      full.querySelector("textarea").value = from.why || "";
+      why.value = from.why || "";
       const logSmall = el("button", { class: "btn", type: "button", id: "log-small" }, "log as a small buy");
       const smallDay = input({ type: "date", name: "on", value: dayValue(0), min: dayValue(-LOG_DAYS), max: dayValue(0) });
-      const small = el("div", { class: "form", id: "small-actions", hidden: true }, field("Bought on", smallDay),
+      const smallField = field("Bought on", smallDay);
+      const small = el("div", { class: "form", id: "small-actions", hidden: true }, smallField,
         el("div", { class: "form-actions" }, cancel(), logSmall));
       const month = el("div", { id: "ask-month" });
       const pays = seg("How often is it paid?", "pays", Object.keys(PAYS), from.pays || "once");
-      const every = () => PAYS[picked(f, "pays")] || null;
+      // a gift isn't paid for again and again
+      const every = () => (gift.on() ? null : PAYS[picked(f, "pays")] || null);
       // a no-buy holds what is asked for in it, and an edit of that (NOD-74)
       const noBuy = onNoBuy(rr.no_buy) && (!editing || Date.parse(r.asked_at) >= Date.parse(rr.no_buy.starts_at)) ? rr.no_buy : null;
       const holds = (hours) => Boolean(noBuy) && Date.parse(noBuy.ends_at) > (editing ? Date.parse(r.asked_at) : now()) + hours * HOUR;
@@ -2815,10 +2868,19 @@
         const isSmall = cents !== null && yearly <= rules.ask_over_cents && !editing;
         full.hidden = isSmall;
         small.hidden = !isSmall;
+        const secret = gift.on();
+        gift.arrange(isSmall);
+        pays.hidden = secret;
+        for (const n of thought) n.hidden = brief();
+        whyField.querySelector("span").textContent = brief() ? "Anything to add?" : "Why now?";
+        why.setAttribute("placeholder", secret ? `optional, ${p} sees it with the rest` : brief() ? "optional" : "what changed, or why it can't wait");
+        // where it would be seen at once
+        smallField.hidden = secret;
+        logSmall.hidden = secret;
         const category = picked(f, "category");
         // `rated` is absent from a server a deploy hasn't reached yet
-        month.replaceChildren(...[cents === null ? null : withThis("", ...countsOn(isSmall && smallDay.value, rr.allowance, rr.buys), cents,
-          { category, rated: isSmall ? null : (rr.rated || {})[category], asking: !isSmall })].filter(Boolean));
+        month.replaceChildren(...[cents === null || (isSmall && secret) ? null : withThis("", ...countsOn(isSmall && smallDay.value, rr.allowance, rr.buys), cents,
+          { category, rated: isSmall || secret ? null : (rr.rated || {})[category], asking: !isSmall })].filter(Boolean));
         if (editing && cents === r.price_cents && every() === (r.every || null)) {
           wait.className = "wait none";
           wait.textContent = r.state === "parked" ? `It still comes back ${dateText(r.parked_until)}${tooLate(Date.parse(r.parked_until)) ? ", after the offer ends" : ""}.`
@@ -2829,7 +2891,8 @@
         } else if (yearly <= rules.ask_over_cents) {
           wait.className = "wait small";
           wait.replaceChildren(el("b", {}, `${dollars(rules.ask_over_cents)}${every() ? " a year" : ""} or under`),
-            editing ? " doesn't need asking. Withdraw this and log it as a small buy."
+            secret ? ` doesn't need asking, and ${p} sees small buys. ${editing ? "Withdraw this, and log it" : "Log it"} once you've given it.`
+              : editing ? " doesn't need asking. Withdraw this and log it as a small buy."
               : noBuy ? ` doesn't need asking, but you're on a no-buy until ${dayText(noBuy.last_on)}, and it counts as bought in it.`
                 : " doesn't need asking. Log it so it counts toward your spending.");
         } else {
@@ -2864,7 +2927,7 @@
       const keep = () => keepDraft({ ...values(f, ["title", "price", "link", "why", "replaces", "offer_ends"]), items: items.kept(),
         category: picked(f, "category"), use: picked(f, "use"), checked: picked(f, "checked"),
         // once is where it starts, so nothing to keep
-        pays: every() ? picked(f, "pays") : "", want });
+        pays: every() ? picked(f, "pays") : "", want, ...(gift.on() ? gift.kept() : {}) });
       // small buys logged often fill the form in, until something is typed
       // (NOD-53); absent from a server a deploy hasn't reached yet
       const usual = r ? [] : rr.often || [];
@@ -2907,14 +2970,21 @@
       const had = r ? null : nav(BASE + "/bought?draft=1", "record it", { class: "link-btn", id: "bought-it" });
       if (had) had.addEventListener("click", keep);
       f.append(editing && r.state === "todo" ? el("p", { class: "wait none", id: "edit-tell" }, `${p} said yes to it as it is, so a change asks ${p} to decide again.`) : "",
+        editing && giftUntil(r) ? giftUntil(r) : "",
         often, items.box, titleField, before, priceField, pays, wait, month,
         list ? el("p", { class: "not-yet" }, "Not asking yet?", list) : "",
-        had ? el("p", { class: "not-yet" }, "Already bought it?", had) : "", categories, full, small);
+        had ? el("p", { class: "not-yet" }, "Already bought it?", had) : "",
+        // not of something the partner has seen, or sees on my list
+        (r ? gift.on() && !editing : !want) && me.partner ? gift.node : "", categories, full, small);
       priceBox.addEventListener("input", update);
       smallDay.addEventListener("input", update);
       lastDay.addEventListener("input", update);
       categories.addEventListener("change", update);
       pays.addEventListener("change", update);
+      gift.box.addEventListener("change", () => {
+        arrange();
+        update();
+      });
       arrange();
       update();
       f.addEventListener("input", r ? () => unsaved(f) : keep);
@@ -2926,10 +2996,10 @@
         price_cents: parseDollars(priceBox.value),
         every: every() || undefined,
         category: picked(f, "category"),
-        why: f.elements.why.value,
-        replaces: f.elements.replaces.value,
-        use: picked(f, "use"),
-        checked: picked(f, "checked"),
+        why: why.value,
+        replaces: brief() ? "" : f.elements.replaces.value,
+        use: brief() ? "" : picked(f, "use"),
+        checked: brief() ? "" : picked(f, "checked"),
         // a blank one takes off the day it had
         offer_ends: lastDay.value || (r ? "" : undefined),
         want: Number(want) || undefined,
@@ -2949,13 +3019,14 @@
         // enter on a small price, with the questions hidden
         if (full.hidden) return logIt();
         const d = draft();
-        const problem = missing(d) || (d.link === null ? ["Paste a web address, or leave the link blank.", link] : !d.why.trim() ? ["Say why now.", f.elements.why] : !d.use ? ["Say how often you'll use it.", group("use")]
-          : !d.checked ? ["Say whether it could be used or borrowed.", group("checked")] : null);
+        const problem = missing(d) || gift.missing() || (d.link === null ? ["Paste a web address, or leave the link blank.", link] : brief() ? null
+          : !d.why.trim() ? ["Say why now.", why] : !d.use ? ["Say how often you'll use it.", group("use")]
+            : !d.checked ? ["Say whether it could be used or borrowed.", group("checked")] : null);
         if (problem) return wrong(...problem);
         const send = f.querySelector("#ask-send");
         return act(async () => {
-          const v = again ? await api("POST", `/requests/${r.id}/again`, { draft: d })
-            : await api("POST", editing ? `/requests/${r.id}/edit` : "/requests", d);
+          const v = again ? await api("POST", `/requests/${r.id}/again`, { draft: gift.sent(d) })
+            : await api("POST", editing ? `/requests/${r.id}/edit` : "/requests", gift.sent(d));
           if (!r) keepDraft(null);
           say(editing ? (r.state === "todo" && v.state !== "todo" ? `Saved. ${p} decides again.` : "Saved.") : v.state === "waiting" ? `Asked. ${p} can decide now.`
             : v.waits_for_no_buy ? "Asked. It waits until your no-buy is over." : "Asked. You'll sleep on it first.");
@@ -2964,7 +3035,7 @@
       });
       const logIt = () => {
         const d = draft();
-        const problem = missing(d);
+        const problem = gift.on() ? [`${p} sees small buys. Log it once you've given it.`, priceBox] : missing(d);
         if (problem) return wrong(...problem);
         return act(async () => {
           await logSmallBuy({ title: d.title, price_cents: d.price_cents, category: d.category, on: earlier(smallDay), want: d.want });
@@ -3007,10 +3078,11 @@
       const nextField = field("Next payment", next, "what you paid before isn't counted");
       const linkField = field("Link", link);
       const whyField = field(`Anything to tell ${p}?`, why);
+      const gift = giftFields(start);
       const tell = el("div", { class: "wait", id: "bought-tell", "aria-live": "polite" });
       const month = el("div", { id: "ask-month" });
       const save = el("button", { class: "btn yes", type: "submit" }, "save");
-      const every = () => PAYS[picked(f, "pays")] || null;
+      const every = () => (gift.on() ? null : PAYS[picked(f, "pays")] || null);
       const isSmall = () => {
         const cents = parseDollars(priceBox.value);
         return cents !== null && !every() && cents <= rr.mine.ask_over_cents;
@@ -3019,25 +3091,31 @@
       // a no-buy counts what was bought in it (NOD-74)
       const inNoBuy = () => onNoBuy(rr.no_buy) && (on.value || dayValue(0)) >= rr.no_buy.first_on;
       const update = () => {
-        const [cents, sub, small] = [parseDollars(priceBox.value), every(), isSmall()];
+        const [cents, sub, small, secret] = [parseDollars(priceBox.value), every(), isSmall(), gift.on()];
         const counts = `It counts toward your spending${inNoBuy() ? ", and as bought in your no-buy" : ""}.`;
         heading.textContent = sub ? "A subscription you already have" : "Already bought";
         titleField.querySelector("span").textContent = sub ? "What is it?" : "What did you buy?";
         title.setAttribute("placeholder", sub ? "e.g. music streaming" : "e.g. mechanical keyboard");
         priceField.querySelector("span").textContent = sub ? `What it costs a ${sub}` : "What it cost";
+        pays.hidden = secret;
+        gift.arrange(small);
+        gift.node.hidden = Boolean(sub);
         onField.hidden = Boolean(sub);
         nextField.hidden = !sub;
         // a small buy is logged without them
         linkField.hidden = small;
         whyField.hidden = small;
+        whyField.querySelector("span").textContent = secret ? "Anything to add?" : `Anything to tell ${p}?`;
+        why.setAttribute("placeholder", secret ? `optional, ${p} sees it with the rest` : "optional, like why it couldn't wait");
+        save.hidden = small && secret;
         tell.className = small ? "wait small" : sub ? "wait none" : "wait";
-        tell.replaceChildren(...(small ? [el("b", {}, `${dollars(rr.mine.ask_over_cents)} or under`), ` doesn't need asking. ${counts}`]
+        tell.replaceChildren(...(small ? [el("b", {}, `${dollars(rr.mine.ask_over_cents)} or under`), secret ? ` doesn't need asking, and ${p} sees small buys. Log it once you've given it.` : ` doesn't need asking. ${counts}`]
           : sub ? [el("b", {}, "No asking needed"), ` for one you already have. ${p} is told, and it counts from the next payment on.`]
-            : [el("b", {}, `${p} is told`), ` that you bought it without asking. ${counts}`]));
+            : [el("b", {}, `${p} is told`), ` that you bought ${secret ? "a gift" : "it"} without asking. ${counts}`]));
         save.textContent = small ? "log as a small buy" : sub ? "add it" : "save";
-        month.replaceChildren(...[cents === null || sub ? null : withThis("", ...countsOn(on.value, rr.allowance, rr.buys), cents)].filter(Boolean));
+        month.replaceChildren(...[cents === null || sub || (small && secret) ? null : withThis("", ...countsOn(on.value, rr.allowance, rr.buys), cents)].filter(Boolean));
       };
-      f.append(titleField, priceField, pays, onField, nextField, tell, month, categories, linkField, whyField,
+      f.append(titleField, priceField, pays, onField, nextField, tell, month, start.want || !me.partner ? "" : gift.node, categories, linkField, whyField,
         el("div", { class: "form-actions" }, nav(back, "cancel", { class: "btn quiet" }), save));
       f.addEventListener("input", update);
       f.addEventListener("change", update);
@@ -3049,8 +3127,9 @@
         const problem = !title.value.trim() ? [sub ? "Say what it is." : "Say what you bought.", title]
           : cents === null ? [sub ? "Type what it costs, like 15 or 15.99." : "Type what it cost, like 32 or 31.99.", priceBox]
             : sub && !next.value ? ["Pick the day of its next payment.", next]
-              : !picked(f, "category") ? ["Pick a category.", categories]
-                : url === null && !small ? ["Paste a web address, or leave the link blank.", link] : null;
+              : small && gift.on() ? [`${p} sees small buys. Log it once you've given it.`, priceBox]
+                : gift.missing() || (!picked(f, "category") ? ["Pick a category.", categories]
+                  : url === null && !small ? ["Paste a web address, or leave the link blank.", link] : null);
         if (problem) return wrong(...problem);
         const want = Number(start.want) || undefined;
         const bought = { title: title.value, price_cents: cents, category: picked(f, "category"), want };
@@ -3059,8 +3138,8 @@
           if (small) {
             await logSmallBuy({ ...bought, on: earlier(on) });
           } else {
-            const v = await api("POST", "/requests/record", { ...bought, link: url || undefined, why: why.value,
-              ...(sub ? { every: sub, next_on: next.value } : { bought_on: earlier(on) }) });
+            const v = await api("POST", "/requests/record", gift.sent({ ...bought, link: url || undefined, why: why.value,
+              ...(sub ? { every: sub, next_on: next.value } : { bought_on: earlier(on) }) }));
             say(sub ? `Added ${v.title}.` : `Saved. ${p} will be told.`, () => act(async () => {
               await api("POST", `/requests/${v.id}/not-bought`);
               if (want) await api("POST", `/wants/${want}/restore`);
@@ -3177,14 +3256,15 @@
       const d = e.data || {};
       const withNote = (text) => [text, d.note || null];
       const toDos = ({ items, note }) => [items.join("\n"), note].filter(Boolean).join("\n\n");
+      const hidden = d.hidden_until ? `, hidden until ${dayText(d.hidden_until)}` : "";
       switch (e.kind) {
         case "asked":
-          return [`${who} asked${d.again_from ? " again" : ""} for ${perText(d.price_cents, d.every)}, ${d.no_buy_until ? `on a no-buy until ${dayText(d.no_buy_until)}` : d.wait_hours ? waitText(d.wait_hours) + " wait" : "no wait"}`];
+          return [`${who} asked${d.again_from ? " again" : ""} for ${perText(d.price_cents, d.every)}, ${d.no_buy_until ? `on a no-buy until ${dayText(d.no_buy_until)}` : d.wait_hours ? waitText(d.wait_hours) + " wait" : "no wait"}${hidden}`];
         case "edited": {
           const changes = d.changes || [];
           const parts = changes.map((c) => {
             const name = c.field === "price_cents" ? "the price" : FIELDS[c.field];
-            if (!name || LONG_FIELDS.includes(c.field)) return name || c.field;
+            if (!name || c.field === "gift" || LONG_FIELDS.includes(c.field)) return name || c.field;
             return `${name} from ${fieldText(c.field, c.from)} to ${fieldText(c.field, c.to)}`;
           });
           // the card has what a long one says now; here is what it said
@@ -3245,7 +3325,11 @@
           return [`${who} bought it for ${dollars(d.actual_cents)}${d.on ? ` on ${dayText(d.on)}` : ""}${d.return_by ? `, to return by ${dayText(d.return_by)}` : ""}`];
         case "recorded":
           if (d.every) return [`${who} added it, a subscription ${who === "You" ? "you" : "they"} already had, at ${perText(d.price_cents, d.every)}, next paid ${dayText(d.next_on)}`];
-          return [`${who} bought it for ${dollars(d.price_cents)}${d.on ? ` on ${dayText(d.on)}` : ""}, without asking`];
+          return [`${who} bought it for ${dollars(d.price_cents)}${d.on ? ` on ${dayText(d.on)}` : ""}, without asking${hidden}`];
+        case "gift_day":
+          return [`${who} moved the day ${r.mine ? `${partnerName()} sees` : "you see"} what it is from ${dayText(d.from)} to ${dayText(d.until)}`];
+        case "shown":
+          return [e.by_id ? `${who} let ${r.mine ? partnerName() : "you"} see what it is` : `${r.mine ? partnerName() : "You"} can see what it is`];
         case "corrected":
           return [`${who} corrected ${[d.actual_cents ? `what it cost, from ${dollars(d.from_cents)} to ${dollars(d.actual_cents)}` : null,
             d.day ? `the day it was bought, from ${dayText(d.from_day)} to ${dayText(d.day)}` : null].filter(Boolean).join(", and ")}`];
@@ -3328,6 +3412,11 @@
       // whoever paid for it can take it back (NOD-46, NOD-59)
       let returning = null;
       let fixing = null;
+      let showing = null;
+      // open one of these, or close it, with the others closed
+      const swap = (drawer) => {
+        for (const d of [returning, fixing, showing]) if (d) d.hidden = d !== drawer || !d.hidden;
+      };
       const boughtActions = () => {
         const by = returnDay(r);
         if (r.return_due && by) {
@@ -3344,10 +3433,7 @@
           returning = el("div", { class: "drawer", hidden: true, "data-drawer": "return_by" },
             el("p", { class: "tell" }, "The last day to return it. nod asks 3 days before whether you're keeping it."),
             el("div", { class: "row" }, day, save), by && !r.return_due ? button("I'm keeping it", "quiet", (b) => keepIt(r, b)) : null);
-          extras.append(button(by ? "change the return day" : "set a return day", "small", () => {
-            returning.hidden = !returning.hidden;
-            fixing.hidden = true;
-          }));
+          extras.append(button(by ? "change the return day" : "set a return day", "small", () => swap(returning)));
         }
         // what it cost and when, put right by the one who paid (NOD-89)
         const cost = input({ inputmode: "decimal", value: priceInput(r.actual_cents) });
@@ -3362,10 +3448,7 @@
         onEnter(cost, fix);
         fixing = el("div", { class: "drawer", hidden: true, "data-drawer": "correct" },
           field("What it cost", el("span", { class: "price-in" }, cost)), on ? field("Bought on", on) : null, fix);
-        extras.append(button(on ? "correct cost or day" : "correct the cost", "small", () => {
-          fixing.hidden = !fixing.hidden;
-          if (returning) returning.hidden = true;
-        }));
+        extras.append(button(on ? "correct cost or day" : "correct the cost", "small", () => swap(fixing)));
         if (now() - Date.parse(r.ended_at) < UNBUY_MS) extras.append(button("not bought after all", "small quiet", notBought));
       };
       if (r.mine) {
@@ -3433,6 +3516,21 @@
         } else if (["refused", "withdrawn", "expired"].includes(r.state) && !r.next_id) {
           out.append(again);
         }
+        if (r.hidden_until) {
+          const p = partnerName();
+          const day = input({ type: "date", min: dayValue(1), max: dayValue(365), value: r.hidden_until, "aria-label": `Day ${p} sees what it is` });
+          const save = button("save", "yes grow", (b) => {
+            if (!day.value) return wrong(`Pick the day ${p} sees what it is.`, day);
+            return post("hidden", { until: day.value }, b, `Saved. ${p} sees what it is on ${dayText(day.value)}.`);
+          });
+          const reveal = button(`let ${p} see it now`, "quiet", (b) => {
+            if (win.confirm && !win.confirm(`Let ${p} see what it is now? It can't be hidden again.`)) return undefined;
+            return post("hidden", { until: "" }, b, `${p} can see what it is now.`);
+          });
+          showing = el("div", { class: "drawer", hidden: true, "data-drawer": "hidden" },
+            el("p", { class: "tell" }, `The day ${p} sees what it is. Pick one after you've given it.`), el("div", { class: "row" }, day, save), reveal);
+          extras.append(button(`change when ${p} sees it`, "small", () => swap(showing)));
+        }
         // more time to buy (NOD-52)
         if (r.can_ask_time && me.partner) extras.append(button("ask for more time", "small", (b) => post("ask-time", {}, b, `Asked ${partnerName()} for more time.`)));
       } else if (r.state === "waiting") {
@@ -3462,7 +3560,7 @@
         extras.prepend(button("give more time", r.time_asked ? "small yes" : "small", (b) => post("give-time", {}, b,
           (v) => `${r.requester} has until ${dateText(v.approval_ends)} to buy it.`)));
       }
-      if (!r.mine && GIFTABLE.includes(r.state) && !r.next_id) {
+      if (!r.mine && GIFTABLE.includes(r.state) && !r.next_id && !r.hidden_until) {
         extras.append(giftButton(r, reload));
       }
       if (buy) {
@@ -3475,6 +3573,7 @@
       if (buy) out.append(buy.drawer);
       if (returning) out.append(returning);
       if (fixing) out.append(fixing);
+      if (showing) out.append(showing);
       return out.childNodes.length ? out : null;
     }
 
@@ -3569,7 +3668,8 @@
         b.addEventListener("click", () => b.closest(".worth-line").replaceWith(rate()));
         return b;
       };
-      const worth = r.worth_rating ? el("div", { class: "worth-line" },
+      // a gift isn't rated by whoever gave it (NOD-94)
+      const worth = r.hidden_until ? null : r.worth_rating ? el("div", { class: "worth-line" },
         el("p", { class: "sub" }, `Worth it: ${r.worth_rating} of 5`, r.worth_note ? `. ${r.worth_note}` : ""), rateAgain("rate it again"))
         : r.mine && r.state === "bought" && r.worth_dismissed ? el("div", { class: "worth-line" }, rateAgain("rate it after all"))
           : r.mine && r.state === "bought" && now() - Date.parse(r.bought_at) >= WORTH_DAYS * DAY ? rate() : null;
@@ -3578,6 +3678,7 @@
         bigPrice(currentCents(r), r.every),
         el("h1", { class: "name" }, r.title),
         sub(r, r.mine ? null : r.requester),
+        giftUntil(r),
         offerLine(r),
         currentCents(r) === r.price_cents ? null : el("p", { class: "sub" }, `asked for ${perText(r.price_cents, r.every)}`),
         r.every && r.state === "bought" ? el("p", { class: "sub" }, `${r.unasked ? `${r.mine ? "you" : "they"} already had it, ` : ""}${r.paid_cents ? dollars(r.paid_cents) : "nothing"} paid since ${dateText(r.bought_at)}`) : null,
@@ -3598,7 +3699,7 @@
         open && toward(r) ? el("p", { class: "sub toward" }, `Not buying it puts ${toward(r)}.`) : null,
         worth,
         requestActions(r, wrap, reload)));
-      const text = lines({ id: "comment", maxlength: "1000", placeholder: "add a comment", "aria-label": "Comment" });
+      const text = lines({ id: "comment", maxlength: "1000", placeholder: r.mine && r.hidden_until ? `add a comment, which ${partnerName()} sees now` : "add a comment", "aria-label": "Comment" });
       const send = el("button", { class: "btn small", type: "submit" }, "send");
       onEnter(text, send);
       // still there after deciding, or looking at another page
@@ -4084,6 +4185,7 @@
         part("What it can do", list("ul", [
           "See what you and your partner ask for, buy, and want, with your rules and spending.",
           "Ask for things, change or withdraw what you asked for, and comment.",
+          "Ask for a gift for your partner, who sees only the price until a day you pick.",
           "Decide on what your partner asks for, with things to do first if you like, or skip its wait.",
           "Mark what you had to do first as done.",
           "Mark things bought, not bought, or returned, correct what they cost or when you bought them, say whether they were worth it, and look after your subscriptions.",

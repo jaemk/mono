@@ -14,7 +14,7 @@ use crate::requests::{self, Bought, Decision, Draft, Worth};
 use crate::rules::{self, Rules};
 use crate::todos;
 use crate::wants::{self, Want};
-use crate::{push, returns, subs, summary, Site, State};
+use crate::{push, returns, subs, summary, surprise, Site, State};
 use axum::{
     body::Body,
     extract::{FromRequestParts, Path, Query, Request, State as AxumState},
@@ -1147,6 +1147,24 @@ pub async fn bought(
     request_response(&state, &me, jar, id).await
 }
 
+/// The day from which the partner sees what a gift is, or a blank one for now
+/// (NOD-94).
+#[derive(Deserialize)]
+pub struct HiddenUntil {
+    pub until: String,
+}
+
+pub async fn keep_hidden(
+    AxumState(state): AxumState<State>,
+    jar: Browser,
+    Path(id): Path<i64>,
+    Json(req): Json<HiddenUntil>,
+) -> Result<Response> {
+    let (me, jar) = signed_in(&state, jar).await?;
+    surprise::keep(&state.db, &me, id, Some(&req.until)).await?;
+    request_response(&state, &me, jar, id).await
+}
+
 /// Put right what a purchase cost or the day it was bought (NOD-89).
 pub async fn correct(
     AxumState(state): AxumState<State>,
@@ -1627,7 +1645,7 @@ pub async fn spent(
     let (me, jar) = signed_in(&state, jar).await?;
     let member = me.whose(q.who.as_deref())?;
     let of = summary::Payments::new(&me, q.month.as_deref(), q.category.as_deref(), q.rows)?;
-    let body = summary::payments(&state.db, member, &of).await?;
+    let body = summary::payments(&state.db, me.id(), member, &of).await?;
     Ok((jar, Json(body)).into_response())
 }
 

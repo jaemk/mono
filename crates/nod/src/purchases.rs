@@ -8,12 +8,13 @@ use crate::error::{ApiError, Result};
 use crate::money::{check_price, dollars};
 use crate::notify::{self, Note};
 use crate::requests::{
-    buyer_only, check_link, day_text, event, full, lock, not_now, optional, room_today, text,
-    too_late, too_small, with_note, Req, MAX_SMALL_A_DAY, MAX_TITLE_CHARS, MAX_WHY_CHARS,
+    buyer_only, check_link, day_text, event, full, lock, not_now, room_today, text, too_late,
+    too_small_for, with_note, Clean, Req, MAX_SMALL_A_DAY, MAX_TITLE_CHARS, MAX_WHY_CHARS,
     SAME_ASK_MINUTES, UNBUY_HOURS,
 };
 use crate::rules;
 use crate::subs::{self, cost, Every};
+use crate::surprise;
 use crate::wants;
 use axum::http::StatusCode;
 use common::db::DbPool;
@@ -190,6 +191,8 @@ pub async fn correct(db: &DbPool, me: &Me, id: i64, c: &Correction) -> Result<()
 /// subscription they already had (NOD-92).
 #[derive(Debug, Deserialize)]
 pub struct Record {
+    /// As in [`crate::requests::Draft`].
+    #[serde(alias = "hidden_title")]
     pub title: String,
     pub price_cents: i64,
     #[serde(default)]
@@ -205,6 +208,10 @@ pub struct Record {
     /// The next payment of a subscription, `YYYY-MM-DD`.
     #[serde(default)]
     pub next_on: Option<String>,
+    /// The day from which the partner sees what it is, `YYYY-MM-DD`, for a
+    /// gift to them (NOD-94).
+    #[serde(default)]
+    pub hidden_until: Option<String>,
 }
 
 /// Record something bought without asking for it, or a subscription they
@@ -212,14 +219,31 @@ pub struct Record {
 /// they want if it was from there (NOD-65). Returns its id, or that of the same
 /// one recorded moments ago.
 pub async fn record(db: &DbPool, me: &Me, p: &Record, want: Option<i64>) -> Result<i64> {
-    let title = text(&p.title, "title", 1, MAX_TITLE_CHARS, false)?;
-    let price = check_price(p.price_cents, "price")?;
-    let link = check_link(p.link.as_deref())?;
-    let why = optional(p.why.as_deref(), "why", MAX_WHY_CHARS, true)?;
+    let mut d = Clean {
+        title: text(&p.title, "title", 1, MAX_TITLE_CHARS, false)?,
+        price_cents: check_price(p.price_cents, "price")?,
+        every: Every::asked(p.every.as_deref())?,
+        category: String::new(),
+        link: check_link(p.link.as_deref())?,
+        why: text(
+            p.why.as_deref().unwrap_or(""),
+            "why",
+            0,
+            MAX_WHY_CHARS,
+            true,
+        )?,
+        replaces: None,
+        use_freq: String::new(),
+        checked: String::new(),
+        items: vec![],
+        offer_ends: None,
+        hidden_until: surprise::day(me, p.hidden_until.as_deref())?,
+    };
+    surprise::check(me, &d, want)?;
+    let (price, every) = (d.price_cents, d.every);
     fn day(raw: &Option<String>) -> Option<&str> {
         raw.as_deref().filter(|d| !d.trim().is_empty())
     }
-    let every = Every::asked(p.every.as_deref())?;
     let (at, next) = match (every, day(&p.bought_on), day(&p.next_on)) {
         (None, on, None) => (lately(me, on)?.unwrap_or_else(Timestamp::now), None),
         (Some(every), None, Some(next)) => {
@@ -239,7 +263,9 @@ pub async fn record(db: &DbPool, me: &Me, p: &Record, want: Option<i64>) -> Resu
     let mut tx = db.begin().await?;
     // one at a time, so a second try waits to see the first
     accounts::take_turn(&mut tx, me).await?;
-    let category = categories::pick(&mut tx, me.id(), &p.category, None).await?;
+    d.category = categories::pick(&mut tx, me.id(), &p.category, None).await?;
+    let (shown, hidden) = surprise::split(&d);
+    let hidden_until = d.hidden_until.map(|d| d.to_sqlx());
     let tz = me.time_zone();
     let just = sqlx::query(
         "SELECT id, bought_at, renews_on FROM requests
@@ -247,16 +273,19 @@ pub async fn record(db: &DbPool, me: &Me, p: &Record, want: Option<i64>) -> Resu
              AND asked_at > now() - make_interval(mins => $2)
              AND title = $3 AND price_cents = $4 AND category = $5 AND why = $6
              AND link IS NOT DISTINCT FROM $7 AND every IS NOT DISTINCT FROM $8
+             AND hidden IS NOT DISTINCT FROM $9 AND hidden_until IS NOT DISTINCT FROM $10
          ORDER BY id DESC",
     )
     .bind(me.id())
     .bind(SAME_ASK_MINUTES)
-    .bind(&title)
+    .bind(&shown.title)
     .bind(price)
-    .bind(&category)
-    .bind(why.as_deref().unwrap_or(""))
-    .bind(&link)
+    .bind(&shown.category)
+    .bind(&shown.why)
+    .bind(&shown.link)
     .bind(every.map(Every::as_str))
+    .bind(&hidden)
+    .bind(hidden_until)
     .fetch_all(&mut *tx)
     .await?;
     if let Some(same) = just.iter().find(|r| {
@@ -268,27 +297,35 @@ pub async fn record(db: &DbPool, me: &Me, p: &Record, want: Option<i64>) -> Resu
     }
     let ask_over = rules::load(&mut tx, me.id()).await?.ask_over_cents;
     if every.is_none() && price <= ask_over {
-        return Err(too_small(ask_over));
+        return Err(too_small_for(&d, ask_over));
     }
     room_today(&mut tx, me).await?;
+    let told = match d.hidden_until {
+        Some(until) => surprise::near(me, until)?,
+        None => false,
+    };
     // what they already had was paid for before, and counts from here on
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO requests (household_id, requester_id, title, price_cents, category, link,
              why, use_freq, checked_used, state, decide_after, every, unasked, bought_at, ended_at,
-             actual_cents)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, '', '', 'bought', now(), $8, true, $9, now(), $10)
+             actual_cents, hidden, hidden_until, hidden_told, worth_dismissed, worth_notified)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, '', '', 'bought', now(), $8, true, $9, now(), $10,
+             $11, $12, $13, $11 IS NOT NULL, $11 IS NOT NULL)
          RETURNING id",
     )
     .bind(me.household())
     .bind(me.id())
-    .bind(&title)
+    .bind(&shown.title)
     .bind(price)
-    .bind(&category)
-    .bind(&link)
-    .bind(why.as_deref().unwrap_or(""))
+    .bind(&shown.category)
+    .bind(&shown.link)
+    .bind(&shown.why)
     .bind(every.map(Every::as_str))
     .bind(at.to_sqlx())
     .bind(if every.is_some() { 0 } else { price })
+    .bind(&hidden)
+    .bind(hidden_until)
+    .bind(told)
     .fetch_one(&mut *tx)
     .await?;
     if let Some((every, day)) = next {
@@ -309,10 +346,12 @@ pub async fn record(db: &DbPool, me: &Me, p: &Record, want: Option<i64>) -> Resu
         id,
         Some(me),
         "recorded",
-        json!({ "price_cents": price, "every": every, "on": on, "next_on": next_on }),
+        json!({ "price_cents": price, "every": every, "on": on, "next_on": next_on,
+                "hidden_until": d.hidden_until }),
     )
     .await?;
     if let Some(partner) = &me.partner {
+        let title = d.said();
         let (title, body) = match next_on {
             None => (
                 format!("{} bought {title} without asking", me.member.name),
@@ -337,7 +376,7 @@ pub async fn record(db: &DbPool, me: &Me, p: &Record, want: Option<i64>) -> Resu
                 kind: "recorded",
                 request: Some(id),
                 title,
-                body: with_note(body, why.as_deref()),
+                body: with_note(body, Some(shown.why.as_str()).filter(|w| !w.is_empty())),
             },
         )
         .await?;

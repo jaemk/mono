@@ -224,7 +224,11 @@ pub async fn change(db: &DbPool, me: &Me, member: i64, change: &Change) -> Resul
         for sql in [
             "UPDATE requests q SET category = n.new
              FROM unnest($2::text[], $3::text[]) AS n(old, new)
-             WHERE q.requester_id = $1 AND q.category = n.old",
+             WHERE q.requester_id = $1 AND q.category = n.old AND q.hidden IS NULL",
+            // what a gift is really in (NOD-94)
+            "UPDATE requests q SET hidden = q.hidden || jsonb_build_object('category', n.new)
+             FROM unnest($2::text[], $3::text[]) AS n(old, new)
+             WHERE q.requester_id = $1 AND q.hidden->>'category' = n.old",
             "UPDATE small_buys q SET category = n.new
              FROM unnest($2::text[], $3::text[]) AS n(old, new)
              WHERE q.member_id = $1 AND q.category = n.old",

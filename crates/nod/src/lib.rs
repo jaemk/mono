@@ -27,6 +27,7 @@ pub mod service;
 pub mod site;
 pub mod subs;
 pub mod summary;
+pub mod surprise;
 pub mod sweep;
 pub mod test_utils;
 pub mod todos;

@@ -7,6 +7,7 @@ use crate::error::{ApiError, Result};
 use crate::households;
 use crate::notify::{self, Note};
 use crate::rules::{self, Rules};
+use crate::surprise;
 use crate::Resources;
 use axum::http::StatusCode;
 use common::auth::{Client, HashError, Limiter};
@@ -885,6 +886,8 @@ pub async fn leave(
     ] {
         sqlx::query(sql).bind(partner).execute(&mut *tx).await?;
     }
+    // nor was a gift for them meant for the next one (NOD-94)
+    surprise::show_all(&mut tx, partner).await?;
     // whoever paid is who is asked about returning it (NOD-61)
     sqlx::query("UPDATE requests SET return_ask_on = NULL, return_due = false WHERE buyer_id = $1")
         .bind(me.id())

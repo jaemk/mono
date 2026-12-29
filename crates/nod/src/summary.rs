@@ -102,24 +102,25 @@ pub async fn buys(conn: &mut PgConnection, member: i64, me: &Me) -> Result<Value
 /// that cost them nothing. `id` is of the request, or of the small buy, and
 /// `asker` whose request it is. `unasked` is what was recorded without asking
 /// for it (NOD-91), and a subscription they already had is in a row that cost
-/// nothing too (NOD-92).
+/// nothing too (NOD-92). `own_title` is what `asker` calls it, which for a gift
+/// isn't what their partner sees (NOD-94).
 const PAID_SQL: &str = "(
     SELECT coalesce(buyer_id, requester_id) AS member_id, 'bought' AS kind, actual_cents AS cents,
         bought_at AS at, category, every IS NOT NULL AS sub,
         CASE WHEN buyer_id IS NULL THEN worth_rating END AS rating,
-        id, title, requester_id AS asker, unasked
+        id, title, requester_id AS asker, unasked, coalesce(hidden->>'title', title) AS own_title
     FROM requests WHERE state = 'bought'
     UNION ALL
     SELECT requester_id, 'rated', 0, bought_at, category, false, worth_rating, id, title, requester_id,
-        false
+        false, title
     FROM requests WHERE state = 'bought' AND buyer_id IS NOT NULL AND worth_rating IS NOT NULL
     UNION ALL
     SELECT r.requester_id, 'renewal', p.cents, p.at, r.category, true, NULL, r.id, r.title, r.requester_id,
-        false
+        false, r.title
     FROM renewals p JOIN requests r ON r.id = p.request_id AND r.state = 'bought'
     WHERE NOT p.voided
     UNION ALL
-    SELECT member_id, 'small', price_cents, at, category, false, NULL, id, title, member_id, false
+    SELECT member_id, 'small', price_cents, at, category, false, NULL, id, title, member_id, false, title
     FROM small_buys
 )";
 
@@ -183,7 +184,8 @@ pub async fn bought(
 /// never asked for (NOD-91). A subscription counts as a year of it (NOD-54).
 /// `$1` is the member, `$2` and `$3` the span of ending.
 const KEPT_SQL: &str = "(
-    SELECT r.id, r.title, r.category, r.state, r.every, r.ended_at AS at, CASE r.state
+    SELECT r.id, r.title, coalesce(r.hidden->>'title', r.title) AS own_title, r.category,
+        r.state, r.every, r.ended_at AS at, CASE r.state
             WHEN 'expired' THEN coalesce(r.approved_cents, r.price_cents)
             WHEN 'returned' THEN coalesce(r.actual_cents, r.price_cents)
             ELSE r.price_cents END * CASE r.every WHEN 'month' THEN 12 ELSE 1 END AS cents
@@ -344,12 +346,13 @@ pub async fn rated(conn: &mut PgConnection, member: i64) -> Result<Value> {
     .await?)
 }
 
-/// What `member` asked for lately, newest first and the last of each chain,
-/// for the ask form to notice the same thing again (NOD-48).
+/// What `member`, who is the one to see it, asked for lately, newest first and
+/// the last of each chain, for the ask form to notice the same thing again (NOD-48).
 pub async fn earlier(conn: &mut PgConnection, member: i64) -> Result<Value> {
     Ok(sqlx::query_scalar(concat!(
         "SELECT coalesce(jsonb_agg(jsonb_build_object(
-             'id', r.id, 'title', r.title, 'state', r.state, 'ended_at', r.ended_at,
+             'id', r.id, 'title', coalesce(r.hidden->>'title', r.title), 'state', r.state,
+             'ended_at', r.ended_at,
              'bought_at', r.bought_at, 'actual_cents', r.actual_cents, 'every', r.every,
              'buyer_id', r.buyer_id, 'buyer', (SELECT name FROM members WHERE id = r.buyer_id),
              'decided_by', ",
@@ -671,9 +674,12 @@ fn has_words(title: &str, n: u8) -> String {
 }
 
 /// What a request `q` is found by: its title, and those of its items
-/// (NOD-84).
-const TITLES: &str = "concat_ws(' ', q.title,
-    (SELECT string_agg(i->>'title', ' ') FROM jsonb_array_elements(q.items) i))";
+/// (NOD-84). What a gift is finds it only for `$1` who asked (NOD-94).
+const TITLES: &str = "CASE WHEN q.hidden IS NOT NULL AND q.requester_id = $1
+    THEN concat_ws(' ', q.hidden->>'title', (SELECT string_agg(i->>'title', ' ')
+        FROM jsonb_array_elements(nullif(q.hidden->'items', 'null')) i))
+    ELSE concat_ws(' ', q.title, (SELECT string_agg(i->>'title', ' ')
+        FROM jsonb_array_elements(q.items) i)) END";
 
 /// The SQL for when request `$r` ended, where that is shown and sorted by: a
 /// purchase on the day it was bought, whenever it was marked (NOD-18).
@@ -755,7 +761,8 @@ pub async fn history(db: &DbPool, me: &Me, member: i64, find: &Find) -> Result<V
 
 /// What could make gifts for the partner: what they want (NOD-65), and their
 /// requests refused, withdrawn, expired, or parked, last of their chain,
-/// marked ones last (NOD-25).
+/// marked ones last (NOD-25). One that was to be a gift for `me` isn't an idea
+/// for one.
 pub async fn gifts(db: &DbPool, me: &Me) -> Result<Value> {
     let Some(p) = &me.partner else {
         return Ok(json!({ "wants": [], "requests": [] }));
@@ -767,7 +774,7 @@ pub async fn gifts(db: &DbPool, me: &Me) -> Result<Value> {
         me,
         &format!(
             "r.id IN (SELECT q.id FROM requests q WHERE q.requester_id = $3
-                 AND q.state IN ('refused', 'withdrawn', 'expired', 'parked')
+                 AND q.hidden IS NULL AND q.state IN ('refused', 'withdrawn', 'expired', 'parked')
                  AND NOT EXISTS (SELECT 1 FROM requests n WHERE n.prior_id = q.id)
                  ORDER BY coalesce(q.ended_at, q.updated) DESC LIMIT {MAX_GIFT_ROWS})"
         ),
@@ -925,11 +932,11 @@ fn month_from(raw: &str) -> Result<Date> {
         .ok_or_else(|| ApiError::invalid("month must be like 2027-01"))
 }
 
-/// The payments that a number of `member`'s stats is made of, newest first,
-/// with their total and count, which are of all of them however many are
+/// The payments that a number of `member`'s stats is made of, for `viewer`,
+/// newest first, with their total and count, which are of all of them however many are
 /// listed. A month in all categories comes with what was asked for in it but
 /// not spent.
-pub async fn payments(db: &DbPool, member: i64, of: &Payments) -> Result<Value> {
+pub async fn payments(db: &DbPool, viewer: i64, member: i64, of: &Payments) -> Result<Value> {
     let mut conn = db.acquire().await?;
     // a free trial's start is a payment of nothing
     let mut body: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
@@ -940,7 +947,8 @@ pub async fn payments(db: &DbPool, member: i64, of: &Payments) -> Result<Value> 
              'cents', (SELECT coalesce(sum(cents), 0)::bigint FROM p),
              'count', (SELECT count(*) FROM p),
              'payments', (SELECT coalesce(jsonb_agg(jsonb_build_object(
-                 'kind', q.kind, 'id', q.id, 'title', q.title, 'category', q.category,
+                 'kind', q.kind, 'id', q.id, 'category', q.category,
+                 'title', CASE WHEN q.asker = $6 THEN q.own_title ELSE q.title END,
                  'cents', q.cents, 'at', q.at, 'sub', q.sub,
                  'unasked', CASE WHEN q.unasked THEN true END,
                  'for', (SELECT m.name FROM members m WHERE m.id = q.asker AND m.id <> $1))
@@ -952,13 +960,15 @@ pub async fn payments(db: &DbPool, member: i64, of: &Payments) -> Result<Value> 
     .bind(of.end.to_sqlx())
     .bind(&of.category)
     .bind(of.rows)
+    .bind(viewer)
     .fetch_one(&mut *conn)
     .await?;
     let mut more = body["count"].as_i64() > Some(of.rows);
     if of.category.is_none() {
         let mut list: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
             "SELECT coalesce(jsonb_agg(jsonb_build_object(
-                 'id', x.id, 'title', x.title, 'category', x.category, 'state', x.state,
+                 'id', x.id, 'category', x.category, 'state', x.state,
+                 'title', CASE WHEN $1 = $5 THEN x.own_title ELSE x.title END,
                  'every', x.every, 'cents', x.cents, 'at', x.at)
                  ORDER BY x.at DESC, x.id DESC), '[]')
              FROM (SELECT * FROM {KEPT_SQL} k ORDER BY k.at DESC, k.id DESC LIMIT $4) x"
@@ -967,6 +977,7 @@ pub async fn payments(db: &DbPool, member: i64, of: &Payments) -> Result<Value> 
         .bind(of.start.to_sqlx())
         .bind(of.end.to_sqlx())
         .bind(of.rows + 1)
+        .bind(viewer)
         .fetch_one(&mut *conn)
         .await?;
         if let Some(list) = list.as_array_mut() {

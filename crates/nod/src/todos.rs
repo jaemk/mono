@@ -266,7 +266,8 @@ pub async fn not_done(db: &DbPool, me: &Me, id: i64, n: &NotDone) -> Result<()> 
     event(&mut tx, id, Some(me), "not_done", data).await?;
     let title = format!(
         "{} says something isn't done yet for {}",
-        me.member.name, r.title
+        me.member.name,
+        r.own_title()
     );
     let body = requests::with_note(sentence(&list), note.as_deref());
     let to = Note {

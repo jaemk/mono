@@ -48,11 +48,16 @@ const LISTS: [List; 9] = [
     List {
         name: "requests",
         sql: "SELECT r.id, json_strip_nulls(json_build_object(
-                  'id', r.id, 'title', r.title, 'state', r.state, 'price_cents', r.price_cents,
-                  'every', r.every, 'category', r.category, 'link', r.link, 'items', r.items,
-                  'why', nullif(r.why, ''), 'replaces', r.replaces,
-                  'use', nullif(r.use_freq, ''), 'checked', nullif(r.checked_used, ''),
-                  'offer_ends', r.offer_ends,
+                  'id', r.id, 'title', coalesce(r.hidden->>'title', r.title), 'state', r.state,
+                  'price_cents', r.price_cents, 'every', r.every,
+                  'category', coalesce(r.hidden->>'category', r.category),
+                  'link', coalesce(r.hidden->>'link', r.link),
+                  'items', coalesce(nullif(r.hidden->'items', 'null'), r.items),
+                  'why', coalesce(r.hidden->>'why', nullif(r.why, '')),
+                  'replaces', coalesce(r.hidden->>'replaces', r.replaces),
+                  'use', coalesce(r.hidden->>'use', nullif(r.use_freq, '')),
+                  'checked', coalesce(r.hidden->>'checked', nullif(r.checked_used, '')),
+                  'offer_ends', r.offer_ends, 'hidden_until', r.hidden_until,
                   'asked_again_from', r.prior_id, 'asked_at', r.asked_at,
                   'decide_after', r.decide_after, 'parked_until', r.parked_until,
                   'approved_cents', r.approved_cents, 'approval_ends', r.approval_ends,
@@ -255,11 +260,13 @@ const CSV_ROWS: i64 = 500;
 
 /// What `$1` paid, the same payments that the stats count (NOD-36), after the
 /// one at `$2` that is `$4` of kind `$3`. A subscription they already had
-/// (NOD-92) has only the payments since.
+/// (NOD-92) has only the payments since. What a gift is (NOD-94) is there, as
+/// only who asked for one pays for it.
 const PAID: &str = "SELECT x.at, x.kind, x.id, x.title, x.category, x.cents, x.who FROM (
         SELECT r.bought_at AS at,
-            CASE WHEN r.unasked THEN 'bought without asking' ELSE 'bought' END AS kind, r.id, r.title, r.category,
-            r.actual_cents AS cents,
+            CASE WHEN r.unasked THEN 'bought without asking' ELSE 'bought' END AS kind, r.id,
+            coalesce(r.hidden->>'title', r.title) AS title,
+            coalesce(r.hidden->>'category', r.category) AS category, r.actual_cents AS cents,
             CASE WHEN r.requester_id <> $1 THEN (SELECT name FROM members WHERE id = r.requester_id) END AS who
         FROM requests r
         WHERE r.household_id = $5 AND coalesce(r.buyer_id, r.requester_id) = $1 AND r.state = 'bought'

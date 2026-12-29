@@ -61,7 +61,15 @@ pub const TOPICS: [(&str, &str, &[&str]); 7] = [
     (
         "reminders",
         "reminders",
-        &["ready", "ending", "offer_yours", "worth", "still", "return"],
+        &[
+            "ready",
+            "ending",
+            "offer_yours",
+            "worth",
+            "still",
+            "return",
+            "showing",
+        ],
     ),
     ("recap", "the monthly recap", &["recap"]),
     (
