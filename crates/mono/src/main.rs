@@ -21,6 +21,16 @@ async fn main() {
         tracing_subscriber::fmt().with_env_filter(filter).init();
     }
 
+    // fly.toml's release_command is `mono migrate`
+    let migrate_only = match std::env::args().nth(1).as_deref() {
+        None => false,
+        Some("migrate") => true,
+        Some(other) => {
+            eprintln!("usage: mono [migrate], and not {other}");
+            std::process::exit(2);
+        }
+    };
+
     // None of these asks its database for anything yet, so they fail for wrong settings alone.
     let spot_state = spot::service::init(spot::Config::load())
         .await
@@ -102,6 +112,14 @@ async fn main() {
         tidepool_state,
     };
     let sites = state.sites();
+    if migrate_only {
+        let pace = Pace::of_a_release();
+        if let Err(why) = startup::migrate_only(sites, "migrations".into(), pace).await {
+            tracing::error!("can't migrate: {why}");
+            std::process::exit(1);
+        }
+        return;
+    }
     let waiting = Waiting::on(&sites);
     let app = app(state, &waiting);
     let strata_config = strata::Config::load();
